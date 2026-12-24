@@ -27,10 +27,11 @@
  * `tests/unit/test_workflows_node_offer.py`.
  */
 
-import { type RelationNames, manyUnsupported, relationIds } from "@/lib/studio/blocks";
+import { type RelationNames, draftToValue, manyUnsupported, relationIds } from "@/lib/studio/blocks";
 import { sourceKey, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { checkForm, initialDrafts, type Drafts } from "@/lib/studio/formModel";
+import { isSensitive } from "@/lib/studio/fieldLevel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
 import { fieldSpecs, formFields, recordName } from "@/lib/studio/packagePreview";
 import {
@@ -127,7 +128,7 @@ export function writeNotes(recordWrite: RecordWrite | null | undefined, isOwner:
   const n = recordWrite.open_cards_max;
   return [
     `A record change or a schedule can start this step. ${isOwner ? "You approve" : "The owner approves"} each write on a card.`,
-    `At most ${n} cards wait at a time. While ${n} cards wait, a new record change starts no run.`,
+    `For record changes, at most ${n} cards wait at a time. While ${n} cards wait, a new record change starts no run. A schedule has no such limit.`,
     "A Test run, a manual run and a webhook stop before the write.",
     VISIBLE_NOTE,
   ];
@@ -306,6 +307,54 @@ export function refProblem(drafts: Drafts, key: string): string | null {
 /** The fields whose stored value holds `{{`, so an open form shows them before a publish. */
 export function refErrors(fields: readonly FieldSpec[], drafts: Drafts): Record<string, string> {
   return Object.fromEntries(fields.filter((f) => refProblem(drafts, f.key)).map((f) => [f.key, LITERAL_ONLY_MESSAGE]));
+}
+
+const CARD_HIDES = "After a record change, this step stops. The approval card must show each value, and it never shows this one.";
+
+/**
+ * BRAIN-5c. The fields that a card never shows, with what the owner can do. A
+ * run of a record change stops at a write that sets one of them
+ * (`record_write._must_hide`). The level comes with the app, and the words of a
+ * secret name come with the catalog. *writes* says if the step sets the field.
+ * It is a warning and no refusal, because a schedule has another card.
+ * Fence: `hiddenFields.json`, which the test of the gateway reads too.
+ */
+export function hiddenErrors(
+  fields: readonly FieldSpec[],
+  recordWrite: RecordWrite | null | undefined,
+  writes: (f: FieldSpec) => string | null,
+): Record<string, string> {
+  if (!recordWrite) return {};
+  const out: Record<string, string> = {};
+  for (const f of fields) {
+    const next = cardHides(f, recordWrite.secret_names) ? writes(f) : null;
+    if (next) out[f.key] = `${CARD_HIDES} ${next}`;
+  }
+  return out;
+}
+
+/** The rule of `record_write._must_hide` over the words that the gateway sent. */
+export function cardHides(
+  f: Pick<FieldSpec, "key" | "sensitivity">, names: RecordWrite["secret_names"],
+): boolean {
+  if (isSensitive(f)) return true;
+  const low = f.key.toLowerCase();
+  const parts = low.split(/[^a-z0-9]+/);
+  return !!names && (names.parts.some((p) => parts.includes(p)) || names.pairs.some((p) => low.includes(p)));
+}
+
+/**
+ * What a create says at a hidden field that it sets, or null when it sends no
+ * value of it. A box with no tick is a value, so it is sent.
+ */
+export function createSets(drafts: Drafts): (f: FieldSpec) => string | null {
+  return (f) => {
+    const one = checkForm([f], drafts);
+    if (!(one.ok ? Object.hasOwn(one.value, f.key) : draftToValue(f, drafts[f.key]) !== undefined)) return null;
+    return f.required || f.type === "checkbox"
+      ? "A record change cannot add this kind of record."
+      : "Leave the field empty.";
+  };
 }
 
 export type DataEdit =

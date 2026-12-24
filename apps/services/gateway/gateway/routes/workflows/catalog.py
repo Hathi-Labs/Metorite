@@ -238,7 +238,9 @@ def record_write_for(organization_id: str | None) -> dict[str, Any] | None:
 
     ``open_cards_max`` is the cap of open cards. ``blocked`` is the plain
     sentence of the first other switch that is off, or None when the step can
-    run. ``record_write`` owns both, so the editor says what a run says. This
+    run. ``secret_names`` holds the words that make a field key a secret, whole
+    parts and pairs: a card never shows such a value, so the run stops there.
+    ``record_write`` owns all three, so the editor says what a run says. This
     is the offer and no check: each run and each write asks again."""
     from gateway.routes.workflows import record_write  # late: it imports service seams
 
@@ -248,6 +250,8 @@ def record_write_for(organization_id: str | None) -> dict[str, Any] | None:
     return {
         "open_cards_max": record_write.OPEN_CARDS_MAX,
         "blocked": None if code is None else record_write.WORDS[code],
+        "secret_names": {"parts": sorted(record_write._SECRET_PARTS),
+                         "pairs": list(record_write._SECRET_PAIRS)},
     }
 
 

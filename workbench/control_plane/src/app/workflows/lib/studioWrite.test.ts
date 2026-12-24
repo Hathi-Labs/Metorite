@@ -19,6 +19,7 @@
  * M7. Drop the role test of `recordReadKey`: "another member starts no read".
  * M8. Put the title in `recordPatch`: "a pick stores the id only".
  */
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { createRealDoor, GONE_SENTENCE, NOT_DECLARED_SENTENCE, readActions, type PackageDetail } from "@/lib/studio/realDoor";
@@ -63,6 +64,8 @@ import {
   recordsFailedText,
   refErrors,
   refProblem,
+  cardHides,
+  createSets,
   readLinkNames,
   removeField,
   startsRecordWrite,
@@ -585,7 +588,7 @@ describe("a record change starts the step (BRAIN-5c)", () => {
   });
 
   it("takes the number of cards from the gateway", () => {
-    expect(writeNotes({ ...ready, open_cards_max: 7 }, true).join(" ")).toContain("At most 7 cards");
+    expect(writeNotes({ ...ready, open_cards_max: 7 }, true).join(" ")).toContain("For record changes, at most 7 cards");
   });
 
   it("knows which trigger starts a write", () => {
@@ -642,6 +645,17 @@ describe("a record change starts the step (BRAIN-5c)", () => {
     const value = (on: boolean) => storedSummary(config, "Tickets", on).find((l) => l.label === "at")?.value;
     expect(value(true)).toBe("Linked item");
     expect(value(false)).toBe(JSON.stringify({ id: RID }));
+  });
+
+  it("hides the fields that the card of the gateway hides", () => {
+    const { names, cases } = JSON.parse(readFileSync(new URL("./hiddenFields.json", import.meta.url), "utf8"));
+    for (const c of cases) expect(cardHides(c, names), JSON.stringify(c)).toBe(c.hidden);
+    // A required field, and a box that is always sent, cannot be left out.
+    const f = (more: object) => ({ key: "pin", type: "text", ...more }) as Parameters<ReturnType<typeof createSets>>[0];
+    expect(createSets({ pin: "1" })(f({}))).toBe("Leave the field empty.");
+    expect(createSets({ pin: "" })(f({}))).toBeNull();
+    expect(createSets({ pin: "1" })(f({ required: true }))).toContain("cannot add this kind of record");
+    expect(createSets({ pin: false })(f({ type: "checkbox" }))).toContain("cannot add this kind of record");
   });
 
   it("gives the approval its own words only above a write", () => {

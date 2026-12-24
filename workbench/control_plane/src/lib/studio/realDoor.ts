@@ -1027,6 +1027,20 @@ export async function listPackages(fetchImpl: typeof fetch = fetch): Promise<Pac
   }));
 }
 
+/**
+ * BRAIN-1. The apps that the member can open: their own, then the ones that an install gives them. The gateway
+ * leaves the installed ones out while `STUDIO_APP_INDEX_ORGS` leaves the org out.
+ */
+export async function listSeenApps(fetchImpl: typeof fetch = fetch): Promise<{ id: string; name: string; mine: boolean }[]> {
+  const body = await getJson("/api/studio/packages?scope=seen", fetchImpl);
+  const rows = (key: "packages" | "installed", mine: boolean) => {
+    const raw = isObject(body) && Array.isArray(body[key]) ? (body[key] as unknown[]) : [];
+    return raw.filter(isObject).map((p) => ({ id: String(p.id), name: String(p.name ?? ""), mine }));
+  };
+  const own = rows("packages", true);
+  return [...own, ...rows("installed", false).filter((p) => !own.some((o) => o.id === p.id))];
+}
+
 /** One package in the admin view (J4). The gateway names the owner, and holds no manifest and no reason text. */
 export interface OrgPackage extends PackageSummary {
   owner_email: string;

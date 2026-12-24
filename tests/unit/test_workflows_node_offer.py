@@ -45,6 +45,7 @@ search say to the editor of an org on ``WORKFLOW_STUDIO_WRITE_ORGS``.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -454,12 +455,29 @@ def test_with_the_flag_on_the_catalog_adds_one_key_and_changes_no_other(switches
     switches()
     after = _catalog()
     assert after.pop("record_write") == {
-        "open_cards_max": record_write.OPEN_CARDS_MAX, "blocked": None}
+        "open_cards_max": record_write.OPEN_CARDS_MAX, "blocked": None,
+        "secret_names": _hidden_fields()["names"]}
     assert after == before
     # `*` is each org, and a session with no org gets nothing.
     switches("*")
     assert "record_write" in _catalog()
     assert "record_write" not in _catalog(None)
+
+
+def _hidden_fields() -> dict[str, Any]:
+    """The cases that ``studioWrite.test.ts`` runs over ``cardHides``."""
+    return json.loads((_FORM_RULES.parent / "hiddenFields.json").read_text(encoding="utf-8"))
+
+
+def test_the_editor_warns_at_the_fields_that_a_card_hides() -> None:
+    """One file of cases for the rule of the card and the rule of the editor."""
+    from types import SimpleNamespace
+
+    from gateway.routes.workflows import record_write
+
+    for case in _hidden_fields()["cases"]:
+        field = SimpleNamespace(level=case.get("sensitivity", "normal"))
+        assert record_write._must_hide(field, case["key"]) is case["hidden"], case
 
 
 @pytest.mark.parametrize("name", ["auto_park_orgs", "decisions_orgs", "workflow_unattended_orgs",

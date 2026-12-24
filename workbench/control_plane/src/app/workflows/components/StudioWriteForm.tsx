@@ -54,11 +54,13 @@ import {
   addField,
   addableFields,
   blockedNote,
+  createSets,
   canGetRecord,
   dataDrafts,
   dataEdit,
   fieldsFor,
   initialAdded,
+  hiddenErrors,
   isRecordId,
   nextOffset,
   offerLabel,
@@ -340,7 +342,7 @@ export default function StudioWriteForm({
       )}
       {offer && fields && offer.verb === "update" && (
         <UpdateForm
-          checkRefs={!!recordWrite}
+          recordWrite={recordWrite}
           relations={relations}
           key={`change:${packageId}:${action}`}
           fields={fields}
@@ -351,7 +353,7 @@ export default function StudioWriteForm({
       )}
       {offer && fields && offer.verb === "create" && (
         <DataForm
-          checkRefs={!!recordWrite}
+          recordWrite={recordWrite}
           relations={relations}
           key={`create:${packageId}:${action}`}
           fields={fields}
@@ -506,18 +508,19 @@ function UpdateForm({
   data,
   title,
   onApply,
-  checkRefs,
+  recordWrite,
   relations,
 }: {
   relations: Relations;
-  /** BRAIN-5c: a `{{` shows its message at the field at once, and not only on the button. */
-  checkRefs: boolean;
+  /** BRAIN-5c: a `{{`, and a value that a card hides, show at the field at once. */
+  recordWrite?: RecordWrite | null;
   fields: readonly FieldSpec[];
   data: unknown;
   title: string;
   onApply: (patch: Record<string, unknown>) => void;
 }) {
   const formId = useId().replace(/:/g, "");
+  const checkRefs = !!recordWrite;
   const [added, setAdded] = useState<string[]>(() => initialAdded(fields, data));
   const [drafts, setDrafts] = useState<Drafts>(() => dataDrafts(fields, data));
   const [errors, setErrors] = useState<Record<string, string>>(() => (checkRefs ? refErrors(fields, drafts) : {}));
@@ -573,7 +576,7 @@ function UpdateForm({
       <FormView
         fields={shown}
         drafts={drafts}
-        errors={errors}
+        errors={{ ...hiddenErrors(shown, recordWrite, () => "Remove the field from this step."), ...errors }}
         {...relations}
         formId={formId}
         title={title}
@@ -613,18 +616,19 @@ function DataForm({
   data,
   title,
   onApply,
-  checkRefs,
+  recordWrite,
   relations,
 }: {
   relations: Relations;
   /** BRAIN-5c: as in `UpdateForm`. */
-  checkRefs: boolean;
+  recordWrite?: RecordWrite | null;
   fields: readonly FieldSpec[];
   data: unknown;
   title: string;
   onApply: (patch: Record<string, unknown>) => void;
 }) {
   const formId = useId().replace(/:/g, "");
+  const checkRefs = !!recordWrite;
   const [drafts, setDrafts] = useState<Drafts>(() => dataDrafts(fields, data));
   const [errors, setErrors] = useState<Record<string, string>>(() => (checkRefs ? refErrors(fields, drafts) : {}));
   const problem = (now: Drafts, key: string) => (checkRefs ? refProblem(now, key) : null) ?? blurProblem(fields, now, key);
@@ -654,7 +658,7 @@ function DataForm({
     <FormView
       fields={fields}
       drafts={drafts}
-      errors={errors}
+      errors={{ ...hiddenErrors(fields, recordWrite, createSets(drafts)), ...errors }}
       {...relations}
       formId={formId}
       title={title}

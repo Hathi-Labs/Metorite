@@ -9,20 +9,20 @@
  * panel draws these pickers only when `record_write` is in the catalog, and
  * only for the owner of the workflow. Each other member keeps the text fields.
  *
- * It starts two reads: the list of apps, then the one app that the trigger
- * names. A stored value that no read returns stays an option, so the control
+ * It starts two reads: the list of the apps that the member can open, their own
+ * and the installed ones, then the one app that the trigger names. The server
+ * takes the same two (`studio.access.member_package`). A stored value that no read returns stays an option, so the control
  * never draws blank and a save never drops it.
  */
 
 import Button from "@/components/ui/Button";
 import { SelectButton } from "@/components/ui/SelectButton";
-import { getLivePackage, listPackages, type PackageDetail, type PackageSummary } from "@/lib/studio/realDoor";
+import { getLivePackage, listSeenApps, type PackageDetail } from "@/lib/studio/realDoor";
 import { useCachedResource } from "@/lib/useCachedResource";
 
-import { studioAppOptions, studioRecordOptions } from "../lib/eventTriggers";
+import { EVERY_KIND_NOTE, pickerProblem, studioAppOptions, studioRecordOptions } from "../lib/eventTriggers";
 
 const PACKAGES_KEY = "/api/studio/packages";
-const PACKAGE_ID = /^[0-9a-fA-F-]{36}$/;
 
 export default function StudioEventPicker({
   packageId,
@@ -35,11 +35,15 @@ export default function StudioEventPicker({
   onApp: (packageId: string) => void;
   onObject: (object: string) => void;
 }) {
-  const apps = useCachedResource<PackageSummary[]>(PACKAGES_KEY, () => listPackages());
-  const known = PACKAGE_ID.test(packageId);
-  const app = useCachedResource<PackageDetail>(known ? `${PACKAGES_KEY}/${packageId}` : null, () => getLivePackage(packageId));
-  const failed = (!apps.data && apps.error) || (known && !app.data && app.error);
-  const loading = !failed && (!apps.data || (known && !app.data));
+  const apps = useCachedResource(`${PACKAGES_KEY}?scope=seen`, () => listSeenApps());
+  // `getLivePackage` answers a stored value that is no id as an app that is gone.
+  const app = useCachedResource<PackageDetail>(
+    packageId ? `${PACKAGES_KEY}/${packageId}` : null, () => getLivePackage(packageId));
+  const listProblem = !apps.data && apps.error ? pickerProblem("list", apps.error) : null;
+  const appProblem = packageId && !app.data && app.error ? pickerProblem("app", app.error) : null;
+  const problem = listProblem ?? appProblem;
+  const loading = !problem && (!apps.data || (packageId !== "" && !app.data));
+  const storedLabel = app.data?.name || (appProblem && !appProblem.retry ? "App that you cannot open" : undefined);
 
   return (
     <>
@@ -47,7 +51,7 @@ export default function StudioEventPicker({
         label="App whose records start the workflow"
         value={packageId}
         defaultValue=""
-        options={studioAppOptions(apps.data, packageId)}
+        options={studioAppOptions(apps.data, packageId, storedLabel)}
         onChange={onApp}
         filterAbove={6}
         widthClass="w-full"
@@ -63,17 +67,24 @@ export default function StudioEventPicker({
           widthClass="w-full"
         />
       )}
+      {packageId && !object && !appProblem && (
+        <p role="status" className="text-[10px] text-warning">
+          {EVERY_KIND_NOTE}
+        </p>
+      )}
       {loading && (
         <p role="status" className="text-[10px] text-muted-foreground">
           Loading your apps…
         </p>
       )}
-      {failed && (
+      {problem && (
         <div role="status" className="space-y-1.5">
-          <p className="text-[10px] text-destructive">Could not load your apps. Check the connection, then try again.</p>
-          <Button variant="secondary" size="sm" onClick={apps.data ? app.refresh : apps.refresh}>
-            Try again
-          </Button>
+          <p className="text-[10px] text-destructive">{problem.text}</p>
+          {problem.retry && (
+            <Button variant="secondary" size="sm" onClick={listProblem ? apps.refresh : app.refresh}>
+              Try again
+            </Button>
+          )}
         </div>
       )}
     </>

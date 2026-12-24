@@ -357,7 +357,7 @@ describe("a record change can start the step (BRAIN-5c)", () => {
     seed();
     const html = draw(write(stored), { ...ctx("owner"), started: true }, on());
     expect(html).toContain("A record change or a schedule can start this step. You approve each write on a card.");
-    expect(html).toContain("At most 5 cards wait at a time.");
+    expect(html).toContain("For record changes, at most 5 cards wait at a time.");
     expect(html).toContain("The step cannot copy a value from the record that changed.");
     expect(html).not.toContain("only when a schedule");
     expect(html).not.toContain("cannot run yet");
@@ -404,6 +404,24 @@ describe("a record change can start the step (BRAIN-5c)", () => {
     // Without the flag, the box of before.
     expect(draw(linked, ctx("owner"), off)).toContain("The id of the linked record");
     expect(draw(write(stored), ctx("owner"), on())).toContain("Search by name");
+  });
+
+  // Mutation: drop `hiddenErrors` from either form.
+  it("warns at a field that a card never shows, before the publish", () => {
+    const base = detail().objects[0];
+    const field = (key: string, more: object) => ({ ...base.fields[0], key, label: key, required: false, ...more });
+    seed({ objects: [{ ...base, fields: [...base.fields, field("door_pin", {}), field("salary", { sensitivity: "personal" })] }, detail().objects[1]] });
+    seedRecords();
+    const names = { parts: ["pin"], pairs: [] };
+    const cat = { ...on(), record_write: { open_cards_max: 5, blocked: null, secret_names: names } } as Catalog;
+    const said = (n: WorkflowGraphNode, c: Catalog | null = cat) => draw(n, ctx("owner"), c).split("never shows this one").length - 1;
+    expect(said(write(stored))).toBe(0);
+    const both = { door_pin: "1234", salary: "10" };
+    expect(said(write({ ...stored, data: { title: "Fix", ...both } }))).toBe(2);
+    expect(draw(write({ ...stored, data: { title: "Fix", ...both } }), ctx("owner"), cat)).toContain("Leave the field empty.");
+    expect(said(write({ ...change, data: both }))).toBe(2);
+    expect(draw(write({ ...change, data: both }), ctx("owner"), cat)).toContain("Remove the field from this step.");
+    expect(said(write({ ...stored, data: { title: "Fix", ...both } }), off)).toBe(0);
   });
 
   it("gives another member the reason and no form", () => {

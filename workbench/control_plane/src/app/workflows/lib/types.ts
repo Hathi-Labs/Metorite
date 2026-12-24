@@ -238,7 +238,12 @@ export type Catalog = {
 };
 
 /** What the gateway says about a Studio write that a record change starts. */
-export type RecordWrite = { open_cards_max: number; blocked: string | null };
+export type RecordWrite = {
+  open_cards_max: number;
+  blocked: string | null;
+  /** The words that make a field key a secret: a whole part, or a pair anywhere. The gateway owns them. */
+  secret_names?: { parts: string[]; pairs: string[] };
+};
 
 export type GeneratedModule = {
   name: string;
