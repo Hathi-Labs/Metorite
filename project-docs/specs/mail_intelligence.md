@@ -225,7 +225,7 @@ The migration takes the next free number at build time (R1). It is expand-only (
 4. An opt-out during the writes stores nothing, on each try, and the mail stays unread.
 5. A number whose savepoint failed takes nothing.
 6. No session is open during a model call. The locks are the first statements of the write, in the order of the rule.
-7. Two runners on one mail, and on two mails with one number, do not stop each other. Each order is one row, also when the two answers of the model differ. A complete mail gets no try from the second runner.
+7. Two runners on one mail, and on two mails with one number, do not stop each other. Each order is one row, also when the two answers of the model differ. After the first runner gave up, two different answers can make two rows. A complete mail gets no try from the second runner.
 8. The batch and the log count a fact only after the commit.
 9. A lost connection on try 3 loses no other mail of the batch.
 10. A write and the delete of its mailbox or of its organization both end, with no deadlock. The sync of the account does not wait for the write.
