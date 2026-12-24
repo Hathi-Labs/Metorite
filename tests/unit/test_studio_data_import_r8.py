@@ -302,6 +302,19 @@ def test_r8_a_moved_record_sets_no_sensitive_field_of_its_new_table(world) -> No
     assert _staged(world, bid) == {}
 
 
+def test_r8_a_blank_text_of_a_new_record_is_no_value(world) -> None:
+    """Task 6674: a create drops the empty phone of a form, and the import does too."""
+    async def go() -> Any:
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lambda d: _object(d, "invoice")["fields"].append(
+            {"key": "phone", "type": "phone"}))
+        got = await _import(world, bid, sha, [{"data": {"title": "New", "phone": ""}}])
+        assert not isinstance(got, HTTPException), got.detail
+        return _admin(world, "SELECT data FROM studio_migration_rows")
+
+    assert _run(world, go)[0][0] == {"title": "New"}
+
+
 def test_r8_one_key_on_two_tables_replaces_nothing(world) -> None:
     async def go() -> Any:
         bid = (await _export(world))["backup_id"]

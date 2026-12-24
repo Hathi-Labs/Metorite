@@ -519,7 +519,8 @@ async def test_the_response_says_what_happened_table_by_table(
     assert out.email == PRIYA
     # Every step reports, so a step that stopped running is a 0 rather than a
     # missing key nobody notices.
-    assert set(out.deleted) == {r.key for r in _PURGE_DELETES}
+    # PJM-6: the grants on company projects end through ``authority.end_person_roles``.
+    assert set(out.deleted) == {r.key for r in _PURGE_DELETES} | {"project_grants"}
     assert set(out.kept) == {r.key for r in _PURGE_KEEPS}
     assert out.deleted == {
         "role_grants": 1,
@@ -534,6 +535,7 @@ async def test_the_response_says_what_happened_table_by_table(
         "scheduled_sends": 0,
         "mailbox_grants": 0,
         "mailbox_member_prefs": 0,
+        "project_grants": 0,
         "email_accounts": 1,
         "whatsapp_accounts": 1,
         "task_accounts": 1,

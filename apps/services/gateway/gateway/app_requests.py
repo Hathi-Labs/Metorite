@@ -827,6 +827,7 @@ async def open_request(
     expires_at: datetime | None = None,
     held: Mapping[str, Any] | None = None,
     files: Sequence[Mapping[str, Any]] | None = None,
+    class_line: str = "",
 ) -> Opened:
     """Open one app request that waits for *member*, in the caller's tenant
     transaction. Nothing runs.
@@ -849,6 +850,10 @@ async def open_request(
     each other request stays the same. The card shows each name as a value
     under the mark of the agent, and no id. The digest covers the call and the
     binding only.
+
+    BRAIN-3: *class_line* takes the place of the line of :data:`CLASS_LINES`,
+    for a change that its class describes wrongly. It is a server constant,
+    never a text of the caller. The class of the request stays *cls*.
     """
     me = _member(member)
     org_id = _uuid_or_none(org)
@@ -929,7 +934,7 @@ async def open_request(
         "card": {
             "app_name": name,
             "title": title or op,
-            "class_line": CLASS_LINES[cls].format(app=name),
+            "class_line": class_line or CLASS_LINES[cls].format(app=name),
             "client": agent_oauth.client_label(via) if source == "mcp" else "Studio",
             **({"files": card_files} if card_files else {}),
         },

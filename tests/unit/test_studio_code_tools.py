@@ -513,7 +513,7 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     assert len(libs) == 14 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
     # STU-MAPS (dark): the two map imports are in ``_STUDIO_MAP_RULES``, only for an org on MAPS_ORGS.
     assert [lib for lib in libs if lib not in rules] == ["maplibre-gl", "@cc/ui/maps"]
-    assert len(tp._STUDIO_CODE_FIRST_RULES.split()) <= 1560, "the rules keep to 1560 words (1320 before the round 5 rules of tasks 6607 and 6658: list pages, forms, who may act, StudioBlockState and Badge, the write answer, totals and record actions; 1300 before STU-PLAN-CARD added the NAME rule; 900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"
+    assert len(tp._STUDIO_CODE_FIRST_RULES.split()) <= 1600, "the rules keep to 1600 words (1320 before the round 5 rules of tasks 6607, 6658 and 6681: list pages, forms, who may act, StudioBlockState and Badge, the write answer, totals, record actions and the history answer; 1300 before STU-PLAN-CARD added the NAME rule; 900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"
     # The code-first shape: objects in the manifest, the screen in a folder, a code view.
     assert "screens/<name>/index.tsx" in rules and '"block": "code"' in rules
     assert "Every app screen is code" in rules and "manifest-only" not in rules
@@ -2134,5 +2134,8 @@ def test_the_code_first_rules_carry_the_round_5_findings() -> None:
     assert "After a write, read the lists again" in rules
     assert "A total leaves out rejected and cancelled records unless its label names them" in rules
     assert "sit in its footer, never on a tab" in rules
+    # Task 6681: a history read gives ONE row, and a screen gave the rows to RecordPanel `activity` (round 5 P0).
+    assert 'door.read({action: "object:<o>.history", args: {id}}), gives ONE row' in rules
+    assert "changes is {field: {old, new}}" in rules and "never give these rows to a slot such as activity" in rules
     # CHECK: no promise that ok means data showed.
     assert "drew with data" not in rules and 'no "undefined" or "NaN"' in rules
