@@ -4029,8 +4029,7 @@ _FIX_LINES = {
     "access_refused": "Make each row rule name a hot person field, and hide only its fields.",
     "option_changed": "Keep append_only true. An append-only table stays append-only.",
     "fill_added": "Remove the field. A notes table must be a new table with all four fields.",
-    "sensitivity_refused": ("Remove the new sensitivity, reveal or view query, or the field from exports. "
-                            "Never lower a stored level."),
+    "sensitivity_refused": "Remove the new sensitivity, reveal, view query or export. Never lower a stored level.",
 }
 #: STU-CF-R3. A publish that a cap of the workspace stopped (``budget`` true). A retry does not help, and the
 #: member cannot fix it by editing the manifest. The words say what happened and the two ways out. Dark by
