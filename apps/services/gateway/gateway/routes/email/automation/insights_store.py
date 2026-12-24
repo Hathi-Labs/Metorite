@@ -72,8 +72,11 @@ the only proof that two equal orders are two (review of 68e06341f6).
 **Two forms of one number (MIQ-9o, D-EM-79).** "PO 77" and "PO-77" are one number.
 :func:`number_form` is the one rule, and nothing stores its answer. A fact with a
 number and an amount takes the key of the stored row of the same order
-(:func:`_stored_key`). With no such row it keeps the exact key of :func:`dedupe_key`,
-so two pooled mailboxes never count more than with exact keys.
+(:func:`_stored_key`). In one mail and in one thread, the zeros at the start of a run
+say nothing. In two threads they do, because one sender can forward the invoices of two
+vendors. With no such row the fact keeps the exact key of :func:`dedupe_key`. So a
+numbered row alone never adds to the fold of All inboxes. ⚠️ A fact with no number can:
+a mail whose number joined a row of another thread holds no row that takes a chase.
 
 **A scan in doubt (MIQ-9k, D-EM-78, ``mail_intelligence.md`` §5.1).** A scan that
 reads another amount or another number than the text of its mail stays outside
@@ -437,9 +440,10 @@ def _run_kind(ch: str) -> str:
     return "a" if unicodedata.category(ch)[0] in "LMN" else ""
 
 
-def number_form(fact_type: str, ref: str) -> str:
+def number_form(fact_type: str, ref: str, *, zeros: bool = False) -> str:
     """The form of a number, only to compare it with another one of the same type
     (the table of ``mail_intelligence.md`` §6.2). Nothing stores it or shows it.
+    ``zeros`` keeps the zeros at the start of a run, for two mails of two threads.
 
     ⚠️ Two equal forms are no proof of one order. The caller also needs an equal
     amount, currency and sender. ⚠️ The runs join with a SPACE. With no border,
@@ -451,7 +455,8 @@ def number_form(fact_type: str, ref: str) -> str:
     for kind, group in groupby(plain, _run_kind):
         run = "".join(group)
         if kind == "0":
-            run = "".join(str(unicodedata.decimal(c)) for c in run).lstrip("0") or "0"
+            run = "".join(str(unicodedata.decimal(c)) for c in run)
+            run = run if zeros else run.lstrip("0") or "0"
         if kind:
             runs.append(run)
     if not any(run.isdecimal() for run in runs):  # A word is no number. It stays.
@@ -763,6 +768,11 @@ _NO_DIGIT = "".join(map(chr, range(1, 128))).translate(str.maketrans("", "", "12
 # ⚠️ Money that moved: another spelling in another mail can be a second equal part, so
 # it joins inside ONE mail only.
 #
+# ``near``: the row is of this mail or of its real thread. An empty thread id is no
+# thread. Both mails must be of this mailbox. For a row that is not near, the zeros at
+# the start of a run count: INV-001 and INV-1 can be two vendors that one colleague
+# forwards. ``exact`` always joins, because the upsert meets that key in any case.
+#
 # The best row is first: a row of the sender, a row of this source, one that is not
 # dismissed, one with a mark, the oldest. ⚠️ A row of this source goes before an older
 # one, because _DELETE_OLDER_SQL removes the row that a new version does not name. A
@@ -772,7 +782,11 @@ _NO_DIGIT = "".join(map(chr, range(1, 128))).translate(str.maketrans("", "", "12
 # amount. LIKE goes first only because it is much faster. A number with a character
 # outside ASCII always goes to Python.
 _FORMS_SQL = text(
-    "SELECT g.dedupe_key, g.ref, k.same, k.here FROM email_insights g "
+    "SELECT g.dedupe_key, g.ref, k.same, k.here, g.dedupe_key = :key AS exact, "
+    "k.here OR COALESCE((SELECT NULLIF(gm.thread_id, '') = NULLIF(own.thread_id, '') "
+    "FROM email_messages gm, email_messages own WHERE gm.id = g.message_id "
+    "AND own.id = CAST(:mid AS uuid) AND gm.account_id = g.account_id "
+    "AND own.account_id = g.account_id), false) AS near FROM email_insights g "
     "CROSS JOIN LATERAL (SELECT "
     f"{_same_sender('g.counterpart_email', 'CAST(:sender AS text)')} AS same, "
     "g.message_id = CAST(:mid AS uuid) AS here) k "
@@ -927,14 +941,40 @@ async def _rows_of_number(db: Any, row: dict[str, Any], joins: dict[str, Any]) -
         **{k: row[k] for k in ("fact_type", "amount", "currency")}, **joins,
         "key": row["dedupe_key"], "no_digit": _NO_DIGIT,
         "digits": digits, "in_order": "%" + "".join(f"{d}%" for d in digits)})).fetchall()
-    return [r for r in found if number_form(row["fact_type"], r.ref) == form]
+    far = number_form(row["fact_type"], row["ref"], zeros=True)
+    return [r for r in found if r.exact or (
+        number_form(row["fact_type"], r.ref) == form if r.near
+        else number_form(row["fact_type"], r.ref, zeros=True) == far)]
+
+
+def _one_spelling(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The numbered facts of ONE source, with no second spelling of one order (MIQ-9o).
+
+    ⚠️ Both spellings meet one key, and the upsert of one source replaces the fields of
+    the row. "77" with no due date then takes the due date of "INV-77" away. The fact
+    with more fields stays, because the windows and the totals read them. With equal
+    counts the first one stays. No field moves to it, because its quote does not hold
+    that field (D-EM-41)."""
+    best: dict[tuple[Money, str], dict[str, Any]] = {}
+    for row in rows:
+        if row["amount"] is not None:
+            order = _money(row), number_form(row["fact_type"], row["ref"])
+            if order not in best or _filled(row) > _filled(best[order]):
+                best[order] = row
+    stay = {(money, row["ref"].lower()) for (money, _form), row in best.items()}
+    return [r for r in rows if r["amount"] is None or (_money(r), r["ref"].lower()) in stay]
+
+
+def _filled(row: dict[str, Any]) -> int:
+    return sum(row[k] is not None for k in ("direction", "counterpart", "due_on"))
 
 
 async def _stored_key(db: Any, row: dict[str, Any], joins: dict[str, Any]) -> str:
     """The key of the stored row that holds the order of *row*, or its own exact key.
 
     ⚠️ A new row never gets the FORM as its key. A second mailbox can hold the exact
-    key of before, and the fold of All inboxes then counts one order two times."""
+    key of before, and the fold of All inboxes then counts one order two times. A
+    numbered row alone never adds to the fold."""
     found = await _rows_of_number(db, row, joins)
     return str(found[0].dedupe_key if found else row["dedupe_key"])
 
@@ -1073,9 +1113,9 @@ async def write_facts(
     # nothing and takes nothing, so it is in neither list (MIQ-9k).
     doubtful = await _doubt_keys(db, doubtful, joins, msg)
     clear = [r for r in rows if not any(r is d for d in doubtful)]
-    numbered = [r for r in clear if r["ref"] is not None]
+    numbered = _one_spelling([r for r in clear if r["ref"] is not None])
     plain = [r for r in clear if r["ref"] is None]
-    # One lookup and one write for each, so two forms in this source meet (MIQ-9o).
+    # One lookup and one write for each (MIQ-9o).
     # ⚠️ Under the lock, or two writers with two forms both see no row.
     written = 0
     for row in numbered:
