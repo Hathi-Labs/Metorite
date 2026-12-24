@@ -1,5 +1,6 @@
 // INT-SHAPE rung 2 (task 6591): Keys folds into Browse and Connected. No
 // service goes missing, each state has one word, and the address opens a panel.
+import { keyPanelService as rowPanelService } from "./connections";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -188,5 +189,13 @@ describe("the key panel", () => {
     expect(groupLabel("crm")).toBe("CRM");
     expect(groupLabel("prospecting")).toBe("Prospecting");
     expect(STATUS_LABEL.configured).toBe("Key saved");
+  });
+});
+
+describe("the panel that a row of Connected opens", () => {
+  it("is the key panel for a stored key, and never for a WhatsApp number", () => {
+    expect(rowPanelService({ id: "key:apollo", kind: "api_key", provider: "apollo" })).toBe("apollo");
+    // Its side sheet holds "Connect again" (WA-C4b), so the row must open the sheet.
+    expect(rowPanelService({ id: "whatsapp:a-1", kind: "whatsapp", provider: "whatsapp" })).toBeNull();
   });
 });

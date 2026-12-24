@@ -87,7 +87,8 @@ def _one_instant(monkeypatch):
 SOURCES = {"tasks": "ok", "projects": "ok", "email": "ok", "reminders": "absent", "studio": "absent",
            "studio_timers": "absent", "crm_forms": "absent", "providers": "absent",
            "approvals": "absent", "calendar": "ok",
-           "integrations": "absent", "studio_connections": "absent", "mcp_health": "absent"}
+           "integrations": "absent", "studio_connections": "absent", "mcp_health": "absent",
+           "whatsapp_numbers": "absent"}
 
 
 def _member(email: str) -> UserContext:
@@ -267,7 +268,8 @@ class TestTheFeedOnARealDatabase:
         assert answer["needs"] == alone
         assert set(alone["sources"]) == {"tasks", "projects", "email", "studio", "reminders",
                                       "studio_timers", "crm_forms", "approvals", "providers",
-                                      "integrations", "studio_connections", "mcp_health"}
+                                      "integrations", "studio_connections", "mcp_health",
+                                      "whatsapp_numbers"}
 
 
 def _in_org(email: str, org: str) -> UserContext:

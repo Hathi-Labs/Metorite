@@ -9,6 +9,7 @@ import {
   VoiceProfile, VoiceProfilePreview, VoiceProfileBuildStatus,
   ContactCard, SenderStatus, RuleCopyResult,
   OlderMailPreview, RemoveOlderResult,
+  MailKind,
 } from "./types";
 import {
   isImportMonths,
@@ -1269,6 +1270,9 @@ export interface SendEmailParams {
   bodyText: string;
   bodyHtml?: string;
   replyToMessageId?: string;
+  /** What the mail is, for its signature (WS-17 SG-5c). Absent, the gateway
+   *  reads a mail with `replyToMessageId` as a reply, and any other as new. */
+  kind?: MailKind;
   attachments?: SendAttachment[];
   /** Workspace artifacts to attach (resolved to bytes server-side). */
   artifacts?: ArtifactAttachmentRef[];
@@ -1299,6 +1303,7 @@ export async function sendEmail(params: SendEmailParams): Promise<{ id: string }
   if (params.bcc) body.bcc = params.bcc;
   if (params.bodyHtml) body.body_html = params.bodyHtml;
   if (params.replyToMessageId) body.reply_to_message_id = params.replyToMessageId;
+  if (params.kind) body.kind = params.kind;
   if (params.attachments?.length) {
     body.attachments = params.attachments.map(toWireAttachment);
   }
@@ -1386,6 +1391,9 @@ export interface SaveDraftParams {
   bcc?: string[];
   subject?: string;
   body?: string;
+  /** What the draft is, for its signature (WS-17 SG-5c). Absent, the gateway
+   *  reads it from the reply target, and else from the row of the draft. */
+  kind?: MailKind;
   /** Files to attach to the draft (base64 uploads + workspace artifact refs).
    *  Pass only on the explicit pre-send save; the debounced auto-save omits them
    *  so the provider adds each attachment exactly once. */
@@ -1433,6 +1441,8 @@ export async function saveDraft(params: SaveDraftParams): Promise<DraftSaveResul
       // Only a Gmail save that keeps the HTML sends the key, so each other
       // save sends the body of main (D-G3a-f7-5).
       ...(params.keepHtml ? { keep_html: true } : {}),
+      // Each save that names no kind sends the body of before, too.
+      ...(params.kind ? { kind: params.kind } : {}),
     }),
   });
   // `mapEmail` drops a field that it does not know, so `html` is read here.
@@ -2775,7 +2785,10 @@ export interface ComposeAssistArgs {
   accountId: string;
   body?: string;
   instruction?: string;
-  mode?: "new" | "reply" | "forward";
+  mode?: MailKind;
+  /** The signature of the result (WS-17 SG-5c). It is not `mode`: a reply from
+   *  another mailbox is a reply to the drafter, and new mail to the server. */
+  kind?: MailKind;
   messageId?: string;
   to?: string[];
   /** A forward: the people who are copied. A reply and a new mail send none. */
@@ -2794,6 +2807,7 @@ export function composeAssistBody(args: ComposeAssistArgs): string {
     body: args.body ?? "",
     instruction: args.instruction ?? "",
     mode: args.mode ?? "new",
+    kind: args.kind,
     message_id: args.messageId,
     to: args.to,
     cc: args.cc,
