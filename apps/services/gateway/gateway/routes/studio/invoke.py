@@ -3767,6 +3767,21 @@ async def _plan_title(db: Any, member: str, package: _App, object_name: str,
     return title, key is not None and secret_key(key), False
 
 
+async def workflow_titles(db: Any, *, member: str, package_id: str, target: str,
+                          ids: list[str]) -> dict[str, str | None]:
+    """BRAIN-5b. The title of each record that a relation value of a write card
+    names, as *member* reads it. No answer for an object that is not there or
+    whose title key holds a secret word, so the card shows the id."""
+    from gateway.routes.workflows.park import secret_key
+
+    obj = await objects_store.get_object_by_name(db, target, package_id=package_id)
+    key = None if obj is None else title_key_of(obj.fields)
+    if obj is None or (key is not None and secret_key(key)):
+        return {}
+    return await objects_store.record_titles(
+        db, obj.id, ids, package_id=package_id, viewer=_row_viewer(member))
+
+
 async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: Any,
                               data: Any, record_id: Any) -> WorkflowWritePlan | None:
     """The plan of a write of a workflow node, read at the park, or None.

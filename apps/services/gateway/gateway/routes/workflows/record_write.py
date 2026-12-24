@@ -343,17 +343,13 @@ def _plain(value: Any) -> str:
 async def _titles(db: Any, member: str, package_id: str, field: Any, value: Any) -> str:
     """The records that a relation names: the title that *member* reads, and
     the id. A target outside the app, or a title that is hidden, gives the id."""
-    from acb_common.studio_access import Viewer
-    from gateway.studio import objects_store
+    from gateway.routes.studio import invoke
 
     ids = [str(v) for v in (value if isinstance(value, list) else [value])]
     names: dict[str, str | None] = {}
-    target = None
     if re.fullmatch(r"[a-z][a-z0-9_]*", str(field.to or "")):
-        target = await objects_store.get_object_by_name(db, str(field.to), package_id=package_id)
-    if target is not None:
-        names = await objects_store.record_titles(
-            db, target.id, ids, package_id=package_id, viewer=Viewer(member))
+        names = await invoke.workflow_titles(
+            db, member=member, package_id=package_id, target=str(field.to), ids=ids)
     return ", ".join(i if names.get(i) in (None, i) else f"{names[i]} ({i})" for i in ids)
 
 

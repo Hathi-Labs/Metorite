@@ -168,6 +168,7 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("routes/studio/invoke.py", "_run_as_session"): ["none"],
     ("routes/studio/invoke.py", "_run_logic"): ["SURFACE_LOGIC"],
     ("routes/studio/invoke.py", "_run_read"): ["out.surface"],
+    ("routes/studio/invoke.py", "workflow_titles"): ["none"],
     ("routes/studio/packages.py", "get_package"): ["none"],
     ("routes/studio/views.py", "_readable"): ["none"],
     ("studio/graph_records.py", "open_records"): ["none"],

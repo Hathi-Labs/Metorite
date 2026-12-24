@@ -1619,11 +1619,12 @@ def test_a_card_names_related_records_and_shows_each_line(monkeypatch) -> None:
         seen.append(name)
         return line if name == "line" else SimpleNamespace(id=name, fields=())
 
-    async def _names(_db: Any, _oid: str, ids: list[str], **_k: Any) -> dict:
+    async def _names(_db: Any, *, target: str, ids: list[str], **_k: Any) -> dict:
+        seen.append(target)
         return dict.fromkeys(ids, "Acme")
 
     monkeypatch.setattr(objects_store, "get_object_by_name", _object)
-    monkeypatch.setattr(objects_store, "record_titles", _names)
+    monkeypatch.setattr(invoke, "workflow_titles", _names)
 
     def show(data: dict) -> list[str]:
         return asyncio.run(record_write._value_lines(None, "o@a.test", PKG, order, data))
@@ -1636,7 +1637,7 @@ def test_a_card_names_related_records_and_shows_each_line(monkeypatch) -> None:
         "- Lines, line 1:", "  - Part: Nut",
         "- Lines, line 2, the line x9:", "  - Part: (empty)",
         "- Tags: a, b", "- Sent: No", "- Reason: One\n  Two"]
-    assert "crm.company" not in seen
+    assert seen == ["vendor", "line"]
     with pytest.raises(park.ParkRefused) as refused:
         show({"lines": [{"data": {"pay": 5}}]})
     assert refused.value.reason == record_write.CANNOT_SHOW
@@ -1963,6 +1964,19 @@ class TestTheWriteOfARecordChangeOnARealDatabase:
             f"Record: Plant 4 ({rec})\nValues (1):\n- site: Plant 9")
         _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
         assert _scan(c) == 1 and _site(c, rec) == "Plant 9", _error_of(c, run_id)
+
+    def test_the_title_of_a_related_record_is_the_one_that_the_owner_reads(self, c):
+        from gateway.db import tenant_session
+
+        rec = _seed_record(c, c.org_a, OWNER_A, c.pkg_a, c.obj_a, "Plant 4")
+
+        async def read(org: str, member: str) -> dict:
+            async with tenant_session(org) as db:
+                return await invoke.workflow_titles(
+                    db, member=member, package_id=c.pkg_a, target="visit", ids=[rec])
+
+        assert _on_app_role(c, lambda: read(c.org_a, OWNER_A)) == {rec: "Plant 4"}
+        assert (_on_app_role(c, lambda: read(c.org_b, OWNER_B)) or {}).get(rec) is None
 
     def test_no_disable_and_no_publish_comes_between_the_checks_and_the_write(
         self, c, monkeypatch,
