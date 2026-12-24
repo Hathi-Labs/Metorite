@@ -19503,10 +19503,11 @@ job stops the growth, and the size falls only after a rewrite.
 - **The owned fetch of a file** (`transport/attachments.py:170-285`) is the pattern to copy. It
   proves ownership first, then reads tenant Redis, then calls the provider, then writes the cache
   for 1 hour (`ATTACHMENT_CACHE_TTL_SECS`, `core.py:86`).
-- **Search reads text only.** It reads the stored column `em.fts`, which holds `subject`,
-  `body_text` and the sender (migration 314). No index serves that read for the app role. Migration
-  667 dropped `idx_email_messages_fts_body` and `idx_email_messages_fts`
-  (`docs/rls_and_indexes.md`, "Drop an index that no read can use"). Nothing reads `body_html`.
+- **Search reads text only.** It matches the stored column `em.fts`, which holds `subject`,
+  `body_text` and the sender (migration 314). No search match reads `body_html`. Migration 667
+  dropped `idx_email_messages_fts_body` and `idx_email_messages_fts` (`docs/rls_and_indexes.md`,
+  "Drop an index that no read can use"). Behind `MAIL_SEARCH_INDEX_ORGS`, the word search uses
+  the function `email_search_ids` and its own index (migration 671).
 - **The meter** counts `body_html` in the stored bytes of a mailbox (`storage.py:98`).
 
 **The reply and the forward.**

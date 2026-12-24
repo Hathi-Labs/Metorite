@@ -168,8 +168,8 @@ def test_the_frozen_pairs_are_still_in_the_ladder() -> None:
     assert found >= _FROZEN, sorted(_FROZEN - found)
 
 
-#: The sha256 of each frozen file, with LF line ends, as the runner reads it on
-#: the box. NEVER change a value here: change the schema in a new migration.
+#: The sha256 of the bytes of each frozen file, as the runner reads them
+#: (``.gitattributes`` keeps them LF). NEVER change a value here: change the schema in a new migration.
 _FROZEN_SHA256 = {
     "17_email_accounts.sql":
         "a7bbaf2393f7e74a980193efc91c9c23e1b6c889dacf3d135f32cd8e89e77751",
@@ -184,7 +184,7 @@ def test_the_frozen_files_are_not_edited() -> None:
     CONCURRENTLY, and the drop file does not run a second time."""
     assert set(_FROZEN_SHA256) == {name for name, _ in _FROZEN}
     for name, want in _FROZEN_SHA256.items():
-        data = (_LADDER / name).read_bytes().replace(b"\r\n", b"\n")
+        data = (_LADDER / name).read_bytes()
         assert hashlib.sha256(data).hexdigest() == want, (
             f"{name} changed. The deploy would apply it again and build the GIN "
             "index of FS-4 again. Put your change in a new migration."
