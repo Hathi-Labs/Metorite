@@ -363,6 +363,61 @@ def point_the_worker_at_its_own_databases(environ=os.environ, create=create_work
 
 point_the_worker_at_its_own_databases()
 
+# ── Task 1856: one Redis store for each pytest-xdist worker ─────────────────
+#
+# CI starts one Redis 7 and sets R8_REDIS_URL. The suites below read their own
+# variable and run FLUSHDB, so two workers on one store would delete each
+# other's keys. A Redis server has 16 numbered stores. A serial run takes the
+# store of R8_REDIS_URL, and worker gwN takes the store N + 1 places after it.
+# LINK_R8_REDIS_URL is not here: its suites run on store 0 and never clear it.
+#
+# R8_REDIS_URL wins over a value that is already set, because a worker inherits
+# the environment of its controller. With no R8_REDIS_URL nothing changes, so a
+# builder can still export one variable by hand.
+# Fence: tests/unit/test_xdist_worker_redis.py.
+R8_REDIS_VARS = (
+    "AGENT_WRITES_REDIS_URL",
+    "DOOR_R8_REDIS_URL",
+    "GITHUB_R8_REDIS_URL",
+    "HELD_R8_REDIS_URL",
+    "SEND_ONCE_REDIS_URL",
+    "TENANT_KEYS_REDIS_URL",
+)
+#: The last store of a Redis server with the default settings.
+_LAST_REDIS_STORE = 15
+
+
+def point_the_redis_suites_at_their_own_store(environ=os.environ) -> str:
+    """Set each variable of R8_REDIS_VARS from R8_REDIS_URL. Return the URL.
+
+    Store 0 is refused, because the link suites use it. A worker past the last
+    store is refused too: it would share a store that another worker clears.
+    """
+    base = environ.get("R8_REDIS_URL", "").strip()
+    if not base:
+        return ""
+    server, _, store = base.rpartition("/")
+    if not re.fullmatch(r"rediss?://[^/]+", server) or not re.fullmatch(r"[1-9]\d?", store):
+        raise RuntimeError("R8_REDIS_URL must end with a store number from 1, like redis://host:6379/1")
+    worker = environ.get("PYTEST_XDIST_WORKER", "").strip()
+    number = int(store)
+    if worker:
+        if not _XDIST_WORKER_ID.match(worker):
+            raise RuntimeError(f"PYTEST_XDIST_WORKER is {worker!r}, not a pytest-xdist id like 'gw0'")
+        number += int(worker[2:]) + 1
+    if number > _LAST_REDIS_STORE:
+        raise RuntimeError(
+            f"{worker or 'this run'} needs Redis store {number}, and the last one is "
+            f"{_LAST_REDIS_STORE}. Use fewer pytest-xdist workers."
+        )
+    url = f"{server}/{number}"
+    for var in R8_REDIS_VARS:
+        environ[var] = url
+    return url
+
+
+point_the_redis_suites_at_their_own_store()
+
 # Snapshot DATABASE_URL before any test module imports. `import litellm`
 # (reached through acb_llm by several test modules) calls load_dotenv() at
 # import time, which copies a dev machine's .env DATABASE_URL into os.environ

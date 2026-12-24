@@ -748,14 +748,15 @@ _CREDENTIAL_CASCADES: dict[str, tuple[str, ...]] = {
     # WS-17 SG-2 adds `email_signature_settings`, the signature mode of the
     # mailbox. WS-MIQ MIQ-2 adds `email_attachment_texts`, the stored text of
     # each file. MIQ-9a adds `email_thread_counterparts`, the customer of
-    # each thread.
+    # each thread. Task 6214 adds `email_embedding_bits`, the copy of each mail
+    # vector for the search. It hangs off `email_embeddings`.
     "email_accounts": (
         "crm_auto_lead_cursors",
         "email_actions", "email_ai_drafts", "email_assistant_settings",
         "email_attachment_texts", "email_attachments", "email_cold_senders",
         "email_contacts",
-        "email_embeddings", "email_executed_rules", "email_folders",
-        "email_insights", "email_knowledge", "email_learned_patterns",
+        "email_embedding_bits", "email_embeddings", "email_executed_rules",
+        "email_folders", "email_insights", "email_knowledge", "email_learned_patterns",
         "email_mailbox_grants", "email_mailbox_member_prefs", "email_messages",
         "email_newsletters", "email_rule_guidance", "email_rule_patterns",
         "email_rules", "email_scheduled_sends", "email_send_log", "email_senders",
