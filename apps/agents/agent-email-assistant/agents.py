@@ -3526,8 +3526,8 @@ def _insight_unread(data: dict[str, Any]) -> list[str]:
     if gave_up:
         lines.append(
             f"Mail of this period that Insights could not read: {gave_up:,}. It can "
-            "include mail that is in the trash now. Its facts can be missing, so a total can "
-            "be too low. Say so.")
+            "include mail that is in the trash now. Its facts can be missing or can count "
+            "twice, so a total can be wrong. Say so.")
     if off:
         lines.append(
             f"Mailboxes here with Insights off: {off}. Insights does not read their mail, "
