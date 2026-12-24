@@ -11,20 +11,28 @@ not undo the answer. The rows of that request are lost. A route can give the one
 that must not be lost, and it then runs once more on a new connection. When that fails
 too, the answer holds ``recorded: False`` and the log says so.
 
-⚠️ Only a lost database counts (``db_busy``). Each other fault after the send keeps
-its 500, and the clients read that as "check Sent first". A database that is busy
+⚠️ Each DATABASE fault after the send counts, not only the texts of ``db_busy``. A lost
+connection can come up as a ``PendingRollbackError`` with no cause, because
+``member_actions.record_act`` swallows the first error. Each other fault after the send
+keeps its 500, and the clients read that as "check Sent first". A database that is busy
 BEFORE the send keeps its 503, because nothing went out.
 """
 from __future__ import annotations
 
+import asyncio
 import functools
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from typing import Any
 
 from acb_common import db_busy, get_logger
+from sqlalchemy.exc import SQLAlchemyError
 
 _log = get_logger("gateway.sent_anyway")
+
+#: The limit of the second write. The dead session can still hold the row lock, and a
+#: person waits for the answer of a message that is gone already.
+WRITE_AGAIN_SECS = 5.0
 
 Write = Callable[[], Awaitable[None]]
 
@@ -53,16 +61,18 @@ def keeps_the_send[F: Callable[..., Awaitable[Any]]](route: F) -> F:
         try:
             return await route(*args, **kwargs)
         except Exception as exc:
-            if not box or not db_busy.is_db_unavailable(exc):
+            lost = db_busy.is_db_unavailable(exc)
+            if not box or not (lost or isinstance(exc, SQLAlchemyError)):
                 raise
-            db_busy.mark()
+            if lost:
+                db_busy.mark()
             # The class only: a driver error can hold the values of the row.
             answer, write_again = box[-1]
             _log.error("send.lost_after_send", route=route.__name__, error=type(exc).__name__)
             if write_again is None:
                 return answer
             try:
-                await write_again()
+                await asyncio.wait_for(write_again(), WRITE_AGAIN_SECS)
             except Exception as again:
                 _log.error("send.not_recorded", route=route.__name__,
                            error=type(again).__name__)

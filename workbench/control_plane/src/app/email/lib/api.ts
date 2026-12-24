@@ -1450,6 +1450,17 @@ export async function saveDraft(params: SaveDraftParams): Promise<DraftSaveResul
   return html ? { ...mapEmail(raw), html } : mapEmail(raw);
 }
 
+/** The answer of a draft send. `recorded` is false when the mail went and its
+ *  row could not leave Drafts (task 6754). */
+export interface DraftSent {
+  sent: boolean;
+  recorded?: boolean;
+}
+
+/** The words for a draft that went out and that Drafts still shows. */
+export const SENT_DRAFT_STAYS =
+  "Your email was sent, but it still shows in Drafts. Do not send it again.";
+
 /**
  * Send an existing draft natively (Drafts → Sent, no duplicate).
  *
@@ -1461,8 +1472,8 @@ export async function sendDraft(
   accountId: string,
   draftId: string,
   allowTextOnly?: boolean,
-): Promise<{ sent: boolean }> {
-  const out = await gatewayFetch<{ sent: boolean }>("/email/drafts/send", {
+): Promise<DraftSent> {
+  const out = await gatewayFetch<DraftSent>("/email/drafts/send", {
     method: "POST",
     body: JSON.stringify({
       account_id: accountId,
@@ -1470,6 +1481,11 @@ export async function sendDraft(
       ...(allowTextOnly === undefined ? {} : { allow_text_only: allowTextOnly }),
     }),
   });
+  if (out?.recorded === false) {
+    // Each composer sends through here and then closes, so the banner says it.
+    const { useEmailStore } = await import("./emailStore");
+    useEmailStore.setState({ error: SENT_DRAFT_STAYS });
+  }
   // A chat reply card that wrote this draft must stop its Send now, or the
   // reply goes out twice (owner report, 2026-11-03).
   announceDraftLeft(draftId);

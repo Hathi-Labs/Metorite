@@ -5067,6 +5067,22 @@ async def send_draft_endpoint(
             # Task 6754: from here the mail has gone. The delete of the row can
             # run again, because a draft that stays invites a second send.
             took({"sent": True}, functools.partial(_drop_sent_draft, req))
+            # Reply complete: learn from the sent body and move the thread out of
+            # "Reply" → Awaiting Reply (same hooks as the full /send path).
+            if drow.thread_id:
+                from gateway.routes.email.automation.replyzero import (  # noqa: PLC0415
+                    _mark_thread_replied,
+                )
+                # Trash the AI draft left in the thread (EM-G11c2, G7). FIRST:
+                # `_learn_from_sent` deletes the `email_ai_drafts` row.
+                background.add_task(
+                    _cleanup_thread_drafts, req.account_id, drow.thread_id)
+                background.add_task(
+                    _learn_from_sent, req.account_id, drow.thread_id,
+                    drow.body_text or "")
+                background.add_task(
+                    _mark_thread_replied, req.account_id, drow.thread_id,
+                    drow.body_text or "", drow.subject or "")
             # The draft has left the mailbox — remove the local row.
             await db.execute(text(DROP_DRAFT_SQL), {"id": req.draft_id})
         # WS-PZ MM-1: the member's own send of a draft, after the provider took
@@ -5083,22 +5099,6 @@ async def send_draft_endpoint(
                       "new_thread": not drow.thread_id},
             targets=member_actions.sent_to(
                 to, getattr(provider, "last_refused", None) or ()))
-        # Reply complete: learn from the sent body and move the thread out of
-        # "Reply" → Awaiting Reply (same hooks as the full /send path).
-        if drow.thread_id:
-            from gateway.routes.email.automation.replyzero import (  # noqa: PLC0415
-                _mark_thread_replied,
-            )
-            # Trash the AI draft left in the thread (EM-G11c2, G7). FIRST:
-            # `_learn_from_sent` deletes the `email_ai_drafts` row.
-            background.add_task(
-                _cleanup_thread_drafts, req.account_id, drow.thread_id)
-            background.add_task(
-                _learn_from_sent, req.account_id, drow.thread_id,
-                drow.body_text or "")
-            background.add_task(
-                _mark_thread_replied, req.account_id, drow.thread_id,
-                drow.body_text or "", drow.subject or "")
         return {"sent": True}
 
 

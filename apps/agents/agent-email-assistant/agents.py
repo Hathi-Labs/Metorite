@@ -681,6 +681,13 @@ _SEND_UNCONFIRMED = (
     "before you send it again, and do not send it again on your own.")
 
 
+#: Task 6754: the mail went, and the database lost the change of the Drafts folder.
+_SENT_DRAFT_LEFT = (
+    "Draft sent. It still shows in Drafts, because the database did not answer. "
+    "Tell the member that it went out. Do not send it again."
+)
+
+
 async def _post_mail(path: str, body: dict[str, Any]) -> Any:
     """A POST that sends a mail. It ends in 60 s, and the gateway can still
     send after that. So with no answer, or with a 5xx that says nothing, the
@@ -10751,7 +10758,7 @@ async def send_draft(account_id: str, draft_id: str) -> str:
     # HRD-10d-2: with the flag on, ``expect`` holds the files that the card listed.
     expect, files_version = _card_expect(lists, seal, draft)
     try:
-        await _post_mail(
+        answer = await _post_mail(
             "/email/drafts/send",
             {"account_id": account_id, "draft_id": draft_id, "expect": expect},
         )
@@ -10762,6 +10769,8 @@ async def send_draft(account_id: str, draft_id: str) -> str:
     # Task 3594: the draft went. The route answers no provider id, so the
     # record names the draft's own id.
     await _note_sent(f"draft:{draft_id}", [a for v in lists.values() for a in v])
+    if isinstance(answer, dict) and answer.get("recorded") is False:
+        return _SENT_DRAFT_LEFT  # task 6754
     return "Draft sent."
 
 
