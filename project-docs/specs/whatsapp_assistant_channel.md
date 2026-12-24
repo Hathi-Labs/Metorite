@@ -12,13 +12,13 @@
 
 **CH-TEAM-3c-1 is built on branch `ch-team-3c1` (2026-12-23, task 6436)**: the switch "Leave my line out of team standups" on My Profile, and the same key from the chat. It has no migration and no new flag. It is dark behind the three lists of `channel_post.org_allowed`. Task 6495 parks **CH-TEAM-3c-2**, the template.
 
-**FO-71b part 1 is built (2026-12-24, task 6168)**: a tag of Mira in a linked WhatsApp group comes in as data, with migration 824. It is dark behind `TEAM_CHATS_REPLY_ORGS`, and nothing answers a tag yet. Parts 2 to 6 are specified in §19.3.
+**FO-71b part 1 is built (2026-12-24, task 6168)**: a tag of Mira in a linked WhatsApp group comes in as data, with migration 834. It is dark behind `TEAM_CHATS_REPLY_ORGS`, and nothing answers a tag yet. Parts 2 to 6 are specified in §19.3.
 
-**FO-71b part 2 is built (2026-12-24, task 5110, FO-77)**: the people of a linked WhatsApp group, the match of an admin and the guest of one group, with migration 828. It has no screen, and it is dark behind the same flag.
+**FO-71b part 2 is built (2026-12-24, task 5110, FO-77)**: the people of a linked WhatsApp group, the match of an admin and the guest of one group, with migration 835. It has no screen, and it is dark behind the same flag.
 
-**FO-71b part 3 is built (2026-12-24, task 6751)**: the one answer to a tag, from the send check to the link service, with migration 830. Nothing calls it before Part 4, and it is dark behind the same flag.
+**FO-71b part 3 is built (2026-12-24, task 6751)**: the one answer to a tag, from the send check to the link service, with migration 836. Nothing calls it before Part 4, and it is dark behind the same flag.
 
-**FO-71b part 4 is built (2026-12-24, tasks 6752 and 6769)**: the run of a tag, and the rule for a verified phone that moved, with migration 832. It is dark behind the same flag. **The flag stays off until the owner turns it on for the first group.**
+**FO-71b part 4 is built (2026-12-24, tasks 6752 and 6769)**: the run of a tag, and the rule for a verified phone that moved, with migration 837. It is dark behind the same flag. **The flag stays off until the owner turns it on for the first group.**
 
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
@@ -3331,7 +3331,7 @@ The rules of every part:
 1. The service adds the boolean `mentions_me` to a new message when `MentionedJID` holds the JID or the LID of its own device. It sends the field only when it is true. It never sends the list, and it never reads the text for a tag. "@all" is not a tag.
 2. The field is optional in `contract/v2`. So a gateway takes the messages of an older service. Both deploy paths restart the gateway before the service. A gateway that is rolled back alone refuses the field with a 422. The service then sends the message again with no tag, so a rollback never holds the line of a device (`TestAnOlderGatewayGetsTheMessageWithNoTag`).
 3. The gateway decides if a message is a reply to Mira. The message that it answers is a stored row of the same group with `from_bot`. A message that a person typed on the company phone is not from Mira. Part 1 proves this with a seeded row, because no part writes such a row before Part 3.
-4. `team_channel_tags` (migration 824) holds one row for each tagged message, and how the tag came: `mention` or `reply`. The table is tenant-scoped with FORCE RLS. `team_channels/tags.py` is its one writer. The row goes when the sender or an admin deletes the message.
+4. `team_channel_tags` (migration 834) holds one row for each tagged message, and how the tag came: `mention` or `reply`. The table is tenant-scoped with FORCE RLS. `team_channels/tags.py` is its one writer. The row goes when the sender or an admin deletes the message.
 5. Only the sender of the stored row makes a tag. A second message with the id of an older one makes none. A repeat adds no second row. An edit and a delete make no tag.
 6. Off the flag no tag is stored, so a later flip answers no old message.
 7. A fault of the tag never loses the message and never holds the line of the device.

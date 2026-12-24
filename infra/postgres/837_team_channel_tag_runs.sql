@@ -1,4 +1,4 @@
--- 832_team_channel_tag_runs.sql — who took the tag of Mira, and when the run ended
+-- 837_team_channel_tag_runs.sql — who took the tag of Mira, and when the run ended
 -- (FO-71b part 4, task 6752).
 --
 -- Spec: project-docs/specs/whatsapp_assistant_channel.md §19.3, FO-71b.

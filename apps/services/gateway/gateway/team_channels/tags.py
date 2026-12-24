@@ -1,7 +1,7 @@
 """The tags of Mira in a linked WhatsApp group (FO-71b part 1, task 6168).
 
 Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3, FO-71b.
-Migration 824 (``team_channel_tags``). :func:`record` is the ONE writer.
+Migration 834 (``team_channel_tags``). :func:`record` is the ONE writer.
 
 A tag is data, and never a guess from the text. It is one of two things:
 
@@ -42,7 +42,7 @@ from gateway.team_channels.store import _BOUND_ORG, _channel_uuid, _failure, cle
 
 _log = get_logger("gateway.team_channels.tags")
 
-#: How a tag came, as the CHECK of migration 824 names it.
+#: How a tag came, as the CHECK of migration 834 names it.
 HOW: tuple[str, ...] = ("mention", "reply")
 _MAX = 255
 

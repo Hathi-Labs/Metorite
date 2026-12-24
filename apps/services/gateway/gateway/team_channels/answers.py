@@ -1,7 +1,7 @@
 """The answers of Mira in a linked WhatsApp group (FO-71b part 3, task 6751).
 
 Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3, FO-71b part 3.
-Migration 830 (``team_channel_answers``). This module is its ONE writer.
+Migration 836 (``team_channel_answers``). This module is its ONE writer.
 
 One answer takes three steps, each one in a transaction of its own
 (``routes/team_chats/answer.py``): :func:`claim` writes the row, the adapter
@@ -53,7 +53,7 @@ STUCK_S = 120
 PEOPLE_FRESH_S = 60
 #: How long the org keeps a row. No cap reads an older one.
 KEEP_DAYS = 30
-#: The form of an id that this module makes. The CHECK of migration 830 is the same.
+#: The form of an id that this module makes. The CHECK of migration 836 is the same.
 _ANSWER_KEY = re.compile(r"3EB0[0-9A-F]{18}")
 #: The states that a claim can end in.
 ENDS: tuple[str, ...] = ("sent", "unsure", "refused")
