@@ -1639,7 +1639,7 @@ AGENT-SAFE. STANDARD tier, with an Opus diff review.
 
 **The SAFETY floor (built 2026-12-24, task 1988).** Each of the 87 finished
 pr-check runs of 2026-12-24 started 8 shards. The cause is a floor and not the
-diff: the files of `python.safety` run on each pull request, and they alone
+diff. The files of `python.safety` run on each pull request, and they alone
 held 1,986 s of `.test_durations`. That is 7 shards of 300 s before one test of
 the diff. The list keeps each file, and each check stays as strict. The same
 checks got faster:
