@@ -61,7 +61,8 @@ import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeError
 import { cleanMe, type ScreenMe } from "@/lib/studio/screenMe";
 import { DEV_REASON_SOURCE, memberWordsByCode } from "@/lib/studio/screenMemberWords";
 import { ASSET_NAME, type AssetBytes, isClickAction, type PageChanges, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
-import { type Rights, type WriteVerb, isBlind, maySet, mayWrite, readOnlyWords, wordsFor } from "@/lib/studio/memberCan";
+import { type HiddenMemory, hiddenStop, newHiddenMemory, noteHidden } from "@/lib/studio/hiddenMemory";
+import { type Rights, type WriteVerb, maySet, mayWrite, readOnlyWords, wordsFor } from "@/lib/studio/memberCan";
 import { BEAT_CHECK_MS, BEAT_EVERY_MS, createFrameWatch, type FrameWatch } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
 import { writeBody } from "@/lib/studio/outsideKit/writeBody";
@@ -1354,6 +1355,8 @@ export interface ScreenDispatcherOptions {
    * viewer, and the count of changes holds no card. No `can` (the owner, or the flag off) changes nothing.
    */
   rights?: () => Rights | undefined;
+  /** SHARE-1f-2. What the document of this frame could not show. It outlives a dispatcher (`CustomScreen`). Default: a new one. */
+  hidden?: HiddenMemory;
   /** STU-L1e D3. The gate of one write for each activation. Default: {@link pageClickGate}. */
   clickGate?: ClickGate;
   /**
@@ -1448,33 +1451,40 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   gate?.stamp();
   let clicks = 0;
   // SHARE-1f-2. The rights of a member who does not own the app, or null for each other member.
-  // The keys that were closed and hidden at any time in this frame. The screen read its records then, with no value of them.
-  const wasShut = new Set<string>();
+  // What the document of the frame could not show since it loaded (`hiddenMemory.ts`). The page owns it.
+  const memory = opts.hidden ?? newHiddenMemory();
   const viewer = (): Rights | null => {
     const who = opts.rights?.();
     if (!who?.can) return null;
-    for (const [object, one] of Object.entries(who.can)) for (const key of one.closed) if (isBlind(who, object, key)) wasShut.add(`${object}.${key}`);
+    noteHidden(memory, who);
     return who;
   };
   viewer();
   /**
    * The refusal of a write of `data`, or null. It is about lost values and plain words, and the door decides the rest.
    * An update stops only at a key whose stored value the screen could not show, because the door takes an unchanged
-   * value of each other closed key. A create has nothing to lose, and the door drops a blank value there.
+   * value of each other closed key. A create has nothing to lose, so only a closed key with a value stops there. The door
+   * drops `null` there, and "" of an optional field with no level. An undefined value never leaves the page.
    */
   const shutKey = (who: Rights, object: string, verb: string, data: unknown): BridgeCallError | null => {
     for (const [key, value] of data && typeof data === "object" && !Array.isArray(data) ? Object.entries(data) : []) {
-      const shut = !maySet(who, object, key);
-      const blank = value == null || (typeof value === "string" && !value.trim()) || (Array.isArray(value) && value.length === 0);
-      if (verb === "create" ? shut && !blank : isBlind(who, object, key)) return new BridgeCallError("door_refused", closedKeyReason(key));
-      if (verb !== "create" && !shut && wasShut.has(`${object}.${key}`)) return new BridgeCallError("door_refused", oldScreenReason(key));
+      if (value === undefined) continue;
+      const blank = value === null || (typeof value === "string" && !value.trim());
+      const stop = verb !== "create" ? hiddenStop(memory, who, object, key) : !blank && !maySet(who, object, key) ? "closed" : null;
+      if (stop) return new BridgeCallError("door_refused", stop === "old" ? oldScreenReason(key) : closedKeyReason(key));
       const child = who.childOf?.[`${object}.${key}`];
       for (const line of child && Array.isArray(value) ? value as ({ id?: unknown; data?: unknown } | null)[] : []) {
-        const no = shutKey(who, child!, line && "id" in Object(line) ? "update" : "create", line?.data);
+        const no = shutKey(who, child!, line?.id !== undefined ? "update" : "create", line?.data);
         if (no) return no;
       }
     }
     return null;
+  };
+  /** The body of a create with no empty list of a closed key: the door refuses that list, and it holds no value. */
+  const noEmptyLists = (who: Rights, object: string, body: Record<string, unknown>, sent: Record<string, unknown>): Record<string, unknown> => {
+    const data = sent.data && typeof sent.data === "object" ? sent.data as Record<string, unknown> : {};
+    const kept = Object.entries(data).filter(([key, v]) => !(Array.isArray(v) && v.length === 0 && !maySet(who, object, key)));
+    return kept.length === Object.keys(data).length ? body : { ...sent, data: Object.fromEntries(kept) };
   };
   // The last click write of this member: its answer, and when it ended (infinite while it runs).
   let last: { saved: Promise<boolean>; endedAt: number } | null = null;
@@ -1656,7 +1666,8 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       }, gone);
     },
     "door.run": async (args, gone) => {
-      const { action, args: body } = runArgs(args);
+      const { action, args: given } = runArgs(args);
+      let body = given;
       const unknown = opts.door.vet?.(action);
       if (unknown) throw new BridgeCallError("door_refused", unknown);
       const ask = opts.ask;
@@ -1671,6 +1682,10 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
           sent = writeBody(action, body);
         } catch {
           throw new BridgeCallError("door_refused", BYTES_REASON);
+        }
+        if (write[2] === "create") {
+          body = noEmptyLists(who, write[1], body, sent);
+          if (body !== given) sent = body;
         }
         const no = shutKey(who, write[1], write[2], sent.data);
         if (no) throw no;

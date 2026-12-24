@@ -24,7 +24,11 @@ Gate: AGENT-SAFE. After SHARE-1a. The UI gate of D145 comes with SHARE-1g
 
 A field that was closed or hidden when a form opened stays so until the form opens again. An edit form of a member sends only the keys that the member touched. A new record goes out as the one of the owner, less the closed keys.
 
-A code screen refuses an update that names a key which was closed and hidden at any time in its frame. It reads a bare row and the lines of a save too. The door decides each other key. A create has no stored value to lose, so only a closed key with a value stops there.
+The page of a code screen notes each key that was hidden since the document of the frame loaded (`hiddenMemory.ts`). A role that only reads counts too. An update that names a closed and hidden key stops, and so does one that names a noted key after the role grew. It reads a bare row and the lines of a save too. The door decides each other key.
+
+The refusal stays until the page loads again, also when the screen read the record again. This is the accepted safe side. A create has no stored value to lose, so only a closed key with a value stops there.
+
+⚠️ A limit: a role that shrinks and grows between two package reads is not noted.
 
 A code screen of such a member opens no approval card, because the server refuses each one. So the answer of `changesLeft` counts no card. A save whose click ended says "Press Save again". A second save of one press says that the first one was saved. A delete from a code screen says to use the page of the record, or to ask the owner. A write that the frame refuses names the field.
 

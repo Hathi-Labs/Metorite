@@ -374,6 +374,8 @@ describe("a code screen of a member with no app of their own", () => {
     expect(one.ask).not.toHaveBeenCalled();
     expect(await why(one.d(save({ title: "a", cost: 1200 })))).toBe("ran");
     expect(one.ask.mock.calls[0][1]).toEqual({ id: "r1", data: { title: "a", cost: 1200 } });
+    // An undefined value never leaves the page, so it stops nothing.
+    expect(await why(frame(BLIND, true).d(save({ title: "a", salary: undefined })))).toBe("ran");
     // A gateway with no `unread` list: each closed key counts as hidden.
     const old: Rights = { owner: false, can: parseCan({ job: { verbs: ["update"], closed: ["cost"] } }) };
     expect(await why(frame(old, true).d(save({ cost: 1200 })))).toBe(closedKeyReason("cost"));
@@ -383,7 +385,13 @@ describe("a code screen of a member with no app of their own", () => {
     for (const p of [OWNER, OFF]) expect(await why(frame(p, false).d(save({ salary: 1 })))).toBe("ran");
   });
   it("a create takes a blank closed value, and refuses one with a value", async () => {
-    for (const blank of [null, "", "  ", []]) expect(await why(frame(BLIND, true).d(save({ title: "a", salary: blank, cost: blank }, "create")))).toBe("ran");
+    for (const blank of [null, "", "  "]) expect(await why(frame(BLIND, true).d(save({ title: "a", salary: blank, cost: blank }, "create")))).toBe("ran");
+    // An empty list of a closed key leaves the body, also in a bare row, and each other key stays.
+    for (const args of [{ data: { title: "a", cost: [], tags: [] } }, { title: "a", cost: [], tags: [] }]) {
+      const one = frame(BLIND, true);
+      expect(await why(one.d({ method: "door.run", args: ["object:job.create", args] }))).toBe("ran");
+      expect(one.ask.mock.calls[0][1]).toEqual({ data: { title: "a", tags: [] } });
+    }
     for (const key of ["salary", "cost"]) expect(await why(frame(BLIND, true).d(save({ title: "a", [key]: 5 }, "create")))).toBe(closedKeyReason(key));
     expect(await why(frame(BLIND, true).d({ method: "door.run", args: ["object:job.create", { title: "a", cost: 5 }] }))).toBe(closedKeyReason("cost"));
   });
@@ -406,6 +414,7 @@ describe("a code screen of a member with no app of their own", () => {
     // A bare row, which the door wraps later. And the line of a save.
     expect(await send([update, { id: "r1", note: "a", cost: null }])).toBe(oldScreenReason("cost"));
     expect(await send([update, { id: "r1", data: { lines: [{ data: { price: 1 } }, { id: "l1", data: { price: null } }] } }])).toBe(oldScreenReason("price"));
+    expect(await send([update, { id: "r1", data: { note: "a", cost: undefined, lines: [{ id: undefined, data: { price: 2 } }] } }])).toBe("ran");
     // A new line and a new record have nothing to lose. `title` was closed and the member read it, so the screen shows it.
     expect(await send([update, { id: "r1", data: { title: "a", lines: [{ data: { price: 1 } }] } }])).toBe("ran");
     expect(await send(["object:job.create", { note: "a", cost: null }])).toBe("ran");
@@ -549,7 +558,7 @@ describe("no block reads the owner for a write", () => {
   ];
   /** The lines of `src` that test or use the owner. A comment, a sentence and the text between two tags are no code. */
   function ownerLines(src: string): string[] {
-    let code = src;
+    let code = src.replace(/'(owner|viewer)'/g, '"$1"');
     for (const re of TRANSPORT) code = code.replace(re, "");
     code = code.replace(PARTS, (m) => (m === '"owner"' || m === '"viewer"' ? m : m[0] === '"' ? '""' : m.replace(/[^\n]/g, "")));
     const raw = src.split("\n");
@@ -578,7 +587,7 @@ describe("no block reads the owner for a write", () => {
   it("the scan sees each form", () => {
     for (const line of ["if (!ctx.owner) return;", "const canWrite = updateDeclared && owner;", "if (owner) save();", "x = { editable: owner };",
       "editable={isOwner}", 'const may = access === "owner";', "edit={controls.owner}", "{controls.owner ? <Edit /> : null}", "f(a && owner, can)",
-      'if (d.access !== "viewer") save();', 'const may = "viewer" === access;', "const may = n > 0 && owner && n < 9;", 'pick("image/*") || owner; /* all */',
+      'if (d.access !== "viewer") save();', "if (d.access === 'viewer') return;", "const may = access === 'owner';", 'const may = "viewer" === access;', "const may = n > 0 && owner && n < 9;", 'pick("image/*") || owner; /* all */',
       'const url = "https://x"; if (owner) save();']) {
       expect(ownerLines(line), line).toEqual([line]);
     }
