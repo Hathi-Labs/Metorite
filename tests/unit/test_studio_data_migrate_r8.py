@@ -422,14 +422,15 @@ def test_r8_a_new_record_starts_in_the_first_state(world) -> None:  # noqa: F811
 
 
 def test_r8_a_first_state_never_fills_a_pinned_key(world) -> None:  # noqa: F811
-    """A `unique` rule reads the state beside a sensitive field. A filled state would make
-    that rule read the pair again, and its answer would tell of a hidden value."""
+    """A rule sums a sensitive amount for each state. A filled state would move the record
+    to another sum, and the answer of the rule would tell of a hidden value."""
     def first(d: Any) -> None:
         d["objects"].append({"name": "case", "fields": [
             {"key": "title", "type": "text"},
-            {"key": "status", "type": "select", "options": ["open", "done"]},
-            {"key": "mail", "type": "text", "sensitivity": "personal"}],
-            "rules": [{"name": "one", "kind": "unique", "fields": ["status", "mail"]}]})
+            {"key": "status", "type": "select", "options": ["open", "done"], "hot": True},
+            {"key": "pay", "type": "number", "sensitivity": "personal"}],
+            "rules": [{"name": "floor", "kind": "group_sum_min", "field": "pay",
+                       "group_by": ["status"], "min": 0}]})
 
     def flow(d: Any) -> None:
         _object(d, "case")["rules"].append(
@@ -438,7 +439,7 @@ def test_r8_a_first_state_never_fills_a_pinned_key(world) -> None:  # noqa: F811
 
     async def go() -> Any:
         _ok(await _publish(world, await _draft(world, first), None))
-        ids = [await _record(world.a, OWEN, world.pid, "case", {"mail": "a@b.test", **more})
+        ids = [await _record(world.a, OWEN, world.pid, "case", {"pay": 5, **more})
                for more in ({"status": "open"}, {})]
         _ok(await _publish(world, await _draft(world, flow), None))
         bid = (await _export(world))["backup_id"]
@@ -449,7 +450,7 @@ def test_r8_a_first_state_never_fills_a_pinned_key(world) -> None:  # noqa: F811
         return ids[1]
 
     old = _run(world, go)
-    assert _data(world, "case")[old] == {"title": "y", "mail": "a@b.test"}
+    assert _data(world, "case")[old] == {"title": "y", "pay": 5}
 
 
 def test_r8_a_rule_refuses_and_names_the_record(world) -> None:  # noqa: F811
