@@ -3528,6 +3528,17 @@ class FlagRegistry(BaseSettings):
     # production is the gate `enforcement-flip`. Spec: ai_studio_rows/L1.md L1e.
     studio_screen_click_writes_orgs: str = ""
 
+    # BRAIN-6 (task 6539): STUDIO_SEARCH_DEFAULT_ORGS lists the org ids where
+    # company search also reads an app whose manifest has no `shell.search` key:
+    # its first 3 objects with a text field and a declared read. An empty list in
+    # the manifest still says no. `*` opens every org. Empty opens none, and the
+    # search answers as before. It also needs STUDIO_SEARCH_ORGS and
+    # STUDIO_FIELD_SENSITIVITY_ORGS. Reader:
+    # `gateway.routes.studio.flags.search_default_allowed`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/BRAIN-6.md.
+    studio_search_default_orgs: str = ""
+
     # STU-C5a: STUDIO_SEARCH_ORGS lists the org ids where company search reads
     # the objects that an app names in `shell.search`, for the packages that the
     # member owns or has installed. `*` opens every org. Empty opens none, and

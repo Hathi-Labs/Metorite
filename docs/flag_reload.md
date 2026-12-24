@@ -2509,8 +2509,8 @@ a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 `STUDIO_CONNECTION_GATE_ORGS` makes the `connections` of a Studio app bind
 (`ai_studio.md` §14 I1a). For each listed org, a missing connection makes the
 install `needs_setup`, and the action door refuses each action with 409
-`needs_connection`. `*` lists every org, and the default is empty. Empty
-means the connections change nothing. Its one reader is
+`needs_connection`. Company search then reads no such app (BRAIN-6). `*` lists
+every org, and the default is empty. Empty means the connections change nothing. Its one reader is
 `acb_common.studio_flags.connection_gate_on`, and each call asks it. A reload
 applies a change. A flip stays OWNER-GATE (`enforcement-flip`), after the
 pre-check of the I1a row.
@@ -2791,6 +2791,23 @@ Its one reader is `gateway.routes.studio.flags.screen_click_writes_allowed`.
 The shell read and each door call ask it, and it also needs `STUDIO_ORGS`. The
 page reads the fact `studio_screen_click_writes` at the next shell read. A
 reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_SEARCH_DEFAULT_ORGS` lets company search read a Studio app that says
+nothing about search (`ai_studio_rows/BRAIN-6.md`, task 6539). For each listed
+org, an app with no `shell.search` key joins with its first 3 objects that have
+a text field and a declared read. An empty list in the manifest still says no.
+
+For `STUDIO_SEARCH_DEFAULT_ORGS`, `*` lists every org, and the default is
+empty. Its one reader is
+`gateway.routes.studio.flags.search_default_allowed`, and each search asks it.
+The org must also be in `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and
+`STUDIO_FIELD_SENSITIVITY_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
+
+Before you flip `STUDIO_SEARCH_DEFAULT_ORGS`, each author publishes the
+`sensitivity` of each personal field. A level also binds the installs of an
+older version. An empty `shell.search` list works only for the installs that
+take the new version.
 
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the
