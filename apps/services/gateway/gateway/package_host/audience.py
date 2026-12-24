@@ -123,6 +123,12 @@ class _Audience:
             if person.status == "active":
                 self.reach[person.email].append(person)
         self.no_access = len({p.email for p in rows.people if p.status != "active"})
+        #: The active people that each private install runs for.
+        self.reached_by: dict[str, list[str]] = defaultdict(list)
+        for email, found in self.reach.items():
+            for person in found:
+                if self._runs_for(person):
+                    self.reached_by[person.install_id].append(email)
         #: The install that wins for each active person, or None.
         self.picked = {email: self._pick(found) for email, found in self.reach.items()}
         self.reasons = {i.id: self._reason(i) for i in self.installs}
@@ -151,11 +157,7 @@ class _Audience:
         if install.id not in self.open:
             return NOT_LIVE
         if install.scope_kind == "private":
-            emails = [
-                e
-                for e, found in self.reach.items()
-                if any(p.install_id == install.id and self._runs_for(p) for p in found)
-            ]
+            emails = self.reached_by[install.id]
             hidden = bool(emails) and all(self.picked[e] != install.id for e in emails)
         else:
             rivals = [install] if self.org is None or not self.everyone else [install, self.org]

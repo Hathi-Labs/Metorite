@@ -32,7 +32,7 @@ shows. Each state case calls it.
   (``test_r8_a_publish_during_the_read_never_mixes_the_versions``).
 * M5. ``audience._first``: give the last install by ``order_key``
   (``test_r8_the_org_install_is_in_front_and_an_ended_one_is_not``).
-* M6. ``_audience_sql``: join ``org_group``, then ``app_user``, with no
+* M6. ``_groups_of_org_sql``, then the join of ``app_user``, with no
   organization (``test_r8_the_statement_holds_one_org_with_no_rls``, as a
   role that bypasses RLS).
 * M7. ``audience._Audience``: count each status as active (the case of M1).

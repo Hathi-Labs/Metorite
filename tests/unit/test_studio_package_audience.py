@@ -394,8 +394,15 @@ def test_the_read_is_one_statement_with_the_org_in_each_table_and_no_lock() -> N
     assert len(calls) == 1
     sql = store._audience_sql()
     bound = f"organization_id = {store._BOUND_ORG}"
-    for alias in ("package_install", "g", "u", "team", "a"):
-        assert f"{alias}.{bound}" in sql, alias
+    # The installs, the holders, the shares, and the live rule of the resolve.
+    assert sql.count(f"package_install.{bound}") == 4
+    for part in (
+        f"JOIN app_grants AS g ON g.{bound}",
+        f"JOIN app_user AS u ON u.{bound}",
+        f"FROM apps AS a WHERE a.{bound}",
+    ):
+        assert part in sql, part
+    assert f"FROM org_group  WHERE {bound}" in sql  # the names of the teams
     assert not re.search(r"FOR (UPDATE|SHARE|KEY|NO)|pg_advisory|INSERT|DELETE", sql)
     assert "u.status <> 'removed'" in sql
 

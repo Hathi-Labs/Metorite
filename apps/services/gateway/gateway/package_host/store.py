@@ -253,7 +253,7 @@ from acb_common.studio_manifest import CONTRIBUTION_POINTS
 from sqlalchemy import text
 
 from gateway.package_host.sharing import SHARE_ROW
-from gateway.routes.projects.core import _MY_GROUPS_SQL, org_groups
+from gateway.routes.projects.core import _MY_GROUPS_SQL, _ORG_GROUPS_SQL, org_groups
 from gateway.studio.packages_store import first_bad_value
 
 #: The points where many claims of one key are allowed (§4). PKG-14 adds the
@@ -1143,6 +1143,16 @@ def _group_members_sql() -> str:
     return f"{body.strip()} AND g.organization_id = {_BOUND_ORG}"
 
 
+def _groups_of_org_sql() -> str:
+    """The ``slug`` and the ``display_name`` of each group of the bound org. It
+    is ``core._ORG_GROUPS_SQL``, the statement of :func:`group_exists`."""
+    org = "CAST(:org AS uuid)"
+    if _ORG_GROUPS_SQL.count(org) != 1:
+        raise RuntimeError("routes/projects/core._ORG_GROUPS_SQL changed shape. It must bind "
+                           f"the org once as {org!r}.")
+    return _ORG_GROUPS_SQL.replace(org, _BOUND_ORG)
+
+
 @cache
 def _audience_sql() -> str:
     """The ONE statement of :func:`read_audience`.
@@ -1189,8 +1199,8 @@ def _audience_sql() -> str:
         " UNION ALL SELECT 'install', CAST(inst.id AS text), inst.scope_kind,"
         " inst.scope_subject, inst.version, inst.state, inst.ends_at, inst.created_at,"
         " inst.ended, inst.live, team.display_name, NULL, NULL, NULL, NULL"
-        f" FROM inst LEFT JOIN org_group AS team ON team.organization_id = {_BOUND_ORG}"
-        " AND 'group:' || lower(team.slug) = inst.scope_subject"
+        f" FROM inst LEFT JOIN ({_groups_of_org_sql()}) AS team"
+        " ON 'group:' || lower(team.slug) = inst.scope_subject"
         f" WHERE {owned}"
         " UNION ALL SELECT 'person', CAST(reached.install_id AS text), NULL, NULL, NULL, NULL,"
         " NULL, NULL, NULL, NULL, u.display_name, reached.email, u.status, reached.shared, NULL"
