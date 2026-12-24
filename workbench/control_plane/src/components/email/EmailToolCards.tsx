@@ -621,7 +621,7 @@ function CardHead({
 
 /** The words for a reply that did not go, because one to the same mail went before. */
 export const REPLY_STOPPED =
-  "Not sent. A reply to this email went out before, and it still shows in Drafts. To send one more, use the Email app.";
+  "Not sent. A reply to this email went out before, and it still shows in Drafts. To send one more, press Save to Drafts, and send it from the Email app.";
 
 /** Send a draft reply: save the text as the draft, then send that draft.
  *  "saved" when the save named no draft id, so the draft stays in Drafts.

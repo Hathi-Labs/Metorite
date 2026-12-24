@@ -263,6 +263,8 @@ test.describe("the Email chat cards send the same payload", () => {
       "Your email was sent, but it still shows in Drafts. Do not send it again.",
     );
     await expect(card.getByRole("button", { name: "Send", exact: true })).toHaveCount(0);
+    // The card is a receipt now: its text takes no edit, and it may fold.
+    await expect(card.getByRole("textbox", { name: "Draft reply" })).toBeDisabled();
     await shoot(page, card, "stays");
     // The chat opens again, and the card starts afresh with its Send button. The
     // second press sends nothing, and the card never reads "Sent".
@@ -274,7 +276,7 @@ test.describe("the Email chat cards send the same payload", () => {
     const before = (await calls(page)).length;
     await page.getByRole("dialog").getByRole("button", { name: "Send", exact: true }).click();
     await expect(card.getByRole("alert")).toHaveText(
-      "Not sent. A reply to this email went out before, and it still shows in Drafts. To send one more, use the Email app.",
+      "Not sent. A reply to this email went out before, and it still shows in Drafts. To send one more, press Save to Drafts, and send it from the Email app.",
     );
     await expect(card.getByText("Sent", { exact: true })).toHaveCount(0);
     expect((await calls(page)).slice(before)).toEqual([]);
