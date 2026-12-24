@@ -135,7 +135,13 @@ RETIRED_PERSONA_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
     # RSA-2c and RSA-2d: no text of the persona or of the docstring names these agents.
     "whatsapp-assistant": (),
     "task-manager": (),
-    "apis-config": (),
+    # RSA-2d: the one rule of ``agent-apis-config/instructions.md`` that no other text holds.
+    "apis-config": (
+        ("You have three categories of tools:",
+         "Never ask the member to paste a password, a key or a token into the chat. The member\n"
+         "types it on the Integrations page.\n\n"
+         "You have three categories of tools:"),
+    ),
 }
 RETIRED_DELEGATE_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
     "email-assistant": (),

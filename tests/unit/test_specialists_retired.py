@@ -1097,9 +1097,9 @@ def test_each_whatsapp_act_has_a_named_home() -> None:
 
 def test_each_act_of_the_two_agents_has_a_named_home() -> None:
     """RSA-2d. The two tables of §10.7 name each tool of ``task-manager`` and of
-    ``apis-config`` once, with a home beside it. Each home tool exists: it is in a pack or
-    in the floor of every agent. Mutation: add a tool to an agent, drop one from a table,
-    or name a home tool that does not exist -> red."""
+    ``apis-config`` once, with a home beside it. Each home tool is in a pack that its
+    row names, or the one assistant holds it. Mutation: add a tool to an agent, drop one
+    from a table, or name a home tool that its pack does not hold -> red."""
     from acb_skills.skill_families import SKILL_FAMILIES
 
     source = (REPO / "apps/agents/agent-task-manager/agents.py").read_text(encoding="utf-8")
@@ -1112,12 +1112,28 @@ def test_each_act_of_the_two_agents_has_a_named_home() -> None:
     rows = [line.strip("|").split("|") for line in block.splitlines() if line.startswith("| ")]
     named = [name for row in rows for name in re.findall(r"`([a-z_]+)`", row[0])]
     assert sorted(named) == sorted([*tasks, *apis]) and len(tasks) == 29
-    known = {t for slug in tp.PACKS for t in SKILL_FAMILIES[slug]["tools"]}
-    homes = {n for row in rows for n in re.findall(r"`([a-z_]+)`", row[1])}
-    assert not {n for n in homes if "_" in n} - known, homes - known
-    assert set(apis) - {"install_dependency"} <= ti._CORE_STANDARD_TOOL_NAMES
-    day = next(r for r in rows if "`calendar-day`" in r[1])
+    scope = set(CONFIG["tool_scope"]) | {"recall_timeline"}
+    for acts, home in ((row[0], row[1]) for row in rows):
+        words = set(re.findall(r"`([a-z_-]+)`", home)) - {"my_tasks_list"}
+        packs = words & set(tp.PACKS)
+        held = {t for slug in packs for t in SKILL_FAMILIES[slug]["tools"]} | scope
+        assert words - packs <= held, (acts, words - packs - held)
+    always = ti._CORE_STANDARD_TOOL_NAMES - tp.FLOOR_TRIM_TOOLS
+    floor = next(row for row in rows if "in every turn" in row[1])
+    assert set(re.findall(r"`([a-z_]+)`", floor[0])) <= always
+    day = next(row for row in rows if "The same tools" in row[1])
     assert set(re.findall(r"`([a-z_]+)`", day[0])) <= set(SKILL_FAMILIES["calendar-day"]["tools"])
+
+
+def test_a_run_that_retires_the_api_assistant_keeps_its_rule_on_secrets() -> None:
+    """RSA-2d. ``apis-config`` never asked for a key in the chat. Mutation: empty its swap
+    -> the rule is gone -> red."""
+    from orchestrator import agents as orch_agents
+
+    persona = _agents()[0].default_options["instructions"]
+    out = tp.swap_retired_text(persona, tuple(sorted(GONE)), orch_agents.RETIRED_PERSONA_SWAPS)
+    rule = "Never ask the member to paste a password, a key or a token"
+    assert rule not in persona and out.count(rule) == 1
 
 
 def test_the_audit_decides_every_agent_folder() -> None:
