@@ -5,8 +5,8 @@ Integrations routes (``gateway/routes/integrations.py``), the OAuth token
 writer (``gateway/routes/oauth.py``), the Models routes
 (``gateway/routes/settings.py::_write_env_key``), and the startup load of the
 credential store (``acb_llm/key_store.py``). On the box the env file is
-``/opt/acb/app/.env``. It is the ``EnvironmentFile`` of ``acb-gateway.service``
-and ``acb-whatsapp-bridge.service``. Since WS-49 BH-6 no root unit loads it:
+``/opt/acb/app/.env``. It is the ``EnvironmentFile`` of ``acb-gateway.service``.
+Since WS-49 BH-6 no root unit loads it:
 ``scripts/root_env.sh`` copies the names of
 ``deploy/hostinger/root_env_names.txt`` from it into ``/etc/acb/root.env``,
 which ``acb-backup.service`` and compose read. One process env and one file
@@ -628,6 +628,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "TEAM_CHATS_VOICE_ORGS",
     "WA_GROUP_TRIAL_SECRET",
     "WA_GROUP_TRIAL_CONTROL",
+    # FO-70d: the other three names of the link service. The env fence reads
+    # its Go code now.
+    "WA_GROUP_TRIAL_GATEWAY", "WA_GROUP_TRIAL_KEY_FILE", "WA_GROUP_TRIAL_MAX_DEVICES",
     # AROH-WA (task 6398): WA_BUILD, WA_APP_ENV and WA_UNIT_DROPINS steer the
     # root install of the link service. Only the Aroh deploy sets them, so
     # only the operator writes them.

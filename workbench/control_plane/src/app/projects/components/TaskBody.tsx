@@ -395,7 +395,7 @@ export function TaskBody({
   const [remindOpen, setRemindOpen] = useState(false);
   // WS-57 TR-5 — the `#123` pills in the description and the comments read
   // this task's root only, as the gateway's links from text do.
-  const refResolver = taskRefResolverFor(task.root_project_id);
+  const refResolver = taskRefResolverFor(task.root_project_id, task.id);
   // D-PM-38 decision 2 (S5) — completing a parent with open subtasks asks.
   const subtaskComplete = useSubtaskComplete();
   // UNDO-1 — every edit below offers Undo through the shared stack.

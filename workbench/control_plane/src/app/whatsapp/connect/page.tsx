@@ -2,10 +2,10 @@
 
 // WhatsApp Connect — the ONE official way in (owner decision, 2026-10-08).
 // A member connects a WhatsApp Business account through Meta's Embedded Signup
-// (WS-20 §12, WA-C2). The unofficial personal-number QR route (the whatsmeow
-// bridge) is gone from this screen, because it breaks WhatsApp's terms and can
-// get a number banned. The guided manual wizard stays as a fallback for an
-// install with no Metorite Meta app configured.
+// (WS-20 §12, WA-C2). No unofficial personal-number route exists (FO-70d),
+// because it breaks WhatsApp's terms and can get a number banned. The guided
+// manual wizard stays as a fallback for an install with no Metorite Meta app
+// configured.
 
 import Icon from "@/components/Icon";
 import { useCallback, useEffect, useRef, useState } from "react";

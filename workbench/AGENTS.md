@@ -161,6 +161,7 @@ The messages of a company's groups (spec `team_chats.md` §7.5 and §8). The pan
   - The signed-out path does NO LOOKUP and redirects to `app.<domain>`. Nothing here binds a tenant. Fence: `subdomain.test.ts`.
   - It ships dark behind `SUBDOMAIN_WORKSPACE_ENABLED`. The DNS, the certificate, the `AUTH_URL` pin and the flip are 🔴 OWNER-GATE.
 - `auth.ts`: NextAuth v5 config. The `signIn` hop is gated by `CUSTOMER_CONSOLE_RESOLVE_ENABLED` (exact `"true"`), never by `CUSTOMER_CONSOLE_URL`. Never read `CUSTOMER_CONSOLE_DEPLOYMENT_KEY` here.
+  - `SIGNIN_LANDING_ENABLED` (exact `"true"`, here and on the gateway) asks the gateway for the landing first (SGN-1). `lib/signinClaims.ts` holds the claims and the reading of the answer. No route may pass a browser body to `/signin/` on the gateway. Fence: `lib/signinClaims.test.ts`. The flip is 🔴 OWNER-GATE.
   - `SELF_SERVE_SIGNUP_ENABLED` admits an org-less session only on `signup_eligible === true`, never on the `AccessDenied` code. Flipping either flag live is 🔴 OWNER-GATE.
   - Never separate `session: { strategy: "jwt" }` from `adapter:`. Fences: `app/signin/signin.test.ts`, `tests/unit/test_deployment_resolve_cache.py`.
 - `lib/emailOtpAdapter.ts` + `app/signin/code/`: the Auth.js adapter for email OTP. ⚠️ The adapter contains no database. Its behaviour lives in `lib/emailOtp.ts` (`emailOtpAdapterOver`).

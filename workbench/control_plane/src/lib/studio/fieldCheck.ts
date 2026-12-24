@@ -564,6 +564,24 @@ export function dropBlankTexts(fields: readonly FieldSpec[], data: unknown): unk
 }
 
 /**
+ * The changes of an UPDATE with each blank text that its field cannot hold left out (task 6685). The twin of
+ * `drop_unsaveable_blanks` in `studio_fields.py`: a resent "" for an email, a phone or a number is no change, so the
+ * stored value stays. A text field holds "" and keeps it. A required, many, lines or sensitive field keeps its "".
+ */
+export function dropUnsaveableBlanks(fields: readonly FieldSpec[], data: unknown): unknown {
+  if (data === null || typeof data !== "object" || Array.isArray(data)) return data;
+  const byKey = new Map(fields.map((f) => [f.key, f] as const));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
+    const f = byKey.get(k);
+    const normal = !f?.sensitivity || f.sensitivity === "normal";
+    if (f && typeof v === "string" && isBlank(v) && !f.required && !f.many && !f.lines && normal && !checkValue(f, v).ok) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
  * Every problem of a record, in the order of the Python check: an unknown
  * key first, then each field in its order. `validateRecord` keeps the first.
  * The form shows all of them, so a member fixes every field in one pass.

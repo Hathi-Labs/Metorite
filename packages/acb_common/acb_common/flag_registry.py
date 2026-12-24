@@ -3353,6 +3353,16 @@ class FlagRegistry(BaseSettings):
     # the records of an app then leave Metorite. Spec: ai_studio.md section 6.9.
     studio_data_handover_orgs: str = ""
 
+    # STU-MCP S3b (task 6508): STUDIO_DATA_MIGRATE_ORGS lists the org ids where
+    # the owner of a Studio app, or an outside agent of that owner, stages records
+    # with `studio_import_data` and migrates the data of the app. `*` opens every
+    # org. Empty opens none: the edge hides the tool, and the import route answers
+    # 404. Reader: `acb_auth.agent_oauth.studio_migrate_allowed`, which also needs
+    # STUDIO_DATA_HANDOVER_ORGS. A SIGHUP reload applies a change. A flip in
+    # production is the gate `enforcement-flip` and OWNER-ONLY, and it waits for
+    # the restore (S3c). Spec: ai_studio.md section 6.9.
+    studio_data_migrate_orgs: str = ""
+
     # STU-D13c: STUDIO_DOCUMENTS_ORGS lists the org ids where the Studio action
     # door runs the render of one record into a PDF in its `file` field
     # (`object:<name>.render`). `*` opens every org. Empty opens none, and the
@@ -3977,6 +3987,16 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_workflows_author_gate.py, test_workflows_author_gate_r8.py.
     workflow_studio_gate_orgs: str = ""
 
+    # BRAIN-5 (ai_studio_rows/BRAIN-5.md, task 6686): the orgs where a workflow
+    # may write to a Studio app after the yes of its owner. BRAIN-5a builds the
+    # stop limit only: one workflow starts at most 20 runs in 60 seconds, and
+    # 500 in a day, from Studio record events. `*` is every org. Empty, the
+    # default, sets no limit on record events. The one reader is
+    # `gateway.routes.workflows.core.studio_write_on`. A flip is gate
+    # `enforcement-flip`, and a SIGHUP reload applies it. Fences:
+    # tests/unit/test_workflows_triggers_r8.py, test_crm_events.py.
+    workflow_studio_write_orgs: str = ""
+
     # H-328 part (b): the orgs whose UNATTENDED workflow runs may start. A
     # schedule tick, a matured wait and the startup sweep act only for an org
     # in this comma list. Empty, the default, means no org, and there is no
@@ -4083,6 +4103,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     specialists_retired_orgs
     studio_mcp_publish_orgs
     studio_data_handover_orgs
+    studio_data_migrate_orgs
     studio_residency_orgs
     studio_skill_repair_orgs
     studio_skill_tests_orgs

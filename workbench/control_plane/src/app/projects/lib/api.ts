@@ -142,8 +142,11 @@ export interface MoveMapRow<T> {
 export interface MovePlan {
   source_project_id: string;
   destination_project_id: string;
-  source_root_id: string;
-  destination_root_id: string;
+  /** Null with the flag true: a space that this member cannot see (task 6656). */
+  source_root_id: string | null;
+  source_root_hidden?: boolean;
+  destination_root_id: string | null;
+  destination_root_hidden?: boolean;
   crosses_status_set: boolean;
   crosses_root: boolean;
   task_count: number;
@@ -186,6 +189,8 @@ export interface MoveResult extends CascadeReport {
   task_ids: string[];
   destination_project_id: string;
   dropped_fields: string[];
+  /** A task went to another space. The ids of a hidden root cannot tell (task 6656). */
+  crosses_root?: boolean;
 }
 
 /** SF-7a: the repository that links to one project (`ProjectRepoOut`). */
@@ -1892,7 +1897,13 @@ export interface TaskCheck {
 export interface TaskRow {
   id: string;
   project_id: string;
-  root_project_id: string;
+  /**
+   * The space of the task. Null when this member cannot see that space, and
+   * then `root_hidden` is true (task 6656). Read lanes, fields and tags with
+   * `useTaskById.rootOf`, which falls back to `project_id`.
+   */
+  root_project_id: string | null;
+  root_hidden?: boolean;
   /**
    * WS-64 OP-8 (D-OP-12). False when the server will refuse this member's
    * delete. The list, the delta feed and the task read carry it, from

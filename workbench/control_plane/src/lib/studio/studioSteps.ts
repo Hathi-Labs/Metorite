@@ -93,6 +93,26 @@ export function renderedResult(result: string | undefined): Record<string, unkno
   return m && { package_id: m[2], object: m[3], record_id: m[4], file_id: m[5], size_bytes: Number(m[6]) };
 }
 
+/**
+ * The head of an ask result when the JSON does not parse, for example after
+ * the stream cut a long result. The keys of `studio_tools._result` and
+ * `_asked` come first, in this order, in JSON or in a Python repr. The match
+ * starts at the first character, so text later in a result never makes one.
+ */
+const ASKED_HEAD =
+  /^\{\s*["']ok["']:\s*(?:false|False),\s*["']errors["']:\s*\[\],\s*["']diff["']:\s*\[\],\s*["']saved["']:\s*(?:false|False),\s*["']status["']:\s*202,\s*["']state["']:\s*["'](awaiting|approved)["'],\s*["']request_id["']:\s*["']([0-9a-f-]{36})["']/;
+
+/** A write that asked and saved nothing: a 202 with an open request. Null for each other result. */
+export function askedResult(result: string | undefined): { state: "awaiting" | "approved"; requestId: unknown } | null {
+  const obj = resultObject(result);
+  if (obj) {
+    return obj.ok === false && obj.saved === false && obj.status === 202 && (obj.state === "awaiting" || obj.state === "approved")
+      ? { state: obj.state, requestId: obj.request_id } : null;
+  }
+  const m = ASKED_HEAD.exec((result ?? "").trim());
+  return m && { state: m[1] as "awaiting" | "approved", requestId: m[2] };
+}
+
 /** The `ok` flag of a result, read from a cut text too. Null when it says nothing. */
 export function resultOk(result: string | undefined): boolean | null {
   const obj = resultObject(result);
@@ -223,7 +243,7 @@ const BASE_VERB: Record<string, string> = {
   Read: "read", Checked: "check", Updated: "update", Made: "make", Planned: "plan", Showed: "show",
   Looked: "look", Drafted: "draft", Saved: "save", Wrote: "write", Edited: "edit", Changed: "change",
   Deleted: "delete", Created: "create", Added: "add", Ran: "run", Listed: "list", Asked: "ask",
-  Completed: "complete", Started: "start", Set: "set", Undid: "undo", Built: "build",
+  Restored: "restore", Completed: "complete", Started: "start", Set: "set", Undid: "undo", Built: "build",
 };
 
 /** The words that a step reads with after "Could not" and "Did not", for a tool whose done label reads wrong. */
@@ -255,6 +275,15 @@ export function couldNotLabel(doneLabel: string, bare: string): string {
 export function didNotLabel(doneLabel: string, bare: string): string {
   const act = actOf(doneLabel, bare);
   return act ? `Did not ${act}` : "Did not make this change";
+}
+
+/**
+ * "Asked for approval to update a record": a write that opened a card (BRAIN-F1). It is not a failure.
+ * The step stays in the chat after the member decides, so the words are true before and after.
+ */
+export function askedLabel(doneLabel: string, bare: string, state: "awaiting" | "approved"): string {
+  const act = actOf(doneLabel, bare) ?? "make this change";
+  return state === "awaiting" ? `Asked for approval to ${act}` : `Got approval to ${act}`;
 }
 
 /** Did the member stop the act, or did no card ask? A decision other than "approved" says so. */
@@ -469,6 +498,8 @@ export function describeStudioStep(
     if (done) return { kind: "other", label: didNotLabel(done.label, bare), status: "done" };
   }
   const step = describeOne(bare, args, result, status);
+  const asked = status === "done" ? askedResult(result) : null;
+  if (step && asked) return { kind: "other", label: askedLabel(step.label, bare, asked.state), status: "done" };
   if (!step || status === "running" || step.status === "failed") return step;
   // The save and the check read their own result. The check tools read ok: false as problems found.
   if (bare === "studio_file_save" || bare === "studio_check_screen" || bare in CHECK_TOOLS) return step;
@@ -518,7 +549,20 @@ function describeOne(
       return { kind: "edit", label: running ? "Making the app logo" : "Made the app logo", status };
     case "studio_record_update":
       // BRAIN-3: a resend that made a PDF. Each other call keeps "Updated a record".
-      return !running && renderedResult(result) ? { kind: "edit", label: "Made a PDF" } : null;
+      if (!running && renderedResult(result)) return { kind: "edit", label: "Made a PDF" };
+      // BRAIN-F1: the ask of a PDF. A refused ask keeps the words of an update.
+      if (!running && str(args.pdf_field) && askedResult(result)) return { kind: "edit", label: "Made a PDF" };
+      return null;
+    case "studio_revisions": {
+      // BRAIN-F1: one tool lists and restores. A restore waits on its card while it runs.
+      const act = str(args.act)?.toLowerCase();
+      if (act === "revert") {
+        const n = /^[0-9]{1,10}$/.exec(String(args.revision ?? "").trim())?.[0];
+        const what = n && Number(n) > 0 ? `version ${Number(n)} of the app` : "a version of the app";
+        return { kind: "edit", label: `${running ? "Restoring" : "Restored"} ${what}` };
+      }
+      return { kind: "read", label: `${running ? "Listing" : "Listed"} the versions of the app` };
+    }
     case "studio_image":
       if (!running && callFailed(result, status)) {
         return { kind: "edit", label: "Could not make a graphic of the app", status: "failed" };

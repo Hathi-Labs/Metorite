@@ -122,6 +122,7 @@ live_at
 locked_at
 merged_at
 meta_status_at
+migrate_seen_at
 modified_at
 next_attempt_at
 next_check_at

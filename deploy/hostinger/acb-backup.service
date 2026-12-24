@@ -44,7 +44,7 @@ EnvironmentFile=/etc/acb/root.env
 # 🔴 **The off-box bucket key (H-123) lives HERE and nowhere else.** A
 # Supabase S3 key is PROJECT-WIDE: it passes Row Level Security and can read
 # or delete every object in every bucket of the project. /opt/acb/app/.env is
-# also the env file of acb-gateway (User=acb) and of the WhatsApp bridge, and
+# also the env file of acb-gateway (User=acb), and
 # the gateway's in-process Copilot CLI inherits that env (H-270). So every
 # BACKUP_S3_* and BACKUP_GPG_* key goes in this root:root 0600 file, which
 # only THIS unit loads. The `-` keeps a box without the off-box copy working.

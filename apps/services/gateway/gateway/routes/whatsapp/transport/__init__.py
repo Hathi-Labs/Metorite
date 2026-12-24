@@ -3,9 +3,6 @@ from __future__ import annotations
 
 from gateway.routes.whatsapp.transport import (  # noqa: F401
     accounts,
-    bridge,
-    calls,
-    calls_audio,
     capture,
     chats,
     connect,
