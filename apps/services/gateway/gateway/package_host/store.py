@@ -1176,6 +1176,11 @@ def _group_members_sql(ids: str = "") -> str:
 #: the pooled connection keeps ``off`` for each later request.
 _AUDIENCE_PLAN_SQL = "SELECT set_config('enable_nestloop', 'off', true)"
 
+#: The end of :data:`_AUDIENCE_PLAN_SQL`, for a caller that runs more statements
+#: in the transaction. A later statement that needs a nested loop has the price
+#: 1e10 without it, and Postgres then compiles it for 0.1 s (SHARE-3a-3a).
+AUDIENCE_PLAN_END_SQL = "SET LOCAL enable_nestloop TO DEFAULT"
+
 
 def _groups_of_org_sql() -> str:
     """The ``slug`` and the ``display_name`` of each group of the bound org. It
@@ -1351,7 +1356,11 @@ async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None =
 async def read_groups_of(db: Any, emails: Sequence[str]) -> dict[str, frozenset[str]]:
     """The ``group:<slug>`` subjects of each active member of *emails* in the
     bound org, folded as ``crm/access.my_groups`` folds them (SHARE-3a-3a). One
-    plain read. *emails* are folded. A person with no group is not in it."""
+    plain read. *emails* are folded. A person with no group is not in it.
+
+    Run it after :data:`_AUDIENCE_PLAN_SQL`, so before
+    :data:`AUDIENCE_PLAN_END_SQL`. With nested loops and no table statistics it
+    reads the members once for each membership."""
     ids = (f"SELECT n.id FROM app_user AS n WHERE n.organization_id = {_BOUND_ORG}"
            " AND lower(n.email) = ANY(CAST(:emails AS text[]))")
     rows = (await db.execute(text(

@@ -336,7 +336,7 @@ def test_the_role_follows_the_flag_and_the_answer_of_the_app_read(
     class Db:
         async def execute(self, sql: Any, _params: Any = None) -> Any:
             ran.append(str(sql))
-            found = [] if "gm.subject" in str(sql) else [SimpleNamespace(
+            found = [SimpleNamespace(
                 id="i1", version=1, manifest={
                     "objects": [{"name": "deal", "fields": [{"key": "a", "type": "text"}]}],
                     "actions": [{"id": v, "uses": f"object:deal.{v}"} for v in verbs]},
@@ -353,7 +353,7 @@ def test_the_role_follows_the_flag_and_the_answer_of_the_app_read(
     monkeypatch.setattr(share_check, "list_objects", objects)
     monkeypatch.setattr(share_check.viewer, "core_app", core_app)
     monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", "*" if on else "")
-    got = asyncio.run(share_check._roles(Db(), "app", "org-1", {"ben@s3a3.test": ("i1", None)}))
+    got = asyncio.run(share_check._roles(Db(), "app", "org-1", {"ben@s3a3.test": ("i1", None)}, {}))
     assert got == (want and {("ben@s3a3.test", "i1"): want})
     assert bool(ran) is on
 

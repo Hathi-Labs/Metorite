@@ -69,6 +69,7 @@ from gateway.package_host import audience, promotion, resolve, viewer
 from gateway.package_host.sharing import SHARE_ROW
 from gateway.package_host.store import (
     _BOUND_ORG,
+    AUDIENCE_PLAN_END_SQL,
     MAX_SUBJECT_BYTES,
     PromotionRefused,
     _member,
@@ -248,11 +249,11 @@ def _once(found: Iterable[Sequence[str]]) -> list[str]:
     return list(dict.fromkeys(e for one in found for e in one))
 
 
-async def _roles(db: Any, app: str, org: str | None, installs: Mapping[str, Iterable[str | None]]
-                 ) -> dict[tuple[str, str], tuple[list[str], bool]]:
+async def _roles(db: Any, app: str, org: str | None, installs: Mapping[str, Iterable[str | None]],
+                 groups: Mapping[str, Collection[str]]) -> dict[tuple[str, str], tuple[list[str], bool]]:
     """The roles of each person at each of their *installs*, and if they save.
 
-    The key is ``(address, install)``. ``resolve.member_roles`` reads the map.
+    The key is ``(address, install)``. *groups* is ``store.read_groups_of``. ``resolve.member_roles`` reads the map.
     ``viewer.can_do`` is the answer that the app read gives to that person, so a
     person saves when a create or an update of some object is left there. With
     ``STUDIO_APP_ROLES_ORGS`` off it reads nothing. A person with no role saves
@@ -260,7 +261,6 @@ async def _roles(db: Any, app: str, org: str | None, installs: Mapping[str, Iter
     ids = sorted({i for found in installs.values() for i in found if i})
     if not ids or not viewer.app_roles_on(org):
         return {}
-    groups = await read_groups_of(db, list(installs))
     rows = {str(r.id): r for r in (await db.execute(text(_INSTALLED_SQL), {"ids": ids})).all()}
     out: dict[tuple[str, str], tuple[list[str], bool]] = {}
     core: dict[int, bool] = {}
@@ -297,8 +297,12 @@ async def _people_out(db: Any, act: str, app: str, install: str, owner: str, org
     guests = {str(r.email) for r in (await db.execute(
         text(_GUESTS_SQL), {"emails": list(emails)})).all()}
     rows = await read_audience(db, app_id=app, owner=owner, only=emails)
+    # The groups need the plan of the audience read, and each later statement the normal one.
+    groups = await read_groups_of(db, emails) if viewer.app_roles_on(org) else {}
+    await db.execute(text(AUDIENCE_PLAN_END_SQL))
     ways = audience.reached(rows, owner, emails, share=install if act == SHARE else None)
-    held = await _roles(db, app, org, {e: (w.now_id, w.after_id) for e, w in ways.items()})
+    held = await _roles(
+        db, app, org, {e: (w.now_id, w.after_id) for e, w in ways.items()}, groups)
     out: dict[str, dict[str, Any]] = {}
     for e in emails:
         way = ways[e]

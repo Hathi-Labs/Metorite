@@ -815,6 +815,31 @@ def test_r8_the_named_read_takes_only_the_named_people(world) -> None:  # noqa: 
         assert read == 200 and "loops=1)" in member, plan
 
 
+def test_r8_the_statements_after_the_audience_read_have_the_normal_plan(
+    world, monkeypatch,  # noqa: F811
+) -> None:
+    """The setting of the audience read stays for the transaction. A later
+    statement with a nested loop then compiles for 0.1 s, under the org lock."""
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", world.a)
+    _map(world, OWEN, {EDITOR: ["org"]})
+    seen: list[str] = []
+    real = viewer.core_app
+
+    async def core_app(db: Any, app: Any) -> bool:
+        seen.append((await db.execute(text("SHOW enable_nestloop"))).scalar_one())
+        return await real(db, app)
+
+    async def groups(db: Any, emails: Any) -> Any:
+        seen.append((await db.execute(text("SHOW enable_nestloop"))).scalar_one())
+        return {}
+
+    monkeypatch.setattr(viewer, "core_app", core_app)
+    monkeypatch.setattr(share_check, "read_groups_of", groups)
+    card = _ok(_run(world, lambda: _check(world, ANA)))
+    assert _run(world, lambda: _send(world, card))[0] == 200
+    assert seen == ["off", "on"] * 2
+
+
 def test_r8_the_check_and_the_share_keep_the_settings_of_the_connection(
     world, monkeypatch,  # noqa: F811
 ) -> None:
