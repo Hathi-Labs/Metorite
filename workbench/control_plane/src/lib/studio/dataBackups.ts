@@ -30,6 +30,10 @@ export interface RestoreDone {
   beforeBackupId: string | null;
   removedRecords: number;
   staleViews: string[];
+  /** The append-only tables. They keep the rows of now. */
+  keptTables: string[];
+  /** `table.field` of each field that came back with no index. */
+  unindexed: string[];
 }
 export type RestoreEnd =
   | { kind: "done"; done: RestoreDone }
@@ -123,6 +127,9 @@ export async function restoreBackup(
           version: typeof version === "number" ? version : null, beforeBackupId: text(body.before_backup_id),
           removedRecords: whole(body.removed_records),
           staleViews: views.filter(isObject).map((v) => text(v.name)).filter((n): n is string => n !== null),
+          keptTables: (Array.isArray(body.kept_objects) ? body.kept_objects : []).map(text).filter((n): n is string => n !== null),
+          unindexed: (Array.isArray(body.unindexed) ? body.unindexed : []).filter(isObject)
+            .map((u) => `${text(u.object) ?? ""}.${text(u.field) ?? ""}`),
         },
       };
     }
@@ -177,7 +184,8 @@ export function restoreCopy(b: DataBackup, dirty: boolean): { title: string; sub
     title: "Restore this backup?",
     subject: `${titleLine(b)}: ${countsLine(b)}`,
     body: "The app goes back to this backup for everyone who uses it: its version, its records and its files."
-      + " Records added since then go from the app, and changed records get their old values back.\n"
+      + " Records added since then go from the app, and changed records get their old values back."
+      + " An append-only table keeps its records.\n"
       + "Studio first makes a backup of the current data, so you can undo this.",
     note: dirty ? "You have an edit that is not saved. Restore drops it." : null,
   };
@@ -194,6 +202,10 @@ export function doneLine(d: RestoreDone): string {
   const parts = [d.version === null ? "The backup is back." : `The backup is back, as version ${d.version}.`];
   if (d.removedRecords > 0) {
     parts.push(`${plural(d.removedRecords, "newer record")} went from the app, and the backup made before this restore holds ${d.removedRecords === 1 ? "it" : "them"}.`);
+  }
+  if (d.keptTables.length > 0) parts.push(`These append-only tables kept their records of now: ${d.keptTables.join(", ")}.`);
+  if (d.unindexed.length > 0) {
+    parts.push(`Your organization has no room for more indexes, so a search by these fields is slower or off: ${d.unindexed.join(", ")}.`);
   }
   if (d.staleViews.length > 0) parts.push(`Check these saved views: ${d.staleViews.join(", ")}.`);
   return parts.join(" ");

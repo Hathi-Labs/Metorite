@@ -11270,7 +11270,8 @@ _RESTORE_CODES: Mapping[str, str] = {
                        " first." + _STILL,
     "append_only": "The app has an append-only table that the backup does not have, and its"
                    " records may not go." + _STILL,
-    "org_full": "The organization has no room for the tables or the records of the backup."
+    "org_full": "The organization has no room for the tables, the records or the indexes of the"
+                " backup."
                 + _STILL,
     "too_slow": "The restore took too long, so it stopped. Try once more later, with a new"
                 " idempotency_key." + _STILL,

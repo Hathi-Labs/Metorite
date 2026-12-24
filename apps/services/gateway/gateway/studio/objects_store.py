@@ -8613,8 +8613,8 @@ def file_ids(value: Any) -> list[str]:
 # message. It copies in SQL, so a record keeps its bytes. Only the hot rows
 # pass through this process, because :func:`hot_value` makes them.
 #
-# An append-only table of now is a ledger. Its rows stay as they are, and the
-# sync that follows brings its fields and its rules to the version.
+# An append-only table of now is a ledger. Its rows and its shape stay as they are,
+# so :func:`fit_to_rows` gives the sync the entry of now for it.
 
 _BACKUP_SHAPE_SQL = (
     "SELECT kind, object_id::text, body FROM studio_backup_rows "
@@ -8722,25 +8722,82 @@ class PutBack:
 
     #: The append-only tables of now. Their rows and files stayed.
     stay: tuple[str, ...]
-    #: Each field that came back with no index: the table and the key.
-    cold: tuple[tuple[str, str], ...]
     #: The tables that the backup does not have. They went.
     gone: tuple[str, ...]
     #: The records of now that the backup does not have. They went.
     newer: int
 
 
+def _hot_needs(rows: Sequence[StudioObject]) -> set[tuple[str, str]]:
+    """The fields that must stay hot, as table and key: each one that a rule, a
+    roll-up, a lookup or a row rule of ``access`` finds records by. A cold one would
+    stop each write of its table."""
+    out: set[tuple[str, str]] = set()
+    for o in rows:
+        out |= {(o.name, k) for k in access_reads(o.access)}
+        for rule in o.constraints:
+            out |= {(o.name, k) for k in rule.hot_keys()}
+            keys = lookup_source_keys(rule) if rule.kind == LOOKUP else rule.source_keys()
+            out |= {(str(rule.source), k) for k in keys}
+    return out
+
+
+def fit_to_rows(objects: Sequence[Any], now: Sequence[Any], rows: Sequence[StudioObject],
+                before: Sequence[StudioObject], stay: Collection[str]
+                ) -> tuple[list[Any], list[tuple[str, str]]]:
+    """The *objects* of the version of a backup, as the sync can take them after
+    :func:`put_copy_back`, and each field that comes back with no index.
+
+    *rows* are the tables that are in place, *before* the tables before the restore,
+    and *now* the objects of the version that was live. The sync compares with the
+    rows, and it takes no field away and lowers no level. So:
+
+    - A table of *stay* is a ledger, and it keeps its entry of *now*.
+    - A field declares no level. The stored one stays, and it is the higher one.
+    - A field is hot only where its row is, or where a rule needs it.
+    - An open table with a restricted field keeps the ``access`` of *before*."""
+    held = {r.name: r for r in rows}
+    ledgers = {e.get("name"): e for e in now if isinstance(e, Mapping)}
+    grants = {o.name: o.access for o in before}
+    needs = _hot_needs(rows)
+    out: list[Any] = []
+    cold: list[tuple[str, str]] = []
+    for entry in objects:
+        row = held.get(entry["name"])
+        if row is None:
+            out.append(entry)
+            continue
+        entry = dict(ledgers.get(row.name, entry) if row.id in stay else entry)
+        stored = {f.key: f for f in row.fields}
+        fields = []
+        for raw in entry.get("fields") or []:
+            f = {k: v for k, v in raw.items() if k != "sensitivity"}
+            at = stored.get(f["key"])
+            if at is not None and f.get("hot") and not at.hot and (row.name, at.key) not in needs:
+                f["hot"] = False
+                cold.append((row.name, at.key))
+            elif at is not None and (row.name, at.key) in needs:
+                f["hot"] = True
+            fields.append(f)
+        entry["fields"] = fields
+        if (entry.get("access") is None and grants.get(row.name) is not None
+                and any(f.level == RESTRICTED for f in row.fields)):
+            entry["access"] = [g.stored() for g in grants[row.name] or ()]
+        out.append(entry)
+    return out, cold
+
+
 def _back_fields(shape: Sequence[Any], live: Sequence[StudioObject], stay: Collection[str],
-                 room: int) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
-    """The field rows to write, and the hot fields past *room*. The higher level of
-    the copy and of now wins, so a restore opens no value that is closed now."""
+                 needs: Collection[tuple[str, str]], room: int) -> list[dict[str, Any]]:
+    """The field rows to write. The higher level of the copy and of now wins, so a
+    restore opens no value that is closed now. The *room* for an index goes to the
+    fields of *needs* first, and a restricted field takes none."""
     now: dict[tuple[str, str], str] = {}
     for o in live:
         for f in o.fields:
             now[(o.id, f.key)] = now[(o.name, f.key)] = f.level
     names = {str(oid): str(_json(body)["name"]) for kind, oid, body in shape if kind == "object"}
     rows: list[dict[str, Any]] = []
-    cold: list[tuple[str, str]] = []
     for kind, oid, raw in shape:
         if kind != "field" or oid in stay:
             continue
@@ -8750,12 +8807,18 @@ def _back_fields(shape: Sequence[Any], live: Sequence[StudioObject], stay: Colle
         high = max(level, now.get((oid, key), NORMAL), now.get((names[oid], key), NORMAL), key=rank)
         if high != level:
             spec = {**spec, "sensitivity": high}
-        if body["hot"] and room <= 0:
-            cold.append((names[oid], key))
-        hot = bool(body["hot"]) and room > 0
-        room -= hot
-        rows.append({**body, "spec": spec, "hot": hot})
-    return rows, cold
+        rows.append({**body, "spec": spec, "hot": bool(body["hot"]) and high != RESTRICTED})
+    first = [r for r in rows if r["hot"] and (names[r["object_id"]], r["key"]) in needs]
+    if len(first) > room:
+        most = MAX_HOT_PER_ORG
+        raise CapReached(f"Your organization can hold {most} hot fields, and the rules of the "
+                         f"backup need {len(first) - room} more.", most - room + len(first), most)
+    room -= len(first)
+    for r in rows:
+        if r["hot"] and (names[r["object_id"]], r["key"]) not in needs:
+            r["hot"] = room > 0
+            room -= r["hot"]
+    return rows
 
 
 async def _back_hot(db: Any, backup_id: str, objects: Sequence[StudioObject]) -> None:
@@ -8803,7 +8866,8 @@ async def put_copy_back(db: Any, *, package_id: str, backup_id: str) -> PutBack:
     if tables > MAX_OBJECTS_PER_ORG:
         raise CapReached(f"Your organization can hold {MAX_OBJECTS_PER_ORG} tables, and the "
                          f"restore makes {tables}.", tables, MAX_OBJECTS_PER_ORG)
-    fields, cold = _back_fields(shape, live, stay, MAX_HOT_PER_ORG - await _org_hot(db))
+    fields = _back_fields(shape, live, stay, _hot_needs(await list_objects(db, pid)),
+                          MAX_HOT_PER_ORG - await _org_hot(db))
     await db.execute(text(_BACK_FIELDS_SQL), {"rows": json.dumps(fields, ensure_ascii=False)})
     back = [o for o in await list_objects(db, pid) if o.id not in stay]
     for o in back:
@@ -8817,4 +8881,4 @@ async def put_copy_back(db: Any, *, package_id: str, backup_id: str) -> PutBack:
             raise CapReached(f"Your organization can hold {limit:,} {what}, and the restore makes "
                              f"{now:,}.", now, limit)
     await _back_hot(db, bid, back)
-    return PutBack(tuple(stay), tuple(cold), tuple(sorted(o.name for o in gone)), newer)
+    return PutBack(tuple(stay), tuple(sorted(o.name for o in gone)), newer)

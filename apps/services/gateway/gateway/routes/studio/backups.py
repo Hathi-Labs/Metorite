@@ -28,7 +28,6 @@ import asyncio
 import re
 import time
 import uuid
-from collections.abc import Sequence
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -329,6 +328,9 @@ BAD_RESTORE = ("The body is {\"tree_sha\", \"key\"}. The key has 8 to 128 letter
                ". _ : -.")
 RESTORE_SLOW = ("The restore took longer than {seconds} seconds, so nothing changed. The app holds "
                 "too many records for one restore, or it is busy.")
+RESTORE_STOPPED = "The restore stopped, and nothing changed. Try again."
+OLD_VERSION = ("The rules of today do not take this version back, so nothing changed. The backup stays "
+               "until you delete it.")
 IN_USE = "A job uses this backup now. Try again in a minute."
 #: The refusals that say that the rules of today do not take the old version. A
 #: later rule can take it again, so the backup then loses its expiry.
@@ -356,11 +358,17 @@ async def restore_backup(package_id: str, backup_id: str, request: Request,
         raise _unprocessable(AGENT_NAMES_TREE, [
             {"path": "$.tree_sha", "message": AGENT_NAMES_TREE}])
     async with _tenant_session() as db:
-        backup = await _ready(db, user, pid, bid)
-        if backup.app_version is None:
-            raise _move_refused(data_publish.Refused("no_version", data_restore.NO_VERSION))
+        await _owned(db, user, pid)
+        # A repeat reads its answer, also after the backup went.
+        old = await data_restore.job(db, pid, key)
         try:
-            job, made = await data_restore.claim(db, user.email, backup, key, via=_via(user))
+            if old is not None and old.restores == bid:
+                job, made = old, False
+            else:
+                backup = await _ready(db, user, pid, bid)
+                if backup.app_version is None:
+                    raise data_publish.Refused("no_version", data_restore.NO_VERSION)
+                job, made = await data_restore.claim(db, user.email, backup, key, via=_via(user))
         except data_publish.Refused as exc:
             raise _move_refused(exc) from None
     if made:
@@ -378,7 +386,7 @@ async def restore_backup(package_id: str, backup_id: str, request: Request,
     if isinstance(job.result, dict):
         raise HTTPException(status_code=int(job.result["status"]), detail=job.result["detail"])
     raise _move_refused(data_publish.Refused(
-        "restore_stopped", "The restore stopped, and nothing changed. Send a new key."))
+        "restore_stopped", RESTORE_STOPPED))
 
 
 async def _restore_job(user: UserContext, backup: data_backups.Backup, job_id: str,
@@ -400,8 +408,13 @@ async def _restore_job(user: UserContext, backup: data_backups.Backup, job_id: s
         failed = _job_failed(exc, "restore", RESTORE_SLOW, "nothing changed", job_id)
     finally:
         release_background(token)
+    if failed.status_code >= 500:
+        # The job is over, so a repeat of the key must not read "try again" for ever.
+        failed = _move_refused(data_publish.Refused("restore_stopped", RESTORE_STOPPED))
     detail = jsonable_encoder(failed.detail)
     code = detail.get("code") if isinstance(detail, dict) else None
+    if code in _OLD_VERSION_REFUSED:
+        detail["message"] = OLD_VERSION
     async with _tenant_session() as db:
         await data_restore.fail(
             db, backup, job_id, {"status": failed.status_code, "detail": detail},
@@ -423,6 +436,9 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
             if tree is not None:
                 await store.name_draft_tree(db, user.email, pid, tree)
             await data_restore.begin(db, backup, job_id)
+            live = (await store.get_version(db, user.email, pid, package.live_version)
+                    if package.live_version is not None else None)
+            before = await objects_store.list_objects(db, pid)
             was, made = int(backup.app_version or 0), package.live_version != backup.app_version
             version = (await store.rollback(db, user.email, pid, was, catalog=known,
                                             author=_draft_author(user), studio_held=held) if made
@@ -431,7 +447,10 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 raise data_publish.Refused("no_version", data_restore.NO_VERSION)
             await _no_install_behind(db, pid, version.version)
             done = await data_restore.put_back(db, backup, version.version)
-            objects = _with_cold(version.manifest.get("objects") or [], done.cold)
+            objects, cold = objects_store.fit_to_rows(
+                version.manifest.get("objects") or [],
+                (live.manifest or {}).get("objects") or [] if live is not None else [],
+                await objects_store.list_objects(db, pid), before, done.stay)
             await objects_store.sync_objects(db, user.email, package_id=pid, objects=objects)
             if made:
                 await _keep_install(db, user, pid, version, ORIGIN_IDE)
@@ -444,20 +463,12 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 "removed_objects": list(done.gone),
                 "kept_objects": sorted(o["name"] for o in backup.summary["objects"]
                                        if o["id"] in done.stay),
-                "unindexed": [{"object": o, "field": k} for o, k in done.cold],
+                "unindexed": [{"object": o, "field": k} for o, k in cold],
                 "stale_views": await views_store.stale_views(
                     db, user.email, package_id=pid, tables=keys),
                 **await _reach_out(db, user, pid, version.version)})
             await data_restore.finish(
                 db, user.email, backup, job_id, answer, version=version.version, via=via)
-
-
-def _with_cold(objects: Sequence[Any], cold: Sequence[tuple[str, str]]) -> list[Any]:
-    """*objects* with no index on each field of *cold*, because the org has no room
-    for it. The next publish asks for the index again, and it names the limit."""
-    gone = set(cold)
-    return [{**o, "fields": [{**f, "hot": False} if (o["name"], f["key"]) in gone else f
-                             for f in o.get("fields") or []]} for o in objects]
 
 
 # ── the page (S3c) ───────────────────────────────────────────────────────────

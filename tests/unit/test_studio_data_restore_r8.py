@@ -23,6 +23,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common import get_settings
+from acb_common.db import tenant_session
 from fastapi import HTTPException
 from gateway.routes.studio import backups as routes
 from gateway.studio import data_backups, data_restore, files_store, objects_store, packages_store
@@ -201,7 +202,8 @@ def test_r8_a_field_with_no_room_comes_back_without_its_index(world, monkeypatch
         world, "SELECT o.name, f.key FROM studio_object_fields f JOIN studio_objects o "
                "ON o.id = f.object_id WHERE f.hot AND o.package_id = CAST(:p AS uuid)",
         p=world.pid)}
-    want = {("invoice", "title"), ("line", "invoice"), ("line", "price")}
+    # The fixture has one hot field too.
+    want = {("invoice", "title"), ("line", "invoice"), ("line", "price"), ("claim_line", "claim")}
     assert len(hot) == 1
     assert {(u["object"], u["field"]) for u in got["unindexed"]} == want - hot
     assert len(_data(world, "line")) == 3
@@ -326,7 +328,7 @@ def test_r8_a_late_fault_changes_nothing(world, monkeypatch) -> None:  # noqa: F
         return bid, mark, await _restore(world, bid)
 
     bid, mark, no = _run(world, go)
-    assert isinstance(no, HTTPException) and no.status_code == 503
+    _no(no, "restore_stopped")
     assert "SECRET" not in json.dumps(no.detail) and _state(world) == mark
     # The copy went with the transaction.
     assert _admin(world, "SELECT count(*) FROM studio_backup_rows WHERE backup_id <> "
@@ -399,3 +401,160 @@ def test_r8_the_writer_names_each_column(world) -> None:  # noqa: F811
         named = {c.strip() for c in sql.split("(", 1)[1].split(")", 1)[0].split(",")}
         # A released upload is not in a backup.
         assert cols(table) - {"released_at"} == named, table
+
+
+def _case(d: Any) -> None:
+    """`led` is a table of records. `floor` reads two hot fields of `case`."""
+    d["objects"] += [
+        {"name": "led", "fields": [{"key": "note", "type": "text"}]},
+        {"name": "case", "fields": [
+            {"key": "status", "type": "text", "hot": True}, {"key": "qty", "type": "number", "hot": True},
+            {"key": "city", "type": "text", "hot": True}, {"key": "pay", "type": "number"}],
+         "rules": [{"name": "floor", "kind": "group_sum_min", "field": "qty",
+                    "group_by": ["status"], "min": 0}]}]
+
+
+@pytest.mark.parametrize("was", [True, False])
+def test_r8_a_ledger_that_changed_keeps_its_shape(world, was) -> None:  # noqa: F811
+    """The table got a field, or turned append-only, after the backup."""
+    def first(d: Any) -> None:
+        _case(d)
+        _object(d, "led")["append_only"] = was
+
+    def second(d: Any) -> None:
+        _object(d, "led")["append_only"] = True
+        _object(d, "led")["fields"].append({"key": "x", "type": "text"})
+
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, first), None))
+        await _record(world.a, OWEN, world.pid, "led", {"note": "a"})
+        bid = (await _export(world))["backup_id"]
+        _ok(await _publish(world, await _draft(world, second), None))
+        await _record(world.a, OWEN, world.pid, "led", {"note": "b", "x": "c"})
+        rows = _data(world, "led")
+        got = _ok(await _restore(world, bid))
+        assert _data(world, "led") == rows and len(rows) == 2
+        await _record(world.a, OWEN, world.pid, "led", {"note": "d", "x": "e"})
+        return got
+
+    assert "led" in _run(world, go)["kept_objects"]
+
+
+@pytest.mark.parametrize("old, new", [("personal", "restricted"), ("normal", "personal"),
+                                      (None, "restricted")])
+def test_r8_a_level_that_rose_does_not_stop_a_restore(
+        world, monkeypatch, old, new) -> None:  # noqa: F811
+    """The old version declares a lower level, or its table is open to each member."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+
+    def first(d: Any) -> None:
+        _case(d)
+        if old is not None:
+            _object(d, "case")["fields"][3]["sensitivity"] = old
+
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, first), None))
+        await _record(world.a, OWEN, world.pid, "case", {"status": "a", "qty": 1, "pay": 5})
+        bid = (await _export(world))["backup_id"]
+
+        def second(d: Any) -> None:
+            o = _object(d, "case")
+            o["fields"][3]["sensitivity"] = new
+            o["access"] = [{"role": "hr", "read": "all", "write": "all"}]
+            d["roles"] = [*d.get("roles", []), "hr"]
+        _ok(await _publish(world, await _draft(world, second), None))
+        return _ok(await _restore(world, bid))
+
+    _run(world, go)
+    assert [tuple(r) for r in _admin(
+        world, "SELECT f.spec->>'sensitivity' FROM studio_object_fields f JOIN studio_objects o "
+               "ON o.id = f.object_id WHERE o.name = 'case' AND f.key = 'pay'")] == [(new,)]
+    assert [r["pay"] for r in _data(world, "case").values()] == [5]
+
+
+def _room(w: Any, n: int) -> int:
+    """The cap that leaves room for *n* hot fields beside the other apps of the org."""
+    [(others,)] = _admin(
+        w, "SELECT count(*) FROM studio_object_fields f JOIN studio_objects o ON o.id = f.object_id "
+           "WHERE f.hot AND o.package_id <> CAST(:p AS uuid) "
+           "AND f.organization_id = CAST(:a AS uuid)", p=w.pid, a=w.a)
+    return int(others) + n
+
+
+def test_r8_the_index_room_goes_to_the_rules_first(world, monkeypatch) -> None:  # noqa: F811
+    """A cold field under a rule would stop each write of its table."""
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, _case), None))
+        await _record(world.a, OWEN, world.pid, "case", {"status": "a", "qty": 1, "city": "x"})
+        bid = (await _export(world))["backup_id"]
+        monkeypatch.setattr(objects_store, "MAX_HOT_PER_ORG", _room(world, 1))
+        mark = _state(world)
+        no = await _restore(world, bid)
+        assert _state(world) == mark
+        monkeypatch.setattr(objects_store, "MAX_HOT_PER_ORG", _room(world, 2))
+        got = _ok(await _restore(world, bid, key="restore-2"))
+        await _record(world.a, OWEN, world.pid, "case", {"status": "a", "qty": 2})
+        # The next backup holds `city` with no index, and the org still has no room.
+        cold = (await _export(world))["backup_id"]
+        return no, got, _ok(await _restore(world, cold, key="restore-3"))
+
+    no, got, again = _run(world, go)
+    detail = _no(no, "org_full")
+    assert detail["holds"] == detail["limit"] + 1
+    for done in (got, again):
+        assert [u["field"] for u in done["unindexed"] if u["object"] == "case"] == ["city"]
+
+
+def test_r8_a_kept_backup_never_goes_for_a_newer_one(world) -> None:  # noqa: F811
+    async def go() -> Any:
+        bid = (await _export(world))["backup_id"]
+        async with tenant_session(world.a) as db:
+            await data_backups.keep(db, bid)
+        for _ in range(data_backups.KEEP_UNUSED + 1):
+            await _export(world)
+        return bid
+
+    bid = _run(world, go)
+    assert _admin(world, "SELECT expires_at = 'infinity' FROM studio_data_backups "
+                         "WHERE id = CAST(:b AS uuid)", b=bid)[0][0] is True
+
+
+def test_r8_a_busy_store_ends_the_job_and_a_new_key_works(world, monkeypatch) -> None:  # noqa: F811
+    async def go() -> Any:
+        bid = (await _export(world))["backup_id"]
+        with monkeypatch.context() as m:
+            async def busy(*_: Any, **__: Any) -> None:
+                raise objects_store.StoreBusy("busy")
+            m.setattr(data_restore, "begin", busy)
+            first = await _restore(world, bid)
+        return first, await _restore(world, bid), await _restore(world, bid, key="restore-2")
+
+    first, same, new = _run(world, go)
+    assert _no(first, "restore_stopped") == _no(same, "restore_stopped")
+    assert _ok(new)["state"] == "done"
+
+
+def test_r8_a_repeat_does_not_wait_and_outlives_the_backup(world, monkeypatch) -> None:  # noqa: F811
+    """The job holds its own row while it works. A repeat of the key reads past it."""
+    async def go() -> Any:
+        monkeypatch.setattr(routes, "MOVE_WAIT_SECONDS", 0.1)
+        bid = (await _export(world))["backup_id"]
+        held, go_on, real = asyncio.Event(), asyncio.Event(), data_restore.put_back
+
+        async def slow(*a: Any, **kw: Any) -> Any:
+            held.set()
+            await go_on.wait()
+            return await real(*a, **kw)
+        monkeypatch.setattr(data_restore, "put_back", slow)
+        sha = await _draft(world)
+        await _restore(world, bid, wait=False, sha=sha)
+        await asyncio.wait_for(held.wait(), 20)
+        again = await asyncio.wait_for(_restore(world, bid, wait=False, sha=sha), 3)
+        go_on.set()
+        done = _ok(await _restore(world, bid, sha=sha))
+        async with tenant_session(world.a) as db:
+            assert await data_backups.end(db, world.pid, bid)
+        return again, done, _ok(await _restore(world, bid, sha=sha))
+
+    again, done, late = _run(world, go)
+    assert (again["state"], done["state"]) == ("running", "done") and late == done

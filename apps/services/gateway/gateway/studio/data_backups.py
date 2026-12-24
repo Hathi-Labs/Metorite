@@ -160,10 +160,13 @@ _ORG_BYTES_SQL = (
     "AND expires_at > now()"
 )
 #: The unused exports of one app, the newest first. A new export may replace them.
+#: A backup that :func:`keep` holds stays until its owner deletes it, so no export
+#: replaces it.
 _UNUSED_SQL = (
     f"SELECT id::text, bytes FROM studio_data_backups WHERE organization_id = {_BOUND_ORG} "
     "AND package_id = CAST(:pid AS uuid) AND state = 'ready' AND reason = 'export' "
-    "AND used_at IS NULL AND expires_at > now() ORDER BY created_at DESC, id"
+    "AND used_at IS NULL AND expires_at > now() AND expires_at < 'infinity' "
+    "ORDER BY created_at DESC, id"
 )
 _VERSION_SQL = (
     f"SELECT live_version FROM apps WHERE organization_id = {_BOUND_ORG} "
@@ -201,7 +204,7 @@ _RETIRE_SQL = (
     f"UPDATE studio_data_backups SET expires_at = now() WHERE organization_id = {_BOUND_ORG} "
     "AND id = ANY(ARRAY(SELECT id FROM studio_data_backups "
     f"WHERE organization_id = {_BOUND_ORG} AND id = ANY(CAST(:ids AS uuid[])) "
-    "AND used_at IS NULL FOR UPDATE SKIP LOCKED))"
+    "AND used_at IS NULL AND expires_at < 'infinity' FOR UPDATE SKIP LOCKED))"
 )
 #: One audit row for one ready backup, with the counts and the connection.
 _AUDIT_READY_SQL = (

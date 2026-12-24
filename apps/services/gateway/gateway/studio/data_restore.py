@@ -73,6 +73,8 @@ KEY_USED = "This key named the restore of another backup. Send a new key."
 @dataclass(frozen=True)
 class Job:
     id: str
+    #: The id of the backup that comes back.
+    restores: str
     #: ``running``, ``ready`` or ``failed`` of the row of the new backup.
     state: str
     #: The answer, or the refusal: ``status`` and ``detail``.
@@ -84,25 +86,32 @@ async def claim(db: Any, member: str, backup: data_backups.Backup, key: str, *,
     """The job of *key*, and True when this call must run it. The caller commits
     before it starts the job. Raises :class:`Refused` while another job of the app
     runs, and for a key of another backup."""
-    await data_backups.close_stopped(db, backup.package_id)
+    # The running job holds its row, so an INSERT of the same key would wait for all of it.
+    old = await job(db, backup.package_id, key)
+    if old is not None:
+        return _same(old, backup.id), False
     made = (await db.execute(text(_CLAIM_SQL), {
         "pid": backup.package_id, "me": member, "via": via, "bid": backup.id, "key": key,
         "days": data_backups.BACKUP_DAYS})).scalar_one_or_none()
     if made is not None:
-        return Job(made, data_backups.RUNNING, None), True
-    row = (await db.execute(text(_JOB_SQL), {"pid": backup.package_id, "key": key})).first()
-    if row is None:
+        return Job(made, backup.id, data_backups.RUNNING, None), True
+    old = await job(db, backup.package_id, key)
+    if old is None:
         raise Refused("backup_runs", RUNS)
-    if row[1] != backup.id:
+    return _same(old, backup.id), False
+
+
+def _same(old: Job, backup_id: str) -> Job:
+    if old.restores != backup_id:
         raise Refused("key_used", KEY_USED)
-    return Job(row[0], row[2], row[3]), False
+    return old
 
 
 async def job(db: Any, package_id: str, key: str) -> Job | None:
     """The job of *key* now. None after its backup went."""
     await data_backups.close_stopped(db, package_id)
     row = (await db.execute(text(_JOB_SQL), {"pid": package_id, "key": key})).first()
-    return None if row is None else Job(row[0], row[2], row[3])
+    return None if row is None else Job(row[0], row[1], row[2], row[3])
 
 
 async def begin(db: Any, backup: data_backups.Backup, job_id: str) -> None:
