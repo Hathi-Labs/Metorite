@@ -1307,7 +1307,12 @@ def _doubtful(plan: list[tuple[str, list[Any]]], proven: set[Any]) -> set[tuple[
         for f in fs if source == "scan" else ():
             texts = [(m, g) for m, g in said if (g[0], g[3]) == (f[0], f[3])]
             agrees = any(g[2] == f[2] and (None in (f[1], g[1]) or f[1] == g[1]) for _m, g in texts)
-            if f not in proven and not agrees and any(wrong(f, m, g) for m, g in texts):
+            # "ANOTHER file agrees with a fact of the text, and it gives the number."
+            copy = f[1] and f[0] not in _MOVED and any(
+                m != n and (g[0], g[1], g[3]) == (f[0], f[1], f[3])
+                and any(g[2] == t[2] and t[1] in (None, g[1]) for _m, t in texts)
+                for m, (_kind, gs) in enumerate(plan) for g in gs)
+            if f not in proven and not agrees and (copy or any(wrong(f, m, g) for m, g in texts)):
                 out.add((n, f))
     return out
 
@@ -2359,6 +2364,31 @@ class TestTheStoredText:
         self._add_file(w, mid, name="b.pdf", ocr=True, text=bad)
         assert (await self._run(w)).late == int(late)
         assert self._shape(w) == want
+
+    @pytest.mark.parametrize("bad_first", [False, True], ids=["good-first", "bad-first"])
+    @pytest.mark.parametrize(("body", "doubt"), [("Invoice for INR 5,000", True), (_SEE, False)],
+                             ids=["text", "no-text"])
+    async def test_a_second_copy_of_a_good_scan(self, w, monkeypatch, body, doubt, bad_first):
+        """MIQ-9o. No text gives the number. The good scan gives it, and it agrees with
+        the text. With no text, the two scans say nothing about each other."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid, body=body)
+        copies = ["Invoice INV-77 for INR 5,000", "Invoice INV 77 for INR 6,000"]
+        for n, words in enumerate(copies[::-1] if bad_first else copies):
+            self._add_file(w, mid, name=f"{n}.pdf", ocr=True, text=words)
+        await self._run(w)
+        assert self._shape(w) == [("INV 77", 6000, doubt), ("INV-77", 5000, False)]
+
+    async def test_a_late_second_copy_counts(self, w, monkeypatch):
+        """The limit of §5.1. The good scan took the row of the text, so a late copy has
+        no text to compare with."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        mid, _fid = self._mail(w, body="Invoice for INR 5,000", name="a.pdf", ocr=True,
+                               text="Invoice INV-77 for INR 5,000")
+        await self._run(w)
+        self._add_file(w, mid, name="b.pdf", ocr=True, text="Invoice INV-77 for INR 6,000")
+        await self._run(w)
+        assert self._shape(w) == [("INV-77", 5000, False), ("INV-77", 6000, False)]
 
     @pytest.mark.parametrize("tries", [0, 2])
     async def test_a_failed_read_of_the_stored_rows(self, w, monkeypatch, tries):
