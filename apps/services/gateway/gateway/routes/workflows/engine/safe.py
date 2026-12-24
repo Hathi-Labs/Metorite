@@ -12,7 +12,6 @@ Fence: ``tests/unit/test_workflows_safe_test.py``.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from typing import Any, NoReturn
 
 from gateway.routes.workflows.engine.handlers import NodeExecutionError, NodeServices
@@ -22,8 +21,9 @@ from gateway.routes.workflows.engine.templating import collect_refs, lookup_path
 RUN_MODE_SAFE = "safe"
 
 #: The step types that a safe test runs. Each one only reads the run state.
-#: ``module`` runs a pure data transform (``engine/modules.py``).
-SAFE_RUN_TYPES = frozenset({"trigger", "condition", "set", "output", "module"})
+#: ``module`` is not here: it runs the Python of a member, and its runner is no
+#: sandbox (``engine/modules.py``), so its code could reach the network.
+SAFE_RUN_TYPES = frozenset({"trigger", "condition", "set", "output"})
 
 #: The mark on the output of a step that did not run.
 STUB_KEY = "test_stub"
@@ -55,14 +55,14 @@ def mark_no_data(
     and the run must say so."""
     if not services.safe:
         return
-    stubs = {nid for nid, out in state.items()
-             if isinstance(out, dict) and out.get(STUB_KEY) is True}
+    stubs = {str(b["id"]) for b in blocks if stand_in(b) is not None}
     for block in blocks:
         result = node_results.get(str(block["id"]))
         if stand_in(block) is not None or result is None or result["status"] == "skipped":
             continue
+        # A reference to a whole stand-in finds only its mark, which is no data.
         missing = {ref.split(".")[0] for ref in collect_refs(block.get("config"))
-                   if not lookup_path(state, ref)[0]} & stubs
+                   if "." not in ref or not lookup_path(state, ref)[0]} & stubs
         if missing:
             result[NO_DATA_KEY] = sorted(missing)
 
@@ -71,16 +71,12 @@ async def _closed(*_args: Any, **_kwargs: Any) -> NoReturn:
     raise NodeExecutionError(_CLOSED)
 
 
-def safe_services(
-    actor: str,
-    organization_id: str | None,
-    get_module_code: Callable[[str], Awaitable[str | None]],
-) -> NodeServices:
-    """The seams of a safe test. Only the read of a module is live."""
+def safe_services(actor: str, organization_id: str | None) -> NodeServices:
+    """The seams of a safe test. Each one is closed."""
     return NodeServices(
         run_agent=_closed,
         run_tool=_closed,
-        get_module_code=get_module_code,
+        get_module_code=_closed,
         actor=actor,
         update_task=_closed,
         run_lifecycle_sweep=_closed,

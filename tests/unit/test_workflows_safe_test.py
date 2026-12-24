@@ -22,15 +22,16 @@ from gateway.routes.workflows.engine.handlers import NodeExecutionError, NodeSer
 from gateway.routes.workflows.engine.runner import RunOutcome, execute_workflow
 
 #: Typed by hand: a new type that runs in a safe test is a choice, never an accident.
-DATA_STEPS = {"trigger", "condition", "set", "output", "module"}
+DATA_STEPS = {"trigger", "condition", "set", "output"}
 #: A type that no slice made yet. It must not run either.
 LATER = "sends_a_fax"
 SEAMS = ("run_agent", "run_tool", "update_task", "run_lifecycle_sweep", "studio_write",
-         "channel_post")
+         "channel_post", "get_module_code")
 CONFIG: dict[str, dict[str, Any]] = {
     "agent": {"agent": "orchestrator", "message": "hi"},
     "tool": {"action": "http.request", "args": {"url": "https://example.com"}},
     "wait": {"seconds": 3600},
+    "module": {"module_id": "m1"},
     "pm_task": {"task_id": "t1", "fields": {"title": "x"}},
 }
 
@@ -56,8 +57,7 @@ def _live(calls: list[str], **extra: Any) -> NodeServices:
             return {}
         return call
 
-    return NodeServices(get_module_code=seam("get_module_code"), safe=True,
-                        **{n: seam(n) for n in SEAMS}, **extra)
+    return NodeServices(safe=True, **{n: seam(n) for n in SEAMS}, **extra)
 
 
 def _walk(graph: dict[str, Any], services: NodeServices) -> RunOutcome:
@@ -104,10 +104,10 @@ def test_the_data_steps_run_for_real() -> None:
     assert out.node_results["no"]["status"] == "skipped"
 
 
-def _on_agent(op: str, right: Any) -> dict[str, Any]:
+def _on_agent(op: str, right: Any, left: str = "{{step.result}}") -> dict[str, Any]:
     graph = _blocks("agent", CONFIG["agent"])
     graph["blocks"][2] = {"id": "after", "type": "condition",
-                          "config": {"left": "{{step.result}}", "op": op, "right": right}}
+                          "config": {"left": left, "op": op, "right": right}}
     return graph
 
 
@@ -119,6 +119,18 @@ def test_a_step_that_read_a_stand_in_says_so() -> None:
     assert "no_data_from" not in out.node_results["step"]
     out = _walk(_on_agent("gt", 5), _live([]))
     assert (out.status, out.node_results["after"]["no_data_from"]) == ("failed", ["step"])
+
+
+def test_a_read_of_a_whole_stand_in_is_no_data_too() -> None:
+    out = _walk(_on_agent("not_empty", None, "{{step}}"), _live([]))
+    assert out.node_results["after"]["no_data_from"] == ["step"]
+
+
+def test_an_input_that_holds_the_mark_is_no_stand_in() -> None:
+    graph = _blocks("set", {})
+    graph["blocks"][2]["config"] = {"value": "{{trigger.gone}}"}
+    out = asyncio.run(execute_workflow(graph, {"test_stub": True}, _live([])))
+    assert "no_data_from" not in out.node_results["after"]
 
 
 def test_a_step_with_its_data_has_no_mark() -> None:
@@ -144,13 +156,10 @@ def test_a_real_run_still_acts() -> None:
 
 def test_each_seam_that_acts_is_closed() -> None:
     """A miss in the gate of the runner then fails the step and sends nothing."""
-    async def code(_: str) -> str | None:
-        return None
-
-    services = safe.safe_services("workflow:x", "org-1", code)
+    services = safe.safe_services("workflow:x", "org-1")
     assert services.safe and services.organization_id == "org-1"
     seams = {f.name for f in dataclasses.fields(services)
-             if callable(getattr(services, f.name))} - {"get_module_code"}
+             if callable(getattr(services, f.name))}
     assert seams == set(SEAMS)
     for name in sorted(seams):
         with pytest.raises(NodeExecutionError):

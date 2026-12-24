@@ -5,9 +5,10 @@ Spec: ``project-docs/specs/workflows_app.md`` §16.5. Code:
 from ``test_workflows_author_gate_r8.py``: the real router, the real
 ``resolve_access`` and FORCE RLS.
 
-Mutations that these tests catch (R7): drop ``check_author``. Drop the workflow
+Mutations that these tests catch (R7): drop ``AUTHOR_GATE``. Drop the workflow
 from ``_INPUT_SQL``. Drop ``run_mode`` from the insert. Drop the ``run_mode``
-test of the "last run" in ``crud.list_workflows``. Hand the run the live
+test of either "last run" in ``crud.list_workflows``. Let the post refusal of
+``service.start_run`` stop a safe test. Hand the run the live
 services (the approval then pauses it).
 
 ⚠️ A skip is not a pass. The gate is ``TENANT_LADDER_DATABASE_URL``.
@@ -48,9 +49,11 @@ def _node(nid: str, ntype: str, config: dict[str, Any] | None = None) -> dict[st
             "data": {"label": nid, "config": config or {}}}
 
 
-#: Each kind of pause and a send. A real run would stop at the approval.
+#: Each kind of pause and two sends. A real run would stop at the approval. A real
+#: Test of this draft is refused before its row, for its channel post.
 _CHAIN = [
     _node("start", "trigger"), _node("ask", "approval", {"message": "Send?"}),
+    _node("post", "channel_post", {"channel_id": str(uuid.uuid4()), "text": "Booked"}),
     _node("send", "tool", {"action": "http.request",
                            "args": {"method": "GET", "url": "https://example.com"}}),
     _node("hold", "wait", {"seconds": 3600}),
@@ -117,10 +120,11 @@ def test_a_safe_test_walks_the_whole_draft_and_leaves_nothing_open(world, flows)
     assert (run["status"], run["error"], run["run_mode"]) == ("succeeded", None, "safe")
     assert run["output"] == ["Hello Asha"]
     assert {k: v["output"].get("test_stub") for k, v in run["node_results"].items()} == {
-        "start": None, "ask": True, "send": True, "hold": True, "done": None}
+        "start": None, "ask": True, "post": True, "send": True, "hold": True, "done": None}
     assert [r["run_mode"] for r in runs] == ["safe", None]
     # The gallery shows the last REAL run.
     assert card["last_run_status"] == "failed"
+    assert card["last_run_at"] == runs[1]["started_at"] != runs[0]["started_at"]
     assert _count(world, cards) == before
     assert _count(world, "SELECT count(*) FROM workflow_run_pauses WHERE run_id = :r",
                   r=run["id"]) == 0
