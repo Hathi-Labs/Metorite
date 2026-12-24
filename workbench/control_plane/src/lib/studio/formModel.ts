@@ -13,11 +13,18 @@
 import { invalidate } from "@/lib/dataCache";
 import { type Draft, draftToValue, emptyDraft, manyUnsupported, relationIds, valueToDraft } from "./blocks";
 import { doorPrefix, type RunOptions, type StudioDataDoor } from "./dataDoor";
-import { type FieldSpec, validateRecord } from "./fieldCheck";
+import { type FieldSpec, isBlank, validateRecord } from "./fieldCheck";
+import { isSensitive, isWithheld } from "./fieldLevel";
 import { FORM_KEY, MAX_FORM_LINES, type FormInputDef, type ViewDef } from "./manifest";
 import { ACTION_FAILED, pressOnce } from "./TypedActionButton";
 
 export type Drafts = Record<string, Draft>;
+
+/**
+ * SHARE-2c-2. The draft of a tick that nobody pressed: not yes and not no. A sensitive tick starts with it when the
+ * stored record shows no value, and on a new record that does not require it. So a save tells "not touched" from "No".
+ */
+const UNTOUCHED = "";
 
 /** A draft for each field, from the stored record when there is one. */
 export function initialDrafts(
@@ -25,7 +32,55 @@ export function initialDrafts(
   initial?: Record<string, unknown>,
 ): Drafts {
   const out: Drafts = {};
-  for (const f of fields) out[f.key] = initial ? valueToDraft(f, initial[f.key]) : emptyDraft(f);
+  for (const f of fields) {
+    const open = isSensitive(f) && (initial ? initial[f.key] == null || isWithheld(f, initial[f.key]) : !f.required);
+    out[f.key] = f.type === "checkbox" && open ? UNTOUCHED : initial ? valueToDraft(f, initial[f.key]) : emptyDraft(f);
+  }
+  return out;
+}
+
+/** What `leaveOut` reads beside the drafts. */
+export interface LeaveOut {
+  /** The record as the form opened on it, with what the form saved since. A later read can show or hide a value. */
+  opened?: Record<string, unknown>;
+  /** Keys that this member may not write. The form never checks them and never sends them (SHARE-1f). */
+  locked?: ReadonlySet<string>;
+}
+
+/**
+ * SHARE-2c-2. THE keys that a save leaves out: each locked key, and each sensitive field that the member did not
+ * touch. A key that is left out gets no check, no "required" and no `null`, so the stored value stays.
+ *
+ * "Touched" compares the draft with the record as the form OPENED on it, and never with a later read. A value that
+ * the form showed and the member emptied is a clear, also when a later read hides it. A blank that opened blank
+ * is no clear.
+ *
+ * ⚠️ A member who reads the field (`reads`) sees no value as an empty field. But a read with no direct proof also
+ * leaves out a personal value of an open object, for the owner too (`withheld_keys`), and the answer does not say
+ * so. The form opens blank then, and a later read can show the value.
+ *
+ * One field is not touched and stays in: a required field that both reads show as empty. It gets the normal refusal.
+ * On a new record only an untouched optional tick is left out. `checkForm` and `blurProblem` both ask this function.
+ */
+export function leaveOut(
+  fields: readonly FieldSpec[], drafts: Drafts, initial?: Record<string, unknown>, opts: LeaveOut = {},
+): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const f of fields) {
+    if (opts.locked?.has(f.key)) out.add(f.key);
+    if (!isSensitive(f)) continue;
+    const d = drafts[f.key] ?? emptyDraft(f);
+    const noPress = f.type === "checkbox" && d === UNTOUCHED;
+    if (!initial) {
+      if (noPress && !f.required) out.add(f.key);
+      continue;
+    }
+    const was = (opts.opened ?? initial)[f.key];
+    const shown = was != null && !isWithheld(f, was);
+    const touched = shown ? !sameDraft(d, valueToDraft(f, was)) : !noPress && !isBlank(draftToValue(f, d));
+    const refuse = f.required && !noPress && [was, initial[f.key]].every((v) => v == null && !isWithheld(f, v));
+    if (!touched && !refuse) out.add(f.key);
+  }
   return out;
 }
 
@@ -70,7 +125,7 @@ export function recordOf(
   const out: Record<string, unknown> = {};
   for (const f of fields) {
     const d = drafts[f.key] ?? emptyDraft(f);
-    if (initial && initial[f.key] != null && sameDraft(d, valueToDraft(f, initial[f.key]))) {
+    if (initial && initial[f.key] != null && !isWithheld(f, initial[f.key]) && sameDraft(d, valueToDraft(f, initial[f.key]))) {
       out[f.key] = initial[f.key];
       continue;
     }
@@ -80,10 +135,12 @@ export function recordOf(
   return out;
 }
 
-/** The problem of one field on blur, or `null`. */
-export function blurProblem(fields: readonly FieldSpec[], drafts: Drafts, key: string): string | null {
+/** The problem of one field on blur, or `null`. A field that the save leaves out has none. */
+export function blurProblem(
+  fields: readonly FieldSpec[], drafts: Drafts, key: string, initial?: Record<string, unknown>, opts?: LeaveOut,
+): string | null {
   const f = fields.find((x) => x.key === key);
-  if (!f) return null;
+  if (!f || leaveOut([f], drafts, initial, opts).has(key)) return null;
   const r = validateRecord([f], recordOf([f], drafts));
   return r.ok ? null : r.problems[0].message;
 }
@@ -96,23 +153,26 @@ export type FormCheck =
  * Check the whole form. `first` is the first bad field in form order.
  * A field with no control (`manyUnsupported`) is skipped. With `initial` (an
  * edit), a field that held a value and is now blank is sent as `null`, so a
- * merge on the server clears it. An unchanged `file` field is left out (D13d).
+ * merge on the server clears it. An unchanged `file` field is left out (D13d), and so is each key of `leaveOut`.
  */
 export function checkForm(
   fields: readonly FieldSpec[],
   drafts: Drafts,
   initial?: Record<string, unknown>,
+  opts?: LeaveOut,
 ): FormCheck {
-  const drawn = fields.filter((f) => !manyUnsupported(f));
+  const left = leaveOut(fields, drafts, initial, opts);
+  const drawn = fields.filter((f) => !manyUnsupported(f) && !left.has(f.key));
   const r = validateRecord(drawn, recordOf(drawn, drafts, initial));
   if (r.ok) {
     const value = { ...r.value };
     if (initial) {
       for (const f of drawn) {
-        if (initial[f.key] == null) continue;
+        // SHARE-2c-2: a sensitive value that the form showed clears, also when a later read hides it.
+        if (initial[f.key] == null && (!isSensitive(f) || opts?.opened?.[f.key] == null)) continue;
         // D13d point 7: a render deletes the old file row, so the stored id can be stale.
         // An unchanged file leaves the written record, and a merge keeps it on the server.
-        if (f.type === "file" && sameDraft(drafts[f.key] ?? emptyDraft(f), valueToDraft(f, initial[f.key]))) {
+        if (f.type === "file" && initial[f.key] != null && sameDraft(drafts[f.key] ?? emptyDraft(f), valueToDraft(f, initial[f.key]))) {
           delete value[f.key];
         } else if (!(f.key in value)) value[f.key] = null;
       }
