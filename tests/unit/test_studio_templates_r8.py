@@ -53,7 +53,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from acb_auth import UserContext, UserRole, build_access
+from acb_auth import UserContext, UserRole, build_access, direct_proof
 from acb_common import get_settings
 from acb_common import studio_templates as reg
 from acb_common.db import bind_tenant, release_tenant, tenant_session
@@ -846,6 +846,28 @@ async def _ship_refused(call: Any) -> str:
     return str(caught.value.cause.rule)
 
 
+async def _ship_door(world: Any, pid: str, payload: Any, query: dict[str, str] | None = None) -> tuple[int, Any]:
+    """The door of `shipment_update` for Ana: a click with its proof, or a card with its *query*."""
+    from fastapi.responses import JSONResponse
+    from gateway.routes.studio import invoke
+
+    path = f"/studio/apps/{pid}/actions/shipment_update"
+    request = _Request(payload)
+    request.url = SimpleNamespace(path=path)
+    request.query_params = query or {}  # type: ignore[attr-defined]
+    if query is None:
+        request.headers = {direct_proof.HEADER: direct_proof.sign(get_settings().studio_direct_key, ANA, "POST", path)}
+    invoke._IN_FLIGHT.clear()
+    token = bind_tenant(world.a)
+    try:
+        got = await invoke.invoke_action(pid, "shipment_update", request=request, user=_user(world.a, ANA))
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
+    return (got.status_code, json.loads(got.body)) if isinstance(got, JSONResponse) else (200, got)
+
+
 def test_r8_two_members_move_one_shipment_at_once_and_one_lands(world, monkeypatch) -> None:
     pid = _shipments(world, monkeypatch)
 
@@ -919,26 +941,13 @@ def test_r8_two_members_give_one_shipment_a_new_day_and_the_history_agrees(world
 def test_r8_a_card_of_an_old_shipment_is_refused_after_approve(world, monkeypatch) -> None:
     """Ana presses, and her card waits. Ben moves the shipment. Then Ana approves. The card names `files`, so the door
     answers 409 ``record_changed``, and only the line of Ben is stored."""
-    from fastapi.responses import JSONResponse
     from gateway import app_requests
-    from gateway.routes.studio import invoke
 
     pid = _shipments(world, monkeypatch)
     monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
 
     async def door(payload: Any, request_id: str | None = None) -> tuple[int, Any]:
-        request = _Request(payload)
-        request.url = SimpleNamespace(path=f"/studio/apps/{pid}/actions/shipment_update")
-        request.query_params = {"ask": "1"} if request_id is None else {"request_id": request_id}  # type: ignore[attr-defined]
-        invoke._IN_FLIGHT.clear()
-        token = bind_tenant(world.a)
-        try:
-            got = await invoke.invoke_action(pid, "shipment_update", request=request, user=_user(world.a, ANA))
-        except HTTPException as exc:
-            return exc.status_code, exc.detail
-        finally:
-            release_tenant(token)
-        return (got.status_code, json.loads(got.body)) if isinstance(got, JSONResponse) else (200, got)
+        return await _ship_door(world, pid, payload, {"ask": "1"} if request_id is None else {"request_id": request_id})
 
     async def go() -> None:
         async with tenant_session(world.a) as db:
@@ -976,6 +985,69 @@ def test_r8_a_card_of_an_old_shipment_is_refused_after_approve(world, monkeypatc
         status, done = await approve(await ask(3, "in transit"))
         assert status == 200, done
         assert await stages() == ("in transit", ["customs", "in transit"])
+
+    try:
+        _run(world, go)
+    finally:
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM pm_agent_runs WHERE app = 'studio' AND member_email = ANY(:o)"), {"o": [ANA, BEN]})
+
+
+@pytest.mark.parametrize("path", ["click", "card"])
+def test_r8_a_proof_stays_through_an_opening_again_and_a_second_delivery(world, monkeypatch, path) -> None:
+    """The writes of `changePlan`: deliver with a file, open again, deliver with a second file. The store ties a file to one
+    field of one record, so the opening again leaves `proof` alone. M19: send the proof in `files` on an opening again."""
+    from gateway import app_requests
+    from gateway.studio import files_store
+
+    pid = _shipments(world, monkeypatch)
+    monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_direct_key", "k" * 48)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _ship_objects(db, pid)
+            rid = (await _ship_save(db, pid, _new_ship(ids[0], "SO-1")))[0].id
+
+        async def upload(field: str = "proof") -> str:
+            async with tenant_session(world.a) as db:
+                return await files_store.stage_file(
+                    db, ANA, package_id=pid, object_id=ids[0], field_key=field, name="sign.pdf", mime="application/pdf", size_bytes=4,
+                    object_key=f"{world.a}/{files_store.UPLOAD_SLUG}/{uuid.uuid4().hex}", sha256="0" * 64)
+
+        async def save(place: int, **data: Any) -> tuple[int, Any]:
+            kind, stage = ("delivered", "delivered") if data["stage"] == "delivered" else ("opened again", data["stage"])
+            payload = {"id": rid, "data": {**data, "event_count": place, "events": [
+                {"data": {"kind": kind, "stage": stage, "position": place, "slot": f"{rid}:{place}"}}]}}
+            if path == "click":
+                return await _ship_door(world, pid, payload)
+            status, asked = await _ship_door(world, pid, payload, {"ask": "1"})
+            if status != 202:
+                return status, asked
+            async with tenant_session(world.a) as db:
+                await app_requests.decide(db, org=world.a, member=ANA, request_id=str(asked["request_id"]), decision="approve",
+                                          idempotency_key=uuid.uuid4().hex)
+            return await _ship_door(world, pid, None, {"request_id": str(asked["request_id"])})
+
+        async def held(*files: str) -> bool:
+            async with tenant_session(world.a) as db:
+                record = await objects_store.get_record(db, ids[0], rid, package_id=pid, viewer=Viewer(ANA))
+                wanted = [("proof", f) for f in files]
+                got = await files_store.held_files(db, package_id=pid, object_id=ids[0], record_id=rid, wanted=wanted)
+            return got == set(wanted) and [f["id"] for f in record.data["proof"]] == list(files)
+
+        first, second = await upload(), await upload()
+        status, out = await save(2, stage="delivered", receiver="Farah", proof=[{"id": first}], earlier_proof=None, files=[])
+        assert status == 200, out
+        # The write of before this fix: the id of a proof in the documents. The store refuses it.
+        status, out = await save(3, stage="customs", receiver=None, proof=[], files=[{"id": first}])
+        assert status == 422 and "takes a file that you uploaded to this field" in json.dumps(out), out
+        status, out = await save(3, stage="customs", receiver=None, delivered_at=None, files=[])
+        assert status == 200, out
+        assert await held(first)
+        status, out = await save(4, stage="delivered", receiver="Rohan", proof=[{"id": first}, {"id": second}], earlier_proof=first, files=[])
+        assert status == 200, out
+        assert await held(first, second)
 
     try:
         _run(world, go)

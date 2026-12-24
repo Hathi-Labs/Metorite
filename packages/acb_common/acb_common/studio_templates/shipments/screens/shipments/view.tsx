@@ -6,11 +6,11 @@ import {
 } from "@cc/ui/blocks";
 
 import {
-  ACTIONS, allows, draftOf, draftProblems, dueDay, lineCount, lineTitle, loadText, type Action, type Boxes, type Draft, type FileItem, type ShipForm,
+  ACTIONS, allows, draftOf, draftProblems, dueDay, lineCount, lineTitle, loadText, olderMove, proofParts, type Action, type Boxes, type Draft, type FileItem, type ShipForm,
 } from "./data";
 import { Field, FileList, errorProps, type Pick, type PickField } from "./editor";
 import {
-  KINDS, MOVING_STAGES, boxTime, customerText, dueText, hasProblem, isDelivered, isDueToday, isLate, nextStage, nextStep, numberText, stageOf, timeOf, trackOf, typedTime,
+  KINDS, MOVING_STAGES, boxTime, customerText, dueText, hasProblem, isDelivered, isDueToday, isLate, nextStage, nextStep, numberText, stageOf, trackOf, typedTime,
   whenText, type BadgeTone, type Stage, type Standing,
 } from "./shipping";
 
@@ -206,9 +206,8 @@ function ActionForm(props: ViewProps & { action: Action; draft: Draft }) {
   const whenError = problems.when ?? (draft.when && typedTime(draft.when) !== null ? found.when : undefined);
   // The day that it has already shows at once too, such as after another member entered it first.
   const dueError = problems.due ?? (draft.due ? found.due : undefined);
-  const last = timeOf(form.lines.find((l) => l.kind !== "problem" && l.kind !== "solved")?.happenedAt);
-  const typedAt = draft.when === null ? null : typedTime(draft.when);
-  const older = typedAt !== null && last !== null && typedAt < last - 60_000;
+  const older = olderMove(form, draft);
+  const olderPlace = older.includes("The last place stays");
   const stageBox = action === "move" || action === "reopen";
   const next = nextStage(form.stage);
   const chosen = action === "reopen" ? boxes.reopen.stage : boxes.move.stage ?? next ?? "";
@@ -227,7 +226,7 @@ function ActionForm(props: ViewProps & { action: Action; draft: Draft }) {
           </Field>
         ) : null}
         {action === "move" ? (
-          <Field id="c-place" label="Place" error={problems.place} hint="Optional. The text for the customer names it.">
+          <Field id="c-place" label="Place" error={problems.place} hint={olderPlace ? "Optional. The history holds it, and the text for the customer does not." : "Optional. The text for the customer names it."}>
             <Input id="c-place" autoComplete="off" value={boxes.move.place} onChange={(e) => set("move", { place: e.target.value })} placeholder="Aurangabad hub" {...errorProps("c-place", problems.place)} />
           </Field>
         ) : null}
@@ -258,7 +257,7 @@ function ActionForm(props: ViewProps & { action: Action; draft: Draft }) {
             <Button variant="ghost" size="sm" icon="Clock" onClick={() => set(action, { when: boxTime(now) })}>It happened earlier</Button>
           </div>
         ) : (
-          <Field id="c-when" label="Happened at" error={whenError} hint={older && last !== null ? ["This is before the newest line, of", [whenText(new Date(last).toISOString()), "."].join("")].join(" ") : undefined}>
+          <Field id="c-when" label="Happened at" error={whenError} hint={older || undefined}>
             <div className="flex flex-wrap items-center gap-2">
               <Input id="c-when" type="datetime-local" className="w-auto" max={boxTime(now)} value={draft.when} onChange={(e) => set(action, { when: e.target.value })} {...errorProps("c-when", whenError)} />
               <Button variant="ghost" size="sm" onClick={() => set(action, { when: null })}>Use the time now</Button>
@@ -268,15 +267,19 @@ function ActionForm(props: ViewProps & { action: Action; draft: Draft }) {
       ) : null}
       {action === "deliver" ? (
         sample ? <p className="text-xs text-muted-foreground">A sample takes no file. On your own shipment you can add a photo or the signed paper here.</p> : (
-          <FileList {...props} field="proof" label="Proof of delivery" one="Proof" add="Add a photo or a signed paper" files={boxes.deliver.proof}
+          <FileList {...props} field="proof" label="Proof of delivery" one="Proof" add="Add a photo or a signed paper" files={boxes.deliver.proof} others={form.proof.length}
             none="Optional. You can also add it later." onRemove={(key) => set("deliver", { proof: boxes.deliver.proof.filter((f) => f.key !== key) })} />
         )
+      ) : null}
+      {found.proof ? <p role="alert" className="text-xs text-destructive">{found.proof}</p> : null}
+      {action === "deliver" && form.proof.length ? (
+        <p className="text-xs text-muted-foreground">The proof of an earlier delivery stays, and it does not count as the proof of this one.</p>
       ) : null}
       {action === "update" ? <p className="text-xs text-muted-foreground">The stage stays as it is. The text for the customer uses the new place and the new day.</p> : null}
       {action === "problem" ? <p className="text-xs text-muted-foreground">The stage stays as it is, and the shipment can still move.</p> : null}
       {action === "reopen" ? (
         <p className="text-xs text-muted-foreground">
-          {["The name of the receiver stays in the history only.", form.proof.length ? "The proof goes to the documents." : ""].filter(Boolean).join(" ")}
+          {["The name of the receiver stays in the history only.", form.proof.length ? "The proof stays, as the proof of an earlier delivery." : ""].filter(Boolean).join(" ")}
         </p>
       ) : null}
     </div>
@@ -336,7 +339,8 @@ function HistoryCard({ form, busy, onOlder, loadingOlder }: ViewProps) {
 function FilesCard({ form, door, sample }: ViewProps) {
   const [shown, setShown] = useState<string | null>(null);
   const done = isDelivered(form);
-  if (!done && !form.files.length) return null;
+  const proof = proofParts(form);
+  if (!done && !form.files.length && !proof.earlier.length) return null;
   const list = (field: PickField, label: string, one: string, files: readonly FileItem[]) => (
     <ul className="flex flex-col gap-2" aria-label={label}>
       {files.map((f, i) => (
@@ -353,22 +357,28 @@ function FilesCard({ form, door, sample }: ViewProps) {
   );
   return (
     <Card>
-      <CardHeader><CardTitle>{done ? "Proof and documents" : "Documents"}</CardTitle></CardHeader>
+      <CardHeader><CardTitle>{done || proof.earlier.length ? "Proof and documents" : "Documents"}</CardTitle></CardHeader>
       <CardContent className="flex flex-col gap-4">
         {done ? (
           <div className="flex flex-col gap-2">
             <p className="text-sm font-medium text-foreground">Proof of delivery</p>
-            {form.proof.length ? list("proof", "Proof of delivery", "Proof", form.proof) : (
+            {proof.now.length ? list("proof", "Proof of delivery", "Proof", proof.now) : (
               <p className="flex items-start gap-2 text-sm text-muted-foreground">
                 <Icon name="TriangleAlert" size={14} className="mt-0.5 shrink-0 text-warning" />
-                <span>{sample ? "No proof. A sample takes no file." : "No proof yet. Add a photo or the signed paper with Edit."}</span>
+                <span>{sample ? "No proof. A sample takes no file." : proof.earlier.length ? "No proof of this delivery yet. Add a photo or the signed paper with Edit." : "No proof yet. Add a photo or the signed paper with Edit."}</span>
               </p>
             )}
           </div>
         ) : null}
+        {proof.earlier.length ? (
+          <div className="flex flex-col gap-2">
+            <p className="text-sm font-medium text-foreground">Proof of an earlier delivery</p>
+            {list("proof", "Proof of an earlier delivery", "Earlier proof", proof.earlier)}
+          </div>
+        ) : null}
         {form.files.length ? (
           <div className="flex flex-col gap-2">
-            {done ? <p className="text-sm font-medium text-foreground">Documents</p> : null}
+            {done || proof.earlier.length ? <p className="text-sm font-medium text-foreground">Documents</p> : null}
             {list("files", "Documents", "Document", form.files)}
           </div>
         ) : null}

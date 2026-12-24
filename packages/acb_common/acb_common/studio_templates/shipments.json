@@ -25,6 +25,7 @@
         {"key": "receiver", "type": "text", "label": "Received by"},
         {"key": "delivered_at", "type": "datetime", "label": "Delivered at", "hot": true},
         {"key": "proof", "type": "file", "label": "Proof of delivery", "many": true},
+        {"key": "earlier_proof", "type": "longText", "label": "Files of the proof that are of an earlier delivery"},
         {"key": "files", "type": "file", "label": "Documents", "many": true},
         {"key": "notes", "type": "longText", "label": "Notes"},
         {"key": "last_event_at", "type": "datetime", "label": "Last change"},

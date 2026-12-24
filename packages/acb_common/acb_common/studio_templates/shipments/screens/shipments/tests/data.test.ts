@@ -3,12 +3,12 @@
  * stale, and what the page says. They import no test library: vitest's `it` and `expect` fit the `TestKit`.
  */
 import {
-  MAX_FILES, afterPlan, allows, changeDone, changePlan, changedSince, clearBox, createdId, draftOf, draftProblems, editFormOf, editProblems, fitBoxes, goneText, holdsPlan,
+  MAX_FILES, afterPlan, allows, olderMove, proofParts, withLostFile, changeDone, changePlan, changedSince, clearBox, createdId, draftOf, draftProblems, editFormOf, editProblems, fitBoxes, goneText, holdsPlan,
   lineCount, linesOf, movedOn, newShipment, noBoxes, sameDraft, savePlan, scanned, sentBefore, settle, settledBoxes, startTab, lineTitle, lineText, shipFormOf, shipRowOf, slotOf, staleNotice, typedIn,
   whoseChange, withReference,
   type Action, type Boxes, type Draft, type EditForm, type Plan, type ShipForm,
 } from "../data";
-import { boxTime, hasProblem, isLate, isDelivered, isDueToday, stageOf } from "../shipping";
+import { boxTime, hasProblem, isLate, isDelivered, isDueToday, stageOf, whenText } from "../shipping";
 import { copyOfSample, isSampleId, sampleForms, sampleRows } from "../samples";
 
 /** The two calls of a test runner that these tests use. */
@@ -158,14 +158,17 @@ export default function tests({ test, expect }: TestKit): void {
     expect(changeDone(s, bare, draftOf(deliver(), "deliver", s))).toEqual({ tone: "success", title: "SO-1 is delivered to Farah Shaikh", text: "It has no proof yet. You can add one with Edit." });
   });
 
-  test("a wrong delivery opens again with a reason, and its proof stays as a document", () => {
+  test("a wrong delivery opens again with a reason, and its proof stays in its own field", () => {
     const s = saved({ stage: "delivered", receiver: "Farah", delivered_at: "2026-12-22T09:00:00Z", proof: [{ id: "p1" }] });
     const boxes = boxesWith({ reopen: { stage: "out for delivery", note: "Wrong shop" } });
-    const data = dataOf(planOf(s, boxes, "reopen"));
-    expect([data.stage, data.receiver, data.delivered_at, data.proof, data.files]).toEqual(["out for delivery", null, null, [], [{ id: "f1" }, { id: "p1" }]]);
+    const plan = planOf(s, boxes, "reopen");
+    const data = dataOf(plan);
+    // The store ties a file to ONE field, so an id never moves from `proof` to `files`.
+    expect([data.stage, data.receiver, data.delivered_at, "proof" in data, data.files]).toEqual(["out for delivery", null, null, false, [{ id: "f1" }]]);
+    expect(changeDone(s, plan, draftOf(boxes, "reopen", s)).text).toBe("Its proof stays, as the proof of an earlier delivery.");
     expect(draftProblems(s, draftOf(noBoxes(), "reopen", s), NOW)).toEqual({ note: "Say why you open it again." });
     const full = saved({ stage: "delivered", receiver: "Farah", proof: [{ id: "p1" }], files: Array.from({ length: MAX_FILES }, (_, i) => ({ id: String(i) })) });
-    expect(changePlan(full, draftOf(boxes, "reopen", full), BY)).toBe(null);
+    expect(draftProblems(full, draftOf(boxes, "reopen", full), NOW)).toEqual({});
     expect([allows(s, "move"), allows(s, "problem"), allows(saved(), "reopen")]).toEqual([false, true, false]);
   });
 
@@ -189,6 +192,59 @@ export default function tests({ test, expect }: TestKit): void {
     const data = dataOf(savePlan(editFormOf(saved()), BY));
     expect(["stage", "problem", "receiver", "events", "event_count", "proof", "due"].filter((k) => k in data)).toEqual([]);
     expect(dataOf(savePlan(editFormOf(saved({ stage: "delivered", receiver: "F", proof: [{ id: "p1" }] })), BY)).proof).toEqual([{ id: "p1" }]);
+  });
+
+  test("a second delivery keeps the first proof, and the page can tell the two apart", () => {
+    const ids = (files: readonly { id: string | null }[]) => files.map((f) => f.id);
+    const file = (id: string) => ({ key: id, id, name: "sign.jpg", mime: "image/jpeg", size: 1 });
+    const s = saved({ proof: [{ id: "p1" }] });
+    expect([ids(proofParts(s).earlier), ids(proofParts(s).now)]).toEqual([["p1"], []]);
+    const plan = planOf(s, deliver({ proof: [file("p2")] }), "deliver");
+    expect(dataOf(plan).proof).toEqual([{ id: "p1" }, { id: "p2" }]);
+    const now = landed(s, plan);
+    expect([ids(proofParts(now).earlier), ids(proofParts(now).now), changeDone(s, plan, draftOf(deliver({ proof: [file("p2")] }), "deliver", s)).text]).toEqual([["p1"], ["p2"], undefined]);
+    // With no new proof, the page does not take the old one for the proof of this delivery.
+    const bare = planOf(s, deliver(), "deliver");
+    expect([dataOf(bare).proof, ids(proofParts(landed(s, bare)).now)]).toEqual([[{ id: "p1" }], []]);
+    expect(changeDone(s, bare, draftOf(deliver(), "deliver", s)).text).toBe("It has no proof of this delivery yet. You can add one with Edit.");
+    // The first delivery has no earlier proof, and a third one keeps both.
+    expect(ids(proofParts(landed(saved(), planOf(saved(), deliver({ proof: [file("p3")] }), "deliver"))).earlier)).toEqual([]);
+    const third = landed({ ...now, stage: "in transit" }, planOf({ ...now, stage: "in transit" }, deliver({ proof: [file("p3")] }), "deliver"));
+    expect([ids(proofParts(third).earlier), ids(proofParts(third).now)]).toEqual([["p1", "p2"], ["p3"]]);
+    const full = saved({ proof: Array.from({ length: MAX_FILES }, (_, i) => ({ id: String(i) })) });
+    expect(draftProblems(full, draftOf(deliver({ proof: [file("p2")] }), "deliver", full), NOW)).toEqual({
+      proof: "A shipment holds at most 20 files of proof, with the ones of earlier deliveries. Deliver it without a new file, then remove an old one with Edit." });
+    expect(draftProblems(full, draftOf(deliver(), "deliver", full), NOW)).toEqual({});
+  });
+
+  test("a move that happened earlier never puts an old place over a newer one", () => {
+    const at = (iso: string) => boxTime(Date.parse(iso));
+    const s = saved({ last_place: "Nagpur", stage: "in transit" }, [line(3, { place: "", happened_at: "2026-12-23T09:30:00Z" }), line(2, { place: "Nagpur", happened_at: "2026-12-23T09:00:40Z" }), line(1)]);
+    const go = (when: string | null, place = "Vapi") => move({ stage: "customs", place, when });
+    const plan = planOf(s, go(at("2026-12-23T07:00:00Z")), "move");
+    expect(["last_place" in dataOf(plan), dataOf(plan).stage, lineDataOf(plan).place]).toEqual([false, "customs", "Vapi"]);
+    expect(changeDone(s, plan, draftOf(go(at("2026-12-23T07:00:00Z")), "move", s)).text).toBe("The last place stays Nagpur, because it is newer. The history holds Vapi.");
+    expect(olderMove(s, draftOf(go(at("2026-12-23T07:00:00Z")), "move", s))).toBe("This is before the newest line, of 23 Dec 2026, 09:30. The shipment still moves to Customs. The last place stays Nagpur, because it is newer.".replace("23 Dec 2026, 09:30", whenText("2026-12-23T09:30:00Z")));
+    // After the newest place, and in its own minute, the place is written. So it is with the time of now, and with no place on the shipment.
+    expect([go(at("2026-12-23T09:10:00Z")), go(at("2026-12-23T09:00:00Z")), go(null)].map((b) => dataOf(planOf(s, b, "move")).last_place)).toEqual(["Vapi", "Vapi", "Vapi"]);
+    const none = saved({ last_place: "" }, [line(1, { place: "" })]);
+    expect(dataOf(planOf(none, go(at("2026-12-20T07:00:00Z")), "move")).last_place).toBe("Vapi");
+    expect([olderMove(s, draftOf(go(null), "move", s)), olderMove(s, draftOf(go(at("2026-12-23T07:00:00Z"), ""), "move", s)).includes("last place")]).toEqual(["", false]);
+  });
+
+  test("an update with no day says nothing about the day of a shipment that has none", () => {
+    const s = saved({ due: null });
+    const boxes = update({ place: "Vapi" });
+    const draft = draftOf(boxes, "update", s);
+    const now = saved({ due: null, event_count: 3, last_place: "Surat" }, [line(3, { kind: "updated", place: "Surat" }), line(2), line(1)]);
+    expect(staleNotice({ plan: changePlan(s, draft, BY)!, draft, boxes, before: s, what: "x" }, "refused", settle([], now, null), now, false).notice.text)
+      .toBe("Another change came first. Your change is not saved. The stage is Picked up now. What you typed is still here.");
+  });
+
+  test("a file that still uploads is named when its form goes away", () => {
+    const n = { tone: "success" as const, title: "SO-1 is now: Customs" };
+    expect([withLostFile(n, false), withLostFile(n, true), withLostFile({ ...n, text: "One." }, true).text]).toEqual([n, { ...n, tone: "warning", text: "The file that still uploaded is not kept." }, "One. The file that still uploaded is not kept."]);
+    expect(withLostFile({ ...n, tone: "error" }, true).tone).toBe("error");
   });
 
   test("an edit keeps its text when another member changed the day, because it never writes the day", () => {

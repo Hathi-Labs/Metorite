@@ -9,7 +9,7 @@ import type { PickedFile, Row, StudioDataDoor } from "@cc/ui/blocks";
 import {
   MAX_FILES, NO_VIEWER, afterPlan, allows, changeDone, changePlan, changedSince, clearBox, createdId, distinct, draftProblems, earlyText, editFormOf, editProblems, fitBoxes,
   goneText, isDone, linesOf, movedOn, newKey, newShipment, noBoxes, rowOf, savePlan, scanned, sentBefore, settle, settledBoxes, shipFormOf, shipRowOf, staleNotice,
-  startTab, takenText, typedIn, viewerEmail, withReference,
+  startTab, takenText, typedIn, withLostFile, viewerEmail, withReference,
   type Action, type Author, type Boxes, type Checked, type Draft, type EditForm, type Notice, type Plan, type Sent, type Settled, type ShipForm, type ShipRow,
 } from "./data";
 import { FIRST_SAVE_TEXT, READ_FAILED, sendOnce, type LostWrites } from "./lost";
@@ -165,6 +165,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [pickError, setPickError] = useState<Pick["pickError"]>(null);
   // The number of the last pick. A pick that the member skipped or left has an older number, and its file is dropped.
   const pickRun = useRef(0);
+  /** True while a file uploads. A write that ends later reads it here, because its own `picking` is of the click. */
+  const uploading = useRef(false);
   // The number of the last open. A shipment that loads after the member went on has an older number, and it does not open.
   const openRun = useRef(0);
   // The number and the time of the last read of the list. A slow read never replaces a newer one.
@@ -289,6 +291,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   /** Stop the wait for a file. Its file reaches no shipment, also when the upload ends later. */
   const dropPick = () => {
     pickRun.current += 1;
+    uploading.current = false;
     setPicking(null);
     setPickError(null);
   };
@@ -418,9 +421,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const pickFile = (field: PickField) => {
     if (!door.pickFile || picking || busy || !open) return;
     const held = open.mode === "edit" ? open.edit[field] : field === "proof" && !sample ? boxes.deliver.proof : null;
-    if (!held || held.length >= MAX_FILES) return;
+    if (!held || held.length + (open.mode === "view" ? open.form.proof.length : 0) >= MAX_FILES) return;
     pickRun.current += 1;
     const at = pickRun.current;
+    uploading.current = true;
     setPicking(field);
     setPickError(null);
     // No wait before the door call: the click of the member must reach the page at once, so the picker opens.
@@ -433,6 +437,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     asked.then(
       (file) => {
         if (at !== pickRun.current) return;
+        uploading.current = false;
         setPicking(null);
         if (!file) return;
         const item = { key: newKey(), id: file.id, name: file.name, mime: file.mime, size: file.size };
@@ -441,6 +446,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       },
       (e: unknown) => {
         if (at !== pickRun.current) return;
+        uploading.current = false;
         setPicking(null);
         setPickError({ field, text: e instanceof Error && e.message ? e.message : "The file did not upload. Try again." });
       },
@@ -478,18 +484,23 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
    * Show a shipment after the write `at`, or the list when it is gone. The member can go away while the card waits, and
    * the end of the write must not replace what is open then. A leave question of before is out of date.
    *
+   * Answers true when a file that still uploads lost its form, so the notice must say it.
+   *
    * `stay`: the write did not go. An open editor then keeps its boxes, and a page keeps its tab while the shipment takes it.
    */
-  const showAfter = (next: ShipForm | null, id: string | null, at: number, stay = false) => {
+  const showAfter = (next: ShipForm | null, id: string | null, at: number, stay = false): boolean => {
     if (openRun.current === at) setLeaving(null);
     // The delivery form is gone, so a file that still uploads for it has no place.
-    if (openRun.current === at && (!next || !allows(next, "deliver"))) dropPick();
+    const formGone = openRun.current === at && (!next || !allows(next, "deliver"));
+    const lostFile = formGone && uploading.current;
+    if (formGone) dropPick();
     setOpen((o) => {
       if (!stillOpen(o, id, at)) return o;
       if (!next) return null;
       if (stay && o?.mode === "edit") return { ...o, ship: next };
       return stay && o?.mode === "view" && o.tab && allows(next, o.tab) ? { mode: "view", form: next, tab: o.tab } : viewOf(next);
     });
+    return lostFile;
   };
 
   /**
@@ -521,20 +532,20 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     lost.current.delete(id);
     if (!read) {
       sent.current.delete(id);
-      showAfter(null, id, at);
-      setNotice({ tone: "error", title: [reference, "is not in the app any more"].join(" "), text: "Another member took it out. Nothing is saved." });
+      const lostFile = showAfter(null, id, at);
+      setNotice(withLostFile({ tone: "error", title: [reference, "is not in the app any more"].join(" "), text: "Another member took it out. Nothing is saved." }, lostFile));
       return false;
     }
     const fresh = read.form;
     const again = sentBefore(sent.current.get(id) ?? [], w.plan);
     const ends = settleOpen(id, fresh, state === "unsure" ? w.plan : null);
     const end = staleNotice({ ...w, before }, state, ends, fresh, again);
-    showAfter(fresh, id, at, !end.held && (!!w.draft || end.keep));
+    const lostFile = showAfter(fresh, id, at, !end.held && (!!w.draft || end.keep));
     if (openRun.current === at) {
       setTried(null);
       setBoxes((b) => settledBoxes(b, before, fresh, ends.clear, end.held ? undefined : w.draft));
     }
-    setNotice(end.notice);
+    setNotice(withLostFile(end.notice, lostFile));
     return false;
   };
 
@@ -586,21 +597,21 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         const { draft } = w;
         if (draft && next) setBoxes((b) => fitBoxes(clearBox(b, draft.action), next));
       }
-      showAfter(next, id, at);
+      const lostFile = showAfter(next, id, at);
       if (res.edited) {
         setNotice({ tone: "error", title: ["Check", next?.reference ?? ""].join(" ").trim(), text: FIRST_SAVE_TEXT });
         return;
       }
       if (!next) {
         const typed = typedIn(rest).length ? "What you entered under the other tabs is not kept." : "";
-        setNotice({ ...w.done, text: ["It is saved, but the page could not read it again. Open it from the list to check it.", typed].filter(Boolean).join(" ") });
+        setNotice(withLostFile({ ...w.done, text: ["It is saved, but the page could not read it again. Open it from the list to check it.", typed].filter(Boolean).join(" ") }, lostFile));
         return;
       }
       // An earlier write that landed late shows in this read. A change of the shipment took its place, so there is no news then.
       const early = w.before ? earlyText(settleOpen(key, next, null)) : "";
       const gone = goneText(rest, next);
-      setNotice(early && !w.draft ? { tone: "error", title: ["Check", next.reference].join(" "), text: [[w.done.title, "."].join(""), early].join(" ") }
-        : { ...w.done, tone: gone ? "warning" : w.done.tone, text: [w.done.text, gone].filter(Boolean).join(" ") || undefined });
+      setNotice(withLostFile(early && !w.draft ? { tone: "error", title: ["Check", next.reference].join(" "), text: [[w.done.title, "."].join(""), early].join(" ") }
+        : { ...w.done, tone: gone ? "warning" : w.done.tone, text: [w.done.text, gone].filter(Boolean).join(" ") || undefined }, lostFile));
     } catch {
       if (openRun.current === at) setLeaving(null);
       setNotice({ tone: "error", title: [w.what, "may not be saved"].join(" "), text: "The connection dropped. Open the shipment from the list to check, then try again." });
@@ -1019,7 +1030,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       {budgetView}
       {noticeView}
       {open.mode === "edit" ? (
-        <ShipEditor form={open.edit} copied={open.copied} due={open.ship ? open.ship.due : null} today={today} problems={tried === "edit" ? editProblems(open.edit, takenBy(open.edit)) : {}} busy={busy}
+        <ShipEditor form={open.edit} copied={open.copied} earlierProof={open.ship?.earlierProof ?? []} due={open.ship ? open.ship.due : null} today={today} problems={tried === "edit" ? editProblems(open.edit, takenBy(open.edit)) : {}} busy={busy}
           door={door} picking={picking} pickError={pickError} onPick={pickFile} onSkipPick={dropPick}
           onChange={(change) => setOpen((o) => (o?.mode === "edit" ? { ...o, edit: change(o.edit) } : o))} />
       ) : (

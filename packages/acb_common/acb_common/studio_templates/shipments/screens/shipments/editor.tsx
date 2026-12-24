@@ -62,17 +62,19 @@ function FileLine({ file, name, onRemove }: { file: FileItem; name: string; onRe
 }
 
 /** The files of one field, with the button that adds one. "Skip this file" ends the wait of its own pick. */
-export function FileList(props: Pick & { field: PickField; label: string; one: string; add: string; files: readonly FileItem[]; none: string; onRemove: (key: string) => void }) {
+export function FileList(props: Pick & { field: PickField; label: string; one: string; add: string; files: readonly FileItem[]; none: string; onRemove: (key: string) => void;
+  /** The other files of the field, which this list does not show. They count for the limit. */
+  others?: number; nameOf?: (file: FileItem) => string | undefined }) {
   const { field, files, picking } = props;
   const mine = picking === field;
   const canPick = typeof props.door.pickFile === "function";
-  const full = files.length >= MAX_FILES;
+  const full = files.length + (props.others ?? 0) >= MAX_FILES;
   return (
     <div className="flex flex-col gap-2">
       <p className="text-sm font-medium text-foreground">{props.label}</p>
       {files.length ? (
         <ul className="flex flex-col gap-2" aria-label={props.label}>
-          {files.map((f, i) => <FileLine key={f.key} file={f} name={[props.one, i + 1].join(" ")} onRemove={() => props.onRemove(f.key)} />)}
+          {files.map((f, i) => <FileLine key={f.key} file={f} name={[props.nameOf?.(f) ?? props.one, i + 1].join(" ")} onRemove={() => props.onRemove(f.key)} />)}
         </ul>
       ) : <p className="text-sm text-muted-foreground">{props.none}</p>}
       {canPick ? (
@@ -82,7 +84,7 @@ export function FileList(props: Pick & { field: PickField; label: string; one: s
           {mine ? <span className="text-xs text-muted-foreground">You can save when the file is here, or skip it.</span> : null}
         </div>
       ) : <p className="text-xs text-muted-foreground">{NO_FILES_HERE}</p>}
-      {full ? <p className="text-xs text-muted-foreground">{["This list holds at most", MAX_FILES, "files."].join(" ")}</p> : null}
+      {full ? <p className="text-xs text-muted-foreground">{["This list holds at most", MAX_FILES, props.others ? "files, with the ones of an earlier delivery." : "files."].join(" ")}</p> : null}
       {props.pickError?.field === field ? <p role="alert" className="text-xs text-destructive">{props.pickError.text}</p> : null}
     </div>
   );
@@ -92,6 +94,8 @@ interface EditorProps extends Pick {
   form: EditForm;
   /** True for a new shipment that copies a sample: the editor says what the copy took. */
   copied: boolean;
+  /** The ids of the proof files of an earlier delivery. */
+  earlierProof: readonly string[];
   /** The due day of a saved shipment, or "". Null for a new one. The editor shows it, and it never changes it. */
   due: string | null;
   /** The day of today, as `2026-12-21`. */
@@ -174,7 +178,8 @@ export function ShipEditor(props: EditorProps) {
           </Field>
           {proof ? (
             <FileList {...props} field="proof" label="Proof of delivery" one="Proof" add="Add a proof" files={proof}
-              none="No proof yet. Add a photo or the signed paper." onRemove={drop("proof")} />
+              none="No proof yet. Add a photo or the signed paper." onRemove={drop("proof")}
+              nameOf={(f) => (f.id && props.earlierProof.includes(f.id) ? "Proof of an earlier delivery" : undefined)} />
           ) : null}
           <FileList {...props} field="files" label="Documents" one="Document" add="Add a document" files={form.files}
             none="No document yet. Add the bill, the packing list or a photo." onRemove={drop("files")} />

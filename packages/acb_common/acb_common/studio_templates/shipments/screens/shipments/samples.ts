@@ -133,7 +133,7 @@ export function sampleForms(now: number, me: Viewer | null): ShipForm[] {
       destination: s.destination, packages: s.packages, weight: s.weight, due: dayOf(s.due), stage: lines[0].stage,
       lastPlace: lines.find((l) => l.place)?.place ?? "", problem: s.problem ?? "", problemAt: s.problem ? lines[0].happenedAt : "",
       receiver: done?.receiver ?? "", deliveredAt: done?.happenedAt ?? "", eventCount: lines.length, lastEventAt: lines[0].savedAt, notes: s.notes ?? "",
-      proof: [], files: [], addedBy: first.author, addedByEmail: first.authorEmail, lines,
+      proof: [], earlierProof: [], files: [], addedBy: first.author, addedByEmail: first.authorEmail, lines,
     };
   });
 }

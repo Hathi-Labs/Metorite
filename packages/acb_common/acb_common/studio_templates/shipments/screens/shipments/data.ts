@@ -14,7 +14,7 @@
  *      of two changes that rest on one shipment, the store takes the first one and refuses the second one whole.
  */
 import {
-  codeOf, dayText, hasProblem, isDay, isDelivered, isLate, isoTime, kindOf, nextStage, quantityOf, readPackages, readWeight, sameTime, stageOf, typedTime,
+  codeOf, dayText, hasProblem, isDay, isDelivered, isLate, isoTime, kindOf, nextStage, quantityOf, readPackages, readWeight, sameTime, stageOf, timeOf, typedTime, whenText,
   type EventKind, type Stage, type Standing,
 } from "./shipping";
 
@@ -87,7 +87,10 @@ export interface ShipRow extends Standing {
 export interface ShipForm extends Omit<ShipRow, "id" | "sample"> {
   id?: string;
   notes: string;
+  /** Each proof of each delivery. A file belongs to one field of the store, so a proof never moves to the documents. */
   proof: FileItem[];
+  /** The ids of the proof files that the shipment had before its newest delivery. `proofParts` tells the two apart. */
+  earlierProof: string[];
   files: FileItem[];
   addedBy: string;
   addedByEmail: string;
@@ -171,15 +174,21 @@ export function lineCount(form: Pick<ShipForm, "eventCount" | "lines">): number 
 export function shipFormOf(row: Record<string, unknown>, lines: Line[]): ShipForm {
   const { id, ...r } = shipRowOf(row);
   return {
-    ...r, id: id || undefined, notes: str(row.notes), proof: filesOf(row.proof), files: filesOf(row.files),
+    ...r, id: id || undefined, notes: str(row.notes), proof: filesOf(row.proof), earlierProof: str(row.earlier_proof).split(",").filter(Boolean), files: filesOf(row.files),
     addedBy: str(row.added_by), addedByEmail: str(row.added_by_email), lines,
   };
 }
 
 /** The row of a form, for the list and the counts. */
 export function rowOf(form: ShipForm, sample = false): ShipRow {
-  const { notes: _notes, proof: _proof, files: _files, addedBy: _by, addedByEmail: _email, lines: _lines, id, ...row } = form;
+  const { notes: _notes, proof: _proof, earlierProof: _earlier, files: _files, addedBy: _by, addedByEmail: _email, lines: _lines, id, ...row } = form;
   return { ...row, id: id ?? "", ...(sample ? { sample } : {}) };
+}
+
+/** The proof of this delivery, and the proof of an earlier one. On an open shipment each proof is of an earlier delivery. */
+export function proofParts(s: Pick<ShipForm, "stage" | "proof" | "earlierProof">): { now: FileItem[]; earlier: FileItem[] } {
+  const old = (f: FileItem) => !isDelivered(s) || (!!f.id && s.earlierProof.includes(f.id));
+  return { now: s.proof.filter((f) => !old(f)), earlier: s.proof.filter(old) };
 }
 
 /** True when nothing is left to do: delivered, with no open problem. The store computes the same as `work`. */
@@ -423,7 +432,7 @@ export function goneText(boxes: Boxes, s: Standing): string {
 }
 
 /** What stops a change: the words for each box. Empty means that it can go. */
-export function draftProblems(s: ShipForm, d: Draft, now: number): Partial<Record<"stage" | "place" | "due" | "note" | "receiver" | "when", string>> {
+export function draftProblems(s: ShipForm, d: Draft, now: number): Partial<Record<"stage" | "place" | "due" | "note" | "receiver" | "when" | "proof", string>> {
   const out: ReturnType<typeof draftProblems> = {};
   const note = d.note.trim();
   if (d.action === "move" && d.stage === s.stage) out.stage = "Choose another stage.";
@@ -439,8 +448,8 @@ export function draftProblems(s: ShipForm, d: Draft, now: number): Partial<Recor
   if (d.action === "solve" && note.length < 3) out.note = "Say how you solved it.";
   if (d.action === "reopen" && note.length < 3) out.note = "Say why you open it again.";
   if (note.length > MAX_NOTE) out.note = `Keep it under ${MAX_NOTE} characters.`;
-  if (d.action === "reopen" && s.files.length + s.proof.length > MAX_FILES) {
-    out.note = `The proof goes to the documents, and a shipment holds at most ${MAX_FILES} documents. Remove some with Edit first.`;
+  if (d.action === "deliver" && d.proof.length && s.proof.length + d.proof.length > MAX_FILES) {
+    out.proof = `A shipment holds at most ${MAX_FILES} files of proof, with the ones of earlier deliveries. Deliver it without a new file, then remove an old one with Edit.`;
   }
   if (d.when !== null) {
     const at = typedTime(d.when);
@@ -448,6 +457,28 @@ export function draftProblems(s: ShipForm, d: Draft, now: number): Partial<Recor
     else if (at > now) out.when = "This time is in the future. Enter the time when it happened.";
   }
   return out;
+}
+
+/** A typed time holds no seconds, so it is before a line only when it is in an earlier minute. */
+const beforeMinute = (at: number, line: number) => at < Math.floor(line / 60_000) * 60_000;
+const newest = (lines: readonly Line[]) => lines.reduce((top, l) => Math.max(top, timeOf(l.happenedAt) ?? 0), 0);
+
+/** True when a move happened before the newest line with a place. Its own line keeps its place, and the last place stays. */
+function placeIsOld(s: ShipForm, d: Draft): boolean {
+  const at = d.when === null ? null : typedTime(d.when);
+  return d.action === "move" && at !== null && !!d.place.trim() && !!s.lastPlace.trim() && beforeMinute(at, newest(s.lines.filter((l) => l.place.trim())));
+}
+
+const placeStays = (s: ShipForm) => ["The last place stays ", s.lastPlace.trim(), ", because it is newer."].join("");
+
+/** What a time before the newest line does, in words. Empty when the time is not before it. */
+export function olderMove(s: ShipForm, d: Draft): string {
+  const at = d.when === null ? null : typedTime(d.when);
+  const last = newest(s.lines.filter((l) => l.kind !== "problem" && l.kind !== "solved"));
+  const place = placeIsOld(s, d) ? placeStays(s) : "";
+  if (at === null || !beforeMinute(at, last)) return place;
+  return words(["This is before the newest line, of ", whenText(isoTime(last)), "."].join(""),
+    d.action === "move" && d.stage !== s.stage ? ["The shipment still moves to ", stageOf(d.stage).label, "."].join("") : "", place);
 }
 
 const KIND_OF: Record<Action, EventKind> = { move: "moved", update: "updated", problem: "problem", solve: "solved", deliver: "delivered", reopen: "opened again" };
@@ -461,18 +492,17 @@ export function changePlan(s: ShipForm, d: Draft, by: Author): Plan | null {
   const happened = d.when === null ? by.now : typedTime(d.when) ?? by.now;
   const position = lineCount(s) + 1;
   const note = d.note.trim();
-  const change: Record<string, unknown> = d.action === "move" ? { stage: d.stage, ...(d.place.trim() ? { last_place: d.place.trim() } : {}) }
+  const change: Record<string, unknown> = d.action === "move" ? { stage: d.stage, ...(d.place.trim() && !placeIsOld(s, d) ? { last_place: d.place.trim() } : {}) }
     : d.action === "update" ? { ...(d.place.trim() ? { last_place: d.place.trim() } : {}), ...(d.due ? { due: d.due } : {}) }
     : d.action === "problem" ? { problem: note, problem_at: isoTime(by.now) }
       : d.action === "solve" ? { problem: null, problem_at: null }
-        : d.action === "deliver" ? { stage: "delivered", receiver: d.receiver.trim(), delivered_at: isoTime(happened), proof: filesValue(d.proof) }
-          : { stage: d.stage, receiver: null, delivered_at: null, proof: [] };
-  // The proof of a wrong delivery is no proof, but no file goes away: it stays as a document.
-  const files = filesValue(d.action === "reopen" ? [...s.files, ...s.proof] : s.files);
+        : d.action === "deliver" ? { stage: "delivered", receiver: d.receiver.trim(), delivered_at: isoTime(happened), proof: filesValue([...s.proof, ...d.proof]),
+          ...(s.proof.length || s.earlierProof.length ? { earlier_proof: filesValue(s.proof).map((f) => f.id).join(",") || null } : {}) }
+          : { stage: d.stage, receiver: null, delivered_at: null };
   return {
     action: "object:shipment.update",
     args: { id: s.id, data: {
-      ...change, event_count: position, last_event_at: isoTime(by.now), files,
+      ...change, event_count: position, last_event_at: isoTime(by.now), files: filesValue(s.files),
       events: [lineOf(KIND_OF[d.action], d.stage, happened, position, by, slotOf(s.id, position),
         { place: d.place, note, receiver: d.receiver, due: d.due, due_before: d.due ? s.due : "" })],
     } },
@@ -484,7 +514,8 @@ export function changeDone(s: ShipForm, plan: Plan, d: Draft): Notice {
   const next = afterPlan(s, plan);
   const { reference } = s;
   const open = hasProblem(next) && d.action !== "problem" ? "The problem is still open." : "";
-  if (d.action === "move") return { tone: "success", title: [reference, "is now:", stageOf(next.stage).label].join(" "), text: open || undefined };
+  if (d.action === "move") return { tone: "success", title: [reference, "is now:", stageOf(next.stage).label].join(" "),
+    text: words(placeIsOld(s, d) ? [placeStays(s), " The history holds ", d.place.trim(), "."].join("") : "", open) || undefined };
   if (d.action === "update") {
     const news = words(d.due ? ["The new delivery day is ", dayText(d.due), "."].join("") : "", d.place.trim() ? ["The last place is ", d.place.trim(), "."].join("") : "");
     return { tone: "success", title: [reference, "is updated"].join(" "), text: words(news, news ? "The text for the customer says it too." : "", open) || undefined };
@@ -492,9 +523,9 @@ export function changeDone(s: ShipForm, plan: Plan, d: Draft): Notice {
   if (d.action === "problem") return { tone: "success", title: ["The problem of", reference, "is open"].join(" "), text: "The stage stays as it was." };
   if (d.action === "solve") return { tone: "success", title: ["The problem of", reference, "is solved"].join(" ") };
   if (d.action === "deliver") {
-    return { tone: "success", title: [reference, "is delivered to", d.receiver.trim()].join(" "), text: words(next.proof.length ? "" : "It has no proof yet. You can add one with Edit.", open) || undefined };
+    return { tone: "success", title: [reference, "is delivered to", d.receiver.trim()].join(" "), text: words(proofParts(next).now.length ? "" : ["It has no proof", next.proof.length ? "of this delivery yet." : "yet.", "You can add one with Edit."].join(" "), open) || undefined };
   }
-  return { tone: "success", title: [reference, "is open again:", stageOf(next.stage).label].join(" "), text: words(s.proof.length ? "The proof is with the documents now." : "", open) || undefined };
+  return { tone: "success", title: [reference, "is open again:", stageOf(next.stage).label].join(" "), text: words(s.proof.length ? "Its proof stays, as the proof of an earlier delivery." : "", open) || undefined };
 }
 
 // ── after a write, and the stale check ───────────────────────────────────────
@@ -507,7 +538,8 @@ export function afterPlan(s: ShipForm, plan: Plan): ShipForm {
   return {
     ...s, due: "due" in data ? dayOf(data.due) : s.due, stage: "stage" in data ? stageOf(data.stage).id : s.stage, lastPlace: text("last_place", s.lastPlace), problem: text("problem", s.problem),
     problemAt: text("problem_at", s.problemAt), receiver: text("receiver", s.receiver), deliveredAt: text("delivered_at", s.deliveredAt),
-    proof: "proof" in data ? filesOf(data.proof) : s.proof, files: "files" in data ? filesOf(data.files) : s.files,
+    proof: "proof" in data ? filesOf(data.proof) : s.proof,
+    earlierProof: "earlier_proof" in data ? str(data.earlier_proof).split(",").filter(Boolean) : s.earlierProof, files: "files" in data ? filesOf(data.files) : s.files,
     eventCount: "event_count" in data ? data.event_count as number : s.eventCount, lastEventAt: text("last_event_at", s.lastEventAt),
     lines: [...linesOf(lines.map((l) => l.data)), ...s.lines],
   };
@@ -686,7 +718,7 @@ export function standsNow(s: ShipForm): string {
 /** The words when the shipment is already as the change would make it: two members can report one event. Else empty. */
 function doneAlready(d: Draft, s: ShipForm, before: ShipForm): string {
   if (d.action === "update") {
-    const due = s.due === d.due ? "It is due on this day already." : s.due !== before.due && s.due ? ["It is due on ", dayText(s.due), " now."].join("") : "";
+    const due = d.due && s.due === d.due ? "It is due on this day already." : s.due !== before.due && s.due ? ["It is due on ", dayText(s.due), " now."].join("") : "";
     const place = d.place.trim() && s.lastPlace.trim().toLowerCase() === d.place.trim().toLowerCase() ? "It has this last place already, so check before you send it again." : "";
     return words(due, place);
   }
@@ -695,6 +727,11 @@ function doneAlready(d: Draft, s: ShipForm, before: ShipForm): string {
   if (d.action === "problem") return hasProblem(s) ? ["Somebody reported a problem already: ", s.problem.trim(), /[.!?]$/.test(s.problem.trim()) ? "" : "."].join("") : "";
   if (d.action === "solve") return hasProblem(s) ? "" : "The problem is solved already.";
   return isDelivered(s) ? "" : "It is open again already.";
+}
+
+/** The notice of a write whose page change also ended an upload that still ran. */
+export function withLostFile(n: Notice, lost: boolean): Notice {
+  return !lost ? n : { ...n, tone: n.tone === "error" ? "error" : "warning", text: words(n.text ?? "", "The file that still uploaded is not kept.") };
 }
 
 /** The write that a check is about. */

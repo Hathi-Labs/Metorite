@@ -306,7 +306,7 @@ export function customerText(s: ForCustomer, today: string): string {
   }
   const place = s.lastPlace.trim();
   const near = place ? [", and its last known place is ", place].join("") : "";
-  const where = s.stage === "booked" ? [" is booked, and it waits for its pickup", from].join("")
+  const where = s.stage === "booked" ? [" is booked, and it waits for its pickup", from, place ? [". Its last known place is", place].join(" ") : ""].join("")
     : s.stage === "picked up" ? [" is picked up", from, near].join("")
       : s.stage === "in transit" ? [" is on its way", near].join("")
         : s.stage === "customs" ? [" is at customs", near].join("") : [" is out for delivery", near].join("");
