@@ -419,7 +419,7 @@ def test_r8_the_statement_holds_one_org_with_no_rls(world) -> None:
             c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
             rows = c.execute(
                 text(store._audience_sql()),
-                {"app": world.pid, "owner": OWEN, "after": None, "page": 50, "only": None},
+                {"app": world.pid, "owner": OWEN, "after": None, "page": 50},
             ).all()
             if want is None:
                 assert rows == []
@@ -852,7 +852,7 @@ def test_r8_the_plan_holds_with_no_statistics(world) -> None:
     may then scan the memberships once for each person or each team. No case of
     this file runs ANALYZE, because this case is then green without the plan."""
     _many(world, 300, 20)
-    query = {"app": world.pid, "owner": OWEN, "after": None, "page": store.AUDIENCE_PAGE, "only": None}
+    query = {"app": world.pid, "owner": OWEN, "after": None, "page": store.AUDIENCE_PAGE}
 
     async def go() -> str:
         async with tenant_session(world.a) as db:

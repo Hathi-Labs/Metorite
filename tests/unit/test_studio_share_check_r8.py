@@ -493,7 +493,7 @@ def test_r8_case_12_an_unshare_says_who_keeps_the_app(world) -> None:  # noqa: F
 
     _run(world, go)
     team = {"through": "group", "team": "Sales", "version": 1}
-    copy = {"through": "copy", "team": None, "version": 1}
+    copy = {"through": "other", "team": None, "version": 1}
     _admin(world, "DELETE FROM user_role WHERE user_id = "
                   "(SELECT id FROM app_user WHERE email = :e)", e=SUE)
     _make_guests(world, SUE)
@@ -647,7 +647,13 @@ def test_r8_each_mix_of_installs_agrees_with_the_open_route(world) -> None:  # n
             state, ends = _shuffle(world, rng, ids)
             status, got = await _check(world, *people)
             if state == "active" and not ends:
-                assert versions(_ok((status, got)), "opens") == await opens(), turn
+                real = await opens()
+                for p, v in zip(_ok((status, got))["people"], real, strict=True):
+                    # A way that the owner did not give has no version (``other``).
+                    other = p["opens"] is not None and p["opens"]["through"] == "other"
+                    want = None if v is None or other else v
+                    assert (p["opens"] is None) is (v is None), turn
+                    assert p["opens"] is None or p["opens"]["version"] == want, turn
                 assert all(p["shared"] for p in got["people"])
             else:
                 assert status == 409 and got["code"] == (
@@ -670,6 +676,14 @@ def _map(w: Any, scope: str, roles: dict[str, list[str]] | None) -> None:
               "CAST(:p AS uuid) AND scope_subject = :s", m=json.dumps(roles or {}), s=scope)
 
 
+def _writable(w: Any) -> None:
+    """Version 2 of the app has an action that creates a record."""
+    [doc] = _rows(w, "SELECT manifest FROM app_versions WHERE app_id = CAST(:p AS uuid)")
+    doc = dict(doc, actions=[*doc["actions"], {"id": "add", "uses": "object:visit.create"}])
+    assert _run(w, lambda: aud._call("save_draft", w.a, OWEN, w.pid, doc))[0] == 200
+    _run(w, lambda: aud._publish(w))
+
+
 @pytest.mark.parametrize("subject", ["org", f"group:else{TAG}", BEN],
                          ids=["everybody", "a group", "the person"])
 def test_r8_a_share_says_the_role_that_the_person_gets(
@@ -683,6 +697,7 @@ def test_r8_a_share_says_the_role_that_the_person_gets(
                   "SELECT g.id, u.id, g.organization_id FROM org_group g, app_user u WHERE "
                   "g.organization_id = :o AND g.slug = :s AND u.email = :e",
            o=world.a, s=f"else{TAG}", e=BEN)
+    _writable(world)
     _map(world, OWEN, {EDITOR: [subject]})
 
     def one(act: str = "share") -> tuple[Any, Any, Any]:
@@ -716,7 +731,7 @@ def test_r8_a_share_says_the_role_that_the_person_gets(
     assert many == single and f"group:else{TAG}" in many[BEN]
     assert one("unshare") == ([], False, [EDITOR])
     # Through the team, the person keeps the role of the map of the team.
-    _run(world, lambda: _install(world, SALES))
+    _run(world, lambda: _install(world, SALES, 2))
     assert one("unshare") == ([], False, [])
     _map(world, SALES, {EDITOR: [SALES]})
     assert one("unshare") == ([EDITOR], True, [])
@@ -728,15 +743,101 @@ def test_r8_a_share_can_win_over_the_copy_of_the_person(
     """The older private install wins. So a share changes the install of a person
     with a newer copy, and the role is the role of the install that wins."""
     monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", world.a)
-    _run(world, lambda: _install(world, CAT))
+    _writable(world)
+    _run(world, lambda: _install(world, CAT, 2))
     _map(world, OWEN, {EDITOR: ["org"]})
     for days, roles in ((-9, [EDITOR]), (9, [])):
         _admin(world, "UPDATE package_install SET created_at = now() + make_interval("
                       "days => CAST(:d AS int)) WHERE app_id = CAST(:p AS uuid) "
                       "AND scope_subject = :s", d=days, s=OWEN)
         [got] = _ok(_run(world, lambda: _check(world, CAT)))["people"]
-        assert got["opens"]["through"] == "copy" and got["roles"] == roles
+        assert got["opens"] == {"through": "other", "team": None, "version": None}
+        assert got["roles"] == roles
         assert got["can_save"] is bool(roles)
+
+
+def test_r8_a_paused_app_says_no_role_and_the_end_of_the_pause_moves_the_hash(
+    world, monkeypatch,  # noqa: F811
+) -> None:
+    """The org install gives no role, and the private one gives ``+editor``. The
+    org install wins after the pause, so a role of the private one is wrong."""
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", world.a)
+    _run(world, lambda: _install(world, "org"))
+    _map(world, OWEN, {EDITOR: ["org"]})
+    pause = "UPDATE apps SET paused_at = {} WHERE id = CAST(:p AS uuid)"
+    _admin(world, pause.format("now()"))
+    card = _ok(_run(world, lambda: _check(world, ANA)))
+    unknown = {"roles": None, "can_save": None}
+    assert card["paused"] is True and card["people"][0].items() >= {
+        **unknown, "shared": False, "opens": None}.items()
+    _run(world, lambda: _call(world, "share_package", {"people": [ANA]}))
+    back = _ok(_run(world, lambda: _check(world, ANA, act="unshare")))
+    assert back["people"][0].items() >= {**unknown, "roles_lost": None, "keeps": None}.items()
+    _run(world, lambda: _unshare(world, ANA))
+    _admin(world, pause.format("NULL"))
+    status, got = _run(world, lambda: _send(world, card))
+    assert status == 409 and got["code"] == "consent_changed" and _grants(world) == []
+    [now] = _ok(_run(world, lambda: _check(world, ANA)))["people"]
+    assert now["roles"] == [] and now["can_save"] is False and now["opens"]["through"] == "org"
+
+
+def test_r8_the_named_read_takes_only_the_named_people(world) -> None:  # noqa: F811
+    """The share runs it under the org lock. With no table statistics, no part of
+    it may read each share or each member of a team of a big app."""
+    aud._many(world, 1500, 20)
+    people = [f"p{n}.{TAG}@s3a1.test" for n in range(1, 11)]
+
+    async def go() -> Any:
+        async with tenant_session(world.a) as db:
+            await db.execute(text(store._AUDIENCE_PLAN_SQL))
+            plan = "\n".join(r[0] for r in (await db.execute(
+                text("EXPLAIN (ANALYZE, TIMING OFF) " + store._audience_sql(True)),
+                {"app": world.pid, "owner": OWEN, "after": None, "page": store.AUDIENCE_PAGE,
+                 "only": people})).all())
+            return plan, await store.read_audience(
+                db, app_id=world.pid, owner=OWEN, only=people)
+
+    plan, rows = _run(world, go)
+    assert {p.email for p in rows.people} == set(people)
+    assert {len(p.teams) for p in rows.people} == {20}
+    assert "Nested Loop" not in plan and "JIT:" not in plan, plan
+    [member] = [line for line in plan.splitlines() if "on org_group_member m" in line]
+    read = int(member.rsplit("rows=", 1)[1].split()[0].split(".")[0])
+    assert read == 200 and "loops=1)" in member, plan
+
+
+def test_r8_the_check_and_the_share_keep_the_settings_of_the_connection(
+    world, monkeypatch,  # noqa: F811
+) -> None:
+    """A type lookup of asyncpg writes ``jit`` for the SESSION, and the pooled
+    connection keeps it. So neither route may start one."""
+    asyncpg = pytest.importorskip("asyncpg")
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", world.a)
+    _map(world, OWEN, {EDITOR: ["org"]})
+    lookups: list[Any] = []
+    real = asyncpg.Connection._introspect_types
+
+    async def spy(self: Any, typeoids: Any, timeout: Any) -> Any:
+        lookups.append(typeoids)
+        return await real(self, typeoids, timeout)
+
+    async def state() -> list[Any]:
+        async with tenant_session(world.a) as db:
+            return [tuple(r) for r in (await db.execute(text(
+                "SELECT name, setting FROM pg_settings WHERE name IN ('jit', 'enable_nestloop') "
+                "ORDER BY name"))).all()]
+
+    async def go() -> None:
+        before = await state()
+        assert [v for _n, v in before] == ["on", "on"]  # else the case proves nothing
+        monkeypatch.setattr(asyncpg.Connection, "_introspect_types", spy)
+        card = _ok(await _check(world, ANA, BEN))
+        assert card["people"][0]["roles"] == [EDITOR]
+        _ok(await _send(world, card))
+        _ok(await _check(world, "ana", act="unshare"))
+        assert await state() == before and lookups == []
+
+    _run(world, go)
 
 
 def test_r8_a_new_role_between_the_check_and_the_share_is_409(

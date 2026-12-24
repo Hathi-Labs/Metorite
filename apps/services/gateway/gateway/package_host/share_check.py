@@ -40,6 +40,11 @@ the owner read. After a share and an unshare the facts are the same again, so th
 old hash works again. A caller that needs one approval for one act keeps its own
 record.
 
+**The words of a card.** ``has_studio`` comes first, because ``opens``, ``keeps``
+and ``can_save`` do not read it. ``opens`` and ``keeps`` with ``other`` say that
+the person gets the app in a way that the owner did not give. ``can_save`` is
+``viewer.can_do``, so it does not know a refusal that ``can_do`` does not tell.
+
 **An archived install.** A share needs an active install, so the check and the
 share both answer 409 ``not_active``. An unshare works in each state, and
 ``keeps`` still names the org install or the team that the person has.
@@ -74,10 +79,13 @@ from gateway.package_host.store import (
     read_install_row,
     refuse_unless_kept_private,
 )
+from gateway.studio.objects_store import list_objects
 
 SHARE = "share"
 UNSHARE = "unshare"
 ACTS = (SHARE, UNSHARE)
+#: The verbs that make ``can_save`` true.
+SAVES = ("create", "update")
 #: The most names and addresses of one check.
 MAX_ASKED = 10
 #: The most people that one name shows. A count holds the rest. With
@@ -98,13 +106,15 @@ _MEMBERS_SQL = (
     f"WHERE organization_id = {_BOUND_ORG} AND status = 'active' "
     "AND (CAST(:emails AS text[]) IS NULL OR lower(email) = ANY(CAST(:emails AS text[])))"
 )
-#: The people who have a share of the private install ``:install``, in any state.
+#: The people who have a share of the private install ``:install``, in any state:
+#: each one, or the ones of ``:emails``.
 _SHARED_SQL = (
     "SELECT DISTINCT lower(g.subject) AS email FROM package_install "
     f"JOIN app_grants AS g ON g.organization_id = {_BOUND_ORG} AND {SHARE_ROW} "
     f"WHERE package_install.organization_id = {_BOUND_ORG} "
     "AND package_install.id = CAST(:install AS uuid) "
-    "AND package_install.scope_kind = 'private'"
+    "AND package_install.scope_kind = 'private' "
+    "AND (CAST(:emails AS text[]) IS NULL OR lower(g.subject) = ANY(CAST(:emails AS text[])))"
 )
 #: The members of ``:emails`` who hold the role ``guest`` and no other role.
 _GUESTS_SQL = (
@@ -115,14 +125,16 @@ _GUESTS_SQL = (
     "AND lower(u.email) = ANY(CAST(:emails AS text[])) "
     "GROUP BY lower(u.email) HAVING bool_and(r.slug = 'guest')"
 )
-#: The version, the manifest and the role map of the installs ``:ids``.
+#: The version, the manifest and the role map of the installs ``:ids``. The ids
+#: are ``text[]``, because asyncpg looks ``uuid[]`` up and then turns ``jit`` off
+#: for the pooled connection (``store._AUDIENCE_PLAN_SQL``).
 _INSTALLED_SQL = (
     "SELECT CAST(package_install.id AS text) AS id, package_install.version, v.manifest, "
     "package_install.role_map FROM package_install JOIN app_versions AS v "
     "ON v.organization_id = package_install.organization_id "
     "AND v.app_id = package_install.app_id AND v.version = package_install.version "
     f"WHERE package_install.organization_id = {_BOUND_ORG} "
-    "AND package_install.id = ANY(CAST(:ids AS uuid[]))"
+    "AND package_install.id IN (SELECT CAST(i AS uuid) FROM unnest(CAST(:ids AS text[])) AS i)"
 )
 
 
@@ -207,12 +219,12 @@ async def _known(db: Any, act: str, install: str, wanted: Sequence[Ask]
     The statements depend on the act and on the KIND of the entries, and never
     on who the entries name. So an unknown person costs no other query."""
     exact = [a.address for a in wanted if a.address is not None]
-    rows = (await db.execute(text(_MEMBERS_SQL), {
-        "emails": exact if len(exact) == len(wanted) else None})).all()
+    only = exact if len(exact) == len(wanted) else None
+    rows = (await db.execute(text(_MEMBERS_SQL), {"emails": only})).all()
     # A name with an address in it counts as no name (``audience._name``).
     members = {str(r.email): None if not r.name or "@" in r.name else str(r.name) for r in rows}
     shared = frozenset(str(r.email) for r in (
-        await db.execute(text(_SHARED_SQL), {"install": install})).all())
+        await db.execute(text(_SHARED_SQL), {"install": install, "emails": only})).all())
     if act == SHARE:
         return members, shared
     return {e: members.get(e) for e in shared}, shared
@@ -240,34 +252,45 @@ async def _roles(db: Any, app: str, org: str | None, installs: Mapping[str, Iter
                  ) -> dict[tuple[str, str], tuple[list[str], bool]]:
     """The roles of each person at each of their *installs*, and if they save.
 
-    The key is ``(address, install)``. ``resolve.member_roles`` reads the map, and
-    ``viewer.row_viewer`` with ``may_save`` turns the roles into the right, as the
-    action door does. With ``STUDIO_APP_ROLES_ORGS`` off it reads nothing."""
+    The key is ``(address, install)``. ``resolve.member_roles`` reads the map.
+    ``viewer.can_do`` is the answer that the app read gives to that person, so a
+    person saves when a create or an update of some object is left there. With
+    ``STUDIO_APP_ROLES_ORGS`` off it reads nothing. A person with no role saves
+    nothing, so the objects are then not read."""
     ids = sorted({i for found in installs.values() for i in found if i})
     if not ids or not viewer.app_roles_on(org):
         return {}
     groups = await read_groups_of(db, list(installs))
     rows = {str(r.id): r for r in (await db.execute(text(_INSTALLED_SQL), {"ids": ids})).all()}
     out: dict[tuple[str, str], tuple[list[str], bool]] = {}
-    core: dict[str, bool] = {}
+    core: dict[int, bool] = {}
+    objects = None
     for email, found in installs.items():
         for i in {i for i in found if i in rows}:
             row = rows[str(i)]
             mine = viewer.InstalledApp(
                 id=app, version=int(row.version), manifest=viewer._manifest(row.manifest) or {},
                 roles=resolve.member_roles(row.role_map, email, groups.get(email, ())))
-            if i not in core:
-                core[str(i)] = await viewer.core_app(db, mine)
             who = viewer.row_viewer(email, mine, org)
-            out[email, str(i)] = (sorted(who.roles), any(
-                viewer.may_save(who, name, core[str(i)]) for name in mine.object_names))
+            saves = False
+            if who.roles:
+                if objects is None:
+                    objects = await list_objects(db, app)
+                if mine.version not in core:
+                    core[mine.version] = await viewer.core_app(db, mine)
+                can = viewer.can_do(mine, who, objects, core[mine.version]) or {}
+                saves = any(v in one["verbs"] for one in can.values() for v in SAVES)
+            out[email, str(i)] = (sorted(who.roles), saves)
     return out
 
 
 async def _people_out(db: Any, act: str, app: str, install: str, owner: str, org: str | None,
-                      emails: Sequence[str], known: dict[str, str | None],
+                      paused: bool, emails: Sequence[str], known: dict[str, str | None],
                       shared: Collection[str]) -> dict[str, dict[str, Any]]:
-    """What the card says of each person of *emails*."""
+    """What the card says of each person of *emails*.
+
+    A paused app shows to nobody, so no install wins, and the role of a person
+    after the pause is not known. Each fact of the role is then None."""
     if not emails:
         return {}
     studio: Collection[str] = await members_with_feature(db, emails, "studio")
@@ -275,21 +298,22 @@ async def _people_out(db: Any, act: str, app: str, install: str, owner: str, org
         text(_GUESTS_SQL), {"emails": list(emails)})).all()}
     rows = await read_audience(db, app_id=app, owner=owner, only=emails)
     ways = audience.reached(rows, owner, emails, share=install if act == SHARE else None)
-    # A paused app shows to nobody now. A share then says the role that it gives itself.
-    last = {e: w.after_id or (install if act == SHARE else None) for e, w in ways.items()}
-    held = await _roles(db, app, org, {e: (w.now_id, last[e]) for e, w in ways.items()})
+    held = {} if paused else await _roles(
+        db, app, org, {e: (w.now_id, w.after_id) for e, w in ways.items()})
     out: dict[str, dict[str, Any]] = {}
     for e in emails:
         way = ways[e]
-        roles, saves = held.get((e, last[e] or ""), ([], False))
+        roles, saves = held.get((e, way.after_id or ""), ([], False))
         # A person with no active account has no name here, and is no guest.
         out[e] = {"email": e, "name": audience.person_label(known[e]), "has_studio": e in studio,
-                  "guest": e in guests, "roles": roles, "can_save": saves}
+                  "guest": e in guests, "roles": None if paused else roles,
+                  "can_save": None if paused else saves}
         if act == SHARE:
             out[e] |= {"shared": e in shared, "opens": way.now}
         else:
             before, _saves = held.get((e, way.now_id or ""), ([], False))
-            out[e] |= {"keeps": way.after, "roles_lost": sorted(set(before) - set(roles))}
+            out[e] |= {"keeps": way.after, "roles_lost": None if paused else sorted(
+                set(before) - set(roles))}
     return out
 
 
@@ -329,7 +353,7 @@ async def card(db: Any, *, act: str, app_id: str, live_version: int | None, paus
     if act == SHARE:
         await _refuse_other_sharer(db, app_id, _once(o for o in found if len(o) == 1), me)
     who = await _people_out(
-        db, act, app_id, install_id, me, org, _once(shown), known, shared)
+        db, act, app_id, install_id, me, org, paused, _once(shown), known, shared)
     manifest = live.manifest if live is not None else None
     name = manifest.get("name") if isinstance(manifest, dict) else None
     out: dict[str, Any] = {

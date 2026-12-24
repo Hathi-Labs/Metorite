@@ -315,6 +315,9 @@ def person_label(raw: str | None) -> str | None:
 
 #: The ``through`` of a person who uses the share of the owner, in a card.
 SHARED = "share"
+#: The ``through`` of a person who gets the app in a way that the owner did not
+#: give, in a card. It says no more, because the owner never sees whose it is.
+OTHER = "other"
 
 
 @dataclass(frozen=True)
@@ -322,7 +325,7 @@ class Reached:
     """How one named person gets the app, before and after an act (SHARE-3a-3a).
 
     ``now`` and ``after`` are ``{through, team, version}``, or None for a person
-    who does not get it. ``through`` is ``org``, ``group``, :data:`COPY` or
+    who does not get it. ``through`` is ``org``, ``group``, :data:`OTHER` or
     :data:`SHARED`. ``now_id`` and ``after_id`` are the installs."""
 
     now: dict[str, Any] | None = None
@@ -342,16 +345,23 @@ def reached(
     the audience have one rule. The answer does not read the right to AI Studio.
 
     A paused app shows to nobody, so each value is then None. The caller says
-    that the app is paused."""
+    that the app is paused.
+
+    A share can name each colleague, so :data:`OTHER` then has no version. An
+    unshare names only the people that the owner shared with."""
     if rows is None:
         return dict.fromkeys(emails, Reached())
     who = _Audience(rows, owner.strip().lower(), ())
 
     def way(install: AudienceInstall | None) -> dict[str, Any] | None:
-        return None if install is None else {
-            "through": who.through(install) or SHARED,
+        if install is None:
+            return None
+        through = who.through(install) or SHARED
+        other = through == COPY
+        return {
+            "through": OTHER if other else through,
             "team": _install_name(who, install) if install.scope_kind == "group" else None,
-            "version": install.version,
+            "version": None if other and share is not None else install.version,
         }
 
     out = {}
