@@ -1945,7 +1945,7 @@ Run `bash scripts/dev_db.sh` first, or the R8 suite skips and reads green. Then 
 
 ## 9g. Project members and roles (PJ-MEMBERS, 2026-12-23)
 
-**Status: ACTIVE, 2026-12-23. PJM-1 to PJM-4 are BUILT 2026-12-23 (tasks 6511 to 6514, migrations 811 and 815), dark behind `PROJECT_MEMBERS_ORGS`. PJM-6 is BUILT 2026-12-23 (task 6647). Its deletes of old grants run with the flag off too. PJM-5 is not built.** Verified against code on 2026-12-23, at `origin/main` `54d673e743`.
+**Status: ACTIVE, 2026-12-23. PJM-1 is BUILT 2026-12-23 (task 6511, migration 811), dark behind `PROJECT_MEMBERS_ORGS`. PJM-2 is BUILT 2026-12-23 (task 6512), behind the same flag. PJM-3 is BUILT 2026-12-23 (task 6513, migration 815), behind the same flag. PJM-6 is BUILT 2026-12-23 (task 6647). Its deletes of old grants run with the flag off too. PJM-4 and PJM-5 are not built.** Verified against code on 2026-12-23, at `origin/main` `54d673e743`.
 
 Epic: task 6503. The decision is **D-OP-18** (§7). Tier: HIGH, each slice. Shell manifest: no change, because this section adds no app, no nav entry and no command.
 
