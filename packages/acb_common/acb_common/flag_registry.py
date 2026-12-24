@@ -3987,6 +3987,16 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_workflows_author_gate.py, test_workflows_author_gate_r8.py.
     workflow_studio_gate_orgs: str = ""
 
+    # BRAIN-5 (ai_studio_rows/BRAIN-5.md, task 6686): the orgs where a workflow
+    # may write to a Studio app after the yes of its owner. BRAIN-5a builds the
+    # stop limit only: one workflow starts at most 20 runs in 60 seconds, and
+    # 500 in a day, from Studio record events. `*` is every org. Empty, the
+    # default, sets no limit on record events. The one reader is
+    # `gateway.routes.workflows.core.studio_write_on`. A flip is gate
+    # `enforcement-flip`, and a SIGHUP reload applies it. Fences:
+    # tests/unit/test_workflows_triggers_r8.py, test_crm_events.py.
+    workflow_studio_write_orgs: str = ""
+
     # H-328 part (b): the orgs whose UNATTENDED workflow runs may start. A
     # schedule tick, a matured wait and the startup sweep act only for an org
     # in this comma list. Empty, the default, means no org, and there is no
