@@ -3496,7 +3496,8 @@ _INSIGHT_COVER = (
     "counts once, in the period of the mail that Insights read first. "
     "So monthly orders with one number, or equal payments or credits on one invoice, can "
     "show as one. A resent receipt or credit can show as two. "
-    "Insights reads at most 3 files of a mail.",
+    "Insights reads at most 3 files of a mail at one time, so an order in another file can "
+    "be missing.",
 )
 
 
@@ -3520,7 +3521,8 @@ def _insight_unread(data: dict[str, Any]) -> list[str]:
         lines.append(
             f"Imported inbox and archive mail of this period that Insights has not read "
             f"yet, or not completely: {many}. It can be from any sender or customer, "
-            "so a total can be too low, and an empty answer does not prove none. Say so, with the number.")
+            "so a total can be too low, and an empty answer does not prove none. "
+            "Say so, with the number.")
     if gave_up:
         lines.append(
             f"Mail of this period that Insights could not read: {gave_up:,}. It can "

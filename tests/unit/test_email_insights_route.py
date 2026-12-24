@@ -501,7 +501,8 @@ class TestTheTool:
             "currency counts once, in the period of the mail that Insights read first. So "
             "monthly orders with one number, or equal payments or credits on one invoice, can "
             "show as one. A resent receipt or credit can show as two. Insights reads at most "
-            f"{FILE_LIMIT} files of a mail.")
+            f"{FILE_LIMIT} files of a mail at one time, so an order in another file can be "
+            "missing.")
 
     async def test_the_tool_with_no_dates_says_all_dates_and_sends_no_day(self, gw):
         for over in ({}, {"rows": [], "totals": [], "total_count": 0}):

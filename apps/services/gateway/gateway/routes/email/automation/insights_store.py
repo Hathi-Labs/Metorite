@@ -224,7 +224,9 @@ class WriteResult:
 
     ``numbers`` names the facts with a number and an amount that a row of
     another mail holds now. ⚠️ Give them to the next write of the mail only AFTER
-    the savepoint of this one ended well. Else a failed write loses the order."""
+    the savepoint of this one ended well. A failed write is no proof of what the
+    mail holds, so the equal fact of the text stays. The total can then be too
+    high. It is not too low, because the row of the other mail stays too."""
 
     written: int = 0
     deleted: int = 0
