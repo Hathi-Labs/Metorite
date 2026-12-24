@@ -350,6 +350,7 @@ comes from the session too.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -428,6 +429,7 @@ from acb_common.studio_fields import (
     autonumber_reset,
     autonumber_text,
     check_can_be_hot,
+    drop_blank_texts,
     entry_bytes,
     filled_fields,
     hot_value,
@@ -2037,6 +2039,43 @@ async def list_objects(db: Any, package_id: str) -> list[StudioObject]:
         by_object.setdefault(str(oid), []).append(
             stored_field(str(key), str(kind), _json(spec), bool(hot)))
     return [_object(r, by_object.get(str(r[0]), [])) for r in rows]
+
+
+async def sensitive_keys_of_copy(db: Any, package_id: str, shape: Sequence[Any]
+                                 ) -> dict[str, list[str]]:
+    """The sensitive fields of a copy of the package (STU-MCP S3a, SHARE-2): the
+    keys whose level is not ``normal``, by object id. *shape* holds the object and
+    the field rows of the copy, each ``(kind, object id, row as JSON)``.
+
+    The level of a field starts as the higher one of the copy and of the app of
+    now, so a level that rises after the copy binds too. Then the rules of the
+    COPY raise each target, because the app may have dropped a formula whose
+    values the copy still holds. An unknown level is ``restricted``."""
+    live: dict[str, dict[str, str]] = {}
+    for o in await list_objects(db, package_id):
+        for f in o.fields:
+            if f.level != NORMAL:
+                # By id, and by name for a table that was made again.
+                live.setdefault(o.id, {})[f.key] = f.level
+                live.setdefault(o.name, {})[f.key] = f.level
+    names: dict[str, str] = {}
+    rules: dict[str, Sequence[Rule]] = {}
+    fields: dict[str, list[FieldSpec]] = {}
+    for kind, oid, raw in shape:
+        body = _json(raw)
+        if kind == "object":
+            names[oid], rules[oid] = str(body["name"]), stored_rules(body["constraints"])
+        else:
+            fields.setdefault(oid, []).append(stored_field(
+                str(body["key"]), str(body["type"]), body["spec"], bool(body["hot"])))
+    levels = package_levels([
+        LevelObject(name, [replace(f, sensitivity=max(
+            f.level, live.get(oid, {}).get(f.key, NORMAL), live.get(name, {}).get(f.key, NORMAL),
+            key=rank)) for f in fields.get(oid, [])], rules[oid], ())
+        for oid, name in names.items()])
+    found = {oid: sorted(k for k, level in levels[name].items() if level != NORMAL)
+             for oid, name in names.items()}
+    return {oid: keys for oid, keys in found.items() if keys}
 
 
 def _rules_json(rules: Sequence[Rule]) -> str:
@@ -6211,6 +6250,8 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     plain = held.fields if held.plan is None else list(held.plan.plain)
     linked = _link(batch, step)
     if step.op == "create":
+        # Task 6674: a blank text of an optional field is no value on a create, so it counts as not sent.
+        step = replace(step, data=drop_blank_texts(held.fields, step.data))
         _refuse_hidden_write(held, step.data, create=True)
         refuse_mark(held.fields, step.data)
         _refuse_autonumber_keys(held, step.data)
@@ -7767,3 +7808,91 @@ async def _fill_lookups(db: Any, batch: _Batch, held: _Held, before: Mapping[str
             continue
         out[key] = await _read_lookup(db, batch, rule, held, inputs, target)
     return {f.key: out[f.key] for f in held.fields if f.key in out}
+
+
+# ── STU-MCP S3a: the copy of the data into a backup (ai_studio.md §6.9) ─────
+
+#: Each kind of row of a backup, and its statement. The copy stays in Postgres.
+#: The hot rows are not copied, because the store computes them from the data.
+#: ``to_jsonb`` keeps each column with its exact value, the ids and the times.
+_COPY_OBJECTS_SQL = (
+    "INSERT INTO studio_backup_rows (backup_id, kind, object_id, row_key, body) "
+    "SELECT CAST(:bid AS uuid), 'object', o.id, o.id::text, to_jsonb(o) - 'organization_id' "
+    f"FROM studio_objects o WHERE o.organization_id = {_BOUND_ORG} "
+    "AND o.package_id = CAST(:pid AS uuid)"
+)
+
+
+def _copy_child_sql(kind: str, table: str, key: str) -> str:
+    """The copy of *table*, a child of ``studio_objects``. Each argument is a
+    constant of :data:`_COPY_CHILDREN`, and never a value of a request."""
+    return (
+        "INSERT INTO studio_backup_rows (backup_id, kind, object_id, row_key, body) "
+        f"SELECT CAST(:bid AS uuid), '{kind}', t.object_id, {key}, "
+        "to_jsonb(t) - 'organization_id' "
+        f"FROM {table} t JOIN studio_objects o ON o.organization_id = t.organization_id "
+        f"AND o.id = t.object_id WHERE t.organization_id = {_BOUND_ORG} "
+        "AND o.package_id = CAST(:pid AS uuid)"
+    )
+
+
+_COPY_CHILDREN = (
+    ("field", _copy_child_sql("field", "studio_object_fields", "t.key")),
+    ("counter", _copy_child_sql("counter", "studio_object_counters",
+                                "t.field_key || '|' || t.period")),
+    ("record", _copy_child_sql("record", "studio_records", "t.id::text")),
+    ("history", _copy_child_sql("history", "studio_record_changes", "t.id::text")),
+)
+
+#: The stored bytes of the records and the history of one app.
+_DATA_BYTES_SQL = (
+    "SELECT coalesce((SELECT sum(pg_column_size(r.data)) FROM studio_records r "
+    "JOIN studio_objects o ON o.organization_id = r.organization_id AND o.id = r.object_id "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND o.package_id = CAST(:pid AS uuid)), 0) "
+    "+ coalesce((SELECT sum(pg_column_size(c.changes)) FROM studio_record_changes c "
+    "JOIN studio_objects o ON o.organization_id = c.organization_id AND o.id = c.object_id "
+    f"WHERE c.organization_id = {_BOUND_ORG} AND o.package_id = CAST(:pid AS uuid)), 0)"
+)
+
+_MARK_SQL = (
+    "SELECT o.id::text, "
+    "(SELECT count(*) FROM studio_records r "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND r.object_id = o.id), "
+    "(SELECT coalesce(max(c.id), 0) FROM studio_record_changes c "
+    f"WHERE c.organization_id = {_BOUND_ORG} AND c.object_id = o.id) "
+    f"FROM studio_objects o WHERE o.organization_id = {_BOUND_ORG} "
+    "AND o.package_id = CAST(:pid AS uuid) ORDER BY o.id"
+)
+
+
+async def data_bytes(db: Any, package_id: str) -> int:
+    """The stored bytes of the records and the history of the package
+    *package_id*, for the size limit of a backup (STU-MCP S3a)."""
+    pid = _uuid(package_id, "package_id")
+    return int((await db.execute(text(_DATA_BYTES_SQL), {"pid": pid})).scalar_one())
+
+
+async def copy_to_backup(db: Any, package_id: str, backup_id: str) -> dict[str, int]:
+    """Copy each object, field, counter, record and history row of the package
+    *package_id* into the backup *backup_id*, and answer the rows of each kind.
+
+    The caller opened a REPEATABLE READ transaction, so the five statements
+    read ONE state of the data. The copy takes no org lock and stops no write.
+    It never reads a value into this process. Fence:
+    ``tests/unit/test_studio_data_backup_r8.py``."""
+    binds = {"pid": _uuid(package_id, "package_id"), "bid": _uuid(backup_id, "backup_id")}
+    made = {"object": int((await db.execute(text(_COPY_OBJECTS_SQL), binds)).rowcount or 0)}
+    for kind, sql in _COPY_CHILDREN:
+        made[kind] = int((await db.execute(text(sql), binds)).rowcount or 0)
+    return made
+
+
+async def data_mark(db: Any, package_id: str, live_version: int | None) -> str:
+    """The mark of the data of the package *package_id* now (STU-MCP S3a): a
+    hash of *live_version*, and of the id, the record count and the newest
+    history id of each object. Each record write makes a history row, so any
+    later write gives another mark. A read changes nothing."""
+    pid = _uuid(package_id, "package_id")
+    rows = (await db.execute(text(_MARK_SQL), {"pid": pid})).all()
+    state = [live_version, [[str(o), int(n), int(h)] for o, n, h in rows]]
+    return hashlib.sha256(json.dumps(state, separators=(",", ":")).encode()).hexdigest()

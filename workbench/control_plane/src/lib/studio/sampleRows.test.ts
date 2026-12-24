@@ -341,3 +341,40 @@ describe("task 6658: a write in the draft answers as the live door does", () => 
     });
   }
 });
+
+describe("task 6681: a history read in a draft answers as the live door does", () => {
+  // Round 5: the draft doors gave no row for object:<o>.history, and live gives ONE row {history, next}, so a screen
+  // that put the rows in a panel drew in the draft and crashed live. Mutation: drop the history arm of a door -> red.
+  const objects: Record<string, FieldSpec[]> = { request: [{ key: "title", type: "text" }] };
+  for (const [name, door] of [
+    ["refusing", makeRefusingDoor("p:h", objects, { codeFirst: true })],
+    ["draft", makeDraftDoor("p:h", objects, { codeFirst: true })],
+    ["test", makeTestDoor("p:h", objects, { codeFirst: true })],
+  ] as const) {
+    it(`the ${name} door gives one row with a history list and a next`, async () => {
+      const rows = await door.read({ action: "object:request.history", args: { id: "s1" } });
+      expect(rows).toHaveLength(1);
+      expect(Array.isArray(rows[0].history)).toBe(true);
+      expect(rows[0]).toHaveProperty("next", null);
+      // The change holds {field: {new}}, as a create does live (review of PR 4918).
+      const change = (rows[0].history as { changes: Record<string, { new: unknown }> }[])[0];
+      expect(Object.values(change.changes)[0]).toHaveProperty("new");
+      expect(await door.read({ action: "object:nothing.history", args: { id: "s1" } })).toEqual([]);
+    });
+  }
+});
+
+describe("task 6674: a create drops a blank text of an optional field, as the store does", () => {
+  // Round 5: a customer with no phone could not be saved. Mutation: drop the dropBlankTexts call of writeOn -> red.
+  const objects: Record<string, FieldSpec[]> = {
+    customer: [{ key: "name", type: "text", required: true }, { key: "phone", type: "phone" }, { key: "email", type: "email" }],
+  };
+  it("saves a customer with a blank phone and email, and still refuses a blank name", async () => {
+    const door = makeDraftDoor("p:h", objects, { codeFirst: true });
+    const made = await door.run("object:customer.create", { data: { name: "Acme", phone: "", email: "  " } });
+    expect(made.ok).toBe(true);
+    const refused = await door.run("object:customer.create", { data: { name: "", phone: "" } });
+    expect(refused.ok).toBe(false);
+  });
+});
+

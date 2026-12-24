@@ -12,6 +12,7 @@
  * `NOT_DECLARED_SENTENCE`, as the door guard answers.
  */
 import type { FieldSpec } from "./fieldCheck";
+import { TITLE_IS_ID, cardSlots, isSensitive, titleSlot } from "./fieldLevel";
 import { tableBlock } from "./blocks";
 import type { StudioSource } from "./dataDoor";
 import { chartViewBlock, statViewBlock } from "./aggregateModel";
@@ -107,6 +108,8 @@ export interface ViewCalendar {
   titleField: string;
   /** REL-R2. The title field when it is a relation: its words come from the names of the read. */
   titleRelation?: FieldSpec;
+  /** SHARE-2c-2. The sensitive title field. Each event reads the words of `idNameCut`. */
+  titleWithheld?: FieldSpec;
   /** The `list` of the object. The block adds the date window to its `filter`. */
   source: { action: string; args: Record<string, unknown> };
   /** The start of the record link, or null when the app declares no get. */
@@ -137,6 +140,8 @@ export interface ViewTree {
   field: string;
   /** The text field that gives the label of a node, or null (the label is then the id). */
   labelField: string | null;
+  /** SHARE-2c-2. The sensitive label field. Each row reads the words of `idName`. */
+  labelWithheld?: FieldSpec;
   /** Up to two more fields, drawn as muted words after the label. */
   metaFields: FieldSpec[];
   /** The tree read: `object:<name>.tree` with the cap of one read. */
@@ -251,16 +256,16 @@ export function cardListBlock(
   title: string,
   openBase: string | undefined,
 ): ViewNode["node"] {
-  const titleKey = specs.find((f) => f.key === view.card?.title)?.key
-    ?? shown.find((f) => f.type === "text" && !f.many)?.key;
-  const cardFields = tableFields(shown)
-    .filter((f) => f.key !== titleKey && f.type !== "file")
-    .slice(0, CARD_LIST_FIELDS)
+  const titleSpec = specs.find((f) => f.key === view.card?.title) ?? shown.find((f) => f.type === "text" && !f.many);
+  const titleKey = titleSlot(titleSpec);
+  const listed = tableFields(shown).filter((f) => f.key !== titleKey && f.type !== "file");
+  const cardFields = listed
+    .slice(0, cardSlots(CARD_LIST_FIELDS, titleSpec, listed))
     .map((f) => f.key);
   const cover = view.cover ? specs.find((f) => f.key === view.cover && f.type === "file")?.key : undefined;
   // The fields of the view, and the title and the cover when the view does not name them.
   const fields = [...shown];
-  for (const key of [titleKey, cover]) {
+  for (const key of [titleSpec?.key, cover]) {
     const f = key ? specs.find((x) => x.key === key) : undefined;
     if (f && !fields.includes(f)) fields.push(f);
   }
@@ -336,14 +341,16 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
     const action = `object:${name}.tree`;
     if (verbs[action] === undefined) return problem(NOT_DECLARED_SENTENCE);
     // The first text field of the view's order is the label. Up to two more fields are meta.
-    const labelSpec = shown.find((f) => f.type === "text" && !f.many && f.key !== rule.field);
+    // SHARE-2c-2: a sensitive one gives no label, and it may still show as meta.
+    const first = shown.find((f) => f.type === "text" && !f.many && f.key !== rule.field);
+    const labelSpec = isSensitive(first) ? undefined : first;
     const meta = shown
       .filter((f) => f !== labelSpec && f.key !== rule.field && f.type !== "longText" && f.type !== "richText")
       .slice(0, 2);
     const update = `object:${name}.update`;
     const canMove = ctx.owner && verbs[update] !== undefined;
     return {
-      kind: "tree", title: view.title ?? object.label ?? object.name, object: name, field: rule.field, labelField: labelSpec?.key ?? null, metaFields: meta,
+      kind: "tree", title: view.title ?? object.label ?? object.name, object: name, field: rule.field, labelField: labelSpec?.key ?? null, ...(first && !labelSpec ? { labelWithheld: first } : {}), metaFields: meta,
       source: { action, args: { limit: MAX_TREE_NODES } }, canMove, update: canMove ? update : null,
     };
   }
@@ -414,7 +421,8 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       const end = endField && (endField.type === "date" || endField.type === "datetime") && !endField.many ? endField.key : null;
       // The title: `card.title` when it names a field, else the first text field, else the id.
       const named = specs.find((f) => f.key === view.card?.title);
-      const titleField = named?.key ?? specs.find((f) => f.type === "text" && !f.many)?.key ?? "id";
+      const titleSpec = named ?? specs.find((f) => f.type === "text" && !f.many);
+      const titleField = titleSlot(titleSpec) ?? TITLE_IS_ID;
       // A `me` view waits for the session email. The door refuses a literal `me`.
       if (waitsForEmail(view, object.fields, ctx.email)) return { kind: "loading" };
       // The own filter of the view comes first, with `me` resolved. The block adds the window after it.
@@ -422,7 +430,8 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       const own = ownListArgs(view, object.fields, ctx.email).filter ?? [];
       return {
         kind: "calendar", object: name, start: startField.key, startType: startField.type, end, titleField,
-        ...(named?.type === "relation" ? { titleRelation: named } : {}),
+        ...(named?.type === "relation" && titleField === named.key ? { titleRelation: named } : {}),
+        ...(isSensitive(titleSpec) ? { titleWithheld: titleSpec } : {}),
         source: { action: list.action, args: { limit: VIEW_LIMIT, ...(own.length ? { filter: own } : {}) } },
         openBase: ctx.recordBase?.(name) ?? null, title: view.title ?? object.label ?? object.name,
       };

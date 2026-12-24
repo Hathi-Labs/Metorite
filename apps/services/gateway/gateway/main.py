@@ -875,6 +875,15 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.dataset_sweep_skipped", error=type(exc).__name__)
 
+    # Start the daily end of old Studio data backups (gateway/studio/
+    # backups_loop.py; spec ai_studio.md section 6.9). It has no flag, so a
+    # copy of member data never outlives its 30 days.
+    try:
+        from gateway.studio.backups_loop import start_studio_backups
+        _log.info("gateway.studio_backups", started=await start_studio_backups())
+    except Exception as exc:
+        _log.warning("gateway.studio_backups_skipped", error=type(exc).__name__)
+
     # Start the daily expiry of the package host (gateway/package_host/
     # expiry_loop.py; spec package_host.md section 6.2, WS-PKG PKG-10b). Each
     # day it archives each due install, and it deletes each install that
@@ -1133,6 +1142,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.datasets.sweep import stop_dataset_sweep
         await stop_dataset_sweep()
+    except Exception:
+        pass
+
+    # Stop the daily end of old Studio data backups.
+    try:
+        from gateway.studio.backups_loop import stop_studio_backups
+        await stop_studio_backups()
     except Exception:
         pass
 
