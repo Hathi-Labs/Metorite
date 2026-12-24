@@ -2386,7 +2386,8 @@ reads it, and that both roles routes answer 404.
 SHARE-1f (task 6600) adds two things for such a member. The member can upload a
 file to a `file` field that the role writes, while `STUDIO_FILE_UPLOAD_ORGS`
 holds the org too. The package read names what the member may do on each object
-(`package.can`).
+(`package.can`). The screens of the app then draw New, Edit and Delete for that
+member. Each form leaves out the fields that the role does not set.
 
 The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
 `acb_common.studio_flags.app_roles_on`, and each call asks it. When you close

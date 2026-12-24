@@ -196,7 +196,7 @@ describe("a closed field leaves each write", () => {
   });
   it("the form leaves a closed field out: no control, no check, no key", () => {
     const html = renderToStaticMarkup(createElement(StudioForm, { fields: specs, door, action: "object:job.create" }));
-    expect(html).toContain("Your role does not set these fields: Cost.");
+    expect(html).toContain("Your role cannot change these fields: Cost.");
     expect(html).not.toMatch(/id="[^"]*-cost"/);
     const plain = renderToStaticMarkup(createElement(StudioForm, { fields: fieldSpecs(JOB), door, action: "object:job.create" }));
     expect(plain).toMatch(/id="[^"]*-cost"/);

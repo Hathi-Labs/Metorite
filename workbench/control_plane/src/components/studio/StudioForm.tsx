@@ -749,7 +749,7 @@ export function StudioForm({
 
   return (
     <FormView fields={fields} drafts={drafts} errors={errors} formId={formId} title={title}
-      note={locked.size ? `Your role does not set these fields: ${all.filter((f) => f.closed).map(labelOf).join(", ")}.` : undefined}
+      note={locked.size ? `Your role cannot change these fields: ${all.filter((f) => f.closed).map(labelOf).join(", ")}.` : undefined}
       submitLabel={submitLabel} submitting={submitting} status={status}
       links={storedLinks(fields, initial, opened)} names={names} pick={targets ? { door, targets, declared } : undefined}
       withheld={base ? new Set(fields.filter((f) => isWithheld(f, base[f.key])).map((f) => f.key)) : undefined}
