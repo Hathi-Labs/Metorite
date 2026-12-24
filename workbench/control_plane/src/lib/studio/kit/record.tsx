@@ -4,7 +4,7 @@
  * bar to search, filter and sort it, and a side panel for one record. Each is a frame with slots,
  * so a screen can put any UI inside it.
  */
-import { useEffect, useState } from "react";
+import { isValidElement, useEffect, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 
 import { StageChip } from "@/components/board/StageChip";
@@ -84,6 +84,26 @@ const RECORD_PANEL: PartSpec = {
   hint: "Use open, onOpenChange, title, subtitle, status, fields, activity, footer and children.",
 };
 
+/** True for a value that React can draw: text, a number, an element, nothing, or a list of these. */
+export function isDrawable(v: unknown): boolean {
+  if (v === null || v === undefined || typeof v === "boolean" || typeof v === "string" || typeof v === "number") return true;
+  if (isValidElement(v)) return true;
+  return Array.isArray(v) && v.every(isDrawable);
+}
+
+/**
+ * A slot of the panel, or nothing when the screen put data in it (task 6681). Round 5: a screen gave `activity` the
+ * rows of a history read, `[{history, next}]`. React threw "Objects are not valid as a React child", and the whole
+ * screen showed "The screen did not load", so Approve and Pay were out of reach. Now the panel draws the rest and
+ * logs one line that names the slot. The end-of-build check sees that line only when its walk opens the panel; it
+ * opens no record today (task 6667 takes that).
+ */
+export function slotOf(prop: string, v: unknown): ReactNode {
+  if (isDrawable(v)) return v as ReactNode;
+  console.error(`RecordPanel: \`${prop}\` holds data, not something to draw. Draw the rows first, such as a list or a Timeline; the panel shows the rest.`);
+  return null;
+}
+
 export function RecordPanel(raw: RecordPanelProps): ReactElement {
   const { open, onOpenChange, onClose, title, subtitle, status, fields = [], children, activity, tab, onTabChange, footer } = kitProps("RecordPanel", raw, RECORD_PANEL);
   // A screen may give no handler. The panel then closes itself (Escape, the Close button, a click outside) until `open` goes false or the title changes.
@@ -108,7 +128,7 @@ export function RecordPanel(raw: RecordPanelProps): ReactElement {
           ))}
         </dl>
       ) : null}
-      {children}
+      {slotOf("children", children)}
     </>
   );
   return (
@@ -128,12 +148,12 @@ export function RecordPanel(raw: RecordPanelProps): ReactElement {
               <TabsTrigger value="activity">Activity</TabsTrigger>
             </TabsList>
             <TabsContent value="details">{details}</TabsContent>
-            <TabsContent value="activity">{activity}</TabsContent>
+            <TabsContent value="activity">{slotOf("activity", activity)}</TabsContent>
           </Tabs>
         ) : (
           details
         )}
-        {footer ? <SheetFooter className="mt-auto border-t border-border pt-3">{footer}</SheetFooter> : null}
+        {footer ? <SheetFooter className="mt-auto border-t border-border pt-3">{slotOf("footer", footer)}</SheetFooter> : null}
       </SheetContent>
     </Sheet>
   );
