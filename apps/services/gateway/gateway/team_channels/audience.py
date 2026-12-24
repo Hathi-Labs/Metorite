@@ -130,38 +130,18 @@ VERIFIED_SQL = """(SELECT CASE
            AND ((p.address_kind = 'wa_id' AND l.wa_id = p.address)
                 OR sw.id IS NOT NULL))"""
 
-#: The match of an admin for ``p``. A match holds the phone and the LID of one
-#: person. The LID is of one account, so a LID that fits is enough. A phone that
-#: fits counts only while no linked group shows another LID beside it: a number
-#: that moved to another person does that. Two matches that
-#: name two members give an empty text, which maps to no one.
-MATCHED_SQL = """(SELECT CASE
-                 WHEN count(DISTINCT m.user_id) = 0 THEN NULL
-                 WHEN count(DISTINCT m.user_id) = 1 THEN min(lower(mu.email))
-                 ELSE '' END
+#: The match of an admin for ``p``. A match is of the LID, which is of one
+#: account for ever. A phone never counts, because a number can move to another
+#: person. So a person whose LID WhatsApp hides has no match.
+MATCHED_SQL = """(SELECT lower(mu.email)
           FROM team_chat_member_matches m
           JOIN app_user mu
             ON mu.id = m.user_id
            AND mu.organization_id = m.organization_id
          WHERE m.organization_id = c.organization_id
-           AND CASE p.address_kind
-                 WHEN 'wa_id' THEN
-                      (m.phone = p.address
-                       AND (m.lid IS NULL OR m.lid = p.wa_lid
-                            OR (p.wa_lid IS NULL AND NOT EXISTS (
-                                SELECT 1 FROM team_channel_participants o
-                                  JOIN team_chat_wa_links ow
-                                    ON ow.organization_id = o.organization_id
-                                   AND ow.channel_id = o.channel_id
-                                   AND ow.unlinked_at IS NULL
-                                 WHERE o.organization_id = m.organization_id
-                                   AND o.address_kind = 'wa_id'
-                                   AND o.address = m.phone
-                                   AND o.left_at IS NULL
-                                   AND o.wa_lid <> m.lid))))
-                      OR m.lid = p.wa_lid
-                 WHEN 'wa_user_id' THEN m.lid = p.address
-                 ELSE FALSE
+           AND m.lid = CASE p.address_kind
+                 WHEN 'wa_id' THEN p.wa_lid
+                 WHEN 'wa_user_id' THEN p.address
                END)"""
 
 #: True for a guest of this group. A mark that is older than a verified link of

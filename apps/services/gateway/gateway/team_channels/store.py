@@ -407,9 +407,8 @@ _CLEAR_GUEST_SQL = f"""
 UPDATE team_channel_participants SET guest_at = NULL, guest_by = NULL
  WHERE organization_id = {_BOUND_ORG}
    AND guest_at IS NOT NULL
-   AND ((address_kind = 'wa_id' AND address = ANY(CAST(:phones AS text[])))
-        OR (address_kind = 'wa_user_id' AND address = ANY(CAST(:lids AS text[])))
-        OR wa_lid = ANY(CAST(:lids AS text[])))
+   AND ((address_kind = 'wa_user_id' AND address = CAST(:lid AS text))
+        OR wa_lid = CAST(:lid AS text))
 """
 _END_GUESTS_SQL = f"""
 UPDATE team_channel_participants SET guest_at = NULL, guest_by = NULL
@@ -426,7 +425,7 @@ SELECT c.id::text
  ORDER BY c.id
    FOR UPDATE OF c
 """
-#: The live channels of the bound org that hold one of the addresses. In the
+#: The live channels of the bound org that hold the LID. In the
 #: order of the id, so that two matches take their locks in one order.
 _CHANNELS_OF_SQL = f"""
 SELECT c.id::text AS id
@@ -437,9 +436,8 @@ SELECT c.id::text AS id
                 WHERE p.organization_id = c.organization_id
                   AND p.channel_id = c.id
                   AND p.left_at IS NULL
-                  AND ((p.address_kind = 'wa_id' AND p.address = ANY(CAST(:phones AS text[])))
-                       OR (p.address_kind = 'wa_user_id' AND p.address = ANY(CAST(:lids AS text[])))
-                       OR p.wa_lid = ANY(CAST(:lids AS text[]))))
+                  AND ((p.address_kind = 'wa_user_id' AND p.address = CAST(:lid AS text))
+                       OR p.wa_lid = CAST(:lid AS text)))
  ORDER BY c.id
    FOR UPDATE OF c
 """
@@ -528,11 +526,11 @@ async def set_people(db: Any, channel_id: Any,
     return changed
 
 
-async def end_guest(db: Any, *, phones: Iterable[str], lids: Iterable[str]) -> None:
+async def end_guest(db: Any, lid: str) -> None:
     """Take the guest mark off the person in each group. A match does it, so an
     old mark never comes back when the match goes. ``audience.GUEST_SQL`` does
     the same for a verified link."""
-    await db.execute(text(_CLEAR_GUEST_SQL), {"phones": list(phones), "lids": list(lids)})
+    await db.execute(text(_CLEAR_GUEST_SQL), {"lid": lid})
 
 
 async def end_guests(db: Any, participant_ids: Iterable[str]) -> None:
@@ -562,11 +560,10 @@ async def set_guest(db: Any, channel_id: Any, participant_id: str, *, guest: boo
     return True
 
 
-async def lock_channels_of(db: Any, *, phones: Iterable[str], lids: Iterable[str]) -> list[str]:
-    """Take the lock of each live channel that holds one of the addresses, and
+async def lock_channels_of(db: Any, lid: str) -> list[str]:
+    """Take the lock of each live channel that holds the LID, and
     give their ids. A match changes who a person is in each of them."""
-    rows = (await db.execute(text(_CHANNELS_OF_SQL), {
-        "phones": list(phones), "lids": list(lids)})).all()
+    rows = (await db.execute(text(_CHANNELS_OF_SQL), {"lid": lid})).all()
     return [row._mapping["id"] for row in rows]
 
 

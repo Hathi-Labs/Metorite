@@ -12,8 +12,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from acb_common import get_logger
 from gateway.db import tenant_session
 from gateway.team_channels import people
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+
+_log = get_logger("gateway.team_chats.people_refresh")
 
 
 async def refresh(channel_id: Any) -> bool | None:
@@ -26,5 +31,13 @@ async def refresh(channel_id: Any) -> bool | None:
         return None
     group, at = asked
     found = await people.heard(group)
-    async with tenant_session() as db:
-        return await people.keep(db, channel_id, at, found)
+    try:
+        async with tenant_session() as db:
+            # A keep takes a turn of the whole org, so it never waits long for one group.
+            await db.execute(text("SET LOCAL lock_timeout = '5s'"))
+            return await people.keep(db, channel_id, at, found)
+    except DBAPIError as exc:
+        # The old list stays, and it is not fresh. So no answer goes out on it.
+        _log.warning("team_chats.people_not_kept", channel_id=str(channel_id),
+                     error=type(exc).__name__)
+        return False

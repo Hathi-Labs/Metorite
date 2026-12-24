@@ -17,9 +17,10 @@ Rules that must stay true:
 * **The verified link wins.** An admin cannot match a phone that a member
   verified, because a tag run acts as the mapped member.
 * **A name is never a match.** The name here is a label for the admin only.
-* **A match is of a person, and not of an address.** It holds the phone and the
-  LID. WhatsApp shows one person with both in one group, and with the LID alone
-  in another. So each write here acts on every address of that person.
+* **A match is of the WhatsApp id (the LID), and never of the phone.** The LID is
+  of one account for ever, and a number can move to another person. So a person
+  whose LID WhatsApp hides gets no match. They can verify the phone, or an admin
+  approves them as a guest.
 * **A match holds for each group of the org. A guest holds for one group.** A
   match ends the guest mark of that person.
 * No log line and no audit row holds a phone, a name or an id of WhatsApp.
@@ -50,7 +51,7 @@ _log = get_logger("gateway.team_channels.people")
 
 class PeopleError(TeamChannelError):
     """A write that this module refuses. ``code`` is ``no_person``,
-    ``verified``, ``unclear``, ``is_member``, ``not_active`` or ``not_member``."""
+    ``verified``, ``no_id``, ``is_member``, ``not_active`` or ``not_member``."""
 
 
 @dataclass(frozen=True)
@@ -102,7 +103,7 @@ SELECT c.id::text AS chat_id, c.title, c.people_whole, c.people_asked_at,
        {GUEST_SQL} AS guest,
        {MEMBER_SQL} AS member,
        {VERIFIED_SQL} IS NOT NULL AS verified,
-       {MATCHED_SQL} <> '' AS matched,
+       {MATCHED_SQL} IS NOT NULL AS matched,
        (SELECT n.label
           FROM named n
          WHERE n.channel_id = c.id
@@ -120,7 +121,8 @@ SELECT c.id::text AS chat_id, c.title, c.people_whole, c.people_asked_at,
 
 #: One live person of a group with an open link, in the bound org.
 _PERSON_SQL = f"""
-SELECT p.channel_id::text AS channel_id, w.people_asked_at, p.address_kind, p.address, p.wa_lid,
+SELECT p.channel_id::text AS channel_id,
+       CASE p.address_kind WHEN 'wa_id' THEN p.wa_lid ELSE p.address END AS lid,
        {VERIFIED_SQL} IS NOT NULL AS verified,
        {MEMBER_SQL} AS member,
        {GUEST_SQL} AS guest
@@ -148,38 +150,15 @@ SELECT id::text FROM app_user
    FOR SHARE
 """
 
-#: Every address of one person in the linked groups of the org. A LID is of one
-#: account, but a number can move. So a row is ``fresh`` only when its group has
-#: a whole list that is not older than the list of the person. An older list can
-#: show the last owner of the number.
-_ALIASES_SQL = f"""
-SELECT DISTINCT p.address_kind, p.address, p.wa_lid,
-       (w.people_whole AND w.people_asked_at >= CAST(:at AS timestamptz)) IS TRUE AS fresh
-  FROM team_channel_participants p
-  JOIN team_channels c
-    ON c.organization_id = p.organization_id
-   AND c.id = p.channel_id
-   AND c.state = 'active'
-  JOIN team_chat_wa_links w
-    ON w.organization_id = c.organization_id
-   AND w.channel_id = c.id
-   AND w.unlinked_at IS NULL
- WHERE p.organization_id = {_BOUND_ORG}
-   AND p.left_at IS NULL
-   AND ((p.address_kind = 'wa_id' AND p.address = CAST(:phone AS text))
-        OR (p.address_kind = 'wa_user_id' AND p.address = CAST(:lid AS text))
-        OR p.wa_lid = CAST(:lid AS text))
-"""
-
 _MATCH_SQL = f"""
-INSERT INTO team_chat_member_matches (organization_id, phone, lid, user_id, set_by)
-VALUES ({_BOUND_ORG}, :phone, :lid, CAST(:uid AS uuid), CAST(:by AS uuid))
+INSERT INTO team_chat_member_matches (organization_id, lid, user_id, set_by)
+VALUES ({_BOUND_ORG}, :lid, CAST(:uid AS uuid), CAST(:by AS uuid))
 """
 
 _UNMATCH_SQL = f"""
 DELETE FROM team_chat_member_matches
  WHERE organization_id = {_BOUND_ORG}
-   AND (phone = ANY(CAST(:phones AS text[])) OR lid = ANY(CAST(:lids AS text[])))
+   AND lid = :lid
 RETURNING id
 """
 
@@ -187,26 +166,6 @@ RETURNING id
 #: list. Each of them can touch more than one group, so the turn comes before
 #: the lock of a channel. Then no two of them wait for each other.
 _TURN_SQL = f"SELECT pg_advisory_xact_lock(hashtextextended('fo77:' || {_BOUND_ORG}::text, 0))"
-
-#: A match of a phone alone learns the LID that WhatsApp shows beside it. From
-#: then on, a number that moves to another person ends the match.
-_LEARN_SQL = f"""
-UPDATE team_chat_member_matches m
-   SET lid = p.wa_lid
-  FROM team_channel_participants p
- WHERE m.organization_id = {_BOUND_ORG}
-   AND p.organization_id = m.organization_id
-   AND p.channel_id = CAST(:cid AS uuid)
-   AND p.left_at IS NULL
-   AND p.address_kind = 'wa_id'
-   AND p.address = m.phone
-   AND p.wa_lid IS NOT NULL
-   AND m.lid IS NULL
-   AND NOT EXISTS (SELECT 1 FROM team_chat_member_matches o
-                    WHERE o.organization_id = m.organization_id
-                      AND o.lid = p.wa_lid)
-RETURNING m.lid
-"""
 
 #: The guests who are members now, in each group of the org. A list can show
 #: who a person is after an admin approved them.
@@ -270,12 +229,6 @@ async def keep(db: Any, channel_id: Any, asked_at: Any, people: People | None) -
     fresh = await wa_link.people_heard(db, cid, asked_at, whole=people is not None)
     changed = fresh and people is not None and await store.set_people(db, cid, people)
     if fresh and people is not None:
-        learnt = (await db.execute(text(_LEARN_SQL), {"cid": cid})).scalars().all()
-        if learnt:
-            # A group that shows the id alone knows the person from now on.
-            touched = await store.lock_channels_of(db, phones=(), lids=learnt)
-            await store.end_guest(db, phones=(), lids=learnt)
-            await store.bump_channels(db, touched)
         known = (await db.execute(text(_KNOWN_GUESTS_SQL))).scalars().all()
         if known:
             await store.end_guests(db, known)
@@ -319,67 +272,24 @@ async def _active(db: Any, email: str, code: str) -> str:
     return str(row[0])
 
 
-@dataclass(frozen=True)
-class _Known:
-    """What the linked groups say of one person. ``unclear`` is True when a
-    group shows a LID for the phone, and nobody can say that it is of this
-    person: the list is older, or there are two."""
-
-    phone: str | None
-    lid: str | None
-    phones: frozenset[str]
-    lids: frozenset[str]
-    unclear: bool
-
-
-async def _addresses(db: Any, person: Any) -> _Known:
-    """The phone and the LID of the person, and every phone and LID that a
-    fresh list shows for them. The phone is None when WhatsApp shows none, or
-    shows two."""
-    known = person["address_kind"] == "wa_id"
-    phone = person["address"] if known else None
-    lid = person["wa_lid"] if known else person["address"]
-    phones, lids, stale = {phone} - {None}, {lid} - {None}, False
-    for row in (await db.execute(text(_ALIASES_SQL), {
-            "phone": phone, "lid": lid, "at": person["people_asked_at"]})).all():
-        m = row._mapping
-        if not m["fresh"]:
-            stale = stale or bool(m["wa_lid"])
-            continue
-        if m["address_kind"] == "wa_id":
-            phones.add(m["address"])
-        else:
-            lids.add(m["address"])
-        if m["wa_lid"]:
-            lids.add(m["wa_lid"])
-    unclear = lid is None and (stale or len(lids) > 1)
-    if phone is None and len(phones) == 1:
-        phone = next(iter(phones))
-    if lid is None and not unclear and lids:
-        # The match keeps it, so the next owner of the number gets no match.
-        lid = next(iter(lids))
-    return _Known(phone, lid, frozenset(phones), frozenset(lids), unclear)
-
-
 async def match(db: Any, admin_email: str, person_id: Any, member_email: str) -> str:
     """Match the person to the active member, for each group of the org. Gives
-    the id of the member. It replaces each older match of the person, and it
-    refuses a phone that a member verified."""
+    the id of the member. It replaces an older match of the person. It
+    refuses a phone that a member verified, and a person with no LID."""
     by = await _active(db, admin_email, "not_member")
     await db.execute(text(_TURN_SQL))
     person = await _person(db, person_id)
     if person["verified"]:
         raise PeopleError("verified", "a member verified this phone")
     uid = await _active(db, member_email, "not_active")
-    who = await _addresses(db, person)
-    if who.unclear:
-        raise PeopleError("unclear", "another group shows an id that may be of someone else")
+    lid = person["lid"]
+    if lid is None:
+        raise PeopleError("no_id", "WhatsApp shows no id for the person")
     # The channels come before the rows, as in each writer of a group.
-    channels = await store.lock_channels_of(db, phones=who.phones, lids=who.lids)
-    await db.execute(text(_UNMATCH_SQL), {"phones": list(who.phones), "lids": list(who.lids)})
-    await db.execute(text(_MATCH_SQL), {
-        "phone": who.phone, "lid": who.lid, "uid": uid, "by": by})
-    await store.end_guest(db, phones=who.phones, lids=who.lids)
+    channels = await store.lock_channels_of(db, lid)
+    await db.execute(text(_UNMATCH_SQL), {"lid": lid})
+    await db.execute(text(_MATCH_SQL), {"lid": lid, "uid": uid, "by": by})
+    await store.end_guest(db, lid)
     await store.bump_channels(db, channels)
     return uid
 
@@ -387,10 +297,11 @@ async def match(db: Any, admin_email: str, person_id: Any, member_email: str) ->
 async def unmatch(db: Any, person_id: Any) -> bool:
     """Take the match of an admin away, in each group of the org."""
     await db.execute(text(_TURN_SQL))
-    who = await _addresses(db, await _person(db, person_id))
-    channels = await store.lock_channels_of(db, phones=who.phones, lids=who.lids)
-    gone = (await db.execute(text(_UNMATCH_SQL), {
-        "phones": list(who.phones), "lids": list(who.lids)})).all()
+    lid = (await _person(db, person_id))["lid"]
+    if lid is None:
+        return False
+    channels = await store.lock_channels_of(db, lid)
+    gone = (await db.execute(text(_UNMATCH_SQL), {"lid": lid})).all()
     if gone:
         await store.bump_channels(db, channels)
     return bool(gone)

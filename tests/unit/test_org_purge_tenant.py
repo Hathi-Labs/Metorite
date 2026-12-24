@@ -615,15 +615,15 @@ def _seed_team_chat(conn, org: str) -> None:
         "SELECT organization_id, channel_id, id, 'mention' FROM team_channel_messages "
         "WHERE channel_id = CAST(:c AS uuid)"), {"c": cid})
     # FO-77 (task 5110): a person of the group, a guest that the owner approved,
-    # and a phone that the owner matched.
+    # and a person that the owner matched.
     conn.execute(text(
         "INSERT INTO team_channel_participants (organization_id, channel_id, address_kind, "
         "address, source, guest_at, guest_by) SELECT CAST(:o AS uuid), CAST(:c AS uuid), "
         "'wa_id', '919800000001', 'list', now(), id FROM app_user "
         "WHERE organization_id = CAST(:o AS uuid) LIMIT 1"), {"o": org, "c": cid})
     conn.execute(text(
-        "INSERT INTO team_chat_member_matches (organization_id, phone, user_id, "
-        "set_by) SELECT CAST(:o AS uuid), '919800000002', id, id FROM app_user "
+        "INSERT INTO team_chat_member_matches (organization_id, lid, user_id, "
+        "set_by) SELECT CAST(:o AS uuid), '300000000000002@lid', id, id FROM app_user "
         "WHERE organization_id = CAST(:o AS uuid) LIMIT 1"), {"o": org})
     # TC-L3 (task 6163): the hash of a person whose messages an admin removed.
     conn.execute(text(
