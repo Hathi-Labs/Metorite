@@ -30,6 +30,7 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | P19 | ``keep`` ends no guest mark | ``test_a_list_that_shows_who_a_guest_is_ends_the_guest_mark`` |
 | P20 | the remove of a group ends no old mark | ``test_no_guest_mark_comes_back_with_the_remove_of_another_group`` |
 | P21 | a list that nobody kept leaves the old one known | ``test_a_list_that_nobody_can_keep_pauses_the_group`` |
+| P22 | an ask takes the clock alone | ``test_a_clock_that_steps_back_loses_no_list`` |
 | P17 | ``VERIFIED_SQL`` reads a group with no open link | ``test_an_unlinked_group_blocks_nobody_in_another_one`` |
 | P10 | the remove of a group keeps its people | ``test_the_remove_of_a_group_takes_the_people`` |
 
@@ -319,6 +320,18 @@ async def test_a_list_that_nobody_can_keep_pauses_the_group(grp, held) -> None:
         r = await _post(grp, "refresh", chat_id=cid)
         assert r.status_code == 200, r.text
         assert (await _audience(grp, cid)).reason == "people_unknown"
+    await _post(grp, "refresh", chat_id=cid)
+    assert (await _audience(grp, cid)).reason == "outsider"
+
+
+@_DB_GATE
+async def test_a_clock_that_steps_back_loses_no_list(grp) -> None:
+    """The last ask has a time that is ahead of the clock now."""
+    cid = await _link(grp)
+    for column in ("people_asked_at", "linked_at"):
+        _admin(grp.p, grp.a, f"UPDATE team_chat_wa_links SET {column} = now() + interval "
+                             "'2 seconds' WHERE organization_id = CAST(:o AS uuid)")
+    _in_group(grp, {"phone": BINA})
     await _post(grp, "refresh", chat_id=cid)
     assert (await _audience(grp, cid)).reason == "outsider"
 
