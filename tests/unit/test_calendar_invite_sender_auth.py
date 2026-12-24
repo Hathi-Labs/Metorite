@@ -364,9 +364,11 @@ async def test_r8_the_known_address_read_uses_the_folder_index(mail) -> None:
             {"a": mail.boxes["ana"], "o": mail.org})
         # A real mailbox holds far more inbox mail than sent mail.
         c.execute(text(
+            # DIG-7a (task 5258): a date, so the CHECK of migration 793 keeps
+            # each row.
             "INSERT INTO email_messages (account_id, provider_message_id, folder, "
-            "from_address, to_addresses, organization_id) SELECT CAST(:a AS uuid), "
-            "'in' || n, 'inbox', '{}', '[]', CAST(:o AS uuid) "
+            "from_address, to_addresses, received_at, organization_id) SELECT "
+            "CAST(:a AS uuid), 'in' || n, 'inbox', '{}', '[]', now(), CAST(:o AS uuid) "
             "FROM generate_series(1, 3000) n"), {"a": mail.boxes["ana"], "o": mail.org})
         c.execute(text("ANALYZE email_messages"))
     async with tenant_engine_scope(_dsn(mail.p)), tenant_session(mail.org) as db:
