@@ -28,7 +28,7 @@ import { findProgram } from './resolve.mjs';
 import { MODE_ERROR } from './safety.mjs';
 import { allowedFolders, bindings, commandsAllowed, homeDir, jobFolder, ownProject, readJson, settings, testOn, writeFileAtomic, writeJson, testNumber } from './store.mjs';
 import { sessionName } from './bg.mjs';
-import { closeIdle, closeSessionsOf, rememberRun, reportReach, sessionWorks } from './reach.mjs';
+import { closeIdle, closeSessionsOf, rememberRun, reportReach, sessionWorks, stuckSessions } from './reach.mjs';
 import { busy, copiesHere, copyFor, isProject, worksIn } from './worktree.mjs';
 
 /** A run is left alone this long after its last activity, so a live session acts first. A new press has no wait. */
@@ -436,6 +436,7 @@ export async function tick(w) {
 /** Close each old session of this machine. It calls no Metorite. @param {Watcher} w @param {number} now */
 export function tidy(w, now) {
   closeIdle(now);
+  for (const s of stuckSessions()) sayOnce(w, `stuck ${s.job}`, s.text);
   // A job that lost its supervisor has no one to close its session.
   for (const j of listJobs({ all: true })) if (j.bgId && j.status === 'lost') jobActs(j.id, w, now);
 }
@@ -489,7 +490,7 @@ async function startOne(w, c, n) {
     if (worksIn(listJobs(), place.folder)) { dropAttempt(mine); later(w, c.id, Date.now()); return null; } // a person works on with a job there
     const background = settings().remoteControl && Boolean(getAdapter(w.agent).bg);
     const title = background ? await titleOf(w.reader, c.taskId) : null;
-    closeSessionsOf(c.taskId); // also after the setting went off
+    if (!closeSessionsOf(c.taskId)) { dropAttempt(mine); later(w, c.id, Date.now()); return null; } // also after the setting went off. One copy has one writer.
     job = startJob({ agent: w.agent, folder: place.folder, job: promptFor(c, place), name: jobName(c.id, c.wake, n), task: c.taskId, mcp: mcpConfig(), ...(title ? { background, title } : {}) });
     if (title) rememberRun(job.id, { run: c.id, task: c.taskId, title, org: w.me?.organizationId ?? null });
   } catch (e) {
@@ -564,7 +565,8 @@ function report() {
   const live = age !== null && s.loop === true && age < (s.waitS ?? 0) + 60;
   const trouble = s && Array.isArray(s.trouble) ? s.trouble : [];
   const here = copiesHere().length;
-  const out = { connected: Boolean(c), email: c ? c.email : null, machine: c ? c.machine : null, on: !isOff(), watching: live, lastLookSeconds: age, state: s ? String(s.state) : null, running: runningCount(), maxRunning: settings().maxRunning, copies: here, trouble, ...(hasRunner() ? { sync: true, projects: boundCount() } : {}) };
+  const stuck = stuckSessions();
+  const out = { connected: Boolean(c), email: c ? c.email : null, machine: c ? c.machine : null, on: !isOff(), watching: live, lastLookSeconds: age, state: s ? String(s.state) : null, running: runningCount(), maxRunning: settings().maxRunning, copies: here, trouble, ...(stuck.length ? { openSessions: stuck.map((x) => x.job) } : {}), ...(hasRunner() ? { sync: true, projects: boundCount() } : {}) };
   const text = [
     c ? `Connected as ${shown(c.email)} on ${shown(c.machine)}.` : NOT_CONNECTED,
     out.on ? 'Watching is on.' : 'Watching is off. Run: foreman watch --on',
@@ -572,6 +574,7 @@ function report() {
     live ? `A watcher looked ${age} seconds ago. ${out.state}` : 'No watcher runs here. Run: foreman watch',
     `Jobs: ${out.running} of ${out.maxRunning}.`,
     `Copies of projects: ${here}.`,
+    ...stuck.map((x) => x.text),
     ...trouble.map((t) => `${t.dead ? 'No agent could take a task' : 'A task waits'}: https://app.metorite.com/projects?task=${uuid(t.task)} ${shown(String(t.reason), 400)}${t.dead ? ' To try again, run: foreman watch --on' : ''}`),
   ].join('\n');
   return { out, text };

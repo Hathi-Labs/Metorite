@@ -16,7 +16,7 @@ import { spawn } from 'node:child_process';
 import { readJson, writeJson, writeFileAtomic, testNumber } from './store.mjs';
 import { MODE_ERROR, scrubEnv } from './safety.mjs';
 import { endTree } from './tree.mjs';
-import { bgIdOf, bgState, modesOf, noteStop } from './bg.mjs';
+import { bgIdOf, bgState, isClosed, modesOf, noteStop } from './bg.mjs';
 
 const dir = process.argv[2];
 const spec = readJson(path.join(dir, 'spec.json'), null);
@@ -58,7 +58,7 @@ function stopSession() {
   return new Promise((resolve) => {
     let p = null;
     let told = false;
-    const done = (ok) => { if (told) return; told = true; clearTimeout(timer); noteStop(dir, ok); resolve(undefined); };
+    const done = (ok) => { if (told) return; told = true; clearTimeout(timer); noteStop(dir, String(bgId), ok); if (!isClosed(dir)) emit('\n[note] claude stop did not close the session, so it can still work. Foreman tries again.\n'); resolve(undefined); };
     const timer = setTimeout(() => { p?.kill(); done(false); }, 20000);
     try {
       p = spawn(spec.command, [...spec.prefix, 'stop', bgId], { ...options(), stdio: 'ignore' });

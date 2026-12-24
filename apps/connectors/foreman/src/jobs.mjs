@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getAdapter, allAdapters, expand } from './adapters.mjs';
 import { findProgram, launchable, runShort } from './resolve.mjs';
-import { BG_ID, isClosed, noteStop } from './bg.mjs';
+import { BG_ID, isClosed, markClosed, noteStop } from './bg.mjs';
 import { requirePlainValue, validSessionId, withoutTokens } from './safety.mjs';
 import { commandsAllowed, jobDir, jobFolder, listJobIds, newJobId, readJson, resolveId, settings, staleMs, lostMs, stopWaitMs, testOn, withLock, writeJson, writeFileAtomic } from './store.mjs';
 
@@ -183,7 +183,7 @@ export function tellJob(idText, text) {
   return next;
 }
 
-/** True when the session of this job is closed, or Foreman gave up on it. @param {string} id */
+/** True when the session of this job is known to be closed. @param {string} id */
 export const sessionClosed = (id) => isClosed(jobDir(id));
 
 /**
@@ -196,7 +196,7 @@ export function stopSessionOf(job) {
   if (!job.bgId || !BG_ID.test(job.bgId) || !job.agent || sessionClosed(job.id)) return;
   const program = getAdapter(job.agent).programs.map((p) => findProgram(p)).find(Boolean);
   if (!program) return;
-  noteStop(jobDir(job.id), runShort(program, ['stop', job.bgId], 20000).code === 0);
+  noteStop(jobDir(job.id), job.bgId, runShort(program, ['stop', job.bgId], 20000).code === 0);
 }
 
 /** @param {{all?:boolean}} [o] */
@@ -262,7 +262,12 @@ export async function stopJob(idText, opts = {}) {
   const id = resolveId(idText);
   const dir = jobDir(id);
   const job = loadJob(id);
-  if (FINAL.has(job.status)) { stopSessionOf(job); return job; } // a background session stays open after its turn
+  if (FINAL.has(job.status)) { // a background session stays open after its turn
+    stopSessionOf(job);
+    if (!job.bgId || sessionClosed(id)) return job;
+    if (opts.force) { markClosed(dir); return { ...job, note: `Foreman counts the session ${job.bgId} as closed now, because you said so.` }; }
+    return { ...job, note: `The session ${job.bgId} did not close, and it can still work. Run: claude stop ${job.bgId}. When it is gone, run: foreman stop ${id} --force` };
+  }
   const turn = job.turn || 1;
   if (opts.force && (job.status === 'running' || job.status === 'starting')) {
     throw new Error(`The job ${id} still answers, so --force is refused. Run: foreman stop ${id} without --force.`);

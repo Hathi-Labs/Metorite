@@ -153,15 +153,18 @@ world('a lost supervisor: a forced stop still closes the session', BG, async (f)
   assert.equal(stops(f).length, 1);
 });
 
-world('a claude stop that fails is tried again, and then Foreman gives up', BG, async (f) => {
+world('a claude stop that fails is tried again at each foreman stop, and --force counts the session as closed', BG, async (f) => {
   on(f);
   f.add(run());
   once(f);
   await ended(f);
   behave(f, { stopFails: true });
   const id = asks(f)[0].id;
-  for (let i = 0; i < 7; i++) assert.equal(f.run(['stop', id]).code, 0);
-  assert.equal(stops(f).length, 5);
+  for (let i = 0; i < 7; i++) assert.match(f.run(['stop', id]).out, /did not close/);
+  assert.equal(stops(f).length, 7);
+  assert.match(f.run(['stop', id, '--force']).out, /as closed now/);
+  f.run(['stop', id]);
+  assert.equal(stops(f).length, 8);
 });
 
 world('a session that closed is not stopped again', BG, async (f) => {

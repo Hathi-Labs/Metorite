@@ -454,7 +454,8 @@ export async function handleStart(f, order) {
     if (fullMachine()) return hold(NO_ROOM);
     // A live job is in this copy, or a person works on in the session of an earlier job of this task.
     if (worksIn(listJobs(), place.folder) || listJobs({ all: true }).some((j) => j.task === facts.taskId && sessionWorks(j))) return hold(NO_ROOM);
-    closeSessionsOf(/** @type {string} */ (facts.taskId)); // one copy has one writer
+    // One copy has one writer. A session that did not close can still write, whatever its job says.
+    if (!closeSessionsOf(/** @type {string} */ (facts.taskId))) return hold('an earlier session of its task did not close');
     const prompt = promptFor({ id: /** @type {string} */ (facts.runId), taskId: /** @type {string} */ (facts.taskId), kind: order.kind === 'answer' ? 'answered' : 'queued', startOrder: sid }, place);
     job = startJob({ agent: order.agent, folder: place.folder, job: prompt, name: `forge-${sid.slice(0, 8)}`, task: facts.taskId ?? undefined, mcp: mcpConfig(), politeMs: politeStopMs(), ...(title ? { background: true, title } : {}) });
     if (title) rememberRun(job.id, { run: /** @type {string} */ (facts.runId), task: /** @type {string} */ (facts.taskId), title, org: f.org, order: sid });
@@ -507,6 +508,7 @@ export function handleStop(f, order) {
   if (claimStart({ v: 1, startId: sid, state: 'ended', result: 'stopped', stub: true, ...(f.org ? { org: f.org } : {}), takenAt: at, endedAt: at, sentAt: null })) return 'unknown';
   const e = readJson(journalFile(sid), null);
   if (!e || e.startId !== sid) return 'dropped';
+  if (e.org && f.org && e.org !== f.org) { f.say(`A stop for start ${sid} stopped nothing: the job is of another organization.`); return 'dropped'; }
   if (e.state === 'running') { askStop(f, e); return 'stopping'; }
   if (e.state === 'ended' || e.state === 'refused') { save({ ...e, sentAt: null }); closeSession(e.jobId); return 'ended'; }
   return 'dropped';

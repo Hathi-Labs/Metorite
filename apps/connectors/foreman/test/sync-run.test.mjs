@@ -444,7 +444,7 @@ seat('C4: a stop order ends a working session, and a claude stop that fails is t
   assert.equal(stops(f).length, n, 'a closed session is left alone');
 }, STEER);
 
-seat('C4: Foreman gives up after 5 failures of claude stop', async (f) => {
+seat('C4: a session that claude stop does not close is never read as closed: the watcher says it, and closes it later', async (f) => {
   steer(f);
   behave(f, { state: 'working', stopFails: true });
   const o = order();
@@ -454,7 +454,53 @@ seat('C4: Foreman gives up after 5 failures of claude stop', async (f) => {
   assert.equal(handleStop(a, { start_id: o.start_id }), 'stopping');
   await until(() => f.forge()[0].status === 'stopped', 30000);
   for (let i = 0; i < 8; i++) closeIdle(Date.now());
-  assert.equal(stops(f).length, 5);
+  assert.equal(stops(f).length, 5, 'the first tries come soon, and then one each hour');
+  const { id, bgId } = f.forge()[0];
+  const said = new RegExp(`The session ${bgId} of job ${id} did not close`);
+  assert.match(f.run(['watch', '--status']).out, said);
+  assert.equal(once(f).code, 0);
+  assert.match(fs.readFileSync(path.join(f.home, 'forge', 'forge.log'), 'utf8'), said);
+  closeIdle(Date.now() + 3601000);
+  assert.equal(stops(f).length, 6);
+  behave(f, {});
+  closeIdle(Date.now() + 2 * 3601000);
+  assert.equal(sessionState(f, bgId), 'stopped');
+  assert.doesNotMatch(f.run(['watch', '--status']).out, said);
+}, STEER);
+
+seat('C4: no second session starts for a task while an earlier one did not close, on the sync and on the read', async (f) => {
+  steer(f);
+  behave(f, { state: 'working', stopFails: true });
+  const { repo } = project(f);
+  const a = inside(f, { folders: [{ label: 'Work', projectId: PROJECT, path: repo }] });
+  const o = order();
+  await handleStart(a, o);
+  await until(() => f.forge()[0].link, 30000);
+  handleStop(a, { start_id: o.start_id });
+  await until(() => f.forge()[0].status === 'stopped', 30000);
+  const again = order({ task_id: o.task_id });
+  assert.equal(await handleStart(a, again), 'held');
+  assert.ok(!fs.existsSync(journalFile(again.start_id)));
+  forgetRunner();
+  f.add(run({ task_id: o.task_id }));
+  assert.equal(once(f).code, 0);
+  assert.equal(asks(f).length, 0);
+  assert.equal(starts(f).length, 1);
+  behave(f, {});
+  assert.equal(await handleStart(a, again), 'started');
+  assert.equal(sessionState(f, f.forge().find((j) => j.name.includes(o.start_id.slice(0, 8))).bgId), 'stopped');
+}, STEER);
+
+seat('C8: a stop from another organization closes no session', async (f) => {
+  steer(f);
+  const o = order();
+  await handleStart(inside(f), o);
+  await until(() => f.forge()[0].status === 'done', 30000);
+  await cycle(inside(f));
+  assert.equal(handleStop(inside(f, { org: OTHER }), { start_id: o.start_id }), 'dropped');
+  assert.deepEqual(stops(f), []);
+  assert.equal(handleStop(inside(f), { start_id: o.start_id }), 'ended');
+  assert.equal(stops(f).length, 1);
 }, STEER);
 
 seat('C4: a stop order closes the open session of a job that is done, and two revoked answers close each one', async (f) => {

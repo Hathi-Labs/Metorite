@@ -1167,17 +1167,17 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - **C1, the start.** With `remoteControl` on and an adapter with `bg`, a start of the sync passes the `background`, the title and the `rememberRun` of the read path. With the setting off, or with another CLI, the job starts headless. The permission arguments are equal to those of the read path. A folder that Claude Code does not trust falls back to the headless start.
   - **C2, the title.** The first token reads the title before the last check of `open` and of the room. A failed read, or one of more than 10 seconds, gives the plain name. It never fails the start.
   - **C3, the report.** The first token reports the run of the order. A refusal before the claim uses no try (`MAX_REPORTS` is 6). The link never moves to another run of the task. After the claim, a later cycle reports one time.
-  - **C4, the stop.** A stop order ends a working session through `claude stop`. When the job is done and its session is open, the stop closes that session. Foreman tries a failed `claude stop` again at later syncs, up to `MAX_STOPS`. Two `revoked` answers also close the open idle sessions of the loop.
+  - **C4, the stop.** A stop order ends a working session through `claude stop`. When the job is done and its session is open, the stop closes that session. Foreman tries a failed `claude stop` again at later syncs. After `MAX_STOPS` failures it tries once an hour. A failure never counts as closed. The log and `foreman watch --status` name the session. Until it closes, a new order for its task is held, with no journal file. Two `revoked` answers also close the open idle sessions of the loop.
   - **C5, no delay.** A slow or a failed report delays no sync and no stop. Two reports never overlap. An error of the first token never ends the loop.
   - **C6, a restart.** A new Foreman adopts the live background job, starts no second one, and still reports its link. A dead supervisor gives `lost`, and its session closes.
   - **C7, the limits.** A job whose session works counts in `maxRunning`. An idle session does not, and `closeIdle` closes it after 12 hours. The prune of the journal after 7 days leaves no session open.
-  - **C8, two organizations.** `run.json` names its organization. The Foreman sends no report with a token of another one.
+  - **C8, two organizations.** `run.json` names its organization. The Foreman sends no report with a token of another one. A stop from another organization stops nothing.
 - **FORGE-7c, the limits.**
   - A stop during the launch can take about 50 seconds: 30 for the id of the session, and 20 for `claude stop`.
   - A run that ends before the next sync shows no link, because Metorite answers 409.
   - Metorite sends no stop after an order reads `ended`. So the idle session stays open for up to 12 hours.
   - A person can write to the idle session of a job that ended. That work takes no slot of `maxRunning`, as on the read path.
-  - Claude Code can refuse `claude stop` 5 times. Then Foreman gives up, and the person must close the session.
+  - Claude Code can refuse each `claude stop`. Then the task waits until the person closes the session and runs `foreman stop <id> --force`.
 - **FORGE-7c, status (2026-12-24).** Built on branch `forge-bg`, and not merged. It ships dark behind three things: `FORGE_ORGS`, `FORGE_STEER_ORGS` for the link, and `remoteControl` on the machine, which is off by default. Only a fake Claude Code ran it.
 - **The rules of the review (2026-12-11).** A start time that cannot be read is not known, and the heartbeat of the job then decides. Only a known start time that differs makes a job `lost`. A wait and the polite stop use a monotonic clock. A result goes after 7 days only when Metorite had it. The journal holds at most 2000 files (`JOURNAL_MAX`). The check for an administrator fails closed.
 - **The lock file.** `forge/loop.lock` holds the pid and the start time of the loop. A hard link puts the whole text in place, so no reader sees an empty lock. A second loop ends at once. The loop touches the lock at each step of its wait.
@@ -1990,7 +1990,7 @@ Verify, after §16 item 1:
 - 2026-12-23. FORGE-CLI (task 6573): §20, what updates Claude Code on a box, the design and the slices CLI-1 to CLI-4.
 - 2026-12-23. FORGE-CLI-2 (task 6653): §20.4, the update command. The daily check moves to CLI-2b (task 6663). The command is built, and its test uses a fake `claude`.
 - 2026-12-23. CLI-3a (task 6676): §20.5, the versions on the machine row, dark behind `FORGE_CLI_ORGS`. "Update now" stays in task 6654.
-- 2026-12-24. FORGE-7c (task 6745): a start order of the sync starts a session that a person can open, and the first token reports its link (§11.9, §14.2 FORGE-7).
+- 2026-12-24. FORGE-7c (task 6745): a start order of the sync starts a session that a person can open. The first token reports its link (§11.9, §14.2 FORGE-7).
 - 2026-12-24. FORGE-7b (task 5960): with a runner token, `foreman watch` runs the sync in place of the read. §13 rows 2 and 13 are done (§14.2 FORGE-7).
 - 2026-12-23. CLI-3 (task 6654): §20.6, the design of "Update now", with the slices CLI-3b, CLI-3c and CLI-3d. A new flag `FORGE_CLI_UPDATE_ORGS` gates the act. No code.
 - 2026-12-23. CLI-3b (task 6654): the server of "Update now" is built, dark. §13 row 19 records the change to D268.3 and §5.2, and it waits for the owner. The audit of the spec changed §20.6 in nine places.

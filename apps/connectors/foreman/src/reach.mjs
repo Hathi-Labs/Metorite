@@ -5,7 +5,7 @@
  * Every step is best effort: a failure here never stops a start.
  */
 import path from 'node:path';
-import { IDLE_KEEP_MS, bgState, closeWanted, maskEmail } from './bg.mjs';
+import { IDLE_KEEP_MS, bgState, closeWanted, failedStops, maskEmail, stopDue } from './bg.mjs';
 import { getAdapter } from './adapters.mjs';
 import { holdsSlot, listJobs, sessionClosed, stopSessionOf } from './jobs.mjs';
 import { MetoriteError } from './metorite.mjs';
@@ -37,19 +37,34 @@ export function sessionWorks(job) {
   return st?.state === 'working' && Date.now() - (st.changedAt ?? 0) < IDLE_KEEP_MS;
 }
 
-/** Close the open sessions of a task, before a new one starts for it. @param {string} taskId */
+/**
+ * Close the open sessions of a task, before a new one starts for it. False when one
+ * of them did not close: it can still write, so no second session may start.
+ * @param {string} taskId
+ */
 export function closeSessionsOf(taskId) {
-  for (const j of sessions()) if (j.task === taskId) { try { stopSessionOf(j); } catch { /* the next start tries again */ } }
+  let all = true;
+  for (const j of sessions()) {
+    if (j.task !== taskId) continue;
+    try { stopSessionOf(j); } catch { /* the next start tries again */ }
+    all = sessionClosed(j.id) && all;
+  }
+  return all;
 }
+
+/** The sessions that `claude stop` did not close, in one sentence each. @returns {{job:string,text:string}[]} */
+export const stuckSessions = () => sessions().filter((j) => failedStops(jobDir(j.id)) > 0)
+  .map((j) => ({ job: j.id, text: `The session ${j.bgId} of job ${j.id} did not close, and it can still work. Foreman tries again. To close it yourself, run: foreman stop ${j.id}` }));
 
 /**
  * Close each session that nobody used for a long time, each session of a job that
- * is gone, and each one whose close failed before. @param {number} now
+ * is gone, and each one whose close failed before: at once for the first 5 failures,
+ * and then each hour. @param {number} now
  */
 export function closeIdle(now) {
   for (const j of sessions()) {
     const used = Math.max(Date.parse(j.endedAt || '') || 0, bgState(j.bgId)?.changedAt ?? 0);
-    if (!closeWanted(jobDir(j.id)) && j.status !== 'gone' && (!j.endedAt || now - used < IDLE_KEEP_MS)) continue;
+    if (closeWanted(jobDir(j.id)) ? !stopDue(jobDir(j.id), now) : j.status !== 'gone' && (!j.endedAt || now - used < IDLE_KEEP_MS)) continue;
     try { stopSessionOf(j); } catch { /* the next tick tries again */ }
   }
 }
@@ -58,7 +73,7 @@ export function closeIdle(now) {
 export function closeOrders(org) {
   for (const j of sessions()) {
     const saved = readJson(runFile(j.id), null);
-    if (!saved?.order || (saved.org ?? null) !== org || holdsSlot(j.status)) continue;
+    if (!saved?.order || (saved.org ?? null) !== org || holdsSlot(j.status) || closeWanted(jobDir(j.id))) continue;
     try { stopSessionOf(j); } catch { /* the next tidy tries again */ }
   }
 }
