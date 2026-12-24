@@ -475,6 +475,23 @@ describe("moveUndoPlan (fix round 1, finding 3)", () => {
     expect(plan).toEqual({ ok: false, reason });
   });
 
+  // Task 6656 — each hidden space reads as a null root, so only the server
+  // can tell a move inside one space from a move between two.
+  it("reads crosses_root when the member cannot see the space", () => {
+    const hidden = { root_project_id: null };
+    const plan = (crosses_root?: boolean) =>
+      moveUndoPlan(
+        ["a"],
+        [row("a", "p1", "s1", hidden)],
+        { a: row("a", "p2", "n1", hidden) },
+        { ...clean, crosses_root },
+      );
+    expect(plan(true)).toEqual({ ok: false, reason: MOVE_NO_UNDO.space });
+    const stays = { ok: true, calls: [{ projectId: "p1", taskIds: ["a"], statusMap: { n1: "s1" } }] };
+    expect(plan(false)).toEqual(stays);
+    expect(plan()).toEqual(stays);
+  });
+
   it("offers no Undo when a task could not be read", () => {
     const plan = moveUndoPlan(["a", "b"], [row("a", "p1", "s1")], { a: row("a", "p2", "s1") }, clean);
     expect(plan).toEqual({ ok: false, reason: MOVE_NO_UNDO.unread });

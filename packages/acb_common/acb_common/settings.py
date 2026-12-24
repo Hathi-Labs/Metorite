@@ -1268,6 +1268,15 @@ class Settings(FlagRegistry):
     # checked in both positions.
     signup_state_optional: bool = False
 
+    # ── The landing decision at sign-in (SGN-1, task 6614) ────────────────────
+    #
+    # The GATEWAY's reader of `SIGNIN_LANDING_ENABLED`. The workbench reads the
+    # same name from its own env (`src/auth.ts`). Only the exact "true" arms
+    # each side. With one side off, sign-in is as before
+    # (`signin_and_joining.md` §4.1, reading A1). A flip on a live box is
+    # OWNER-GATE, after the report of §4.8 (`scripts/signin_landing_report.py`).
+    signin_landing_enabled: str = ""
+
     # ── The INBOUND Console bootstrap (2026-09-15) ────────────────────────────
     #
     # Gates the periodic sweep that provisions, on the TENANT plane, every
