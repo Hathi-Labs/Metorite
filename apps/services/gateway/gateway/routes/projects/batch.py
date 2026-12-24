@@ -87,7 +87,6 @@ from gateway.routes.projects.automation import PATCHABLE_FIELDS
 from gateway.routes.projects.core import (
     _PLAIN_UUID,
     TaskIn,
-    TaskModel,
     _tenant_session,
     actor,
     assert_project_open_for_writes,
@@ -99,7 +98,7 @@ from gateway.routes.projects.core import (
     record_field_changes,
     resolve_visibility,
     router,
-    row_to_dict,
+    task_rows,
     task_visibility_clause,
     transient_as_409,
 )
@@ -406,7 +405,7 @@ async def _write_set(db: Any, user: UserContext, items: list[_Item]) -> _Written
     ]
     await record_field_changes(db, created_by=actor(user), items=diffs)
     moved = {key: [str(c["field"]) for c in changes] for key, changes in diffs}
-    answers = [row_to_dict(after[item.key], TaskModel) for item in passing]
+    answers = await task_rows(db, vis, [after[item.key] for item in passing])
     await attach_agent_state(db, answers)
     await hide_run_parents(db, vis, answers)
     return _Written(

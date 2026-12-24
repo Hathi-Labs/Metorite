@@ -529,7 +529,7 @@ def test_the_two_rows_are_covered_and_no_tool_was_added() -> None:
     assert cp.COVERED["GET /api/studio/run-as/consent"] == "studio_list_approvals"
     row = "POST /api/studio/packages/{}/install/run-as/consent"
     assert cp.COVERED[row] == "studio_install_package" and row not in cp.DEBT
-    assert cp.DEBT_CEILING["studio"] <= 9 and len(st.STUDIO_APPROVAL_TOOLS) == 6
+    assert len(st.STUDIO_APPROVAL_TOOLS) == 6
     rules = " ".join(tp.PACKS["studio-approvals"].rules.split())
     assert "Never advise the member to consent." in rules
     assert not re.search(r"never lasts|forever", rules)

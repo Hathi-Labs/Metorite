@@ -81,6 +81,7 @@ from gateway.routes.projects.core import (
     status_owner_id,
     transient_as_409,
     update_row,
+    visible_parent_ids,
     vocabulary_scope,
 )
 from gateway.routes.projects.custom_fields import (
@@ -707,8 +708,13 @@ async def _plan(
     }
 
 
-def _public(plan: dict[str, Any]) -> dict[str, Any]:
-    """The plan minus the rows and the internals the wire has no use for."""
+async def _public(db: Any, vis: Any, plan: dict[str, Any]) -> dict[str, Any]:
+    """The plan minus the rows and the internals the wire has no use for.
+
+    Task 6656 (``project_management_app.md`` §14.9, row HP-3b, B4). A root
+    that the caller cannot see goes out as null, with its flag true. The apply
+    reads :func:`_plan`, so it keeps the real ids.
+    """
     public = {
         key: value for key, value in plan.items()
         if key not in {
@@ -717,6 +723,12 @@ def _public(plan: dict[str, Any]) -> dict[str, Any]:
         }
     }
     public["task_count"] = len(plan["tasks"])
+    roots = {public["source_root_id"], public["destination_root_id"]}
+    hidden = roots - await visible_parent_ids(db, vis, roots)
+    for end in ("source", "destination"):
+        public[f"{end}_root_hidden"] = public[f"{end}_root_id"] in hidden
+        if public[f"{end}_root_hidden"]:
+            public[f"{end}_root_id"] = None
     return public
 
 
@@ -732,7 +744,7 @@ async def preview_move(
     """
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
-        return _public(await _plan(db, vis, payload, user))
+        return await _public(db, vis, await _plan(db, vis, payload, user))
 
 
 def _refuse_unless_agreed(plan: dict[str, Any], payload: MoveIn) -> None:
@@ -907,7 +919,7 @@ async def move_tasks(
                 # answer; this is the one that refuses, so the two cannot
                 # drift — and the two routes cannot either.
                 landed, dropped = await land_custom_fields(
-                    db, task,
+                    db, vis, task,
                     dest_root=plan["destination_root_id"],
                     field_map=plan["field_map"],
                     dest_defs=plan["dest_defs"],
@@ -991,15 +1003,17 @@ async def move_tasks(
         # any one rolls the whole move back: no split tree.
         dest_id = plan["destination_project_id"]
         carried: list[str] = []
+        crosses_root = bool(plan["crosses_root"])
         for child in subtree:
             if str(child.project_id) == dest_id:
                 continue
-            await move_task_in(
+            taken = await move_task_in(
                 db, vis, child, MoveTask(project_id=dest_id), by=actor(user),
                 # Carried by the checked selection (D-OP-14).
                 user=None,
                 field_map=plan["subtree_maps"].get(str(child.root_project_id)),
             )
+            crosses_root = crosses_root or taken["crosses_root"]
             carried.append(str(child.id))
         # WS-39 SP-1. A task that left the node of its open cycle leaves it.
         await detach_moved_tasks(db, [*moved, *carried], by=actor(user))
@@ -1011,6 +1025,8 @@ async def move_tasks(
         "task_ids": moved,
         "destination_project_id": plan["destination_project_id"],
         "dropped_fields": sorted(plan["drops"]),
+        # Task 6656 (B7). Undo reads it, because two hidden roots are both null.
+        "crosses_root": crosses_root,
     }
     if payload.include_subtasks:
         answer["subtasks_moved"] = len(carried)

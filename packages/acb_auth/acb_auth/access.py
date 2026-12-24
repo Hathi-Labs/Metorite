@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import time
 from contextvars import ContextVar
+from dataclasses import dataclass
 
 from acb_common import db_busy, get_logger
 
@@ -1044,8 +1045,9 @@ async def mirror_membership_status(
 # `m.status = 'active'` (`_IDENTITY_LEG_SQL`) — both fail closed on 'invited',
 # which is correct for every OTHER status and wrong only for the person the org
 # explicitly invited and whose sign-in the Console just ADMITTED. So the
-# promotion fires at exactly ONE site — sign-in completion, `routes/signin.py`
-# after `decision.admit` — mirroring where the registry does it, and NEVER on the
+# promotion fires only at sign-in completion, `POST /signin/resolve`, after
+# `decision.admit`: in the route itself, or in `acb_auth.landing` when
+# `SIGNIN_LANDING_ENABLED` is on (SGN-1). One request takes one of the two. It mirrors where the registry does it, and NEVER on the
 # per-request access path (the same farmable-surface argument that keeps the
 # resolve itself off `_with_resolved_access`).
 
@@ -1219,6 +1221,133 @@ async def promote_invited_member(*, email: str) -> None:
         # commit, in every outcome, so the first /auth/me reads the new status.
         # A failed promotion leaves them invited, and the next read says so.
         invalidate(email)
+
+
+# ── The person row of an address, for the landing (SGN-1, task 6614) ─────────
+
+
+@dataclass(frozen=True)
+class PersonRow:
+    """The one ``app_user`` row of an address: the org and the status."""
+
+    org_id: str
+    status: str
+
+
+class PersonReadFailed(RuntimeError):
+    """The person row could not be read. It never means "no row"."""
+
+
+#: The orgs that MAY hold this address, read UNBOUND from the RLS-EXEMPT shadow.
+#: Every status, because the landing must see a paused or a removed person. The
+#: shadow status is not the answer: :data:`_PERSON_STATUS_SQL` reads that.
+_PERSON_ORGS_SQL = """
+    SELECT m.organization_id::text AS org_id
+      FROM user_identity ui
+      JOIN org_membership m ON m.user_id = ui.id
+     WHERE lower(ui.email) = lower(:email)
+     ORDER BY m.organization_id
+"""
+
+#: The status of the address in ONE org, any status. ``app_user`` is RLS-FORCED,
+#: so this runs inside ``tenant_session(org)``. The org is a predicate too.
+_PERSON_STATUS_SQL = """
+    SELECT status
+      FROM app_user
+     WHERE lower(email) = lower(:email)
+       AND organization_id = CAST(:org AS uuid)
+     LIMIT 1
+"""
+
+
+async def read_person_row(email: str) -> PersonRow | None:
+    """The person row of *email*, in any status, or None when none is found.
+
+    ``signin_and_joining.md`` §4.1, the tenant step of the landing.
+
+    ⚠️ **An unbound read of ``app_user`` returns zero rows under FORCE RLS**, so
+    it would read each member as "nobody". This finds the org first, from the
+    RLS-EXEMPT shadow, and then confirms the status inside
+    ``tenant_session(org)``. A shadow row whose org holds no ``app_user`` row (a
+    purge orphan) is not a person row.
+
+    ⚠️ **The shadow is best effort, so its absence is not proof.** When it names
+    no org, this also asks :func:`resolve_identity`, the read that the gate of
+    each request uses. So the landing never says "nobody" about a person whom
+    that gate would let in.
+
+    Raises:
+        PersonReadFailed: a read failed, or two orgs hold the address. A
+            caller must refuse. It must never read this as "no row".
+    """
+    email = (email or "").strip()
+    if not email or "@" not in email:
+        raise PersonReadFailed("no address")
+    try:
+        from sqlalchemy import text
+
+        factory = _get_session_factory()
+        async with factory() as session:
+            orgs = [
+                str(o) for o in (
+                    await session.execute(text(_PERSON_ORGS_SQL), {"email": email})
+                ).scalars().all()
+            ]
+        found = await _person_rows_in(email, orgs)
+        if not found:
+            _, gate_org = await resolve_identity(email)
+            if identity_read_failed():
+                raise PersonReadFailed("the identity read failed")
+            if gate_org and gate_org not in orgs:
+                found = await _person_rows_in(email, [gate_org])
+    except PersonReadFailed:
+        raise
+    except Exception as exc:
+        raise PersonReadFailed(str(exc)[:200]) from exc
+    if len(found) > 1:
+        # `app_user_email_lower_key` forbids this until rung 5 (PLN-26). Then a
+        # chooser picks the company, and this function never does.
+        raise PersonReadFailed("two organizations hold this address")
+    return found[0] if found else None
+
+
+async def gate_opens(email: str, org_id: str) -> bool:
+    """Would the gate of each request put *email* in *org_id*?
+
+    With ``IDENTITY_CUTOVER`` on, that gate reads the ``org_membership`` shadow
+    and not ``app_user``. One failed mirror then leaves an active member with an
+    ``invited`` shadow, and the landing would open a company that each request
+    refuses. So the landing asks here before it says "open".
+
+    Raises:
+        PersonReadFailed: the read failed. A caller must refuse.
+    """
+    try:
+        if identity_cutover_enabled():
+            _, gate_org = await resolve_identity(email)
+            if identity_read_failed():
+                raise PersonReadFailed("the identity read failed")
+            return gate_org == org_id
+        return await is_active_member(email, org_id, strict=True)
+    except IdentityUnavailable as exc:
+        raise PersonReadFailed(str(exc)[:200]) from exc
+
+
+async def _person_rows_in(email: str, orgs: list[str]) -> list[PersonRow]:
+    """The ``app_user`` row of *email* in each of *orgs*, one bind for each org."""
+    from sqlalchemy import text
+
+    found: list[PersonRow] = []
+    for org_id in orgs:
+        async with tenant_session(org_id) as session:
+            status = (
+                await session.execute(
+                    text(_PERSON_STATUS_SQL), {"email": email, "org": org_id},
+                )
+            ).scalar_one_or_none()
+        if status is not None:
+            found.append(PersonRow(org_id=org_id, status=str(status)))
+    return found
 
 
 # ── Identity shadow: PURGE closure (WS-29 H6 orphan-closure, D48) — DARK ──────
