@@ -411,6 +411,21 @@ UPDATE team_channel_participants SET guest_at = NULL, guest_by = NULL
         OR (address_kind = 'wa_user_id' AND address = ANY(CAST(:lids AS text[])))
         OR wa_lid = ANY(CAST(:lids AS text[])))
 """
+_END_GUESTS_SQL = f"""
+UPDATE team_channel_participants SET guest_at = NULL, guest_by = NULL
+ WHERE organization_id = {_BOUND_ORG}
+   AND id = ANY(CAST(:pids AS uuid[]))
+"""
+_CHANNELS_OF_ROWS_SQL = f"""
+SELECT c.id::text
+  FROM team_channels c
+ WHERE c.organization_id = {_BOUND_ORG}
+   AND c.id IN (SELECT p.channel_id FROM team_channel_participants p
+                 WHERE p.organization_id = {_BOUND_ORG}
+                   AND p.id = ANY(CAST(:pids AS uuid[])))
+ ORDER BY c.id
+   FOR UPDATE OF c
+"""
 #: The live channels of the bound org that hold one of the addresses. In the
 #: order of the id, so that two matches take their locks in one order.
 _CHANNELS_OF_SQL = f"""
@@ -459,28 +474,17 @@ def _same_person(
     """The live row of each wanted person, or None for a new person. One row
     goes to one person at most.
 
-    A phone alone does not prove the person. When the LID beside it changed, or
-    when WhatsApp gives that LID to somebody else now, the number moved. The old
-    row then ends, with its guest mark.
+    A row holds what the newest list shows, and nothing from an older one. So a
+    row stays only for the same phone and the same LID, or when its phone gets
+    its first LID. Else the number can have moved to another person: the old row
+    ends, with its guest mark.
     """
     rows = {(r["address_kind"], r["address"]): r for r in live}
-    by_lid = {r["wa_lid"]: r for r in live if r["wa_lid"]}
-    phones = {p for p, _l in wanted if p}
-    lids = {n for _p, n in wanted if n}
     out: list[dict[str, Any] | None] = []
     for phone, lid in wanted:
-        if phone:
-            row = rows.get(("wa_id", phone))
-            had = row["wa_lid"] if row else None
-            if had and had != lid and (lid or had in lids):
-                row = None
-        else:
-            row = rows.get(("wa_user_id", lid))
-            if row is None:
-                # WhatsApp hid the phone this time. Nobody else has that phone.
-                row = by_lid.get(lid)
-                if row is not None and row["address"] in phones:
-                    row = None
+        row = rows.get(("wa_id", phone) if phone else ("wa_user_id", lid))
+        if phone and row and row["wa_lid"] and row["wa_lid"] != lid:
+            row = None
         out.append(row)
     return out
 
@@ -529,6 +533,15 @@ async def end_guest(db: Any, *, phones: Iterable[str], lids: Iterable[str]) -> N
     old mark never comes back when the match goes. ``audience.GUEST_SQL`` does
     the same for a verified link."""
     await db.execute(text(_CLEAR_GUEST_SQL), {"phones": list(phones), "lids": list(lids)})
+
+
+async def end_guests(db: Any, participant_ids: Iterable[str]) -> None:
+    """Take the guest mark off each of the rows, and raise the version of their
+    channels, which it locks first."""
+    pids = list(participant_ids)
+    channels = (await db.execute(text(_CHANNELS_OF_ROWS_SQL), {"pids": pids})).scalars().all()
+    await db.execute(text(_END_GUESTS_SQL), {"pids": pids})
+    await bump_channels(db, channels)
 
 
 async def set_guest(db: Any, channel_id: Any, participant_id: str, *, guest: bool,

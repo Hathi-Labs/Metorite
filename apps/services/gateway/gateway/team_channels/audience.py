@@ -132,8 +132,8 @@ VERIFIED_SQL = """(SELECT CASE
 
 #: The match of an admin for ``p``. A match holds the phone and the LID of one
 #: person. The LID is of one account, so a LID that fits is enough. A phone that
-#: fits counts only while no other LID shows beside it: a number that moved to
-#: another person does that. Two matches that
+#: fits counts only while no linked group shows another LID beside it: a number
+#: that moved to another person does that. Two matches that
 #: name two members give an empty text, which maps to no one.
 MATCHED_SQL = """(SELECT CASE
                  WHEN count(DISTINCT m.user_id) = 0 THEN NULL
@@ -147,7 +147,18 @@ MATCHED_SQL = """(SELECT CASE
            AND CASE p.address_kind
                  WHEN 'wa_id' THEN
                       (m.phone = p.address
-                       AND (m.lid IS NULL OR p.wa_lid IS NULL OR m.lid = p.wa_lid))
+                       AND (m.lid IS NULL OR m.lid = p.wa_lid
+                            OR (p.wa_lid IS NULL AND NOT EXISTS (
+                                SELECT 1 FROM team_channel_participants o
+                                  JOIN team_chat_wa_links ow
+                                    ON ow.organization_id = o.organization_id
+                                   AND ow.channel_id = o.channel_id
+                                   AND ow.unlinked_at IS NULL
+                                 WHERE o.organization_id = m.organization_id
+                                   AND o.address_kind = 'wa_id'
+                                   AND o.address = m.phone
+                                   AND o.left_at IS NULL
+                                   AND o.wa_lid <> m.lid))))
                       OR m.lid = p.wa_lid
                  WHEN 'wa_user_id' THEN m.lid = p.address
                  ELSE FALSE
