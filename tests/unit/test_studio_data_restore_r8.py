@@ -496,6 +496,51 @@ def test_r8_a_level_that_rose_does_not_stop_a_restore(
     assert [r["pay"] for r in _data(world, "case").values()] == [5]
 
 
+@pytest.mark.parametrize("records", [0, 1])
+def test_r8_a_restore_lowers_no_level_and_a_view_of_then_does_not_stop_it(
+        world, monkeypatch, records) -> None:  # noqa: F811
+    """SHARE-2c-2. With no record and no history, a publish can lower a level. A restore
+    never does. A publish refuses a view that sorts by a restricted field, and a restore
+    takes the sort out, because a member must be able to undo."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+    view = {"id": "cases", "block": "table", "object": "case",
+            "source": {"object": "case", "args": {"sort": [{"field": "pay", "dir": "desc"}]}}}
+
+    async def go() -> Any:
+        def first(d: Any) -> None:
+            _case(d)
+            _object(d, "case")["fields"][3]["sensitivity"] = "personal"
+            d["views"] = [*d.get("views", []), view]
+        _ok(await _publish(world, await _draft(world, first), None))
+        for _ in range(records):
+            await _record(world.a, OWEN, world.pid, "case", {"status": "a", "qty": 1, "pay": 5})
+        bid = (await _export(world))["backup_id"]
+
+        def second(d: Any) -> None:
+            _object(d, "case")["fields"][3]["sensitivity"] = "restricted"
+            _object(d, "case")["access"] = [{"role": "hr", "read": "all", "write": "all"}]
+            d["roles"] = [*d.get("roles", []), "hr"]
+        no = await _publish(world, await _draft(world, second), None)
+        assert isinstance(no, HTTPException) and "`cases`" in json.dumps(no.detail)
+
+        def third(d: Any) -> None:
+            d["views"] = [v for v in d["views"] if v["id"] != "cases"]
+        _ok(await _publish(world, await _draft(world, third), None))
+        _ok(await _restore(world, bid))
+        [(views,)] = _admin(
+            world, "SELECT v.manifest->'views' FROM app_versions v JOIN apps a ON a.id = v.app_id "
+                   "AND a.live_version = v.version WHERE a.id = CAST(:p AS uuid)", p=world.pid)
+        assert [v["source"] for v in views if v["id"] == "cases"] == [{"object": "case", "args": {}}]
+        # The draft holds the same manifest, so the next publish takes it.
+        await _publish_again(world)
+
+    _run(world, go)
+    assert [tuple(r) for r in _admin(
+        world, "SELECT f.spec->>'sensitivity' FROM studio_object_fields f JOIN studio_objects o "
+               "ON o.id = f.object_id WHERE o.name = 'case' AND f.key = 'pay'")] == [("restricted",)]
+    assert [r["pay"] for r in _data(world, "case").values()] == [5] * records
+
+
 def _room(w: Any, n: int) -> int:
     """The cap that leaves room for *n* hot fields beside the other apps of the org."""
     [(others,)] = _admin(
@@ -813,6 +858,35 @@ def test_r8_a_ledger_that_names_a_newer_table_stops_the_restore(world) -> None: 
     assert "tables Stock moves changed" in _no(no, "append_only")["message"]
     assert _admin(world, "SELECT expires_at = 'infinity' FROM studio_data_backups "
                          "WHERE id = CAST(:b AS uuid)", b=bid)[0][0] is True
+
+
+def test_a_view_of_then_keeps_all_that_reads_no_restricted_field() -> None:
+    import types
+
+    pay = objects_store.FieldSpec(key="pay", type="number", sensitivity="restricted")
+    day = objects_store.FieldSpec(key="day", type="date", sensitivity="restricted")
+    row = types.SimpleNamespace(
+        id="1", name="case", fields=(pay, day, objects_store.FieldSpec(key="city", type="text")),
+        constraints=(), append_only=False, access=(objects_store.Grant(role="hr"),))
+    bad, good = {"field": "pay", "op": "gt", "value": 1}, {"field": "city", "op": "eq", "value": "x"}
+
+    def view(block: str, args: Any = None, **kw: Any) -> dict[str, Any]:
+        return {"id": block, "block": block, "source": {"object": "case", "args": args or {}}, **kw}
+    old = {"objects": [], "views": [
+        view("table", {"filter": [bad, good, bad], "sort": [bad], "group_by": [{"field": "pay"}]}, sort="pay"),
+        view("detail", {"filter": [good]}),
+        view("chart", {"measures": [{"op": "sum", "field": "pay"}], "filter": [bad]}, title="Pay"),
+        view("calendar", start="day"), view("board", group_by="pay")]}
+    kept = json.dumps(old)
+    table, detail, chart, calendar, board = objects_store.fit_to_rows(
+        old, [], [row], [row], ()).manifest["views"]
+    assert json.dumps(old) == kept
+    assert table == view("table", {"filter": [good]}) and detail == old["views"][1]
+    assert chart == {"id": "chart", "block": "markdown", "title": "Pay", "text": objects_store._VIEW_GONE}
+    assert [v["block"] for v in (calendar, board)] == ["markdown", "markdown"]
+    # With no restricted field, the views are the same object.
+    free = types.SimpleNamespace(**{**row.__dict__, "fields": row.fields[2:]})
+    assert objects_store.fit_to_rows(old, [], [free], [free], ()).manifest["views"] is old["views"]
 
 
 def test_the_roles_of_a_kept_access_never_pass_the_limit() -> None:
