@@ -3503,8 +3503,8 @@ def _insight_unread(data: dict[str, Any]) -> list[str]:
 
     ⚠️ No count is not a count of 0. An answer with no ``unread``, or None after
     a slow count, gets the fixed warning. And 0 is not "each mail was read": the
-    job can finish a mail whose files came later, and before MIQ-9h it finished
-    a mail whose text came later. The numbers are for all mail of the period,
+    job can finish a mail whose files have no row yet, and before MIQ-9h it
+    finished a mail whose text came later. The numbers are for all mail of the period,
     because a mail that nobody read has no customer and no type yet. The text
     says so."""
     unread = data.get("unread")

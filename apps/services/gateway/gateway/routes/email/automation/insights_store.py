@@ -37,7 +37,7 @@ This module holds four things. The job of EM-T14b-2
    ``message_id``, ``attachment_id``, ``quote``, ``counterpart_email`` and
    ``state`` of the first row. Only a write of the SAME source refines the
    other fields. A conflict from another source changes nothing.
-4. sets ``email_messages.insights_at``.
+4. sets ``email_messages.insights_at`` to the time of the read (``read_at``).
 
 **Ordered again, or sent again (WS-MIQ MIQ-9e, D-EM-77, ``mail_intelligence.md``
 §6.2).** This rule is for a fact with an amount and no ``ref``. An equal fact
@@ -577,8 +577,12 @@ _UPSERT_SQL = text(
     "EXCLUDED.attachment_id "
     "RETURNING 1")
 
+# ``insights_at`` is the time at which the batch READ the mail, and it never moves
+# back (MIQ-9i). A file row that lands after that read is newer than the mark, so
+# a later batch finds it. GREATEST ignores a NULL.
 _MARK_READ_SQL = text(
-    "UPDATE email_messages SET insights_at = now() "
+    "UPDATE email_messages SET insights_at = "
+    "GREATEST(insights_at, COALESCE(CAST(:read_at AS timestamptz), now())) "
     "WHERE id = CAST(:mid AS uuid) AND account_id = CAST(:aid AS uuid)")
 
 
@@ -652,6 +656,7 @@ async def write_facts(
     facts: list[Fact],
     *,
     numbers: Collection[Money] = (),
+    read_at: datetime | None = None,
 ) -> WriteResult:
     """Write the checked ``facts`` of one source of one message.
 
@@ -663,6 +668,9 @@ async def write_facts(
     this message whose writes did not fail (MIQ-9j). Never put a number of
     this source in it: one source that gives an order with and without a number
     gives two.
+
+    ``read_at`` is the start of the session that read the mail (MIQ-9i). None is
+    the time of this transaction.
 
     A message that is not in the mailbox, a file that is not in the message,
     or a mailbox whose member chose OFF writes nothing, and ``refused`` names
@@ -760,7 +768,7 @@ async def write_facts(
     kept = len(rows) - written
 
     # 4. The job read this message.
-    await db.execute(_MARK_READ_SQL, {"mid": mid, "aid": aid})
+    await db.execute(_MARK_READ_SQL, {"mid": mid, "aid": aid, "read_at": read_at})
 
     # No log line here. The caller writes it after the commit (MIQ-9l).
     return WriteResult(written=written, deleted=deleted, dropped=dropped,
