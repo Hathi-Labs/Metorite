@@ -578,6 +578,7 @@
       "tests/unit/test_hidden_parent_flag_r8.py",
       "tests/unit/test_hidden_task_root_r8.py",
       "tests/unit/test_integration_access_r8.py",
+      "tests/unit/test_integrations_test_key_r8.py",
       "tests/unit/test_invite_console_mirror.py",
       "tests/unit/test_invited_member_promotion.py",
       "tests/unit/test_kg31_sweep_alias_r8.py",

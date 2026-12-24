@@ -13,8 +13,8 @@ POST /integrations/configure
     ``integrations:manage``.
 
 GET  /integrations/test?service={name}
-    Performs a lightweight connectivity check for a configured integration.
-    Returns {service, ok, detail}.
+    Tests the key that the caller's organization saved for one service. It
+    needs ``integrations:manage``. Returns {service, ok, detail}.
 """
 from __future__ import annotations
 
@@ -2127,21 +2127,52 @@ async def _is_custom_api(service: str) -> bool:
     return any(r.get("service_id") == service for r in rows)
 
 
-@router.get("/test")
+#: The services whose saved key ``/test`` can try, and the suffix of its store
+#: row (``<service>:<suffix>``, as ``INTEGRATION_ENV_MAP`` names it).
+_KEY_TESTS: dict[str, str] = {
+    "apollo": "api_key",
+    "google-maps": "api_key",
+    "instantly": "api_key",
+}
+
+
+async def _org_service_key(service: str) -> str:
+    """The key that the caller's organization saved for *service*, or ``""``.
+
+    🔒 Task 6668: ``/test`` reads this key and never the settings or the env of
+    the deployment, which hold the operator's key. With no bound tenant it asks
+    nothing, because the store reads ``None`` as "the sole organization".
+    """
+    org = current_tenant()
+    if not org:
+        return ""
+    from acb_llm.key_store import get_key_store
+
+    return (await get_key_store().get(
+        f"{service}:{_KEY_TESTS[service]}", organization_id=str(org),
+    )).strip()
+
+
+def _service_label(service: str) -> str:
+    return str(_SETUP_GUIDES.get(service, {}).get("label") or service)
+
+
+@router.get("/test", dependencies=[_REQUIRE_MANAGE])
 async def test_integration(
     service: str,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Perform a lightweight connectivity test for a configured integration.
+    """Test one service with the key of the caller's organization.
 
-    Returns {service, ok, detail}.
+    Returns {service, ok, detail}. 🔒 It spends a customer key, so it needs
+    ``integrations:manage``. No answer and no log line holds a key, a URL or
+    the text of a provider (task 6668).
     """
-    settings = get_settings()
 
     if service == "github":
         # The test spends the token of the organization on a GitHub request, so it
-        # needs the same right as the writers (IN-7 review). Other services test
-        # the env of the deployment, which is not a customer token.
+        # needs the same right as the writers (IN-7 review). The route asks for
+        # it too. This check also holds for a direct call.
         if not user.has_permission(MANAGE_PERMISSION):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -2165,54 +2196,94 @@ async def test_integration(
     if await _is_custom_api(service):
         return {"service": service, "ok": False, "detail": CUSTOM_API_NOT_TESTABLE}
 
-    if not _is_configured(service, settings):
+    api_key = ""
+    if service in _KEY_TESTS:
+        try:
+            api_key = await _org_service_key(service)
+        except Exception as exc:  # the class only: a DB message can echo a value
+            _log.warning("integrations.test_key_unreadable", service=service,
+                         error=type(exc).__name__)
+            return {"service": service, "ok": False, "detail": "The saved key could not be read."}
+        if not api_key:
+            return {
+                "service": service,
+                "ok": False,
+                "detail": f"No {_service_label(service)} key is saved for your organization.",
+            }
+    elif service not in MAIL_APP_SERVICE_IDS:
         return {
             "service": service,
             "ok": False,
-            "detail": "Integration is not configured — missing required env vars.",
+            "detail": branded(f"Metorite cannot test {_service_label(service)} yet."),
         }
 
     try:
-        result = await _run_test(service, settings)
-    except Exception as exc:  # noqa: BLE001
-        result = {"ok": False, "detail": f"Test raised: {exc}"}
+        result = await _run_test(service, get_settings(), api_key)
+    except Exception as exc:  # the class only: the text can hold the URL, and so the key
+        _log.warning("integrations.test_failed", service=service, error=type(exc).__name__)
+        result = {
+            "ok": False,
+            "detail": f"{_service_label(service)} did not answer the test. Try again later.",
+        }
 
     _log.info("integrations.test", service=service, ok=result.get("ok"), actor=user.email)
     return {"service": service, **result}
 
 
-async def _run_test(service: str, settings: Any) -> dict[str, Any]:
-    """Run a real connectivity check per integration."""
+def _key_verdict(service: str, status_code: int) -> dict[str, Any]:
+    """The answer for the status of a provider. It never repeats the body,
+    because a provider can echo the key in it."""
+    label = _service_label(service)
+    if status_code in (200, 204):
+        return {"ok": True, "detail": f"{label} accepts the saved key."}
+    if status_code in (401, 403):
+        return {"ok": False, "detail": f"{label} refused the saved key (status {status_code})."}
+    return {"ok": False, "detail": f"{label} answered with status {status_code}."}
+
+
+async def _run_test(service: str, settings: Any, api_key: str) -> dict[str, Any]:
+    """Ask the provider. *api_key* is the key of the organization.
+
+    ⚠️ *settings* gives a base URL, never a key of a customer service. The one
+    exception is the two mail apps (``MAIL_APP_SERVICE_IDS``): Metorite owns
+    them (D-EM-1), no organization has a key for them, and this read-only probe
+    checks the app of the deployment.
+    """
     async with httpx.AsyncClient(timeout=10) as client:
         # zoho-crm never reaches here: `test_integration` tests the CRM's
         # connection, and the operator's ZOHO_* keys test no customer.
         if service == "apollo":
             resp = await client.get(
                 f"{settings.apollo_base_url}/auth/health",
-                headers={"Cache-Control": "no-cache", "X-Api-Key": settings.apollo_api_key},
+                headers={"Cache-Control": "no-cache", "X-Api-Key": api_key},
             )
-            if resp.status_code in (200, 204):
-                return {"ok": True, "detail": "Apollo API reachable."}
-            return {"ok": False, "detail": f"Status {resp.status_code}: {resp.text[:200]}"}
+            return _key_verdict(service, resp.status_code)
 
         if service == "google-maps":
             resp = await client.get(
                 "https://maps.googleapis.com/maps/api/geocode/json",
-                params={"address": "1600+Amphitheatre+Parkway", "key": settings.google_maps_api_key},
+                params={"address": "1600+Amphitheatre+Parkway", "key": api_key},
             )
-            data = resp.json()
-            if data.get("status") in ("OK", "ZERO_RESULTS"):
-                return {"ok": True, "detail": "Google Maps API reachable."}
-            return {"ok": False, "detail": f"API error: {data.get('status')} — {data.get('error_message', '')}"}
+            # Google answers 200 and puts the refusal in the body.
+            verdict = resp.json().get("status") if resp.status_code == 200 else None
+            if verdict in ("OK", "ZERO_RESULTS"):
+                return _key_verdict(service, 200)
+            if verdict == "REQUEST_DENIED":
+                return {"ok": False, "detail": (
+                    "Google refused the saved key. Check the key, its restrictions, and "
+                    "that the Geocoding API is on.")}
+            if verdict == "OVER_QUERY_LIMIT":
+                return {"ok": False, "detail": "The saved Google key is over its quota."}
+            if verdict is not None:
+                return {"ok": False, "detail": "Google Maps did not accept the test request."}
+            return _key_verdict(service, resp.status_code)
 
         if service == "instantly":
             resp = await client.get(
                 f"{settings.instantly_base_url}/campaign/list",
-                params={"api_key": settings.instantly_api_key, "limit": 1, "skip": 0},
+                params={"api_key": api_key, "limit": 1, "skip": 0},
             )
-            if resp.status_code == 200:
-                return {"ok": True, "detail": "Instantly API reachable."}
-            return {"ok": False, "detail": f"Status {resp.status_code}: {resp.text[:200]}"}
+            return _key_verdict(service, resp.status_code)
 
         if service == "gmail-oauth":
             client_id = (
@@ -2224,7 +2295,7 @@ async def _run_test(service: str, settings: Any) -> dict[str, Any]:
                 or os.environ.get("GMAIL_OAUTH_CLIENT_SECRET", "")
             )
             if not client_id or not client_secret:
-                return {"ok": False, "detail": "Gmail OAuth client ID or secret is empty."}
+                return {"ok": False, "detail": "The Google mail app is not set on this server."}
             # Validate by attempting token exchange with a dummy code.
             # Valid credentials → Google returns "invalid_grant" (expected).
             # Invalid credentials → Google returns "invalid_client".
@@ -2243,7 +2314,7 @@ async def _run_test(service: str, settings: Any) -> dict[str, Any]:
                 return {"ok": True, "detail": "Credentials valid — ready for user OAuth flow."}
             if err == "invalid_client":
                 return {"ok": False, "detail": "Invalid client ID or secret. Check your Google Cloud OAuth credentials."}
-            return {"ok": False, "detail": f"Unexpected: {resp.text[:200]}"}
+            return {"ok": False, "detail": f"The sign-in provider answered with status {resp.status_code}."}
 
         if service == "microsoft-oauth":
             client_id = (
@@ -2257,7 +2328,7 @@ async def _run_test(service: str, settings: Any) -> dict[str, Any]:
                 or os.environ.get("AUTH_MICROSOFT_ENTRA_ID_SECRET", "")
             )
             if not client_id or not client_secret:
-                return {"ok": False, "detail": "Microsoft OAuth client ID or secret is empty."}
+                return {"ok": False, "detail": "The Microsoft mail app is not set on this server."}
             # Validate by attempting token exchange with a dummy code.
             # Valid credentials → Microsoft returns "invalid_grant" (expected).
             # Invalid credentials → Microsoft returns "invalid_client".
@@ -2276,9 +2347,9 @@ async def _run_test(service: str, settings: Any) -> dict[str, Any]:
                 return {"ok": True, "detail": "Credentials valid — ready for user OAuth flow."}
             if err == "invalid_client":
                 return {"ok": False, "detail": "Invalid client ID or secret. Check your Azure app registration credentials."}
-            return {"ok": False, "detail": f"Unexpected: {resp.text[:200]}"}
+            return {"ok": False, "detail": f"The sign-in provider answered with status {resp.status_code}."}
 
-    return {"ok": False, "detail": f"No test defined for service '{service}'."}
+    return {"ok": False, "detail": f"No test is defined for {_service_label(service)}."}
 
 
 # ---------------------------------------------------------------------------
