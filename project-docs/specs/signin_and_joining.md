@@ -235,6 +235,9 @@ lost, and the Console lists the person nowhere. That person reads as case 7,
 so the sign-up form opens. A read of the hidden row needs a scan of each
 tenant, or the `SECURITY DEFINER` function that §4.2 rules out. The form makes
 no second company, because the database refuses an address that has one.
+The same lost shadow row can hide a paused or a removed person. The seat step
+then runs, and it can take a seat. No company opens, and the tenant row does
+not change.
 
 **A refusal never opens the sign-up form.** The Console can list no org for a
 person who holds a row. That answer is a refusal here, and `signup_eligible` is

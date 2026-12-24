@@ -855,11 +855,14 @@ def test_the_report_agrees_with_the_real_resolve(world, box, monkeypatch) -> Non
 
 @_DB_GATE
 @_CC_GATE
-def test_the_report_stops_on_an_app_box_and_on_an_unknown_box(world, box, console_db) -> None:
+def test_the_report_stops_on_an_app_box_and_on_an_unknown_box(
+    world, box, console_db, monkeypatch
+) -> None:
     from customer_console import store
 
-    with console_db.begin() as c:
-        store.set_deployment_app(c, deployment_id=box.dep, app="aroh")
+    # One box for each database can serve an app (deployment_app_uniq), and the
+    # Aroh suite keeps that designation. So stub the read, and commit nothing.
+    monkeypatch.setattr(store, "deployment_app", lambda _c, **_k: "aroh")
     lines = box.run()
     assert "app=aroh" in lines[0]
     assert lines[-1].startswith("STOPPED") and len(lines) == 2

@@ -8,8 +8,9 @@ Two steps, in this order:
 
 1. **The tenant step.** ``access.read_person_row`` reads the person row.
 2. **The seat step.** ``console_resolve.resolve_for_signin`` asks the Console.
-   It allocates a seat, so it runs only for a proved address, and never for a
-   paused or a removed person.
+   It allocates a seat, so it runs only for a proved address. It does not run
+   for a row that reads paused or removed. A lost shadow row hides that state,
+   so the step can then run. It still opens no company (spec §4.1).
 
 The cases of §3.0, and what each one gives:
 
