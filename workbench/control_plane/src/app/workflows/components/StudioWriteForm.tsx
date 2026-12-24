@@ -516,6 +516,7 @@ function UpdateForm({
         status={status}
         fieldAction={(f) => (
           <Button
+            type="button"
             variant="ghost"
             size="sm"
             icon="X"

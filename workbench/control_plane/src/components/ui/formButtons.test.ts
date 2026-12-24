@@ -9,11 +9,15 @@
  * Studio use it, and one of them can have a Save button with no type.
  *
  * This test reads each `<form>` and each component inside it, and wants a `type` on each button.
- * It follows imports from `@/` and relative ones. It does not see a button that a parent passes
- * down as a prop from outside the form.
+ * It follows imports from `@/` and relative ones. A parent can also pass a button down, as a
+ * prop or a child. So the test finds each prop that a component draws inside a form, also
+ * through a second component, and reads what each caller passes there. It does not follow a prop
+ * that a component copies to a variable with another name.
  *
  * Mutations that it catches: drop `type="button"` from the Cancel of `ConnectorPairModal.tsx`,
- * from the icon choice of `SpaceSettings.tsx`, or from a tab of `Tabs.tsx`.
+ * from the icon choice of `SpaceSettings.tsx`, or from a tab of `Tabs.tsx`. Drop it from a button
+ * that comes in as a prop: Remove in `StudioWriteForm.tsx`, Copy in `ConnectGuideModal.tsx`, or
+ * one of `GuideOffer.tsx`.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -109,24 +113,86 @@ function sources(dir: string): string[] {
   });
 }
 
+/** The component that a tag names: its file and its declaration. */
+function component(p: Parsed, tag: Tag): { in: Parsed; body: ts.Node; key: string } | null {
+  const name = tag.tagName.getText();
+  if (!/^[A-Z]\w*$/.test(name)) return null;
+  const from = p.imports.get(name);
+  const next = from ? parse(from.from) : p;
+  const body = declaration(next, from?.name ?? name);
+  return body ? { in: next, body, key: `${next.file}#${from?.name ?? name}` } : null;
+}
+
+/** The names in an expression, but not in the JSX inside it. */
+function names(n: ts.Node, out: Set<string>): void {
+  if (tagOf(n)) return;
+  if (ts.isIdentifier(n)) out.add(n.text);
+  ts.forEachChild(n, (x) => names(x, out));
+}
+
+/**
+ * The names that a component draws, or draws INSIDE a form when `inForm` is set. A prop with such
+ * a name, or `children`, lands there. It follows a prop that goes on to the next component.
+ */
+const drawnBy = new Map<string, Set<string>>();
+function drawn(c: { in: Parsed; body: ts.Node; key: string }, inForm: boolean): Set<string> {
+  const key = `${c.key}#${inForm}`;
+  const known = drawnBy.get(key);
+  if (known) return known;
+  const out = new Set<string>();
+  drawnBy.set(key, out); // A component that draws itself ends here.
+  const walk = (n: ts.Node, inside: boolean): void => {
+    const tag = tagOf(n);
+    const within = inside || tag?.tagName.getText() === "form";
+    const next = tag && component(c.in, tag);
+    if (tag && next) {
+      const lands = drawn(next, !within);
+      for (const a of tag.attributes.properties) {
+        if (ts.isJsxAttribute(a) && a.initializer && lands.has(a.name.getText())) names(a.initializer, out);
+      }
+    }
+    if (within && ts.isJsxExpression(n) && !ts.isJsxAttribute(n.parent)) names(n, out);
+    ts.forEachChild(n, (x) => walk(x, within));
+  };
+  walk(c.body, !inForm);
+  return out;
+}
+
+/** What a caller passes that a component draws inside a form. */
+function passed(p: Parsed, n: ts.Node): ts.Node[] {
+  const tag = tagOf(n);
+  const c = tag && component(p, tag);
+  if (!tag || !c) return [];
+  const lands = drawn(c, true);
+  return [
+    ...tag.attributes.properties.filter((a) => ts.isJsxAttribute(a) && lands.has(a.name.getText())),
+    ...(ts.isJsxElement(n) && lands.has("children") ? n.children : []),
+  ];
+}
+
 describe("a button in a form says what it does", () => {
   it("each button in a form has a type", () => {
     const out = new Set<string>();
-    let forms = 0;
+    let count = 0;
+    let handed = 0;
     for (const file of sources(SRC)) {
-      if (!readFileSync(file, "utf-8").includes("<form")) continue;
       const p = parse(file);
       const walk = (n: ts.Node): void => {
         if (tagOf(n)?.tagName.getText() === "form") {
-          forms += 1;
+          count += 1;
           typeless(p, n, new Set(), out);
           return;
+        }
+        for (const part of passed(p, n)) {
+          handed += 1;
+          typeless(p, part, new Set(), out);
         }
         ts.forEachChild(n, walk);
       };
       walk(p.source);
     }
-    expect(forms).toBeGreaterThan(50);
+    expect(count).toBeGreaterThan(50);
+    expect(handed).toBeGreaterThan(100);
     expect([...out].sort(), 'Add type="button", or type="submit" to the button that saves.').toEqual([]);
   }, 60_000);
 });
