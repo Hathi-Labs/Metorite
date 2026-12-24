@@ -1,10 +1,12 @@
 # Sign-in and joining: a person signs in and lands in the right company (WS-SGN)
 
-**Status: ACTIVE for SGN-1 only, 2026-12-23. The rest is PROPOSED, and it
+**Status: ACTIVE for SGN-1 and SGN-2 only, 2026-12-24. The rest is PROPOSED, and it
 waits for the answers of §6.2.** Ishaan approved SGN-1 on task 6614. SGN-1 is
 built dark behind `SIGNIN_LANDING_ENABLED`, and no box has the flag on. The
 flip is an owner act, after the report of §4.8. Verified against code on
 2026-12-23, at `origin/main` `125d17f534`.
+
+SGN-2 (task 6615) needs no answer. It ships dark behind the same flag.
 
 Ishaan asked for this plan on 2026-12-23 (task 6610), after a live Aroh
 customer could not get in (task 6592). A slice that depends on a question does
@@ -210,12 +212,14 @@ owner of a new one before rung 5. The create act refuses it, and it says why.
 - **One flag, read on both sides.** `SIGNIN_LANDING_ENABLED` is read by the control plane (`auth.ts`, in place of the test at `:368`) and by the gateway (`settings.py`). When only one side has it, the gateway answers the old shape and the control plane keeps the old path. The test covers the four combinations.
 - **One alias function.** Today only three operator doors read `GATEWAY_OPERATOR_ORG_ALIASES` (`routes/operator.py:241-294`). The landing, the bootstrap sweep and the doors call one shared function. So the seat step asks the Console for the right org when a Console slug differs from the tenant slug.
 - **`GET /auth/me` returns the state.** A new field `membership_state` holds `none`, `invited`, `suspended` or `removed`. `AccessGate` picks the screen from it. `no_membership` stays for old clients (R6). The waiting card is not in this list: it shows on the sign-in page, from the `seat-waiting` code.
+- **Three readings that SGN-2 uses.** `membership_state` is null for an active member, and while the flag is off. A second field, `membership_company`, holds the name of the company for the screens of §3.5. A row that cannot be read gives a 503 for a person with no company, so nobody reads a false screen.
+- **The invited screen.** An admin can invite a person whose session is already open. That person reads "You are invited to Acme Labs. Sign in again to open it." The acts are **Sign in again** and **Use another address**. The row becomes active at a sign-in only (D50.3).
 
 **Four readings that SGN-1 uses.** The text above left four points open. The
 audit of task 6614 cleared a safe reading for each one.
 
 - **A1. The flag on one side only.** The landing call carries a marker, the object `landing`. A gateway with its flag off answers `landing: "off"`. It makes no Console call and no write. The control plane then runs its old path, with the old resolve flag and the two old proof variables. A call with no marker gets the old answer, byte for byte.
-- **A2. Cases 4, 5, 7 and 8 start a session with no company.** `AccessGate` shows those screens, and it needs a session. Cases 4 and 5 make no seat step. Until SGN-2, a paused or removed person sees the no-company screen of today. ⚠️ Such a session stays open. When an admin makes the person active in cases 4, 5 or 8, the company opens in that session, with no Console seat step. The seat step runs at the next sign-in.
+- **A2. Cases 4, 5, 7 and 8 start a session with no company.** `AccessGate` shows those screens, and it needs a session. Cases 4 and 5 make no seat step. SGN-2 gives a paused or removed person the screens of §3.5. ⚠️ Such a session stays open. When an admin makes the person active in cases 4, 5 or 8, the company opens in that session, with no Console seat step. The seat step runs at the next sign-in.
 - **A3. A person with no row also gets the Console step.** A Console refusal refuses that person. An answer with no org gives case 7 or 8. The step also repairs a lost shadow row, so the landing reads the row again after it.
 - **A4. The Console org is not the org of the row.** The landing refuses with `ConsoleUnavailable`, writes nothing in the tenant plane, and logs an error. The report of §4.8 lists each such member. The Console has already answered, so it may have given a seat in the other org.
 
@@ -335,6 +339,7 @@ waits for the person who decides (§7).
 | The same, on Aroh | The first sign-in writes the Console state of the company and the end of its trial (`registry_status`, `registry_trial_ends_at`). Its admins then see `AccountStateBanner` on each page: "Free trial", "Your free trial has ended", a late payment, a suspension or a cancellation. No other member sees it, and it locks nothing |
 | The same, on Aroh | A member whom the Console holds as removed or suspended is refused, although the tenant row is active |
 | The same | A paused or removed person sees the new screens |
+| The same | A session that was open before the flip holds no proof of its address. `/auth/me` still names the company of a paused, removed or invited row to that session. To close this, end the older sessions at the flip |
 | `DOMAIN_JOIN_ORGS` for a company | Nothing, until the owner of that company turns the join on |
 | The next release after SGN-9 merges | On Aroh, the operator acts `member_add` and `member_make_owner` stop. An operator can no longer add a member or make an owner by hand |
 
@@ -488,7 +493,7 @@ Rung 0 has no demo task. Each slice posts its evidence on its own task.
 | Slice | Task | What a person gets | Tier | Needs | Done when | Fence (R7) | Flag | Migration |
 |---|---|---|---|---|---|---|---|---|
 | **SGN-1** | 6614 | An invited person gets in at the first sign-in, on each deployment | HIGH | Nothing | With the flag on both sides, an invited member with a free seat becomes active, and the company opens. A suspended or removed row does not change. Each case that opens a company runs the Console seat step, and each Console refusal of today still refuses. A gateway with no Console wiring refuses, unless `ACB_ENV=dev`. A sign-in with no proof of the address is refused, for each case. A Console slug with an alias reaches its tenant org on the landing, the sweep and the doors. No control-plane route passes a browser body to `/signin/`. With the flag off on one side or both, sign-in does not change. The report of §4.8 exists, lists each member who would get the waiting card and each member whom the Console does not list, and writes nothing | `tests/unit/test_signin_landing_r8.py` (new, R8, with mutation testing), `tests/unit/test_invited_member_promotion.py`, `tests/unit/test_operator_org_alias.py`, `cp/lib/signinClaims.test.ts` (new, structural) | `SIGNIN_LANDING_ENABLED` | None |
-| **SGN-2** | 6615 | A paused or removed person reads a true screen | STANDARD | SGN-1 | `/auth/me` returns `membership_state`. `AccessGate` shows one screen for each state, in both brands. A suspended or removed person sees no "I was invited" act and no "Create my company" act. Captures in light and dark, at 390 px and 1280 px | `tests/unit/test_no_membership.py`, `cp/components/onboarding/noMembership.test.tsx`, `noMembershipChooser.aroh.test.tsx` | `SIGNIN_LANDING_ENABLED` | None |
+| **SGN-2** | 6615 | A paused or removed person reads a true screen | STANDARD | SGN-1 | `/auth/me` returns `membership_state`. `AccessGate` shows one screen for each state, in both brands. A suspended or removed person sees no "I was invited" act and no "Create my company" act. Captures in light and dark, at 390 px and 1280 px | `tests/unit/test_no_membership.py`, `cp/components/onboarding/membershipState.test.tsx`, `membershipStateActs.test.tsx`, `noMembership.test.tsx`, `noMembershipChooser.aroh.test.tsx` | `SIGNIN_LANDING_ENABLED` | None |
 
 Task 6592 owns the per-org provision door. It is rung 0 work of its own task.
 
