@@ -971,6 +971,30 @@ async def test_a_core_walk_keeps_a_record_in_an_approval_process(ns) -> None:
     assert _count(ns, "crm_companies", ns.org_a) == 4
 
 
+async def test_a_core_walk_counts_only_the_gone_rows_toward_the_guard(ns) -> None:
+    """Task 6467. 3 of 12 companies are in an approval process and Zoho deleted
+    one. A check that answers with no record deletes nothing. A right answer
+    deletes the one."""
+    from gateway.crm_sync import engine
+
+    await _import_hidden(ns, 12)
+    for i in (1, 2, 3):
+        ZOHO_A.data["Accounts"][i - 1]["$approved"] = False
+    ZOHO_A.drop("Accounts", "Aa4", tombstone=False)
+    ZOHO_A.ids_missing = {f"Aa{i}" for i in range(1, 13)}
+    for _ in range(2):
+        _make_due_for_reconcile(ns)
+        result = await engine.run_org(ns.org_a)
+    assert result.counts["organizations"]["refused"] == 1
+    assert _count(ns, "crm_companies", ns.org_a) == 12
+    ZOHO_A.ids_missing = set()
+    _make_due_for_reconcile(ns)
+    result = await engine.run_org(ns.org_a)
+    assert result.counts["organizations"]["refused"] == 0
+    assert _count(ns, "crm_companies", ns.org_a) == 11
+    assert _count(ns, "crm_companies", ns.org_a, "ext_id = 'Aa4'") == 0
+
+
 # ── Review round 2 ───────────────────────────────────────────────────────────
 
 async def test_r2_p1_a_reconcile_with_no_count_deletes_nothing(ns) -> None:

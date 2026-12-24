@@ -46,6 +46,7 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from fastapi import HTTPException
+from gateway.routes.projects.authority import grant_creator
 from gateway.routes.projects.core import (
     ACTOR_VIA,
     _log,
@@ -527,6 +528,8 @@ async def _write_nodes(
                         "created_by": admin,
                     },
                 )
+                # PJM-5 (D-OP-18 rule 11). The person who imports runs the space.
+                await grant_creator(db, organization_id, node_id, admin)
                 await record_activity(
                     db,
                     activity_type="system",

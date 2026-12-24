@@ -933,6 +933,7 @@ export function TaskBody({
       taskUndo.assigneesEdited(task.id, prior, saved.assignees ?? next, {
         label: `changed assignees of ${task.title}`,
         after: reload,
+        added: saved.members_added,
       });
       await reload();
     } catch (err) {
@@ -1282,6 +1283,7 @@ export function TaskBody({
                     placeholder="Add a person or agent…"
                     disabled={busy}
                     due={task.due_at ?? null}
+                    projectId={task.project_id}
                     taskId={task.id}
                     assigned={assignees}
                     onChange={setAssignee}
