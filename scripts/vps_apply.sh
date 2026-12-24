@@ -1649,7 +1649,7 @@ upsert_env NOTES_BOT_PROVIDER "selfhosted"
 # Task 619: the worker calls the public API host, and not the Docker bridge.
 # A gateway on 127.0.0.1 does not answer the bridge, so this move comes
 # first. Only an https address passes, because the calls carry the bot token.
-_bot_gw="$(grep -E '^GATEWAY_PUBLIC_URL=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"' " || true)"
+_bot_gw="$(grep -E '^GATEWAY_PUBLIC_URL=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"' \r" || true)"
 _bot_gw="${_bot_gw%/}"
 case "$_bot_gw" in
   https://?*) ;;

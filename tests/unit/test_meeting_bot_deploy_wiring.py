@@ -196,7 +196,7 @@ def _run_bot_env(tmp_path: pathlib.Path, env_text: str) -> dict[str, str]:
     helper = deploy[deploy.index("upsert_env() {"):]
     helper = helper[: helper.index("\n}\n") + 3]
     env_file = tmp_path / ".env"
-    env_file.write_text(env_text, encoding="utf-8")
+    env_file.write_bytes(env_text.encode("utf-8"))
     script = (
         "set -euo pipefail\n"
         f'ENV_FILE="{env_file}"\n'
@@ -217,6 +217,7 @@ def _run_bot_env(tmp_path: pathlib.Path, env_text: str) -> dict[str, str]:
     ("GATEWAY_PUBLIC_URL=https://api.box.test\n", "https://api.box.test"),
     ("GATEWAY_PUBLIC_URL=https://api.box.test/\n", "https://api.box.test"),
     ('GATEWAY_PUBLIC_URL="https://api.box.test"\n', "https://api.box.test"),
+    ("GATEWAY_PUBLIC_URL=https://api.box.test\r\n", "https://api.box.test"),
     # The last line wins, as it does in an EnvironmentFile.
     ("GATEWAY_PUBLIC_URL=https://old.test\nGATEWAY_PUBLIC_URL=https://new.test\n",
      "https://new.test"),

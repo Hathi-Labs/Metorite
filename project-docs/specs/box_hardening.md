@@ -2441,10 +2441,15 @@ existing project-wide key is the owner's, in the dashboard.
 ### BH-9 — The gateway listens on 127.0.0.1 only (task 619, H-260)
 
 **What is open.** `acb-gateway.service` and `50-hardening.conf` start uvicorn
-with `--host 0.0.0.0`. Caddy and every service on the box call port 8080 on
-127.0.0.1. One caller does not. The meeting bot runs in a container, and it
-calls `host.docker.internal:8080`, which is the Docker bridge. A gateway on
-127.0.0.1 refuses that call. The bot then records, but it writes no captions.
+with `--host 0.0.0.0`. Caddy and the services of the box call port 8080 on
+127.0.0.1. Two callers sit in a container, and a gateway on 127.0.0.1 refuses
+them:
+
+- **The meeting bot** calls `host.docker.internal:8080`, the Docker bridge.
+  After the bind it records, but it writes no captions. BH-9a moves it.
+- **The sandbox egress proxy** calls the address in
+  `SANDBOX_EGRESS_DOOR_UPSTREAM`. The setting is empty by default. A box that
+  sets it needs its own answer before BH-9b.
 
 **Two slices, in this order.**
 
@@ -2453,7 +2458,15 @@ calls `host.docker.internal:8080`, which is the Docker bridge. A gateway on
   `GATEWAY_PUBLIC_URL`. Only an https address passes, because the calls carry
   the bot token. Any other value gives the default host of the deploy.
 - **BH-9b. The bind.** Both unit files start uvicorn with `--host 127.0.0.1`.
-  This slice waits until BH-9a runs on the box and one call has live captions.
+  Its gate is these three reads on the box, after BH-9a:
+  1. The running `acb-meeting-bot` container has an https `LIVE_TOKEN_URL`. A
+     deploy during a call keeps the old container, so the env file is no proof.
+     Print that one variable only, because the env also holds the bot token.
+  2. One call with the notetaker has live captions.
+  3. `SANDBOX_EGRESS_DOOR_UPSTREAM` is empty.
+
+  BH-9b also removes the `extra_hosts` line of the bot in
+  `infra/docker-compose.yml`, its comment and its test.
 
 **Before the merge of BH-9a.** Read on the box that the bot container reaches
 the public host. The commands are on task 619.
