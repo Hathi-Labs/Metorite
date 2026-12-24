@@ -41,7 +41,7 @@ from acb_common.db import current_tenant
 from sqlalchemy import text
 
 from gateway.team_channels import store, wa_control, wa_link
-from gateway.team_channels.audience import MATCHED_SQL, MEMBER_SQL, VERIFIED_SQL
+from gateway.team_channels.audience import GUEST_SQL, MATCHED_SQL, MEMBER_SQL, VERIFIED_SQL
 from gateway.team_channels.flags import team_chats_reply_allowed
 from gateway.team_channels.store import _BOUND_ORG, TeamChannelError, _channel_uuid
 
@@ -50,7 +50,7 @@ _log = get_logger("gateway.team_channels.people")
 
 class PeopleError(TeamChannelError):
     """A write that this module refuses. ``code`` is ``no_person``,
-    ``verified``, ``is_member``, ``not_active`` or ``not_member``."""
+    ``verified``, ``unclear``, ``is_member``, ``not_active`` or ``not_member``."""
 
 
 @dataclass(frozen=True)
@@ -99,7 +99,7 @@ WITH linked AS (
 )
 SELECT c.id::text AS chat_id, c.title, c.people_whole, c.people_asked_at,
        p.id::text AS id, p.address_kind, p.address,
-       p.guest_at IS NOT NULL AS guest,
+       {GUEST_SQL} AS guest,
        {MEMBER_SQL} AS member,
        {VERIFIED_SQL} IS NOT NULL AS verified,
        {MATCHED_SQL} <> '' AS matched,
@@ -122,7 +122,8 @@ SELECT c.id::text AS chat_id, c.title, c.people_whole, c.people_asked_at,
 _PERSON_SQL = f"""
 SELECT p.channel_id::text AS channel_id, p.address_kind, p.address, p.wa_lid,
        {VERIFIED_SQL} IS NOT NULL AS verified,
-       {MEMBER_SQL} AS member
+       {MEMBER_SQL} AS member,
+       {GUEST_SQL} AS guest
   FROM team_channel_participants p
   JOIN team_channels c
     ON c.organization_id = p.organization_id
@@ -195,6 +196,24 @@ UPDATE team_chat_member_matches m
    AND NOT EXISTS (SELECT 1 FROM team_chat_member_matches o
                     WHERE o.organization_id = m.organization_id
                       AND o.lid = p.wa_lid)
+RETURNING m.lid
+"""
+
+#: The guest marks of the people who are members now, in each group of the org.
+#: A list can show who a person is after an admin approved them.
+_KNOWN_GUESTS_SQL = f"""
+UPDATE team_channel_participants t
+   SET guest_at = NULL, guest_by = NULL
+  FROM team_channel_participants p
+  JOIN team_channels c
+    ON c.organization_id = p.organization_id
+   AND c.id = p.channel_id
+ WHERE t.id = p.id
+   AND t.organization_id = {_BOUND_ORG}
+   AND p.organization_id = {_BOUND_ORG}
+   AND p.guest_at IS NOT NULL
+   AND p.left_at IS NULL
+   AND {MEMBER_SQL} IS NOT NULL
 """
 
 _FORGET_SQL: tuple[str, ...] = (
@@ -243,7 +262,10 @@ async def keep(db: Any, channel_id: Any, asked_at: Any, people: People | None) -
     fresh = await wa_link.people_heard(db, cid, asked_at, whole=people is not None)
     changed = fresh and people is not None and await store.set_people(db, cid, people)
     if fresh and people is not None:
-        await db.execute(text(_LEARN_SQL), {"cid": cid})
+        learnt = (await db.execute(text(_LEARN_SQL), {"cid": cid})).scalars().all()
+        if learnt:
+            await store.end_guest(db, phones=(), lids=learnt)
+        await db.execute(text(_KNOWN_GUESTS_SQL))
     _log.info("team_chats.people", channel_id=cid, known=people is not None,
               fresh=fresh, changed=bool(changed), people=len(people or ()))
     return bool(fresh) and people is not None
@@ -287,7 +309,8 @@ async def _active(db: Any, email: str, code: str) -> str:
 async def _addresses(db: Any, person: Any) -> tuple[str | None, str | None, set[str], set[str]]:
     """The phone and the LID of the person, and every phone and LID that the
     live groups of the org show for them. The phone is None when WhatsApp shows
-    none, or shows two."""
+    none, or shows two. A phone that WhatsApp shows with two LIDs is of two
+    persons, one after the other, so nobody can say who is here."""
     known = person["address_kind"] == "wa_id"
     phone = person["address"] if known else None
     lid = person["wa_lid"] if known else person["address"]
@@ -302,6 +325,9 @@ async def _addresses(db: Any, person: Any) -> tuple[str | None, str | None, set[
             lids.add(m["wa_lid"])
     if phone is None and len(phones) == 1:
         phone = next(iter(phones))
+    if lid is None and len(lids) == 1:
+        # The match keeps it, so the next owner of the number gets no match.
+        lid = next(iter(lids))
     return phone, lid, phones, lids
 
 
@@ -316,11 +342,14 @@ async def match(db: Any, admin_email: str, person_id: Any, member_email: str) ->
         raise PeopleError("verified", "a member verified this phone")
     uid = await _active(db, member_email, "not_active")
     phone, lid, phones, lids = await _addresses(db, person)
-    # The channels come before the participants, as in each writer of a group.
-    await store.bump_channels_of(db, phones=phones, lids=lids)
+    if lid is None and lids:
+        raise PeopleError("unclear", "the phone has two accounts")
+    # The channels come before the rows, as in each writer of a group.
+    channels = await store.lock_channels_of(db, phones=phones, lids=lids)
     await db.execute(text(_UNMATCH_SQL), {"phones": list(phones), "lids": list(lids)})
     await db.execute(text(_MATCH_SQL), {"phone": phone, "lid": lid, "uid": uid, "by": by})
     await store.end_guest(db, phones=phones, lids=lids)
+    await store.bump_channels(db, channels)
     return uid
 
 
@@ -328,10 +357,11 @@ async def unmatch(db: Any, person_id: Any) -> bool:
     """Take the match of an admin away, in each group of the org."""
     await db.execute(text(_TURN_SQL))
     _phone, _lid, phones, lids = await _addresses(db, await _person(db, person_id))
+    channels = await store.lock_channels_of(db, phones=phones, lids=lids)
     gone = (await db.execute(text(_UNMATCH_SQL), {
         "phones": list(phones), "lids": list(lids)})).all()
     if gone:
-        await store.bump_channels_of(db, phones=phones, lids=lids)
+        await store.bump_channels(db, channels)
     return bool(gone)
 
 
@@ -339,11 +369,12 @@ async def set_guest(db: Any, admin_email: str, person_id: Any, *, guest: bool) -
     """Approve the person as a guest of this ONE group, or end that. Refuses a
     person who is a member already."""
     by = await _active(db, admin_email, "not_member")
+    await db.execute(text(_TURN_SQL))
     person = await _person(db, person_id)
     if guest and person["member"]:
         raise PeopleError("is_member", "the person is a member")
     done = await store.set_guest(db, person["channel_id"], str(_channel_uuid(person_id)),
-                                 guest=guest, by=by)
+                                 guest=guest, by=by, again=guest and not person["guest"])
     return bool(done)
 
 
