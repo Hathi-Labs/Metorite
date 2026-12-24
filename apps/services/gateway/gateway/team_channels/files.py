@@ -24,7 +24,7 @@ Rules that must stay true:
 * **No log line holds a name, a text, an id of a message or a key.**
 
 Fences: ``tests/unit/test_team_chats_files_r8.py``,
-``tests/unit/test_team_chats_files.py``,
+``tests/unit/test_team_chats_file_types.py``,
 ``tests/unit/test_team_chats_files_read_r8.py``.
 """
 
