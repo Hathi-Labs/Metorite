@@ -417,11 +417,25 @@ _CLEAR_GUEST_SQL = f"""
 UPDATE team_channel_participants SET guest_at = NULL, guest_by = NULL
  WHERE organization_id = {_BOUND_ORG}
    AND guest_at IS NOT NULL
-   AND ((address_kind = 'wa_id' AND address = ANY(CAST(:phones AS text[])))
-        OR (address_kind = 'wa_user_id' AND address = ANY(CAST(:lids AS text[])))
-        OR wa_lid = ANY(CAST(:lids AS text[])))
+   AND ((address_kind = 'wa_user_id' AND address = CAST(:lid AS text))
+        OR wa_lid = CAST(:lid AS text))
 """
-#: The live channels of the bound org that hold one of the addresses. In the
+_END_GUESTS_SQL = f"""
+UPDATE team_channel_participants SET guest_at = NULL, guest_by = NULL
+ WHERE organization_id = {_BOUND_ORG}
+   AND id = ANY(CAST(:pids AS uuid[]))
+"""
+_CHANNELS_OF_ROWS_SQL = f"""
+SELECT c.id::text
+  FROM team_channels c
+ WHERE c.organization_id = {_BOUND_ORG}
+   AND c.id IN (SELECT p.channel_id FROM team_channel_participants p
+                 WHERE p.organization_id = {_BOUND_ORG}
+                   AND p.id = ANY(CAST(:pids AS uuid[])))
+ ORDER BY c.id
+   FOR UPDATE OF c
+"""
+#: The live channels of the bound org that hold the LID. In the
 #: order of the id, so that two matches take their locks in one order.
 _CHANNELS_OF_SQL = f"""
 SELECT c.id::text AS id
@@ -432,9 +446,8 @@ SELECT c.id::text AS id
                 WHERE p.organization_id = c.organization_id
                   AND p.channel_id = c.id
                   AND p.left_at IS NULL
-                  AND ((p.address_kind = 'wa_id' AND p.address = ANY(CAST(:phones AS text[])))
-                       OR (p.address_kind = 'wa_user_id' AND p.address = ANY(CAST(:lids AS text[])))
-                       OR p.wa_lid = ANY(CAST(:lids AS text[]))))
+                  AND ((p.address_kind = 'wa_user_id' AND p.address = CAST(:lid AS text))
+                       OR p.wa_lid = CAST(:lid AS text)))
  ORDER BY c.id
    FOR UPDATE OF c
 """
@@ -469,28 +482,17 @@ def _same_person(
     """The live row of each wanted person, or None for a new person. One row
     goes to one person at most.
 
-    A phone alone does not prove the person. When the LID beside it changed, or
-    when WhatsApp gives that LID to somebody else now, the number moved. The old
-    row then ends, with its guest mark.
+    A row holds what the newest list shows, and nothing from an older one. So a
+    row stays only for the same phone and the same LID, or when its phone gets
+    its first LID. Else the number can have moved to another person: the old row
+    ends, with its guest mark.
     """
     rows = {(r["address_kind"], r["address"]): r for r in live}
-    by_lid = {r["wa_lid"]: r for r in live if r["wa_lid"]}
-    phones = {p for p, _l in wanted if p}
-    lids = {n for _p, n in wanted if n}
     out: list[dict[str, Any] | None] = []
     for phone, lid in wanted:
-        if phone:
-            row = rows.get(("wa_id", phone))
-            had = row["wa_lid"] if row else None
-            if had and had != lid and (lid or had in lids):
-                row = None
-        else:
-            row = rows.get(("wa_user_id", lid))
-            if row is None:
-                # WhatsApp hid the phone this time. Nobody else has that phone.
-                row = by_lid.get(lid)
-                if row is not None and row["address"] in phones:
-                    row = None
+        row = rows.get(("wa_id", phone) if phone else ("wa_user_id", lid))
+        if phone and row and row["wa_lid"] and row["wa_lid"] != lid:
+            row = None
         out.append(row)
     return out
 
@@ -534,11 +536,20 @@ async def set_people(db: Any, channel_id: Any,
     return changed
 
 
-async def end_guest(db: Any, *, phones: Iterable[str], lids: Iterable[str]) -> None:
+async def end_guest(db: Any, lid: str) -> None:
     """Take the guest mark off the person in each group. A match does it, so an
     old mark never comes back when the match goes. ``audience.GUEST_SQL`` does
     the same for a verified link."""
-    await db.execute(text(_CLEAR_GUEST_SQL), {"phones": list(phones), "lids": list(lids)})
+    await db.execute(text(_CLEAR_GUEST_SQL), {"lid": lid})
+
+
+async def end_guests(db: Any, participant_ids: Iterable[str]) -> None:
+    """Take the guest mark off each of the rows, and raise the version of their
+    channels, which it locks first."""
+    pids = list(participant_ids)
+    channels = (await db.execute(text(_CHANNELS_OF_ROWS_SQL), {"pids": pids})).scalars().all()
+    await db.execute(text(_END_GUESTS_SQL), {"pids": pids})
+    await bump_channels(db, channels)
 
 
 async def set_guest(db: Any, channel_id: Any, participant_id: str, *, guest: bool,
@@ -559,11 +570,10 @@ async def set_guest(db: Any, channel_id: Any, participant_id: str, *, guest: boo
     return True
 
 
-async def lock_channels_of(db: Any, *, phones: Iterable[str], lids: Iterable[str]) -> list[str]:
-    """Take the lock of each live channel that holds one of the addresses, and
+async def lock_channels_of(db: Any, lid: str) -> list[str]:
+    """Take the lock of each live channel that holds the LID, and
     give their ids. A match changes who a person is in each of them."""
-    rows = (await db.execute(text(_CHANNELS_OF_SQL), {
-        "phones": list(phones), "lids": list(lids)})).all()
+    rows = (await db.execute(text(_CHANNELS_OF_SQL), {"lid": lid})).all()
     return [row._mapping["id"] for row in rows]
 
 

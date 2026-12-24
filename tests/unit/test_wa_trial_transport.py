@@ -127,6 +127,15 @@ def test_one_path_reaches_the_send() -> None:
     assert _calls("wa_control.answer") == {"team_channels/wa_answer.py": 1}
     assert _calls("wa_answer.deliver_checked") == {"team_channels/adapters.py": 1}
     assert _calls("answers.claim") == {"routes/team_chats/answer.py": 1}
+    # Nobody takes one of them under another name.
+    for path in _GATEWAY.rglob("*.py"):
+        source = path.read_text(encoding="utf-8-sig")
+        if "team_channels" in source or "team_channels" in path.parts:
+            taken = {(n.module or "").rsplit(".", 1)[-1] + "." + a.name
+                     for n in ast.walk(ast.parse(source)) if isinstance(n, ast.ImportFrom)
+                     for a in n.names}
+            assert not taken & {"wa_control.answer", "wa_answer.deliver_checked",
+                                "answers.claim"}, path.name
     # No other module names the path of the wire.
     named = {p.relative_to(_GATEWAY).as_posix() for p in _GATEWAY.rglob("*.py")
              if '"/v2/answer"' in p.read_text(encoding="utf-8-sig")}
@@ -369,20 +378,22 @@ async def test_a_text_that_is_long_or_empty_claims_nothing(one) -> None:
     assert await _post(one, mid, "x" * (answers.MAX_TEXT + 1)) == ("refused", "too_long")
     assert await _post(one, mid, " \n ") == ("refused", "empty")
     assert _rows(one) == []
-    assert (await _post(one, mid, "é" * answers.MAX_TEXT))[0] == "sent"
+    # The service refuses a NUL, so it goes before the claim.
+    assert (await _post(one, mid, "é" * answers.MAX_TEXT + "\x00"))[0] == "sent"
+    assert one.svc.posts[-1][1]["text"] == "é" * answers.MAX_TEXT
 
 
 @_DB_GATE
 async def test_a_new_person_stops_the_answer(one) -> None:
     """Done-when 4. The list comes just before the send."""
-    run = await _run(one)
+    run, ben = await _run(one), "300000000000002@lid"
     _in_group(one, {"phone": ASHA, "lid": ASHA_LID}, {"phone": CARL})
     state, reason = await _post(one, _tag(one), run=run)
     assert (state, reason) == ("refused", "paused:outsider")
     # A new person whom an admin matched before changes the audience too.
-    _admin(one.p, one.a, "INSERT INTO team_chat_member_matches (organization_id, phone, user_id) "
-                         "VALUES (CAST(:o AS uuid), :ph, CAST(:u AS uuid))", ph=BINA, u=one.uid["ben"])
-    _in_group(one, {"phone": ASHA, "lid": ASHA_LID}, {"phone": BINA})
+    _admin(one.p, one.a, "INSERT INTO team_chat_member_matches (organization_id, lid, user_id) "
+                         "VALUES (CAST(:o AS uuid), :l, CAST(:u AS uuid))", l=ben, u=one.uid["ben"])
+    _in_group(one, {"phone": ASHA, "lid": ASHA_LID}, {"phone": BINA, "lid": ben})
     assert await _post(one, _tag(one), run=run) == ("refused", "audience_changed")
     # No answer of the service about the people.
     one.svc.no_people = True
@@ -494,8 +505,10 @@ async def test_the_caps(one) -> None:
 @_DB_GATE
 async def test_one_answer_at_a_time_and_a_stuck_one_ends(one) -> None:
     run = await _run(one)
-    _old(one, "sending", 30)
+    # The device posts one answer at a time, so another group counts too.
+    _old(one, "sending", 30, cid=await _link(one, GROUP_B, "Ops"))
     assert await _post(one, _tag(one), run=run) == ("refused", "busy")
+    assert _states(one) == ["sending"]
     _admin(one.p, one.a, "UPDATE team_channel_answers SET created_at = now() - interval "
                          "'3 minutes' WHERE organization_id = CAST(:o AS uuid)")
     assert (await _post(one, _tag(one), run=run))[0] == "sent"
