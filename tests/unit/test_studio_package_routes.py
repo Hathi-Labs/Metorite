@@ -227,7 +227,7 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
         found = [v for v in w.versions if v["app"] == pid and v["version"] == version]
         return _version(pid, found[0]) if found else None
 
-    async def sync_objects(db, actor, *, package_id, objects):
+    async def sync_objects(db, actor, *, package_id, objects, reads, held):
         w.log.append("sync")
         w.sync_calls.append({"actor": actor, "package_id": package_id,
                              "objects": copy.deepcopy(objects)})
@@ -1183,6 +1183,8 @@ def test_each_publish_or_rollback_is_followed_by_a_sync():
                 assert syncs, f"{fn.name}: {name} with no sync_objects"
                 assert any((s.lineno, s.col_offset) > (call.lineno, call.col_offset)
                            for s in syncs), f"{fn.name}: sync_objects before {name}"
+                # SHARE-2c-2: the sync checks the views and names what the version opens.
+                assert all("reads" in {k.arg for k in s.keywords} for s in syncs), f"{fn.name}: no reads="
     assert seen >= 1
 
 
