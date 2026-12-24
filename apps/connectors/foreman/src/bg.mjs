@@ -11,12 +11,46 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { readJson, writeJson } from './store.mjs';
 
 /** The id of a background session, as `claude --bg` prints it. */
 export const BG_ID = /^[0-9a-f]{8}$/;
 const BRIDGE = /^(?:cse|session)_([A-Za-z0-9]{8,64})$/;
 /** How long an idle session of an ended job stays open for a person. */
 export const IDLE_KEEP_MS = 12 * 3600 * 1000;
+/** After this many failures of `claude stop`, the next tries are RETRY_STOP_MS apart. Foreman never reads a failure as closed. */
+export const MAX_STOPS = 5;
+export const RETRY_STOP_MS = 3600 * 1000;
+
+// Two files in the folder of a job say how far the close of its session is:
+// `stops` holds the count of the failed tries, and it means that somebody asked
+// for the close. `closed` means that `claude stop` worked, or that a person said so.
+
+const stopsFile = (dir) => path.join(dir, 'stops');
+/** True when the session of this job folder is known to be closed. @param {string} dir */
+export const isClosed = (dir) => fs.existsSync(path.join(dir, 'closed'));
+/** True when somebody asked for the close, and it did not work yet. @param {string} dir */
+export const closeWanted = (dir) => fs.existsSync(stopsFile(dir)) && !isClosed(dir);
+/** How many times `claude stop` failed on a session that is not closed. @param {string} dir */
+export const failedStops = (dir) => (closeWanted(dir) ? Number(readJson(stopsFile(dir), 0)) || 0 : 0);
+/** May the watcher try a wanted close now? @param {string} dir @param {number} now */
+export function stopDue(dir, now) {
+  if (failedStops(dir) < MAX_STOPS) return true;
+  try { return Math.abs(now - fs.statSync(stopsFile(dir)).mtimeMs) >= RETRY_STOP_MS; } catch { return true; }
+}
+/** Ask for the close of a session. The next tidy does it. @param {string} dir */
+export function wantClose(dir) {
+  try { if (!isClosed(dir) && !closeWanted(dir)) writeJson(stopsFile(dir), 0); } catch { /* disk */ }
+}
+/** Save that a session is closed. @param {string} dir */
+export function markClosed(dir) {
+  try { fs.writeFileSync(path.join(dir, 'closed'), '', { mode: 0o600 }); } catch { /* disk */ }
+}
+/** Save the end of one `claude stop`. A session that Claude Code itself calls stopped is closed. @param {string} dir @param {string} bgId @param {boolean} ok */
+export function noteStop(dir, bgId, ok) {
+  if (ok || bgState(bgId)?.state === 'stopped') { markClosed(dir); return; }
+  try { writeJson(stopsFile(dir), failedStops(dir) + 1); } catch { /* disk */ }
+}
 
 const claudeHome = (env = process.env) => env.CLAUDE_CONFIG_DIR || path.join(env.HOME || env.USERPROFILE || os.homedir(), '.claude');
 

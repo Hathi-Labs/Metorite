@@ -198,7 +198,7 @@ export function ChatNudge({
           }
         />
         <p className="min-w-0 flex-1 py-0.5 text-xs leading-relaxed">{tab ? NUDGE_PHONE : NUDGE_DESKTOP}</p>
-        <Button variant="ghost" size="icon-xs" icon="X" aria-label="Dismiss" onClick={dismiss} className="-mr-1.5 -mt-0.5 shrink-0" />
+        <Button type="button" variant="ghost" size="icon-xs" icon="X" aria-label="Dismiss" onClick={dismiss} className="-mr-1.5 -mt-0.5 shrink-0" />
       </div>
     </div>
   );

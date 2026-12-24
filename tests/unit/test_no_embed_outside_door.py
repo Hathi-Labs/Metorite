@@ -21,7 +21,6 @@ Each entry has a reason. The list must not grow without a cited reason.
 gone, so a moved call cannot hide behind a stale entry.
 
 * the door itself,
-* ``wa_embeddings.py``: WhatsApp is frozen (D115),
 * ``capability.py``: the capability index. It moves in a later slice,
 * ``customer_console/``: the Router IS the place that calls a vendor.
 
@@ -47,8 +46,6 @@ _VERBS = frozenset({"aembedding", "embeddings_on_console"})
 _ALLOWED: dict[str, str] = {
     "apps/services/gateway/gateway/kb_index/embed.py":
         "The embed door. The one function that makes a vector.",
-    "apps/services/whatsapp_ingestion/whatsapp_ingestion/wa_embeddings.py":
-        "WhatsApp is frozen (D115). No new WhatsApp work.",
     "apps/services/gateway/gateway/routes/tasks/capability.py":
         "The capability index. It moves to the door in a later slice.",
     "apps/services/customer_console/":
