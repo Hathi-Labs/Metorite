@@ -44,7 +44,8 @@ def test_no_job_uses_the_moving_ubuntu_label() -> None:
     """`ubuntu-latest` moved to Ubuntu 26.04 with no commit (task 884).
 
     A label that moves can break a release with no change on `main`. Name the
-    image, and change it in a pull request, so `pr-check` sees the change first.
+    image, so a move is a commit that a person can see and revert. `pr-check`
+    does not run the deploy jobs, so it does not prove a new image for them.
     """
     bad = [f"{w}:{j}" for w, j, r in _jobs() if "ubuntu-latest" in r]
     assert not bad, f"name the image, such as ubuntu-26.04 (task 884): {bad}"
