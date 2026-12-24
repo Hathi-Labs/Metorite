@@ -435,8 +435,9 @@ async def set_whatsapp_answers(
                 ("again", "A new start needs a new notice. A pause keeps the settings.")]
             text = "Approve to turn the answers off. Reject to leave them as now."
         else:
+            # A saved team counts by its id alone: a removed one never becomes a team of that name.
             wanted = team.strip() or before["team"]
-            if not wanted:
+            if not (team.strip() or wanted in [t["slug"] for t in before["teams"]]):
                 raise _Stop(_NO_TEAM)
             chosen = _team(before, wanted)
             # The choices of that team. The read has the same settings.

@@ -470,6 +470,9 @@ async def test_a_card_never_shows_two_things_in_one_way(gw: Gateway, card: Any) 
                                      {"slug": "ops-2", "name": "Operations"}]}
     for args in (start, {"group": "Sales", "on": True, "records": []}):
         _no(await _ask("set_whatsapp_answers", **args), "More than one team")
+    gw.page = lambda gid, team: {  # type: ignore[method-assign]
+        **real(gid, team), "teams": [{"slug": "ops-2", "name": "Ops"}]}
+    _no(await _ask("set_whatsapp_answers", group="Sales", on=True, records=[]), wa._NO_TEAM[:20])
     gw.chats[1]["title"] = "Dispatch"
     for name, args in (("set_whatsapp_answers", start),
                        ("pause_whatsapp_answers", {"paused": True})):
