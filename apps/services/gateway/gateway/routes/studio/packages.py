@@ -42,6 +42,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``POST /packages/{id}/keep``             keep the private install (200)
 ``POST /packages/{id}/restore``          restore the private install (200)
 ``GET /packages/{id}/lifetime``          the lifetime of the private install
+``GET /packages/{id}/audience``          who can use the app, for its owner only
+                                         (WS-STU SHARE-3a-1)
 ``POST /packages/{id}/versions/{n}/``    the owner asks for the approval for
 ``approval``                             the org (202)
 ``GET /approvals?state=pending``         what waits for an approval (holders)
@@ -499,6 +501,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from acb_auth import UserContext, get_current_user
+from acb_auth.access import members_with_feature
 from acb_auth.agent_tokens import read_live_connection
 from acb_common import get_logger
 from acb_common import studio_templates as templates
@@ -523,7 +526,7 @@ from acb_skills.studio_tools import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from gateway.db import tenant_session as _tenant_session
-from gateway.package_host import promotion, studio_app, viewer
+from gateway.package_host import audience, promotion, studio_app, viewer
 from gateway.package_host import resolve as host_resolve
 from gateway.package_host import store as host_store
 from gateway.package_host.flags import package_host_allowed
@@ -4206,6 +4209,67 @@ async def package_lifetime(
                         "archived_at": _iso(life.archived_at),
                         "restore_until": _iso(restore_until),
                         "now": datetime.now(UTC).isoformat()}}
+
+
+# ── The audience of an app (WS-STU SHARE-3a-1) ─────────────────────────────
+
+
+BAD_PERSON_CURSOR = ("after is the next_after value of the page before. Send it as it is, or "
+                     "leave it out for the first page.")
+
+
+def _person_cursor(raw: str | None) -> str | None:
+    """The ``after`` cursor of the audience: the id of a member, or None."""
+    if raw is None:
+        return None
+    try:
+        return str(uuid.UUID(raw))
+    except ValueError:
+        raise _unprocessable(BAD_PERSON_CURSOR, [
+            {"path": "after", "message": BAD_PERSON_CURSOR}]) from None
+
+
+@router.get("/packages/{package_id}/audience")
+async def package_audience(
+    package_id: str,
+    after: str | None = None,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Who can use a package of the caller (``ai_studio_rows/SHARE-3a-1.md``).
+
+    Only the owner reads it, and the owner needs no ``studio:publish``. The
+    answer holds the names and the addresses of people, so an agent, a
+    dispatched run and a sandbox get the 404 of an app that does not exist.
+    So do a viewer, an admin who does not own the app, and another org. The
+    handler takes no body. ``store.read_audience`` reads one snapshot, and
+    ``audience.audience_out`` gives the words. It is a read, so it writes no
+    audit row and no log line.
+
+    A second statement of the same session reads who of the page has AI Studio
+    (``acb_auth.access.members_with_feature``). So that right can be newer than
+    the installs by one statement.
+
+    ``after`` is the ``next_after`` of the page before: the ``user_id`` of a
+    person, and never an address, because a server logs the query. An ``after``
+    that is no id, or that names no member of the org, is 422."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    if _acting_agent(user):
+        raise _not_found()
+    pid = _package_id(package_id)
+    async with _tenant_session() as db:
+        try:
+            rows = await host_store.read_audience(
+                db, app_id=pid, owner=user.email or "", after=_person_cursor(after))
+        except host_store.AudienceCursorUnknown:
+            raise _unprocessable(BAD_PERSON_CURSOR, [
+                {"path": "after", "message": BAD_PERSON_CURSOR}]) from None
+        if rows is None:
+            raise _not_found()
+        studio = await members_with_feature(db, rows.page_emails(), "studio")
+    return {"package_id": pid, **audience.audience_out(rows, user.email or "", studio)}
 
 
 # ── The approval for the org (WS-STU J2b-1) ────────────────────────────────

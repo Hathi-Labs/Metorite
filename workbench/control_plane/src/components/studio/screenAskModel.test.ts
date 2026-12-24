@@ -584,6 +584,20 @@ describe("a click write of a screen (STU-L1e)", () => {
     expect(idle.runs).toEqual([]);
   });
 
+  // Task 6678. Mutation: give `out.message` to the screen as it is. The screen then reads the words of a failed read.
+  it("a rule of a line gives the screen the sentence of the rule, on a click and on a card", async () => {
+    const answer = (words: string) => ({ ok: false, message: words, status: 422 }) as DoorAnswer;
+    const raw = "Line 1 of `moves`: Rule `one_change_at_a_time` of object `part_move`: Somebody else changed the stock of this part at the same time.";
+    const plain = "Somebody else changed the stock of this part at the same time.";
+    await expect(runClickWrite(runDoor(answer(raw)).door, "object:part.update", {}, new AbortController().signal, KEY)).rejects.toMatchObject({ code: "door_refused", reason: plain });
+    expect(askRefusalSentence(answer(raw))).toBe(plain);
+    // A line error of no rule keeps its words. The frame then shows its general sentence, as before.
+    for (const other of ["Line 2 of `moves`: Field `quantity` must be a number.", "A plain sentence."]) {
+      expect(askRefusalSentence(answer(other))).toBe(other);
+      await expect(runClickWrite(runDoor(answer(other)).door, "object:part.update", {}, new AbortController().signal, KEY)).rejects.toMatchObject({ reason: other });
+    }
+  });
+
   // Task 6499. Mutations: a new key for the second try; a refusal for `click_repeated` after a lost answer.
   function clicks(answers: (DoorAnswer | null)[]) {
     const keys: unknown[] = [];

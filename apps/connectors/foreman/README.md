@@ -40,7 +40,7 @@ Each command accepts `--json`.
 | `foreman tell <id> <text>` | Sends a follow-up turn into the same conversation. |
 | `foreman stop <id>` or `--all` | Ends the job and all of its processes. |
 | `foreman connect` | Signs this machine in to Metorite. It asks for the token at a hidden prompt. |
-| `foreman connect --runner` | Saves the runner token of this machine. It asks at a hidden prompt. Nothing uses the token yet. |
+| `foreman connect --runner` | Saves the runner token of this machine. It asks at a hidden prompt. `foreman watch` then uses the sync. |
 | `foreman disconnect` | Deletes both saved tokens. |
 | `foreman watch [--once] [--agent <id>] [--folder <path>]` | Starts an agent here when you press **Ask an agent** and pick this machine. |
 | `foreman watch --status`, `--off` or `--on` | Shows the watcher, or stops or allows new agents here. |
@@ -134,16 +134,29 @@ When Metorite does not answer, the watcher says so one time and tries again more
 - The file is `connection.json` in the Foreman home. Each program that runs as you can still read the token.
 - A job gets an MCP file that names a command, and that command prints the header for Metorite. So the token is in no argument, no environment value, no job file and no log.
 
-### The inputs of the sync (FORGE-7a)
+### The sync with Metorite (FORGE-7)
 
-These commands save what the sync with Metorite needs. The sync itself does not run yet, so they start nothing.
+With a runner token, `foreman watch` sends one report each minute, and the start and stop orders of Metorite come down in the answer. The sync takes the place of the look every 20 seconds. Without a runner token, nothing changes.
+
+**An agent starts only when Metorite sends start orders for your organization (its flag `FORGE_ORGS`).** While that is off, a machine with a runner token starts nothing. `foreman disconnect` and then `foreman connect` bring the look of every 20 seconds back.
 
 1. In Metorite, open **Connect a box**, turn on **Machine reporter**, and copy the token. Make it as the same member as the first token.
 2. Run `foreman connect --runner`, and paste the token at the prompt.
 3. Run `foreman allow <folder> --project <id> --label <name>` for each folder.
+4. Run `foreman watch`. A watcher that runs already notices the token by itself.
+5. In **Ask an agent**, pick the machine with the name of the runner token.
 
 - The runner token is in `connection-runner.json`, with the same protection as `connection.json`. No job gets this file.
 - Metorite answers no read of a runner token. So Foreman checks that the token is live and is a runner token. It cannot check whose token it is.
+- A new `foreman connect` keeps the runner token only for the same person and the same organization. Else it deletes the token and says so.
+- An order names its agent, its project and its folder label. Foreman refuses an order for a folder that you did not bind. `--agent` and `--folder` of `foreman watch` are then limits.
+- `foreman watch --off` starts nothing, and a stop from Metorite still arrives.
+- A folder that is no git project holds one job. An order for a busy folder, or for a machine with no room, waits and starts later. You do not press again.
+- Foreman looks every 5 minutes which agents are here and signed in.
+- `foreman watch --status` shows the state of the sync and of the folders. `forge/forge.log` holds its lines, with no token.
+- **Not with the sync:** a job has no background session, also with `remoteControl` on. So **Open session** in Metorite cannot reach it.
+- An answer on a run that started before you saved the runner token starts nothing. That run has no start order. Press **Ask an agent** again after that run ends.
+- One sync runs on a machine. A second `foreman watch` ends at once.
 - The label is a name of 1 to 80 characters with no `/` and no `\`. Metorite gets the label and the project id, and never the path.
 - One label names one folder. Foreman binds 32 folders at most.
 - The organization comes from the first token, so run `foreman connect` before you bind a folder.
@@ -188,7 +201,7 @@ Only the supervisor of a job writes a final status (`done`, `failed` or `stopped
 3. A job starts only inside an allowed folder. Foreman follows links first, so `..` and a symlink cannot escape. It refuses a folder that holds the Foreman home, such as your whole home folder, and a folder inside it. The folder of the program has the same rule.
 4. At most 4 jobs run at once. Change it with `foreman config maxRunning <n>`.
 5. Foreman never opens a login file and never prints an environment value. It removes `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT` from the child.
-6. Only `src/metorite.mjs` uses the network, and `git fetch` before a copy of a project. It calls one address, follows no redirect and calls three read tools only.
+6. Only `src/metorite.mjs` uses the network, and `git fetch` before a copy of a project. It calls one address, follows no redirect and calls four read tools, one report of a session and the sync only.
 7. Each error is one sentence that says what to do.
 
 The fences are in `test/`. Run them with `node --test test/*.test.mjs`.
