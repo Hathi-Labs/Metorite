@@ -1234,6 +1234,7 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
 8. When the rules of today refuse the old version, the backup stays readable, and it does not expire until the owner deletes it. A newer export never replaces it.
    - The new version and the draft hold the old manifest as the tables are now. So an undo and the next publish find a manifest that equals the rows.
    - A level is never lower than the stored one. A table with a restricted field stays closed.
+   - A view of the old version can read a field that is restricted now. Its filter or its sort goes. A chart, a stat, a board or a calendar on such a field becomes a short text.
    - A table that must close needs one role. An old version that names 16 roles already has no room for it, so the restore is 422 and the backup stays.
 9. A record that a member made after the migration goes from the app. The answer gives that count, and the backup of step 1 holds the record.
 10. A key starts one restore. It stays used after the owner deletes the backup of step 1, and the answer is then 409 `key_used`.
@@ -2017,9 +2018,9 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-2** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2.md) |
 | **SHARE-2a** | 🔨 BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2a.md) |
 | **SHARE-2b** | 🔨 BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2b.md) |
-| **SHARE-2c** | open, 2c-2b is left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2c.md) |
+| **SHARE-2c** | open, 2c-2c is left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2c.md) |
 | **SHARE-3a** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a.md) |
-| **SHARE-3a-1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-1.md) |
+| **SHARE-3a-1** | 🔨 BUILT, no flag (2026-12-24) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-1.md) |
 | **SHARE-3a-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2.md) |
 | **SHARE-3a-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-3.md) |
 | **SHARE-3b** | open, two parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b.md) |

@@ -202,6 +202,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("DELETE", "/studio/packages/{package_id}/pin"),
     # WS-PKG PKG-10e-1, the lifetime read of the private install.
     ("GET", "/studio/packages/{package_id}/lifetime"),
+    # WS-STU SHARE-3a-1, who can use the app, for its owner.
+    ("GET", "/studio/packages/{package_id}/audience"),
     # WS-STU J2b-1, the approval for the org.
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval"),
     ("GET", "/studio/approvals"),

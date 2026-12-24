@@ -176,6 +176,9 @@ class Plan:
     guard: objects_store.MoveGuard
     #: The place of each file: ``id``, ``table``, ``rid`` and ``key``.
     files: list[dict[str, str]]
+    #: The tables that held a record. They are empty in the sync, and it must know: a
+    #: level never goes down over a value (SHARE-2).
+    held: frozenset[str] = frozenset()
     live_version: int | None = None
 
 
@@ -428,6 +431,11 @@ async def _check_now(db: Any, backup: data_backups.Backup, live_version: int | N
                       "Nothing was published.", needed_bytes=size, limit_bytes=MAX_MIGRATE_BYTES)
 
 
+def held(plan: Plan | None) -> frozenset[str]:
+    """The tables whose records *plan* lifted, for ``held`` of ``sync_objects``. A plain publish lifts none."""
+    return frozenset() if plan is None else plan.held
+
+
 async def prepare(db: Any, backup: data_backups.Backup, *, live_version: int | None,
                   objects: Sequence[Any], remove_objects: Sequence[str]) -> Plan:
     """Lock the org and the backup, work out each record, take the records out and
@@ -454,9 +462,11 @@ async def prepare(db: Any, backup: data_backups.Backup, *, live_version: int | N
         else:
             staged[rid] = (name, data)
     at = {"oid": str(uuid.UUID(int=0)), "after": ""}
+    held_records: set[str] = set()
     while True:
         page = (await db.execute(text(_RECORDS_SQL), {"bid": backup.id, "n": PAGE, **at})).all()
         for oid, rid, body in page:
+            held_records.add(names[oid])
             _old_record(work, names[oid], rid, body, staged.get(rid))
         if len(page) < PAGE:
             break
@@ -477,7 +487,8 @@ async def prepare(db: Any, backup: data_backups.Backup, *, live_version: int | N
         raise objects_store.MoveRefused(work.problems, len(work.problems))
     plan = Plan(backup, work.records, work.removed,
                 {o.name: objects_store.rule_forms(o) for o in live},
-                await objects_store.org_usage(db), guard, places, live_version)
+                await objects_store.org_usage(db), guard, places, frozenset(held_records),
+                live_version)
     await objects_store.lift_records(db, backup.package_id)
     await objects_store.reshape(db, backup.package_id, objects)
     return plan

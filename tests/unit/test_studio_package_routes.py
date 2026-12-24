@@ -227,7 +227,7 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
         found = [v for v in w.versions if v["app"] == pid and v["version"] == version]
         return _version(pid, found[0]) if found else None
 
-    async def sync_objects(db, actor, *, package_id, objects):
+    async def sync_objects(db, actor, *, package_id, objects, reads, held):
         w.log.append("sync")
         w.sync_calls.append({"actor": actor, "package_id": package_id,
                              "objects": copy.deepcopy(objects)})
@@ -1035,7 +1035,8 @@ def test_there_are_thirty_three_handlers():
     of the draft as a folder. The G17 routes (task 5293) add the revisions
     list, the read of one revision and the revert. STU-ONE-5 (task 5277) adds
     the two checks of a folder and the new draft from a folder. SHARE-1a (task
-    6550) adds the read and the write of the role map of an install."""
+    6550) adds the read and the write of the role map of an install. SHARE-3a-1
+    (task 6699) adds the read of who can use an app."""
     names = sorted(h.name for h in _handlers(_tree()))
     assert names == ["approve_account_approval", "approve_approval", "check_draft_tree", "check_folder",
                      "consent_run_as", "create_from_template",
@@ -1048,6 +1049,7 @@ def test_there_are_thirty_three_handlers():
                      "list_app_templates",
                      "list_approvals", "list_draft_revisions", "list_packages",
                      "list_run_as_consent", "list_versions",
+                     "package_audience",
                      "package_lifetime", "publish", "read_approval", "read_install_roles",
                      "reject_approval",
                      "remove_my_pin", "request_approval",
@@ -1191,6 +1193,9 @@ def test_each_publish_or_rollback_is_followed_by_a_sync():
                 assert syncs, f"{fn.name}: {name} with no sync_objects"
                 assert any((s.lineno, s.col_offset) > (call.lineno, call.col_offset)
                            for s in syncs), f"{fn.name}: sync_objects before {name}"
+                # SHARE-2c-2: the sync checks the views and names what the version opens.
+                real = _calls(fn, "sync_objects") + _calls(land, "sync_objects")
+                assert all("reads" in {k.arg for k in s.keywords} for s in real), f"{fn.name}: no reads="
     assert seen >= 1 and dark == ["_store_prepared"]
 
 

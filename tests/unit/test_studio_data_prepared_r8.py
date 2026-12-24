@@ -40,6 +40,7 @@ from tests.unit.test_studio_data_import_r8 import (  # noqa: F401
     _Body,
     _draft,
     _import,
+    _level,
     _object,
     _total,
     world,
@@ -404,6 +405,51 @@ def test_r8_the_counts_use_the_labels_of_the_live_version(world) -> None:  # noq
         return _ok(await _read(world, bid))
 
     assert _run(world, go)["labels"]["invoice"] == "Invoices"
+
+
+def test_r8_no_run_and_no_press_lowers_a_level(world, monkeypatch) -> None:  # noqa: F811
+    """SHARE-2. The records are out of the tables in the sync, and it must know that the
+    tables held a value. The owner reads each new reader in the terms."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+
+    def level() -> Any:
+        return _admin(world, "SELECT spec->>'sensitivity' FROM studio_object_fields WHERE key = 'title' "
+                             "AND object_id = CAST(:o AS uuid)", o=world.inv)[0][0]
+
+    def lower(d: Any) -> None:
+        next(f for f in _object(d, "invoice")["fields"] if f["key"] == "title")["sensitivity"] = "normal"
+
+    async def go() -> Any:
+        await _install(world, "org")
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lower)
+        rows = [{"id": world.r1, "data": {"title": "One"}}, {"id": world.r2, "data": {"title": "Two"}}]
+        _ok(await _import(world, bid, sha, rows))
+        # The level rose before the run of the agent.
+        _level(world, "title", "personal")
+        run = await _publish(world, sha, bid)
+        assert level() == "personal"
+        # It rose between the run and the press.
+        _level(world, "title", "normal")
+        _ok(await _publish(world, sha, bid, notes="again"))
+        seen = _ok(await _read(world, bid))
+        _level(world, "title", "personal")
+        mark = _state(world)
+        with monkeypatch.context() as m:
+            async def same(*a: Any, **kw: Any) -> str:
+                return backup_mark(world, bid)
+            m.setattr(data_publish.objects_store, "data_mark", same)
+            press = await _press(world, bid, seen)
+        assert _state(world) == mark and level() == "personal"
+        return run, press
+
+    for got in _run(world, go):
+        assert isinstance(got, HTTPException), got
+        assert "sensitivity" in json.dumps(got.detail), got.detail
+
+
+def backup_mark(w: Any, bid: str) -> str:
+    return _admin(w, "SELECT data_mark FROM studio_data_backups WHERE id = CAST(:b AS uuid)", b=bid)[0][0]
 
 
 def test_r8_a_restore_of_a_code_app_of_a_group_says_what_to_do(world, monkeypatch) -> None:  # noqa: F811

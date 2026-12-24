@@ -27,7 +27,7 @@ http.createServer((req, res) => {
     const msg = raw ? JSON.parse(raw) : {};
     const tool = msg.params && msg.params.name;
     const args = (msg.params && msg.params.arguments) || {};
-    record({ path: req.url, method: msg.method, tool, args, ...(req.url === '/foreman/sync' ? { body: msg } : {}), goodToken, agent: req.headers['x-fake-agent'] === '1', session: req.headers['mcp-session-id'] || null });
+    record({ path: req.url, method: msg.method, tool, args, ...(req.url === '/foreman/sync' ? { body: msg, runner } : {}), goodToken, agent: req.headers['x-fake-agent'] === '1', session: req.headers['mcp-session-id'] || null });
     const send = (code, body, headers = {}) => { res.writeHead(code, { 'Content-Type': 'application/json', ...headers }); res.end(body === null ? '' : typeof body === 'string' ? body : JSON.stringify(body)); };
     if (st.status && st.status !== 200) return send(st.status, { error: 'x' }, { ...(st.status >= 300 && st.status < 400 ? { Location: '/evil' } : {}), ...(st.retryAfter ? { 'Retry-After': String(st.retryAfter) } : {}) });
     if (req.url === '/foreman/sync') {

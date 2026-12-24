@@ -1562,7 +1562,8 @@ REPLACE_INPUT = "replace"
 #: STU-MCP S3b-2 (§6.9). The inputs and the outputs of ``studio_publish`` for a
 #: publish that migrates records. An answer holds the outputs only after such a call.
 MIGRATE_KEYS = frozenset({"backup_id", "remove_objects", "state", "migrated",
-                          "record_problems", "problem_count", "stale_views", "stale_workflows"})
+                          "record_problems", "problem_count", "stale_views", "stale_workflows",
+                          "revealed", "lowered"})
 
 #: STU-MCP S0. The key of the Studio step in ``whoami`` and ``read_playbook``.
 STUDIO_STEP_KEY = "studio_access"
@@ -10636,10 +10637,17 @@ _STUDIO_PUBLISH_OUTPUT["properties"] |= {
         "object": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA})},
     "stale_workflows": {"type": "array", "items": _object({
         "object": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA})},
+    # SHARE-2c-2. Who can read a sensitive field now. The role `*` is each member who reaches the app.
+    "revealed": {"type": "array", "items": _object(
+        {k: _SHAPED_OR_NULL for k in ("object", "role", "field")})},
+    "lowered": {"type": "array", "items": _object(
+        {k: _SHAPED_OR_NULL for k in ("object", "field", "was", "now")})},
 }
 
 #: The name of a table or a field in a manifest.
 _OBJECT_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,99}")
+#: The role of a new right to a sensitive field, or `*` for each member (``studio_sensitivity.EVERY``).
+_READER_RE = re.compile(r"\*|[A-Za-z][A-Za-z0-9_]{0,99}")
 #: A scope of an install: ``org`` or ``group:<slug>``.
 _INSTALL_SCOPE_RE = re.compile(r"org|group:[a-z0-9][a-z0-9_-]{0,99}")
 
@@ -10682,8 +10690,18 @@ def _migrate_out(state: str, body: Mapping[str, Any]) -> dict[str, Any]:
     """The outputs of a publish with ``backup_id`` (:data:`MIGRATE_KEYS`)."""
     moved = body.get("migrated")
     rows = _dicts(body.get("problems"))
+    sync = body.get("sync") if isinstance(body.get("sync"), dict) else {}
+
+    def named(key: str, parts: tuple[str, ...]) -> list[dict[str, Any]]:
+        found = sync.get(key)
+        return [{k: shaped(v, _READER_RE if k == "role" else _OBJECT_NAME_RE)
+                 for k, v in zip(parts, row, strict=True)}
+                for row in (found if isinstance(found, list) else [])
+                if isinstance(row, list) and len(row) == len(parts)]
     return {
         "state": state,
+        "revealed": named("revealed", ("object", "role", "field")),
+        "lowered": named("lowered", ("object", "field", "was", "now")),
         "migrated": [{"object": shaped(name, _OBJECT_NAME_RE),
                       **{k: _whole(n.get(k)) or 0 for k in ("kept", "changed", "added", "removed")}}
                      for name, n in moved.items() if isinstance(n, dict)]
@@ -10817,11 +10835,12 @@ _MIGRATE_NOTE = (
     " record_problems names each record that does not fit. Name a table in remove_objects only"
     " when the member agrees that its records go. stale_views lists the saved views that name a"
     " table or a field that is gone, and stale_workflows lists such workflows. An empty name is"
-    " a workflow of another member. Tell the member about them. State prepared says that the"
-    " organization or a group installed the app: the version waits, and nothing is live. Ask the"
-    " member to open studio_url and to press Publish there. You cannot do it for them. When a"
-    " record changes before the press, Studio refuses it, and nothing changes. Then start again"
-    " from a new backup.")
+    " a workflow of another member. revealed names each sensitive field that a role can read now,"
+    " and lowered each field that is less protected. Tell the member about them. State prepared"
+    " says that the organization or a group installed the app: the version waits, and nothing is"
+    " live. Ask the member to open studio_url and to press Publish there. You cannot do it for"
+    " them. When a record changes before the press, Studio refuses it, and nothing changes. Then"
+    " start again from a new backup.")
 
 STUDIO_PUBLISH = Tool(
     name="studio_publish",

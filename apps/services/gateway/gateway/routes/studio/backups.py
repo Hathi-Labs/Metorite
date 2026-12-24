@@ -490,6 +490,7 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 # The same version stays live, so each install keeps its version too.
                 moves = await _restore_installs(db, user, pid, version, old) if made else []
                 await data_restore.put_files_back(db, backup, done, version.version)
+                # No `reads`: `fit_to_rows` took out each read of a field that is restricted now.
                 await objects_store.sync_objects(
                     db, user.email, package_id=pid, objects=fitted.objects)
                 await data_restore.follow_ledgers(db, user.email, backup, done, deadline)

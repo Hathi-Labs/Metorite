@@ -13,6 +13,7 @@ import Modal from "@/components/ui/Modal";
 import PreparedVersionBox from "@/components/studio/PreparedVersionPanel";
 import type { Problem } from "@/lib/studio/draftProblems";
 import { cleanName, diffLines, diffManifests } from "@/lib/studio/manifestDiff";
+import type { Levels } from "@/lib/studio/packageLevels";
 import { OPEN_LIVE_APP } from "@/lib/studio/draftLive";
 import { previewHref } from "@/lib/studio/packagePreview";
 import {
@@ -39,7 +40,7 @@ export interface PublishDialogProps {
   preparedBackup: string | null;
 }
 
-type Live = { state: "loading" } | { state: "ready"; manifest: unknown } | { state: "error"; text: string };
+type Live = { state: "loading" } | { state: "ready"; manifest: unknown; levels?: Levels } | { state: "error"; text: string };
 
 /** The Publish box. A version that an agent prepared comes first (S3d), and the draft is one press away. */
 export default function PublishDialog(p: PublishDialogProps) {
@@ -78,7 +79,7 @@ function DraftDialog(p: PublishDialogProps) {
     setLive({ state: "loading" });
     let stop = false;
     getVersionManifest(pkg, liveVersion).then(
-      (manifest) => { if (!stop) setLive({ state: "ready", manifest }); },
+      (found) => { if (!stop) setLive({ state: "ready", ...found }); },
       (e: unknown) => {
         if (stop) return;
         setLive({ state: "error", text: e instanceof StudioOff ? "This app is not available to you any more. Go back to Studio." : e instanceof Error ? e.message : "The live version did not load." });
@@ -94,7 +95,7 @@ function DraftDialog(p: PublishDialogProps) {
   const done = result?.kind === "published" ? result : null;
   const next = done ? done.version : (seenLive ?? 0) + 1;
   const first = seenLive === null;
-  const changes = live.state === "ready" ? diffManifests(live.manifest, seen.manifest) : [];
+  const changes = live.state === "ready" ? diffManifests(live.manifest, seen.manifest, live.levels) : [];
   const lines = diffLines(changes, all ? 100 : 12, first);
   const codeLine = codeFilesLine(seen.files.paths);
   const nothing = live.state === "ready" && !first && changes.length === 0 && !codeLine;
@@ -158,6 +159,7 @@ function DraftDialog(p: PublishDialogProps) {
         {done ? (
           <div role="status" className="space-y-2 text-foreground">
             <p>{publishedWords(done)}</p>
+            {done.opened?.map((line) => <p key={line} data-publish-opened>{line}</p>)}
             <Button size="sm" icon="ExternalLink" href={previewHref(pkg)}>{OPEN_LIVE_APP}</Button>
           </div>
         ) : null}
