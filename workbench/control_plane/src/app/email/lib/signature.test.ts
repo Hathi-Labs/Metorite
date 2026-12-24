@@ -21,7 +21,7 @@
  * SG-3d, a draft from before an edit. Mutations caught: an earlier form counts
  * in a quote, under a header in another language, beside words or above other
  * words; it loses to a form of now that is a part of it. The rows n1 and up
- * hold the shapes of a quote header, in any language.
+ * hold the shapes of a quote header. The rows p1 and up hold its facts.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

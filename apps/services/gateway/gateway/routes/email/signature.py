@@ -715,10 +715,23 @@ class EarlierForm(str):
     __slots__ = ()
 
 
+#: The zero of each script whose digits count, in the order of Unicode. The
+#: composer has the same list (``quoting.ts``), because ``\d`` differs.
+_ZEROS = ("0\u0660\u06f0\u0966\u09e6\u0a66\u0ae6\u0b66\u0be6\u0c66\u0ce6\u0d66\u0e50\u0ed0\u0f20"
+          "\u1040\u17e0\uff10")
+#: Each such digit as ``0`` to ``9``. The marks of direction and of no width go.
+_PLAIN = {ord(zero) + n: str(n) for zero in _ZEROS for n in range(10)} | dict.fromkeys(
+    [*range(0x200B, 0x2010), *range(0x202A, 0x202F), *range(0x2066, 0x206A)])
 #: A colon that can end a label: not the one of ``10:30`` or ``https://``.
-_LABEL_COLON = re.compile(r"(?:^|\D)[:\uff1a](?!//)|[:\uff1a](?![/\d])")
+_LABEL_COLON = re.compile(r"(?:^|[^0-9])[:\uff1a](?!//)|[:\uff1a](?![/0-9])")
 _ENDS_WITH_COLON = re.compile(r"[:\uff1a][\s*]*$")
-_DATE_OR_ADDRESS = re.compile(r"[\d@]")
+_DIGIT_OR_AT = re.compile(r"[0-9@]")
+_MAIL_ADDRESS = re.compile(r"[^\s@]@[^\s@]")
+#: ``01/12/2026``, ``2026-12-01``, or a year from 1990 to 2099.
+_DATE = re.compile(r"[0-9]{1,4}[./-][0-9]{1,2}[./-][0-9]{1,4}"
+                   r"|(?:^|[^0-9])(?:199[0-9]|20[0-9]{2})(?![0-9])")
+#: ``10:30``, ``10.30`` or ``10h30``, and no part of ``01.12.2026``.
+_CLOCK = re.compile(r"(?:^|[^0-9.])[0-9]{1,2}[:.h\uff1a][0-9]{2}(?!\.?[0-9])")
 #: The marks of a divider: ``-----Mensaje original-----``, or a line of dashes.
 _DASHES = frozenset("-_=\u2013\u2014")
 _BLANK_LINE_ABOVE = re.compile(r"\n[^\S\n]*\n[^\S\n]*\Z")
@@ -726,66 +739,83 @@ _BLANK_LINE_ABOVE = re.compile(r"\n[^\S\n]*\n[^\S\n]*\Z")
 _ODD_SPACE = re.compile("[\ufeff\x85\x1c-\x1f]")
 
 
+def _plain_lines(body: str) -> list[str]:
+    """The lines of ``body`` for the tests below (:data:`_PLAIN`)."""
+    return body.translate(_PLAIN).split("\n")
+
+
 def _attribution(lines: list[str], i: int) -> int:
-    """The first line of an attribution that ends at line ``i``, in any
-    language, or ``-1``: ``Le 3 mars 2026, Lee a \u00e9crit :``. The line ends
-    with a colon and holds a digit or an address. A mail client can wrap it,
-    so the digit can stand in the line directly above."""
-    if not _ENDS_WITH_COLON.search(lines[i]):
-        return -1
-    if _DATE_OR_ADDRESS.search(lines[i]):
-        return i
-    return i - 1 if i and _DATE_OR_ADDRESS.search(lines[i - 1]) else -1
+    """The first line of an attribution that ends at line ``i``, or ``-1``:
+    ``Le 3 mars 2026, Lee a \u00e9crit :``. The line ends with a colon, and it
+    holds a digit or an ``@``. A mail client can wrap it, so they can stand in
+    one of the two lines directly above."""
+    first = -1
+    if _ENDS_WITH_COLON.search(lines[i]):
+        for at in range(i, max(i - 3, -1), -1):
+            if not lines[at].strip():
+                break
+            if _DIGIT_OR_AT.search(lines[at]):
+                first = at
+    return first
 
 
 def _is_divider(line: str) -> bool:
     """True when two marks start the line and two marks end it. ``--`` alone
-    is the mark above a signature, and no divider."""
-    line = line.strip()
-    return len(line) > 2 and _DASHES.issuperset(line[:2] + line[-2:])
+    is the mark above a signature, and no divider. ``*`` also makes a list and
+    a bold word, so it counts only at both ends. ``* * *`` is one too."""
+    line = "".join(line.split())
+    ends = line[:2] + line[-2:]
+    return len(line) > 2 and (_DASHES.issuperset(ends) or ends == "****")
 
 
 def _can_hold_a_quote(above: str) -> bool:
-    """True when a line of ``above`` can be the header of a quote, by its SHAPE
-    and in any language: an attribution, a divider, or two lines in a row with
-    a label (blank lines aside).
+    """True when ``above`` can hold the header of a quote. No list of words can
+    hold each language, so these are shapes and facts, blank lines aside:
 
-    No list of words can hold each language, and a missed header drops the
-    signature of now. So a doubt counts as a quote. The cost is a second
-    signature, as before SG-3d, for a draft with a list such as ``Date: ...``
-    and ``Place: ...``."""
-    lines = above.split("\n")
-    labels = 0
+    * two lines in a row with a label, an attribution, or a divider
+    * a mail address
+    * a date and a clock time in three lines in a row.
+
+    A missed header drops the signature of now, so a doubt counts as a quote.
+    The cost is a second signature, as before SG-3d, for a draft that holds
+    one of them. The known limit is a header with none of them."""
+    lines = _plain_lines(above)
+    labels, seen = 0, []
     for i, line in enumerate(lines):
         if not line.strip():
             continue
         labels = labels + 1 if _LABEL_COLON.search(line) else 0
-        if labels == 2 or _is_divider(line) or _attribution(lines, i) >= 0:
+        seen = [*seen[-2:], line]
+        if (labels == 2 or _is_divider(line) or _attribution(lines, i) >= 0
+                or _MAIL_ADDRESS.search(line)
+                or (any(map(_DATE.search, seen)) and any(map(_CLOCK.search, seen)))):
             return True
     return False
 
 
 def _is_certain(shown: str, above: str) -> bool:
     """True when the words above an earlier form leave no doubt: a blank line,
-    or nothing, stands directly above the form, and no line can be the header
-    of a quote. Each writer puts that blank line. ``shown`` is ``above`` with
-    the blank lines that a reader sees (:func:`_ends_html`)."""
+    or nothing, stands directly above the form, and no line looks like the
+    header of a quote. Each writer puts that blank line. ``shown`` is ``above``
+    with the blank lines that a reader sees (:func:`_ends_html`)."""
     return (not shown.strip() or _BLANK_LINE_ABOVE.search(shown) is not None) and (
         not _can_hold_a_quote(above))
 
 
 def _earlier_end(body: str) -> int:
-    """:func:`_new_text_end`, for an earlier form. An attribution in any
-    language directly above the last ``>`` block is a part of that quote."""
+    """:func:`_new_text_end`, for an earlier form. An attribution that
+    :func:`_attribution` knows, directly above the last ``>`` block, is a part
+    of that quote."""
     end = _new_text_end(body)
     if body[end:end + 1] != ">":
         return end
-    lines = body[:end].split("\n")
+    lines = _plain_lines(body[:end])
     i = len(lines) - 1
     while i >= 0 and not lines[i].strip():
         i -= 1
     start = _attribution(lines, i) if i >= 0 else -1
-    return end if start < 0 else sum(len(line) + 1 for line in lines[:start])
+    return end if start < 0 else sum(
+        len(line) + 1 for line in body.split("\n", start)[:start])
 
 
 def _words_at_the_end(form: str, new: str) -> int:

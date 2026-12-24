@@ -2262,7 +2262,30 @@ _QUOTE_HEADERS = {
     "address-only": "Jane <jane@acme.test> a \u00e9crit :",
     "arabic-digits": "\u0643\u062a\u0628\u062a Jane \u0641\u064a \u0663 \u0645\u0627\u0631\u0633:",
     "divider": "-----Mensaje original-----",
+    "stars": "***** Mensaje original *****",
+    "spaced-stars": "* * *",
+    # A mark of direction stands after the colon, and no digit is ASCII.
+    "hebrew-mark": "\u202b\u05d1-3 \u05de\u05d0\u05ea \u202aJane\u202c:\u202c",
+    "left-to-right-mark": "3 mars 2026 skrev Jane:\u200e",
+    "wrapped-two-times": ("Am Montag, dem 1. Dezember 2026,\nhat der sehr geehrte Herr Jane Doe\n"
+                          "folgendes geschrieben:"),
+    # No colon at the end: an address, or a date with a clock time.
+    "khmer": "\u1793\u17c5 1 2026 Jane <jane@acme.test> \u1794\u17b6\u1793\u179f\u179a\u179f\u17c1\u179a\u17d6",
+    "address-no-colon": "On Mon, Jane <jane@acme.test> wrote",
+    "one-label-address": "De: Jane <jane@acme.test>",
+    "groupwise": ">>> Jane Doe 01/12/2026 10:00 >>>",
+    "date-and-clock": "Jane Doe\n1 Dec 2026\n\n10:30 AM",
+    "dotted-date-and-clock": "Jane Doe, 1.12.26 kl. 10.30",
+    "glued-clock": "Jane Doe, 1.12.2026 Time:10:30",
+    "arabic-date-and-clock": (
+        "\u0661 \u062f\u064a\u0633\u0645\u0628\u0631 \u0662\u0660\u0662\u0666 "
+        "\u0661\u0660:\u0663\u0660 Jane"),
+    "hindi-date-and-clock": "Jane \u0966\u0967/\u0967\u0968/\u0968\u0966\u0968\u096c \u0967\u0966:\u0969\u0966",
 }
+#: Lines that look like a header and are none, or hold one half of a fact.
+_NO_HEADERS = ["Call at 10:30.", "We start on 3 March 2026.", "Ask @kim.", "It was 1.12.2026.", "It was 11.12.26.",
+               "10:30 is late.\nYes.\nWell,\nit is 2026.", "Room 2150 at 10:30, ticket 12026.",
+               "--", "* one\n* two", "**Good news**, all is well."]
 
 
 @pytest.mark.parametrize("body", [
@@ -2282,7 +2305,8 @@ _QUOTE_HEADERS = {
 @pytest.mark.parametrize("mode", ["template", "custom"])
 async def test_sg3d_a_wrong_match_never_drops_the_signature_of_now(
         monkeypatch: pytest.MonkeyPatch, mode: str, body: str) -> None:
-    """In doubt an old form does not count. The mail then goes as before SG-3d."""
+    """In doubt an old form does not count. The mail then goes as before SG-3d.
+    A draft that holds an address, or a date with a time, is such a doubt."""
     _flag(monkeypatch, "*")
     db = _Db("Jane, by hand", _edited(mode=mode))
     sent = await _send(monkeypatch, db, body, None)
@@ -2353,7 +2377,7 @@ async def test_sg3d_a_name_that_holds_the_separator_is_one_field(
         f"Hi.\n\n{name}\n\n{_NEW_FULL}")
 
 
-def test_the_renderer_says_where_it_joined_two_values(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_sg3d_the_renderer_says_where_it_joined_two_values(monkeypatch: pytest.MonkeyPatch) -> None:
     joins = signature_render.joins_values
     assert joins("compact", _TWO) and not joins("compact", {"name": "Ravi", "email": "a@b.test"})
     assert joins("classic", {"phone": "+91 98450 12345", "email": "a@b.test"})
@@ -2373,7 +2397,9 @@ async def test_sg3d_an_attribution_above_the_last_quote_block_is_a_part_of_it(
         monkeypatch: pytest.MonkeyPatch) -> None:
     forms = await _forms(monkeypatch, _edited())
     for line in ("Le lun. 3 mars 2026, Kim a \u00e9crit :",
-                 "Am 3. M\u00e4rz 2026 schrieb Kim\nvon Acme:"):
+                 "Am 3. M\u00e4rz 2026 schrieb Kim\nvon Acme:",
+                 "Am Montag, dem 1.\nhat Kim <kim@acme.test>\ngeschrieben:",
+                 "\u200f\u0663 \u0645\u0627\u0631\u0633 Kim:\u200f"):
         body = f"Yes.\n\n{_OLD_FULL}\n\n{line}\n> Hi."
         assert drafting._signed_draft(forms, body, "reply") == body
         # The digits of the attribution stand in the signature: a doubt.
@@ -2426,8 +2452,8 @@ async def test_sg3d_each_writer_puts_a_blank_line_above_the_signature(
 def _sg3d_texts() -> Iterator[tuple[str, bool]]:
     """Texts from parts that a mail can hold, in many orders. True: the old
     form ends the new text under a blank line, and no quote header is above."""
-    plain = ["", "Hi.", "Thanks,", "I wrote last week:", "> Hi.", "Call at 10:30.", _OLD_FULL,
-             _OLD_SHORT, "Ravi Kumar", "On Mon, Kim wrote:\n> Hi."]
+    plain = ["", "Hi.", "Thanks,", "I wrote last week:", "> Hi.", _OLD_FULL,
+             _OLD_SHORT, "Ravi Kumar", "On Mon, Kim wrote:\n> Hi.", *_NO_HEADERS]
     quotes = ["", "On Mon, Kim wrote:\n> Hi.", f"On Mon, Kim wrote:\n{_OLD_FULL}",
               f"{_HEADER}\n\nHi.\n\n{_OLD_SHORT}"]
     for first, second, form, gap, last in itertools.product(
@@ -2455,6 +2481,9 @@ async def test_sg3d_a_text_that_main_signs_is_signed_or_ends_with_the_old_form(
         if got != want:
             assert got == body and shows_the_old_form, body
             kept += 1
+        else:
+            # No plain draft pays for the doubts.
+            assert not shows_the_old_form or want == body, body
     assert kept > 50
 
 
@@ -2481,8 +2510,10 @@ async def test_sg3d_the_readers_of_a_text_know_the_old_signature(
         assert drafting._fold_draft(
             drafting.held_form(forms, signed, seal=seal), signed, seal=seal) == drafting._fold_draft(
                 "", "Hi.", seal=seal)
-    # The live text of Outlook has a blank line inside the signature.
+    # The live text of Outlook has a blank line inside the signature. Only a
+    # live read looks for the words, as with a form of now.
     wide = f"Hi.\n\n{_OLD_FULL.replace(chr(10), chr(10) * 2)}"
+    assert forms.for_body("new", wide) == forms.full
     assert signature_text(forms.for_body("new", wide, spaced=True)) == _OLD_FULL
     held = forms.for_body("new", wide, spaced=True)
     assert build_signed_bodies(held, wide, None, above_quote=forms.rendered,

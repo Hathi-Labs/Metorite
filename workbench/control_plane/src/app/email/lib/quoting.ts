@@ -263,47 +263,71 @@ export function newTextEnd(text: string): number {
 // The copy of `_earlier_end` and `_can_hold_a_quote` in `signature.py`. The
 // rows n1 and up of `signatureCases.json` run both.
 
+/** The zero of each script whose digits count: `_ZEROS` of `signature.py`. */
+const ZEROS = "0\u0660\u06f0\u0966\u09e6\u0a66\u0ae6\u0b66\u0be6\u0c66\u0ce6\u0d66\u0e50\u0ed0\u0f20" +
+  "\u1040\u17e0\uff10";
+const DIGITS = new Map([...ZEROS].flatMap((zero) =>
+  Array.from({ length: 10 }, (_, n) => [String.fromCharCode(zero.charCodeAt(0) + n), String(n)] as const)));
+/** The lines of `text` with each digit as `0` to `9`, and with no mark of
+ *  direction or of no width. */
+const plainLines = (text: string) => text
+  .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "")
+  .replace(/[\u0660-\u17e9\uff10-\uff19]/g, (c) => DIGITS.get(c) ?? c)
+  .split("\n");
+
 /** A colon that can end a label: not the one of `10:30` or `https://`. */
-const LABEL_COLON = /(?:^|\P{Nd})[:\uff1a](?!\/\/)|[:\uff1a](?![/\p{Nd}])/u;
+const LABEL_COLON = /(?:^|[^0-9])[:\uff1a](?!\/\/)|[:\uff1a](?![/0-9])/;
 const ENDS_WITH_COLON = /[:\uff1a][\s*]*$/;
-const DATE_OR_ADDRESS = /[\p{Nd}@]/u;
+const DIGIT_OR_AT = /[0-9@]/;
+const MAIL_ADDRESS = /[^\s@]@[^\s@]/;
+/** `01/12/2026`, `2026-12-01`, or a year from 1990 to 2099. */
+const DATE = /[0-9]{1,4}[./-][0-9]{1,2}[./-][0-9]{1,4}|(?:^|[^0-9])(?:199[0-9]|20[0-9]{2})(?![0-9])/;
+/** `10:30`, `10.30` or `10h30`, and no part of `01.12.2026`. */
+const CLOCK = /(?:^|[^0-9.])[0-9]{1,2}[:.h\uff1a][0-9]{2}(?!\.?[0-9])/;
 /** `-----Mensaje original-----`, or a line of dashes. `--` alone is the mark
- *  above a signature. */
+ *  above a signature. `*` counts only at both ends. `* * *` is one too. */
 const isDivider = (line: string) => {
-  const t = line.trim();
-  return t.length > 2 && /^[-_=\u2013\u2014]{4}$/.test(t.slice(0, 2) + t.slice(-2));
+  const t = line.replace(/\s+/g, "");
+  return t.length > 2 && /^(?:[-_=\u2013\u2014]{4}|\*{4})$/.test(t.slice(0, 2) + t.slice(-2));
 };
 
-/** The first line of an attribution that ends at line `i`, in any language, or
- *  -1. It ends with a colon and holds a digit or an address. A mail client can
- *  wrap it, so the digit can stand in the line directly above. */
+/** The first line of an attribution that ends at line `i`, or -1. It ends with
+ *  a colon and holds a digit or an `@`. A mail client can wrap it, so they can
+ *  stand in one of the two lines directly above. */
 function attribution(lines: string[], i: number): number {
   if (!ENDS_WITH_COLON.test(lines[i])) return -1;
-  if (DATE_OR_ADDRESS.test(lines[i])) return i;
-  return i > 0 && DATE_OR_ADDRESS.test(lines[i - 1]) ? i - 1 : -1;
+  let first = -1;
+  for (let at = i; at >= 0 && at > i - 3 && lines[at].trim(); at--) {
+    if (DIGIT_OR_AT.test(lines[at])) first = at;
+  }
+  return first;
 }
 
-/** True when a line of `above` can be the header of a quote, by its shape: an
- *  attribution, a divider, or two lines in a row with a label. */
+/** True when `above` can hold the header of a quote, by a shape or a fact:
+ *  two lines in a row with a label, an attribution, a divider, a mail address,
+ *  or a date and a clock time in three lines in a row. */
 export function canHoldAQuote(above: string): boolean {
   let labels = 0;
-  return above.split("\n").some((line, i, lines) => {
+  let seen: string[] = [];
+  return plainLines(above).some((line, i, lines) => {
     if (!line.trim()) return false;
     labels = LABEL_COLON.test(line) ? labels + 1 : 0;
-    return labels === 2 || isDivider(line) || attribution(lines, i) >= 0;
+    seen = [...seen.slice(-2), line];
+    return labels === 2 || isDivider(line) || attribution(lines, i) >= 0 || MAIL_ADDRESS.test(line) ||
+      (seen.some((l) => DATE.test(l)) && seen.some((l) => CLOCK.test(l)));
   });
 }
 
-/** `newTextEnd` for an earlier signature. An attribution in any language
- *  directly above the last `>` block is a part of that quote. */
+/** `newTextEnd` for an earlier signature. An attribution that
+ *  `attribution` knows, directly above the last `>` block is a part of that quote. */
 export function earlierEnd(text: string): number {
   const end = newTextEnd(text);
   if (text[end] !== ">") return end;
-  const lines = text.slice(0, end).split("\n");
+  const lines = plainLines(text.slice(0, end));
   let i = lines.length - 1;
   while (i >= 0 && !lines[i].trim()) i--;
   const start = i < 0 ? -1 : attribution(lines, i);
-  return start < 0 ? end : lines.slice(0, start).reduce((n, l) => n + l.length + 1, 0);
+  return start < 0 ? end : text.split("\n").slice(0, start).reduce((n, l) => n + l.length + 1, 0);
 }
 
 /** `splitQuotedText`, cut where the trailing quote starts. So the words that

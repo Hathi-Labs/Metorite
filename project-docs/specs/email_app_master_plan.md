@@ -25999,26 +25999,32 @@ none, and the HTML had the signature block inside the sentence.
   asks for them after the forms of now. So each reader of `for_body` knows them. These are the send,
   the draft saves, the seals, send later, the reply card, "Draft with AI" and the learning.
 - **In doubt an earlier form does not count.** A wrong match drops the signature of now, and the
-  mail carries none. Two signatures, as before SG-3d, is a known limit. No signature is a defect.
+  mail carries none. Two signatures, as before SG-3d, is a known limit. The limits below name
+  the texts where a wrong match can still happen.
 - **What counts** (`_earlier_place`). The form is in `SignatureForms.earlier`. It ends the new text, on
-  lines of its own. A blank line, or nothing, stands directly above it. No line above it can be the header
-  of a quote. The text holds none of the characters U+FEFF, U+0085 and U+001C to U+001F, because
+  lines of its own. A blank line, or nothing, stands directly above it. No line above it looks like the
+  header of a quote. The text holds none of the characters U+FEFF, U+0085 and U+001C to U+001F, because
   Python and JavaScript trim them in different ways.
 - **The blank line.** Each writer puts one. The composer seeds it, and `build_signed_bodies` adds it
   in the text and in the HTML. That function signs a draft, a send, the note of a forward and
   "Draft with AI". The line stays after a read of that HTML as Gmail or Outlook text.
   `test_sg3d_each_writer_puts_a_blank_line_above_the_signature` holds it on made-up HTML.
-- **The shape of a quote header** (`_can_hold_a_quote`), with no list of words. One of these lines
-  above the form is enough:
-  - Two lines in a row with a label and a colon, blank lines aside. `10:30` and `https://` are no
-    label.
-  - A line that ends with a colon and holds a digit or an `@`. The digit or the `@` can also stand in
-    the line directly above.
-  - A divider: two marks (`-`, `_`, `=` or a long dash) at each end of a line.
-- **Real drafts that these shapes catch.** They get the signature of now under the old one, as before
-  SG-3d. Examples are "Date: Monday" above "Place: Pune", bank details and a line of dashes. So are
-  "I arrive on 3 March and need:" and new text under a quote with its attribution.
-- An attribution in any language directly above the last `>` block is a part of that quote
+- **The signs of a quote header** (`_can_hold_a_quote`), with no list of words. One of them above the
+  form is enough. Blank lines do not count as lines:
+  - Two lines in a row with a label and a colon. `10:30` and `https://` are no label.
+  - A line that ends with a colon and holds a digit or an `@`. They can also stand in one of the two
+    lines directly above.
+  - A divider: two marks (`-`, `_`, `=` or a long dash) at each end of a line, or `**` at both ends.
+    Spaces do not count, so `* * *` is one too.
+  - A mail address.
+  - A date and a clock time in three lines in a row. A year from 1990 to 2099 is a date.
+- Marks of direction and of no width do not count (U+200B to U+200F, U+202A to U+202E, U+2066 to
+  U+2069). The digits of 18 scripts count, by one list in each copy (`_ZEROS`).
+- **What the signs cost.** A draft with such a line gets the signature of now under the old one, as
+  before SG-3d. Examples are a mail address, "3 March 2026 at 10:30", and "Date: Monday" above
+  "Place: Pune". So are bank details, a line of dashes, a bold line, and new text under a quote with
+  its attribution. The address and the date with a time cost 1 of 188 draft texts in the email tests.
+- An attribution that this rule knows, directly above the last `>` block, is a part of that quote
   (`_earlier_end`). So `Le 3 mars 2026, Lee a écrit :` under the old form does not hide it. The quote
   rule of the forms of now does not change.
 - **The place is the end of the new text.** `for_body` answers with an `EarlierForm`. The HTML swap
@@ -26029,7 +26035,7 @@ none, and the HTML had the signature block inside the sentence.
 - The settings answer names the texts in `signature_texts_earlier`. It is not a part of
   `signature_texts_held`, because it has another rule. The composer has one copy of the rule
   (`earlierAt` in `signature.ts`, `earlierEnd` and `canHoldAQuote` in `quoting.ts`).
-  `signatureCases.json` rows m1 to m9, n1 to n12 and o1 to o5 run both.
+  `signatureCases.json` rows m1 to m9, n1 to n12, o1 to o5 and p1 to p12 run both.
 - With the flag off, or with no row, no code reads the list, and each byte is the one of main.
 - **Known limit, a pasted signature.** A `custom` mailbox has no list. So an edit of a pasted
   signature still gives an old draft two signatures, as on main. An entry of another shape, such as
@@ -26044,8 +26050,10 @@ none, and the HTML had the signature block inside the sentence.
 - **Known limit.** An old mail of the member can end the new text with no header above it. So can a
   typed contact with the words of the old signature. "Ravi Kumar · Lead · Contoso" as the last line
   of a list of people, under a blank line, is one. The form then counts, and the send adds none.
-  The member sees that text in the window. An attribution with no digit and no `@`, such as
-  "Lee schrieb:", is no header.
+  The member sees that text in the window.
+- **Known limit, a header that the app cannot read.** A pasted old mail can stand under a header with
+  none of the signs. Examples are Lotus Notes with no colon and no time, a label with a tab, one label
+  line only, "Lee schrieb:", and lines that start with `|`. The send then adds no signature of now, and the member sees the old one.
 - **Known limit.** A browser tab from before the release does not know the list. It shows the
   signature of now under the old one, and the mail goes as the tab shows it.
 - **Known limit, the old fields stay.** An entry holds the old fields, such as an old phone number.
@@ -26080,7 +26088,7 @@ person who flips it names the flag and the box in the same message.
 | The composers ask by kind, and a From change asks for `new`. A late read of an ended turn writes nothing | `src/app/email/lib/signature.test.ts` (SG-5c, vitest) |
 | "Draft with AI" and `/email/send` sign by the kind that the composer names. With the flag off, the kind changes no byte | `tests/unit/test_email_signature_resolver.py` section 11 (SG-5c) |
 | A request that names no kind keeps the body of before. A mail that comes back keeps its kind | `src/app/email/lib/composeAssistBody.test.ts`, `src/app/email/lib/sendFailure.test.ts` (SG-5c) |
-| A text from before an edit keeps its one signature in each send, save, card and schedule. In doubt an earlier form does not count, and no mail loses the signature of now | `tests/unit/test_email_signature_resolver.py` section 13, `tests/unit/test_email_draft_kind_r8.py` (R8), `signatureCases.json` rows m1 to m9, n1 to n12 and o1 to o5 (SG-3d) |
+| A text from before an edit keeps its one signature in each send, save, card and schedule. In doubt the mail gets the signature of now | `tests/unit/test_email_signature_resolver.py` section 13, `tests/unit/test_email_draft_kind_r8.py` (R8), `signatureCases.json` rows m1 to m9, n1 to n12, o1 to o5 and p1 to p12 (SG-3d) |
 | A save keeps the old signature under the lock of the row, at most three, with no two of one text. Old code keeps the list | `tests/unit/test_email_signature_writer.py` section 6b, `tests/unit/test_email_signature_settings_r8.py` (SG-3d, R8) |
 | With the flag off and no row, each reader sends the bytes of main (rule 7) | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-2) |
 | `email_signature_settings` has FORCE RLS and one policy. Organization B cannot read a row of A, and WITH CHECK refuses a row of another org. The CHECKs hold the modes, and a row goes with its mailbox | `tests/unit/test_email_signature_settings_r8.py` (SG-2, R8), `tests/unit/test_tenant_coverage.py` |
