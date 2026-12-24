@@ -111,8 +111,7 @@ _REDIS_GATE = pytest.mark.skipif(
     not _REDIS_URL,
     reason=(
         "AGENT_WRITES_REDIS_URL unset — this class runs the idempotency slot on "
-        "a REAL Redis 7. CI has no Redis service, so it skips there. A skip is "
-        "not a pass."
+        "a REAL Redis 7. A skip is not a pass."
     ),
 )
 

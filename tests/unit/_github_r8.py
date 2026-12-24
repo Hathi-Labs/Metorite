@@ -165,7 +165,7 @@ def rows(p: Any, sql: str, **params: Any) -> list[Any]:
 # ``GITHUB_R8_REDIS_URL`` names a PRIVATE Redis (never a shared one: the suite
 # runs FLUSHDB). Without it, a fake redis-py client sits under the REAL
 # ``TenantRedis`` wrapper, as the My Day R8 suites do, so the key discipline is
-# the real one either way. CI has no Redis, so CI takes the fake.
+# the real one either way. CI sets it from R8_REDIS_URL (tests/conftest.py).
 
 REDIS_URL_ENV = "GITHUB_R8_REDIS_URL"
 

@@ -755,6 +755,7 @@ jobs:
       - name: Run the R8 suites (this shard)
         env:
           LINK_R8_REDIS_URL: redis://127.0.0.1:6380/0
+          R8_REDIS_URL: redis://127.0.0.1:6380/1
           GUARD_ALSO: >-
             tests/unit/test_billing_proxy_route.py
             tests/unit/test_invite_console_mirror.py

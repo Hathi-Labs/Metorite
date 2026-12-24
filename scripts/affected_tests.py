@@ -673,10 +673,21 @@ R8_MARKS = (
 # A test file that names one of these variables, or imports a test helper
 # that names one, skips when the variable is unset. CI sets both.
 R8_VARS = ("CUSTOMER_CONSOLE_DATABASE_URL", "TENANT_LADDER_DATABASE_URL")
+# Task 1856. The same rule for the suites that need a real Redis.
+# tests/conftest.py fills the ones of its R8_REDIS_VARS from R8_REDIS_URL.
+R8_REDIS_VARS = (
+    "AGENT_WRITES_REDIS_URL",
+    "DOOR_R8_REDIS_URL",
+    "GITHUB_R8_REDIS_URL",
+    "HELD_R8_REDIS_URL",
+    "LINK_R8_REDIS_URL",
+    "SEND_ONCE_REDIS_URL",
+    "TENANT_KEYS_REDIS_URL",
+)
 
 
 def r8_files(root: Path = ROOT) -> list[str]:
-    """The unit test files that need a real database (R8).
+    """The unit test files that need a real database or a real Redis (R8).
 
     A file is an R8 file when its text holds ``_DB_GATE``, names an R8
     variable, or names a ``tests/unit/_*.py`` helper that names one.
@@ -689,9 +700,9 @@ def r8_files(root: Path = ROOT) -> list[str]:
     helpers = [
         p.stem
         for p in sorted((root / TESTS).glob("_*.py"))
-        if any(v in p.read_text(encoding="utf-8", errors="replace") for v in R8_VARS)
+        if any(v in p.read_text(encoding="utf-8", errors="replace") for v in (*R8_VARS, *R8_REDIS_VARS))
     ]
-    marks = [re.escape(GATE_DB_MARK), *(re.escape(v) for v in R8_VARS)]
+    marks = [re.escape(GATE_DB_MARK), *(re.escape(v) for v in (*R8_VARS, *R8_REDIS_VARS))]
     marks += [rf"(?<!\w){re.escape(h)}(?!\w)" for h in helpers]
     found = re.compile("|".join(marks))
     tests = _texts(sorted((root / TESTS).glob("test_*.py")), root)

@@ -85,8 +85,8 @@ _REDIS_GATE = pytest.mark.skipif(
     not (_URL and _REDIS_URL),
     reason=(
         "AGENT_WRITES_REDIS_URL or TENANT_LADDER_DATABASE_URL unset — this class "
-        "runs the nonce and the cap on a REAL Redis 7. CI has no Redis service, "
-        "so it skips there. A skip is not a pass."
+        "runs the nonce and the cap on a REAL Redis 7. A skip "
+        "is not a pass."
     ),
 )
 
