@@ -1420,7 +1420,7 @@ async def _execute_run(
         outcome = await execute_workflow(
             serialized,
             trigger_payload,
-            safe_services(actor, organization_id, _module_code_reader(organization_id))
+            safe_services(actor, organization_id)
             if run_mode == RUN_MODE_SAFE
             else build_node_services(
                 actor, workflow_id, organization_id, run_id=run_id,
