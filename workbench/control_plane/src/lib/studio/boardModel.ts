@@ -9,8 +9,9 @@
  * (`blocks.ts`), so no second formatter exists. The move itself is in
  * `boardMove.ts`. Fence: `boardModel.test.ts`.
  */
-import { labelOf, parseFields } from "./blocks";
+import { cardTitleField, labelOf, parseFields } from "./blocks";
 import type { FieldSpec } from "./fieldCheck";
+import { HIDDEN_WORD, TITLE_IS_ID, cardSlots, isSensitive, isWithheld } from "./fieldLevel";
 
 /** A lane shows this many cards unless the block says otherwise. */
 export const DEFAULT_MAX_CARDS = 50;
@@ -50,10 +51,8 @@ export function parseBoard(data: unknown): ParsedBoard {
     return { ok: false, reason: `This board groups by a select field. "${labelOf(group)}" is not one.` };
   }
   const byKey = (k: unknown) => (typeof k === "string" ? fields.find((f) => f.key === k) : undefined);
-  const titleField = byKey(d.titleField)
-    ?? fields.find((f) => f.key === "title")
-    ?? fields.find((f) => f.type === "text" && f.key !== group.key)
-    ?? null;
+  const titleField = cardTitleField(d.titleField, fields, () => fields.find((f) => f.key === "title")
+    ?? fields.find((f) => f.type === "text" && f.key !== group.key));
   const cardFields: FieldSpec[] = [];
   for (const k of Array.isArray(d.cardFields) ? d.cardFields : []) {
     const f = byKey(k);
@@ -64,7 +63,7 @@ export function parseBoard(data: unknown): ParsedBoard {
   const update = typeof d.update === "string" && d.update.trim() ? d.update.trim() : null;
   return {
     ok: true,
-    config: { fields, group, titleField, cardFields: cardFields.slice(0, MAX_CARD_FIELDS), update, maxCards: max,
+    config: { fields, group, titleField, cardFields: cardFields.slice(0, cardSlots(MAX_CARD_FIELDS, titleField?.key === TITLE_IS_ID ? cardFields.find(isSensitive) : undefined, cardFields)), update, maxCards: max,
       openBase: typeof d.openBase === "string" && d.openBase ? d.openBase : null,
       ...(d.phone === "switch" ? { phone: "switch" as const } : {}) },
   };
@@ -101,7 +100,16 @@ export interface Lane {
   total: number;
   /** The cards that "Show more" would add. */
   hidden: number;
+  /** SHARE-2c-2. The lane of the cards whose lane value the server kept back. No card moves in or out. */
+  locked?: true;
 }
+
+/** The id of the locked lane. */
+export const LOCKED_LANE = "withheld";
+
+/** SHARE-2c-2. True for a card whose lane value the server kept back. A move would write over it. */
+export const laneWithheld = (config: BoardConfig, row: Record<string, unknown>): boolean =>
+  isWithheld(config.group, row[config.group.key]);
 
 /** The id of a record, or null when it has none (it cannot be moved). */
 export function rowId(row: Record<string, unknown>): string | null {
@@ -125,6 +133,15 @@ export function optionOf(
   return typeof v === "string" && (config.group.options ?? []).includes(v) ? v : null;
 }
 
+/** The move of one card to a lane, or null when the lane or the card is locked (SHARE-2c-2: no move writes over a withheld value). */
+export function moveOf(
+  config: BoardConfig, row: Record<string, unknown> | undefined, to: Pick<Lane, "value" | "title" | "locked"> | undefined,
+  placed?: Readonly<Record<string, string | null>>,
+): { from: string | null; to: string | null; title: string } | null {
+  if (!to || to.locked || !row || laneWithheld(config, row)) return null;
+  return { from: optionOf(config, row, placed), to: to.value, title: to.title };
+}
+
 /**
  * The lanes of a board. `placed` holds the cards that moved and wait for the
  * door: such a card shows in its new lane, at the end. `expanded` holds the
@@ -139,6 +156,7 @@ export function buildLanes(
   const options = [...new Set(config.group.options ?? [])];
   const buckets = new Map<string | null, Record<string, unknown>[]>(options.map((o) => [o, []]));
   const moved: Record<string, unknown>[] = [];
+  const withheld: Record<string, unknown>[] = [];
   const put = (row: Record<string, unknown>) => {
     const key = optionOf(config, row, opts.placed);
     const list = buckets.get(key) ?? [];
@@ -149,21 +167,20 @@ export function buildLanes(
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
     const id = rowId(row);
-    if (id !== null && id in placed) moved.push(row);
+    if (laneWithheld(config, row)) withheld.push(row);
+    else if (id !== null && id in placed) moved.push(row);
     else put(row);
   }
   for (const row of moved) put(row);
   const keys: (string | null)[] = [...options];
   if ((buckets.get(null) ?? []).length > 0) keys.push(null);
-  return keys.map((value) => {
-    const all = buckets.get(value) ?? [];
-    const id = laneId(value);
+  const lane = (id: string, value: string | null, title: string, all: Record<string, unknown>[]): Lane => {
     const shown = opts.expanded?.has(id) ? all : all.slice(0, config.maxCards);
-    return {
-      id, value, title: value === null ? NO_VALUE_TITLE : value,
-      rows: shown, total: all.length, hidden: all.length - shown.length,
-    };
-  });
+    return { id, value, title, rows: shown, total: all.length, hidden: all.length - shown.length };
+  };
+  const lanes = keys.map((value) => lane(laneId(value), value, value === null ? NO_VALUE_TITLE : value, buckets.get(value) ?? []));
+  if (withheld.length > 0) lanes.push({ ...lane(LOCKED_LANE, null, HIDDEN_WORD, withheld), locked: true });
+  return lanes;
 }
 
 // --- the keyboard path ---------------------------------------------------------

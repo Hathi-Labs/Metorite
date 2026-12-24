@@ -1368,12 +1368,14 @@ class TestTheTables:
         (``run_workflow_write``) each run the same check once. I11a adds one:
         ``_run_live`` runs the same second check after the body read of a
         live preview read. D13c adds two: ``_render_steps`` runs the same check
-        in session A, after the body read, and in session B, after the render."""
+        in session A, after the body read, and in session B, after the render.
+        BRAIN-3 adds three: ``_run_render_ask`` once, and
+        ``_render_spend_steps`` in its session A and in its session B."""
         from pathlib import Path
 
         src = Path(invoke.__file__).read_text(encoding="utf-8")
         assert src.count("packages_store.get_package(") == 1
-        assert src.count("await _check(") == 7
+        assert src.count("await _check(") == 10
         assert src.count("_declared(package") == 1
 
     def test_each_refusal_is_one_short_sentence(self):
