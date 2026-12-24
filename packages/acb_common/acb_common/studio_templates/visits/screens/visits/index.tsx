@@ -433,10 +433,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setOpen({ mode: "edit", edit, before: edit, visit: null, from: more.from ?? null, copied: !!more.copied });
   };
 
-  /** Enter in the search box: a whole visit number that the list does not hold opens the visit from the store. */
+  /** Enter in the search box: a whole visit number opens its visit, from the list or from the store. */
   const ask = async (text: string) => {
     const code = askedCode(rows, text);
     if (!code || busy || working.current || showSamples) return;
+    const listed = rows.find((r) => r.code === code);
+    if (listed) return openVisit({ id: listed.id, label: code });
     const at = turn();
     setOpening(code);
     try {

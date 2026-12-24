@@ -138,7 +138,8 @@ function Copyable({ label, text }: { label: string; text: string }) {
 
 /** Where to go, who to ask for, and what to do. */
 function SiteFacts({ form }: { form: VisitForm }) {
-  const row = (label: string, icon: string, text: string, copy = false) => (
+  // Each icon stays in an `icon:` pair. The frame loads only the icons that it finds in the text of the files.
+  const row = ({ label, icon }: { label: string; icon: string }, text: string, copy = false) => (
     <div className="flex min-w-0 items-start gap-2.5">
       <Icon name={icon} size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
       <div className="min-w-0">
@@ -149,10 +150,10 @@ function SiteFacts({ form }: { form: VisitForm }) {
   );
   return (
     <div className="grid min-w-0 gap-3 text-sm @[44rem]:grid-cols-2 @[64rem]:grid-cols-4">
-      {row("Site", "MapPin", form.address, true)}
-      <div className="flex min-w-0 flex-col gap-3">{row("Contact", "User", form.contact, true)}{form.phone ? row("Phone", "Phone", form.phone, true) : null}</div>
-      {row("What to do", "ClipboardList", form.job)}
-      {row("Engineer", "Wrench", form.engineerName || form.engineer || "Nobody yet")}
+      {row({ label: "Site", icon: "MapPin" }, form.address, true)}
+      <div className="flex min-w-0 flex-col gap-3">{row({ label: "Contact", icon: "User" }, form.contact, true)}{form.phone ? row({ label: "Phone", icon: "Phone" }, form.phone, true) : null}</div>
+      {row({ label: "What to do", icon: "ClipboardList" }, form.job)}
+      {row({ label: "Engineer", icon: "Wrench" }, form.engineerName || form.engineer || "Nobody yet")}
     </div>
   );
 }
@@ -171,11 +172,17 @@ function StepCard(props: ViewProps & { waits: boolean }) {
     ...(allows(form, "cancel") ? [{ id: "cancel" as const, label: "Cancel the visit" }] : []),
   ];
   const send = (action: Action) => props.onSend(draftOf(props.boxes, action, form));
+  // An open form names itself, so the card never asks for a button that is not on the page.
+  const open = shown === "plan" ? (isLive(form) && !form.engineer ? { title: "Choose the engineer", text: "The visit can start when it has one." }
+    : { title: isLive(form) ? "Change the plan" : "Plan it again", text: "The history keeps the plan of before." })
+    : shown === "miss" ? { title: "The visit did not happen", text: "Say why, so that the coordinator can plan it again." }
+      : shown === "cancel" ? { title: "Cancel the visit", text: "Say why. The visit then leaves the day of the engineer." }
+        : shown === "report" && form.status === "done" ? { title: "Correct the report", text: "The history keeps the words of before." } : null;
   return (
     <Card role="region" aria-label="Next step">
       <CardHeader>
-        <CardTitle>{step ? "Next step" : form.status === "done" ? "Done" : "Cancelled"}</CardTitle>
-        <CardDescription className="break-words">{step || (form.status === "done" ? "Nothing is left to do." : "Nothing is left to do. You can plan it again.")}</CardDescription>
+        <CardTitle>{open ? open.title : step ? "Next step" : form.status === "done" ? "Done" : "Cancelled"}</CardTitle>
+        <CardDescription className="break-words">{open ? open.text : step || (form.status === "done" ? "Nothing is left to do." : "Nothing is left to do. You can plan it again.")}</CardDescription>
       </CardHeader>
       <fieldset disabled={off} className="m-0 min-w-0 border-0 p-0">
         <CardContent className="flex flex-col gap-3">
@@ -365,7 +372,7 @@ function HistoryCard({ form, busy, onOlder, loadingOlder }: ViewProps) {
     <Card role="region" aria-label="History">
       <CardHeader>
         <CardTitle>History</CardTitle>
-        <CardDescription>{!count ? "No line yet." : cut ? ["The newest", shown, "of", count, "lines show."].join(" ") : [plural(shown, "line", "lines"), shown === 1 ? "." : ", the newest first."].join("")}</CardDescription>
+        <CardDescription>{!count ? "No line yet." : cut ? ["The newest", shown.toLocaleString("en-IN"), "of", plural(count, "line", "lines"), "show."].join(" ") : [plural(shown, "line", "lines"), shown === 1 ? "." : ", the newest first."].join("")}</CardDescription>
       </CardHeader>
       {shown ? (
         <CardContent>

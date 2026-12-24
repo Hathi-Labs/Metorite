@@ -208,7 +208,7 @@ export default function tests({ test, expect }: TestKit): void {
   test("the site of an earlier visit fills the editor, and the search finds a visit", () => {
     const rows = [visitRowOf(record()), visitRowOf(record({ id: "v2", code: "V-22222", starts_at: "2026-12-30T05:00:00Z", contact: "Ravi" })), visitRowOf(record({ id: "v3", code: "V-33333", customer: "Apex", address: "Mumbai" }))];
     expect(knownSites(rows, "lot").map((s) => [s.customer, s.contact])).toEqual([["Lotus Packaging", "Ravi"]]);
-    expect([knownSites(rows, "l").length, askedCode(rows, "22222"), askedCode(rows, "v-44444"), askedCode(rows, "apex")]).toEqual([0, "", "V-44444", ""]);
+    expect([knownSites(rows, "l").length, askedCode(rows, "22222"), askedCode(rows, "v-44444"), askedCode(rows, "apex"), askedCode(rows, "lotus")]).toEqual([0, "V-22222", "V-44444", "", ""]);
   });
 
   // Mutation: offer the engineer of a sample. A save would then name a made-up person.

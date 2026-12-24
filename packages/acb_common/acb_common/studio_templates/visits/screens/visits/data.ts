@@ -245,9 +245,11 @@ export function engineerChoices(rows: readonly { engineer: string; engineerName:
 
 /** The boxes of a new visit: the next full hour, for one hour, with no engineer. */
 export function newVisit(now: number, more: Partial<EditForm> = {}): EditForm {
-  const hour = 3_600_000;
+  // The hour of the member: a zone such as India is half an hour off the hour of UTC.
+  const next = new Date(now);
+  next.setHours(next.getHours() + 1, 0, 0, 0);
   return {
-    code: newCode(), customer: "", address: "", contact: "", phone: "", job: "", notes: "", when: boxTime(Math.floor(now / hour) * hour + hour), minutes: 60,
+    code: newCode(), customer: "", address: "", contact: "", phone: "", job: "", notes: "", when: boxTime(next.getTime()), minutes: 60,
     engineer: NOBODY, follows: "", ...more,
   };
 }
@@ -852,10 +854,10 @@ export function searched<T extends VisitRow>(rows: readonly T[], text: string): 
   return q ? rows.filter((r) => [r.code, r.customer, r.engineerName, r.address, r.contact, r.job].join("\n").toLowerCase().includes(q)) : [...rows];
 }
 
-/** The number that a text names when no visit of the list holds the text, or "". */
+/** The number that a text names, or "". A word such as a customer is no number while the search still finds visits with it. */
 export function askedCode(rows: readonly VisitRow[], text: string): string {
   const code = codeOf(text);
-  return /^V-[2-9A-Z]{5}$/.test(code) && !searched(rows, text).length ? code : "";
+  return /^V-[2-9A-Z]{5}$/.test(code) && (rows.some((r) => r.code === code) || !searched(rows, text).length) ? code : "";
 }
 
 /** Today for the notices of a visit, in the day of the member. */

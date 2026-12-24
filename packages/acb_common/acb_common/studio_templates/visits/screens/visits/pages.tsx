@@ -178,7 +178,8 @@ export function WeekPage(props: PageProps & { monday: string; loading: boolean; 
 export function ToPlanPage(props: PageProps) {
   const { rows, today, now, waits } = props;
   const { late, missed, free, follow } = toPlan(rows, now, waits);
-  const section = (title: string, text: string, icon: string, list: VisitRow[], detail: (r: VisitRow) => string) => (list.length ? (
+  // Each icon stays in an `icon:` pair. The frame loads only the icons that it finds in the text of the files.
+  const section = ({ title, icon }: { title: string; icon: string }, text: string, list: VisitRow[], detail: (r: VisitRow) => string) => (list.length ? (
     <Card key={title} role="region" aria-label={title}>
       <CardHeader>
         <CardTitle className="flex items-center gap-2"><Icon name={icon} size={16} className="shrink-0" />{[title, ["(", list.length, ")"].join("")].join(" ")}</CardTitle>
@@ -201,10 +202,10 @@ export function ToPlanPage(props: PageProps) {
   }
   return (
     <>
-      {section("Late", "The time is past. Call the engineer, or give the visit a new time.", "CalendarClock", late, (r) => (r.status === "on site" ? "Ask the engineer for the report." : r.engineer ? ["Call", [r.engineerName || r.engineer, "."].join("")].join(" ") : nextStep(r)))}
-      {section("Missed", "Each one needs a new time.", "TriangleAlert", missed, (r) => r.why || nextStep(r))}
-      {section("No engineer", "Nobody goes there yet.", "User", free, (r) => nextStep(r))}
-      {section("Follow-up work", "The report asks for more work, and no visit is planned for it.", "Wrench", follow, (r) => oneLine(r.followUp))}
+      {section({ title: "Late", icon: "CalendarClock" }, "The time is past. Call the engineer, or give the visit a new time.", late, (r) => (r.status === "on site" ? "Ask the engineer for the report." : r.engineer ? ["Call", [r.engineerName || r.engineer, "."].join("")].join(" ") : nextStep(r)))}
+      {section({ title: "Missed", icon: "TriangleAlert" }, "Each one needs a new time.", missed, (r) => r.why || nextStep(r))}
+      {section({ title: "No engineer", icon: "User" }, "Nobody goes there yet.", free, (r) => nextStep(r))}
+      {section({ title: "Follow-up work", icon: "Wrench" }, "The report asks for more work, and no visit is planned for it.", follow, (r) => oneLine(r.followUp))}
     </>
   );
 }
