@@ -1634,9 +1634,8 @@ line — never reclaim a number by deleting the other entry.
 - **Metorite:** #660. The task holds the full entry (moved 2026-10-28, D118).
 - **Check:** in `apps/services/gateway/gateway/routes/email/automation/runner.py`,
   find "Block W" in `_run_rules_job`. If `_apply_matches` still runs inside
-  that `async with _tenant_session()`, this is open. Also check
-  `_ensure_subscription` in `transport/sync.py`, and the hydrate in
-  `get_message` in `transport/messages.py`.
+  that `async with _tenant_session()`, this is open. Also check the
+  hydrate in `get_message` in `transport/messages.py`.
 - **Added:** 2026-10-18 · email route errors (gateway log, 7 days)
 
 ### H-354 · A refusal looks wrong in two chat places · [AGENT] · finding
