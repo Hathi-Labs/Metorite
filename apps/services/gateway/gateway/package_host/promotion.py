@@ -137,7 +137,16 @@ class ShareRefused(InstallError):
     The codes: ``bad_people``, ``no_people``, ``too_many_people``,
     ``not_a_person``, ``own_address``, ``not_a_member`` and
     ``shared_by_another_owner``. No message names an address.
+
+    SHARE-3a-3a: the check of a share sets ``position``, the bad entry of the
+    list from 1. The text never repeats the entry. A share sets none.
     """
+
+    position: int | None = None
+
+    def detail_for(self, viewer: str) -> dict[str, Any]:
+        out = super().detail_for(viewer)
+        return out if self.position is None else {**out, "position": self.position}
 
 
 def _people(emails: object, sharer: str) -> tuple[str, ...]:

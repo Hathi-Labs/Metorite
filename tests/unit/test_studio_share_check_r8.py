@@ -35,9 +35,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -48,9 +50,12 @@ pytest.importorskip("sqlalchemy")
 import structlog
 from acb_auth import AgentScope, UserContext, UserRole, build_access
 from acb_auth.roles import SandboxScope
+from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
+from acb_common.studio_access import EDITOR
 from fastapi import HTTPException
-from gateway.package_host import share_check, store
+from gateway.package_host import resolve, share_check, store, viewer
+from gateway.routes.crm.access import my_groups
 from gateway.routes.studio import packages
 from sqlalchemy import text
 
@@ -156,9 +161,10 @@ def test_r8_the_owner_checks_shares_and_the_person_opens(world) -> None:  # noqa
         "package_id": world.pid, "act": "share", "app_name": "Site visits", "version": 1,
         "installed_version": 1, "kept": True, "ends_at": None, "paused": False,
         "people": [
-            {"email": ANA_LOW, "name": "Ana Diaz", "has_studio": True, "guest": False},
-            {"email": CAT, "name": "Cat Moss", "has_studio": True, "guest": False},
-            {"email": GUS, "name": "Gus Guest", "has_studio": False, "guest": False},
+            {"email": e, "name": n, "has_studio": s, "guest": False, "roles": [],
+             "can_save": False, "shared": False, "opens": None}
+            for e, n, s in ((ANA_LOW, "Ana Diaz", True), (CAT, "Cat Moss", True),
+                            (GUS, "Gus Guest", False))
         ]}
     assert card["asked"][0] == {"position": 1, "result": "one", "people": [card["people"][0]],
                                 "people_more": 0, "message": None}
@@ -499,7 +505,8 @@ def test_r8_case_12_an_unshare_says_who_keeps_the_app(world) -> None:  # noqa: F
     assert by_name["asked"][0]["result"] == "none"
     by_mail = _ok(_run(world, lambda: _check(world, SUE, act="unshare")))
     assert by_mail["people"] == [
-        {"email": SUE, "name": None, "has_studio": False, "guest": False, "keeps": None}]
+        {"email": SUE, "name": None, "has_studio": False, "guest": False,
+         "roles": [], "can_save": False, "keeps": None, "roles_lost": []}]
     # The words are true: after the unshare, each person has what the card said.
     for person in (ANA, BEN, CAT, SUE):
         assert _run(world, lambda p=person: _unshare(world, p)) == (200, {"removed": True})
@@ -553,6 +560,208 @@ def test_r8_cases_13_and_14_an_unshare_ends_the_role(world) -> None:  # noqa: F8
     assert got[3] == (200, {"people": [ANA_LOW]})
     [roles] = _rows(world, "SELECT role_map FROM package_install WHERE app_id = CAST(:p AS uuid)")
     assert ANA_LOW not in json.dumps(roles)
+
+
+# ── An archived install, and each mix of installs ──────────────────────────
+
+
+def test_r8_an_archived_install_never_hides_what_a_person_keeps(world) -> None:  # noqa: F811
+    """F1. The expiry job archives the private install, and Ana still opens the
+    app through the org install. A share is refused, and an unshare works."""
+
+    async def go() -> Any:
+        _ok(await _call(world, "share_package", {"people": [ANA]}))
+        await _install(world, "org")
+        async with tenant_session(world.a) as db:
+            iid = await store.private_install_id(db, app_id=world.pid, member=OWEN)
+            await db.execute(text("UPDATE package_install SET ends_at = now() - interval '1 day' "
+                                  "WHERE id = CAST(:i AS uuid)"), {"i": iid})
+            await store.expire_due(db, now=datetime.now(UTC))
+        assert await aud._open(world, ANA) == (200, 1)
+        got = _ok(await _check(world, ANA, act="unshare"))
+        assert await _unshare(world, ANA) == (200, {"removed": True})
+        return got, await aud._open(world, ANA)
+
+    got, after = _run(world, go)
+    assert got["people"][0]["keeps"] == {"through": "org", "team": None, "version": 1}
+    assert after == (200, 1)
+    assert _rows(world, "SELECT state FROM package_install WHERE app_id = CAST(:p AS uuid) "
+                        "AND scope_kind = 'private'") == ["archived"]
+    status, got = _both(world, ANA)
+    assert status == 409 and got["code"] == "not_active" and _grants(world) == []
+
+
+def _shuffle(w: Any, rng: random.Random, ids: dict[str, str]) -> tuple[str, bool]:
+    """Random installs of the app, and a share with each of the three. Gives the
+    state of the private install of Owen, and if it has an end date."""
+    own = ("", False)
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE apps SET paused_at = CASE WHEN :b THEN now() END "
+                       "WHERE id = CAST(:p AS uuid)"), {"p": w.pid, "b": rng.random() < 0.1})
+        for scope, iid in ids.items():
+            # An install that is off stands for one that is not there.
+            state = rng.choice(["active", "active", "active", "paused", "archived"])
+            days = rng.choice([None, None, -3, 9])
+            c.execute(text(
+                "UPDATE package_install SET state = :s, version = :v, "
+                "archived_at = CASE WHEN :s = 'archived' THEN now() END, "
+                "ends_at = CASE WHEN CAST(:d AS int) IS NULL THEN NULL "
+                "ELSE now() + make_interval(days => CAST(:d AS int)) END, "
+                "created_at = now() - make_interval(days => :o) WHERE id = CAST(:i AS uuid)"),
+                {"s": state, "v": rng.randint(1, 3), "d": days, "o": rng.randint(1, 9), "i": iid})
+            if scope == OWEN:
+                own = (state, days is not None)
+        c.execute(text("DELETE FROM app_grants WHERE app_id = CAST(:p AS uuid)"), {"p": w.pid})
+        for person in (ANA_LOW, BEN, CAT):
+            c.execute(text(
+                "INSERT INTO app_grants (organization_id, app_id, subject, role, granted_by) "
+                "VALUES (:o, CAST(:p AS uuid), :s, 'use', :b)"),
+                {"o": w.a, "p": w.pid, "s": person, "b": OWEN})
+    return own
+
+
+def test_r8_each_mix_of_installs_agrees_with_the_open_route(world) -> None:  # noqa: F811
+    """The card against what the person really opens, before and after the act."""
+    rng, people = random.Random(6701), (ANA_LOW, BEN, CAT)
+    seen: set[tuple[str, bool]] = set()
+
+    async def opens() -> list[int | None]:
+        return [(await aud._open(world, p))[1] for p in people]
+
+    def versions(got: Any, key: str) -> list[int | None]:
+        return [p[key] and p[key]["version"] for p in got["people"]]
+
+    async def go() -> None:
+        await aud._publish(world)
+        await aud._publish(world)
+        ids = {s: await _install(world, s) for s in ("org", SALES, BEN, CAT)}
+        async with tenant_session(world.a) as db:
+            ids[OWEN] = str(await store.private_install_id(db, app_id=world.pid, member=OWEN))
+        for turn in range(60):
+            state, ends = _shuffle(world, rng, ids)
+            status, got = await _check(world, *people)
+            if state == "active" and not ends:
+                assert versions(_ok((status, got)), "opens") == await opens(), turn
+                assert all(p["shared"] for p in got["people"])
+            else:
+                assert status == 409 and got["code"] == (
+                    "not_kept" if state == "active" else "not_active"), turn
+            card = _ok(await _check(world, *people, act="unshare"))
+            for person in people:
+                assert (await _unshare(world, person))[1] == {"removed": True}
+            assert versions(card, "keeps") == await opens(), (turn, state)
+            seen.update((state, v is not None) for v in versions(card, "keeps"))
+
+    _run(world, go)
+    assert seen == {(s, k) for s in ("active", "paused", "archived") for k in (True, False)}
+
+
+# ── The role that an act gives or takes, and who has the app already ───────
+
+
+def _map(w: Any, scope: str, roles: dict[str, list[str]] | None) -> None:
+    _admin(w, "UPDATE package_install SET role_map = CAST(:m AS jsonb) WHERE app_id = "
+              "CAST(:p AS uuid) AND scope_subject = :s", m=json.dumps(roles or {}), s=scope)
+
+
+@pytest.mark.parametrize("subject", ["org", f"group:else{TAG}", BEN],
+                         ids=["everybody", "a group", "the person"])
+def test_r8_a_share_says_the_role_that_the_person_gets(
+    world, monkeypatch, subject: str,  # noqa: F811
+) -> None:
+    """The map of the private install can name everybody, a group with no install,
+    or the person. The door then lets the person save."""
+    _admin(world, "INSERT INTO org_group (organization_id, slug, display_name) "
+                  "VALUES (:o, :s, 'Else')", o=world.a, s=f"else{TAG}")
+    _admin(world, "INSERT INTO org_group_member (group_id, user_id, organization_id) "
+                  "SELECT g.id, u.id, g.organization_id FROM org_group g, app_user u WHERE "
+                  "g.organization_id = :o AND g.slug = :s AND u.email = :e",
+           o=world.a, s=f"else{TAG}", e=BEN)
+    _map(world, OWEN, {EDITOR: [subject]})
+
+    def one(act: str = "share") -> tuple[Any, Any, Any]:
+        [p] = _ok(_run(world, lambda: _check(world, BEN, act=act)))["people"]
+        return p["roles"], p["can_save"], p.get("roles_lost")
+
+    assert one() == ([], False, None), "the flag is off"
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", world.a)
+    assert one() == ([EDITOR], True, None)
+    # A role that the version does not declare gives nothing, as at the door.
+    _map(world, OWEN, {"ghost": [subject]})
+    assert one() == ([], False, None)
+    _map(world, OWEN, {EDITOR: [subject]})
+    card = _ok(_run(world, lambda: _check(world, BEN)))
+    assert _run(world, lambda: _send(world, card))[0] == 200
+
+    async def at_the_door() -> Any:
+        async with tenant_session(world.a) as db:
+            app = viewer.installed(await resolve.visible_installs(db, viewer=BEN), world.pid)
+        return sorted(viewer.row_viewer(BEN, app, world.a).roles)
+
+    assert _run(world, at_the_door) == [EDITOR]
+
+    async def groups() -> Any:
+        async with tenant_session(world.a) as db:
+            many = await store.read_groups_of(db, [BEN, ANA_LOW, CAT, ZED])
+            return many, {e: g for e in (BEN, ANA_LOW, CAT, ZED) if (g := await my_groups(db, e))}
+
+    # The card reads the groups as the open route does.
+    many, single = _run(world, groups)
+    assert many == single and f"group:else{TAG}" in many[BEN]
+    assert one("unshare") == ([], False, [EDITOR])
+    # Through the team, the person keeps the role of the map of the team.
+    _run(world, lambda: _install(world, SALES))
+    assert one("unshare") == ([], False, [])
+    _map(world, SALES, {EDITOR: [SALES]})
+    assert one("unshare") == ([EDITOR], True, [])
+
+
+def test_r8_a_new_role_between_the_check_and_the_share_is_409(
+    world, monkeypatch,  # noqa: F811
+) -> None:
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", world.a)
+
+    async def give() -> None:
+        status, got = await _call(world, "set_install_roles", {
+            "scope": "private", "role_map": {EDITOR: ["org"]}})
+        assert status == 200, got
+
+    status, got = _between(world, give, ANA)
+    assert status == 409 and got["code"] == "consent_changed"
+    assert _grants(world) == [] and _audits(world) == []
+
+
+def test_r8_a_share_says_who_has_the_app_already(world) -> None:  # noqa: F811
+    async def go() -> list[Any]:
+        first = _ok(await _check(world, ANA, BEN))
+        _ok(await _call(world, "share_package", {"people": [ANA]}))
+        await _install(world, SALES)
+        second = _ok(await _check(world, ANA, BEN))
+        await _install(world, "org")
+        return [first, second, _ok(await _check(world, ANA, BEN)),
+                await _send(world, first)]
+
+    first, second, third, late = _run(world, go)
+
+    def has(got: Any) -> list[tuple[bool, str | None, str | None]]:
+        return [(p["shared"], p["opens"] and p["opens"]["through"],
+                 p["opens"] and p["opens"]["team"]) for p in got["people"]]
+
+    assert has(first) == [(False, None, None)] * 2
+    assert has(second) == [(True, "share", None), (False, "group", "Sales")]
+    assert has(third) == [(True, "org", None), (False, "org", None)]
+    assert late[0] == 409 and late[1]["code"] == "consent_changed"
+
+
+def test_r8_the_hash_is_no_one_time_approval(world) -> None:  # noqa: F811
+    """A known property, and the docstring of ``share_check`` says it."""
+
+    async def go() -> list[int]:
+        card = _ok(await _check(world, ANA))
+        return [(await _send(world, card))[0], (await _unshare(world, ANA))[0],
+                (await _send(world, card))[0]]
+
+    assert _run(world, go) == [200, 200, 200]
 
 
 # ── The check is a read, and nothing names a person ────────────────────────
@@ -626,4 +835,4 @@ def test_r8_no_error_of_the_store_repeats_an_address(world) -> None:  # noqa: F8
                 (OWEN, "Owen Owner", f"a b.{TAG}@s3a1.test", f"group:{TAG}")]
 
     for status, got in _run(world, go):
-        assert status == 422 and TAG not in json.dumps(got)
+        assert status == 422 and TAG not in json.dumps(got) and got["position"] == 1

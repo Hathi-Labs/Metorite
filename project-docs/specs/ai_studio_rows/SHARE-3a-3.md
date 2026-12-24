@@ -20,12 +20,17 @@ Paths: `package_host/share_check.py`, and `check_share`, `share_package` and `un
 - `asked` holds one row for each entry, by `position`: `one`, `many` or `none`. A name shows at most 5 people, and `people_more` counts the rest.
 - **Nobody.** A person who is suspended, invited, removed, unknown or of another company gets one text: "No active member of your organization matches." The status, the shape and the statements are the same too. The answer never repeats the entry.
 - Each person has `email`, `name`, `has_studio` and `guest`. A person with no AI Studio can get a share. `guest` is a person who holds the guest role and no other role.
+- **The role.** `roles` and `can_save` say what the person gets after the act. `resolve.member_roles` reads the role map of the install, and `viewer.py` applies it as the action door does. With `STUDIO_APP_ROLES_ORGS` off they are empty and false.
+- A share also says `shared` and `opens` for each person. `shared` is a share that the owner gave before. `opens` says how the person gets the app now: `org`, `group`, `copy`, `share` or null.
+- A 422 for one entry has its `position` in the list, from 1, and never the text. The share itself sends no `position`.
 - **The hash.** `share_hash` covers the app, the act, both versions, the app name, `kept`, `ends_at`, `paused` and each person. It is null unless each entry names one person.
 - The share takes `version` and `share_hash` as optional keys, both or neither. It builds the same card again under its locks. A difference is 409 `version_changed` or `consent_changed`, and nothing is written. With no key it works as before.
+- ⚠️ **The hash is no one-time approval.** After a share and an unshare the facts are the same again, so the old body works again.
 - **The unshare.** Only a person with a share from the owner matches. An address with no share gets one text, and it never says if the person exists. A person whose account is not active matches by address only, with no name.
-- `keeps` says how the person still gets the app after the unshare: `org`, `group` with the team, `copy`, or null. ⚠️ A paused app gives null for each person, so read `paused` first.
+- `keeps` says how the person still gets the app after the unshare: `org`, `group` with the team, `copy`, or null. `roles_lost` names the roles that the act takes. ⚠️ A paused app gives null for each person, so read `paused` first.
+- **An archived private install.** The check of a share and the share answer 409 `not_active`. An unshare works in each state, and `keeps` still names the org install or the team.
 - ⚠️ The `DELETE` of a share takes no hash, because it only takes a right away. The tool sends the check again after the approval, and compares the hash.
-- An agent, a dispatched run and a sandbox get 404 on the check, the share and the unshare. The check is in `NEVER_ON_THE_EDGE`.
+- An outside agent and a sandbox get 401 at the door of the gateway. A dispatched run gets 404 on the check, the share and the unshare. The check is in `NEVER_ON_THE_EDGE`.
 - ⚠️ A display name is text of another person. The answer does not remove a hidden character from it, so SHARE-3a-3b must refuse one.
 
 **SHARE-3a-3b is open.** It is one chat tool, its dark pack and its card.
@@ -35,7 +40,10 @@ Paths: `package_host/share_check.py`, and `check_share`, `share_package` and `un
 - The card of a share names the app, its version, and each person with the address. It says who has no AI Studio, and that each later version comes too.
 - After a 409 the tool shows a new card. It never tries again alone. For an app that is not kept, it says "Keep the app first".
 - The unshare needs a card too. It says who keeps the app through a team or the company. After the act, the tool reads the audience again.
-- Before the flip, the owner confirms "Metorite sends them no message", and the share to a person with no AI Studio.
+- The card says each role that a person gets now, and if the person can save. It says who has the app already.
+- The hash is no one-time approval. The tool uses one approval for one act, and never sends an old hash again.
+- ⚠️ An owner with `studio:publish` sees `has_studio` and `guest` of a colleague with no share. The owner of Metorite confirms this before the flip.
+- Before the flip, the owner also confirms "Metorite sends them no message", and the share to a person with no AI Studio.
 
 Verify 3a-3a: `uv run pytest tests/unit/test_studio_share_check.py tests/unit/test_studio_share_check_r8.py tests/unit/test_studio_package_share_routes_r8.py tests/unit/test_studio_package_audience_r8.py tests/unit/test_studio_route_gate.py tests/unit/test_mcp_edge_coverage.py -q` on a database.
 

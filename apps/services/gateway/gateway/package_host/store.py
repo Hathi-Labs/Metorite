@@ -1233,13 +1233,17 @@ def _audience_sql() -> str:
         f" FROM package_install WHERE {private}"
         " UNION SELECT package_install.id, lower(g.subject), true"
         f" FROM package_install JOIN app_grants AS g ON g.organization_id = {_BOUND_ORG}"
-        f" AND {SHARE_ROW} WHERE {private}),"
+        f" AND {SHARE_ROW} WHERE {private}"
+        # The people that a card names, with a share or with none (SHARE-3a-3a).
+        " UNION SELECT CAST(NULL AS uuid), named.email, false"
+        " FROM unnest(CAST(:only AS text[])) AS named(email)),"
         " person AS MATERIALIZED (SELECT u.id, lower(u.email) AS email, u.display_name, u.status,"
         " (lower(u.email) IN (SELECT r.email FROM reached AS r WHERE r.shared)) IS TRUE AS shared"
         f" FROM app_user AS u WHERE u.organization_id = {_BOUND_ORG}"
         " AND u.status <> 'removed'"
         " AND (lower(u.email) IN (SELECT r.email FROM reached AS r)) IS TRUE),"
-        " page AS MATERIALIZED (SELECT p.id FROM person AS p WHERE p.shared"
+        " page AS MATERIALIZED (SELECT p.id FROM person AS p"
+        " WHERE (p.shared OR CAST(:only AS text[]) IS NOT NULL)"
         " AND p.status = 'active' AND p.email <> :owner"
         " AND (CAST(:only AS text[]) IS NULL OR p.email = ANY(CAST(:only AS text[])))"
         f" AND p.email COLLATE \"C\" > COALESCE({cursor}, '')"
@@ -1292,8 +1296,11 @@ async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None =
     have lost the share since, but an id with no member in the bound org raises
     :class:`AudienceCursorUnknown`.
 
-    *only* holds folded addresses, and the page then holds these people alone.
-    The unshare card reads it for the people that it names (SHARE-3a-3a)."""
+    *only* holds folded addresses. The page then holds these people alone, and
+    each of them comes back, with a share or with none. ``install_id`` is then
+    empty in one row of the person. An archived install drops its shares here, so
+    without that row a person of the org install would be lost. Only the card of
+    a share sends it (SHARE-3a-3a)."""
     app = _app_id(app_id)
     await db.execute(text(_AUDIENCE_PLAN_SQL))
     rows = (await db.execute(text(_audience_sql()), {
@@ -1318,11 +1325,26 @@ async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None =
             team=None if r.name is None else str(r.name))
             for r in rows if r.part == "install"),
         people=tuple(AudiencePerson(
-            install_id=str(r.id), user_id=str(who.id), email=str(who.email),
+            install_id="" if r.id is None else str(r.id), user_id=str(who.id), email=str(who.email),
             name=None if who.name is None else str(who.name), status=str(who.state),
             shared=bool(r.flag), on_page=bool(who.flag), teams=teams.get(str(who.id), ()))
             for r in rows if r.part == "reach"
             and (who := members.get(str(r.email))) is not None))
+
+
+async def read_groups_of(db: Any, emails: Sequence[str]) -> dict[str, frozenset[str]]:
+    """The ``group:<slug>`` subjects of each active member of *emails* in the
+    bound org, folded as ``crm/access.my_groups`` folds them (SHARE-3a-3a). One
+    plain read. *emails* are folded. A person with no group is not in it."""
+    rows = (await db.execute(text(
+        "SELECT lower(u.email) AS email, gm.subject FROM app_user AS u"
+        f" JOIN ({_group_members_sql()}) AS gm ON gm.user_id = u.id"
+        f" WHERE u.organization_id = {_BOUND_ORG}"
+        " AND lower(u.email) = ANY(CAST(:emails AS text[]))"), {"emails": list(emails)})).all()
+    out: dict[str, set[str]] = {}
+    for r in rows:
+        out.setdefault(str(r.email), set()).add(str(r.subject).lower())
+    return {email: frozenset(found) for email, found in out.items()}
 
 
 async def install_at_scope(

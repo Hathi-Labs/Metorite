@@ -108,6 +108,21 @@ def test_a_bad_list_is_refused_and_no_text_repeats_it(people: Any, code: str) ->
     with pytest.raises(promotion.ShareRefused) as exc:
         share_check.asks(people, OWEN)
     assert exc.value.code == code and "s3a3" not in str(exc.value)
+    # Only a refusal of one entry has a place. A refusal of the whole list has none.
+    whole = not isinstance(people, list) or len(people) != 1
+    assert exc.value.detail_for(OWEN).get("position") == (None if whole else 1)
+
+
+@pytest.mark.parametrize("bad", ["a b@s3a3.test", "group:sales", OWEN, 7, "x" * 321])
+def test_a_refusal_names_the_position_of_the_entry_and_not_its_text(bad: Any) -> None:
+    with pytest.raises(promotion.ShareRefused) as exc:
+        share_check.asks(["Ana", "ben@s3a3.test", bad, "Cat"], OWEN)
+    got = exc.value.detail_for(OWEN)
+    assert got["position"] == 3 and str(bad) not in str(got)
+    # The share itself answers as before, with no new key.
+    with pytest.raises(promotion.ShareRefused) as exc:
+        share_check.addresses(["ben@s3a3.test", bad], OWEN)
+    assert set(exc.value.detail_for(OWEN)) == {"code", "message"}
 
 
 def test_the_caps_stay_inside_one_read_of_the_right() -> None:
@@ -305,9 +320,12 @@ def test_each_statement_names_the_org_and_takes_no_lock_and_no_pattern() -> None
     assert share_check._MEMBERS_SQL.count(bound) == 1
     assert share_check._SHARED_SQL.count(bound) == 2
     assert share_check._GUESTS_SQL.count(bound) == 2
+    assert share_check._INSTALLED_SQL.count(bound) == 1
+    groups = inspect.getsource(host_store.read_groups_of)
+    assert "u.organization_id = {_BOUND_ORG}" in groups and "{_group_members_sql()}" in groups
     assert promotion.MET_ROWS_READ_SQL.count(bound) == 1
     for sql in (share_check._MEMBERS_SQL, share_check._SHARED_SQL, share_check._GUESTS_SQL,
-                promotion.MET_ROWS_READ_SQL):
+                share_check._INSTALLED_SQL, promotion.MET_ROWS_READ_SQL):
         assert not re.search(r"FOR (UPDATE|SHARE|KEY|NO)|LIKE|~|pg_advisory|INSERT|UPDATE", sql)
 
 

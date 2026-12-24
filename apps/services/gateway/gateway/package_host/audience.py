@@ -49,6 +49,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from gateway.package_host.resolve import InstallRow, order_key, widest_per_app
@@ -216,18 +217,24 @@ class _Audience:
         """A draft install shows to its holder only, as in ``INSTALLS_SQL``."""
         return not (person.shared and self.by_id[person.install_id].version is None)
 
-    def _pick(self, found: Sequence[AudiencePerson], *, unshared: bool = False) -> str | None:
+    def _pick(
+        self, found: Sequence[AudiencePerson], *, unshared: bool = False, plus: str | None = None
+    ) -> str | None:
         """The install that wins for one person. With *unshared*, the share of
-        the owner is gone already."""
+        the owner is gone already. *plus* is one more install that reaches the
+        person: the one that a share is about to give."""
         ids = {
             p.install_id
             for p in found
-            if self._runs_for(p)
+            if p.install_id in self.by_id
+            and self._runs_for(p)
             and not (unshared and p.shared and self.yours(self.by_id[p.install_id]))
         }
         ids |= {team for p in found for team in p.teams}
         if self.org is not None:
             ids.add(self.org.id)
+        if plus in self.by_id:
+            ids.add(str(plus))
         return _first(self.by_id[i] for i in ids if i in self.open)
 
     def _reason(self, install: AudienceInstall) -> str | None:
@@ -250,11 +257,11 @@ class _Audience:
             hidden = _first(rivals) != install.id
         return IN_FRONT if hidden else None
 
-    def kept(self, email: str) -> AudienceInstall | None:
-        """The install that an active person still uses with no share of the
-        owner, or None."""
+    def wins(self, email: str, *, unshared: bool = False, plus: str | None = None
+             ) -> AudienceInstall | None:
+        """The install that an active person uses, by :meth:`_pick`, or None."""
         found = self.reach.get(email)
-        picked = self._pick(found, unshared=True) if found else None
+        picked = self._pick(found, unshared=unshared, plus=plus) if found else None
         return None if picked is None else self.by_id[picked]
 
     def yours(self, install: AudienceInstall) -> bool:
@@ -306,26 +313,52 @@ def person_label(raw: str | None) -> str | None:
     return _name(raw)
 
 
-def kept_after_unshare(
-    rows: AudienceRows | None, owner: str, emails: Sequence[str]
-) -> dict[str, dict[str, Any] | None]:
-    """How each person of *emails* still gets the app now, when the owner takes
-    the share back (SHARE-3a-3a). None when nothing is left. *rows* is
-    ``store.read_audience`` with ``only=emails``, so it holds each team of them.
+#: The ``through`` of a person who uses the share of the owner, in a card.
+SHARED = "share"
+
+
+@dataclass(frozen=True)
+class Reached:
+    """How one named person gets the app, before and after an act (SHARE-3a-3a).
+
+    ``now`` and ``after`` are ``{through, team, version}``, or None for a person
+    who does not get it. ``through`` is ``org``, ``group``, :data:`COPY` or
+    :data:`SHARED`. ``now_id`` and ``after_id`` are the installs."""
+
+    now: dict[str, Any] | None = None
+    after: dict[str, Any] | None = None
+    now_id: str | None = None
+    after_id: str | None = None
+
+
+def reached(
+    rows: AudienceRows | None, owner: str, emails: Sequence[str], *, share: str | None = None
+) -> dict[str, Reached]:
+    """How each person of *emails* gets the app, now and after an act. *rows* is
+    ``store.read_audience`` with ``only=emails``, so it holds each of them.
+
+    *share* is the private install that a share gives. Without it, the act takes
+    the share of the owner back. ``_Audience`` picks the install, so the card and
+    the audience have one rule. The answer does not read the right to AI Studio.
 
     A paused app shows to nobody, so each value is then None. The caller says
     that the app is paused."""
     if rows is None:
-        return dict.fromkeys(emails)
+        return dict.fromkeys(emails, Reached())
     who = _Audience(rows, owner.strip().lower(), ())
-    out: dict[str, dict[str, Any] | None] = {}
-    for email in emails:
-        install = who.kept(email)
-        out[email] = None if install is None else {
-            "through": who.through(install),
+
+    def way(install: AudienceInstall | None) -> dict[str, Any] | None:
+        return None if install is None else {
+            "through": who.through(install) or SHARED,
             "team": _install_name(who, install) if install.scope_kind == "group" else None,
             "version": install.version,
         }
+
+    out = {}
+    for email in emails:
+        now = who.wins(email)
+        after = who.wins(email, unshared=share is None, plus=share)
+        out[email] = Reached(way(now), way(after), now and now.id, after and after.id)
     return out
 
 

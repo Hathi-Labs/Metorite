@@ -1230,10 +1230,12 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
         - Fences: `test_studio_package_audience.py`, `test_studio_package_audience_r8.py`, `test_studio_route_gate.py`, `test_mcp_edge_coverage.py` (`NEVER_ON_THE_EDGE`).
     - **WS-STU SHARE-3a-3a, the check of a share** (task 6701, `routes/studio/packages.py::check_share`, `package_host/share_check.py`, `ai_studio_rows/SHARE-3a-3.md`). `POST /studio/packages/{id}/share/check` finds people by name or address, and says what a share or an unshare does. It has no flag.
         - ⚠️ `share_check.card` is the ONE builder of the card. The check calls it with no lock, and the share calls it under its locks, when the body holds `version` and `share_hash`. Never compute a fact of the card in a second place.
-        - ⚠️ The check is a read: no lock, no write, no audit row and no log line about a person. An agent, a dispatched run and a sandbox get 404 on the check, the share and the unshare.
+        - ⚠️ The check is a read: no lock, no write, no audit row and no log line about a person. An outside agent and a sandbox get 401 at the door. A dispatched run gets 404 on the check, the share and the unshare.
         - ⚠️ An entry with no match has one text and the same statements, whatever the reason. Never add a query for a person who does not match. Never repeat the entry in the answer.
         - ⚠️ The match of a name runs in Python (`share_check.words`), so no text of the request is a pattern in the SQL.
-        - `audience.kept_after_unshare` answers what a person keeps after an unshare, by the pick rule of the audience.
+        - `audience.reached` answers how a person gets the app before and after the act, by the pick rule of the audience. It reads `store.read_audience` with `only`, which gives each named person, also when an archived install drops their share.
+        - `roles` and `can_save` come from `resolve.member_roles` and `viewer.py`. Never add a second rule for a role. The flag is `STUDIO_APP_ROLES_ORGS`.
+        - ⚠️ The hash is no one-time approval. After a share and an unshare, the old hash works again.
         - Fences: `test_studio_share_check.py`, `test_studio_share_check_r8.py`, `test_studio_route_gate.py`, `test_mcp_edge_coverage.py` (`NEVER_ON_THE_EDGE`).
     - **WS-STU J3a, the stop of a package** (`studio/packages_store.pause_package` and `resume_package`, `routes/studio/invoke.py::_check`, `resolve.INSTALLS_SQL`, `ai_studio.md` §14 J3a). No route and no new flag. Migration 417 (at build) adds `apps.paused_at` and `apps.paused_by`.
         - ⚠️ One transaction, in this order: the `apps` row `FOR UPDATE`, the stamp, `store.pause_install` or `resume_install` for each install, then one `app_audit` row through `packages_store._audit`. Only the package store writes the two columns.

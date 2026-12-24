@@ -341,8 +341,8 @@ people by name or address and gives a ``share_hash`` over all that it shows. It
 takes no lock and writes nothing. The share takes ``version`` and
 ``share_hash`` back, and builds the same card under its locks. A difference is
 409 ``version_changed`` or ``consent_changed``, and nothing is written. An
-agent, a dispatched run and a sandbox get 404 on the check, the share and the
-unshare.
+outside agent and a sandbox get 401 at the door. A dispatched run gets 404 on
+the check, the share and the unshare.
 
 **The per-person unshare (WS-STU J2b-5, ``ai_studio.md`` §14 J2b-5).**
 ``DELETE /packages/{id}/share/{email}`` takes the share back from one
@@ -3918,7 +3918,8 @@ async def _share_card(db: Any, user: UserContext, pid: str, target: store.Instal
         _approval_gate(pid, target)
     return await share_check.card(
         db, act=act, app_id=pid, live_version=target.live_version, paused=target.paused,
-        install_id=install_id, owner=owner, wanted=wanted, locked=locked)
+        install_id=install_id, owner=owner, wanted=wanted,
+        org=user.organization_id, locked=locked)
 
 
 def _share_refused(user: UserContext, exc: host_store.InstallError) -> HTTPException:
@@ -3943,7 +3944,7 @@ async def share_package(
 
     SHARE-3a-3a: the body can hold the ``version`` and the ``share_hash`` of
     ``POST .../share/check``. The card is then built again under the locks, and
-    a difference is 409 with nothing written. An agent gets 404."""
+    a difference is 409 with nothing written. A dispatched run gets 404."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -4007,12 +4008,14 @@ async def check_share(
     optional ``act``: ``share`` or ``unshare``. The gates and the refusals are
     those of the act. ``asked`` holds one row for each entry: the person, the
     people to choose from, or one text for nobody. It never repeats the entry.
-    ``share_hash`` is a text only when each entry names one person. An unshare
-    also says what each person ``keeps`` through a team or the company.
+    ``share_hash`` is a text only when each entry names one person. A share says
+    who has the app now (``shared``, ``opens``), and an unshare what each person
+    ``keeps``. ``roles`` and ``can_save`` hold after the act. A 422 of one entry
+    names its ``position``. The hash is no one-time approval (``share_check``).
 
     A read: no lock, no write, no audit row, no message and no log line about a
     person. The DELETE of the share takes no hash, because it only takes a
-    right away. An agent, a dispatched run and a sandbox get 404."""
+    right away. A dispatched run gets 404."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
