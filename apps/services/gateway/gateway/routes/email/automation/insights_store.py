@@ -69,6 +69,13 @@ A payment or a credit of another mail never holds (:data:`MONEY_MOVED`).
 ⚠️ Never let a clearer fact take the place of one with a ``ref``. The number is
 the only proof that two equal orders are two (review of 68e06341f6).
 
+**A scan in doubt (MIQ-9k, D-EM-78, ``mail_intelligence.md`` §5.1).** A scan that
+reads another amount or another number than the text of its mail stays outside
+the totals. :func:`doubt_scans` is the one rule, and the job calls it. The mark is
+the confidence :data:`CONF_DOUBT`, so there is no column. Such a row has a key of
+its own, so it never holds the key of a clear order. It joins no row and removes
+no row, and no other fact joins or removes it.
+
 **All the sources of one mail share one transaction (MIQ-9l).** The job calls
 :func:`lock_mailbox` FIRST, and then :func:`write_facts` for each source.
 
@@ -88,12 +95,12 @@ import hashlib
 import re
 import unicodedata
 import uuid
-from collections.abc import Collection
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
-from typing import Any
+from typing import Any, NamedTuple
 
 from acb_common import get_settings
 from gateway.db import TenantUnbound, current_tenant
@@ -105,19 +112,26 @@ from sqlalchemy import text
 __all__ = [
     "ALL_ORGS",
     "CAPS",
+    "CHECK_BELOW",
+    "CONF_DOUBT",
     "DIRECTIONS",
     "DOMAINS",
     "DOMAIN_OF",
+    "DOUBT_BELOW",
     "FACT_FIELDS",
     "SENT_AGAIN_DAYS",
     "Fact",
     "Money",
+    "Order",
     "WriteResult",
     "clean_text",
     "dedupe_key",
+    "doubt_scans",
     "insights_enabled",
     "lock_mailbox",
     "opt_in_sql",
+    "order_of",
+    "stored_orders",
     "write_facts",
 ]
 
@@ -172,6 +186,14 @@ CAPS: MappingProxyType[str, int] = MappingProxyType({
 #: fact. ``query_insights`` says the number in its answer.
 SENT_AGAIN_DAYS = 21
 
+#: The confidence of a scan in doubt (MIQ-9k). The levels of the extractor are
+#: 0.9, 0.6 and 0.3, so no other fact has it. ⚠️ The column is REAL, so a stored
+#: 0.1 is not equal to 0.1. Compare with :data:`DOUBT_BELOW`.
+CONF_DOUBT = 0.1
+DOUBT_BELOW = 0.2
+#: A fact under this bar says "check this" (§13.5 item 7).
+CHECK_BELOW = 0.5
+
 #: The two values of ``direction``.
 DIRECTIONS = frozenset({"payable", "receivable"})
 # ⚠️ Both patterns go through ``fullmatch``, never ``match``. A Python ``$``
@@ -207,6 +229,8 @@ class Fact:
     amount: Decimal | None = None
     currency: str | None = None
     due_on: date | None = None
+    #: Only :func:`doubt_scans` sets it. The row then gets :data:`CONF_DOUBT`.
+    doubt: bool = False
 
 
 #: The type, the amount and the currency of a fact with an amount. Two facts of
@@ -329,7 +353,7 @@ def _clean(fact: Fact) -> dict[str, Any] | None:
     row: dict[str, Any] = {
         "domain": domain, "fact_type": fact.fact_type, "title": title,
         "quote": quote,
-        "confidence": round(float(conf), _CONFIDENCE_PLACES),
+        "confidence": CONF_DOUBT if fact.doubt else round(float(conf), _CONFIDENCE_PLACES),
         "direction": None, "counterpart": None, "ref": None,
         "amount": None, "currency": None, "due_on": None,
     }
@@ -375,6 +399,103 @@ def dedupe_key(row: dict[str, Any], *, message_id: str,
     return "|".join((
         row["fact_type"], row["ref"] or "", amount, row["currency"] or "", who,
     )).lower()
+
+
+# ── A scan in doubt (MIQ-9k, D-EM-78) ───────────────────────────────────────
+
+
+class Order(NamedTuple):
+    """One fact with an amount, as :func:`doubt_scans` compares it. ``source`` is
+    the id of the file, or None for the body. ``scan``: OCR read it."""
+
+    source: str | None
+    scan: bool
+    fact_type: str
+    ref: str | None
+    amount: Decimal
+    currency: str | None
+
+
+def order_of(source: str | None, fact: Fact, *, scan: bool = False) -> Order | None:
+    """*fact* with the values that the table gets, or None: no row, or no amount."""
+    row = _clean(fact)
+    if row is None or row["amount"] is None:
+        return None
+    return Order(source, scan, row["fact_type"], row["ref"], row["amount"], row["currency"])
+
+
+#: Two shorter numbers, such as 7 and 8, are no sign of a wrong read.
+_MIN_NUMBER = 4
+
+
+def _one_apart(a: str, b: str) -> bool:
+    """The two texts have one length, and exactly one place differs."""
+    return len(a) == len(b) and sum(x != y for x, y in zip(a, b, strict=True)) == 1
+
+
+def _number(order: Order) -> str:
+    """The number as :func:`dedupe_key` compares it. '' is no number."""
+    return (order.ref or "").lower()
+
+
+def _comparable(a: Order, b: Order) -> bool:
+    return (a.fact_type, a.currency) == (b.fact_type, b.currency)
+
+
+def _agree(a: Order, b: Order) -> bool:
+    """One order: the amounts are equal, and the numbers are not two."""
+    x, y = _number(a), _number(b)
+    return _comparable(a, b) and a.amount == b.amount and (not x or not y or x == y)
+
+
+def _misread(scan: Order, partner: Order) -> bool:
+    """*scan* looks like a wrong read of *partner*: only one of the two values
+    differs. When the amount AND the number differ, they are two orders."""
+    x, y = _number(scan), _number(partner)
+    if not _comparable(scan, partner):
+        return False
+    if scan.amount == partner.amount:
+        return len(x) >= _MIN_NUMBER and _one_apart(x, y)
+    if x and y and x != y:
+        return False
+    if (_one_apart(f"{scan.amount:.2f}", f"{partner.amount:.2f}")
+            and (scan.amount < 0) == (partner.amount < 0)):
+        return True
+    # One number with two amounts: a lost digit, or a point that moved. ⚠️ Not for
+    # money that moved, because one invoice can have two payments.
+    return bool(x) and x == y and scan.fact_type not in MONEY_MOVED
+
+
+def doubt_scans(
+    texts: Iterable[Order], scans: list[tuple[str | None, list[Fact]]],
+) -> list[tuple[str | None, list[Fact]]]:
+    """*scans* with ``doubt`` set on each fact that looks like a wrong read of the
+    text of its OWN mail (the table of ``mail_intelligence.md`` §5.1).
+
+    *texts* are the facts of the body and of the files with real words that have
+    a row, or that joined one. A stored fact of a scan can be in it too
+    (``Order.scan``). It is no partner. It only shows that a text fact has its
+    document already.
+
+    A scan that equals a fact of the text is not in doubt. A text fact that
+    another source of the mail repeats is no partner: that order has its document,
+    so the scan is another one."""
+    texts = list(texts)
+    read = [(source, fact, order_of(source, fact, scan=True))
+            for source, facts in scans for fact in facts]
+    known = [*texts, *(o for _s, _f, o in read if o is not None)]
+    words = [t for t in texts if not t.scan]
+    partners = [t for t in words
+                if not any(o.source != t.source and _agree(o, t) for o in known)]
+
+    def doubt(order: Order | None) -> bool:
+        return (order is not None and not any(_agree(order, t) for t in words)
+                and any(_misread(order, p) for p in partners))
+
+    marked: dict[str | None, list[Fact]] = {source: [] for source, _facts in scans}
+    for source, fact, order in read:
+        marked[source].append(replace(fact, doubt=doubt(order)))
+    return list(marked.items())
 
 
 def _group_suffix(internet_message_id: str | None, received_at: datetime | None,
@@ -428,6 +549,11 @@ _OLDER = (
     "(split_part({t}.extractor_version, '-', 1) = :family "
     "AND CASE WHEN {t}.extractor_version ~ '^[a-z]+-[0-9]{{1,6}}$' "
     "THEN split_part({t}.extractor_version, '-', 2)::int < :num ELSE false END)")
+
+
+#: True for a row that is not a scan in doubt (MIQ-9k). No lookup and no delete of
+#: another fact may touch such a row.
+_CLEAR = f"{{t}}.confidence >= {DOUBT_BELOW}"
 
 
 def _same_sender(a: str, b: str) -> str:
@@ -485,6 +611,7 @@ _GROUP_SQL = text(
     "WHEN d.gap <= :window THEN 3 "
     "WHEN d.gap IS NULL THEN 4 END AS rank) k "
     "WHERE g.account_id = CAST(:aid AS uuid) AND g.fact_type = :fact_type "
+    f"AND {_CLEAR.format(t='g')} "
     "AND g.amount = CAST(:amount AS numeric) "
     "AND g.currency IS NOT DISTINCT FROM CAST(:currency AS char(3)) "
     "AND k.rank IS NOT NULL "
@@ -500,6 +627,7 @@ _DROP_UNNUMBERED_SQL = text(
     "WHERE g.account_id = CAST(:aid AS uuid) AND g.dedupe_key = :key "
     "AND gm.id = g.message_id AND pm.id = p.message_id "
     "AND p.account_id = g.account_id AND p.ref IS NULL AND p.state = 'open' "
+    f"AND {_CLEAR.format(t='p')} AND {_CLEAR.format(t='g')} "
     "AND p.fact_type = g.fact_type AND p.amount = g.amount "
     "AND p.currency IS NOT DISTINCT FROM g.currency "
     f"AND {_number_takes('p.message_id', 'p.attachment_id', 'p.counterpart_email', 'pm.thread_id')}")
@@ -532,6 +660,22 @@ _HELD_SQL = text(
     "WHERE g.account_id = CAST(:aid AS uuid) "
     f"AND g.dedupe_key = ANY(CAST(:keys AS text[])) AND {_HOLDS}")
 
+# The numbers of this write that have a clear row from ANOTHER mail (MIQ-9k). That
+# mail proves the read of the scan, so the scan is not in doubt.
+_PROVEN_SQL = text(
+    "SELECT g.dedupe_key FROM email_insights g "
+    "WHERE g.account_id = CAST(:aid AS uuid) "
+    "AND g.message_id <> CAST(:mid AS uuid) "
+    "AND g.dedupe_key = ANY(CAST(:keys AS text[]))")
+
+# The clear facts of one mail with an amount, for :func:`doubt_scans`.
+_ORDERS_SQL = text(
+    "SELECT g.attachment_id, g.fact_type, g.ref, g.amount, g.currency "
+    "FROM email_insights g "
+    "WHERE g.account_id = CAST(:aid AS uuid) "
+    "AND g.message_id = CAST(:mid AS uuid) "
+    f"AND g.amount IS NOT NULL AND {_CLEAR.format(t='g')}")
+
 # The number of THIS write takes the equal facts with none of the other sources
 # of its mail (MIQ-9j). Its own row is in another mail. A row that the member
 # marked stays. The ``dedupe_key`` of the number is not read here, so
@@ -541,7 +685,7 @@ _DROP_IN_MAIL_SQL = text(
     "WHERE p.account_id = CAST(:aid AS uuid) "
     "AND p.message_id = CAST(:mid AS uuid) "
     "AND p.attachment_id IS DISTINCT FROM CAST(:att AS uuid) "
-    "AND p.ref IS NULL AND p.state = 'open' "
+    f"AND p.ref IS NULL AND p.state = 'open' AND {_CLEAR.format(t='p')} "
     "AND p.fact_type = :fact_type AND p.amount = CAST(:amount AS numeric) "
     "AND p.currency IS NOT DISTINCT FROM CAST(:currency AS char(3))")
 
@@ -653,6 +797,39 @@ async def _joined_key(
         msg.internet_message_id, msg.received_at, joins["mid"])
 
 
+async def stored_orders(db: Any, account_id: str, message_id: str) -> list[Order]:
+    """The stored facts of one mail with an amount, in each ``state``, with no
+    scan in doubt. The job reads them for a LATE scan, because it does not read the
+    body again. ``scan`` is False in each one, and the caller knows the scans."""
+    rows = (await db.execute(_ORDERS_SQL, {
+        "aid": _uuid_or_none(account_id), "mid": _uuid_or_none(message_id)})).fetchall()
+    return [Order(str(r.attachment_id) if r.attachment_id else None, False,
+                  r.fact_type, r.ref, r.amount, r.currency) for r in rows]
+
+
+async def _doubt_keys(
+    db: Any, doubtful: list[dict[str, Any]], joins: dict[str, Any], msg: Any,
+) -> list[dict[str, Any]]:
+    """The rows of *doubtful* that stay in doubt, each with a key of its own.
+
+    A scan whose number and amount have a row from another mail is not in doubt.
+    It is a normal repeat, and that row stays as it is.
+
+    ⚠️ The key ends with ``|doubt``, so it is never the key of a clear order. With no
+    number it also names the mail (:func:`_group_suffix`), so the scan of each month
+    has its own row."""
+    keys = [row["dedupe_key"] for row in doubtful if row["ref"] is not None]
+    proven = {r.dedupe_key for r in (await db.execute(
+        _PROVEN_SQL, {**joins, "keys": keys})).fetchall()} if keys else set()
+    out = [row for row in doubtful if row["dedupe_key"] not in proven]
+    for row in out:
+        row["dedupe_key"] += "|doubt"
+        if row["ref"] is None:
+            row["dedupe_key"] += "|" + _group_suffix(
+                msg.internet_message_id, msg.received_at, joins["mid"])
+    return out
+
+
 async def write_facts(
     db: Any,
     account_id: str,
@@ -707,14 +884,11 @@ async def write_facts(
     #    underflow), and ``version`` matched above with ``fullmatch``. So no
     #    value can raise after the DELETE below has run in the caller's
     #    session (H-249). Fence: ``TestTheValuesFitTheirColumns``.
-    rows: list[dict[str, Any]] = []
-    dropped = 0
-    for fact in facts:
-        row = _clean(fact)
-        if row is None:
-            dropped += 1
-        else:
-            rows.append(row)
+    cleaned = [(fact, _clean(fact)) for fact in facts]
+    rows = [row for _fact, row in cleaned if row is not None]
+    doubtful = [row for fact, row in cleaned
+                if row is not None and fact.doubt and row["amount"] is not None]
+    dropped = len(facts) - len(rows)
 
     # 1. The checks. RLS binds the organization; these bind the mailbox.
     msg = (await db.execute(_MESSAGE_SQL, {"mid": mid, "aid": aid})).fetchone()
@@ -748,13 +922,16 @@ async def write_facts(
             })).fetchone() is not None
         return hits
 
-    # Ordered again, or sent again (MIQ-9e). The facts with a number go first,
-    # because each of them can take a stored fact with none.
-    numbered = [r for r in rows if r["ref"] is not None]
-    plain = [r for r in rows if r["ref"] is None]
     if any(r["amount"] is not None for r in rows):
         # The job holds it already (MIQ-9l). This serves each other caller.
         await lock_mailbox(db, aid)
+    # Ordered again, or sent again (MIQ-9e). The facts with a number go first,
+    # because each of them can take a stored fact with none. A scan in doubt joins
+    # nothing and takes nothing, so it is in neither list (MIQ-9k).
+    doubtful = await _doubt_keys(db, doubtful, joins, msg)
+    clear = [r for r in rows if not any(r is d for d in doubtful)]
+    numbered = [r for r in clear if r["ref"] is not None]
+    plain = [r for r in clear if r["ref"] is None]
     written = await upsert(numbered)
     deleted, held = await _take_unnumbered(db, numbered, joins)
     # ⚠️ The lookup runs BEFORE the DELETE. A new version then finds its own
@@ -766,11 +943,11 @@ async def write_facts(
 
     # 2. The older facts of this message and source.
     deleted += (await db.execute(_DELETE_OLDER_SQL, {
-        **joins, "keys": [r["dedupe_key"] for r in (*numbered, *plain)],
+        **joins, "keys": [r["dedupe_key"] for r in (*numbered, *plain, *doubtful)],
     })).rowcount or 0
 
-    # 3. The facts with no number.
-    written += await upsert(plain)
+    # 3. The facts with no number, and the scans in doubt (MIQ-9k).
+    written += await upsert([*plain, *doubtful])
     kept = len(rows) - written
 
     # 4. The job read this message.

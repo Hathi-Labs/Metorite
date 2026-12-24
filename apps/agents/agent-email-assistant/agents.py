@@ -3433,6 +3433,9 @@ _INSIGHTS_UNAVAILABLE = (
 )
 #: A fact with a confidence under this bar gets "check this" (§13.5 item 7).
 _INSIGHT_CHECK_BELOW = 0.5
+#: A fact under this bar is a scan in doubt, and no total holds it (MIQ-9k). The
+#: number is ``insights_store.DOUBT_BELOW``, and the route test compares the two.
+_INSIGHT_DOUBT_BELOW = 0.2
 
 
 def _insight_line(n: int, row: dict[str, Any]) -> str:
@@ -3462,7 +3465,10 @@ def _insight_line(n: int, row: dict[str, Any]) -> str:
         parts.append(clean(row.get("direction")))
     parts.append(f"state {clean(row.get('state'))}")
     try:
-        if float(row.get("confidence") or 0) < _INSIGHT_CHECK_BELOW:
+        sure = float(row.get("confidence"))
+        if sure < _INSIGHT_DOUBT_BELOW:
+            parts.append("not in the totals, check this")
+        elif sure < _INSIGHT_CHECK_BELOW:
             parts.append("check this")
     except (TypeError, ValueError):
         parts.append("check this")
@@ -3570,6 +3576,29 @@ def _insight_period(data: dict[str, Any], window: str, typed: bool) -> list[str]
     return lines
 
 
+def _insight_doubtful(data: dict[str, Any]) -> list[str]:
+    """The scans that no total holds (MIQ-9k), or no line.
+
+    The route names at most five, with the count of all. Each value here comes from
+    code: the amount, the currency and the id of the mail. A number of an order is
+    text of a sender, so it stays in the frame of the rows."""
+    found = data.get("doubtful")
+    if not isinstance(found, dict) or not found.get("count"):
+        return []
+    count = found["count"]
+    rows = [r for r in found.get("rows") or [] if isinstance(r, dict)]
+    named = ", ".join(
+        f"{_one_line(r.get('currency'))} {_one_line(r.get('amount'))} "
+        f"(email_id {_one_line(r.get('message_id'))})" for r in rows)
+    more = f", and {count - len(rows)} more" if count > len(rows) else ""
+    one = count == 1
+    return [
+        f"Not in the totals: {count} {'fact' if one else 'facts'} from "
+        f"{'a scan' if one else 'scans'}: {named}{more}. "
+        f"{'The scan reads' if one else 'Each scan reads'} another amount or number than "
+        f"its mail. Open the {'mail' if one else 'mails'} to check. Say so."]
+
+
 def _frame_insights(
     data: dict[str, Any], frame: UntrustedFrame, window: str, *, pooled: bool = False,
     offset: int = 0, typed: bool = False,
@@ -3609,17 +3638,22 @@ def _frame_insights(
         + (f" (facts {offset + 1}-{shown_to})." if offset else "."))
     lines += period
     totals = [t for t in (data.get("totals") or []) if isinstance(t, dict)]
+    doubtful = _insight_doubtful(data)
     if totals:
         lines.append(
             "Totals from the database, without dismissed facts. Use these sums "
             "as they are. Never add two of them, and never add two currencies:")
         for t in totals:
             way = f" {_one_line(t.get('direction'))}" if t.get("direction") else ""
+            check = f", {t['check']} to check" if t.get("check") else ""
             lines.append(
                 f"• {_one_line(t.get('currency'))}{way}: "
-                f"{_one_line(t.get('amount'))} ({t.get('count')} facts)")
+                f"{_one_line(t.get('amount'))} ({t.get('count')} facts{check})")
+    elif doubtful:
+        lines.append("No total: only a scan gives an amount with a currency here.")
     else:
         lines.append("No total: no fact here has both an amount and a currency.")
+    lines += doubtful
     lines += [
         frame.note(_INSIGHTS_DATA_NOTE),
         frame.wrap("INSIGHTS", "\n".join(
