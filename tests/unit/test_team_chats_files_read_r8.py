@@ -51,6 +51,8 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     app_engine,
     promoted,
 )
+from tests.unit.test_team_chats_pack_r8 import _ask, _used, gateway  # noqa: F401 - a fixture
+from tests.unit.test_team_chats_pack_r8 import _chat as _own
 from tests.unit.test_team_chats_routes_r8 import (  # noqa: F401 - the fixtures too
     _admin,
     _as,
@@ -609,3 +611,44 @@ async def test_a_search_for_files_ends_in_its_time(wa, app_engine) -> None:  # n
         plan = (got if isinstance(got, list) else json.loads(got))[0]
         print(f"EXPLAIN {kind}: {plan['Execution Time']:.1f} ms")
         assert plan["Execution Time"] < chat_messages.SEARCH_TIMEOUT_MS / 2, plan
+
+
+# ── Mira opens a file (FILES-3b, task 6784) ─────────────────────────────────
+
+def _link_of(w: Any, chat: str) -> str:
+    mid = _admin(w.p, w.a, "SELECT id FROM team_channel_messages WHERE organization_id = "
+                           "CAST(:o AS uuid) AND source_key = 'M1'")[0]
+    return f"/team-chats/{chat}?message={mid}"
+
+
+@_DB_GATE
+async def test_mira_opens_a_file_for_a_reader_only(wa, gateway) -> None:  # noqa: F811
+    chat = await intake._link(wa)
+    await _share(wa, "M1", b"the price is 4200", media_name="offer.txt")
+    link, sid = _link_of(wa, chat), _own(wa, "asha")
+    text = await _ask(wa, "asha", "open_team_chat_file", sid, message=link)
+    assert "  | the price is 4200" in text and link in text
+    assert _used(wa, sid), "the chat holds the mark"
+    assert gateway.paths[-1].endswith("/content")
+    # An admin who is not named, and a member of another org, get the answer
+    # of a person who asks for a group that is not there.
+    absent = link.replace(chat, MISSING)
+    for who, org in (("admin", None), ("owner", None), ("ben", None), ("bob", wa.b)):
+        gateway.paths.clear()
+        made = await _ask(wa, who, "open_team_chat_file", org=org, message=link)
+        assert made == await _ask(wa, who, "open_team_chat_file", org=org, message=absent), who
+        assert "4200" not in made and not any(p.endswith("/content") for p in gateway.paths)
+    held = _admin(wa.p, wa.a, "SELECT count(*) FROM chat_message WHERE content LIKE '%4200%' "
+                              "AND organization_id = CAST(:o AS uuid)")[0]
+    assert held == 0, "the tool writes no copy"
+
+
+@_DB_GATE
+@pytest.mark.parametrize("cause", intake.CAUSES)
+async def test_mira_opens_no_file_that_went(wa, gateway, cause) -> None:  # noqa: F811
+    chat = await intake._link(wa)
+    await _share(wa, "M1", b"the price is 4200", media_name="offer.txt")
+    link = _link_of(wa, chat)
+    await cause(wa)
+    text = await _ask(wa, "asha", "open_team_chat_file", message=link)
+    assert text.startswith("Not read (") and "4200" not in text, text
