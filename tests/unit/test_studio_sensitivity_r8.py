@@ -231,10 +231,29 @@ def test_r8_the_sync_names_each_new_reveal_and_each_lower_level(w) -> None:
     assert first.revealed == (("pay", "hr", "a"),) and first.lowered == ()
     assert _sync(w, _pay("restricted", access=shown("a"))).revealed == ()
     more = _sync(w, _pay("personal", access=shown("a", "b")))
-    assert more.revealed == (("pay", "hr", "b"),)
+    assert more.revealed == ()  # `b` is a normal field
     assert more.lowered == (("pay", "a", "restricted", "personal"),)
     raised = _sync(w, _pay("restricted", access=shown("a", "b")))
     assert raised.revealed == raised.lowered == () and raised.levels_set == (("pay", "a", "restricted"),)
+
+
+def test_r8_the_sync_names_each_right_that_no_new_reveal_gives(w) -> None:
+    """Fix round, P1: the rights before and after. Mutation: compare the ``reveal`` pairs alone -> red."""
+    def grant(*reveal: str, hide: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+        return [{**HR[0], "reveal": list(reveal), "hide": list(hide)}]
+    # A ``reveal`` that ``hide`` takes back gives nothing, and one of a normal field is not sensitive.
+    assert _sync(w, _pay("personal", access=grant("a", "b", hide=("a",)))).revealed == ()
+    assert _sync(w, _pay("personal", access=grant("a", "b"))).revealed == (("pay", "hr", "a"),)
+    assert _sync(w, _pay("personal", access=HR)).revealed == ()
+    # The object opens, and the manifest names no level: the stored one counts.
+    opened = _sync(w, _pay(rules=SUM))
+    assert opened.revealed == (("pay", "*", "a"), ("pay", "*", "total")) and opened.access_set == ("pay",)
+    # Each member read it before, so the role gets nothing new.
+    assert _sync(w, _pay("personal", rules=SUM, access=grant("a"))).revealed == ()
+
+
+def test_r8_a_first_publish_of_an_open_object_names_each_member(w) -> None:
+    assert _sync(w, _pay("personal")).revealed == (("pay", "*", "a"),)
 
 
 def test_r8_a_derived_level_is_stored_and_stays_after_its_rule_goes(w) -> None:

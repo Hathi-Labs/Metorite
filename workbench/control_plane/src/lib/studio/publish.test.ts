@@ -24,9 +24,9 @@ describe("publishDraft", () => {
   });
 
   it("names what the publish opened, and nothing else has the key (SHARE-2c-2)", async () => {
-    const sync = { revealed: [["pay", "hr", "iban"], ["bad"]], lowered: [["pay", "iban", "restricted", "personal"]] };
+    const sync = { revealed: [["pay", "hr", "iban"], ["pay", "*", "phone"], ["bad"]], lowered: [["pay", "iban", "restricted", "personal"]] };
     const r = await publishDraft("p", "", HASH, null, reply(201, { version: { version: 2 }, sync }));
-    expect(r).toMatchObject({ opened: ["The role «hr» reads the field «iban» in «pay» now.", "The field «iban» in «pay» went from restricted to personal."] });
+    expect(r).toMatchObject({ opened: ["The role «hr» reads the field «iban» in «pay» now.", "Every member who reaches the app reads the field «phone» in «pay» now.", "The field «iban» in «pay» went from restricted to personal."] });
     expect(await publishDraft("p", "", HASH, null, reply(201, { version: { version: 2 }, sync: {} }))).not.toHaveProperty("opened");
   });
 
@@ -82,7 +82,9 @@ describe("publishDraft", () => {
 
 describe("getVersionManifest and syncProblems", () => {
   it("reads the manifest of the version", async () => {
-    expect(await getVersionManifest("p", 2, reply(200, { version: { manifest: { id: "a" } } }))).toEqual({ id: "a" });
+    expect(await getVersionManifest("p", 2, reply(200, { version: { manifest: { id: "a" } } }))).toEqual({ manifest: { id: "a" } });
+    const levels = { pay: { iban: "restricted" } };
+    expect(await getVersionManifest("p", 2, reply(200, { version: { manifest: { id: "a" } }, levels }))).toEqual({ manifest: { id: "a" }, levels });
   });
   it("fails with words", async () => {
     await expect(getVersionManifest("p", 2, reply(500, {}))).rejects.toThrow(/live version did not load/);

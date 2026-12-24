@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 from acb_common import studio_access as sa
-from acb_common.studio_consent import consent
+from acb_common.studio_consent import consent, widens
 from acb_common.studio_fields import (
     FieldError,
     check_can_be_hot,
@@ -25,7 +25,14 @@ from acb_common.studio_fields import (
 )
 from acb_common.studio_manifest import validate_manifest
 from acb_common.studio_rules import parse_rules
-from acb_common.studio_sensitivity import LevelObject, field_reads, level_problems, package_levels
+from acb_common.studio_sensitivity import (
+    LevelObject,
+    field_reads,
+    level_problems,
+    package_levels,
+    raw_readers,
+    with_levels,
+)
 from gateway.studio import objects_store as store
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -411,8 +418,7 @@ def _opens(level: str, *reveal: str, role: str = "hr") -> dict[str, Any]:
 
 def test_each_card_names_a_new_reveal_and_a_lower_level() -> None:
     """The consent of an install, the publish card of the chat and the plan card. Mutations: drop
-    ``raw_reveals`` or ``raw_lowered`` from ``widens`` -> red."""
-    from acb_common.studio_consent import widens
+    the rights or the levels of ``raw_opened`` from ``widens`` -> red."""
     from acb_skills import studio_publish_card as card
     from acb_skills.studio_tools import outline_text
 
@@ -432,8 +438,74 @@ def test_each_card_names_a_new_reveal_and_a_lower_level() -> None:
     said = {r["text"]: r["reach"] for r in access["rows"]}
     assert said["The role hr can now read the sensitive field Bank account of Pay slip"] is True
     assert said["The field Bank account of Pay slip is less protected: it goes from restricted to personal"] is True
-    assert "Sensitive fields that a role reads (1): «hr» reads «pay.iban»" in outline_text(new, fence=True)
-    assert "Sensitive fields" not in outline_text(old)
+    assert "Who reads a sensitive field (1): «hr» reads «pay.iban»" in outline_text(new, fence=True)
+    assert "sensitive field" not in outline_text(old)
+
+
+def _doc(access: Any, level: str | None = "personal", rules: Any = ()) -> dict[str, Any]:
+    fields = [{"key": "iban", "label": "Bank account", "type": "text", **({"sensitivity": level} if level else {})},
+              {"key": "a", "type": "number"}, {"key": "total", "type": "number"}, {"key": "note", "type": "text"}]
+    return {**HEAD, "roles": ["hr", "boss"], "objects": [{"name": "pay", "label": "Pay slip", "fields": fields,
+            "rules": list(rules), **({} if access is None else {"access": access})}]}
+
+
+def _hr(*reveal: str, hide: tuple[str, ...] = (), role: str = "hr") -> dict[str, Any]:
+    return {"role": role, "read": "all", "reveal": list(reveal), "hide": list(hide)}
+
+
+def test_a_field_opens_with_no_new_reveal_too() -> None:
+    """Fix round, P1. The rights before and after, and not the pairs in the text. Mutations: leave ``EVERY``
+    out of ``readers``, or read no ``hide`` -> red."""
+    def shows(old: Any, new: Any, levels: Any = None) -> list[str]:
+        return [x for x in widens(old, new, levels) if x.startswith("Shows")]
+    every = "Shows the field `pay.iban` to every member who reaches the app."
+    role = "Shows the field `pay.iban` to the role `hr`."
+    closed, opens = _doc([_hr()]), _doc(None)
+    assert shows(closed, opens) == [every] and shows(None, opens) == [every]  # (a), and a first publish
+    assert shows(_doc([_hr("iban")]), opens) == [every]
+    assert shows(_doc([_hr("iban", hide=("iban",))]), _doc([_hr("iban")])) == [role]  # (b)
+    assert shows(closed, _doc([_hr("iban", hide=("iban",))])) == []
+    # Who had the right as a member of an open app gets nothing new.
+    assert shows(opens, _doc([_hr("iban")])) == shows(opens, opens) == []
+    # A `reveal` of a normal field is no right to a sensitive one.
+    assert shows(closed, _doc([_hr("note")])) == [] and raw_readers(_doc([_hr("note")])) == []
+    # The manifest leaves the level out, and the stored one says it.
+    stored = {"pay": {"iban": "personal"}}
+    assert shows(_doc([_hr()], None), _doc(None, None)) == []
+    assert shows(_doc([_hr()], None), _doc(None, None), stored) == [every]
+    # A field that a formula fills takes the level of its inputs.
+    add = [{"name": "t", "kind": "formula", "target": "total", "rounding": "half_up", "scale": 0,
+            "expr": {"fn": "add", "args": [{"ref": "a"}, {"ref": "a"}]}}]
+    a_level = {"pay": {"a": "personal"}}
+    assert shows(_doc([_hr()], None, add), _doc([_hr("total")], None, add), a_level) == [
+        "Shows the field `pay.total` to the role `hr`."]
+    for odd in (None, 3, {"objects": 3}, {"objects": [3, {"name": "pay", "fields": 3, "access": 3, "rules": 3}]},
+                {"objects": [{"name": "pay", "access": [3, {"role": "hr"}], "fields": [{"key": 3}]}]}):
+        assert raw_readers(odd) == [] and type(with_levels(odd, stored)) is type(odd)
+
+
+def test_a_level_that_a_version_left_out_goes_down_on_the_card() -> None:
+    """v1 ``restricted``, v2 nothing, v3 ``personal``. Mutation: give ``widens`` no levels -> red."""
+    from acb_skills import studio_publish_card as card
+    old, new = _doc([_hr()], None), _doc([_hr()])
+    adds = "Adds the sensitive field `pay.iban`."
+    assert adds in widens(old, new)
+    lines = widens(old, new, {"pay": {"iban": "restricted"}})
+    assert "Lowers the level of the field `pay.iban` from restricted to personal." in lines and adds not in lines
+    data = card.publish_card_data(old, new, {}, {}, version=3, replaces=2, levels={"pay": {"iban": "restricted"}})
+    rows = [r["text"] for g in data["groups"] for r in g["rows"]]
+    assert "The field Bank account of Pay slip is less protected: it goes from restricted to personal" in rows
+    every = card.publish_card_data(None, _doc(None), {}, {}, version=1, replaces=None)
+    assert "Every member who reaches the app can read the sensitive field Bank account of Pay slip" in [
+        r["text"] for g in every["groups"] for r in g["rows"]]
+
+
+def test_the_plan_names_every_member_and_a_stored_level() -> None:
+    from acb_skills.studio_tools import outline_text
+    assert "Who reads a sensitive field (1): every member reads pay.iban" in outline_text(_doc(None))
+    left_out = _doc([_hr("iban", "note")], None)
+    assert "sensitive field" not in outline_text(left_out)
+    assert "(1): hr reads pay.iban" in outline_text(left_out, levels={"pay": {"iban": "restricted"}})
 
 
 def test_the_publish_answer_names_what_it_opened_only_when_it_did() -> None:
@@ -449,6 +521,8 @@ def test_the_publish_answer_names_what_it_opened_only_when_it_did() -> None:
     assert out["revealed"] == [["pay", "hr", "iban"]] and out["lowered"] == [["pay", "iban", "restricted", "personal"]]
     assert packages._sync_audit(1, one)["revealed"] == ["pay.hr.iban"]
     said = " ".join(_opened(out)["opened"])
+    every = _opened({"revealed": [["pay", "*", "iban"]]})["opened"]
+    assert every[0].startswith("Every member who reaches the app reads")
     assert "hr" in said and "went from" in said and _opened({"revealed": [3, ["a"]], "lowered": 3}) == {}
 
 

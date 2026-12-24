@@ -17,6 +17,7 @@ import { invalidate } from "@/lib/dataCache";
 import { serverMessage, serverProblems } from "./draftSave";
 import { APP_PAGE_KEY_PREFIX } from "./liveKey";
 import { cleanName } from "./manifestDiff";
+import { EVERY, type Levels } from "./packageLevels";
 import { StudioOff } from "./realDoor";
 
 export const MAX_NOTES = 2000;
@@ -160,7 +161,7 @@ function openedLines(sync: Record<string, unknown>): string[] {
   const rows = (v: unknown, size: number): string[][] =>
     (Array.isArray(v) ? v : []).map((r) => strings(r).map(cleanName)).filter((r) => r.length === size);
   return [
-    ...rows(sync.revealed, 3).map(([o, role, key]) => `The role «${role}» reads the field «${key}» in «${o}» now.`),
+    ...rows(sync.revealed, 3).map(([o, role, key]) => `${role === EVERY ? "Every member who reaches the app" : `The role «${role}»`} reads the field «${key}» in «${o}» now.`),
     ...rows(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${o}» went from ${was} to ${now}.`),
   ];
 }
@@ -173,10 +174,10 @@ export function publishedWords(r: Extract<PublishResult, { kind: "published" }>)
   return `Published version ${r.version}.${made.length > 0 ? ` Studio added ${made.join(" and ")} to your organization.` : " Studio added no tables or fields."}`;
 }
 
-/** Read the manifest of one version. Throws an `Error` with words, or `StudioOff`. */
+/** Read the manifest of one version, and the stored field levels when it is the live one. Throws an `Error` with words, or `StudioOff`. */
 export async function getVersionManifest(
   pkg: string, version: number, fetchImpl: typeof fetch = fetch,
-): Promise<unknown> {
+): Promise<{ manifest: unknown; levels?: Levels }> {
   let res: Response;
   try {
     res = await fetchImpl(`/api/studio/packages/${pkg}/versions/${version}`);
@@ -188,7 +189,7 @@ export async function getVersionManifest(
   const body: unknown = await res.json().catch(() => ({}));
   const v = isObject(body) && isObject(body.version) ? body.version : null;
   if (!v || !isObject(v.manifest)) throw new Error(LIVE_READ_FAILED);
-  return v.manifest;
+  return { manifest: v.manifest, ...(isObject(body) && isObject(body.levels) ? { levels: body.levels as Levels } : {}) };
 }
 
 /** Escape and a press outside close the box. While a publish runs they must not, or the member could press Publish twice. */

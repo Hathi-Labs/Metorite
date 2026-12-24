@@ -517,9 +517,11 @@ from acb_common.studio_sensitivity import (
     FieldRead,
     LevelObject,
     level_problems,
+    opened,
     package_levels,
     rank,
     read_problems,
+    readers,
 )
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -2000,8 +2002,9 @@ class SyncResult:
     options_set: tuple[str, ...] = ()
     #: SHARE-2a. The fields whose stored level changed: the object, the key and the level.
     levels_set: tuple[tuple[str, str, str], ...] = ()
-    #: SHARE-2c-2. What the publish opens: each new ``reveal`` (the object, the role and the key), and
-    #: each level that went down (the object, the key, the old and the new level). Parts of the two above.
+    #: SHARE-2c-2. What the publish opens: each new right to a sensitive field (the object, the role and
+    #: the key, ``studio_sensitivity.opened``), and each level that went down (the object, the key, the old
+    #: and the new level).
     revealed: tuple[tuple[str, str, str], ...] = ()
     lowered: tuple[tuple[str, str, str, str], ...] = ()
 
@@ -2307,8 +2310,7 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
                  if f.sensitivity is not None and f.sensitivity != stored.get(f.key, NORMAL)]
         held = {(g.role, k) for g in (it.row.access or () if it.row is not None else ())
                 for k in g.reveal}
-        it.revealed = [(g.role, k) for g in it.access or () for k in g.reveal if (g.role, k) not in held]
-        shown = [k for _role, k in it.revealed]
+        shown = [k for g in it.access or () for k in g.reveal if (g.role, k) not in held]
         if (fresh or shown) and not field_sensitivity_on(
                 (await db.execute(text(_BOUND_ORG_SQL))).scalar_one()):
             for part, keys in (("sensitivity", [f.key for f in fresh]), ("reveal", shown)):
@@ -2331,6 +2333,10 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
                      if levels[it.name][f.key] != obj.stored.get(f.key, f.level)]
         it.lowered = [(k, obj.stored[k], level) for k, level in it.levels
                       if rank(level) < rank(obj.stored.get(k, NORMAL))]
+        # The rights before and after, not the text of the grants: an object that turns open, or a
+        # `hide` that goes, opens a field too.
+        before = readers(it.row.access, obj.stored) if it.row is not None else set()
+        it.revealed = opened(before, readers(it.access, levels[it.name]))
 
 
 #: The two kinds of a sync problem that remove a published part (G17 routes).

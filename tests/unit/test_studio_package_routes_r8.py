@@ -865,6 +865,52 @@ def test_r8_share_2c2_the_route_names_a_reveal_and_checks_the_views_against_the_
     assert syncs[-1][2]["revealed"] == ["visit.lead.price"]
 
 
+def test_r8_share_2c2_an_open_object_opens_a_field_and_a_left_out_level_stays_known(
+        world, monkeypatch) -> None:
+    """v1 ``restricted``, v2 names no level, v3 opens the object as ``personal``. The live read gives the
+    stored level, and an install of v2 hears that the level went down. Mutations: drop ``levels`` in
+    ``get_version``, or ``declared_levels`` in ``_installed_consent`` -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", str(world.a))
+    mid = _mid()
+
+    def app(level: str | None, closed: bool = True) -> dict[str, Any]:
+        fields = [f if f["key"] != "price" or level is None else {**f, "sensitivity": level} for f in _FIELDS]
+        obj = _visit(fields)
+        if closed:
+            obj["access"] = [{"role": "lead", "read": "all", "write": "all"}]
+        return {**_manifest(mid, [obj]), "roles": ["lead"]}
+
+    async def lines(pid: str, version: int, live: dict[str, Any]) -> list[str]:
+        async def at(db: Any, **_kw: Any) -> Any:
+            return SimpleNamespace(version=version)
+        monkeypatch.setattr(packages.host_store, "install_at_scope", at)
+        token = bind_tenant(world.a)
+        try:
+            async with packages._tenant_session() as db:
+                return (await packages._installed_consent(db, _user(world.a, ANA), pid, "org", "", live))[1]
+        finally:
+            release_tenant(token)
+
+    async def go() -> list[Any]:
+        pid = await _live(world.a, ANA, app("restricted"))
+        assert (await _save(world.a, ANA, pid, app(None)))[0] == 200
+        assert (await _publish(world.a, ANA, pid))[0] == 200
+        live = await _call("get_version", world.a, ANA, pid, version="2")
+        old = await _call("get_version", world.a, ANA, pid, version="1")
+        assert (await _save(world.a, ANA, pid, app("personal", closed=False)))[0] == 200
+        done = await _publish(world.a, ANA, pid)
+        return [live, old, done, await lines(pid, 2, app("personal", closed=False)), await lines(pid, 2, app(None))]
+
+    live, old, done, moved, same = _run(world, go)
+    assert live[1]["levels"] == {"visit": {"price": "restricted"}} and "levels" not in old[1]
+    assert done[0] == 200, done
+    assert done[1]["sync"]["revealed"] == [["visit", "*", "price"]]
+    assert done[1]["sync"]["lowered"] == [["visit", "price", "restricted", "personal"]]
+    assert "Lowers the level of the field `visit.price` from restricted to personal." in moved
+    assert "Shows the field `visit.price` to every member who reaches the app." in moved
+    assert not any("Adds the sensitive" in x for x in moved) and same == []
+
+
 def test_r8_a_new_object_with_rules_stores_them_with_its_fields(world) -> None:
     pid = _run(world, lambda: _live(world.a, ANA, _manifest(_mid(), [_visit(rules=[_FLOW])])))
     stored = _objects(world, pid)[0][3]

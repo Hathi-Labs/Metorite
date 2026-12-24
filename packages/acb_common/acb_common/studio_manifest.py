@@ -2161,7 +2161,7 @@ def _check_levels(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> Non
     out.extend(_err(at[p.object, p.field], p.message) for p in level_problems(objects))
     # SHARE-2c-2. The store checks the views too, for a stored level that this manifest leaves out.
     if any(s.sensitivity == RESTRICTED for o in objects for s in o.fields):
-        views = [v.model_dump(include={"id", "object", "source", "sort", "group_by"}) for v in m.views]
+        views = [v.model_dump(include={"id", "block", "object", "source", "sort", "group_by", "start"}) for v in m.views]
         reads = field_reads(views, [a.model_dump(include={"id", "uses"}) for a in m.actions])
         out.extend(_err(r.path, said) for r, said in read_problems(reads, package_levels(objects)))
 

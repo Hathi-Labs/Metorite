@@ -157,7 +157,7 @@ export function StudioSavedViewsStrip({ pkg, object, fields, allLabel, state, ow
         deleteCopy={studioDeleteCopy}
       />
       {notes.map((n) => (
-        <p key={n} role="status" data-views-note className="px-3 pt-1 text-xs text-muted-foreground sm:px-4">
+        <p key={n} role="status" data-views-note className="px-3 pt-1 text-xs last:pb-2 text-muted-foreground sm:px-4">
           {n}
         </p>
       ))}

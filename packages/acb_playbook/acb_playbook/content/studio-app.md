@@ -120,7 +120,7 @@ Import each part from `@cc/ui/blocks`. Never write your own button, input, table
 2. A role reads the field in the app only when its grant in `access` names the field in `reveal`. The owner of the app always reads it. A `restricted` field needs `access` on its object.
 3. No title of a card or a record may come from a sensitive field. Put a normal field first, such as a name or a number.
 4. A sensitive value can be absent from a row, or it can be `[restricted]`. Show that as hidden, never as empty. Never send it back in a write.
-5. A `restricted` field takes no filter, sort, group or measure in a view, and a publish refuses one. A saved view stores no filter on a sensitive field.
+5. A `restricted` field takes no filter, sort, group or measure in a view, and a publish refuses one. No member can save a view that filters on a sensitive field.
 6. Each viewer and the chat can read a limit or a constant of a rule. Put no sensitive value there.
 7. A level goes down only when a person decides it. Ask the member before you lower a level or add a `reveal`. A publish refuses a lower level when the object holds records.
 

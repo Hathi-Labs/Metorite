@@ -12,7 +12,8 @@ rules, the grants or the other objects of the package.
 * **The refusals** (:func:`level_problems`). Each one names an object and a field.
 * **The views** (:func:`read_problems`). No view filters, sorts, groups or measures a
   ``restricted`` field, because the door refuses that read for every person.
-* **What a publish opens** (:func:`raw_reveals`, :func:`raw_lowered`), for each card.
+* **What a publish opens** (:func:`readers`, :func:`opened`, :func:`raw_opened`): who reads a
+  sensitive field now and did not before, and each level that went down. The sync and each card ask it.
 
 A2 (``studio_manifest.py``) and the object store
 (``gateway/studio/objects_store.py``) call the same functions, and neither keeps
@@ -27,12 +28,13 @@ Fences: ``tests/unit/test_studio_sensitivity.py`` and ``test_studio_sensitivity_
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field as dc_field
 from typing import Any
 
-from acb_common.studio_access import Grant, access_reads
-from acb_common.studio_fields import NORMAL, RESTRICTED, SENSITIVITIES, FieldSpec
+from acb_common.studio_access import AccessError, Grant, access_reads, parse_access
+from acb_common.studio_fields import NORMAL, PERSONAL, RESTRICTED, SENSITIVITIES, FieldSpec
 from acb_common.studio_rules import (
     FORMULA,
     GROUP_SUM_MIN,
@@ -44,6 +46,7 @@ from acb_common.studio_rules import (
     Rule,
     rule_reads,
     source_reads,
+    stored_rules,
 )
 
 
@@ -196,7 +199,8 @@ def _view_object(view: Mapping[str, Any], uses: Mapping[str, str]) -> str | None
 
 def field_reads(views: Any, actions: Any) -> list[FieldRead]:
     """Each field that a view of a manifest filters, sorts, groups or measures: the ``source.args``
-    of a table, a board, a chart or a stat, and the ``sort`` and the ``group_by`` of the view."""
+    of a table, a board, a chart or a stat, and the ``sort`` and the ``group_by`` of the view. The
+    ``start`` of a calendar is a filter: the screen asks the door for the days that it shows."""
     uses: dict[str, str] = {}
     for _i, a in _maps(actions):
         uses.setdefault(str(a.get("id")), str(a.get("uses")))
@@ -211,6 +215,8 @@ def field_reads(views: Any, actions: Any) -> list[FieldRead]:
         at = f"$.views[{vi}]"
         found: list[tuple[str, Any, str]] = [
             (f"{at}.sort", view.get("sort"), "sort"), (f"{at}.group_by", view.get("group_by"), "group")]
+        if view.get("block") == "calendar":
+            found.append((f"{at}.start", view.get("start"), "filter"))
         for key, act in (("filter", "filter"), ("sort", "sort"), ("group_by", "group"), ("measures", "measure")):
             part, base = args.get(key), f"{at}.source.args.{key}"
             if isinstance(part, Mapping):  # one sort, or one group
@@ -229,22 +235,106 @@ def read_problems(reads: Iterable[FieldRead],
             for r in reads if levels.get(r.object, {}).get(r.field) == RESTRICTED]
 
 
-def raw_reveals(manifest: Any) -> list[tuple[str, str, str]]:
-    """Each object, role and field of a ``reveal`` in a manifest, sorted."""
+#: The role of a right that each member who reaches the app holds. No role takes this name.
+EVERY = "*"
+
+
+def readers(access: Sequence[Grant] | None, levels: Mapping[str, str]) -> set[tuple[str, str]]:
+    """THE one answer to "who, beside the owner, reads a sensitive field": each pair of a role and a
+    field key of one object. A role reads a field that its grant names in ``reveal`` and not in
+    ``hide``. In an open object, :data:`EVERY` reads each ``personal`` field. A field with no level
+    is in no pair. ⚠️ An upper bound: the door can still hide a computed field that reads a hidden one."""
+    if access is None:
+        return {(EVERY, k) for k, level in levels.items() if level == PERSONAL}
+    return {(g.role, k) for g in access for k in g.reveal
+            if k not in g.hide and levels.get(k, NORMAL) != NORMAL}
+
+
+def opened(before: Collection[tuple[str, str]], after: Collection[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The pairs of *after* that no pair of *before* gave, sorted. A role loses nothing to :data:`EVERY`."""
+    return sorted((r, k) for r, k in after if (r, k) not in before and (EVERY, k) not in before)
+
+
+Levels = Mapping[str, Mapping[str, str]]
+
+
+def _raw_objects(manifest: Any) -> list[LevelObject]:
+    """The objects of a manifest. It never raises. A level that this code does not know counts as
+    ``restricted``. A rule or a grant that it cannot read gives nothing, and A2 refuses that manifest."""
+    def spec(f: Mapping[str, Any]) -> FieldSpec:
+        level = f.get("sensitivity")
+        known = level is None or (isinstance(level, str) and level in SENSITIVITIES)
+        return FieldSpec(key=f["key"], type="text", sensitivity=level if known else RESTRICTED)
+
+    def grants(raw: Any) -> list[Grant] | None:
+        if raw is None:
+            return None
+        out: list[Grant] = []
+        for _i, g in _maps(raw):
+            with suppress(AccessError):
+                out += parse_access([dict(g)]) or ()
+        return out
+
     doc = manifest if isinstance(manifest, Mapping) else {}
-    return sorted({(str(o.get("name")), str(g.get("role")), k)
-                   for _i, o in _maps(doc.get("objects")) for _j, g in _maps(o.get("access"))
-                   for k in (g["reveal"] if isinstance(g.get("reveal"), list) else ()) if isinstance(k, str)})
+    return [LevelObject(
+        o["name"], [spec(f) for _j, f in _maps(o.get("fields")) if isinstance(f.get("key"), str)],
+        stored_rules([dict(r) for _j, r in _maps(o.get("rules"))]), grants(o.get("access")))
+        for _i, o in _maps(doc.get("objects")) if isinstance(o.get("name"), str)]
 
 
-def raw_lowered(old: Any, new: Any) -> list[tuple[str, str, str, str]]:
-    """Each object and field whose declared level goes down, with both levels. A field that
-    declares no level now keeps its stored one, so it is not in the list."""
-    def levels(manifest: Any) -> dict[tuple[str, str], str]:
-        doc = manifest if isinstance(manifest, Mapping) else {}
-        return {(str(o.get("name")), str(f.get("key"))): f["sensitivity"]
-                for _i, o in _maps(doc.get("objects")) for _j, f in _maps(o.get("fields"))
-                if isinstance(f.get("sensitivity"), str) and f["sensitivity"] in SENSITIVITIES}
-    was, now = levels(old), levels(new)
-    return sorted((o, k, was[o, k], level) for (o, k), level in now.items()
-                  if (o, k) in was and rank(level) < rank(was[o, k]))
+def raw_levels(manifest: Any) -> dict[str, dict[str, str]]:
+    """:func:`package_levels` of a manifest."""
+    return package_levels(_raw_objects(manifest))
+
+
+def names_level(manifest: Any) -> bool:
+    """True when a field of *manifest* declares a level."""
+    doc = manifest if isinstance(manifest, Mapping) else {}
+    return any(f.get("sensitivity") is not None
+               for _i, o in _maps(doc.get("objects")) for _j, f in _maps(o.get("fields")))
+
+
+def with_levels(manifest: Any, levels: Levels) -> Any:
+    """*manifest* with the level of *levels* on each field that declares none, because a level that a
+    manifest leaves out stays (``objects_store._plan_levels``). The input does not change."""
+    if not isinstance(manifest, Mapping) or not any(
+            level != NORMAL for own in levels.values() for level in own.values()):
+        return manifest
+
+    def field(name: Any, f: Any) -> Any:
+        own = levels.get(name, {}) if isinstance(name, str) else {}
+        if not isinstance(f, Mapping) or f.get("sensitivity") is not None or not isinstance(f.get("key"), str):
+            return f
+        level = own.get(f["key"], NORMAL)
+        return f if level == NORMAL else {**f, "sensitivity": level}
+
+    def obj(o: Any) -> Any:
+        if not isinstance(o, Mapping) or not isinstance(o.get("fields"), list):
+            return o
+        return {**o, "fields": [field(o.get("name"), f) for f in o["fields"]]}
+
+    objects = manifest.get("objects")
+    return {**manifest, "objects": [obj(o) for o in objects]} if isinstance(objects, list) else manifest
+
+
+def raw_readers(manifest: Any) -> list[tuple[str, str, str]]:
+    """Each object, role and field of :func:`readers` in a manifest, sorted."""
+    levels = raw_levels(manifest)
+    return sorted({(o.name, r, k) for o in _raw_objects(manifest)
+                   for r, k in readers(o.access, levels[o.name])})
+
+
+def raw_opened(old: Any, new: Any) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str, str]]]:
+    """What *new* opens against *old*: each object, role and field of a new right, and each object and
+    field whose level goes down, with both levels. *old* carries its stored levels (:func:`with_levels`)."""
+    was = raw_levels(old)
+    new = with_levels(new, was)
+    now = raw_levels(new)
+    pairs: tuple[dict[str, set[tuple[str, str]]], ...] = ({}, {})
+    for held, doc in zip(pairs, (old, new), strict=True):
+        for name, role, key in raw_readers(doc):
+            held.setdefault(name, set()).add((role, key))
+    before, after = pairs
+    return ([(name, r, k) for name in sorted(after) for r, k in opened(before.get(name, set()), after[name])],
+            sorted((o, k, was[o][k], level) for o, own in now.items() for k, level in own.items()
+                   if o in was and k in was[o] and rank(level) < rank(was[o][k])))

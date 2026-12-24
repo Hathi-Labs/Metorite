@@ -1181,6 +1181,8 @@ def test_each_publish_or_rollback_is_followed_by_a_sync():
                 assert syncs, f"{fn.name}: {name} with no sync_objects"
                 assert any((s.lineno, s.col_offset) > (call.lineno, call.col_offset)
                            for s in syncs), f"{fn.name}: sync_objects before {name}"
+                # SHARE-2c-2: the sync checks the views and names what the version opens.
+                assert all("reads" in {k.arg for k in s.keywords} for s in syncs), f"{fn.name}: no reads="
     assert seen >= 1
 
 

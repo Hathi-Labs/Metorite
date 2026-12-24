@@ -138,7 +138,8 @@ NO_OBJECT = "The app holds no object of this name. Send the name of an object of
 LEVEL_CONDITION = "Field `{key}` is {level}, so no view can filter on it."
 RESTRICTED_SORT = "Field `{key}` is restricted, so no view can sort on it."
 HIDDEN_CONDITION = "Field `{key}` is hidden from you, so a view of yours cannot filter on it."
-HIDES_FILTER = ("This view has a filter on {keys} that you cannot see, and this change would remove it. "
+HIDDEN_SORT = "Field `{key}` is hidden from you, so a view of yours cannot sort on it."
+HIDES_FILTER = ("This view has a filter on {keys} that you cannot see, and this change could remove it. "
                 "Nothing changed. Save a new view instead.")
 BAD_COLUMNS = (f"columns is a list of at most {MAX_COLUMNS} field keys, each once: "
                "lower-case letters, digits and _.")
@@ -291,6 +292,11 @@ def _shown(view: store.SavedView, spec: Mapping[str, Any] | None = None,
     return out, dropped
 
 
+def _filters(spec: Mapping[str, Any]) -> int:
+    """How many conditions the filter of *spec* holds."""
+    return len(spec["filter"]) if isinstance(spec.get("filter"), list) else 0
+
+
 def _iso(at: datetime | None) -> str | None:
     return None if at is None else at.isoformat()
 
@@ -305,7 +311,10 @@ def _out(view: store.SavedView, member: str, readable: frozenset[str] | None = N
     return {"id": view.id, "object": view.object_name, "name": view.name,
             "shared": view.shared, "mine": view.owner_email == member.strip().lower(),
             "spec": spec, "position": view.position,
-            "dropped": dropped, "created_at": _iso(view.created_at),
+            "dropped": dropped,
+            # SHARE-2c-2. How many of them are filters: a new spec that loses one is refused (rule 7).
+            **({"dropped_filters": lost} if (lost := _filters(view.spec) - _filters(spec)) else {}),
+            "created_at": _iso(view.created_at),
             "updated_at": _iso(view.updated_at)}
 
 
@@ -350,28 +359,30 @@ async def _check_levels(db: Any, app: _viewer.InstalledApp | None, user: UserCon
     field costs no statement."""
     asked = sorted({str(c.get("field")) for c in view.spec.get("filter") or ()
                     if view.levels.get(str(c.get("field")), NORMAL) != NORMAL})
-    if asked:
-        readable = None if app is None else await _readable(db, app, user, pid, view.object_name)
-        key = asked[0]
-        if readable is not None and key not in readable:
-            raise _invalid(HIDDEN_CONDITION.format(key=key))
-        raise _invalid(LEVEL_CONDITION.format(key=key, level=view.levels[key]))
     sort = view.spec.get("sort")
-    if isinstance(sort, Mapping) and view.levels.get(str(sort.get("field"))) == RESTRICTED:
-        raise _invalid(RESTRICTED_SORT.format(key=sort["field"]))
+    by = str(sort.get("field")) if isinstance(sort, Mapping) else ""
+    if not asked and view.levels.get(by) != RESTRICTED:
+        return
+    key, hidden, said = ((asked[0], HIDDEN_CONDITION, LEVEL_CONDITION) if asked
+                         else (by, HIDDEN_SORT, RESTRICTED_SORT))
+    # A member who cannot read the field does not learn its level.
+    if app is not None and key not in await _readable(db, app, user, pid, view.object_name):
+        raise _invalid(hidden.format(key=key))
+    raise _invalid(said.format(key=key, level=view.levels[key]))
 
 
 async def _keep_hidden(db: Any, app: _viewer.InstalledApp | None, user: UserContext, pid: str,
-                       current: store.SavedView, spec: Mapping[str, Any]) -> None:
-    """Rule 7. Refuse (409) a new *spec* that loses a condition of *current* that
-    no answer showed to this member. A condition that *spec* still holds is not lost."""
+                       current: store.SavedView) -> None:
+    """Rule 7. Refuse (409) a new spec of a view that holds a condition which no answer
+    showed to this member. ⚠️ It never looks at the new spec: a condition that the new spec
+    also holds would pass, and that answer would tell the member which guess is the stored value."""
     items = [c for c in current.spec.get("filter") or () if isinstance(c, Mapping)]
     if not items:
         return
     readable = None if app is None else await _readable(db, app, user, pid, current.object_name)
     seen = _out(current, user.email, readable)["spec"].get("filter") or []
     lost = sorted({str(c.get("field")) for c in items
-                   if c not in seen and c not in (spec.get("filter") or ())})
+                   if c not in seen})
     if lost:
         raise HTTPException(status_code=409, detail={
             "code": VIEW_HIDES_FILTER,
@@ -508,7 +519,7 @@ async def update_view(
         if app is not None and (current.shared or after):
             raise _read_only()
         if spec is not None and not drop_hidden:
-            await _keep_hidden(db, app, user, pid, current, spec)
+            await _keep_hidden(db, app, user, pid, current)
         # An unshare makes the view a private view of the package owner.
         owner = user.email if (current.shared and not after) else current.owner_email
         try:

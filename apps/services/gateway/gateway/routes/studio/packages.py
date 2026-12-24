@@ -492,7 +492,7 @@ import hashlib
 import json
 import re
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -514,7 +514,7 @@ from acb_common.studio_folder import (
 )
 from acb_common.studio_limits import ERROR_CODES
 from acb_common.studio_manifest import held_targets, manifest_hash
-from acb_common.studio_sensitivity import field_reads
+from acb_common.studio_sensitivity import field_reads, names_level
 from acb_skills.studio_tools import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
 from gateway.db import tenant_session as _tenant_session
@@ -935,6 +935,12 @@ def _object_out(obj: objects_store.StudioObject) -> dict[str, Any]:
         "rules": [r.stored() for r in obj.constraints],
         "created_at": obj.created_at, "updated_at": obj.updated_at,
     }
+
+
+def _stored_levels(rows: Iterable[Any]) -> dict[str, dict[str, str]]:
+    """SHARE-2c-2. The stored level of each sensitive field of *rows*, by object and field."""
+    levels = {o.name: {f.key: f.level for f in o.fields if f.level != NORMAL} for o in rows}
+    return {name: own for name, own in levels.items() if own}
 
 
 def _version_out(version: store.PackageVersion) -> dict[str, Any]:
@@ -2509,9 +2515,12 @@ async def get_version(
     if not (_DIGITS.fullmatch(version) and 1 <= int(version) <= store.MAX_VERSION):
         raise _unprocessable(BAD_VERSION, [{"path": "version", "message": BAD_VERSION}])
     async with _tenant_session() as db:
-        if await store.get_package(db, user.email, pid) is None:
+        package = await store.get_package(db, user.email, pid)
+        if package is None:
             raise _not_found()
         found = await store.get_version(db, user.email, pid, int(version))
+        levels = (_stored_levels(await objects_store.list_objects(db, pid))
+                  if found is not None and found.version == package.live_version else {})
         held = (await store.version_files(db, user.email, pid, int(version))
                 if files == "1" and found is not None else None)
         sha = (None if found is None
@@ -2525,6 +2534,10 @@ async def get_version(
                            "files_sha256": sha}
     if held is not None:
         out["files"] = held
+    if levels:
+        # SHARE-2c-2. The live version only. A manifest can leave out a level that the store keeps, so
+        # the publish dialog and the publish card compare the draft with these. With none, no key.
+        out["levels"] = levels
     return out
 
 
@@ -2932,7 +2945,10 @@ async def _installed_consent(
     old = await store.get_version(db, user.email, pid, installed.version)
     if old is None or old.manifest is None:
         return installed, None
-    return installed, widens(old.manifest, live)
+    # SHARE-2c-2. A version can leave out a level that an earlier one declared.
+    levels = (await store.declared_levels(db, user.email, pid, installed.version)
+              if names_level(live) or _stored_levels(await objects_store.list_objects(db, pid)) else {})
+    return installed, widens(old.manifest, live, levels)
 
 
 async def _check_consent(db: Any, user: UserContext, pid: str, kind: str, subject: str,

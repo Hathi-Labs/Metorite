@@ -620,6 +620,18 @@ _VERSION_FILES_SHA_SQL = (
     "AND v.version = :v"
 )
 
+#: SHARE-2c-2. The last level that a version up to ``:v`` declares for each field. A manifest can leave a
+#: level out, and the level stays. So one manifest alone does not say it.
+_DECLARED_LEVELS_SQL = (
+    "SELECT DISTINCT ON (o ->> 'name', f ->> 'key') o ->> 'name', f ->> 'key', f ->> 'sensitivity' "
+    "FROM app_versions v JOIN apps a ON a.id = v.app_id, "
+    "LATERAL jsonb_path_query(v.manifest, '$.objects[*]') o, "
+    "LATERAL jsonb_path_query(o, '$.fields[*] ? (@.sensitivity != null)') f "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.owner_email = :m AND a.id = CAST(:id AS uuid) "
+    "AND v.version <= :v ORDER BY 1, 2, v.version DESC"
+)
+
 #: The live files of ONE package of the member (SBX-5b4, §12.6 decision 15).
 #: Both tables name the bound org, and ``owner_email`` names the member, so a
 #: package of another member or org gives no row. A package with no live
@@ -3189,6 +3201,19 @@ async def get_version(db: Any, member: str, package_id: str,
     row = (await db.execute(text(_VERSION_GET_SQL), {
         "m": _member(member), "id": _package_id(package_id), "v": version})).first()
     return None if row is None else _version(row)
+
+
+async def declared_levels(db: Any, member: str, package_id: str,
+                          version: int) -> dict[str, dict[str, str]]:
+    """The level of each field at one version of a package of *member*, by object and field, as the
+    versions up to it declared it. A read: no lock. An install can stay on an old version, and the
+    stored levels are those of the live one (SHARE-2c-2)."""
+    rows = (await db.execute(text(_DECLARED_LEVELS_SQL), {
+        "m": _member(member), "id": _package_id(package_id), "v": _version_number(version)})).all()
+    out: dict[str, dict[str, str]] = {}
+    for name, key, level in rows:
+        out.setdefault(str(name), {})[str(key)] = str(level)
+    return out
 
 
 async def version_files_sha256(db: Any, member: str, package_id: str,

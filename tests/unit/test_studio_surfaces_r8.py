@@ -776,7 +776,7 @@ def test_r8_a_new_spec_removes_no_condition_that_the_member_cannot_see(app) -> N
         assert status == 200, got
         vid = got["view"]["id"]
         seen = views_of(who)[vid]
-        assert seen["spec"] == {"filter": [plain]} and seen["dropped"] == 1
+        assert seen["spec"] == {"filter": [plain]} and seen["dropped"] == seen["dropped_filters"] == 1
         # The member saves what the screen shows. That would remove the condition.
         status, said = call(who, "patch", vid, spec={"filter": [plain], "layout": "board"})
         assert status == 409 and said["code"] == "view_hides_filter", (who, key, said)
@@ -790,6 +790,47 @@ def test_r8_a_new_spec_removes_no_condition_that_the_member_cannot_see(app) -> N
         status, got = call(who, "patch", vid, spec={"filter": [plain]}, drop_hidden=True)
         assert status == 200 and got["view"]["dropped"] == 0
         assert call(who, "patch", vid, spec={"filter": []})[0] == 200  # it sees this one, so it may go
+
+def test_r8_no_new_spec_tells_which_guess_is_the_stored_value(app) -> None:
+    """The fix of the value probe. A spec with the stored condition, with a wrong guess and with none get
+    ONE answer. Mutation: let ``_keep_hidden`` pass a condition that the new spec holds -> red."""
+    org, plain = app.w.a, _cond("note", "x")
+
+    def call(who: str, op: str, *path: str, **body: Any) -> tuple[int, Any]:
+        return vr._run(app.w, lambda: _view(app, org, who, op, *path, **body))
+    for who, key, value in ((vr.OWEN, "iban", IBAN), (vr.ANA_LOW, "bonus", BONUS), (vr.OWEN, "gone", "ZQGONE77")):
+        level = {"iban": "restricted", "bonus": "personal"}.get(key)
+        if level:
+            _set_level(app, org, "pay", key, None)
+        status, got = call(who, "save", object="pay", name=uuid.uuid4().hex, shared=False,
+                           spec={"filter": [_cond(key, value), plain]})
+        if level:
+            _set_level(app, org, "pay", key, level)
+        assert status == 200, got
+        vid = got["view"]["id"]
+        tries = [[_cond(key, v), plain] for v in (value, "a guess")] + [[_cond(key, value)], [plain], []]
+        said = [call(who, "patch", vid, spec={"filter": f}) for f in tries]
+        assert said[0][0] == 409 and all(s == said[0] for s in said), (key, said)
+
+
+def test_r8_a_sort_gives_no_level_to_a_member_with_no_right(app) -> None:
+    """Mutation: use ``RESTRICTED_SORT`` for each member -> red. A view that loses only a sort may change."""
+    org = app.w.a
+
+    def call(op: str, *path: str, **body: Any) -> tuple[int, Any]:
+        return vr._run(app.w, lambda: _view(app, org, vr.ANA_LOW, op, *path, **body))
+    vr._run(app.w, lambda: vr._map(app.w, app.at[org].pid, {"clerk": [vr.ANA_LOW]}))
+    sort = {"sort": {"field": "iban", "dir": "asc"}}
+    status, said = call("save", object="pay", name="S", shared=False, spec=sort)
+    assert status == 422 and said["message"] == "Field `iban` is hidden from you, so a view of yours cannot sort on it."
+    _set_level(app, org, "pay", "iban", None)
+    status, got = call("save", object="pay", name="S", shared=False, spec=sort)
+    _set_level(app, org, "pay", "iban", "restricted")
+    assert status == 200, got
+    [seen] = call("list", object="pay")[1]["views"]
+    assert seen["dropped"] == 1 and "dropped_filters" not in seen  # the chat tool reads this count
+    assert call("patch", got["view"]["id"], spec={"layout": "board"})[0] == 200
+
 
 def test_r8_a_raise_of_a_level_drops_a_stored_condition_and_costs_no_statement(app) -> None:
     """The levels come with the row of the view. A field with a level that this code does not know
