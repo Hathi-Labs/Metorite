@@ -17,6 +17,8 @@
  * Each value is a React text node, never inner HTML. Fence: `components/AppRequestCard.test.ts`.
  */
 
+import { useMemo } from "react";
+
 import CardFieldValue from "@/components/CardFieldValue";
 import CollapsibleSection from "@/components/ui/Collapsible";
 import type { AppRequestCall, AppRequestFile, PayloadRow } from "@/lib/appRequest";
@@ -101,7 +103,7 @@ function LineGroup({ line }: { line: ChangeLine }) {
 
 /** The change of a Studio request: the readable list, the line that says what is below, and the fold with the whole call. */
 export default function AppRequestChange({ call, files }: { call: AppRequestCall; files?: readonly AppRequestFile[] | null }) {
-  const change = studioChange(call, files);
+  const change = useMemo(() => studioChange(call, files), [call, files]);
   return (
     <div className="space-y-1" data-app-request-change="">
       <dl className={LIST_CLASS}>

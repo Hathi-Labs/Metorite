@@ -259,8 +259,12 @@ function fileRows(named: readonly AppRequestFile[]): PayloadRow[] {
  * member sees each change, and never a file id. The value of the field leaves the `data` row. A `data` row that
  * holds nothing else goes. A file of a line of the save (C13, review P2-2) has the row
  * `file:<list>:<place>:<field>`, and its value leaves that line of the `data` row.
+ *
+ * `asText` words a value of the body. A Studio card passes `exactText`, for a very deep value (task 6727).
  */
-export function payloadRows(call: AppRequestCall, files?: readonly AppRequestFile[] | null): PayloadRow[] {
+export function payloadRows(
+  call: AppRequestCall, files?: readonly AppRequestFile[] | null, asText: (value: unknown) => string = valueText,
+): PayloadRow[] {
   const named = cardFiles(files);
   const rows: PayloadRow[] = [];
   if (call.path) {
@@ -280,10 +284,10 @@ export function payloadRows(call: AppRequestCall, files?: readonly AppRequestFil
         value = shownData(raw as Record<string, unknown>, named);
         if (Object.keys(value as Record<string, unknown>).length === 0) continue;
       }
-      rows.push({ key: `body:${withoutBidi(key)}`, label: fieldLabel(key), value: valueText(value) });
+      rows.push({ key: `body:${withoutBidi(key)}`, label: fieldLabel(key), value: asText(value) });
     }
   } else if (body !== undefined && body !== null) {
-    rows.push({ key: "body", label: "Body", value: valueText(body) });
+    rows.push({ key: "body", label: "Body", value: asText(body) });
   }
   return [...rows, ...fileRows(named)];
 }

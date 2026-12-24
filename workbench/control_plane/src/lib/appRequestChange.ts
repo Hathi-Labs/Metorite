@@ -21,6 +21,9 @@
  * - Only a key that the store can hold (`PLAIN_KEY`) becomes words. Each other key shows as it is: `Field "due date"`.
  * - Text that reads as the words of the card stands in quotes (`readsAsCard`). The words of the card are muted.
  *
+ * The gateway takes a call of 32 KiB, and the door does not check the shape of a value before the card opens. So each
+ * step here is linear in the size of the call: a text or a deep value of an attacker never holds the page.
+ *
  * Pure: no fetch and no DOM. Fence: `lib/appRequestChange.test.ts` and `components/AppRequestCard.test.ts`.
  */
 import {
@@ -68,7 +71,7 @@ export interface StudioChange {
 /** The label of the fold. */
 export const EXACT_LABEL = "Show the exact values";
 /** The line in the fold of a card with files, whose ids the card never shows. */
-export const FILE_ID_LINE = "The ids of the files are left out. The list above shows each file.";
+export const FILE_ID_LINE = "Each file field and its ids are left out here. The list above shows the files.";
 const CLEARED = "Cleared";
 const LEFT_EMPTY = "Left empty";
 const BLANK = "Blank text";
@@ -80,7 +83,7 @@ const NO_FIELDS = "No fields";
 const NOTHING_OUT = "The exact text of each value is below.";
 
 /** What the list can leave out, in the order of the sentence. Each part has the word of its row in the fold. */
-const PARTS = ["the target", "the record id", "the version", "each line id", "each id in the list"] as const;
+const PARTS = ["the target", "the record id", "the version", "each line id", "each id in the list", "each exact time"] as const;
 export type BelowPart = (typeof PARTS)[number];
 
 /** The sentence beside the fold: each part of the call that the list leaves out. */
@@ -133,7 +136,9 @@ const CARD_LABELS: ReadonlySet<string> = new Set([
   "show the exact values",
 ]);
 /** A character with no ink, or a space that is not the plain one. */
-const NO_INK = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u00a0\u034f\u115f\u1160\u2000-\u200a\u202f\u205f\u2800\u3000\u3164\uffa0]/gu;
+const NO_INK = /[\p{Cc}\p{Cf}\p{DI}\p{Zl}\p{Zp}\u00a0\u2000-\u200a\u202f\u205f\u2800\u3000]/gu;
+/** The characters of it that draw as a space. Unicode calls four of them a letter. */
+const LIKE_SPACE = /[\s\p{Cc}\u115f\u1160\u2800\u3164\uffa0]+/gu;
 
 /** A key as it is, with a code for each character that a member cannot see. */
 function rawKey(key: string): string {
@@ -143,15 +148,17 @@ function rawKey(key: string): string {
 /** The label of each key of one group. No two of them are equal, and none is equal to a label in `taken`. */
 export function changeLabels(keys: readonly string[], taken: readonly string[] = []): string[] {
   const fold = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
-  const count = (all: readonly string[], one: string) => all.filter((s) => s === one).length;
+  const counts = (all: readonly string[]) => all.reduce((m, one) => m.set(one, (m.get(one) ?? 0) + 1), new Map<string, number>());
   const words = keys.map((k) => (PLAIN_KEY.test(k) ? formatWords(k).replace(/\s+/g, " ") : ""));
   const folded = words.map(fold);
+  const same = counts(folded);
   const used = new Set(taken.map(fold));
   const labels = keys.map((key, i) => {
-    const own = words[i] && !CARD_LABELS.has(folded[i]) && !used.has(folded[i]) && count(folded, folded[i]) === 1;
+    const own = words[i] && !CARD_LABELS.has(folded[i]) && !used.has(folded[i]) && same.get(folded[i]) === 1;
     return own ? words[i] : `Field "${rawKey(key)}"`;
   });
-  return labels.map((label, i) => (count(labels, label) === 1 ? label : `${label} (${i + 1})`));
+  const twice = counts(labels);
+  return labels.map((label, i) => (twice.get(label) === 1 ? label : `${label} (${i + 1})`));
 }
 
 // ── the values ───────────────────────────────────────────────────────────────
@@ -162,32 +169,87 @@ const CARD_WORDS: ReadonlySet<string> = new Set([
 /** The words of the card that hold a count, and the sentence of `belowLine`. */
 const CARD_PHRASES = [
   /^\p{N}+ (?:ids?|technical values?)$/u, /^linked to \p{N}+ records?$/u,
-  /^(?:the (?:target|record id|version|exact text)|each (?:line )?id)\b.* (?:is|are) below$/,
+  /^(?:the (?:target|record id|version|exact text)|each (?:line id|id|exact time))\b.* (?:is|are) below$/,
 ];
+
+/** No words of the card are longer than this. */
+const LONGEST_WORDS = 200;
+const LETTER = /[\p{L}\p{N}]/u;
 
 /** True when a text of the app or the agent reads as words of the card. The card then puts it in quotes. */
 export function readsAsCard(text: string): boolean {
-  const plain = text.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").toLowerCase()
-    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+  // Hidden characters go before the length counts, so they cannot carry the words of the card over the limit.
+  const seen = text.replace(LIKE_SPACE, " ").replace(/[\p{Cf}\p{DI}]/gu, "").trim();
+  if (seen.length > LONGEST_WORDS) return false;
+  const chars = [...seen.normalize("NFKC").replace(LIKE_SPACE, " ").toLowerCase()];
+  const first = chars.findIndex((c) => LETTER.test(c));
+  const plain = chars.slice(first, chars.findLastIndex((c) => LETTER.test(c)) + 1).join("");
   return CARD_WORDS.has(plain) || CARD_PHRASES.some((phrase) => phrase.test(plain));
 }
 
 const as = (type: FieldType, value: unknown) => displayValue({ key: "value", type }, value);
 const fits = (type: FieldType, value: unknown) => checkValue({ key: "value", type }, value).ok;
+/** The formatter words the years 1000 to 9999. */
+const inYears = (year: number) => year >= 1000 && year <= 9999;
 
-/** A text whole. An ISO date or time reads in the zone of the member, as the screens of Studio show it. */
-function textWords(raw: string): string {
-  if (fits("date", raw)) return as("date", raw);
-  if (fits("datetime", raw)) return as("datetime", raw);
-  const text = withoutBidi(raw);
-  return readsAsCard(text) || !text.replace(NO_INK, "").trim() ? `"${text}"` : text;
+/**
+ * An ISO time in the zone of the member, as the screens of Studio show it, or null for any other text. The seconds show
+ * when they are not zero. A fraction of a second does not show, and an hour that comes twice at a clock change reads the
+ * same. So the caller notes "each exact time".
+ */
+function timeWords(raw: string): string | null {
+  const checked = checkValue({ key: "value", type: "datetime" }, raw);
+  if (!checked.ok) return null;
+  const when = new Date(String(checked.value));
+  if (!inYears(when.getFullYear())) return null;
+  const seconds = when.getSeconds();
+  return `${as("datetime", checked.value)}${seconds ? `:${String(seconds).padStart(2, "0")}` : ""}`;
 }
 
-/** The words of one simple value, or null for a value of another shape. */
-function simpleText(value: unknown): string | null {
-  if (typeof value === "string") return textWords(value);
+/** A text whole. It stands in quotes when it reads as the card, or when it starts or ends with white space. */
+function quoted(raw: string): string {
+  const text = withoutBidi(raw);
+  return text !== text.trim() || readsAsCard(text) || !text.replace(NO_INK, "").trim() ? `"${text}"` : text;
+}
+
+const isSimple = (v: unknown): v is string | boolean | number => ["string", "boolean", "number"].includes(typeof v);
+
+/** The words of one simple value. */
+function simpleText(value: string | boolean | number, out: Set<BelowPart>): string {
   if (typeof value === "boolean") return value ? "Yes" : "No";
-  return typeof value === "number" ? String(value) : null;
+  if (typeof value === "number") return String(value);
+  if (fits("date", value) && inYears(Number(value.slice(0, 4)))) return as("date", value);
+  const time = timeWords(value);
+  if (time !== null) out.add("each exact time");
+  return time ?? quoted(value);
+}
+
+/** The most levels of lists and objects that a value shows with indents. Each level adds its indent to each line. */
+const MAX_LEVELS = 20;
+
+/**
+ * The exact text of a value, as `valueText` gives it. A deeper value goes on one line: with indents, the text of a deep
+ * value of 32 KiB has 50 million characters. This walk has no recursion, because `JSON.stringify` fails on 9,000 levels.
+ */
+export function exactText(value: unknown): string {
+  if (typeof value !== "object" || value === null) return valueText(value);
+  const text: string[] = [];
+  let deepest = 0;
+  const todo: { at: number; value?: unknown; text?: string }[] = [{ at: 1, value }];
+  for (let one = todo.pop(); one; one = todo.pop()) {
+    const { at, value: v } = one;
+    if (one.text !== undefined) text.push(one.text);
+    else if (typeof v !== "object" || v === null) text.push(JSON.stringify(v) ?? "null");
+    else {
+      deepest = Math.max(deepest, at);
+      const isList = Array.isArray(v);
+      const parts = Object.entries(v).map(([key, inner], i) => ({ before: `${i ? "," : ""}${isList ? "" : `${JSON.stringify(key)}:`}`, inner: inner as unknown }));
+      todo.push({ at, text: isList ? "]" : "}" });
+      for (const { before, inner } of parts.reverse()) todo.push({ at: at + 1, value: inner }, { at, text: before });
+      text.push(isList ? "[" : "{");
+    }
+  }
+  return deepest > MAX_LEVELS ? withoutBidi(text.join("")) : valueText(value);
 }
 
 /** The amounts, the points and the quantities. Each shape has exactly these keys, so nothing of the value is lost. */
@@ -195,9 +257,10 @@ function shapedText(value: Json): string | null {
   if (fits("money", value)) return as("money", value);
   if (fits("geo", value)) return as("geo", value);
   const { unit } = value;
-  if (typeof unit !== "string" || !unit.trim()) return null;
+  // A unit with a hidden character, a new line or a space at its end shows as its exact text.
+  if (typeof unit !== "string" || !unit.trim() || unit !== unit.trim() || unit.search(NO_INK) >= 0) return null;
   const quantity = { key: "value", type: "quantity" as const, units: [unit] };
-  return checkValue(quantity, value).ok ? withoutBidi(displayValue(quantity, value)) : null;
+  return checkValue(quantity, value).ok ? quoted(displayValue(quantity, value)) : null;
 }
 
 /** The most values that a list shows as bullets. A longer one shows as its exact text. */
@@ -205,33 +268,35 @@ const MAX_BULLETS = 50;
 /** The most lines of one save (`studio_rules.MAX_LINES_PER_SAVE`). */
 const MAX_LINES = 49;
 
-/** What a row shows. `ids` is true when the exact text of the value holds an id that the row does not show. */
-type Read = Pick<ChangeRow, "words" | "value" | "list"> & { ids?: true };
+type Read = Pick<ChangeRow, "words" | "value" | "list">;
 
-/** One value as the readable part shows it. Each value gives words, a text or a list, so no field loses its row. */
-function readValue(value: unknown, isNew: boolean): Read {
+/**
+ * One value as the readable part shows it. Each value gives words, a text or a list, so no field loses its row. It
+ * notes in `out` when the fold holds more than the row: an id, or an exact time.
+ */
+function readValue(value: unknown, isNew: boolean, out: Set<BelowPart>): Read {
+  const ids = (words: string): Read => {
+    out.add("each id in the list");
+    return { words };
+  };
   if (value === null) return { words: isNew ? LEFT_EMPTY : CLEARED };
-  if (isTechnical(value)) return { words: idCount(idsIn(value)), ids: true };
+  if (isTechnical(value)) return ids(idCount(idsIn(value)));
   if (typeof value === "string" && !withoutBidi(value).replace(NO_INK, "").trim()) return { words: BLANK };
-  const text = simpleText(value);
-  if (text !== null) return { value: text };
-  if (linkId(value)) return { words: linkedTo(1), ids: true };
+  if (isSimple(value)) return { value: simpleText(value, out) };
+  if (linkId(value)) return ids(linkedTo(1));
   if (Array.isArray(value)) {
     if (value.length === 0) return { words: NONE };
     const links = value.map(linkId);
-    if (links.every((id) => id !== null)) return { words: linkedTo(new Set(links).size), ids: true };
-    const list = value.map(simpleText);
-    if (list.length <= MAX_BULLETS && list.every((s): s is string => s !== null)) return { list };
+    if (links.every((id) => id !== null)) return ids(linkedTo(new Set(links).size));
+    if (value.length <= MAX_BULLETS && value.every(isSimple)) return { list: value.map((one) => simpleText(one, out)) };
   }
   const shaped = isPlain(value) ? shapedText(value) : null;
-  return { value: shaped ?? valueText(value) };
+  return { value: shaped ?? exactText(value) };
 }
 
-/** The row of one field. It notes in `out` when the fold holds an id of the row. */
+/** The row of one field. */
 function fieldRow(key: string, label: string, value: unknown, isNew: boolean, out: Set<BelowPart>): ChangeRow {
-  const { ids, ...read } = readValue(value, isNew);
-  if (ids) out.add("each id in the list");
-  return { key, label, ...read };
+  return { key, label, ...readValue(value, isNew, out) };
 }
 
 /** The rows of the fields of one record or one line: one for each field, always. */
@@ -285,7 +350,7 @@ function addressRows(call: AppRequestCall, out: Set<BelowPart>): ChangeRow[] {
  * shows each value: a body that is no object, and each key beside `id` and `data`, show as a row.
  */
 export function studioChange(call: AppRequestCall, files?: readonly AppRequestFile[] | null): StudioChange {
-  const all = payloadRows(call, files);
+  const all = payloadRows(call, files, exactText);
   const fileRows = all.filter((r) => r.items);
   const named = cardFiles(files);
   const out = new Set<BelowPart>();
@@ -296,7 +361,7 @@ export function studioChange(call: AppRequestCall, files?: readonly AppRequestFi
     const isNew = !Object.hasOwn(body, "id");
     const { id, data, ...rest } = body;
     if (isId(id)) out.add("the record id");
-    else if (!isNew) rows.push({ key: "id", label: "Record id", value: valueText(id) });
+    else if (!isNew) rows.push({ key: "id", label: "Record id", value: exactText(id) });
     // A call with a `data` that is no object keeps it as one row.
     const extra = data === undefined || isPlain(data) ? rest : { ...rest, data };
     const more = fieldRows(extra, isNew, "body:", out, fileRows.map((r) => r.label));
@@ -319,7 +384,7 @@ export function studioChange(call: AppRequestCall, files?: readonly AppRequestFi
       });
     }
   } else if (body !== undefined && body !== null) {
-    rows.push({ key: "body", label: "Body", value: valueText(body) });
+    rows.push({ key: "body", label: "Body", value: exactText(body) });
   }
   return {
     rows, files: fileRows, exact: all.filter((r) => !r.items), below: belowLine(PARTS.filter((part) => out.has(part))),

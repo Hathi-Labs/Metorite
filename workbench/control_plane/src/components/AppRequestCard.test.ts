@@ -494,8 +494,8 @@ describe("a Studio change reads in words (task 6727)", () => {
   };
 
   it.each([
-    ["a second delivery", secondDelivery(), "The target, the record id, the version and each id in the list are below.", "Farah Shaikh"],
-    ["a stock change", stockChange(), "The target, the record id and each id in the list are below.", "Pump 3, job 118"],
+    ["a second delivery", secondDelivery(), "The target, the record id, the version, each id in the list and each exact time are below.", "Farah Shaikh"],
+    ["a stock change", stockChange(), "The target, the record id, each id in the list and each exact time are below.", "Pump 3, job 118"],
     ["a new claim", newClaim(), "The target is below.", "₹1,840.00"],
     ["a changed claim", changedClaim(), "The target, the record id, the version and each line id are below.", "₹1,480.00"],
   ])("%s shows no id and no JSON in the list, and says what is below", (_name, req, below, text) => {
@@ -522,7 +522,8 @@ describe("a Studio change reads in words (task 6727)", () => {
     expect(fold).toMatch(/hidden="until-found"|hidden=""/);
     expect(fold).toContain(`${SHIPMENT}:3`);
     expect(fold).toContain("earlier_proof");
-    expect(fold).toContain("The ids of the files are left out.");
+    // `earlier_proof` holds ids of files as text, so the line speaks of the file fields only.
+    expect(fold).toContain("Each file field and its ids are left out here. The list above shows the files.");
     expect(out).not.toContain(PROOF_NEW);
     // The fold is before the buttons, so a member can open it before Approve.
     expect(out.indexOf(EXACT_LABEL)).toBeLessThan(out.indexOf("data-app-request-approve"));
