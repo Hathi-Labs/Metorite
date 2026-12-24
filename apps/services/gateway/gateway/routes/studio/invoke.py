@@ -526,6 +526,7 @@ from acb_common.studio_fields import (
     FieldSpec,
     RecordError,
     core_kind_of,
+    drop_unsaveable_blanks,
     title_key_of,
 )
 from acb_common.studio_flags import (
@@ -3377,7 +3378,12 @@ async def _file_places(db: Any, package: packages_store.Package, obj: Any,
     found: list[_FilePlace] = []
     if isinstance(data, Mapping):
         rid = body.get("id")
-        found.append(_FilePlace(obj, data, rid if isinstance(rid, str) else None))
+        rid = rid if isinstance(rid, str) else None
+        # Task 6685, review of PR 4929: the store reads a blank that an update resends for a file as no change, so
+        # the card must not name a removal for it.
+        if rid is not None:
+            data = drop_unsaveable_blanks(obj.fields, data)
+        found.append(_FilePlace(obj, data, rid))
     children: dict[str, Any] = {}
     for line in lines:
         if line.to not in children:
@@ -3387,7 +3393,10 @@ async def _file_places(db: Any, package: packages_store.Package, obj: Any,
             except objects_store.ObjectStoreError:
                 children[line.to] = None
         if children[line.to] is not None:
-            found.append(_FilePlace(children[line.to], line.data, line.id, line))
+            line_data = line.data
+            if line.id is not None and isinstance(line_data, Mapping):
+                line_data = drop_unsaveable_blanks(children[line.to].fields, line_data)
+            found.append(_FilePlace(children[line.to], line_data, line.id, line))
     return [place for place in found if place.fields]
 
 
