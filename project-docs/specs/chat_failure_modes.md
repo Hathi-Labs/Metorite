@@ -173,6 +173,12 @@ the as-built note, and row I1 shows the state.
 shadow only. Its flag is `CHAT_CLAIM_CHECK_ORGS`. The check logs one line for
 each run of the orchestrator, and it never changes the answer (D-HRD-6).**
 
+**The act rules of the email tools (task 2874) are BUILT dark, 2026-12-24.** Its
+flag is `CHAT_ACT_RULES_ORGS`. It adds six prompt rules to the `email` pack, for
+the defects of the owner chat of 2026-11-11. The cases are
+`evals/one_assistant_measure/scenarios_2874.py`. No live run measured the rules
+yet. Fence: `tests/unit/test_email_act_rules.py`.
+
 Owner ask of 2026-11-12, in chat. Epic task 2978 (project AI Chat Interface).
 It is part of WS-CHAT.
 
