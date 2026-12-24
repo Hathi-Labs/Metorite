@@ -445,7 +445,7 @@ def _doubtful(count: int, rows: Iterable[Any]) -> dict[str, Any]:
     return {"count": count, "rows": [
         {"id": str(r.id), "message_id": str(r.message_id),
          "attachment_id": str(r.attachment_id) if r.attachment_id else None,
-         "currency": r.currency.strip(), "amount": _money(r.amount)} for r in rows]}
+         "ref": r.ref, "currency": r.currency.strip(), "amount": _money(r.amount)} for r in rows]}
 
 
 def _dark(*, available: bool, enabled: bool) -> dict[str, Any]:

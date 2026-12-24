@@ -1271,34 +1271,43 @@ _WRITES = ("words", "body", "scan")
 
 
 def _doubtful(plan: list[tuple[str, list[Any]]], proven: set[Any]) -> set[tuple[int, Any]]:
-    """The model of the doubt (MIQ-9k), for the amounts and the numbers of the random
-    mails only: two of the amounts differ by one digit when they have one length,
-    and so do two of the numbers. The answer names the source and the fact.
-    *proven* are the numbers with a row in another mail."""
-    every = [(n, kind == "scan", f) for n, (kind, fs) in enumerate(plan) for f in fs]
-    words = [(n, f) for n, scan, f in every if not scan]
-
-    def one(f: Any, g: Any) -> bool:
-        return (f[0], f[2], f[3]) == (g[0], g[2], g[3]) and (not f[1] or not g[1] or f[1] == g[1])
+    """The model of the doubt (MIQ-9k), from the words of the table in
+    ``mail_intelligence.md`` §5.1. It is for the amounts and the numbers of the random
+    mails only. The answer names the source and the fact. *proven* are the numbers with
+    a clear row from another mail: the last row of the table."""
+    said = [(n, f) for n, (kind, fs) in enumerate(plan) if kind != "scan" for f in fs]
 
     def near(a: Any, b: Any) -> bool:
         a, b = str(a), str(b)
         return len(a) == len(b) and [x == y for x, y in zip(a, b, strict=True)].count(False) == 1
 
+    def wrong(scan: Any, n: int, fact: Any) -> bool:
+        """*scan* is a wrong read of *fact*, which the source *n* gives."""
+        kind, number, amount, cur = scan
+        _k, its_number, its_amount, _c = fact
+        # The same type and currency in the OTHER sources of the mail.
+        others = [f for m, (_kind, fs) in enumerate(plan) if m != n for f in fs
+                  if (f[0], f[3]) == (kind, cur)]
+        # "The number is the same, and the amount differs", but no payment or credit.
+        if number and number == its_number and kind not in _MOVED:
+            return True
+        # "Another source repeats the fact of the text": two orders.
+        if any(f[2] == its_amount and (None in (f[1], its_number) or f[1] == its_number)
+               for f in others):
+            return False
+        # "Only the number differs", and no other source gives the number of the text.
+        if amount == its_amount:
+            return near(number, its_number) and (
+                kind in _MOVED or its_number not in [f[1] for f in others])
+        # "Only the amount differs, by one digit. The numbers are equal, or one is missing."
+        return near(amount, its_amount) and (None in (number, its_number) or number == its_number)
+
     out = set()
-    for n, scan, f in every:
-        if not scan or f in proven or any(one(f, g) for _m, g in words):
-            continue
-        for m, g in words:
-            if (f[0], f[3]) != (g[0], g[3]) or any(k != m and one(g, h) for k, _s, h in every):
-                continue
-            if f[2] == g[2]:
-                wrong = near(f[1], g[1])
-            elif f[1] and g[1] and f[1] != g[1]:
-                wrong = False
-            else:
-                wrong = near(f[2], g[2]) or bool(f[1] and g[1] and f[0] not in _MOVED)
-            if wrong:
+    for n, (source, fs) in enumerate(plan):
+        for f in fs if source == "scan" else ():
+            texts = [(m, g) for m, g in said if (g[0], g[3]) == (f[0], f[3])]
+            agrees = any(g[2] == f[2] and (None in (f[1], g[1]) or f[1] == g[1]) for _m, g in texts)
+            if f not in proven and not agrees and any(wrong(f, m, g) for m, g in texts):
                 out.add((n, f))
     return out
 
@@ -2305,6 +2314,57 @@ class TestTheStoredText:
         assert dict(next(f for f in _facts(w.p.admin_engine, w.box.aid)
                          if f["ref"] is None)) == dict(before)
 
+    @pytest.mark.parametrize("late", [False, True], ids=["one-batch", "late"])
+    @pytest.mark.parametrize(("body", "good", "ocr", "bad", "want"), [
+        ("Invoice for INR 5,000", "Invoice INV-77 for INR 5,000", False,
+         "Invoice INV-77 for INR 6,000", [("INV-77", 5000, False), ("INV-77", 6000, True)]),
+        ("Invoice INV-77 for INR 5,000", "Invoice INV-77 for INR 5,000", True,
+         "Invoice INV-77 for INR 6,000", [("INV-77", 5000, False), ("INV-77", 6000, True)]),
+        # The bad scan is the document of INV-1001, so INV-1002 is a second order.
+        ("Invoice INV-1001 for INR 5,000", "Invoice INV-1001 for INR 6,000", True,
+         "Invoice INV-1002 for INR 5,000", [("INV-1001", 5000, False), ("INV-1001", 6000, True),
+                                            ("INV-1002", 5000, False)]),
+    ], ids=["words-file", "second-copy", "second-order"])
+    async def test_one_number_is_one_document(self, w, monkeypatch, late, body, good, ocr, bad,
+                                              want):
+        """Review of 13c6261c00, P1 and P3."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        mid, _fid = self._mail(w, body=body, name="a.pdf", text=good, ocr=ocr)
+        if late:
+            await self._run(w)
+        self._add_file(w, mid, name="b.pdf", ocr=True, text=bad)
+        assert (await self._run(w)).late == int(late)
+        assert self._shape(w) == want
+
+    @pytest.mark.parametrize("tries", [0, 2])
+    async def test_a_failed_read_of_the_stored_rows(self, w, monkeypatch, tries):
+        """A late file with words and a late scan. A fault with tries left stores
+        nothing, and the next batch does all of it. On the last try, the file with words
+        keeps its order, and the scan counts because nothing is beside it."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid,
+                       body="Invoice for INR 5,000")
+        await self._run(w)
+        mark = _row(w.p.admin_engine, mid).insights_at
+        self._add_file(w, mid, name="a.pdf", text=self._THREE[0])
+        self._add_file(w, mid, name="b.pdf", ocr=True, text="Invoice for INR 6,000")
+        self._tried(w, mid, tries)
+
+        async def _fails(db, _aid, _mid):
+            await db.execute(text("SELECT 1/0"))
+        with monkeypatch.context() as m:
+            m.setattr(job, "stored_orders", _fails)
+            assert (await self._run(w)).failed == 1
+        row = _row(w.p.admin_engine, mid)
+        assert row.insights_tries == tries + 1
+        if tries:
+            assert row.insights_at > mark
+            assert self._shape(w) == [("", 5000, False), ("", 6000, False), ("INV-300", 700, False)]
+        else:
+            assert row.insights_at == mark and self._shape(w) == [("", 5000, False)]
+            await self._run(w)
+            assert self._shape(w) == [("", 5000, False), ("", 6000, True), ("INV-300", 700, False)]
+
     async def test_a_late_scan_and_a_stored_scan(self, w, monkeypatch):
         """The row of an older scan is no partner: it proves no figure."""
         self._reads_each_line(monkeypatch, Model(monkeypatch))
@@ -2475,7 +2535,7 @@ class TestTheStoredText:
         monkeypatch.setattr(job, "_read_file", _file)
         monkeypatch.setattr(job, "_extract", _facts_of)
 
-        amounts, refs = (([100, 200, 300], ["PO-1", "PO-2", "PO-3"]) if near else
+        amounts, refs = (([100, 200, 300], ["PO-11", "PO-12", "PO-13"]) if near else
                          ([100, 2250, 39999], ["PO-11", "PO-22", "PO-33"]))
 
         def order() -> tuple[str, int, str]:
@@ -2539,7 +2599,12 @@ class TestTheStoredText:
                                "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box.aid})
             for mid, _plan, row, files in mails:
                 if read == 2:  # Now a number of each other mail proves a scan.
-                    doubts |= _take_doubts(mid, full[mid], first)[1]
+                    # Such a number takes the equal fact with none, as in MIQ-9j.
+                    clear, new = _take_doubts(mid, full[mid], first)
+                    doubts |= new
+                    plain = {o for o in plain if o[0] != mid} | {
+                        (mid, *o) for o in _alone(clear, {
+                            f: n for f, (m, n) in first.items() if m == mid})}
                 async with _as_app(w.p, w.p.org_a):
                     await job._one_message(w.box.aid, row, files, None, job.BatchStats())
                 rows = _facts(w.p.admin_engine, w.box.aid)

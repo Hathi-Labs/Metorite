@@ -3580,8 +3580,8 @@ def _insight_doubtful(data: dict[str, Any]) -> list[str]:
     """The scans that no total holds (MIQ-9k), or no line.
 
     The route names at most five, with the count of all. Each value here comes from
-    code: the amount, the currency and the id of the mail. A number of an order is
-    text of a sender, so it stays in the frame of the rows."""
+    code: the amount, the currency and the id of the mail. The number of an order is
+    text of a sender, so :func:`_insight_doubt_numbers` puts it in the frame."""
     found = data.get("doubtful")
     if not isinstance(found, dict) or not found.get("count"):
         return []
@@ -3597,6 +3597,18 @@ def _insight_doubtful(data: dict[str, Any]) -> list[str]:
         f"{'a scan' if one else 'scans'}: {named}{more}. "
         f"{'The scan reads' if one else 'Each scan reads'} another amount or number than "
         f"its mail. Open the {'mail' if one else 'mails'} to check. Say so."]
+
+
+def _insight_doubt_numbers(data: dict[str, Any], rows: list[dict[str, Any]]) -> list[str]:
+    """The numbers of the scans in doubt that no row of the page shows. They go in
+    the frame. With only the number wrong, the amount alone says nothing."""
+    found = data.get("doubtful")
+    scans = found.get("rows") if isinstance(found, dict) else None
+    shown = {r.get("id") for r in rows}
+    return [f"Not in the totals: ref {_one_line(r.get('ref'))} · {_one_line(r.get('currency'))} "
+            f"{_one_line(r.get('amount'))} · email_id {_one_line(r.get('message_id'))}"
+            for r in scans or [] if isinstance(r, dict) and r.get("ref")
+            and r.get("id") not in shown]
 
 
 def _frame_insights(
@@ -3656,8 +3668,9 @@ def _frame_insights(
     lines += doubtful
     lines += [
         frame.note(_INSIGHTS_DATA_NOTE),
-        frame.wrap("INSIGHTS", "\n".join(
-            _insight_line(i, r) for i, r in enumerate(rows, 1))),
+        frame.wrap("INSIGHTS", "\n".join([
+            *(_insight_line(i, r) for i, r in enumerate(rows, 1)),
+            *_insight_doubt_numbers(data, rows)])),
     ]
     if data.get("truncated"):
         lines.append(
