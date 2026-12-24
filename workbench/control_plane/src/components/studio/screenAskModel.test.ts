@@ -14,7 +14,7 @@
  *   BRAIN-8c: treat each state but `refused` as a retry in `coreEnd` -> "says that a result is unknown" fails.
  *   Fix round 2: make `nextCard` ignore the request id -> "the late end of an old ask" fails.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { BridgeCallError, NO_ASK_REASON } from "@/app/build/apps/lib/ccBridge";
 import type { AppRequest, AppRequestDecision } from "@/lib/appRequest";
@@ -711,6 +711,37 @@ describe("the spend of a core write (BRAIN-8c)", () => {
   it("reads a lost answer from the request: a write that ran is ok, and a refused one is not", async () => {
     await expect((await approved(LOST, "done")).p).resolves.toEqual({ ok: true });
     expect(await refusal((await approved(LOST, "refused")).p)).toEqual({ code: "door_refused", reason: NOT_SAVED_SENTENCE });
+  });
+
+  it("never says that a change did not run while its first call can still write", async () => {
+    const quiet: (DoorAnswer | (() => Promise<DoorAnswer>))[] = [LOST, { ...LOST, status: 502 }, { ...LOST, status: 504 }, () => new Promise<DoorAnswer>(() => undefined)];
+    for (const spend of quiet) {
+      // The first approve: the screen gets the unsure words, so the frame marks the answer `unsure`.
+      const first = await approved(spend, "approved");
+      expect(await refusal(first.p)).toEqual({ code: "door_refused", reason: UNSURE_SENTENCE });
+      expect(spends(first.w)).toBe(1);
+      // The card of an approved request keeps "Try again", with words that promise one change.
+      const { w } = await approved(spend, "approved", "approved");
+      await vi.waitFor(() => expect(w.card()).toMatchObject({ error: LOST_SENTENCE, retrying: false }));
+      expect(w.card()?.retry).toBeTypeOf("function");
+      expect(spends(w)).toBe(1);
+    }
+  });
+
+  it("stays unsure after a lost call, when the next answer says nothing about it", async () => {
+    for (const [next, words] of [[503, LOST_SENTENCE], [429, LOST_SENTENCE], [403, null], [401, null]] as [number, string | null][]) {
+      let n = 0;
+      const { w, p } = await approved(async () => (++n === 1 ? LOST : { ok: false, message: "No.", status: next }), "approved", "approved");
+      await vi.waitFor(() => expect(w.card()).toMatchObject({ error: LOST_SENTENCE, retrying: false }));
+      w.card()!.retry!();
+      await vi.waitFor(() => expect(w.card()?.retrying).not.toBe(true));
+      if (words) expect(w.card()).toMatchObject({ error: words });
+      else {
+        expect(await refusal(p)).toEqual({ code: "door_refused", reason: UNSURE_SENTENCE });
+        expect(w.card()).toMatchObject({ request: { state: "unknown" } });
+      }
+      expect(spends(w)).toBe(2);
+    }
   });
 
   it("offers Try again only when the request says that nothing was spent", async () => {
