@@ -521,7 +521,6 @@ from acb_common.studio_rules import (
 from acb_common.studio_sensitivity import (
     FieldRead,
     LevelObject,
-    field_reads,
     level_problems,
     opened,
     package_levels,
@@ -8812,10 +8811,6 @@ class Fitted:
     ledgers: list[str]
 
 
-#: The text in the place of a view that cannot work after a restore (:func:`_fit_views`).
-_VIEW_GONE = "This view used a field that is restricted now, so it shows nothing."
-
-
 def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[StudioObject],
                 before: Sequence[StudioObject], stay: Collection[str]) -> Fitted:
     """The *manifest* of the version of a backup, as :func:`put_copy_back` left the
@@ -8830,8 +8825,7 @@ def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[
       now, or has other computed fields, it keeps its entry of *now*.
     - A declared level is never lower than the stored one.
     - An open table with a restricted field keeps the ``access`` of *before*, less what
-      names a field that is not there.
-    - A view reads no field that is restricted now (:func:`_fit_views`)."""
+      names a field that is not there."""
     held = {r.name: r for r in rows}
     ledgers = {e.get("name"): e for e in now if isinstance(e, Mapping)}
     grants = {o.name: o.access for o in before}
@@ -8875,44 +8869,8 @@ def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[
     synced = [e if (row := held.get(e["name"])) is None else {**e, "fields": [
         _fit_hot(f, next((x for x in row.fields if x.key == f["key"]), None),
                  (row.name, f["key"]) in needs) for f in e["fields"]]} for e in synced]
-    return Fitted({**manifest, "objects": entries, **({"roles": roles} if roles else {}),
-                   **_fit_views(manifest, rows)}, synced, cold, kept)
-
-
-def _fit_views(manifest: Mapping[str, Any], rows: Sequence[StudioObject]) -> dict[str, Any]:
-    """The ``views`` of an old version, when one of them reads a field that is restricted
-    now (SHARE-2c-2). Such a read works for no person, and a manifest with one is refused,
-    so it would stop an undo. A filter, a sort and the groups of a table go. A chart, a
-    stat, a board or a calendar cannot live without its field, so a text takes its place."""
-    levels = package_levels([LevelObject(r.name, r.fields, r.constraints, r.access) for r in rows])
-    bad = [r for r, _ in read_problems(
-        field_reads(manifest.get("views"), manifest.get("actions")), levels)]
-    if not bad:
-        return {}
-    views = json.loads(json.dumps(manifest["views"]))
-    # The last read first, so the place of each other read in its list stays.
-    for read in reversed(bad):
-        first, *steps = [int(p) if p.isdigit() else p for p in re.findall(r"\w+", read.path)[1:]]
-        view = views[first]
-        if view["block"] == "markdown":
-            continue
-        if (read.act not in ("filter", "sort") and view["block"] != "table") or steps == ["start"]:
-            views[first] = {"id": view["id"], "block": "markdown", "text": _VIEW_GONE,
-                            **({"title": view["title"]} if view.get("title") else {})}
-            continue
-        if steps[-1] == "field":
-            steps.pop()
-        *way, last = steps
-        at = view
-        for step in way:
-            at = at[step]
-        del at[last]
-        if at == [] and way:  # The list is empty, so its key goes too.
-            up = view
-            for step in way[:-1]:
-                up = up[step]
-            del up[way[-1]]
-    return {"views": views}
+    return Fitted({**manifest, "objects": entries, **({"roles": roles} if roles else {})},
+                  synced, cold, kept)
 
 
 def _roles_of(manifest: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> list[str]:

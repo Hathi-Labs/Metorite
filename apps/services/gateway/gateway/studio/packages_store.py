@@ -325,6 +325,7 @@ from acb_common.secret_shapes import (
     holds_code_key_shape,
     looks_like_secret,
 )
+from acb_common.studio_fields import RESTRICTED
 from acb_common.studio_folder import split_folder, tree_sha
 from acb_common.studio_limits import LIMIT_EXCEEDED, check_source_size
 from acb_common.studio_manifest import (
@@ -365,7 +366,7 @@ from acb_common.studio_paths import (
     only_code_files,
     only_module_files,  # noqa: F401
 )
-from acb_common.studio_sensitivity import field_reads
+from acb_common.studio_sensitivity import field_reads, read_problems
 from acb_skills.hidden_text import hidden_problem
 from sqlalchemy import text
 
@@ -2127,17 +2128,36 @@ async def _check_held(db: Any, m: str, current: Package, manifest: dict[str, Any
         raise PackageStoreError("The manifest is not valid.")  # pragma: no cover - A2 raised
 
 
-def _check_publishable(doc: dict[str, Any], catalog: Mapping[str, str]) -> str:
+def _view_refusals(doc: Mapping[str, Any]) -> set[tuple[str, str]]:
+    """The path and the text of each refusal that a view of *doc* can get, because it reads a
+    restricted field (SHARE-2c-2)."""
+    reads = field_reads(doc.get("views"), doc.get("actions"))
+    levels: dict[str, dict[str, str]] = {}
+    for r in reads:
+        levels.setdefault(r.object, {})[r.field] = RESTRICTED
+    return {(r.path, said) for r, said in read_problems(reads, levels)}
+
+
+def _check_publishable(doc: dict[str, Any], catalog: Mapping[str, str], *,
+                       old_views: bool = False) -> str:
     """The JSON text of *doc* after :func:`check_manifest` and A2's checks WITH the catalog.
 
     *doc* is a stored manifest: the stored draft, or an old version for a
-    rollback. So A2 takes each held target that *doc* holds (REL-R4a)."""
+    rollback. So A2 takes each held target that *doc* holds (REL-R4a).
+
+    *old_views* (STU-MCP S3c) takes a view that reads a restricted field. The field can be
+    restricted since the version, and the view must not stop an undo. The door refuses that
+    read, so the view shows no value. The next publish names it."""
     held = held_targets(doc)
-    encoded = check_manifest(doc, held=held)
+    if not old_views:
+        check_manifest(doc, held=held)
     errors = validate_manifest(doc, catalog=catalog, held=held)
+    if errors and old_views:
+        taken = _view_refusals(doc)
+        errors = [e for e in errors if (e.path, e.message) not in taken]
     if errors:
         raise PackageStoreError("The manifest is not valid.", errors)
-    return encoded
+    return _manifest_text(doc)
 
 
 def _sha256(encoded: str) -> str:
@@ -2723,7 +2743,8 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
     INSERT itself (SBX-5a). A version with no files gives NULL in both.
 
     *fitted* (STU-MCP S3c) takes the place of the manifest of the copy. A restore
-    passes the old manifest as the tables are now, and it runs the same checks.
+    passes the old manifest as the tables are now. It runs the same checks, but a view of
+    then may read a field that is restricted now (:func:`_check_publishable`).
 
     *author* is required (G17). With an :class:`Author`, the rollback first
     appends a draft revision of the copy (:data:`ROLLBACK_TEXT`), so the
@@ -2770,7 +2791,7 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
     restored = await _held_pictures(
         db, pid, _keep_logo(old.manifest if fitted is None else fitted, current.manifest,
                        stored_wins=True))
-    encoded = _check_publishable(restored, known)
+    encoded = _check_publishable(restored, known, old_views=fitted is not None)
     found = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
         "m": m, "id": pid, "v": version})).first()
     paths = None if found is None else found[0]

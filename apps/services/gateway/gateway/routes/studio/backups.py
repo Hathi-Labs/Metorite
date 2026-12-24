@@ -465,7 +465,8 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                     raise data_publish.Refused("no_version", data_restore.NO_VERSION)
                 await _no_install_behind(db, pid, version.version)
                 await data_restore.put_files_back(db, backup, done, version.version)
-                # No `reads`: `fit_to_rows` took out each read of a field that is restricted now.
+                # No `reads`, on purpose (SHARE-2c-2): a view of then may read a field that is
+                # restricted now. The door refuses that read, so it must not stop an undo.
                 await objects_store.sync_objects(
                     db, user.email, package_id=pid, objects=fitted.objects)
                 await data_restore.follow_ledgers(db, user.email, backup, done, deadline)
