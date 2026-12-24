@@ -21,6 +21,7 @@ hidden value never reads as an empty one. An error names a field key and no valu
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -28,11 +29,17 @@ from gateway.routes.workflows import park
 from gateway.routes.workflows.engine import record_refs
 from sqlalchemy import text
 
-#: The types that copy as they are. Nothing converts, so a relation, a file and
-#: each other type is refused: its value has a meaning in its own list only.
-COPY_TYPES = frozenset({
-    "text", "longText", "number", "money", "date", "datetime", "checkbox", "select",
-    "multiSelect", "url", "email", "phone", "rating", "duration", "percent"})
+#: True for a type whose value copies as it is. Nothing converts, so a relation, a
+#: file and each other type is refused: its value has a meaning in its own list
+#: only. A new type needs a decision here, and the test of this file fails until it
+#: has one. A type with no entry never copies.
+COPIES: Mapping[str, bool] = {
+    "text": True, "longText": True, "number": True, "money": True, "date": True,
+    "datetime": True, "checkbox": True, "select": True, "multiSelect": True, "url": True,
+    "email": True, "phone": True, "rating": True, "duration": True, "percent": True,
+    "person": False, "relation": False, "file": False, "geo": False, "richText": False,
+    "quantity": False, "barcode": False, "autonumber": False, "coded": False,
+}
 #: The events that leave a record to read. A deleted one has no values.
 VALUE_EVENTS = frozenset({"studio.record.created", "studio.record.updated"})
 
@@ -198,7 +205,7 @@ class RecordValues:
             field, source = want.get(key), have[source_key]
             if field is None:
                 raise park.ParkRefused(FIELD_INVALID, key)
-            if (field.type not in COPY_TYPES or field.type != source.type
+            if (not COPIES.get(field.type, False) or field.type != source.type
                     or field.many != source.many):
                 raise park.ParkRefused(OTHER_TYPE, key)
             value = values.get(source_key)

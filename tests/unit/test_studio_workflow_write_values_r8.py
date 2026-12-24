@@ -388,6 +388,17 @@ def _lost(v: Any, got: Any, code: str, field: str | None = None) -> None:
 
 
 _NEED = {"need": "Bolts", "count": 12}
+_NOT_COPIED = {"person", "relation", "file", "geo", "richText", "quantity", "barcode",
+               "autonumber", "coded"}
+
+
+def test_each_type_of_the_store_has_a_decision() -> None:
+    """A new type is red here until ``record_values.COPIES`` says yes or no."""
+    from acb_common.studio_fields import FIELD_TYPES
+
+    assert set(record_values.COPIES) == set(FIELD_TYPES)
+    assert {k for k, yes in record_values.COPIES.items() if not yes} == _NOT_COPIED
+
 
 # ══ On a real database ══════════════════════════════════════════════════════
 
@@ -626,7 +637,7 @@ class TestTheValuesOfTheRecordOnARealDatabase:
             before = len(base._kits(v))
             got = _go(v, _step(v, {key: _ref(key)}, app=app, obj="kit", target=kit),
                       {key: value}, app=app, obj="kit")
-            if kind not in record_values.COPY_TYPES:
+            if kind in _NOT_COPIED:
                 assert got.error == record_write.words(record_values.OTHER_TYPE, key), kind
                 assert got.card is None and len(base._kits(v)) == before + 1, kind
                 continue
