@@ -526,6 +526,7 @@ from acb_common.studio_fields import (
     FieldSpec,
     RecordError,
     core_kind_of,
+    drop_unsaveable_blanks,
     title_key_of,
 )
 from acb_common.studio_flags import (
@@ -999,6 +1000,10 @@ RECORD_CHANGED_TEXT = "This record changed while its PDF was made, so make the P
 #: Round 2 (P0). A publish of the package came between the read and the write.
 APP_CHANGED = "app_changed"
 APP_CHANGED_TEXT = "This app was published while the PDF was made, so make the PDF again."
+#: BRAIN-F1. The same code for a publish between the card and the resend.
+APP_CHANGED_ASK_TEXT = "This app was published after you were asked, so ask for the PDF again."
+#: BRAIN-F1. The name of the live version in the stamps of the ask of a render.
+VERSION_STAMP = "app_version"
 #: SHARE-1a. The 409 of a viewer when the grants of an object of the newest publish differ
 #: from the ones of the installed version. The code is :data:`APP_CHANGED`.
 ACCESS_CHANGED_TEXT = (
@@ -3376,7 +3381,12 @@ async def _file_places(db: Any, package: packages_store.Package, obj: Any,
     found: list[_FilePlace] = []
     if isinstance(data, Mapping):
         rid = body.get("id")
-        found.append(_FilePlace(obj, data, rid if isinstance(rid, str) else None))
+        rid = rid if isinstance(rid, str) else None
+        # Task 6685, review of PR 4929: the store reads a blank that an update resends for a file as no change, so
+        # the card must not name a removal for it.
+        if rid is not None:
+            data = drop_unsaveable_blanks(obj.fields, data)
+        found.append(_FilePlace(obj, data, rid))
     children: dict[str, Any] = {}
     for line in lines:
         if line.to not in children:
@@ -3386,7 +3396,10 @@ async def _file_places(db: Any, package: packages_store.Package, obj: Any,
             except objects_store.ObjectStoreError:
                 children[line.to] = None
         if children[line.to] is not None:
-            found.append(_FilePlace(children[line.to], line.data, line.id, line))
+            line_data = line.data
+            if line.id is not None and isinstance(line_data, Mapping):
+                line_data = drop_unsaveable_blanks(children[line.to].fields, line_data)
+            found.append(_FilePlace(children[line.to], line_data, line.id, line))
     return [place for place in found if place.fields]
 
 
@@ -5077,15 +5090,22 @@ async def _open_render_card(db: Any, org: str, member: str, package: packages_st
                             ref: UsesRef, read: _RenderRead, out: _Outcome) -> None:
     """The card of one render. It names the object and the field in server words,
     and the file that the PDF replaces as a value (``card.files``). The stored
-    call holds the id, the field and the ``updated_at`` of the record."""
+    call holds the id, the field, the ``updated_at`` of the record and the live
+    version (:func:`_render_stamp`).
+
+    BRAIN-F1: a file name can hold the title of the record. When some reader may
+    not see the title, the entry holds no name, and the card says "Removes a
+    file". The field can hold an upload, so no made-up name is true."""
     old = _canon_file_ids(read.record.data.get(read.field))
-    names = await files_store.held_names(
-        db, package_id=package.id, object_id=read.obj.id, record_id=read.record.id,
-        wanted=[(read.field, fid) for fid in old])
+    wanted = [(read.field, fid) for fid in old]
+    # The stored and the live declaration can name different title fields.
+    title_hidden = any(title_key_of(one) in read.hidden for one in (read.obj.fields, read.fields))
+    names = {} if title_hidden else await files_store.held_names(
+        db, package_id=package.id, object_id=read.obj.id, record_id=read.record.id, wanted=wanted)
     title = f"{RENDER_CARD_TITLE.format(object=read.obj.name, field=read.field)} {RENDER_CARD_LINES}"
     call = _door_call(package.id, out.action, out.uses,
                       {"id": read.record.id, "field": read.field},
-                      if_match=read.record.updated_at.isoformat())
+                      if_match=_render_stamp(read))
     try:
         out.asked = await _open_or_find(
             db, org=org, member=member, package=package, ref=ref, call=call,
@@ -5137,6 +5157,26 @@ async def _approved_render(db: Any, org: str, member: str, package: packages_sto
     return asked
 
 
+def _render_stamp(read: _RenderRead) -> str:
+    """The stamps of the ask of a render, in the grammar of :func:`_stamps`: the
+    ``updated_at`` of the record, then the live version of the app."""
+    return f"{read.record.updated_at.isoformat()} {VERSION_STAMP}={read.version}"
+
+
+def _moved_since_ask(call: Mapping[str, Any], read: _RenderRead) -> _Fail | None:
+    """BRAIN-F1. The refusal of a render whose ask no longer holds, or None. A
+    publish after the ask changes what the PDF shows, so it gives 409
+    ``app_changed``, as :func:`_render_store` does. It fails closed: a stored call
+    with no version is a call of another version."""
+    if _stamps(call.get("if_match")).get(VERSION_STAMP) != str(read.version):
+        return _Fail("refused", APP_CHANGED, HTTPException(status_code=409, detail={
+            "code": APP_CHANGED, "message": APP_CHANGED_ASK_TEXT}))
+    if not _same_stamp(call, read.record):
+        return _Fail("refused", RECORD_CHANGED, HTTPException(
+            status_code=409, detail={"code": RECORD_CHANGED, "message": RECORD_MOVED_TEXT}))
+    return None
+
+
 def _same_stamp(call: Mapping[str, Any], record: objects_store.Record) -> bool:
     """True when *record* did not change after the ask. It fails closed: a stored
     call with no stamp, or with a bad one, is a record that moved. It does not
@@ -5186,10 +5226,9 @@ async def _render_spend_steps(member: str, org: str, pid: str, action: str, out:
             return
         read = await _render_read(db, member, owned, ref,
                                   store.body_bytes(asked.call.get("body")), out)
-        if read is not None and not _same_stamp(asked.call, read.record):
-            read, out.fail = None, _Fail("refused", RECORD_CHANGED, HTTPException(
-                status_code=409, detail={"code": RECORD_CHANGED, "message": RECORD_MOVED_TEXT}))
-        if read is None:
+        if read is not None:
+            out.fail = _moved_since_ask(asked.call, read)
+        if read is None or out.fail is not None:
             await _close_render(db, org, member, owned.id, asked, out)
             return
     # No session is open and no writer slot is held from here to the spend.

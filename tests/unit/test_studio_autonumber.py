@@ -201,6 +201,11 @@ def test_the_next_number_is_one_atomic_statement() -> None:
     copy = next(n for n in tree.body if isinstance(n, ast.Assign)
                 and any(getattr(t, "id", "") == "_COPY_CHILDREN" for t in n.targets))
     inside |= {id(c) for c in ast.walk(copy)}
+    # STU-MCP S3b-2: a migration that removes a field removes its counters.
+    gone = next(n for n in tree.body if isinstance(n, ast.Assign)
+                and any(getattr(t, "id", "") == "_REMOVE_COUNTERS_SQL" for t in n.targets))
+    inside |= {id(c) for c in ast.walk(gone)}
+    assert store._REMOVE_COUNTERS_SQL.startswith("DELETE FROM studio_object_counters ")
     counter = dict(store._COPY_CHILDREN)["counter"]
     assert counter.startswith("INSERT INTO studio_backup_rows ") and "UPDATE" not in counter
     others = [c.lineno for c in ast.walk(tree) if isinstance(c, ast.Constant)

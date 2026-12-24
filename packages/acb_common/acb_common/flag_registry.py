@@ -2837,6 +2837,18 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_perm_read_grant.py.
     perm_read_grant_orgs: str = ""
 
+    # ── The plain flow of a capture (WS-64 PF-2, D274) ──────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, `POST /projects/my/guess` names the project that a typed
+    # line most likely belongs to (`one_projects_app.md` §9f.5). Off, the route
+    # answers 404 with no SQL, and the screens keep the controls of today. The
+    # one reader is `gateway.routes.projects.flags.plain_flow_allowed`. It
+    # needs no other flag. A SIGHUP reload applies a change
+    # (`gateway/flag_reload.py`). A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_projects_guess_r8.py.
+    plain_flow_orgs: str = ""
+
     # PB-2 (D186, `orchestration_playbook.md` §5, §7): the organizations where
     # the edge lists the playbook prompts (`set_up_agent_team`, `plan_slices`,
     # `write_brief`, `review_my_fleet`, `run_retro`, `choose_topology`,
@@ -3340,6 +3352,16 @@ class FlagRegistry(BaseSettings):
     # change. A flip in production is the gate `enforcement-flip` and OWNER-ONLY:
     # the records of an app then leave Metorite. Spec: ai_studio.md section 6.9.
     studio_data_handover_orgs: str = ""
+
+    # STU-MCP S3b (task 6508): STUDIO_DATA_MIGRATE_ORGS lists the org ids where
+    # the owner of a Studio app, or an outside agent of that owner, stages records
+    # with `studio_import_data` and migrates the data of the app. `*` opens every
+    # org. Empty opens none: the edge hides the tool, and the import route answers
+    # 404. Reader: `acb_auth.agent_oauth.studio_migrate_allowed`, which also needs
+    # STUDIO_DATA_HANDOVER_ORGS. A SIGHUP reload applies a change. A flip in
+    # production is the gate `enforcement-flip` and OWNER-ONLY, and it waits for
+    # the restore (S3c). Spec: ai_studio.md section 6.9.
+    studio_data_migrate_orgs: str = ""
 
     # STU-D13c: STUDIO_DOCUMENTS_ORGS lists the org ids where the Studio action
     # door runs the render of one record into a PDF in its `file` field
@@ -4071,6 +4093,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     specialists_retired_orgs
     studio_mcp_publish_orgs
     studio_data_handover_orgs
+    studio_data_migrate_orgs
     studio_residency_orgs
     studio_skill_repair_orgs
     studio_skill_tests_orgs

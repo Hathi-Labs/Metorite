@@ -36,7 +36,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import AsyncIterator, Collection
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -99,7 +99,7 @@ class _TooLarge(Exception):
         self.size = size
 
 
-class _Lost(Exception):
+class Lost(Exception):
     """Another call closed the row of this job. Nothing of the copy stays."""
 
 
@@ -269,6 +269,8 @@ def _purge_sql(table: str) -> str:
 
 _PURGE_FILES_SQL = _purge_sql("studio_backup_files")
 _PURGE_ROWS_SQL = _purge_sql("studio_backup_rows")
+#: The records that an import staged on the backup (``data_migrate``, S3b).
+_PURGE_STAGED_SQL = _purge_sql("studio_migration_rows")
 _DROP_SQL = (
     f"DELETE FROM studio_data_backups WHERE organization_id = {_BOUND_ORG} "
     "AND id = CAST(:bid AS uuid)"
@@ -404,25 +406,32 @@ def _sqlstate(exc: DBAPIError) -> str:
 
 
 async def _beat(organization_id: str, backup_id: str) -> None:
-    """Say that a job holds the backup, or raise :class:`_Lost`."""
+    """Say that a job holds the backup, or raise :class:`Lost`."""
     async with tenant_session(organization_id) as db:
         if not (await db.execute(text(_BEAT_SQL), {"bid": backup_id})).rowcount:
-            raise _Lost
+            raise Lost
 
 
 @contextlib.asynccontextmanager
 async def _turn(organization_id: str, backup_id: str) -> AsyncIterator[None]:
-    """One of the :data:`MAX_JOBS` places. The wait beats, so no call takes a
-    job in the queue for a stopped one."""
-    gate = _gate()
+    """One of the :data:`MAX_JOBS` places."""
+    async with queued(_gate(), lambda: _beat(organization_id, backup_id), backup_id):
+        yield
+
+
+@contextlib.asynccontextmanager
+async def queued(gate: asyncio.Semaphore, beat: Callable[[], Awaitable[None]],
+                 backup_id: str) -> AsyncIterator[None]:
+    """One place of *gate*. The wait calls *beat*, so no call takes a job in the
+    queue for a stopped one. The migration of S3b waits here too."""
     while True:
         try:
             await asyncio.wait_for(gate.acquire(), BEAT_SECONDS)
             break
         except TimeoutError:
             try:
-                await _beat(organization_id, backup_id)
-            except _Lost:
+                await beat()
+            except Lost:
                 raise
             except Exception as exc:  # the next beat is soon enough
                 _log.warning("studio.data_backup.beat_failed", backup=backup_id,
@@ -453,7 +462,7 @@ async def run(organization_id: str, package_id: str, backup_id: str) -> None:
                     why = TIMED_OUT if state == "57014" else FAULT
                     _log.warning("studio.data_backup.failed", backup=backup_id, sqlstate=state)
                 break
-    except _Lost:
+    except Lost:
         _log.warning("studio.data_backup.lost", backup=backup_id)
         return
     except _TooLarge as exc:
@@ -498,7 +507,7 @@ async def _copy(organization_id: str, package_id: str, backup_id: str) -> None:
             "bid": backup_id, "version": version, "bytes": size, "mark": mark,
             "summary": json.dumps({"counts": made, "objects": objects})})
         if not done.rowcount:
-            raise _Lost
+            raise Lost
         await db.execute(text(_AUDIT_READY_SQL), {"bid": backup_id})
         if old:
             await db.execute(text(_RETIRE_SQL), {"ids": old})
@@ -529,7 +538,7 @@ async def _fail(organization_id: str, backup_id: str, why: str, extra: dict[str,
 async def _purge_step(db: Any, backup_id: str, limit: int) -> int:
     """Delete at most *limit* rows of one backup, and the backup itself after
     the last one. Answers the rows deleted, the backup counted as one."""
-    for sql in (_PURGE_FILES_SQL, _PURGE_ROWS_SQL):
+    for sql in (_PURGE_FILES_SQL, _PURGE_STAGED_SQL, _PURGE_ROWS_SQL):
         gone = int((await db.execute(text(sql), {"bid": backup_id, "n": limit})).rowcount or 0)
         if gone:
             return gone
