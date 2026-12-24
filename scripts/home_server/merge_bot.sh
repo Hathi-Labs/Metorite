@@ -80,7 +80,9 @@
 #   MERGE_BOT_WORKDIR [~/lanes/merge-bot-wt]  a checkout of the repo, bot-owned.
 #     The bot resets and cleans it before each gate. It refuses its own checkout.
 #   MERGE_BOT_LOCK [auto]  "mkdir" forces the mkdir lock (a test, or no flock)
-#   PREMERGE_CMD [timeout 900 bash scripts/premerge.sh]
+#   PREMERGE_CMD [PREMERGE_HEAVY=0 timeout 900 bash scripts/premerge.sh]
+#     PREMERGE_HEAVY=0: no wait in the queue of heavy.sh (task 6664). The bot runs one
+#     premerge at a time. A wait would use up the 900 s, and main would move meanwhile: a BACK.
 #   GH_CMD [gh]   MERGE_BOT_DRY_RUN=1: print actions, call no write command
 #   MERGE_BOT_BACK_COMMENT [1]  0 turns the PR comment of a BACK off
 #   MERGE_BOT_SECRET_SHAPES [$ROOT/packages/acb_common/acb_common/secret_shapes.py]
@@ -110,7 +112,7 @@ QUEUE="${MERGE_QUEUE:-$HOME/lanes/merge-bot-queue.tsv}"
 LOG="${MERGE_LOG:-$HOME/lanes/merge-bot.log}"
 STATE="${MERGE_BOT_STATE:-$HOME/.cache/metorite-merge-bot}"
 WORKDIR="${MERGE_BOT_WORKDIR:-$HOME/lanes/merge-bot-wt}"
-PREMERGE_CMD="${PREMERGE_CMD:-timeout 900 bash scripts/premerge.sh}"
+PREMERGE_CMD="${PREMERGE_CMD:-PREMERGE_HEAVY=0 timeout 900 bash scripts/premerge.sh}"
 GH_CMD="${GH_CMD:-gh}"
 DRY="${MERGE_BOT_DRY_RUN:-0}"
 LOCK_KIND="${MERGE_BOT_LOCK:-auto}"

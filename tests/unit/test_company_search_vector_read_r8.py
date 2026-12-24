@@ -115,11 +115,16 @@ def vector_on(monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "mail_search_vector_orgs", "*", raising=False)
 
 
-@pytest.fixture(params=["exact", "index"])
+@pytest.fixture(params=["exact", "index", "bits"])
 def path(request, monkeypatch) -> str:
-    """Each test runs on both paths. The INDEX path takes any scope."""
-    if request.param == "index":
+    """Each test runs on each path. The INDEX path takes any scope, and the
+    BITS path (task 6214) takes its place with ``MAIL_SEARCH_BITS_ORGS`` on."""
+    from acb_common import get_settings
+
+    if request.param != "exact":
         monkeypatch.setattr(email_search, "VECTOR_EXACT_MAX", 0)
+    if request.param == "bits":
+        monkeypatch.setattr(get_settings(), "mail_search_bits_orgs", "*", raising=False)
     return request.param
 
 
