@@ -354,6 +354,12 @@ the Google connect asks no new scope. Its one reader is
 `gateway.calendar_sync.flags.send_invites_allowed`. A reload applies a change.
 The flip is OWNER-GATE (`enforcement-flip`).
 
+`CHAT_ACT_RULES_ORGS` adds six rules about the acts of the chat to the email
+tools (task 2874). `*` lists every org, and the default is empty. Its one reader
+is `acb_skills.tool_packs._act_rules_on`. The rules are read when a run builds
+its pack block, so a reload applies to the next run. A flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
 sends the `updated_at` of the read that the card shows as `If-Match`. A task
@@ -3180,15 +3186,22 @@ asks it. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`).
 
 `WORKFLOW_STUDIO_WRITE_ORGS` is the switch of a workflow that writes to a
-Studio app (`ai_studio_rows/BRAIN-5.md`, task 6686). Today it turns on the stop
-limit only. For each listed org, one workflow starts at most 20 runs in 60
-seconds from Studio record events, and at most 500 in a day. One skipped row
-says why a run did not start. `*` lists every org, and the default is empty.
-Empty sets no limit on record events.
+Studio app (`ai_studio_rows/BRAIN-5.md`, tasks 6686 and 6687). For each listed
+org, a run that a record change started may write one record, after the yes of
+the owner of the workflow. One workflow holds at most 5 open cards. One workflow
+also starts at most 20 runs in 60 seconds from Studio record events, and at most
+500 in a day. `*` lists every org, and the default is empty. Empty writes
+nothing from an event run, and sets no limit on record events.
+
+The write needs four more lists for the org: `AUTO_PARK_ORGS`, `DECISIONS_ORGS`,
+`WORKFLOW_UNATTENDED_ORGS` and `STUDIO_ORGS`. `WORKFLOW_UNATTENDED_ORGS` takes no
+`*`. With one of the other three off, the run stops with a plain reason and
+nobody gets a card. With `WORKFLOW_UNATTENDED_ORGS` off, no event starts a run.
+The scheduler process reads the answers, so `WORKFLOW_SCHEDULER_ENABLED` stays on.
 
 The one reader of `WORKFLOW_STUDIO_WRITE_ORGS` is
-`gateway.routes.workflows.core.studio_write_on`, and each record event asks it.
-An event starts a run only for an org on `WORKFLOW_UNATTENDED_ORGS` too. A
+`gateway.routes.workflows.core.studio_write_on`. Each record event, each card and
+each write asks it. So a flip to off also stops a write that waits on its card. A
 reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `ZOHO_BOOKS_HEALTH_ORGS` turns on the hourly health check of the Zoho Books
