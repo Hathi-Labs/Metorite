@@ -77,6 +77,13 @@ async def _two_at_once(conn, driver) -> None:
         await first
 
 
+async def _back_in_the_pool(conn, driver) -> None:
+    async with asyncpg.create_pool(_url().replace("+asyncpg", ""), min_size=1, max_size=1) as pool:
+        borrowed = await pool.acquire()
+        await pool.release(borrowed)
+        await borrowed.execute("SELECT 1")
+
+
 def _driver_error(exc: BaseException) -> BaseException:
     return next(e for e in db_busy._chain(exc) if type(e).__module__.startswith("asyncpg"))
 
@@ -93,6 +100,28 @@ def test_two_queries_at_once_stay_a_mistake_of_our_code() -> None:
     assert type(_driver_error(exc)) is asyncpg.exceptions.InterfaceError
     assert "another operation is in progress" in str(exc)
     assert not db_busy.is_db_unavailable(exc)
+
+
+def test_a_connection_that_is_back_in_the_pool_stays_a_mistake_of_our_code() -> None:
+    exc = asyncio.run(_raised(_back_in_the_pool))
+    assert "released back to the pool" in str(exc)
+    assert not db_busy.is_db_unavailable(exc)
+
+
+@pytest.mark.parametrize("words, busy", [
+    ("connection is closed", True),
+    ("cannot perform operation: connection is closed", True),
+    ("cannot call PreparedStatement.fetch(): the underlying connection is closed", True),
+    ("cannot call PreparedStatement.fetch(): the prepared statement is closed", False),
+    ("cannot call Transaction.start(): the underlying connection has been released back "
+     "to the pool", False),
+    ("pool is closed", False),
+    ("cursor: the prepared statement is closed", False),
+    ("the caller asked if the connection is closed", False),
+])
+def test_only_the_whole_text_of_a_closed_connection_counts(words, busy) -> None:
+    """The texts of asyncpg 0.31.0, as its sources write them."""
+    assert db_busy.is_db_unavailable(asyncpg.exceptions.InterfaceError(words)) is busy
 
 
 @pytest.mark.parametrize("work, status", [(_closed_then_write, 503), (_two_at_once, 500)])

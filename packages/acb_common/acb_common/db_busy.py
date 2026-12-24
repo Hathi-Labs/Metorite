@@ -66,9 +66,12 @@ _CLASS_NAMES = frozenset({
 # connection closed before this call, and a mistake in our code (two queries at
 # once on one connection, a connection that is back in the pool). Only the first
 # is retryable, so the WHOLE text or its fixed end decides, never a fragment
-# (task 6737). `connection.py` `_check_open` and `connresource.py`
-# `_check_conn_validity` of asyncpg write these two.
-_CLOSED_TEXT = "connection is closed"
+# (task 6737). `connection.py`, `protocol.pyx` and `connresource.py` of asyncpg
+# write these texts.
+_CLOSED_TEXTS = frozenset({
+    "connection is closed",
+    "cannot perform operation: connection is closed",
+})
 _CLOSED_END = ": the underlying connection is closed"
 
 # SQLSTATEs that mean "no connection": class 08 (connection exception),
@@ -130,7 +133,7 @@ def is_db_unavailable(exc: BaseException) -> bool:
             return True
         if lib == "asyncpg" and name == "InterfaceError":
             words = str(e)
-            if words == _CLOSED_TEXT or words.endswith(_CLOSED_END):
+            if words in _CLOSED_TEXTS or words.endswith(_CLOSED_END):
                 return True
             continue
         state = _sqlstate(e)
