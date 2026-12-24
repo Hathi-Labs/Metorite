@@ -67,13 +67,15 @@ export function parsePrepared(raw: unknown): PreparedVersion | null {
   if (!list(raw.installs).filter(isObject).every((i) => Array.isArray(i.widens))) return null;
   const labels = isObject(raw.labels) ? raw.labels : {};
   const named = (table: string): string => text(labels[table]) ?? table;
+  // A server line names a table or a field in backticks. The page shows its label.
+  const worded = (line: string): string => line.replace(/`([^`]+)`/g, (_, id: string) => `“${named(id)}”`);
   const names = flows.map((w) => text(w.name)).filter((n): n is string => n !== null);
   return {
     backupId, version, consentHash, filesSha: text(raw.files_sha256),
     liveVersion: typeof raw.live_version === "number" ? raw.live_version : null,
     installs: list(raw.installs).filter(isObject).map((i) => ({
       scope: text(i.scope) ?? "", version: typeof i.version === "number" ? i.version : null,
-      widens: texts(i.widens),
+      widens: texts(i.widens).map(worded),
     })),
     removedTables: texts(raw.removed_objects).map(named),
     moves: Object.entries(isObject(raw.migrated) ? raw.migrated : {}).filter(([, n]) => isObject(n)).map(([table, n]) => {

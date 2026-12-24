@@ -10819,7 +10819,9 @@ _MIGRATE_NOTE = (
     " table or a field that is gone, and stale_workflows lists such workflows. An empty name is"
     " a workflow of another member. Tell the member about them. State prepared says that the"
     " organization or a group installed the app: the version waits, and nothing is live. Ask the"
-    " member to open studio_url and to press Publish there. You cannot do it for them.")
+    " member to open studio_url and to press Publish there. You cannot do it for them. When a"
+    " record changes before the press, Studio refuses it, and nothing changes. Then start again"
+    " from a new backup.")
 
 STUDIO_PUBLISH = Tool(
     name="studio_publish",

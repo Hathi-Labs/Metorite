@@ -33,6 +33,10 @@ describe("the read", () => {
     expect(p.installs.map((i) => installLine(i, p.version))).toEqual([
       "Your organization moves from version 3 to version 4.", "The group ops moves from version 2 to version 4."]);
     expect(staleLine(p)).toBe("Check these saved views: My view. Check these workflows of yours: Mine. 1 workflow of other members starts on a table that goes.");
+    // A line of the consent shows labels, not ids.
+    const wide = parsed({ labels: { site: "Site", "site.city": "Site: City" },
+      installs: [{ scope: "org", version: 3, widens: ["Reads `site`: get.", "Adds or changes the field `site.city`.", "Reads `other`: get."] }] });
+    expect(wide.installs[0].widens).toEqual(["Reads “Site”: get.", "Adds or changes the field “Site: City”.", "Reads “other”: get."]);
     expect(staleLine({ staleViews: [], staleWorkflows: [], otherWorkflows: 0 })).toBeNull();
   });
   it("is gone for a 404, and failed for a body it cannot read", async () => {
