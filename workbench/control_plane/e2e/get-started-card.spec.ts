@@ -44,7 +44,7 @@ type Held = { prefs: Record<string, unknown>; puts: unknown[] };
 async function setup(
   page: Page,
   held: Held,
-  opts: { slowPut?: boolean; slowFirstPut?: boolean; steps?: typeof STEPS } = {},
+  opts: { slowPut?: boolean; slowFirstPut?: boolean; slowFirstGet?: boolean; failPut?: boolean; steps?: typeof STEPS } = {},
 ) {
   await page.addInitScript(() => {
     localStorage.setItem("cc-shell-bar", "1");
@@ -53,6 +53,7 @@ async function setup(
     localStorage.setItem("cc-get-started-card", "1");
     localStorage.removeItem("cc-sidebar-collapsed");
   });
+  let gets = 0;
   await page.route("**/api/**", async (route: Route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
@@ -63,10 +64,17 @@ async function setup(
       if (req.method() === "PUT") {
         const body = req.postDataJSON() as { key: string; value: unknown };
         held.puts.push(body);
+        if (opts.failPut) return json({ detail: "down" }, 500);
         // Only the first save is slow: a save that is not queued would arrive last.
         if (opts.slowFirstPut && held.puts.length === 1) await new Promise((r) => setTimeout(r, 2_500));
         if (opts.slowPut) await new Promise((r) => setTimeout(r, 3_000));
         held.prefs = { ...held.prefs, [body.key]: body.value };
+      } else {
+        // The first read answers last, with what the server held when it came.
+        const then = held.prefs;
+        gets += 1;
+        if (opts.slowFirstGet && gets === 1) await new Promise((r) => setTimeout(r, 2_500));
+        return json(then);
       }
       return json(held.prefs);
     }
@@ -124,33 +132,77 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await expect(card(page)).toHaveCount(0);
   });
 
-  test("Help → Get started brings a hidden card back, on My Day and from another page (HLP-1)", async ({ page }) => {
-    const hidden = { hidden_at: "2026-11-02T10:00:00Z", done_seen_at: null, skipped: {} };
-    const held: Held = { prefs: { setup: hidden }, puts: [] };
-    await setup(page, held);
-    const fromHelp = async () => {
-      await page.locator("[data-account-trigger]").click();
-      await page.getByRole("button", { name: "Get started", exact: true }).click();
-    };
-    const heldHidden = () => (held.prefs.setup as { hidden_at: string | null }).hidden_at;
+  /** Hidden, and the member once read "You're set up". */
+  const HIDDEN = { hidden_at: "2026-11-02T10:00:00Z", done_seen_at: "2026-11-02T10:00:00Z", skipped: {} };
+  const pressHelp = async (page: Page) => {
+    await page.locator("[data-account-trigger]").click();
+    await page.getByRole("button", { name: "Get started", exact: true }).click();
+  };
 
+  const heldHidden = (held: Held) => (held.prefs.setup as { hidden_at: string | null }).hidden_at;
+
+  test("Help → Get started on My Day brings a hidden card back, and it stays after a reload (HLP-1)", async ({ page }) => {
+    const held: Held = { prefs: { setup: HIDDEN }, puts: [] };
+    await setup(page, held);
     await page.goto("/");
     await expect(page.getByTestId("my-day")).toBeVisible();
     await expect(card(page)).toHaveCount(0);
-    await fromHelp();
+    await pressHelp(page);
     await expect(card(page)).toBeVisible();
     await expect(card(page).getByRole("heading", { name: "Get started" })).toBeFocused();
-    await expect.poll(heldHidden).toBeNull();
+    await expect.poll(() => heldHidden(held)).toBeNull();
     await page.reload();
     await expect(card(page)).toBeVisible();
+  });
 
-    // From another page, the card mounts after the ask.
-    held.prefs = { setup: hidden };
+  test("Help → Get started from another page opens My Day with the card (HLP-1)", async ({ page }) => {
+    const held: Held = { prefs: { setup: HIDDEN }, puts: [] };
+    await setup(page, held);
     await page.goto("/people/me");
-    await fromHelp();
+    await pressHelp(page);
     await expect(page).toHaveURL(/\/$/);
     await expect(card(page)).toBeVisible();
-    await expect.poll(heldHidden).toBeNull();
+    await expect.poll(() => heldHidden(held)).toBeNull();
+  });
+
+  test("a failed read says so, and the list stays hidden (HLP-1)", async ({ page }) => {
+    const held: Held = { prefs: { setup: HIDDEN }, puts: [] };
+    await setup(page, held);
+    await page.route("**/api/shell/setup", (route) => route.fulfill({ status: 500, body: "{}" }));
+    await page.goto("/");
+    await expect(page.getByTestId("my-day")).toBeVisible();
+    await pressHelp(page);
+    await expect(page.getByRole("heading", { name: "The Get started list did not load. Try again." })).toBeVisible();
+    await expect(card(page)).toHaveCount(0);
+    expect(held.puts).toEqual([]);
+  });
+
+  test("a first read that answers last does not hide the card that Help opened (HLP-1)", async ({ page }) => {
+    const held: Held = { prefs: { setup: HIDDEN }, puts: [] };
+    await setup(page, held, { slowFirstGet: true });
+    await page.goto("/");
+    await expect(page.getByTestId("my-day")).toBeVisible();
+    await pressHelp(page);
+    // A step is open, so the list shows and not "You're set up".
+    await expect(card(page)).toBeVisible({ timeout: 2_000 });
+    await page.waitForTimeout(3_000);
+    await expect(card(page)).toBeVisible();
+    await expect(page.getByTestId("get-started-set-up")).toHaveCount(0);
+  });
+
+  test("the card that Help opened stays when its save fails and the member comes back to the tab (HLP-1)", async ({ page }) => {
+    const held: Held = { prefs: { setup: HIDDEN }, puts: [] };
+    await setup(page, held, { failPut: true });
+    await page.goto("/");
+    await expect(page.getByTestId("my-day")).toBeVisible();
+    await pressHelp(page);
+    await expect(card(page)).toBeVisible();
+    await expect.poll(() => held.puts.length).toBe(1);
+    const read = page.waitForResponse((r) => r.url().includes("/api/shell/feed/prefs") && r.request().method() === "GET");
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await read;
+    await page.waitForTimeout(300);
+    await expect(card(page)).toBeVisible();
   });
 
   test("Skip takes one step off, and the count follows", async ({ page }) => {

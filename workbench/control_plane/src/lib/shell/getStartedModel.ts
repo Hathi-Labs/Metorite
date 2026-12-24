@@ -249,13 +249,15 @@ export function unhide(pref: SetupPref): SetupPref {
 }
 
 /**
- * What Help → Get started does (HLP-1). It clears `hidden_at` and no more: a
- * skipped step stays skipped. `said` is true when no step is open, so the card
- * says "You're set up" and the press always shows something.
+ * What Help → Get started does (HLP-1). It clears `hidden_at`, and a skipped
+ * step stays skipped. With a step open, it clears `done_seen_at` too: the member
+ * asked, so D-OB-4 (the card does not come back by itself) does not apply. With
+ * no step open, `said` is true and the card says "You're set up", so the press
+ * always shows something.
  */
 export function reopen(steps: readonly SetupStep[], pref: SetupPref): { next: SetupPref; said: boolean } {
-  const next = unhide(pref);
-  return { next, said: cardView(steps, next)?.mode !== "steps" };
+  const open = { ...unhide(pref), done_seen_at: null };
+  return cardView(steps, open)?.mode === "steps" ? { next: open, said: false } : { next: unhide(pref), said: true };
 }
 
 const later = (a: string | null, b: string | null): string | null => {
@@ -299,11 +301,14 @@ export function createSaveQueue(save: (value: SetupPref) => Promise<unknown>) {
   let tail: Promise<void> = Promise.resolve();
   let pending = 0;
   let started = 0;
+  let failed = false;
   return {
     /** How many saves were queued so far. A read that starts at N is stale if this is not N when it answers. */
     count: () => started,
     /** True when no save waits or runs. A read of the server is safe to merge then. */
     idle: () => pending === 0,
+    /** True when the last save failed (null, or a throw). The server is then older than this tab. */
+    failed: () => failed,
     /** Note the new state and queue one save. The caller never waits on it. */
     push(next: SetupPref): Promise<void> {
       latest = next;
@@ -312,8 +317,9 @@ export function createSaveQueue(save: (value: SetupPref) => Promise<unknown>) {
       tail = tail.then(
         async () => {
           try {
-            await save(latest);
+            failed = (await save(latest)) === null;
           } catch {
+            failed = true;
             // A failed save keeps the screen as it is. The chain goes on.
           } finally {
             pending -= 1;
@@ -328,15 +334,18 @@ export function createSaveQueue(save: (value: SetupPref) => Promise<unknown>) {
 /**
  * Run one read of the server and give its pref to `apply`, only when it is
  * still the newest word. A save that was queued while the read ran makes the
- * read stale, even when that save has ended by the time the read answers.
+ * read stale, even when that save has ended by the time the read answers. So
+ * does a save that still ran when the read started. After a failed save the
+ * server is older than this tab, so its word is not joined until a save lands.
  */
 export async function readAndMerge(
-  queue: Pick<ReturnType<typeof createSaveQueue>, "idle" | "count">,
+  queue: Pick<ReturnType<typeof createSaveQueue>, "idle" | "count" | "failed">,
   read: () => Promise<SetupPref | null>,
   apply: (remote: SetupPref) => void,
 ): Promise<void> {
+  const idle = queue.idle();
   const before = queue.count();
   const remote = await read();
-  if (remote === null || !queue.idle() || queue.count() !== before) return;
+  if (remote === null || !idle || queue.failed() || !queue.idle() || queue.count() !== before) return;
   apply(remote);
 }

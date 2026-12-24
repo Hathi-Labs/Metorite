@@ -49,7 +49,7 @@ import {
   type SetupPref,
   type SetupStep,
 } from "./getStartedModel";
-import { OPEN_GET_STARTED, takeGetStartedAsk } from "./getStartedOpen";
+import { OPEN_GET_STARTED, getStartedRowDrawn, takeGetStartedAsk } from "./getStartedOpen";
 
 const STEPS_URL = "/api/shell/setup";
 
@@ -193,12 +193,6 @@ export default function GetStartedCard({ className = "" }: { className?: string 
 
   useEffect(() => {
     let live = true;
-    void loadFeedPrefs().then((prefs) => {
-      if (!live || prefs === null) return;
-      const next = parsePref(prefs[SETUP_KEY]);
-      prefRef.current = next;
-      setPref(next);
-    });
     const readSteps = () =>
       void loadSteps().then((next) => {
         if (live && next !== null) setSteps(next);
@@ -207,7 +201,8 @@ export default function GetStartedCard({ className = "" }: { className?: string 
     // A step ticks when its real row exists, so read again when the member returns.
     // The pref is read again too, and joined with this tab's state, so a tab with
     // a stale pref never wipes what another tab saved. A read that comes while a
-    // save is in flight is not joined: the save is the newer word.
+    // save is in flight is not joined: the save is the newer word. The first read
+    // takes the same path, because Help may open the card before it answers.
     const readPref = () =>
       void readAndMerge(
         queue.current!,
@@ -216,12 +211,13 @@ export default function GetStartedCard({ className = "" }: { className?: string 
           return prefs === null ? null : parsePref(prefs[SETUP_KEY]);
         },
         (remote) => {
-          if (!live || !prefRef.current) return;
-          const merged = mergePref(prefRef.current, remote);
+          if (!live) return;
+          const merged = prefRef.current ? mergePref(prefRef.current, remote) : remote;
           prefRef.current = merged;
           setPref(merged);
         },
       );
+    readPref();
     const onFocus = () => {
       readSteps();
       readPref();
@@ -243,7 +239,7 @@ export default function GetStartedCard({ className = "" }: { className?: string 
   // HLP-1: Help → Get started. The menu asks, and the card answers with fresh
   // reads, in its own save queue. It answers on mount (the member came from
   // another page) and on the event (My Day was on screen).
-  const { show } = toast;
+  const { show, dismiss } = toast;
   useEffect(() => {
     const answer = async () => {
       if (!takeGetStartedAsk()) return;
@@ -255,8 +251,11 @@ export default function GetStartedCard({ className = "" }: { className?: string 
       }
       const remote = parsePref(prefs[SETUP_KEY]);
       const { next, said } = reopen(nextSteps, prefRef.current ? mergePref(prefRef.current, remote) : remote);
+      dismiss("get-started-hidden");
       setSteps(nextSteps);
-      focusNext.current = { kind: "heading" };
+      // A slow read never takes focus from a member who types.
+      if (!document.activeElement?.matches("input, textarea, [contenteditable='true']")) focusNext.current = { kind: "heading" };
+      if (!said) setUpWritten.current = false;
       setSetUp(said);
       commit(next);
     };
@@ -264,7 +263,7 @@ export default function GetStartedCard({ className = "" }: { className?: string 
     const onAsk = () => void answer();
     window.addEventListener(OPEN_GET_STARTED, onAsk);
     return () => window.removeEventListener(OPEN_GET_STARTED, onAsk);
-  }, [commit, show]);
+  }, [commit, show, dismiss]);
 
   const view = steps !== null && pref !== null ? cardView(steps, pref) : null;
   const sayingSetUp = view?.mode === "set_up";
@@ -329,7 +328,7 @@ export default function GetStartedCard({ className = "" }: { className?: string 
     toast.show({
       key: "get-started-hidden",
       title: HIDE_TOAST,
-      description: HIDE_TOAST_HELP,
+      description: getStartedRowDrawn() ? HIDE_TOAST_HELP : undefined,
       action: { label: UNDO_LABEL, onClick: () => commit(unhide(prefRef.current ?? EMPTY_PREF)) },
     });
   };

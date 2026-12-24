@@ -185,11 +185,12 @@ describe("Hide this list (§6)", () => {
     expect(cardView([step("connect_email")], next)).toBeNull();
   });
   it("shows one toast with an Undo, which names the menu row that opens the list again (HLP-1)", () => {
+    expect(HIDE_TOAST).toBe("Get started list hidden.");
     expect(HIDE_TOAST_HELP).toMatch(/^Get started in the account menu/);
     expect(UNDO_LABEL).toBe("Undo");
     const text = code(src("GetStartedCard.tsx"));
     expect(text.match(/toast\.show\(/g)).toHaveLength(1);
-    expect(text).toMatch(/description: HIDE_TOAST_HELP,\s*action: \{ label: UNDO_LABEL/);
+    expect(text).toMatch(/description: getStartedRowDrawn\(\) \? HIDE_TOAST_HELP : undefined,\s*action: \{ label: UNDO_LABEL/);
   });
   it("Undo clears hidden_at and keeps the rest, so the card comes back", () => {
     const hidden = hide(skip(EMPTY_PREF, "invite_team", NOW), NOW);
@@ -224,7 +225,7 @@ describe("every way out is optimistic (§6, P3)", () => {
     expect(cardView([step("connect_email")], parsePref(undefined))?.mode).toBe("steps");
     const text = code(src("GetStartedCard.tsx"));
     expect(text).toContain("steps !== null && pref !== null");
-    expect(text).toMatch(/prefs === null\) return/);
+    expect(text).toMatch(/return prefs === null \? null : parsePref/);
   });
 });
 
@@ -352,6 +353,33 @@ describe("two tabs: the merge of a fresh read", () => {
     answer(hide(EMPTY_PREF, NOW));
     await run;
     expect(applied).toEqual([]);
+  });
+  it("drops a read that started while a save ran, even when the save ends first", async () => {
+    let release: () => void = () => {};
+    const q = createSaveQueue(() => new Promise<void>((r) => (release = r)));
+    const applied: SetupPref[] = [];
+    const save = q.push(EMPTY_PREF);
+    await Promise.resolve();
+    let answer: (v: SetupPref | null) => void = () => {};
+    const run = readAndMerge(q, () => new Promise((r) => (answer = r)), (r) => applied.push(r));
+    release();
+    await save;
+    answer(hide(EMPTY_PREF, NOW));
+    await run;
+    expect(applied).toEqual([]);
+  });
+  it("drops a read after a failed save, and joins again after a save that lands", async () => {
+    let answer: unknown = null;
+    const q = createSaveQueue(async () => answer);
+    const applied: SetupPref[] = [];
+    const read = async () => hide(EMPTY_PREF, NOW);
+    await q.push(EMPTY_PREF);
+    await readAndMerge(q, read, (r) => applied.push(r));
+    expect(applied).toEqual([]);
+    answer = {};
+    await q.push(EMPTY_PREF);
+    await readAndMerge(q, read, (r) => applied.push(r));
+    expect(applied).toHaveLength(1);
   });
   it("applies a read that no save overtook", async () => {
     const q = createSaveQueue(async () => {});

@@ -145,6 +145,9 @@ card clears `hidden_at` itself, because it is the one writer of the `setup`
 key. The phone menu is one list, so the row has no Help heading there. With no
 open step, the card says "You're set up".
 
+With an open step, the list shows, even after the member read that line once.
+D-OB-4 still holds: the card never comes back by itself.
+
 **The coach's limits.** D110 (D-PZ-13) limits the questions that the coach
 ASKS: one a day, and 14 days after a dismiss. The card asks nothing, so those
 limits do not bind it. A step that the chat offers as a question obeys them.

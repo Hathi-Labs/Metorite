@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { reopen, type SetupStep } from "./getStartedModel";
-import { OPEN_GET_STARTED, getStartedOffered, getStartedOfferedOnServer, openGetStarted, takeGetStartedAsk } from "./getStartedOpen";
+import { OPEN_GET_STARTED, getStartedOffered, getStartedOfferedOnServer, getStartedRowDrawn, openGetStarted, takeGetStartedAsk } from "./getStartedOpen";
 
 const step = (id: string, status: SetupStep["status"]): SetupStep => ({ id, app: "", status, done_at: null });
 const HIDDEN = { hidden_at: "2026-11-02T10:00:00Z", done_seen_at: null, skipped: { invite_team: "2026-11-02T10:05:00Z" } };
@@ -15,9 +15,15 @@ afterEach(() => {
 describe("the ask", () => {
   let target: EventTarget;
   beforeEach(() => {
-    target = new EventTarget();
+    const held = new Map<string, string>();
+    target = Object.assign(new EventTarget(), {
+      sessionStorage: {
+        getItem: (k: string) => held.get(k) ?? null,
+        setItem: (k: string, v: string) => void held.set(k, v),
+        removeItem: (k: string) => void held.delete(k),
+      },
+    });
     vi.stubGlobal("window", target);
-    takeGetStartedAsk();
   });
 
   it("tells a card on screen, then goes to My Day, and is taken once", () => {
@@ -26,6 +32,26 @@ describe("the ask", () => {
     openGetStarted((href) => order.push(href));
     expect(order).toEqual(["event", "/"]);
     expect(takeGetStartedAsk()).toBe(true);
+    expect(takeGetStartedAsk()).toBe(false);
+  });
+
+  it("lives through a full page load, and ends after a minute", async () => {
+    openGetStarted(() => {});
+    vi.resetModules();
+    const fresh = await import("./getStartedOpen");
+    expect(fresh.takeGetStartedAsk()).toBe(true);
+    vi.useFakeTimers();
+    openGetStarted(() => {});
+    vi.advanceTimersByTime(60_000);
+    expect(takeGetStartedAsk()).toBe(false);
+    vi.useRealTimers();
+  });
+
+  it("still goes to My Day when the browser refuses the store", () => {
+    Object.defineProperty(target, "sessionStorage", { get: () => { throw new Error("denied"); } });
+    const seen: string[] = [];
+    openGetStarted((href) => seen.push(href));
+    expect(seen).toEqual(["/"]);
     expect(takeGetStartedAsk()).toBe(false);
   });
 
@@ -51,6 +77,20 @@ describe("the switch of the row", () => {
   });
 });
 
+describe("the hide toast names the row only where each frame draws it", () => {
+  it.each([
+    ["1", "1", true],
+    ["", "1", false],
+    ["1", "", false],
+  ])("shell bar %j and shell nav %j give %s", (bar, nav, want) => {
+    vi.stubEnv("NEXT_PUBLIC_MY_DAY", "1");
+    vi.stubEnv("NEXT_PUBLIC_GET_STARTED_CARD", "1");
+    vi.stubEnv("NEXT_PUBLIC_SHELL_BAR", bar);
+    vi.stubEnv("NEXT_PUBLIC_SHELL_NAV", nav);
+    expect(getStartedRowDrawn()).toBe(want);
+  });
+});
+
 describe("reopen", () => {
   it("clears hidden_at and keeps the skipped steps", () => {
     expect(reopen([step("connect_email", "open")], HIDDEN)).toEqual({ next: { ...HIDDEN, hidden_at: null }, said: false });
@@ -58,9 +98,16 @@ describe("reopen", () => {
 
   it.each([
     ["every step is done", [step("connect_email", "done")], HIDDEN],
-    ["the member already read You're set up", [step("connect_email", "open")], { ...HIDDEN, done_seen_at: "2026-11-03T10:00:00Z" }],
+    ["the member already read it, and no step is open", [step("connect_email", "done")], { ...HIDDEN, done_seen_at: "2026-11-03T10:00:00Z" }],
     ["every open step is skipped", [step("invite_team", "open")], HIDDEN],
   ])("says You're set up when %s", (_name, steps, pref) => {
-    expect(reopen(steps, pref).said).toBe(true);
+    const got = reopen(steps, pref);
+    expect(got.said).toBe(true);
+    expect(got.next.done_seen_at).toBe(pref.done_seen_at);
+  });
+
+  it("shows a step that opened after You're set up, and never says You're set up over it", () => {
+    const seen = { ...HIDDEN, done_seen_at: "2026-11-03T10:00:00Z" };
+    expect(reopen([step("connect_email", "open")], seen)).toEqual({ next: { ...HIDDEN, hidden_at: null, done_seen_at: null }, said: false });
   });
 });
