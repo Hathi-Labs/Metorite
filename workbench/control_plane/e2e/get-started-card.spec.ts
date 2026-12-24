@@ -44,7 +44,7 @@ type Held = { prefs: Record<string, unknown>; puts: unknown[] };
 async function setup(
   page: Page,
   held: Held,
-  opts: { slowPut?: boolean; slowFirstPut?: boolean; slowFirstGet?: boolean; failPut?: boolean; steps?: typeof STEPS } = {},
+  opts: { slowPut?: boolean; slowFirstPut?: boolean; holdGets?: () => Promise<void> | null; failPut?: boolean; steps?: typeof STEPS } = {},
 ) {
   await page.addInitScript(() => {
     localStorage.setItem("cc-shell-bar", "1");
@@ -53,7 +53,6 @@ async function setup(
     localStorage.setItem("cc-get-started-card", "1");
     localStorage.removeItem("cc-sidebar-collapsed");
   });
-  let gets = 0;
   await page.route("**/api/**", async (route: Route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
@@ -70,10 +69,9 @@ async function setup(
         if (opts.slowPut) await new Promise((r) => setTimeout(r, 3_000));
         held.prefs = { ...held.prefs, [body.key]: body.value };
       } else {
-        // The first read answers last, with what the server held when it came.
+        // A held read answers late, with what the server held when it came.
         const then = held.prefs;
-        gets += 1;
-        if (opts.slowFirstGet && gets === 1) await new Promise((r) => setTimeout(r, 2_500));
+        await opts.holdGets?.();
         return json(then);
       }
       return json(held.prefs);
@@ -179,13 +177,29 @@ test.describe("The My Day Get started card (OB-1b)", () => {
 
   test("a first read that answers last does not hide the card that Help opened (HLP-1)", async ({ page }) => {
     const held: Held = { prefs: { setup: HIDDEN }, puts: [] };
-    await setup(page, held, { slowFirstGet: true });
+    // Each read before the press waits. The dev server mounts twice, so the
+    // first read alone is not the read of the live card.
+    let hold = true;
+    let waiting = 0;
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    await setup(page, held, {
+      holdGets: () => {
+        if (!hold) return null;
+        waiting += 1;
+        return gate;
+      },
+    });
     await page.goto("/");
     await expect(page.getByTestId("my-day")).toBeVisible();
+    await expect.poll(() => waiting).toBeGreaterThan(0);
+    hold = false;
     await pressHelp(page);
     // A step is open, so the list shows and not "You're set up".
-    await expect(card(page)).toBeVisible({ timeout: 2_000 });
-    await page.waitForTimeout(3_000);
+    await expect(card(page)).toBeVisible();
+    await expect.poll(() => held.puts.length).toBe(1);
+    release();
+    await page.waitForTimeout(700);
     await expect(card(page)).toBeVisible();
     await expect(page.getByTestId("get-started-set-up")).toHaveCount(0);
   });
