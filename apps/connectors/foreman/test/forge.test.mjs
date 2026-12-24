@@ -36,6 +36,13 @@ async function world(body, { mode = '', politeMs = '1500' } = {}) {
   const make = (o = {}) => m.newForeman({ machine: MACHINE, folders: [{ label: 'work', projectId: PROJECT, path: f.work }], agents: AGENTS, ...o });
   const w = {
     f, m, jobs, make, pids,
+    /** Two folders, for two jobs at one time: a plain folder holds one (FORGE-7b). */
+    two: () => {
+      const second = path.join(f.root, 'second');
+      fs.mkdirSync(second);
+      f.run(['allow', second]);
+      return { folders: [{ label: 'work', projectId: PROJECT, path: f.work }, { label: 'second', projectId: PROJECT, path: second }] };
+    },
     answer: (a) => f.set({ sync: { answer: { start: [], stop: [], wait_s: 60, ...a } } }),
     refuse: (status, b) => f.set({ sync: { status, body: b } }),
     syncs: () => f.calls().filter((c) => c.path === '/foreman/sync'),
@@ -130,7 +137,7 @@ test('an order as root, or with no memory, or with no room, starts nothing', T, 
   const o2 = order();
   w.answer({ start: [o2] });
   await w.m.cycle(w.make());
-  assert.equal(w.entry(o2.start_id).result, 'room');
+  assert.ok(!fs.existsSync(w.m.journalFile(o2.start_id)), 'an order with no room waits, and no file refuses it');
   process.env.FOREMAN_TEST_FREE_MB = '999999';
   const o3 = order();
   w.answer({ start: [o3] });
@@ -186,9 +193,10 @@ test('a stop of a job that this Foreman does not know is answered with ended, an
 
 test('a restart adopts a live process and reports a dead one as lost', T, () => world(async (w) => {
   const live = order();
-  const dead = order();
+  const dead = order({ folder: 'second' });
+  const folders = w.two();
   w.answer({ start: [live, dead] });
-  await w.m.cycle(w.make());
+  await w.m.cycle(w.make(folders));
   await started(w, 2);
   // The supervisor of one job dies with its child, as at a crash of the machine.
   const e = w.entry(dead.start_id);
@@ -258,9 +266,9 @@ test('a 500, a 403 and a plain 401 stop no process, and one revoked answer stops
 }));
 
 test('two revoked answers in a row stop each process of the loop', T, () => world(async (w) => {
-  const orders = [order(), order()];
+  const orders = [order(), order({ folder: 'second' })];
   w.answer({ start: orders });
-  const a = w.make();
+  const a = w.make(w.two());
   await w.m.cycle(a);
   const ps = await started(w, 2);
   w.refuse(401, { error: 'revoked' });
