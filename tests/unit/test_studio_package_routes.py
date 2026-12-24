@@ -1035,7 +1035,8 @@ def test_there_are_thirty_three_handlers():
     of the draft as a folder. The G17 routes (task 5293) add the revisions
     list, the read of one revision and the revert. STU-ONE-5 (task 5277) adds
     the two checks of a folder and the new draft from a folder. SHARE-1a (task
-    6550) adds the read and the write of the role map of an install."""
+    6550) adds the read and the write of the role map of an install. SHARE-3a-1
+    (task 6699) adds the read of who can use an app."""
     names = sorted(h.name for h in _handlers(_tree()))
     assert names == ["approve_account_approval", "approve_approval", "check_draft_tree", "check_folder",
                      "consent_run_as", "create_from_template",
@@ -1048,6 +1049,7 @@ def test_there_are_thirty_three_handlers():
                      "list_app_templates",
                      "list_approvals", "list_draft_revisions", "list_packages",
                      "list_run_as_consent", "list_versions",
+                     "package_audience",
                      "package_lifetime", "publish", "read_approval", "read_install_roles",
                      "reject_approval",
                      "remove_my_pin", "request_approval",
