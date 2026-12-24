@@ -22,6 +22,9 @@ checks_fetched_at
 claimed_at
 clarified_at
 cleared_at
+cli_order_at
+cli_order_ended_at
+cli_order_taken_at
 clickup_synced_at
 closed_at
 closes_at
@@ -199,6 +202,7 @@ taken_at
 team_chat_read_at
 trashed_at
 unblocked_at
+undone_at
 unlinked_at
 unreadable_since
 until_at

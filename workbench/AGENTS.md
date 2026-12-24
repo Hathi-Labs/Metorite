@@ -202,7 +202,7 @@ The messages of a company's groups (spec `team_chats.md` §7.5 and §8). The pan
 ## Verification
 - npm run dev starts on port 3001
 - Chat UI connects to gateway at localhost:8000
-- `npx tsc --noEmit && npx vitest run` in `control_plane`
+- `node scripts/typecheck.mjs && npx vitest run` in `control_plane`
 
 ## Identity — the BFF is not optional, it is where identity comes from
 

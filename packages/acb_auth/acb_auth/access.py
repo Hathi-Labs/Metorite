@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
 
@@ -1918,6 +1919,79 @@ async def resolve_access_in_org(
         roles=row["roles"] or [],
         is_active=row["status"] == "active",
     ), key, rules)
+
+
+#: The most members of one :func:`members_with_feature` read: one page of names.
+MAX_MEMBERS_AT_ONCE = 50
+
+
+def _access_of_members_sql() -> str:
+    """:data:`_ACCESS_SQL` for many addresses of the BOUND org, with the address
+    in each row. The org is the GUC of the session and never a parameter, so no
+    caller can name another org. An unbound session finds no row."""
+    out = _ACCESS_SQL
+    for old, new in (
+        ("SELECT u.id::text ", "SELECT lower(u.email) AS email,\n           u.id::text "),
+        ("WHERE lower(u.email) = :email\n     LIMIT 1",
+         "WHERE lower(u.email) = ANY(CAST(:emails AS text[]))\n"
+         "       AND u.organization_id ="
+         " CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"),
+    ):
+        if out.count(old) != 1:
+            raise RuntimeError(f"_ACCESS_SQL changed shape. It must hold {old!r} once.")
+        out = out.replace(old, new)
+    return out
+
+
+_ACCESS_OF_MEMBERS_SQL = _access_of_members_sql()
+
+
+async def members_with_feature(
+    session: object, emails: Iterable[str], slug: str,
+) -> frozenset[str]:
+    """Which of *emails* may open the feature *slug* in the org of *session*.
+
+    The batch form of ``resolve_access_in_org(..).can_use_feature(slug)``, for a
+    caller that holds a ``tenant_session(org)`` and must not open one for each
+    member (WS-STU SHARE-3a-1). One read of :data:`_ACCESS_OF_MEMBERS_SQL`, and
+    :func:`build_access` is the only matcher. The answer holds folded addresses.
+    A person with no row in the bound org, or who is not active, is not in it.
+
+    It answers for a FEATURE only. It does not read the integration rules of
+    the org (:func:`_rules_for_row`), which narrow ``integrations:`` alone.
+
+    ⚠️ It is a statement of its own. Under READ COMMITTED it can see a role
+    that is newer than an earlier read of the caller. It is never cached, and
+    it is for a screen that names people. It is no gate for a request.
+
+    An error reaches the caller, because the transaction is then broken too. It
+    never becomes "no access", which would be a false statement about a person.
+    More than :data:`MAX_MEMBERS_AT_ONCE` addresses raise ``ValueError``."""
+    wanted = sorted({e.strip().lower() for e in emails} - {""})
+    if len(wanted) > MAX_MEMBERS_AT_ONCE:
+        raise ValueError(f"at most {MAX_MEMBERS_AT_ONCE} members in one read")
+    if not wanted:
+        return frozenset()
+    from sqlalchemy import text
+
+    rows = (
+        await session.execute(  # type: ignore[attr-defined]
+            text(_ACCESS_OF_MEMBERS_SQL), {"emails": wanted},
+        )
+    ).mappings().all()
+    found = set()
+    for row in rows:
+        split = [str(entry).rpartition("=") for entry in row["overrides"] or []]
+        access = build_access(
+            row["role_permissions"] or [],
+            [(perm, effect) for perm, _, effect in split
+             if perm and effect in ("allow", "deny")],
+            roles=row["roles"] or [],
+            is_active=row["status"] == "active",
+        )
+        if access.can_use_feature(slug):
+            found.add(str(row["email"]))
+    return frozenset(found)
 
 
 #: The id of the organization with a given slug. ``organization`` carries no

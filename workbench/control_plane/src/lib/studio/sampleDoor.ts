@@ -19,6 +19,7 @@
 import { samplePlaces, type PlaceDoor } from "@/lib/maps/place";
 import { sampleRoute, type RouteDoor } from "@/lib/maps/route";
 import { BYTES_REASON, holdsBytes, writeBody } from "./outsideKit/writeBody";
+import { isCoreRead } from "./doorVet";
 import type { FieldSpec } from "./fieldCheck";
 import { validateRecord } from "./fieldCheck";
 import type { ActionResult, Row, StudioDataDoor } from "./dataDoor";
@@ -201,6 +202,8 @@ export function makeSampleDoor(
     place: (request) => samplePlaces(request),
     async read(source) {
       await wait();
+      // BRAIN-8b: the sample rows are visits, so they never stand in for a CRM record or a task.
+      if (isCoreRead(source?.action)) return [];
       if (source?.action.endsWith(".aggregate")) return [sampleAggregate(store, source.args)];
       return store.map((r) => ({ ...r }));
     },

@@ -8,7 +8,6 @@ auto-archive, sender categorization, and cold-email blocking.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -16,6 +15,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 from acb_auth import UserContext, get_current_user
 from acb_common import member_actions
+from email_ingestion.providers.base import ProviderSignInUnchecked
 from fastapi import BackgroundTasks, Depends, HTTPException, Query
 from gateway import decide_features, outbound_guard
 from gateway.outbound_guard import (  # noqa: F401 — the old names (EM-T13b-2)
@@ -25,6 +25,11 @@ from gateway.outbound_guard import (  # noqa: F401 — the old names (EM-T13b-2)
 from gateway.routes.email import act_features
 from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.automation.identity import proven_own_send, sender_scope
+from gateway.routes.email.automation.label_settle import (
+    NO_CONNECTION,
+    Mailbox,
+    once_more,
+)
 from gateway.routes.email.core import (
     CLEANUP_CATEGORIES,
     CONVERSATION_LABELS_LOWER,
@@ -36,6 +41,7 @@ from gateway.routes.email.core import (
     _log,
     _STORED_MESSAGE_ID_EXPR,
     _owned_accounts_sql,
+    _provider_for_account_any,
     _savepoint,
     _tenant_session,
     _trash_message_ids,
@@ -544,72 +550,134 @@ async def _bulk_reconcile_provider(
     folder reverted so the mirror matches the mailbox instead of lying until the
     next sync corrects it.
 
-    EM-T1b-2 (``email_app_master_plan.md`` §10.4.2): ONE ``_tenant_session()``
-    with the ambient tenant, and no ``commit()``. The auto-archive hook runs
-    bound by the sync loop, and the bulk routes run it as a BackgroundTask
-    bound by the request. The block holds its session across ``bulk_apply``,
-    as the code did before, and EM-T4 owns that I/O.
+    EM-T4a-3 item 6 (``email_app_master_plan.md`` §10.4.6): no session is open
+    across the sign-in, a ``bulk_apply`` or a sleep. One block reads. Each try
+    writes its new ids in a short block of its own, and the revert has its own
+    block. Each block is a ``_tenant_session()`` with the ambient tenant. The
+    auto-archive hook runs bound by the sync loop, and the bulk routes run this
+    as a BackgroundTask bound by the request.
     """
     try:
-        # Unscoped provider session: background task, no request user. A
-        # missing account raises 404 → caught by the broad handler below.
-        async with _tenant_session() as db, provider_session(
-            db, None, account_id=account_id, require_auth=False,
-        ) as sess:
-            if not sess.authed:
-                await _revert_unreconciled(
-                    db, account_id, provider_msg_ids, action)
-                _log.error("email.bulk_reconcile_unauthed",
-                           account_id=account_id, action=action,
-                           count=len(provider_msg_ids))
-                return
-            pending = list(provider_msg_ids)
+        # Unscoped loader: background task, no request user. A missing account
+        # raises 404 → caught by the broad handler below.
+        async with _tenant_session() as db:
+            provider, store, _owner = await _provider_for_account_any(db, account_id)
             # Task 4095: the IMAP trash checks the stored Message-ID of each
             # row. Other providers and actions pass nothing new.
             # Task 4100: the bulk route passes the ids that it read before its
             # UPDATE wrote ``trash``. A provider whose trash does not check
             # them gets nothing new, as before.
-            stored = (await _trash_message_ids(db, sess.provider, account_id,
-                                               pending) if action == "trash" else None)
-            if stored is not None and stored_message_ids is not None:
-                stored = {p: stored_message_ids.get(p) for p in pending}
-            check = {} if stored is None else {"message_ids": stored}
-            for attempt in range(_RECONCILE_ATTEMPTS):
-                failed: list[str] = []
-                rekeys = await sess.provider.bulk_apply(pending, action, failed, **check)
-                # Outlook's /move mints a NEW message id and invalidates the
-                # old one. Dropping these (as this job used to) leaves every
-                # bulk-archived Outlook message pointing at a dead id, so the
-                # next action on it 404s until a full re-sync happens to notice.
-                for old_id, new_id in rekeys.items():
-                    await db.execute(text(
-                        "UPDATE email_messages SET provider_message_id = :new, "
-                        "updated_at = now() "
-                        "WHERE account_id = :aid AND provider_message_id = :old"
-                    ), {"aid": account_id, "old": old_id, "new": new_id})
-                pending = failed
-                if not pending or attempt == _RECONCILE_ATTEMPTS - 1:
-                    break
-                await asyncio.sleep(_RECONCILE_BACKOFF_S[attempt])
-            if pending:
-                # Permanently un-appliable: make the mirror honest rather than
-                # let the next sync spring it on the user.
-                await _revert_unreconciled(db, account_id, pending, action)
-                _log.error("email.bulk_reconcile_incomplete",
-                           account_id=account_id, action=action,
-                           failed=len(pending), total=len(provider_msg_ids))
-            else:
-                _log.info("email.bulk_reconcile_ok", account_id=account_id,
-                          action=action, count=len(provider_msg_ids))
+            stored = (await _trash_message_ids(
+                db, provider, account_id, provider_msg_ids)
+                if action == "trash" else None)
+        if stored is not None and stored_message_ids is not None:
+            stored = {p: stored_message_ids.get(p) for p in provider_msg_ids}
+        check = {} if stored is None else {"message_ids": stored}
+
+        mailbox = Mailbox(account_id, provider, store)
+        try:
+            authed = await mailbox.sign_in()
+        except ProviderSignInUnchecked:  # task 4211: no answer, as a refusal
+            authed = False
+        if not authed:
+            _log.error("email.bulk_reconcile_unauthed",
+                       account_id=account_id, action=action,
+                       count=len(provider_msg_ids))
+            await _revert_unreconciled(account_id, provider_msg_ids, action)
+            return
+
+        pending = list(provider_msg_ids)
+        unsaved: dict[str, str] = {}
+        for attempt in range(_RECONCILE_ATTEMPTS):
+            failed: list[str] = []
+            try:
+                unsaved |= await provider.bulk_apply(
+                    pending, action, failed, **check)
+            except Exception:
+                await _save_last_rekeys(account_id, action, unsaved)
+                raise
+            finally:
+                await mailbox.keep()
+            unsaved = await _save_rekeys(account_id, unsaved)
+            pending = failed
+            if not pending or attempt == _RECONCILE_ATTEMPTS - 1:
+                break
+            await asyncio.sleep(_RECONCILE_BACKOFF_S[attempt])
+        await _save_last_rekeys(account_id, action, unsaved)
+        if pending:
+            # Permanently un-appliable: make the mirror honest rather than
+            # let the next sync spring it on the user.
+            _log.error("email.bulk_reconcile_incomplete",
+                       account_id=account_id, action=action,
+                       failed=len(pending), total=len(provider_msg_ids))
+            await _revert_unreconciled(account_id, pending, action)
+        else:
+            _log.info("email.bulk_reconcile_ok", account_id=account_id,
+                      action=action, count=len(provider_msg_ids))
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.bulk_reconcile_failed", account_id=account_id,
                      error=str(exc)[:200])
 
 
-async def _revert_unreconciled(
-    db: Any, account_id: str, provider_msg_ids: list[str], action: str
+async def _save_rekeys(account_id: str, rekeys: dict[str, str]) -> dict[str, str]:
+    """Write the new provider ids ``{old: new}`` in one short block. Returns the
+    ids that are still not written: all of them when the block got no
+    connection twice, and else none. The caller gives them to the next block.
+
+    Outlook's /move mints a NEW message id and invalidates the old one. A row
+    that keeps the old id points at a dead id, so the next action on it 404s
+    until a full re-sync happens to notice.
+
+    Each id has a savepoint of its own. A sync that stored the new id first
+    makes the unique key refuse it, and the other ids still land (the rule of
+    ``transport/messages.py::_rekey``)."""
+    if not rekeys:
+        return {}
+
+    async def _write() -> None:
+        async with _tenant_session() as db:
+            for old_id, new_id in rekeys.items():
+                try:
+                    async with _savepoint(db):
+                        await db.execute(text(
+                            "UPDATE email_messages SET provider_message_id = :new, "
+                            "updated_at = now() "
+                            "WHERE account_id = :aid AND provider_message_id = :old"
+                        ), {"aid": account_id, "old": old_id, "new": new_id})
+                except Exception as exc:
+                    _log.warning("email.rekey_skipped", account_id=account_id,
+                                 reason=type(exc).__name__)
+
+    try:
+        await once_more(_write)
+    except NO_CONNECTION as exc:
+        _log.warning("email.bulk_rekeys_waiting", account_id=account_id,
+                     count=len(rekeys), error_type=type(exc).__name__)
+        return rekeys
+    return {}
+
+
+async def _save_last_rekeys(
+    account_id: str, action: str, unsaved: dict[str, str],
 ) -> None:
-    """Undo the local folder move for messages the provider never applied.
+    """The last block for the new ids that no earlier block wrote. It never
+    raises, so the caller goes on to its revert, or to the error that it has.
+    Ids that are lost here leave dead ids in the mirror, so the log is an
+    error."""
+    try:
+        left = await _save_rekeys(account_id, unsaved)
+    except Exception:
+        left = unsaved
+    if left:
+        _log.error("email.bulk_rekeys_lost", account_id=account_id,
+                   action=action, count=len(left))
+
+
+async def _revert_unreconciled(
+    account_id: str, provider_msg_ids: list[str], action: str
+) -> None:
+    """Undo the local folder move for messages the provider never applied, in a
+    block of its own. The block gets one more try when it gets no connection.
 
     Only the FOLDER actions are reverted: a mirror that says 'archive' while the
     message sits in the inbox upstream is an outright lie, and the next sync
@@ -618,15 +686,16 @@ async def _revert_unreconciled(
     alone rather than fighting a user who has since changed them by hand."""
     if action not in ("archive", "trash") or not provider_msg_ids:
         return
-    # A savepoint, because the failure is swallowed: without it the caller's
-    # block stays aborted and loses the re-key writes made before this one.
-    with contextlib.suppress(Exception):
-        async with _savepoint(db):
+
+    async def _write() -> None:
+        async with _tenant_session() as db:
             await db.execute(text(
                 "UPDATE email_messages SET folder = 'inbox', updated_at = now() "
                 "WHERE account_id = :aid AND provider_message_id = ANY(:pmids) "
                 f"AND LOWER(COALESCE(folder, '')) = '{action}'"
             ), {"aid": account_id, "pmids": provider_msg_ids})
+
+    await once_more(_write)
 
 
 #: WS-17 HIST-2b (D-EM-74, §14.4.5b): no automatic path acts on history. The

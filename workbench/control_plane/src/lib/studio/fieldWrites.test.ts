@@ -54,7 +54,7 @@ const TYPES: Record<string, [Partial<FieldSpec>, unknown, unknown]> = {
   autonumber: [{}, "A-1", "A-2"],
   coded: [{ system: "ICD-10" }, { system: "ICD-10", code: "A00" }, { system: "ICD-10", code: "B00" }],
 };
-const PATHS = ["edit", "late", "create", "workflow", "workflowSet", "workflowAdd", "inline", "sheet", "paste", "row", "board"] as const;
+const PATHS = ["edit", "late", "create", "prefill", "workflow", "workflowSet", "workflowAdd", "inline", "sheet", "paste", "row", "board"] as const;
 type Path = (typeof PATHS)[number];
 const STATES = ["value", "absent", "mark"] as const;
 type State = (typeof STATES)[number];
@@ -67,7 +67,7 @@ const spec = (name: string, more: Partial<FieldSpec> = {}): FieldSpec => ({ key:
 const takes = (path: Path, f: FieldSpec): boolean =>
   ["inline", "sheet", "paste"].includes(path) ? INLINE_TYPES.has(f.type) && !f.many : path === "board" ? f.type === "select" : path === "row" || f.type !== "autonumber";
 /** The states that a path knows. A new record has no stored value, and `late` opens on the value. */
-const statesOf = (path: Path): readonly State[] => (["create", "workflow", "workflowAdd"].includes(path) ? ["absent"] : ["late", "workflowSet"].includes(path) ? ["value"] : STATES);
+const statesOf = (path: Path): readonly State[] => (["create", "workflow", "workflowAdd"].includes(path) ? ["absent"] : ["late", "workflowSet", "prefill"].includes(path) ? ["value"] : STATES);
 
 /** What goes out: the body, "refused", or null when nothing is sent. */
 async function send(path: Path, f: FieldSpec, state: State, touch: Touch): Promise<unknown> {
@@ -84,6 +84,11 @@ async function send(path: Path, f: FieldSpec, state: State, touch: Touch): Promi
   switch (path) {
     case "edit": return said(checkForm([f, NOTE], drafted(initialDrafts([f, NOTE], row)), row, { opened: row }));
     case "late": return said(checkForm([f, NOTE], drafted(initialDrafts([f, NOTE], row)), { id: "r1", note: "x" }, { opened: row }));
+    case "prefill": {
+      const { id: _id, ...given } = row;
+      void _id;
+      return said(checkForm([f, NOTE], drafted(initialDrafts([f, NOTE], given)), given, { create: true }));
+    }
     case "create": return said(checkForm([f, NOTE], drafted(initialDrafts([f, NOTE]))));
     case "workflow": return said(dataEdit([f, NOTE], drafted(dataDrafts([f, NOTE], {}))));
     case "workflowSet": return said(dataEdit([f, NOTE], drafted(dataDrafts([f, NOTE], { k: stored }))));
@@ -150,7 +155,8 @@ describe("a sensitive field, for each type and each write path", () => {
       }
       // 1. Not touched: never a key. A step of a workflow holds its own data, so a set key stays there.
       const isNew = ["create", "workflow", "workflowAdd"].includes(path);
-      if (path === "workflowSet") expect(has(none), at).toBe(true);
+      // An unchanged file never goes out, as on main. No file field takes a level.
+      if (path === "workflowSet" || path === "prefill") expect(has(none), at).toBe(path === "workflowSet" || f.type !== "file");
       else if (path === "workflowAdd") expect(tick ? none : none === "refused", at).toEqual(tick ? { k: false } : true);
       else if (isNew && required) expect(tick ? (none as { k: unknown }).k : none, at).toBe(tick ? false : "refused");
       // A required field that the member knows to be empty gets the normal refusal, and nothing goes out.
@@ -159,7 +165,7 @@ describe("a sensitive field, for each type and each write path", () => {
       // 2. Typed: the value goes out, on each path.
       if (path === "board" && state !== "value" && !(reads && state === "absent")) expect(typed, at).toBeNull();
       // "Yes" over a "Yes" is no change.
-      else if (tick && shown && path !== "workflowSet") expect(has(typed), at).toBe(false);
+      else if (tick && shown && path !== "workflowSet" && path !== "prefill") expect(has(typed), at).toBe(false);
       else {
         const want = checkValue(f, draftToValue(f, valueToDraft({ ...f, sensitivity: undefined }, TYPES[name][2])));
         expect((typed as { k: unknown }).k, at).toEqual(want.ok ? want.value : "no sample");

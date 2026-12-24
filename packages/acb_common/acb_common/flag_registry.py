@@ -653,6 +653,16 @@ class FlagRegistry(BaseSettings):
     # Fences: tests/unit/test_celebrations.py.
     celebrations_orgs: str = ""
 
+    # ── Keep the act, and no promise with no act (task 2874) ────────────────
+    #
+    # CHAT_ACT_RULES_ORGS: a comma list of organization ids, or `*`. Empty:
+    # off, the default, and the rules of the email pack are byte-identical.
+    # On, the pack adds six rules about the acts of the chat. It is prompt
+    # text only, and it changes no tool and no card. The one reader is
+    # `acb_skills.tool_packs._act_rules_on`. A SIGHUP reload applies a change
+    # (`gateway/flag_reload.py`). Fence: tests/unit/test_email_act_rules.py.
+    chat_act_rules_orgs: str = ""
+
     # ── A card checks that its object did not change (HRD-10a) ──────────────
     #
     # CHAT_CARD_PRECONDITION_ORGS: a comma list of organization ids, or `*`.
@@ -2177,6 +2187,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_forge_cli_versions.py.
     forge_cli_orgs: str = ""
 
+    # ── Metorite Forge: "Update now" for a coding CLI (CLI-3b, task 6654,
+    #    metorite_forge.md §20.6) ────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*`. Empty, the default, is off:
+    # `POST /agent-machines/{id}/cli-update` answers 404, a machine row gets no
+    # new key, and no update order goes to a machine. On, an org admin can ask
+    # a machine whose person agreed to update one coding CLI. That starts a
+    # program on the machine, so it is not the flag of the read above. The act
+    # needs `forge_cli_orgs` and `agent_box_health_orgs` too. The one reader is
+    # `gateway.routes.projects.forge_checks.forge_cli_update_allowed`. A SIGHUP
+    # reload applies a change. The flip is owner-only (`enforcement-flip`).
+    # Fences: tests/unit/test_forge_cli_update.py and
+    # tests/unit/test_forge_cli_update_r8.py.
+    forge_cli_update_orgs: str = ""
+
     # ── Metorite Forge: the fix of a bug (FORGE-12, task 5965,
     #    metorite_forge.md §9 rule B4 and §14.3) ─────────────────────────────
     #
@@ -2491,6 +2516,21 @@ class FlagRegistry(BaseSettings):
     # 🔴 The flip waits for the owner's answer to DIG-Q1 (§24.10), and a flip on
     # a box is gate `enforcement-flip`. Fence: tests/unit/test_mail_health_r8.py.
     mail_health_orgs: str = ""
+
+    # `MAIL_SEARCH_BITS_ORGS` (task 6214) lists the organization ids whose
+    # vector read of a scope of more than 5,000 vectors computes the Hamming
+    # distance of each vector of the mailboxes, from `email_embedding_bits`,
+    # in place of the HNSW index of migration 733. `*` opens every org.
+    # Empty: off, the default, and the read sends the SQL of before. It
+    # changes only a read that `mail_search_vector_orgs` or
+    # `mail_sent_vector_orgs` turned on. The one reader is
+    # `gateway.routes.email.transport.search.bits_read_allowed`. A SIGHUP
+    # reload applies a change. 🔴 A flip on a box is gate `enforcement-flip`,
+    # and it needs `scripts/backfill_email_embedding_bits.py --count` at 0
+    # first: a vector with no row is a mail that the read cannot find. Fences:
+    # tests/unit/test_email_vector_bits_read.py and
+    # tests/unit/test_email_embedding_bits_r8.py.
+    mail_search_bits_orgs: str = ""
 
     # `MAIL_SEARCH_INDEX_ORGS` (FS-5b, task 5873, D264) lists the organization
     # ids whose keyword mail read (`GET /email/messages` with `query`, and the
@@ -3384,7 +3424,7 @@ class FlagRegistry(BaseSettings):
     # where a publish may give a field a new `sensitivity`, or a grant a new
     # `reveal`. `*` opens every org. Empty opens none, and such a publish is
     # refused. A stored level binds with the flag on or off. DO NOT open it
-    # before SHARE-2c-1 AND both parts of SHARE-2c-2 are on each box: older code
+    # before SHARE-2c-1 and SHARE-2c-2a, 2b and 2c are on each box: older code
     # gives a value to the chat and the search, or titles a card with it.
     # Reader: `acb_common.studio_flags.field_sensitivity_on`. A SIGHUP reload
     # applies a change (docs/flag_reload.md). A flip in production is the gate
@@ -3968,6 +4008,21 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_team_channel_readback_r8.py.
     whatsapp_group_readback_orgs: str = ""
 
+    # ── WhatsApp: a number whose token Meta refuses (WA-C4a, task 664,
+    # whatsapp_message_manager.md §12.4.2) ──
+    #
+    # WHATSAPP_REAUTH_ORGS: a comma list of organization ids, or `*`. Empty is
+    # off, the default. On, error 190 on a stored token marks the number
+    # `reauth_needed`, and its calls stop until a new token is saved. Off, no
+    # number is marked and each path acts as before. A new token clears the
+    # mark also when the flag is off, so a flip back leaves no number stuck.
+    # The one reader is `gateway.routes.whatsapp.reauth.reauth_enabled`, and
+    # only the gateway reads it. A SIGHUP reload applies a change
+    # (`gateway/flag_reload.py`). A flip on a box is gate `enforcement-flip`
+    # (`work_plan.md` §6 D4). Fences: tests/unit/test_wa_reauth.py and
+    # tests/unit/test_wa_reauth_r8.py.
+    whatsapp_reauth_orgs: str = ""
+
     # STU-J3c-1 (ai_studio_rows/J3c.md): the orgs where a disable stops a
     # workflow run that is running. The engine starts no new node, and a
     # resume of a paused run of a disabled workflow starts nothing. Empty, the
@@ -4071,6 +4126,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     fleet_playbook_orgs
     foreman_map_orgs
     forge_cli_orgs
+    forge_cli_update_orgs
     forge_fix_orgs
     forge_orgs
     forge_playbook_orgs

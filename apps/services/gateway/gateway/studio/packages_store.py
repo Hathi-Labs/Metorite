@@ -332,6 +332,7 @@ from acb_common.studio_manifest import (
     ManifestError,
     held_targets,
     manifest_hash,
+    reads_core,
     validate_manifest,
 )
 
@@ -364,6 +365,7 @@ from acb_common.studio_paths import (
     only_code_files,
     only_module_files,  # noqa: F401
 )
+from acb_common.studio_sensitivity import field_reads
 from acb_skills.hidden_text import hidden_problem
 from sqlalchemy import text
 
@@ -556,6 +558,16 @@ _VERSION_COPY_SQL = (
 _FILE_PATHS = ("CASE WHEN v.files IS NULL THEN NULL "
                "ELSE ARRAY(SELECT jsonb_object_keys(v.files)) END")
 
+#: BRAIN-8b. The distinct ``uses`` of the actions of each version of one
+#: package of the bound org.
+_VERSION_USES_SQL = (
+    "SELECT DISTINCT a.one ->> 'uses' FROM app_versions v "
+    "CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(v.manifest -> 'actions') "
+    "WHEN 'array' THEN v.manifest -> 'actions' ELSE '[]'::jsonb END) AS a(one) "
+    f"WHERE v.organization_id = {_BOUND_ORG} AND v.app_id = CAST(:id AS uuid) "
+    "AND jsonb_typeof(a.one -> 'uses') = 'string'"
+)
+
 #: The paths of the files of version ``:v`` of a package of the member, or
 #: NULL for no files (SBX-5b1, ``agent_sandbox.md`` §12.6 decision 12, G8b
 #: decision 3). A publish reads the live version, and a rollback reads its
@@ -617,6 +629,18 @@ _VERSION_FILES_SHA_SQL = (
     f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
     "AND a.format = 'manifest' AND a.owner_email = :m AND a.id = CAST(:id AS uuid) "
     "AND v.version = :v"
+)
+
+#: SHARE-2c-2. The last level that a version up to ``:v`` declares for each field. A manifest can leave a
+#: level out, and the level stays. So one manifest alone does not say it.
+_DECLARED_LEVELS_SQL = (
+    "SELECT DISTINCT ON (o ->> 'name', f ->> 'key') o ->> 'name', f ->> 'key', f ->> 'sensitivity' "
+    "FROM app_versions v JOIN apps a ON a.id = v.app_id, "
+    "LATERAL jsonb_path_query(v.manifest, '$.objects[*]') o, "
+    "LATERAL jsonb_path_query(o, '$.fields[*] ? (@.sensitivity != null)') f "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.owner_email = :m AND a.id = CAST(:id AS uuid) "
+    "AND v.version <= :v ORDER BY 1, 2, v.version DESC"
 )
 
 #: The live files of ONE package of the member (SBX-5b4, §12.6 decision 15).
@@ -1670,7 +1694,8 @@ async def _sync_system(db: Any, package: str, manifest: dict[str, Any], *,
         await objects_store.sync_objects(
             db, actor or owner, package_id=pid,
             objects=[*_objects_of(manifest), *([dict(add)] if add is not None else [])],
-            keep=frozenset(str(o["name"]) for o in _org_objects(stored)))
+            keep=frozenset(str(o["name"]) for o in _org_objects(stored)),
+            reads=field_reads(manifest.get("views"), manifest.get("actions")))
     return SystemPackage(id=pid, owner=owner)
 
 
@@ -1769,6 +1794,17 @@ async def lock_create(db: Any, member: str, manifest_id: str) -> None:
         bound = (await db.execute(text(_CREATE_LOCK_SQL), {"m": m, "mid": manifest_id})).first()
     if bound is None or not bound[0]:
         raise PackageStoreError("A create needs a session bound to a tenant")
+
+
+async def ever_reads_core(db: Any, package_id: str) -> bool:
+    """BRAIN-8b. True when some version of the package *package_id* of the
+    bound org declares a core read (``studio_manifest.reads_core``).
+
+    A tab can stay open on an old version after an upgrade, and the door gets
+    no version from it that it can trust. So the no-save rule of a viewer asks
+    each version, and not only the one that is installed now."""
+    rows = (await db.execute(text(_VERSION_USES_SQL), {"id": package_id})).all()
+    return reads_core({"actions": [{"uses": str(r[0])} for r in rows]})
 
 
 async def get_package(db: Any, member: str, package_id: str, *,
@@ -3187,6 +3223,19 @@ async def get_version(db: Any, member: str, package_id: str,
     row = (await db.execute(text(_VERSION_GET_SQL), {
         "m": _member(member), "id": _package_id(package_id), "v": version})).first()
     return None if row is None else _version(row)
+
+
+async def declared_levels(db: Any, member: str, package_id: str,
+                          version: int) -> dict[str, dict[str, str]]:
+    """The level of each field at one version of a package of *member*, by object and field, as the
+    versions up to it declared it. A read: no lock. An install can stay on an old version, and the
+    stored levels are those of the live one (SHARE-2c-2)."""
+    rows = (await db.execute(text(_DECLARED_LEVELS_SQL), {
+        "m": _member(member), "id": _package_id(package_id), "v": _version_number(version)})).all()
+    out: dict[str, dict[str, str]] = {}
+    for name, key, level in rows:
+        out.setdefault(str(name), {})[str(key)] = str(level)
+    return out
 
 
 async def version_files_sha256(db: Any, member: str, package_id: str,

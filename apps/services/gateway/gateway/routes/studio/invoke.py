@@ -540,7 +540,6 @@ from acb_common.studio_manifest import (
     RENDER_OP,
     UsesRef,
     parse_uses,
-    reads_core,
 )
 from acb_common.studio_rules import (
     COMPUTED_FIELD,
@@ -2415,6 +2414,7 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
                           and _declared(owned.manifest, action) is not None)
         return package, ref
     out.uses = str(entry["uses"])
+    writes = False
     if ref.source == "object":
         # F10b-2a: the set of THIS manifest, read at each run of the check.
         declared_set = entry.get("set")
@@ -2423,11 +2423,13 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
             return package, None
         out.set_values = dict(declared_set) if declared_set else None
         out.cls = OBJECT_OP_CLASSES.get(str(ref.op))
+        # BRAIN-8b: one answer for the door, the upload and ``can``. Only a write asks it.
+        writes = installed is not None and out.cls in ("B", "C") and await _viewer.door_saves(
+            db, installed, _row_viewer(member, installed, org), str(ref.object))
         # D13c: the render reads its switch here, at each run of the check.
         out.refusal = refusal_for(ref, out.cls, direct, delegated, out.viewer, preview,
                                   documents=flags.documents_allowed(org),
-                                  writes=installed is not None and _viewer.may_save(
-                                      installed, _row_viewer(member, installed, org), str(ref.object)))
+                                  writes=writes)
         if _chat_render_open(ref, out, org):
             out.refusal = None
     elif ref.source == "logic":
@@ -2443,10 +2445,11 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
         if out.refusal is None and module is None:
             out.refusal = NOT_IN_CATALOG
     if (out.viewer and out.refusal is None and out.cls in ("B", "C")
-            and reads_core(package.manifest)):
+            and not writes and await _viewer.core_app(db, package)):
         # BRAIN-8a, owner answer of 2026-12-23 on task 6541: an app that reads
         # CRM records or tasks as the viewer never saves for that viewer. A
-        # saved copy would reach the owner of the app.
+        # saved copy would reach the owner of the app. BRAIN-8b: each version
+        # counts, because an old tab can hold what an old version read.
         out.refusal = READ_ONLY
     return package, ref
 

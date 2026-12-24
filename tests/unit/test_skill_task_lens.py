@@ -189,6 +189,9 @@ LANES_OF = f"{MY}/lanes"
 SHOW = [("GET", "/projects/my/project"), ("GET", "/projects/my/areas")]
 
 #: (tool, kwargs, the exact calls it makes, in order)
+#: WS-64 PJM-4: a hand-over to an address first asks who would join.
+GATE = [("GET", T), ("GET", f"/projects/nodes/{ROOT}/audience")]
+
 CASES: list[tuple[str, dict[str, Any], list[tuple[str, str]]]] = [
     ("my_tasks_capture", {"title": "Buy tape"},
      [("POST", "/projects/my/tasks"), ("POST", "/tasks/ai/atomize")]),
@@ -229,11 +232,11 @@ CASES: list[tuple[str, dict[str, Any], list[tuple[str, str]]]] = [
     ("my_tasks_set_stage", {"item_id": TID, "stage": "done"},
      [("GET", MY), *SHOW, ("GET", LANES_OF), ("PATCH", T), ("GET", MY)]),
     ("my_tasks_delegate", {"item_id": TID, "assignee_name": "Bob", "assignee_email": "bob@x"},
-     [("PUT", f"{T}/assignees"), ("PATCH", f"{T}/personal"), ("GET", MY), *SHOW]),
+     [*GATE, ("PUT", f"{T}/assignees"), ("PATCH", f"{T}/personal"), ("GET", MY), *SHOW]),
     ("my_tasks_delegate",
      {"item_id": TID, "assignee_name": "Bob", "assignee_email": "bob@x",
       "due_at": "2026-10-01"},
-     [("PUT", f"{T}/assignees"), ("PATCH", T), ("PATCH", f"{T}/personal"),
+     [*GATE, ("PUT", f"{T}/assignees"), ("PATCH", T), ("PATCH", f"{T}/personal"),
       ("GET", MY), *SHOW]),
     ("my_tasks_delegate",
      {"item_id": TID, "assignee_name": "Bob", "project_id": PID, "next_action": "Do it"},
@@ -858,8 +861,9 @@ def test_a_status_miss_after_a_committed_organize_is_reported_not_raised(gw: Rec
 def test_delegate_writes_the_three_facts_the_lens_writes(gw: Recorder):
     run(core.my_tasks_delegate(item_id=TID, assignee_name="Bob", assignee_email="bob@x",
                           next_action="Send the quote"))
-    assert gw.kwargs[0]["json"] == {"assignees": ["bob@x"]}
-    overlay = gw.kwargs[1]["json"]
+    assert gw.calls[:2] == GATE
+    assert gw.kwargs[2]["json"] == {"assignees": ["bob@x"]}
+    overlay = gw.kwargs[3]["json"]
     assert overlay["disposition"] == "WAITING"
     assert overlay["waiting_on"] == {"name": "Bob", "email": "bob@x"}
     assert overlay["delegated_at"]
@@ -871,9 +875,10 @@ def test_delegate_with_a_project_is_one_organize_request(gw: Recorder):
     task's title is the ask when none is given."""
     run(core.my_tasks_delegate(item_id=TID, assignee_name="Bob", assignee_email="bob@x",
                           project_id=PID))
-    assert gw.calls[0] == ("GET", MY)
-    assert gw.calls[1] == ("POST", f"{MY}/organize")
-    body = gw.kwargs[1]["json"]
+    # The gate reads the project that the task goes to.
+    assert gw.calls[:4] == [("GET", T), ("GET", f"/projects/nodes/{PID}/audience"),
+                            ("GET", MY), ("POST", f"{MY}/organize")]
+    body = gw.kwargs[3]["json"]
     assert body["kind"] == "delegate"
     assert body["project_id"] == PID
     assert body["next_action"] == "Call Sanjay"

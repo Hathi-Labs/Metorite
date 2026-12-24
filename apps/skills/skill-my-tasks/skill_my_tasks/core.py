@@ -1768,10 +1768,18 @@ async def my_tasks_organize(
     if assignee_name:
         body["assignee"] = {"name": assignee_name,
                             "email": assignee_email or None}
+    # `personal._is_delegated`: each of these kinds hands the task over when it
+    # names an assignee, so each can add a person.
+    if body.get("assignee") and kind in ("delegate", "next", "calendar"):
+        who = (assignee_email or assignee_name).strip()
+        if stop := await _join_gate(project_id, item_id, who):
+            return stop
     item = await _request("POST", f"{_MY_CAPTURE}/{item_id}/organize", json=body)
     mine = await _my_project_ids()
+    # Before the status write, which reads the item again.
+    joined = _joined_line(item)
     tail = await _status_tail(item, status, mine)
-    return f"Organized → {_fmt_item(item, mine)}{tail}"
+    return f"Organized → {_fmt_item(item, mine)}{tail}{joined}"
 
 
 async def _status_tail(
@@ -2204,6 +2212,8 @@ async def my_tasks_delegate(
         next_action: Optional re-phrase of the ask for the delegate.
     """
     who = (assignee_email or assignee_name).strip()
+    if stop := await _join_gate(project_id, item_id, who):
+        return stop
     if project_id:
         # One request, one transaction (`POST /my/tasks/{id}/organize`, S6a
         # decision 4): move, assign, WAITING. A delegate decision needs a
@@ -2217,13 +2227,13 @@ async def my_tasks_delegate(
         }
         if due_at:
             body["due_at"] = due_at
-        await _request("POST", f"{_MY_CAPTURE}/{item_id}/organize", json=body)
+        answer = await _request("POST", f"{_MY_CAPTURE}/{item_id}/organize", json=body)
     else:
         # `lens.ts::lensDelegateItem`: the assignee (shared), the deadline
         # (shared), then my overlay. `delegated_at` is not optional — a chase
         # with no age cannot be scanned (migration 188's CHECK).
-        await _request("PUT", f"{_TASKS}/{item_id}/assignees",
-                       json={"assignees": [who]})
+        answer = await _request("PUT", f"{_TASKS}/{item_id}/assignees",
+                                json={"assignees": [who]})
         if due_at:
             await _patch_task(item_id, {"due_at": due_at})
         overlay: dict[str, Any] = {
@@ -2240,7 +2250,49 @@ async def my_tasks_delegate(
     # The delegation is committed. A status miss is reported, not raised.
     tail = await _status_tail(item, status, mine)
     return (f"Delegated to {assignee_name} — tracked as waiting-for → "
-            f"{_fmt_item(item, mine)}{tail}")
+            f"{_fmt_item(item, mine)}{tail}{_joined_line(answer)}")
+
+
+async def _join_gate(project_id: str, item_id: str, who: str) -> str:
+    """The card of a hand-over that adds a person to the project, or ``""``.
+
+    WS-64 PJM-4 and D-OP-9: a write of access asks first. The server says who
+    joins (``authority.assign_scope``), so this is empty when nobody does. A
+    member who may not add people reads the server's words, and no card shows.
+    """
+    if "@" not in who:
+        return ""
+    try:
+        # The board's read, not mine: a person can hand over a task that is not
+        # theirs yet.
+        task = await _request("GET", f"{_TASKS}/{item_id}") or {}
+        pid = project_id or str(task.get("project_id") or "")
+        if not pid:
+            return ""
+        view = await _request("GET", f"{_NODES}/{pid}/audience", params={"people": who})
+    except _GatewayError as exc:
+        if exc.status == 404:  # They do not see it. The write decides.
+            return ""
+        raise
+    joins = ", ".join(str(a) for a in (view or {}).get("joins") or [])
+    if not joins:
+        return ""
+    if view.get("may_add") is False:
+        return f"Not in this project: {joins}. {view.get('refused') or ''} Nothing was changed."
+    node = await _request("GET", f"{_NODES}/{pid}") or {}
+    return await _card(
+        "Add this person to the project?",
+        f"{_data(joins)} joins the project {_data(node.get('name'))} with the task "
+        f"{_data(task.get('title'))}. They can then see that project and every "
+        "sub-project under it.")
+
+
+def _joined_line(answer: Any) -> str:
+    """Who the assign added to the project (WS-64 PJM-4), or nothing."""
+    added = answer.get("members_added") if isinstance(answer, dict) else None
+    who = ", ".join(dict.fromkeys(str(a.get("subject")) for a in added or []))
+    return (f"\nThis added {who} to the project. Tell the member. "
+            "They remove a person in Share.") if who else ""
 
 
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)

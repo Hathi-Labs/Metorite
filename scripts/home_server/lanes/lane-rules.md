@@ -185,8 +185,9 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
 15. **Save GitHub runs.** A red run costs a full set of jobs.
     - Before each push, run the tests that your diff can affect on this box:
       `timeout 2400 uv run python scripts/affected_tests.py --run`. For
-      frontend files, also run `npx tsc --noEmit` and the `vitest related`
-      command that it prints. Rule 11 still applies.
+      frontend files, also run the type check and the `vitest related`
+      command that it prints. The type check of `workbench/control_plane` is
+      `node scripts/typecheck.mjs`. Rule 11 still applies.
     - Push only on a pass. Push once for each round of fixes, not once for
       each commit.
     - Do not push to "see what CI says". Run the test here.
@@ -213,6 +214,14 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
       as `bash scripts/home_server/heavy.sh -- <command>`. It waits for one of
       3 slots and for 4 GB of free memory, and then runs the job in the test
       pool. Each run is one line in `~/lanes/heavy.tsv`.
+    - When the user of the lanes has a memory limit (aroh-dev-1), it reads the
+      room under that limit too. The defaults are then 2 slots and 6 GB.
+    - `premerge.sh` takes its slot by itself, in the default mode and with
+      `--with-tests` or `--auto-tests` (task 6664). The wait does not use
+      up its test budget. Wrap it only to add a `timeout`.
+    - Put that `timeout` inside the wrapper, or it counts the wait too:
+      `heavy.sh -- timeout 3500 bash scripts/premerge.sh --with-tests`. That
+      form takes one slot. A `heavy.sh` inside a `heavy.sh` never waits.
     - Take your dev stack down (`bash scripts/dev_up.sh --down`) when your
       captures are done. On the box its database lives in RAM, and `--stop`
       leaves it running. At most 2 dev stacks and 3 scratch sets run at once.

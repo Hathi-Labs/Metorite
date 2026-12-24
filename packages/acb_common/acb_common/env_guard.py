@@ -424,6 +424,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # server for 300 s. It changes what each turn sends to the server, so only
     # the operator writes it.
     "MCP_LIST_CACHE_ORGS",
+    # Task 6214: the orgs whose vector read of a large mailbox reads the bits
+    # table and not the HNSW index. It moves a tenant read, so only the
+    # operator writes it.
+    "MAIL_SEARCH_BITS_ORGS",
     # FS-5b (task 5873, D264): the orgs whose keyword mail read takes its
     # candidates from the GIN index, through the one SECURITY DEFINER
     # function of migration 670. It moves a tenant read, so only the
@@ -714,6 +718,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # CLI-3a: FORGE_CLI_ORGS shows the CLI versions of each machine of an org.
     # A tenant must not open it for another org, so only the owner writes it.
     "FORGE_CLI_ORGS",
+    # CLI-3b: FORGE_CLI_UPDATE_ORGS lets an org admin start the update of a
+    # coding CLI on a machine. A tenant must not open it, so only the owner
+    # writes it.
+    "FORGE_CLI_UPDATE_ORGS",
     # FORGE-12: FORGE_FIX_ORGS opens the fix of a bug for an org, and binds
     # the claim of a fix to a pinned box connection. A tenant must not change
     # it for another org, so only the owner writes it.

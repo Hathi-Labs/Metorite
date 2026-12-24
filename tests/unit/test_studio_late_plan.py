@@ -549,12 +549,12 @@ async def test_a_draft_that_cannot_be_read_binds_no_late_yes(gw, card, redis, mo
 
     async def once(path: str) -> Any:
         calls.append(path)
-        if len(calls) > 2:  # the read of `_build_card`, after the two of the plan
+        if len(calls) == 3:  # the read of `_build_card`, after the two of the plan. The levels come last (SHARE-2c-2).
             raise st._Refused("no")
         return await real(path)
 
     monkeypatch.setattr(st, "_pkg_get", once)
-    assert await _park(card, m, pid) is None and len(calls) == 3
+    assert await _park(card, m, pid) is None and len(calls) == 4
 
 
 def _card(facts: dict[str, Any] | None, tool: Any = st.studio_plan, cut: bool = False) -> ask_tools.PlainCard:

@@ -48,6 +48,14 @@
 # `gh pr merge --squash` lands the same tree that step 2 built. So a pass
 # tests what lands, with no second CI run.
 #
+# THE QUEUE (task 6664). A run that has a merge to test starts itself again through
+# scripts/home_server/heavy.sh, so it gets one slot of the box and waits for free memory.
+# The second start does the fetch, the freeze check and the budget again, so the wait costs no
+# test time, and the merge is with the main of that moment. An outer `timeout` still counts
+# the wait: put it inside, `heavy.sh -- timeout 3500 bash scripts/premerge.sh`. heavy.sh
+# sees its own parent, so that form takes one slot, not two. Off: PREMERGE_HEAVY=0. --no-tests
+# takes no slot, and a machine with no flock (Windows, macOS) runs as before.
+#
 # DEFAULT = the fences plus the tests that both sides can affect (CIV-MT). It runs only when
 # the branch is behind main. A branch that contains main exits at once, as
 # pr-check tested exactly what lands. Off: PREMERGE_MERGE_TEST=0 or --no-tests.
@@ -134,6 +142,9 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
   fail "the worktree has uncommitted changes. Commit them first: the trial merge must not touch them."
 fi
 git rev-parse -q --verify MERGE_HEAD >/dev/null && fail "a merge is already in progress here."
+# Before every exit 0. A premerge that was killed leaves HEAD on its trial merge, which contains
+# $BASE. The next run would then read "contains main. Merge now" with no test (task 6664).
+git symbolic-ref -q --short HEAD >/dev/null || fail "HEAD is detached. Check out the PR branch first."
 
 [ "${PREMERGE_SKIP_FETCH:-0}" = 1 ] || git fetch -q origin "${BASE#origin/}"
 
@@ -200,6 +211,20 @@ if [ -n "$added_nums" ]; then
   python3 "$LEDGER_CHECK" --main-max "${top_now:-0}" --ledger "$ledger" --ledger-only \
     ${pr_no:+--pr "$pr_no"} $added_nums >&2 \
     || say "WARNING: the ledger lists a number of this branch for another pull request. It does NOT block the merge: a closed predecessor PR of the same task shows up here too. Check the lines above."
+fi
+
+# ── 0d. The queue (task 6664) ──────────────────────────────────────────────
+# After the cheap refusals and before the first step that runs tests. A branch that contains
+# main runs no test below, so it does not wait. `exec`: the exit code is that of the second run.
+# A branch that conflicts does not wait either: step 2 refuses it. merge-tree exits 1 for a
+# conflict only, so an older git without it takes the slot.
+heavy="$(dirname "$LEDGER_CHECK")/home_server/heavy.sh"
+conflict_rc=0; git merge-tree --write-tree HEAD "$BASE" >/dev/null 2>&1 || conflict_rc=$?
+if [ "$merge_test" = 1 ] && [ "${PREMERGE_HEAVY:-1}" != 0 ] && [ -f "$heavy" ] \
+   && [ "$(uname -s)" = Linux ] && command -v flock >/dev/null 2>&1 \
+   && [ "$conflict_rc" != 1 ] && [ "$(git rev-list --count "HEAD..$BASE")" != 0 ]; then
+  say "this run takes a slot of heavy.sh. It starts again from the top when it has one."
+  PREMERGE_HEAVY=0 exec bash "$heavy" -- bash "$(dirname "$LEDGER_CHECK")/premerge.sh" "$@"
 fi
 
 # ── 0c. The process fences that the Lint job saw fail (task 5619) ──────────
@@ -307,7 +332,8 @@ back() {
 # An affected-test run that did not pass keeps its logs (task 6489). Without them
 # nobody can tell a flaky test from a merge that broke it.
 keep_logs=0
-trap 'back; [ "$keep_logs" = 1 ] || rm -rf "$logs"; true' EXIT
+# A second signal must not cut `back` short: `timeout` sends one to the pid and one to the group.
+trap 'trap "" TERM INT HUP; back; [ "$keep_logs" = 1 ] || rm -rf "$logs"; true' EXIT
 # The union is read BEFORE the merge, from the two sides (CIV-MT).
 git diff --no-renames --name-only "$base" HEAD > "$logs/pr.txt"
 git diff --no-renames --name-only "$base" "$BASE" > "$logs/main.txt"
@@ -348,8 +374,8 @@ stage "collision fences"
 # sides touch the front end, `tsc` runs on the merge result. An error that `tsc` also
 # reports on $BASE alone is not the merge's (main red must not block every PR).
 # Off with PREMERGE_TSC=0 (or the merge test off). A missing node_modules gets one `npm ci`.
-TSC_TIMEOUT="${PREMERGE_TSC_TIMEOUT:-240}"
-TSC_CMD="${PREMERGE_TSC_CMD:-npx tsc --noEmit -p tsconfig.json}"
+TSC_TIMEOUT="${PREMERGE_TSC_TIMEOUT:-300}"
+TSC_CMD="${PREMERGE_TSC_CMD:-node scripts/typecheck.mjs}"
 tsc_errors() { { grep -E 'error TS' "$1" || true; } | tr -d '\r' | sed -E 's/\([0-9]+,[0-9]+\)//' | sort -u; }
 # run_tsc <log> [keep]: keep = the seconds of the budget that stay for later stages (RESERVE).
 # It sets tsc_cut=1 when the budget, not PREMERGE_TSC_TIMEOUT, set the cap (tsc_cap_s seconds).

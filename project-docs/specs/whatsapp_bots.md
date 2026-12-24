@@ -99,7 +99,7 @@ This spec owns the bot model, the org number design, the routes, the event pipel
 | M13 | A number that is not the bot number persists and runs its hooks before the 200. No queue exists on that path | `webhook.py` `_ingest_number` |
 | M14 | No code reads a quality, account or template webhook. Nothing writes `quality_rating`. No column stores a token expiry | `providers/webhook.py`, `routes/whatsapp/transport/accounts.py` |
 | M15 | The state of a template comes from the request body. No code reads it from Meta | `routes/whatsapp/transport/templates.py` |
-| M16 | The broadcast handler sends free text with no window check, on an unbound session. No screen calls it | `routes/whatsapp/automation/outbound.py` |
+| M16 | **Repaired by task 6760.** The broadcast handler sent free text with no window check, on an unbound session. It now binds the company of the approver, skips a closed window, and stores each row in its own session. No screen calls it | `routes/whatsapp/automation/outbound.py` |
 | M17 | No send path holds an opt-in, a stop word or a suppression check. The window check exists on the composer and on Reach only | `transport/send.py`, `gateway/reach/whatsapp.py` |
 | M18 | The webhook drops each change that has no `phone_number_id`. So it drops the account events | `webhook.py`, `split_by_number` |
 | M19 | The manual connect verifies the number id with Meta, and it stores the account id from the request body with no check | `transport/accounts.py`, `CreateAccountRequest` and its route |
@@ -176,7 +176,7 @@ WB-1 adds to `wa_accounts`:
 - `owner_kind` text, default `member`, with a CHECK of `member` or `org`.
 - `user_id` loses its `NOT NULL`. A CHECK holds that a `member` row has a `user_id` and an `org` row has none.
 
-WB-1 adds `waba_verified_at` and the event time of each state (§9.7). FO-37 adds `wa_chats.handed_back_at`. WB-3 adds `token_expires_at`, `messaging_limit` and `name_status`. Task 664 owns the `reauth_needed` value of `sync_status`.
+WB-1 adds `waba_verified_at` and the event time of each state (§9.7). FO-37 adds `wa_chats.handed_back_at`. WB-3 adds `token_expires_at`, `messaging_limit` and `name_status`. WA-C4a owns the `reauth_needed` value of `sync_status` (task 664, `whatsapp_message_manager.md` §12.4.2).
 
 A number connects once on the platform (migration 230). So one number is a member number or an org number, never both.
 
@@ -322,7 +322,7 @@ When no fixed check ends the run, the router takes the first match of these step
 | E6 | Free text after the window | The server refuses the send. The screen opens the template picker | WB-32 |
 | E7 | Meta rejects or pauses a template | The template webhook sets the state. A send with it is refused with the reason. An admin gets a needs item. A flow step that needs it hands over | WB-3 |
 | E8 | The quality drops, or a limit stops a campaign | Marketing sends pause for that number. Service replies continue. An admin resumes the campaign | WB-3 |
-| E9 | The token expires, or a number is registered again | A warning goes out 7 days before an expiry, also for the 60-day signup token. Error 190 sets `reauth_needed` (task 664). A dead number keeps its history and refuses a send | WB-3 |
+| E9 | The token expires, or a number is registered again | A warning goes out 7 days before an expiry, also for the 60-day signup token. Error 190 sets `reauth_needed` (WA-C4a, task 664, `whatsapp_message_manager.md` §12.4.2). A dead number keeps its history and refuses a send | WB-3 |
 | E10 | A contact blocks or reports the number | The send error marks the contact blocked on that number. No retry. Marketing to that contact stops | FO-72 |
 | E11 | A stop word in Hindi, Telugu or Hinglish | §10.3 holds the list as data. A whole message must match a word | FO-72 with O16 |
 | E12 | A family shares one phone, or a number changes | One phone may match several contacts. The bot asks who writes before it gives a record. A record answer needs a signed link (O18 rule 2). A merge is a person's act (O15) | FO-72 |
@@ -739,6 +739,7 @@ A chat id that is not a UUID in its one 36-character form gives `not_found`, and
 | `account_state` is `disabled`, `deleted`, `offboarded` or `disconnected` | `number_dead` |
 | `account_state` is `restricted` | `number_restricted` |
 | `waba_verified_at` is NULL | `number_unclaimed` |
+| `sync_status` is `reauth_needed`, and `WHATSAPP_REAUTH_ORGS` holds the org (WA-C4a) | `number_reauth` |
 
 - NULL, `active` and `scheduled_for_disable` send. A state word that the function does not know gives `number_dead`.
 - The `number_unclaimed` check must stay. A lapse clears the claim by its own order. So a number with no claim can show the state NULL, `active` or `restricted`.
@@ -820,6 +821,7 @@ Fences (R7):
 - The object key goes to `wa_media.storage_path` under the bound org. Org B cannot read or write a media row of org A (R8).
 - No connection is held across the Meta call (the WB-1c rule). The loop runs under `mark_background`.
 - A fault adds 1 to a try count. The third try ends `failed` (the WB-5b poison-row rule).
+- **The hold of WA-C4a.** With `WHATSAPP_REAUTH_ORGS` on, a refused token (error 190) adds no try and ends no row. The rows of that number wait, and the next pass after a new token fetches them (`whatsapp_message_manager.md` §12.4.2).
 - The new module imports no `acb_stt` and spends no credit. `transcription_status` of an org row stays as ingest wrote it.
 - The member path (`apps/services/gateway/gateway/routes/whatsapp/automation/transcription.py`) keeps its behaviour. `test_whatsapp_transcription.py` passes.
 
@@ -1289,7 +1291,8 @@ WB-46b-2 builds on the fallback of task 5515, which locks the chat first and run
 
 - A test org connects a Meta test number and sees its health, quality and token state.
 - Embedded Signup uses the current version. A number that a member holds cannot become an org number.
-- A token warning goes out 7 days before an expiry. Error 190 sets `reauth_needed` (task 664).
+- A token warning goes out 7 days before an expiry, from `token_expires_at`. The connect keeps Meta's `expires_in` for it (moved here from WA-C4).
+- WA-C4a sets `reauth_needed` on error 190 (task 664, `whatsapp_message_manager.md` §12.4.2). WB-3 reads that state and adds no second one.
 - The template state comes from Meta, never from the request body (M15).
 - T5, T9, T14, T15 and E7, E8 pass on fixtures.
 - Fence: `tests/unit/test_wa_number_setup.py` (planned).
@@ -1443,6 +1446,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 
 ## Changelog
 
+- 2026-12-24: WA-C4a adds the send code `number_reauth` and the media hold (task 664, no migration). `whatsapp_message_manager.md` §12.4.2 owns both, and `WHATSAPP_REAUTH_ORGS` keeps them dark.
 - 2026-12-06: two WB-45 follow-ups, with no flag. Task 4732: the three automatic Mem0 paths skip a thread that holds a forward. Task 5514: the executor tool gate and `/copilot/chat` refuse each store-write tool in such a thread, and a delegated run too. Task 5516: `/copilot/chat` and each run that it delegates to keep no store-write tool in any thread. Mail can enter in the middle of a run. Task 5519: the run end of `/copilot/chat` writes no Mem0 memory and no Graphiti episode in any thread. Fence: `test_forward_store_write_guard.py`.
 - 2026-12-06: WB-46a is built dark (task 5116, no migration). It adds rule 5a, the delivery key of the event door and the flag `WHATSAPP_CHANNEL_EVENTS_ORGS`. The event door refuses an agent node for the source `whatsapp`, and the catalog serves the topic. The fence is `test_channel_events_r8.py`.
 - 2026-12-23: WB-46b-2 is built dark (task 6519, no migration). Rule 5a reads the live runs of the chat (`conversation.live_runs`), and `_rule_5a_resume` gives a message to each run that waits. The palette and the run list show the step and "Timed out".

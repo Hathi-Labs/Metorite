@@ -6,7 +6,7 @@
 --
 -- ENABLE + FORCE ROW LEVEL SECURITY + the policy. Instant — no scan. ⚠️ AND IT IS A CLIFF: the moment this applies, any connection that has not bound app.tenant_id reads ZERO ROWS. That is the fail-closed property working (§0.1). MT-1c must be deployed AND VERIFIED first, or the product goes dark.
 --
--- Tables in this phase: 218
+-- Tables in this phase: 219
 --
 -- ⚠️ NOT a numbered migration. `apply_migrations.sh` does not replay this
 -- directory. Promoting it is a deliberate act taken against a database in a
@@ -540,6 +540,13 @@ CREATE POLICY email_contacts_tenant_isolation ON email_contacts
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE email_embedding_bits ENABLE ROW LEVEL SECURITY;
+ALTER TABLE email_embedding_bits FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS email_embedding_bits_tenant_isolation ON email_embedding_bits;
+CREATE POLICY email_embedding_bits_tenant_isolation ON email_embedding_bits
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE email_embeddings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE email_embeddings FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS email_embeddings_tenant_isolation ON email_embeddings;
@@ -950,6 +957,13 @@ ALTER TABLE pm_intake ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pm_intake FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS pm_intake_tenant_isolation ON pm_intake;
 CREATE POLICY pm_intake_tenant_isolation ON pm_intake
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE pm_member_switch_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_member_switch_runs FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_member_switch_runs_tenant_isolation ON pm_member_switch_runs;
+CREATE POLICY pm_member_switch_runs_tenant_isolation ON pm_member_switch_runs
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
