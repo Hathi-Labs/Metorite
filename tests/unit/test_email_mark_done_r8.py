@@ -5759,3 +5759,33 @@ async def test_a_provider_with_no_labels_wears_none():
     from email_ingestion.providers.imap import IMAPProvider
 
     assert await IMAPProvider({}).message_labels("1") == set()
+
+
+async def test_the_sweep_sends_nothing_while_a_job_holds_the_status(
+    db, monkeypatch,
+):
+    """(6501, 2b.3) A rules job wrote a new status after the claim, and it did
+    not commit yet. Its message rows are free. The sweep cannot read that
+    status, so it sends nothing, counts nothing and tries later."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    held: list[Any] = []
+
+    async def a_job_writes() -> None:
+        c = db.admin_engine.connect()
+        held.append((c, c.begin()))
+        c.execute(text("UPDATE email_thread_status SET status = 'AWAITING', "
+                       "classified_at = now() WHERE thread_id = :t"),
+                  {"t": w.thread})
+
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        w.server.after_read = a_job_writes
+        try:
+            await _sweep(w)
+        finally:
+            for c, tx in held:
+                tx.rollback()
+                c.close()
+    assert held
+    assert w.server.calls == []
+    assert _tries(db, w.thread) == (True, 0)

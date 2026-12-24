@@ -861,7 +861,8 @@ With the flag off it opens no session.
   id counts as a refusal, except for a row in the trash. When one read fails, it sends
   nothing for the thread.
 - **Then the app.** Under `_take_thread_rows` it reads the act again and repairs the
-  local labels. Busy rows, a newer act, or new mail in the thread: it sends nothing.
+  local labels. Busy message rows, a busy status row, a newer act, or new mail in the
+  thread: it sends nothing.
 - **Then the send.** A message that is right gets no call. Each other one gets its whole
   state: the labels of the app, and the removal of `labels_before`.
 - **Then the mark**, for the stamp of the claim only. `labels_before` and
@@ -892,6 +893,8 @@ What the sweep cannot know:
 - The sweep closed an act, and a label job of an OLDER act still runs after 20 minutes.
   That job can put its label on the mail server last. Main has that race between two
   jobs too.
+- A rule starts to write the status during the sends, and it commits more than 2 s after
+  them. The mail server can then show the labels of both.
 - The mail server refuses for ever. After about 3 days the old label stays there, until
   the next act of the member or of a rule.
 - The member set a third label that no sync reads, on an old Outlook mail. The sweep

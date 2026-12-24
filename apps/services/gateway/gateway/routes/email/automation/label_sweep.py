@@ -184,7 +184,8 @@ async def _push_thread(provider: Any, account_id: str, act: Any) -> str:
     - ``member``: the member chose another label, and nothing went out. It
       counts as a refusal, because the sync can miss that label (an old
       Outlook mail), and the sweep must end at some point;
-    - ``busy``: another writer holds a message, or new mail came. No count;
+    - ``busy``: another writer holds a message or the status, or new mail
+      came. No count;
     - ``newer``: another write owns the status now."""
     thread_id, stamp = act.thread_id, act.classified_at
     there = await _read_labels(provider, account_id, thread_id)
@@ -288,6 +289,14 @@ async def _settled_here(
         await db.execute(text(
             f"SET LOCAL lock_timeout = {stale_labels._MARK_LOCK_MS}"))
         if not await mark_done._take_thread_rows(db, account_id, thread_id):
+            return "busy"
+        # A job that wrote the status and did not commit yet holds that row. Its
+        # status is not readable here, and its label may be on its way.
+        if not (await db.execute(text(
+                "SELECT 1 FROM email_thread_status "
+                "WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid "
+                "FOR NO KEY UPDATE SKIP LOCKED"
+        ), {"aid": account_id, "tid": thread_id})).fetchone():
             return "busy"
         act = await stale_labels._act_of(db, account_id, thread_id)
         if act is None or not act.open or act.classified_at != stamp:
