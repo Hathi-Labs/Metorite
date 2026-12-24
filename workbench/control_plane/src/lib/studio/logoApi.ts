@@ -62,7 +62,9 @@ export async function makeLogo(pkg: string, hint = "", fetchImpl: typeof fetch =
     });
     return await answer(res);
   } catch {
-    return { ok: false, message: LOGO_FAILED };
+    // The connection dropped after the send. The gateway can still make, bill and keep the logo, so this waits for
+    // the draft poll, and the limit of the menu ends the wait (task 6691).
+    return { ok: false, pending: true, message: LOGO_PENDING };
   }
 }
 

@@ -68,6 +68,7 @@ from fastapi.testclient import TestClient
 from gateway.package_host import store as host_store
 from gateway.package_host import studio_app
 from gateway.routes.studio import actions, packages
+from gateway.studio import objects_store
 from gateway.studio import packages_store as store
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -116,6 +117,10 @@ class _World:
         self.files_sha: str | None = None
         self.self_answer: Any = "approved"
         self.self_calls: list[dict[str, Any]] = []
+
+
+async def _no_objects(db: Any, package_id: str) -> list[Any]:
+    return []  # no field has a level
 
 
 def _self_fakes(w: _World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -215,6 +220,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.audits.append(kw)
 
     monkeypatch.setattr(packages, "_tenant_session", session)
+    monkeypatch.setattr(objects_store, "list_objects", _no_objects)
     monkeypatch.setattr(packages, "record_app_audit_in", audit_in)
     monkeypatch.setattr(store, "get_package", get_package)
     monkeypatch.setattr(store, "lock_for_install", lock_for_install)

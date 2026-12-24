@@ -939,7 +939,7 @@ contract test pins these names, so an upgrade of `mcp` fails loud.
 
 - **The console** shows "acts as <admin email> at <provider>" on the
   connection row and in its side panel. The admin email is `connected_by`.
-- **The Connect dialog** says, before the consent, that the agents of every
+- **The Connect dialog** says, before the consent, that the assistant of every
   member use this connection as the admin. It also says that each tool runs
   with no card, so every member can read and change what the admin can read
   and change at the provider (MCP-NC1, owner directive 2026-11-16).
@@ -1697,7 +1697,7 @@ TLY-2a builds the program's side first, against a fake link (`tests/unit/test_ta
 - No NAV 2018 or older.
 - No local copy. TLY-4 copies Tally only, so the BC kind sends `copy_at: null`.
 - No sync of BC data into Metorite. LNK-Q8 holds for BC too.
-- No second program, no second link, no second installer and no second registry row shape.
+- No second program, no second link, no second installer and no second registry row shape. The Metorite Foreman is not a second connector (`metorite_forge.md` §13 row 13). It runs as one person and starts coding tools, and it reads no data of a company. The two share no credential and no user.
 
 ##### 3.8.15.1 The shape: one more connector kind
 
@@ -2051,7 +2051,7 @@ Bjain's IT team answered through Sahil on 2026-12-09. Task 5603, comment `2b10c7
 
 **Non-goals.**
 
-- No second program, no fork of the bridge and no second installer job.
+- No second program, no fork of the bridge and no second installer job. The Metorite Foreman is a separate program for another job (`metorite_forge.md` §13 row 13). The two share no credential and no user.
 - No rename of the Python package `tally_bridge`. A rename changes each file that two live lanes edit.
 - No rename of the Windows service, the Inno Setup `AppId`, the tray mutex or the data folder `TallyBridge`. A rename breaks an installed copy and the update path of LNK-5. Only the shown name and the file name of the installer change (CONN-D1).
 - No Tally on macOS in this release (CONN-D4).
@@ -2656,7 +2656,7 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integra
 
 ### 3.12 The shape of the app (INT-SHAPE, task 6557)
 
-> **Status: BUILT, waits for the owner's Approve** (2026-12-23). The owner asked
+> **Status: MERGED** (PR 4831, 2026-12-23). **Rung 2** (task 6591, Keys) is built. The owner asked
 > for the final shape and delegated the design. This section changes the views
 > of §3.10.1. The cards, the connect flows and the rights of §3.10 stay.
 
@@ -2667,7 +2667,6 @@ of Browse, because an admin looks for "Notion" and not for "an MCP server".
 |---|---|
 | Browse | Find a tool and connect it. Pills: All, Apps, MCP servers, APIs, On-prem |
 | Connected | See what is connected, and repair or remove it |
-| Keys | Service keys. Rung 2 moves its panel into Browse and Connected |
 | AI agents | Let an outside AI agent act as the member |
 | On-prem | See the office computers (§3.8.17). It shows only while its gate is on |
 
@@ -2683,8 +2682,28 @@ of Browse, because an admin looks for "Notion" and not for "an MCP server".
   it holds no company data.
 
 **The old addresses still work.** `?view=mcp` and `?view=apis` open Browse on that
-filter. `?view=plugins` opens Browse. `?view=keys`, `?view=agents` and
-`?view=skills` keep their place. The filter is in the address as `?kind=`.
+filter. `?view=plugins` opens Browse. `?view=agents` and `?view=skills`
+keep their place. `?view=keys` opens Browse on APIs. The filter is in the address as `?kind=`.
+
+**The key panel (rung 2, task 6591).** Keys left the rail. A card of Browse and
+a key row of Connected open one side panel, `KeyDrawer`. The panel sets, tests
+and removes the key. It never shows a stored value.
+
+- The address holds the panel as `?service=<id>`. Back closes it.
+- `?view=keys&service=<id>` still opens it. The gateway sends that address to
+  the owner of a WhatsApp number.
+- Browse has one card for each service of `GET /integrations/status` that the
+  company can set up. An API that the company added had no card before.
+- A service that only the operator sets shows "Details" and no form. Microsoft
+  OAuth has no card, and its address still opens it.
+- The owner of a WhatsApp number sees "Manage numbers" with no manage right.
+- A stored key reads "Key saved" on each screen. "Connected" needs a proof.
+- A public API that needs no key never reads "Key saved", and it shows no form.
+- A second read of the services never empties a half-typed key.
+- A failed read of the WhatsApp numbers says so, and it offers "Try again".
+- No view lists the agents that use a key, because D99 made one assistant.
+- The old API keys view stays while `INTEGRATIONS_CATALOG_ORGS` does not hold
+  the organization.
 
 **The rail waits.** The page draws no rail before the shell read answers. Before
 this slice it drew the old rail first, and then the entries moved. On-prem is the
@@ -2701,7 +2720,7 @@ older, narrow scope still shows it in its panel, as "Limited to".
 never "Connect". A row that needs a new sign-in shows Reconnect on the row.
 
 **Fences:** `WhoCanUse.test.tsx`, `catalog.test.ts`, `catalogViews.test.tsx`, `console.test.ts`,
-`assistantView.test.tsx`, and rule U2 of `uxLint.test.ts`.
+`keyServices.test.ts`, `assistantView.test.tsx`, and rule U2 of `uxLint.test.ts`.
 
 ### 3.11 The connection lifecycle
 
