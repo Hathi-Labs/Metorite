@@ -599,7 +599,8 @@ def current_tenant() -> str | None:
 
 
 @asynccontextmanager
-async def tenant_session(organization_id: str | None = None) -> AsyncIterator[Any]:
+async def tenant_session(organization_id: str | None = None, *,
+                         isolation: str | None = None) -> AsyncIterator[Any]:
     """A session bound to a tenant for the life of one transaction.
 
     ⚠️ **``SET LOCAL``, never ``SET`` — this is the highest-consequence line in
@@ -623,6 +624,10 @@ async def tenant_session(organization_id: str | None = None) -> AsyncIterator[An
         async with tenant_session(org_id) as db:    # explicit, e.g. a job
             ...
 
+    *isolation* sets the isolation level of this one transaction, and only
+    ``REPEATABLE READ`` is legal (STU-MCP S3a: a backup reads one state of the
+    data). The caller must run the block again after SQLSTATE 40001.
+
     ⚠️ **A caught statement error aborts the transaction** (H-249). The block
     goes on, and the commit then writes nothing. At the clean end of the block
     the session finds that and logs ``db.tenant_session_aborted``.
@@ -635,6 +640,8 @@ async def tenant_session(organization_id: str | None = None) -> AsyncIterator[An
     """
     from sqlalchemy import text
 
+    if isolation not in (None, "REPEATABLE READ"):
+        raise ValueError("isolation must be REPEATABLE READ, or None")
     tenant = organization_id or _TENANT.get()
     if not tenant:
         raise TenantUnbound(
@@ -646,6 +653,10 @@ async def tenant_session(organization_id: str | None = None) -> AsyncIterator[An
         session = get_session_factory()()
         try:
             await session.begin()
+            if isolation is not None:
+                # It must come before each query of the transaction. It ends
+                # with the transaction, as SET LOCAL does.
+                await session.execute(text(f"SET TRANSACTION ISOLATION LEVEL {isolation}"))
             # ``set_config(..., is_local := true)`` IS ``SET LOCAL`` — same
             # transaction-scoped reset on commit/rollback — but it is a function
             # call, so the tenant can be a BOUND parameter. The literal
