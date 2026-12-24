@@ -509,16 +509,16 @@ function checkSensitivity(objects: Record<string, unknown>[], err: (path: string
 
 /**
  * BRAIN-9a and SHARE-2a. No export gives a field with a level, the twin of
- * `studio_sensitivity.export_problems` for a level that the draft declares. The server also checks a level
- * that a computed field takes from its inputs, and the stored levels.
+ * `studio_sensitivity.export_problems`. A computed field takes the level of its inputs (`packageLevels`). The
+ * server also checks the stored levels, which a draft can leave out.
  */
 function checkExports(
   manifest: Record<string, unknown>, objects: Record<string, unknown>[], err: (path: string, message: string) => void,
 ): void {
+  const levels = packageLevels(objects);
   list(manifest.exports).forEach((e, i) => {
-    const fields = list(objects.find((o) => text(o.name) === text(e.object))?.fields);
     (Array.isArray(e.fields) ? e.fields : []).forEach((raw, j) => {
-      const level = fields.find((f) => text(f.key) === text(raw))?.sensitivity;
+      const level = levels[text(e.object)]?.[text(raw)];
       if (level !== "personal" && level !== "restricted") return;
       err(`$.exports[${i}].fields[${j}]`, `The ${text(raw)} field of ${text(e.object)} is ${level}, so no export gives it. Remove it from exports.`);
     });

@@ -387,6 +387,19 @@ def test_r8_a_stored_level_that_the_manifest_leaves_out_refuses_its_export(w) ->
     _sync(w, _pay(rules=SUM), exports=[{"object": "pay", "fields": ["b"]}])
 
 
+def test_r8_one_publish_that_lowers_a_level_and_exports_the_field_names_the_lower_level(w) -> None:
+    """BRAIN-9a. The sync takes the export only because the level goes down, and the answer says so.
+    With a record, the level stays and so does the refusal. Mutation: drop ``exports`` of ``_plan_sync``."""
+    gives = [{"object": "pay", "fields": ["a"]}]
+    _sync(w, _pay("personal"))
+    assert _refused(w, _pay("personal"), exports=gives) == [(KIND, "pay", "a")]
+    done = _sync(w, _pay("normal"), exports=gives)
+    assert done.lowered == (("pay", "a", "personal", "normal"),) and _levels(w) == {}
+    _sync(w, _pay("personal"))
+    _record(w)
+    assert (KIND, "pay", "a") in _refused(w, _pay("normal"), exports=gives)
+
+
 def test_r8_the_direct_calls_of_the_store_refuse_too(w) -> None:
     _sync(w, _pay("restricted", access=HR))
 
