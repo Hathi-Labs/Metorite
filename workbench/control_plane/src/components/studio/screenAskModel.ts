@@ -37,7 +37,7 @@
 import { BridgeCallError, NO_ASK_REASON, SCREEN_CALL_LIMITS } from "@/app/build/apps/lib/ccBridge";
 import type { AppRequest, AppRequestDecision, AppRequestState } from "@/lib/appRequest";
 import type { ActionResult, DoorAnswer, StudioDataDoor } from "@/lib/studio/dataDoor";
-import { UNSURE_SENTENCE } from "@/lib/studio/screenMemberWords";
+import { UNSURE_SENTENCE, ruleSentence } from "@/lib/studio/screenMemberWords";
 import { ACTION_FAILED } from "@/lib/studio/TypedActionButton";
 
 /** D4. The reason of a declined card. */
@@ -72,11 +72,11 @@ const STALE_CODES: ReadonlySet<string> = new Set(["request_expired", "request_sp
 /** The 409 code of a click key that the gateway took before (`click_write.REPEATED`). */
 const CLICK_REPEATED = "click_repeated";
 
-/** D4 (H5). The member sentence of a refused ask or spend. Each other answer keeps the sentence of `mapAnswer`. */
+/** D4 (H5). The member sentence of a refused ask or spend. Each other answer keeps the sentence of `mapAnswer`, with no place before a rule ({@link ruleSentence}). */
 export function askRefusalSentence(answer: Pick<DoorAnswer, "status" | "code" | "message">): string {
   if (answer.status === 409 && typeof answer.code === "string" && STALE_CODES.has(answer.code)) return STALE_SENTENCE;
   if (answer.status === 403 && answer.code === "approval_required") return NO_CARD_SENTENCE;
-  return answer.message || ACTION_FAILED;
+  return ruleSentence(answer.message || ACTION_FAILED);
 }
 
 /** The card that waits for the member, as the view draws it. */
@@ -176,7 +176,7 @@ export async function runClickWrite(
     }
   }
   if (out.ok) return ran(out);
-  throw new BridgeCallError("door_refused", out.message || ACTION_FAILED);
+  throw new BridgeCallError("door_refused", ruleSentence(out.message || ACTION_FAILED));
 }
 
 /**

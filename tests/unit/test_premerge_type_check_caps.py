@@ -17,7 +17,7 @@ from tests.unit.test_premerge import (
 
 @pytest.mark.timeout(300)
 def test_a_type_check_that_the_budget_cut_fails(repo):  # noqa: F811
-    """Main gives tsc its full 240 s. A run that hits a cap the budget cut below that could
+    """Main gives tsc its full 300 s. A run that hits a cap the budget cut below that could
     have blocked on main, so it FAILs. Budget 270 and reserve 200 give the merged run about 68 s."""
     _frontend_pair(repo)
     res = _run(repo, PREMERGE_TOTAL_BUDGET="270", PREMERGE_RESERVE="200", PREMERGE_TSC_CMD="sleep 120")
@@ -29,7 +29,7 @@ def test_a_type_check_that_the_budget_cut_fails(repo):  # noqa: F811
 @pytest.mark.timeout(300)
 def test_a_baseline_that_the_budget_cut_fails(repo):  # noqa: F811
     """The merged tsc takes 32 s and reports an error. With budget 70 and no reserve, under 20 s
-    are left for the baseline on main, so it cannot give a verdict there. Main gives it 240 s."""
+    are left for the baseline on main, so it cannot give a verdict there. Main gives it 300 s."""
     _frontend_pair(repo)
     cmd = ('if [ -f src/a.ts ]; then sleep 32; echo "src/a.ts(1,1): error TS2322: boom"; exit 1; fi; '
            'sleep 100')
