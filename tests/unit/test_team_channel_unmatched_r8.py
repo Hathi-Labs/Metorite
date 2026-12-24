@@ -278,8 +278,10 @@ async def test_an_older_answer_never_replaces_a_newer_one(grp) -> None:
     cid = await _link(grp)
     async with _as(grp) as db:
         _group, now = await wa_link.people_ask(db, cid)
-        assert await wa_link.people_heard(db, cid, now, whole=False)
-        assert not await wa_link.people_heard(db, cid, now - timedelta(seconds=1), whole=True)
+        # Both asks are after the link, so only the order of the asks decides.
+        late, early = now + timedelta(seconds=9), now + timedelta(seconds=5)
+        assert await wa_link.people_heard(db, cid, late, whole=False)
+        assert not await wa_link.people_heard(db, cid, early, whole=True)
     assert (await _audience(grp, cid)).reason == "people_unknown"
 
 
