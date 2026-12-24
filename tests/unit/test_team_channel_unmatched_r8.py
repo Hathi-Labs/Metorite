@@ -18,10 +18,9 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | P5 | a LID goes in as a phone | ``test_a_lid_is_never_a_phone`` |
 | P6 | ``set_guest`` marks the person in each group | ``test_a_guest_is_a_guest_of_one_group`` |
 | P7 | ``match`` raises no version | ``test_a_match_holds_in_each_group_and_raises_each_version`` |
-| P8 | a route drops ``require_reply``, or ``people.ask`` its flag | ``test_off_the_flag_nothing_is_asked_and_nothing_is_stored`` |
-| P9 | ``_PERSON_SQL`` or ``_LIST_SQL`` reads each org without RLS | ``test_an_admin_of_b_sees_and_changes_no_person_of_a`` |
-| P10 | ``people_heard`` takes an older answer | ``test_an_older_answer_never_replaces_a_newer_one`` |
-| P11 | the remove of a group keeps its people | ``test_the_remove_of_a_group_takes_the_people`` |
+| P8 | ``people.ask`` drops its flag | ``test_off_the_flag_nothing_is_asked_and_nothing_is_stored`` |
+| P9 | ``people_heard`` takes an older answer | ``test_an_older_answer_never_replaces_a_newer_one`` |
+| P10 | the remove of a group keeps its people | ``test_the_remove_of_a_group_takes_the_people`` |
 
 Run (real Postgres)::
 
@@ -48,6 +47,7 @@ from gateway.team_channels.audience import channel_audience
 from gateway.team_channels.run_tools import open_tag_run
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -408,8 +408,15 @@ async def test_off_the_flag_nothing_is_asked_and_nothing_is_stored(grp, monkeypa
                await _post(grp, "guest", who, person_id=cid, guest=True)]
         assert {(r.status_code, _code(r)) for r in got} == {(404, "not_found")}, who
     # The writer holds the flag too, not only the routes.
-    async with _as(grp):
-        assert await refresh(cid) is None
+    from acb_common.db import bind_tenant, release_tenant
+
+    token = bind_tenant(grp.a)
+    try:
+        async with tenant_engine_scope(grp.dsn):
+            assert await refresh(cid) is None
+    finally:
+        release_tenant(token)
+    assert "/v2/people" not in {p for p, _o in grp.svc.seen}
 
 
 @_DB_GATE
