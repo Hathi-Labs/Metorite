@@ -115,6 +115,10 @@ class Gateway:
         chosen = team or held["team"]
         projects = [{"id": ATLAS, "name": "Atlas", "parent": "Operations"},
                     {"id": FLEET, "name": "Fleet repairs", "parent": None}]
+        # As the route: the share holds only what this team can open.
+        held["share"] = {
+            "projects": [p for p in held["share"]["projects"] if chosen == "ops"],
+            "records": held["share"]["records"] if chosen == "ops" else {}}
         return {**held, "teams": [{"slug": "ops", "name": "Operations"},
                                   {"slug": "sales", "name": "Sales team"}],
                 "choices": {"team": chosen, "projects": projects if chosen == "ops" else [],
@@ -262,6 +266,9 @@ async def test_one_group_gives_its_settings_and_its_choices(gw: Gateway) -> None
     other = json.loads(_block_text(
         (await _ask("whatsapp_answers", group="Dispatch", team="Sales team"))["groups"]))
     assert other["choices_of"] == "Sales team" and other["projects"] == []
+    peek = json.loads(_block_text(
+        (await _ask("whatsapp_answers", group="Sales", team="Sales team"))["groups"]))
+    assert peek["shares"] == row["shares"], "the share is of the group, and not of the other team"
 
 
 async def test_no_answer_holds_a_whole_phone(gw: Gateway, card: Any) -> None:  # noqa: F811
@@ -458,6 +465,11 @@ async def test_a_card_never_shows_two_things_in_one_way(gw: Gateway, card: Any) 
     for asked, words in (("Atlas", "Send the id of one"), (ATLAS, "cannot show clearly"),
                          ("long", "cannot show clearly")):
         _no(await _ask("set_whatsapp_answers", **start, projects=[asked]), words)
+    gw.page = lambda gid, team: {  # type: ignore[method-assign]
+        **real(gid, team), "teams": [{"slug": "ops", "name": "Operations"},
+                                     {"slug": "ops-2", "name": "Operations"}]}
+    for args in (start, {"group": "Sales", "on": True, "records": []}):
+        _no(await _ask("set_whatsapp_answers", **args), "More than one team")
     gw.chats[1]["title"] = "Dispatch"
     for name, args in (("set_whatsapp_answers", start),
                        ("pause_whatsapp_answers", {"paused": True})):
@@ -527,6 +539,9 @@ async def test_a_chat_that_read_outside_text_changes_nothing(
         assert await egress.mark_untrusted_answer(ctx, source=egress.MARK_SOURCE_TEAM_CHAT)
         for name in WRITES:
             _no(await getattr(wa, name)(**CALLS[name]), "cannot change what Mira does")
+        _no(await wa.whatsapp_people(group="Sales", ask_again=True), "cannot change what Mira")
+        assert not gw.writes()
+        gw.calls.clear()
         late = await ti._pack_tools(PACK, ctx)
         assert late.held and not {t.__name__ for t in late.tools} & set(WRITES)
     assert not card.cards and not gw.calls

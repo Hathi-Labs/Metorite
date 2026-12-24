@@ -3425,11 +3425,11 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 3. The card is the consent. A turn-on shows the whole notice, and only Approve sends `notice_confirmed`.
 4. The tool reads the settings, the pause or the person again after Approve. When one changed, it sends nothing.
 5. No tool suggests a member from the name in WhatsApp. The card says that the name proves nothing.
-6. The model and the card get the last four digits of a phone number, and never the whole number. A name that is a phone number is masked.
+6. The model and the card get the last four digits of a phone number, and never the whole number. A name that is a phone number is masked. The title of a group stays as it is, because it names no person.
 7. A chat that read a message or a mail changes nothing. The tool says so.
 8. The eight rows leave the debt of `team_chats` in `chat_parity.py` (14 to 6).
 9. The list of people marks no chat, as the list of groups does (`team_chats.md` §7.12.7 item 5). Its names sit in one untrusted block, and each write shows a card. So an admin reads the list and says who a person is in the same chat.
-10. `whatsapp_people` can ask WhatsApp again with no card, because it changes no setting. When WhatsApp does not answer, Mira is silent in that group until an ask works.
+10. `whatsapp_people` can ask WhatsApp again with no card, because it changes no setting. A chat that read outside text cannot ask. When WhatsApp does not answer, Mira is silent in that group until an ask works.
 11. When two projects, two teams or two groups show the same words, the tool shows no card and sends the admin to the page.
 12. A fault of the server after the send is never "nothing changed". The tool says that the change may have worked.
 

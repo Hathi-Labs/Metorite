@@ -241,7 +241,8 @@ def _same(a: Any, b: Any) -> bool:
 
 def _team(page: dict[str, Any], asked: str) -> str:
     """The slug of the team that *asked* names."""
-    fits = [t["slug"] for t in page["teams"] if asked == t["slug"] or _same(asked, t["name"])]
+    fits = ([t["slug"] for t in page["teams"] if asked == t["slug"]]
+            or [t["slug"] for t in page["teams"] if _same(asked, t["name"])])
     if not fits:
         raise _Stop(_BAD_TEAM)
     name = _team_name(page, fits[0])
@@ -375,6 +376,8 @@ async def whatsapp_answers(group: str = "", team: str = "") -> dict[str, Any]:
         else:
             picked = _pick(groups, group)
             page = await _settings(member, picked["id"])
+            # The read of another team holds only what THAT team can open, also of the share.
+            shares = _share_words(page, page["share"]) if page["on"] else []
             if str(team or "").strip():
                 page = await _settings(member, picked["id"], _team(page, team.strip()))
             rows = {
@@ -382,7 +385,7 @@ async def whatsapp_answers(group: str = "", team: str = "") -> dict[str, Any]:
                 "means": STATES[picked["state"]], "team": _team_name(page, page["team"]) or None,
                 "paused_here": page["paused"]["group"],
                 "paused_everywhere": page["paused"]["company"],
-                "shares": _share_words(page, page["share"]) if page["on"] else [],
+                "shares": shares,
                 "people_may_ask_for_a_task": page["tasks"],
                 "teams": [_shown(t["name"]) for t in page["teams"]],
                 "choices_of": _team_name(page, page["choices"]["team"]) or None,
@@ -432,9 +435,10 @@ async def set_whatsapp_answers(
                 ("again", "A new start needs a new notice. A pause keeps the settings.")]
             text = "Approve to turn the answers off. Reject to leave them as now."
         else:
-            chosen = _team(before, team.strip()) if team.strip() else before["team"] or ""
-            if not chosen:
+            wanted = team.strip() or before["team"]
+            if not wanted:
                 raise _Stop(_NO_TEAM)
+            chosen = _team(before, wanted)
             # The choices of that team. The read has the same settings.
             before = await _settings(member, gid, chosen)
             kept = before["share"]
@@ -548,6 +552,7 @@ async def whatsapp_people(
         if ask_again:
             if not want:
                 raise _Stop("Name the one group to ask WhatsApp for.")
+            await _still_clear()
             status, body = await _pin._send("POST", REFRESH_PATH, member, {"chat_id": want},
                                             timeout=_wg.WAIT_S)
             if status != 200 or not isinstance(body, dict):
