@@ -908,7 +908,13 @@ async def test_who_am_i_names_the_state_and_the_company(world, cutover, status) 
 @_DB_GATE
 async def test_who_am_i_for_an_active_member_and_for_a_stranger(world, cutover) -> None:
     member = await _who_am_i(world, world.person("active"))
-    assert (member["no_membership"], member["membership_state"]) == (False, None)
+    # An active row never names a state, on both legs.
+    assert (member["membership_state"], member["membership_company"]) == (None, None)
+    # This database has FORCE RLS on `app_user`. With the cutover off, the role
+    # leg reads it with no tenant and sees no row (`resolve_access`), so each
+    # member is `no_membership`. That is the lockout the cutover repairs, and not
+    # an answer of this slice. `test_no_membership.py` holds the cutover-off answer.
+    assert member["no_membership"] is not access_mod.identity_cutover_enabled()
     stranger = await _who_am_i(world, world.person(None))
     assert (stranger["no_membership"], stranger["membership_state"],
             stranger["membership_company"]) == (True, "none", None)

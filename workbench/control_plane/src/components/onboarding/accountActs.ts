@@ -37,8 +37,9 @@ export async function openAnotherSignIn(email: string): Promise<boolean> {
  * Open the sign-in page for the SAME address (SGN-2). An invitation opens the
  * company at a sign-in only. ⚠️ Not `signOutOf`: with another account held, that
  * one lands in the company of the other account, and no sign-in happens.
- * `addAccount` keeps each account, and a second sign-in with one address takes
- * the slot that it has (`stashIndex`). It throws when nobody could answer.
+ * `addAccount` keeps the other accounts, and a second sign-in with one address
+ * takes the slot that it has. With all slots full, the oldest one goes
+ * (`stashIndex`). It throws when nobody could answer.
  */
 export async function signInAgain(email: string): Promise<void> {
   const held = await readAccounts();
