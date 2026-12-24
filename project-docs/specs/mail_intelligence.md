@@ -213,7 +213,7 @@ Each row needs an amount, the same type and the same currency. "Agree" means tha
 | Only the number differs, by exactly one character. The two have one length, and 2 or more letters and digits after the prefix | **In doubt** | Counts once |
 | The amount and the number both differ | Two orders | Counts two |
 | The text gives both orders | Two orders | Counts two |
-| Another source of the mail repeats the fact of the text, and the scan has no number or another number | Two orders | Counts two |
+| Another source of the mail repeats the fact of the text, and the scan has no number or another number. For a payment or a credit, also with the same number | Two orders | Counts two |
 | The scan has another number, and another source gives the number of the text with a wrong amount. That source is the document of the text. Not for a payment or a credit | Two orders | Counts two |
 | No fact of the text to compare with, such as "see attached" | As before, with "check this" | Counts |
 | A late scan (§5.1a) | The same rules, against the stored rows of the mail, in each `state`. A row of another scan is no text | The same |
