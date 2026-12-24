@@ -167,6 +167,22 @@ RETURNING id
 #: the lock of a channel. Then no two of them wait for each other.
 _TURN_SQL = f"SELECT pg_advisory_xact_lock(hashtextextended('fo77:' || {_BOUND_ORG}::text, 0))"
 
+#: A guest mark that says nothing now, in each group. The proof can be the row of a
+#: person in the group that goes. No version rises, because nobody read the mark.
+_END_OLD_MARKS_SQL = f"""
+UPDATE team_channel_participants g
+   SET guest_at = NULL, guest_by = NULL
+  FROM team_channel_participants p
+  JOIN team_channels c
+    ON c.organization_id = p.organization_id
+   AND c.id = p.channel_id
+ WHERE g.organization_id = {_BOUND_ORG}
+   AND p.organization_id = {_BOUND_ORG}
+   AND g.id = p.id
+   AND p.guest_at IS NOT NULL
+   AND NOT {GUEST_SQL}
+"""
+
 #: The guests who are members now, in each group of the org. A list can show
 #: who a person is after an admin approved them.
 _KNOWN_GUESTS_SQL = f"""
@@ -199,6 +215,12 @@ async def ask(db: Any, channel_id: Any) -> tuple[str, Any] | None:
     if not team_chats_reply_allowed(current_tenant()):
         return None
     return await wa_link.people_ask(db, channel_id)
+
+
+async def failed(db: Any, channel_id: Any, asked_at: Any) -> None:
+    """Say that the people are not known, after :func:`keep` raised. The answer of
+    a later ask stays. It takes no turn, because a turn can be why it raised."""
+    await wa_link.people_heard(db, str(_channel_uuid(channel_id)), asked_at, whole=False)
 
 
 async def heard(group: str) -> People | None:
@@ -235,6 +257,14 @@ async def keep(db: Any, channel_id: Any, asked_at: Any, people: People | None) -
     _log.info("team_chats.people", channel_id=cid, known=people is not None,
               fresh=fresh, changed=bool(changed), people=len(people or ()))
     return bool(fresh) and people is not None
+
+
+async def before_remove(db: Any) -> None:
+    """End each old guest mark, before the people of a group are deleted. Else a
+    mark that a verified link ended comes back with the proof gone. The caller
+    holds no lock of a channel yet."""
+    await db.execute(text(_TURN_SQL))
+    await db.execute(text(_END_OLD_MARKS_SQL))
 
 
 async def groups(db: Any) -> list[GroupPeople]:
