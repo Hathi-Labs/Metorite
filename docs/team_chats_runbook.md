@@ -129,6 +129,7 @@ What to tell the admin for each `code` of `team_chats.import_refused`. These wor
 |---|---|---|
 | `TEAM_CHATS_CONNECT_ORGS` | empty | The flag. A comma list of org ids, or `*`. An org needs `TEAM_CHATS_ORGS` too. A reload applies a change. Only the owner flips it (`work_plan.md` §6 D4). |
 | `TEAM_CHATS_VOICE_ORGS` | empty | The flag of the voice notes (`team_chats.md` §7.11). A comma list of org ids, or `*`. An org needs the two flags above too. On, the audio goes to a speech service, and the org pays. A reload applies a change. Only the owner flips it. |
+| `TEAM_CHATS_FILES_ORGS` | empty | The flag of the photos and the files (`team_chats.md` §7.15). A comma list of org ids. An org needs the first two flags too. On, the gateway keeps each photo and file of a linked group. With `OBJECT_STORE_ENABLED` off, the bytes go to Postgres, so never set `*` then. A reload applies a change. Only the owner flips it. |
 | `WA_GROUP_TRIAL_SECRET` | empty | The key of the wire. The service holds the same value. Empty closes the door, and the control client calls nothing. |
 | `WA_GROUP_TRIAL_CONTROL` | `http://127.0.0.1:8096` | The control address of the service. The client refuses an address that is not loopback. |
 

@@ -1,306 +1,94 @@
-"""TC-3a: a chat that read a team chat writes no file that others read (task 6044).
+"""FILES-1a (task 6748): the type and the name of a file of a group.
 
-Spec: ``project-docs/specs/team_chats.md`` §6.1. Only a person whom the admin
-names may read a group (D271). ``agent-data/`` is the memory of an agent: each
-later run reads it with ``recall_notes``, and the dir of a shared agent is one
-folder for every member of the organization. ``save_note`` refuses in a chat
-that read outside text. ``write_artifact`` wrote the same file with no card.
-
-The rule is ``write_artifact.team_chat_write_refusal``. This file proves it
-through each writer of a working dir: ``write_artifact``, the delivery of a
-delegated run, ``documents.save_outputs`` (``make_document``, the reports and
-the sheets) and ``TenantFileStore`` (the file tools of a sandboxed run).
-
-Mutations, each red here (R7): drop the call from one of the four writers; test
-the path that the model sent and not the resolved one; leave ``agent-data/`` of
-a personal dir open; read a fault as clear; refuse a file in the chat's own
-folder; refuse in a chat that read no team chat.
+Spec: ``project-docs/specs/team_chats.md`` §7.15.3 item 6. Code:
+``gateway/team_channels/files.py``. No database.
+``test_team_chats_files_r8.py`` holds the door, the removes and the sweep.
 """
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
-import os
-from importlib import import_module
+import io
+import json
+import re
+import zipfile
 from pathlib import Path
-from typing import Any
 
 import pytest
 
-pytest.importorskip("sqlalchemy")
+pytest.importorskip("gateway.team_channels", reason="gateway not installed")
 
-from acb_skills import egress
-from acb_skills.agent_paths import thread_slug
+from gateway.routes.team_chats import wa_door
+from gateway.team_channels import files
 
-# acb_skills/__init__ rebinds the name to the function, so import the module.
-wa = import_module("acb_skills.write_artifact")
-
-ORG = "6044bbbb-0000-4000-8000-000000000001"
-SHARED = f"o:{ORG}"
-CHAT = "tc3a-files-chat"
-MEMBER = "alice@tc3a.test"
-OWN = thread_slug(CHAT)
-READ, CLEAR, UNKNOWN = (egress.TeamChatState.READ, egress.TeamChatState.CLEAR,
-                        egress.TeamChatState.UNKNOWN)
-
-#: Each way to name a shared file. ``agent-data/`` first, then the rest of the
-#: dir of a shared agent.
-AGENT_DATA = (
-    "agent-data/group.md", "/agent-data/group.md", "./agent-data/group.md",
-    "agent-data\\group.md", "agent-data/./group.md", "agent-data/x/../group.md",
-    "outputs/../agent-data/group.md", "inputs/../agent-data/group.md",
-    "outputs\\..\\agent-data\\group.md", "agent-data/skills/groups/SKILL.md",
-    f"outputs/{OWN}/../../agent-data/group.md",
-)
-SHARED_DIR = ("outputs/../group.md", "inputs/../instructions.md")
-#: The chat's own folder, in the dir of a shared agent.
-OWN_FILES = ("report.md", "outputs/report.md", "inputs/list.csv", "outputs/a/b.md",
-             f"outputs/{OWN}/report.md", "agent-data/../outputs/report.md")
+_ROOT = Path(__file__).resolve().parents[2]
+_CONTRACT = _ROOT / "apps" / "services" / "wa_group_trial" / "contract" / "v2"
 
 
-@pytest.fixture
-def chat(tmp_path, monkeypatch) -> Any:
-    """A run in the dir of a shared agent. ``chat.state`` is what the column
-    says, and ``chat.asked`` counts the reads of it."""
-    from acb_common.db import bind_tenant, release_tenant
-
-    class _Chat:
-        root = tmp_path
-        state: Any = READ
-        asked = 0
-
-        async def read(self, _ctx: Any = None) -> Any:
-            self.asked += 1
-            return self.state
-
-        def bind(self, **ctx: Any) -> None:
-            wa.bind_artifact_context(**{
-                "session_id": CHAT, "member": MEMBER, "agent_name": "orchestrator",
-                "workspace_root": str(tmp_path), "instance": SHARED, **ctx})
-
-        def files(self) -> list[str]:
-            return sorted(p.relative_to(tmp_path).as_posix()
-                          for p in tmp_path.rglob("*") if p.is_file())
-
-    async def _nothing(*_a: Any, **_k: Any) -> None:
-        return None
-
-    @contextlib.asynccontextmanager
-    async def _no_broker(_root: Any):
-        yield False
-
-    monkeypatch.setattr(wa, "_notify", _nothing)
-    monkeypatch.setattr(wa, "mirror_to_blob_store", _nothing)
-    monkeypatch.setattr(wa, "_chat_dir_guard", _no_broker)
-    one = _Chat()
-    monkeypatch.setattr(egress, "team_chat_state", one.read)
-    token = bind_tenant(ORG)
-    try:
-        with wa.artifact_context_scope():
-            one.bind()
-            yield one
-    finally:
-        release_tenant(token)
+def _zip(name: str) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr(name, "x" * 500)
+    return out.getvalue()
 
 
-# ── write_artifact ──────────────────────────────────────────────────────────
+_OOXML = "application/vnd.openxmlformats-officedocument."
+_OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 20
 
 
-@pytest.mark.parametrize("path", [*AGENT_DATA, *SHARED_DIR])
-async def test_a_shared_file_is_refused(chat, path: str) -> None:
-    out = await wa.write_artifact(path, "The group said: we lose the customer.")
-    assert "team chat" in out["error"], out
-    assert chat.files() == []
-
-
-@pytest.mark.parametrize("path", [*AGENT_DATA, *SHARED_DIR])
-async def test_a_chat_that_nobody_could_check_is_refused(chat, path: str) -> None:
-    chat.state = UNKNOWN
-    out = await wa.write_artifact(path, "x")
-    assert wa.CHAT_NOT_CHECKED in out["error"] and "team chat" not in out["error"]
-    assert chat.files() == []
-
-
-@pytest.mark.parametrize("path", OWN_FILES)
-async def test_a_file_of_the_chat_is_written_and_costs_no_read(chat, path: str) -> None:
-    out = await wa.write_artifact(path, "x")
-    assert "error" not in out, out
-    assert out["path"].split("/")[:2] in (["outputs", OWN], ["inputs", OWN])
-    assert chat.files() == [out["path"]] and chat.asked == 0
-
-
-@pytest.mark.parametrize("path", ["agent-data/group.md", "outputs/../agent-data/group.md",
-                                  "outputs/../group.md"])
-async def test_another_chat_writes_as_before(chat, path: str) -> None:
-    """Item 4. A chat that read mail, and one that read nothing."""
-    chat.state = CLEAR
-    assert await egress.mark_untrusted_answer()
-    out = await wa.write_artifact(path, "x")
-    assert "error" not in out, out
-    assert chat.files() == [out["path"]]
-
-
-def _link(target: Path, at: Path) -> None:
-    try:
-        os.symlink(target, at, target_is_directory=True)
-    except OSError:
-        import _winapi  # type: ignore[import-not-found]
-
-        _winapi.CreateJunction(str(target), str(at))
-
-
-async def test_a_link_reads_as_the_folder_that_it_reaches(chat, tmp_path_factory) -> None:
-    """A link in the chat's own folder, to a shared folder of the dir, and to a
-    folder outside it. The second is refused in every chat."""
-    outside = tmp_path_factory.mktemp("outside")
-    (chat.root / "agent-data").mkdir()
-    own = chat.root / "outputs" / OWN
-    own.mkdir(parents=True)
-    _link(chat.root / "agent-data", own / "notes")
-    _link(outside, own / "away")
-    out = await wa.write_artifact("outputs/notes/group.md", "x")
-    assert "team chat" in out["error"], out
-    chat.state = CLEAR
-    out = await wa.write_artifact("outputs/away/group.md", "x")
-    assert "escapes" in out["error"], out
-    assert list((chat.root / "agent-data").iterdir()) == [] == list(outside.iterdir())
-
-
-@pytest.mark.parametrize("instance", ["u:alice@tc3a.test", "t:sales", "", None])
-async def test_agent_data_is_refused_in_each_dir(chat, instance: str | None) -> None:
-    """A personal dir is the member's own, and a later chat of the member can
-    be a shared one."""
-    chat.bind(instance=instance)
-    out = await wa.write_artifact("agent-data/group.md", "x")
-    assert "team chat" in out["error"]
-    assert chat.files() == []
-
-
-@pytest.mark.parametrize(("instance", "refused"), [
-    ("u:alice@tc3a.test", False), ("t:sales", True), ("", True),
+@pytest.mark.parametrize(("data", "name", "expected"), [
+    (b"\xff\xd8\xff\xe0 photo", None, ("image", "image/jpeg")),
+    (b"\x89PNG\r\n\x1a\n rest", "a.pdf", ("image", "image/png")),
+    (b"RIFF\0\0\0\0WEBPVP8 ", None, ("image", "image/webp")),
+    (b"\0\0\0\x18ftypheic\0\0", None, ("image", "image/heic")),
+    (b"%PDF-1.7 rest", "photo.jpg", ("document", "application/pdf")),
+    (_zip("word/document.xml"), "x", ("document", _OOXML + "wordprocessingml.document")),
+    (_zip("xl/workbook.xml"), "x", ("document", _OOXML + "spreadsheetml.sheet")),
+    (_zip("ppt/presentation.xml"), "x", ("document", _OOXML + "presentationml.presentation")),
+    (_zip("photos/a.jpg"), "a.docx", ("document", "application/zip")),
+    (_OLE, "old.XLS", ("document", "application/vnd.ms-excel")),
+    (_OLE, "old.exe", ("document", files.OCTETS)),
+    (b"\0\0\0\x18ftypmp42\0\0", None, ("video", "video/mp4")),
+    (b"\0\0\0\x18ftyp3gp4\0\0", None, ("video", "video/3gpp")),
+    (b"\0\0\0\x18ftypM4A \0\0", None, ("audio", "audio/mp4")),
+    (b"OggS rest", None, ("audio", "audio/ogg")),
+    (b"ID3\x03 rest", None, ("audio", "audio/mpeg")),
+    (b"RIFF\0\0\0\0WAVEfmt ", None, ("audio", "audio/wav")),
+    (b"a,b\n1,2\n", "Prices.CSV", ("document", "text/csv")),
+    (b"hello", "note.txt", ("document", "text/plain")),
+    (b"he\0llo", "note.txt", ("document", files.OCTETS)),
+    (b"\xff\xfe\x00", "note.txt", ("document", files.OCTETS)),
+    (b"unknown", None, ("document", files.OCTETS)),
 ])
-async def test_a_flat_folder_is_free_only_in_a_personal_dir(chat, instance, refused) -> None:
-    chat.bind(instance=instance)
-    out = await wa.write_artifact("outputs/report.md", "x")
-    assert ("error" in out) is refused, out
+def test_the_type_comes_from_the_bytes(data, name, expected) -> None:
+    assert files.type_of(data, name) == expected
 
 
-@pytest.mark.parametrize("instance", [SHARED, "u:alice@tc3a.test", "t:sales", ""])
-async def test_the_folder_that_the_text_names_is_free(chat, instance: str) -> None:
-    """The flat ``outputs/`` of a team dir is refused too, so the text names
-    the folder of the chat there."""
-    chat.bind(instance=instance)
-    said = (await wa.write_artifact("agent-data/group.md", "x"))["error"]
-    folder = said.partition("Save it in ")[2].partition(" instead")[0]
-    assert folder == ("outputs/" if instance[:2] in ("o:", "u:") else f"outputs/{OWN}/")
-    out = await wa.write_artifact(f"{folder}group.md", "x")
-    assert "error" not in out, out
+@pytest.mark.parametrize(("data", "name"), [
+    (b"<!DOCTYPE html><script>alert(1)</script>", "a.html"),
+    (b"<svg xmlns='http://www.w3.org/2000/svg' onload='x()'/>", "a.svg"),
+    (b"<?xml version='1.0'?><svg/>", "a.xml"),
+    (b"alert(1)", "a.js"),
+])
+def test_a_type_that_a_browser_runs_only_downloads(data, name) -> None:
+    assert files.type_of(data, name) == ("document", files.OCTETS)
 
 
-# ── A delegated run ─────────────────────────────────────────────────────────
+def test_the_name_is_a_label_and_no_path() -> None:
+    assert files.clean_name("../../etc/pass\nwd\x00") == ".._.._etc_passwd"
+    assert files.clean_name("a\u202egpj.exe") == "agpj.exe"
+    assert files.clean_name(" \n") is None and files.clean_name(None) is None
+    assert len(files.clean_name("a" * 999)) == files.MAX_NAME
 
 
-@pytest.fixture
-def delegated(chat) -> Any:
-    """A run that the marked chat started, in a dir of its own."""
-    own = chat.root / "sub"
-    target = chat.root / "asked"
-    own.mkdir()
-    target.mkdir()
-    chat.bind(session_id="its-own-run-id", agent_name="projects-assistant",
-              workspace_root=str(own), sub_run=True,
-              deliver_to={"session_id": CHAT, "workspace_root": str(target),
-                          "agent_name": "orchestrator", "instance": SHARED})
-    return chat
-
-
-async def test_a_delegated_run_writes_no_shared_file(delegated) -> None:
-    out = await wa.write_artifact("agent-data/group.md", "x")
-    assert "team chat" in out["error"]
-    assert delegated.files() == []
-
-
-async def test_a_delegated_run_delivers_to_the_chat(delegated) -> None:
-    out = await wa.write_artifact("outputs/report.md", "x")
-    assert "error" not in out, out
-    assert delegated.files() == [f"asked/outputs/{OWN}/report.md"]
-
-
-async def test_a_delegated_run_delivers_to_no_shared_dir(delegated) -> None:
-    target = delegated.root / "asked"
-    delegated.bind(session_id="its-own-run-id", workspace_root=str(delegated.root / "sub"),
-                   deliver_to={"session_id": CHAT, "workspace_root": str(target),
-                               "agent_name": "orchestrator", "instance": "t:sales"})
-    out = await wa.write_artifact("outputs/report.md", "x")
-    assert "team chat" in out["error"]
-    assert delegated.files() == []
-
-
-# ── The documents ───────────────────────────────────────────────────────────
-
-
-@pytest.mark.parametrize(("instance", "refused"), [(SHARED, False), ("t:sales", True)])
-async def test_a_document_goes_to_the_chat_only(chat, instance, refused) -> None:
-    from acb_skills.documents import save_outputs
-
-    chat.bind(instance=instance)
-    out = await save_outputs("plan", (".md",), lambda rels: {".md": b"x"}, announce=False)
-    await asyncio.sleep(0)
-    assert ("error" in out) is refused, out
-    assert chat.files() == ([] if refused else [f"outputs/{OWN}/plan.md"])
-
-
-# ── The file tools of a sandboxed run ───────────────────────────────────────
-
-
-class _Guard:
-    @contextlib.asynccontextmanager
-    async def hold(self):
-        yield
-
-    async def prepare(self) -> None:
-        return None
-
-    def writes_refused(self) -> bool:
-        return False
-
-
-def _store(root: Path, instance: str = SHARED) -> Any:
-    from acb_skills.tenant_file_store import TenantFileStore
-
-    run_data = root / ".run-data"
-    run_data.mkdir(exist_ok=True)
-    (root / "outputs" / OWN).mkdir(parents=True, exist_ok=True)
-    (root / "agent-data").mkdir(exist_ok=True)
-    return TenantFileStore(workspace=root, outputs_rel=f"outputs/{OWN}", run_data=run_data,
-                           guard=_Guard(), member=MEMBER, instance=instance)
-
-
-@pytest.mark.parametrize("instance", [SHARED, "t:sales", "u:alice@tc3a.test"])
-async def test_a_file_tool_writes_no_shared_file(chat, instance: str) -> None:
-    store = _store(chat.root, instance)
-    for path in ("agent-data/group.md", "agent-data/skills/groups/SKILL.md"):
-        with pytest.raises(ValueError, match="team chat"):
-            await store.write(path, "x")
-    assert chat.files() == []
-
-
-async def test_a_file_tool_writes_in_the_chat(chat) -> None:
-    await _store(chat.root).write("outputs/report.md", "x")
-    assert chat.files() == [f"outputs/{OWN}/report.md"]
-    assert chat.asked == 0
-
-
-async def test_a_file_tool_of_another_chat_writes_as_before(chat) -> None:
-    chat.state = CLEAR
-    await _store(chat.root).write("agent-data/notes.md", "x")
-    assert chat.files() == ["agent-data/notes.md"]
-
-
-# ── save_note needs no call of the rule ─────────────────────────────────────
-
-
-async def test_a_note_is_a_store_write() -> None:
-    """The gate of the tool holds it, so the rule is not in ``note_tools``."""
-    assert "save_note" in egress.STORE_WRITES
+def test_one_file_of_the_full_size_fits_each_limit() -> None:
+    """The schema, the table and the body cap hold one number, or a file gets a
+    422, a CHECK fault or a 413 that nobody asks about again."""
+    schema = json.loads((_CONTRACT / "file.schema.json").read_text(encoding="utf-8"))
+    chars = -(-files.MAX_BYTES // 3) * 4
+    assert schema["properties"]["data"]["maxLength"] == chars
+    sql = next(p.read_text(encoding="utf-8") for p in (_ROOT / "infra" / "postgres").glob("*.sql")
+               if "CREATE TABLE IF NOT EXISTS team_channel_files " in p.read_text(encoding="utf-8"))
+    assert re.search(r"size_bytes BETWEEN 1 AND (\d+)", sql)[1] == str(files.MAX_BYTES)
+    # The envelope holds the body in base64 again.
+    assert (chars + 2000) * 4 // 3 + 200 < wa_door.MAX_VOICE

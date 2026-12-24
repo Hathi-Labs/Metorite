@@ -2,7 +2,9 @@
 
 **Status: ACTIVE, 2026-12-10 (D271, task 6030). D272 (2026-12-12, task 6218) adds §7.12: Connect WhatsApp from the app, for every org. TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`. TC-L3 (task 6163) is built: the remove of the messages of one person (§5.1), migration 732, fence `tests/unit/test_team_chats_forget_r8.py`. It has no page button yet. TC-WA-2 (task 6218) is built: the service holds one device for each org, with the wire v2, the control address and `adopt` (§7.12.5). Its fences are the `go test` of the service and `tests/unit/test_wa_trial_isolation.py`. The unit runs only after the owner enables it. AROH-WA (task 6398) is built: Aroh runs the service while `aroh-wa-link` is `on` (§7.12.5 item 10, `deploy/gcp/README.md` §5e). On Aroh, a conf key holds `TEAM_CHATS_OFF_ORGS` (task 6472), and a digest pins the Go image (task 6404). The cap of numbers stays 20 (task 6406, §7.12). TC-WA-1 (task 4485) is built dark behind `TEAM_CHATS_CONNECT_ORGS`: migration 780, the door `/internal/team-chats/*`, the writers `wa_link.py`, `store.link_whatsapp_group` and `store.bind_provider`, the holes and the control client. Its fences are `tests/unit/test_wa_trial_ingest_r8.py`, `tests/unit/test_wa_connect_r8.py` and `tests/unit/test_wa_wire.py`. TC-WA-3 (task 6218) is built dark behind the same flag: the seven routes of §7.12.6 and Connect WhatsApp on the page. Its fences are `tests/unit/test_wa_connect_routes_r8.py` and `src/app/team-chats/lib/connect.test.ts`. The owner approves the captures before the merge (§7.12.6 item 10). The same slice makes the insight job skip a message that a live edit or delete changed during the call. TC-8a (task 6167) is built with no flag of its own: a hole shows on the page of its group (§7.11 items 6 and 7). Its fences are `tests/unit/test_team_chats_holes_r8.py` and `src/app/team-chats/lib/thread.test.ts`. TC-8b (task 6464) is built dark behind `TEAM_CHATS_VOICE_ORGS`: migration 802, the door of the audio, the confined decoder, the claim and the write (§7.11). Its fences are `tests/unit/test_team_chats_voice_r8.py` and `tests/unit/test_voice_note.py`. TC-8c (task 6465) is built: the service fetches a note only when the gateway asks for it. Its fence is `apps/services/wa_group_trial/voice_test.go`. TC-8d (task 6466) is built: the page and Mira say why a note has no text. TC-L8 (task 6174) is built: `TEAM_CHATS_OFF_ORGS` closes Team chats for one company (§10). Its fence is `tests/unit/test_team_chats_off_orgs.py`. TC-L6 (task 6169) is built: when the person who added the newest file leaves, the newest file of an active member pays for the insights (D-TCH-11). TC-9 (task 6319, 2026-12-14) adds §7.13, the day of the groups. TC-9a (task 6320) is built: a live group with no import gets insights, and the linker pays. Its fences are `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-9b (task 6321) is built dark: the route `GET /team-chats/day` and the fourth chat tool `team_chats_day`. Its fences are `tests/unit/test_team_chats_day_r8.py` and `tests/unit/test_team_chats_pack.py`. TC-9c (task 6322, PR 4601) is built: the Daily brief on the page. The owner answered Q-TC9-1 on 2026-12-14 with B, a morning push with counts only (D-TCH-13). TC-9d (task 6328) is built dark behind `TEAM_CHATS_DAY_PUSH_ORGS`, with migration 803. Its fence is `tests/unit/test_team_chats_day_push_r8.py`. TC-WA-3b (task 6231) is built dark: three chat tools for the groups of the number (§7.12.7). Its fences are `tests/unit/test_whatsapp_group_tools.py` and `tests/unit/test_whatsapp_group_tools_r8.py`. TC-L7 (task 6170) is built dark: an Android phone shares the export to the app (§7.14). Its fence is `src/lib/sharedFile.test.ts`.**
 
-Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Connect WhatsApp and the voice notes each have a flag of their own (§7.12.1, §7.11 item 10). Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
+**FILES-1a (task 6748) is built dark: the photos and the files of a group (§7.15), migration 824, fences `tests/unit/test_team_chats_files_r8.py` and `tests/unit/test_team_chats_files.py`. The service half (FILES-1b) is not built.**
+
+Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Connect WhatsApp, the voice notes and the files each have a flag of their own (§7.12.1, §7.11 item 10, §7.15). Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
 **What it is.** A company keeps the messages of its work groups in Metorite. A named person asks the AI chat about a group, and gets the few things that need a person. WhatsApp groups come first. Slack and Teams use the same store later.
 
@@ -976,44 +978,52 @@ Fences: `src/lib/sharedFile.test.ts`, `src/app/manifest.test.ts`, `src/proxy.tes
 
 **Why.** The owner, 2026-12-24: "I'm able to also read WhatsApp images, get files and folders, and everything that's shared in WhatsApp as artifacts as well, which I can use and think on top of." Until this section, Team chats kept the name of a file and no file.
 
-**Ends the rule "This store keeps no file".** That rule kept the first store small. A member asks "what does the photo say", and a name cannot answer that.
+**It ends the rule "This store keeps no file".** That rule kept the first store small. A member asks "what does the photo say", and a name cannot answer that.
 
-**One flag.** `TEAM_CHATS_FILES_ORGS`, an org list, is empty by default. It also needs `team_chats_connect_allowed`. The flip is the owner's, and the group notice must say first that Metorite keeps the files of the group.
+**One flag.** `TEAM_CHATS_FILES_ORGS`, an org list, is empty by default. It also needs `team_chats_connect_allowed`. The flip is the owner's. The group notice must say first that Metorite keeps the files of the group.
+
+**The demo.** A person shares a photo and a PDF in a linked group of HathiLabs. A named reader asks Mira what they say, and opens both.
 
 #### 7.15.1 The bytes
 
-1. **One seam.** The bytes go to `acb_common.object_store` under the slug `team-chats`. The key is in the row of the file.
-2. **A box with no bucket.** Production has no files bucket yet (MT-1g-2, task 701). With `OBJECT_STORE_ENABLED` off, the bytes go to the column `content` of the row, as `studio_record_files` keeps a render. A CHECK holds that a stored row has exactly one home. A read asks the row where the bytes are, so an old row opens after the bucket comes. MT-1g moves the old rows.
-3. **The cap of an org.** With the bytes in Postgres, an org holds 500 MB of files at most. With the object store on, it holds 5 GB. Past the cap, the file gets the state `org_full` and no bytes.
-4. **Not in `artifacts`.** A row of `artifacts` has one owner, or it is open to the whole org (`can_read`). A file of a group has named readers, and that list changes. So a group file is no artifact until a reader saves it (FILES-3). The copy is then a file of that member, and `acb_memory.artifacts` registers it.
+1. **One seam.** The bytes go to `acb_common.object_store` under the slug `team-chats`. The row of the file holds the key.
+2. **A box with no bucket.** Production has no files bucket yet (MT-1g-2, task 701). With `OBJECT_STORE_ENABLED` off, the bytes go to the column `content` of the row. A CHECK holds that a stored row has exactly one home. A read asks the row where the bytes are, so an old row opens after the bucket comes. MT-1g moves the old rows.
+3. **Item 2 needs a yes of the owner.** MT-1g of `saas_multitenancy.md` says that a new upload path adds no BYTEA column. The question is on task 6748 (2026-12-24). Until the owner allows it, the flag opens no org on a box with no bucket. With a no, a contract migration drops `content`.
+4. **Never `*` with no bucket.** The bytes are in the database and its backups then, so the flag names each org.
+5. **The cap of an org.** With the bytes in Postgres, an org holds 500 MB of files at most. With the object store on, it holds 5 GB. Past the cap, the file gets the state `org_full` and no bytes.
+6. **Not in `artifacts`.** A row of `artifacts` has one owner, or it is open to the whole org (`can_read`). A file of a group has named readers, and that list changes. So a group file is no artifact until a reader saves it (FILES-3). The copy is then a file of that member.
 
-#### 7.15.2 The table `team_channel_files`
+#### 7.15.2 The tables (migration 824)
+
+**`team_channel_files`**, one row for each message at most.
 
 | Column | Rule |
 |---|---|
 | `id`, `organization_id` | As each table of §3, with FORCE ROW LEVEL SECURITY |
-| `channel_id`, `message_id` | `(organization_id, channel_id, message_id)` references `team_channel_messages`, `ON DELETE CASCADE`. One row for each message |
-| `state` | `stored`, `too_large`, `org_full` or `failed` |
-| `kind` | `image`, `video`, `audio` or `document`. The gateway reads it from the bytes, and the claim of the sender decides nothing |
-| `name`, `mime` | The name that the source gives, cleaned. The type comes from the bytes |
-| `size_bytes`, `sha256` | Of the stored bytes |
+| `channel_id`, `message_id` | `(organization_id, channel_id, message_id)` references `team_channel_messages`, `ON DELETE CASCADE` |
+| `state` | `stored`, `too_large`, `org_full` or `failed` (the object put failed, or the bytes are no file) |
+| `kind` | `image`, `video`, `audio` or `document`. It comes from the bytes, never from the claim of the sender |
+| `name` | The `media_name` of the message, with no path and no control character |
+| `mime`, `size_bytes`, `sha256` | Of the stored bytes |
 | `object_key`, `content` | One of them for `stored`, none for each other state |
 | `created_at` | |
 
-`gateway/team_channels/files.py` is its one writer and its one reader.
+**`team_channel_file_drops`** holds the key of each object whose row went. A trigger AFTER DELETE on `team_channel_files` writes it in the same transaction. So no path of a delete can forget an object.
+
+`gateway/team_channels/files.py` is the one writer and the one reader of both.
 
 #### 7.15.3 How a file comes in (FILES-1a and FILES-1b)
 
 The path is the path of a voice note (§7.11), with these differences.
 
-1. **Who asks.** A signed ingest answer may hold `files`, the ids whose file the gateway wants. It asks for a message of the kind `media` with no row in `team_channel_files`, on the flag, below the cap of the day and below the cap of the org. The sender must be the sender of the stored message, as for a voice note. It asks with no payer, because nothing here costs a credit.
+1. **Who asks.** A signed ingest answer may hold `files`, the ids whose file the gateway wants. It asks on the flag, for a message of the kind `media` with no row in `team_channel_files`. The sender must be the sender of the stored message, as for a voice note. It asks with no payer, because nothing here costs a credit. Over the cap of the day it asks for nothing. It still asks when the org is full, so that the door can write `org_full`.
 2. **What the service fetches.** An image, a video, an audio file and a document of 16 MB at most each. The service counts the real bytes, needs the key and both hashes, and follows no redirect. It never fetches a view-once message, a disappearing message, a sticker or a message of a group with Advanced Chat Privacy. Each of those never leaves the process today (`messages.go`).
-3. **Why 16 MB.** The service has 512 MiB for the devices of all orgs. Two large notes of 16 MB took 430 MiB (`TestMeasureTwoNotes`), so one large file runs at a time. A file and a voice note share those places. FILES-1b measures one file of each kind before it sets the cap, and writes the numbers in the README.
-4. **The door.** `/internal/team-chats/file` takes the body `file.schema.json`: `device`, `group_id`, `id`, `name`, and either `data` in base64 or `too_large`. The limits are the ones of the voice path: 30 MiB, and two requests at one time over both paths. The answer is a signed 200 `{}`, also for a repeat.
-5. **The order of the gateway.** The flag, the device and the link. Then the message: of the kind `media`, not edited to nothing, not deleted, with no row. Then the cap of the day and of the org. Then the type of the bytes. Then the object, with no session open. Then a session asks the flag, the device, the link and the message again, and writes the row. When one of them changed, the gateway deletes the object and writes no row.
-6. **The type.** The gateway keeps a file of any type, and it runs none. A type that a browser can run (HTML, SVG, XML, a script) is stored as `application/octet-stream`, so it only downloads.
-7. **The cap of the day.** 300 files for each org, through `daily_cap.py`, before the bytes are stored.
-8. **No second try.** A lost file stays a label, as a lost note does. The page then says "File not brought in". A media row from before the flip has no key, so its file never comes.
+3. **Why 16 MB.** The service has 512 MiB for the devices of all orgs. Two large notes of 16 MB took 430 MiB (`TestMeasureTwoNotes`), so one large file runs at a time. A file and a voice note share those places. FILES-1b measures one file of each kind before it sets the cap, and writes the numbers and the command in the README.
+4. **The door.** `/internal/team-chats/file` takes the body `file.schema.json`: `device`, `group_id`, `id`, and either `data` in base64 or `too_large`. The limits are the ones of the voice path: 30 MiB, and two requests at one time over both paths. The answer is a signed 200 `{}`, also for a repeat.
+5. **The order of the gateway.** A session checks the flag, the device, the link and the message. Then come the caps, the type of the bytes and the object, with no session open. The last session locks the group, then the device and the link (FOR SHARE), and asks the flag again. The link must be the link of the first check. Then it writes the row. With no row, the gateway deletes the object.
+6. **The type.** `files.type_of` reads the first bytes, and the names inside a zip for an Office file. The end of the name only picks between the old Office types and between plain text types. The gateway keeps a file of any type, and it runs none. HTML, SVG, XML, a script and unknown bytes are `application/octet-stream`, so they only download.
+7. **The cap of the day.** 300 files for each org, through `daily_cap.py`, before the bytes are stored. Past it, the gateway writes no row.
+8. **No second try.** A lost file stays a label, as a lost note does. A media row from before the flip has no key, so its file never comes. The page says so (FILES-4).
 9. **No log line** holds a name of a file, a text, a person, a group or a key of an object.
 
 #### 7.15.4 How a file goes away
@@ -1022,24 +1032,30 @@ The row goes in the same transaction as its cause, and no read finds the file af
 
 | Cause | How the row goes |
 |---|---|
-| The sender or a group admin deletes the message | `ingest.apply_change` deletes the row, because the message row stays as a mark |
-| `forget-sender` (§5.1) | The cascade of the message |
-| `keep_days` | The cascade of the message |
-| The group is removed | The cascade of the message |
-| An admin unlinks the group | `wa_link.unlink_group` deletes each row of the channel. The messages stay (§7.12.6). A link again brings no old file |
-| The admin removes the number (forget the device) | The same delete, for each group of that device |
+| The sender or a group admin deletes the message | `ingest.apply_change` deletes the row in a statement after its UPDATE, because the message row stays as a mark |
+| `forget-sender` (§5.1), `keep_days`, or an admin removes the group | The cascade of the message |
+| An admin unlinks the group | `wa_link.unlink_group` deletes each row of the group. The messages stay (§7.12.6). A new link brings no old file |
+| An admin disconnects the number | `wa_link.set_disconnected` deletes each row of the org |
+| A purge of the org | The cascade. The purge door then deletes each object of the org |
 
-**The bytes.** A row with `content` takes its bytes with it. For an object, a sweep each hour lists the keys of the slug `team-chats` of each org, and deletes each key that no row names and that is more than one hour old. So the bytes of a deleted photo stay one to two hours at most. This sweep needs no 30-day wait of `files_sweep.py`, because a person asked for the delete. It keeps the brake: when no row of the org names any key and the org has more than 20 keys, it deletes nothing and writes one error line.
+These keep the file: an edit of the message, a device that logs out or is banned, Advanced Chat Privacy turned on later, and an org that leaves the flag. The messages stay in each of those cases too.
+
+**The bytes.** A row with `content` takes its bytes with it. For an object, the hourly sweep of `sweep.py` does two things, and it reads no flag:
+
+1. It deletes each key of `team_channel_file_drops`, with no wait and no brake. So the bytes of a deleted photo stay one hour at most, while the store answers.
+2. It lists the keys of the slug `team-chats`. A key that no row names is an orphan of a process that ended in the middle. It goes after one hour. More than 20 orphans stay, with one error line, because a database that lost rows looks the same.
+
+**A backup keeps a deleted file** until that backup ends.
 
 #### 7.15.5 Done when
 
 1. FILES-1a, on a real database: a photo and a PDF come through the signed door and are stored, once with the object store on and once with it off. A second send of the same id changes nothing.
 2. A file for a group that is not linked, of another device, of an org off the flag, or with the id of a message of another person is not stored.
-3. Each cause of §7.15.4 removes the row. A delete that comes during the store leaves no row and no object.
-4. A file over the cap of its kind, of the day or of the org gets its state and no bytes.
+3. Each cause of §7.15.4 removes the row. A cause that comes during the store leaves no row and no object.
+4. A file over 16 MB or over the cap of the org gets its state and no bytes. Over the cap of the day, there is no ask and no row.
 5. An org never reads the row of another org, as a role that RLS binds.
-6. The sweep deletes the object of a removed row, keeps each named object, keeps a young object, and stops at the brake.
-7. FILES-1b: `go test` of the service with a fake device. Each kind of item 2 is fetched after an ask, and nothing without one. View-once media is never asked for. The memory test holds under 512 MiB.
+6. The sweep deletes the object of each removed row, keeps each named object, keeps a young orphan, and stops at the brake.
+7. FILES-1b: `go test` of the service with a fake device. Each kind of §7.15.3 item 2 is fetched after an ask, and nothing without one. View-once media is never asked for. A manual memory measure stays under 512 MiB, because CI skips it.
 
 Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_files.py` and `files_test.go`.
 
