@@ -7,8 +7,12 @@ import (
 
 // maxFiles is the files of one device that may wait or run. One more gets no
 // fetch, and its message stays a label (project-docs/specs/team_chats.md section
-// 7.15.3). Only the keys wait, so a place costs less than 1 KB.
+// 7.15.3). Only the path and the keys wait, so a place costs less than 3 KB.
 const maxFiles = 100
+
+// maxPath is the longest download path of a file. A real one is about 200
+// characters. The sender writes it, and it waits in memory.
+const maxPath = 2048
 
 // mediaFile is what whatsmeow needs for a download, and the claimed length. The
 // type of the message tells whatsmeow which key opens the file.
@@ -68,6 +72,11 @@ func videoOf(v *waE2E.VideoMessage) *waE2E.VideoMessage {
 		FileSHA256: v.GetFileSHA256(), FileEncSHA256: v.GetFileEncSHA256(),
 		FileLength: proto.Uint64(v.GetFileLength()),
 	}
+}
+
+// small says that the path and the keys of a file have the size of real ones.
+func (n *voiceNote) small() bool {
+	return n.sealed() && len(n.file.GetDirectPath()) <= maxPath
 }
 
 // asked is the list of the answer that may name this item. A file in the list

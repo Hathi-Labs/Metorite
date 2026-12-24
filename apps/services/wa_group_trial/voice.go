@@ -83,8 +83,13 @@ func (n *voiceNote) tooLong() bool {
 
 // limit is the most bytes that a download may give: the claim of the sender,
 // or 16 MB when there is no claim. So a wrong claim cannot use more memory.
+// A file with a small claim may use all of the small place, because a false
+// "too large" stays with its message for good.
 func (n *voiceNote) limit() int64 {
 	if claim := int64(n.file.GetFileLength()); claim > 0 && claim <= maxVoiceBytes {
+		if !n.voice {
+			return max(claim, largeVoiceBytes)
+		}
 		return claim
 	}
 	return maxVoiceBytes
@@ -128,6 +133,10 @@ func (r *relay) startNote(group string, n *voiceNote) {
 	most, wait := maxNotes, len(r.notes)-r.files
 	if !n.voice {
 		most, wait = maxFiles, r.files
+	}
+	if !n.voice && !n.small() {
+		r.state.fetched(n.voice, "no_key")
+		return
 	}
 	if wait >= most {
 		r.state.fetched(n.voice, "queue_full")

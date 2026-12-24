@@ -14,6 +14,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -111,6 +112,10 @@ func TestNoOtherFileIsDownloaded(t *testing.T) {
 		"a picture with no key":     {[]string{noteID}, nil, picture(func(i *waE2E.ImageMessage) { i.MediaKey = nil })},
 		"a picture with no path":    {[]string{noteID}, nil, picture(func(i *waE2E.ImageMessage) { i.DirectPath = nil })},
 		"a picture with no hash":    {[]string{noteID}, nil, picture(func(i *waE2E.ImageMessage) { i.FileEncSHA256 = nil })},
+		"a picture with a long key": {[]string{noteID}, nil, picture(func(i *waE2E.ImageMessage) { i.MediaKey = make([]byte, 1<<20) })},
+		"a picture, a long path":    {[]string{noteID}, nil, picture(func(i *waE2E.ImageMessage) { i.DirectPath = proto.String("/" + strings.Repeat("a", maxPath)) })},
+		"a picture that disappears": {[]string{noteID}, nil, picture(func(i *waE2E.ImageMessage) { i.ContextInfo = &waE2E.ContextInfo{Expiration: proto.Uint32(86400)} })},
+		"a wrapped picture":         {[]string{noteID}, nil, &waE2E.Message{EphemeralMessage: wrapped(eachKind(9)["image"].message)}},
 		"a picture, one hash twice": {[]string{noteID}, nil, picture(func(i *waE2E.ImageMessage) { i.FileEncSHA256 = i.FileSHA256 })},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -129,26 +134,74 @@ func TestNoOtherFileIsDownloaded(t *testing.T) {
 	}
 }
 
+// A group with a timer, or one that asked for privacy, gives no file.
+func TestAStoppedGroupGivesNoFile(t *testing.T) {
+	for name, stop := range map[string]func(*bench){
+		"a timer": func(b *bench) {
+			b.device.groups = []*types.GroupInfo{{JID: testGroup, GroupEphemeral: types.GroupEphemeral{IsEphemeral: true}}}
+		},
+		"a stop": func(b *bench) {
+			if !b.onEvent(privacyOn()) {
+				t.Fatal("the stop was not kept")
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDoor(t, 200)
+			d.askFiles = []string{noteID}
+			b := newBench(t, d.URL)
+			b.device.download = gives("the bytes")
+			stop(b)
+			b.onEvent(groupEvent(eachKind(9)["image"].message))
+			b.idle(t)
+			if b.device.did() != "" || len(d.kept()) != 0 {
+				t.Errorf("the device did %q, and the gateway got %d files", b.device.did(), len(d.kept()))
+			}
+		})
+	}
+}
+
 func TestAFileOverTheLimitSendsNoBytes(t *testing.T) {
 	for name, c := range map[string]struct {
 		claim uint64
 		real  int
 		did   bool
-	}{"the claim": {maxVoiceBytes + 1, 0, false}, "the real bytes": {9, maxVoiceBytes + 1, true}} {
-		t.Run(name, func(t *testing.T) {
-			d := newDoor(t, 200)
-			d.askFiles = []string{noteID}
-			b := newBench(t, d.URL)
-			b.device.download = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
-				return make([]byte, c.real), nil
-			}
-			b.onEvent(groupEvent(eachKind(c.claim)["document"].message))
-			b.idle(t)
-			got := d.kept()
-			if len(got) != 1 || !got[0].TooLarge || len(got[0].Data) != 0 || (b.device.did() != "") != c.did {
-				t.Errorf("the device did %q, and the gateway got %d files", b.device.did(), len(got))
-			}
-		})
+	}{
+		"the claim":      {maxVoiceBytes + 1, 0, false},
+		"the real bytes": {0, maxVoiceBytes + 1, true},
+	} {
+		for kind, k := range eachKind(c.claim) {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				d := newDoor(t, 200)
+				d.askFiles = []string{noteID}
+				b := newBench(t, d.URL)
+				b.device.download = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
+					return make([]byte, c.real), nil
+				}
+				b.onEvent(groupEvent(k.message))
+				b.idle(t)
+				got := d.kept()
+				if len(got) != 1 || !got[0].TooLarge || len(got[0].Data) != 0 || (b.device.did() != "") != c.did {
+					t.Errorf("the device did %q, and the gateway got %d files", b.device.did(), len(got))
+				}
+			})
+		}
+	}
+}
+
+// The limit of a file is the one of its place, and a note keeps its claim.
+func TestTheLimitOfAFileIsTheOneOfItsPlace(t *testing.T) {
+	for claim, want := range map[uint64]int64{
+		0: maxVoiceBytes, 9: largeVoiceBytes, largeVoiceBytes: largeVoiceBytes,
+		largeVoiceBytes + 1: largeVoiceBytes + 1, maxVoiceBytes: maxVoiceBytes,
+	} {
+		if got := fileOf("A", eachKind(claim)["document"].message).limit(); got != want {
+			t.Errorf("a claim of %d gives %d", claim, got)
+		}
+	}
+	note := aNote(func(a *waE2E.AudioMessage) { a.FileLength = proto.Uint64(9) })
+	if got := noteOf("A", note).limit(); got != 9 {
+		t.Errorf("a note with a claim of 9 gives %d", got)
 	}
 }
 

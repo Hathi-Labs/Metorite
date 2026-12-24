@@ -110,9 +110,9 @@ It keeps the text of a group message, a caption, the question of a poll, an edit
 
 **A photo, a video, an audio file and a document** travel the same way (`files.go`, `team_chats.md` §7.15). The answer to a message may hold `files`, the ids whose file the gateway wants. `TEAM_CHATS_FILES_ORGS` of the gateway is the switch, and it is empty by default.
 
-- A file holds 16 MB at most. For a larger one, the service sends `too_large` and no bytes.
+- A file holds 16 MB at most. For a larger one, the service sends `too_large` and no bytes. The same goes for a file over 4 MB whose sender claims a smaller one.
 - A file and a voice note share the places above. So one large item runs at a time, of either kind.
-- 100 files and 50 notes of one device may wait. An album never pushes a note out. One more file gets no download, and `file_lost` counts it.
+- 100 files and 50 notes of one device may wait. An album never takes the place of a note. But one device runs one item at a time, so a note waits for the files before it. One more file gets no download, and `file_lost` counts it.
 - `state.json` counts `file_sent` and `file_lost`, with the last code in `last_file_error`.
 - `TestMeasureTwoFiles` ran a file of 16 MB beside one of 4 MB (2026-12-24, `GOMEMLIMIT=400MiB`). The most at one time was 343 MB for a song, 295 MB for a video, 278 MB for a document and 243 MB for a photo. The kinds share one path, and the clean-up of Go makes the difference. CI skips this measure, so run it by hand after a change of the path:
 
