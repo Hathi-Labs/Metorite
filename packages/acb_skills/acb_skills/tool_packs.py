@@ -2136,12 +2136,16 @@ _AN_APP = (
 #: BRAIN-4c. The run-as consent, in the pack ``studio-approvals``: "consent to run the claims app as
 #: me", "withdraw my consent for the leave app", "which apps run as me?". A bare "consent" is out: a
 #: mail, a form and a contract use it too. "decline the claims app" counts only when the app ends the
-#: request, so "decline the claims app invoice" is out.
+#: request, so "decline the claims app invoice" is out. BRAIN-4d: "consent" is the same, or "run"
+#: or "as me" is beside it, so "I consent to the app terms" is out.
+_APP_ENDS = r"(?=\s*(?:[.,!?;]|$)|\s+(?:please|now)\b)"
 _RUN_AS_ME = re.compile(
-    r"(?i)\b(?:consents?|consented)\s+(?:to|for|on)\s+(?:(?:run|let|letting|running)\s+)?" + _AN_APP
+    r"(?i)\b(?:consents?|consented)\s+(?:to|for|on)\s+(?:run|let|letting|running)\s+" + _AN_APP
+    + r"|\b(?:consents?|consented)\s+(?:to|for|on)\s+" + _AN_APP
+    + r"(?:" + _APP_ENDS + r"|(?=\s+(?:to\s+)?(?:run|running)\b|\s+as\s+me\b))"
     + r"|\bmy\s+consent\s+(?:back\s+)?from\s+" + _AN_APP
-    + r"|\bdecline\s+" + _AN_APP + r"(?=\s*(?:[.,!?;]|$)|\s+(?:please|now)\b)"
-    r"|\b(?:let|allow|stop|run|want|does|do)\s+" + _AN_APP
+    + r"|\bdecline\s+" + _AN_APP + _APP_ENDS
+    + r"|\b(?:let|allow|stop|run|want|does|do)\s+" + _AN_APP
     + r"\s+(?:to\s+|from\s+)?(?:(?:run|running|runs)\s+)?as\s+me\b"
     r"|\b(?:which|what)\s+apps?\s+(?:can\s+|may\s+)?(?:runs?|want\s+to\s+run|named?\s+me\s+to\s+run)\s+as\s+me\b"
     r"|\b" + _AN_APP + r"\s+(?:wants?\s+to\s+|can\s+|may\s+)?(?:run|runs|running)\s+as\s+me\b"

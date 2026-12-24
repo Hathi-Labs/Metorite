@@ -394,6 +394,21 @@ async def test_no_fact_stops_a_withdraw(gw: Gateway, card: Card, what: str) -> N
     assert gw.writes() == [("DELETE", CONSENT, {"scope": "group:ops"})] and out["ok"] is True, out
 
 
+@pytest.mark.parametrize("facts", [
+    {"items": [_item(consented=1)]}, {"items": [_item(consented=None)]},
+    {"items": [], "truncated": True}, {"list_fails": 503}])
+async def test_a_title_names_no_consent_that_the_list_did_not_show(
+    gw: Gateway, card: Card, facts: dict[str, Any],
+) -> None:
+    """BRAIN-4d. Mutation: "Take back your consent" for an unread state -> red."""
+    for key, value in facts.items():
+        setattr(gw, key, value)
+    await _act("withdraw")
+    [shown] = card.shown
+    assert shown["title"] == "Say no: the app «Claims» does not run as you?"
+    assert gw.writes() == [("DELETE", CONSENT, {"scope": "group:ops"})]
+
+
 @pytest.mark.parametrize("change", [
     {"set_by": "ben@acme.test"}, {"set_at": "2026-12-24T09:00:00+00:00"}, {"set_by": HIDDEN},
     {"consented": False}, "list fails", "no answer"])
@@ -505,6 +520,8 @@ async def test_a_refused_and_a_lost_write_say_what_is_true(gw: Gateway, card: Ca
     "take my consent back from the leave app", "take back my consent from the leave app",
     "decline the claims app", "Decline my claims app, please.",
     "I do not want the claims app to run as me any more", "stop the leave app from running as me",
+    "consent to the claims app running as me", "I consent to the claims app as me",
+    "withdraw my consent for the leave app, please", "I consent to letting my claims app run as me",
 ])
 def test_the_words_load_the_pack(words: str) -> None:
     """Mutation: drop ``references`` of the pack -> red."""
@@ -519,9 +536,12 @@ def test_the_words_load_the_pack(words: str) -> None:
     "decline the calendar app", "decline the offer from the app developer",
     "take my consent back from the clinic", "get consent from the client for the app",
     "stop the leave app", "I do not want the claims app any more",
+    "I consent to the app terms", "I consent to the app terms of the vendor",
+    "consent for the claims app newsletter", "the client consented to the app design",
 ])
 def test_the_words_of_other_things_do_not_load_the_pack(words: str) -> None:
-    """Mutation: a bare "consent" in the words of the pack -> red."""
+    """Mutation: a bare "consent" in the words of the pack -> red. BRAIN-4d: drop
+    ``_APP_ENDS`` after the app of a consent -> red."""
     assert tp.matched_layer("studio-approvals", words) is None, words
 
 
