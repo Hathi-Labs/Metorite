@@ -381,6 +381,12 @@ export interface Plan {
   args: Record<string, unknown>;
 }
 
+/** The boxes of an open editor over a survey that moved: an item that somebody answered since keeps its words, and it is on the list again. */
+export function relocked(form: EditForm, v: SurveyForm): EditForm {
+  const now = editFormOf(v).checks.filter((c) => c.locked);
+  return { ...form, checks: [...form.checks.map((c) => now.find((x) => x.id === c.id) ?? c), ...now.filter((x) => !form.checks.some((c) => c.id === x.id))] };
+}
+
 const orNull = (s: string): string | null => (s.trim() ? s.trim() : null);
 
 /** The store holds one line for each slot, so two changes of one survey never both land. */
@@ -895,7 +901,7 @@ export function movedOn(message: string | undefined): boolean {
 export function sameStored(a: SurveyForm, b: SurveyForm): boolean {
   const stored = (v: SurveyForm) => {
     const e = editFormOf(v);
-    return [DETAILS.map(([k]) => e[k]), filesValue(e.files), e.checks.map((c) => [c.id, c.label, !!c.locked])];
+    return [DETAILS.map(([k]) => e[k]), filesValue(e.files), e.checks.map((c) => [c.id, c.label])];
   };
   return same(stored(a), stored(b));
 }
@@ -1119,7 +1125,7 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
 }
 
 export function lineDetail(l: Line): string {
-  const day = l.day ? (l.kind === "planned" ? `Day: ${dayText(l.day)}` : `${`New day: ${dayText(l.day)}`}${l.dayBefore ? `, it was ${dayText(l.dayBefore)}` : ""}`) : "";
+  const day = l.day ? (l.kind === "planned" ? `Day: ${dayText(l.day)}` : `New day: ${dayText(l.day)}${l.dayBefore ? `, it was ${dayText(l.dayBefore)}` : ""}`) : "";
   return [day, l.surveyorName ? `Surveyor: ${l.surveyorName}` : "", l.note, l.before].filter(Boolean).join("\n");
 }
 

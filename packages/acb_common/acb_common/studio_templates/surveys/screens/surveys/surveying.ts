@@ -141,7 +141,7 @@ export function whenText(iso: string | null | undefined): string {
   const t = timeOf(iso);
   if (t === null) return "";
   const d = new Date(t);
-  return `${dayText(isoDay(t))}, ${`${two(d.getHours())}:${two(d.getMinutes())}`}`;
+  return `${dayText(isoDay(t))}, ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
 /** A time in milliseconds as the store keeps it: UTC to the second, with a final Z. */

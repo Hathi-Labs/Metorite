@@ -5,7 +5,7 @@
  */
 import {
   editProblems, newSurvey, MAX_CHANGES, afterPlan, allows, answered, askedCode, changeDone, changePlan, changedSince, clearBox, copyOf, createdId, draftOf, draftProblems, earlyText, editFormOf, fitBoxes, goneText,
-  hasRoom, itemBoxes, lineCount, lineDetail, lineText, movedOn, nextAt, noBoxes, noWork, realWork, rowOf, sameStored, savePlan, searched, settle, settledBoxes, shownChecks, staleNotice,
+  hasRoom, itemBoxes, lineCount, lineDetail, lineText, movedOn, nextAt, noBoxes, noWork, realWork, relocked, rowOf, sameStored, savePlan, searched, settle, settledBoxes, shownChecks, staleNotice,
   startPanel, stillOpen, surveyFormOf, surveyRowOf, surveyorChoices, typedIn, whoseChange, withLostFile, workCount, workSize, workText, type Action, type Boxes, type Plan, type SurveyForm,
   type Work,
 } from "../../surveys/screens/surveys/data";
@@ -277,6 +277,10 @@ export default function tests({ test, expect }: TestKit): void {
     const later = store(v, planOf(v, "start", noBoxes(), BEN));
     const kept = staleNotice(w, "before", settle([], later, null), later);
     expect([kept.keep, sameStored(v, later), kept.notice.text?.includes("Your edits are still here")]).toEqual([true, true, true]);
+    // Mutation: drop `relocked`. A surveyor who answers an item would then close the editor of the lead, or lose the answer.
+    const worked = store(v, planOf(v, "save", work({ answers: { c2: ok(), c3: ok() } }), BEN));
+    const mine = { ...editFormOf(v), checks: editFormOf(v).checks.slice(0, 2).map((c) => ({ ...c, label: `${c.label}!` })) };
+    expect([sameStored(v, worked), relocked(mine, worked).checks.map((c) => [c.label, !!c.locked])]).toEqual([true, [["Fence", true], ["Ladder", true], ["Water", true]]]);
     const moved = survey({ phone: "1", line_count: 2 }, { lines: [line(2), line(1)] });
     expect(staleNotice(w, "refused", settle([], moved, null), moved).keep).toBe(false);
     // The first try landed while the second one was on its way.

@@ -7,7 +7,7 @@ import type { PickedFile, Row, StudioDataDoor } from "@cc/ui/blocks";
 
 import {
   MAX_FILES, MAX_NEW_PHOTOS, NO_VIEWER, afterPlan, askedCode, boxOf, changeDone, changePlan, changedSince, checkOf, clearBox, copyOf, createdId, distinct, draftOf, draftProblems,
-  earlyText, editFormOf, editProblems, fitBoxes, goneText, hasRoom, linesOf, movedOn, nameOf, newKey, newSurvey, nextAt, noBoxes, realWork, savePlan, searched, settle, settledBoxes, staleNotice,
+  earlyText, editFormOf, editProblems, fitBoxes, goneText, hasRoom, linesOf, movedOn, nameOf, newKey, newSurvey, nextAt, noBoxes, realWork, relocked, savePlan, searched, settle, settledBoxes, staleNotice,
   surveyFormOf, surveyRowOf, surveyorChoices, takes, typedIn, viewerEmail, withLostFile, workCount, workText,
   type Action, type Author, type Boxes, type Checked, type Draft, type EditForm, type Notice, type Plan, type Sent, type Settled, type SurveyForm, type SurveyRow, type Work,
 } from "./data";
@@ -138,6 +138,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [records, setRecords] = useState<Row[] | null>(null);
   // The rows of each open problem, over all surveys.
   const [troubles, setTroubles] = useState<Row[]>([]);
+  // True when the open problems did not load, and the surveys did.
+  const [noProblems, setNoProblems] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   // True after the first read that worked. Before it, New stays off.
   const [loaded, setLoaded] = useState(false);
@@ -222,12 +224,22 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       // The oldest day comes first, so a list that is cut keeps the late ones and today.
       const work = await readPages(door, "survey", is("work", "open"), { field: "day", dir: "asc" }, OPEN_PAGES, current);
       const over = work && await readPages(door, "survey", is("work", "closed"), { field: "day", dir: "desc" }, PAGES, current);
-      // Each survey with an open problem, also one that was accepted long ago, and then the problems themselves.
-      const risky = over && await readPages(door, "survey", [{ field: "open_problems", op: "gt", value: 0 }], { field: "day", dir: "desc" }, PAGES, current);
-      const items = risky && await readPages(door, "survey_check", [{ field: "state", op: "in", value: ["problem", "needs note"] }], { field: "position", dir: "asc" }, PAGES, current);
-      if (!work || !over || !risky || !items) return;
+      if (!work || !over) return;
+      // Each survey with an open problem, also one that was accepted long ago, and then the problems themselves. When this
+      // read fails, the lists of surveys still show.
+      const none: Pages = { rows: [], more: false };
+      let [risky, items]: (Pages | null)[] = [none, none];
+      let missing = false;
+      try {
+        risky = await readPages(door, "survey", [{ field: "open_problems", op: "gt", value: 0 }], { field: "day", dir: "desc" }, PAGES, current);
+        items = risky && await readPages(door, "survey_check", [{ field: "state", op: "in", value: ["problem", "needs note"] }], { field: "position", dir: "asc" }, PAGES, current);
+      } catch {
+        missing = true;
+      }
+      if (!risky || !items) return;
       await recount();
       if (!current()) return;
+      setNoProblems(missing);
       loadingNow.current = false;
       loadedAt.current = Date.now();
       setCapped({ open: work.more, closed: over.more, problems: risky.more || items.more });
@@ -510,7 +522,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setOpen((o) => {
       if (!stillOpen(o, id, at)) return o;
       if (!next) return null;
-      if (stay && o?.mode === "edit") return { ...o, survey: next };
+      if (stay && o?.mode === "edit") return { ...o, edit: relocked(o.edit, next), survey: next };
       return stay && o?.mode === "view" && o.panel && takes(next, o.panel) ? { mode: "view", form: next, panel: o.panel } : viewOf(next);
     });
     return lostFile;
@@ -615,7 +627,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       // An earlier write that landed late shows in this read. A change of the survey took its place, so there is no news then.
       const early = w.before ? earlyText(settleOpen(key, next, null)) : "";
       const gone = w.before ? goneText(rest, w.before, next) : "";
-      setNotice(withLostFile(early && !draft ? { tone: "error", title: `Check ${nameOf(next)}`, text: `${`${w.done.title}.`} ${early}` }
+      setNotice(withLostFile(early && !draft ? { tone: "error", title: `Check ${nameOf(next)}`, text: `${w.done.title}. ${early}` }
         : { ...w.done, tone: gone ? "warning" : w.done.tone, text: [w.done.text, gone].filter(Boolean).join(" ") || undefined }, lostFile));
     } catch {
       if (openRun.current === at) setLeaving(null);
@@ -757,6 +769,14 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   ) : null;
 
   const note = (title: string, text: string) => <Alert icon="Info"><div className="min-w-0"><AlertTitle>{title}</AlertTitle><AlertDescription>{text}</AlertDescription></div></Alert>;
+  const retry = (title: string, text: string) => (
+    <Alert variant="destructive" icon="TriangleAlert">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0"><AlertTitle>{title}</AlertTitle><AlertDescription>{text}</AlertDescription></div>
+        <Button variant="secondary" size="sm" icon="RotateCw" onClick={() => void load()}>Try again</Button>
+      </div>
+    </Alert>
+  );
   const head = (
     <>
       {/* New is off while a write runs, so the list says why. */}
@@ -766,17 +786,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       {leavingView}
       {budgetView}
       {noticeView}
-      {failed ? (
-        <Alert variant="destructive" icon="TriangleAlert">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
-              <AlertTitle>The surveys did not load</AlertTitle>
-              <AlertDescription>{failed} Check the connection, then try again.</AlertDescription>
-            </div>
-            <Button variant="secondary" size="sm" icon="RotateCw" onClick={() => void load()}>Try again</Button>
-          </div>
-        </Alert>
-      ) : null}
+      {failed ? retry("The surveys did not load", `${failed} Check the connection, then try again.`) : noProblems ? retry("The open problems did not load", "The lists of surveys are right, and the problems are not in them. Check the connection, then try again.") : null}
       {capped.open ? note("Only 2,000 open surveys show", "The app holds more of them than one page reads. These are the ones with the earliest day, and My surveys, Needs action and the counts cover them only.") : null}
       {capped.problems && page === "lead" ? note("Not each open problem shows", "The app holds more than 500 of them. Mark the ones that are solved, and the others show.") : null}
       {showSamples ? (

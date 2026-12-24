@@ -14,7 +14,7 @@ export interface PageProps {
   onOpen: (row: SurveyRow) => void;
 }
 
-const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-60";
+const rowClass = "flex w-full flex-col gap-1.5 px-3 py-3 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-60";
 const listClass = "flex flex-col divide-y divide-border rounded-xl border border-border bg-card";
 
 export const oneLine = (text: string): string => text.trim().replace(/\s*\n\s*/g, ", ");
@@ -34,7 +34,7 @@ export function RowBadges({ row, today }: { row: SurveyRow; today: string }) {
 export function SurveyButton(props: Omit<PageProps, "rows"> & { row: SurveyRow; second: string; third?: ReactNode }) {
   const { row, today } = props;
   return (
-    <button type="button" disabled={props.busy} onClick={() => props.onOpen(row)} className={`flex w-full flex-col gap-1.5 px-3 py-3 text-left hover:bg-muted/50 ${FOCUS}`}>
+    <button type="button" disabled={props.busy} onClick={() => props.onOpen(row)} className={rowClass}>
       <span className="flex w-full flex-wrap items-start justify-between gap-x-3 gap-y-1">
         <span className="min-w-0 break-words text-sm font-medium text-foreground">{row.site || "No site yet"}</span>
         <RowBadges row={row} today={today} />
@@ -107,7 +107,7 @@ export function NeedsActionPage(props: PageProps & { problems: readonly OpenProb
   // Each icon stays in an `icon:` pair. The frame loads only the icons that it finds in the text of the files.
   const card = ({ title, icon }: { title: string; icon: string }, n: number, text: string, list: ReactNode) => (n ? (
     <Card key={title} role="region" aria-label={title}>
-      <CardHeader><CardTitle className="flex items-center gap-2"><Icon name={icon} size={16} className="shrink-0" />{`${title} ${`(${n})`}`}</CardTitle><CardDescription>{text}</CardDescription></CardHeader>
+      <CardHeader><CardTitle className="flex items-center gap-2"><Icon name={icon} size={16} className="shrink-0" />{`${title} (${n})`}</CardTitle><CardDescription>{text}</CardDescription></CardHeader>
       <CardContent className="px-1"><ul className="flex flex-col divide-y divide-border" aria-label={title}>{list}</ul></CardContent>
     </Card>
   ) : null);

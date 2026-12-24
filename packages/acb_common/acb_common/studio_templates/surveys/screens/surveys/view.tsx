@@ -120,8 +120,8 @@ function Facts({ form, door }: Pick<ViewProps, "form" | "door">) {
   return (
     <div className="flex min-w-0 flex-col gap-3 text-sm">
       {row({ label: "What to find out", icon: "Search" }, form.brief)}
-      <div className="grid min-w-0 gap-3 @[44rem]:grid-cols-4">
-        {row({ label: "Address", icon: "MapPin" }, form.address, true)}
+      <div className="grid min-w-0 grid-cols-2 gap-3 @[44rem]:grid-cols-4">
+        {form.address ? <div className="col-span-2 min-w-0 @[44rem]:col-span-1">{row({ label: "Address", icon: "MapPin" }, form.address, true)}</div> : null}
         {row({ label: "Customer", icon: "Building2" }, form.customer)}
         {row({ label: "Contact", icon: "User" }, form.contact, true)}
         {row({ label: "Phone", icon: "Phone" }, form.phone, true)}
@@ -189,6 +189,8 @@ function PlanCard(props: ViewProps & { off: boolean }) {
     ...(form.status === "accepted" ? [{ id: "back" as const, label: "Send it back" }] : []),
     ...(allows(form, "cancel") ? [{ id: "cancel" as const, label: "Cancel the survey" }] : []),
   ];
+  // The review has its own steps.
+  if (!others.length) return null;
   const shown = panel && takes(form, panel) && others.some((o) => o.id === panel) ? panel : null;
   const draft = draftOf(boxes, "plan", form);
   const problems = tried?.action === "plan" ? draftProblems(form, draft) : {};

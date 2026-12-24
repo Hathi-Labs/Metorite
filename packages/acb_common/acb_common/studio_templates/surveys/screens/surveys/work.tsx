@@ -34,14 +34,14 @@ export interface WorkProps extends Pick {
 
 const who = (name: string, at: string): string => [name || "A member", whenText(at)].filter(Boolean).join(", ");
 
-/** The work of a surveyor on the site: the checklist, the measurements, the photos and the finish, each one tab with its count. */
+/** The work of a surveyor on the site: the checklist, the measurements, the photos and the finish, each one tab. */
 export function WorkCard(props: WorkProps) {
   const { form, boxes, tab } = props;
   const work = realWork(boxes.work, form);
   const open = stillOpen(form, work).length;
   const tabs = [
-    { id: "checklist", label: "Checklist", count: open }, { id: "measure", label: "Measure", count: form.readings.length + work.readings.length },
-    { id: "photos", label: "Photos", count: form.photos.length + work.photos.length }, { id: "finish", label: "Finish" },
+    // Only the open items have a count, so the four tabs fit a phone.
+    { id: "checklist", label: "Checks", count: open }, { id: "measure", label: "Measure" }, { id: "photos", label: "Photos" }, { id: "finish", label: "Finish" },
   ];
   return (
     <Card role="region" aria-label="Work on the site">
@@ -77,7 +77,7 @@ function SaveBar(props: WorkProps & { work: Work; top?: boolean }) {
         </div>
         {count ? save : null}
       </div>
-      {count && !sample ? <p className="text-xs text-muted-foreground">It stays on this page only. A reload of the page or a closed app loses it, so save often.</p> : null}
+      {count && !sample ? <p className="text-xs text-muted-foreground">It stays on this page only. A reload of the page or a closed app loses it, so save before you leave.</p> : null}
       {props.full ? <p role="alert" className="text-xs text-destructive">{FULL}</p> : null}
       <SaveErrors problems={problems} />
     </div>
@@ -87,7 +87,7 @@ function SaveBar(props: WorkProps & { work: Work; top?: boolean }) {
 /** The problems of the last save that no row of the open tab shows in its place. */
 function SaveErrors({ problems }: { problems: Record<string, string> }) {
   const texts = [problems.typing, problems.photos, Object.keys(problems).some((k) => k.startsWith("fix-")) ? "A corrected measurement is not right yet. See Measure." : "",
-    Object.keys(problems).some((k) => k.startsWith("note-")) ? "A note is too long. See Checklist." : ""].filter(Boolean);
+    Object.keys(problems).some((k) => k.startsWith("note-")) ? "A note is too long. See Checks." : ""].filter(Boolean);
   return texts.length ? <p role="alert" className="text-xs text-destructive">{texts.join(" ")}</p> : null;
 }
 
@@ -117,7 +117,7 @@ function ChecklistTab(props: TabProps) {
     <>
       {first.length ? (
         <section className="flex flex-col gap-3">
-          {heading(left ? `Open ${`(${left})`}` : "Answered now, not saved yet")}
+          {heading(left ? `To do, ${left} open` : "Answered now, not saved yet")}
           <ul className="flex flex-col gap-3" aria-label="Open items">{first.map((c) => <li key={c.id}><ItemCard {...props} item={c} /></li>)}</ul>
         </section>
       ) : <p className="flex items-center gap-2 text-sm text-foreground"><Icon name="CircleCheck" size={16} className="shrink-0 text-success" />Each item has its answer.</p>}
@@ -182,7 +182,7 @@ function ItemCard(props: TabProps & { item: ShownCheck }) {
   const shots = form.photos.filter((p) => p.item === item.id && !work.photoDrops.includes(p.id)).length + work.photos.filter((p) => p.item === item.id).length;
   const undo = () => props.onWork((w) => (item.stored ? { ...w, answers: Object.fromEntries(Object.entries(w.answers).filter(([id]) => id !== item.id)) } : { ...w, items: w.items.filter((i) => i.key !== item.id) }));
   return (
-    <div role="group" aria-label={item.label} className={`flex min-w-0 flex-col gap-2 rounded-lg border px-3 py-3 ${missing ? "border-warning" : "border-border"}`}>
+    <div role="group" aria-label={item.label} className={missing ? "flex min-w-0 flex-col gap-2 rounded-lg border border-warning px-3 py-3" : "flex min-w-0 flex-col gap-2 rounded-lg border border-border px-3 py-3"}>
       <div className="flex min-w-0 items-start justify-between gap-2">
         <p className="min-w-0 break-words text-sm font-medium text-foreground">{item.label}</p>
         {item.fresh ? <Button variant="ghost" size="sm" className="-my-1 shrink-0" aria-label={`${item.stored ? "Undo the answer to" : "Remove"} ${item.label}`} onClick={undo}>{item.stored ? "Undo" : "Remove"}</Button> : null}
@@ -286,7 +286,7 @@ function MeasureTab(props: TabProps) {
               <span className="min-w-0"><span className="block break-words text-sm text-foreground">{r.label}</span><span className="text-xs text-muted-foreground">Not saved yet</span></span>
               <span className="flex shrink-0 items-center gap-1">
                 <span className="text-sm font-medium tabular-nums text-foreground">{sizeText(r)}</span>
-                <Button variant="ghost" size="sm" aria-label={`Change ${r.label}`} onClick={() => change(r)}>Change</Button>
+                <Button variant="ghost" size="sm" aria-label={`Change ${r.label}`} disabled={!!(label.trim() || value.trim())} onClick={() => change(r)}>Change</Button>
                 <Button variant="ghost" size="icon-sm" icon="X" aria-label={`Remove ${r.label}`} onClick={() => props.onWork((w) => ({ ...w, readings: w.readings.filter((x) => x.key !== r.key) }))} />
               </span>
             </li>
