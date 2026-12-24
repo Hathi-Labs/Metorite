@@ -8,6 +8,8 @@ deploy. These pin the contract between the compose service and the deploy step.
 from __future__ import annotations
 
 import pathlib
+import shutil
+import subprocess
 
 import yaml
 
@@ -104,8 +106,7 @@ def test_deploy_wires_the_gateway_to_the_worker() -> None:
     deploy = _APPLY.read_text(encoding="utf-8")
     assert 'upsert_env MEETING_BOT_URL "http://127.0.0.1:8095"' in deploy
     assert 'upsert_env NOTES_BOT_PROVIDER "selfhosted"' in deploy
-    # The worker calls back from inside its container, so localhost won't do.
-    assert 'NOTES_LIVE_CALLBACK_BASE "http://host.docker.internal:8080"' in deploy
+    assert 'upsert_env NOTES_LIVE_CALLBACK_BASE "$_bot_gw"' in deploy
 
 
 def test_deploy_generates_the_shared_secret_once() -> None:
@@ -180,6 +181,67 @@ def test_live_caption_credentials_are_wired_by_default() -> None:
     deploy = _APPLY.read_text(encoding="utf-8")
     assert "NOTES_LIVE_TOKEN_URL" in deploy
     assert "/notes/stt/bot-live-token" in deploy
-    # The worker calls the gateway from inside its container, so it can't use
-    # 127.0.0.1 (that would be the container itself).
-    assert "host.docker.internal:8080/notes/stt/bot-live-token" in deploy
+    assert '"$_bot_gw/notes/stt/bot-live-token"' in deploy
+
+
+# ── the address of the gateway that the worker calls (task 619) ──────────────
+
+def _run_bot_env(tmp_path: pathlib.Path, env_text: str) -> dict[str, str]:
+    """Run the real lines of the deploy step against a copy of an env file."""
+    deploy = _APPLY.read_text(encoding="utf-8")
+    start = deploy.index('_bot_gw="$(grep')
+    end_mark = '"$_bot_gw/notes/stt/bot-live-token"\n'
+    block = deploy[start: deploy.index(end_mark) + len(end_mark)]
+    helper = deploy[deploy.index("upsert_env() {"):]
+    helper = helper[: helper.index("\n}\n") + 3]
+    env_file = tmp_path / ".env"
+    env_file.write_text(env_text, encoding="utf-8")
+    script = (
+        "set -euo pipefail\n"
+        f'ENV_FILE="{env_file}"\n'
+        '_gw_default="https://api.default.test"\n'
+        'env_edit_in_place() { local f="$1"; shift; "$@" "$f" > "$f.n"; cat "$f.n" > "$f"; }\n'
+        + helper + block
+    )
+    subprocess.run(["bash", "-c", script], check=True, timeout=30)
+    lines = env_file.read_text(encoding="utf-8").splitlines()
+    names = [ln.split("=", 1)[0] for ln in lines]
+    for name in ("NOTES_LIVE_CALLBACK_BASE", "NOTES_LIVE_TOKEN_URL"):
+        assert names.count(name) == 1, f"{name} must have one line"
+    return dict(ln.split("=", 1) for ln in lines if "=" in ln)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(("env_text", "base"), [
+    ("GATEWAY_PUBLIC_URL=https://api.box.test\n", "https://api.box.test"),
+    ("GATEWAY_PUBLIC_URL=https://api.box.test/\n", "https://api.box.test"),
+    ('GATEWAY_PUBLIC_URL="https://api.box.test"\n', "https://api.box.test"),
+    # The last line wins, as it does in an EnvironmentFile.
+    ("GATEWAY_PUBLIC_URL=https://old.test\nGATEWAY_PUBLIC_URL=https://new.test\n",
+     "https://new.test"),
+    # The calls carry the bot token, so a plain http address never passes.
+    ("GATEWAY_PUBLIC_URL=http://api.box.test\n", "https://api.default.test"),
+    ("GATEWAY_PUBLIC_URL=\n", "https://api.default.test"),
+    ("OTHER=1\n", "https://api.default.test"),
+    # The box of today: the old bridge lines are replaced, not added to.
+    ("GATEWAY_PUBLIC_URL=https://api.box.test\n"
+     "NOTES_LIVE_CALLBACK_BASE=http://host.docker.internal:8080\n"
+     "NOTES_LIVE_TOKEN_URL=http://host.docker.internal:8080/notes/stt/bot-live-token\n",
+     "https://api.box.test"),
+])
+def test_the_worker_calls_the_public_https_host(
+    tmp_path: pathlib.Path, env_text: str, base: str,
+) -> None:
+    env = _run_bot_env(tmp_path, env_text)
+    assert env["NOTES_LIVE_CALLBACK_BASE"] == base
+    assert env["NOTES_LIVE_TOKEN_URL"] == f"{base}/notes/stt/bot-live-token"
+
+
+def test_no_deploy_line_sends_the_worker_to_the_docker_bridge() -> None:
+    """Task 619: a gateway on 127.0.0.1 does not answer the Docker bridge. A
+    line that goes back to the bridge breaks the live captions with no error."""
+    code = [
+        ln for ln in _APPLY.read_text(encoding="utf-8").splitlines()
+        if not ln.strip().startswith("#")
+    ]
+    assert not [ln for ln in code if "host.docker.internal" in ln]

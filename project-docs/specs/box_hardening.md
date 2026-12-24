@@ -2438,6 +2438,35 @@ Supabase half is the coordinator's act under the owner's choice of
 2026-10-08. OD-9, the Auth provider setting, is an owner gate. A revoke of an
 existing project-wide key is the owner's, in the dashboard.
 
+### BH-9 — The gateway listens on 127.0.0.1 only (task 619, H-260)
+
+**What is open.** `acb-gateway.service` and `50-hardening.conf` start uvicorn
+with `--host 0.0.0.0`. Caddy and every service on the box call port 8080 on
+127.0.0.1. One caller does not. The meeting bot runs in a container, and it
+calls `host.docker.internal:8080`, which is the Docker bridge. A gateway on
+127.0.0.1 refuses that call. The bot then records, but it writes no captions.
+
+**Two slices, in this order.**
+
+- **BH-9a. The bot calls the public API host.** The deploy writes
+  `NOTES_LIVE_CALLBACK_BASE` and `NOTES_LIVE_TOKEN_URL` from
+  `GATEWAY_PUBLIC_URL`. Only an https address passes, because the calls carry
+  the bot token. Any other value gives the default host of the deploy.
+- **BH-9b. The bind.** Both unit files start uvicorn with `--host 127.0.0.1`.
+  This slice waits until BH-9a runs on the box and one call has live captions.
+
+**Before the merge of BH-9a.** Read on the box that the bot container reaches
+the public host. The commands are on task 619.
+
+**Acceptance.**
+
+1. Port 8080 of the box refuses or times out from outside.
+2. `ss -ltnp` on the box shows port 8080 on 127.0.0.1 only.
+3. A call with the notetaker shows live captions after each slice.
+
+**Fences.** BH-9a is `tests/unit/test_meeting_bot_deploy_wiring.py`. BH-9b
+changes `tests/unit/test_unit_hardening.py`.
+
 ### BH-5 — Narrowed sudo and a deploy user (LATER, recorded only)
 
 **Not dispatchable now.** This records the shape (BH-D9) and its input.
