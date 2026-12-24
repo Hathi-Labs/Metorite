@@ -158,9 +158,9 @@ def test_the_org_install_hides_each_narrower_install() -> None:
         "Everyone in the company who has AI Studio can use this app.",
         "Everyone stays on version 2. The newest version is 3.",
         "The team Sales has its own install, but it is hidden, because everyone in the "
-        "company has the app.",
+        "company who has AI Studio has the app.",
         "Priya Shah also has a personal share, but it is hidden, because everyone in the "
-        "company has the app.",
+        "company who has AI Studio has the app.",
     ]
     assert [i["hidden_reason"] for i in out["installs"]] == [
         None,
@@ -306,6 +306,41 @@ def test_a_pin_still_decides_the_version_of_a_shared_person() -> None:
     people = (_person("Pia Pin"), _person("Pia Pin", install="pin", shared=False))
     [pia] = _out(_own(), pin, people=people)["people"]
     assert (pia["version"], pia["shared_by_you"]) == (2, True)
+
+
+def test_a_person_of_a_share_who_uses_a_private_copy_reads_as_a_copy() -> None:
+    """The share ended with the install of Owen. The repaired copy still runs."""
+    pin = _inst("pin", "private", "pia@s3a1.test", version=2)
+    people = (_person("Pia Pin"), _person("Pia Pin", install="pin", shared=False))
+    out = _out(_own(ended=True, live=False, ends_at=T0), pin, people=people)
+    [pia] = out["people"]
+    assert (pia["can_use"], pia["version"], pia["through"]) == (True, 2, audience.COPY)
+    assert audience.COPY == "copy" and out["private_copies"] == 0
+    assert out["words"] == [
+        "Pia Pin uses a private copy of this app, and not the one that you shared.",
+        "Your own install does not show now, because its end date passed.",
+    ]
+    # The share itself still reads null.
+    assert _out(_own(), people=(_person("Ana Diaz"),))["people"][0]["through"] is None
+
+
+def test_a_sentence_never_changes_the_form_of_a_name() -> None:
+    vries = _person("de Vries", email="vries@s3a1.test")
+    team = _team("x", "sales ops")
+    group = dataclasses.replace(vries, teams=(team.id,))
+    pin = _inst("pin", "private", vries.email, version=2, created_at=T0 - timedelta(days=1))
+    copy = dataclasses.replace(vries, install_id="pin", shared=False)
+    for start, out in (
+        ("de Vries can use", _out(_own(), people=(vries,))),
+        ("de Vries gets this app through", _out(_own(), team, people=(group,))),
+        ("de Vries also has a personal share", _out(_own(), _org(), people=(vries,))),
+        ("de Vries has a share, but", _out(_own(), people=(vries,), no_studio=(vries.email,))),
+        ("de Vries uses a private copy", _out(_own(), pin, people=(vries, copy))),
+    ):
+        assert any(w.startswith(start) for w in out["words"]), (start, out["words"])
+        assert "De Vries" not in " ".join(out["words"])
+    words = " ".join(_out(_org(), team)["words"])
+    assert "The team sales ops has its own install" in words
 
 
 # ── 2. The caps, the order and the names ───────────────────────────────────
@@ -535,9 +570,10 @@ def test_the_read_is_one_statement_with_the_org_in_each_table_and_no_lock() -> N
     # The first call sets the plan and reads no row. ONE statement reads the data.
     assert calls[0] == "db.execute(text(_AUDIENCE_PLAN_SQL))" and len(calls) == 2
     assert calls[1].startswith("db.execute(text(_audience_sql()), ")
-    assert store._AUDIENCE_PLAN_SQL == (
-        "SELECT set_config('enable_nestloop', 'off', true), set_config('jit', 'off', true)"
-    )
+    assert store._AUDIENCE_PLAN_SQL == ("SELECT set_config('enable_nestloop', 'off', true)")
+    # A type with no asyncpg codec starts a lookup that writes ``jit``.
+    assert "jit" not in store._AUDIENCE_PLAN_SQL
+    assert not re.search(r"(int|integer|bigint|uuid)\[\]", store._audience_sql())
     sql = store._audience_sql()
     bound = f"organization_id = {store._BOUND_ORG}"
     # The installs, the holders, the shares, and the live rule of the resolve.

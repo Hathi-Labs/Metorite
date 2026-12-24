@@ -1164,10 +1164,12 @@ def _group_members_sql() -> str:
 #: The plan of :func:`_audience_sql`, for this transaction only. A new org has
 #: no table statistics. The planner then guesses one member for each team, and
 #: it scans each membership of the org again for each team. One hash pass has
-#: the same cost with and without statistics. JIT off, because the compile
-#: takes longer than the read. ``crm/funnel.py`` uses the same two settings.
-_AUDIENCE_PLAN_SQL = (
-    "SELECT set_config('enable_nestloop', 'off', true), set_config('jit', 'off', true)")
+#: the same cost with and without statistics.
+#:
+#: ⚠️ Never set ``jit`` here. asyncpg turns it off for the SESSION when it meets
+#: a new type, and it restores only a value that was on. After a local ``off``
+#: the pooled connection keeps ``off`` for each later request.
+_AUDIENCE_PLAN_SQL = "SELECT set_config('enable_nestloop', 'off', true)"
 
 
 def _groups_of_org_sql() -> str:
@@ -1198,6 +1200,12 @@ def _audience_sql() -> str:
     A lookup for each person took 87 s for 5,000 people in 100 teams with no
     table statistics, so the members are one set.
 
+    ⚠️ The live rule runs over each install of the org, with no ``:app``. With
+    it, both join keys are constants, so the join cannot hash. Its price is then
+    1e10, and Postgres compiles the whole statement for 1.5 s. Each column has a
+    type that asyncpg knows, so ``teams`` is ``text[]`` and never ``integer[]``.
+    See :data:`_AUDIENCE_PLAN_SQL`.
+
     With no ``app`` row, no other part runs. The function is lazy, because
     ``resolve`` imports this module."""
     from gateway.package_host.resolve import INSTALL_LIVE_FROM_SQL
@@ -1218,8 +1226,7 @@ def _audience_sql() -> str:
         " package_install.scope_subject, package_install.version, package_install.state,"
         " package_install.ends_at, package_install.created_at,"
         " package_install.ends_at IS NOT NULL AND package_install.ends_at <= now() AS ended,"
-        f" package_install.id IN (SELECT package_install.id{INSTALL_LIVE_FROM_SQL}"
-        " AND package_install.app_id = CAST(:app AS uuid)) AS live"
+        f" package_install.id IN (SELECT package_install.id{INSTALL_LIVE_FROM_SQL}) AS live"
         f" FROM package_install WHERE {mine}),"
         " reached AS MATERIALIZED (SELECT package_install.id AS install_id,"
         " package_install.scope_subject AS email, false AS shared"
@@ -1242,7 +1249,7 @@ def _audience_sql() -> str:
         " app.live_version AS version, NULL AS state, CAST(NULL AS timestamptz) AS ends_at,"
         " CAST(NULL AS timestamptz) AS created_at, CAST(NULL AS boolean) AS ended,"
         f" CAST(NULL AS boolean) AS live, NULL AS name, {cursor} AS email,"
-        " app.paused AS flag, CAST(NULL AS integer) AS n, CAST(NULL AS integer[]) AS teams"
+        " app.paused AS flag, CAST(NULL AS integer) AS n, CAST(NULL AS text[]) AS teams"
         " FROM app"
         " UNION ALL SELECT 'install', CAST(inst.id AS text), inst.scope_kind,"
         " inst.scope_subject, inst.version, inst.state, inst.ends_at, inst.created_at,"
@@ -1258,7 +1265,7 @@ def _audience_sql() -> str:
         " (person.id IN (SELECT page.id FROM page)) IS TRUE, NULL, NULL"
         f" FROM person WHERE {owned}"
         " UNION ALL SELECT 'member', CAST(gm.user_id AS text), NULL, NULL, NULL, NULL, NULL,"
-        " NULL, NULL, NULL, NULL, NULL, NULL, min(inst.n), array_agg(inst.n)"
+        " NULL, NULL, NULL, NULL, NULL, NULL, min(inst.n), array_agg(CAST(inst.n AS text))"
         " FILTER (WHERE (gm.user_id IN (SELECT page.id FROM page)) IS TRUE)"
         f" FROM inst JOIN ({_group_members_sql()}) AS gm"
         " ON lower(gm.subject) = inst.scope_subject"
@@ -1294,7 +1301,7 @@ async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None =
     if after is not None and mine.email is None:
         raise AudienceCursorUnknown(after)
     by_n = {r.n: str(r.id) for r in rows if r.part == "install"}
-    teams = {str(r.id): tuple(by_n[n] for n in (r.teams or [r.n]))
+    teams = {str(r.id): tuple(by_n[int(n)] for n in (r.teams or [r.n]))
              for r in rows if r.part == "member"}
     members = {str(r.email): r for r in rows if r.part == "person"}
     return AudienceRows(

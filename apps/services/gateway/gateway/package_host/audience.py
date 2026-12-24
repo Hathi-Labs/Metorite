@@ -25,7 +25,8 @@ for the counts in ``not_checked``.
 
 **A pin is no share.** A colleague can hold a private install as a repair pin,
 which the owner never shared. It decides the version of that person. It is
-never in ``installs``, in ``people`` or in a sentence about a share. The
+never in ``installs``, and it makes nobody a row of ``people``. A person of a
+share who uses a pin has the ``through`` value :data:`COPY`. The
 ``private_copies`` count holds the people who use the app through it alone.
 
 **The words** are plain sentences. The ones about the teams and the company are
@@ -74,6 +75,8 @@ IN_FRONT = "another_install_in_front"
 NOT_PUBLISHED = "not_published"
 NOT_LIVE = "not_live"
 NO_STUDIO = "no_studio"
+#: The ``through`` of a person who uses a private copy of their own.
+COPY = "copy"
 
 #: The end of a sentence about an install that does not show now.
 _BECAUSE = {
@@ -84,6 +87,10 @@ _BECAUSE = {
 }
 
 
+#: Why an install or a share sits behind the org install.
+IN_FRONT_OF_ALL = "because everyone in the company who has AI Studio has the app"
+
+
 def _name(raw: str | None) -> str | None:
     """*raw* on one line and at most :data:`MAX_NAME_CHARS` long. None for an
     empty name and for a name that holds an address."""
@@ -92,6 +99,8 @@ def _name(raw: str | None) -> str | None:
 
 
 def _cap(sentence: str) -> str:
+    """*sentence* with a capital. Only for a start in our own words, because a
+    name such as "de Vries" keeps its form."""
     return sentence[:1].upper() + sentence[1:]
 
 
@@ -114,6 +123,13 @@ def _phrase(names: Sequence[str | None], one: str, many: str) -> str:
 
 def _people(names: Sequence[str | None]) -> str:
     return _phrase(names, "person", "people")
+
+
+def _people_first(names: Sequence[str | None]) -> str:
+    """:func:`_people` at the start of a sentence. The people with a name come
+    first, so the phrase starts in our own words only when no person has one."""
+    phrase = _people(names)
+    return phrase if any(n is not None for n in names) else _cap(phrase)
 
 
 def _teams(
@@ -251,6 +267,13 @@ class _Audience:
         picked = self.picked[email]
         return None if picked is None or email in self.no_studio else self.by_id[picked]
 
+    def through(self, used: AudienceInstall) -> str | None:
+        """How a person gets *used*: ``org``, ``group``, :data:`COPY` for a
+        private install of their own, or None for the share of the owner."""
+        if used.scope_kind != "private":
+            return used.scope_kind
+        return None if self.yours(used) else COPY
+
     def share_hidden(self, email: str) -> bool:
         """True when an open share of the person sits behind the org install."""
         used = self.uses(email)
@@ -290,7 +313,6 @@ def _install_out(who: _Audience, install: AudienceInstall) -> dict[str, Any]:
 
 def _person_out(who: _Audience, email: str) -> dict[str, Any]:
     install = who.uses(email)
-    wider = install is not None and install.scope_kind != "private"
     return {
         "user_id": who.reach[email][0].user_id,
         "email": email,
@@ -300,7 +322,7 @@ def _person_out(who: _Audience, email: str) -> dict[str, Any]:
         ),
         "can_use": install is not None,
         "version": None if install is None else install.version,
-        "through": None if install is None or not wider else install.scope_kind,
+        "through": None if install is None else who.through(install),
         "through_team": (
             _install_name(who, install)
             if install is not None and install.scope_kind == "group"
@@ -339,43 +361,45 @@ def _team_words(who: _Audience, teams: Sequence[AudienceInstall]) -> list[str]:
             if len(hidden) == 1
             else ("have their own installs", "they are")
         )
-        out.append(
-            _cap(f"{_teams(hidden)} {verb}, but {it} hidden, because everyone in the ")
-            + "company has the app."
-        )
+        out.append(_cap(f"{_teams(hidden)} {verb}, but {it} hidden, {IN_FRONT_OF_ALL}."))
     return out
 
 
 def _people_words(who: _Audience, emails: Sequence[str]) -> list[str]:
     """The sentences about the people of the shares, in the order of *emails*."""
 
-    def names(kind: str) -> list[str | None]:
+    def names(kind: str | None) -> list[str | None]:
         return [
             who.person_name(e)
             for e in emails
-            if (used := who.uses(e)) is not None and used.scope_kind == kind
+            if (used := who.uses(e)) is not None and who.through(used) == kind
         ]
 
     out = []
-    if own := names("private"):
-        out.append(_cap(f"{_people(own)} can use this app."))
+    if own := names(None):
+        out.append(f"{_people_first(own)} can use this app.")
     if team := names("group"):
         verb = "gets" if len(team) == 1 else "get"
         out.append(
-            _cap(f"{_people(team)} {verb} this app through a team, at the version of that team.")
+            f"{_people_first(team)} {verb} this app through a team, at the version of that team."
+        )
+    if copy := names(COPY):
+        verb = "uses" if len(copy) == 1 else "use"
+        out.append(
+            f"{_people_first(copy)} {verb} a private copy of this app, and not the one that "
+            "you shared."
         )
     if org := [who.person_name(e) for e in emails if who.share_hidden(e)]:
         verb = "has" if len(org) == 1 else "have"
         out.append(
-            _cap(f"{_people(org)} also {verb} a personal share, but it is hidden, ")
-            + "because everyone in the company has the app."
+            f"{_people_first(org)} also {verb} a personal share, but it is hidden, {IN_FRONT_OF_ALL}."
         )
     for reason, because in _BECAUSE.items():
         if off := [who.person_name(e) for e in emails if who.person_reason(e) == reason]:
             out.append(f"The share with {_people(off)} does not work now, {because}.")
     if shut := [who.person_name(e) for e in emails if who.person_reason(e) == NO_STUDIO]:
         verb = "has" if len(shut) == 1 else "have"
-        out.append(_cap(f"{_people(shut)} {verb} a share, but cannot open it without AI Studio."))
+        out.append(f"{_people_first(shut)} {verb} a share, but cannot open it without AI Studio.")
     return out
 
 

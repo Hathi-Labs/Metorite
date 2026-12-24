@@ -343,9 +343,10 @@ def _agrees(w: Any, got: dict[str, Any]) -> None:
             # No exception: the answer says what the open route does.
             assert person["can_use"] is (status == 200), person
             assert person["version"] == version, person
+            how = {"private": None if real and real.scope_subject == OWEN else "copy"}
             assert person["through"] == (
-                None if status != 200 or real.scope_kind == "private" else real.scope_kind
-            )
+                None if status != 200 else how.get(real.scope_kind, real.scope_kind)
+            ), person
             assert (person["hidden_reason"] == "no_studio") is (
                 status == 403 and real is not None
             ), person
@@ -489,7 +490,7 @@ def test_r8_the_org_install_is_in_front_and_an_ended_one_is_not(world) -> None:
         "Everyone in the company who has AI Studio can use this app.",
         "Everyone stays on version 1. The newest version is 2.",
         "The team Sales has its own install, but it is hidden, because everyone in the company "
-        "has the app.",
+        "who has AI Studio has the app.",
     ]
     assert [(i["name"], i["hidden_reason"]) for i in got["installs"]] == [
         ("Everyone in the company", None),
@@ -647,7 +648,8 @@ def test_r8_a_repair_pin_is_no_share_and_decides_the_version(world) -> None:
     )
     got = _read(world)
     copy = "1 person keeps a private copy of this app, which you did not share."
-    assert got["words"] == ["Ana Diaz can use this app.", copy]
+    mine = "Ana Diaz uses a private copy of this app, and not the one that you shared."
+    assert got["words"] == [mine, copy]
     assert [(p["name"], p["version"]) for p in got["people"]] == [("Ana Diaz", 1)]
     _agrees(world, got)
     for sql in (
@@ -657,7 +659,7 @@ def test_r8_a_repair_pin_is_no_share_and_decides_the_version(world) -> None:
     ):
         _admin(world, sql, e=CAT)
         got = _read(world)
-        assert got["words"] == ["Ana Diaz can use this app."]
+        assert got["words"] == [mine]
         assert (got["people_without_access"], got["private_copies"]) == (0, 0)
         assert CAT not in json.dumps(got) and "Cat Moss" not in json.dumps(got)
         _admin(world, "UPDATE app_user SET status = 'active' WHERE email = :e", e=CAT)
@@ -862,7 +864,48 @@ def test_r8_the_plan_holds_with_no_statistics(world) -> None:
     scans = [
         line for line in plan.splitlines() if "on org_group_member" in line or "app_user au" in line
     ]
+    assert "Nested Loop" not in plan and "JIT:" not in plan, plan
     assert len(scans) >= 2 and all("loops=1)" in line for line in scans), plan
+
+
+def test_r8_the_pooled_connection_keeps_its_settings(world, monkeypatch) -> None:
+    """asyncpg looks a new type up once for each connection, and it then writes
+    ``jit`` for the SESSION. So the read must start no lookup. One pooled
+    connection with a new type cache serves each call of this case."""
+    asyncpg = pytest.importorskip("asyncpg")
+    lookups: list[Any] = []
+    real = asyncpg.Connection._introspect_types
+
+    async def spy(self: Any, typeoids: Any, timeout: Any) -> Any:
+        lookups.append(typeoids)
+        return await real(self, typeoids, timeout)
+
+    async def state() -> list[tuple[Any, ...]]:
+        async with tenant_session(world.a) as db:
+            rows = await db.execute(
+                text(
+                    "SELECT pg_backend_pid(), name, setting, source FROM pg_settings "
+                    "WHERE name IN ('jit', 'enable_nestloop') ORDER BY name"
+                )
+            )
+            return [tuple(r) for r in rows.all()]
+
+    async def go() -> None:
+        await _share(world, ANA, BEN)
+        await _install(world, SALES)
+
+    async def calls() -> None:
+        before = await state()
+        assert [r[2] for r in before] == ["on", "on"]  # else the case proves nothing
+        monkeypatch.setattr(asyncpg.Connection, "_introspect_types", spy)
+        for after, status in ((None, 200), (str(uuid.uuid4()), 422), (None, 200)):
+            got = await _call("package_audience", world.a, OWEN, world.pid, after=after)
+            assert got[0] == status, got
+            assert await state() == before
+        assert lookups == []
+
+    _run(world, go)
+    _run(world, calls)
 
 
 def test_r8_many_people_in_many_teams_give_few_rows(world) -> None:
