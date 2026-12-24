@@ -20,7 +20,6 @@ from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.core import (
     _instantiate_provider,
     _log,
-    _persist_rotated_creds,
     _tenant_session,
     router,
 )
@@ -560,7 +559,17 @@ async def _ensure_subscription(account_id: str) -> None:
     A renewal also writes the ``notificationUrl``, so a subscription from
     before EM-T1a gets the signed ``org`` (spec risk R-3). When Graph refuses
     the renewal, the code deletes the subscription and creates a new one.
+
+    EM-T4a-3 item 7 (``email_app_master_plan.md`` §10.4.6): no session is open
+    across the sign-in or a Graph call. One block reads, and a second block
+    writes (:func:`_store_subscription`). That write lands only while the row
+    still holds the subscription that the first block read. When it does not
+    land, another run won or the mailbox is gone, so this deletes the
+    subscription that it created. It never deletes one that it only renewed.
     """
+    # At call time: ``automation`` imports this layer too.
+    from gateway.routes.email.automation.label_settle import Mailbox, once_more
+
     org = current_tenant()
     if not org:
         _log.warning("email.subscription_unbound", account_id=account_id)
@@ -586,40 +595,68 @@ async def _ensure_subscription(account_id: str) -> None:
                     and row.webhook_expires_at > now + timedelta(hours=12)):
                 return  # still valid, not expiring soon
 
-            from acb_llm.key_store import get_key_store
-            store = get_key_store()
-            creds = json.loads(store.decrypt(row.credentials_encrypted))
-            provider = _instantiate_provider("microsoft", creds)
-            if not await provider.authenticate():
-                return
-            client_state = row.webhook_client_state or secrets.token_urlsafe(24)
+        from acb_llm.key_store import get_key_store
+        store = get_key_store()
+        creds = json.loads(store.decrypt(row.credentials_encrypted))
+        provider = _instantiate_provider("microsoft", creds)
+        mailbox = Mailbox(account_id, provider, store)
+        if not await mailbox.sign_in():
+            return
+        was = row.webhook_subscription_id
+        client_state = row.webhook_client_state or secrets.token_urlsafe(24)
+        try:
             data, sub_id = await _renew_or_replace(
-                provider, row.webhook_subscription_id, notify_url, client_state,
+                provider, was, notify_url, client_state,
                 all_mail=_all_mail_webhook_on(org),
             )
-            # Graph returns expirationDateTime as an ISO string; asyncpg needs a
-            # real datetime for the TIMESTAMPTZ column.
-            exp_raw = data.get("expirationDateTime")
-            exp_dt = None
-            if exp_raw:
-                try:
-                    exp_dt = datetime.fromisoformat(
-                        str(exp_raw).replace("Z", "+00:00")
-                    )
-                except Exception:
-                    exp_dt = None
-            await _persist_rotated_creds(db, store, account_id, provider)
-            await db.execute(text(
-                """UPDATE email_accounts
-                   SET webhook_subscription_id = :sid, webhook_client_state = :cs,
-                       webhook_expires_at = :exp, updated_at = now()
-                   WHERE id = :id"""
-            ), {"id": account_id, "sid": sub_id, "cs": client_state, "exp": exp_dt})
-        _log.info("email.subscription_ready", account_id=account_id,
-                  sub=str(sub_id)[:12], expires=exp_raw)
+        finally:
+            await mailbox.keep()
+        # Graph returns expirationDateTime as an ISO string; asyncpg needs a
+        # real datetime for the TIMESTAMPTZ column.
+        exp_raw = data.get("expirationDateTime")
+        exp_dt = None
+        if exp_raw:
+            try:
+                exp_dt = datetime.fromisoformat(
+                    str(exp_raw).replace("Z", "+00:00")
+                )
+            except Exception:
+                exp_dt = None
+        if await once_more(lambda: _store_subscription(
+                org, account_id, was=was, sub_id=sub_id,
+                client_state=client_state, expires=exp_dt)):
+            _log.info("email.subscription_ready", account_id=account_id,
+                      sub=str(sub_id)[:12], expires=exp_raw)
+            return
+        created = bool(sub_id) and sub_id != was
+        _log.info("email.subscription_superseded", account_id=account_id,
+                  sub=str(sub_id)[:12], created=created)
+        if created:
+            try:
+                await provider.delete_subscription(sub_id)
+            finally:
+                await mailbox.keep()
     except Exception as exc:
         _log.warning("email.subscription_failed", account_id=account_id,
                      error=str(exc)[:200])
+
+
+async def _store_subscription(
+    org: str, account_id: str, *, was: str | None, sub_id: str | None,
+    client_state: str, expires: datetime | None,
+) -> bool:
+    """Write the subscription, only while the row still holds *was*, the id that
+    the run read before its Graph calls. False when no row changed."""
+    async with _tenant_session(org) as db:
+        return (await db.execute(text(
+            """UPDATE email_accounts
+               SET webhook_subscription_id = :sid, webhook_client_state = :cs,
+                   webhook_expires_at = :exp, updated_at = now()
+               WHERE id = :id
+                 AND webhook_subscription_id IS NOT DISTINCT FROM CAST(:was AS text)
+               RETURNING id"""
+        ), {"id": account_id, "sid": sub_id, "cs": client_state,
+            "exp": expires, "was": was})).fetchone() is not None
 
 
 async def _renew_or_replace(
