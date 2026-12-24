@@ -56,7 +56,7 @@ _SINCE = """
            AND o.from_bot
            AND (CAST(:at AS timestamptz) IS NULL OR o.sent_at < :at)), '-infinity'::timestamptz)
 """
-_NEWEST = " ORDER BY m.sent_at DESC, m.id DESC LIMIT :n"
+_NEWEST = " ORDER BY m.sent_at DESC NULLS FIRST, m.id DESC LIMIT :n"
 
 _KEEP_SQL = """
 SELECT keep_days FROM team_channels
