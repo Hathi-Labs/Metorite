@@ -2161,7 +2161,7 @@ PJM-2 and PJM-3 depend on PJM-1. PJM-4 depends on PJM-2. PJM-5 depends on PJM-1 
 - PJM-5: `tests/unit/test_project_members_switch_r8.py` (new).
 - PJM-6: `tests/unit/test_project_roles_end_r8.py` (new).
 - PJM-7: `tests/unit/test_project_removed_person_r8.py` (new).
-- PJM-8: `tests/unit/test_project_assign_adds_r8.py` (A13) and `src/lib/joinedNotice.test.ts` (new).
+- PJM-8: `tests/unit/test_project_assign_adds_r8.py` (A13), `src/lib/joinedNotice.test.ts` and `src/app/people/lib/helperReceipt.test.ts` (new).
 
 Each fence is advisory until its slice builds (R7).
 
