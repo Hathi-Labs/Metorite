@@ -161,7 +161,7 @@ export async function main(argv) {
     case 'tell': {
       if (rest.length < 2) throw new Error('Give the job id and the text. Run: foreman tell <id> "text"');
       const j = tellJob(rest[0], rest.slice(1).join(' '));
-      out(j, `Sent turn ${j.turn} to job ${j.id}. Run: foreman wait ${j.id}`);
+      out(j, `Sent turn ${j.turn} to job ${j.id}. Run: foreman wait ${j.id}${j.note ? `\n${j.note}` : ''}`);
       return 0;
     }
     case 'stop': {
