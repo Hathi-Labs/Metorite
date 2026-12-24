@@ -2328,5 +2328,151 @@
       "short": "My reply.\n\nOn 3 March\n\nI wrote this:\n\nOld words.\n\n-- Ravi, Home",
       "none": "My reply.\n\nOn 3 March\n\nI wrote this:\n\nOld words.\n\n-- Ravi, Home"
     }
+  },
+  {
+    "id": "q1: an old pasted signature ends the text",
+    "text": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\n\nSales & Service\nhttps://example.com/ravi",
+      "Best regards,\nRavi Kumar"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Hi Lee.\n\n-- Ravi, Home",
+      "full": "Hi Lee.\n\n-- Ravi, Home",
+      "short": "Hi Lee.\n\n-- Ravi, Home",
+      "none": "Hi Lee.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q2: an old pasted signature above a > quote",
+    "text": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nOn Mon, Lee wrote:\n> Hi.",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\n\nSales & Service\nhttps://example.com/ravi",
+      "Best regards,\nRavi Kumar"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Hi Lee.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "full": "Hi Lee.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "short": "Hi Lee.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "none": "Hi Lee.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi."
+    }
+  },
+  {
+    "id": "q3: an old pasted signature under a sentence with no blank line",
+    "text": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\n\nSales & Service\nhttps://example.com/ravi",
+      "Best regards,\nRavi Kumar"
+    ],
+    "opens": {
+      "pasted kept": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q4: words under an old pasted signature",
+    "text": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\n\nSales & Service\nhttps://example.com/ravi",
+      "Best regards,\nRavi Kumar"
+    ],
+    "opens": {
+      "pasted kept": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q5: an old pasted signature in a bare quote",
+    "text": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\n\nSales & Service\nhttps://example.com/ravi",
+      "Best regards,\nRavi Kumar"
+    ],
+    "opens": {
+      "pasted kept": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q6: an old pasted signature with other white space",
+    "text": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\n\nSales & Service\nhttps://example.com/ravi",
+      "Best regards,\nRavi Kumar"
+    ],
+    "opens": {
+      "pasted kept": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q7: a known limit, two lines that a member also types",
+    "text": "Hi Lee.\n\nBest regards,\nRavi Kumar",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\n\nSales & Service\nhttps://example.com/ravi",
+      "Best regards,\nRavi Kumar"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Hi Lee.\n\n-- Ravi, Home",
+      "full": "Hi Lee.\n\n-- Ravi, Home",
+      "short": "Hi Lee.\n\n-- Ravi, Home",
+      "none": "Hi Lee.\n\n-- Ravi, Home"
+    }
   }
 ]

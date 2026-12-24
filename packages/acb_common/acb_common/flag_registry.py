@@ -2071,6 +2071,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_email_search_meaning_r8.py.
     email_search_meaning_orgs: str = ""
 
+    # ── A draft from before an edit of a pasted signature (WS-17 SG-3e) ──────
+    #
+    # `email_signature_earlier_custom_orgs` lists the organization ids whose
+    # mailboxes keep the last pasted signatures, or `*` for each one. A draft
+    # with an old one then goes out with one signature. Empty means off, the
+    # default: nothing stores or reads a pasted entry, and the draft gets a
+    # second signature, as before. It counts only where
+    # `email_signature_templates_orgs` also names the org. The one reader is
+    # `gateway.routes.email.signature.earlier_custom_on`, and it fails closed.
+    # The name ends in `_orgs`, so a SIGHUP applies a change with no restart.
+    # A value on a box is an `enforcement-flip`.
+    # Fence: tests/unit/test_email_signature_resolver.py section 14.
+    email_signature_earlier_custom_orgs: str = ""
+
     # ── Email signature layouts (WS-17 SG-2, email_app_master_plan.md §23.5) ─
     #
     # `email_signature_templates_orgs` lists the organization ids whose

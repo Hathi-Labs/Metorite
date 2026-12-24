@@ -757,9 +757,234 @@ class TestTheEarlierSignatures:
             _entry(title="First"), *([_entry()] if has_row else [])]
 
 
-def _waits(admin_engine) -> bool:
+def _html(text_: str, pad: int = 0) -> str:
+    """A pasted signature of two lines or more. ``pad`` is the size of a link."""
+    return "<br>".join(["<b>Jane Doe</b>", *text_.split("\n")]) + (
+        f'<br><a href="https://x.test/{"a" * pad}">Site</a>' if pad else "")
+
+
+@_DB_GATE
+class TestTheEarlierPastedSignatures:
+    """SG-3e: ``PUT /email/assistant/settings`` on the real table."""
+
+    @pytest.fixture(autouse=True)
+    def _on(self, monkeypatch):
+        _flag(monkeypatch, "*")
+        monkeypatch.setattr(get_settings(), "email_signature_earlier_custom_orgs", "*",
+                            raising=False)
+
+    async def _paste(self, promoted, acc, owner, signature, **over):  # noqa: F811
+        return await _as(promoted, promoted.org_b, lambda: assistant_mod.put_assistant_settings(
+            AssistantSettingsModel(account_id=acc, signature=signature, **over),
+            user=_member(owner, promoted.org_b)))
+
+    async def _answers(self, promoted, acc, owner):  # noqa: F811
+        async def both():
+            me = _member(owner, promoted.org_b)
+            return (await assistant_mod.get_assistant_settings(account_id=acc, user=me),
+                    await writer.get_signature_settings(account_id=acc, user=me))
+        return await _as(promoted, promoted.org_b, both)
+
+    async def test_an_edit_keeps_the_last_three_newest_first(
+        self, promoted, app_engine,  # noqa: F811
+    ):
+        _assert_non_priv(app_engine)
+        owner, acc = _box(promoted)
+        a, b, c, d = (_html(x) for x in "ABCD")
+        for signature in (a, b, c, d):
+            await self._paste(promoted, acc, owner, signature)
+        assert _earlier(promoted.admin_engine, acc) == [{"html": x} for x in (c, b, a)]
+        # A return to an old one takes it out, and the third push drops none.
+        out = await self._paste(promoted, acc, owner, b)
+        assert _earlier(promoted.admin_engine, acc) == [{"html": x} for x in (d, c, a)]
+        assert set(out["signature_texts_earlier"]) == {
+            sig.signature_text(x) for x in (d, c, a)}
+        # An empty signature keeps the last one too.
+        await self._paste(promoted, acc, owner, None)
+        assert _earlier(promoted.admin_engine, acc) == [{"html": x} for x in (b, d, c)]
+
+    async def test_the_new_row_changes_no_answer(self, promoted, app_engine):  # noqa: F811
+        owner, acc = _box(promoted)
+        await self._paste(promoted, acc, owner, _html("Old"))
+        await self._paste(promoted, acc, owner, _html("Now"))
+        row = _row(promoted.admin_engine, acc)
+        assert row[:5] == (promoted.org_b, "custom", None, {}, "full")
+        with_row = await self._answers(promoted, acc, owner)
+        kinds = [await _resolve(promoted, promoted.org_b, acc, k) for k in sig.SIGNATURE_KINDS]
+        with promoted.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM email_signature_settings WHERE account_id ="
+                           " CAST(:a AS uuid)"), {"a": acc})
+        no_row = await self._answers(promoted, acc, owner)
+        assert kinds == [_html("Now")] * 3 == [
+            await _resolve(promoted, promoted.org_b, acc, k) for k in sig.SIGNATURE_KINDS]
+        assert with_row[1] == no_row[1]
+        assert with_row[0].pop("signature_texts_earlier") == ["Jane Doe\nOld"]
+        assert no_row[0].pop("signature_texts_earlier") == []
+        assert with_row[0] == no_row[0]
+
+    @pytest.mark.parametrize(("old", "new"), [
+        (_html("A"), _html("A")),
+        # Another look with the same text: the draft gets the new look.
+        (_html("A"), _html("A").replace("<b>", "<i>").replace("</b>", "</i>")),
+        ("Jane Doe", _html("A")), ("<b>Jane | Lead</b>", _html("A")),
+        ('<img src="https://x.test/a.png">', _html("A")), (None, _html("A")), ("", ""),
+    ], ids=["same", "look", "name", "one-line", "image", "null", "empty"])
+    async def test_a_save_with_nothing_to_keep_makes_no_row(
+        self, promoted, app_engine, old, new,  # noqa: F811
+    ):
+        owner, acc = _box(promoted)
+        _seed_stored(promoted.admin_engine, org=promoted.org_b, account_id=acc, signature=old)
+        await self._paste(promoted, acc, owner, new, about="changed")
+        assert _row(promoted.admin_engine, acc) is None
+
+    @pytest.mark.parametrize("off", ["email_signature_earlier_custom_orgs",
+                                     "email_signature_templates_orgs"])
+    async def test_with_a_flag_off_nothing_is_stored_and_no_new_sql_runs(
+        self, promoted, app_engine, monkeypatch, off,  # noqa: F811
+    ):
+        owner, acc = _box(promoted)
+        await self._paste(promoted, acc, owner, _html("A"))
+        monkeypatch.setattr(get_settings(), off, "", raising=False)
+        for name in ("LOCK_STORED_SQL", "SAVE_EARLIER_SQL", "_ENTRY_BYTES_SQL"):
+            monkeypatch.setattr(sig, name, "SELECT 1/0")
+        out = await self._paste(promoted, acc, owner, _html("B"))
+        assert (out["signature"], out["signature_texts_earlier"]) == (_html("B"), [])
+        assert _row(promoted.admin_engine, acc) is None
+
+    async def test_a_move_to_a_layout_and_back_keeps_both_kinds(
+        self, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        owner, acc = _box(promoted)
+        me = _member(owner, promoted.org_b)
+
+        async def layout(**over):
+            await _as(promoted, promoted.org_b, lambda: writer.put_signature_settings(
+                _body(acc, **over), user=me))
+
+        await self._paste(promoted, acc, owner, _html("A"))
+        await layout()
+        assert _earlier(promoted.admin_engine, acc) == [{"html": _html("A")}]
+        # In a layout mailbox an edit of the pasted signature keeps it too.
+        await self._paste(promoted, acc, owner, _html("B"))
+        assert _earlier(promoted.admin_engine, acc) == [{"html": _html("A")}]
+        await layout(fields={**_FIELDS, "title": "Director"})
+        assert _earlier(promoted.admin_engine, acc) == [_entry(), {"html": _html("A")}]
+        await layout(mode="custom")
+        assert _earlier(promoted.admin_engine, acc) == [
+            _entry(title="Director"), _entry(), {"html": _html("A")}]
+        # A change of the reply mode alone is no move.
+        await layout(mode="custom", reply_mode="none")
+        assert len(_earlier(promoted.admin_engine, acc)) == 3
+        # Off, a layout save drops the pasted entries, as the code of SG-3d.
+        monkeypatch.setattr(get_settings(), "email_signature_earlier_custom_orgs", "")
+        await layout()
+        assert _earlier(promoted.admin_engine, acc) == [_entry(title="Director")]
+
+    @pytest.mark.parametrize(("sizes", "want"), [
+        ((40_000,), [0]), ((40_000, 5_000), [1, 0]), ((5_000, 5_000, 40_000), [2, 1, 0]),
+        # The oldest goes out first, and one that never fits goes out alone.
+        ((40_000, 40_000), [1]), ((20_000, 20_000, 20_000), [2, 1]),
+        ((5_000, 60_000), [0]), ((60_000,), None),
+    ])
+    async def test_a_large_signature_never_stops_a_save(
+        self, promoted, app_engine, sizes, want,  # noqa: F811
+    ):
+        owner, acc = _box(promoted)
+        made = [_html(f"No {n}", size) for n, size in enumerate(sizes)]
+        for signature in [*made, _html("Now")]:
+            assert (await self._paste(promoted, acc, owner, signature))["signature"] == signature
+        got = _earlier(promoted.admin_engine, acc)
+        assert got == (want and [{"html": made[n]} for n in want])
+
+    @pytest.mark.parametrize("over", [0, 1])
+    async def test_the_size_is_the_one_that_the_check_counts(
+        self, promoted, app_engine, over,  # noqa: F811
+    ):
+        """Quotes, Devanagari and an emoji take another number of bytes in Python."""
+        owner, acc = _box(promoted)
+        start = 'Jane "J" Doe\n\u091c\u0947\u0928 \U0001f600 '
+        used = len(json.dumps([{"html": start}], ensure_ascii=False).encode())
+        old = start + "x" * (sig.EARLIER_BYTES - used + over)
+        await self._paste(promoted, acc, owner, old)
+        await self._paste(promoted, acc, owner, "Now")
+        assert _earlier(promoted.admin_engine, acc) == (None if over else [{"html": old}])
+
+    @pytest.mark.parametrize("name", ["LOCK_SETTINGS_SQL", "SAVE_EARLIER_SQL", "_ENTRY_BYTES_SQL"])
+    async def test_a_fault_of_the_list_never_stops_the_save(
+        self, promoted, app_engine, monkeypatch, name,  # noqa: F811
+    ):
+        owner, acc = _box(promoted)
+        await self._paste(promoted, acc, owner, _html("A"))
+        monkeypatch.setattr(sig, name, "SELECT 1/0")
+        out = await self._paste(promoted, acc, owner, _html("B"), about="saved")
+        assert (out["signature"], out["about"]) == (_html("B"), "saved")
+        stored = await self._answers(promoted, acc, owner)
+        assert (stored[0]["signature"], stored[0]["about"]) == (_html("B"), "saved")
+        assert _row(promoted.admin_engine, acc) is None
+
+    async def test_two_saves_at_one_time_lose_no_signature(
+        self, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        """The second save waits at the stored row. Then it reads the first one."""
+        owner, acc = _box(promoted)
+        await self._paste(promoted, acc, owner, _html("A"))
+        held, go = asyncio.Event(), asyncio.Event()
+        real, calls = sig._distinct, []
+
+        def seen(entries, now):
+            calls.append(entries[0])
+            return real(entries, now)
+
+        monkeypatch.setattr(sig, "_distinct", seen)
+
+        async def first() -> None:
+            async with _tenant_session() as db:
+                await sig.keep_pasted(db, acc, _html("B"))
+                await db.execute(text("UPDATE email_assistant_settings SET signature = :s"
+                                      " WHERE account_id = CAST(:a AS uuid)"),
+                                 {"s": _html("B"), "a": acc})
+                held.set()
+                await go.wait()
+
+        async def both() -> None:
+            one = asyncio.create_task(first())
+            await held.wait()
+            two = asyncio.create_task(assistant_mod.put_assistant_settings(
+                AssistantSettingsModel(account_id=acc, signature=_html("C")),
+                user=_member(owner, promoted.org_b)))
+            while not _waits(promoted.admin_engine, "SELECT signature FROM%FOR UPDATE"):
+                await asyncio.sleep(0.02)
+            assert len(calls) == 1
+            go.set()
+            await asyncio.gather(one, two)
+
+        await asyncio.wait_for(_as(promoted, promoted.org_b, both), 60)
+        assert _earlier(promoted.admin_engine, acc) == [{"html": _html("B")}, {"html": _html("A")}]
+
+    async def test_another_org_and_a_send_member_write_no_list(
+        self, promoted, app_engine,  # noqa: F811
+    ):
+        owner, acc = _box(promoted)
+        await self._paste(promoted, acc, owner, _html("A"))
+        stranger = f"x-{uuid.uuid4().hex[:8]}@sg3e.test"
+        for org, who in ((promoted.org_a, owner), (promoted.org_b, stranger)):
+            with pytest.raises(HTTPException):
+                await _as(promoted, org, lambda org=org, who=who: (
+                    assistant_mod.put_assistant_settings(
+                        AssistantSettingsModel(account_id=acc, signature=_html("B")),
+                        user=_member(who, org))))
+
+        async def direct() -> None:
+            async with _tenant_session() as db:
+                await sig.keep_pasted(db, acc, _html("B"))
+
+        await _as(promoted, promoted.org_a, direct)
+        assert _row(promoted.admin_engine, acc) is None
+
+
+def _waits(admin_engine, query: str = "INSERT INTO email_signature_settings%") -> bool:
     with admin_engine.connect() as c:
         return bool(c.execute(text(
             "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
             "AND datname = current_database() "
-            "AND query LIKE 'INSERT INTO email_signature_settings%'")).scalar())
+            "AND query LIKE :q"), {"q": query}).scalar())
