@@ -378,6 +378,7 @@ from acb_common import jsonb_casts, studio_query
 from acb_common.paging import PAGE_MAX, page_line
 from acb_common.studio_access import (
     MARK,
+    MAX_ROLES,
     SURFACE_CHAT,
     SURFACE_EXPORT,
     AccessChanged,
@@ -8757,6 +8758,8 @@ class Fitted:
     objects: list[Any]
     #: Each field that came back with no index, for want of room.
     cold: list[tuple[str, str]]
+    #: The ledgers that keep their entry of now, because the old one does not fit.
+    ledgers: list[str]
 
 
 def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[StudioObject],
@@ -8770,7 +8773,7 @@ def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[
     and lowers no level. So:
 
     - A table of *stay* is a ledger. When its old entry does not hold each field of
-      now, it keeps its entry of *now*.
+      now, or has other computed fields, it keeps its entry of *now*.
     - A declared level is never lower than the stored one.
     - An open table with a restricted field keeps the ``access`` of *before*, less what
       names a field that is not there."""
@@ -8781,6 +8784,8 @@ def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[
     entries: list[Any] = []
     synced: list[Any] = []
     cold: list[tuple[str, str]] = []
+    kept: list[str] = []
+    closed: list[dict[str, Any]] = []
     for old in manifest.get("objects") or []:
         row = held.get(old["name"])
         if row is None:
@@ -8789,24 +8794,45 @@ def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[
             continue
         stored = {f.key: f for f in row.fields}
         keys = {f["key"] for f in old.get("fields") or []}
-        fits = keys >= set(stored) and bool(old.get("append_only")) == row.append_only
-        entry = dict(old if fits or row.id not in stay else ledgers.get(row.name, old))
+        entry = dict(old)
+        if row.id in stay and not (
+                keys >= set(stored) and bool(old.get("append_only")) == row.append_only
+                and _computed_forms(parse_rules(old.get("rules") or []))
+                == _computed_forms(row.constraints)):
+            entry = dict(ledgers.get(row.name, old))
+            kept.append(row.name)
         fields = [_fit_field(raw, stored.get(raw["key"])) for raw in entry.get("fields") or []]
         entry["fields"] = fields
         if (entry.get("access") is None and grants.get(row.name) is not None
                 and any(f.level == RESTRICTED for f in row.fields)):
             entry["access"] = _fit_grants(grants[row.name] or (), {f["key"] for f in fields})
+            closed.append(entry)
         entries.append(entry)
-        synced.append({**entry, "fields": [
-            _fit_hot(f, stored.get(f["key"]), (row.name, f["key"]) in needs) for f in fields]})
+        synced.append(entry)
         cold += [(row.name, f["key"]) for f in fields
                  if f.get("hot") and f["key"] in stored and not stored[f["key"]].hot
                  and (row.name, f["key"]) not in needs]
-    roles = list(manifest.get("roles") or [])
-    for entry in entries:
-        roles += [g["role"] for g in entry.get("access") or [] if g["role"] not in roles]
+    roles = _roles_of(manifest, entries)
+    if len(roles) > MAX_ROLES:
+        for entry in closed:
+            entry["access"] = [{"role": _CLOSED_ROLE, "read": "all"}]
+        roles = _roles_of(manifest, entries)
+    synced = [e if (row := held.get(e["name"])) is None else {**e, "fields": [
+        _fit_hot(f, next((x for x in row.fields if x.key == f["key"]), None),
+                 (row.name, f["key"]) in needs) for f in e["fields"]]} for e in synced]
     return Fitted({**manifest, "objects": entries, **({"roles": roles} if roles else {})},
-                  synced, cold)
+                  synced, cold, kept)
+
+
+def _roles_of(manifest: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The roles of the *manifest*, and each other role that a grant of *entries* names."""
+    return list(dict.fromkeys([*(manifest.get("roles") or []), *(
+        g["role"] for e in entries for g in e.get("access") or [])]))
+
+
+def _computed_forms(rules: Sequence[Rule]) -> set[str]:
+    """The rules that fill a field. None of them can come to a table with records."""
+    return {_rule_form(r) for r in rules if r.kind in (FORMULA, ROLLUP, LOOKUP)}
 
 
 def _fit_field(raw: Mapping[str, Any], at: FieldSpec | None) -> dict[str, Any]:

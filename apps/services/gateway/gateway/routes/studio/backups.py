@@ -335,6 +335,8 @@ IN_USE = "A job uses this backup now. Try again in a minute."
 #: The refusals that say that the rules of today do not take the old version. A
 #: later rule can take it again, so the backup then loses its expiry.
 _OLD_VERSION_REFUSED = frozenset({"objects_out_of_sync", "sandbox_tool_publish_refused"})
+#: A ledger only grows, so that refusal does not go away either.
+_KEEP_BACKUP = _OLD_VERSION_REFUSED | {"append_only"}
 
 _RESTORES: set[asyncio.Task[None]] = set()
 
@@ -418,7 +420,7 @@ async def _restore_job(user: UserContext, backup: data_backups.Backup, job_id: s
     async with _tenant_session() as db:
         await data_restore.fail(
             db, backup, job_id, {"status": failed.status_code, "detail": detail},
-            keep=failed.status_code == 422 or code in _OLD_VERSION_REFUSED)
+            keep=failed.status_code == 422 or code in _KEEP_BACKUP)
 
 
 async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
@@ -447,15 +449,21 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
             fitted = objects_store.fit_to_rows(
                 old.manifest, (live.manifest or {}).get("objects") or [] if live is not None else [],
                 await objects_store.list_objects(db, pid), before, done.stay)
-            version = (await store.rollback(db, user.email, pid, was, catalog=known,
-                                            author=_draft_author(user), fitted=fitted.manifest,
-                                            studio_held=held) if made else old)
-            if version is None:
-                raise data_publish.Refused("no_version", data_restore.NO_VERSION)
-            await _no_install_behind(db, pid, version.version)
-            await data_restore.put_files_back(db, backup, done, version.version)
-            await objects_store.sync_objects(
-                db, user.email, package_id=pid, objects=fitted.objects)
+            try:
+                version = (await store.rollback(db, user.email, pid, was, catalog=known,
+                                                author=_draft_author(user), fitted=fitted.manifest,
+                                                studio_held=held) if made else old)
+                if version is None:
+                    raise data_publish.Refused("no_version", data_restore.NO_VERSION)
+                await _no_install_behind(db, pid, version.version)
+                await data_restore.put_files_back(db, backup, done, version.version)
+                await objects_store.sync_objects(
+                    db, user.email, package_id=pid, objects=fitted.objects)
+            except (store.PackageStoreError, objects_store.ObjectsOutOfSync):
+                if not fitted.ledgers:
+                    raise
+                raise data_publish.Refused("append_only", data_restore.LEDGER.format(
+                    names=", ".join(f"`{n}`" for n in fitted.ledgers))) from None
             if made:
                 await _keep_install(db, user, pid, version, ORIGIN_IDE)
             keys = {str(o["name"]): {str(f["key"]) for f in o.get("fields") or []}

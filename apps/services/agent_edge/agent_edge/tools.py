@@ -11268,8 +11268,8 @@ _RESTORE_CODES: Mapping[str, str] = {
     "installs_behind": "The organization or a group installed this app, and that install keeps"
                        " another version. Ask the member to remove these installs in Studio"
                        " first." + _STILL,
-    "append_only": "The app has an append-only table that the backup does not have, and its"
-                   " records may not go." + _STILL,
+    "append_only": "An append-only table came or changed after this backup, and it does not fit the"
+                   " old version. Its records may not go." + _STILL,
     "org_full": "The organization has no room for the tables, the records or the indexes of the"
                 " backup."
                 + _STILL,
