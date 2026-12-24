@@ -20,8 +20,8 @@ the REAL ``TenantRedis``, so CI needs no Redis. It proves W1 to W7, the cap,
 the done refusal and the 503 of a Redis outage.
 
 **A real Redis 7 (optional).** :class:`TestOnARealRedis` runs the nonce and
-the cap on a real server when ``AGENT_WRITES_REDIS_URL`` names one. CI has no
-Redis service, so it skips there. A skip is not a pass.
+the cap on a real server when ``AGENT_WRITES_REDIS_URL`` names one, as
+CI does (task 1856). A skip is not a pass.
 
 Run::
 

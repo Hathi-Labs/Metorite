@@ -7,7 +7,9 @@ FLUSHDB, so a shared store would lose the keys of another worker.
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -66,6 +68,16 @@ def test_a_store_that_another_run_could_clear_is_refused(env: dict[str, str]) ->
     with pytest.raises(RuntimeError):
         conf.point_the_redis_suites_at_their_own_store(env)
     assert env == before
+
+
+def test_conftest_points_the_suites_when_pytest_loads_it() -> None:
+    env = {k: v for k, v in os.environ.items()
+           if k not in {*affected_tests.R8_VARS, *conf.R8_REDIS_VARS, conf.XDIST_DONE}}
+    env |= {"R8_REDIS_URL": _BASE, "PYTEST_XDIST_WORKER": "gw3"}
+    code = f"import os, tests.conftest; print(os.environ[{conf.R8_REDIS_VARS[0]!r}])"
+    out = subprocess.run([sys.executable, "-c", code], cwd=_ROOT, env=env, timeout=120,
+                         capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    assert out.split()[-1] == "redis://127.0.0.1:6380/5"
 
 
 def test_every_redis_variable_of_the_suites_is_in_each_list() -> None:
