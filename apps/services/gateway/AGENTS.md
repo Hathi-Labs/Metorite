@@ -1210,7 +1210,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
         - ⚠️ `store._audience_sql` is ONE statement, so a publish never mixes `live_version` with the installs. Never add a second read. `_AUDIENCE_PLAN_SQL` runs first and reads no row. Each table names the bound org.
         - ⚠️ `resolve.INSTALL_LIVE_FROM_SQL` decides which install shows, and `resolve.widest_per_app` decides which one wins. Write no second rule. The R8 parity case compares the answer with `resolve.visible_installs` and with the open route of each member, guests included.
         - ⚠️ A private install of a colleague is a repair pin, and no share. Read `AudiencePerson.shared` before you name a person. `private_copies` counts the pins in use.
-        - ⚠️ The answer does not read `feature:studio` of the people, so `not_checked` names it. `can_use` means that an install reaches the person.
+        - ⚠️ `acb_auth.access.members_with_feature` reads `feature:studio` for the people of the page, in the same session. `can_use` is false with `no_studio` without it. `not_checked` names the counts with no such read. A sentence names the people of the page only.
         - ⚠️ `?after=` takes the `user_id` of `next_after`, never an address, because a server logs the query. A bad value is 422.
         - ⚠️ A `removed` person never leaves the store. A person whose account is not active shows only in `people_without_access`. A team with no group row reads `team_gone`.
         - ⚠️ A sentence in `words` holds no slug, id, enum or address. The names come from other people, so a tool that gives them to a model marks them as untrusted text.

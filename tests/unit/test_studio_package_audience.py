@@ -86,8 +86,6 @@ def _person(
 
 
 ME = _person("Owen Owner", shared=False, email=OWEN)
-#: The sentence about the right that the answer does not read.
-STUDIO = "People without AI Studio cannot open this app, and this list does not check who has it."
 
 
 def _out(
@@ -95,11 +93,13 @@ def _out(
     people: tuple[AudiencePerson, ...] = (),
     live: int | None = 3,
     paused: bool = False,
+    no_studio: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """The answer for one page. The SQL marks the page, so the helper does too."""
     page = set(sorted(p.email for p in people if p.shared)[: store.AUDIENCE_PAGE])
     marked = [dataclasses.replace(p, on_page=p.email in page) for p in people]
-    return audience.audience_out(AudienceRows(live, paused, installs, (ME, *marked)), OWEN)
+    rows = AudienceRows(live, paused, installs, (ME, *marked))
+    return audience.audience_out(rows, OWEN, rows.page_emails() - set(no_studio))
 
 
 def _by(out: dict[str, Any], name: str | None) -> dict[str, Any]:
@@ -129,11 +129,13 @@ def test_the_words_name_the_teams_and_the_people_and_the_older_version() -> None
         "The team Sales stays on version 2. The newest version is 3.",
         "Priya Shah can use this app.",
         "Ben Ito gets this app through a team, at the version of that team.",
-        STUDIO,
     ]
     ben, priya = out["people"]
     assert (ben["version"], ben["through"], ben["shared_by_you"]) == (2, "group", True)
-    assert ben["through_team"] == "Sales" and out["not_checked"] == ["ai_studio"]
+    assert ben["through_team"] == "Sales" and out["not_checked"] == [
+        "people_more",
+        "private_copies",
+    ]
     assert (priya["version"], priya["through"]) == (3, None)
     assert _by(out, "Sales")["older_version"] is True
     # Priya still uses the own install, so it is not hidden.
@@ -251,6 +253,44 @@ def test_a_repair_pin_is_never_a_share(state: str) -> None:
     assert (copy in out["words"]) is (state == "open") is (out["private_copies"] == 1)
 
 
+def test_a_named_person_with_no_ai_studio_cannot_use_the_app() -> None:
+    gus, ana = _person("Gus Guest"), _person("Ana Diaz")
+    ids = ("gus@s3a1.test",)
+    sentence = "Gus Guest has a share, but cannot open it without AI Studio."
+    out = _out(_own(), people=(gus, ana), no_studio=ids)
+    assert out["words"] == ["Ana Diaz can use this app.", sentence]
+    [_, row] = out["people"]
+    assert (row["can_use"], row["version"], row["through"]) == (False, None, None)
+    assert row["hidden_reason"] == audience.NO_STUDIO == "no_studio"
+    # Alone, and behind a team or the company.
+    assert _out(_own(), people=(gus,), no_studio=ids)["words"] == [
+        "Nobody else can use this app.",
+        sentence,
+    ]
+    team = _person("Gus Guest", teams=("t-x",))
+    words = _out(_own(), _team("x", "Sales"), people=(team,), no_studio=ids)["words"]
+    assert words == ["Members of the team Sales who have AI Studio can use this app.", sentence]
+    words = _out(_own(), _org(), people=(gus,), no_studio=ids)["words"]
+    assert words == ["Everyone in the company who has AI Studio can use this app.", sentence]
+    # Another reason goes first, because AI Studio alone would not help.
+    out = _out(_own(ended=True, live=False, ends_at=T0), people=(gus,), no_studio=ids)
+    assert out["people"][0]["hidden_reason"] == audience.ENDED
+    assert sentence not in out["words"]
+    two = _out(_own(), people=(gus, ana), no_studio=(*ids, "ana@s3a1.test"))["words"]
+    assert two[1] == ("Ana Diaz and Gus Guest have a share, but cannot open it without AI Studio.")
+
+
+def test_the_words_claim_no_right_for_the_people_of_another_page() -> None:
+    people = tuple(_person(f"P{i:04d} X") for i in range(51))
+    ids = tuple(p.email for p in people[:50])
+    words = _out(_own(), people=people, no_studio=ids)["words"]
+    assert words == [
+        "P0000 X, P0001 X, P0002 X, P0003 X, P0004 X and 45 more people have a share, but "
+        "cannot open it without AI Studio.",
+        "1 other person has a share, and is not on this page.",
+    ]
+
+
 def test_a_paused_app_names_no_pin_as_a_share_that_still_runs() -> None:
     """The share of Pia ended with the install of Owen. Her pin did not end."""
     own = _own(ended=True, live=False, ends_at=T0)
@@ -284,8 +324,8 @@ def test_the_answer_has_a_cap_a_count_and_a_stable_order() -> None:
     assert out["words"] == [
         "Members of the teams Team 000, Team 001, Team 002, Team 003, Team 004 and 295 more "
         "teams who have AI Studio can use this app.",
-        "P0000 X, P0001 X, P0002 X, P0003 X, P0004 X and 4995 more people can use this app.",
-        STUDIO,
+        "P0000 X, P0001 X, P0002 X, P0003 X, P0004 X and 45 more people can use this app.",
+        "4950 other people have a share, and are not on this page.",
     ]
     assert _out(*reversed((own, *teams)), people=tuple(reversed(people))) == out
 
@@ -407,7 +447,13 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         return AudienceRows(3, False, (_own(),), (ME,)) if kw["owner"] == OWEN else None
 
     monkeypatch.setattr(packages, "_tenant_session", session)
+
+    async def studio(db: Any, emails: Any, slug: str) -> frozenset[str]:
+        assert slug == "studio"
+        return frozenset(emails)
+
     monkeypatch.setattr(store, "read_audience", read)
+    monkeypatch.setattr(packages, "members_with_feature", studio)
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
     monkeypatch.setattr(get_settings(), "package_host_orgs", "*")
     return seen

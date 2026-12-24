@@ -162,6 +162,7 @@ def _cases() -> list[tuple[str, str, dict]]:
     return [
         # ── acb_auth.access — every request runs the first two of these ──────
         ("access._ACCESS_SQL", A._ACCESS_SQL, {"email": WHO}),
+        ("access._ACCESS_OF_MEMBERS_SQL", A._ACCESS_OF_MEMBERS_SQL, {"emails": [WHO]}),
         ("access._IDENTITY_LEG_SQL", A._IDENTITY_LEG_SQL, {"email": WHO}),
         (
             "access._ACCESS_REQUEST_UPSERT_SQL",

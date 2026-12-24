@@ -1135,6 +1135,11 @@ class AudienceRows:
     installs: tuple[AudienceInstall, ...] = ()
     people: tuple[AudiencePerson, ...] = ()
 
+    def page_emails(self) -> frozenset[str]:
+        """The addresses of the people of this page, at most
+        :data:`AUDIENCE_PAGE`."""
+        return frozenset(p.email for p in self.people if p.on_page)
+
 
 class AudienceCursorUnknown(ValueError):
     """The ``after`` of :func:`read_audience` names no member of the bound org."""

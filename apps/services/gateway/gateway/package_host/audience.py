@@ -17,17 +17,20 @@ the answer. It holds no rule of its own about an install:
 tool RUN can differ: ``packages_store.runnable_tool_files`` lets a repair pin
 beat a wider install.
 
-**What the answer does not check** (``not_checked``). A person also needs
-``feature:studio`` to open an app, and the answer does not read that right. So
-``can_use`` means that an install reaches the person. The words say so.
+**The right to AI Studio.** A person also needs ``feature:studio`` to open an
+app. The route reads that right for the people of the page, one statement after
+the installs, so it can be newer by one statement. A person without it has
+``can_use`` false and the reason :data:`NO_STUDIO`. The answer does not read it
+for the counts in ``not_checked``.
 
 **A pin is no share.** A colleague can hold a private install as a repair pin,
 which the owner never shared. It decides the version of that person. It is
 never in ``installs``, in ``people`` or in a sentence about a share. The
 ``private_copies`` count holds the people who use the app through it alone.
 
-**The words** are plain sentences about the whole app, so they are the same on
-each page. A sentence never holds a slug, an id, an enum or an address. It names
+**The words** are plain sentences. The ones about the teams and the company are
+the same on each page. The ones about people cover the page only, and one
+sentence counts the people of the other pages. A sentence never holds a slug, an id, an enum or an address. It names
 at most :data:`NAMES_IN_A_SENTENCE` teams or people, then a count of the rest. A
 name comes from another person, so :func:`_name` puts it on one line and cuts
 it. A name that holds an address counts as no name. A reader that gives the
@@ -44,7 +47,7 @@ compares the answer with ``resolve.visible_installs`` and with the open route.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from typing import Any
 
 from gateway.package_host.resolve import InstallRow, order_key, widest_per_app
@@ -53,8 +56,8 @@ from gateway.package_host.store import AudienceInstall, AudiencePerson, Audience
 #: The most installs of one answer. A count holds the rest. The people come in
 #: pages of ``store.AUDIENCE_PAGE``.
 MAX_INSTALLS_SHOWN = 100
-#: The rights that the answer does not read.
-NOT_CHECKED = ("ai_studio",)
+#: The counts of people for which the answer does not read the right to AI Studio.
+NOT_CHECKED = ("people_more", "private_copies")
 #: The most names in one sentence.
 NAMES_IN_A_SENTENCE = 5
 #: The longest name, in characters.
@@ -70,6 +73,7 @@ TEAM_GONE = "team_gone"
 IN_FRONT = "another_install_in_front"
 NOT_PUBLISHED = "not_published"
 NOT_LIVE = "not_live"
+NO_STUDIO = "no_studio"
 
 #: The end of a sentence about an install that does not show now.
 _BECAUSE = {
@@ -151,7 +155,7 @@ def _first(installs: Iterable[AudienceInstall]) -> str | None:
 class _Audience:
     """The rows of one app, with the winner for each install and person."""
 
-    def __init__(self, rows: AudienceRows, owner: str) -> None:
+    def __init__(self, rows: AudienceRows, owner: str, studio: Collection[str]) -> None:
         self.rows = rows
         self.owner = owner
         self.installs = sorted(rows.installs, key=lambda i: order_key(_row(i)))
@@ -167,6 +171,9 @@ class _Audience:
         self.shared = {
             e for e, found in self.reach.items() if e != owner and any(p.shared for p in found)
         }
+        #: The people of the page, by address, and the ones with no AI Studio.
+        self.page = sorted(self.shared & rows.page_emails())
+        self.no_studio = {e for e in self.page if e not in studio}
         self.no_access = len(
             {p.email for p in rows.people if p.shared and p.status != "active"} - {owner}
         )
@@ -233,18 +240,23 @@ class _Audience:
     def person_reason(self, email: str) -> str | None:
         """Why the person cannot use the app now, or None."""
         if self.picked[email] is not None:
-            return None
+            return NO_STUDIO if email in self.no_studio else None
         found = self.reach[email]
         first = _first(self.by_id[p.install_id] for p in found if p.shared)
         # An open install that does not run for the person is a draft.
         return NOT_PUBLISHED if first is None or first in self.open else self.reasons[first]
 
+    def uses(self, email: str) -> AudienceInstall | None:
+        """The install that a person of the page uses, or None."""
+        picked = self.picked[email]
+        return None if picked is None or email in self.no_studio else self.by_id[picked]
+
     def share_hidden(self, email: str) -> bool:
         """True when an open share of the person sits behind the org install."""
-        picked = self.picked[email]
+        used = self.uses(email)
         return (
-            picked is not None
-            and self.by_id[picked].scope_kind == "org"
+            used is not None
+            and used.scope_kind == "org"
             and any(
                 p.shared and p.install_id in self.open and self._runs_for(p)
                 for p in self.reach[email]
@@ -277,8 +289,7 @@ def _install_out(who: _Audience, install: AudienceInstall) -> dict[str, Any]:
 
 
 def _person_out(who: _Audience, email: str) -> dict[str, Any]:
-    picked = who.picked[email]
-    install = None if picked is None else who.by_id[picked]
+    install = who.uses(email)
     wider = install is not None and install.scope_kind != "private"
     return {
         "user_id": who.reach[email][0].user_id,
@@ -342,7 +353,7 @@ def _people_words(who: _Audience, emails: Sequence[str]) -> list[str]:
         return [
             who.person_name(e)
             for e in emails
-            if (p := who.picked[e]) is not None and who.by_id[p].scope_kind == kind
+            if (used := who.uses(e)) is not None and used.scope_kind == kind
         ]
 
     out = []
@@ -362,11 +373,22 @@ def _people_words(who: _Audience, emails: Sequence[str]) -> list[str]:
     for reason, because in _BECAUSE.items():
         if off := [who.person_name(e) for e in emails if who.person_reason(e) == reason]:
             out.append(f"The share with {_people(off)} does not work now, {because}.")
-    if own or team:
-        out.append(
-            "People without AI Studio cannot open this app, and this list does not check who has it."
-        )
+    if shut := [who.person_name(e) for e in emails if who.person_reason(e) == NO_STUDIO]:
+        verb = "has" if len(shut) == 1 else "have"
+        out.append(_cap(f"{_people(shut)} {verb} a share, but cannot open it without AI Studio."))
     return out
+
+
+def _other_words(who: _Audience) -> list[str]:
+    """The people of the other pages. It says only that they have a share."""
+    more = len(who.shared) - len(who.page)
+    if not more:
+        return []
+    return [
+        "1 other person has a share, and is not on this page."
+        if more == 1
+        else f"{more} other people have a share, and are not on this page."
+    ]
 
 
 def _closed_words(who: _Audience, teams: Sequence[AudienceInstall]) -> list[str]:
@@ -403,7 +425,7 @@ def _paused_words(
             if len(out) > 1
             else f"It is shared with {_people(held)}."
         )
-    return out
+    return out + _other_words(who)
 
 
 def _words(who: _Audience, emails: Sequence[str]) -> list[str]:
@@ -414,6 +436,7 @@ def _words(who: _Audience, emails: Sequence[str]) -> list[str]:
         out = [f"{EVERYONE} who has AI Studio can use this app."] if who.everyone else []
         out += _team_words(who, teams)
         out += _people_words(who, emails)
+        out += _other_words(who)
         shown = any(who.reasons[t.id] is None for t in teams)
         if who.copies:
             out.append(
@@ -421,7 +444,10 @@ def _words(who: _Audience, emails: Sequence[str]) -> list[str]:
                 if who.copies == 1
                 else f"{who.copies} people keep a private copy of this app, which you did not share."
             )
-        if not (who.everyone or shown or who.copies or any(who.picked[e] for e in emails)):
+        used = any(who.uses(e) for e in emails) or any(
+            who.picked[e] for e in who.shared.difference(who.page)
+        )
+        if not (who.everyone or shown or who.copies or used):
             out.insert(
                 0,
                 "Nobody else can use this app."
@@ -445,20 +471,20 @@ def _words(who: _Audience, emails: Sequence[str]) -> list[str]:
     return out
 
 
-def audience_out(rows: AudienceRows, owner: str) -> dict[str, Any]:
+def audience_out(rows: AudienceRows, owner: str, studio: Collection[str]) -> dict[str, Any]:
     """The answer of the route for *owner*, the session member who owns the app.
+    *studio* holds the addresses of the page whose member has AI Studio.
 
     ``installs`` holds the org install and the install of the owner first, then
     the teams in the order of the resolve. The install of another person is a
     repair pin, so it is not in the list. ``people`` holds one page of the
     active people of a share, by address, and never the owner. ``next_after``
     asks for the page after it, and ``people_more`` counts the people after it.
-    The words and the installs are the same on each page."""
-    who = _Audience(rows, owner.strip().lower())
-    emails = sorted(who.shared)
-    page = [e for e in emails if who.reach[e][0].on_page]
-    more = sum(e > page[-1] for e in emails) if page else 0
-    named = sorted(emails, key=lambda e: ((who.person_name(e) or "").casefold(), e))
+    The installs are the same on each page. The words name people of the page."""
+    who = _Audience(rows, owner.strip().lower(), studio)
+    page = who.page
+    more = sum(e > page[-1] for e in who.shared) if page else 0
+    named = sorted(page, key=lambda e: ((who.person_name(e) or "").casefold(), e))
     listed = [i for i in who.installs if i.scope_kind != "private" or who.yours(i)]
     listed.sort(key=lambda i: not (i.scope_kind == "org" or who.yours(i)))
     return {

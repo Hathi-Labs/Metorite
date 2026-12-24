@@ -96,9 +96,6 @@ OWEN, ADAM, ANA, BEN = MAIL["owen"], MAIL["adam"], MAIL["ana"], MAIL["ben"]
 CAT, SUE, ROB, ZED = MAIL["cat"], MAIL["sue"], MAIL["rob"], MAIL["zed"]
 GUS, DEB = MAIL["gus"], MAIL["deb"]
 ROLE = f"s3a1{TAG}"
-STUDIO_WORDS = (
-    "People without AI Studio cannot open this app, and this list does not check who has it."
-)
 SALES = f"group:sales{TAG}"
 NOT_FOUND = (404, "Not found")
 STUDIO = ("feature:studio",)
@@ -339,19 +336,19 @@ def _agrees(w: Any, got: dict[str, Any]) -> None:
     kinds = {i["scope_kind"] for i in got["installs"] if i["shows_now"]}
     copies = 0
     for email, (real, (status, version)) in _run(w, go).items():
-        # The one thing that the answer does not read, and says so.
-        studio = email not in (GUS, DEB)
-        assert got["not_checked"] == ["ai_studio"]
-        assert status == (403 if not studio else 404 if real is None else 200), email
+        person = named.get(email)
         if status == 200:
             assert version == real.version, email
-        person = named.get(email)
         if person is not None:
-            assert person["can_use"] is (real is not None), person
-            assert person["version"] == (None if real is None else real.version), person
+            # No exception: the answer says what the open route does.
+            assert person["can_use"] is (status == 200), person
+            assert person["version"] == version, person
             assert person["through"] == (
-                None if real is None or real.scope_kind == "private" else real.scope_kind
+                None if status != 200 or real.scope_kind == "private" else real.scope_kind
             )
+            assert (person["hidden_reason"] == "no_studio") is (
+                status == 403 and real is not None
+            ), person
         elif real is not None and real.scope_kind == "private":
             copies += 1
         elif real is not None:
@@ -385,7 +382,6 @@ def test_r8_the_read_names_the_teams_and_the_people_of_org_a(world) -> None:
         "The team Sales stays on version 1. The newest version is 2.",
         "Ana Diaz can use this app.",
         "Ben Ito gets this app through a team, at the version of that team.",
-        STUDIO_WORDS,
     ]
     assert [
         (i["scope"], i["name"], i["version"], i["older_version"], i["state"], i["shows_now"])
@@ -470,7 +466,6 @@ def test_r8_a_removed_person_never_shows_and_a_suspended_one_is_a_count(world) -
     assert got["people_without_access"] == 1
     assert got["words"] == [
         "Ana Diaz can use this app.",
-        STUDIO_WORDS,
         "1 person has a share but no access, because the account is not active.",
     ]
     for gone in (SUE, ROB, "Sue Spender", "Rob Gone"):
@@ -609,13 +604,27 @@ def test_r8_a_team_that_is_gone_is_never_a_live_team(world) -> None:
     _agrees(world, got)
 
 
-def test_r8_a_guest_and_a_denied_member_are_named_with_the_limit(world) -> None:
-    """The answer does not read the right to AI Studio. It must say so, and the
-    open route refuses both of them."""
+def test_r8_a_guest_and_a_denied_member_cannot_use_a_share(world) -> None:
+    """The open route refuses both of them. A role with AI Studio for Gus then
+    opens the app, and the next read says so."""
     _run(world, lambda: _share(world, ANA, GUS, DEB))
     got = _read(world)
     assert [p["name"] for p in got["people"]] == ["Ana Diaz", "Deb Denied", "Gus Guest"]
-    assert got["words"][-1] == STUDIO_WORDS
+    assert got["words"] == [
+        "Ana Diaz can use this app.",
+        "Deb Denied and Gus Guest have a share, but cannot open it without AI Studio.",
+    ]
+    assert [p["can_use"] for p in got["people"]] == [True, False, False]
+    _agrees(world, got)
+    _admin(
+        world,
+        "INSERT INTO user_role (user_id, role_id, organization_id) SELECT u.id, r.id, "
+        "u.organization_id FROM app_user u, org_role r WHERE u.email = :e AND r.slug = :s",
+        e=GUS,
+        s=ROLE,
+    )
+    got = _read(world)
+    assert [p["can_use"] for p in got["people"]] == [True, False, True]
     _agrees(world, got)
 
 
@@ -638,7 +647,7 @@ def test_r8_a_repair_pin_is_no_share_and_decides_the_version(world) -> None:
     )
     got = _read(world)
     copy = "1 person keeps a private copy of this app, which you did not share."
-    assert got["words"] == ["Ana Diaz can use this app.", STUDIO_WORDS, copy]
+    assert got["words"] == ["Ana Diaz can use this app.", copy]
     assert [(p["name"], p["version"]) for p in got["people"]] == [("Ana Diaz", 1)]
     _agrees(world, got)
     for sql in (
@@ -648,7 +657,7 @@ def test_r8_a_repair_pin_is_no_share_and_decides_the_version(world) -> None:
     ):
         _admin(world, sql, e=CAT)
         got = _read(world)
-        assert got["words"] == ["Ana Diaz can use this app.", STUDIO_WORDS]
+        assert got["words"] == ["Ana Diaz can use this app."]
         assert (got["people_without_access"], got["private_copies"]) == (0, 0)
         assert CAT not in json.dumps(got) and "Cat Moss" not in json.dumps(got)
         _admin(world, "UPDATE app_user SET status = 'active' WHERE email = :e", e=CAT)
@@ -669,7 +678,6 @@ def test_r8_a_person_and_a_team_with_no_name(world) -> None:
         assert got["words"] == [
             "Members of a team with no name who have AI Studio can use this app.",
             "A person with no name can use this app.",
-            STUDIO_WORDS,
         ]
         assert (got["people"][0]["name"], got["people"][0]["email"]) == (None, ANA.lower())
 
@@ -747,13 +755,25 @@ def test_r8_an_org_with_5000_people_gives_a_small_answer(world) -> None:
             ),
             {"o": world.a, "s": f"sales{TAG}"},
         )
+    _give_studio(world)
     _run(world, lambda: _install(world, SALES))
     got = _read(world)
-    assert "Person 2501, Person 2502" in " ".join(got["words"])
+    assert got["words"][-1] == "4950 other people have a share, and are not on this page."
     assert (len(got["people"]), got["people_more"]) == (store.AUDIENCE_PAGE, 4950)
     assert got["people"][0]["email"].startswith("p1.")
     assert len(json.dumps(got)) < 20_000
     assert _read(world) == got
+
+
+def _give_studio(world: Any) -> None:
+    """The role with AI Studio, for each bulk member."""
+    _admin(
+        world,
+        "INSERT INTO user_role (user_id, role_id, organization_id) SELECT u.id, r.id, "
+        "u.organization_id FROM app_user u, org_role r "
+        "WHERE u.display_name LIKE 'Person %' AND r.slug = :s",
+        s=ROLE,
+    )
 
 
 def _many(world: Any, people: int, teams: int) -> None:
@@ -780,6 +800,7 @@ def _many(world: Any, people: int, teams: int) -> None:
             f"'group:t' || n || '{TAG}', '{OWEN}' FROM generate_series(1, :t) n",
         ):
             c.execute(text(sql), {k: v for k, v in tail.items() if f":{k}" in sql})
+    _give_studio(world)
 
 
 def test_r8_the_pages_give_each_person_once(world) -> None:
@@ -790,13 +811,18 @@ def test_r8_the_pages_give_each_person_once(world) -> None:
         return await _call("package_audience", world.a, OWEN, world.pid, after=after)
 
     seen: list[str] = []
-    after, words = None, None
+    after, teams = None, None
     for size, more in ((50, 70), (50, 20), (20, 0)):
         status, got = _run(world, lambda at=after: page(at))
         assert status == 200, got
         assert (len(got["people"]), got["people_more"]) == (size, more)
-        assert words in (None, got["words"])
-        words, after = got["words"], got["next_after"]
+        # The teams read the same on each page. The names are of this page only.
+        assert teams in (None, got["words"][0])
+        teams, after = got["words"][0], got["next_after"]
+        rest = f"{120 - size} other people have a share, and are not on this page."
+        assert rest in got["words"]
+        mine = sorted(p["name"] for p in got["people"])
+        assert got["words"][1].startswith(f"{', '.join(mine[:5])} and {size - 5} more people get")
         seen += [p["email"] for p in got["people"]]
         assert {p["through"] for p in got["people"]} == {"group"}
         if more == 70:
@@ -852,7 +878,7 @@ def test_r8_many_people_in_many_teams_give_few_rows(world) -> None:
     assert sum(len(p.teams) == 20 for p in rows.people) == store.AUDIENCE_PAGE
     got = _read(world)
     assert {p["through"] for p in got["people"]} == {"group"}
-    assert "995 more people get this app through a team" in " ".join(got["words"])
+    assert "45 more people get this app through a team" in " ".join(got["words"])
 
 
 def test_r8_the_read_writes_nothing(world) -> None:

@@ -499,6 +499,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from acb_auth import UserContext, get_current_user
+from acb_auth.access import members_with_feature
 from acb_common import get_logger
 from acb_common import studio_templates as templates
 from acb_common.maps_flag import maps_on
@@ -3986,6 +3987,10 @@ async def package_audience(
     ``audience.audience_out`` gives the words. It is a read, so it writes no
     audit row and no log line.
 
+    A second statement of the same session reads who of the page has AI Studio
+    (``acb_auth.access.members_with_feature``). So that right can be newer than
+    the installs by one statement.
+
     ``after`` is the ``next_after`` of the page before: the ``user_id`` of a
     person, and never an address, because a server logs the query. An ``after``
     that is no id, or that names no member of the org, is 422."""
@@ -4003,9 +4008,10 @@ async def package_audience(
         except host_store.AudienceCursorUnknown:
             raise _unprocessable(BAD_PERSON_CURSOR, [
                 {"path": "after", "message": BAD_PERSON_CURSOR}]) from None
-    if rows is None:
-        raise _not_found()
-    return {"package_id": pid, **audience.audience_out(rows, user.email or "")}
+        if rows is None:
+            raise _not_found()
+        studio = await members_with_feature(db, rows.page_emails(), "studio")
+    return {"package_id": pid, **audience.audience_out(rows, user.email or "", studio)}
 
 
 # ── The approval for the org (WS-STU J2b-1) ────────────────────────────────
