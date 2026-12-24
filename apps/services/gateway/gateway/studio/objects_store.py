@@ -432,6 +432,7 @@ from acb_common.studio_fields import (
     autonumber_text,
     check_can_be_hot,
     drop_blank_texts,
+    drop_unsaveable_blanks,
     entry_bytes,
     filled_fields,
     hot_value,
@@ -6321,7 +6322,8 @@ async def _fill_autonumbers(db: Any, batch: _Batch, oid: str, held: _Held, data:
 def _refuse_filled_keys(held: _Held, data: Any) -> None:
     """D22b-1. A caller never writes a filled field (``fill``): the store fills
     the author and the time of a note. A body that names the key is refused,
-    on a create and on an update, whatever the value. The refusal names the
+    on a create and on an update, whatever the value (on an update a blank text that the field cannot hold
+    drops first as no change, task 6685). The refusal names the
     field and shows no value. A hidden key gets no refusal of its own, as in
     :func:`_refuse_autonumber_keys`. A2 lets no notes object take ``access``."""
     if not isinstance(data, Mapping):
@@ -6523,6 +6525,9 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         _check_line_of(held, linked[0], linked[1], mark.after)
     _refuse_hidden_write(held, changes)
     refuse_mark(held.fields, changes)
+    # Task 6685: a resent blank that the field cannot hold (an email, a phone, a number) is no change. It comes
+    # after the hidden-key refusal, so a hidden key answers the same for every type (review of PR 4929).
+    changes = dict(drop_unsaveable_blanks(held.fields, changes))
     _refuse_autonumber_keys(held, changes)
     _refuse_filled_keys(held, changes)
     refuse_computed_keys(held.plan, held.name, changes)
