@@ -2632,14 +2632,20 @@ from before SHARE-2c-2 can title a card with a value, and a save there can clear
 hidden one. Code from before SHARE-2a ignores the level, and it drops a grant that
 has `reveal`.
 
-⚠️ **The second part of SHARE-2c-2 must be on each box too.** Until then these three
-facts hold.
+⚠️ **The second part of SHARE-2c-2 must be on each box too.** With it, these facts hold.
 
-- A saved view can store a filter value of a `personal` field. A change of a view can lose
-  a hidden condition.
-- A publish accepts a filter, sort, group or measure over a `restricted` field in a view.
-  That view then fails for each reader with no right.
-- The words for the builder do not explain a level.
+- A save of a view refuses a filter on a sensitive field. A view from before a raise KEEPS its
+  value in the database, and each answer drops it. A new spec for such a view is refused until the
+  member agrees to lose the filter.
+- A publish refuses a filter, sort, group or measure over a `restricted` field in a view. A
+  view of a draft from before the raise stops the publish that raises the level. Remove it first.
+- The publish answer, the publish cards and the consent of an install name each role that can now
+  read a sensitive field, and each level that goes down. An object that turns open shows its
+  `personal` fields to every member who reaches the app, and they name that too.
+
+⚠️ **SHARE-2c-2c must be on each box too.** It is open. The build prompt of Mira in the product
+then explains `sensitivity`, `reveal` and `access`. The answer of `studio_publish` to an outside
+agent then names what the publish opened.
 
 ⚠️ Each box needs a usable `STUDIO_DIRECT_KEY` too. Without one, no call has the
 direct proof. The app then reads `[restricted]`, and an open object shows no
