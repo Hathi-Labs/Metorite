@@ -43,7 +43,8 @@ from tests.unit.test_chat_thread_tools import MEMBER, _run
 ORG = "11111111-1111-4111-8111-111111111111"
 OTHER = "22222222-2222-4222-8222-222222222222"
 PACK = "team-chats"
-NAMES = ("list_team_chats", "search_team_chats", "read_team_chat", "team_chats_day")
+NAMES = ("list_team_chats", "search_team_chats", "read_team_chat", "team_chats_day",
+         "open_team_chat_file")
 DISPATCH = "aaaaaaaa-1111-4111-8111-111111111111"
 VISITS = "bbbbbbbb-2222-4222-8222-222222222222"
 SECRET = "cccccccc-3333-4333-8333-333333333333"
@@ -179,6 +180,7 @@ def _say(door: Door, *rows: dict[str, Any], gid: str = DISPATCH, title: str = "D
 async def _each(**by_name: dict[str, Any]) -> dict[str, str]:
     """One call of each tool, in a run that the caller bound."""
     args = {"search_team_chats": {"words": "box"}, "read_team_chat": {"chat": "Dispatch"},
+            "open_team_chat_file": {"message": f"/team-chats/{DISPATCH}?message={_id(1)}"},
             **by_name}
     return {name: await getattr(tc, name)(**args.get(name, {})) for name in NAMES}
 
@@ -269,6 +271,8 @@ async def test_the_same_calls_in_the_members_own_chat_read(door, mark, monkeypat
     _say(door, _row(1))
     with _kind("own", monkeypatch):
         said = await _each()
+    # This message holds no file. ``test_team_chats_file_tool.py`` opens one.
+    assert said.pop("open_team_chat_file") == tc.refusal("no_file")
     assert all("Not read" not in text for text in said.values()), said
     assert mark.asked == len(NAMES)
 
@@ -331,7 +335,8 @@ async def test_an_answer_that_depends_on_no_group_marks_nothing(door, mark) -> N
         assert await tc.search_team_chats() == tc.refusal("no_words")
         door.chats = []
         for name in NAMES:
-            args = {"words": "box"} if name == "search_team_chats" else {}
+            args = {"search_team_chats": {"words": "box"}, "open_team_chat_file": {
+                "message": f"/team-chats/{DISPATCH}?message={_id(1)}"}}.get(name, {})
             assert await getattr(tc, name)(**args) == tc.refusal("no_group")
     assert mark.asked == 0
 

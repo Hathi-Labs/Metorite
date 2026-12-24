@@ -556,6 +556,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # TC-9b (task 6321): the day of every group of the member.
     "team_chats_day": ("what happened in my WhatsApp groups today?",
                        "give me the daily brief of my group chats for yesterday"),
+    # FILES-3b (task 6784): the text of a file of a group.
+    "open_team_chat_file": ("what does the PDF in the Dispatch WhatsApp group say?",),
     # -- whatsapp-groups: the groups of the connected number (TC-WA-3b, task 6231) --
     "whatsapp_groups": ("which WhatsApp groups can I link?", "show the linked WhatsApp groups"),
     "link_whatsapp_group": ("link the WhatsApp group Dispatch for Arun and Meena",),

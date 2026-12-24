@@ -211,6 +211,7 @@ PARENT_ONLY_TOOLS = frozenset({"read_tool_result"})
 #: (:func:`child_may_hold`). The tools refuse such a call too.
 TEAM_CHAT_READS = frozenset({
     "list_team_chats", "search_team_chats", "read_team_chat", "team_chats_day",
+    "open_team_chat_file",
     # TC-WA-3b (task 6231): the titles of the groups are for an admin only.
     "whatsapp_groups", "link_whatsapp_group", "unlink_whatsapp_group"})
 
