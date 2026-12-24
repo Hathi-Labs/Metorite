@@ -17,7 +17,7 @@ Rung: 1 of the group. After BRAIN-2b. Demo: Mira makes the PDF of one record, an
 - A viewer of an install gets `read_only` for a chat render, also with a role that writes the object (SHARE-1a). SHARE-1c decides that later.
 - With the flag on, an update with a `request_id` always reads the stored request first. So the package id and the object name with it are legal, and they must match.
 
-**BRAIN-F1 (2026-12-23, task 6636).** The stored call also holds the live version of the app. A publish between the card and the yes gives 409 `app_changed`, and it closes the request. The card names the old file. When `reader_hidden_keys` holds the title field, the card shows the record id in place of the title.
+**BRAIN-F1 (2026-12-23, task 6636).** The stored call also holds the live version of the app. A publish between the card and the yes gives 409 `app_changed`, and it closes the request. The card names the old file. When `reader_hidden_keys` holds the title field, the card shows no file name and says "Removes a file".
 
 Audit: 2026-12-23, GO-NARROWED. The logic half moved to B4b, which needs a decision first.
 

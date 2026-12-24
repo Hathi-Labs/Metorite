@@ -175,17 +175,15 @@ def test_a_card_of_another_version_is_app_changed(chat, stamp) -> None:
     assert chat.closed == ["app_changed"] and chat.renders == [] and chat.puts == []
 
 
-def test_a_hidden_title_field_gives_the_neutral_name(chat) -> None:
+def test_a_hidden_title_field_gives_no_file_name(chat) -> None:
     """BRAIN-F1. The set of ``reader_hidden_keys`` decides. Mutation: read the held name
     in each case -> red."""
     chat.record.data["pdf"] = {"id": FID}
     chat.hidden = frozenset({"title"})
     assert _ask(chat).status_code == 202
     (kw,) = chat.opened
-    (entry,) = kw["files"]
-    assert entry["change"] == "remove" and chat.rid in entry["name"]
-    assert entry["name"].endswith(".pdf") and "old.pdf" not in json.dumps(kw["files"])
-    assert FID not in json.dumps(kw["files"])
+    assert kw["files"] == [{"field": "pdf", "change": "remove"}]
+    assert "old.pdf" not in json.dumps(kw["files"]) and FID not in json.dumps(kw["files"])
 
 
 def test_only_the_steps_of_a_render_give_via_to_the_store() -> None:

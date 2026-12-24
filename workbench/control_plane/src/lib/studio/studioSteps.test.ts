@@ -197,7 +197,7 @@ describe("a write that asked with a card (BRAIN-F1)", () => {
   });
 
   // Mutation: drop the `studio_revisions` case of `describeOne` -> red.
-  it("a restore, a list and a compare of the versions read in plain words", () => {
+  it("a restore and a list of the versions read in plain words", () => {
     const say = (args: Record<string, unknown>, status: "running" | "done", result?: string) =>
       describeToolStep({ name: "studio_revisions", args: { package_id: PKG, ...args }, status, result }).label;
     const back = { act: "revert", revision: 4 };
@@ -208,7 +208,6 @@ describe("a write that asked with a card (BRAIN-F1)", () => {
     expect(say({ act: "revert", revision: "x y" }, "running")).toBe("Restoring a version of the app");
     expect(say({}, "running")).toBe("Listing the versions of the app");
     expect(say({ act: "list" }, "done", '{"ok": true}')).toBe("Listed the versions of the app");
-    expect(say({ act: "compare" }, "done", '{"ok": true}')).toBe("Compared two versions of the app");
   });
 });
 

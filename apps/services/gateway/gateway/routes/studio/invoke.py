@@ -5082,17 +5082,14 @@ async def _open_render_card(db: Any, org: str, member: str, package: packages_st
     version (:func:`_render_stamp`).
 
     BRAIN-F1: a file name can hold the title of the record. When some reader may
-    not see the title, the card shows the name that a new PDF gets, with the
-    record id in place of the title (``record_document.hidden_title_name``)."""
+    not see the title, the entry holds no name, and the card says "Removes a
+    file". The field can hold an upload, so no made-up name is true."""
     old = _canon_file_ids(read.record.data.get(read.field))
     wanted = [(read.field, fid) for fid in old]
-    neutral = record_document.hidden_title_name(
-        object_label=read.obj.label, object_name=read.obj.name,
-        fields=(read.obj.fields, read.fields), record_id=read.record.id, hidden=read.hidden)
-    names = (dict.fromkeys(wanted, neutral) if neutral is not None
-             else await files_store.held_names(
-                 db, package_id=package.id, object_id=read.obj.id, record_id=read.record.id,
-                 wanted=wanted))
+    # The stored and the live declaration can name different title fields.
+    title_hidden = any(title_key_of(one) in read.hidden for one in (read.obj.fields, read.fields))
+    names = {} if title_hidden else await files_store.held_names(
+        db, package_id=package.id, object_id=read.obj.id, record_id=read.record.id, wanted=wanted)
     title = f"{RENDER_CARD_TITLE.format(object=read.obj.name, field=read.field)} {RENDER_CARD_LINES}"
     call = _door_call(package.id, out.action, out.uses,
                       {"id": read.record.id, "field": read.field},

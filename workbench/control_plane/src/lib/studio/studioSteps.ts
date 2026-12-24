@@ -243,7 +243,7 @@ const BASE_VERB: Record<string, string> = {
   Read: "read", Checked: "check", Updated: "update", Made: "make", Planned: "plan", Showed: "show",
   Looked: "look", Drafted: "draft", Saved: "save", Wrote: "write", Edited: "edit", Changed: "change",
   Deleted: "delete", Created: "create", Added: "add", Ran: "run", Listed: "list", Asked: "ask",
-  Restored: "restore", Compared: "compare", Completed: "complete", Started: "start", Set: "set", Undid: "undo", Built: "build",
+  Restored: "restore", Completed: "complete", Started: "start", Set: "set", Undid: "undo", Built: "build",
 };
 
 /** The words that a step reads with after "Could not" and "Did not", for a tool whose done label reads wrong. */
@@ -554,14 +554,13 @@ function describeOne(
       if (!running && str(args.pdf_field) && askedResult(result)) return { kind: "edit", label: "Made a PDF" };
       return null;
     case "studio_revisions": {
-      // BRAIN-F1: one tool lists, compares and restores. A restore waits on its card while it runs.
+      // BRAIN-F1: one tool lists and restores. A restore waits on its card while it runs.
       const act = str(args.act)?.toLowerCase();
       if (act === "revert") {
         const n = /^[0-9]{1,10}$/.exec(String(args.revision ?? "").trim())?.[0];
         const what = n && Number(n) > 0 ? `version ${Number(n)} of the app` : "a version of the app";
         return { kind: "edit", label: `${running ? "Restoring" : "Restored"} ${what}` };
       }
-      if (act === "compare") return { kind: "read", label: `${running ? "Comparing" : "Compared"} two versions of the app` };
       return { kind: "read", label: `${running ? "Listing" : "Listed"} the versions of the app` };
     }
     case "studio_image":

@@ -263,18 +263,6 @@ def _title(object_label: str | None, object_name: str, fields: Sequence[FieldSpe
     return _cut(f"{head}{_DASH}{words or record_id}", pdf_render.MAX_RECORD_LABEL_CHARS)
 
 
-def hidden_title_name(*, object_label: str | None, object_name: str,
-                      fields: Collection[Sequence[FieldSpec]], record_id: str,
-                      hidden: Collection[str]) -> str | None:
-    """BRAIN-F1. The name of the PDF of a record whose title some reader may not
-    see (:func:`_title`), or None when each reader sees it. *fields* holds each
-    declaration that can name the title, the stored one and the live one. *hidden* is
-    the set of ``objects_store.reader_hidden_keys``, the one rule."""
-    if not any(title_key_of(one) in hidden for one in fields):
-        return None
-    return file_name(_title(object_label, object_name, (), record_id, {}, hidden))
-
-
 def lines_field(fields: Sequence[FieldSpec], hidden: Collection[str]) -> FieldSpec | None:
     """D13c-2. The lines field whose lines the PDF prints: the FIRST lines
     relation of *fields*, in the declared order. None when the object has

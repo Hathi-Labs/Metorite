@@ -354,7 +354,7 @@ def test_r8_f1_a_publish_after_the_card_is_app_changed(chat) -> None:
     assert fresh != rid and later[0] == 200, later
 
 
-def test_r8_f1_a_sensitive_title_gives_the_card_a_neutral_name(chat, monkeypatch) -> None:
+def test_r8_f1_a_sensitive_title_gives_the_card_no_file_name(chat, monkeypatch) -> None:
     """The first PDF names the title. Then the title field turns ``personal``. Mutation:
     read ``held_names`` in each case of ``_open_render_card`` -> red."""
     w = chat
@@ -369,8 +369,7 @@ def test_r8_f1_a_sensitive_title_gives_the_card_a_neutral_name(chat, monkeypatch
     plain, shown = dr._run(w, go)
     (row,) = dr._files(w, w.r1)
     assert plain["card"]["files"][0]["name"] == "invoice — INV 7.pdf"
-    assert shown["card"]["files"] == [
-        {"field": "pdf", "change": "remove", "name": f"invoice — {w.r1}.pdf"}]
+    assert shown["card"]["files"] == [{"field": "pdf", "change": "remove"}]
     assert "INV 7" not in json.dumps(shown) and row[0] not in json.dumps(shown)
 
 
