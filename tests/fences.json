@@ -716,6 +716,7 @@
       "tests/unit/test_studio_batch_r8.py",
       "tests/unit/test_studio_catalog_r8.py",
       "tests/unit/test_studio_chat_build_r8.py",
+      "tests/unit/test_studio_chat_render_r8.py",
       "tests/unit/test_studio_code_approval_r8.py",
       "tests/unit/test_studio_code_favourites_r8.py",
       "tests/unit/test_studio_code_lists_r8.py",

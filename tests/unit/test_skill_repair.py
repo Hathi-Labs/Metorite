@@ -71,8 +71,10 @@ SKILL2 = str(uuid.UUID("11111111-2222-4333-8444-888888888888"))
 SLUG = f"skill:{SKILL}"
 SLUG2 = f"skill:{SKILL2}"
 KEY = "ab" * 32
-WORDS = "Call Asha on 555 0100"
-SECRET_BITS = ("Asha", "555", "0100")
+#: Each marker has a letter past ``f``. A run id, a UUID and a hash hold only
+#: ``0-9a-f``, so a random value never holds one (tasks 3965 and 6715).
+WORDS = "Call Asha on Quill Zephyr"
+SECRET_BITS = ("Asha", "Quill", "Zephyr")
 RUN_KEY = "key-run-1"
 
 
@@ -770,8 +772,8 @@ ANA = "ana@f12c.test"
 BEN = "ben@f12c.test"
 R_SID = "22222222-3333-4444-8666-777777777777"
 _T0 = datetime(2026, 11, 20, tzinfo=UTC)
-R_INPUT = "Call Asha on 555 0100 about the Acme lead"
-R_BITS = ("Asha", "555", "0100")
+R_INPUT = "Call Asha on Quill Zephyr about the Acme lead"
+R_BITS = SECRET_BITS
 R_BASE = {
     "description": "Use it for leads.", "instructions": "Add the lead.",
     "actions": ["object:lead.create", "object:lead.list"],
@@ -1337,7 +1339,7 @@ def test_flag_off_answers_404_on_each_route(repairs, monkeypatch) -> None:
 
 
 def test_no_input_text_is_kept(repairs, monkeypatch) -> None:
-    """After a try with "Call Asha on 555 0100", no row, no log line and no
+    """After a try with "Call Asha on Quill Zephyr", no row, no log line and no
     answer holds a word of it. The writer refuses a ``writes`` item with a
     value."""
     from gateway.routes.studio import skills as route

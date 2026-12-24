@@ -27,7 +27,7 @@ import { labelOf } from "@/lib/studio/blocks";
 import { joinPages, moreLine, rowsMeta, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { blurProblem, type Drafts } from "@/lib/studio/formModel";
-import { fieldSpecs, recordTitle } from "@/lib/studio/packagePreview";
+import { fieldSpecs, recordName } from "@/lib/studio/packagePreview";
 import {
   createDoorKeeper,
   getLivePackage,
@@ -349,7 +349,7 @@ function RecordPicker({
   const saved = useCachedResource<Row[]>(getKey, () => readThrough(door, getSource));
   const savedState = savedRecordState({ key: getKey, data: saved.data, error: saved.error });
   const savedTitle = savedState === "found" && saved.data
-    ? recordTitle(fields, saved.data[0], rowsMeta(saved.data)?.names) : null;
+    ? recordName(fields, saved.data[0], rowsMeta(saved.data)?.names) : null;
 
   const options = recordOptions(fields, loaded, recordId, savedTitle, rowsMeta(loaded)?.names);
   const more = page.data ? nextOffset(offset, page.data.length) : null;

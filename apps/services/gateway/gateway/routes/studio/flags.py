@@ -13,6 +13,11 @@ its one reader. A flip in production is the gate ``enforcement-flip``.
 opens the ``studio`` source of company search. :func:`search_allowed` is its
 one reader.
 
+``STUDIO_SEARCH_DEFAULT_ORGS`` (BRAIN-6) has the same grammar and the same
+default. With it, that source also reads an app whose manifest has no
+``shell.search`` key. :func:`search_default_allowed` is its one reader, and it
+also needs ``STUDIO_SEARCH_ORGS`` and ``STUDIO_FIELD_SENSITIVITY_ORGS``.
+
 ``STUDIO_LOGIC_ORGS`` (B4a) has the same grammar and the same default. It
 opens the logic module of the action door: a ``logic:<name>`` action runs a
 first-party module. :func:`logic_allowed` is its one reader.
@@ -205,6 +210,7 @@ from decimal import Decimal, InvalidOperation
 
 from acb_auth import agent_oauth
 from acb_common import get_settings
+from acb_common.studio_flags import field_sensitivity_on
 
 
 @functools.lru_cache(maxsize=16)
@@ -582,4 +588,16 @@ def search_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_search_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def search_default_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_SEARCH_DEFAULT_ORGS`` holds the org, or holds ``*``
+    (BRAIN-6, task 6539). Default OFF. The one reader of the setting. It also
+    needs :func:`search_allowed` and ``STUDIO_FIELD_SENSITIVITY_ORGS``: with no
+    sensitivity, an author has no way to keep one field out of the default. The
+    org comes from the session, never from request input (R5)."""
+    if not (search_allowed(organization_id) and field_sensitivity_on(organization_id)):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_search_default_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed

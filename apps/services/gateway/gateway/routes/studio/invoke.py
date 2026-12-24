@@ -305,6 +305,7 @@ refusals are in ``gateway/studio/logic/apply.py``, and each comes before a write
 ``read_only``. Only a DIRECT call runs it. A preview answers ``{preview,
 simulated}``, reads no body and starts no child process. Each other call, an
 ``ask=1`` too, gets 403 ``approval_required``, and the door builds no card.
+BRAIN-3 opens one more way behind ``STUDIO_CHAT_RENDER_ORGS``: see below.
 The render is in no executor set, so a workflow write never reaches it.
 
 * The body is ``{id, field}`` and no other key (422 ``bad_input``). The field
@@ -352,6 +353,26 @@ The render is in no executor set, so a workflow write never reaches it.
 
 Fences: ``test_studio_document_render.py``, ``test_studio_document_render_r8.py``
 and ``test_studio_document_render_logs.py``.
+
+**The render from the chat (BRAIN-3, ``ai_studio_rows/BRAIN-3.md``).** For an
+org on ``STUDIO_CHAT_RENDER_ORGS``, a delegated call (``ask=1`` or a
+``request_id``) of the owner may ask for one render and then spend it.
+
+* Only :func:`invoke_action` sets ``out.chat_render``, and only then does
+  :func:`_check` open the render (:func:`_chat_render_open`). So a workflow
+  write and a run with no viewer keep ``approval_required``.
+* The ask (:func:`_run_render_ask`) runs each check of :func:`_render_read` and
+  opens one class B card. It starts no child process and writes no file. The
+  stored call holds the stamp of the record in ``if_match``.
+* The spend (:func:`_render_spend_steps`) reads no body. Session A checks that
+  the approval can be spent, and rolls that check back. It then reads the record
+  again and compares the stamp. The PDF is made with NO session and NO writer
+  slot. Session B spends the request, writes the file and the field, and writes
+  the audit row in one transaction. A refused write rolls the spend back.
+* A refusal that a second try keeps closes the request (:func:`_closes_request`).
+  A 429 or a 5xx leaves it approved.
+
+Fences: ``test_studio_chat_render.py`` and ``test_studio_chat_render_r8.py``.
 
 OPM-1c: a module with a ``flag`` gets ``source_not_open`` for an org that the
 flag leaves out, at each run of :func:`_check` and again in :func:`_run_logic`.
@@ -479,7 +500,7 @@ from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import MappingProxyType, SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 
 from acb_auth import UserContext, get_current_user
 from acb_auth import app_requests as store
@@ -507,7 +528,12 @@ from acb_common.studio_fields import (
     core_kind_of,
     title_key_of,
 )
-from acb_common.studio_flags import connection_gate_on, live_preview_on, record_sums_on
+from acb_common.studio_flags import (
+    chat_render_on,
+    connection_gate_on,
+    live_preview_on,
+    record_sums_on,
+)
 from acb_common.studio_manifest import (
     OBJECT_OP_CLASSES,
     RENDER_OP,
@@ -895,6 +921,17 @@ CARD_TITLES: dict[str, str] = {
     "delete": "Delete a record of {object}.",
 }
 
+#: BRAIN-3. The title of the card of a render. The object and the field are keys
+#: of the manifest, never a text of the caller. A file name is a value, so it
+#: goes in ``card.files`` and never in the title.
+RENDER_CARD_TITLE = "Make the PDF of a record of {object} in its field {field}."
+RENDER_CARD_REPLACES = "It replaces 1 file, and the old file is deleted."
+#: The stamp of the ask covers the record and not its lines, so the card says it.
+RENDER_CARD_LINES = "The PDF shows the record and its lines at the time it is made."
+#: The class line of a render that replaces a file. The class stays B, but the
+#: store deletes the old file, so "You can undo this" is false.
+RENDER_CARD_CLASS_LINE = "You cannot undo this: the old file is deleted."
+
 #: The 503 of a catalog that fails, and the 404 of an object that the package
 #: does not hold. Each is one sentence that a model can act on.
 CATALOG_DOWN = "The action catalog is not available now, so try the action again later."
@@ -1089,6 +1126,9 @@ class _Outcome:
     #: of their lines field, each list in the order of the body. The audit row
     #: holds their count only.
     lines: dict[str, list[str]] | None = None
+    #: BRAIN-3. True when a delegated HTTP call may ask for a render or spend
+    #: one. Only :func:`invoke_action` sets it, so no workflow has it.
+    chat_render: bool = False
     #: J2a. True when the last run of :func:`_check` read the app as a
     #: viewer, through an install, and not as its owner.
     viewer: bool = False
@@ -1286,8 +1326,8 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
     A render of a record (D13c, ``object:<name>.render``) runs only with
     *documents*, the switch of ``STUDIO_DOCUMENTS_ORGS``. A viewer gets
     :data:`READ_ONLY`. Only a *direct* call runs it, and a *preview* gets a
-    simulated answer. Each other call gets :data:`APPROVAL_REQUIRED`, and the
-    door builds no card."""
+    simulated answer. Each other call gets :data:`APPROVAL_REQUIRED`.
+    :func:`_chat_render_open` (BRAIN-3) lifts that for a render of the chat."""
     if cls is None:
         return NOT_IN_CATALOG
     if cls == "X":
@@ -1326,6 +1366,15 @@ def _switched_refusal(on: bool, viewer: bool, direct: bool, preview: bool) -> st
     if viewer:
         return READ_ONLY
     return None if direct or preview else APPROVAL_REQUIRED
+
+
+def _chat_render_open(ref: UsesRef, out: _Outcome, org: str | None) -> bool:
+    """BRAIN-3. True when the only refusal of the render *ref* is the missing
+    approval, the call is a delegated HTTP call, and the flag holds the org. So
+    a viewer, a dark ``STUDIO_DOCUMENTS_ORGS`` and a workflow stay refused.
+    :func:`_check` asks it at each run, so a flag that went off stops a spend."""
+    return (out.chat_render and ref.op == RENDER_OP
+            and out.refusal == APPROVAL_REQUIRED and chat_render_on(org))
 
 
 def _door_op_of(ref: UsesRef, user: UserContext) -> tuple[str | None, DoorOp | None]:
@@ -2173,9 +2222,41 @@ class _Unmet:
     reason: str = "missing"
 
 
+class _Held(NamedTuple):
+    """BRAIN-6. The reads of :func:`_needs_connection` for many apps at once."""
+
+    met: Any
+    #: The approved org accounts, by ``(app id, version)``.
+    pins: dict[tuple[str, int], Any]
+
+
+async def connected_apps(db: Any, member: str, org: str | None, apps: list[Any]) -> list[Any]:
+    """BRAIN-6. The apps of *apps* whose connections *member* meets, in order.
+
+    Each entry is a live ``Package`` that the member owns, or an
+    ``InstalledApp``. The rule is :func:`_needs_connection`, as at the door. The
+    connections are read once for all apps, and so are the approved accounts.
+    With the gate off, or with no app that names a connection, nothing is read."""
+    if not connection_gate_on(org):
+        return list(apps)
+    held: _Held | None = None
+    if any(_resolve.connection_names(a.manifest) for a in apps):
+        from gateway.studio import account_approvals
+
+        wanted = [(a.id, a.version) for a in apps if isinstance(a, _viewer.InstalledApp)
+                  and _resolve.connection_names(a.manifest)
+                  and _resolve.org_install_approved(a.scope_kind, a.review_status)]
+        held = _Held(await _resolve.met_connections(db, viewer=member),
+                     await account_approvals.pins_of_many(db, wanted) if wanted else {})
+    return [a for a in apps if await _needs_connection(
+        db, member, a.manifest, "", org=org, held=held,
+        install=a if isinstance(a, _viewer.InstalledApp) else None) is None]
+
+
 async def _needs_connection(db: Any, member: str, manifest: dict[str, Any], action: str,
                             preview: bool = False, *, org: str | None,
-                            install: Any = None, may_use: Any = None) -> _Unmet | None:
+                            install: Any = None, may_use: Any = None,
+                            held: _Held | None = None) -> _Unmet | None:
     """The first connection need of *manifest* that *member* does not meet now
     (WS-STU I1a, I9a), or None. A hit is the refusal :data:`NEEDS_CONNECTION`.
 
@@ -2196,7 +2277,8 @@ async def _needs_connection(db: Any, member: str, manifest: dict[str, Any], acti
     member connects. WS-STU I9c: only for a *preview* with no *install* (the
     owner's own draft), ``resolve.preview_owner_names`` builds the
     ``preview_owner`` set from *may_use*, the ``has_permission`` of the
-    session member. Each other call passes the empty set."""
+    session member. Each other call passes the empty set. *held* is what
+    :func:`connected_apps` read for many apps, so this call reads nothing."""
     if not connection_gate_on(org):
         return None
     names = _resolve.connection_names(manifest)
@@ -2204,9 +2286,13 @@ async def _needs_connection(db: Any, member: str, manifest: dict[str, Any], acti
         return None
     if names is None:
         return _Unmet(None, None, "missing")
-    met = await _resolve.met_connections(db, viewer=member)
+    met = held.met if held is not None else await _resolve.met_connections(db, viewer=member)
     approval: Any = False
-    if install is not None:
+    if install is not None and held is not None:
+        approval = _resolve.org_approval(
+            install.scope_kind, install.review_status,
+            held.pins.get((str(install.id), int(install.version)), {}))
+    elif install is not None:
         approval = await _resolve.install_org_approval(
             db, scope_kind=install.scope_kind, review_status=install.review_status,
             app_id=str(install.id), version=install.version)
@@ -2337,6 +2423,8 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
                                   documents=flags.documents_allowed(org),
                                   writes=installed is not None and _viewer.may_save(
                                       installed, _row_viewer(member, installed, org), str(ref.object)))
+        if _chat_render_open(ref, out, org):
+            out.refusal = None
     elif ref.source == "logic":
         # B4a: the class is fixed by the contract. A dark org gets source_not_open,
         # and a name that no module holds gets not_in_catalog.
@@ -2688,9 +2776,10 @@ async def _do_object_write(db: Any, member: str, package: _App,
     ``apply_writes`` call. The record is the first write, and each of its
     lines (C13) follows it, so the record and its lines are saved all or none.
     It sets *out* and never raises an ``HTTPException``. The caller writes the
-    audit row. *via* goes to the change history of the store (C4a-1). Two
+    audit row. *via* goes to the change history of the store (C4a-1). Three
     callers set it: :func:`run_workflow_write`, from its own arguments, and
-    :func:`_run_spend`, for the request that it spent.
+    :func:`_run_spend` and :func:`_render_store` (BRAIN-3), for the request that
+    each one spent.
 
     SHARE-1a: *package* is an ``InstalledApp`` for a direct write of a viewer
     whose role writes the object. Only :func:`_run_object_write` passes one,
@@ -3106,7 +3195,8 @@ def _ask_key(digest: str) -> str:
 async def _open_or_find(db: Any, *, org: str, member: str, package: packages_store.Package,
                         ref: UsesRef, call: dict[str, Any], binding: str,
                         out: _Outcome,
-                        files: _AskFiles | None = None) -> app_requests.Opened:
+                        files: _AskFiles | None = None,
+                        title: str = "", class_line: str = "") -> app_requests.Opened:
     """The open request of this exact change, or a new one. ONE lock and ONE
     read, then at most one ``open_request``, so the cost does not grow with
     the closed requests of the change.
@@ -3114,7 +3204,8 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
     STU-FILE Q3 (slice 9, task 5777): *files* are the files of the write
     (:func:`_ask_files`). The title gets the server words of
     :func:`_files_line`, and ``card.files`` gets one entry for each file, with
-    no id. Neither part is in the digest."""
+    no id. Neither part is in the digest. BRAIN-3: a render sends its own *title*, and
+    a render that replaces a file its own *class_line*."""
     digest = store.call_digest(call, binding)
     found = await app_requests.open_studio_request(
         db, org=org, member=member, app=REQUEST_APP, binding=binding, digest=digest)
@@ -3124,11 +3215,12 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
         db, org=org, member=member, source="studio", app=REQUEST_APP,
         subject=package.id, op=out.action, cls=str(out.cls), call=call,
         idempotency_key=_ask_key(digest), connection_id=None,
-        via=REQUEST_VIA, title=" ".join(filter(None, (_card_title(ref), _files_line(
+        via=REQUEST_VIA, title=title or " ".join(filter(None, (_card_title(ref), _files_line(
             files.staged if files else [],
             sum(1 for e in (files.entries if files else []) if e["change"] == FILE_REMOVE))))),
         app_name=package.name,
-        files=files.entries if files else None)
+        files=files.entries if files else None,
+        **({"class_line": class_line} if class_line else {}))
 
 
 def _card_title(ref: UsesRef) -> str:
@@ -4035,13 +4127,15 @@ def _mode(first: UsesRef | None, direct: bool, delegated: bool,
     runs at once for a direct call (B2c-1). Each other write is delegated
     (B2c-2a): with no *request_id* it asks, and with one it spends. A render
     (D13c) is ``render`` for a direct call, and ``preview`` in a preview,
-    which runs nothing and answers a simulated result."""
+    which runs nothing and answers a simulated result. BRAIN-3: a delegated
+    render asks or spends too, after ``_check`` opened it."""
     if first is not None and first.source == "logic":
         # B4a: a direct call or a preview runs. No other call gets here.
         return "preview" if preview else "direct" if direct else "none"
     if first is not None and first.source == "object" and first.op == RENDER_OP:
-        # D13c: a direct call or a preview. No other call gets here.
-        return "preview" if preview else RENDER_MODE if direct else "none"
+        # D13c: a direct call or a preview. BRAIN-3: or a delegated call.
+        asks = "none" if not delegated else "ask" if request_id is None else "spend"
+        return "preview" if preview else RENDER_MODE if direct else asks
     if first is None or (first.source, first.op) not in DIRECT_EXECUTORS:
         return "read"
     if preview:
@@ -4762,6 +4856,18 @@ async def _render_write(db: Any, member: str, package: packages_store.Package, r
     goes through :func:`_do_object_write`, as an update. Each refusal after
     the file rolls the SAVEPOINT back, so no file row stays. The audit row is
     written in this session, so a failed audit rolls the whole write back."""
+    await _render_into(db, member, package, ref, read, title, pdf, out)
+    await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
+                              detail=_audit_detail(out))
+    out.audited = True
+
+
+async def _render_into(db: Any, member: str, package: packages_store.Package, ref: UsesRef,
+                       read: _RenderRead, title: str, pdf: bytes, out: _Outcome, *,
+                       via: tuple[str, str] | None = None) -> None:
+    """The write of session B with no audit row: the object again, its file
+    field, then :func:`_render_store`. The render of the chat (BRAIN-3) runs it
+    in the SAVEPOINT of its spend, and *via* names its request in the history."""
     try:
         obj = await objects_store.get_object_by_name(db, str(ref.object), package_id=package.id)
     except objects_store.ObjectStoreError:
@@ -4772,15 +4878,13 @@ async def _render_write(db: Any, member: str, package: packages_store.Package, r
         # The field spec of now, from this session's own object read.
         out.fail = bad
     else:
-        await _render_store(db, member, package, obj, read, title, pdf, out)
-    await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
-                              detail=_audit_detail(out))
-    out.audited = True
+        await _render_store(db, member, package, obj, read, title, pdf, out, via=via)
 
 
 async def _render_store(db: Any, member: str, package: packages_store.Package,
                         obj: objects_store.StudioObject, read: _RenderRead, title: str,
-                        pdf: bytes, out: _Outcome) -> None:
+                        pdf: bytes, out: _Outcome, *,
+                        via: tuple[str, str] | None = None) -> None:
     """The lock, the compare and the one SAVEPOINT of the file, the field and
     the sweep. D13c-3: after the write of the field, the sweep deletes each
     older file row of the same record and field. So the new row, the field
@@ -4825,7 +4929,7 @@ async def _render_store(db: Any, member: str, package: packages_store.Package,
                 field_key=read.field, name=name, mime="application/pdf", content=pdf,
                 app_version=read.version)
             body = json.dumps({"id": rec.id, "data": {read.field: {"id": fid}}}).encode("utf-8")
-            await _do_object_write(db, member, package, update, body, out)
+            await _do_object_write(db, member, package, update, body, out, via=via)
             if not _wrote(out):
                 # _do_object_write sets out and never raises, so the door
                 # raises here and the file row goes with the SAVEPOINT.
@@ -4861,8 +4965,10 @@ def _render_status(out: _Outcome) -> int:
 
 
 async def _run_render(request: Request, user: UserContext, pid: str, action: str,
-                      out: _Outcome) -> None:
+                      out: _Outcome, request_id: str | None = None) -> None:
     """One direct render of one record into one PDF in its file field (D13c).
+    BRAIN-3: with a *request_id*, the spend of an approved render of the chat
+    (:func:`_render_spend_steps`), with the same one log line.
 
     The order binds (point 5). The first check ran in ``invoke_action``, and
     it read no body. Here: (b) the body, with no session open, then session A
@@ -4878,7 +4984,10 @@ async def _run_render(request: Request, user: UserContext, pid: str, action: str
     first_uses = out.uses
     raised: int | None = None
     try:
-        await _render_steps(request, member, org, pid, action, out, first_uses)
+        if request_id is None:
+            await _render_steps(request, member, org, pid, action, out, first_uses)
+        else:
+            await _render_spend_steps(member, org, pid, action, out, first_uses, request_id)
     except HTTPException as exc:
         # A later ``_check`` raises 404 for a package that went. The log
         # line names that status, not the status of *out*.
@@ -4923,14 +5032,222 @@ async def _render_steps(request: Request, member: str, org: str, pid: str, actio
             await _render_write(db, member, owned, ref, read, title, pdf, out)
 
 
+# ── The render from the chat (BRAIN-3) ────────────────────────────────────
+
+
+@dataclasses.dataclass(frozen=True)
+class _AskedRender:
+    """The approved request of one render: its id, its binding, the digest of
+    its stored call, and the call."""
+
+    request_id: str
+    binding: str
+    digest: str
+    call: Mapping[str, Any]
+
+
+async def _run_render_ask(request: Request, user: UserContext, pid: str, action: str,
+                          out: _Outcome) -> None:
+    """The ask of a render: each check of :func:`_render_read`, then one card.
+    It starts no child process and writes no file. The audit row commits with
+    the request. A refused read opens no card, and ``invoke_action`` audits it."""
+    member, org, first_uses = str(user.email), str(user.organization_id or ""), out.uses
+    raw = await _read_body(request)
+    if raw is None:
+        out.too_large = True
+        return
+    async with _tenant_session() as db:
+        found, ref = await _check(db, member, pid, action, out, False, True, org=org)
+        owned = _held_render(found, ref, out, first_uses)
+        if owned is None or ref is None:
+            return
+        read = await _render_read(db, member, owned, ref, raw, out)
+        if read is None:
+            return
+        await _open_render_card(db, org, member, owned, ref, read, out)
+        await record_app_audit_in(db, app_id=owned.id, user_email=member, kind="action",
+                                  detail=_audit_detail(out))
+        out.audited = True
+
+
+async def _open_render_card(db: Any, org: str, member: str, package: packages_store.Package,
+                            ref: UsesRef, read: _RenderRead, out: _Outcome) -> None:
+    """The card of one render. It names the object and the field in server words,
+    and the file that the PDF replaces as a value (``card.files``). The stored
+    call holds the id, the field and the ``updated_at`` of the record."""
+    old = _canon_file_ids(read.record.data.get(read.field))
+    names = await files_store.held_names(
+        db, package_id=package.id, object_id=read.obj.id, record_id=read.record.id,
+        wanted=[(read.field, fid) for fid in old])
+    title = f"{RENDER_CARD_TITLE.format(object=read.obj.name, field=read.field)} {RENDER_CARD_LINES}"
+    call = _door_call(package.id, out.action, out.uses,
+                      {"id": read.record.id, "field": read.field},
+                      if_match=read.record.updated_at.isoformat())
+    try:
+        out.asked = await _open_or_find(
+            db, org=org, member=member, package=package, ref=ref, call=call,
+            binding=store.studio_binding(member, REQUEST_APP, package.id), out=out,
+            files=_AskFiles([], _field_entries(read.field, [], old, {}, names)),
+            title=f"{title} {RENDER_CARD_REPLACES}" if old else title,
+            class_line=RENDER_CARD_CLASS_LINE if old else "")
+    except HTTPException as exc:
+        # Each refusal of the store comes before its first write.
+        out.fail = _ask_refused(exc)
+    else:
+        out.request_id = out.asked.request_id
+
+
+async def _spend_asked(db: Any, org: str, member: str, asked: _AskedRender) -> store.Spent | None:
+    return await store.spend(db, org=org, request_id=asked.request_id, app=REQUEST_APP,
+                             member=member, binding=asked.binding, digest=asked.digest)
+
+
+async def _why_unspent(db: Any, org: str, member: str, asked: _AskedRender) -> _Fail:
+    return _spend_refused(await store.classify_refusal(
+        db, org=org, request_id=asked.request_id, app=REQUEST_APP, member=member,
+        binding=asked.binding, digest=asked.digest))
+
+
+async def _approved_render(db: Any, org: str, member: str, package: packages_store.Package,
+                           request_id: str, out: _Outcome) -> _AskedRender | None:
+    """Session A of a spend. The stored call of *request_id*, when the member
+    can spend it now, else None with the refusal in *out*. The test is the one
+    spend statement in a SAVEPOINT that always rolls back. So no child process
+    starts for a request that waits, was declined, expired or ran, and the
+    request stays approved until session B spends it."""
+    binding = store.studio_binding(member, REQUEST_APP, package.id)
+    stored = await app_requests.read_request(db, org=org, member=member, request_id=request_id)
+    call = (stored or {}).get("call") or {}
+    asked = _AskedRender(request_id, binding, store.call_digest(
+        _door_call(package.id, out.action, out.uses, call.get("body"),
+                   if_match=call.get("if_match")), binding), call)
+    spent: store.Spent | None = None
+    try:
+        async with db.begin_nested():
+            spent = await _spend_asked(db, org, member, asked)
+            raise _Undo
+    except _Undo:
+        pass
+    if spent is None:
+        out.fail = await _why_unspent(db, org, member, asked)
+        return None
+    return asked
+
+
+def _same_stamp(call: Mapping[str, Any], record: objects_store.Record) -> bool:
+    """True when *record* did not change after the ask. It fails closed: a stored
+    call with no stamp, or with a bad one, is a record that moved. It does not
+    cover the lines of the record: the card says so (``RENDER_CARD_LINES``)."""
+    try:
+        return datetime.fromisoformat(_stamps(call.get("if_match"))[RECORD_STAMP]) \
+            == record.updated_at
+    except (KeyError, ValueError):
+        return False
+
+
+async def _close_render(db: Any, org: str, member: str, package_id: str, asked: _AskedRender,
+                        out: _Outcome) -> None:
+    """Close the request of a render that a second try refuses again (task
+    5937), with its audit row, in the session *db*. A 429 or a 5xx closes
+    nothing. When the close finds no approved request, another resend spent or
+    closed it first, so the answer names that and not the moved record."""
+    if not _closes_request(out):
+        return
+    detail = out.fail.error.detail if out.fail is not None else None
+    code = str(detail.get("code", "")) if isinstance(detail, dict) else ""
+    if not await app_requests.close_unrun(db, org=org, member=member,
+                                          request_id=asked.request_id,
+                                          code=code or "write_refused"):
+        out.missing = out.object_missing = False
+        out.fail = await _why_unspent(db, org, member, asked)
+    await record_app_audit_in(db, app_id=package_id, user_email=member, kind="action",
+                              detail=_audit_detail(out))
+    out.audited = True
+
+
+async def _render_spend_steps(member: str, org: str, pid: str, action: str, out: _Outcome,
+                              first_uses: str | None, request_id: str) -> None:
+    """The spend of an approved render. It reads no byte of the body. Session A
+    checks the member, the app, the approval and the stamp. Then the PDF is made
+    with NO session open and NO writer slot held. Session B checks the member and
+    the app again, and :func:`_spend_render` spends and writes. The lock of the
+    record compares its ``updated_at`` with session A, which matched the ask."""
+    out.request_id = _uuid_or_none(request_id)
+    async with _tenant_session() as db:
+        found, ref = await _check(db, member, pid, action, out, False, True, org=org)
+        owned = _held_render(found, ref, out, first_uses)
+        if owned is None or ref is None:
+            return
+        asked = await _approved_render(db, org, member, owned, request_id, out)
+        if asked is None:
+            return
+        read = await _render_read(db, member, owned, ref,
+                                  store.body_bytes(asked.call.get("body")), out)
+        if read is not None and not _same_stamp(asked.call, read.record):
+            read, out.fail = None, _Fail("refused", RECORD_CHANGED, HTTPException(
+                status_code=409, detail={"code": RECORD_CHANGED, "message": RECORD_MOVED_TEXT}))
+        if read is None:
+            await _close_render(db, org, member, owned.id, asked, out)
+            return
+    # No session is open and no writer slot is held from here to the spend.
+    made = await _render_pdf(read, member, org, out)
+    if made is None:
+        if _closes_request(out):
+            async with _tenant_session() as db:
+                await _close_render(db, org, member, owned.id, asked, out)
+        return
+    title, pdf = made
+    with _writer_slot(org, True) as admitted:
+        if not admitted:
+            # No session was opened, so no audit row can be written.
+            out.fail, out.audited = _busy(), True
+            return
+        async with _tenant_session() as db:
+            found, ref = await _check(db, member, pid, action, out, False, True, org=org)
+            owned = _held_render(found, ref, out, first_uses)
+            if owned is None or ref is None:
+                return
+            await _spend_render(db, org, member, owned, ref, asked, read, title, pdf, out)
+
+
+async def _spend_render(db: Any, org: str, member: str, package: packages_store.Package,
+                        ref: UsesRef, asked: _AskedRender, read: _RenderRead, title: str,
+                        pdf: bytes, out: _Outcome) -> None:
+    """Session B of a spend: the spend, the file and the field in ONE SAVEPOINT,
+    then the audit row, in one transaction. The spend comes first, so of two
+    resends one waits on the row and then finds it spent. A write that did not
+    run rolls the spend back. The history names the agent and the request."""
+    spent: store.Spent | None = None
+    try:
+        async with db.begin_nested():
+            spent = await _spend_asked(db, org, member, asked)
+            if spent is None:
+                raise _Undo
+            await _render_into(db, member, package, ref, read, title, pdf, out,
+                               via=(AGENT_VIA, str(out.request_id)))
+            if out.rendered is None:
+                raise _Undo
+    except _Undo:
+        pass
+    if spent is None:
+        out.fail = await _why_unspent(db, org, member, asked)
+    elif out.rendered is None and _closes_request(out):
+        await _close_render(db, org, member, package.id, asked, out)
+        return
+    await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
+                              detail=_audit_detail(out))
+    out.audited = True
+
+
 async def _run_mode(request: Request, user: UserContext, pid: str, action: str,
                     out: _Outcome, ref: UsesRef, direct: bool, delegated: bool, mode: str,
                     request_id: str | None, preview: bool) -> None:
     """Run the object action *ref* by its *mode*. Each action but a render
     runs in :func:`_run_executor`. A render (D13c) does not: its preview only
     simulates, so it reads no body and starts no child process (G4), and a
-    direct call runs :func:`_run_render`. ``refusal_for`` refused each other
-    call of a render, so each other mode fails closed. A click write (STU-L1e)
+    direct call runs :func:`_run_render`. BRAIN-3: a delegated call that
+    ``_check`` opened asks or spends. ``refusal_for`` refused each other call
+    of a render, so each other mode fails closed. A click write (STU-L1e)
     runs :func:`_run_click`."""
     if out.click:
         await _run_click(request, user, pid, action, out, mode)
@@ -4941,6 +5258,10 @@ async def _run_mode(request: Request, user: UserContext, pid: str, action: str,
         out.preview = out.simulated = True
     elif mode == RENDER_MODE:
         await _run_render(request, user, pid, action, out)
+    elif mode == "ask":
+        await _run_render_ask(request, user, pid, action, out)
+    elif mode == "spend":
+        await _run_render(request, user, pid, action, out, str(request_id))
     else:
         out.refusal = APPROVAL_REQUIRED
 
@@ -5351,6 +5672,7 @@ async def invoke_action(
         user.organization_id)
     request_id = _request_id(request) if allowed else None
     delegated = allowed and (request_id is not None or _asks(request))
+    out.chat_render = delegated
     with preview_scope(preview):
         async with _tenant_session() as db:
             package, ref = await _check(db, user.email, pid, action, out, direct, delegated,
