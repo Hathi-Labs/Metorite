@@ -2177,6 +2177,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_forge_cli_versions.py.
     forge_cli_orgs: str = ""
 
+    # ── Metorite Forge: "Update now" for a coding CLI (CLI-3b, task 6654,
+    #    metorite_forge.md §20.6) ────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*`. Empty, the default, is off:
+    # `POST /agent-machines/{id}/cli-update` answers 404, a machine row gets no
+    # new key, and no update order goes to a machine. On, an org admin can ask
+    # a machine whose person agreed to update one coding CLI. That starts a
+    # program on the machine, so it is not the flag of the read above. The act
+    # needs `forge_cli_orgs` and `agent_box_health_orgs` too. The one reader is
+    # `gateway.routes.projects.forge_checks.forge_cli_update_allowed`. A SIGHUP
+    # reload applies a change. The flip is owner-only (`enforcement-flip`).
+    # Fences: tests/unit/test_forge_cli_update.py and
+    # tests/unit/test_forge_cli_update_r8.py.
+    forge_cli_update_orgs: str = ""
+
     # ── Metorite Forge: the fix of a bug (FORGE-12, task 5965,
     #    metorite_forge.md §9 rule B4 and §14.3) ─────────────────────────────
     #
@@ -4083,6 +4098,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     fleet_playbook_orgs
     foreman_map_orgs
     forge_cli_orgs
+    forge_cli_update_orgs
     forge_fix_orgs
     forge_orgs
     forge_playbook_orgs
