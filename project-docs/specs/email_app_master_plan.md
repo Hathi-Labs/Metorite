@@ -2956,16 +2956,17 @@ The rules job splits a mail only when it applies a rule. A preview, a proposal, 
 1. **The plan block.** It runs the resolver, as today. An `LLMUnavailable` here rolls back and skips the mail, as today.
 2. The plan block then asks the hold. In a held thread no rule runs, so that mail keeps Block W.
 3. The plan block then locks the mail row with `FOR UPDATE`, while `rules_processed_at` is still NULL. It reads the provider id and the folder there, and the stored Message-ID for an IMAP trash. With no row, another run ended or the mail is gone. The job then skips the mail and logs `email.rule_run_skipped`.
-4. Four actions must not repeat: REPLY, DRAFT_EMAIL, FORWARD and CALL_WEBHOOK. For each rule that has one, the plan block writes its audit row now, with the status FAILED. `action_errors` holds one entry for each of these actions, with the fixed text `RUN_NOT_ENDED`.
-5. The plan block can find such a row of the same mail and rule. Then an earlier run did not end. This run leaves these four actions out, and it writes no mark. A rule with no other action gets no new row.
+4. Four actions must not repeat: REPLY, DRAFT_EMAIL, FORWARD and CALL_WEBHOOK. Right before each one, a short block commits its MARK. That block takes the lock of step 3 again. The mark is the audit row of the rule, with the status FAILED. `action_errors` holds one entry for each of these actions that started, with the fixed text `RUN_NOT_ENDED`. So a mark says "this action may have run", and an action that never started has none.
+5. The plan block can find such a mark of an earlier run on the same mail and rule. Then this run leaves out each action that has one. A rule with no other action gets no new row. The block of a mark looks for the marks of another run too. So two jobs at once send one webhook.
 6. **The acts.** They run in the order of the rule, with no session open. The loop catches every error of an act, as today.
 7. After a label, a flag or a new id, one short block writes the local change at once. It gets one more try when it gets no connection. After that, or after another database error, the write waits for the final block. The act counts as done, because the provider did it.
    - A new FOLDER always waits for the final block. The rules job reads the inbox only. With an early folder write, a restart would leave the mail out of the inbox with no stamp, and no later run would take it.
-8. The short block returns the provider id that the row holds now. The next act and the next rule use that id. One exception: when the row still holds an id that this run moved away from, they use the id of the move.
+8. The short block returns the provider id that the row holds now. The next act and the next rule use that id. One exception: when the row still holds an id that this run moved away from, they use the id of the move. A rule after the first one reads the id again before its first act, and so does the block of a mark.
 9. FORWARD saves its local draft in a short block, with the rule of step 7. NOTIFY_ME and CALL_WEBHOOK open no block of the run. `_notify_me` takes the tenant from `current_tenant()`.
 10. In PR 4a, REPLY and DRAFT_EMAIL run in ONE block of their own, with the try-lock inside. An error is caught inside the block, so the block commits, as today. The block also reads the draft settings, and it fills the template of the draft. PR 4b splits it.
-11. That block, or a read, can get no connection twice before the act starts. The act then fails with a fixed text for History. It never shows the text of a pool error.
-12. `mark_done.recheck_in_own_block` asks the hold again after the last act. When it gets no database, the final block asks it.
+11. **No connection.** This means a full gate, a full pool or a connect that the server refused (`acb_common.db_busy`). Each block of the run goes through `rule_run.open_twice`. It tries once more only when the block did not OPEN. A block whose body started never runs again, so no draft is made twice. When the connection closes during a draft, History gets `RUN_NOT_ENDED`. History never shows the text of a refused connection.
+    - The block of a mark, or the block of a draft, can fail to open twice. Then the action did not start, and the run WAITS. It takes the mark of that action back. It writes no stamp, no folder and no projection, and it logs `email.rule_run_waits`. The next cycle takes the mail and runs the action.
+12. `mark_done.recheck_in_own_block` asks the hold again after the last act. When it gets no database, the final block sets the local labels. The run then asks once more after that block, so the mail server gets "Done" too.
 13. **The final block.** It writes the folder and each waiting change, the audit rows, the projection and the stamp. The folder write runs only while the row holds the folder that the plan block read. So a move by the member during the run wins. A marked row gets an UPDATE by its id. Each other row gets an INSERT. The stamp and the audit rows commit together, as today.
 14. The final block gets one more try when it gets no connection. When it fails again, the job ends and the mail has no stamp. The next cycle takes it, and step 5 holds the four actions off.
 15. `label_settle.Mailbox.keep()` stores a rotated token after the sign-in, after the acts and at the end of each mail. It replaces the last write of the job.
@@ -2978,7 +2979,9 @@ The rules job splits a mail only when it applies a rule. A preview, a proposal, 
 
 **Undo and approve.** Before PR 4a, Undo of a rule that moved an Outlook mail failed. It called the id from before the move, and Graph answered 404. A test proved it for ARCHIVE and for MOVE_FOLDER. Both routes now read the current id from `email_messages`. The id of the audit row is the fallback. Undo stores the id that its move returns, and it takes the labels off at that id.
 
-**Repair.** `retry_failed_executions` leaves out a row with `RUN_NOT_ENDED` while its mail is in the inbox with no stamp. The rules job still owns that mail. `analytics._automation_trust` uses the same test (`rule_run.IN_WORK_SQL`). It counts such a row as neither "repairable" nor a permanent failure.
+**Repair (decided).** `retry_failed_executions` leaves out each row with `RUN_NOT_ENDED`, in work or not (`rule_run.STOPPED_SQL`). It does not run the label or the move of that rule again. The next run of the mail puts them. A repair of weeks later could only undo a choice of the member, such as a mail that they brought back. It would also write over the mark, and a webhook could then go twice. `analytics._automation_trust` counts such a row in neither number, because its card says "moved or deleted" for a permanent failure. "Repairable" also leaves out a rule with no action that Repair runs, such as a rule with a webhook only. Approve and Repair store the id of their own move in the audit row.
+
+**The thread status.** Only the newest mail of a thread projects it. When another run took that mail, or its run waits, no older mail of the job projects the thread in its place.
 
 **PR 4b, the reply draft.** One draft takes these steps:
 
@@ -3005,7 +3008,11 @@ When the claim block fails for another reason than a missing connection, the dra
 - A restart between the mark and the end of an act costs the member that draft, that forward or that webhook. History shows it, and the member can run the rule again. One missed draft does less harm than a second one.
 - An act can fail at the provider after the provider did it, for example on a timeout. History then shows an error. This is as before.
 - After a restart, a label, a move or a flag can run a second time. This changes nothing at Gmail. At Outlook, a second move of an old id gives "message gone", and the next sync finds the mail by its Message-ID.
-- After a restart, a sync can see the move before the next rules job. The mail then leaves the inbox here with no stamp, and the rest of the rule does not run. This is as before.
+- After a restart, or when a run waits, a sync can see the move before the next rules job. The mail then leaves the inbox here with no stamp, and the rest of the rule does not run. A draft after an archive in the same rule can be lost this way.
+- A restart can fall between an Outlook move and the write of its new id. The next run then calls the old id, and each action gets "message gone". The mail gets its stamp, so the other labels of that rule are lost.
+- A mark can commit, and then four connects in a row can fail. No block can take the mark back, so no later run does that action (`email.rule_act_lost`, an error line). History shows `RUN_NOT_ENDED`.
+- The connection of a draft block can close before `create_draft`. The run cannot tell this from a close after it. So it makes no second draft, and History says that the result is not known.
+- A run can wait after an earlier rule of the mail sent a webhook. That earlier rule then keeps its mark, so History says "not known" for a webhook that went.
 - History shows a rule as failed while its draft is in work. It changes when the run ends.
 - The restore of a conversation, the cold check and the label reconcile of the projection still run inside a block. PR 5 owns them.
 - Two rules jobs at once can both put the same label. This is as before.
@@ -3027,15 +3034,19 @@ When the claim block fails for another reason than a missing connection, the dra
 11. A rotated token is stored when a later act raises.
 12. A planted act inside a block shows that the fence can fail.
 
-R8, in the same file, as the role that RLS binds:
+R8, in the same file, as the role that RLS binds. Items 20, 21 and 23 are hermetic too:
 
 13. The local changes, the audit rows and the stamp land in org B. Org A reads none of them.
 14. Two rules jobs at once on one mail with a webhook and a label: one webhook goes out. Use a barrier after the read of the rows.
 15. Another row holds the new id already: the folder, the audit row and the stamp still land.
 16. During a slow act, a second transaction with a short `lock_timeout` updates the same mail row.
 17. Undo after an Outlook ARCHIVE and after a MOVE_FOLDER calls the new id. A second move by another rule does not break the undo of the first one.
-18. Repair leaves out a mail that the rules job still owns, and the "repairable" count agrees.
-19. A hold that begins during an act ends with "Done", here and at the provider, with `EMAIL_MARK_DONE_ORGS` on.
+18. Repair leaves out a run that stopped, in work or not, and it keeps the mark. The "repairable" count agrees, and it leaves out a rule with a webhook only.
+19. A hold that begins during an act ends with "Done", here and at the provider, with `EMAIL_MARK_DONE_ORGS` on. The proof uses the later mail of one thread, where nothing projects (`test_email_mark_done_r8.py::test_a_click_during_a_later_mail_of_the_thread_stays_done`).
+20. No connection before an action of step 4, for each kind of refusal: no action, no stamp and no database text. The next cycle runs the action once. The same for the block of a draft, whose mark goes away.
+21. A draft block that fails after its body started never runs again.
+22. The newest mail of a thread is taken by another run, or it waits: the older mail does not write the status of the thread.
+23. A later rule uses the id that a sync gave the mail during a webhook, and never an id that this run moved away from.
 
 **Done when (PR 4b).** Hermetic, in `tests/unit/test_email_rule_draft_split.py`:
 

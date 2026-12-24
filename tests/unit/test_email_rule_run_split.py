@@ -37,6 +37,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 import acb_llm.context as llm_context
+import asyncpg
 import httpx
 import structlog
 from acb_common.db import BackgroundSlotTimeout
@@ -49,7 +50,7 @@ from gateway.routes.email.automation import rule_run as run_mod
 from gateway.routes.email.automation import runner as runner_mod
 from gateway.routes.email.provider_errors import MESSAGE_GONE_DETAIL
 from sqlalchemy import create_engine, text
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -77,8 +78,26 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 )
 
 _MID, _OLD = "m-b1", "pm-b1"  # the ids of ``_b1_row``
-_NO_CONNECTION = pytest.mark.parametrize("error", [
-    BackgroundSlotTimeout(4, 30.0), PoolTimeout("full")], ids=["gate", "pool"])
+
+
+def _refused(orig: Exception) -> DBAPIError:
+    """A refused connect, as SQLAlchemy raises it from ``set_config``."""
+    return DBAPIError("SELECT set_config('app.tenant_id', $1, true)", {}, orig)
+
+
+_POOLER = "(EMAXCONNSESSION) max clients reached in session mode"
+_ERRORS = {
+    "gate": BackgroundSlotTimeout(4, 30.0),
+    "pool": PoolTimeout("full"),
+    "pooler": _refused(asyncpg.exceptions.InternalServerError(_POOLER)),
+    "too-many": _refused(asyncpg.exceptions.TooManyConnectionsError(
+        "sorry, too many clients already")),
+    "restart": _refused(asyncpg.exceptions.CannotConnectNowError(
+        "the database system is starting up")),
+    "socket": ConnectionRefusedError(111, "Connect call failed"),
+}
+_NO_CONNECTION = pytest.mark.parametrize(
+    "error", list(_ERRORS.values()), ids=list(_ERRORS))
 
 _Hook = Callable[[], Awaitable[None]]
 
@@ -166,6 +185,8 @@ class _World:
         self.others: set[str] = set()  # ids that another row holds
         self.state = {"open": 0, "opens": 0, "most": 0}
         self.fail: Callable[[_World, int], Exception | None] = lambda _w, _n: None
+        #: The error of the commit, after the body ran.
+        self.fail_end: Callable[[_World], Exception | None] = lambda _w: None
         self.db = AsyncMock()
         self.db.execute = AsyncMock(side_effect=self._execute)
 
@@ -185,6 +206,9 @@ class _World:
         before = copy.deepcopy(self.data)
         try:
             yield self.db
+            error = self.fail_end(self)
+            if error is not None:
+                raise error
         except BaseException:
             self.data = before
             raise
@@ -206,8 +230,11 @@ class _World:
         elif "UPDATE email_executed_rules" in sql:
             [row] = [x for x in d["log"] if x["id"] == q["eid"]]
             row.update(q)
+        elif "DELETE FROM email_executed_rules" in sql:
+            d["log"] = [x for x in d["log"] if x["id"] != q["eid"]]
         elif "action_errors @>" in sql:
-            many = [SimpleNamespace(rule_id=x["rid"]) for x in d["log"]
+            many = [SimpleNamespace(id=x["id"], rule_id=x["rid"],
+                                    action_errors=x["aerr"]) for x in d["log"]
                     if run_mod.RUN_NOT_ENDED in (x.get("aerr") or "")]
         elif "FOR UPDATE" in sql:
             one = None if d["stamped"] else SimpleNamespace(
@@ -334,6 +361,26 @@ def _raises(exc: BaseException) -> _Hook:
     return _hook
 
 
+def _refuse(world: SimpleNamespace, when: Callable[[], bool], error: Exception,
+            times: int) -> list[int]:
+    """The next *times* blocks that open while *when* is true get *error*."""
+    left = [times]
+
+    def _fail(_w: _World, _n: int) -> Exception | None:
+        if left[0] and when():
+            left[0] -= 1
+            return error
+        return None
+
+    world.w.fail = _fail
+    return left
+
+
+def _marked(world: SimpleNamespace, kind: str) -> bool:
+    return any({"type": kind, "error": run_mod.RUN_NOT_ENDED}
+               in json.loads(x.get("aerr") or "[]") for x in world.w.log)
+
+
 def _audit(world: SimpleNamespace) -> list[tuple]:
     return [(x["rid"], x["status"], json.loads(x["acts"])) for x in world.w.log]
 
@@ -394,25 +441,114 @@ async def test_a_reply_draft_keeps_one_block_of_its_own(world) -> None:
     assert _audit(world) == [("r-1", "APPLIED", ["LABEL", "REPLY", "ARCHIVE"])]
 
 
-async def test_a_reply_that_gets_no_database_never_shows_the_pool_error(world) -> None:
-    world.rules = [_rule(_LABEL, _REPLY)]
-    # Block 1 reads the mails. Then: the read, the plan, the label. Then the
-    # reply gets nothing, twice.
-    drafting = [2]
+_ONCE = pytest.mark.parametrize(("act", "name", "leaf"), [
+    (_REPLY, "REPLY", "draft"), ({**_REPLY, "type": "DRAFT_EMAIL"}, "DRAFT_EMAIL", "draft"),
+    (_FORWARD, "FORWARD", "draft"), (_HOOK, "CALL_WEBHOOK", "webhook")],
+    ids=["reply", "draft", "forward", "webhook"])
 
-    def _fail(w: _World, _n: int) -> Exception | None:
-        if w.labels and not w.stamped and drafting[0]:
-            drafting[0] -= 1
-            return PoolTimeout("QueuePool limit of size 5")
+
+def _count(world: SimpleNamespace, leaf: str) -> int:
+    return (world.box.names() + [x[0] for x in world.acts]).count(leaf)
+
+
+@_NO_CONNECTION
+@_ONCE
+async def test_an_act_that_got_no_connection_runs_in_the_next_cycle(
+    world, error, act, name, leaf,
+) -> None:
+    """Review P1. The block of the mark gets no connection twice, so the act
+    never started. The mail gets no stamp, and History shows no text of the
+    database. The next cycle runs the act, once."""
+    world.rules = [_rule(_LABEL, act)]
+    left = _refuse(world, lambda: bool(world.w.labels), error, 2)
+    with structlog.testing.capture_logs() as caps:
+        await _job()
+    w = world.w
+    assert (left, _count(world, leaf)) == ([0], 0)
+    assert (w.log, w.stamped, w.folder) == ([], False, "inbox")
+    assert [c["event"] for c in caps if c["event"] == "email.rule_run_waits"]
+    assert "project" not in [a[0] for a in world.acts]
+    await _job()
+    assert _count(world, leaf) == 1
+    assert _audit(world) == [("r-1", "APPLIED", ["LABEL", name])]
+    assert json.loads(w.log[0]["aerr"]) == [] and w.stamped
+
+
+@_NO_CONNECTION
+async def test_a_draft_block_that_never_opened_gives_its_mark_back(world, error) -> None:
+    """The mark is in, and the block of the draft gets no connection twice.
+    The webhook before it ran, so the next cycle leaves that one out."""
+    world.rules = [_rule(_HOOK, _REPLY, "ARCHIVE")]
+    left = _refuse(world, lambda: _marked(world, "REPLY"), error, 2)
+    await _job()
+    w = world.w
+    assert (left, _count(world, "webhook"), _count(world, "draft")) == ([0], 1, 0)
+    assert _marked(world, "CALL_WEBHOOK") and not _marked(world, "REPLY")
+    assert (w.stamped, w.folder) == (False, "inbox")
+    await _job()
+    assert (_count(world, "webhook"), _count(world, "draft")) == (1, 1)
+    assert _audit(world) == [("r-1", "FAILED", []),
+                             ("r-1", "APPLIED", ["REPLY", "ARCHIVE"])]
+    assert (w.stamped, w.folder) == (True, "archive")
+
+
+@_NO_CONNECTION
+async def test_a_draft_block_opens_at_the_second_try(world, error) -> None:
+    world.rules = [_rule(_LABEL, _REPLY)]
+    left = _refuse(world, lambda: _marked(world, "REPLY"), error, 1)
+    await _job()
+    assert (left, _count(world, "draft")) == ([0], 1)
+    assert _audit(world) == [("r-1", "APPLIED", ["LABEL", "REPLY"])]
+    assert world.w.stamped
+
+
+@pytest.mark.parametrize("name", ["pool", "pooler", "restart"])
+async def test_a_draft_block_that_started_never_runs_again(world, name) -> None:
+    """The draft is at the provider when the commit fails. A second run of the
+    block would make a second draft. History says that the result is not
+    known, and it shows no text of the database."""
+    world.rules = [_rule(_LABEL, _REPLY)]
+    left = [1]
+
+    def _end(_w: _World) -> Exception | None:
+        if left[0] and world.box.names()[-1:] == ["draft"]:
+            left[0] -= 1
+            return _ERRORS[name]
         return None
 
-    world.w.fail = _fail
+    world.w.fail_end = _end
     await _job()
+    await _job()
+    assert (left, _count(world, "draft")) == ([0], 1)
     [row] = world.w.log
     assert json.loads(row["aerr"]) == [
-        {"type": "REPLY", "error": run_mod.NO_DATABASE}]
+        {"type": "REPLY", "error": run_mod.RUN_NOT_ENDED}]
     assert (row["status"], json.loads(row["acts"])) == ("APPLIED", ["LABEL"])
-    assert "draft" not in world.box.names() and world.w.stamped
+    assert world.w.stamped
+
+
+async def test_a_mark_that_no_block_could_take_back_repeats_nothing(world) -> None:
+    """The known limit: four refusals in a row, right after the mark."""
+    world.rules = [_rule(_REPLY)]
+    _refuse(world, lambda: _marked(world, "REPLY"), _ERRORS["pooler"], 4)
+    with structlog.testing.capture_logs() as caps:
+        await _job()
+    assert [c["action"] for c in caps if c["event"] == "email.rule_act_lost"] == ["REPLY"]
+    await _job()
+    assert _count(world, "draft") == 0 and _marked(world, "REPLY")
+    assert world.w.stamped
+
+
+async def test_the_id_of_a_move_is_stored_when_the_run_waits(world) -> None:
+    """The short block after the move got nothing too. Without the new id, the
+    next cycle would call the dead one."""
+    world.rules = [_rule("ARCHIVE", _REPLY)]
+    left = _refuse(world, lambda: "move:archive" in world.box.names(),
+                   _ERRORS["pooler"], 4)
+    await _job()
+    assert left == [0] and world.w.pmid == world.box.id != _OLD
+    await _job()
+    assert _audit(world) == [("r-1", "APPLIED", ["ARCHIVE", "REPLY"])]
 
 
 # ── 2. the new id ───────────────────────────────────────────────────────────
@@ -488,6 +624,36 @@ async def test_the_next_act_uses_a_newer_id_of_a_sync(world) -> None:
     world.box.set_labels = _labels
     await _job()
     assert ("move:archive", "g-newer", 0) in world.box.calls
+
+
+@pytest.mark.parametrize("second", [_LABEL, _REPLY], ids=["label", "reply"])
+@pytest.mark.parametrize("dead", [False, True])
+async def test_a_later_rule_reads_the_id_again(world, second, dead) -> None:
+    """Review P2-b. The first rule only calls a webhook, so it writes nothing on
+    the mail, and a sync changes the id meanwhile. With *dead*, the row still
+    holds an id that this run moved away from, so the id of the move counts."""
+    used: list[str] = []
+    real = world.box.create_draft
+
+    async def _draft(**kw):
+        used.append(kw["reply_to_message_id"])
+        return await real(**kw)
+
+    world.box.create_draft = _draft
+
+    async def _sync() -> None:
+        if dead:
+            world.w.data["pmid"] = _OLD
+        else:
+            world.w.data["pmid"] = world.box.id = "g-newer"
+
+    world.on["webhook"] = _sync
+    first = ["ARCHIVE", _HOOK] if dead else [_HOOK]
+    world.rules = [_rule(*first), _rule(second, rid="r-2")]
+    await _job()
+    used += [c[1] for c in world.box.calls if c[0] == "labels"]
+    assert used == [world.box.id] and world.box.id != _OLD
+    assert [x[1] for x in _audit(world)] == ["APPLIED", "APPLIED"]
 
 
 # ── 3. a refused act ────────────────────────────────────────────────────────
@@ -635,7 +801,12 @@ async def test_two_forward_copies_that_wait_keep_their_own_words(
     values of the last action."""
     saved: list[tuple[str, str]] = []
 
+    tries: list[str] = []
+
     async def _copy(_db, _acc, pid, *, to_email, **_kw):
+        tries.append(pid)
+        if len(tries) <= 2:
+            raise PoolTimeout("full")
         saved.append((pid, to_email))
 
     ids = iter(["d-1", "d-2"])
@@ -646,16 +817,8 @@ async def test_two_forward_copies_that_wait_keep_their_own_words(
                         AsyncMock(return_value="box@t4a2.test"))
     world.rules = [_rule({**_FORWARD, "content": "a"},
                          {**_FORWARD, "content": "b", "to_address": "two@x.test"})]
-    drafts, left = world.box.create_draft, [4]  # two tries of each copy
-
-    def _fail(w: _World, _n: int) -> Exception | None:
-        late = drafts.await_count and not saved and left[0]
-        left[0] -= bool(late)
-        return PoolTimeout("full") if late else None
-
-    world.w.fail = _fail
     await _job()
-    assert left == [0]
+    assert tries == ["d-1", "d-2", "d-1", "d-2"]
     assert saved == [("d-1", "ops@x.test"), ("d-2", "two@x.test")]
     assert _audit(world) == [("r-1", "APPLIED", ["FORWARD", "FORWARD"])]
 
@@ -703,6 +866,25 @@ async def test_a_final_block_with_no_connection(world, error, times) -> None:
         assert (w.folder, w.stamped, w.log, len(ended)) == ("inbox", False, [], 1)
 
 
+async def test_a_final_block_that_started_never_runs_again(world) -> None:
+    """Its commit fails, and nobody knows if it landed. The job ends, and the
+    next cycle takes the mail."""
+    world.rules = [_rule(_LABEL)]
+    left = [1]
+
+    def _end(_w: _World) -> Exception | None:
+        if left[0] and "project" in [a[0] for a in world.acts]:
+            left[0] -= 1
+            return _ERRORS["pooler"]
+        return None
+
+    world.w.fail_end = _end
+    await _job()
+    assert (_count(world, "project"), world.w.stamped, world.w.log) == (1, False, [])
+    await _job()
+    assert _audit(world) == [("r-1", "APPLIED", ["LABEL"])] and world.w.stamped
+
+
 async def test_a_move_of_the_member_during_the_run_wins(world) -> None:
     async def _member() -> None:
         world.w.data["folder"] = "suppliers"
@@ -748,13 +930,15 @@ async def test_a_suppressed_match_beside_an_act_is_logged_at_the_end(world) -> N
 # ── 7. the token ────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("fails", [False, True], ids=["read", "no-connection"])
+@pytest.mark.parametrize("name", ["read", "gate", "pooler"])
 async def test_the_hold_is_asked_again_after_the_last_act(
-    world, monkeypatch, fails,
+    world, monkeypatch, name,
 ) -> None:
     """The member can mark the thread done during an act. The projection asks
     the hold too, but only for the first mail of a thread. With no database
-    after the act, the final block asks it."""
+    after the act, the final block asks it for the local labels, and one more
+    ask after that tells the mail server (finding F4)."""
+    fails = _ERRORS.get(name)
     asked: list[tuple[str, Any, list[str], int, int]] = []
 
     def _ask(name: str, error: Exception | None) -> Any:
@@ -767,14 +951,15 @@ async def test_the_hold_is_asked_again_after_the_last_act(
             return set()
         return _fn
 
-    monkeypatch.setattr(run_mod.mark_done, "recheck_in_own_block", _ask(
-        "own", BackgroundSlotTimeout(4, 30.0) if fails else None))
+    monkeypatch.setattr(run_mod.mark_done, "recheck_in_own_block",
+                        _ask("own", fails))
     monkeypatch.setattr(run_mod.mark_done, "recheck_after_io", _ask("final", None))
     world.rules = [_rule(_LABEL, "ARCHIVE")]
     await _job()
     thread = [_b1_row().thread_id]
     own = ("own", world.box, thread, 0, 2)
-    assert asked == ([own, own, ("final", None, thread, 1, 2)] if fails else [own])
+    assert asked == ([own, own, ("final", None, thread, 1, 2), own, own]
+                     if fails else [own])
     assert world.w.stamped
 
 
@@ -1084,27 +1269,146 @@ class TestTheRuleRunOnPostgres:
         assert not [c for c in caps if c["event"] == "email.run_rules_failed"], caps
         assert [r["status"] for r in self._log(s)] == ["APPLIED"]
 
-    async def test_repair_leaves_out_a_mail_that_the_job_owns(self, seeded) -> None:
+    async def _counts(self, s) -> tuple[int, int, int]:
+        """``(repairable, permanent, considered by Repair)``."""
+        async with runner_mod._tenant_session() as db:
+            trust = await analytics_mod._automation_trust(
+                db, {"aid": s.acc, "days": 30}, "er.account_id = :aid")
+        got = await runner_mod.retry_failed_executions(
+            s.acc, user_email=self.OWNER)
+        return trust["repairable"], trust["permanent_failures"], got["considered"]
+
+    async def test_repair_leaves_out_a_run_that_stopped(self, seeded) -> None:
+        """In work or not. A repair would write over the mark, and it would put
+        a label that the member can have taken off since."""
         s = seeded
         s.match(_seed_rule(s.p, s.acc, "R", _HOOK, _LABEL))
         s.box.on["labels"] = _raises(_Stop())
-
-        async def _counts() -> tuple[int, int, int]:
-            async with runner_mod._tenant_session() as db:
-                trust = await analytics_mod._automation_trust(
-                    db, {"aid": s.acc, "days": 30}, "er.account_id = :aid")
-            got = await runner_mod.retry_failed_executions(
-                s.acc, user_email=self.OWNER)
-            return (trust["repairable"], trust["permanent_failures"],
-                    got["considered"])
-
         async with self._in_b(s):
             with pytest.raises(_Stop):
                 await self._run(s)
-            assert await _counts() == (0, 0, 0)
+            before = self._log(s)
+            assert await self._counts(s) == (0, 0, 0)
             s.box.on.clear()
             with s.p.admin_engine.begin() as c:
-                c.execute(text("UPDATE email_messages SET rules_processed_at = now() "
+                c.execute(text("UPDATE email_messages SET folder = 'archive' "
                                "WHERE id = CAST(:m AS uuid)"), {"m": s.mid})
-            assert await _counts() == (1, 0, 1)
-        assert s.hooks == [1], "Repair sent a second webhook"
+            assert await self._counts(s) == (0, 0, 0)
+            assert self._log(s) == before and s.box.labels == set()
+            # The mail comes back with no stamp: the webhook does not go again.
+            with s.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_messages SET folder = 'inbox' "
+                               "WHERE id = CAST(:m AS uuid)"), {"m": s.mid})
+            await self._run(s)
+        assert s.hooks == [1] and s.box.labels == {"Receipt"}
+
+    @pytest.mark.parametrize(("act", "counts"), [
+        (_LABEL, (1, 0, 1)), (_HOOK, (0, 0, 1))], ids=["label", "webhook"])
+    async def test_repairable_is_what_repair_can_do(self, seeded, act, counts) -> None:
+        """Repair never calls a webhook, so a rule with nothing else is not
+        repairable. A refused label still is."""
+        s = seeded
+        s.match(_seed_rule(s.p, s.acc, "R", act))
+        s.box.on["labels"] = _raises(RuntimeError("refused"))
+        s.on_hook = _raises(RuntimeError("refused"))
+        async with self._in_b(s):
+            await self._run(s)
+            assert [r["status"] for r in self._log(s)] == ["FAILED"]
+            assert await self._counts(s) == counts
+
+    @pytest.mark.parametrize("how", ["approve", "repair"])
+    async def test_the_audit_row_takes_the_id_of_a_later_move(self, seeded, how) -> None:
+        """Finding F6. Undo falls back on this id when the mail row is gone."""
+        s = seeded
+        match = _seed_rule(s.p, s.acc, "A", {"type": "ARCHIVE"})
+        match["rule"]["automated"] = how != "approve"
+        s.match(match)
+        s.box.on["move:archive"] = _raises(RuntimeError("refused"))
+        async with self._in_b(s):
+            await self._run(s)
+            s.box.on.clear()
+            [row] = self._log(s)
+            if how == "approve":
+                await runner_mod.approve_execution(
+                    row["id"], user=SimpleNamespace(email=self.OWNER))
+            else:
+                await runner_mod.retry_failed_executions(
+                    s.acc, user_email=self.OWNER)
+        [row] = self._log(s)
+        assert (row["status"], row["pmid"]) == ("APPLIED", s.box.id)
+        assert s.box.folder == "archive"
+
+    async def test_a_draft_block_that_never_opened_leaves_no_mark(
+        self, seeded, monkeypatch,
+    ) -> None:
+        """Review P1 on Postgres: the mark goes, the mail keeps no stamp, and
+        the next cycle makes the draft."""
+        s = seeded
+        reply = {"type": "REPLY", "content": "Thanks, we have it."}
+        s.match(_seed_rule(s.p, s.acc, "R", reply))
+        monkeypatch.setattr(actions_mod, "_upsert_local_draft", AsyncMock())
+        real, left = run_mod._tenant_session, [2]
+
+        def _session(*a):
+            if left[0] and self._log(s):
+                left[0] -= 1
+                raise _ERRORS["pooler"]
+            return real(*a)
+
+        monkeypatch.setattr(actions_mod, "_tenant_session", _session)
+        async with self._in_b(s):
+            await self._run(s)
+            assert left == [0] and self._log(s) == []
+            assert self._mail(s).rules_processed_at is None
+            assert s.box.names() == []
+            await self._run(s)
+        assert s.box.names() == ["draft"]
+        assert [(r["status"], r["actions_taken"]) for r in self._log(s)] == [
+            ("APPLIED", ["REPLY"])]
+        assert self._mail(s).rules_processed_at is not None
+
+    @pytest.mark.parametrize("why", ["taken", "waits"])
+    async def test_an_older_mail_never_writes_the_status_of_the_thread(
+        self, seeded, monkeypatch, why,
+    ) -> None:
+        """Review P2-a. The newest mail of the thread ends with no projection:
+        another run took it, or its run waits. The older one projects nothing."""
+        s = seeded
+        older = _seed_message(s.p.admin_engine, org=s.p.org_b, account_id=s.acc,
+                              thread_id=f"t-{s.acc}")
+        with s.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_messages SET received_at = received_at - "
+                           "interval '1 hour' WHERE id = CAST(:m AS uuid)"),
+                      {"m": older})
+        s.match(_seed_rule(s.p, s.acc, "R", _HOOK))
+        projected: list[str] = []
+
+        async def _project(_db, _provider, _acc, r, *_a, **_kw):
+            projected.append(str(r.id))
+
+        monkeypatch.setattr(replyzero_mod, "project_and_reconcile", _project)
+        real, seen = runner_mod.read_classification, []
+
+        async def _read(db, acc, r, *a, **kw):
+            seen.append(str(r.id))
+            if why == "taken" and str(r.id) == s.mid:
+                with s.p.admin_engine.begin() as c:
+                    c.execute(text("UPDATE email_messages SET rules_processed_at = "
+                                   "now() WHERE id = CAST(:m AS uuid)"), {"m": s.mid})
+            return await real(db, acc, r, *a, **kw)
+
+        monkeypatch.setattr(runner_mod, "read_classification", _read)
+        if why == "waits":
+            session, left = run_mod._tenant_session, [2]
+
+            def _session(*a):
+                if left[0]:
+                    left[0] -= 1
+                    raise _ERRORS["pooler"]
+                return session(*a)
+
+            monkeypatch.setattr(run_mod, "_tenant_session", _session)
+        async with self._in_b(s):
+            await self._run(s)
+        assert seen == [s.mid, older] and s.hooks == [1]
+        assert projected == []

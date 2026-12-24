@@ -14,6 +14,7 @@ senders, rules) and tests keep addressing the runner seam.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from functools import partial
 from typing import Any
 
@@ -38,11 +39,16 @@ from gateway.routes.email.automation.identity import (
     draft_skip_in_pair,
     resolve_self,
 )
-from gateway.routes.email.automation.label_settle import NO_CONNECTION, once_more
 from gateway.routes.email.automation.rule_run import (
     NO_DATABASE,
+    NOT_REPEATED,
+    RUN_NOT_ENDED,
+    NotOpened,
     OneBlock,
     RuleRun,
+    RunWaits,
+    no_connection,
+    open_twice,
 )
 from gateway.routes.email.core import (
     RESERVED_INDICATORS,
@@ -686,21 +692,41 @@ async def _draft_in_own_block(
 ) -> list[str]:
     """A reply draft of the rules job: ONE block of its own, with the try-lock
     of the paired mailboxes inside, until EM-T4a-3 PR 4b splits it. The act
-    catches its own error inside the block, so the block commits. A block that
-    gets no connection twice raises, and then no draft started."""
+    catches its own error inside the block, so the block commits. The block
+    runs again only when it did not open, so no draft is made twice. When it
+    never opens, no draft started: the mark goes, and the run waits for the
+    next cycle."""
     errors: list[dict[str, str]] = []
 
-    async def _block() -> list[str]:
+    async def _block(opened: Callable[[], None]) -> list[str]:
         async with _tenant_session() as db:
+            opened()
             return await _apply_rule_actions(
                 db, provider, mail.message_id, mail.pmid, [action], email,
                 about, forms, user_email, account_id=account_id,
                 errors_out=errors, rule_id=rule_id)
 
-    done = await once_more(_block)
+    try:
+        done = await open_twice(_block)
+    except NotOpened as exc:
+        await mail.release(action["type"])
+        raise RunWaits(str(exc)) from exc
     if errors_out is not None:
         errors_out.extend(errors)
     return done
+
+
+def _action_error(kind: str | None, exc: Exception) -> str:
+    """The History text of a failed action. It never shows the text of a
+    refused connection. A draft holds a block while it runs, so a connection
+    that closed can be from before or after ``create_draft``."""
+    if isinstance(exc, outbound_guard.OutboundRefused):
+        # It names the host and the reason, and never the path or the query of
+        # the URL (EM-T13b-2).
+        return f"webhook refused: {exc}"
+    if no_connection(exc):
+        return RUN_NOT_ENDED if kind in ("REPLY", "DRAFT_EMAIL") else NO_DATABASE
+    return str(exc)
 
 
 async def _apply_rule_actions(
@@ -754,6 +780,9 @@ async def _apply_rule_actions(
     for a in actions:
         t = a.get("type")
         try:
+            if (t in NOT_REPEATED and isinstance(mail, RuleRun)
+                    and not await mail.start(t)):
+                continue  # another run started it
             if await _mailbox_act(mail, provider, a, email, account_id):
                 pass
             elif isinstance(mail, RuleRun) and t in ("REPLY", "DRAFT_EMAIL"):
@@ -955,6 +984,8 @@ async def _apply_rule_actions(
             else:
                 continue
             done.append(t)
+        except RunWaits:
+            raise  # not an error of the act: the next cycle does it
         except Exception as exc:
             if t not in _NO_MAILBOX_ACTIONS and is_message_gone(exc):
                 # The provider has no such message: it moved or was deleted
@@ -967,12 +998,7 @@ async def _apply_rule_actions(
                     errors_out.append({"type": t or "?",
                                        "error": MESSAGE_GONE_DETAIL})
                 continue
-            # A refusal names the host and the reason, and never the path
-            # or the query of the URL (EM-T13b-2).
-            err = (f"webhook refused: {exc}"
-                   if isinstance(exc, outbound_guard.OutboundRefused)
-                   else NO_DATABASE if isinstance(exc, NO_CONNECTION)
-                   else str(exc))
+            err = _action_error(t, exc)
             _log.warning("email.rule_action_failed", action=t, error=err[:160])
             if errors_out is not None:
                 errors_out.append({"type": t or "?", "error": err[:160]})

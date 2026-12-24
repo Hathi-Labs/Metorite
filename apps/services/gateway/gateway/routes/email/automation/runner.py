@@ -4,6 +4,7 @@ undo endpoints, and the background run + process-past jobs."""
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime, timezone
 from typing import Annotated, Any
 
@@ -51,18 +52,21 @@ from gateway.routes.email.automation.identity import (
     resolve_self_addresses,
 )
 from gateway.routes.email.automation.jobs import JobTracker
-from gateway.routes.email.automation.label_settle import Mailbox, once_more
+from gateway.routes.email.automation.label_settle import Mailbox
 from gateway.routes.email.automation.learning import (
     SenderPin,
     _is_auto_learnable_rule,
     learn_sender_pin,
 )
 from gateway.routes.email.automation.rule_run import (
-    IN_WORK_SQL,
+    REPAIR_SKIPS,
+    STOPPED_SQL,
     OneBlock,
     RuleRun,
+    RunWaits,
     execution_row,
     log_execution,
+    open_twice,
     plan_run,
 )
 from gateway.routes.email.automation.rules import (
@@ -510,8 +514,7 @@ def run_status(
     return "APPLIED", None
 
 
-_RETRY_SKIPPED_ACTIONS = frozenset({"REPLY", "DRAFT_EMAIL", "FORWARD",
-                                    "SEND_EMAIL", "CALL_WEBHOOK", "NOTIFY_ME"})
+_RETRY_SKIPPED_ACTIONS = REPAIR_SKIPS
 
 
 async def retry_failed_executions(
@@ -555,8 +558,9 @@ async def retry_failed_executions(
                   -- that.
                   AND LOWER(COALESCE(em.folder, '')) NOT IN
                       ('trash', 'junk', 'spam', 'drafts', 'draft')
-                  -- The rules job still owns this mail (EM-T4a-3 PR 4a).
-                  AND NOT {IN_WORK_SQL}
+                  -- NEVER repair a run that stopped in the middle
+                  -- (`rule_run.STOPPED_SQL` says why, EM-T4a-3 PR 4a).
+                  AND NOT {STOPPED_SQL}
                 ORDER BY er.created_at DESC
                 LIMIT :limit"""
         ), {"aid": account_id, "limit": limit})).fetchall()
@@ -604,11 +608,12 @@ async def retry_failed_executions(
             email = {"subject": r.subject or "", "from": frm.get("email", ""),
                      "body": r.body_text or "", "thread_id": r.thread_id or ""}
             errors: list[dict[str, str]] = []
+            mail = OneBlock(db, str(r.message_id), r.provider_message_id)
             taken = await _apply_rule_actions(
                 db, provider, str(r.message_id), r.provider_message_id,
                 actions, email, about, forms, owner,
                 account_id=account_id, errors_out=errors,
-                rule_id=str(r.rule_id),
+                rule_id=str(r.rule_id), mail=mail,
             )
             status, gone_reason = run_status(taken, errors)
             if status == "APPLIED":
@@ -619,10 +624,11 @@ async def retry_failed_executions(
             await db.execute(text(
                 "UPDATE email_executed_rules SET status = :st, "
                 "actions_taken = :acts, action_errors = CAST(:aerr AS JSONB), "
-                "reason = COALESCE(:reason, reason) "
-                "WHERE id = :eid"
+                "reason = COALESCE(:reason, reason), "
+                "provider_message_id = :pmid WHERE id = :eid"
             ), {"eid": str(r.id), "st": status, "acts": json.dumps(taken),
-                "aerr": json.dumps(errors), "reason": gone_reason})
+                "aerr": json.dumps(errors), "reason": gone_reason,
+                "pmid": mail.pmid})
 
         # The hold may have begun during the provider I/O above.
         await mark_done.recheck_after_io(
@@ -732,15 +738,16 @@ async def approve_execution(
         about, forms = await _load_assistant_about(db, str(row.account_id))
         email = {"subject": row.subject or "", "from": _sender_email(row.from_address),
                  "body": row.body_text or "", "thread_id": row.thread_id or ""}
+        mail = OneBlock(db, str(row.message_id), row.provider_message_id)
         taken = await _apply_rule_actions(
             db, provider, str(row.message_id), row.provider_message_id,
             actions, email, about, forms, row.user_id,
-            account_id=str(row.account_id), rule_id=str(row.rule_id),
+            account_id=str(row.account_id), rule_id=str(row.rule_id), mail=mail,
         )
         await db.execute(text(
-            "UPDATE email_executed_rules SET status='APPLIED', actions_taken=:acts "
-            "WHERE id=:eid"
-        ), {"eid": exec_id, "acts": json.dumps(taken)})
+            "UPDATE email_executed_rules SET status='APPLIED', actions_taken=:acts, "
+            "provider_message_id=:pmid WHERE id=:eid"
+        ), {"eid": exec_id, "acts": json.dumps(taken), "pmid": mail.pmid})
         # The hold may have begun during the provider I/O above.
         await mark_done.recheck_after_io(
             db, provider, str(row.account_id), [row.thread_id])
@@ -1494,7 +1501,7 @@ async def _apply_and_log_match(
         # rule called Graph with the id the first rule's move had just
         # invalidated. _apply_rule_actions already persists the new id, so
         # re-reading it here is enough — and it also picks up a re-key done by
-        # anything else since the row was read. A `run` carries the id itself.
+        # anything else since the row was read. A `run` reads it in `begin`.
         #
         # Live evidence: 138 rule applications in 30 days 404'd, 46 of them a
         # sibling rule acting after a successful MOVE_FOLDER in the same run.
@@ -1507,12 +1514,17 @@ async def _apply_and_log_match(
             actions = run.actions_of(rule)
             if actions is None:
                 return None  # each action ran in the run that stopped
+            await run.begin(execution_row(
+                account_id, r, frm, match, pmid=mail.pmid, status="FAILED",
+                actions=[], errors=[]))
         actions_taken = await _apply_rule_actions(
             db, provider, str(r.id), mail.pmid,
             actions, email, about, forms, account_user,
             account_id=account_id, errors_out=action_errors,
             rule_id=str(rule.get("id") or ""), mail=mail,
         )
+        if run is not None and run.left_out and not (actions_taken or action_errors):
+            return None  # another run started its one action, and logs it
         # A row that changed NOTHING must not claim it did. APPLIED is what the
         # auto-learn gate counts as evidence and what Analytics counts as work
         # done, so logging a total failure as APPLIED both overstated the
@@ -2076,7 +2088,7 @@ async def _project_and_stamp(
 
 
 async def _plan_split(
-    db: Any, provider: Any, account_id: str, r: Any, frm: dict[str, Any],
+    db: Any, provider: Any, account_id: str, r: Any,
     matches: list[dict[str, Any]], *, apply: bool,
 ) -> RuleRun | None:
     """The run of this mail with no session open, or None when no rule acts on
@@ -2086,7 +2098,7 @@ async def _plan_split(
               and not proposes_only(m["rule"])]
     if not acting or await mark_done.thread_is_held(db, account_id, r.thread_id):
         return None
-    return await plan_run(db, provider, account_id, r, frm, acting)
+    return await plan_run(db, provider, account_id, r, acting)
 
 
 async def _apply_split(
@@ -2098,21 +2110,36 @@ async def _apply_split(
     acts with no session open, then ONE final block. The audit rows, the
     projection and the stamp commit together. A final block that gets no
     connection twice passes its error up: the job ends, the mail has no stamp,
-    and the next cycle takes it."""
+    and the next cycle takes it.
+
+    A mail that ends here with no projection still counts as the newest one of
+    its thread. An older mail must not write the thread status in its place."""
     if run.taken:
+        projected_threads.add(r.thread_id)
         return None
-    pin = await _apply_matches(
-        None, mailbox.provider, r, frm, email, matches, run=run, **opts)
+    try:
+        pin = await _apply_matches(
+            None, mailbox.provider, r, frm, email, matches, run=run, **opts)
+    except RunWaits as exc:
+        projected_threads.add(r.thread_id)
+        _log.warning("email.rule_run_waits", account_id=run.account_id,
+                     message_id=run.message_id, reason=str(exc))
+        await run.wait(mailbox.provider)
+        return None
     await mailbox.keep()
 
-    async def _end() -> None:
+    async def _end(opened: Callable[[], None]) -> None:
         async with _tenant_session() as db:
+            opened()
             await run.end(db)
             await _project_and_stamp(
                 db, mailbox.provider, run.account_id, r, matches,
                 dry_run=False, projected_threads=projected_threads)
 
-    await once_more(_end)
+    await open_twice(_end)
+    if run.hold_unread:
+        # The final block set the local labels. The mail server hears it here.
+        await run.recheck_hold(mailbox.provider)
     return pin
 
 
@@ -2312,7 +2339,7 @@ async def _run_rules_job(
                             "cold_blocker": cold_blocker,
                             "log_no_match": not skipped}
                     run = await _plan_split(
-                        db, provider, account_id, r, frm, matches, apply=apply)
+                        db, provider, account_id, r, matches, apply=apply)
                     if run is None:
                         pin = await _apply_matches(
                             db, provider, r, frm, email, matches, **opts)
