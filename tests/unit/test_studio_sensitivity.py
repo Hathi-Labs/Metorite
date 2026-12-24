@@ -180,9 +180,6 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
 }
 #: The places that may name the surface `app`.
 APP_PLACES = {("routes/studio/invoke.py", "invoke_action"), ("routes/studio/csv_import.py", "_run_chunk")}
-#: BRAIN-4b. A place that names `app` to compare two versions of an app. It reads
-#: only the levels of the fields, so it gives no value. It never builds a viewer.
-APP_RULE_READERS = {("packages/acb_skills/acb_skills/studio_tools.py", "_rev_reach")}
 #: A call that builds a viewer, and the place of its positional surface.
 _BUILDERS = {"Viewer": 3, "_row_viewer": 3, "row_viewer": None}
 
@@ -254,16 +251,7 @@ def test_each_place_that_builds_a_viewer_names_its_surface_here() -> None:
 
 def test_only_the_door_and_the_csv_import_give_the_surface_app_after_the_proof() -> None:
     """R7. `app` shows each sensitive value, so the direct proof of the BFF decides it."""
-    sites, app = _all_sites()
-    assert app == APP_PLACES | APP_RULE_READERS
-    assert not APP_RULE_READERS & set(sites), "a rule reader builds a viewer"
-    for path, name in APP_RULE_READERS:
-        tree = ast.parse((Path(__file__).resolve().parents[2] / path).read_text(encoding="utf-8"))
-        body = next(n for n in tree.body if getattr(n, "name", "") == name)
-        uses = [n for n in ast.walk(body) if isinstance(n, ast.Name) and n.id == "SURFACE_APP"]
-        asks = [n for n in ast.walk(body) if isinstance(n, ast.Call)
-                and ast.unparse(n.func) == "withheld_keys" and ast.unparse(n.args[1]) == "SURFACE_APP"]
-        assert len(uses) == len(asks) == 1, "a rule reader gives `app` only to withheld_keys"
+    assert _all_sites()[1] == APP_PLACES
     routes = Path(store.__file__).parents[1] / "routes/studio"
     door = next(n for n in ast.parse((routes / "invoke.py").read_text(encoding="utf-8")).body
                 if getattr(n, "name", "") == "invoke_action")

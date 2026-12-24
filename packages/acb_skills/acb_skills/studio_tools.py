@@ -107,13 +107,11 @@ from acb_common.paging import bounds, first_names, page_line, paged
 from acb_common.secret_shapes import JWT_SHAPE, KEY_SHAPES, PRIVATE_KEY_SHAPE
 from acb_common.settings import internal_auth_headers
 from acb_common.studio_access import (
-    SURFACE_APP,
-    SURFACE_CHAT,
     AccessError,
     Grant,
     parse_access,
+    reach_by_role,
     same_access,
-    withheld_keys,
 )
 from acb_common.studio_consent import RULE_REACH, consent
 from acb_common.studio_limits import ERROR_CODES, LIMIT_EXCEEDED
@@ -14733,21 +14731,6 @@ def _rev_levels(item: Any) -> dict[str, str]:
     return {k: _rev_level(f) for k, f in _rev_fields(item).items()}
 
 
-def _rev_reach(grants: Iterable[Grant] | None, levels: dict[str, str]) -> dict[str, dict[str, int]]:
-    """The fields that each role reads (SHARE-2b and 2c): 1 in the app only, 2 also
-    in the chat. The name "" is every person with the app, for an open record type."""
-    def seen(keys: set[str], is_open: bool) -> dict[str, int]:
-        secret = {k: v for k, v in levels.items() if v != studio_fields.NORMAL}
-        app = keys - withheld_keys(secret, SURFACE_APP, owner=False, is_open=is_open)
-        chat = app - withheld_keys(secret, SURFACE_CHAT, owner=False, is_open=is_open)
-        return {k: 2 if k in chat else 1 for k in app}
-
-    if grants is None:
-        return {"": seen(set(levels), True)}
-    return {g.role: seen({k for k, v in levels.items() if k not in g.hide
-                          and (v == studio_fields.NORMAL or k in g.reveal)}, False) for g in grants}
-
-
 def _rev_seen(keys: Iterable[str], levels: dict[str, str]) -> str:
     """The names of *keys*. Each sensitive one shows, with its level, and a count tells the rest."""
     every = sorted(keys)
@@ -14820,7 +14803,7 @@ def _rev_access_lines(label: str, now: Any, back: Any) -> list[tuple[int, str]]:
         if a is None or not told:
             return []
         old, new = ({k: levels[k] for k in told} for levels in (old, new))
-    before, after = _rev_reach(a, old), _rev_reach(b, new)
+    before, after = reach_by_role(a, old), reach_by_role(b, new)
     was, will = {g.role: g for g in a or ()}, {g.role: g for g in b or ()}
     more: list[str] = [f"{_REV_ALL}, not only some roles", _REV_EDITORS] if b is None else []
     less: list[str] = ([f"only some roles, not {_REV_ALL}",
@@ -14863,7 +14846,7 @@ def _rev_comes(word: str, item: Any) -> tuple[int, str]:
     if grants is None:
         return REV_OPENS, f"comes back, open to {_REV_ALL}, {_REV_EDITORS}{secret}"
     levels = _rev_levels(item)
-    reach = _rev_reach(grants, levels)
+    reach = reach_by_role(grants, levels)
     words = [f"role {_shown(g.role)} {w}" for g in grants for w in
              [_rev_rows(g), *_rev_field_words({}, reach[g.role], {}, levels, True)[0]]]
     return REV_OPENS, f"comes back{secret}, {', '.join(words)}"
