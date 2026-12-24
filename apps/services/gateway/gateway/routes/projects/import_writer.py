@@ -233,7 +233,7 @@ TYPES_SQL = (
     " WHERE project_id = CAST(:root AS uuid)"
 )
 GROUP_EXISTS_SQL = (
-    "SELECT 1 FROM org_group WHERE organization_id = CAST(:org AS uuid) AND slug = :slug"
+    "SELECT 1 FROM org_group WHERE organization_id = CAST(:org AS uuid) AND slug = :slug FOR KEY SHARE"
 )
 
 
@@ -880,7 +880,8 @@ async def target_statuses(
 
 async def _check_grant(db: Any, organization_id: str, grant: str) -> None:
     """A group grant is checked again here: the mapping can change between
-    the apply route's check and this write."""
+    the apply route's check and this write. PJM-6: the row lock waits for a
+    delete of the group, as ``core.assert_grant_group_exists`` does."""
     if not grant.startswith("group:"):
         return
     found = (

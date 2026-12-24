@@ -197,6 +197,12 @@ def test_the_next_number_is_one_atomic_statement() -> None:
     own = next(n for n in tree.body if isinstance(n, ast.Assign)
                and any(getattr(t, "id", "") == "_NEXT_NUMBER_SQL" for t in n.targets))
     inside = {id(c) for c in ast.walk(own)}
+    # STU-MCP S3a: the copy into a backup reads the counters, and gives no number.
+    copy = next(n for n in tree.body if isinstance(n, ast.Assign)
+                and any(getattr(t, "id", "") == "_COPY_CHILDREN" for t in n.targets))
+    inside |= {id(c) for c in ast.walk(copy)}
+    counter = dict(store._COPY_CHILDREN)["counter"]
+    assert counter.startswith("INSERT INTO studio_backup_rows ") and "UPDATE" not in counter
     others = [c.lineno for c in ast.walk(tree) if isinstance(c, ast.Constant)
               and isinstance(c.value, str) and "studio_object_counters" in c.value
               and id(c) not in inside]

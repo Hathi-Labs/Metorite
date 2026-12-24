@@ -402,6 +402,15 @@ def mcp_publish_allowed(organization_id: str | None) -> bool:
     return agent_oauth.studio_publish_allowed(organization_id)
 
 
+def data_handover_allowed(organization_id: str | None) -> bool:
+    """True when the owner of a Studio app may back up its data and read the
+    backup (STU-MCP S3a, ``ai_studio.md`` §6.9). Default OFF, for a person and
+    for an agent. It calls ``agent_oauth.studio_handover_allowed``, the one
+    reader of ``STUDIO_DATA_HANDOVER_ORGS``, which also needs
+    :func:`mcp_publish_allowed`. The org comes from the session (R5)."""
+    return agent_oauth.studio_handover_allowed(organization_id)
+
+
 def revisions_allowed(organization_id: str | None) -> bool:
     """True when ``STUDIO_REVISIONS_ORGS`` holds the org, or holds ``*``, and
     ``STUDIO_ORGS`` holds it too (G17 routes, task 5293). Default OFF. The one
