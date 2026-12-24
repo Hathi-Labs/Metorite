@@ -574,7 +574,8 @@ async def rows_of(
       shows it, also the newest received mail that is not newer than the act.
       With ``EMAIL_MARK_DONE_ORGS`` off, the app can show the label on a draft
       only (``replyzero._reconcile_thread_labels``), and the mail of the other
-      person then shows none.
+      person then shows none. A thread with only drafts shows it on a draft with
+      the flag on too.
     - "Follow-up", for a move back that restored it: the rows that show it.
       When none does, the newest mail that is no draft, also a sent one, as
       ``mark_done.settle_labels`` does."""

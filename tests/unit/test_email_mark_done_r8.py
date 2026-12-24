@@ -6597,3 +6597,42 @@ async def test_the_follow_up_stays_on_the_mail_that_shows_it(db, monkeypatch):
                 "AWAITING", {"Awaiting Reply"}, {"Awaiting Reply"})
             assert _labels(db, sent) == set(shown)
             assert w.server.remote[_pmid(db, sent)] == set()
+
+
+async def test_the_app_shows_the_labels_of_the_mail_itself(db, monkeypatch):
+    """(6501, P3) A move back that restored "Follow-up". A late sync wrote the
+    old label over each mail, and the Sent copy is the newest. The app shows on
+    each mail what the server gets: "Follow-up" on the Sent copy, and the status
+    label on the received mail."""
+    from gateway.routes.email.automation import mark_done
+
+    w = _fix_world(db, monkeypatch, flag="on")
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w, key="AWAITING_REPLY")
+        sent = _newest(db, w, "sent")
+        w.server.remote[_pmid(db, sent)] = {"FYI"}
+        for m in (w.mail, sent):
+            _set_labels(db, m, ["FYI"])
+        with db.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_thread_status SET reason = :r "
+                           "WHERE thread_id = :t"),
+                      {"t": w.thread, "r": mark_done.RESTORED_FOLLOW_UP_REASON})
+        await _sweep(w)
+    assert w.state() == ("AWAITING", {"Awaiting Reply"}, {"Awaiting Reply"})
+    assert (_labels(db, sent), w.server.remote[_pmid(db, sent)]) == (
+        {"Follow-up"}, {"Follow-up"})
+
+
+async def test_a_thread_with_only_sent_mail_gets_the_label(db, monkeypatch):
+    """(6501, F5) Each mail of the thread is a sent one, and a late sync wrote
+    the old label over the app. The newest mail gets the label of the act."""
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    with db.admin_engine.begin() as c:
+        c.execute(text("UPDATE email_messages SET folder = 'sent' "
+                       "WHERE thread_id = :t"), {"t": w.thread})
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        _set_labels(db, w.mail, ["FYI"])
+        await _sweep(w)
+    assert w.state() == _FIXED
+    assert _labels(db, w.others[0]) == set()

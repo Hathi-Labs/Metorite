@@ -1,5 +1,5 @@
 -- ============================================================================
--- 823_email_thread_status_label_tries.sql - the tries to send a refused label
+-- 832_email_thread_status_label_tries.sql - the tries to send a refused label
 -- again (WS-17, Metorite task 6501, part 2b)
 -- ============================================================================
 -- Spec: project-docs/specs/email_app_master_plan.md §6.6 · R1 · R5 · R6.

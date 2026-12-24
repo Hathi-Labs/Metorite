@@ -20,7 +20,8 @@ behind the member, so the app never says what to add.
 - An empty row in the app is no evidence about the member: the app writes empty
   rows itself. No table says that a sync read ONE message after the act.
   ``email_messages.labels`` holds the last read, with no time. So an old label at
-  the mail server is always replaced, and the status of the act stands.
+  the mail server is always replaced, and the status of the act stands. While
+  another message keeps the act open, each try does that again, 6 times at most.
 - A message that wears none of ``labels_before`` stays as it is, here and there.
   The member may have taken the label off.
 - A status label that is neither the one of the act nor in ``labels_before``, and
@@ -48,8 +49,10 @@ replaced no label at all is never taken, so it logs nothing.
 replica then finds that thread not due. A transaction lock could not do that,
 because no session stays open across a provider call.
 
-The learner learns nothing from this. The local labels of a message are right
-before its send, so the next sync finds no difference.
+The next sync mostly learns nothing from this. The local labels of a message are
+right before its send, or right after it for a row that showed no status label.
+⚠️ A sync that runs DURING the sweep can still see a difference. The learner then
+writes the same status again, with the reason "Fix correction".
 """
 
 from __future__ import annotations
@@ -270,9 +273,13 @@ async def _read_labels(
     gives a MOVED mail a new id, and the old one then answers "not found". The
     next sync brings the new id, maybe with the old label. So that id is an
     unknown one, except for a row in the trash. Else the act closes, and that
-    sync undoes it. A draft gets a new id at each save, so an old one of it counts
-    as deleted. It is asked, because it can wear a status label
-    (``stale_labels.rows_of``)."""
+    sync undoes it.
+
+    A draft is asked, because it can wear a status label
+    (``stale_labels.rows_of``). An unknown id of a draft counts as deleted. Gmail
+    gives a draft a new id at each save. Outlook keeps the id, so an unknown one
+    was sent, moved or deleted there. The old label can then go into the sent
+    mail, and the status stands."""
     async with _tenant_session() as db:
         rows = (await db.execute(text(
             "SELECT provider_message_id, LOWER(COALESCE(folder, '')) AS folder "

@@ -104,7 +104,7 @@
 >
 > **Dated 2026-11-26, Mark done (task 3995, §6.6).** Built with fix rounds 3 and 4, owner approved 2026-11-27. A Done by hand stays until new inbound mail. Dark behind `EMAIL_MARK_DONE_ORGS`.
 >
-> **Dated 2026-12-23, an act of the member outlives a sync that read the mail earlier (task 6501, §6.6).** ✅ Part 1 MERGED (#4876, `ebeb4101c5`). Part 2a, the repairs of its open cases, MERGED (#4912, `518d5feb74`). Part 2b, the sweep that sends a refused label again, is BUILT, NOT MERGED, on branch `mt-630d7371-part2b`. Migrations 814 and 823, expand only. Dark behind the new per-org flag `EMAIL_STALE_LABEL_ORGS` (default empty, off). The flag waits for part 2b on production. Fence: `tests/unit/test_email_mark_done_r8.py`, sections 9 to 11 (R8).
+> **Dated 2026-12-23, an act of the member outlives a sync that read the mail earlier (task 6501, §6.6).** ✅ Part 1 MERGED (#4876, `ebeb4101c5`). Part 2a, the repairs of its open cases, MERGED (#4912, `518d5feb74`). Part 2b, the sweep that sends a refused label again, is BUILT, NOT MERGED, on branch `mt-630d7371-part2b`. Migrations 814 and 832, expand only. Dark behind the new per-org flag `EMAIL_STALE_LABEL_ORGS` (default empty, off). The flag waits for part 2b on production. Fence: `tests/unit/test_email_mark_done_r8.py`, sections 9 to 11 (R8).
 >
 > **Dated 2026-11-26, the chat asks which draft (task 3977, §18.13).** Merged in #2878, dark behind `CHAT_DRAFT_CHOICE_ORGS`, and task 4026 closes the gaps before the flip (§18.13.2). A trash of a draft reads Drafts, and the answer names each draft that stays.
 >
@@ -882,7 +882,7 @@ With the flag off it opens no session.
   `labels_before` and `classified_at` stay. When a newer write came during the sends, `converge` runs once.
 - **The end.** After a refusal it waits 1, 4, 12 and 24 hours. After 6 tries it stops.
   It logs `email.label_sweep_gave_up` after a fault of the mail server. It logs
-  `email.label_sweep_ended` when the member or a moved mail is the reason. Migration 823 stores the count in `labels_tries`
+  `email.label_sweep_ended` when the member or a moved mail is the reason. Migration 832 stores the count in `labels_tries`
   and the time in `labels_tried_at`. Both count only while they are not older than the
   act. The act stays open, because a closed one lets the next sync undo the status.
 - **The limits of one cycle.** It takes 10 threads for each mailbox, the oldest first.
@@ -913,7 +913,7 @@ Which message carries the label of the status:
 | Place | The message | What the sweep does |
 |---|---|---|
 | `_reconcile_thread_labels`, `EMAIL_MARK_DONE_ORGS` off | The newest one that is not sent. A draft counts. | It takes the draft and the newest received mail. Each gets the label only where it wears an old one. |
-| `_reconcile_thread_labels`, the flag on | The newest received mail, never a draft | The same mail. |
+| `_reconcile_thread_labels`, the flag on | The newest received mail. A thread with only drafts: the newest draft. | The same mail, or the draft that shows the label. |
 | `settle_labels`, for "Follow-up" | The newest mail that is no draft, also a sent one | It takes the mail that shows "Follow-up", and this one when none does. |
 | The row that showed the label is gone | None | It takes the newest received mail that is not newer than the act. |
 | Only sent mail | The newest one | The same mail. |
@@ -927,7 +927,10 @@ The cases that stay:
 
 - **The old label by hand, on an act that arrived with no mark.** The app shows the new
   label, and the mail server shows the same as after a refusal. The sweep takes the old
-  label off once, and the next try of the member stays. "The old label" is each label
+  label off once, and the next try of the member stays. "Once" needs a thread where the
+  sweep can repair each mail. Another mail can keep the act open: it moved in Outlook,
+  or the mail server always refuses it. Then each try takes the label off again, 6 times
+  at most. "The old label" is each label
   of `labels_before`. It is the same when a sync read the message with no label before
   the member put the old one back. After two quick acts these are two status labels, and a
   Newsletter can be one too. The history of the provider cannot tell, because an older
@@ -948,6 +951,9 @@ The cases that stay:
   after 6 tries.
 - **A third label that the app shows too, with an old label beside it.** The act cannot
   close, so the sweep stops after 6 tries.
+- **A draft in Outlook.** Outlook keeps the id of a draft at a save. An id that it does
+  not know was sent, moved or deleted there. The sweep counts it as deleted. The old label
+  can go into the sent mail, and the status stands.
 - **A late label job.** The sweep closed an act, and a job of an OLDER act still runs
   after 20 minutes. That job can put its label on the mail server last. Main has that
   race between two jobs too.
@@ -956,13 +962,17 @@ The cases that stay:
 - **The mail server refuses for ever.** After about 3 days the old label stays there,
   until the next act of the member.
 
-The learner learns nothing from the sweep, because the app is right before each send. A
-label that the sweep changes makes the next sync store that mail again, and the
+The next sync mostly learns nothing from the sweep. The app is right before each send. A
+row that showed no status label is right after it. A sync that runs DURING the sweep
+can still see a difference. The learner then writes the same status again, with the
+reason "Fix correction".
+
+A label that the sweep changes makes the next sync store that mail again, and the
 pipeline for new mail runs. That run asks no model and runs no rule.
 
 **Before the flag goes on.** All of these must be true:
 
-1. Part 2b is on production, and the ledger names migrations 814 and 823.
+1. Part 2b is on production, and the ledger names migrations 814 and 832.
 2. Turn it on for one organization first. Read `email.label_sweep` for a day, by its
    counts `whole`, `refused`, `member`, `left`, `busy` and `newer`.
 3. Somebody read each `email.label_sweep_gave_up` line. One mail that always gives a
