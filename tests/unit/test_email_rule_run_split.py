@@ -377,8 +377,12 @@ def _refuse(world: SimpleNamespace, when: Callable[[], bool], error: Exception,
 
 
 def _marked(world: SimpleNamespace, kind: str) -> bool:
-    return any({"type": kind, "error": run_mod.RUN_NOT_ENDED}
-               in json.loads(x.get("aerr") or "[]") for x in world.w.log)
+    return kind in _marks(world)
+
+
+def _marks(world: SimpleNamespace) -> list[str]:
+    return [e["type"] for x in world.w.log for e in json.loads(x.get("aerr") or "[]")
+            if e["error"] == run_mod.RUN_NOT_ENDED]
 
 
 def _audit(world: SimpleNamespace) -> list[tuple]:
@@ -537,6 +541,120 @@ async def test_a_mark_that_no_block_could_take_back_repeats_nothing(world) -> No
     await _job()
     assert _count(world, "draft") == 0 and _marked(world, "REPLY")
     assert world.w.stamped
+
+
+_A, _B = "https://a.example.test/x", "https://b.example.test/x"
+
+
+@pytest.fixture()
+def sent(world, monkeypatch) -> list[str]:
+    """What left the house: the URL of each webhook, the To of each draft."""
+    out: list[str] = []
+    real = world.box.create_draft
+
+    async def _post(_method, url, **_kw):
+        out.append(url)
+        if url in world.on:
+            await world.on[url]()
+
+    async def _draft(**kw):
+        out.append(kw["to"][0])
+        return await real(**kw)
+
+    monkeypatch.setattr(actions_mod.outbound_guard, "request", _post)
+    world.box.create_draft = _draft
+    return out
+
+
+def _pair(kind: str) -> tuple[dict, dict, str, str]:
+    """Two actions of one kind, and what each one sends."""
+    if kind == "CALL_WEBHOOK":
+        return {**_HOOK, "url": _A}, {**_HOOK, "url": _B}, _A, _B
+    base = _FORWARD if kind == "FORWARD" else _REPLY
+    a, b = "a@x.test", "b@x.test"
+    return {**base, "to_address": a}, {**base, "to_address": b}, a, b
+
+
+@pytest.mark.parametrize("kind", ["CALL_WEBHOOK", "FORWARD", "REPLY"])
+@pytest.mark.parametrize("how", ["waits", "stops"])
+async def test_the_second_act_of_one_kind_is_not_lost(world, sent, kind, how) -> None:
+    """A mark names the position too. The first act ran, and the second one
+    never started, so the next cycle runs the second one only."""
+    first, second, a, b = _pair(kind)
+    world.rules = [_rule(first, _LABEL, second)]
+    if how == "waits":
+        _refuse(world, lambda: bool(world.w.labels), _ERRORS["pooler"], 2)
+        await _job()
+    else:
+        world.box.on["labels"] = _raises(_Stop())
+        with pytest.raises(_Stop):
+            await _job()
+        world.box.on.clear()
+    assert (sent, _marks(world), world.w.stamped) == ([a], [kind], False)
+    await _job()
+    assert sent == [a, b]
+    assert _audit(world)[-1] == ("r-1", "APPLIED", ["LABEL", kind])
+    assert world.w.stamped
+
+
+async def test_the_second_draft_gives_back_its_own_mark_only(world, sent) -> None:
+    first, second, a, b = _pair("REPLY")
+    world.rules = [_rule(first, second)]
+    _refuse(world, lambda: _marks(world) == ["REPLY"] * 2, _ERRORS["pooler"], 2)
+    await _job()
+    [mark] = json.loads(world.w.log[0]["aerr"])
+    assert (sent, mark["at"]) == ([a], 0)
+    await _job()
+    assert sent == [a, b] and world.w.stamped
+
+
+@pytest.mark.parametrize("edit", ["order", "url", "kind", "added"])
+async def test_a_rule_that_changed_between_the_runs_sends_nothing(
+    world, sent, edit,
+) -> None:
+    """No position is sure after an edit, so the next run repeats nothing of the
+    kinds that must not run twice. It still puts the label."""
+    first, second, a, _b = _pair("CALL_WEBHOOK")
+    world.rules = [_rule(first, _LABEL, second)]
+    world.box.on["labels"] = _raises(_Stop())
+    with pytest.raises(_Stop):
+        await _job()
+    world.box.on.clear()
+    world.rules = [_rule(*{
+        "order": (second, _LABEL, first),
+        "url": (first, _LABEL, {**second, "url": "https://c.example.test/x"}),
+        "kind": (_FORWARD, _LABEL),
+        "added": (_LABEL, first, second, _FORWARD)}[edit])]
+    await _job()
+    assert sent == [a]
+    assert _audit(world)[-1] == ("r-1", "APPLIED", ["LABEL"])
+    assert world.w.stamped
+
+
+async def test_the_ids_of_the_actions_are_no_change(world, sent) -> None:
+    """A save with no change writes the actions again, with new ids."""
+    first, second, a, b = _pair("CALL_WEBHOOK")
+    world.rules = [_rule({**first, "id": "1"}, _LABEL, {**second, "id": "2"})]
+    world.box.on["labels"] = _raises(_Stop())
+    with pytest.raises(_Stop):
+        await _job()
+    world.box.on.clear()
+    world.rules = [_rule({**first, "id": "3"}, _LABEL, {**second, "id": "4"})]
+    await _job()
+    assert sent == [a, b]
+
+
+async def test_a_mark_of_the_old_form_blocks_its_type(world, sent) -> None:
+    """It has no position. It blocks both webhooks, and not the forward."""
+    first, second, _a, _b = _pair("CALL_WEBHOOK")
+    world.w.data["log"].append({
+        "id": "x-old", "rid": "r-1", "status": "FAILED", "acts": "[]",
+        "aerr": json.dumps([{"type": "CALL_WEBHOOK",
+                             "error": run_mod.RUN_NOT_ENDED}])})
+    world.rules = [_rule(first, second, _FORWARD)]
+    await _job()
+    assert sent == ["ops@x.test"]
+    assert _audit(world)[-1] == ("r-1", "APPLIED", ["FORWARD"])
 
 
 async def test_the_id_of_a_move_is_stored_when_the_run_waits(world) -> None:
@@ -714,7 +832,8 @@ async def test_a_stop_never_repeats_the_act(world, act, name) -> None:
     assert not w.stamped and w.folder == "inbox"
     assert _audit(world) == [("r-1", "FAILED", [])]
     first = json.loads(w.log[0]["aerr"])
-    assert first == [{"type": name, "error": run_mod.RUN_NOT_ENDED}]
+    assert [(e["type"], e["error"], e["at"]) for e in first] == [
+        (name, run_mod.RUN_NOT_ENDED, 0)]
 
     del world.box.on["labels"]
     await _job()
@@ -1112,6 +1231,47 @@ class TestTheRuleRunOnPostgres:
         log = self._log(s)
         assert [r["status"] for r in log] == ["APPLIED"] * len(log)
         assert sum("CALL_WEBHOOK" in r["actions_taken"] for r in log) == 1
+
+    async def test_a_run_that_another_one_overtook_sends_nothing_more(
+        self, seeded,
+    ) -> None:
+        """Job A is inside the webhook of rule 1. Job B then runs from start to
+        end: it leaves that one out, sends the webhook of rule 2, and stamps
+        the mail. Its row holds no mark by then, so only the stamp tells A to
+        leave rule 2 out."""
+        s = seeded
+        s.match(_seed_rule(s.p, s.acc, "R1", _HOOK),
+                _seed_rule(s.p, s.acc, "R2", _HOOK))
+
+        async def _overtake() -> None:
+            if len(s.hooks) == 1:
+                await self._run(s)
+                assert self._mail(s).rules_processed_at is not None
+
+        s.on_hook = _overtake
+        async with self._in_b(s):
+            await self._run(s)
+        assert len(s.hooks) == 2
+        assert [(r["rule_name"], r["status"], r["actions_taken"], r["action_errors"])
+                for r in self._log(s)] == [
+            ("R1", "APPLIED", ["CALL_WEBHOOK"], []),
+            ("R2", "APPLIED", ["CALL_WEBHOOK"], [])]
+
+    async def test_the_second_webhook_of_a_rule_survives_a_stop(self, seeded) -> None:
+        """The position is in the JSON of the mark, and Repair still knows it."""
+        s = seeded
+        s.match(_seed_rule(s.p, s.acc, "R", _HOOK, _LABEL,
+                           {**_HOOK, "url": _B}))
+        s.box.on["labels"] = _raises(_Stop())
+        async with self._in_b(s):
+            with pytest.raises(_Stop):
+                await self._run(s)
+            assert await self._counts(s) == (0, 0, 0)
+            s.box.on.clear()
+            await self._run(s)
+        assert len(s.hooks) == 2
+        assert [r["actions_taken"] for r in self._log(s)] == [
+            [], ["LABEL", "CALL_WEBHOOK"]]
 
     async def test_a_stop_keeps_the_mark_and_repeats_nothing(self, seeded) -> None:
         s = seeded

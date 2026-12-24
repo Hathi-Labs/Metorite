@@ -709,7 +709,7 @@ async def _draft_in_own_block(
     try:
         done = await open_twice(_block)
     except NotOpened as exc:
-        await mail.release(action["type"])
+        await mail.release(action)
         raise RunWaits(str(exc)) from exc
     if errors_out is not None:
         errors_out.extend(errors)
@@ -781,7 +781,7 @@ async def _apply_rule_actions(
         t = a.get("type")
         try:
             if (t in NOT_REPEATED and isinstance(mail, RuleRun)
-                    and not await mail.start(t)):
+                    and not await mail.start(a)):
                 continue  # another run started it
             if await _mailbox_act(mail, provider, a, email, account_id):
                 pass

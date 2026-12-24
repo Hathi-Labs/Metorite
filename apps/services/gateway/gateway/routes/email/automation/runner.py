@@ -1514,7 +1514,7 @@ async def _apply_and_log_match(
             actions = run.actions_of(rule)
             if actions is None:
                 return None  # each action ran in the run that stopped
-            await run.begin(execution_row(
+            await run.begin(rule, execution_row(
                 account_id, r, frm, match, pmid=mail.pmid, status="FAILED",
                 actions=[], errors=[]))
         actions_taken = await _apply_rule_actions(

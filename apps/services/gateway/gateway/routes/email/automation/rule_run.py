@@ -27,6 +27,7 @@ no stamp, and no later run would take it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -182,11 +183,12 @@ class RuleRun:
     taken: bool = False
     #: ``{rule id: audit row}``: the rows that :meth:`start` wrote.
     marks: dict[str, str] = field(default_factory=dict)
-    #: ``{rule id: action types}``: what an earlier run of this mail started.
-    stopped: dict[str, set[str]] = field(default_factory=dict)
+    #: ``{rule id: marks}``: what an earlier run of this mail started.
+    stopped: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     #: The audit row of the rule in work, and its marks.
     _row: dict[str, Any] = field(default_factory=dict)
-    _errors: list[dict[str, str]] = field(default_factory=list)
+    _errors: list[dict[str, Any]] = field(default_factory=list)
+    _version: str = ""
     #: True when another run started an act of the rule in work.
     left_out: bool = False
     #: The id that the row holds, as far as this run knows.
@@ -204,42 +206,46 @@ class RuleRun:
         self._stored = self.pmid
 
     def actions_of(self, rule: dict[str, Any]) -> list[dict[str, Any]] | None:
-        """The actions that this run takes. An action that must not repeat, and
-        that an earlier run started, is not one of them. None when that leaves
-        no action."""
-        actions = rule.get("actions") or []
+        """The actions that this run takes, each with its position in the rule
+        (``_at``). An action that must not repeat, and that an earlier run
+        started, is not one of them. None when that leaves no action."""
+        actions = [{**a, "_at": i} for i, a in enumerate(rule.get("actions") or [])]
         started = self.stopped.get(str(rule.get("id")))
         if not started:
             return actions
         _log.warning("email.rule_acts_not_repeated", account_id=self.account_id,
                      message_id=self.message_id, rule_id=str(rule.get("id")))
-        return [a for a in actions if a.get("type") not in started] or None
+        version = _version(rule)
+        return [a for a in actions if a.get("type") not in NOT_REPEATED
+                or not any(_blocks(m, a, version) for m in started)] or None
 
-    async def begin(self, row: dict[str, Any]) -> None:
-        """The next rule, with its audit row. A rule after the first one reads
+    async def begin(self, rule: dict[str, Any], row: dict[str, Any]) -> None:
+        """The next *rule*, with its audit row. A rule after the first one reads
         the id of the mail again. A webhook, a draft and ``NOTIFY_ME`` read no
         row, and a sync can change the id while they run."""
         first = not self._row
         self._row, self._errors, self.left_out = row, [], False
+        self._version = _version(rule)
         if not first:
             await self._now(None)
 
-    async def start(self, kind: str) -> bool:
-        """Commit the mark of an action of :data:`NOT_REPEATED`, right before
+    async def start(self, action: dict[str, Any]) -> bool:
+        """Commit the mark of an *action* of :data:`NOT_REPEATED`, right before
         it runs. False when another run started it or ended the mail. Raises
         :class:`RunWaits` when the database gave no connection."""
-        rid = str(self._row["rid"])
+        rid, mark = str(self._row["rid"]), _mark(action, self._version)
 
         async def _block(db: Any) -> tuple[str, str] | None:
             mail = await _lock_mail(db, self.account_id, self.message_id)
             if mail is None:
                 return None
-            for eid, rule_id, kinds in await _started(
+            for eid, rule_id, marks in await _started(
                     db, self.account_id, self.message_id):
-                if rule_id == rid and kind in kinds and eid != self.marks.get(rid):
+                if rule_id == rid and eid != self.marks.get(rid) and any(
+                        _blocks(m, action, self._version) for m in marks):
                     return None
             row = {**self._row, "pmid": self.pmid, "status": "FAILED",
-                   "acts": "[]", "aerr": json.dumps([*self._errors, _mark(kind)])}
+                   "acts": "[]", "aerr": json.dumps([*self._errors, mark])}
             return (await log_execution(db, row, self.marks.get(rid)),
                     mail.provider_message_id)
 
@@ -253,16 +259,16 @@ class RuleRun:
             self.left_out = True
             return False
         self.marks[rid] = got[0]
-        self._errors.append(_mark(kind))
+        self._errors.append(mark)
         self._adopt(got[1])
         return True
 
-    async def release(self, kind: str) -> None:
+    async def release(self, action: dict[str, Any]) -> None:
         """Take back the mark of :meth:`start`, for an act that did not run.
         When this fails too, the mark stays and no later run does the act."""
         rid = str(self._row["rid"])
         left = list(self._errors)
-        left.remove(_mark(kind))
+        left.remove(_mark(action, self._version))
 
         async def _block(db: Any) -> None:
             if left:
@@ -278,7 +284,7 @@ class RuleRun:
             await own_block(_block)
         except Exception as exc:
             _log.error("email.rule_act_lost", account_id=self.account_id,
-                       message_id=self.message_id, rule_id=rid, action=kind,
+                       message_id=self.message_id, rule_id=rid, action=action.get("type"),
                        error_type=type(exc).__name__)
 
     async def wait(self, provider: Any) -> None:
@@ -392,8 +398,35 @@ class RuleRun:
             await step(db)
 
 
-def _mark(kind: str) -> dict[str, str]:
-    return {"type": kind, "error": RUN_NOT_ENDED}
+def _version(rule: dict[str, Any]) -> str:
+    """A hash of the actions of *rule*, in their order. An edit writes the
+    actions again, and a position of the old rule then names nothing."""
+    actions = [{k: v for k, v in a.items() if k not in ("id", "_at")}
+               for a in rule.get("actions") or []]
+    return hashlib.sha256(json.dumps(
+        actions, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _mark(action: dict[str, Any], version: str) -> dict[str, Any]:
+    """The mark of one action. The type alone is not enough: a rule can have
+    two forwards."""
+    return {"type": action.get("type"), "error": RUN_NOT_ENDED,
+            "at": action.get("_at"), "of": version}
+
+
+def _blocks(mark: dict[str, Any], action: dict[str, Any], version: str) -> bool:
+    """True when *mark* says that *action* may have run. *action* is one of
+    :data:`NOT_REPEATED`.
+
+    In doubt it is True, because a lost act is better than a second send. The
+    member can edit the rule between two runs. No position is sure then, so the
+    mark blocks each such action of the rule. A mark with no position blocks
+    its type."""
+    if mark.get("at") is None:
+        return mark.get("type") == action.get("type")
+    if mark.get("of") != version:
+        return True
+    return (mark["type"], mark["at"]) == (action.get("type"), action.get("_at"))
 
 
 async def _lock_mail(db: Any, account_id: str, message_id: str) -> Any:
@@ -408,8 +441,8 @@ async def _lock_mail(db: Any, account_id: str, message_id: str) -> Any:
 
 async def _started(
     db: Any, account_id: str, message_id: str,
-) -> list[tuple[str, str, set[str]]]:
-    """``(audit row, rule, action types)`` of each mark on this mail."""
+) -> list[tuple[str, str, list[dict[str, Any]]]]:
+    """``(audit row, rule, marks)`` of each run on this mail that has a mark."""
     rows = (await db.execute(text(
         "SELECT id, rule_id, action_errors FROM email_executed_rules "
         "WHERE account_id = :aid AND message_id = :mid AND rule_id IS NOT NULL "
@@ -419,8 +452,8 @@ async def _started(
     for x in rows:
         errors = x.action_errors if isinstance(x.action_errors, list) \
             else json.loads(x.action_errors or "[]")
-        out.append((str(x.id), str(x.rule_id), {
-            e.get("type") for e in errors if e.get("error") == RUN_NOT_ENDED}))
+        out.append((str(x.id), str(x.rule_id), [
+            e for e in errors if e.get("error") == RUN_NOT_ENDED]))
     return out
 
 
@@ -446,14 +479,14 @@ async def plan_run(
     if "TRASH" in kinds:
         run.trash_id = await _trash_message_id(db, provider, message_id)
     if kinds & NOT_REPEATED:
-        for _eid, rule_id, types in await _started(db, account_id, message_id):
-            run.stopped.setdefault(rule_id, set()).update(types)
+        for _eid, rule_id, marks in await _started(db, account_id, message_id):
+            run.stopped.setdefault(rule_id, []).extend(marks)
     return run
 
 
 def execution_row(
     account_id: str, r: Any, frm: dict[str, Any], match: dict[str, Any], *,
-    pmid: str, status: str, actions: list[str], errors: list[dict[str, str]],
+    pmid: str, status: str, actions: list[str], errors: list[dict[str, Any]],
     reason: str | None = None, automated: bool = True,
 ) -> dict[str, Any]:
     """The values of one ``email_executed_rules`` row of a rule."""
