@@ -54,6 +54,11 @@ class NodeExecutionError(Exception):
     """A node failed; the message is safe to surface in the run console."""
 
 
+class NodeRefusedError(NodeExecutionError):
+    """The platform refused the step, and nothing broke (BRAIN-5b). The run ends
+    ``cancelled`` with the message, so it never counts for the auto-disable."""
+
+
 @dataclass(slots=True)
 class NodeServices:
     """The seams a running workflow may touch — injected, never imported.
