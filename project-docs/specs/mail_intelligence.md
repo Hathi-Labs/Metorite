@@ -301,6 +301,7 @@ The limits of a late file:
 - A mail that failed 3 times is in `gave_up`, and the job does not read its late files.
 - One fault in a file stops the read of the whole mail. A provider error that is not 404, 410 or 413 holds the text back too, for 24 hours for each try. After 3 tries the mail is in `gave_up` with no fact of its text. Gmail and IMAP had this rule before. It is new for an Outlook mail that nobody opened, because its files now have rows.
 - Three runs at the same time can store one order twice. Run A reads the mail as new, and run B finishes it during the model calls of A. Then a file lands, and a third run gives it up. A sees 3 tries and stores its own facts of the text. The model can name one order in two ways, so two facts can stay. This is very rare.
+- ⚠️ A read by a new version must read each file that holds a fact of the mail, or remove the facts of that file first. The order of the files, or a new file, can put such a file out of the 3. Its old number then stays with no new read, and a new answer from another file can make a second row.
 - A late file with NO number makes a second row, when the number of its mail keeps its row in another mail.
 - Before this slice, the mark was the time of the write. A file that landed during that read stays lost.
 - The fill reads only mail with no text. An Outlook mail that got its text before this slice has a row for its files only after a member opens it. Task 6724 holds the count.
@@ -322,24 +323,33 @@ The limits of a late file:
 9. 12 new mails do not block 2 late ones, and late mail does not block new mail.
 10. Two runners on one late file give one row, also when their answers differ.
 11. The count of a period, `read` and `--estimate` hold late mail. No mail is in two numbers.
-12. The files of one mailbox do not count, and do not cost, in another mailbox of the organization.
+12. The late files of one mailbox do not count in another mailbox of the organization. The fence proves which rows come out of the read. Advisory: the read also costs little when the other mailboxes hold many files. Only the table below shows that.
 13. A mail with 5 files gives 3 files, a PDF first and then by name, at the first read and at a late read. The log line gives 2 files that stay out. The mail is in no number, and no later batch reads it.
 14. **Advisory: measured on 2026-12-24, with no fence.** The scratch database, with JIT off. The first time of each cell is the first read after a change of the data. Each mail has one PDF, and the job had read 80 % of the mails.
 
-    | The mailbox | The late query, before | The late query, now | The count of §6.2, now |
-    |---|---|---|---|
-    | One mailbox of 56,000 mails, no late file, no statistics | 256 ms, then 160 to 167 ms | 264 ms, then 207 to 214 ms | 357 ms, then 293 to 299 ms |
-    | The same, with statistics | 276 ms, then 221 to 232 ms | 190 ms, then 160 to 173 ms | 210 ms, then 188 to 204 ms |
-    | The same, 44,800 late mails, no statistics | Not measured. The same outer array took 4,300 ms | 204 ms, then 182 to 198 ms | 190 ms, then 159 ms |
-    | The same, 44,800 late mails, with statistics | 353 ms, then 279 to 312 ms | 226 ms, then 207 to 238 ms | 201 ms, then 182 to 192 ms |
-    | One mailbox of 2,000 mails, in an organization of 20 | 74 ms, then 50 to 80 ms | 20 ms, then 6 to 10 ms | See the next row |
-    | Two such mailboxes, together | Not measured | Not measured | 31 ms, then 17 to 18 ms (before: 128 ms, then 101 ms). No statistics: 54 ms, then 38 to 39 ms |
-    | All 20 such mailboxes, together | 1,110 ms, then 1,081 ms | 209 ms, then 174 ms | Not measured |
-    | All 20, each file late, no statistics | 1,337 ms, then 1,337 ms | 414 ms, then 349 ms | Not measured |
+    | The mailbox | The late query | The count of §6.2 |
+    |---|---|---|
+    | One mailbox of 56,000 mails, no late file, no statistics | 149 ms, then 129 to 133 ms | 194 ms, then 164 to 172 ms |
+    | The same, with statistics | 159 ms, then 136 ms | 189 ms, then 185 to 186 ms |
+    | The same, 44,800 late mails, no statistics | 219 ms, then 189 to 201 ms | 181 ms, then 160 to 161 ms |
+    | The same, 44,800 late mails, with statistics | 244 ms, then 221 to 233 ms | 185 ms, then 162 to 175 ms |
+    | A NEW organization with this mailbox, and statistics from before it came. No late file | 143 ms, then 109 to 116 ms | 171 ms, then 139 to 140 ms |
+    | The same, 44,800 late mails | 186 ms, then 162 to 174 ms | 160 ms, then 144 to 145 ms |
+    | One mailbox of 2,000 mails, in an organization of 20, with statistics | 39 ms, then 19 to 20 ms | Two mailboxes: 56 ms, then 41 to 52 ms |
+    | The same in a NEW organization, with statistics from before it came | 41 ms, then 20 to 23 ms | Two mailboxes: 90 ms, then 71 to 73 ms |
+    | All 20 such mailboxes, together, with statistics | 411 ms, then 402 ms | Not measured |
+    | All 20, each file late, no statistics | 440 ms, then 416 ms | Not measured |
 
-    "Before" is the first form of this slice. It read the files of the whole organization. The runs with 44,800 late mails, and the second row, had shorter mail texts for the new form. So compare the times inside one row with care.
+**The form of the late query.** Each of its two lists of mails is a hash, so no plan compares each file with each mail. These other forms were slow in one case each:
 
-**The form of the late query.** The read is bound to one mailbox, so its cost follows the mails of that mailbox and not the files of the organization. A form that joins the mails with their files is not safe. With old statistics, it took 31 to 34 s on the first mailbox of the table. An array of the late mails is not safe either: 4.3 s when each mail was late. If the time shows in production, task 6707 holds the index.
+- A join of the mails with their files, an EXISTS or an IN alone: 13 to 34 s with old statistics.
+- An array of the late mails: 4.3 s, when each mail was late with old statistics.
+- An array of the read mails: 4.0 to 4.4 s for the new organization of the table. Postgres then read the files by organization and compared each one with the array.
+
+The limits of the form:
+
+- **The files of the organization.** The query looks at each file row of the organization one time, for each mailbox. 40,000 rows took 7 to 9 ms in the plan. So 500,000 rows take about 0.1 s for each mailbox. This is an estimate, and it was not measured. An organization with many mailboxes and many files pays this for each mailbox in each cycle. Task 6707 holds the index.
+- **The size of the hash.** Postgres makes a hash only when it expects the list to fit in `work_mem` × `hash_mem_multiplier`. With 4 MB × 2, that is about 210,000 mails. Above it, the slow compare comes back. A test with a small `work_mem` ran for over 60 s. The lists use DISTINCT and GROUP BY, so Postgres 16 expects a few hundred rows and always makes the hash. The same test then took 195 ms. ⚠️ The hash can use more memory than `work_mem`. Measure this again before a new major version of Postgres, because its estimate can be better.
 
 **A mailbox at its storage limit.** The sync still stores new mail, but the text fill does not run. An HTML mail of Gmail or IMAP is read at once, from its HTML. An Outlook mail waits 14 days, and the answer names it as mail that Insights has not read yet. After that, the answer names it as mail that Insights could not read. When the member makes room, the fill gets the text, and the job reads the mail.
 
@@ -670,7 +680,7 @@ With no match, the fact is a new order, and it opens a new group. The key of tha
 
 - **The number came first.** The job tells each later write of the mail which numbers the earlier writes stored. An equal fact with no number from another source gets no row.
 - **The number comes later.** It removes the equal, open facts with no number of the other sources of its mail. A file that comes in a later run does the same.
-- **Nothing goes without its number.** The two are in one transaction (MIQ-9l, §5.1). When the write of the number fails on the last try, the fact of the text stays.
+- **Nothing goes without its number.** The two are in one transaction (MIQ-9l, §5.1). When the write of the number fails on the last try, the fact of the text stays. This holds also when the number has its row in an earlier mail. That order then counts twice.
 - **The stored row must hold the order.** At a free-mail host it must come from the same address, because the key of a number holds the domain only. PO-1 of two people there is one key, and the text of the second one is the only trace of that order.
 - **Money that moved is another case.** The number of a `payment_confirmation` or a `credit_note` can name the invoice, not the payment or the credit. So a number whose row is in another mail does not take the text of a payment or a credit. A customer pays INV-9 in three equal parts, in three threads and more than 21 days apart, and each mail has an advice with the number and a text with none. The three parts count as three, and three equal refunds do too. In one mail, the advice still takes the text. A `payment_request` asks for one debt, so it follows the rule of the orders. An invoice, a PO and a quote follow it too. ⚠️ An invoice can give the number of the PO and not its own. The limits below hold that case.
 - A row that the member marked stays. The order counts in the period of the mail that the job read first. When the member dismissed the row of the first mail, the second mail adds nothing.
@@ -764,6 +774,7 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - Too high: the text of a mail gives another amount or type than its file, such as the amount before tax. The two facts are not equal, so the order has 2 rows. The same is true for the first mail of the order.
 - Too high: one person at a free-mail host sends a PO again from another address, with its amount in the text.
 - Too high: a receipt or a credit note that comes again in a new thread, with its number in a file and its amount in the text. It looks like a second equal part, so it counts twice, as before.
+- Too high: the number has its row in an earlier mail, and the write of the number in the second mail fails 3 times. The equal text of the second mail keeps its row, because a failed write proves nothing. The order counts twice, and the second mail is in `gave_up`.
 - Too high: a second row that the job stored before MIQ-9j. It stays until a new read of its mail.
 - Too high: two pooled mailboxes that hold one order and its reminder, when each mailbox read another of the two mails first. The two groups then have two keys. The same is true for a row with an old key in one mailbox and a new key in the other.
 - Too high or right, by the order of the writes. A reminder in another thread joined a fact with no number, and later a number took that fact. A second read of the reminder then makes its own row, as if the number had come first.

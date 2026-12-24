@@ -2184,6 +2184,29 @@ class TestTheStoredText:
             assert [(f["ref"], int(f["amount"])) for f in _facts(w.p.admin_engine, box.aid)] \
                 == [(None, 5000)]
 
+    @pytest.mark.parametrize("at", ["after", "release", None])
+    async def test_a_failed_number_of_an_earlier_mail_keeps_the_text(self, w, monkeypatch, at):
+        """INV-204 has its row in an earlier mail. In the second mail, the write of
+        the scan with the number fails on the last try. The order is one, but a
+        failed write proves nothing, so the text keeps its row. The total is too
+        high, and ``gave_up`` holds the mail. With no fault (None), it is one row."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        scan = {"name": "one.pdf", "ocr": True, "text": "Invoice INV-204 Total INR 5,000"}
+        self._mail(w, **scan)
+        await self._run(w)
+        # The text comes in a second scan, because the scans go in this order.
+        mid, one = self._mail(w, **scan)
+        self._add_file(w, mid, name="two.pdf", ocr=True, text="Invoice for INR 5,000")
+        self._tried(w, mid, 2)
+        if at:
+            self._break(monkeypatch, one, at)
+        assert (await self._run(w)).failed == int(bool(at))
+        rows = {(str(f["message_id"]) == mid, f["ref"], int(f["amount"]))
+                for f in _facts(w.p.admin_engine, w.box.aid)}
+        assert rows == {(False, "INV-204", 5000), *([(True, None, 5000)] if at else [])}
+        async with _as_app(w.p, w.p.org_a), job._tenant_session() as db:
+            assert (await job.count_unread(db, w.box.aid, None, None)).gave_up == int(bool(at))
+
     @pytest.mark.parametrize("seed", [*range(6), 116])
     @pytest.mark.parametrize("apart", [True, False], ids=["apart", "mixed"])
     async def test_random_mails_against_a_simple_model(self, w, monkeypatch, seed, apart):
@@ -2632,7 +2655,7 @@ class TestALateFile:
     async def test_the_late_files_of_another_mailbox(self, w, monkeypatch):
         """Two mailboxes of one organization. The count, the estimate and the
         batch of one never see the late files of the other. The read of the files
-        is bound to the mailbox, else each mailbox pays for all of them."""
+        gives the rows of its mailbox only."""
         self._flag(monkeypatch, "")
         Model(monkeypatch, screen=frozenset())
         other = _box(w.p, w.p.org_a, w.tag)
@@ -2654,7 +2677,9 @@ class TestALateFile:
 
     @staticmethod
     async def _files_looked_at(db: Any, aid: str) -> int:
-        """The file rows that the late rule reads, from the real plan."""
+        """The file rows that come OUT of the read of the late rule, from the real
+        plan. It is no proof of the cost: a read that looks at each file of the
+        organization and drops the others gives the same number."""
         [plan] = (await db.execute(
             text("EXPLAIN (ANALYZE, FORMAT JSON) SELECT 1 FROM email_messages em "
                  f"WHERE {job._LATE}"),
