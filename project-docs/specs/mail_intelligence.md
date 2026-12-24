@@ -18,6 +18,8 @@
 
 > **Built, not merged, MIQ-9j** (task 6631, 2026-12-23): an order that comes again in a new thread, with its number and its amount in the text, counts once (§6.2, D-EM-77). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on.
 
+> **Built, not merged, MIQ-9l** (task 6717, 2026-12-24): all the facts of one mail and its mark come in one transaction, with a savepoint for each source (§5.1). A fault or a restart in the middle loses no order. It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on.
+
 > **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
 
 > **Board:** project "My Email". Epic task 5650 holds the ladder table. MIQ-0 is task 5651, and MIQ-0b is task 5729. Demo tasks 5691, 5652 and 5653. Slice tasks 5654 to 5665 and 5690. §9 gives the task of each row.
@@ -186,7 +188,7 @@ The migration takes the next free number at build time (R1). It is expand-only (
 - The text goes through the same frame, the same caps and the same quote check as a live text.
 - A fault of the stored read leaves the mail unread, with its tries.
 - The log line holds the count `stored_files`, and no text.
-- **The order of the writes.** The files with real words go first, then the body, then the files that OCR read. The first write of a dedupe key keeps it. So when the two facts have the same key, the fact of the body wins over a scan in the same mail, with its due date and its confidence. ⚠️ The keys differ when the scan has a number and the body has none. The scan then takes the equal fact of the body (§6.2). Each model call ends before the first write. Each scan writes by itself. When the write of one scan fails, only that scan loses its facts, and the mail gets a try. Nothing reads the mail again. Task 6717 owns the repair.
+- **The order of the writes.** The files with real words go first, then the body, then the files that OCR read. The first write of a dedupe key keeps it. So when the two facts have the same key, the fact of the body wins over a scan in the same mail, with its due date and its confidence. ⚠️ The keys differ when the scan has a number and the body has none. The scan then takes the equal fact of the body (§6.2). Each model call ends before the first write.
 - **The cost of one mail.** A mail with one PDF of words makes the same model calls, and 0 provider reads in place of 1. A mail with one scan makes 0 provider reads in place of 1, and up to 2 more model calls. The screen now sees the text of the scan. So a body such as "Please see attached" can pass, and 1 call becomes 3. A mail that passed before makes 1 more call for each scan. At most 3 files of a mail count, so a mail with 3 scans makes up to 4 more model calls.
 - **Files of 15 to 25 MB.** The live read refuses a file over 15 MB. The stored text gives its facts for the first time, with 1 or 2 more model calls.
 - ⚠️ **The limits of a scan.** Each one can give a wrong or a missing answer:
@@ -198,6 +200,33 @@ The migration takes the next free number at build time (R1). It is expand-only (
   - A scan with a number takes the equal body fact that has none (§6.2). The row then has the due date of the scan, or none, and the clear date of the body is lost.
 - ⚠️ **Task 6595 owns these limits. The flip of `EMAIL_ATTACHMENT_TEXT_ORGS` waits for Q-MIQ-1, the MIQ-1 gain, task 6595, task 6717 and the RELEASE of task 6500** (§8).
 - ⚠️ A scan gives facts only when its text is stored BEFORE the facts job reads the mail. The job reads a mail one time, and it waits for the text of the mail only (§5.1a). A second read for a late text is not in this slice.
+
+**One mail, one transaction (MIQ-9l, task 6717).** `insights_job._write_mail` writes all the facts of a mail, and the mark that the mail is read, in one commit. This holds for each mail, with stored text or not:
+
+1. Each model call and each provider read ends before the write session opens.
+2. The session takes the lock of the mailbox first, also for a mail with no amount. Then it locks the row of the mail and reads its tries.
+3. Each source writes in its own savepoint. The numbers of a source go to the next one only after its savepoint ended well (§6.2).
+4. An error on try 1 or 2 rolls back each source, and the mail gets a try. A later batch reads the whole mail again.
+5. An error on try 3 costs its own source only. The other sources stay, and the try goes into the same commit. The mail counts in `gave_up`.
+6. A restart leaves no fact and no try. An opt-out during the writes stores nothing and uses no try. A mail that is gone stores nothing.
+
+⚠️ **This reverses a reviewed choice of MIQ-9f** (task 6481). There, each write had its own session, so an error of one scan kept the facts of the others. But the first write marked the mail as read, and nothing read it again. So a fault or a restart in the middle lost each order after it, and no count said so. The savepoint keeps the good part of the old choice, on the last try.
+
+- **The cost of an error.** A write that fails now costs up to 3 full reads of the mail, at most 15 model calls. Before, it cost 1 read and the facts.
+- ⚠️ **A lost connection on try 3.** No savepoint helps, and the same is true for a commit that fails. The mail then keeps no fact, and it counts in `gave_up`. The other mails of the batch go on. When the database does not take the try either, the next batch reads the mail again.
+- **The time of the lock.** Measured on 2026-12-24 on the scratch database, with no fence. A mail with one fact held it for 15 ms. A mail with 40 facts, the most that a mail can give, held it for 108 to 143 ms. With 5,000 facts in the mailbox, that took 439 to 739 ms. Only another writer of facts in the same mailbox waits for it. A sync of the same mail waits too, because the row is locked.
+
+**The acceptance of MIQ-9l:**
+
+1. An error of the second source, or of the last statement, leaves the mail unread, with one try and no fact. The next batch gives each order once.
+2. A scan that fails 3 times loses its own facts only. The mail is marked, and it counts in `gave_up`. The same is true for a body that fails 3 times.
+3. A restart between two sources leaves no fact and no try, on each try.
+4. An opt-out during the writes stores nothing, on each try, and the mail stays unread.
+5. A number whose savepoint failed takes nothing.
+6. No session is open during a model call. The lock of the mailbox is the first statement of the write.
+7. Two runners on one mail, and on two mails with one number, do not stop each other. Each order is one row.
+8. The batch and the log count a fact only after the commit.
+9. A lost connection on try 3 loses no other mail of the batch.
 
 **The acceptance of MIQ-9f:**
 
@@ -342,6 +371,7 @@ The limits of the reset:
 - It misses a mail that has a fact of its file and a lost body. Count those, and do not reset them. A new read can give the fact of the file another key.
 - It misses a mail that nobody changed after the mark, such as one whose sender left `email_newsletters`.
 - SQL 2 misses a mail that used its 3 tries. SQL 3 takes it. No column says why a mail failed, so SQL 3 also takes mail that failed with its text there. Such a mail can use 3 tries again, and each try can cost a call.
+- SQL 3 misses a mail that lost one source on its last try and kept the facts of the others (MIQ-9l, §5.1). It has a fact, and `gave_up` counts it.
 - `late_files` counts pictures too, so it is an upper bound.
 
 ### 5.2 Files of history mail (MIQ-3)
@@ -569,9 +599,9 @@ With no match, the fact is a new order, and it opens a new group. The key of tha
 
 **The number can keep its row in another mail (MIQ-9j, task 6631).** Somebody sends PO-77 again in a new thread, with "PO for INR 5,000" in the text. PO-77 has its row in the first mail, so the second mail gets no row for it. The equal text of the second mail then gets no row either, because the two are one order. This is a rule for one mail only, and only while the number has its row in ANOTHER mail. A number with its row in this mail follows the rule of MIQ-9e above, with no change:
 
-- **The number came first.** The job tells each later write of the mail which numbers the earlier writes committed. An equal fact with no number from another source gets no row.
+- **The number came first.** The job tells each later write of the mail which numbers the earlier writes stored. An equal fact with no number from another source gets no row.
 - **The number comes later.** It removes the equal, open facts with no number of the other sources of its mail. A file that comes in a later run does the same.
-- **Nothing goes before its number is committed.** When the write of the number fails, the fact of the text stays.
+- **Nothing goes without its number.** The two are in one transaction (MIQ-9l, §5.1). When the write of the number fails on the last try, the fact of the text stays.
 - **The stored row must hold the order.** At a free-mail host it must come from the same address, because the key of a number holds the domain only. PO-1 of two people there is one key, and the text of the second one is the only trace of that order.
 - **Money that moved is another case.** The number of a `payment_confirmation` or a `credit_note` can name the invoice, not the payment or the credit. So a number whose row is in another mail does not take the text of a payment or a credit. A customer pays INV-9 in three equal parts, in three threads and more than 21 days apart, and each mail has an advice with the number and a text with none. The three parts count as three, and three equal refunds do too. In one mail, the advice still takes the text. A `payment_request` asks for one debt, so it follows the rule of the orders. An invoice, a PO and a quote have their own number, so they follow it too.
 - A row that the member marked stays. The order counts in the period of the mail that the job read first. When the member dismissed the row of the first mail, the second mail adds nothing.
@@ -646,7 +676,7 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 2. Two different amounts are 2 rows. Another type, currency, mail or mailbox never matches.
 3. One source that gives the order with and without a number keeps both, when no other source of the mail gives an equal number. In the first mail of the number it also keeps both when a later write of the mail repeats the number.
 4. A stored fact of the body, and a later write of the file alone, give 1 row.
-5. When the write of the number fails, before or at its commit, the fact of the text stays.
+5. When the write of the number fails on the last try, the fact of the text stays. This holds up to the end of its savepoint (MIQ-9l).
 6. A second read, also with a newer version, makes no new row. A mark of the member stays.
 7. Two people at a free-mail host with one number and one amount keep 2 rows.
 8. One mailbox has one writer at a time. A write waits for the lock before it looks for a number or removes a fact.
@@ -697,14 +727,14 @@ With no dates, the route gives the answer of before, byte for byte, and it runs 
 | Key | What it counts |
 |---|---|
 | `waiting` | The mail that the job has not finished and that no free filter skips. It stops at 1,000, and `more` is then true |
-| `gave_up` | The mail that failed 3 times, and the mail with nothing to read after 14 days (§5.1a). Its facts can be missing. The job does not read a failed mail again. It reads the other mail when its text comes. The number holds failed mail that is in the trash or from a newsletter now, too |
+| `gave_up` | The mail that failed 3 times, and the mail with nothing to read after 14 days (§5.1a). Some or all of its facts can be missing. The job does not read a failed mail again. It reads the other mail when its text comes. The number holds failed mail that is in the trash or from a newsletter now, too |
 | `off` | The mailboxes with Insights off. Their mail is in no other number |
 
 - The rule for "not finished" is one SQL text, `insights_job._NOT_READ`. The batch adds the grace time of the rules and the wait for the text (§5.1a) to it. The count adds none of them to `waiting`, but a mail with nothing to read after 14 days moves to `gave_up`. A mail of the last hour, and a mail with no text yet, can hold a fact too.
 - ⚠️ The count reads only the mailboxes that the total reads. A mailbox of another member gives no number, and no sign that it exists.
 - No filter changes the number. A mail that nobody read has no customer, no type and no amount yet. So the text says that the mail can be from any sender or customer.
 - The count runs before the totals, so a mail that the job finishes between the two still counts.
-- ⚠️ One short gap stays. The first write of a mail marks it as read, and its other files come after it. For that moment the mail is in no count while the total lacks a part of its facts. Task 6717 owns the repair: one transaction for all the writes of a mail.
+- The facts of a mail and its mark come in one commit (MIQ-9l, §5.1). So no mail is out of the count while the total lacks a part of its facts. When a source fails on the last try, the mail is in `gave_up`, and its other facts stay in the total.
 - The count gets 2 seconds for all the mailboxes together. After that time `unread` is null, and the facts and the totals still come. `query_insights` then gives the fixed warning. The time limit of the session comes back after the count.
 - Each other fault of the count gives an error. A count that is not known is never 0.
 - When all three numbers are 0, `query_insights` says that no mail waits. It never says that Insights read each mail, because the list below holds mail that a total can still miss.
@@ -715,13 +745,13 @@ With no dates, the route gives the answer of before, byte for byte, and it runs 
 - A mail that the job marked before MIQ-9h (§5.1a). Its text came later, or it left Junk, or the member removed its Newsletter or Cold Email label. The reset of §5.1a finds most of it.
 - A mail that a free filter skips now. A sender who is still in `email_newsletters` keeps the skip, also after the member removed the label.
 - A mail with a file, whose text did not come in 14 days. The job read the file alone, and a text that comes later is lost.
-- A mail that fails 3 times stays in `gave_up`, also when its text comes later. SQL 3 of §5.1a brings it back.
+- A mail that fails 3 times stays in `gave_up`, also when its text comes later. SQL 3 of §5.1a brings it back, when it has no fact.
 - A Gmail mail whose large body part Google refused. It has one space for a text, and the job marks it as empty.
 - A mail whose files had no row when the job read it. Outlook gives no row for a normal PDF until a member opens the mail, so the job reads the text alone. The same is true after the reply drafter fetched the body alone (§5.1a). MIQ-9i (task 6695) owns the repair.
 - The end of a long mail. The job reads the first 8,000 characters of a text, and the first 20,000 of a file.
 - The fourth file of a mail and each file after it. The job reads at most 3 files of a mail.
 - A mail that the job marked as read while one of its files gave no words.
-- A mail that the job marked as read before the write of another part of it failed.
+- A mail that the job marked before MIQ-9l, when the write of another part of it failed. No count shows it.
 
 **Acceptance of MIQ-9d.**
 
@@ -855,8 +885,9 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-9f | 2 | The facts job reads the stored text of a file first (§5.1). A text from OCR or a cut text says "check this" | HIGH (a money total over private file text) | **Built dark 2026-12-23.** The flip is the one of MIQ-2, OWNER-GATE. It waits for Q-MIQ-1, the MIQ-1 gain, task 6595, task 6717 and the RELEASE of task 6500 | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_insights_job.py` | A file with a `done` row costs no fetch. With the flag off, the job sends no new SQL and gives the facts of today. A fact from OCR shows "check this" | MIQ-2 | 6481 |
 | MIQ-9h | 2 | The facts job waits for the text of a mail, and it marks no mail that it did not read (§5.1a). After 14 days a file alone is enough | HIGH (a money total over private mail) | **Merged 2026-12-23 (PR 4936).** AGENT-SAFE. No flip of its own. The reset of marked mail is OWNER-GATE | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py`, `test_email_insights_backfill_r8.py`, `test_email_insights_route.py` | A late text gives its fact. A mail out of Junk is read. A mail with no text after 14 days is named as one that Insights could not read, and a later text is still read. The mail that waits stays in the number of MIQ-9d. Deleted mail does not stop the text fill | MIQ-9d, MIQ-9e | 6692 |
 | MIQ-9i | 2 | The text fill stores each file row, and the job reads a late file alone (§5.1a) | HIGH (a money total over private mail) | AGENT-SAFE, after MIQ-9h and task 6631. The pass over the Outlook files of history is OWNER-GATE. ⚠️ `_BUSY_SQL` needs `insights_at IS NULL`, so a late file that waits has no clock and waits for ever. ⚠️ The join of the late files reads each file row in each cycle, so measure it on 56,000 mails. ⚠️ `hydrate_message_body` and `BodyFetch` store a body with no file rows. Run no facts backfill on an Outlook mailbox before this slice is live. ⚠️ A late file with a number takes the equal text of its mail (MIQ-9j). An equal fact with NO number in a late file makes a second row, when the number of the body keeps its row in another mail | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py`, `test_email_insights_route.py` | The fill stores the row of a PDF with no added provider call. A PDF on an Outlook mail that nobody opened gives one fact. The body is not read again, and its facts keep their `state`. A row that lands during the read is not lost, because `insights_at` holds the start time of the batch read. A second cycle makes no call. A late file that fails stops after 3 tries. The number of MIQ-9d holds the late files | MIQ-9h, MIQ-9d, 6631 | 6695 |
-| MIQ-9j | 2 | An order that comes again in a new thread, with its number and its amount in the text, counts once (§6.2, D-EM-77) | HIGH (a money total, the write path) | **Built 2026-12-23, not merged.** AGENT-SAFE. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_job.py`, `test_email_insights_route.py` | PO-77 in a PDF, and again in a new thread with "PO for INR 5,000", is one fact. Another amount is a second order. Nothing goes before its number is committed. Equal payments and credits of one invoice stay apart. No mark of the member is lost. A second read makes no new row | MIQ-9e | 6631 |
+| MIQ-9j | 2 | An order that comes again in a new thread, with its number and its amount in the text, counts once (§6.2, D-EM-77) | HIGH (a money total, the write path) | **Built 2026-12-23, not merged.** AGENT-SAFE. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_job.py`, `test_email_insights_route.py` | PO-77 in a PDF, and again in a new thread with "PO for INR 5,000", is one fact. Another amount is a second order. Nothing goes without its number. Equal payments and credits of one invoice stay apart. No mark of the member is lost. A second read makes no new row | MIQ-9e | 6631 |
 | MIQ-9k | 2 | A scan that reads another amount than the text of its mail, by one digit, stays outside the total, and the answer names it (§5.1) | HIGH (a money total over private file text) | **Backlog.** AGENT-SAFE dark, after MIQ-9j and task 6717. The flip is the one of MIQ-2, OWNER-GATE | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_insights_store.py`, `test_email_insights_job.py`, `test_email_insights_route.py` | A body of INR 5,000 and a scan of INR 6,000 give a total of 5,000, and the answer names the INR 6,000. Two real orders count two. A file with real words is never in doubt | MIQ-9f, MIQ-9j, 6717 | 6595 |
+| MIQ-9l | 2 | All the facts of one mail in one transaction, with a savepoint for each source (§5.1) | HIGH (a money total, the write path) | **Built 2026-12-24, not merged.** AGENT-SAFE. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py` | A failed second write leaves the mail unread, and the next batch gives each order once. A scan that fails 3 times keeps the facts of the text, and the mail counts in `gave_up`. A restart between two sources leaves no fact. Two runners on one mail do not stop each other | MIQ-9j | 6717 |
 | MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |
 | MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
 
