@@ -111,7 +111,8 @@ def test_each_detail_that_the_page_offers_is_a_core_field() -> None:
 
 
 def test_nothing_chosen_is_the_empty_scope() -> None:
-    assert routes._scope(routes._Share()) == {}
+    assert routes._scope(routes._Share(), False) == {}
+    assert routes._scope(routes._Share(), True) == {"apps": ["projects"]}
 
 
 # ── The world ───────────────────────────────────────────────────────────────
@@ -319,7 +320,8 @@ async def test_what_the_team_can_open_is_what_an_admin_can_share(ans) -> None:
 
 
 @_DB_GATE
-async def test_the_action_of_part_6_stays_while_its_app_stays(ans) -> None:
+async def test_an_old_page_keeps_the_choice_of_part_6(ans) -> None:
+    """A save with no ``tasks`` keeps it, and it needs no shared project."""
     cid = await _link(ans)
     share = {"projects": [ans.project["Atlas"]]}
     assert (await _save(ans, cid, share=share)).status_code == 200
@@ -328,7 +330,9 @@ async def test_the_action_of_part_6_stays_while_its_app_stays(ans) -> None:
     assert (await _save(ans, cid, share=share)).status_code == 200
     assert _policy_row(ans, cid)[2] == ["create_task"]
     assert (await _save(ans, cid, share={})).status_code == 200
-    assert _policy_row(ans, cid)[2] == []
+    assert _policy_row(ans, cid)[1:3] == ({"apps": ["projects"]}, ["create_task"])
+    assert (await _save(ans, cid, share={}, tasks=False)).status_code == 200
+    assert _policy_row(ans, cid)[1:3] == ({}, [])
 
 
 @_DB_GATE

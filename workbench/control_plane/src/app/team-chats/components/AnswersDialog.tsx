@@ -72,6 +72,7 @@ export default function AnswersDialog({
   const [on, setOn] = useState(false);
   const [team, setTeam] = useState<string | null>(null);
   const [share, setShare] = useState<AnswerShare>(NOTHING_SHARED);
+  const [tasks, setTasks] = useState<boolean | null>(null);
   const [posted, setPosted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -84,6 +85,7 @@ export default function AnswersDialog({
     setOn(found.on);
     setTeam(found.team);
     setShare(found.share);
+    setTasks(found.tasks);
     setPosted(false);
   };
   useEffect(() => {
@@ -135,7 +137,7 @@ export default function AnswersDialog({
     setBusy(true);
     setError(null);
     try {
-      const saved = await saveAnswers(chat.id, { on, team: team ?? "", share, seen: settings.seen, notice_confirmed: turnsOn && posted });
+      const saved = await saveAnswers(chat.id, { on, team: team ?? "", share, tasks, seen: settings.seen, notice_confirmed: turnsOn && posted });
       onSaved(saved.on ? `Saved. Mira's answers are on in ${chat.title}.` : `Saved. Mira's answers are off in ${chat.title}.`);
       onClose();
     } catch (err) {
@@ -216,6 +218,19 @@ export default function AnswersDialog({
             ) : null}
 
             {on && team ? <ShareFields settings={settings} share={share} disabled={busy || loadingTeam} onChange={setShare} /> : null}
+
+            {on && team && tasks !== null ? (
+              <div className="flex flex-col gap-1.5">
+                <p className={HEADING}>What may people ask Mira to do?</p>
+                <label className="flex items-center gap-2 text-sm text-foreground">
+                  <Checkbox checked={tasks} disabled={busy} onChange={(e) => setTasks(e.target.checked)} />
+                  Make a task
+                </label>
+                <p className={HINT}>
+                  The task waits on a card that only this person sees. Nothing is made until this person says Yes.
+                </p>
+              </div>
+            ) : null}
 
             {turnsOn ? (
               <div className="flex flex-col gap-3">

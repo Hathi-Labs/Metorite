@@ -37,6 +37,9 @@ from typing import Any
 
 from gateway.retrieval.sources import CRM_KINDS as _LINK_KINDS
 from gateway.retrieval.sources import crm_href
+from gateway.team_channels.acts import waiting_line
+from gateway.team_channels.answers import MAX_TEXT
+from gateway.team_channels.chat_admin import names_of
 from gateway.team_channels.policy import CRM_KINDS
 from gateway.team_channels.read_scope import (
     TASK_KIND,
@@ -150,6 +153,18 @@ def typed_references(text: str, returned: dict[str, str]) -> list[tuple[int, Typ
     return found
 
 
+async def _with_waiting(db: Any, run: Any, kept: str) -> str:
+    """*kept* with one line for each act that the run parked (FO-76). The server
+    writes the line after the check, because the check removes a link to a
+    private task from the words of the model. The words give way to the link."""
+    if not run.parked:
+        return kept
+    name = (await names_of(db, [run.asker])).get(run.asker.lower(), "")
+    lines = "\n".join(waiting_line(name, act, run.organization_id) for act in run.parked)
+    room = MAX_TEXT - len(lines) - 2
+    return f"{kept[:max(room, 0)].rstrip()}\n\n{lines}".strip()
+
+
 async def send_check(db: Any, run: Any, text: str) -> SendVerdict:
     """Check *text* of the channel run *run* before a send.
 
@@ -182,6 +197,8 @@ async def send_check(db: Any, run: Any, text: str) -> SendVerdict:
         line for index, line in enumerate(text.splitlines()) if index not in dropped
     ).strip()
     removed = tuple(sorted(failed, key=lambda r: (r.kind, r.id)))
+    if run.answer:
+        kept = await _with_waiting(db, run, kept)
     if not kept:
         return SendVerdict(None, "empty", removed, version, changed)
     message = CheckedMessage(

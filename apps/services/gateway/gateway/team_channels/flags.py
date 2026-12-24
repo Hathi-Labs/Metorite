@@ -109,6 +109,12 @@ def channel_open(organization_id: str | None, linked: bool) -> bool:
     return (team_chats_reply_allowed if linked else team_channels_allowed)(organization_id)
 
 
+def acts_allowed(organization_id: str | None) -> bool:
+    """True when some channel of the org may be open. A park asks ``channel_open``
+    for its own channel too, and the settle does so in its SQL (FO-76)."""
+    return channel_open(organization_id, True) or channel_open(organization_id, False)
+
+
 def team_chats_day_push_allowed(organization_id: str | None) -> bool:
     """True when ``TEAM_CHATS_DAY_PUSH_ORGS`` AND ``TEAM_CHATS_ORGS`` open the
     org. The plan and the claim of the morning push ask it."""

@@ -513,12 +513,15 @@ export interface AnswerSettings {
   choices: AnswerChoices;
   details: Record<string, { key: string; label: string }[]>;
   paused: { group: boolean; company: boolean };
+  /** If a person may ask Mira for a task here. Null when the company has no cards. */
+  tasks: boolean | null;
 }
 
 export interface AnswerSave {
   on: boolean;
   team: string;
   share: AnswerShare;
+  tasks: boolean | null;
   seen: string | null;
   notice_confirmed: boolean;
 }

@@ -24,8 +24,9 @@ Rules that must stay true:
   time answers 409 ``changed``, so an old page never opens again what another
   admin closed.
 * The page offers :data:`DETAILS` only, and a save writes only what the page
-  shows. The one hidden part, ``actions``, stays while the answers are on and
-  its app stays. A turn-on starts with none.
+  shows. ``tasks`` says if a person may ask Mira for a task. The task waits on
+  a card for that person (FO-76). It is null while decisions are off, and a save
+  with null keeps what is there. A turn-on starts with none.
 * No refusal holds a slug, an id or a flag. ``policy.PolicyError`` holds them,
   so :func:`_policy_refusal` gives its own words.
 * ``policy.py`` is the one writer, and ``answer_settings`` says what "on" is.
@@ -38,9 +39,11 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user, require_feature_router
+from acb_common.db import current_tenant
 from fastapi import APIRouter, Depends, HTTPException, Request
 from gateway.db import tenant_session
 from gateway.routes.admin._common import record_admin_change
+from gateway.routes.projects.decisions import decisions_allowed
 from gateway.routes.team_chats.core import (
     FEATURE,
     MANAGE,
@@ -145,6 +148,8 @@ async def _page(db: Any, chat_id: str, team: str | None) -> dict[str, Any]:
         "seen": seen,
         "paused": {"group": here, "company": everywhere},
         "team": saved,
+        "tasks": (bool(live) and policy.CREATE_TASK in live.actions
+                  if decisions_allowed(current_tenant()) else None),
         "share": _share(live.scope if live else {}, {p["id"] for p in projects}, records),
         "teams": teams,
         "choices": {"team": chosen if read else None, "projects": projects, "records": records},
@@ -181,14 +186,17 @@ class _Save(BaseModel):
     on: StrictBool
     team: StrictStr = ""
     share: _Share = _Share()
+    #: If a person may ask Mira for a task. None keeps what is there.
+    tasks: StrictBool | None = None
     seen: StrictStr | None = None
     notice_confirmed: StrictBool = False
 
 
-def _scope(share: _Share) -> dict[str, Any]:
-    """The scope of the policy for *share*. Nothing chosen is the empty scope."""
+def _scope(share: _Share, tasks: bool) -> dict[str, Any]:
+    """The scope of the policy for *share*. Nothing chosen is the empty scope. The
+    act of a task needs its app, and an app with no project reads nothing."""
     scope: dict[str, Any] = {}
-    apps = [a for a, wanted in (("projects", share.projects), ("crm", share.records)) if wanted]
+    apps = [a for a, wanted in (("projects", share.projects or tasks), ("crm", share.records)) if wanted]
     if apps:
         scope["apps"] = apps
     if share.projects:
@@ -212,12 +220,12 @@ async def _turn_on(db: Any, chat_id: str, asked: _Save, by: str, was_on: bool) -
         raise refuse(409, "changed", "Another admin changed this. Look at it again.")
     if not was_on and asked.notice_confirmed is not True:
         raise refuse(422, "no_notice", "Post the notice in the group, and tick the box.")
-    scope = _scope(asked.share)
-    kept = [a for a in (held.actions if held and was_on else ())
-            if policy.action_allowed(a, scope)]
+    kept = bool(held and was_on and policy.CREATE_TASK in held.actions)
+    tasks = kept if asked.tasks is None else asked.tasks
     await policy.save_policy(
         db, chat_id, group_subject=policy.check_group_subject(GROUP_PREFIX + asked.team.strip()),
-        scope=scope, actions=kept, updated_by=by)
+        scope=_scope(asked.share, tasks), actions=[policy.CREATE_TASK] if tasks else [],
+        updated_by=by)
     if not was_on:
         await policy.set_answers_on(db, chat_id)
 
@@ -255,7 +263,8 @@ async def _save(request: Request, user: UserContext, chat_id: str) -> dict[str, 
         raise refused
     record_admin_change(
         user.email, "org.team_chat_answers_set", f"team_chat:{chat_id.strip().lower()}",
-        on=page["on"], turned=turned, team=page["team"], share=page["share"])
+        on=page["on"], turned=turned, team=page["team"], share=page["share"],
+        tasks=page["tasks"])
     return page
 
 
