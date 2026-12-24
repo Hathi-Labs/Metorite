@@ -103,9 +103,18 @@ from acb_common.card_body import (
     one_line,
 )
 from acb_common.door_values import KEY_RE, compact_json, door_value
-from acb_common.paging import bounds, page_line, paged
+from acb_common.paging import bounds, first_names, page_line, paged
 from acb_common.secret_shapes import JWT_SHAPE, KEY_SHAPES, PRIVATE_KEY_SHAPE
 from acb_common.settings import internal_auth_headers
+from acb_common.studio_access import (
+    SURFACE_APP,
+    SURFACE_CHAT,
+    AccessError,
+    Grant,
+    parse_access,
+    same_access,
+    withheld_keys,
+)
 from acb_common.studio_consent import RULE_REACH, consent
 from acb_common.studio_limits import ERROR_CODES, LIMIT_EXCEEDED
 from acb_common.studio_manifest import (
@@ -144,6 +153,7 @@ from acb_common.studio_manifest import (
 )
 from acb_common.studio_patch import PatchError, apply_patch
 from acb_common.studio_runtime import RUNTIME_KINDS, SANDBOX_MODULES
+from acb_common.studio_sensitivity import rank
 
 from acb_skills import studio_publish_card
 from acb_skills.hidden_text import body_hidden_problem, find_hidden, hidden_problem, strip_hidden
@@ -14526,6 +14536,9 @@ MAX_REVISION_SEQ = 2_147_483_647
 #: the parts of the app and the files. A line counts the rest.
 MAX_REVISION_CARD_LINES = 12
 MAX_REVISION_CARD_CHARS = 1_200
+#: The place of a line on the card (BRAIN-4b): what makes data more open, each other line
+#: about sensitive data or access, and the rest. The cap never hides the first kind.
+REV_OPENS, REV_GUARDS, REV_PLAIN = 0, 1, 2
 #: ``files_based_on`` of a draft with no files. A copy of
 #: ``packages_store.EMPTY_FILES_SHA``, and a test reads both.
 NO_FILES_SHA = hashlib.sha256(b"{}").hexdigest()
@@ -14558,6 +14571,12 @@ _REV_NO_CARD = (" The chat shows no card, so nothing can be restored here. The m
 _REV_FILES_STAY = "Files: this version holds no record of the files, so the files stay as they are."
 _REV_DONE = ("The draft is version {old} again, saved as version {new}. The live app did not "
              "change. To undo this, restore version {undo}.")
+_REV_ALL = "every person with the app"
+_REV_EDITORS = "each app editor can change records"
+#: The parts of ``shell`` in plain words: what the app adds to the screens of Metorite.
+_REV_SHELL = {"search": "Search: the record types that the search finds change back",
+              "jobs": "Quick actions: the list changes back",
+              "needs": "Waiting list: what the app puts there changes back"}
 #: Each list of a manifest whose items have a name, with its word on the card.
 _REV_PARTS = (("objects", "Record type"), ("pages", "Page"), ("views", "View"), ("nav", "Menu"),
               ("actions", "Action"), ("roles", "Role"), ("connections", "Connection"),
@@ -14677,38 +14696,278 @@ def _rev_named(items: Any) -> dict[str, Any] | None:
     return named if len(named) == len(rows) and "" not in named else None
 
 
-def _rev_part_lines(word: str, now: Any, back: Any) -> list[str]:
-    """One line for each item of a list that a restore adds, removes or changes.
-    A changed record type gets one line for each of its fields that differs."""
+def _rev_level(field: Any) -> str:
+    """The level that a field of a manifest declares (SHARE-2). An unknown one reads restricted."""
+    raw = field.get("sensitivity") if isinstance(field, dict) else None
+    return studio_fields.NORMAL if raw is None else studio_fields.stored_level(raw) or studio_fields.NORMAL
+
+
+def _rev_few(names: Iterable[str]) -> str:
+    """At most three names, and a count of the rest."""
+    first, left = first_names(sorted(names), 3)
+    more = [_plural(left, "more field")] if left else []
+    return " and ".join([", ".join(_shown(_clip(n, 60)) for n in first), *more])
+
+
+def _rev_fields(item: Any) -> dict[str, Any]:
+    """The fields of a record type by key. A part of another shape has none."""
+    raw = item.get("fields") if isinstance(item, dict) else None
+    return {_rev_name(f): f for f in raw} if isinstance(raw, list) else {}
+
+
+def _rev_secret(word: str, item: Any) -> str:
+    """The words of the sensitive data in a field or a record type that comes or goes, or ""."""
+    if word == "field":
+        level = _rev_level(item)
+        return "" if level == studio_fields.NORMAL else f", level {level}"
+    if word != "Record type":
+        return ""
+    held = {level: [k for k, f in _rev_fields(item).items() if _rev_level(f) == level]
+            for level in reversed(studio_fields.SENSITIVITIES) if level != studio_fields.NORMAL}
+    return "".join(f", with {level} data in {', '.join(_shown(_clip(k, 60)) for k in sorted(keys))}"
+                   for level, keys in held.items() if keys)
+
+
+def _rev_levels(item: Any) -> dict[str, str]:
+    """The level of each field of a record type, by key."""
+    return {k: _rev_level(f) for k, f in _rev_fields(item).items()}
+
+
+def _rev_reach(grants: Iterable[Grant] | None, levels: dict[str, str]) -> dict[str, dict[str, int]]:
+    """The fields that each role reads (SHARE-2b and 2c): 1 in the app only, 2 also
+    in the chat. The name "" is every person with the app, for an open record type."""
+    def seen(keys: set[str], is_open: bool) -> dict[str, int]:
+        secret = {k: v for k, v in levels.items() if v != studio_fields.NORMAL}
+        app = keys - withheld_keys(secret, SURFACE_APP, owner=False, is_open=is_open)
+        chat = app - withheld_keys(secret, SURFACE_CHAT, owner=False, is_open=is_open)
+        return {k: 2 if k in chat else 1 for k in app}
+
+    if grants is None:
+        return {"": seen(set(levels), True)}
+    return {g.role: seen({k for k, v in levels.items() if k not in g.hide
+                          and (v == studio_fields.NORMAL or k in g.reveal)}, False) for g in grants}
+
+
+def _rev_seen(keys: Iterable[str], levels: dict[str, str]) -> str:
+    """The names of *keys*. Each sensitive one shows, with its level, and a count tells the rest."""
+    every = sorted(keys)
+    secret = [k for k in every if levels[k] != studio_fields.NORMAL]
+    words = [f"{_shown(_clip(k, 60))} ({levels[k]})" for k in secret]
+    plain = [k for k in every if k not in secret]
+    return ", ".join([*words, *([_rev_few(plain)] if plain else [])])
+
+
+def _rev_rows(b: Grant) -> str:
+    """The records that a role gets with the grant *b*."""
+    reads = "all records" if b.where is None else f"the records where {_shown(b.where)} is the person"
+    return f"reads {reads}" + (" and changes them" if b.write else "")
+
+
+def _rev_row_words(a: Grant, b: Grant) -> tuple[list[str], list[str]]:
+    """What a role gets, and what it loses, of the RECORDS when its grant *a* becomes *b*."""
+    more: list[str] = []
+    less: list[str] = []
+    reads = "reads and changes" if a.write and b.write else "reads"
+    if a.where != b.where:
+        if b.where is None:
+            more.append(f"{reads} all records, not only some")
+        elif a.where is None:
+            less.append(f"{reads} only the records where {_shown(b.where)} is the person")
+        else:
+            more.append(f"{reads} the records by {_shown(b.where)}, not by {_shown(a.where)}")
+    if a.write != b.write:
+        (more if b.write else less).append("can change records" if b.write else "cannot change records")
+    return more, less
+
+
+def _rev_field_words(before: dict[str, int], after: dict[str, int], old: dict[str, str],
+                     new: dict[str, str], whole: bool) -> tuple[list[str], list[str]]:
+    """What a reader gets, and what it loses, of the FIELDS. With *whole*, the
+    line already says that the reader is new, so only the sensitive fields show.
+    A plain field that comes or goes has a line of its own."""
+    both = {k for k in new if k in old and not whole} | {
+        k for k, v in new.items() if v != studio_fields.NORMAL}
+    more = {k: before.get(k, 0) for k in both if after.get(k, 0) > before.get(k, 0)}
+    less = {k: after.get(k, 0) for k in old.keys() & new.keys()
+            if after.get(k, 0) < before.get(k, 0)}
+    said: tuple[list[str], list[str]] = ([], [])
+    for to, found, levels, verb in ((said[0], more, new, "sees"), (said[1], less, old, "no longer sees")):
+        for floor, tail in ((0, ""), (1, " also in the chat" if to is said[0] else " in the chat")):
+            if keys := [k for k, at in found.items() if at == floor]:
+                to.append(f"{verb} {_rev_seen(keys, levels)}{tail}")
+    return said
+
+
+def _rev_access_lines(label: str, now: Any, back: Any) -> list[tuple[int, str]]:
+    """The lines of a changed ``access`` of one record type (C8a, SHARE-2). For each
+    role, and for every person with the app, compare what it reads before and
+    after. Each gain opens, and each loss closes. An access that does not parse
+    counts as one that opens.
+
+    The right to change records (SHARE-1a, ``studio_access.scope_for``): an open
+    type gives it to the owner and to the role ``EDITOR`` only. A type with
+    ``access`` gives it to a role with ``write`` only, and ``EDITOR`` adds nothing."""
+    try:
+        a, b = parse_access(now.get("access")), parse_access(back.get("access"))
+    except AccessError:
+        return [(REV_OPENS, f"{label}: who can see it changes back")]
+    old, new = _rev_levels(now), _rev_levels(back)
+    if same_access(a, b):
+        # Each changed level has a line of its own. That line does not tell that a role with
+        # the right now reads the value in the chat, where it read the mark of a restricted one.
+        told = {k for k in old.keys() & new.keys()
+                if (old[k], new[k]) == (studio_fields.RESTRICTED, studio_fields.PERSONAL)}
+        if a is None or not told:
+            return []
+        old, new = ({k: levels[k] for k in told} for levels in (old, new))
+    before, after = _rev_reach(a, old), _rev_reach(b, new)
+    was, will = {g.role: g for g in a or ()}, {g.role: g for g in b or ()}
+    more: list[str] = [f"{_REV_ALL}, not only some roles", _REV_EDITORS] if b is None else []
+    less: list[str] = ([f"only some roles, not {_REV_ALL}",
+                        "an app editor needs a role to change records"] if a is None else [])
+    for role in [*after, *(x for x in before if x and x not in after)]:
+        who = f"role {_shown(role)}" if role else _REV_ALL
+        if b is not None and role not in will:
+            less.append(f"{who} loses its access")
+            continue
+        rows: tuple[list[str], list[str]] = ([], [])
+        fresh = a is not None and role not in was
+        if role in was and role in will:
+            rows = _rev_row_words(was[role], will[role])
+        elif fresh and role:
+            rows = ([_rev_rows(will[role])], [])
+        elif a is None and will[role].write:
+            rows = (["can now change records"], [])
+        elif b is None and role and was[role].write:
+            rows = ([], ["can no longer change records"])
+        gets, loses = _rev_field_words(
+            before.get(role, before.get("", {})), after.get(role, after.get("", {})), old, new, fresh)
+        if b is None and role:
+            gets = []  # The line of every person with the app says it.
+        more += [f"{who} {w}" for w in [*rows[0], *gets]]
+        less += [f"{who} {w}" for w in [*rows[1], *loses]]
+    return [(at, f"{label}, access {verb}: {', '.join(words)}") for at, verb, words in
+            ((REV_OPENS, "opens", more), (REV_GUARDS, "closes", less)) if words]
+
+
+def _rev_comes(word: str, item: Any) -> tuple[int, str]:
+    """The place and the words of a part that comes back. A record type names who
+    reads it, and the sensitive fields that each role gets."""
+    secret = _rev_secret(word, item)
+    if word != "Record type":
+        return REV_OPENS if secret else REV_PLAIN, f"comes back{secret}"
+    try:
+        grants = parse_access(item.get("access")) if isinstance(item, dict) else None
+    except AccessError:
+        return REV_OPENS, f"comes back, and who can see it is not clear{secret}"
+    if grants is None:
+        return REV_OPENS, f"comes back, open to {_REV_ALL}, {_REV_EDITORS}{secret}"
+    levels = _rev_levels(item)
+    reach = _rev_reach(grants, levels)
+    words = [f"role {_shown(g.role)} {w}" for g in grants for w in
+             [_rev_rows(g), *_rev_field_words({}, reach[g.role], {}, levels, True)[0]]]
+    return REV_OPENS, f"comes back{secret}, {', '.join(words)}"
+
+
+def _rev_write_lines(label: str, a: dict[str, Any], b: dict[str, Any]) -> tuple[
+        set[str], list[tuple[int, str]]]:
+    """The keys of a record type that hold back a write, with no word of who: ``writer``,
+    ``append_only`` (OPM-1a) and ``rules`` (C6). Each one that goes away opens a write.
+    The first answer holds the keys that the lines tell in full."""
+    told: set[str] = set()
+    out: list[tuple[int, str]] = []
+    if a.get("writer") != b.get("writer"):
+        # Only this logic module writes the records, and with none each path does.
+        told.add("writer")
+        was, will = (_shown(_clip(x.get("writer"), 60)) for x in (a, b))
+        out.append((REV_GUARDS, f"{label}: only the module {will} can change records")
+                   if a.get("writer") is None else
+                   (REV_OPENS, f"{label}: records can change without the module {was}")
+                   if b.get("writer") is None else
+                   (REV_OPENS, f"{label}: the module {will} can change records, not {was}"))
+    if bool(a.get("append_only")) != bool(b.get("append_only")):
+        told.add("append_only")
+        out.append((REV_GUARDS, f"{label}: no person can change or delete a saved record")
+                   if b.get("append_only") else
+                   (REV_OPENS, f"{label}: saved records can be changed and deleted"))
+    old, new = _rev_named(a.get("rules")), _rev_named(b.get("rules"))
+    if gone := sorted((old or {}).keys() - (new or {}).keys()):
+        if new == {k: v for k, v in (old or {}).items() if k not in gone}:
+            told.add("rules")
+        names = ", ".join(_shown(_clip(n, 60)) for n in gone)
+        out.append((REV_OPENS, f"{label}: a change no longer follows the rule{'s' if len(gone) > 1 else ''} {names}"))
+    return told, out
+
+
+def _rev_change(word: str, label: str, a: Any, b: Any) -> list[tuple[int, str]]:
+    """The lines of one item that is in both versions and differs. The level of a
+    field and the ``access`` of a record type each get a line of their own."""
+    if word == "Connection":  # A name alone is a connection with no other key.
+        a, b = ({"name": x} if isinstance(x, str) else x for x in (a, b))
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return [(REV_PLAIN, f"{label}: changes back")]
+    out: list[tuple[int, str]] = []
+    told: set[str] = set()
+    if word == "field" and (levels := (_rev_level(a), _rev_level(b)))[0] != levels[1]:
+        told.add("sensitivity")
+        at = REV_OPENS if rank(levels[1]) < rank(levels[0]) else REV_GUARDS
+        out.append((at, f"{label}: level {levels[0]} now, {levels[1]} after"))
+    if word == "Record type" and (lines := _rev_access_lines(label, a, b)):
+        told.add("access")
+        out += lines
+    if word == "Record type":
+        held, lines = _rev_write_lines(label, a, b)
+        told |= held
+        out += lines
+    if word == "Connection":
+        for key, what in (("scopes", "the permissions that it asks for change back"),
+                          ("as", "the account that it uses changes back")):
+            if a.get(key) != b.get(key):
+                told.add(key)
+                out.append((REV_PLAIN, f"{label}: {what}"))
+    if a.get("fields") != b.get("fields"):
+        told.add("fields")
+        out += [(at, f"{label}, {line}")
+                for at, line in _rev_part_lines("field", a.get("fields"), b.get("fields"))]
+    if any(a.get(k) != b.get(k) or (k in a) != (k in b) for k in (a.keys() | b.keys()) - told):
+        out.append((REV_PLAIN, f"{label}: changes back"))
+    return out
+
+
+def _rev_part_lines(word: str, now: Any, back: Any) -> list[tuple[int, str]]:
+    """One line for each item of a list that a restore adds, removes or changes,
+    each with its place on the card. A changed record type gets one line for
+    each of its fields that differs."""
     a, b = _rev_named(now), _rev_named(back)
     if a is None or b is None:
-        return [f"{word}s: the list changes back"]
-    out: list[str] = []
+        # No line can name a level or an access here, so the card always shows this one.
+        return [(REV_OPENS if word in ("Record type", "field") else REV_PLAIN,
+                 f"{word}s: the list changes back")]
+    out: list[tuple[int, str]] = []
     for name in [*b, *(n for n in a if n not in b)]:
         label = f"{word} {_shown(_clip(name, 60))}"
-        if name not in a:
-            out.append(f"{label}: comes back")
-        elif name not in b:
-            out.append(f"{label}: goes away")
-        elif a[name] != b[name]:
-            fields = [d[name].get("fields") if isinstance(d[name], dict) else None for d in (a, b)]
-            rest = [{k: v for k, v in d[name].items() if k != "fields"}
-                    if isinstance(d[name], dict) else d[name] for d in (a, b)]
-            if fields[0] != fields[1]:
-                out += [f"{label}, {line}" for line in _rev_part_lines("field", *fields)]
-            if rest[0] != rest[1]:
-                out.append(f"{label}: changes back")
-    return out or [f"{word}s: the order changes back"]
+        if name in a and name in b:
+            if a[name] != b[name]:
+                out += _rev_change(word, label, a[name], b[name])
+            continue
+        if name in b:
+            at, what = _rev_comes(word, b[name])
+        else:
+            secret = _rev_secret(word, a[name])
+            at, what = REV_GUARDS if secret else REV_PLAIN, f"goes away{secret}"
+        out.append((at, f"{label}: {what}"))
+    return out or [(REV_PLAIN, f"{word}s: the order changes back")]
 
 
-def _rev_app_lines(now: dict[str, Any], back: dict[str, Any]) -> list[str]:
+def _rev_app_lines(now: dict[str, Any], back: dict[str, Any]) -> list[tuple[int, str]]:
     """What a restore of the manifest *back* changes in the draft *now*, one line
-    for each part. Any difference gives a line. The store keeps the logo of now,
-    and a version with no ``assets`` key keeps the pictures of now."""
-    out: list[str] = []
+    for each part, with its place: what makes data more open is first. Any
+    difference gives a line. The store keeps the logo of now, and a version
+    with no ``assets`` key keeps the pictures of now."""
+    out: list[tuple[int, str]] = []
     if now.get("name") != back.get("name"):
-        out.append(f"App name: {_shown(_clip(now.get('name'), 60))} to "
-                   f"{_shown(_clip(back.get('name'), 60))}")
+        out.append((REV_PLAIN, f"App name: {_shown(_clip(now.get('name'), 60))} to "
+                               f"{_shown(_clip(back.get('name'), 60))}"))
     words = dict(_REV_PARTS)
     rest = sorted((now.keys() | back.keys()) - words.keys() - {"name", "logo"})
     if "assets" not in back:
@@ -14717,9 +14976,15 @@ def _rev_app_lines(now: dict[str, Any], back: dict[str, Any]) -> list[str]:
         a, b = now.get(key), back.get(key)
         if a == b or (not a and not b):
             continue
+        if key == "shell" and all(isinstance(x, dict) for x in (a or {}, b or {})):
+            a, b = a or {}, b or {}
+            out += [(REV_PLAIN, _REV_SHELL.get(k, f"Setting {_shown(_clip(k, 40))}: changes back"))
+                    for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)] or [
+                        (REV_PLAIN, "Setting «shell»: changes back")]
+            continue
         out += (_rev_part_lines(words[key], a, b) if key in words
-                else [f"Setting {_shown(_clip(key, 40))}: changes back"])
-    return out
+                else [(REV_PLAIN, f"Setting {_shown(_clip(key, 40))}: changes back")])
+    return sorted(out, key=lambda x: x[0])
 
 
 def _rev_file_lines(now: dict[str, str], back: dict[str, str]) -> list[str]:
@@ -14736,13 +15001,16 @@ def _rev_file_lines(now: dict[str, str], back: dict[str, str]) -> list[str]:
     return out
 
 
-def _rev_capped(key: str, lines: list[str], noun: str) -> list[tuple[str, str]]:
-    """The first *lines* as rows of the card, and one row that counts the rest."""
+def _rev_capped(key: str, lines: list[str], noun: str, always: int = 0) -> list[tuple[str, str]]:
+    """The first *lines* as rows of the card, and one row that counts the rest.
+    No cap hides the first *always* lines. A card that cannot hold them is refused
+    (``_REV_WONT_FIT``), so nothing changes."""
     out: list[tuple[str, str]] = []
     size = 0
     for line in lines:
         size += len(line)
-        if len(out) == MAX_REVISION_CARD_LINES or size > MAX_REVISION_CARD_CHARS:
+        if len(out) >= always and (
+                len(out) >= MAX_REVISION_CARD_LINES or size > MAX_REVISION_CARD_CHARS):
             break
         out.append((f"{key}{len(out) + 1}", line))
     left = len(lines) - len(out)
@@ -14791,7 +15059,8 @@ async def _rev_revert(pid: str, seq: int) -> dict[str, Any]:
             ("version", f"Version: {seq}, saved {_rev_when(row.get('created_at'))} by "
                         f"{_shown(_rev_by(row))}"),
             *([("note", f"Note: {_shown(message)}")] if message else []),
-            *_rev_capped("part", app_lines, "part"),
+            *_rev_capped("part", [line for _, line in app_lines], "part",
+                         always=sum(at == REV_OPENS for at, _ in app_lines)),
             *_rev_capped("file", file_lines, "file"),
             *([("files", _REV_FILES_STAY)] if unknown and files else [])]
     context = await _card(_REV_CARD_NOTE, rows, _REV_WONT_FIT)
