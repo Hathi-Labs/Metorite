@@ -79,7 +79,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any
 
@@ -104,9 +104,14 @@ _LABEL_MAX = 48
 
 #: What :func:`outcome_of` can name.
 WAIT, RESUME, DECLINE, EXPIRE = "wait", "resume", "decline", "expire"
+#: What :func:`settled_outcome` adds: the owner deleted the card (BRAIN-5b).
+GONE = "gone"
 #: The error of a run that a parked gate ended.
 DECLINED = "decision declined"
 EXPIRED = "decision expired"
+CARD_DELETED = "The approval card was deleted, so nobody can answer it. Nothing was written (card_deleted)."
+#: The error of a run that :func:`end_parked` ends, by its outcome.
+END_WORDS = {DECLINE: DECLINED, EXPIRE: EXPIRED, GONE: CARD_DELETED}
 
 #: The description of the subject task.
 SUBJECT_TEXT = (
@@ -464,8 +469,11 @@ async def park_with_decision(
         description = park_write_detail(plan, config.get("record_id"), plan.data)
         write_digest = plan.digest
         if record_write and plan.version is not None:
-            from gateway.routes.workflows.record_write import card_detail
+            from gateway.routes.workflows.record_write import card_detail, shown
 
+            question = park_write_question(shown(workflow_name), replace(
+                plan, title=shown(plan.title) if plan.title else plan.title,
+                package_name=shown(plan.package_name)))
             description = await card_detail(
                 db, member=who, workflow_name=workflow_name,
                 package_id=str(config.get("package_id")), plan=plan,
@@ -590,6 +598,23 @@ def outcome_of(decision: Any | None) -> str:
             return RESUME
         return DECLINE
     return EXPIRE if decision.is_expired else WAIT
+
+
+async def settled_outcome(db: Any, decision: Any | None) -> str:
+    """:func:`outcome_of`, and :data:`GONE` for an open card of a record change
+    (BRAIN-5b) whose task is deleted: nobody can answer it. Each other card
+    waits for its expiry, as before."""
+    outcome = outcome_of(decision)
+    if outcome != WAIT or decision is None:
+        return outcome
+    payload = decision.payload
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    if not isinstance(payload, dict) or payload.get(APP_VERSION) is None:
+        return outcome
+    alive = (await db.execute(text("SELECT 1 FROM pm_tasks WHERE id = CAST(:t AS uuid)"),
+                              {"t": str(decision.subject_id)})).fetchone()
+    return outcome if alive is not None else GONE
 
 
 async def approved_write_digest(
@@ -789,8 +814,8 @@ async def end_parked(
     tell runs only while the task row exists, inside a SAVEPOINT. A failed
     tell rolls back the savepoint alone, and the end of the run commits.
     """
-    if outcome not in (DECLINE, EXPIRE):
-        raise ValueError(f"end_parked takes {DECLINE} or {EXPIRE}, not {outcome}")
+    if outcome not in END_WORDS:
+        raise ValueError(f"end_parked takes {DECLINE}, {EXPIRE} or {GONE}, not {outcome}")
     won = (
         await db.execute(
             text(
@@ -809,7 +834,7 @@ async def end_parked(
                 "finished_at = now() "
                 "WHERE id = CAST(:id AS uuid) AND status = 'paused' RETURNING id"
             ),
-            {"id": run_id, "error": DECLINED if outcome == DECLINE else EXPIRED},
+            {"id": run_id, "error": END_WORDS[outcome]},
         )
     ).fetchone()
     if ran is None:

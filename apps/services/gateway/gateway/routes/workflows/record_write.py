@@ -10,7 +10,7 @@ This module holds the RULES. It is no second approval and no second writer:
 
 * **The gate.** ``service._hold_at_gate`` calls :func:`hold`, which asks the
   owner of the workflow through ``park.park_with_decision``. It never takes the
-  broker door, where any approver could answer. A fact that is missing fails
+  broker door, where any approver could answer. A fact that is missing ends
   the run with plain words and shows no card.
 * **The write.** ``service._studio_writer`` calls :func:`before_write`, and
   ``invoke.run_workflow_write`` then asks :func:`refusal_at_write` in the
@@ -129,6 +129,19 @@ CAP_REASON = (
     f"Skipped: {OPEN_CARDS_MAX} write cards of this workflow wait for the answer of its owner. "
     "Answer them, and the next record change starts a run again."
 )
+
+
+def is_refusal(code: str | None) -> bool:
+    """True when the platform refused the write with a code of :data:`WORDS`.
+    The run is then ``cancelled``, as a skipped run is, so it never counts for
+    the auto-disable of ``service.evaluate_automation_health``. A card that
+    could not be made and an unknown code are faults, and the run is ``failed``."""
+    return code in WORDS and code != CARD_FAILED
+
+
+def _ended(code: str) -> tuple[str, str]:
+    """The status and the error of a run that :func:`hold` ends."""
+    return ("cancelled" if is_refusal(code) else "failed"), words(code)
 
 
 def words(code: str | None, field: str | None = None) -> str:
@@ -258,6 +271,8 @@ _OPEN_CARDS_SQL = (
     "  JOIN pm_decisions d ON d.id = CAST(p.snapshot ->> 'decision_id' AS uuid) "
     " WHERE r.workflow_id = CAST(:wid AS uuid) AND r.status = 'paused' "
     "   AND p.status = 'pending' AND p.reason = 'approval' AND d.answered_at IS NULL "
+    # Nobody can answer a card whose task is deleted, so it holds no place.
+    "   AND EXISTS (SELECT 1 FROM pm_tasks t WHERE t.id = d.subject_id) "
     f"   AND (d.payload ->> '{park.WRITE_DIGEST}') IS NOT NULL"
 )
 
@@ -326,6 +341,26 @@ def _must_hide(field: Any, key: str) -> bool:
             or any(p in low for p in _SECRET_PAIRS))
 
 
+def shown(value: Any) -> str:
+    """*value* that a person wrote, as ONE line of a card. A line break is a
+    space, so a title or a value makes no line of its own. A character that a
+    person cannot see, such as a right-to-left mark, reads as its code."""
+    from acb_common.card_body import one_line, unseen_escaped
+
+    return unseen_escaped(one_line(value))
+
+
+def _quoted(value: Any) -> str:
+    """:func:`shown` in a Markdown code span. The task page draws a description
+    as Markdown, and a link or a mark in a value could hide a part of it."""
+    said = shown(value)
+    if not said:
+        return "(empty)"
+    fence = "`" * (max((len(run) for run in re.findall("`+", said)), default=0) + 1)
+    pad = " " if "`" in (said[0], said[-1]) else ""
+    return f"{fence}{pad}{said}{pad}{fence}"
+
+
 def _plain(value: Any) -> str:
     """One value in plain words, and never cut."""
     if value is None or value == "":
@@ -333,11 +368,10 @@ def _plain(value: Any) -> str:
     if isinstance(value, bool):
         return "Yes" if value else "No"
     if isinstance(value, dict):
-        return ", ".join(f"{k} {_plain(v)}" for k, v in value.items()) or "(empty)"
+        return ", ".join(f"{shown(k)} {_plain(v)}" for k, v in value.items()) or "(empty)"
     if isinstance(value, list):
         return ", ".join(_plain(v) for v in value) or "(empty)"
-    # A second line of a text stays inside the value.
-    return str(value).replace("\n", "\n  ")
+    return _quoted(value)
 
 
 async def _titles(db: Any, member: str, package_id: str, field: Any, value: Any) -> str:
@@ -350,7 +384,8 @@ async def _titles(db: Any, member: str, package_id: str, field: Any, value: Any)
     if re.fullmatch(r"[a-z][a-z0-9_]*", str(field.to or "")):
         names = await invoke.workflow_titles(
             db, member=member, package_id=package_id, target=str(field.to), ids=ids)
-    return ", ".join(i if names.get(i) in (None, i) else f"{names[i]} ({i})" for i in ids)
+    return ", ".join(shown(i) if names.get(i) in (None, i) else f"{_quoted(names[i])} ({shown(i)})"
+                     for i in ids)
 
 
 async def _value_lines(
@@ -365,7 +400,7 @@ async def _value_lines(
     for key in [k for k in fields if k in data] + [k for k in data if k not in fields]:
         value = data[key]
         field = fields.get(key)
-        name = str(getattr(field, "label", None) or key)
+        name = shown(getattr(field, "label", None) or key)
         if _must_hide(field, str(key)):
             raise park.ParkRefused(CANNOT_SHOW)
         if field is not None and field.lines and isinstance(value, list):
@@ -373,7 +408,7 @@ async def _value_lines(
                 db, str(field.to), package_id=package_id)
             for place, item in enumerate(value, start=1):
                 line = item if isinstance(item, dict) else {}
-                kept = f", the line {line['id']}" if line.get("id") else ""
+                kept = f", the line {shown(line['id'])}" if line.get("id") else ""
                 out.append(f"{indent}- {name}, line {place}{kept}:")
                 inner = line.get("data")
                 out.extend(await _value_lines(
@@ -398,20 +433,20 @@ async def card_detail(
     from gateway.studio import objects_store
 
     obj = await objects_store.get_object_by_name(db, plan.object, package_id=package_id)
-    what = str(getattr(obj, "label", None) or plan.object)
+    what = shown(getattr(obj, "label", None) or plan.object)
     change = plan.op == "update"
     lines = [
         "A record change started this workflow, and the workflow wants to write to an app. "
         "Answer Yes to let it write exactly the values below, one time. Answer No to stop it. "
         "If nobody answers in 7 days, the run stops and nothing is written.",
         "",
-        f"Workflow: {' '.join(str(workflow_name).split())}",
-        f"App: {plan.package_name} (version {plan.version})",
+        f"Workflow: {_quoted(workflow_name)}",
+        f"App: {_quoted(plan.package_name)} (version {plan.version})",
         f"Action: {'change a record' if change else 'add a record'} in {what}",
     ]
     if change:
-        title = park.HIDDEN if plan.title_hidden else (plan.title or "")
-        lines.append(f"Record: {title} ({record_id})".replace(":  (", ": ("))
+        title = park.HIDDEN if plan.title_hidden else _quoted(plan.title or "")
+        lines.append(f"Record: {title} ({shown(record_id)})")
     data = plan.data if isinstance(plan.data, dict) else {}
     lines.append(f"Values ({len(data)}):")
     lines.extend(await _value_lines(db, member, package_id, obj, data))
@@ -444,8 +479,8 @@ async def hold(
     """Ask the owner of the workflow for one write, or say why not.
 
     None when the run is parked on its card. Else ``(status, error)``, and the
-    caller ends the run with it: ``cancelled`` for the cap, and ``failed`` for
-    each other reason. Nothing is stored then, because the card, its task and
+    caller ends the run with it: ``cancelled`` for the cap and for each refusal,
+    and ``failed`` for a fault (:func:`is_refusal`). Nothing is stored then, because the card, its task and
     the pause row are one transaction. It never files a broker card.
 
     *owner_of* and *session* are ``service._workflow_owner`` and
@@ -459,20 +494,20 @@ async def hold(
                 if await _from_record_change(db, run_id):
                     code = flag_refusal(org)
         if code is not None:
-            return "failed", words(code)
+            return _ended(code)
         write = next((n for n in _below(serialized, node_id)
                       if _is_write(_blocks(serialized).get(n))), "")
         config, gate = _step(serialized, write)
         if gate != node_id:
-            return "failed", words(BAD_STEP)
+            return _ended(BAD_STEP)
         if any("{{" in s for s in _flatten_strings(config)):
-            return "failed", words(NOT_FIXED)
+            return _ended(NOT_FIXED)
         try:
             _, owner = await owner_of(workflow_id, organization_id)
         except NodeExecutionError:  # no row, so no owner
-            return "failed", words(WORKFLOW_GONE)
+            return _ended(WORKFLOW_GONE)
         if await _paused(org, workflow_id):
-            return "failed", words(WORKFLOW_PAUSED)
+            return _ended(WORKFLOW_PAUSED)
         token = bind_tenant(org)
         try:
             async with session(organization_id) as db:
@@ -499,7 +534,7 @@ async def hold(
                      reason=(reason or type(exc).__name__)[:80])
         if reason in ("owner_not_member", "no_owner"):
             reason = OWNER_GONE
-        return "failed", words(reason if reason in WORDS else CARD_FAILED)
+        return _ended(reason if reason in WORDS else CARD_FAILED)
     _log.info("workflows.record_write_parked", run_id=run_id)
     await park.bump_owner_my_day(org, owner)
     return None

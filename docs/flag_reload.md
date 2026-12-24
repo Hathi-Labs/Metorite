@@ -3141,7 +3141,7 @@ nothing from an event run, and sets no limit on record events.
 
 The write needs four more lists for the org: `AUTO_PARK_ORGS`, `DECISIONS_ORGS`,
 `WORKFLOW_UNATTENDED_ORGS` and `STUDIO_ORGS`. `WORKFLOW_UNATTENDED_ORGS` takes no
-`*`. With one of the other three off, the run fails with a plain reason and
+`*`. With one of the other three off, the run stops with a plain reason and
 nobody gets a card. With `WORKFLOW_UNATTENDED_ORGS` off, no event starts a run.
 The scheduler process reads the answers, so `WORKFLOW_SCHEDULER_ENABLED` stays on.
 

@@ -24,6 +24,7 @@ from gateway.routes.workflows.engine.handlers import (
     NODE_TIMEOUTS,
     WAIT_INLINE_MAX_SECONDS,
     NodeExecutionError,
+    NodeRefusedError,
     NodeServices,
     execute_node,
     resolve_wait_seconds,
@@ -43,7 +44,7 @@ skipped | pending."""
 
 @dataclass(slots=True)
 class RunOutcome:
-    status: str  # succeeded | failed | paused | cancelled (a stop, STU-J3c-1)
+    status: str  # succeeded | failed | paused | cancelled (a stop, STU-J3c-1, or a refusal, BRAIN-5b)
     state: dict[str, Any]  # final merged run state (node outputs)
     node_results: dict[str, Any]  # node_id → {status, output|error, duration_ms}
     outputs: list[Any]  # values yielded by output nodes
@@ -136,6 +137,7 @@ async def execute_workflow(
     }
     paused_nodes: list[str] = []
     stopped_nodes: list[str] = []
+    refused_nodes: list[str] = []
     wait_until: dict[str, float] = {}
     blocks: list[dict[str, Any]] = list(serialized.get("blocks") or [])
     connections: list[dict[str, Any]] = list(serialized.get("connections") or [])
@@ -216,6 +218,7 @@ async def execute_workflow(
             except NodeExecutionError as exc:
                 node_results[node_id] = {"status": "error", "error": str(exc)}
                 emit(node_id, "error", {"error": str(exc)})
+                refused_nodes.extend([node_id] if isinstance(exc, NodeRefusedError) else [])
                 raise _NodeFailure(node_id, str(exc)) from exc
             except _NodeFailure:
                 raise
@@ -248,7 +251,8 @@ async def execute_workflow(
     workflow = _build_maf_workflow(executors, blocks, connections, entry_id, has_outgoing)
 
     error = await _run_compiled(workflow, run_timeout)
-    status, error = _outcome_status(error, bool(stopped_nodes), bool(paused_nodes))
+    status, error = _outcome_status(
+        error, bool(stopped_nodes), bool(paused_nodes), _only_refused(refused_nodes, node_results))
     # Nodes that never ran: "pending" while paused (they run on resume),
     # "skipped" on a finished run (untaken branch / after a failure / a stop).
     _mark_unrun(by_id, node_results, emit, "pending" if status == "paused" else "skipped")
@@ -272,6 +276,13 @@ def _replay_into(state: dict[str, Any], node_id: str, ntype: str, output: Any) -
         state["vars"].update(output)
 
 
+def _only_refused(refused: list[str], node_results: dict[str, Any]) -> bool:
+    """True when a refusal of the platform ended the walk, and no other step
+    broke (BRAIN-5b). A fault of another branch keeps the run ``failed``."""
+    broken = {nid for nid, r in node_results.items() if r.get("status") == "error"}
+    return bool(refused) and broken <= set(refused)
+
+
 async def _stop_here(stopped_nodes: list[str], services: NodeServices) -> bool:
     """True when this node must not start (STU-J3c-1): another branch already
     stopped the run, or the injected ``is_stopped`` says the workflow is
@@ -282,16 +293,17 @@ async def _stop_here(stopped_nodes: list[str], services: NodeServices) -> bool:
 
 
 def _outcome_status(
-    error: str | None, stopped: bool, paused: bool
+    error: str | None, stopped: bool, paused: bool, refused: bool = False
 ) -> tuple[str, str | None]:
     """The status and the error of a finished walk.
 
     A stop wins over a pause and over the error that the stop raised, so the
-    run reads ``cancelled`` with ``WORKFLOW_STOPPED`` (STU-J3c-1)."""
+    run reads ``cancelled`` with ``WORKFLOW_STOPPED`` (STU-J3c-1). A walk that
+    only a refusal ended (:func:`_only_refused`) reads ``cancelled`` too."""
     if stopped or error == WORKFLOW_STOPPED:
         return "cancelled", WORKFLOW_STOPPED
     if error:
-        return "failed", error
+        return ("cancelled" if refused else "failed"), error
     return ("paused" if paused else "succeeded"), None
 
 

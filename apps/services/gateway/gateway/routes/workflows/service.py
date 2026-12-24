@@ -133,6 +133,7 @@ from gateway.routes.workflows.engine.graph import RETIRED_AGENT_MESSAGE, is_reti
 from gateway.routes.workflows.engine.handlers import (
     WAIT_INLINE_MAX_SECONDS,
     NodeExecutionError,
+    NodeRefusedError,
     NodeServices,
     resolve_wait_seconds,
 )
@@ -667,7 +668,7 @@ def _studio_writer(
     BRAIN-5b: a run of a record change passes the same steps. Then
     ``record_write.before_write`` adds the version that the card named and the
     checks that run in the transaction of the write. Its refusals use the plain
-    words of ``record_write.words``.
+    words of ``record_write.words``, and the run ends ``cancelled``.
     """
     spent: set[str] = set()
 
@@ -686,7 +687,7 @@ def _studio_writer(
                 if trigger_kind != "event":
                     raise
                 # BRAIN-5b: the workflow was deleted after the card.
-                raise NodeExecutionError(
+                raise NodeRefusedError(
                     record_write.words(record_write.WORKFLOW_GONE)) from None
             async with _tenant_session(org) as db:
                 digest = await park.approved_write_digest(
@@ -708,7 +709,7 @@ def _studio_writer(
             if change:
                 if refused == STUDIO_FLAG_OFF:
                     refused = record_write.flag_refusal(org) or refused
-                raise NodeExecutionError(record_write.words(refused))
+                raise NodeRefusedError(record_write.words(refused))
             raise NodeExecutionError(f"the Studio write did not run ({refused})")
         pinned = _pinned_config(serialized or {}, node_id)
         token = bind_tenant(org)
@@ -723,8 +724,9 @@ def _studio_writer(
         finally:
             release_tenant(token)
         if change and not result.get("ok"):
-            raise NodeExecutionError(record_write.words(
-                result.get("code") or result.get("outcome"), result.get("field")))
+            code = str(result.get("code") or result.get("outcome") or "")
+            error = NodeRefusedError if record_write.is_refusal(code) else NodeExecutionError
+            raise error(record_write.words(code, result.get("field")))
         if result.get("code") == park.RECORD_GONE:
             # WFC-4a-2b-2: the record went after the park. Plain words.
             raise NodeExecutionError(_RECORD_GONE_ERROR)

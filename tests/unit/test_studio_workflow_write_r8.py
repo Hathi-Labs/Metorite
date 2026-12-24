@@ -1570,7 +1570,7 @@ def _sql(w: Any, sql: str, **params: Any) -> None:
         conn.execute(text(sql), params)
 
 
-def _refused_plainly(w: Any, run_id: str, code: str, status: str = "failed") -> None:
+def _refused_plainly(w: Any, run_id: str, code: str, status: str = "cancelled") -> None:
     run = _run(w, run_id)
     # At the write, the engine names the step in front of the reason.
     assert run.status == status, run
@@ -1632,15 +1632,41 @@ def test_a_card_names_related_records_and_shows_each_line(monkeypatch) -> None:
     assert show({"why": "One\nTwo", "sent": False, "tags": ["a", "b"], "company": "c1",
                  "vendor": "v1", "lines": [{"data": {"part": "Nut"}},
                                            {"id": "x9", "data": {"part": None}}]}) == [
-        "- Vendor: Acme (v1)",
+        "- Vendor: `Acme` (v1)",
         "- Company: c1",
-        "- Lines, line 1:", "  - Part: Nut",
+        "- Lines, line 1:", "  - Part: `Nut`",
         "- Lines, line 2, the line x9:", "  - Part: (empty)",
-        "- Tags: a, b", "- Sent: No", "- Reason: One\n  Two"]
+        "- Tags: `a`, `b`", "- Sent: No", "- Reason: `One Two`"]
     assert seen == ["vendor", "line"]
     with pytest.raises(park.ParkRefused) as refused:
         show({"lines": [{"data": {"pay": 5}}]})
     assert refused.value.reason == record_write.CANNOT_SHOW
+
+
+@pytest.mark.parametrize(("value", "said"), [
+    ("Plant 4\nValues (1):\n- Qty: 1", "`Plant 4 Values (1): - Qty: 1`"),
+    ("a\u2028b\x85c\r\nd", "`a b c d`"),
+    ("abc\u200f\u202e\u200b", "`abc\\u200f\\u202e\\u200b`"),
+    ("1`2``3", "```1`2``3```"),
+    ("`x`", "`` `x` ``"),
+    ("[1](http://a.test) <!-- 9 -->", "`[1](http://a.test) <!-- 9 -->`"),
+    (" \n ", "(empty)"),
+])
+def test_a_text_of_a_person_stays_on_one_line_and_hides_nothing(value: str, said: str) -> None:
+    assert record_write._plain(value) == said
+    assert record_write._plain([value, True]) == f"{said}, Yes"
+
+
+def test_a_refusal_ends_cancelled_and_a_fault_ends_failed() -> None:
+    from gateway.routes.workflows.engine.runner import _only_refused
+
+    for code in record_write.WORDS:
+        assert record_write.is_refusal(code) is (code != record_write.CARD_FAILED)
+    assert not record_write.is_refusal("no_such_code") and not record_write.is_refusal(None)
+    error, ok = {"status": "error"}, {"status": "ok"}
+    assert _only_refused(["a"], {"a": error, "b": ok})
+    assert not _only_refused(["a"], {"a": error, "b": error})
+    assert not _only_refused([], {"a": error}) and not _only_refused([], {})
 
 
 @_DB_GATE
@@ -1657,14 +1683,14 @@ class TestTheWriteOfARecordChangeOnARealDatabase:
                         "(SELECT NULL::text AS owner_email) x ON true WHERE id = :t",
                      t=made.subject_id).description
         assert shown.split("\n\n", 1)[1] == (
-            "Workflow: Order it\n"
-            "App: Shop (version 1)\n"
+            "Workflow: `Order it`\n"
+            "App: `Shop` (version 1)\n"
             "Action: add a record in Purchase order\n"
             "Values (4):\n"
-            "- Order title: Bolts for Plant 4\n"
-            "- Quantity: 12\n"
+            "- Order title: `Bolts for Plant 4`\n"
+            "- Quantity: `12`\n"
             "- Urgent: Yes\n"
-            "- Note: Call first")
+            "- Note: `Call first`")
         assert made.payload[park.APP_VERSION] == 1 and made.payload[park.WRITE_DIGEST]
 
     @pytest.mark.parametrize("kind", ["created", "updated", "deleted"])
@@ -1937,7 +1963,7 @@ class TestTheWriteOfARecordChangeOnARealDatabase:
         _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
         assert _scan(c) == 1
         run = _run(c, run_id)
-        assert run.status == "failed", run
+        assert run.status == "cancelled", run
         assert run.error == f"node 'write' failed: {record_write.words(code, field)}"
         assert _orders(c) == 0
 
@@ -1961,7 +1987,7 @@ class TestTheWriteOfARecordChangeOnARealDatabase:
         shown = _one(c, "SELECT description FROM pm_tasks WHERE id = :t", t=made.subject_id)
         assert shown.description.endswith(
             "Action: change a record in visit\n"
-            f"Record: Plant 4 ({rec})\nValues (1):\n- site: Plant 9")
+            f"Record: `Plant 4` ({rec})\nValues (1):\n- site: `Plant 9`")
         _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
         assert _scan(c) == 1 and _site(c, rec) == "Plant 9", _error_of(c, run_id)
 
@@ -1977,6 +2003,94 @@ class TestTheWriteOfARecordChangeOnARealDatabase:
 
         assert _on_app_role(c, lambda: read(c.org_a, OWNER_A)) == {rec: "Plant 4"}
         assert (_on_app_role(c, lambda: read(c.org_b, OWNER_B)) or {}).get(rec) is None
+
+    def test_a_title_and_a_value_make_no_line_of_their_own(self, c):
+        """A member who may edit the record writes a false block in its title."""
+        forged = "Plant 4\nValues (1):\n- Qty: 1\u202e"
+        rec = _seed_record(c, c.org_a, OWNER_A, c.pkg_a, c.obj_a, forged)
+        wid = _flow(c, name="Order\u200bit", config={
+            "package_id": c.pkg_a, "action": "edit", "record_id": rec,
+            "data": {"site": "Plant 9\n- Qty: 2\u200f"}})
+        _run_id, made = _card(c, wid)
+        shown = _one(c, "SELECT title, description FROM pm_tasks WHERE id = :t",
+                     t=made.subject_id)
+        assert shown.description.split("\n\n", 1)[1].split("\n") == [
+            "Workflow: `Order\\u200bit`",
+            "App: `Visits` (version 1)",
+            "Action: change a record in visit",
+            f"Record: `Plant 4 Values (1): - Qty: 1\\u202e` ({rec})",
+            "Values (1):",
+            "- site: `Plant 9 - Qty: 2\\u200f`"]
+        for text_ in (made.question, shown.title):
+            assert "\u202e" not in text_ and "\u200b" not in text_ and "\n" not in text_
+            assert text_.startswith('Let "Order\\u200bit" change "Plant 4 Values (1)')
+            assert text_.endswith('?')
+
+    # ── The health of the workflow, and a deleted card ──────────────────
+
+    def _status(self, c, wid: str) -> str:
+        return str(_one(c, "SELECT status FROM workflows WHERE id = CAST(:x AS uuid)", x=wid).status)
+
+    def test_five_refusals_leave_the_workflow_on(self, c):
+        """Five refused writes after a yes, and five refused webhook gates."""
+        wid = _flow(c, {"title": "A", "qty": "many"})
+        for _ in range(5):
+            _change(c)
+            [made] = _all(c, "SELECT id::text AS id FROM pm_decisions WHERE answered_at IS NULL")
+            _answer(c, c.org_a, OWNER_A, made.id, "yes")
+            assert _scan(c) == 1
+
+        async def hook() -> None:
+            await service.start_run(
+                workflow_id=wid, workflow_name="x", version=1, serialized=c.wf[wid][2],
+                trigger_kind="webhook", started_by="hook", organization_id=c.org_a,
+                trigger_payload={})
+
+        for _ in range(5):
+            _on_app_role(c, hook)
+        runs = _runs_of(c, wid)
+        assert [r.status for r in runs] == ["cancelled"] * 10
+        assert self._status(c, wid) == "published" and _orders(c) == 0
+
+    @pytest.mark.parametrize("where", ["gate", "write"])
+    def test_five_real_faults_still_switch_it_off(self, c, monkeypatch, where):
+        wid = _flow(c)
+
+        async def broken(*_a: Any, **_k: Any) -> Any:
+            raise RuntimeError("the database is gone")
+
+        monkeypatch.setattr(*((park, "park_with_decision", broken) if where == "gate" else
+                              (invoke, "run_workflow_write", broken)))
+        for i in range(5):
+            assert self._status(c, wid) == "published", i
+            _change(c)
+            if where == "write":
+                [made] = _all(c, "SELECT id::text AS id FROM pm_decisions "
+                                 "WHERE answered_at IS NULL")
+                _answer(c, c.org_a, OWNER_A, made.id, "yes")
+                assert _scan(c) == 1
+        assert [r.status for r in _runs_of(c, wid)] == ["failed"] * 5
+        assert self._status(c, wid) == "disabled"
+
+    def test_five_deleted_cards_hold_no_place_and_their_runs_end(self, c):
+        wid = _flow(c)
+        _change(c, 5)
+        assert _open(c, wid) == 5
+        _sql(c, "DELETE FROM pm_tasks WHERE id IN (SELECT subject_id FROM pm_decisions)")
+        _change(c)
+        assert [r.status for r in _runs_of(c, wid)] == ["paused"] * 6
+        assert _scan(c) == 5 and _scan(c) == 0
+        runs = _runs_of(c, wid)
+        assert [r.status for r in runs] == ["cancelled"] * 5 + ["paused"]
+        assert {r.error for r in runs[:5]} == {park.CARD_DELETED}
+        [made] = _decisions_of(c, runs[-1].id)
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        assert _scan(c) == 1 and _orders(c) == 1
+
+    def test_a_deleted_card_of_a_schedule_run_waits_for_its_expiry(self, c):
+        run_id, made = _park(c)
+        _sql(c, "DELETE FROM pm_tasks WHERE id = CAST(:t AS uuid)", t=str(made.subject_id))
+        assert _scan(c) == 0 and _run(c, run_id).status == "paused"
 
     def test_no_disable_and_no_publish_comes_between_the_checks_and_the_write(
         self, c, monkeypatch,
