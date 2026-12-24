@@ -63,8 +63,10 @@ function RouteGate({ children }: { children: React.ReactNode }) {
   // The fork below is where the owner's stray-duplicate-org worry lives: an
   // uninvited-but-legitimate employee, or a founder about to set up their
   // company, must be told which of the two they are and what each path looks
-  // like. (An INVITED colleague never lands here — their first admitted
-  // sign-in activates them on both planes, D50.3.)
+  // like. An invited colleague does not reach that fork: the first admitted
+  // sign-in activates them on both planes (D50.3), and a session that was open
+  // before the invitation reads the invited screen below.
+  //
   // SGN-2: a paused, removed or invited person holds a row in a company, so
   // "Create my company" and "I was invited" are false for them. They read the
   // screen of their own state. `AppShell` draws no app around it, because

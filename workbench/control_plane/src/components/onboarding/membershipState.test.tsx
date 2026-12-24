@@ -50,11 +50,11 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
-const TWO_ACTS = ["Sign in with another address", "Sign out"];
+const TWO_ACTS = ["Use another address", "Sign out"];
 const STATES = [
   ["suspended", "Your access to Acme Labs is paused", "Ask an admin of Acme Labs.", TWO_ACTS],
   ["removed", "You are no longer a member of Acme Labs", "", TWO_ACTS],
-  ["invited", "You are invited to Acme Labs", "Sign in again to open it.", ["Sign out and sign in again", "Sign in with another address"]],
+  ["invited", "You are invited to Acme Labs", "Sign in again to open it.", ["Sign in again", "Use another address"]],
 ] as const;
 
 describe.each([

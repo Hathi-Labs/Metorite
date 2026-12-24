@@ -12,12 +12,13 @@
  *
  * - Paused and removed: sign in with another address, or sign out. Only an
  *   admin brings the person back.
- * - Invited: sign out and sign in again, because an invitation opens the
- *   company at a sign-in only (D50.3).
+ * - Invited: sign in again, because an invitation opens the company at a
+ *   sign-in only (D50.3).
  *
  * It may name the company, and `NoMembership` may not. The gateway sends the
- * name only for the person row of this address, and only with the landing on,
- * where each sign-in proves the address.
+ * name only for the person row of the session address, and only with the
+ * landing on. Each sign-in then proves the address. A session from before the
+ * flip has no such proof (spec §4.8).
  *
  * One component for both brands. The brand changes the skin only, through
  * `OnboardingFrame` and `OnboardingAct` (task 6217).
@@ -28,7 +29,7 @@ import { useState } from "react";
 
 import { OrglessAccounts } from "@/components/AccountSwitcher";
 import Icon from "@/components/Icon";
-import { openAnotherSignIn, SIGN_OUT_FAILED, signOutOf, SWITCH_FAILED } from "@/components/onboarding/accountActs";
+import { openAnotherSignIn, SIGN_OUT_FAILED, signInAgain, signOutOf, SWITCH_FAILED } from "@/components/onboarding/accountActs";
 import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
 import type { ClosedState } from "@/lib/access";
@@ -90,30 +91,39 @@ export function MembershipStateActs({ state, email }: { state: ClosedState; emai
       },
       SIGN_OUT_FAILED,
     );
+  const again = () =>
+    run(
+      "signout",
+      async () => {
+        await signInAgain(email);
+        return true;
+      },
+      SWITCH_FAILED,
+    );
 
   const invited = state === "invited";
+  // No icon on an act, and labels that sit on one line at 390 px in the Aroh
+  // pill, as on the Aroh chooser (task 6341).
   const other = (
     <OnboardingAct
       rank={invited ? "second" : "main"}
       variant={invited ? "secondary" : undefined}
-      icon="UserPlus"
       loading={busy === "switch"}
       disabled={busy !== null}
       onClick={() => void anotherAddress()}
     >
-      Sign in with another address
+      Use another address
     </OnboardingAct>
   );
   const leave = (
     <OnboardingAct
       rank={invited ? "main" : "second"}
       variant={invited ? undefined : "secondary"}
-      icon="LogOut"
       loading={busy === "signout"}
       disabled={busy !== null}
-      onClick={() => void signOut()}
+      onClick={() => void (invited ? again() : signOut())}
     >
-      {invited ? "Sign out and sign in again" : "Sign out"}
+      {invited ? "Sign in again" : "Sign out"}
     </OnboardingAct>
   );
   return (
@@ -143,7 +153,10 @@ export function MembershipStateScreen({
   const { title, next } = stateWords(state, company);
   const lead = (
     <>
-      {next && `${next} `}You signed in as <span className="break-words font-medium text-foreground">{email}</span>.
+      {next && <span className="block">{next}</span>}
+      <span className="block">
+        You signed in as <span className="break-words font-medium text-foreground">{email}</span>.
+      </span>
     </>
   );
   const acts = <MembershipStateActs state={state} email={email} />;

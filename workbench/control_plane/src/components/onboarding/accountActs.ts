@@ -4,7 +4,7 @@
  * state, so each screen keeps its own busy and error state.
  *
  * Fence: `noMembershipActs.test.tsx`, `noMembershipChooserActs.aroh.test.tsx`
- * and `membershipState.test.tsx`.
+ * and `membershipStateActs.test.tsx`.
  */
 import { addAccount, fetchAccounts, readAccounts, signOutAll, signOutThis, type Accounts } from "@/lib/accountSwitch";
 
@@ -31,6 +31,19 @@ export async function openAnotherSignIn(email: string): Promise<boolean> {
   if (!held.enabled) await signOutAll();
   else if (!(await addAccount())) throw new Error("the accounts route refused");
   return true;
+}
+
+/**
+ * Open the sign-in page for the SAME address (SGN-2). An invitation opens the
+ * company at a sign-in only. ⚠️ Not `signOutOf`: with another account held, that
+ * one lands in the company of the other account, and no sign-in happens.
+ * `addAccount` keeps each account, and a second sign-in with one address takes
+ * the slot that it has (`stashIndex`). It throws when nobody could answer.
+ */
+export async function signInAgain(email: string): Promise<void> {
+  const held = await readAccounts();
+  if (othersOf(email, held).length === 0) await signOutAll();
+  else if (!(await addAccount())) throw new Error("the accounts route refused");
 }
 
 /** Sign out of this address, and keep the other accounts of this browser. */
