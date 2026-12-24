@@ -127,7 +127,7 @@ def is_connection_closed(exc: BaseException) -> bool:
 
     ⚠️ The request had the connection, so it can have done an outside act
     before this error. A mail route holds one while the provider sends. So a
-    caller that says "try again" to a person must ask this first. A refused
+    caller whose repeat can do harm must ask this first. A refused
     connection has no such past.
     """
     return any(_says_closed(e) for e in _chain(exc))

@@ -1682,7 +1682,8 @@ async def _http_refusal(request: Request, exc: StarletteHTTPException):
 # raises the exception again after this handler answers.
 # ⚠️ The driver's message is NOT echoed. It names the pooler host and limits.
 # Fence: tests/unit/test_db_busy.py.
-# ⚠️ A write whose connection closed on the way keeps the 500 (task 6737). The
+# ⚠️ A write whose connection closed between two calls keeps the 500 (task 6737).
+# A drop during a call still answers 503 on a write (task 6754). The
 # mail can be gone already, and "try again" would send it twice. The clients
 # read a bare 500 as "check Sent first" (task 6029).
 def _answers_busy(method: Any, exc: BaseException) -> bool:
@@ -1771,7 +1772,7 @@ async def _provider_sign_in_unchecked(request: Request, exc: ProviderSignInUnche
 # TOF-2d: the door sites of the failure log (tool_failure_log.md §4.2, D225).
 # * D1: a route that raises writes one `unhandled_500`. The tenant of the
 #   request is still bound here. `_db_unavailable` runs after the release.
-#   An exception that `db_busy` names writes none (a 503 is an answer).
+#   An exception that `_answers_busy` names writes none (a 503 is an answer).
 # * D2: a route that ANSWERS 500 writes `route_500`, and 502 or 504 writes
 #   `route_upstream`. A request that a capture site already recorded writes
 #   none (the request mark), so one failure has one writer.
@@ -1871,9 +1872,9 @@ def _route_template(scope: Any) -> str | None:
 
 def _door_record(scope: Any, app_obj: Any, exc: BaseException | None, code: str) -> None:
     """Record one door failure (D1 or D2). Never raises. An exception that
-    `db_busy` names writes none: its 503 is an answer (§4.1)."""
+    `_answers_busy` names writes none: its 503 is an answer (§4.1)."""
     try:
-        if exc is not None and _answers_busy(scope.get("method"), exc):
+        if exc is not None and db_busy.is_db_unavailable(exc):
             return
         template = _route_template(scope)
         method = scope.get("method")
