@@ -428,7 +428,7 @@ def test_r8_a_first_state_never_fills_a_pinned_key(world) -> None:  # noqa: F811
         d["objects"].append({"name": "case", "fields": [
             {"key": "title", "type": "text"},
             {"key": "status", "type": "select", "options": ["open", "done"], "hot": True},
-            {"key": "pay", "type": "number", "sensitivity": "personal"}],
+            {"key": "pay", "type": "number", "hot": True}],
             "rules": [{"name": "floor", "kind": "group_sum_min", "field": "pay",
                        "group_by": ["status"], "min": 0}]})
 
@@ -442,6 +442,7 @@ def test_r8_a_first_state_never_fills_a_pinned_key(world) -> None:  # noqa: F811
         ids = [await _record(world.a, OWEN, world.pid, "case", {"pay": 5, **more})
                for more in ({"status": "open"}, {})]
         _ok(await _publish(world, await _draft(world, flow), None))
+        _level(world, "pay", "personal", "case")
         bid = (await _export(world))["backup_id"]
         sha = await _draft(world, lambda d: _object(d, "case")["fields"].append(
             {"key": "note", "type": "text"}))
