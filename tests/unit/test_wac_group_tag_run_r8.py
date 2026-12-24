@@ -27,6 +27,7 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | T16 | the claim goes by the time alone | ``test_the_groups_take_turns`` |
 | T17 | a look fills the slots with the first orgs only | ``test_each_org_gets_its_turn`` |
 | T18 | the send does not look at the age | ``test_an_answer_that_comes_after_ten_minutes_stays_out`` |
+| T19 | the fault text of the framework is an answer | ``test_a_run_that_ends_at_its_tool_limit_gives_silence`` |
 | T10 | the door runs the model | ``test_the_door_only_wakes_the_worker`` |
 """
 
@@ -231,6 +232,35 @@ async def test_the_real_worker_holds_the_channel_tools_only(w, monkeypatch, tmp_
     assert all(CHANNEL_REFUSAL not in r and "Not run" in r for r in results[1:]), results
     [(_org, asked)] = w.svc.posts
     assert asked["text"] == SAID
+
+
+@_DB_GATE
+async def test_a_run_that_ends_at_its_tool_limit_gives_silence(w, monkeypatch, tmp_path) -> None:
+    """The model asks for a tool in each round and never writes a word. The
+    framework then writes its own sentence, and that is no answer."""
+    from agent_framework import _tools
+    from orchestrator import executor
+
+    from tests.unit import _subagent_harness as h
+
+    assert executor._TOOL_LIMIT_TEXT == _tools._FUNCTION_INVOCATION_LIMIT_FALLBACK_TEXT
+
+    class Wire(h.HeaderWire):
+        rounds = 0
+
+        async def __call__(self, request: Any) -> Any:
+            await super().__call__(request)
+            Wire.rounds += 1
+            if not json.loads(request.content).get("tools") or Wire.rounds > 20:
+                return httpx.Response(200, json=h.completion(text=""))
+            return httpx.Response(200, json=h.completion(
+                calls=[("crm_list_records", json.dumps({"entity": "deal", "page": Wire.rounds}))]))
+
+    h.route_worker_runs(monkeypatch, tmp_path, Wire())
+    t._tag(w)
+    assert await _work(w, None) == 1
+    assert Wire.rounds > 2
+    assert w.ends == ["empty"] and w.svc.posts == []
 
 
 # ── What the send looks at again ────────────────────────────────────────────

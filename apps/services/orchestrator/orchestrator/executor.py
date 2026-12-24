@@ -12321,6 +12321,12 @@ def _batch_result(response: Any, run_id: str, agent_name: str) -> dict[str, Any]
             "last_text": strip_placeholder_lines(_last_text(response)).strip()}
 
 
+#: What the framework writes as the answer when a run ends at its tool limit with no
+#: words of the model. A copy of a private name of ``agent_framework._tools``. Fence:
+#: ``test_a_run_that_ends_at_its_tool_limit_gives_silence``.
+_TOOL_LIMIT_TEXT = "Function invocation limit reached before a final answer could be produced."
+
+
 def _last_text(response: Any) -> str:
     """The text of the LAST message, or ``""`` when the run ended on a tool call or
     on no words. ``steps`` leaves an empty step out, so it cannot tell a working
@@ -12334,7 +12340,8 @@ def _last_text(response: Any) -> str:
     if any(getattr(c, "type", None) == "function_call"
            for c in getattr(messages[-1], "contents", None) or []):
         return ""
-    return str(getattr(messages[-1], "text", "") or "")
+    text = str(getattr(messages[-1], "text", "") or "")
+    return "" if text.strip() == _TOOL_LIMIT_TEXT else text
 
 
 def _tool_calls_of(response: Any) -> list[dict[str, Any]]:
