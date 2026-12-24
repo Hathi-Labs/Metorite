@@ -10,14 +10,18 @@ rules, the grants or the other objects of the package.
   target from fields. The target takes the highest level of them. A chain keeps
   the level, also through another object.
 * **The refusals** (:func:`level_problems`). Each one names an object and a field.
+* **The exports** (:func:`export_problems`, BRAIN-9a). No export gives a field with
+  a level, also when the field takes it from its inputs.
 
 A2 (``studio_manifest.py``) and the object store
 (``gateway/studio/objects_store.py``) call the same functions, and neither keeps
 a copy. A2 sees the manifest only. The store adds the stored levels, so a level
 that the manifest leaves out still binds.
 
-⚠️ No reader of a value asks this module. ``_View`` of the store hides the value,
-from the stored levels (SHARE-2b, ``studio_access.scope_for``). Pure: no gateway import, no SQL and no I/O.
+⚠️ One reader of a value asks this module: the read of an export of another app
+(``gateway/studio/app_exports.py``, BRAIN-9a). For each other reader, ``_View`` of
+the store hides the value, from the stored levels (SHARE-2b,
+``studio_access.scope_for``). Pure: no gateway import, no SQL and no I/O.
 Fences: ``tests/unit/test_studio_sensitivity.py`` and ``test_studio_sensitivity_r8.py``.
 """
 
@@ -26,6 +30,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dc_field
+from typing import Any
 
 from acb_common.studio_access import Grant, access_reads
 from acb_common.studio_fields import NORMAL, RESTRICTED, SENSITIVITIES, FieldSpec
@@ -40,6 +45,7 @@ from acb_common.studio_rules import (
     Rule,
     rule_reads,
     source_reads,
+    stored_rules,
 )
 
 
@@ -80,6 +86,44 @@ def package_levels(objects: Sequence[LevelObject]) -> dict[str, dict[str, str]]:
     ``was`` count too. It never raises, so a name or a key that is used twice
     takes the highest level of the two."""
     return _taint(objects)[0]
+
+
+def manifest_levels(objects: object) -> dict[str, dict[str, str]]:
+    """:func:`package_levels` of the raw ``objects`` of a manifest that no check saw.
+    A level that this code does not know counts as ``restricted``. A rule that it
+    cannot read raises no level, and A2 refuses that manifest. It never raises."""
+    def spec(key: str, level: Any) -> FieldSpec:
+        known = level is None or (isinstance(level, str) and level in SENSITIVITIES)
+        return FieldSpec(key=key, type="text", sensitivity=level if known else RESTRICTED)
+
+    def items(o: Mapping[str, Any], key: str) -> list[Any]:
+        found = o.get(key)
+        return found if isinstance(found, list) else []
+
+    return package_levels([LevelObject(
+        o["name"], [spec(f["key"], f.get("sensitivity")) for f in items(o, "fields")
+                    if isinstance(f, Mapping) and isinstance(f.get("key"), str)],
+        stored_rules(items(o, "rules")))
+        for o in (objects if isinstance(objects, list) else [])
+        if isinstance(o, Mapping) and isinstance(o.get("name"), str)])
+
+
+def export_problems(objects: Sequence[LevelObject], exports: object) -> list[LevelProblem]:
+    """BRAIN-9a. Each field with a level that an entry of *exports* gives to other
+    apps. *exports* is the ``exports`` list of a manifest. An entry of another shape,
+    or one that names no field of *objects*, is a refusal of A2 and not of here."""
+    levels = package_levels(objects)
+    out: list[LevelProblem] = []
+    for e in exports if isinstance(exports, list) else ():
+        name, keys = (e.get("object"), e.get("fields")) if isinstance(e, Mapping) else (None, None)
+        own = levels.get(name, {}) if isinstance(name, str) else {}
+        for key in dict.fromkeys(k for k in (keys if isinstance(keys, list) else ())
+                                 if isinstance(k, str)):
+            level = own.get(key, NORMAL)
+            if level != NORMAL:
+                out.append(LevelProblem(name, key, f"Field `{key}` of `{name}` is {level}, so no "
+                                        "export gives it. Remove it from `exports`."))
+    return out
 
 
 def _taint(objects: Sequence[LevelObject]) -> tuple[

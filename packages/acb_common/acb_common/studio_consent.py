@@ -67,7 +67,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from acb_common.studio_fields import NORMAL, RESTRICTED, SENSITIVITIES, FieldSpec
+from acb_common.studio_fields import NORMAL
 from acb_common.studio_manifest import (
     CONNECTION_AS,
     OBJECT_OP_CLASSES,
@@ -75,15 +75,15 @@ from acb_common.studio_manifest import (
     manifest_hash,
     parse_uses,
 )
-from acb_common.studio_rules import stored_rules
-from acb_common.studio_sensitivity import LevelObject, package_levels
+from acb_common.studio_sensitivity import manifest_levels
 
 #: The runtime kinds, from the least to the most reach (``ai_studio.md`` §19.3).
 RUNTIME_ORDER = ("none", "browser", "sandbox", "packages")
 
 #: The ``UsesRef.source`` values that :func:`consent` sorts. The fence holds
 #: this equal to the ``Literal`` of ``studio_manifest.UsesRef``.
-USES_SOURCES = frozenset({"object", "manifest", "integration", "workflow", "logic", "mcp"})
+USES_SOURCES = frozenset({"object", "manifest", "integration", "workflow", "logic", "mcp",
+                          "app_export"})
 
 #: Why each field with the part ``none`` can never give the app more reach.
 #: The fence pins this exact list, so a field moves here only with a reason.
@@ -200,7 +200,8 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
     "Manifest": {
         "studio": "none", "kind": "app", "id": "app", "name": "none",
         "purpose": "none", "team": "app", "connections": "connections", "logo": "app", "assets": "none",
-        "roles": "viewers", "objects": "viewers", "actions": "reads writes sends",
+        "roles": "viewers", "objects": "viewers", "actions": "reads writes sends app_reads",
+        "exports": "exports",
         "views": "reads sends", "pages": "none", "nav": "none",
         "workflows": "reads sends", "skill": "reads writes sends knowledge",
         "shell": "reads", "contributes": "hooks", "extends": "hooks",
@@ -230,7 +231,9 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "sensitivity": "sensitive_fields",
     },
     "RecordDef": {"tabs": "records"},
-    "ActionDef": {"id": "none", "uses": "reads writes sends", "title": "none",
+    # BRAIN-9a: what other apps may read of this app.
+    "ExportDef": {"object": "exports", "fields": "exports"},
+    "ActionDef": {"id": "none", "uses": "reads writes sends app_reads", "title": "none",
                   "set": "action_sets"},
     "ViewDef": {
         "id": "none", "block": "none", "title": "none", "source": "reads sends view_sources",
@@ -342,6 +345,8 @@ class _Sink:
     def __init__(self) -> None:
         self.reads: dict[str, set[str]] = {}
         self.writes: dict[str, set[str]] = {}
+        #: BRAIN-9a. The reads of other apps: ``(package uuid, object)`` to the ops.
+        self.app_reads: dict[tuple[str, str], set[str]] = {}
         self.sends: dict[str, set[str]] = {
             k: set()
             for k in ("integrations", "mcp_tools", "workflows", "logic", "door_ops", "unknown")
@@ -372,6 +377,8 @@ class _Sink:
             self.sends["mcp_tools"].add(uses)
         elif ref.source == "manifest" and ref.app and ref.op:
             self.sends["door_ops"].add(uses)
+        elif ref.source == "app_export" and ref.package and ref.object and ref.op:
+            self.app_reads.setdefault((ref.package, ref.object), set()).add(ref.op)
         else:
             self.sends["unknown"].add(uses)
 
@@ -422,6 +429,30 @@ def _connections(m: Mapping[str, Any]) -> dict[str, Any]:
         "needs": needs,
         "unknown": _sorted(unknown),
     }
+
+
+def _exports(m: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """BRAIN-9a. ``{object, fields}`` of each export. An item of another shape gives
+    its text and the field ``?``, so it still shows and widens (fail closed).
+
+    SHARE-2a: a field with a level is not here, because no read of an export gives it
+    (``studio_manifest.exported_fields``)."""
+    levels = manifest_levels(m.get("objects"))
+    raw = m.get("exports")
+    items = raw if isinstance(raw, list) else ([] if raw is None else [raw])
+    out: dict[str, set[str]] = {}
+    for item in items:
+        name = item.get("object") if isinstance(item, Mapping) else None
+        fields = item.get("fields") if isinstance(item, Mapping) else None
+        if (isinstance(name, str) and isinstance(fields, list)
+                and all(isinstance(f, str) for f in fields)):
+            own = levels.get(name, {})
+            given = {f for f in fields if own.get(f, NORMAL) == NORMAL}
+            if given or not fields:
+                out.setdefault(name, set()).update(given)
+        else:
+            out.setdefault(_canon(item), set()).add("?")
+    return [{"object": o, "fields": _sorted(f)} for o, f in sorted(out.items())]
 
 
 def _hooks(m: Mapping[str, Any]) -> dict[str, Any]:
@@ -493,20 +524,6 @@ def _fill(m: Mapping[str, Any], sink: _Sink) -> set[str]:
     return app_workflows
 
 
-def _levels(objects: list[Mapping[str, Any]]) -> dict[str, dict[str, str]]:
-    """SHARE-2a. The level of each field, computed fields included. A level that
-    this code does not know counts as ``restricted``. A rule that it cannot read
-    raises no level, and A2 refuses that manifest."""
-    def spec(key: str, level: Any) -> FieldSpec:
-        known = level is None or (isinstance(level, str) and level in SENSITIVITIES)
-        return FieldSpec(key=key, type="text", sensitivity=level if known else RESTRICTED)
-
-    return package_levels([LevelObject(
-        o["name"], [spec(f["key"], f.get("sensitivity")) for f in _list(o, "fields")
-                    if isinstance(f, Mapping) and isinstance(f.get("key"), str)],
-        stored_rules(list(_list(o, "rules")))) for o in objects])
-
-
 def _objects(m: Mapping[str, Any]) -> dict[str, Any]:
     """The viewers, the links and the sensitive fields of the objects."""
     objects = [o for o in _list(m, "objects")
@@ -517,7 +534,7 @@ def _objects(m: Mapping[str, Any]) -> dict[str, Any]:
     access: dict[str, str] = {}
     links: set[str] = set()
     sensitive: list[dict[str, str]] = []
-    levels = _levels(objects)
+    levels = manifest_levels(objects)
     for obj in objects:
         name = obj["name"]
         (restricted if obj.get("access") else open_objects).add(name)
@@ -613,7 +630,16 @@ def consent(manifest: Any, *, run_as: str | None = None) -> dict[str, Any]:
     packages = rt.get("packages") if isinstance(rt.get("packages"), Mapping) else {}
     sends = {k: _sorted(v) for k, v in sink.sends.items()}
     sends["app_workflows"] = _sorted(app_workflows)
+    # BRAIN-9a: a key shows only when it holds something, so each stored consent
+    # hash of an app with no export and no such read stays as it is.
+    shared: dict[str, Any] = {}
+    if exports := _exports(m):
+        shared["exports"] = exports
+    if sink.app_reads:
+        shared["app_reads"] = [{"app": app, "object": obj, "ops": _sorted(ops)}
+                               for (app, obj), ops in sorted(sink.app_reads.items())]
     return {
+        **shared,
         "reads": [{"object": o, "ops": _sorted(v)} for o, v in sorted(sink.reads.items())],
         "writes": [{"object": o, "ops": _sorted(v)} for o, v in sorted(sink.writes.items())],
         "links": objects["links"],
@@ -664,6 +690,22 @@ def _needs_by_name(c: dict[str, Any]) -> dict[str, tuple[set[str], set[str], boo
         scopes.update(n["scopes"] or ())
         out[n["name"]] = (accounts, scopes, undeclared or n["scopes"] is None)
     return out
+
+
+def _export_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
+    """BRAIN-9a. A new export, a new field of one, and a new read of another app
+    widen. The app is its UUID here, and an install card gives its name."""
+    given = {e["object"]: set(e["fields"]) for e in a.get("exports", ())}
+    for e in b.get("exports", ()):
+        added = set(e["fields"]) - given.get(e["object"], set())
+        if added:
+            out.append(f"Lets other apps read `{e['object']}`: {', '.join(sorted(added))}.")
+    read = {(r["app"], r["object"]): set(r["ops"]) for r in a.get("app_reads", ())}
+    for r in b.get("app_reads", ()):
+        ops = set(r["ops"]) - read.get((r["app"], r["object"]), set())
+        if ops:
+            out.append(f"Reads `{r['object']}` of the app `{r['app']}`: "
+                       f"{', '.join(sorted(ops))}.")
 
 
 def _connection_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
@@ -797,6 +839,7 @@ def widens(old: Any, new: Any) -> list[str]:
 
     ops("reads", "Reads")
     ops("writes", "Writes")
+    _export_lines(a, b, out)
     _send_lines(a, b, out)
     _connection_lines(a["connections"], b["connections"], out)
     _viewer_lines(a["viewers"], b["viewers"], out)

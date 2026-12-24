@@ -517,7 +517,13 @@ from acb_common.studio_rules import (
     with_rollup_zero,
     without_targets,
 )
-from acb_common.studio_sensitivity import LevelObject, level_problems, package_levels, rank
+from acb_common.studio_sensitivity import (
+    LevelObject,
+    export_problems,
+    level_problems,
+    package_levels,
+    rank,
+)
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -805,6 +811,12 @@ _LIST_FIELDS_SQL = (
     f"SELECT id FROM studio_objects WHERE organization_id = {_BOUND_ORG} "
     "AND package_id = CAST(:pid AS uuid)) ORDER BY object_id, position, key"
 )
+
+#: BRAIN-9a. The two reads above for a list of packages, for :func:`list_objects_of`.
+_LIST_OBJECTS_OF_SQL = _LIST_OBJECTS_SQL.replace(
+    "= CAST(:pid AS uuid)", "= ANY(CAST(:pids AS uuid[]))")
+_LIST_FIELDS_OF_SQL = _LIST_FIELDS_SQL.replace(
+    "= CAST(:pid AS uuid)", "= ANY(CAST(:pids AS uuid[]))")
 
 _FIELDS_SQL = (
     "SELECT key, type, spec, hot FROM studio_object_fields "
@@ -2037,8 +2049,29 @@ async def list_objects(db: Any, package_id: str) -> list[StudioObject]:
     rows = (await db.execute(text(_LIST_OBJECTS_SQL), {"pid": pid})).all()
     if not rows:
         return []
+    return _with_fields(rows, (await db.execute(text(_LIST_FIELDS_SQL), {"pid": pid})).all())
+
+
+async def list_objects_of(db: Any, package_ids: Collection[str]) -> dict[str, list[StudioObject]]:
+    """:func:`list_objects` of each package of *package_ids*, by package id, in two
+    statements for any number of packages (BRAIN-9a). A package with no object in the
+    bound org has no entry. The caller reads each package as its member first."""
+    pids = sorted({_uuid(p, "package_id") for p in package_ids})
+    if not pids:
+        return {}
+    rows = (await db.execute(text(_LIST_OBJECTS_OF_SQL), {"pids": pids})).all()
+    if not rows:
+        return {}
+    out: dict[str, list[StudioObject]] = {}
+    for obj in _with_fields(
+            rows, (await db.execute(text(_LIST_FIELDS_OF_SQL), {"pids": pids})).all()):
+        out.setdefault(obj.package_id, []).append(obj)
+    return out
+
+
+def _with_fields(rows: Sequence[Any], found: Sequence[Any]) -> list[StudioObject]:
+    """The objects of *rows*, each with its fields of *found*, joined by the object id."""
     by_object: dict[str, list[FieldSpec]] = {}
-    found = (await db.execute(text(_LIST_FIELDS_SQL), {"pid": pid})).all()
     for oid, key, kind, spec, hot in found:
         by_object.setdefault(str(oid), []).append(
             stored_field(str(key), str(kind), _json(spec), bool(hot)))
@@ -2424,9 +2457,11 @@ async def _plan_fields(db: Any, item: _Item, row: StudioObject,
 
 
 async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[Any],
-                     keep: Collection[str] = ()) -> tuple[list[_Item], list[SyncProblem]]:
+                     keep: Collection[str] = (), exports: object = None,
+                     ) -> tuple[list[_Item], list[SyncProblem]]:
     """The whole plan, from reads only. A problem in the list means no write.
-    *keep* names stored objects that the plan does not touch."""
+    *keep* names stored objects that the plan does not touch. *exports* is the
+    ``exports`` list of the manifest (BRAIN-9a)."""
     problems: list[SyncProblem] = []
     items: list[_Item] = []
     by_name = {r.name: r for r in rows}
@@ -2448,7 +2483,7 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[An
             _plan_options(item, item.row, problems)
         _plan_rollup_parent(item, problems)
         items.append(item)
-    await _plan_levels(db, items, problems)
+    await _plan_levels(db, items, problems, exports)
     kept = {i.name for i in items}
     for row in rows:
         if (row.name not in kept and row.name not in keep
@@ -2460,7 +2495,8 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[An
     return items, problems
 
 
-async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProblem]) -> None:
+async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProblem],
+                       exports: object = None) -> None:
     """SHARE-2a. The plan of the levels of the package.
 
     A field that declares no level keeps the stored one, also when an older
@@ -2475,7 +2511,10 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
     values of a rule that this publish drops. An object with no record and no
     history holds no such value, so its dropped rules do not count (SHARE-2b).
     One read tells it, and only in a package with a level. A rule that an
-    earlier publish dropped is not covered."""
+    earlier publish dropped is not covered.
+
+    BRAIN-9a: an export of a field with a level is refused too, so a stored level
+    that the manifest leaves out keeps the field away from the other apps."""
     def refuse(name: str, key: str, message: str) -> None:
         problems.append(SyncProblem(SENSITIVITY_REFUSED, name, field=key, message=message))
 
@@ -2511,7 +2550,7 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
             for f in lower:
                 refuse(it.name, f.key, _LOWERED.format(
                     key=f.key, name=it.name, old=stored[f.key]))
-    for problem in level_problems(objects):
+    for problem in (*level_problems(objects), *export_problems(objects, exports)):
         refuse(problem.object, problem.field, problem.message)
     levels = package_levels(objects)
     for it, obj in zip(items, objects, strict=True):
@@ -2782,7 +2821,8 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
 
 
 async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequence[Any],
-                       keep: Collection[str] = ()) -> SyncResult | None:
+                       keep: Collection[str] = (), exports: object = None,
+                       ) -> SyncResult | None:
     """Bring the stored objects of the package *package_id* to the list
     *objects*, the ``objects`` of one manifest (STU-A5, ``ai_studio.md`` §14).
 
@@ -2811,6 +2851,9 @@ async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequenc
     that an org made in a system package (CRX-1a), so a rule of a field that a
     later release makes stricter never refuses a stored one of them.
 
+    *exports* is the ``exports`` list of the same manifest (BRAIN-9a). The sync
+    stores nothing of it. It refuses an export of a field with a level.
+
     Answers None when the bound org holds no Studio package of the id, and the
     :class:`SyncResult` otherwise. It raises :class:`StoreBusy` when the org
     lock does not come in time.
@@ -2829,7 +2872,7 @@ async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequenc
     if (await db.execute(text(_PACKAGE_SQL), {"pid": pid})).first() is None:
         return None
     rows = await list_objects(db, pid)
-    items, problems = await _plan_sync(db, rows, objects, keep)
+    items, problems = await _plan_sync(db, rows, objects, keep, exports)
     if problems:
         raise ObjectsOutOfSync(problems)
     return await _apply_sync(db, who, pid, items)

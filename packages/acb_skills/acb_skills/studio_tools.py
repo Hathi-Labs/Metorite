@@ -331,12 +331,27 @@ def _class_map(rows: list[dict[str, Any]]) -> dict[str, str]:
     return {str(r["id"]): str(r.get("class") or "") for r in rows}
 
 
-def _skill_classes(rows: list[dict[str, Any]]) -> dict[str, str]:
-    """The class of each action that a skill may hold. ``GET /studio/actions``
-    adds the member's own package rows (``source == "package"``), and the
-    skill route checks only ``catalog_rows()``, which never holds one. So the
-    skill tools drop them from the card and from :func:`_actions_problem`."""
+def _app_classes(rows: list[dict[str, Any]]) -> dict[str, str]:
+    """The class of each action that a manifest of an app may name, for a publish
+    and for the approve card. ``GET /studio/actions`` adds the member's own package
+    rows (``source == "package"``), and ``catalog_rows()`` never holds one."""
     return _class_map([r for r in rows if r.get("source") != "package"])
+
+
+def _app_only_read(action_id: str) -> bool:
+    """True for a read that only a Studio app may name: an export of another app
+    (BRAIN-9a), or a core read of the CRM or Projects (BRAIN-8a)."""
+    ref = parse_uses(action_id)
+    return ref is not None and (
+        ref.source == "app_export" or studio_read_op(ref.app, ref.op) is not None)
+
+
+def _skill_classes(rows: list[dict[str, Any]]) -> dict[str, str]:
+    """The class of each action that a SKILL may hold: :func:`_app_classes` with no
+    read of :func:`_app_only_read`. The skill route refuses these reads
+    (``skills._catalog_ids``), so the chat refuses them before the card. A check of
+    an app calls :func:`_app_classes`, because an app may name them."""
+    return {k: v for k, v in _app_classes(rows).items() if not _app_only_read(k)}
 
 
 # ── The result shape ────────────────────────────────────────────────────────
@@ -4002,7 +4017,8 @@ _FIX_LINES = {
     "access_refused": "Make each row rule name a hot person field, and hide only its fields.",
     "option_changed": "Keep append_only true. An append-only table stays append-only.",
     "fill_added": "Remove the field. A notes table must be a new table with all four fields.",
-    "sensitivity_refused": "Remove the new sensitivity or reveal, and never lower a stored level.",
+    "sensitivity_refused": ("Remove the new sensitivity or reveal, or the field from exports. "
+                            "Never lower a level."),
 }
 #: STU-CF-R3. A publish that a cap of the workspace stopped (``budget`` true). A retry does not help, and the
 #: member cannot fix it by editing the manifest. The words say what happened and the two ways out. Dark by
@@ -5583,7 +5599,7 @@ async def _publish_with_card(pid: str, notes: str) -> dict[str, Any]:
     broken = await _screen_gate(pid)
     if broken is not None:
         return broken
-    classes = _skill_classes(await _read_catalog())  # ``catalog_rows``: no package row
+    classes = _app_classes(await _read_catalog())  # ``catalog_rows``: no package row
     problem = _structure_problem(now.manifest, classes, stored=now.manifest)
     if problem:
         return problem
@@ -5732,7 +5748,7 @@ async def _held_publish(
     problem = _notes_problem(notes)
     if problem:
         return problem
-    classes = _skill_classes(await _read_catalog())  # ``catalog_rows``: no package row
+    classes = _app_classes(await _read_catalog())  # ``catalog_rows``: no package row
     problem = _structure_problem(stored, classes, stored=stored)
     if problem:
         return problem
@@ -8364,6 +8380,16 @@ _APPROVE_CLASSES = ("A", "B", "C")
 _APPROVE_HIDDEN_TAIL = "No person sees them."
 
 
+def _approve_class(uses: Any, classes: dict[str, str]) -> str | None:
+    """The class of *uses* for an approver. BRAIN-9a: an export of another app is a
+    read by its grammar. The catalog of the approver holds it only when the approver
+    can open that app, and an approver judges the app without that."""
+    ref = parse_uses(uses)
+    if ref is not None and ref.source == "app_export":
+        return "A"
+    return action_class(uses, classes)
+
+
 def _approve_action_rows(manifest: dict[str, Any],
                          classes: dict[str, str]) -> tuple[list[tuple[str, str]], int, int]:
     """The action rows of an approve card, the count of the actions that the
@@ -8373,7 +8399,7 @@ def _approve_action_rows(manifest: dict[str, Any],
     of no class gives no row: the count is not 0, and the approve refuses."""
     raw = manifest.get("actions")
     items = [a for a in raw if isinstance(a, dict)] if isinstance(raw, list) else []
-    found = [(action_class(a.get("uses"), classes), a) for a in items]
+    found = [(_approve_class(a.get("uses"), classes), a) for a in items]
     refused = sum(1 for cls, _ in found if cls not in _APPROVE_CLASSES)
     if refused:
         return [], refused, 0
@@ -8507,7 +8533,7 @@ async def _approve_context(note: str, card: list[tuple[str, str]],
     class X or no class, when the short rows do not fit and when the card is
     cut, in every chat."""
     try:
-        classes = _skill_classes(await _read_catalog())
+        classes = _app_classes(await _read_catalog())
     except _Refused:
         return _refusal(_APV_NO_CATALOG)
     more, no_class = _approve_rows(manifest, classes)
@@ -8705,6 +8731,8 @@ CONSENT_LABELS: dict[str, str] = {
     "reads": "Reads",
     "writes": "Writes",
     "links": "Reads from other apps",
+    "app_reads": "Reads from",
+    "exports": "Other apps can read",
     "sends": "Sends",
     "connections": "Connections",
     "viewers": "Who sees it",
@@ -8732,6 +8760,8 @@ INSTALL_LABELS: dict[str, str] = {
     "reads": "Records it reads",
     "writes": "Records it changes",
     "links": "Records of other apps it reads",
+    "app_reads": "Reads from",
+    "exports": "Other apps can read",
     "sends": "What it sends",
     "connections": "Accounts it connects to",
     "viewers": "Who sees it",
@@ -8957,6 +8987,12 @@ def _pnames(value: Any) -> str:
     return ", ".join(_pname(x) for x in _plist(value))
 
 
+def _prows(value: Any) -> list[dict[str, Any]]:
+    """The rows of *value* that name an object."""
+    return [r for r in value if isinstance(r, dict) and isinstance(r.get("object"), str)] \
+        if isinstance(value, list) else []
+
+
 def _pobjects(value: Any) -> list[str]:
     return [r["object"] for r in value if isinstance(r, dict) and isinstance(r.get("object"), str)] \
         if isinstance(value, list) else []
@@ -8997,10 +9033,22 @@ _CORE_READ_WORDS = {
 }
 
 
-def _core_reads(ops: list[str]) -> tuple[list[str], list[str]]:
-    """The words of the core reads of *ops*, each once, and the other ops."""
+#: BRAIN-8c: what a core write of another app does, in words. The twin is
+#: ``CORE_WRITE_WORDS`` in ``installWords.ts``.
+_CORE_WRITE_WORDS = {
+    "crm.update_deal": "Changes CRM deals",
+    "projects.create_task": "Adds project tasks",
+}
+_CORE_WRITE_HOW = "after an approval each time, with the access of the person who uses it."
+
+
+def _core_reads(ops: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """The words of the core reads and of the core writes of *ops*, each once,
+    and the other ops."""
     reads = dict.fromkeys(_CORE_READ_WORDS[o] for o in ops if o in _CORE_READ_WORDS)
-    return list(reads), [o for o in ops if o not in _CORE_READ_WORDS]
+    writes = dict.fromkeys(_CORE_WRITE_WORDS[o] for o in ops if o in _CORE_WRITE_WORDS)
+    return list(reads), list(writes), [
+        o for o in ops if o not in _CORE_READ_WORDS and o not in _CORE_WRITE_WORDS]
 
 
 def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
@@ -9040,9 +9088,14 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
         read_lines.append(f"{_pand([plural(o) for o in reads])}.")
     if _pnames(consent.get("links")):
         read_lines.append(f"Records of other apps: {_pnames(consent.get('links'))}.")
-    core, other_ops = _core_reads(_plist(get("sends").get("door_ops")))
+    core, core_writes, other_ops = _core_reads(_plist(get("sends").get("door_ops")))
     if core:
         read_lines.append(f"With the access of the person who uses it: {', '.join(core)}.")
+    apps: dict[str, list[str]] = {}
+    for row in _prows(consent.get("app_reads")):
+        apps.setdefault(str(row.get("app")), []).append(_pname(row["object"]))
+    for app, objects in apps.items():
+        read_lines.append(f"Reads from {app}: {_pand(objects)}, with the access of the person who uses it.")
     if _pnames(consent.get("knowledge")):
         read_lines.append(f"Knowledge: {_pnames(consent.get('knowledge'))}.")
 
@@ -9051,6 +9104,7 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
         if isinstance(row, dict) and isinstance(row.get("object"), str):
             verbs = list(dict.fromkeys(_PLAIN_VERBS.get(o, _pname(o)) for o in _plist(row.get("ops"))))
             changes.append(f"{_pcap(_pand(verbs or ['changes']))} {noun(row['object'])}.")
+    changes.extend(f"{words}, {_CORE_WRITE_HOW}" for words in core_writes)
     if not _consent_empty(get("hooks")):
         changes.append("Adds parts to the shell or to other apps.")
 
@@ -9062,6 +9116,10 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
         sees.append(f"Only some roles see: {plurals(viewers.get('restricted'))}.")
     if not sees:
         sees.append("Everyone who opens the app.")
+    for row in _prows(consent.get("exports")):
+        fields = _pand([_pname(f) for f in _plist(row.get("fields"))])
+        sees.append(f"Other apps can read: {fields} in {_pname(row['object'])}, with the access of "
+                    "the person who uses them.")
     sensitive = [f"{_pname(r['field'])} in {noun(r['object'])}"
                  for r in (consent.get("sensitive_fields") or [])
                  if isinstance(r, dict) and isinstance(r.get("object"), str)
@@ -9292,6 +9350,29 @@ def _wlist(value: Any, each: Any) -> list[str]:
 
 def _wlinks(value: Any) -> list[str]:
     return _wlist(value, lambda x: _wsent(f"reads {_wrecords(_wjson(x))}"))
+
+
+def _wapp_reads(value: Any) -> list[str]:
+    """``app_reads`` (BRAIN-9a): what the app reads of another app. The app is the text of
+    :func:`_named_apps`, so it shows as it is."""
+    def each(row: Any) -> str:
+        if not isinstance(row, dict) or "object" not in row or not isinstance(row.get("app"), str):
+            return _wsent(f"reads from another app: {_wval(row, True)}")
+        return _wsent(f"{_wdoes(row.get('ops'))} {_wrecords(row['object'])} of {row['app']}"
+                      f"{_wrest(row, 'app', 'object', 'ops', table=True)}")
+
+    return _wlist(value, each)
+
+
+def _wexports(value: Any) -> list[str]:
+    """``exports`` (BRAIN-9a): what other apps read of this app."""
+    def each(row: Any) -> str:
+        if not isinstance(row, dict) or "object" not in row or "fields" not in row:
+            return _wsent(f"other apps can read {_wval(row, True)}")
+        return _wsent(f"other apps can read {_wval(row['fields'])} of {_wrecords(row['object'])}"
+                      f"{_wrest(row, 'object', 'fields', table=True)}")
+
+    return _wlist(value, each)
 
 
 def _wsends(value: Any) -> list[str]:
@@ -9693,6 +9774,7 @@ def _wshapes(value: Any) -> list[str]:
 #: The words of each key of the answer. A key that is not here gets :func:`_wgeneric`.
 _WORD_PARTS: dict[str, Any] = {
     "reads": _wops, "writes": _wops, "links": _wlinks, "sends": _wsends,
+    "app_reads": _wapp_reads, "exports": _wexports,
     "connections": _wconnections, "viewers": _wviewers,
     "knowledge": lambda v: _wlist(v, lambda x: _wsent(f"reads the knowledge {_wval(x)}")),
     "hooks": _whooks, "runtime": _wruntime, "sensitive_fields": _wprivate,
@@ -9761,6 +9843,39 @@ def _install_read(data: Any, scope: str) -> dict[str, Any] | None:
                                   and re.fullmatch(_HEX64, files, re.ASCII)):
         return None
     return data
+
+
+#: BRAIN-9a. The words of an app that the member cannot open, on an install card.
+_OTHER_APP = "another app"
+
+
+def _named_apps(read: dict[str, Any]) -> dict[str, Any]:
+    """*read* with the UUID of each other app replaced by its name and its owner
+    (BRAIN-9a), or by "another app" when the answer has no name for it. It is the twin
+    of ``namedApps`` in ``installConsent.ts``. The name comes from the author of that
+    app, so the owner always stands after it, and the name cannot close its quotes."""
+    consent_in = read["consent"]
+    rows = consent_in.get("app_reads")
+    if not isinstance(rows, list):
+        return read
+    names = read.get("apps") if isinstance(read.get("apps"), dict) else {}
+
+    def shown(app: Any) -> str:
+        found = names.get(app) if isinstance(app, str) else None
+        name = found.get("name") if isinstance(found, dict) else None
+        owner = found.get("owner") if isinstance(found, dict) else None
+        if not (isinstance(name, str) and name and isinstance(owner, str) and owner):
+            return _OTHER_APP
+        plain = name.replace('"', "")
+        return f'"{plain}" (owner {owner})'
+
+    named = [{**r, "app": shown(r.get("app"))} if isinstance(r, dict) else r for r in rows]
+    widens = read["widens"]
+    for r in rows if widens else []:
+        app = r.get("app") if isinstance(r, dict) else None
+        if isinstance(app, str) and app:
+            widens = [w.replace(f"the app `{app}`", shown(app)) for w in widens]
+    return {**read, "consent": {**consent_in, "app_reads": named}, "widens": widens}
 
 
 def _install_words() -> bool:
@@ -9870,7 +9985,7 @@ async def _install_card(pid: str, scope: str) -> tuple[dict[str, Any] | None, di
         return _result(True, [], [], package_id=pid, scope=scope, version=version,
                        installed_version=version, changed=False,
                        note=_INS_SAME.format(version=version)), {}
-    rows, dropped = _install_rows(pid, name, scope, read)
+    rows, dropped = _install_rows(pid, name, scope, _named_apps(read))
     if dropped or _hidden_in(read) or _hidden_in(name):
         return _refusal(_INS_HIDDEN), {}
     if scope == "org":

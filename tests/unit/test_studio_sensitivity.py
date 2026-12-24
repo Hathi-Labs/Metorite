@@ -40,7 +40,8 @@ def _field(key: str, level: str | None = None, kind: str = "number", **more: Any
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_a2_refuses_each_case_of_the_shared_table(case: dict[str, Any]) -> None:
-    found = validate_manifest({**HEAD, "objects": case["objects"]})
+    found = validate_manifest({**HEAD, "objects": case["objects"],
+                               "exports": case.get("exports", [])})
     assert sorted({e.path for e in found}) == case["at"], [e.message for e in found]
     assert all(len(e.message.split()) <= 25 and not e.message.endswith("...") for e in found)
 
@@ -171,6 +172,7 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("routes/studio/invoke.py", "_run_read"): ["out.surface"],
     ("routes/studio/packages.py", "get_package"): ["none"],
     ("routes/studio/views.py", "_readable"): ["none"],
+    ("studio/app_exports.py", "reach"): ["SURFACE_EXPORT", "SURFACE_EXPORT"],
     ("studio/graph_records.py", "open_records"): ["none"],
     ("studio/objects_store.py", ""): ["SURFACE_EXPORT"],
     ("studio/objects_store.py", "_check_cross_relations"): ["none"],

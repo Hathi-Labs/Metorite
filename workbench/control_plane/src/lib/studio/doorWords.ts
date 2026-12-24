@@ -8,3 +8,14 @@
  * written yet (STU-B2c-2a). It is never a save.
  */
 export const WAITING_SENTENCE = "This change waits for an approval, so it is not saved yet.";
+
+/**
+ * BRAIN-8c. The sentence of the CRM or of Projects in an answer of the door, which can name a record. Only the card of
+ * the host draws it, and `message` is the sentence for the frame. It is not in `DoorAnswer`, because the kit gives that
+ * type to the author of a screen.
+ */
+export interface HostSentence { host?: string }
+export const hostSentence = (answer: object): string | undefined => (answer as HostSentence).host || undefined;
+
+/** BRAIN-8c. A preview changes no CRM deal and adds no task. */
+export const PREVIEW_WRITE_SENTENCE = "Not sent. A preview changes no record of the CRM or of Projects.";

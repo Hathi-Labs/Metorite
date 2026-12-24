@@ -2357,6 +2357,18 @@ is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
 asks it at the start of each run, so a reload applies to the next run. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`STUDIO_APP_EXPORTS_ORGS` lets a Studio app read the records that another
+Studio app exports (`ai_studio_rows/BRAIN-9.md`). For each listed org, an action
+`app:<package uuid>.<object>.list` or `.get` reads the exported fields as the
+member who uses the app. `*` lists every org, and the default is empty. Empty
+means the catalog lists no export, and the door answers `not_in_catalog`. Its one
+reader is `gateway.routes.studio.flags.app_exports_allowed`, and each request
+asks it.
+
+The door also needs `STUDIO_ORGS`, and a member who does not own the
+other app also needs `PACKAGE_HOST_ORGS`. A reload applies a change. The owner
+approves the flip.
+
 `STUDIO_APP_INDEX_ORGS` puts an index of Studio apps in each chat turn of Mira
 (`ai_studio_rows/BRAIN-1.md`). The index holds the live apps that the member
 owns and the apps installed for them. `GET /studio/packages?scope=seen` then
@@ -2557,6 +2569,17 @@ and the door answers as before. Its one reader is
 `gateway.routes.studio.flags.core_reads_allowed`, and each request asks it. The
 door also needs `STUDIO_ORGS` and `STUDIO_DOOR_OPS_ORGS`. A reload applies a
 change. The owner approves the flip.
+
+`STUDIO_CORE_WRITES_ORGS` opens the core writes of a Studio app
+(`ai_studio_rows/BRAIN-8c.md`). For each listed org, a package asks to change a
+CRM deal or to add a project task (`crm.update_deal`, `projects.create_task`).
+The member who uses it approves a card each time, and the write runs as that
+member. `*` lists every org, and the default is empty. Empty means the catalog
+lists none, and the door answers as before. Its one reader is
+`gateway.routes.studio.flags.core_writes_allowed`, and each request asks it. The
+reader also needs `STUDIO_CORE_READS_ORGS`, `STUDIO_DOOR_OPS_ORGS` and
+`APP_REQUESTS_ORGS`. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
 
 `STUDIO_DATA_HANDOVER_ORGS` opens the backup of the data of a Studio app
 (`ai_studio.md` §6.9, STU-MCP S3a). For each listed org, the owner of an app may

@@ -16,6 +16,8 @@
     {"name": "a personal file field", "at": ["$.objects[0].fields[0].sensitivity"], "objects": [{"name": "pay", "fields": [{"key": "scan", "type": "file", "sensitivity": "personal"}]}]},
     {"name": "a reveal that is no list", "at": ["$.objects[0].access[0].reveal"], "objects": [{"name": "pay", "access": [{"role": "hr", "read": "all", "reveal": "iban"}], "fields": [{"key": "iban", "type": "text", "sensitivity": "restricted"}]}]},
     {"name": "a reveal that names a field twice", "at": ["$.objects[0].access[0].reveal"], "objects": [{"name": "pay", "access": [{"role": "hr", "read": "all", "reveal": ["iban", "iban"]}], "fields": [{"key": "iban", "type": "text", "sensitivity": "restricted"}]}]},
-    {"name": "a reveal that names no field", "at": ["$.objects[0].access[0].reveal"], "objects": [{"name": "pay", "access": [{"role": "hr", "read": "all", "reveal": ["iban", "gone"]}], "fields": [{"key": "iban", "type": "text", "sensitivity": "restricted"}]}]}
+    {"name": "a reveal that names no field", "at": ["$.objects[0].access[0].reveal"], "objects": [{"name": "pay", "access": [{"role": "hr", "read": "all", "reveal": ["iban", "gone"]}], "fields": [{"key": "iban", "type": "text", "sensitivity": "restricted"}]}]},
+    {"name": "an export of a personal and a restricted field", "at": ["$.exports[0].fields[1]", "$.exports[0].fields[2]"], "exports": [{"object": "pay", "fields": ["note", "phone", "iban"]}], "objects": [{"name": "pay", "access": [{"role": "hr", "read": "all"}], "fields": [{"key": "note", "type": "text"}, {"key": "phone", "type": "phone", "sensitivity": "personal"}, {"key": "iban", "type": "text", "sensitivity": "restricted"}]}]},
+    {"name": "an export beside a personal field that it does not give", "at": [], "exports": [{"object": "pay", "fields": ["note"]}], "objects": [{"name": "pay", "fields": [{"key": "note", "type": "text", "sensitivity": "normal"}, {"key": "phone", "type": "phone", "sensitivity": "personal"}]}]}
   ]
 }

@@ -30,6 +30,12 @@
  * them to member sentences (audit H5, {@link askRefusalSentence}). Fence:
  * `screenAskModel.test.ts`.
  *
+ * BRAIN-8c (task 6612): a core write changes a CRM deal or adds a project task, so the host never guesses its
+ * result. A spend with no clear answer reads the state of the request, and it sends nothing by itself. A change
+ * that was refused, or whose result nobody knows, leaves the card with its state and one sentence, outside the
+ * frame, so the code of the screen cannot hide it. A click never stores a core write. The card shows the sentence of
+ * the CRM or of Projects (`host`). The frame gets a fixed sentence of ours only, because that sentence can name a record.
+ *
  * STU-L1e (task 6191, owner answer 106acb63): a real click on Save stores a create or an update at once.
  * The dispatcher decides that a real click started the call (`clicked`), and {@link runClickWrite} then
  * runs it through `run` of the door with one new key, with no card.
@@ -37,6 +43,8 @@
 import { BridgeCallError, NO_ASK_REASON, SCREEN_CALL_LIMITS } from "@/app/build/apps/lib/ccBridge";
 import type { AppRequest, AppRequestDecision, AppRequestState } from "@/lib/appRequest";
 import type { ActionResult, DoorAnswer, StudioDataDoor } from "@/lib/studio/dataDoor";
+import { isCoreWrite } from "@/lib/studio/doorVet";
+import { hostSentence } from "@/lib/studio/doorWords";
 import { UNSURE_SENTENCE } from "@/lib/studio/screenMemberWords";
 import { ACTION_FAILED } from "@/lib/studio/TypedActionButton";
 
@@ -49,6 +57,9 @@ export const NO_CARD_SENTENCE = "This app cannot ask for an approval here.";
 
 /** Task 5937. The words on the card after a spend that did not run and can run again. */
 export const RETRY_SENTENCE = "The change did not run. Try again.";
+
+/** BRAIN-8c. A core write that the request says was refused, when the sentence of the refusal was lost. */
+export const NOT_SAVED_SENTENCE = "This change was not saved. Look at the record, then make the change again.";
 
 /** Task 6499. The words on the card after a lost answer. An approved request runs once, so a second try is safe. */
 export const LOST_SENTENCE = "The answer was lost. Try again: the change is stored only once.";
@@ -94,6 +105,46 @@ export interface OpenAskCard {
   retry?: () => void;
   /** The retry on its way. */
   retrying?: boolean;
+  /**
+   * BRAIN-8c. Set only on a core write that ended with no save, or with a result that nobody knows. The card
+   * then shows the state, this sentence and "Close", and it can send nothing.
+   */
+  end?: { sentence: string; close: () => void };
+}
+
+/** BRAIN-8c. What one spend of a core write came to. */
+export type CoreEnd =
+  | { kind: "ran"; answer: DoorAnswer }
+  | { kind: "retry"; lost: boolean }
+  | CoreLeft;
+
+/** BRAIN-8c. An end with no save: `sentence` is for the card, and `frame` is for the screen. */
+export interface CoreLeft { kind: "refused" | "unknown"; sentence: string; frame: string }
+
+/**
+ * BRAIN-8c. The end of one spend of a core write. A clear answer stands. A lost answer, a 429, a 5xx and a 409
+ * `request_spent` are read back from the request (`state`): `done` ran, `approved` is not spent yet, so the member may
+ * try again, and `refused` was not saved. Each other state, and a read that fails, is unknown.
+ *
+ * A call with no answer can still be on its way when the request reads `approved`, and then it writes later. So that
+ * end is `lost`, and nobody says that the change did not run. `before` is true when an earlier call of this request was
+ * lost: an answer that {@link saysNothing} about that call is then no refusal.
+ */
+export async function coreEnd(spent: DoorAnswer, state: () => Promise<AppRequestState | null>, before = false): Promise<CoreEnd> {
+  if (spent.ok) return { kind: "ran", answer: spent };
+  const unknown: CoreEnd = { kind: "unknown", sentence: UNSURE_SENTENCE, frame: UNSURE_SENTENCE };
+  if (spent.code === "result_unknown") return unknown;
+  const again = retryable(spent) || spent.code === "request_spent";
+  if (!again && !(before && saysNothing(spent))) {
+    const frame = askRefusalSentence(spent);
+    return { kind: "refused", sentence: hostSentence(spent) ?? frame, frame };
+  }
+  const now = await state().catch(() => null);
+  if (now === "done") return { kind: "ran", answer: { ok: true, status: 200 } };
+  // A 500 of the gateway rolls back, and a 429 or a 503 comes before the spend. Each other one can still run.
+  if (now === "approved" && again) return { kind: "retry", lost: before || ![429, 500, 503].includes(spent.status) };
+  if (now === "refused") return { kind: "refused", sentence: NOT_SAVED_SENTENCE, frame: NOT_SAVED_SENTENCE };
+  return unknown;
 }
 
 /** Task 5937. A spend that can work on a second try: a busy store (5xx), a limit (429) or a lost call. */
@@ -153,12 +204,15 @@ function ran(answer: DoorAnswer): { ok: true; data?: unknown } {
  * Task 6499. After a lost answer the call goes once more with the SAME key. The gateway takes a key once, so the
  * second call never stores a second record. A second answer that says nothing about the first call
  * ({@link saysNothing}) leaves the result open: {@link UNSURE_SENTENCE}.
+ *
+ * BRAIN-8c: a click never stores a core write, and no key of a click binds one. So this path sends none, not one time.
  */
 export async function runClickWrite(
   door: StudioDataDoor, action: string, args: Record<string, unknown>, gone: AbortSignal, key: string,
   callMs: number = SCREEN_CALL_LIMITS.call_seconds * 1000,
 ): Promise<unknown> {
   if (gone.aborted) throw gone.reason;
+  if (isCoreWrite(action)) throw new BridgeCallError("door_refused", NO_CARD_SENTENCE);
   const send = async (): Promise<DoorAnswer> => {
     try {
       const out: ActionResult & { status?: number } = await limited(door.run(action, args, { click: key }), callMs);
@@ -227,6 +281,30 @@ export async function runScreenAsk(
       return null;
     }
   };
+  const core = isCoreWrite(action);
+  /**
+   * BRAIN-8c. One spend of a core write, and its end. It never throws, and it never sends again (task 6499 sends an
+   * object write again): the CRM or Projects does the write outside the transaction of the request.
+   */
+  const spendCore = async (requestId: string, before: boolean): Promise<CoreEnd> => {
+    let spent: DoorAnswer;
+    try {
+      spent = await limited(door.spend!(action, requestId), callMs);
+    } catch {
+      spent = { ok: false, message: ACTION_FAILED, status: 0 };
+    }
+    return coreEnd(spent, async () => (await readBack(requestId))?.state ?? null, before);
+  };
+  /** BRAIN-8c. Leave the card with the state and the sentence of a core write that did not save. */
+  const leave = (shown: AppRequest, end: CoreLeft): BridgeCallError => {
+    if (!gone.aborted) {
+      deps.show({
+        request: { ...shown, state: end.kind }, busy: null, error: null, decide: () => undefined,
+        end: { sentence: end.sentence, close: () => deps.show(null, shown.request_id) },
+      });
+    }
+    return new BridgeCallError("door_refused", end.frame);
+  };
   // Task 5937. The card of an APPROVED request that did not run, or whose answer was lost (task 6499, `lost`).
   // Each press spends the SAME request, and the server spends a request once, so no press stores twice.
   const tryAgain = (shown: AppRequest, firstError: string | null, firstLost: boolean): Promise<unknown> =>
@@ -265,6 +343,16 @@ export async function runScreenAsk(
         error = null;
         draw();
         void (async () => {
+          if (core) {
+            const end = await spendCore(requestId, lost);
+            if (end.kind === "ran") return finish(() => resolve(ran(end.answer)));
+            // The request is not spent yet, so the member may press again. The server spends it once.
+            if (end.kind === "retry") {
+              lost = end.lost;
+              return again(lost ? LOST_SENTENCE : RETRY_SENTENCE);
+            }
+            return finish(() => reject(leave(shown, end)));
+          }
           let spent: DoorAnswer;
           try {
             spent = await limited(door.spend!(action, requestId), callMs);
@@ -394,6 +482,12 @@ export async function runScreenAsk(
             await limited(deps.decideRequest(requestId, "approve", approveKey), callMs);
           } catch (err) {
             if (!settled) missed(err);
+            return;
+          }
+          if (core) {
+            const end = await spendCore(requestId, false);
+            finish(() => (end.kind === "ran" ? resolve(ran(end.answer))
+              : reject(end.kind === "retry" ? new BridgeCallError("door_refused", end.lost ? UNSURE_SENTENCE : RETRY_SENTENCE) : leave(shown, end))));
             return;
           }
           let spent: DoorAnswer;

@@ -697,7 +697,7 @@ def test_the_consent_read_answers_the_consent_the_hash_and_the_run_as(world: _Wo
         "scope_kind": "org", "scope": "org", "version": 3, "installed_version": 2,
         "consent": consent(WIDER, run_as="sam@pkg8b.test"),
         "consent_hash": consent_hash(WIDER), "widens": widens(LIVE, WIDER),
-        "files_sha256": None}
+        "files_sha256": None, "apps": {}}
     assert world.audits == []
 
 
