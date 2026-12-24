@@ -1,6 +1,6 @@
 # BRAIN-5
 
-**5a is 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-24, task 6686).** The default is empty, and the slice has no migration. 5b to 5e are open.
+**5a, 5b and 5c are 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-24, tasks 6686, 6687 and 6688).** The default is empty, and the three slices have no migration. 5d and 5e are open.
 
 Tier: HIGH
 
@@ -10,7 +10,7 @@ Task: 6538
 
 ## What
 
-**A workflow writes a record in a Studio app.** So a record change in one app writes a record in another app. The `studio_write` node exists. The editor already offers the step to the owner of a workflow (`NodePalette.tsx`). Only the palette search and the workflow helper hide it, through `UNOFFERED_NODE_TYPES` in `routes/workflows/catalog.py`.
+**A workflow writes a record in a Studio app.** So a record change in one app writes a record in another app. The `studio_write` node exists. The editor offers the step to the owner of a workflow (`NodePalette.tsx`). The workflow helper hides it, through `UNOFFERED_NODE_TYPES` in `routes/workflows/catalog.py`. The palette search hides it too, until 5c.
 
 **The owner decided on 2026-12-23.**
 
@@ -18,7 +18,9 @@ Task: 6538
 - The values of the record are in scope.
 - "Approve once" is not built.
 
-**One approval seam.** It is the park of `workflows/park.py`, and it exists. Only the owner of the workflow can answer it. A "no", or 7 days without an answer, cancels the run.
+**One approval seam.** It is the park of `workflows/park.py`, and it exists. Only the owner of the workflow can answer its card. A "no", or 7 days without an answer, cancels the run.
+
+**The other door of the gate.** The park needs `AUTO_PARK_ORGS` and `DECISIONS_ORGS`. With one of them off, a gate files a request with the action broker, and any approver can answer it. So a record write of 5b never uses that door. It is refused instead.
 
 **One flag for 5a to 5e.** `WORKFLOW_STUDIO_WRITE_ORGS` is empty by default. It takes a comma list of organization ids, or `*`. Its one reader is `routes/workflows/core.studio_write_on`.
 
@@ -27,8 +29,8 @@ Task: 6538
 | Slice | Task | Tier | What |
 |---|---|---|---|
 | **5a** | 6686 | HIGH | 🔨 BUILT, dark. The stop limit for record events |
-| **5b** | 6687 | HIGH | A run that a record change started may write, after the yes of the owner. The values are fixed. One workflow has at most 5 open cards |
-| **5c** | 6688 | STANDARD, UI | The builder offers the step to the owner of the workflow |
+| **5b** | 6687 | HIGH | 🔨 BUILT, dark. A run that a record change started may write, after the yes of the owner. The values are fixed. One workflow has at most 5 open cards |
+| **5c** | 6688 | STANDARD, UI | 🔨 BUILT, dark. The editor offers the step to the owner of the workflow for a record change |
 | **5d** | 6689 | HIGH | The step takes values of the record. The card shows the final values, and the approval binds them |
 | **5e** | 6690 | HIGH | The workflow helper of Mira can add the step. It adds create actions only, never a delete |
 
@@ -45,18 +47,106 @@ Task: 6538
 
 - `studio.record.breached`. The timer scan starts this run (`scheduler.scan_due_timers`), and it does not use the event door. One pass takes at most 20 breaches for each trigger, and a breach that must wait stays due. A skip here would lose it. 5b must keep its write closed to a timer run, or give that run its own limit first.
 - `studio.form.submitted`. One form that a member sends gives one event. No step of a workflow and no import emits it.
-- The import of a list and each other batch write. They emit no record event (`routes/studio/csv_import.py`), so they start no workflow. A slice that adds the event gets this limit with it.
+- The import of a list. It emits no record event (`routes/studio/csv_import.py`), so it starts no workflow. A slice that adds the event gets this limit with it.
+
+**A known limit: a logic module can use up the limit in one call.** A logic module emits one event for each record that it writes (`_emit_logic_events` in `routes/studio/invoke.py`). One call that posts 25 ledger lines gives 25 `studio.record.created` events. So a workflow on that list loses real runs at 20 in a minute. One skipped row says so.
 
 **What cuts a rush with the flag off.** One workflow has at most 2 live runs in one gateway process, and one process has at most 8. The next event starts no run, and one `cancelled` row for each minute says "a rush of events". A slow series is not cut.
 
-## Gaps for 5b
+## 5b, the write of a record change
 
-- An event run already shows a card today, and after a yes the write is still refused.
-- The owner of the workflow has left. Then the card goes to any approver, and the write cannot run. The run must fail with no card.
-- A member switches the workflow off after the card. Then a yes still writes, unless `WORKFLOW_STOP_ORGS` lists the org. 5b checks the state at the write.
+`routes/workflows/record_write.py` holds the rules. It uses the approval of `park.py` and the writer of `invoke.run_workflow_write`. It adds no table and no flag.
+
+**What a person sees.** A record changes in app A. The owner of the workflow gets one card, with the app, the action and each value. The owner says yes, and one record is written in app B.
+
+1. **Who may start it.** Only a stored run that a record change started. Its run row names the record, and only the Studio record door sets that link. A webhook that copies the event name has no link. Webhook, API, manual, form, CRM and breach-timer runs end at the gate with a plain reason and no card. A schedule run does not come here, and it does not change.
+2. **The card.** It shows the app, its version and the action. It names the record of an update. It shows each value with the label of its field. Each text of a person stays on one line, and a character that nobody can see shows as its code. So a title cannot make a false line. The write takes fixed values only. A `{{ref}}` gets no card, and 5d adds it.
+   - **Each field type** shows its text of `record_document.value_text`, the one text rule of the types. The card runs the check of the store on each value first. A value that the store does not take gets no card. So no card shows JSON.
+   - **A related record** shows the title that the owner reads. A record that is gone and a record that the owner may not open show the same warning. A file shows its name. No card shows an id.
+3. **A value that a card cannot show gets no card.** A field with a sensitivity level gets none, and so does a field with a secret word in its key. A card over 8000 characters is too long. The run stops and says why.
+4. **The write asks again.** In the transaction of the write, the code checks each of these facts:
+   - The flags are on, and the run is a run of a record change.
+   - The workflow exists, it is published, and it is not paused.
+   - The latest version has the same gate and the same write step.
+   - The yes comes from the present owner of the workflow, who is an active member.
+   - The owner has the right in the target app.
+   - The app has the version of the card, and the values are the values of the card.
+
+   Directly before that transaction, the code reads two more facts. The owner holds the right to use Studio (`_holds_studio`), and no connection of the workflow is missing.
+5. **The locks.** The write locks the app first and then the workflow. So no publish, no pause of the app and no disable comes between the checks and the record.
+6. **One write for one yes.** The write marks its pause row in its own transaction. The mark and the record commit together. A second yes, a second scan or a second process finds the mark and writes nothing.
+7. **A restart.** A process can stop after the yes and before the write. At the start, `reconcile_orphaned_runs` puts that run back on its answered card, and the next scan writes once. It does this only when the write is the one step directly below the gate. Each other run fails as before.
+8. **The rights.** The write goes through the action door as the owner of the workflow. Required fields, field rules and app rules hold. The run history names the reason and the field, never a value.
+9. **At most 5 open cards for one workflow.** The count runs under a lock on the workflow row, so two events at one time cannot make 6. The event door skips the next events and writes one plain row in an hour. An answer frees one place. A card whose task the owner deleted holds no place. The next scan ends its run with a plain reason.
+10. **A refusal is no failure.** A refused gate and a refused write end the run as `cancelled`, with the reason. So they never count for the auto-disable, and a working schedule of the same workflow stays on. A real fault still ends as `failed`, and 5 in a row switch the workflow off.
+11. **The audit row** names the run, the step and the approver.
+12. **A loop.** The write emits the record event, as each other write does, and the limit of 5a counts it. Each write needs a yes. So the owner sees one card after the other, and never two at one time. The loop stops at a no, at 7 days without an answer, or at the limit of 5a.
+
+**The flags.** Each one must be on for the org. A run without one of them never writes.
+
+| Flag | With it off |
+|---|---|
+| `WORKFLOW_STUDIO_WRITE_ORGS` | The run asks as on main, and after a yes the write is refused (`not_scheduled`) |
+| `AUTO_PARK_ORGS` | The run stops with a plain reason, and nobody gets a card |
+| `DECISIONS_ORGS` | The run stops with a plain reason, and nobody gets a card |
+| `STUDIO_ORGS` | The run stops with a plain reason, and nobody gets a card |
+| `WORKFLOW_UNATTENDED_ORGS` | No event starts a run, so no run row exists. An answered card waits |
+
+The scheduler process must run too (`WORKFLOW_SCHEDULER_ENABLED`), because its scan reads the answer.
+
+**The limits that stay.**
+
+- A refusal between real faults starts the count of 5 again, as a skipped run does on main.
+- Only a `failed` run sets a channel post back to "Ask each run" (`channel_post.set_back_on_failure`). A refused write in the same workflow ends as `cancelled`, so it does not do that.
+- A refused write uses up its yes. The owner needs a new record change. This includes a write that finds the app busy.
+- An open card of a schedule run counts for the 5 of an event run. The cap never refuses a schedule run.
+- A trigger that a member removes after the card does not stop the write. Only the state of the workflow does.
+- When the owner left before the event, no run starts, and only the log says so. When the owner left after the start, the run stops with a plain reason.
+- Three facts have no lock. The right to use Studio and a missing connection are read directly before the write transaction, and the membership is read in it. A change in that instant comes too late for this write.
+- A schedule run still writes after a disable, unless `WORKFLOW_STOP_ORGS` lists the org. 5b does not change schedule runs.
+- A relation to a record outside the app, as `crm.company`, shows a warning and no name.
+- A dangling relation gets a warning on the card, and a yes writes it. The store takes such an id.
+- The card does not check a required field. The write does, so a yes can end in a plain refusal.
+- The card collapses white space, and a date and time shows no seconds.
+- The card of an update shows the new values and no old value.
+- The card shows no id. So two linked records with one title look the same, and a record with no title has no other mark.
+- The card names at most 200 linked records of one field. It gives the count of the others, as "and 10 more linked records, not named here". The write keeps each one.
+- The title of a linked record can change after the card. The yes binds the record and not its title.
+- A rush of events can also leave a row "rush of events", next to the row of the cap.
+- Runs that reach the gate at the same time each write a row of the cap.
+- A card from before the flip never writes, because it does not name the version of the app.
+
+## 5c, the editor
+
+**What a person does.** The owner of the workflow opens the trigger and picks the app and the kind of record. The owner adds "Add a record" and picks the app and the values. Then the owner publishes. Each text says what starts the step, and what stops it.
+
+1. **How the browser learns the flag.** `GET /workflows/catalog` carries `record_write` for an org on the flag, and the key is absent for each other org. It holds the cap of open cards. It also holds the sentence of the first other switch that is off. `record_write.py` owns both.
+2. **The search.** The editor of the owner sends `record_write=true` to `GET /workflows/catalog/search`. The answer then holds "Add a record" and "Change a record". Each one drops the approval and the write.
+3. **The workflow helper of Mira.** Its offer does not change. The chat tool and the Copilot send no `record_write`, and `node_types` holds no Studio write. 5e owns that offer.
+4. **The step.** The form says that a record change or a schedule starts it. It says that the owner approves each write, and that at most 5 cards of record changes wait. With another flag off, it says that the step cannot run yet, and why. It names no flag.
+5. **No start.** With no schedule and no Studio record event, the form says that nothing starts the step.
+6. **A value of the record.** A `{{` shows its message at the field at once. A stored one shows when the form opens. The server still refuses it, and 5d adds it.
+7. **A linked record.** The owner picks it by name, as in the app. The step stores `{"id": "<uuid>"}`. The form shows the name, and never the id. Another member reads "Linked item".
+8. **A field that a card hides.** The card never shows a sensitive field or a secret name, so the run stops. The form says it at the field. The level comes with the app, and the secret names come in `record_write`.
+9. **The approval.** Above a Studio write, its text says that the card is in My Tasks. The approvals inbox does not get this card.
+10. **The trigger.** The owner picks the app and the kind of record by name. Another member keeps the text fields. The list holds the owned and the installed apps (`GET /studio/packages?scope=seen`), as `_author_may_hear` takes them. With no kind chosen, the panel says that each kind starts the workflow.
+11. **The flag off.** Both answers have the bytes of `main`, and each screen is as before.
+
+The offer is no security boundary. The save, the publish and the run keep their checks.
+
+**The limits that stay.**
+
+- The form names one switch at a time. With two of them off, the second shows after the first is on.
+- With `STUDIO_APP_INDEX_ORGS` off, the picker lists the owned apps only. A stored installed app keeps its name.
+- The editor does not say that `WORKFLOW_SCHEDULER_ENABLED` is off. Then an answered card waits.
+- The local stack sets `WORKFLOW_UNATTENDED_ORGS` to `*`, and that list takes no `*`. So a local step always says that it cannot run yet.
 
 ## Done when
 
 A record change in app A writes one record in app B through a published workflow, and the audit row names the run. A write past the rights of the run is refused. Two workflows that start each other stop at a cap
 
 **5a.** Fences: `test_workflows_triggers_r8.py` (R8), `test_crm_events.py` and `test_flag_reload.py`.
+
+**5b.** Fences: `test_studio_workflow_write_r8.py` (R8) and `test_auto_park.py`.
+
+**5c.** Fences: `test_workflows_node_offer.py`, `NodePalette.test.tsx`, `StudioWriteForm.test.tsx`, `studioWrite.test.ts` and `eventTriggers.test.ts`.
