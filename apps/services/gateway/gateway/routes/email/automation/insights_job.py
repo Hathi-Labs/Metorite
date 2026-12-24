@@ -62,6 +62,12 @@ model call asks if the row holds the mail that the batch read
 (:data:`_SAME_READ`). When it does not, the job writes nothing, and a later
 batch reads the new mail.
 
+**A scan in doubt** (WS-MIQ MIQ-9k, ``mail_intelligence.md`` §5.1). OCR can read a
+wrong digit. A scan that reads another amount or another number than the text of
+its mail stays outside the totals, and the answer names it. :func:`_write_mail`
+writes the text first, and then it asks ``insights_store.doubt_scans`` one time
+for all the scans.
+
 **The stored text of a file** (WS-MIQ MIQ-9f, ``mail_intelligence.md`` §5.1).
 For an org on ``EMAIL_ATTACHMENT_TEXT_ORGS``, a file with a ``done`` row in
 ``email_attachment_texts`` costs no fetch and no parse. This is the only way
@@ -111,10 +117,14 @@ from gateway.routes.email.automation.insights_extract import (
 )
 from gateway.routes.email.automation.insights_store import (
     Money,
+    Order,
     WriteResult,
+    doubt_scans,
     insights_enabled,
     lock_mailbox,
     opt_in_sql,
+    order_of,
+    stored_orders,
     write_facts,
 )
 from gateway.routes.email.core import _log, _savepoint, _tenant_session
@@ -837,8 +847,20 @@ async def _extract(source: Source, domains: tuple[str, ...], stats: BatchStats) 
     return checked.facts
 
 
+async def _stored_orders(db: Any, account_id: str, message_id: str) -> list[Order]:
+    """The stored facts of the mail, for a late scan (MIQ-9k). A fact of a scan
+    is marked as one, because it proves no figure."""
+    from gateway.routes.email.transport.attachment_texts import read_by_ocr
+
+    orders = await stored_orders(db, account_id, message_id)
+    files = {o.source for o in orders if o.source}
+    scans = await read_by_ocr(db, files) if files else set()
+    return [o._replace(scan=o.source in scans) for o in orders]
+
+
 async def _write_mail(account_id: str, row: _Mail,
                       sources: list[tuple[str | None, list[Any]]],
+                      scans: list[tuple[str | None, list[Any]]],
                       stats: BatchStats) -> None:
     """Write the facts of each source of one mail, in ONE transaction, through
     the one writer (WS-MIQ MIQ-9l, ``mail_intelligence.md`` §5.1).
@@ -865,6 +887,12 @@ async def _write_mail(account_id: str, row: _Mail,
       batch reads the mail. The try goes into the same transaction. It marks
       the mail, and ``gave_up`` counts it.
     * An opt-out during the writes stores nothing, on each try.
+
+    **The scans go last** (MIQ-9k). *sources* are the files with real words and
+    the body. ``doubt_scans`` then compares *scans* with each of them that has its
+    rows. ⚠️ A text whose write failed is no partner. Else the scan stays out of the
+    total for a figure that is not in it. A late scan (MIQ-9i) has no body here, so
+    the rows of the mail stand in for it.
 
     ⚠️ A lost connection or a failed commit is no error of one source. It raises
     on the last try too, and the mail then keeps no fact. When only the answer of
@@ -896,7 +924,9 @@ async def _write_mail(account_id: str, row: _Mail,
                       message_id=message_id)
             return
         last_try = mail.insights_tries + 1 >= MAX_TRIES
-        for att_id, facts in sources:
+
+        async def write(att_id: str | None, facts: list[Any]) -> bool:
+            """One source in its savepoint. True when its facts are in."""
             try:
                 async with _savepoint(db):
                     result = await write_facts(db, account_id, message_id, att_id,
@@ -906,13 +936,24 @@ async def _write_mail(account_id: str, row: _Mail,
                 if not last_try:
                     raise
                 failed.append(type(exc).__name__)
-                continue
+                return False
             if result.refused == "not_opted_in":
                 raise _OptedOut
             # ⚠️ After the savepoint. A number whose write failed must never
             # drop the equal fact of the text.
             numbers.update(result.numbers)
             done.append((att_id, result))
+            return result.refused is None
+
+        # ⚠️ Before the writes. A late file with a number takes the equal row of the
+        # body, and that row shows that the order has its document.
+        texts = (await _stored_orders(db, account_id, message_id)
+                 if scans and row.mark is not None else [])
+        for att_id, facts in sources:
+            if await write(att_id, facts):
+                texts += [o for f in facts if (o := order_of(att_id, f)) is not None]
+        for att_id, facts in doubt_scans(texts, scans):
+            await write(att_id, facts)
         ids = {"aid": account_id, "mid": message_id}
         if failed:
             await db.execute(_ADD_LAST_TRY_SQL, {
@@ -1032,8 +1073,8 @@ async def _one_message(account_id: str, row: _Mail, files: list[Any],
     # fact of a later source is only counted in ``kept``. So a guess of OCR
     # never takes the key from the words of the body. ⚠️ This holds for one
     # key only. A scan with a number takes the equal body fact that has none
-    # (MIQ-9e, ``insights_store``).
-    await _write_mail(account_id, row, [*found, *scans], stats)
+    # (MIQ-9e, ``insights_store``). A scan that reads another figure is in doubt.
+    await _write_mail(account_id, row, found, scans, stats)
 
 
 @dataclass
