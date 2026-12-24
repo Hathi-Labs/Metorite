@@ -629,7 +629,7 @@ def test_r8_a_reference_app_is_a_private_draft_of_its_member_in_its_org_only(wor
     assert ben_get[0] == 404 and ben_files[0] == 404 and ben_tree[0] == 404
 
 
-# --- Tasks 6415, 6419, 6422, 6445, 6678, 6713 and 6730 (STU-CF-EX-3 to 6, 9, 11 and 12): a reference app replaces a block
+# --- Tasks 6415, 6419, 6422, 6445, 6678, 6713, 6730 and 6746 (STU-CF-EX-3 to 6, 9, 11 to 13): a reference app replaces a block
 # M11: serve a replaced block template to a code-first org. The 422 case goes red.
 # M12: ask `_template_listed` in the publish. The republish case goes red.
 
@@ -640,7 +640,8 @@ HEIRS: dict[str, list[str]] = {"purchasing": ["request", "request_item", "vendor
                                "recruiting": ["candidate", "candidate_note", "opening"],
                                "spare-parts": ["part", "part_move"],
                                "shipments": ["shipment", "shipment_event"],
-                               "visits": ["visit", "visit_line"]}
+                               "visits": ["visit", "visit_line"],
+                               "surveys": ["survey", "survey_check", "survey_line", "survey_photo", "survey_reading"]}
 
 
 @pytest.mark.parametrize("heir", sorted(HEIRS))
@@ -1388,3 +1389,225 @@ def test_r8_a_visit_runs_from_the_plan_to_the_follow_up_through_the_door(world, 
     finally:
         with world.p.admin_engine.begin() as c:
             c.execute(text("DELETE FROM pm_agent_runs WHERE app = 'studio' AND member_email = ANY(:o)"), {"o": [ANA, BEN]})
+
+
+# --- Task 6746 (STU-CF-EX-13): the site survey app ---------------------------------------------------
+# One save of a survey holds many answers, measurements and photos, with one line of the history in the same write.
+# M23: drop the rule `one_change_at_a_time` of `survey_line`. The race case goes red.
+# M24: drop `count_open_items` or `finish_needs_each_answer`. The case of the finish goes red.
+# M25: drop `hot` of `survey_check.state`, of `survey.open_problems` or of a back field. The install or the case of the lists goes red.
+
+
+def _surveys(world: Any, monkeypatch: Any) -> str:
+    _code_first(world, monkeypatch, code_right=True)
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": "surveys"}))
+    assert status == 200, got
+    return got["package"]["id"]
+
+
+async def _survey_objects(db: Any, pid: str) -> dict[str, str]:
+    return {n: (await objects_store.get_object_by_name(db, n, package_id=pid)).id
+            for n in ("survey", "survey_check", "survey_reading", "survey_photo", "survey_line")}
+
+
+def _survey_payload(code: str, items: int, **more: Any) -> dict[str, Any]:
+    return {"data": {"code": code, "site": "Roof of plant 2", "customer": "Lotus", "day": "2026-12-24", "status": "planned", "surveyor": ANA,
+                     "surveyor_name": "Ana", "line_count": 1, "added_by_email": ANA,
+                     "checks": [{"data": {"label": f"Item {n}", "position": n}} for n in range(1, items + 1)],
+                     "lines": [{"data": {"kind": "planned", "status": "planned", "position": 1, "day": "2026-12-24"}}], **more}}
+
+
+async def _children(db: Any, pid: str, oid: str, rid: str) -> list[Any]:
+    page = await objects_store.query_records(db, package_id=pid, object_id=oid, viewer=Viewer(ANA), limit=100, offset=0,
+                                             filter=[{"field": "survey", "op": "eq", "value": rid}], sort={"field": "position", "dir": "asc"})
+    return list(page.records)
+
+
+@pytest.mark.parametrize("path", ["click", "card"])
+def test_r8_one_save_of_a_survey_holds_the_work_of_the_site_through_the_door(world, monkeypatch, path) -> None:
+    """The writes of `savePlan` and `changePlan`, as a click and as a card: a plan with 40 items, one save with 40 answers,
+    4 measurements, 4 photos and a line (49 lines), the finish, a send back, a correction, and the review."""
+    from gateway import app_requests
+    from gateway.studio import files_store
+
+    pid = _surveys(world, monkeypatch)
+    monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_direct_key", "k" * 48)
+
+    async def save(action: str, payload: Any, between: Any = None) -> tuple[int, Any]:
+        if path == "click":
+            return await _visit_door(world, pid, action, payload)
+        status, asked = await _visit_door(world, pid, action, payload, {"ask": "1"})
+        if status != 202:
+            return status, asked
+        async with tenant_session(world.a) as db:
+            await app_requests.decide(db, org=world.a, member=ANA, request_id=str(asked["request_id"]), decision="approve",
+                                      idempotency_key=uuid.uuid4().hex)
+        if between:
+            await between()
+        return await _visit_door(world, pid, action, None, {"request_id": str(asked["request_id"])})
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _survey_objects(db, pid)
+        status, out = await save("survey_create", _survey_payload("S-AAAA2", 40))
+        assert status == 200, out
+
+        async def survey() -> Any:
+            async with tenant_session(world.a) as db:
+                page = await objects_store.query_records(db, package_id=pid, object_id=ids["survey"], viewer=Viewer(ANA),
+                                                         filter=[{"field": "code", "op": "eq", "value": "S-AAAA2"}])
+            return page.records[0]
+
+        async def kids(name: str) -> list[Any]:
+            async with tenant_session(world.a) as db:
+                return await _children(db, pid, ids[name], rid)
+
+        made = await survey()
+        rid = made.id
+        assert [made.data[k] for k in ("item_count", "open_items", "open_problems", "work")] == [40, 40, 0, "open"]
+        async with tenant_session(world.a) as db:
+            photos = [await files_store.stage_file(
+                db, ANA, package_id=pid, object_id=ids["survey_photo"], field_key="photo", name=f"p{n}.png", mime="image/png", size_bytes=4,
+                object_key=f"{world.a}/{files_store.UPLOAD_SLUG}/{uuid.uuid4().hex}", sha256="0" * 64) for n in range(4)]
+
+        async def step(place: int, kind: str, between: Any = None, lists: dict[str, Any] | None = None, **data: Any) -> tuple[int, Any]:
+            return await save("survey_update", {"id": rid, "data": {
+                "files": [], **data, **(lists or {}), "line_count": place,
+                "lines": [{"data": {"kind": kind, "status": data.get("status", "in progress"), "position": place, "slot": f"{rid}:{place}"}}]}}, between)
+
+        checks = await kids("survey_check")
+        answers = [{"id": c.id, "data": {"label": c.data["label"], "answer": "problem" if c.data["position"] == 7 else "ok", "answered_by_email": ANA}} for c in checks]
+        work = {"checks": answers, "readings": [{"data": {"label": f"Side {n}", "value": 12.5 + n, "unit": "m", "position": n}} for n in range(1, 5)],
+                "photos": [{"data": {"photo": {"id": f}, "label": "Roof", "item": {"id": checks[0].id}, "position": n}} for n, f in enumerate(photos, 1)]}
+        # A finish with a problem that has no note is refused whole: no answer and no photo lands.
+        status, out = await step(2, "finished", lists=work, status="in review")
+        assert status == 422 and out["rule"] == "finish_needs_each_answer", out
+        assert (await survey()).data["open_items"] == 40 and await kids("survey_photo") == []
+        status, out = await step(2, "started", lists=work, status="in progress")
+        assert status == 200, out
+        got = (await survey()).data
+        assert [got[k] for k in ("status", "item_count", "open_items", "open_problems")] == ["in progress", 40, 1, 1]
+        assert [p.data["photo"]["id"] for p in await kids("survey_photo")] == photos
+        assert [r.data["value"] for r in await kids("survey_reading")] == [13.5, 14.5, 15.5, 16.5]
+        # One line more than a save holds.
+        status, out = await step(3, "work saved", lists={"checks": answers, "readings": work["readings"] * 3})
+        assert status == 422 and out["code"] == "too_many_lines", out
+        note = {"checks": [{"id": checks[6].id, "data": {"label": "Item 7", "answer": "problem", "note": "Cracked sheet"}}]}
+        status, out = await step(3, "finished", lists=note, status="in review")
+        assert status == 200, out
+        # The place is taken: nothing of the second save lands.
+        fix = {"readings": [{"id": (await kids("survey_reading"))[0].id, "data": {"label": "Side 1", "value": 13.8, "was": "13.5 m", "corrected_by": "Ana"}}]}
+        status, out = await step(3, "work saved", lists=fix)
+        assert status == 422 and out["rule"] == "one_change_at_a_time", out
+        assert (await kids("survey_reading"))[0].data["value"] == 13.5
+        status, out = await step(4, "sent back", status="sent back", reason="Measure side 1 again")
+        assert status == 200, out
+        # A photo that leaves: its file goes, and its row stays with no file.
+        gone = {"photos": [{"id": (await kids("survey_photo"))[0].id, "data": {"label": "Roof", "photo": None}}]}
+        status, out = await step(5, "finished", lists={**fix, **gone}, status="in review")
+        assert status == 200, out
+        assert (await kids("survey_reading"))[0].data["value"] == 13.8 and not (await kids("survey_photo"))[0].data.get("photo")
+        status, out = await step(6, "accepted", status="accepted", reason=None, reviewed_by_email=ANA)
+        assert status == 200, out
+        solved = {"checks": [{"id": checks[6].id, "data": {"label": "Item 7", "solved_note": "New sheet"}}]}
+        status, out = await step(7, "problem solved", lists=solved)
+        assert status == 200, out
+        got = (await survey()).data
+        assert [got[k] for k in ("status", "open_items", "open_problems", "work")] == ["accepted", 0, 0, "closed"]
+        if path == "card":
+            async def other() -> None:
+                async with tenant_session(world.a) as db:
+                    await _ship_save(db, pid, objects_store.Write(op="update", object_id=ids["survey"], record_id=rid, data={"phone": "1"}), who=BEN)
+
+            status, out = await step(8, "sent back", other, status="sent back", reason="Look again")
+            assert (status, out["code"]) == (409, "record_changed"), out
+
+    try:
+        _run(world, go)
+    finally:
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM pm_agent_runs WHERE app = 'studio' AND member_email = ANY(:o)"), {"o": [ANA, BEN]})
+
+
+def test_r8_two_members_save_one_survey_at_once_and_one_lands_whole(world, monkeypatch) -> None:
+    pid = _surveys(world, monkeypatch)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _survey_objects(db, pid)
+            data = {k: v for k, v in _survey_payload("S-AAAA2", 0)["data"].items() if k not in ("checks", "lines")}
+            rid = (await _ship_save(db, pid, objects_store.Write(op="create", object_id=ids["survey"], data=data)))[0].id
+
+        async def press(email: str, value: float) -> str:
+            async with tenant_session(world.a) as db:
+                try:
+                    await _ship_save(db, pid, objects_store.Write(op="update", object_id=ids["survey"], record_id=rid, data={"status": "in progress", "line_count": 2}),
+                                     objects_store.Write(op="create", object_id=ids["survey_reading"], parent=0, data={"label": "Side", "value": value, "position": 1}),
+                                     objects_store.Write(op="create", object_id=ids["survey_line"], parent=0, data={"kind": "started", "position": 2, "slot": f"{rid}:2"}), who=email)
+                    return str(value)
+                except objects_store.BatchError as exc:
+                    return str(exc.cause.rule)
+
+        ends = await asyncio.gather(press(ANA, 1), press(BEN, 2))
+        assert ends.count("one_change_at_a_time") == 1, ends
+        async with tenant_session(world.a) as db:
+            held = [str(int(r.data["value"])) for r in await _children(db, pid, ids["survey_reading"], rid)]
+        assert held == [e for e in ends if e != "one_change_at_a_time"]
+
+    _run(world, go)
+
+
+def test_r8_the_store_holds_the_steps_and_the_rules_of_a_survey_from_each_door(world, monkeypatch) -> None:
+    from acb_common import studio_query
+
+    pid = _surveys(world, monkeypatch)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _survey_objects(db, pid)
+
+            async def make(code: str, *items: dict[str, Any], **more: Any) -> str:
+                data = {"code": code, "site": "Roof", "day": "2026-12-24", "status": "planned", "surveyor": ANA, **more}
+                return (await _ship_save(db, pid, objects_store.Write(op="create", object_id=ids["survey"], data=data),
+                                         *[objects_store.Write(op="create", object_id=ids["survey_check"], parent=0, data={"label": f"I{n}", "position": n, **i}) for n, i in enumerate(items, 1)]))[0].id
+
+            async def set_to(rid: str, **data: Any) -> Any:
+                return await _ship_save(db, pid, objects_store.Write(op="update", object_id=ids["survey"], record_id=rid, data=data))
+
+            async def item(rid: str, at: int, **data: Any) -> Any:
+                kid = (await _children(db, pid, ids["survey_check"], rid))[at]
+                return await _ship_save(db, pid, objects_store.Write(op="update", object_id=ids["survey_check"], record_id=kid.id, data=data))
+
+            async def codes(*filters: tuple[str, str, Any]) -> list[str]:
+                page = await objects_store.query_records(db, package_id=pid, object_id=ids["survey"], viewer=Viewer(ANA), sort={"field": "day", "dir": "asc"}, limit=100,
+                                                         offset=0, filter=[{"field": f, "op": op, "value": v} for f, op, v in filters])
+                return sorted(r.data["code"] for r in page.records)
+
+            rid = await make("S-AAAA2", {}, {"answer": "problem", "note": "Crack"}, {"removed": "yes"})
+            assert await _ship_refused(make("S-AAAA2")) == "one_survey_per_number"
+            assert await _ship_refused(make("S-BBBB2", status="accepted")) == "steps_in_order"
+            assert await _ship_refused(set_to(rid, status="accepted")) == "steps_in_order"
+            assert await _ship_refused(set_to(rid, status="in review")) == "finish_needs_each_answer"
+            assert await _ship_refused(set_to(rid, status="cancelled")) == "sent_back_has_a_reason"
+            await item(rid, 0, answer="not applicable")
+            await set_to(rid, status="in review")
+            # The rule holds after the finish too: nobody takes the answer or the note away again.
+            assert await _ship_refused(item(rid, 0, answer=None)) == "finish_needs_each_answer"
+            assert await _ship_refused(item(rid, 1, note=None)) == "finish_needs_each_answer"
+            assert await _ship_refused(set_to(rid, surveyor=None)) == "started_has_a_surveyor"
+            assert await _ship_refused(set_to(rid, status="sent back")) == "sent_back_has_a_reason"
+            await set_to(rid, status="accepted")
+            free = await make("S-BBBB2", surveyor=None)
+            assert await _ship_refused(set_to(free, status="in progress")) == "started_has_a_surveyor"
+            for n in range(6):
+                await make(f"S-CCC{n}2", {"answer": "ok"})
+            monkeypatch.setattr(studio_query, "SMALL_OBJECT", 3)
+            assert [await codes(("open_problems", "gt", 0)), await codes(("work", "eq", "closed")), await codes(("surveyor", "is_empty", True))] == [["S-AAAA2"], ["S-AAAA2"], ["S-BBBB2"]]
+            page = await objects_store.query_records(db, package_id=pid, object_id=ids["survey_check"], viewer=Viewer(ANA), limit=100, offset=0,
+                                                     filter=[{"field": "state", "op": "in", "value": ["problem", "needs note"]}])
+            assert [r.data["note"] for r in page.records] == ["Crack"]
+            await item(rid, 1, solved_note="New sheet")
+            assert await codes(("open_problems", "gt", 0)) == []
+
+    _run(world, go)
