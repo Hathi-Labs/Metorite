@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import traceback
 import types
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -55,6 +56,7 @@ import structlog
 from acb_common import get_settings
 from fastapi import HTTPException
 from sqlalchemy import text
+from whatsapp_ingestion.providers.factory import RETIRED_PROVIDERS
 
 from tests.unit import test_wa_handover_r8 as handover
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -616,6 +618,36 @@ def embedded(world, monkeypatch):
     monkeypatch.setenv("WHATSAPP_APP_SECRET", "wac4-app-secret")
     monkeypatch.setenv("WHATSAPP_HISTORY_SYNC", "1")
     return world
+
+
+@pytest.mark.parametrize("marked", [True, False])
+async def test_a_save_that_postgres_refuses_shows_no_ciphertext(world, marked):
+    """A13. A NUL in the account id reaches the UPDATE of a marked number, and
+    the INSERT of a new one. The answer has fixed words, and nothing moves."""
+    n = world.number()
+    n.mark()
+    before = n.state()
+    if not marked:
+        n.pnid = _digits()
+    with structlog.testing.capture_logs() as logs:
+        err = await _refused(_connect_member(n, route="manual", waba="1\u0000"))
+    assert (err.status_code, err.detail) == (
+        500, "The number was not saved. Check the ids, then try again.")
+    assert n.state() == before
+    assert [x["event"] for x in logs if x["log_level"] == "error"] == [
+        "whatsapp.account.save_failed"]
+    _clean(err.detail, "".join(traceback.format_exception(err)), logs)
+
+
+async def test_a_retired_number_that_is_marked_says_that_it_is_retired(world):
+    """FO-70d wins over WA-C4a. A new token cannot bring a retired number back."""
+    n = world.number()
+    n.mark()
+    _exec(world.p, "UPDATE wa_accounts SET provider = 'whatsmeow' WHERE id = CAST(:i AS uuid)",
+          i=n.id)
+    err = await _refused(_member_send(n))
+    assert err.detail == RETIRED_PROVIDERS["whatsmeow"]
+    assert not world.meta.requests
 
 
 @pytest.mark.parametrize("flag_on", [True, False])

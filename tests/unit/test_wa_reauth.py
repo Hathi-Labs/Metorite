@@ -19,7 +19,9 @@ from __future__ import annotations
 import ast
 import json
 import re
+import traceback
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -29,8 +31,10 @@ pytest.importorskip("gateway.routes.whatsapp", reason="gateway not installed")
 import httpx
 import structlog
 from acb_common import get_settings
+from fastapi import HTTPException
 from gateway.routes.whatsapp import reauth
 from gateway.routes.whatsapp.transport import accounts
+from sqlalchemy.exc import DBAPIError
 from whatsapp_ingestion.providers.base import AccountRef, MediaFetchError
 from whatsapp_ingestion.providers.cloud_api import WhatsAppCloudProvider
 from whatsapp_ingestion.providers.failure import (
@@ -258,3 +262,77 @@ def test_the_real_key_store_never_gives_one_ciphertext_twice(monkeypatch):
     blob = json.dumps({"access_token": "EAAG-t"})
     first, second = store.encrypt(blob), store.encrypt(blob)
     assert first != second and store.decrypt(first) == store.decrypt(second) == blob
+
+
+# ── A failed save shows no ciphertext (A13) ─────────────────────────────────
+
+
+class _LeakyDb:
+    """Answers each read, then refuses the write as asyncpg and Postgres do:
+    the parameters, the refused value and the DETAIL all hold the ciphertext."""
+
+    def __init__(self, sqlstate: str, *, found: bool) -> None:
+        self.sqlstate = sqlstate
+        self.row = SimpleNamespace(id="a1", waba_id="w1") if found else None
+
+    async def execute(self, stmt: Any, params: dict[str, Any]) -> Any:
+        if "creds" not in params:
+            return SimpleNamespace(fetchone=lambda: self.row, scalar=lambda: 0)
+        orig = Exception(f"invalid input: {params['creds']!r} DETAIL: ({params['creds']})")
+        orig.sqlstate = self.sqlstate  # type: ignore[attr-defined]
+        raise DBAPIError(str(stmt), params, orig)
+
+
+_CRED = {"access_token": "EAAG-unit-token"}
+
+
+async def _save_member_new(db: Any) -> Any:
+    return await accounts.persist_account(
+        db, user_id="m@x.test", phone_number="1", phone_number_id="7", waba_id="w1",
+        display_name="n", credentials=_CRED, webhook_verify_token=None, verified_profile={})
+
+
+async def _save_member_again(db: Any) -> Any:
+    return await accounts.reconnect_member_account(
+        db, user_id="m@x.test", phone_number_id="7", waba_id="w1", credentials=_CRED)
+
+
+async def _save_company_again(db: Any) -> Any:
+    return await accounts.reverify_org_account(
+        db, phone_number_id="7", waba_id="w1", credentials=_CRED)
+
+
+@pytest.mark.parametrize(("sqlstate", "status"), [
+    ("22021", 500), ("23514", 500), ("40P01", 500), ("23505", 409)])
+@pytest.mark.parametrize(("save", "found"), [
+    (_save_member_new, False), (_save_member_again, True), (_save_company_again, True)])
+async def test_a_failed_save_shows_no_ciphertext(monkeypatch, save, found, sqlstate, status):
+    """uvicorn logs the traceback of an error that leaves the route. So the
+    error of the database must not leave, not even as a cause or a context."""
+    cipher = "gAAAA-unit-cipher-" + "x" * 80
+    monkeypatch.setattr(accounts, "_encrypt_credentials", lambda *a, **k: cipher)
+    with structlog.testing.capture_logs() as logs, pytest.raises(HTTPException) as err:
+        await save(_LeakyDb(sqlstate, found=found))
+    assert err.value.status_code == status
+    assert err.value.__cause__ is None and err.value.__context__ is None
+    shown = "".join(traceback.format_exception(err.value)) + repr(logs) + str(err.value.detail)
+    assert cipher[:18] not in shown and "EAAG" not in shown
+    assert [x.get("sqlstate") for x in logs] == ([] if status == 409 else [sqlstate])
+
+
+def test_each_write_of_a_ciphertext_goes_through_the_one_save():
+    """A new write of ``credentials_encrypted`` that runs by itself fails here."""
+    root = Path(accounts.__file__).parents[1]
+    writes = []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Dict) and any(
+                    isinstance(k, ast.Constant) and k.value == "creds" for k in node.keys)):
+                writes.append((path.name, node.lineno))
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "execute"):
+                assert '"creds"' not in ast.unparse(node).replace("'", '"'), (path, node.lineno)
+    assert {name for name, _ in writes} == {"accounts.py"} and len(writes) == 3
+    source = Path(accounts.__file__).read_text(encoding="utf-8")
+    assert source.count("await _save_token(db, ") == 3
