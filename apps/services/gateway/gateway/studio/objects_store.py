@@ -8797,7 +8797,7 @@ def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[
         entry = dict(old)
         if row.id in stay and not (
                 keys >= set(stored) and bool(old.get("append_only")) == row.append_only
-                and _computed_forms(parse_rules(old.get("rules") or []))
+                and _computed_forms(stored_rules(old.get("rules") or []))
                 == _computed_forms(row.constraints)):
             entry = dict(ledgers.get(row.name, old))
             kept.append(row.name)
