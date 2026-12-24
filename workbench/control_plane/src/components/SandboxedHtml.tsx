@@ -42,12 +42,12 @@
  * our React (trusted, templated) vs. their DOM/JS (untrusted, sandboxed).
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { buildIconMap } from "@/lib/iconSvg";
 import { appTokenMap } from "@/lib/theme/app-tokens";
 import { useDocumentLook } from "@/lib/theme/glassTokens";
-import { BRIDGE, buildSrcDoc } from "@/lib/theme/sandbox-frame";
+import { BRIDGE, buildSrcDoc, type FrameKind } from "@/lib/theme/sandbox-frame";
 import { THEME } from "@/lib/theme/themes";
 import { useMode } from "@/lib/theme/surfaces";
 
@@ -69,6 +69,23 @@ interface SandboxedHtmlProps {
    *  (no "Generated UI / sandboxed" header, no card frame, fills its container).
    *  Inline chat cards keep the default framed chrome. */
   chromeless?: boolean;
+  /** Receives the `<iframe>` element, for a broker that must know which
+   *  window is THIS frame (the Custom App bridge, task 2433). */
+  iframeRef?: RefObject<HTMLIFrameElement | null>;
+  /** What runs in the frame (`buildSrcDoc`). `screen` is a custom screen from
+   *  the UI kit (L1a, `components/studio/CustomScreen.tsx`): it gets the
+   *  `--cc-*` tokens without the artifact styles, no chrome, and the height of
+   *  its content. The sandbox, the CSP and the bridge stay the same. */
+  kind?: FrameKind;
+  /** Each `load` event of the `<iframe>`. A srcdoc frame loads once. A second
+   *  load means the frame moved to another document, and `CustomScreen` then
+   *  marks it dead (L1a fix round, P1-1). React binds the listener when it
+   *  makes the element, so the first load is never missed. */
+  onFrameLoad?: (frame: HTMLIFrameElement) => void;
+  /** STU-MAPS MAPS-1a D2. The `studio_maps` fact. A `screen` frame with it gets
+   *  `SCREEN_MAP_CSP` (`FRAME_CSP` plus `worker-src blob:`). Each other frame
+   *  keeps `FRAME_CSP`. `CustomScreen` passes it. */
+  maps?: boolean;
 }
 
 function describeSubmit(payload: unknown): string {
@@ -94,15 +111,30 @@ function describeSubmit(payload: unknown): string {
   return String(payload);
 }
 
+/** The most icons in the map of a screen frame: each name of the screen, then each name of the kit. */
+export const SCREEN_ICON_CAP = 80;
+
 export default function SandboxedHtml({
   html,
   height,
   onAction,
   iconNames,
   chromeless = false,
+  iframeRef,
+  kind = "artifact",
+  onFrameLoad,
+  maps = false,
 }: SandboxedHtmlProps): React.ReactElement {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const [autoHeight, setAutoHeight] = useState<number>(height ?? 120);
+  // One element, two holders: our own effects, and the caller's broker.
+  const attachFrame = useCallback(
+    (el: HTMLIFrameElement | null) => {
+      frameRef.current = el;
+      if (iframeRef) iframeRef.current = el;
+    },
+    [iframeRef],
+  );
 
   // Read live rather than taking a prop. Every call site used to derive the
   // colour mode with the identical two lines and thread it down (in
@@ -117,17 +149,22 @@ export default function SandboxedHtml({
   // One pack, in the bundle, resolved synchronously — so this no longer waits
   // on an Iconify collection or re-runs when one arrives (the theming engine
   // was retired 2026-08-31).
-  const icons = useMemo(() => buildIconMap(iconNames, 18, 40), [iconNames]);
+  // A screen gets a larger map: the kit draws 41 icons by itself (`KIT_ICON_NAMES`), and the names of the
+  // screen come first. At 40, a screen with its own icons lost the Download icon of the kit FileView
+  // (STU-FILE slice 8, task 5776). Each other frame keeps 40.
+  const icons = useMemo(() => buildIconMap(iconNames, 18, kind === "screen" ? SCREEN_ICON_CAP : 40), [iconNames, kind]);
 
   // `mode` and `icons` are deliberately absent: both change when somebody
   // switches colour mode, and rebuilding srcDoc remounts the document — a
   // published app would lose whatever the person had typed into it. First
   // paint reads them here; every change after that arrives as a patch in the
   // effect below.
+  // MAPS-1a D2: the map fact picks the CSP of a screen. `CustomScreen` puts the fact in its job, so a flip gives
+  // new html and a new document.
   const srcDoc = useMemo(
-    () => buildSrcDoc(html, THEME, mode, icons, look),
+    () => buildSrcDoc(html, THEME, mode, icons, look, kind, maps),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [html],
+    [html, maps],
   );
 
   useEffect(() => {
@@ -174,16 +211,23 @@ export default function SandboxedHtml({
   }, [onAction, height]);
 
   // Chrome-less: fill the container (side-panel report pane), no header/frame.
-  if (chromeless) {
+  // A custom screen is chrome-less too, and takes the height of its content.
+  if (chromeless || kind === "screen") {
     return (
       <iframe
-        ref={frameRef}
+        ref={attachFrame}
         sandbox="allow-scripts"
         allow=""
         referrerPolicy="no-referrer"
-        title="Generated document"
+        title={kind === "screen" ? "Custom screen" : "Generated document"}
         srcDoc={srcDoc}
-        style={{ width: "100%", height: height ?? "100%", border: "0", display: "block" }}
+        onLoad={(e) => onFrameLoad?.(e.currentTarget)}
+        style={{
+          width: "100%",
+          height: height ?? (kind === "screen" ? autoHeight : "100%"),
+          border: "0",
+          display: "block",
+        }}
       />
     );
   }
@@ -197,7 +241,7 @@ export default function SandboxedHtml({
         <span className="ml-auto text-[9px] text-muted-foreground/60">sandboxed</span>
       </div>
       <iframe
-        ref={frameRef}
+        ref={attachFrame}
         // allow-scripts ONLY — no allow-same-origin (opaque origin, no ambient authority).
         sandbox="allow-scripts"
         // Belt-and-suspenders: also block by feature policy.
@@ -205,6 +249,7 @@ export default function SandboxedHtml({
         referrerPolicy="no-referrer"
         title="Generated UI"
         srcDoc={srcDoc}
+        onLoad={(e) => onFrameLoad?.(e.currentTarget)}
         style={{ width: "100%", height: height ?? autoHeight, border: "0", display: "block" }}
       />
     </div>

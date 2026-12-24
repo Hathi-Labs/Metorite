@@ -7,8 +7,11 @@ the order fails here first:
 * **The table.** Each base, and the rule that the five needs kinds start
   above every other kind, in the needs feed's own order.
 * **Each term.** Urgency, the old-path weight from the ONE server matrix
-  (``acb_common.priority``), affinity at 0 until MD-9, and fatigue (MD-2a):
-  -8 for each visit of the day, to -24.
+  (``acb_common.priority``), the affinity formula of LOOP-4a
+  (``proactive_loop.md`` §7.2 P1), and fatigue (MD-2a): -8 for each visit of
+  the day, to -24.
+* **One reader of the card counts** (``proactive_loop.md`` §7.1 rule 5,
+  §11.1): one module groups ``my_day_card_state`` by kind.
 * **The group table** of §4.3, row by row.
 * **Rule 1** (the group comes first) and **rule 3** (15 cards for each app,
   and an approval yields).
@@ -22,7 +25,10 @@ the client's, in MD-1b. Neither is tested here, on purpose.
 
 from __future__ import annotations
 
+import ast
+import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -41,16 +47,45 @@ class TestTheTable:
         assert feed_rank.BASE == {
             # WS-66 RM-2b: the five needs bases rose by 3, to make room for the
             # three reminder kinds above `agent_asks`.
+            # AO-2: the AI vendor alert, above `overdue` as in KIND_ORDER.
+            "provider_alert": 66,
+            # WS-STU I8b-1b: the connection ask, between `approval` and
+            # `due_today` as in KIND_ORDER.
+            "connection_ask": 57,
+            # STU-E9c-1: a timer that ends soon, between `overdue` and
+            # `approval` as in KIND_ORDER.
+            "timer_soon": 61,
+            # WS-STU I10a-2b: a broken connection, between `connection_ask`
+            # and `due_today` as in KIND_ORDER.
+            "connection_broken": 56,
+            # LCJ-5: a connection that needs an admin, right after
+            # `connection_broken` as in KIND_ORDER. It ties at 56.
+            "connection_attention": 56,
+            # CSY-12: a server that stopped answering, after
+            # `connection_attention` as in KIND_ORDER. It ties at 56.
+            "server_down": 56,
             "overdue": 63, "approval": 59, "due_today": 55, "notification": 51,
-            "needs_reply": 47, "agent_asks": 43, "decision": 43, "promise_due": 42,
+            # CRM-FORMS S8: a form record, between `notification` and
+            # `needs_reply` as in KIND_ORDER.
+            "form_record": 49,
+            "needs_reply": 47, "agent_asks": 43, "decision": 43,
+            "agent_questions": 43, "promise_due": 42,
+            # IDLE-6d: the idle work of the machines, below `agent_questions`.
+            "idle_work": 42,
             "crm_followup_due": 41, "block_overlap": 40, "absent_on_due": 39,
             "unblocked": 38, "waiting_quiet": 37, "block_soon": 36, "no_answer": 35,
             "deal_close_passed": 34, "deal_quiet": 33, "day_overbooked": 32,
             "stale_next": 30, "no_plan_yet": 28, "colleague_out": 26,
+            # PW-1: the offer "Draft follow-ups for me", a suggestion.
+            "followup_offer": 25,
             # WS-53 CRM-Q28 item 14.
             "digest_ready": 24,
+            # ORG-USAGE-4a: the weekly usage totals for an admin, below the digest.
+            "usage_week": 23,
             # WS-53 CRM-Q32-4: the open questions, below the digest.
             "crm_open_questions": 22,
+            # CRM-M7 item 3: the one row "N deals wait too long".
+            "deals_waiting": 34,
             # WS-61 KB-9a: a Knowledge gap, below every other kind.
             "kb_gap": 20,
             # WS-61 KB-9b: the review above the gap, the new page below it.
@@ -156,10 +191,172 @@ class TestWeight:
         assert feed_rank.weight({"priority": "critical"}) == 24
 
 
-class TestTheOtherTerms:
-    def test_affinity_is_zero_until_md9(self):
-        assert feed_rank.affinity({"priority": "critical"}) == 0
+class TestTheApprovalWeight:
+    """APR-3 (``email_app_master_plan.md`` §26.4 item 4, §26.7 APR-3 item 3):
+    6 more for a Needs Reply thread with the approval mark, beside the
+    promise term and outside ``feed_decide.old_level``."""
 
+    def test_it_is_6_and_sits_between_a_notification_and_a_task_due_today(self):
+        assert feed_rank.APPROVAL_WEIGHT == 6
+        marked = feed_rank.BASE["needs_reply"] + feed_rank.APPROVAL_WEIGHT
+        assert marked == 53
+        assert feed_rank.BASE["notification"] < marked < feed_rank.BASE["due_today"]
+
+    def test_only_a_marked_needs_reply_card_gets_it(self):
+        assert feed_rank.weight({"approval_ask": True}, ["needs_reply"]) == 6
+        assert feed_rank.weight({"approval_ask": False}, ["needs_reply"]) == 0
+        assert feed_rank.weight({}, ["needs_reply"]) == 0
+        # A truthy value that is not True is no mark.
+        assert feed_rank.weight({"approval_ask": "true"}, ["needs_reply"]) == 0
+        # The mark of a card that holds no needs_reply signal is no mark.
+        assert feed_rank.weight({"approval_ask": True}, ["promise_due"]) == 10
+        # Beside the promise term: both add.
+        assert feed_rank.weight({"approval_ask": True}, ["needs_reply", "promise_due"]) == 16
+        assert feed_rank.weight({"approval_ask": True}, iter(["needs_reply"])) == 6
+
+    def test_the_old_level_holds_no_mark(self):
+        from gateway.routes.shell import feed_decide
+
+        assert feed_rank.weight({"approval_ask": True}) == 0
+        assert feed_decide.old_level({"facts": {"approval_ask": True}}) == 0
+
+    def test_of_two_new_cards_of_the_same_age_the_marked_one_comes_first(self):
+        at = NOW - timedelta(hours=3)
+
+        def thread(sid: str, mark: bool | None) -> Signal:
+            facts = {"who": "Dana", "waiting_since": at.isoformat(), "account": "a",
+                     "message_id": "m"}
+            if mark is not None:
+                facts["approval_ask"] = mark
+            return Signal(signal_id=f"email:a:{sid}", app="email", kind="needs_reply",
+                          entity={"type": "thread", "id": sid, "label": sid}, title=sid,
+                          facts=facts, href="/email", at=at.isoformat(),
+                          acts=(link("open-thread", "Open thread", "/email"),))
+
+        # The id would put `aa` first. Only the mark moves `zz` ahead of it.
+        cards = feed.build_cards([thread("aa", False), thread("zz", True)],
+                                 NOW, ZoneInfo("UTC"), TODAY)
+        got = [(c["signal_id"], c["group"], c["score"]) for c in feed_rank.order(cards, 10)]
+        assert got == [("email:a:zz", "needs_you", 47 + 6), ("email:a:aa", "needs_you", 47)]
+        # Non-vacuity: with no mark the id decides, and `aa` is first.
+        plain = feed.build_cards([thread("aa", None), thread("zz", None)],
+                                 NOW, ZoneInfo("UTC"), TODAY)
+        assert [c["signal_id"] for c in feed_rank.order(plain, 10)] == [
+            "email:a:aa", "email:a:zz"]
+
+
+class TestTheAffinityFormula:
+    """LOOP-4a, ``proactive_loop.md`` §7.2 P1: ``trunc((acted - not_useful)
+    / shown * 20)``, held between -20 and +20, and 0 below 5 shown.
+
+    Mutations, each killed here: a floor in place of the truncation (7, 0, 1
+    gives -3), a round (7, 1, 0 gives 3), no clamp (5, 9, 0 gives 36), the
+    floor of 5 moved to 3 (3, 0, 3 gives -20), a count that reads a string or
+    a float, and the term of before, always 0."""
+
+    @pytest.mark.parametrize(("shown", "acted", "not_useful", "term"), [
+        (5, 0, 3, -12),    # the pin: five shown, three "Not useful"
+        (3, 0, 3, 0),      # the pin: fewer than 5 shown gives 0
+        (4, 4, 0, 0),
+        (0, 0, 0, 0),
+        (5, 5, 0, 20),
+        (5, 0, 5, -20),
+        (7, 0, 1, -2),     # -2.857 truncates toward 0
+        (7, 1, 0, 2),      # 2.857 truncates toward 0
+        (10, 3, 1, 4),
+        (10, 1, 1, 0),
+        (5, 9, 0, 20),     # held at +20
+        (5, 0, 9, -20),    # held at -20
+    ])
+    def test_the_table(self, shown, acted, not_useful, term):
+        counts = {"shown": shown, "acted": acted, "not_useful": not_useful}
+        assert feed_rank.affinity(counts) == term
+
+    @pytest.mark.parametrize("counts", [None, {}, {"shown": "9", "not_useful": 9},
+                                        {"shown": 9.0, "not_useful": 9},
+                                        {"shown": 9, "not_useful": "9"},
+                                        {"shown": 9, "not_useful": True}])
+    def test_no_counts_or_bad_counts_give_0(self, counts):
+        assert feed_rank.affinity(counts) == 0
+
+    def test_the_score_holds_no_affinity_term(self):
+        # The state join adds the member's term (`state.join`). The score of
+        # a card with no state stays base + urgency + weight.
+        assert feed_rank.score("stale_next", {}, None, NOW) == feed_rank.BASE["stale_next"]
+
+
+#: The repository root, and the code roots that the scan reads.
+REPO = Path(__file__).resolve().parents[2]
+SCAN_ROOTS = ("apps", "packages")
+#: The one module that may group ``my_day_card_state`` by kind.
+COUNT_READER = "apps/services/gateway/gateway/routes/shell/feed_decide.py"
+_GROUP_BY_KIND = re.compile(r"\bgroup\s+by\s+(?:[\w.]+\s*,\s*)*(?:\w+\.)?kind\b",
+                            re.IGNORECASE)
+
+
+def _strings(source: str) -> list[str]:
+    """Each string literal of a module, with each f-string joined over its
+    constant parts. Adjacent literals are one node already."""
+    out: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            out.append(node.value)
+        elif isinstance(node, ast.JoinedStr):
+            out.append("".join(v.value for v in node.values
+                               if isinstance(v, ast.Constant) and isinstance(v.value, str)))
+    return out
+
+
+def count_readers(root: Path) -> list[str]:
+    """The modules under *root* with a SQL text that names
+    ``my_day_card_state`` and groups by ``kind``."""
+    hits: set[str] = set()
+    for top in SCAN_ROOTS:
+        for path in (root / top).rglob("*.py"):
+            if any(part in ("node_modules", ".venv", "tests") for part in path.parts):
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if "my_day_card_state" not in text:
+                continue
+            if any("my_day_card_state" in s and _GROUP_BY_KIND.search(s)
+                   for s in _strings(text)):
+                hits.add(path.relative_to(root).as_posix())
+    return sorted(hits)
+
+
+class TestOneReaderOfTheCounts:
+    """LOOP-4a, ``proactive_loop.md`` §7.1 rule 5 and §11.1: one read counts
+    the cards of a kind, ``feed_decide._habits``. The learned affinity and the
+    shadow state both read it.
+
+    Mutation: add a second SQL text that groups ``my_day_card_state`` by kind
+    to any module under ``apps/`` or ``packages/``. ``test_one_module`` then
+    names it and fails. ``test_the_scan_can_fail`` plants one to prove it."""
+
+    def test_one_module_groups_the_card_state_by_kind(self):
+        assert count_readers(REPO) == [COUNT_READER]
+
+    def test_the_one_reader_is_the_habits_read(self):
+        from gateway.routes.shell import feed_decide
+
+        assert "my_day_card_state" in feed_decide._HABITS_SQL
+        assert _GROUP_BY_KIND.search(feed_decide._HABITS_SQL)
+
+    def test_the_scan_can_fail(self, tmp_path):
+        planted = tmp_path / "apps" / "svc" / "second.py"
+        planted.parent.mkdir(parents=True)
+        planted.write_text(
+            '_SQL = (\n    "SELECT s.kind, count(*) FROM my_day_card_state s "\n'
+            '    f"WHERE organization_id = {ORG} GROUP BY state, s.kind"\n)\n',
+            encoding="utf-8")
+        quiet = tmp_path / "packages" / "lib" / "other.py"
+        quiet.parent.mkdir(parents=True)
+        quiet.write_text('_SQL = "SELECT count(*) FROM my_day_card_state GROUP BY mode"\n',
+                         encoding="utf-8")
+        assert count_readers(tmp_path) == ["apps/svc/second.py"]
+
+
+class TestTheOtherTerms:
     @pytest.mark.parametrize(("visits", "points"),
                              [(0, 0), (1, 8), (2, 16), (3, 24), (4, 24), (9, 24), (-1, 0)])
     def test_fatigue_is_8_for_each_visit_to_24(self, visits, points):
@@ -210,6 +407,7 @@ class TestTheGroupTable:
         ("colleague_out", {}, "fyi"),
         ("agent_asks", {}, "needs_you"),
         ("decision", {}, "needs_you"),
+        ("agent_questions", {}, "needs_you"),
         ("digest_ready", {}, "fyi"),
         # WS-53 CRM-Q32-4: needs you while a question about money is open.
         ("crm_open_questions", {"money": True}, "needs_you"),

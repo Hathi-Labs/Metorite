@@ -145,7 +145,7 @@ def _la(day: int, hour: int, minute: int = 0) -> datetime:
 def _the_migration() -> Path:
     found = [f for f in _MIGRATIONS.glob("[0-9]*_*.sql")
              if "reach_outbox_kind_known" in (body := f.read_text(encoding="utf-8"))
-             and "'due_summary'" in body]
+             and "'due_summary'" in body and "'groups_summary'" not in body]
     assert len(found) == 1, found
     return found[0]
 
@@ -240,7 +240,7 @@ def world(promoted, monkeypatch):  # noqa: F811
         dev=f"dev-{tag}@rx5.test",
         #: Org A, Kolkata, 08:00.
         carl=f"carl-{tag}@rx5.test",
-        browsers={}, refused=set(), failing=set(), homes={},
+        browsers={}, refused=set(), failing=set(), homes={}, features=set(),
     )
     members = ((ns.asha, p.org_b, "Asia/Kolkata", 8), (ns.wendy, p.org_b, "America/Los_Angeles", 9),
                (ns.nima, p.org_b, "Asia/Kolkata", 8), (ns.dev, p.org_b, "Asia/Kolkata", 8),
@@ -284,7 +284,8 @@ def world(promoted, monkeypatch):  # noqa: F811
     async def bump(org: Any, email: Any) -> None:
         return None
 
-    async def may_read(org: str, member: str) -> bool | None:
+    async def may_read(org: str, member: str, feature: str) -> bool | None:
+        ns.features.add(feature)
         if member in ns.failing:
             return None
         return member not in ns.refused

@@ -47,6 +47,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from acb_common import get_logger
+from acb_common.brand import branded
 
 from gateway import outbound_guard
 from gateway.push import endpoints, flags, store
@@ -66,7 +67,7 @@ VAPID_LIFETIME_S = 12 * 3600
 Urgency = Literal["very-low", "low", "normal", "high"]
 
 #: The fixed title of the test push (S7 item 5). The payload carries no body.
-TEST_TITLE = "Metorite test notification"
+TEST_TITLE = branded("Metorite test notification")
 
 
 @dataclass(frozen=True)

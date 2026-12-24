@@ -15,12 +15,14 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 from acb_auth import UserContext, get_current_user
+from acb_common import member_actions
 from fastapi import BackgroundTasks, Depends, HTTPException, Query
 from gateway import decide_features, outbound_guard
 from gateway.outbound_guard import (  # noqa: F401 — the old names (EM-T13b-2)
     _host_is_public,
     _is_safe_external_url,
 )
+from gateway.routes.email import act_features
 from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.automation.identity import proven_own_send, sender_scope
 from gateway.routes.email.core import (
@@ -32,12 +34,15 @@ from gateway.routes.email.core import (
     _assert_account_owner,
     _llm_json,
     _log,
+    _STORED_MESSAGE_ID_EXPR,
     _owned_accounts_sql,
     _savepoint,
     _tenant_session,
+    _trash_message_ids,
     provider_session,
     router,
 )
+from email_ingestion.import_window import history_sql
 from gateway.routes.email.mailbox_access import mailbox_ids_sql, private_predicate
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -459,21 +464,52 @@ async def bulk_action(
         # Doing it in a single statement (rather than SELECT-then-UPDATE-by-id)
         # keeps the write atomic and avoids shipping a 50k-element id array back
         # into the next query.
+        #
+        # Task 4100 (review P2): the CTE reads the stored Message-ID of each row
+        # BEFORE the UPDATE writes ``trash``. The folder gate of
+        # ``_STORED_MESSAGE_ID_EXPR`` must still see a Drafts or Sent row. The
+        # CTE and the UPDATE read one snapshot, so ``trash_mid`` is the old row.
+        # ``UPDATE ... FROM pre`` is one join, so a sweep of 50,000 rows stays
+        # linear (re-review P1).
         rows = (await db.execute(text(
-            f"""UPDATE email_messages SET {_BULK_DB_UPDATE[req.action]},
+            f"""WITH pre AS (
+                    SELECT em.id, {_STORED_MESSAGE_ID_EXPR} AS trash_mid
+                      FROM email_messages em WHERE {where_sql})
+                UPDATE email_messages SET {_BULK_DB_UPDATE[req.action]},
                        updated_at = now()
-                 WHERE id IN (SELECT em.id FROM email_messages em WHERE {where_sql})
-             RETURNING id, provider_message_id, account_id"""
+                  FROM pre
+                 WHERE email_messages.id = pre.id
+             RETURNING email_messages.id, email_messages.provider_message_id,
+                       email_messages.account_id, email_messages.from_address,
+                       pre.trash_mid"""
         ), params)).fetchall()
         if not rows:
             return {"affected": 0}
 
+        # WS-PZ MM-1c: an archive of mail that the member NAMED is an act on each
+        # mail. A sweep by sender, folder or age is not one choice per mail, so
+        # it records nothing, and a long list records its first 20 only.
+        if req.action == "archive" and req.message_ids:
+            for r in rows[:20]:
+                await member_actions.record_act(
+                    db, org=member_actions.org_of(user), member=user.email or "",
+                    app="email", act="archive", via="app", item_kind="email",
+                    item_id=str(r.id), mailbox_id=str(r.account_id),
+                    features=act_features.of_address(r.from_address))
+
         # Group provider message ids per account for background reconciliation.
         per_account: dict[str, list[str]] = {}
+        mids: dict[str, dict[str, str | None]] = {}
         for r in rows:
             per_account.setdefault(str(r.account_id), []).append(r.provider_message_id)
+            mids.setdefault(str(r.account_id), {})[r.provider_message_id] = (
+                getattr(r, "trash_mid", None) or None)
         for aid, pmids in per_account.items():
-            background.add_task(_bulk_reconcile_provider, aid, pmids, req.action)
+            if req.action == "trash":  # task 4100: the ids read before the UPDATE
+                background.add_task(_bulk_reconcile_provider, aid, pmids,
+                                    req.action, stored_message_ids=mids[aid])
+            else:
+                background.add_task(_bulk_reconcile_provider, aid, pmids, req.action)
 
         return {"affected": len(rows)}
 
@@ -487,7 +523,8 @@ _RECONCILE_BACKOFF_S = (2, 8)
 
 
 async def _bulk_reconcile_provider(
-    account_id: str, provider_msg_ids: list[str], action: str
+    account_id: str, provider_msg_ids: list[str], action: str,
+    *, stored_message_ids: dict[str, str | None] | None = None,
 ) -> None:
     """Push a bulk action to the provider (runs in background), retrying what
     fails and never leaving the local mirror claiming work that didn't happen.
@@ -527,9 +564,19 @@ async def _bulk_reconcile_provider(
                            count=len(provider_msg_ids))
                 return
             pending = list(provider_msg_ids)
+            # Task 4095: the IMAP trash checks the stored Message-ID of each
+            # row. Other providers and actions pass nothing new.
+            # Task 4100: the bulk route passes the ids that it read before its
+            # UPDATE wrote ``trash``. A provider whose trash does not check
+            # them gets nothing new, as before.
+            stored = (await _trash_message_ids(db, sess.provider, account_id,
+                                               pending) if action == "trash" else None)
+            if stored is not None and stored_message_ids is not None:
+                stored = {p: stored_message_ids.get(p) for p in pending}
+            check = {} if stored is None else {"message_ids": stored}
             for attempt in range(_RECONCILE_ATTEMPTS):
                 failed: list[str] = []
-                rekeys = await sess.provider.bulk_apply(pending, action, failed)
+                rekeys = await sess.provider.bulk_apply(pending, action, failed, **check)
                 # Outlook's /move mints a NEW message id and invalidates the
                 # old one. Dropping these (as this job used to) leaves every
                 # bulk-archived Outlook message pointing at a dead id, so the
@@ -582,10 +629,22 @@ async def _revert_unreconciled(
             ), {"aid": account_id, "pmids": provider_msg_ids})
 
 
+#: WS-17 HIST-2b (D-EM-74, §14.4.5b): no automatic path acts on history. The
+#: automatic sender jobs add this, so they skip each message that the one
+#: predicate ``import_window.history_sql`` marks. Fence:
+#: ``tests/unit/test_email_history_consumers_r8.py``.
+_NOT_HISTORY = f"AND NOT {history_sql('em')}"
+
+
 async def _maybe_auto_archive(account_id: str) -> None:
     """Archive freshly-synced inbox mail from senders marked AUTO_ARCHIVED (the
     bulk-archive 'Auto' action), then reconcile to the provider. This is what
     makes auto-archive apply to FUTURE mail, not just existing. Idempotent.
+
+    Only the sync hook calls it, so it is automatic. It skips history
+    (:data:`_NOT_HISTORY`, WS-17 HIST-2b). The member act that sets a sender
+    to AUTO_ARCHIVED (``_apply_newsletter_status``) still archives each mail
+    of that sender, history too.
 
     EM-T1b-2 (``email_app_master_plan.md`` §10.4.2): the select and the folder
     UPDATE run in ONE ``_tenant_session()`` with the ambient tenant, which the
@@ -595,13 +654,14 @@ async def _maybe_auto_archive(account_id: str) -> None:
     try:
         async with _tenant_session() as db:
             rows = (await db.execute(text(
-                """SELECT em.id, em.provider_message_id
+                f"""SELECT em.id, em.provider_message_id
                    FROM email_messages em
                    JOIN email_newsletters nl
                      ON nl.account_id = em.account_id
                     AND LOWER(nl.email) = LOWER(em.from_address->>'email')
                    WHERE em.account_id = :aid AND nl.status = 'AUTO_ARCHIVED'
-                     AND LOWER(em.folder) = 'inbox'"""
+                     AND LOWER(em.folder) = 'inbox'
+                     {_NOT_HISTORY}"""
             ), {"aid": account_id})).fetchall()
             if not rows:
                 return
@@ -1127,8 +1187,16 @@ async def _upsert_sender_category(
         "src": source})
 
 
-async def _categorize_senders_job(account_id: str, limit: int) -> None:
+async def _categorize_senders_job(
+    account_id: str, limit: int, *, automatic: bool = False,
+) -> None:
     """Background: assign a category to the account's busiest senders.
+
+    ``automatic`` is True only for the sync hook
+    (``scheduler_hooks.process_new_mail``). Then the count of senders and the
+    count of labels leave history out (:data:`_NOT_HISTORY`, WS-17 HIST-2b,
+    D-EM-74). The run that the member starts (``POST /senders/categorize``)
+    passes False and still counts history.
 
     This is a PROJECTION, not a classifier. A sender's category is rolled up
     from the rule engine's per-message labels (``email_messages.categories``) —
@@ -1148,12 +1216,13 @@ async def _categorize_senders_job(account_id: str, limit: int) -> None:
     BackgroundTask. The two blocks keep the split that two commits made: the
     projection lands even when the later ``inferred`` delete fails.
     """
+    not_history = _NOT_HISTORY if automatic else ""
     try:
         async with _tenant_session() as db:
             # Busiest senders, with their CURRENT category/source so a 'user'
             # override is never overwritten.
             rows = (await db.execute(text(
-                """SELECT LOWER(em.from_address->>'email') AS email,
+                f"""SELECT LOWER(em.from_address->>'email') AS email,
                           MAX(em.from_address->>'name') AS name,
                           COUNT(*) AS volume,
                           MAX(se.category_source) AS cur_source
@@ -1163,6 +1232,7 @@ async def _categorize_senders_job(account_id: str, limit: int) -> None:
                     AND se.email = LOWER(em.from_address->>'email')
                    WHERE em.account_id = :aid
                      AND COALESCE(em.from_address->>'email','') <> ''
+                     {not_history}
                    GROUP BY LOWER(em.from_address->>'email')
                    ORDER BY COUNT(*) DESC LIMIT :limit"""
             ), {"aid": account_id, "limit": limit})).fetchall()
@@ -1199,7 +1269,8 @@ async def _categorize_senders_job(account_id: str, limit: int) -> None:
             tally_rows = (await db.execute(text(
                 _LABEL_TALLY_SQL.format(
                     scope="em.account_id = :aid",
-                    extra=" AND LOWER(em.from_address->>'email') = ANY(:emails)",
+                    extra=(" AND LOWER(em.from_address->>'email') = ANY(:emails)"
+                           f" {not_history}"),
                 )
             ), {"aid": account_id, "emails": emails,
                 "labels": _KNOWN_LABELS_LOWER})).fetchall()

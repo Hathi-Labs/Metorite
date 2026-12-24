@@ -11,6 +11,10 @@
  * internal token, so the gateway saw a service principal and had nobody to
  * check the scope against.
  *
+ * POST needs `threadId`, the chat's thread (task 4732). The gateway skips the
+ * save when that thread holds a forwarded WhatsApp message, because a forward
+ * is never the member's own words.
+ *
  * `userId` is therefore no longer an input. A caller that sends one is ignored
  * rather than refused: the parameter is gone, not renamed, and failing loudly
  * on it would only tell a prober that it once worked.
@@ -52,11 +56,18 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const me = await actor();
   if (!me) return UNAUTHORIZED;
   try {
-    const { messages } = (await req.json()) as { messages: Mem0Message[] };
+    const { messages, threadId } = (await req.json()) as { messages: Mem0Message[]; threadId?: unknown };
     if (!Array.isArray(messages)) {
       return NextResponse.json({ error: "messages are required" }, { status: 400 });
     }
-    await saveConversation(me, messages, me);
+    // Task 4732 (WB-45): the gateway skips a thread that holds a forwarded
+    // WhatsApp message, so it must know the thread. A save with no thread is
+    // refused (fail closed): the chat sends one each time
+    // (`lib/chatMemorySave.ts`), and a body without it cannot be checked.
+    if (typeof threadId !== "string" || !threadId.trim()) {
+      return NextResponse.json({ error: "threadId is required" }, { status: 400 });
+    }
+    await saveConversation(me, messages, me, threadId.trim());
     return NextResponse.json({ ok: true });
   } catch {
     return NextResponse.json({ error: "Failed to save memories" }, { status: 500 });

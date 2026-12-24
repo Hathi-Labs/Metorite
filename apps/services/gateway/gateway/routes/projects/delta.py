@@ -88,16 +88,16 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from gateway.routes.projects.authority import attach_can_delete
 from gateway.routes.projects.core import (
-    TaskModel,
     _tenant_session,
     load_visible_project,
     resolve_visibility,
     router,
-    row_to_dict,
+    task_rows,
     task_visibility_clause,
     triage_exclusion_clause,
 )
 from gateway.routes.projects.filters import (
+    attach_agent_ready,
     attach_agent_state,
     attach_assignees,
     attach_parent_context,
@@ -385,7 +385,7 @@ async def delta_tasks(
                 ),
                 scoped,
             )).fetchall()
-            page_rows = [row_to_dict(r, TaskModel) for r in rows]
+            page_rows = await task_rows(db, vis, rows)
             # The same attachers the list endpoint uses, so a synced card can
             # draw an owner and a progress count without an N+1 per row.
             await attach_assignees(db, page_rows)
@@ -396,6 +396,9 @@ async def delta_tasks(
             await attach_parent_context(db, vis, page_rows)
             # WS-55 EA-12c — a synced row carries the agent pill too.
             await attach_agent_state(db, page_rows)
+            # FORGE-W8 — and Ready, because the client merges the row over
+            # its own copy. Off (`AGENT_READY_ORGS`), no key and no query.
+            await attach_agent_ready(db, page_rows, user)
             # WS-64 OP-8 — and the flag that hides Delete, as the list does.
             await attach_can_delete(db, user, page_rows, kind="task")
             kept = {str(r["id"]) for r in page_rows}

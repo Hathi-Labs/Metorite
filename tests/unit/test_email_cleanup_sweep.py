@@ -253,7 +253,8 @@ async def test_sweep_pages_until_the_mailbox_runs_dry() -> None:
     seen: list[str] = []
     pages: list[tuple[int, int]] = []
 
-    async def fake_page(db, aid, limit, offset=0, internal=frozenset()):
+    async def fake_page(db, aid, limit, offset=0, internal=frozenset(), *,
+                        skip_history=False):
         pages.append((limit, offset))
         remaining = [m for m in msgs if m.id not in labelled]
         return remaining[offset:offset + limit]
@@ -312,7 +313,8 @@ async def test_live_sweep_aborts_when_provider_auth_fails() -> None:
 
     applied: list[str] = []
 
-    async def fake_page(db, aid, limit, offset=0, internal=frozenset()):
+    async def fake_page(db, aid, limit, offset=0, internal=frozenset(), *,
+                        skip_history=False):
         return [_msg("news@site.com", mid="m1")]
 
     async def fake_apply(db, provider, mid, pmid, label):
@@ -355,7 +357,8 @@ async def test_a_failed_apply_is_counted_not_swallowed() -> None:
     disagree and a throttled run still reports success."""
     from unittest.mock import AsyncMock, MagicMock, patch
 
-    async def fake_page(db, aid, limit, offset=0, internal=frozenset()):
+    async def fake_page(db, aid, limit, offset=0, internal=frozenset(), *,
+                        skip_history=False):
         if offset == 0:
             return [_msg("news@site.com", mid="m1"),
                     _msg("news@site.com", mid="m2")]
@@ -403,7 +406,8 @@ async def test_sweep_honours_an_explicit_limit_and_says_it_stopped_short() -> No
 
     msgs = [_msg("stranger@nowhere.io", mid=f"m{i}") for i in range(20)]
 
-    async def fake_page(db, aid, limit, offset=0, internal=frozenset()):
+    async def fake_page(db, aid, limit, offset=0, internal=frozenset(), *,
+                        skip_history=False):
         return msgs[offset:offset + limit]
 
     class _DB:
@@ -435,7 +439,8 @@ async def test_dry_run_pages_by_the_full_window() -> None:
     msgs = [_msg("news@site.com", mid=f"m{i}") for i in range(4)]
     pages: list[int] = []
 
-    async def fake_page(db, aid, limit, offset=0, internal=frozenset()):
+    async def fake_page(db, aid, limit, offset=0, internal=frozenset(), *,
+                        skip_history=False):
         pages.append(offset)
         return msgs[offset:offset + limit]
 

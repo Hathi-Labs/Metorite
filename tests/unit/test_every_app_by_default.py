@@ -17,13 +17,15 @@ asked of Postgres.
 
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
 from acb_auth.permissions import permission_matches
 
-_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+from tests.unit._projects_clone import clone_url, module_clone
+
+_URL = clone_url("every_app")
+_every_app_clone = module_clone("every_app")
 
 live = pytest.mark.skipif(
     not _URL,
@@ -84,10 +86,7 @@ def test_the_wildcard_does_not_match_the_bare_prefix() -> None:
 def eng():
     from sqlalchemy import create_engine
 
-    from tests.unit._tenant_ladder import apply_ladder
     engine = create_engine(_URL, future=True)
-    with engine.begin() as conn:
-        apply_ladder(conn)
     yield engine
     engine.dispose()
 

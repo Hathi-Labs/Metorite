@@ -32,7 +32,7 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from acb_auth.roles import UserContext, UserRole
@@ -195,7 +195,9 @@ async def test_edit_draft_says_when_the_formatting_is_lost(gw: _Gw, monkeypatch)
 async def test_edit_draft_says_no_and_writes_nothing(gw: _Gw) -> None:
     gw.answer = False
     out = await agents.edit_draft(BOX, "d1", body="Hi")
-    assert out == "Cancelled. The draft did not change." and gw.writes == []
+    # HRD-7: the words of a declined card, from the one table.
+    assert out.startswith("Declined:") and out.count("The draft did not change.") == 1
+    assert gw.writes == []
 
 
 async def test_edit_draft_refuses_a_message_that_is_not_a_draft(gw: _Gw) -> None:
@@ -504,7 +506,7 @@ async def test_the_route_keeps_the_body_when_asked(monkeypatch, gmail, sent_body
 
     monkeypatch.setattr(dr, "_tenant_session", session)
     monkeypatch.setattr(dr, "_assert_account_owner", nothing)
-    monkeypatch.setattr(dr, "_account_signature", nothing)
+    monkeypatch.setattr(dr, "_account_forms", AsyncMock(return_value=dr._NO_FORMS))
     monkeypatch.setattr(dr, "provider_session", provider_session)
     monkeypatch.setattr(dr, "_upsert_local_draft", upsert)
     monkeypatch.setattr(dr, "_html_to_keep", html)

@@ -77,7 +77,8 @@ pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 from fastapi import Request
 from sqlalchemy import text
 
-from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit import _r8_lists as r8_lists
+from tests.unit._tenant_ladder import tenant_engine_scope, triggers_off
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     promoted,
@@ -119,10 +120,7 @@ def test_a_project_named_with_the_mark_is_not_a_hidden_run() -> None:
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     """An R8 suite that CI does not list still skips in silence when the
     database gate is disarmed. Match the argument line, not a mention."""
-    workflow = (_ROOT / ".github" / "workflows" / "pr-check.yml").read_text(encoding="utf-8")
-    assert re.search(
-        r"^\s+tests/unit/test_projects_status_set_read_r8\.py \\?$", workflow, re.M,
-    )
+    assert "tests/unit/test_projects_status_set_read_r8.py" in r8_lists.must_run()
 
 
 def test_the_count_stops_at_an_owner_in_the_recursive_arm() -> None:
@@ -265,8 +263,7 @@ def world(promoted):  # noqa: F811 — a fixture
     # the parent, so a normal insert cannot make one. The superuser seed turns
     # the trigger off for this one transaction, so the rows keep org B. Only
     # RLS then keeps them out of org A's reads.
-    with promoted.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL session_replication_role = replica"))
+    with promoted.admin_engine.begin() as c, triggers_off(c, "pm_projects"):
         ns.b_intruder = _project(c, b, "B INTRUDER", parent=ns.space, owns=False)
         ns.b_override = _project(c, b, "B OVERRIDE", parent=ns.space, owns=True)
     with promoted.admin_engine.connect() as c:

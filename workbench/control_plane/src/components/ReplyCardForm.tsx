@@ -34,12 +34,14 @@
  * card counts the lines.
  */
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Checkbox from "@/components/ui/Checkbox";
-import { Input, Textarea } from "@/components/ui/Input";
+import { Input } from "@/components/ui/Input";
+import MailBodyField from "@/components/email/MailBodyField";
+import { sendsTextOnly } from "@/lib/mailBody";
 import {
   addBcc,
   BCC_LABEL,
@@ -225,14 +227,6 @@ export default function ReplyCardForm({ form: given, detail, onAnswer, onDiscard
   const [ticks, setTicks] = useState<ReplyTicks>(() =>
     form ? startTicks(form) : { reply: [], reply_all: [] },
   );
-  const box = useRef<HTMLTextAreaElement>(null);
-  // The box is as tall as its text, so no line hides under an inner scroll.
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight + 2}px`;
-  }, [body]);
   // Owner report, 2026-11-03: the member can send or delete the card's draft
   // in the Email app while the card waits. The card reads that state, shows
   // one line, and stops its Send and Save. The gateway refuses both too
@@ -431,15 +425,13 @@ export default function ReplyCardForm({ form: given, detail, onAnswer, onDiscard
       )}
 
       {form.note && <p className="text-[11px] text-muted-foreground">{form.note}</p>}
-      <Textarea
-        ref={box}
-        aria-label="Reply text"
-        rows={Math.max(4, lines)}
+      <MailBodyField
+        label="Reply text"
         value={body}
         maxLength={MAX_REPLY_BODY}
-        onChange={(e) => setBody(e.target.value)}
+        onChange={setBody}
         disabled={disabled}
-        className="w-full resize-none overflow-hidden text-xs"
+        held={sendsTextOnly(form, MAX_REPLY_BODY)}
       />
       <p className="text-[10px] text-muted-foreground" data-reply-lines="">
         {lines === 1 ? "1 line" : `${lines} lines`}. The whole text shows above.

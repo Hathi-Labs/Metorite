@@ -43,6 +43,10 @@ from uuid import uuid4
 
 # ── Statement shapes the routes actually emit ───────────────────────────────
 
+#: ``core.SHOWN_MOVES_SQL`` (CRX 7a).
+_SHOWN_MOVES_RE = re.compile(
+    r" AND NOT \(COALESCE\(crm_status_changes\.origin.*? = 'mirror'\)\)")
+
 _TABLE_RE = re.compile(
     r"(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|FROM)\s+([a-z_][a-z0-9_]*)", re.I
 )
@@ -196,6 +200,15 @@ _MY_GROUPS_RE = re.compile(r"FROM\s+org_group\s+g\s+JOIN\s+org_group_member", re
 _NEXT_ACTIVITY_RE = re.compile(
     r"^SELECT DISTINCT ON \(a\.(\w+)\).*\bFROM crm_activities a\b", re.I,
 )
+#: ``core.PIPELINE_CREATE_LOCK_SQL`` (CRM-M4a repair 2). One request runs at a
+#: time here, so the lock takes nothing.
+_ADVISORY_LOCK_RE = re.compile(r"^SELECT pg_advisory_xact_lock\(", re.I)
+#: ``core._HOLDERS_SQL`` (CRM-M4a repairs 2 to 4): the pipelines of one kind
+#: with an open change that names a status.
+_HOLDERS_RE = re.compile(
+    r"^SELECT p\.id, p\.name FROM crm_pipelines p WHERE p\.kind = :kind AND EXISTS "
+    r"\(SELECT 1 FROM crm_change_log c\b", re.I,
+)
 
 # ── WS-26d-email: the shapes the CRM timeline's email source emits ──────────
 #
@@ -260,6 +273,26 @@ _JSONB_ANY_LOWER = re.compile(
     r"EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+jsonb_array_elements\(\s*"
     r"(?:(\w+)\.)?(\w+)\s*\)\s+(\w+)\s+WHERE\s+lower\(\s*\3->>'(\w+)'\s*\)"
     r"\s*=\s*:(\w+)\s*\)",
+    re.I,
+)
+#: ``NOT EXISTS (SELECT 1 FROM email_accounts hist_ea WHERE hist_ea.id =
+#: <alias>.account_id AND hist_ea.history_before IS NOT NULL AND
+#: <alias>.received_at < hist_ea.history_before AND <alias>.created_at >=
+#: hist_ea.history_set_at)`` — ``AND NOT`` the one history predicate,
+#: ``import_window.history_sql`` (WS-17 HIST-2b). The auto-lead candidates
+#: carry it.
+#:
+#: ⚠️ Read it and STRIP it first. Its inner ``history_before IS NOT NULL`` is
+#: what `_IS_NULL` matches, and that reader would then drop each OUTER row,
+#: because an ``email_messages`` row has no ``history_before``. The rule is
+#: written out here and not imported, so the fake does not agree with a bug
+#: in the helper.
+_NOT_HISTORY = re.compile(
+    r"NOT\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+email_accounts\s+hist_ea\s+"
+    r"WHERE\s+hist_ea\.id\s*=\s*(\w+)\.account_id\s+"
+    r"AND\s+hist_ea\.history_before\s+IS\s+NOT\s+NULL\s+"
+    r"AND\s+\1\.received_at\s*<\s*hist_ea\.history_before\s+"
+    r"AND\s+\1\.created_at\s*>=\s*hist_ea\.history_set_at\s*\)",
     re.I,
 )
 #: ``LEFT JOIN email_thread_status ts ON ts.account_id = em.account_id AND
@@ -380,28 +413,46 @@ def _parse_distinct_on(inner: str) -> tuple[list[str], list[tuple[str, str]], st
     return _split_terms(inner[head.end() : close]), projections, rest[at_from.start() :]
 
 
-def _order_terms(clause: str) -> list[tuple[str, bool]]:
-    """``ORDER BY a, COALESCE(b, c), d DESC`` → ``[(expr, descending), …]``."""
+def _order_terms(clause: str) -> list[tuple[str, bool, bool]]:
+    """``ORDER BY a, b DESC NULLS LAST`` → ``[(expr, descending, nulls_first), …]``.
+
+    With no NULLS order, Postgres puts NULL first under DESC and last under
+    ASC, so ``nulls_first`` defaults to ``descending`` (DIG-3b, task 5268).
+    """
     found = re.search(r"\bORDER\s+BY\b(.*?)(?:\bLIMIT\b|$)", clause, re.I | re.S)
     if found is None:
         return []
-    terms: list[tuple[str, bool]] = []
+    terms: list[tuple[str, bool, bool]] = []
     for term in _split_terms(found.group(1)):
-        descending = bool(re.search(r"\bDESC\b", term, re.I))
+        nulls = re.search(r"\s+NULLS\s+(FIRST|LAST)\s*$", term, re.I)
+        if nulls is not None:
+            term = term[: nulls.start()]
+        descending = bool(re.search(r"\bDESC\s*$", term, re.I))
+        nulls_first = (nulls.group(1).upper() == "FIRST") if nulls else descending
         expression = re.sub(r"\s+(ASC|DESC)\s*$", "", term, flags=re.I)
-        terms.append((expression.strip(), descending))
+        terms.append((expression.strip(), descending, nulls_first))
     return terms
 
 
-def _sorted_by(rows: list[Any], terms: list[tuple[str, bool]]) -> list[Any]:
-    """A multi-key sort, applied right-to-left so each key is stable."""
-    for expression, descending in reversed(terms):
+def _sorted_by(rows: list[Any], terms: list[tuple[str, bool, bool]]) -> list[Any]:
+    """A multi-key sort, applied right-to-left so each key is stable.
+
+    Each key sorts its values first, then a second stable sort moves the
+    NULL rows to the end that the NULLS order names.
+    """
+    for expression, descending, nulls_first in reversed(terms):
         rows = sorted(
             rows,
             key=lambda row, e=expression: (
                 _evaluate(e, row) is None, _sortable(_evaluate(e, row)),
             ),
             reverse=descending,
+        )
+        rows = sorted(
+            rows,
+            key=lambda row, e=expression, f=nulls_first: (
+                (_evaluate(e, row) is None) != f
+            ),
         )
     return rows
 
@@ -456,12 +507,15 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
     },
     "crm_lost_reasons": {"position": 0},
     "crm_deal_contacts": {"is_primary": False},
+    # Migration 386 (CRM-M4a): a pipeline that names no kind is a deal one.
+    "crm_pipelines": {"kind": "deal", "feeds_pipeline_id": None},
     # Migration 145's retry trio on the activity queue.
     "crm_activities": {
         "zoho_push_attempts": 0, "zoho_push_error": None,
         "zoho_next_attempt_at": None,
     },
-    "crm_status_changes": {},
+    # CRX 4a, the journey log: a row that names no event is a move.
+    "crm_status_changes": {"event": "move"},
     # Migration 145 (WS-26b). `zoho_dirty` defaults false on the four record
     # tables too — see `_ZOHO_TRACKED` below, which cannot live here because
     # those tables already have entries.
@@ -588,6 +642,8 @@ class FakeCrmDB:
 
     async def execute(self, sql: Any, params: dict | None = None) -> _Result:
         statement = " ".join(str(sql).split())
+        # CRX 7a: no org of this fake is a Mirror with moves, so each row shows.
+        statement = _SHOWN_MOVES_RE.sub("", statement)
         args = dict(params or {})
         self.statements.append(statement)
         self.calls.append((statement, args))
@@ -614,6 +670,11 @@ class FakeCrmDB:
         next_activity = _NEXT_ACTIVITY_RE.match(statement)
         if next_activity:
             return self._next_activity(next_activity.group(1), args)
+        if _ADVISORY_LOCK_RE.match(statement):
+            return _Result([])
+        holders = _HOLDERS_RE.match(statement)
+        if holders:
+            return self._holders(args)
         head = statement.split(None, 1)[0].upper()
         table = _table(statement)
         if head == "INSERT":
@@ -927,6 +988,35 @@ class FakeCrmDB:
             out.append(merged)
         return out
 
+    def _holders(self, args: dict) -> _Result:
+        """``core._HOLDERS_SQL``: the pipelines of ``:kind`` with an open change
+        (not undone, not an Undo) that names ``:s``: a create that lists it, a
+        stage add or a take-out. It reads the change log of this fake."""
+        wanted = str(args.get("s"))
+
+        def obj(value: Any) -> dict:
+            return json.loads(value) if isinstance(value, str) else dict(value or {})
+
+        def names(row: dict) -> bool:
+            area, action = row.get("area"), row.get("action")
+            if area == "pipeline" and action == "create":
+                return any(str(s.get("id")) == wanted for s in obj(row.get("after")).get("stages") or [])
+            if area == "pipeline_stage":
+                side = obj(row.get("after") if action == "create" else row.get("before"))
+                return str(side.get("status_id")) == wanted
+            return False
+
+        held = {
+            str(r.get("entity_id")) for r in self.rows("crm_change_log")
+            if r.get("undone_by") is None and r.get("undoes_id") is None and names(r)
+        }
+        return _Result([
+            SimpleNamespace(id=p.get("id"), name=p.get("name"))
+            for p in sorted(self.rows("crm_pipelines"),
+                            key=lambda r: (r.get("position") or 0, str(r.get("name"))))
+            if str(p.get("id")) in held and p.get("kind", "deal") == args.get("kind")
+        ])
+
     def _my_groups(self, args: dict) -> _Result:
         """``_MY_GROUPS_SQL``: the ``group:<slug>`` subjects of ``:email``.
 
@@ -957,6 +1047,19 @@ class FakeCrmDB:
         return None
 
     # predicate ----------------------------------------------------------
+    def _is_history(self, message: dict[str, Any]) -> bool:
+        """The rule of ``import_window.history_sql``, written out: the
+        mailbox has a ``history_before``, the mail arrived before it, and the
+        row landed at or after ``history_set_at``."""
+        account = self._by_id("email_accounts", message.get("account_id"))
+        if account is None or account.get("history_before") is None:
+            return False
+        received, created = message.get("received_at"), message.get("created_at")
+        set_at = account.get("history_set_at")
+        if received is None or created is None or set_at is None:
+            return False
+        return received < account["history_before"] and created >= set_at
+
     def _email_predicates(
         self, where: str, rows: list[dict], args: dict,
     ) -> tuple[str, list[dict], bool]:
@@ -969,6 +1072,10 @@ class FakeCrmDB:
         the refuse-to-match-everything guard below never fires.
         """
         seen = False
+        if _NOT_HISTORY.search(where):
+            seen = True
+            rows = [row for row in rows if not self._is_history(row)]
+            where = _NOT_HISTORY.sub("", where)
         scope = _ACCOUNT_SCOPE.search(where)
         if scope:
             seen = True

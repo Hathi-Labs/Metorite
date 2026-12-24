@@ -57,6 +57,21 @@ from tests.unit._sandbox_tools_fakes import (  # noqa: F401 — fixtures by name
     short_tmp,
 )
 
+
+@pytest.fixture(autouse=True)
+def _no_forward_in_the_thread(monkeypatch):
+    """Task 4732: each Mem0 save of a chat thread asks first whether the
+    thread holds a forwarded WhatsApp turn. These tests hold other rules, and
+    their threads hold no forward. ``test_memory_forward_guard.py`` holds the
+    forward rule itself."""
+    from gateway.routes.whatsapp_channel import bot_run
+
+    async def _none(_org, _thread):
+        return False
+
+    monkeypatch.setattr(bot_run, "forward_blocks_memory", _none)
+
+
 pytest.importorskip("agent_framework", reason="MAF not installed")
 pytest.importorskip("skill_projects", reason="skill-projects not installed")
 
@@ -110,8 +125,75 @@ EXPECTED_OPEN_WORLD = frozenset({
     "compose_reply",
     # crm-assistant: writes that queue for the live Zoho tenant (D-CRM-9)
     "create_lead", "update_deal_status", "log_activity", "convert_lead",
+    # crm-assistant, P-3 (task 3954): a suggestion of the field map and a new
+    # AI analysis. They never queue for Zoho, and say open_world as each CRM
+    # write does.
+    "crm_decide_suggestion", "crm_rerun_analysis",
+    # crm-assistant, WS-CRM CRM-M3a: a new pipeline. It never queues for Zoho,
+    # but it says open_world as each CRM write does, so a covered run holds it off.
+    "crm_create_pipeline",
+    # crm-assistant, CRM-SET SET-1a (task 6263): a whole setup of pipelines and
+    # stages. It never queues for Zoho, and says open_world as each CRM write does.
+    "crm_apply_setup",
+    "crm_update_record", "crm_update_task",
+    # crm-assistant, CRM-M2e (task 3951): the set-up writes of stages and lost
+    # reasons. They never queue for Zoho, and say open_world as each CRM write does.
+    "crm_edit_status", "crm_edit_lost_reason",
+    # crm-assistant, CRM-M2f and CRM-M2i (task 3953): a field rule and the
+    # mapping plan. They never queue for Zoho, and say open_world as each CRM
+    # write does.
+    "crm_edit_field_rule", "crm_draft_mapping_plan", "crm_approve_mapping_plan",
+    "crm_restore_mapping_plan",
+    # crm-assistant, CRM-M2h (task 3955): the answer, the dismissal and the batch
+    # of a setup question. They never queue for Zoho, and say open_world as each
+    # CRM write does.
+    "crm_answer_setup_question", "crm_dismiss_question", "crm_accept_best_guesses",
+    # crm-assistant, task 3994: the two deletes and the order of the set-up.
+    # They never queue for Zoho, and say open_world as each CRM write does.
+    "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
+    # crm-assistant, task 3952: the six writes of the Field studio and the lead
+    # conversion map. They never queue for Zoho, and say open_world as each CRM
+    # write does.
+    "crm_edit_field", "crm_retire_field", "crm_edit_field_section",
+    "crm_delete_field_section", "crm_order_fields", "crm_map_conversion_field",
+    # crm-assistant, P-3e (task 3955): the Undo of a dismissal, the clear of a
+    # pick and the change of an answer in use. They never queue for Zoho, and say
+    # open_world as each CRM write does.
+    "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer",
+    # crm-assistant, P-3f (task 3956): the writes of a business rule and of a
+    # saved view. They never queue for Zoho, and say open_world as each CRM
+    # write does.
+    "crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view",
+    # crm-assistant, P-3g (task 3957): the record delete can queue a Zoho delete.
+    # The module edit and the deal contact writes say open_world as each CRM
+    # write does.
+    "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
+    "crm_remove_deal_contact",
+    # crm-assistant, P-3h (task 3958): Sync now reads Zoho and spends its API
+    # credits. The hold says open_world as each CRM write does.
+    "crm_sync_now", "crm_set_module_sync",
+    # crm-assistant, P-3i (task 3959): the rename says open_world as each CRM
+    # write does.
+    "crm_rename_records",
+    # crm-assistant, CRM-M10 S10b (task 5352): the seven writes of the web forms
+    # say open_world as each CRM write does. A publish opens a public door.
+    "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
+    "crm_close_form", "crm_new_form_link", "crm_delete_form",
+    # crm-assistant, CRX-1b (task 2734): a new module and a record of one say
+    # open_world as each CRM write does.
+    "crm_create_module", "crm_add_module_record",
+    # crm-assistant, WF-2d (task 5897): a module from a form does too.
+    "crm_module_from_form",
+    # crm-assistant, WF-3c (task 6092): so do the changes of a live form.
+    "crm_publish_form_changes", "crm_restore_form",
+    # crm-assistant, CRX 10f-1 (task 6199): so do the two writes of a price.
+    "crm_add_price", "crm_change_price",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
+    # projects-assistant, FORGE-W4 (metorite_forge.md §11.5): the instruction of
+    # a start leaves Metorite for a machine that holds a shell. A covered run
+    # never holds it.
+    "start_agent",
 })
 
 #: Registry entries that live in another repo. CI cannot read their tools,
@@ -137,6 +219,13 @@ def _no_database(monkeypatch):
     """
     import acb_auth.access as auth_access
     import gateway.routes.agent as routes_agent
+    import orchestrator._tool_injection as _ti_vox
+
+    # WS-VOX VOX-3: analyze_image is per org. The covered run pins the surface
+    # of a lit org (the dark case is in test_attachment_analyze_image.py).
+    monkeypatch.setattr(_ti_vox, "_image_withheld", lambda: frozenset())
+    # SBX-19: compute_run is per org too. The covered run pins a lit org.
+    monkeypatch.setattr(_ti_vox, "_compute_withheld", lambda: frozenset())
 
     monkeypatch.setattr(auth_access, "_tables_missing", auth_access._tables_missing)
     monkeypatch.setattr(routes_agent, "_load_dynamic_agents", lambda: [])
@@ -185,6 +274,11 @@ def mark_store(monkeypatch) -> _MarkRedis:
     eg._MARKED_SESSIONS.clear()
     yield fake
     eg._MARKED_SESSIONS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_org_name_read(no_org_display_name, no_granted_live_apps) -> None:
+    """Every executor run here skips the org-name and app-grant DB reads (task 4640)."""
 
 
 @pytest.fixture(autouse=True)
@@ -561,8 +655,11 @@ def _egress_in(body: dict[str, Any]) -> list[str]:
 
 def _blocked(result: str) -> bool:
     """A call that ran nothing: refused by the H-236 middleware, or not found
-    because the run does not hold the tool."""
-    return "off in this run" in result or "not found" in result
+    because the run does not hold the tool. HRD-1b (task 3230): a delegated
+    run answers a name that it does not hold with the HRD-1 text, which
+    starts "Not run". Its model never reads MAF's own "not found" text."""
+    return ("off in this run" in result or "not found" in result
+            or result.startswith("Not run"))
 
 
 def _harness(monkeypatch, sandbox, models: dict[str, _Model]) -> list[str]:  # noqa: F811
@@ -813,12 +910,44 @@ def test_a_scope_change_during_the_run_does_not_clear_the_flag(
 #: the gateway, behind one card, and says open_world=False.
 #: 2026-10-25 (WS-55 SW-11a, external_agent_access.md §12.7): needs_attention (a read) joined.
 #: It reads one gateway route, writes nothing and says open_world=False.
+#: 2026-11-11 (WS-55 EA-18d, external_agent_access.md §12.8): agent_questions (a read) and
+#: answer_agent_question (one card) joined. Each reaches only the gateway, and says open_world=False.
 #: 2026-10-25 (WS-66 RM-3, D114): list_reminders (a read) and the six reminder writes
 #: joined. Each write is the member's own reminder, through the gateway, behind one
 #: card, and says open_world=False. None sends anything outside Metorite.
 #: 2026-11-02 (WS-PJP PJP-4, D168.1): update_tasks joined. Each ticked row is one
 #: update_task patch through the gateway, behind one card, and says open_world=False.
+#: 2026-11-08 (WS-39 LP-1a): list_project_updates (a read) and post_project_update (one
+#: card) joined. Each reaches only the gateway, and says open_world=False.
+#: 2026-11-09 (WS-39 SP-5a): list_cycles, cycle_detail (reads), create_cycle, plan_cycle (one
+#: card) and start_cycle, close_cycle (class C) joined. Each reaches only the gateway, and
+#: says open_world=False.
+#: 2026-11-08 (WS-VOX VOX-3, projects_ai_chat.md §31): analyze_image joined the
+#: floor. It sends an attached image only to the metered tier-vision model of the
+#: Console, writes nothing, and says open_world=False.
+#: 2026-11-08 (SP-12, task 2295): get_plan (a read) joined. It reads one gateway route,
+#: the one plan engine, writes nothing and says open_world=False.
+#: 2026-11-08 (SP-8a): set_epic_contract joined. It writes one epic contract through the
+#: gateway, behind one card, and says open_world=False.
+#: 2026-12-09 (SW-18c): approve_agent_work joined. It decides the review of agent work
+#: through the gateway, behind one card, and says open_world=False.
+#: 2026-11-11 (SW-43c): change_agent_answer joined. It changes the member's own answer to
+#: an agent through the gateway, behind one card, and says open_world=False.
+#: 2026-11-29 (WS-AP AP-10a): ask_person and withdraw_ask joined. Each is one person ask
+#: through the gateway, behind one card, and says open_world=False.
+#: 2026-11-30 (WS-SF SF-2): find_similar_tasks (a read) joined. It reads one gateway route,
+#: and writes nothing. The route sends a text search only to the metered tier-embed
+#: model of the Console. The tool says open_world=False.
+#: 2026-12-01 (WS-SF SF-5b): triage_verdict (a read) and check_known_bug joined. The read
+#: reads one gateway route. The card tool reads it, then writes through triage_intake's
+#: routes behind one card. Both say open_world=False.
+#: 2026-12-01 (WS-AGA AGA-11): agents_list and agent_recent_runs (two reads) joined. Each
+#: reads one gateway route, and writes nothing. Both say open_world=False.
+#: 2026-12-09 (WS-MCP SW-121c): answer_stand_ins (a read), add_answer_stand_in and
+#: remove_answer_stand_in (one card each) joined. Each is a gateway call as the member,
+#: the stand-in is an admin of the same org, and each says open_world=False.
 COVERED_PROJECTS_TOOLS = frozenset({
+    "analyze_image",
     "add_subtasks", "add_task_ref", "remove_task_ref", "analytics_finished", "analytics_load", "analytics_outlook",
     "analytics_stuck", "analytics_throughput", "archive_project", "archive_task",
     "ask_questions", "assign", "bulk_update", "calendar", "call_agent",
@@ -829,16 +958,22 @@ COVERED_PROJECTS_TOOLS = frozenset({
     "create_area", "delete_area", "rename_area",
     "nudge_task", "export_tasks", "attach_to_task",
     "grant_access", "revoke_access", "pin_authority", "unpin_authority", "project_authorities",
+    "list_project_updates", "post_project_update", "delete_project_update",
+    "list_cycles", "cycle_detail", "create_cycle", "plan_cycle", "start_cycle", "close_cycle",
+    "set_epic_contract",
     "answer_decision", "my_decisions",
+    "ask_person", "withdraw_ask",
     "report_recipients", "add_report_recipient", "remove_report_recipient", "set_report_schedule",
-    "waiting_agent_requests", "needs_attention",
+    "waiting_agent_requests", "needs_attention", "agent_questions", "answer_agent_question",
+    "change_agent_answer", "approve_agent_work",
+    "answer_stand_ins", "add_answer_stand_in", "remove_answer_stand_in",
     "delete_attachment", "delete_comment", "delete_field", "delete_project", "delete_status", "delete_task",
     "delete_tag", "delete_type", "delete_view", "edit_comment", "edit_project",
     "edit_task", "emit_generative_ui", "file_access_delete", "file_access_grep",
     "file_tasks",
     "file_access_ls", "file_access_read", "file_access_read_lines",
     "file_access_replace", "file_access_replace_lines", "file_access_write",
-    "find_conflicts", "find_tasks", "fit_for_task",
+    "find_conflicts", "find_similar_tasks", "find_tasks", "fit_for_task", "get_plan",
     "intake_queue", "link_tasks", "link_tasks_batch", "list_tasks",
     "make_document", "make_report", "mark_notifications_read", "merge_tags", "merge_tasks",
     "move_project", "convert_folder_to_project",
@@ -850,11 +985,16 @@ COVERED_PROJECTS_TOOLS = frozenset({
     "report_list", "report_render", "report_save", "revert_activity", "run_command",
     "save_view", "set_my_overlay", "set_recurrence", "set_status_set",
     "status_report", "task_dataset", "task_detail", "team_capacity",
-    "triage_intake", "unarchive_project", "unarchive_task", "unlink_tasks",
+    "triage_intake", "triage_verdict", "check_known_bug", "agents_list", "agent_recent_runs", "unarchive_project", "unarchive_task", "unlink_tasks",
     "update_field", "update_project", "update_status", "update_tag", "update_task", "update_tasks",
     "update_type", "vocabulary", "watch", "watchers",
     "list_reminders", "set_reminder", "update_reminder", "resolve_reminder",
     "reopen_reminder", "reschedule_reminder", "promote_reminder",
+    # WS-39 TPL-1a: the templates. Each act is the member's own, through the
+    # gateway, and says open_world=False.
+    "list_templates", "save_as_template", "create_project_from_template",
+    # WS-SF SF-7a: the repository of a project. A gateway call as the member.
+    "set_project_github_repo",
 })
 
 
@@ -874,6 +1014,71 @@ def test_the_covered_run_itself_holds_only_its_pinned_tools(sandbox, monkeypatch
     )
     assert any(_blocked(r) for r in _results(pa.bodies[1]))
     assert sent == []
+
+
+@pytest.mark.parametrize(("org", "covered"), [(ORG_A, True), (ORG_B, False)])
+def test_a_covered_run_holds_no_coding_agent_tool_on_the_flag(
+    sandbox, monkeypatch, org: str, covered: bool,  # noqa: F811
+) -> None:
+    """FORGE-W4 (metorite_forge.md section 11.5). A covered run reads member data
+    in a sandbox, and an agent on a machine of the member is a way out of it. So
+    with AGENT_CHAT_START_ORGS on, a covered chat run holds none of the four
+    tools, the two reads too. A run of an org that the sandbox does not cover
+    holds them. Mutation: drop the cover from ``_member_chat_tools_open`` -> red."""
+    from acb_common.settings import get_settings
+
+    four = {"agent_places", "agent_sessions", "start_agent", "stop_agent"}
+    _register_every_annotation()
+    monkeypatch.setattr(get_settings(), "agent_chat_start_orgs", "*")
+    pa = _Model([_say("ok")])
+    _harness(monkeypatch, sandbox, {PA: pa})
+    _run_parent(org)
+    offered = _offered(pa.bodies[0])
+    assert ("run_command" in offered) is covered, "non-vacuity: the cover of the run"
+    assert offered & four == (set() if covered else four)
+    if covered:
+        assert offered == COVERED_PROJECTS_TOOLS, sorted(offered - COVERED_PROJECTS_TOOLS)
+
+
+def test_a_no_egress_run_never_reaches_request_network_access(
+    sandbox, monkeypatch, _no_process,  # noqa: F811
+) -> None:
+    """Done-when 14 of WS-43g (§7.3): a ``no_egress`` run never reaches the
+    network card. ``code_task`` is an egress tool, so H-236 takes it from the
+    run, and only the ``code_task`` session holds ``request_network_access``.
+    With egress on, a call of either name runs nothing, shows no card and
+    opens no grant."""
+    import importlib
+
+    _register_every_annotation()
+    monkeypatch.setattr(sandbox.env["settings"], "sandbox_egress_enabled", True)
+    reached: list[str] = []
+
+    async def card(*_a: Any, **_k: Any) -> bool:
+        reached.append("card")
+        return True
+
+    async def grant(*_a: Any, **_k: Any) -> Any:
+        reached.append("grant")
+        raise AssertionError("a no_egress run opened a grant")
+
+    monkeypatch.setattr(importlib.import_module("acb_skills.ask_tools"),
+                        "request_confirmation", card)
+    monkeypatch.setattr(sandbox.broker, "grant_egress", grant)
+    pa = _Model([
+        _call("code_task", {"task": "pip install x"}),
+        _call("request_network_access", {"reason": "pip", "hosts": ["pypi.org"]},
+              call_id="call_2"),
+        _say("ok"),
+    ])
+    sent = _harness(monkeypatch, sandbox, {PA: pa})
+    _run_parent(ORG_A)
+    assert "run_command" in _offered(pa.bodies[0]), "the run was not covered"
+    for body in pa.bodies:
+        assert not {"code_task", "request_network_access"} & _offered(body)
+    results = [r for b in pa.bodies[1:] for r in _results(b)]
+    assert len(results) >= 2 and all(_blocked(r) for r in results), results
+    assert reached == [] and sent == [] and _no_process == []
 
 
 @pytest.mark.parametrize("tier_routing", ["", "projects-assistant"])
@@ -1430,7 +1635,8 @@ def test_a_delegated_mail_write_with_no_card_channel_answers_as_on_main(
     _run_top(PA, ORG_B, cards=False)
     assert email.bodies, "the delegation never ran"
     answer = _results(email.bodies[1])[-1]
-    assert answer.startswith("Nothing changed. This needs your approval on a card"), answer
+    # HRD-7: the email assistant's no-card answer is the one table's.
+    assert answer.startswith("Not shown: a card cannot show here"), answer
     assert "read an answer of an agent" not in answer, answer
 
 
@@ -1531,8 +1737,7 @@ _REDIS_URL = os.environ.get("AGENT_WRITES_REDIS_URL", "").strip()
     not _REDIS_URL,
     reason=(
         "AGENT_WRITES_REDIS_URL unset. This test runs the session mark on a "
-        "REAL Redis. CI has no Redis service, so it skips there. A skip is not "
-        "a pass."
+        "REAL Redis. A skip is not a pass."
     ),
 )
 async def test_the_session_mark_on_a_real_redis(monkeypatch) -> None:
@@ -1570,6 +1775,111 @@ async def test_the_session_mark_on_a_real_redis(monkeypatch) -> None:
         with artifact_context_scope():
             bind_artifact_context(run_id="r4", session_id=session, member="a@example.com")
             assert await eg.session_is_marked() is False  # another org
+    finally:
+        release_tenant(token)
+        await client.delete(raw)
+        await client.aclose()
+
+
+@pytest.mark.skipif(
+    not _REDIS_URL,
+    reason=(
+        "AGENT_WRITES_REDIS_URL unset. This test runs the source of the mark on "
+        "a REAL Redis. A skip is not a pass."
+    ),
+)
+async def test_the_source_of_the_mark_on_a_real_redis(monkeypatch) -> None:
+    """LNK-OPEN-m (task 5802): the source of the mark on a real server, through
+    the real wrapper. A program mark writes ``SET NX EX``, so it keeps an
+    email mark and an old ``"1"`` value, and it slides their TTL. An email mark
+    replaces a program mark. A second process reads the source from Redis."""
+    import redis.asyncio as aioredis
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_common.tenant_redis import TenantRedis
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    client = aioredis.from_url(_REDIS_URL, decode_responses=True)
+    monkeypatch.setattr(eg, "get_tenant_redis", lambda: TenantRedis(client))
+    session = f"chat-src-{new_thread()}"
+    raw = f"cc:{ORG_B}:{eg.MARK_NAMESPACE}:{session}"
+    program = eg.MARK_SOURCE_PROGRAM
+    token = bind_tenant(ORG_B)
+    try:
+        with artifact_context_scope():
+            bind_artifact_context(run_id="s1", session_id=session, member="a@example.com")
+            assert await eg.mark_untrusted_answer(source=program) is True
+            assert await client.get(raw) == program
+            assert eg.MARK_TTL_S - 5 <= await client.ttl(raw) <= eg.MARK_TTL_S
+            eg._MARKED_SESSIONS.clear()  # a second process
+            assert await eg.run_holds_mail("orchestrator") is True
+            assert eg.mark_source() == program
+            assert await eg.mark_untrusted_answer() is True
+            assert await client.get(raw) == eg.MARK_SOURCE_EMAIL  # email wins
+            for old in (eg.MARK_SOURCE_EMAIL, "1"):
+                await client.set(raw, old, ex=60)
+                assert await eg.mark_untrusted_answer(source=program) is True
+                assert await client.get(raw) == old
+                assert await client.ttl(raw) > 60, "the program mark slid the TTL"
+                eg._MARKED_SESSIONS.clear()
+                assert await eg.session_is_marked() is True
+                assert eg.mark_source() == eg.MARK_SOURCE_EMAIL
+    finally:
+        release_tenant(token)
+        await client.delete(raw)
+        await client.aclose()
+
+
+@pytest.mark.skipif(
+    not _REDIS_URL,
+    reason=(
+        "AGENT_WRITES_REDIS_URL unset. This test runs the two review notes of "
+        "LNK-OPEN-m2 on a REAL Redis. A skip is not a pass."
+    ),
+)
+async def test_the_program_mark_gap_and_the_stale_source_on_a_real_redis(monkeypatch) -> None:
+    """LNK-OPEN-m2 (task 5809), review P2, on a real server through the real
+    wrapper. (1) ``SET NX`` finds a key that ends before ``EXPIRE``, and an
+    email mark comes in: the retry ``SET NX`` keeps it. (2) A cached program
+    source reads the value again, so a later email mark of another process
+    turns the words to email."""
+    import redis.asyncio as aioredis
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_common.tenant_redis import TenantRedis
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    client = aioredis.from_url(_REDIS_URL, decode_responses=True)
+
+    class _Gap:
+        """The real client, with an email mark that lands inside ``EXPIRE``."""
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(client, name)
+
+        async def expire(self, name: str, seconds: int) -> bool:
+            await client.delete(name)
+            ended = await client.expire(name, seconds)
+            await client.set(name, eg.MARK_SOURCE_EMAIL, ex=60)
+            return bool(ended)
+
+    session = f"chat-gap-{new_thread()}"
+    raw = f"cc:{ORG_B}:{eg.MARK_NAMESPACE}:{session}"
+    program = eg.MARK_SOURCE_PROGRAM
+    token = bind_tenant(ORG_B)
+    try:
+        with artifact_context_scope():
+            bind_artifact_context(run_id="g1", session_id=session, member="a@example.com")
+            monkeypatch.setattr(eg, "get_tenant_redis", lambda: TenantRedis(_Gap()))
+            await client.set(raw, "old", ex=60)
+            assert await eg.mark_untrusted_answer(source=program) is True
+            assert await client.get(raw) == eg.MARK_SOURCE_EMAIL, "the gap kept email"
+            monkeypatch.setattr(eg, "get_tenant_redis", lambda: TenantRedis(client))
+            eg._MARKED_SESSIONS.clear()
+            await client.delete(raw)
+            assert await eg.mark_untrusted_answer(source=program) is True
+            assert eg.mark_source() == program
+            await client.set(raw, eg.MARK_SOURCE_EMAIL, ex=60)  # another process
+            assert await eg.session_mark_state() == eg.MARK_MARKED
+            assert eg.mark_source() == eg.MARK_SOURCE_EMAIL
     finally:
         release_tenant(token)
         await client.delete(raw)
@@ -2477,19 +2787,19 @@ def _task_manager_block() -> str:
 #: and the risky tools of task-manager, whatever else this process imported.
 TASK_MANAGER_RISK_BLOCK = (
     "### Tool risk annotations\n"
-    "- Read-only (call freely): ask_questions, ask_user, decide, fetch_page, get_errors, "
+    "- Read-only (call freely): analyze_image, ask_questions, ask_user, decide, fetch_page, get_errors, "
     "get_workflow_run, github_repo_search, github_search, list_integrations, "
     "list_workflows, load_design_system, my_tasks_accounts, my_tasks_clarify, "
-    "my_tasks_detail, my_tasks_inbox_insights, my_tasks_list, my_tasks_list_projects, "
-    "my_tasks_people, my_tasks_subtasks, my_tasks_sync, query_history, read_attachment, "
+    "my_tasks_day_digest, my_tasks_detail, my_tasks_inbox_insights, my_tasks_list, "
+    "my_tasks_list_projects, my_tasks_list_schedule, my_tasks_people, my_tasks_subtasks, my_tasks_sync, query_history, read_attachment, "
     "recall_notes, recall_timeline, remember, request_confirmation, run_diagnostics, "
     "share_artifact, web_search\n"
     "- State-writing (reversible): call_agent, call_agent_background, "
     "call_agents_parallel, code_task, make_document, make_report, manage_todo_list, "
     "my_tasks_add_subtasks, "
     "my_tasks_archive, my_tasks_capture, my_tasks_capture_many, my_tasks_complete, "
-    "my_tasks_day_digest, my_tasks_delegate, my_tasks_estimate_stats, "
-    "my_tasks_list_schedule, my_tasks_move, my_tasks_organize, my_tasks_plan_day, "
+    "my_tasks_delegate, my_tasks_estimate_stats, "
+    "my_tasks_move, my_tasks_organize, my_tasks_plan_day, "
     "my_tasks_plan_project, my_tasks_replan_day, my_tasks_rollover, my_tasks_schedule, "
     "my_tasks_set_one_thing, my_tasks_set_stage, my_tasks_unschedule, my_tasks_update, "
     "package_artifacts, run_script, run_workflow, save_episode, save_memory, save_note, "
@@ -2932,3 +3242,69 @@ def _held_card_writes_on(monkeypatch) -> None:
     from acb_common import get_settings
 
     monkeypatch.setattr(get_settings(), "held_card_writes_orgs", "*")
+
+
+# ── WB-45 A13: a guarded WhatsApp forward binds no member_message ────────────
+
+#: A forward with a number that another person wrote.
+_FORWARD = "Pay INR 9,87,654 to Ravi today"
+
+
+def _forward_payload(guard: bool) -> dict[str, Any]:
+    """The REAL ``bot_run.build_payload`` of a forwarded WhatsApp turn, with
+    the frame of a guarded run when *guard*, else as with the flag off."""
+    from gateway.routes.whatsapp_channel import bot_run
+
+    frame = bot_run._forward_frame(guard, True, [])
+    return bot_run.build_payload(
+        _FORWARD, [], "member@example.com", org=ORG_A,
+        **({"frame": frame, "forwarded": True} if frame is not None else {}))
+
+
+def _bound_words(stream: bool, payload: dict[str, Any], monkeypatch, sandbox) -> dict[str, Any]:  # noqa: F811
+    """The ``member_message`` that the REAL executor binds in the top run and
+    in the crm-assistant run that it delegates to, on the *stream* or the
+    batch path. Each model reads it from its own run's context."""
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_skills.answer_check import MEMBER_MESSAGE
+    from acb_skills.write_artifact import artifact_context, bind_artifact_context
+
+    seen: dict[str, Any] = {}
+
+    def spy(agent: str) -> Any:
+        return lambda _i, _b: seen.setdefault(agent, artifact_context().get(MEMBER_MESSAGE))
+
+    orch = _Model([_call("call_agent", {"agent_name": CRM, "message": "Check it"}),
+                   _say("done")], on_request=spy(ORCH))
+    crm = _Model([_say("ok")], on_request=spy(CRM))
+    _harness(monkeypatch, sandbox, {ORCH: orch, CRM: crm})
+    token = bind_tenant(ORG_A)
+    try:
+        if stream:
+            async def collect() -> list[str]:
+                return [line async for line in executor.run_agent_stream(
+                    ORCH, payload, run_id=f"r-wb45-{new_thread()}", thread_id=new_thread())]
+
+            asyncio.run(collect())
+        else:
+            asyncio.run(executor.run_agent(
+                ORCH, payload, run_id=f"r-wb45-{new_thread()}", organization_id=ORG_A))
+    finally:
+        release_tenant(token)
+        bind_artifact_context()
+    assert crm.bodies, "the top run never delegated"
+    return seen
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["batch", "stream"])
+def test_a_guarded_forward_binds_no_member_message_in_the_run_or_its_child(
+    stream: bool, sandbox, monkeypatch,  # noqa: F811
+) -> None:
+    """WS-WB WB-45 A13 (``wb45-no-member-message``): with the guard on, the
+    forward is never the member's words. The top run binds an empty
+    ``member_message``, and so does the run that it delegates to. With the
+    flag off, both bind the text, as before WB-45."""
+    seen = _bound_words(stream, _forward_payload(True), monkeypatch, sandbox)
+    assert seen == {ORCH: "", CRM: ""}, seen
+    seen = _bound_words(stream, _forward_payload(False), monkeypatch, sandbox)
+    assert seen == {ORCH: _FORWARD, CRM: _FORWARD}, seen

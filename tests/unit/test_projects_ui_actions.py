@@ -476,11 +476,23 @@ def test_the_reader_finds_the_client_objects_and_their_routes() -> None:
         "agentRunsApi",
         # WS-55 SW-11a: the Needs attention list.
         "attentionApi",
+        # D173: the decisions of a task and the answer of one decision.
+        "decisionsApi",
         "watchersApi",
         "projectWatchersApi",
         "intakeApi",
         "importApi",
         "export",
+        # WS-39 TPL-1b: project templates.
+        "templatesApi",
+        # WS-55 EA-18b: Questions for me.
+        "questionsApi",
+        # WS-AGA AGA-8, SW-103 and AGA-9: the agents reads of Projects.
+        "agentsOverviewApi",
+        "agentMapApi",
+        "agentRecentRunsApi",
+        # SW-121b: "Who answers for me".
+        "answerStandInsApi",
     }
     assert len(methods) >= 100
     # A constant of the object is not a method.
@@ -496,13 +508,20 @@ def test_the_reader_finds_the_client_objects_and_their_routes() -> None:
         "attachmentsApi.upload": [("POST", "/projects/tasks/{}/attachments")],
         "importApi.upload": [("POST", "/projects/import/runs")],
         "importApi.saveMapping": [("PUT", "/projects/import/runs/{}/mapping")],
-        "export.exportPath": [("GET", "/projects/export/tasks.csv")],
+        "export.exportCsvPath": [("GET", "/projects/export/tasks.csv")],
+        "export.exportXlsxPath": [("GET", "/projects/export/tasks.xlsx")],
+        "templatesApi.apply": [("POST", "/projects/templates/{}/apply")],
+        "questionsApi.list": [("GET", "/projects/agent-questions")],
         "agentRunsApi.get": [("GET", "/projects/agent-runs/{}")],
         "agentRunsApi.enabled": [("GET", "/projects/agent-runs")],
         "agentRunsApi.summary": [("GET", "/projects/{}/agent-summary")],
         "agentRunsApi.resume": [("POST", "/projects/agent-runs/{}/resume")],
         "agentRunsApi.withdrawAnswer": [("POST", "/projects/agent-runs/{}/answer/withdraw")],
+        "agentRunsApi.replaceAnswer": [("POST", "/projects/agent-runs/{}/answer/replace")],
         "attentionApi.list": [("GET", "/projects/needs-attention")],
+        "attentionApi.mine": [("GET", "/projects/needs-attention")],
+        "decisionsApi.forTask": [("GET", "/projects/decisions")],
+        "decisionsApi.answer": [("POST", "/projects/decisions/{}/answer")],
     }
     for name, calls in shapes.items():
         assert methods[name].calls == calls, f"{name}: read {methods[name].calls}"

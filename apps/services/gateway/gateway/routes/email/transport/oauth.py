@@ -43,7 +43,7 @@ from uuid import uuid4
 import httpx
 from acb_auth import UserContext, get_current_user
 from acb_common import get_settings
-from email_ingestion.import_window import DEFAULT_IMPORT_MONTHS, since_for_months
+from email_ingestion.import_window import DEFAULT_IMPORT_MONTHS, first_connect_columns
 from email_ingestion.providers.app_credentials import MICROSOFT_OAUTH_BASE, oauth_app
 from email_ingestion.providers.gmail import GMAIL_SCOPES
 from email_ingestion.providers.outlook import GRAPH_SCOPES
@@ -305,6 +305,10 @@ async def oauth_authorize(
     # again, because two tabs can race.
     if await _mailbox_limit_reached(
             str(user.organization_id), user.email.strip().lower(), client_hint):
+        # The usual end of a sixth mailbox: it never reaches the callback.
+        _log.warning(
+            "email.oauth_bounced", provider=provider, reason="mailbox_limit",
+        )
         raise HTTPException(status_code=409, detail=MAILBOX_LIMIT_DETAIL)
     another = False
     if client_hint is None:
@@ -477,11 +481,29 @@ async def oauth_callback(
         # Each failure names its provider (EM-G7 item 6), so the page never
         # takes Microsoft for a Gmail try. Only a known provider rides on it.
         query = {"error": reason}
-        if provider in CONNECT_PROVIDERS:
+        known = provider in CONNECT_PROVIDERS
+        if known:
             query["provider"] = provider
+        # Task 4546: each bounce leaves one line that says why. It adds no
+        # token, no state and no address of the mailbox. The log context of a
+        # request names the signed-in member on every line, so on this one too.
+        # The path segment of an unknown provider stays out of it.
+        _log.warning(
+            "email.oauth_bounced",
+            provider=provider if known else "unknown",
+            reason=reason if known else "unknown_provider",
+        )
         return RedirectResponse(
             f"{callback_page}?{urlencode(query)}", status_code=302,
         )
+
+    # WS-CAL CE-10a (D215 point 2): the calendar flow shares this redirect URI.
+    # A valid calendar state of this session's member goes to the calendar
+    # module. Anything else runs the mail path below, unchanged.
+    handed = await _calendar_handover(
+        provider, state, code, error, user, error_description)
+    if handed is not None:
+        return handed
 
     if provider == "gmail" and not gmail_connect_allowed(user):
         _log.info("email.oauth_gmail_dark", leg="callback")
@@ -632,6 +654,24 @@ def _gmail_grant_refusal(token_data: dict[str, Any]) -> str | None:
         _log.warning("email.oauth_no_refresh_token", provider="gmail")
         return "token_exchange_failed"
     return None
+
+
+def is_admin_consent_error(error: str | None, error_description: str | None) -> bool:
+    """True when Microsoft says the company must approve the app first.
+
+    WS-CAL CE-10f. The calendar leg of the callback asks this. An
+    admin-consent ``AADSTS`` code, the ``error`` ``admin_consent_required``,
+    or ``consent_required`` with "admin" in its description all count. The
+    description is only searched. It never reaches a Location.
+    """
+    raw = (error or "").strip().lower()
+    if not raw:
+        return False
+    if _consent_error_reason(raw, error_description) == "admin_consent_required":
+        return True
+    if raw == "admin_consent_required":
+        return True
+    return raw == "consent_required" and "admin" in (error_description or "").lower()
 
 
 def _consent_error_reason(error: str, error_description: str | None) -> str:
@@ -804,7 +844,6 @@ async def _save_account(
         await enforce_mailbox_limit(db, member)
         # organization_id is set explicitly. The column default reads the same
         # GUC, but a write names its tenant (R5).
-        nothing_old = import_months == 0
         result = await db.execute(
             text(
                 # The first-mailbox test mirrors the partial unique index of
@@ -833,9 +872,7 @@ async def _save_account(
                 "color": "#6366f1",
                 "creds": encrypted_creds,
                 "org": org,
-                "import_since": since_for_months(import_months),
-                "initial_sync_done": nothing_old,
-                "import_phase": "done" if nothing_old else None,
+                **first_connect_columns(import_months),
             },
         )
         return str(result.fetchone()[0])
@@ -859,6 +896,24 @@ def _workbench_public_url() -> str:
         else:
             workbench_url = gateway_public
     return workbench_url.rstrip("/")
+
+
+async def _calendar_handover(
+    provider: str, state: str | None, code: str | None, error: str | None,
+    user: UserContext, error_description: str | None = None,
+) -> RedirectResponse | None:
+    """The calendar module's answer for a calendar state, else ``None``.
+
+    Never writes a mailbox for a calendar state (spec §8.1a item 3).
+    """
+    from gateway.routes.tasks import calendar_connections as cal
+
+    word = cal.MAIL_PROVIDER_WORD.get(provider)
+    if word is None or not cal.is_calendar_state(state, word, user):
+        return None
+    return await cal.finish_consent(
+        user, word, code, state, error, base=_workbench_public_url(),
+        error_description=error_description)
 
 
 def _build_redirect_uri(provider: str) -> str:

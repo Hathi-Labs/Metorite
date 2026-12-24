@@ -695,7 +695,7 @@ async def test_read_cap_and_timeout(monkeypatch) -> None:
     _Dns({"big.example.com": [PUBLIC_IP]}).install(monkeypatch)
     out = await web_tools.fetch_page("https://big.example.com/")
     assert huge.yielded <= web_tools.MAX_READ_BYTES, "the read went past the cap"
-    assert out.endswith("[... truncated at 8000 chars]")
+    assert out.endswith("[... truncated at 40000 chars]")
 
     monkeypatch.setattr(web_tools, "TOTAL_TIMEOUT_S", 0.3)
     _Net(pages={("slow.example.com", "/"): httpx.Response(200, stream=_StuckStream())},
@@ -803,10 +803,10 @@ async def test_a_huge_max_chars_stops_at_the_ceiling(monkeypatch) -> None:
 
 @pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan"), "lots", None])
 async def test_a_max_chars_that_is_no_number_does_not_raise(value, monkeypatch) -> None:
-    _Net(jina=_page("y" * 20_000, ctype="text/plain")).install(monkeypatch)
+    _Net(jina=_page("y" * 60_000, ctype="text/plain")).install(monkeypatch)
     _Dns({"n.example.com": [PUBLIC_IP]}).install(monkeypatch)
     out = await web_tools.fetch_page("https://n.example.com/", max_chars=value)
-    assert out.endswith("[... truncated at 8000 chars]"), out[-80:]
+    assert out.endswith("[... truncated at 40000 chars]"), out[-80:]
 
 
 @pytest.mark.parametrize(("max_chars", "limit"), [
@@ -908,6 +908,37 @@ async def _longest_gap(work: Awaitable[str]) -> tuple[str, float]:
     return out, max(gaps)
 
 
+async def _longest_cpu_gap(work: Awaitable[str]) -> tuple[str, float]:
+    """``(result, gap)``: as :func:`_longest_gap`, but ``gap`` is the longest
+    CPU time of the loop thread between two ticks (``time.thread_time``).
+
+    Wall time measures the runner as much as the code: a descheduled thread
+    adds the pause of the scheduler to a gap (pr-check measured 152 to 216 ms
+    against 150 ms, task 5863). A thread accrues no CPU while it waits for a
+    core, so this gap stays the same under load. A step that holds the loop
+    for too long is CPU work, so it still shows. A stall that costs no CPU
+    (a blocked wait) would not, and that is not what these reads can do."""
+    gaps: list[float] = []
+    done = asyncio.Event()
+
+    async def _tick() -> None:
+        last = time.thread_time()
+        while not done.is_set():
+            await asyncio.sleep(0.001)
+            now = time.thread_time()
+            gaps.append(now - last)
+            last = now
+
+    ticker = asyncio.create_task(_tick())
+    await asyncio.sleep(0.005)
+    try:
+        out = await work
+    finally:
+        done.set()
+        await ticker
+    return out, max(gaps)
+
+
 @pytest.mark.parametrize(("page", "page_type", "jina", "jina_type"), [
     pytest.param(b"\xff", "text/html; charset=cp1255", b"", "", id="direct-bad-bytes"),
     pytest.param(b" \n", "text/html; charset=utf-8", b"", "", id="direct-spaces"),
@@ -922,7 +953,19 @@ async def test_a_worst_case_read_keeps_the_event_loop_going(
         page: bytes, page_type: str, jina: bytes, jina_type: str, monkeypatch) -> None:
     """A hostile answer of 15 MB, the cap on the wire, and the most
     ``max_chars``. The decode and the strip stop at their bounds, and a
-    decode gives the loop a turn after each step. So the loop goes on."""
+    decode gives the loop a turn after each step. So the loop goes on.
+
+    The best of three reads, as the reads of ``test_web_readers.py`` do. A
+    busy machine can add one long pause: pr-check run 46541257528 measured
+    153 ms with 4 xdist workers on 4 vCPU (CIV-4e-2). It still failed on 5 PRs
+    with 152 to 216 ms (task 5863), so the gap is the CPU time of the loop
+    thread (:func:`_longest_cpu_gap`), which a busy runner does not stretch.
+    A read that stops the loop stops it on each try, so the bound stays 150 ms.
+
+    The strip gives the loop a turn after each of its four passes
+    (:func:`web_tools._strip_steps`). Task 6053: one strip step held the loop
+    for 60 ms of CPU, the frame added about 30 ms more, and a slow CI core
+    read 153 ms. Now one stall is one pass or the frame."""
     body = page * (_WIRE_CAP // len(page))
     markdown = jina * (_WIRE_CAP // len(jina)) if jina else b""
 
@@ -933,10 +976,17 @@ async def test_a_worst_case_read_keeps_the_event_loop_going(
     _Net(pages={("big.example.com", "/"): _answer(body, page_type)},
          jina=_answer(markdown, jina_type) if jina else _page("", 503)).install(monkeypatch)
     _Dns({"big.example.com": [PUBLIC_IP]}).install(monkeypatch)
-    out, gap = await _longest_gap(
-        web_tools.fetch_page("https://big.example.com/", max_chars=web_tools.MAX_CHARS))
-    assert out.startswith(("fetch_page could not read", "The text below")), out[:120]
-    assert gap < _LOOP_GAP_S, f"one read stopped the event loop for {gap * 1000:.0f} ms"
+    stops: list[float] = []
+    for _try in range(3):
+        out, gap = await _longest_cpu_gap(
+            web_tools.fetch_page("https://big.example.com/", max_chars=web_tools.MAX_CHARS))
+        assert out.startswith(("fetch_page could not read", "The text below")), out[:120]
+        stops.append(gap)
+        if gap < _LOOP_GAP_S:
+            break
+    assert min(stops) < _LOOP_GAP_S, (
+        "each read stopped the event loop: "
+        + ", ".join(f"{s * 1000:.0f} ms" for s in stops))
 
 
 async def test_the_text_work_never_passes_its_bounds(monkeypatch) -> None:
@@ -946,18 +996,18 @@ async def test_the_text_work_never_passes_its_bounds(monkeypatch) -> None:
     assert web_tools.MAX_MARKDOWN_BYTES == 4 * web_tools.MAX_CHARS
     decoded: list[int] = []
     stripped: list[int] = []
-    real_decode, real_strip = web_tools._decode, web_tools._strip_html
+    real_decode, real_strip = web_tools._decode, web_tools._strip_steps
 
     async def _spy_decode(body: bytes, charset: str | None) -> str:
         decoded.append(len(body))
         return await real_decode(body, charset)
 
-    def _spy_strip(raw: str) -> str:
+    async def _spy_strip(raw: str) -> str:
         stripped.append(len(raw))
-        return real_strip(raw)
+        return await real_strip(raw)
 
     monkeypatch.setattr(web_tools, "_decode", _spy_decode)
-    monkeypatch.setattr(web_tools, "_strip_html", _spy_strip)
+    monkeypatch.setattr(web_tools, "_strip_steps", _spy_strip)
     page = b"<p>word</p>" * (_WIRE_CAP // 11)
     _Net(pages={("big.example.com", "/"): lambda _r: httpx.Response(
              200, headers={"content-type": "text/html"}, stream=_Socket(page))},
@@ -1008,20 +1058,22 @@ async def test_a_decode_gives_the_loop_a_turn_after_each_step(monkeypatch) -> No
 
 async def test_the_frame_gets_its_own_loop_step(monkeypatch) -> None:
     """The strip and the frame each pass over up to their bound. The loop
-    runs between them, so their two passes never hold it at once."""
+    runs between them, so their two passes never hold it at once. ``seen``
+    holds the turn count when the strip ends."""
     turns = [0]
     seen: dict[str, int] = {}
-    real_strip, real_frame = web_tools._strip_html, web_tools.frame_page
+    real_strip, real_frame = web_tools._strip_steps, web_tools.frame_page
 
-    def _strip(raw: str) -> str:
+    async def _strip(raw: str) -> str:
+        out = await real_strip(raw)
         seen["strip"] = turns[0]
-        return real_strip(raw)
+        return out
 
     def _frame(*args: object) -> str:
         seen["frame"] = turns[0]
         return real_frame(*args)
 
-    monkeypatch.setattr(web_tools, "_strip_html", _strip)
+    monkeypatch.setattr(web_tools, "_strip_steps", _strip)
     monkeypatch.setattr(web_tools, "frame_page", _frame)
     _Net(pages={("f.example.com", "/"): _page("<p>direct text</p>")}).install(monkeypatch)
     _Dns({"f.example.com": [PUBLIC_IP]}).install(monkeypatch)

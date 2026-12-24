@@ -1,0 +1,9 @@
+{
+  "@odata.context": "SYNTHETIC hand-written, not recorded",
+  "company_id": "1b2c3d4e-0001-4a5b-8c6d-000000000001",
+  "value": [
+    {"id": "d0000000-0000-4000-8000-000000000001", "number": "V00010", "displayName": "SYNTHETIC Paper Mills", "balance": 4200.75, "currencyCode": "", "blocked": " "},
+    {"id": "d0000000-0000-4000-8000-000000000002", "number": "V00020", "displayName": "O'Neil Freight & Sons", "balance": 0, "currencyCode": "USD", "blocked": "Payment"},
+    {"id": "d0000000-0000-4000-8000-000000000003", "number": "V00030", "displayName": "SYNTHETIC Ink Works", "balance": 99.9, "currencyCode": "", "blocked": " "}
+  ]
+}

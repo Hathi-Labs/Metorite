@@ -336,7 +336,7 @@ describe("the offer to remember (PZ-32)", () => {
     'profile: {"reason":"no_offer","status":"refused","v":1}\n' +
     "For the assistant: you already offered once in this chat, so nothing is saved.";
 
-  it("a no_offer refusal draws nothing, with or without the offer argument", () => {
+  it("an old no_offer refusal with no member line draws nothing, with or without the offer argument", () => {
     expect(readProfileResult(NO_OFFER)).toMatchObject({ status: "refused", reason: "no_offer", text: "" });
     expect(drawsReceipt(remember(NO_OFFER, { offer: true }))).toBe(false);
     expect(drawsReceipt(remember(NO_OFFER))).toBe(false);
@@ -353,6 +353,24 @@ describe("the offer to remember (PZ-32)", () => {
       expect(drawsReceipt(remember(DUPLICATE, args))).toBe(true);
     }
     expect(html(remember(DUPLICATE))).toContain("Already saved");
+  });
+  // Task 6026. Mutations: hide a `no_offer` refusal with a member line, or
+  // draw it in the red tone of a failure.
+  const TOLD =
+    'profile: {"reason":"no_offer","status":"refused","v":1}\n' +
+    "This chat read text from outside, so I cannot change your profile here. You can change it in Settings.\n" +
+    "For the assistant: the offer did not show, so nothing is saved. Tell the member the line above once, in plain words.";
+  it("a no_offer refusal with a member line draws Not saved and that line, in the neutral tone", () => {
+    expect(readProfileResult(TOLD)).toMatchObject({ status: "refused", reason: "no_offer" });
+    expect(readProfileResult(TOLD).text).toBe(
+      "This chat read text from outside, so I cannot change your profile here. You can change it in Settings.",
+    );
+    expect(drawsReceipt(remember(TOLD, { offer: true }))).toBe(true);
+    const out = html(remember(TOLD, { offer: true }));
+    expect(out).toContain("Not saved");
+    expect(out).toContain("You can change it in Settings.");
+    expect(out).not.toContain("For the assistant");
+    expect(out).not.toContain("text-destructive");
   });
   it("a saved offer, a declined offer and a failed call still draw", () => {
     expect(html(remember(REMEMBER, { offer: true }))).toContain("Noted");
@@ -373,6 +391,12 @@ describe("receipt bodies in plain words, from the call arguments (PZ-11)", () =>
     expect(set("style", { notes: ["Answer first"] })).toBe("Note: Answer first");
     expect(set("address", { formality: "casual", greeting: "none" })).toBe("Less formal\nNo greeting");
     expect(set("address", { name: "Vijay" })).toBe("Call you Vijay");
+  });
+
+  it("draws the voice input language by its plain label (VLANG-1)", () => {
+    expect(set("voice_language", { language: "hi-IN" })).toBe("Voice input: Hindi (हिंदी)");
+    expect(set("voice_language", { language: "auto" })).toBe("Voice input: Auto: detect it for me");
+    expect(set("voice_language", { language: "fr-FR" })).toBe("");
   });
 
   it("shows nothing for an unknown argument, and never a code, brace or key", () => {
@@ -400,6 +424,14 @@ describe("receipt bodies in plain words, from the call arguments (PZ-11)", () =>
     const a = draw("profile_alias", ALIAS, { alias: "Raj", email: "raj.k@alpha.example" });
     expect(a).toContain("now means raj.k@alpha.example");
     expect(a).not.toMatch(/&lt;|alias «|Changed alias/i);
+    // VLANG-1: a mic setting has its own title, not "Changed how I answer".
+    const v = draw("profile_set", 'profile: {"status":"saved","v":1}' + String.fromCharCode(10) + "Set voice_language: hi-IN.", {
+      key: "voice_language",
+      value: { language: "hi-IN" },
+    });
+    expect(v).toContain("Changed your voice input language");
+    expect(v).not.toContain("Changed how I answer");
+    expect(v).toContain("Hindi (हिंदी)");
     // An unknown argument leaves the title alone and shows no body.
     const u = draw("profile_set", SET, { key: "style", value: { length: "gigantic" } });
     expect(u).toContain("Changed how I answer");

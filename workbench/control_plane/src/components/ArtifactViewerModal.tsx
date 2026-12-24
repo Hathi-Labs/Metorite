@@ -15,6 +15,7 @@
  *   other               → hex-dump excerpt + download button
  */
 
+import { useCloseOnBarTap } from "@/lib/phoneBarTap";
 import Button from "@/components/ui/Button";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
@@ -25,7 +26,11 @@ import { markdownUrlTransform, rehypeGateRemoteMedia } from "@/lib/markdownMedia
 import { sanitizeDocxHtml } from "@/lib/untrustedHtml";
 import SandboxedHtml from "@/components/SandboxedHtml";
 import SandboxedReact from "@/components/SandboxedReact";
+import SheetView from "@/components/SheetView";
 import { iconsUsedIn } from "@/lib/iconSvg";
+import SlidesView from "@/components/SlidesView";
+import { previewUrl, refusalSentence, type SheetsAnswer } from "@/lib/sheetTable";
+import type { SlidesAnswer } from "@/lib/slidesPreview";
 import { useShikiTheme } from "@/lib/theme/surfaces";
 import {
   canDownloadPdf,
@@ -38,6 +43,7 @@ import {
   workspaceFileUrl,
 } from "@/lib/artifactKind";
 import type { FileEntry } from "./ArtifactSidebar";
+import ImageStage, { neighbours } from "@/components/ImageStage";
 import { ReportView } from "@/components/genUITemplates";
 import { type Report, parseReportFile, siblingFileUrl } from "@/lib/report";
 
@@ -60,12 +66,25 @@ interface ArtifactViewerModalProps {
    *  have a download URL — there is nothing to PUT/DELETE. */
   readOnly?: boolean;
   /**
+   * A line that replaces the storage path in the header (the library, AM-2a).
+   * With it set, no storage path shows. An empty string shows nothing.
+   */
+  caption?: string;
+  /**
    * Where the file comes from, as the host says: "workspace" for a session
    * workspace or the artifacts registry. Only then may a report draw as a
    * report. Absent means "other", and `readOnly` forces it, so an email
    * attachment never draws as a Metorite report (re-review of #1065).
    */
   origin?: FileOrigin;
+  /**
+   * The pictures of one chat message, in order. With two or more, the picture
+   * viewer draws Back and Next, and the arrow keys and a swipe move between
+   * them (task 6230).
+   */
+  pictures?: readonly FileEntry[];
+  /** Show another picture of `pictures`. */
+  onNavigate?: (entry: FileEntry) => void;
 }
 
 type ViewerState =
@@ -80,6 +99,12 @@ type ViewerState =
   | { status: "image"; url: string }
   | { status: "pdf"; url: string }
   | { status: "docx"; html: string }
+  /** A workbook, CSV or TSV that the server parsed (FV-1). */
+  | { status: "sheet"; data: SheetsAnswer }
+  /** A deck that the server parsed (FV-2). */
+  | { status: "deck"; answer: SlidesAnswer }
+  /** The server refused the file. `message` is its sentence. */
+  | { status: "sheet-refused"; message: string }
   | { status: "binary"; hex: string; filename: string }
   /** A zip: no preview, and the bytes are never fetched for one. */
   | { status: "archive" };
@@ -312,7 +337,7 @@ function PdfViewer({ url }: { url: string }) {
 
 // ─── Main component ───────────────────────────────────────────────────────────
 
-export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelete, downloadUrl: externalDownloadUrl, saveUrl: externalSaveUrl, deleteUrl: externalDeleteUrl, readOnly = false, origin = "other" }: ArtifactViewerModalProps) {
+export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelete, downloadUrl: externalDownloadUrl, saveUrl: externalSaveUrl, deleteUrl: externalDeleteUrl, readOnly = false, caption, origin = "other", pictures, onNavigate }: ArtifactViewerModalProps) {
   const fileOrigin: FileOrigin = origin === "workspace" && !readOnly ? "workspace" : "other";
   const [state, setState] = useState<ViewerState>({ status: "loading" });
   const [editing, setEditing] = useState(false);
@@ -322,7 +347,11 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
   const blobUrlRef = useRef<string | null>(null);
 
   // Determine if this file type supports inline editing.
-  const kind = classifyArtifact(entry.name, entry.path, entry.mime_type, fileOrigin);
+  const baseKind = classifyArtifact(entry.name, entry.path, entry.mime_type, fileOrigin);
+  // A CSV or TSV shows as a grid, and "Edit as text" opens its source (FV-1).
+  const delimited = baseKind === "sheet" && ["csv", "tsv"].includes(extOf(entry.name).toLowerCase());
+  const [asText, setAsText] = useState(false);
+  const kind = baseKind === "sheet" && asText ? "text" : baseKind;
   const editable =
     !readOnly &&
     (kind === "markdown" || kind === "html" || kind === "react" ||
@@ -345,7 +374,8 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
     let cancelled = false;
     const fileUrl = externalDownloadUrl
       ?? `/api/agent/workspace/${sessionId}/file?path=${encodeURIComponent(entry.path)}`;
-    const kind = classifyArtifact(entry.name, entry.path, entry.mime_type, fileOrigin);
+    let kind = classifyArtifact(entry.name, entry.path, entry.mime_type, fileOrigin);
+    if (kind === "sheet" && asText) kind = "text";
 
     // Revoke any previous blob URL
     if (blobUrlRef.current) {
@@ -362,6 +392,30 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
 
     (async () => {
       try {
+        if (kind === "sheet" || kind === "deck" || kind === "office") {
+          // The server parses the file and the answer is the grid or the
+          // slides, so the raw bytes are never fetched for one (FV-1, FV-2).
+          const preview = await fetch(previewUrl(fileUrl, kind === "deck" ? "slides" : kind === "office" ? "text" : "table"));
+          if (preview.status === 422) {
+            if (!cancelled) setState({ status: "sheet-refused", message: refusalSentence(await preview.text()) });
+            return;
+          }
+          if (!preview.ok) throw new Error(`HTTP ${preview.status} ${preview.statusText}`);
+          if (kind === "office") {
+            // FV-4: an OpenDocument text or an older Word file shows as
+            // read-only text.
+            const { text } = (await preview.json()) as { text: string };
+            if (!cancelled) setState({ status: "text", content: text });
+          } else if (kind === "deck") {
+            const answer = (await preview.json()) as SlidesAnswer;
+            if (!cancelled) setState({ status: "deck", answer });
+          } else {
+            const data = (await preview.json()) as SheetsAnswer;
+            if (!cancelled) setState({ status: "sheet", data });
+          }
+          return;
+        }
+
         const res = await fetch(fileUrl);
         if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
 
@@ -430,7 +484,7 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
       cancelled = true;
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, entry.path]);
+  }, [sessionId, entry.path, asText]);
 
   // Clean up blob URLs on unmount
   useEffect(() => {
@@ -438,6 +492,21 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
       if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
     };
   }, []);
+
+  // The pictures before and after this one, as the stage draws them. Their
+  // `url` stays empty: only the open picture is loaded.
+  const pictureAt = (step: -1 | 1) => {
+    const around = neighbours(
+      { attachment_id: entry.path },
+      pictures?.map((f) => ({ attachment_id: f.path })),
+    );
+    const hit = step < 0 ? around.prev : around.next;
+    const to = hit ? pictures?.find((f) => f.path === hit.attachment_id) : undefined;
+    return to ? { attachment_id: to.path, name: to.name, url: "" } : null;
+  };
+
+  // A bar tap closes the viewer, as Escape does (MOB-9).
+  useCloseOnBarTap(onClose);
 
   // Close on Escape
   useEffect(() => {
@@ -548,7 +617,7 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
     >
       {/* Modal — full-width on mobile, constrained on desktop. pb-safe protects against iOS rounded corners. */}
-      <div className="relative flex flex-col w-full max-w-4xl max-h-[90vh] sm:rounded-lg border-0 sm:border border-border bg-background shadow-2xl overflow-hidden sm:mx-4 glass:sm:rounded-[22px] glass:sm:border-transparent glass:glass-surface">
+      <div className={`relative flex flex-col w-full ${kind === "image" ? "h-[92dvh] max-h-[92dvh] max-w-[96vw] max-sm:h-full max-sm:max-h-full max-sm:max-w-full" : "max-w-4xl max-h-[90vh]"} sm:rounded-lg border-0 sm:border border-border bg-background shadow-2xl overflow-hidden sm:mx-4 glass:sm:rounded-[22px] glass:sm:border-transparent glass:glass-surface`}>
         {/* Header */}
         {/* On a phone the name and the close button take the first row and the
             actions wrap to a second one. At 390 wide the one-row header cut
@@ -556,7 +625,11 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-3 shrink-0 glass:border-transparent">
           <div className="order-1 flex min-w-0 flex-1 basis-40 items-center gap-2">
             <span className="min-w-0 truncate text-sm font-semibold text-foreground" title={entry.name}>{entry.name}</span>
-            <span className="text-xs text-muted-foreground truncate hidden sm:block">{entry.path}</span>
+            {caption === undefined ? (
+              <span className="text-xs text-muted-foreground truncate hidden sm:block">{entry.path}</span>
+            ) : caption ? (
+              <span className="text-xs text-muted-foreground truncate">{caption}</span>
+            ) : null}
             {/* A file that a link opened has no known size (`ArtifactLink.tsx`). */}
             {entry.size > 0 && (
               <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">· {formatBytes(entry.size)}</span>
@@ -620,6 +693,15 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
                     Download PDF
                   </a>
                 )}
+                {delimited && !readOnly && (
+                  <button
+                    onClick={() => setAsText((v) => !v)}
+                    className="rounded px-2 py-1 text-xs glass:rounded-full glass:px-3 glass:text-caption text-muted-foreground bg-secondary hover:bg-secondary hover:text-foreground transition-colors"
+                    title={asText ? "Show the grid" : "Show the file as text, to edit it"}
+                  >
+                    {asText ? "Show grid" : "Edit as text"}
+                  </button>
+                )}
                 {editable && (
                   <button
                     onClick={handleStartEdit}
@@ -645,7 +727,7 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
         </div>
 
         {/* Body — pb-safe keeps content above iOS home indicator */}
-        <div className="flex-1 overflow-auto p-6 min-h-0 pb-safe">
+        <div className={`flex-1 min-h-0 pb-safe ${kind === "image" ? "flex flex-col overflow-hidden" : "overflow-auto p-6"}`}>
           {editing ? (
             (isMarkdown || renderable) && showPreview ? (
               /* ═══ Markdown split view: editor (left) + live preview (right) ═══ */
@@ -795,14 +877,16 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
           )}
 
           {state.status === "image" && (
-            <div className="flex items-center justify-center">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={state.url}
-                alt={entry.name}
-                className="max-w-full max-h-[70vh] object-contain rounded"
-              />
-            </div>
+            // The one picture viewer, shared with the task pictures (task 6230).
+            <ImageStage
+              file={{ attachment_id: entry.path, name: entry.name, url: state.url }}
+              prev={pictureAt(-1)}
+              next={pictureAt(1)}
+              onNavigate={(p) => {
+                const to = pictures?.find((f) => f.path === p.attachment_id);
+                if (to) onNavigate?.(to);
+              }}
+            />
           )}
 
           {state.status === "pdf" && (
@@ -814,6 +898,23 @@ export default function ArtifactViewerModal({ sessionId, entry, onClose, onDelet
               className="cc-prose prose prose-sm max-w-none overflow-x-auto"
               dangerouslySetInnerHTML={{ __html: state.html }}
             />
+          )}
+
+          {state.status === "sheet" && <SheetView data={state.data} />}
+
+          {state.status === "deck" && <SlidesView answer={state.answer} />}
+
+          {state.status === "sheet-refused" && (
+            <div className="flex flex-col gap-3">
+              <p className="text-sm text-foreground">{state.message}</p>
+              <a
+                href={downloadUrl}
+                download={entry.name}
+                className="self-start rounded px-3 py-1.5 text-sm bg-secondary hover:bg-secondary text-foreground transition-colors"
+              >
+                Download file
+              </a>
+            </div>
           )}
 
           {state.status === "archive" && (

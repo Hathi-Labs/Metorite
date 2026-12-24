@@ -30,6 +30,8 @@ import {
   LIBRARY_IDS,
   type LibChar,
 } from "@/app/observability/character-library.generated";
+import { productName } from "@/lib/brand";
+import { aProduct } from "@/lib/brandArticle";
 
 // ---------------------------------------------------------------------------
 // Pending commits panel (GitHub Copilot agents only)
@@ -85,7 +87,7 @@ function PendingCommits({ agentName }: { agentName: string }) {
         // Native-MAF approval opened a Metorite PR — point the operator to it.
         if (action === "approve" && body.status === "pr_open" && body.pr_url) {
           setCascadeMsg(
-            `Opened a Metorite PR for ${body.target_path ?? "this agent"} — review and merge it on GitHub.`
+            `Opened ${aProduct()} PR for ${body.target_path ?? "this agent"} — review and merge it on GitHub.`
           );
           setTimeout(() => setCascadeMsg(null), 8000);
         } else if (action === "approve" && typeof body.cascade_approved === "number" && body.cascade_approved > 0) {
@@ -186,7 +188,7 @@ function PendingCommits({ agentName }: { agentName: string }) {
       <Button variant="text" size="none" layout="flex items-center" onClick={toggle} className="gap-2 text-xs w-full text-left">
         <span className="font-medium">Self-mutation commits</span>
         {pendingCount > 0 && (
-          <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-white">
+          <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground">
             {pendingCount}
           </span>
         )}
@@ -908,7 +910,7 @@ function AddAgentModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-t-xl sm:rounded-xl border-t sm:border border-border bg-card shadow-2xl max-h-[92vh] overflow-y-auto mb-14 sm:mb-0 pb-safe"
+        className="w-full max-w-lg rounded-t-xl sm:rounded-xl border-t sm:border border-border bg-card shadow-2xl max-h-[92vh] overflow-y-auto pb-safe"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -1040,7 +1042,7 @@ function AddAgentModal({
           {step === "github" && githubStatus && (
             <div>
               <p className="mb-4 text-sm text-muted-foreground">
-                Connect GitHub so Metorite can clone{" "}
+                Connect GitHub so {productName()} can clone{" "}
                 <span className="font-mono text-foreground">{form.repoUrl}</span> and access
                 private repositories.
               </p>
@@ -1158,7 +1160,7 @@ function AddAgentModal({
                   onAdded(addedAgent);
                   onClose();
                 }}
-                className="w-full rounded-lg bg-primary px-5 py-2 text-sm font-medium text-white hover:opacity-90 transition-colors"
+                className="w-full rounded-lg bg-primary px-5 py-2 text-sm font-medium text-primary-foreground hover:bg-primary-hover transition-colors"
               >
                 Done
               </button>
@@ -1522,7 +1524,7 @@ function AgentAvatarPicker({ agentName }: { agentName: string }) {
           onClick={() => setOpen(false)}
         >
           <div
-            className="mb-14 flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-t-2xl border-t border-border bg-card shadow-2xl pb-safe sm:mb-0 sm:rounded-2xl sm:border"
+            className="flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-t-2xl border-t border-border bg-card shadow-2xl pb-safe sm:rounded-2xl sm:border"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
@@ -2058,7 +2060,7 @@ function AgentSidePanel({
         <div className="flex gap-2 pt-2">
           <Link
             href={`/chat?agent=${encodeURIComponent(agent.name)}`}
-            className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-primary hover:opacity-90 text-sm font-medium text-primary-foreground transition-colors"
+            className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-primary hover:bg-primary-hover text-sm font-medium text-primary-foreground transition-colors"
           >
             <AppIcon name="MessageCircle" className="w-4 h-4" /> Chat
           </Link>
@@ -2264,7 +2266,7 @@ export default function AgentsPage() {
             {/* Mobile: compact slide-up panel (60% height) — grid stays visible below */}
             <div className="sm:hidden fixed inset-0 z-[60] pointer-events-none">
               <div className="absolute inset-0 bg-black/50 pointer-events-auto" onClick={() => setSelected(null)} />
-              <aside className="absolute inset-x-0 bottom-14 pointer-events-auto flex max-h-[60%] flex-col rounded-t-2xl border-t border-border bg-card shadow-2xl chat-fade-in">
+              <aside className="absolute inset-x-0 bottom-0 pointer-events-auto flex max-h-[60%] flex-col rounded-t-2xl border-t border-border bg-card shadow-2xl chat-fade-in">
                 <div className="flex items-center justify-between px-4 py-2 border-b border-border shrink-0">
                   <div className="flex items-center gap-2 min-w-0">
                     {(() => {

@@ -28,10 +28,9 @@ from gateway.db import get_session_factory as _get_session_factory  # noqa: F401
 # `TenantUnbound` rather than defaulting: fail closed, never "the usual org".
 #
 # ⚠️ NOT every site in this package uses it. This surface is ingestion-heavy:
-# the whatsmeow bridge's five push routes, the GET verify fallback and the
-# enrichment scheduler run with NO ambient tenant (the Go bridge authenticates
-# with its own secret, not a member session; `system:internal` binds
-# nothing). Those stay on `_get_db` with an H4/H6 marker at each site until an
+# the tenant discovery of the Meta webhook and the enrichment scheduler run
+# with NO ambient tenant (no member session exists there, and
+# `system:internal` binds nothing). Those stay on `_get_db` with an H4/H6 marker at each site until an
 # explicit tenant is threaded through — deriving it ambiently there is exactly
 # what the H2 runbook forbids.
 #
@@ -39,46 +38,27 @@ from gateway.db import get_session_factory as _get_session_factory  # noqa: F401
 # owns the number, read through a SECURITY DEFINER resolver. The two post-sync
 # hooks then open `_tenant_session()` under that binding.
 from gateway.db import tenant_session as _tenant_session  # noqa: F401
+from gateway.no_echo import NoEchoRoute
 from pydantic import BaseModel
 
 _log = get_logger("gateway.whatsapp")
 
 router = APIRouter(
     prefix="/whatsapp", tags=["whatsapp"],
+    # Four connect routes take a Meta token in the body, so no 422 of this
+    # package sends the refused value back (WS-20 WA-C4a, A13).
+    route_class=NoEchoRoute,
     # Org access control: the whole surface needs `feature:whatsapp`, so a new
     # endpoint added here is gated by default. The provider webhook is exempt —
     # it arrives from Meta with no session and no internal token, and it
     # authenticates itself via the verify token / signature, so gating it would
     # break inbound message ingestion rather than restrict it.
-    # Exempt: machine entrypoints that arrive with no session and no internal
-    # token, each already authenticated by its own scheme. Gating them would
-    # break inbound ingestion, not restrict it.
     #   /whatsapp/webhook    — Meta verify-token (GET) + signature (POST)
-    #   /whatsapp/bridge/*   — the Go bridge's X-Bridge-Secret (constant-time
-    #                          compare in transport/bridge.bridge_secret_ok)
-    dependencies=[require_feature_router("whatsapp", exempt=[
-        "/whatsapp/webhook",
-        "/whatsapp/bridge/ingest",
-        "/whatsapp/bridge/reclassify",
-        "/whatsapp/bridge/labels",
-        "/whatsapp/bridge/avatars",
-        "/whatsapp/bridge/paired",
-        "/whatsapp/bridge/call-event",
-    ])],
+    dependencies=[require_feature_router("whatsapp", exempt=["/whatsapp/webhook"])],
 )
-
-#: WebSocket routes live here, NOT on `router`.
-#:
-#: The feature gate's check takes an HTTP ``Request``, and FastAPI never
-#: populates that parameter for a WebSocket route — the dependency raises before
-#: the handler runs, so the socket dies at the handshake with nothing useful
-#: logged. Exempting the path doesn't help: the dependency still executes in
-#: order to read the path. A separate ungated router is the only correct shape.
-#:
-#: Anything added here MUST authenticate itself. Today that is
-#: /whatsapp/calls/audio, which requires a short-lived HMAC token minted by the
-#: gated audio-token route.
-ws_router = APIRouter(prefix="/whatsapp", tags=["whatsapp"])
+# A WebSocket route must never go on `router`. The feature gate takes an HTTP
+# ``Request``, and FastAPI gives none to a WebSocket route, so the handshake
+# dies. Fence: test_websocket_routes_skip_get_current_user.py.
 
 
 # ── Pydantic models (the wire shape the Next.js app consumes) ─────────────────
@@ -96,8 +76,9 @@ class WhatsAppAccountModel(BaseModel):
     quality_rating: str | None = None
     last_synced_at: str | None = None
     is_default: bool = False
-    # 'cloud' (Meta Cloud API) or 'whatsmeow' (the QR-paired personal bridge).
-    # The dialer needs it: voice calling only exists on the bridge transport.
+    # 'cloud' or 'cloud_api', the Meta Cloud API. An old row can still say
+    # 'whatsmeow', a retired personal number (FO-70d). It reads, and it never
+    # sends.
     provider: str = "cloud"
     # WS-20 WA-C3 (spec §12.4.1 P11). The coexistence history import. The
     # state is None for an account that is not coexistence. The deadline is
@@ -110,6 +91,10 @@ class WhatsAppAccountModel(BaseModel):
     # While it is false, the UI offers no start and no reconnect advice,
     # because the retry route answers 400 and a reconnect imports nothing.
     history_sync_available: bool = False
+    # WS-20 WA-C4b: Meta refused the stored token, so the owner connects the
+    # number again. `reauth.needs_reconnect` sets it. A screen and the
+    # assistant read this field and never the word of `sync_status`.
+    needs_reconnect: bool = False
 
 
 class WhatsAppChatModel(BaseModel):
@@ -175,26 +160,45 @@ def _instantiate_provider(name: str, creds: dict[str, Any]):
 
 
 async def _provider_for_account(db: Any, account_id: str):
-    """Load + decrypt creds and build the account's provider (cloud_api OR the
-    whatsmeow bridge, per the ``provider`` column).
+    """Load + decrypt creds and build the account's provider, per the
+    ``provider`` column.
 
-    Returns ``(provider, store, row)`` or raises 404. Unscoped (no user filter) —
+    Returns ``(provider, store, row)`` or raises 404. A row of a retired
+    provider (FO-70d) gets a 409 in plain words, and nothing decrypts its
+    credentials. Unscoped (no user filter) —
     the callers are the send path (already user-scoped upstream) and background
     webhook tasks (no request user).
+
+    WS-20 WA-C4a (``reauth.py``): a number whose token Meta refused raises
+    ``NumberNeedsReauth`` (409) before the decrypt. The driver carries
+    ``account_ref``, the row and the exact ciphertext that it uses. Each module
+    that calls this gives the error of a driver call to ``reauth.note_refusal``
+    after its session closed.
     """
+    from gateway.routes.whatsapp import reauth
     from sqlalchemy import text
+    from whatsapp_ingestion.providers.base import AccountRef
     row = (await db.execute(
-        text("""SELECT credentials_encrypted, phone_number_id, provider
+        text("""SELECT credentials_encrypted, phone_number_id, provider,
+                       id, organization_id, sync_status
                 FROM wa_accounts WHERE id = :id"""),
         {"id": account_id},
     )).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="WhatsApp account not found")
+    from whatsapp_ingestion.providers.factory import retired_reason
+    if (reason := retired_reason(getattr(row, "provider", None))) is not None:
+        raise HTTPException(status_code=409, detail=reason)
+    if reauth.is_held(row):
+        raise reauth.NumberNeedsReauth()
     from acb_llm.key_store import get_key_store
     store = get_key_store()
     creds = json.loads(store.decrypt(row.credentials_encrypted))
     provider = _instantiate_provider(
         getattr(row, "provider", None) or "cloud_api", creds)
+    provider.account_ref = AccountRef(
+        account_id=str(row.id), organization_id=str(row.organization_id),
+        ciphertext=row.credentials_encrypted)
     return provider, store, row
 
 
@@ -226,13 +230,13 @@ async def assert_chat_owned(db: Any, chat_id: str, user_email: str) -> str:
     return str(row.account_id)
 
 
-# ── shared post-sync hook runner (used by both inbound transports) ────────────
+# ── shared post-sync hook runner (used by the webhook) ────────────────────────
 
 async def fire_post_sync_hooks(account_id: str, counts: dict[str, int]) -> None:
     """Run the post-sync pipeline after a persisted batch: the new-message hook
     (only when inbound landed) then the chat-status classifier (always — even a
-    status-only echo can flip a chat's state). Shared by the Cloud API webhook and
-    the whatsmeow bridge. Best-effort: a hook failure never turns into a provider
+    status-only echo can flip a chat's state). The Cloud API webhook calls it.
+    Best-effort: a hook failure never turns into a provider
     retry of an already-stored batch."""
     from whatsapp_ingestion.post_sync import hooks, run_hook
     if counts.get("messages"):

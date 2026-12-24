@@ -15,4 +15,7 @@ The rules are in `workbench/control_plane/DESIGN_SYSTEM.md` §11.
 
 Visual review: <the four captures: light mode, compact density, a changed accent, 390 px. Or "no UI change".>
 
+UX review: <a reviewer who did not build the change scored the captures against `workbench/control_plane/UX_RUBRIC.md`: the count of P0, P1, P2 and P3 findings. Or "no UI change".>
+
 CI fails a PR that changes `workbench/control_plane/src` when no line of the body starts with "Visual review:".
+With no "UX review:" line, CI warns in build. It fails when the PR carries the `harden` label.

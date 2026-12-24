@@ -289,7 +289,7 @@ def test_the_native_session_body_holds_no_nul_escape() -> None:
         outcome=store.NO_ROW, session=session,
         history=store.SessionHistoryProvider(), fingerprint="f", save_digest="d",
     )
-    body, count = asyncio.run(store._session_body(turn, 100_000))
+    body, count, _size, _tried = asyncio.run(store._session_body(turn, 100_000, 10**9))
     assert count == 4
     assert "\\u0000" not in body and "\x00" not in body
     assert _FFFD in body

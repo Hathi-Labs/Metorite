@@ -21,6 +21,7 @@ import SharedRecordTabBar from "@/components/RecordTabBar";
 import { TaskHeaderRow } from "@/components/TaskPanelHeader";
 import Button from "@/components/ui/Button";
 import { useViewMode } from "@/components/ViewModeProvider";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import type { ReactNode } from "react";
 import type { FieldRow } from "../lib/fields";
 import FieldValue from "./FieldValue";
@@ -37,6 +38,7 @@ export type ShellTab = keyof typeof TAB_LABEL;
 
 export function RecordCard({
   title,
+  line,
   noun,
   zoho,
   actions,
@@ -44,6 +46,8 @@ export function RecordCard({
   children,
 }: {
   title: string;
+  /** A muted line under the title: the place of the record (CRX rung 11e). */
+  line?: string;
   /** What the record is, said over its title ("Deal", "Product"). */
   noun: string;
   /** The checked "Open in Zoho" address (`zohoLink`), or null. */
@@ -59,7 +63,7 @@ export function RecordCard({
     // The URL owns whether it is open, and every way out (Escape, the scrim,
     // the close button) runs `onClose`.
     <CardPanel stop={stop} label={`${noun}: ${title}`} onClose={onClose} asideRef={asideRef}>
-      <header className="shrink-0 border-b border-border bg-card px-3 py-3">
+      <header className="shrink-0 border-b border-border bg-card px-3 py-3" {...(DESIGN_REFRESH ? { "data-rf-crm-record-head": "" } : {})}>
         <TaskHeaderRow
           taskRef={noun}
           noun="record"
@@ -84,6 +88,11 @@ export function RecordCard({
         />
         {/* Wraps and never cuts: the name is what the member opened this for. */}
         <h2 className="break-words text-base font-semibold leading-snug text-foreground">{title}</h2>
+        {line ? (
+          <p data-record-place-line="" className="mt-0.5 break-words text-xs text-muted-foreground">
+            {line}
+          </p>
+        ) : null}
       </header>
       {children}
     </CardPanel>

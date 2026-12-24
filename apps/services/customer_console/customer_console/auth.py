@@ -83,12 +83,21 @@ import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Annotated
+from decimal import Decimal
+from typing import Annotated, Any
 
 from fastapi import Depends, Header, HTTPException, Request
 
 from customer_console import payments, store
 from customer_console.apps import app_attribution
+from customer_console.credits import (
+    BUILD_ID_INVALID,
+    RUN_CEILING_INVALID,
+    BuildIdInvalid,
+    RunCeilingInvalid,
+    parse_build_id,
+    parse_run_ceiling,
+)
 from customer_console.db import get_engine
 from customer_console.keys import (
     is_deployment_key,
@@ -106,6 +115,7 @@ __all__ = [
     "ORGANIZATION_KEY_DEPENDENCIES",
     "PROVISION_CAPABILITY",
     "RESOLVE_CAPABILITY",
+    "SANDBOX_METER_CAPABILITY",
     "SEAT_ADMIN_CAPABILITY",
     "SERVE_CAPABILITY",
     "SHARED_TOKEN_ACTOR",
@@ -121,7 +131,13 @@ __all__ = [
     "PayingCaller",
     "ProvisionCaller",
     "ResolveCaller",
+    "RouterReader",
+    "SandboxAdmitCaller",
+    "SandboxMeterCaller",
+    "SandboxRecordCaller",
+    "SandboxRecordDoor",
     "SeatAdminCaller",
+    "ServeReadCaller",
     "ServingCaller",
     "SignedWebhook",
     "StaffIdentity",
@@ -133,6 +149,9 @@ __all__ = [
     "razorpay_webhook_event",
     "require_internal",
     "require_operator",
+    "router_reader",
+    "sandbox_meter_caller",
+    "sandbox_record_caller",
 ]
 
 _log = logging.getLogger("platform.auth")
@@ -260,6 +279,22 @@ BILLING_READ_CAPABILITY = "billing_read"
 #: capabilities above apply: no migration, no granting route, a hand edit.
 BILLING_PURCHASE_CAPABILITY = "billing_purchase"
 
+#: **The EIGHTH capability: the gateway meters sandbox time** (SBX-7a,
+#: ``agent_sandbox.md`` §12.9 decision 1, confirmed by the owner 2026-12-02).
+#: It opens ``POST /sandbox/steps/admit`` and ``POST /sandbox/steps/record``.
+#:
+#: 🔴 **It goes on its OWN deployment key.** The Internal token and the
+#: ``serve`` key do not open these doors. A sandbox must not spend tokens, so
+#: the key that admits a sandbox step must not also reach the Router. The
+#: metered party never reports its own usage: the Console prices the step
+#: from its own card, and the gateway sends only seconds.
+#:
+#: ⚠️ **Same three rules as the capabilities above.** A capability is not a
+#: scheme. No migration carries this string. No HTTP route grants it, so the
+#: production key is minted by hand (O-b, §8 gate 7), and the doors ship
+#: dark until then.
+SANDBOX_METER_CAPABILITY = "sandbox_meter"
+
 
 @dataclass(frozen=True)
 class Caller:
@@ -281,6 +316,17 @@ class Caller:
     agent: str | None = None
     module_slug: str | None = None
     run_id: str | None = None
+    #: The ceiling of this run that the caller asked for (``X-CC-Run-Ceiling``,
+    #: AUTO-8b-2b), parsed by :func:`_run_ceiling_of`. ``None`` means no header.
+    #: ⚠️ It can only LOWER the fixed tripwire. ``main._spend_refusal`` takes
+    #: ``credits.run_ceiling_for``, the min of the two, and only with the spend
+    #: gate on. It selects no row and authorises nothing.
+    run_ceiling: Decimal | None = None
+    #: The key of one Studio build (``X-CC-Build``, STU-J3b-2a), parsed by
+    #: :func:`_build_id_of`. ``None`` means no header. The gateway derives it
+    #: on the server. ``main._spend_refusal`` sums the build for
+    #: :attr:`organization_id`, never for an org that a header names.
+    build_id: str | None = None
 
 
 #: What ``control_audit.actor`` records for the SHARED operator token.
@@ -570,12 +616,71 @@ def _caller_from_key(
     )
 
 
+def _run_ceiling_of(raw: str | None, run_id: str | None) -> Decimal | None:
+    """The parsed ``X-CC-Run-Ceiling`` of a call (AUTO-8b-2b), or ``None``.
+
+    Both arms call it AFTER the credential checks, so a caller with no valid
+    credential still gets its 401 or 403 first.
+
+    🔴 **400 ``run_ceiling_invalid``, never the default.** A value that
+    :func:`credits.parse_run_ceiling` refuses is a 400. So is a ceiling with
+    no ``X-CC-Run``: the ceiling binds one run, and a call with no run has
+    nothing to bind. Ignoring it would serve a caller that asked for a lower
+    ceiling with no ceiling at all.
+
+    ⚠️ The 400 holds with the spend gate off too, because the header is a wire
+    contract. A value that parses changes nothing until the gate is on.
+    No meter row is written: the dependency raises before the serving route
+    runs, so ``main._REFUSAL_REASONS`` stays closed.
+    """
+    if raw is None:
+        return None
+    try:
+        ceiling = parse_run_ceiling(raw)
+    except RunCeilingInvalid as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"reason": RUN_CEILING_INVALID, "message": str(exc)},
+        ) from None
+    if not (run_id or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "reason": RUN_CEILING_INVALID,
+                "message": "X-CC-Run-Ceiling needs X-CC-Run: the ceiling binds one run",
+            },
+        )
+    return ceiling
+
+
+def _build_id_of(raw: str | None) -> str | None:
+    """The parsed ``X-CC-Build`` of a call (STU-J3b-2a), or ``None``.
+
+    Both arms call it AFTER the credential checks, at the point where
+    :func:`_run_ceiling_of` parses ``X-CC-Run-Ceiling``.
+
+    🔴 **400 ``build_id_invalid``, never a drop.** A dropped value would
+    serve the call with no build cap. The 400 holds with the spend gate off
+    too, because the header is a wire contract. No meter row is written: the
+    dependency raises before the serving route runs.
+    """
+    try:
+        return parse_build_id(raw)
+    except BuildIdInvalid as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"reason": BUILD_ID_INVALID, "message": str(exc)},
+        ) from None
+
+
 def organization_from_key(
     authorization: Annotated[str | None, Header()] = None,
     x_cc_member: Annotated[str | None, Header()] = None,
     x_cc_agent: Annotated[str | None, Header()] = None,
     x_cc_module: Annotated[str | None, Header()] = None,
     x_cc_run: Annotated[str | None, Header()] = None,
+    x_cc_run_ceiling: Annotated[str | None, Header()] = None,
+    x_cc_build: Annotated[str | None, Header()] = None,
 ) -> Caller:
     """Resolve the calling organization from its API key, gated on ``can_use_ai``.
 
@@ -584,6 +689,10 @@ def organization_from_key(
     full stop. If a caller sends ``X-CC-Org``, FastAPI ignores it — it is not
     bound anywhere — which is the desired outcome and is pinned by a test rather
     than left to a reader's confidence.
+
+    ``X-CC-Run-Ceiling`` (AUTO-8b-2b) is a number and never names an org. It
+    can only lower the ceiling of the caller's OWN run, because the run spend
+    is summed for the org that the key resolved (:func:`_run_ceiling_of`).
     """
     caller = _caller_from_key(
         authorization, permits=lambda caps: caps.can_use_ai
@@ -594,6 +703,8 @@ def organization_from_key(
         agent=x_cc_agent,
         module_slug=x_cc_module,
         run_id=x_cc_run,
+        run_ceiling=_run_ceiling_of(x_cc_run_ceiling, x_cc_run),
+        build_id=_build_id_of(x_cc_build),
     )
 
 
@@ -607,6 +718,10 @@ def organization_from_key_or_deployment(
     #: "1" when the gateway VERIFIED the member's signed proof (H-73). The
     #: deployment arm requires it. The org arm ignores it.
     x_cc_member_proven: Annotated[str | None, Header()] = None,
+    #: AUTO-8b-2b. Both arms parse it with :func:`_run_ceiling_of`.
+    x_cc_run_ceiling: Annotated[str | None, Header()] = None,
+    #: STU-J3b-2a. Both arms parse it with :func:`_build_id_of`.
+    x_cc_build: Annotated[str | None, Header()] = None,
 ) -> Caller:
     """The Router's door, opened by an ORG key or a DEPLOYMENT key (H-152).
 
@@ -638,8 +753,9 @@ def organization_from_key_or_deployment(
     * **403** — the member resolves to NO organization on this deployment.
       Same body as an unknown member on purpose: telling those two apart is an
       existence oracle over the membership of every tenant on the box.
-    * **409** — the member belongs to MORE THAN ONE organization here. The
-      same answer ``/registry/seats/overview`` gives, for the same reason: the
+    * **409** — the member belongs to MORE THAN ONE organization here. A
+      ``deleted`` one does not count (:func:`_drop_closed_orgs`). The same
+      answer ``/registry/seats/overview`` gives, for the same reason: the
       Console will not pick one, because picking would bill the wrong tenant.
 
     **An APP box (CP-APP, Aroh).** When the key's deployment names an app
@@ -662,7 +778,9 @@ def organization_from_key_or_deployment(
     # unchanged. This must never become a ladder that retries.
     if parsed is None or not is_deployment_key(parsed[0]):
         return organization_from_key(
-            authorization, x_cc_member, x_cc_agent, x_cc_module, x_cc_run
+            authorization, x_cc_member, x_cc_agent, x_cc_module, x_cc_run,
+            x_cc_run_ceiling=x_cc_run_ceiling,
+            x_cc_build=x_cc_build,
         )
 
     prefix, secret = parsed
@@ -688,6 +806,29 @@ def organization_from_key_or_deployment(
             detail=f"deployment key lacks the {SERVE_CAPABILITY!r} capability",
         )
 
+    return _caller_for_member(
+        deployment_id=deployment_id,
+        prefix=prefix,
+        x_cc_member=x_cc_member,
+        x_cc_member_proven=x_cc_member_proven,
+        x_cc_agent=x_cc_agent,
+        x_cc_module=x_cc_module,
+        x_cc_run=x_cc_run,
+        x_cc_run_ceiling=x_cc_run_ceiling,
+        x_cc_build=x_cc_build,
+    )
+
+
+def _proven_member(
+    x_cc_member: str | None, x_cc_member_proven: str | None, *, prefix: str
+) -> str:
+    """The member a deployment key names, only when the gateway proved it.
+
+    The two header checks of :func:`_caller_for_member`, moved here with no
+    change so that the sandbox record door (SBX-7a) applies them too. That
+    door reads the org from the hold, so it needs the member only for the
+    usage row.
+    """
     member = (x_cc_member or "").strip()
     if not member:
         raise HTTPException(
@@ -716,19 +857,80 @@ def organization_from_key_or_deployment(
             ),
         )
 
+    return member
+
+
+def _drop_closed_orgs(visible: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*visible* without each organization that nobody can sign in to (task 6641).
+
+    A ``deleted`` organization keeps its membership rows. It is not a second
+    choice for the member, so it must not make :func:`_caller_for_member`
+    answer 409. The test is ``can_sign_in``, as in resolve and the admin doors.
+    So a ``suspended`` or ``cancelled`` organization still counts.
+
+    When every organization is closed, one closed row stays. The lifecycle
+    gate of the caller then answers 403 with the state, and never serves it.
+    """
+    open_orgs = [o for o in visible if capabilities_of(str(o["status"])).can_sign_in]
+    return open_orgs or visible[:1]
+
+
+def _caller_for_member(
+    *,
+    deployment_id: str,
+    prefix: str,
+    x_cc_member: str | None,
+    x_cc_member_proven: str | None,
+    x_cc_agent: str | None = None,
+    x_cc_module: str | None = None,
+    x_cc_run: str | None = None,
+    x_cc_run_ceiling: str | None = None,
+    x_cc_build: str | None = None,
+) -> Caller:
+    """The organization of a PROVEN member on this box, as a :class:`Caller`.
+
+    The member half of :func:`organization_from_key_or_deployment`, moved here
+    with no change so that two doors share it. The Router door calls it after
+    the ``serve`` check. The sandbox meter doors call it after the
+    ``sandbox_meter`` check (SBX-7a, :func:`sandbox_meter_caller`).
+
+    🔴 **One derivation, never two.** Placement ∩ membership, the app-box
+    seat rule, the 400, 403 and 409 refusals and the lifecycle gate live here
+    once. A second copy would let the two doors bill different tenants for one
+    member.
+    """
+    member = _proven_member(x_cc_member, x_cc_member_proven, prefix=prefix)
+
     with get_engine().begin() as conn:
         # CP-APP: an APP box (Aroh) sees members through `org_app`, never
         # through `org_placement`. Which read runs is decided by the box the
         # key belongs to, never by a header.
         app = store.deployment_app(conn, deployment_id=deployment_id)
         if app is None:
-            visible = store.deployment_visible_orgs(
+            placed = store.deployment_visible_orgs(
                 conn, deployment_id=deployment_id, email=member
             )
+            visible = _drop_closed_orgs(placed)
+            # 🔴 This read does not check the membership status, unlike the
+            # app read below. So when the drop leaves one organization, check
+            # it here. If not, a person who was removed from that live
+            # organization would spend its credits, where they got 409 before.
+            if (
+                len(placed) > len(visible) == 1
+                and store.membership_status(
+                    conn,
+                    org_id=visible[0]["organization_id"],
+                    identity_id=visible[0]["identity_id"],
+                )
+                in ("removed", "suspended")
+            ):
+                visible = []
             seated = True
         else:
-            visible = store.app_visible_orgs(
-                conn, deployment_id=deployment_id, app=app, email=member
+            visible = _drop_closed_orgs(
+                store.app_visible_orgs(
+                    conn, deployment_id=deployment_id, app=app, email=member
+                )
             )
             # 🔴 An app member spends only while they hold the app's seat.
             # Without this the one key of the app box would serve every
@@ -762,6 +964,8 @@ def organization_from_key_or_deployment(
     if not capabilities_of(org_status).can_use_ai:
         raise HTTPException(status_code=403, detail=f"organization is {org_status}")
 
+    # AUTO-8b-2b: each `Caller` below parses `X-CC-Run-Ceiling` last, after
+    # every credential, tenant and seat check, as the org arm does.
     if app is not None:
         if not seated:
             _log.warning("deployment_key.app_unseated", extra={"key_prefix": prefix})
@@ -782,6 +986,8 @@ def organization_from_key_or_deployment(
             agent=agent,
             module_slug=module_slug,
             run_id=x_cc_run,
+            run_ceiling=_run_ceiling_of(x_cc_run_ceiling, x_cc_run),
+            build_id=_build_id_of(x_cc_build),
         )
 
     return Caller(
@@ -795,6 +1001,8 @@ def organization_from_key_or_deployment(
         agent=x_cc_agent,
         module_slug=x_cc_module,
         run_id=x_cc_run,
+        run_ceiling=_run_ceiling_of(x_cc_run_ceiling, x_cc_run),
+        build_id=_build_id_of(x_cc_build),
     )
 
 
@@ -1093,6 +1301,151 @@ _billing_read_dependency = deployment_or_operator(BILLING_READ_CAPABILITY)
 #: refuse the operator arm, as the billing reads do.
 _billing_purchase_dependency = deployment_or_operator(BILLING_PURCHASE_CAPABILITY)
 
+#: The vendor-health read of a box that serves AI (AO-2, ``customer_console.md``
+#: §6A.17b). A SEVENTH closure from the same factory, and NOT a new capability.
+#: A box that holds ``serve`` sends its chat through the Router, so whether the
+#: Router's vendors can serve is a fact about the service it already uses. The
+#: chat doors take ``serve`` through ``organization_from_key_or_deployment``,
+#: which also admits an org key. This read is for a box only, so it takes the
+#: plain two-arm closure, and its route refuses the operator arm.
+_serve_read_dependency = deployment_or_operator(SERVE_CAPABILITY)
+
+#: The sandbox meter's key check (SBX-7a). An EIGHTH closure from the same
+#: factory, registered in :data:`AUTHENTICATING_DEPENDENCIES` in the change
+#: that creates it. :func:`sandbox_meter_caller` refuses its operator arm.
+_sandbox_meter_dependency = deployment_or_operator(SANDBOX_METER_CAPABILITY)
+
+#: The refusal for an operator token at the sandbox meter. Written once.
+_SANDBOX_OPERATOR_REFUSAL = (
+    "this door serves the sandbox meter key of a box on behalf of a member; "
+    "the operator does not meter a sandbox step"
+)
+
+
+@dataclass(frozen=True)
+class SandboxAdmitCaller:
+    """The admit's caller: the derived :class:`Caller` and the key's box.
+
+    The admit writes the box on the step row, so only a key of the same box
+    can record the step (SBX-7a).
+    """
+
+    caller: Caller
+    deployment_id: str
+
+
+def sandbox_meter_caller(
+    deployment: Annotated[
+        DeploymentCaller | None, Depends(_sandbox_meter_dependency)
+    ],
+    x_cc_member: Annotated[str | None, Header()] = None,
+    x_cc_member_proven: Annotated[str | None, Header()] = None,
+) -> SandboxAdmitCaller:
+    """The organization a sandbox step bills, derived and never claimed (SBX-7a).
+
+    The key check is :func:`deployment_or_operator` with ``sandbox_meter``. So a
+    key without it is 403, and an org key or the Internal token is 401. The
+    operator arm is 403: staff do not run sandbox steps.
+
+    The member and the proof of the member are the same two headers the Router
+    door reads (``X-CC-Member``, ``X-CC-Member-Proven``). The organization is
+    then :func:`_caller_for_member`'s answer, the same derivation the Router
+    uses. The body can never name an organization (R11).
+    """
+    if deployment is None:
+        raise HTTPException(status_code=403, detail=_SANDBOX_OPERATOR_REFUSAL)
+    return SandboxAdmitCaller(
+        caller=_caller_for_member(
+            deployment_id=deployment.deployment_id,
+            prefix=deployment.key_prefix,
+            x_cc_member=x_cc_member,
+            x_cc_member_proven=x_cc_member_proven,
+        ),
+        deployment_id=deployment.deployment_id,
+    )
+
+@dataclass(frozen=True)
+class SandboxRecordCaller:
+    """Who calls the sandbox record door: a ``sandbox_meter`` key and a member.
+
+    🔴 **It carries NO organization, on purpose** (SBX-7a). The record bills
+    the org of the step row that the admit wrote (``store.sandbox_step``),
+    and only when this box and this member are the admit's. So a suspend or
+    a lost app seat between the admit and the record cannot make the step
+    free, and a key of another box cannot bill it. The body never names an
+    org either (R11).
+    """
+
+    deployment_id: str
+    key_prefix: str
+    member: str
+
+
+def sandbox_record_caller(
+    deployment: Annotated[
+        DeploymentCaller | None, Depends(_sandbox_meter_dependency)
+    ],
+    x_cc_member: Annotated[str | None, Header()] = None,
+    x_cc_member_proven: Annotated[str | None, Header()] = None,
+) -> SandboxRecordCaller:
+    """The record door's credential check (SBX-7a). No org, no lifecycle gate.
+
+    The key check is the admit's: a key without ``sandbox_meter`` is 403, an
+    org key or the Internal token is 401, and the operator arm is 403. The
+    member must be proven, as on the admit, because it reaches the usage row.
+    """
+    if deployment is None:
+        raise HTTPException(status_code=403, detail=_SANDBOX_OPERATOR_REFUSAL)
+    return SandboxRecordCaller(
+        deployment_id=deployment.deployment_id,
+        key_prefix=deployment.key_prefix,
+        member=_proven_member(
+            x_cc_member, x_cc_member_proven, prefix=deployment.key_prefix
+        ),
+    )
+
+
+def router_reader(
+    request: Request,
+    authorization: Annotated[str | None, Header()] = None,
+) -> None:
+    """The door of a box that reads the Router's tier windows (task 5883).
+
+    A box reads the windows with the credential that it already presents to
+    the Router (``acb_auth.console_resolve.router_credential``). That is an
+    org key (``cc_live_``) or a deployment key that holds ``serve``. So this
+    door takes both, and the token's shape decides the arm, as
+    :func:`organization_from_key_or_deployment` decides it.
+
+    🔴 **No member, on purpose.** The answer is a fact about the GLOBAL
+    ``tier_binding`` chains and ``model_profile``, and it names no
+    organization. The Router door needs a proven member to choose the org
+    that pays. This door bills nobody, so it needs none. A refresh thread on
+    the box has no member to send.
+
+    * A deployment-shaped token goes to :data:`_serve_read_dependency`. A key
+      without ``serve`` gets 403, and a bad key gets 401.
+    * Any other token goes to :func:`_caller_from_key` with ``can_use_ai``.
+      An operator token or no token gets 401, so the operator arm is closed.
+
+    It returns nothing: the route reads no caller field.
+    """
+    token = ""
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization.removeprefix("Bearer ").strip()
+    parsed = split_key(token) if token else None
+    if parsed is not None and is_deployment_key(parsed[0]):
+        _serve_read_dependency(request, authorization)
+        return None
+    _caller_from_key(authorization, permits=lambda caps: caps.can_use_ai)
+    return None
+
+
+#: The tier window read (task 5883). An org key or a ``serve`` deployment key,
+#: and no member. The route binds it to ``_``.
+RouterReader = Annotated[None, Depends(router_reader)]
+
+
 #: ``None`` means *the operator arm*; a :class:`DeploymentCaller` means the
 #: deployment arm. The route reads the credential's identity, never the header.
 ResolveCaller = Annotated[DeploymentCaller | None, Depends(_resolve_dependency)]
@@ -1135,6 +1488,21 @@ BillingPurchaseCaller = Annotated[
     DeploymentCaller | None, Depends(_billing_purchase_dependency)
 ]
 
+#: The vendor-health read of a box (AO-2). The same two-arm shape. The route
+#: refuses ``None``: the operator reads ``GET /providers/health`` instead.
+ServeReadCaller = Annotated[
+    DeploymentCaller | None, Depends(_serve_read_dependency)
+]
+
+#: The sandbox admit door (SBX-7a). A :class:`Caller` whose organization comes
+#: from the ``sandbox_meter`` key and the proven member, and the key's box.
+#: Never ``None``: the dependency refuses the operator arm itself.
+SandboxMeterCaller = Annotated[SandboxAdmitCaller, Depends(sandbox_meter_caller)]
+
+#: The sandbox record door (SBX-7a). The key and the proven member, and no
+#: org: the record reads the org from the hold.
+SandboxRecordDoor = Annotated[SandboxRecordCaller, Depends(sandbox_record_caller)]
+
 #: Every dependency in this module that authenticates somebody.
 #:
 #: This exists so CP-2b clause 1's fence
@@ -1163,6 +1531,9 @@ AUTHENTICATING_DEPENDENCIES: frozenset = frozenset({
     _member_admin_dependency,
     _billing_read_dependency,
     _billing_purchase_dependency,
+    _serve_read_dependency,
+    _sandbox_meter_dependency,
+    router_reader,
 })
 
 #: The dependencies a CUSTOMER's own ``cc_live_`` key opens — all three.
@@ -1187,4 +1558,7 @@ ORGANIZATION_KEY_DEPENDENCIES: frozenset = frozenset({
     # A customer key still opens the catalog — the operator arm is ADDITIONAL,
     # not a replacement — so the transitive fence must keep covering it.
     customer_or_operator,
+    # Task 5883: a customer's `cc_live_` key reads the tier windows too. The
+    # route writes nothing, and the transitive fence keeps watching it.
+    router_reader,
 })

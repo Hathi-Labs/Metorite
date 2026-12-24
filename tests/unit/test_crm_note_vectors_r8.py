@@ -314,7 +314,7 @@ def test_force_rls_and_one_policy_with_using_and_with_check(nv) -> None:
     assert _q(nv, "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
                   "WHERE oid = to_regclass('public.crm_note_vectors')") == [(True, True)]
     assert _q(nv, "SELECT qual IS NOT NULL, with_check IS NOT NULL FROM pg_policies "
-                  "WHERE tablename = 'crm_note_vectors'") == [(True, True)]
+                  "WHERE policyname <> 'r8_owner_parity' AND tablename = 'crm_note_vectors'") == [(True, True)]
 
 
 def test_the_migration_alone_sets_force_rls_and_its_policy(nv) -> None:
@@ -330,7 +330,7 @@ def test_the_migration_alone_sets_force_rls_and_its_policy(nv) -> None:
         _exec_file(c, str(_migration()))
     assert _q(nv, "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
                   "WHERE oid = to_regclass('public.crm_note_vectors')") == [(True, True)]
-    assert _q(nv, "SELECT policyname FROM pg_policies WHERE tablename = 'crm_note_vectors'"
+    assert _q(nv, "SELECT policyname FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'crm_note_vectors'"
               ) == [("crm_note_vectors_tenant_isolation",)]
 
 
@@ -341,7 +341,7 @@ def test_a_replay_changes_nothing(nv) -> None:
                    "conrelid = to_regclass('public.crm_note_vectors') ORDER BY conname"),
             _q(nv, "SELECT indexdef FROM pg_indexes WHERE tablename = 'crm_note_vectors' "
                    "ORDER BY indexdef"),
-            _q(nv, "SELECT policyname FROM pg_policies WHERE tablename = 'crm_note_vectors'"),
+            _q(nv, "SELECT policyname FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'crm_note_vectors'"),
         )
 
     before = shape()

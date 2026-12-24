@@ -1,0 +1,25 @@
+{
+  "_provenance": {
+    "source": "doc",
+    "ref": "https://learn.microsoft.com/en-us/graph/change-notifications-delivery-webhooks"
+  },
+  "request": {
+    "value": [
+      {
+        "id": "fixture-notification-1",
+        "subscriptionId": "00000000-0000-4000-8000-00000000cccc",
+        "subscriptionExpirationDateTime": "2026-12-09T22:11:09.952Z",
+        "clientState": "fixture-client-state",
+        "changeType": "created",
+        "resource": "users/00000000-0000-4000-8000-00000000aaaa@00000000-0000-4000-8000-00000000bbbb/messages/AAMkAGZpeHR1cmU-msg_0001AAA=",
+        "tenantId": "00000000-0000-4000-8000-00000000bbbb",
+        "resourceData": {
+          "@odata.type": "#Microsoft.Graph.Message",
+          "@odata.id": "Users/00000000-0000-4000-8000-00000000aaaa@00000000-0000-4000-8000-00000000bbbb/Messages/AAMkAGZpeHR1cmU-msg_0001AAA=",
+          "@odata.etag": "W/\"fixture-etag-1\"",
+          "id": "AAMkAGZpeHR1cmU-msg_0001AAA="
+        }
+      }
+    ]
+  }
+}

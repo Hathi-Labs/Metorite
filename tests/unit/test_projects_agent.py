@@ -42,6 +42,7 @@ from tests.unit._projects_agent_fakes import (  # noqa: E402
     empty_list,
     fake_gateway,
     load_agent_module,
+    open_agent_chat,
     writes,
 )
 from tests.unit._sandbox_tools_fakes import (  # noqa: E402,F401 — fixtures by name (WS-43u)
@@ -49,10 +50,28 @@ from tests.unit._sandbox_tools_fakes import (  # noqa: E402,F401 — fixtures by
     short_tmp,
 )
 
+#: WS-24c slice 2: an empty internal token sends no ``Authorization`` header.
+#: These tests set one, and check the exact bearer.
+_INTERNAL = "test-internal-token"
+
+
+@pytest.fixture(autouse=True)
+def _internal_token_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", _INTERNAL)
+
+
+@pytest.fixture(autouse=True)
+def _the_own_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    open_agent_chat(monkeypatch)
+
+
 _M = load_agent_module()
 AGENT = "projects-assistant"
 UUID = "0f8fad5b-d9cb-469f-a165-70867728950e"
 OTHER = "1f8fad5b-d9cb-469f-a165-70867728950e"
+#: Task 3865: a project that the caller reaches only through an assigned task,
+#: so every project read of it answers 404.
+HIDDEN = "2f8fad5b-d9cb-469f-a165-70867728950e"
 
 
 def _registry_entry(name: str) -> dict | None:
@@ -149,7 +168,8 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     # WS-46 P7: "what landed on my plate" reads the inbox with `untriaged`.
     "my_work": [{"view": "inbox"}, {"view": "assigned"}, {"untriaged": True}],
     "people_for": [{"query": "pri"}, {"emails": "a@x.io,b@x.io"}],
-    "vocabulary": [{"project_id": UUID}],
+    # Task 3865: with a task_id, a 404 on the project reads the task's own lanes.
+    "vocabulary": [{"project_id": UUID}, {"project_id": HIDDEN, "task_id": UUID}],
     "analytics_stuck": [{"project_id": UUID}],
     "analytics_load": [{}],
     "analytics_throughput": [{"project_id": UUID, "weeks": 4}],
@@ -162,6 +182,8 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     "waiting_agent_requests": [{}],
     # WS-55 SW-11a: what needs a person, for one project, and the member's own.
     "needs_attention": [{"project_id": UUID}, {"mine": True, "offset": 25}],
+    # WS-55 EA-18d: the agent questions that wait on the member.
+    "agent_questions": [{}, {"scope": "everyone", "project_id": UUID, "sort": "newest", "offset": 25}],
     "report_render": [{"report_id": UUID}],
     # S2b — the two reads the overlay and the repeat rule needed
     "recurrence": [{"task_id": UUID}],
@@ -177,11 +199,19 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     # WS-64 OP-6c — the filtered list as a CSV file of the chat.
     "export_tasks": [{}, {"project_id": UUID, "overdue": True, "shown_fields": "status"}],
     # S5 — the rest of the reads
-    "project_access": [{"project_id": UUID}],
+    "project_access": [{"project_id": UUID}, {"project_id": OTHER}],
     # WS-ALN ALN-4 — the pins of a project, and its removed pins
     "project_authorities": [{"project_id": UUID}, {"project_id": UUID, "include_removed": True}],
+    # WS-39 LP-1a — the updates of a project, and an older page of them
+    "list_project_updates": [{"project_id": UUID},
+                             {"project_id": UUID, "limit": 2, "before": UUID}],
+    # WS-39 SP-5a — the cycles of a node, and one cycle with a page of its tasks
+    "list_cycles": [{"project_id": UUID}, {"project_id": UUID, "limit": 1, "offset": 1}],
+    "cycle_detail": [{"cycle_id": UUID}, {"cycle_id": UUID, "limit": 1}],
     # WS-ALN ALN-2a — the member's own open decisions
     "my_decisions": [{}],
+    # WS-39 TPL-1a — the templates of the organization
+    "list_templates": [{}],
     "project_views": [{"project_id": UUID}],
     "calendar": [
         {"start": "2026-09-22", "end": "2026-09-29", "project_id": UUID},
@@ -194,6 +224,18 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     "my_areas": [{}, {"include_archived": True}],
     "watchers": [{"target_id": UUID, "kind": "task"}, {"target_id": UUID, "kind": "project"}],
     "intake_queue": [{"project_id": UUID}],
+    # WS-SF SF-2: the tasks most like a report, by text and by a capture.
+    "find_similar_tasks": [{"text": "Pump leaks at plant 7"}, {"task_id": UUID}],
+    # WS-SF SF-5b: the stored verdicts, of the queue and of one item.
+    "triage_verdict": [{}, {"project_id": UUID}, {"task_id": UUID}],
+    # WS-AGA AGA-11: the agents at work, and the runs of one outside agent.
+    "agents_list": [{}],
+    # FORGE-W4: the machines and the sessions of the member's own agents.
+    "agent_places": [{}],
+    "agent_sessions": [{}, {"offset": 25}],
+    # SW-121c: who answers for the member, and with `candidates` the picker.
+    "answer_stand_ins": [{}, {"candidates": True}],
+    "agent_recent_runs": [{"agent_key": "external:mcp:abc"}, {"agent_key": "built_in:projects"}],
     "notifications": [{}],
     # S7a — team intelligence
     "team_capacity": [{"project_id": UUID, "horizon_days": 21}, {}],
@@ -205,6 +247,8 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     "rebalance": [{"project_id": UUID, "horizon_days": 21}, {}],
     # S7c — conflicts
     "find_conflicts": [{"project_id": UUID, "horizon_days": 21}, {}],
+    # SP-12 — the order of work under one task
+    "get_plan": [{"root_task_id": UUID}],
     # S7e — on-the-fly analysis: the table, and the server's groups.
     "task_dataset": [
         {"project_id": UUID, "state": "closed", "tags": "bug"},
@@ -504,6 +548,9 @@ def _dataset_payload(
 def _s5_detail(call: dict) -> Any:
     """The S5 reads: grants, views, the calendars, contexts, watchers, intake, the bell."""
     path = call["path"]
+    if path.endswith(f"/{OTHER}/grants"):
+        # WS-64 PJM-2: `admins` says that this organization has project members.
+        return {"rows": [], "admins": []}
     if path.endswith("/grants"):
         return {"rows": [{"subject": "group:ops", "created_by": "pm@fracktal.in"}], "total": 1}
     if path.endswith("/views"):
@@ -587,6 +634,13 @@ def _report_detail(path: str) -> Any:
 
 def _detail_responder(call: dict) -> Any:
     path = call["path"]
+    if path.startswith(f"/projects/nodes/{HIDDEN}/"):
+        from tests.unit._projects_agent_fakes import FakeResponse
+
+        return FakeResponse({"detail": "Project not found"}, status_code=404)
+    if path == f"/projects/my/tasks/{UUID}/lanes":
+        return {"rows": [{"id": "s1", "name": "To do", "category": "todo",
+                          "is_default": True}], "total": 1}
     if path.endswith("/relations"):
         return {"subtasks": [], "links": [], "blocked_by": [], "progress": {}}
     if path.startswith("/projects/tasks/") and path.count("/") == 3:
@@ -626,6 +680,19 @@ def _detail_responder(call: dict) -> Any:
             "energy": None,
             "is_triaged": True,
         }
+    # WS-39 SP-5a: the cycles of a node, and one cycle.
+    if path.startswith("/projects/nodes/") and path.endswith("/cycles"):
+        return {"project_id": UUID, "cycles": [
+            {"id": UUID, "project_id": UUID, "name": "Sprint 7", "state": "planned",
+             "starts_on": "2026-11-16", "ends_on": "2026-11-27", "goal": "Ship", "tasks": 2,
+             "hidden": 0}]}
+    if path.startswith("/projects/cycles/") and path.count("/") == 3:
+        return {"cycle": {"id": UUID, "project_id": UUID, "name": "Sprint 7", "state": "planned",
+                          "starts_on": "2026-11-16", "ends_on": "2026-11-27", "goal": "Ship"},
+                "tasks": [{"id": UUID, "task_number": 7, "title": "Fix the extruder",
+                           "status_name": "To do", "status_category": "todo",
+                           "estimate_mins": 60, "archived": False}],
+                "hidden": 0, "committed": None, "capacity": []}
     if path.startswith("/projects/nodes/") and path.endswith("/summary"):
         return {
             "id": UUID,
@@ -638,6 +705,14 @@ def _detail_responder(call: dict) -> Any:
             "own": {"tasks": 3, "overdue": 1},
             "children": [],
         }
+    if path == "/projects/assigned-to-me":
+        # SW-68a: one row, so `my_work` reaches the plan order route.
+        return {"rows": [{"id": UUID, "title": "Fix the extruder", "task_number": 7,
+                          "status_id": "s1", "root_project_id": UUID}], "total": 1}
+    if path == "/projects/plan/order":
+        return {"order": [UUID], "plan": {UUID: {
+            "epic_id": UUID, "ready": False, "slack_mins": 0,
+            "blocked_by": [], "blocked_by_hidden": 1}}}
     return empty_list(call)
 
 
@@ -649,7 +724,7 @@ async def test_every_tool_sends_the_acting_user(tool: str, monkeypatch) -> None:
     assert calls, f"{tool} made no gateway call"
     for call in calls:
         assert call["headers"]["X-User-Email"] == "pm@fracktal.in", tool
-        assert call["headers"]["Authorization"].startswith("Bearer "), tool
+        assert call["headers"]["Authorization"] == f"Bearer {_INTERNAL}", tool
 
 
 @pytest.mark.parametrize("tool", sorted(_INVOCATIONS))
@@ -712,6 +787,18 @@ async def test_every_route_mapped_to_a_built_tool_is_reached_by_it(monkeypatch) 
     # RX-1: a held card reads this row, not a read tool. The fence that reaches
     # it is ``tests/unit/test_held_card_promises.py``.
     expected.discard(("GET", "/projects/nodes/{project_id}/audience"))
+    # SW-25: the MCP edge ``my_work`` reads this row for the affects notes of the
+    # tasks that the signed session holds. The chat ``my_work`` is a person's
+    # tool and has no such session. The fence that reaches it is
+    # ``tests/unit/test_affects_notes_r8.py``.
+    expected.discard(("GET", "/projects/affects-notes"))
+    # HRD-9a: the cards of the twelve vocabulary writes read this row, not a
+    # read tool. The fence that reaches it is ``test_shared_vocab_guard.py``.
+    expected.discard(("GET", "/projects/nodes/{project_id}/vocabulary/reach"))
+    # Task 3636: the cards of the create, bulk, plan and batch acts read this row
+    # to name a person who cannot open the task. No read tool calls it. The fence
+    # that reaches it is ``tests/unit/test_assignee_reach_rows.py``.
+    expected.discard(("GET", "/projects/people/reach"))
     unreached = sorted(expected - reached)
     assert not unreached, (
         "manifest rows whose built tool never calls them — repoint, exclude, "
@@ -730,13 +817,35 @@ async def test_a_non_uuid_id_is_refused_before_any_request(bad: str, monkeypatch
     assert calls == []
 
 
+@pytest.mark.parametrize(
+    "bad",
+    ["", "..", "../tasks", "built_in:../x", "org:a/b", "external:mcp:a/../b", "org:a%2f",
+     "external:mcp:A B", "projects", "org:" + "a" * 120, "built_in:.hidden", "external:other:x"],
+)
+def test_agent_key_of_refuses_a_path(bad: str) -> None:
+    """The path guard of an agent key (AGA-11). A key that could change the
+    path never passes. Mutation: accept any non-empty text -> red."""
+    with pytest.raises(client.GatewayRefusal):
+        client.agent_key_of(bad)
+
+
+def test_agent_key_of_keeps_each_key_of_the_overview() -> None:
+    for key in ("built_in:projects", "org:sales-bot_2.1", "external:mcp:abc",
+                "external:studio:x.y-z:1"):
+        assert client.agent_key_of(f" {key} ") == key
+        # agents_list prints the key fenced as data, and the guard cuts the fence.
+        assert client.agent_key_of(f"«{key}»") == key
+
+
 def test_uuid_of_canonicalises() -> None:
     assert client.uuid_of(UUID.upper()) == UUID
     assert client.uuid_of(UUID.replace("-", "")) == UUID
 
 
 def _canonical_names(fn: Any) -> set[str]:
-    """Names bound from `uuid_of(...)`, or unpacked first from `_task`/`_node`."""
+    """Names bound from `uuid_of(...)` or `agent_key_of(...)`, or unpacked
+    first from `_task`/`_node`. `agent_key_of` is the guard of an agent key
+    (AGA-11), and `test_agent_key_of_refuses_a_path` holds it."""
     import ast
 
     safe: set[str] = set()
@@ -748,7 +857,7 @@ def _canonical_names(fn: Any) -> set[str]:
         if not isinstance(call, ast.Call):
             continue
         callee = getattr(call.func, "id", "")
-        if callee == "uuid_of":
+        if callee in ("uuid_of", "agent_key_of"):
             safe.update(t.id for t in node.targets if isinstance(t, ast.Name))
         elif callee in ("_task", "_node"):
             # `tid, task = await _task(...)`: the first name is the

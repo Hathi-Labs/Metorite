@@ -38,8 +38,8 @@ function askFrame(a: Ask): Record<string, unknown> {
   };
 }
 
-async function install(page: Page, asks: Ask[], opts: { respondFails?: boolean } = {}) {
-  await page.addInitScript(({ asks, frames, respondFails }) => {
+async function install(page: Page, asks: Ask[], opts: { respondFails?: boolean; after?: string } = {}) {
+  await page.addInitScript(({ asks, frames, respondFails, after }) => {
     window.localStorage.clear();
     const w = window as unknown as Record<string, unknown>;
     const bodies: Record<string, unknown>[] = [];
@@ -89,6 +89,12 @@ async function install(page: Page, asks: Ask[], opts: { respondFails?: boolean }
               c.enqueue(frame(frames[i]));
               await waits[i];
             }
+            // The same run writes on after the answer, as a new text segment.
+            if (after) {
+              await new Promise((r) => setTimeout(r, 400));
+              c.enqueue(frame({ type: "message_start", messageId: "m-2" }));
+              c.enqueue(frame({ type: "delta", content: after, messageId: "m-2" }));
+            }
             // Held open after the last answer, so nothing clears the cards.
           },
         });
@@ -96,7 +102,7 @@ async function install(page: Page, asks: Ask[], opts: { respondFails?: boolean }
       }
       return orig(input, init);
     };
-  }, { asks, frames: asks.map(askFrame), respondFails: !!opts.respondFails });
+  }, { asks, frames: asks.map(askFrame), respondFails: !!opts.respondFails, after: opts.after ?? "" });
   await page.route("**/api/agent/list", (r) => r.fulfill({ json: [] }));
   await page.route("**/api/models/all", (r) => r.fulfill({ json: { models: [], source: "mock" } }));
   await page.route(/.*\/api\/integrations\/status.*/, (r) => r.fulfill({ json: [] }));
@@ -131,18 +137,14 @@ test.describe("a second question starts empty", () => {
 
     const first = page.locator('[data-elicitation-card="open"]');
     await expect(first).toContainText(`Which tasks, ${"a".repeat(32)}?`, { timeout: 15_000 });
+    // ASK-2 (task 5888): one question with one choice sends on the tap.
     await first.getByRole("button", { name: "#22" }).click();
-    await first.getByRole("button", { name: "Submit", exact: true }).click();
     await expect.poll(async () => (await respond(page)).length).toBe(1);
 
     const second = page.locator('[data-elicitation-card="open"]');
     await expect(second).toContainText(`Which tasks, ${"b".repeat(32)}?`);
-    const submit = second.getByRole("button", { name: "Submit", exact: true });
-    await expect(submit).toBeDisabled();
     await expect(second.locator('[aria-pressed="true"]')).toHaveCount(0);
     await second.getByRole("button", { name: "#25" }).click();
-    await expect(submit).toBeEnabled();
-    await submit.click();
 
     await expect.poll(async () => (await respond(page)).length).toBe(2);
     const bodies = await respond(page);
@@ -165,11 +167,11 @@ test.describe("a second question starts empty", () => {
 
     const second = page.locator('[data-elicitation-card="open"]');
     await expect(second).toContainText(`Which place, ${"d".repeat(32)}?`);
-    await expect(second.getByRole("textbox", { name: "Your own answer" })).toHaveValue("");
-    const submit = second.getByRole("button", { name: "Submit", exact: true });
-    await expect(submit).toBeDisabled();
+    // ASK-2 (task 5888): the new card starts empty. One question with one
+    // choice sends on the tap, with no Submit.
+    await expect(second.getByRole("textbox", { name: "Your own answer" })).toHaveCount(0);
+    await expect(second.getByRole("button", { name: "Submit", exact: true })).toHaveCount(0);
     await second.getByRole("button", { name: "production" }).click();
-    await submit.click();
 
     await expect.poll(async () => (await respond(page)).length).toBe(2);
     const bodies = await respond(page);
@@ -193,7 +195,7 @@ test.describe("a typed message answers the one waiting question", () => {
     const box = page.getByRole("textbox", { name: /^Message / });
     await box.fill("Veena is the name");
     await expect(page.locator("[data-steer-caption]")).toHaveText("Answers the question above");
-    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByRole("button", { name: "Answer", exact: true }).click(); // ASK-2: Send reads Answer while a card waits
 
     await expect.poll(async () => (await respond(page)).length).toBe(1);
     expect((await respond(page))[0]).toMatchObject({
@@ -211,18 +213,52 @@ test.describe("a typed message answers the one waiting question", () => {
     await expect(page.locator('[data-elicitation-card="open"]')).toBeVisible({ timeout: 15_000 });
     const box = page.getByRole("textbox", { name: /^Message / });
     await box.fill("veena@fracktal.in");
-    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByRole("button", { name: "Answer", exact: true }).click(); // ASK-2: Send reads Answer while a card waits
     await expect.poll(async () => (await respond(page)).length).toBeGreaterThan(0);
     await expect(box).toHaveValue("veena@fracktal.in");
     await expect(page.locator('[data-elicitation-card="open"]')).toBeVisible();
   });
 
-  test("ask_questions of one pick-only question: a typed message steers", async ({ page }) => {
+  // ASK-1 (task 5887): words typed while a question card waits never sit
+  // unread. A one-question card takes them as its answer even when it offers
+  // picks only, and the model reads them under the question's header. Only a
+  // CRM question (its pick saves a rule) still steers: typedAnswer.test.ts.
+  test("ask_questions of one pick-only question: a typed message answers it", async ({ page }) => {
     await install(page, [{ kind: "questions", rid: "f".repeat(32), options: ["#22", "#23"], freeform: false }]);
     await startTurn(page);
 
     await expect(page.locator('[data-elicitation-card="open"]')).toBeVisible({ timeout: 15_000 });
     await page.getByRole("textbox", { name: /^Message / }).fill("also tidy the old ones");
-    await expect(page.locator("[data-steer-caption]")).toHaveText("Adds to the current reply");
+    await expect(page.locator("[data-steer-caption]")).toHaveText("Answers the question above");
+  });
+});
+
+// Task 5538. A member answered in time, and the same reply streamed on above
+// the folded card, so the card read as the newest thing in the chat.
+test.describe("the reply goes on below an answered card", () => {
+  test.describe.configure({ timeout: 120_000 });
+
+  test("ask_user: text before the question, then the card, then the new text", async ({ page }) => {
+    await install(page, [{ kind: "user", rid: "h".repeat(32), options: ["staging", "production"], freeform: false }], {
+      after: "I will use staging.",
+    });
+    await startTurn(page);
+
+    const card = page.locator('[data-elicitation-card="open"]');
+    await expect(card).toContainText("Which place", { timeout: 15_000 });
+    // ASK-2 (task 5888): one question with one choice sends on the tap.
+    await card.getByRole("button", { name: "staging" }).click();
+
+    // The paragraph: the status line of a live reply repeats its tail.
+    const after = page.getByRole("paragraph").filter({ hasText: "I will use staging." });
+    await expect(after).toBeVisible({ timeout: 15_000 });
+    const folded = page.locator("[data-elicitation-card]");
+    await expect(folded).toHaveCount(1);
+    const top = async (l: ReturnType<Page["locator"]>) => (await l.boundingBox())!.y;
+    expect(await top(page.getByRole("paragraph").filter({ hasText: "Two things first." }))).toBeLessThan(await top(folded));
+    expect(await top(folded)).toBeLessThan(await top(after));
+    // The move makes a new card. Opened, it still shows the pick.
+    await page.getByRole("button", { name: /Answered/ }).click();
+    await expect(folded.locator('[aria-pressed="true"]')).toHaveText(/staging/);
   });
 });

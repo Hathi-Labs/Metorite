@@ -23,16 +23,28 @@ export default function IntegrationsRail({
 }) {
   return (
     <div className="flex flex-col gap-0.5">
-      {views.map((v) => (
-        <RailRow
-          key={v.id}
-          label={v.label}
-          selected={view === v.id}
-          icon={<Icon name={v.icon} className="h-4 w-4 shrink-0" />}
-          buttonProps={{ "aria-current": view === v.id ? "page" : undefined }}
-          onSelect={() => onSelect(v.id)}
-        />
-      ))}
+      {views.map((v) => {
+        const row = (
+          <RailRow
+            key={v.id}
+            label={v.label}
+            selected={view === v.id}
+            icon={<Icon name={v.icon} className="h-4 w-4 shrink-0" />}
+            buttonProps={{ "aria-current": view === v.id ? "page" : undefined }}
+            onSelect={() => onSelect(v.id)}
+          />
+        );
+        // CONN-10c: the On-prem row is the anchor `integrations.onprem` of the
+        // shell manifest. The value is a literal (navigation_shell.md §5.7,
+        // tests/unit/test_guide_anchors.py).
+        return v.id === "onprem" ? (
+          <div key={v.id} data-guide="integrations.onprem">
+            {row}
+          </div>
+        ) : (
+          row
+        );
+      })}
     </div>
   );
 }

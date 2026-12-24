@@ -11,10 +11,18 @@ import {
   generateOtp,
   isEmailOtpProviderReady,
   otpWireHash,
-  resendSender,
   sendOtpEmail,
 } from "@/lib/emailOtp";
 import { emailOtpAdapter, reserveOtpSend } from "@/lib/emailOtpAdapter";
+import { refusesUnverifiedGoogleEmail } from "@/lib/googleEmailVerified";
+import { refusesUnverifiedEntraEmail } from "@/lib/entraEmailVerified";
+import { mailSender } from "@/lib/mailTransport";
+import {
+  landingAddress,
+  landingClaims,
+  landingIsOn,
+  landingVerdict,
+} from "@/lib/signinClaims";
 
 /**
  * Sign-in for Metorite — **a platform, not one company's app** (WS-31 CP-0,
@@ -175,7 +183,10 @@ const emailOtpArmed = isEmailOtpProviderReady(process.env as EmailOtpEnv);
 if (emailOtpArmed) {
   const apiKey = process.env.RESEND_API_KEY as string;
   const from = emailOtpFrom(process.env as EmailOtpEnv);
-  const send = resendSender(apiKey);
+  // Resend by default, or the SMTP relay when `MAIL_TRANSPORT=smtp`. The
+  // provider keeps the id and the `apiKey` slot of Auth.js's Resend provider,
+  // and our `sendVerificationRequest` below is what sends.
+  const send = mailSender(process.env as EmailOtpEnv);
   providers.push(
     Resend({
       apiKey,
@@ -221,6 +232,38 @@ if (emailOtpArmed) {
       },
     }),
   );
+}
+
+/**
+ * Ask the gateway where this person lands (SGN-1, `signin_and_joining.md`
+ * §4.1). `null` means that the gateway has the landing off.
+ *
+ * The `signIn` callback is the one caller, and only on a leg that COMPLETES a
+ * sign-in: the call allocates a seat. Each failure refuses. The gateway judges
+ * the proof of the address, so the two older variables do not matter here.
+ */
+async function askLanding(
+  provider: string | undefined,
+  profile: unknown,
+  user: { email?: string | null; name?: string | null } | undefined,
+): Promise<true | string | null> {
+  const address = landingAddress(provider, profile, user);
+  if (!address) return "/signin?error=ConsoleUnavailable";
+  try {
+    const res = await gatewayFetch(`${GATEWAY_URL}/signin/resolve`, {
+      method: "POST",
+      headers: headersActingAs(address, { "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        display_name: typeof user?.name === "string" ? user.name : "",
+        landing: landingClaims(provider, profile),
+      }),
+      cache: "no-store",
+    });
+    if (!res.ok) return "/signin?error=ConsoleUnavailable";
+    return landingVerdict(await res.json());
+  } catch {
+    return "/signin?error=ConsoleUnavailable";
+  }
 }
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
@@ -316,7 +359,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     // `email` is Auth.js's own parameter name for the email-flow marker; it is
     // renamed on binding because the resolved address below is called `email`
     // and two things called that in one function is how the wrong one gets read.
-    async signIn({ profile, user, email: emailFlow }) {
+    async signIn({ account, profile, user, email: emailFlow }) {
       // ── CP-2d slice 2 · the email provider calls this callback TWICE ───────
       //
       // `@auth/core`'s `lib/actions/signin/send-token.js` invokes it once at
@@ -337,6 +380,39 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       // `console-empty` → `signup_eligible` → limbo funnel, the same refusal
       // codes. See `customer_console.md` §CP-2d clause 13.
       if (emailFlow?.verificationRequest) return true;
+
+      // ── SGN-1 · the landing decision (task 6614) ─────────────────────────
+      //
+      // Ships dark behind `SIGNIN_LANDING_ENABLED`, on both sides. It stands
+      // AFTER the send leg above, because a send is not a proof. When the
+      // gateway has its flag off, the answer is `null` and everything below
+      // runs exactly as before.
+      if (landingIsOn(process.env)) {
+        const landed = await askLanding(account?.provider, profile, user);
+        if (landed !== null) return landed;
+      }
+
+      // ── AROH-5 · a Google address must be verified (task 4242) ──────────
+      //
+      // Ships dark behind `AUTH_GOOGLE_REQUIRE_EMAIL_VERIFIED`. It runs BEFORE
+      // the resolve gate below, so it holds on a box with resolve off too: the
+      // address that this callback admits is the address that the `jwt`
+      // callback writes into the session, and the gateway trusts that.
+      // `lib/googleEmailVerified.ts` holds the rule and its reasons.
+      if (refusesUnverifiedGoogleEmail(process.env, account?.provider, profile)) {
+        return "/signin?error=EmailUnverified";
+      }
+
+      // ── Task 6349 · an Entra address must be of a verified domain ───────
+      //
+      // The nOAuth takeover: the issuer `organizations` admits any Entra
+      // directory, and its admin can set any address as the `email` claim.
+      // Ships dark behind `AUTH_MICROSOFT_REQUIRE_VERIFIED_DOMAIN`. It runs
+      // BEFORE the resolve gate, for the same reason as the Google check.
+      // `lib/entraEmailVerified.ts` holds the rule and its reasons.
+      if (refusesUnverifiedEntraEmail(process.env, account?.provider, profile)) {
+        return "/signin?error=EntraDomainUnverified";
+      }
 
       if (process.env.CUSTOMER_CONSOLE_RESOLVE_ENABLED !== "true") return true;
 

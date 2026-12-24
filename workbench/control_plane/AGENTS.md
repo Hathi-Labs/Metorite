@@ -16,6 +16,11 @@ member may still change **colour mode, density and accent** — those adjust the
 one look rather than replacing it, and every rule below still binds because of
 them. `DESIGN_SYSTEM.md` §0 is the detail.
 
+⚠️ **An Aroh screen has its own design bible** (AROH-10, 2026-12-11). Before
+you design or restyle anything that an Aroh build (`BRAND=aroh`) shows, read
+`project-docs/specs/aroh_look.md`. It holds the exact palette, type, spacing,
+gradients and the reference pictures.
+
 1. **Never write a colour.** `bg-primary`, `text-muted-foreground`,
    `var(--success)` — never `#0ea5e9`, `hsl(…)`, or `bg-[#1a1b1e]`. On a
    coloured fill use the `-foreground` partner, not `text-white`.
@@ -23,7 +28,9 @@ them. `DESIGN_SYSTEM.md` §0 is the detail.
    friendly name. See rule 7 for what to use instead.
 2. **Never `import … from "lucide-react"`.** Use `<Icon name="Plus" />`, which
    owns the default size, the class contract and the unknown-name fallback.
-   Only `lib/icons.tsx` may name the library.
+   Only `lib/icons.tsx` may name the library. The same rule binds
+   `@phosphor-icons/react`, the pack of an Aroh build (AROH-10h). A new icon
+   name needs a row in `PHOSPHOR` there. Fence: `lib/iconPack.test.ts`.
 3. **Never hand-roll a control.** `Button` / `Input` / `Select` / `Textarea` /
    `Badge` from `src/components/ui/`. The `--control-*` tokens carry the
    focus ring, the state layer and the label treatment, and no class string can
@@ -35,11 +42,12 @@ them. `DESIGN_SYSTEM.md` §0 is the detail.
    "Choose Files / No file chosen" is the browser's string in the browser's
    font, and the app cannot reach it.
 
-All three are enforced by `src/lib/theme/conformance.test.ts` (**eight** rules:
+All three are enforced by `src/lib/theme/conformance.test.ts` (**nine** rules:
 literals, `lucide-react`, bracket classes, solid-button chrome, raw palette
 classes, the `bg-accent text-accent-foreground` active pair rule 6 below forbids
-— since S4 — since S5, raw `<select>`s and visible file inputs, and since
-WS-27ak, an `@base-ui/react` import outside `src/components/ui/`), which
+— since S4 — since S5, raw `<select>`s and visible file inputs, since
+WS-27ak, an `@base-ui/react` import outside `src/components/ui/`, and since
+STU-MAPS 11c, a `maplibre-gl` import outside `src/components/ui/MapView.tsx`), which
 carries a frozen baseline for existing debt: a file with no
 budget must be clean, a baselined file may not get worse, and a baselined file
 that got *better* fails until you lower its number — so the debt figures never
@@ -110,6 +118,76 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    for a member who chose the international system. The charts and the CRM's
    `compactMoney` use it. Do not write a second "k/M" formatter. Fence:
    `src/lib/numberFormat.test.ts`.
+   **`src/components/ui/MapView.tsx` is the one map part** (STU-MAPS 11c,
+   CRX §18 rule 5). It is the only file that imports `maplibre-gl`, and it
+   loads MapLibre on first use. A CRM layout, the chat card and the screen kit
+   draw a map with it. The host passes `transport` and `tokens`
+   (`src/lib/maps/host.ts` for a page). Each URL of the style is `cc-map:`, so
+   each call goes to our own host. `src/lib/maps/` holds the pure code and
+   imports no engine. `scripts/maps-styles.mjs` writes the styles, copies the
+   worker to `public/maps/` and fetches the glyphs and sprites. Its `--check`
+   holds all three, and `styles.test.ts` runs the same check. Each tile goes through
+   `src/lib/maps/tileLoader.ts`, the one tile loader: one call for each z/x/y.
+   A controlled `view` keeps the contract on its prop doc (`ViewEchoes` in
+   `src/lib/maps/geo.ts`). A page may echo each report, rounded or not. A page
+   that does not echo sets a new `viewKey` with each command.
+   A map that is a picture inside a page that scrolls passes `still`. Do not
+   style the inner DOM of MapLibre from a host (CRX 11e-b).
+   Each tile and boundary file of a page comes through the BFF
+   `src/app/api/maps/[[...path]]/route.ts` (MAPS-1a D5), the one transport.
+   It takes only the closed set of `requests.ts`, and a path outside it gets
+   400 `bad_map_request`, never 404. 404 means only that maps are off for the
+   company. It passes the bytes, 204, 304, 404, 429 and 503 as the gateway answers them.
+   `If-None-Match` is the one header of the browser that goes on.
+   Fences: conformance rule 9, `src/lib/maps/layers.test.ts`, `styles.test.ts`,
+   `tileLoader.test.ts`, `requests.test.ts`, `e2e/map-view.spec.ts` and
+   `src/app/api/maps/[[...path]]/route.test.ts`.
+   A screen frame draws the same part through `@cc/ui/maps`
+   (`src/lib/studio/kit/maps.tsx`, MAPS-1a D3). It is dark behind the fact
+   `studio_maps`. Its transport is the lane `cc.maps.tile` of `ccBridge.ts`,
+   and its colours are the `--cc-*` partners of `FRAME_COLOUR_ALIASES`. The
+   lane takes from its own bucket, never from the bucket of the door. It
+   answers `{status, bytes?, retryAfterMs?}`, so a frame reads 204, 404 and 429
+   as a page does. ⚠️ Only a screen with the fact gets `SCREEN_MAP_CSP`, which is
+   `FRAME_CSP` plus `worker-src blob:`. A credit link of a frame opens through
+   `cc.maps.openCredit`, by the name of the credit, never by a URL. Fences:
+   `ccBridge.test.ts`, `customScreenFrame.test.ts`, `kit/kitMaps.test.ts`,
+   `screenVendors.test.ts` and `e2e/studio-map-frame.spec.ts`.
+   `basemap="outline"` (STU-MAPS MAPS-1b-i) draws the boundary files with no
+   street map, and it asks for no tile. A boundary 404 means maps are off, as a
+   tile 404 does. The map card of the chat is `src/components/maps/MapToolCard.tsx`,
+   and `src/lib/maps/card.ts` holds its rules. It reads the `map_card` event of
+   `show_map`, `map_route` and their place names. The credit of GeoNames on it is
+   the constant `PLACES_CREDIT`, never text of the event. `src/lib/maps/records.ts` is the one home of `colorOf` and
+   `isApproximate`, so a CRM pin and a card pin draw alike. A map inside a
+   scrolling page sets `cooperative`, so a wheel scrolls the page. A map of
+   regions draws its legend (`regionLegend`) and reads a pressed region, and
+   `fit="regions"` fits the filled regions. A fit that fills regions stops at
+   `REGIONS_FIT_MAX_ZOOM`, under the zoom where each fill stops. A country fits
+   its main land (`mainLandBounds`). A short map keeps room for each line of
+   a pin name in the chat card (`nameRoom`) and the credit (`pointsFitPadding`). A fit of regions clears the legend and
+   the credit (`regionsFitPadding`). A new size fits the map again, until the
+   member moves it. Fences:
+   `card.test.ts`, `records.test.ts` and `e2e/chat-map-card.spec.ts`.
+   The districts of India (`india-districts`, MAPS-1b-ii) load only when a value
+   has a district key (`hasDistricts` of `src/lib/maps/geo.ts`). Do not add the
+   source to a map with no district, because the file is 623 KB.
+   **`src/components/ui/StatTile.tsx` is the one stat tile** (AH-1). The
+   chat templates, the report card and the App Home draw it. Do not add a
+   second tile. **`src/components/ui/CardTile.tsx` is the one place tile.**
+   **The App Home frame is `src/components/appHome/`** (`navigation_shell.md`
+   §4.6). An app with a Home draws it, and the frame computes no number.
+   `paneOpenHref` in `lib/nav.ts` is the one rule of the href that the
+   sidebar opens. Fences: `components/appHome/appHome.test.tsx` and
+   `lib/nav.test.ts`.
+   **The Projects Home is `app/projects/home/page.tsx`** (AH-3).
+   `app/projects/lib/projectsHome.ts` holds each rule of its figures, and the
+   page computes nothing. Fences: `projectsHome.test.ts` and
+   `home/page.test.tsx`.
+   **The CRM Home is `app/crm/home/page.tsx`** (AH-5). `app/crm/lib/crmHome.ts`
+   holds each rule, and the page computes nothing. `homeGate` in
+   `components/appHome/model.ts` is the one gate of each Home. Fences:
+   `crmHome.test.ts` and `app/crm/home/page.test.tsx`.
    **A report section draws with its Analytics panel** (WS-27bn R2b).
    `app/projects/lib/reportPanels.ts` maps a section to the panel's props
    and computes nothing. `Stat` in `AnalyticsPanels.tsx` is the one tile.
@@ -176,6 +254,12 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    every prose colour at a token. **Chat Markdown has one renderer,**
    `MarkdownBody` in `MarkdownMessage.tsx`. Fence:
    `src/components/chatVisualReview.test.ts`.
+   The token looks of an element are in `components/markdownComponents.tsx`.
+   `MarkdownBody` spreads that map. The Detail of a custom screen draws its
+   rich text with `lib/studio/kitMarkdown.tsx`, which spreads the same map.
+   The kit build puts it in the place of `components/studio/detailMarkdown.tsx`.
+   Change a look in the map, never in a copy. Fence:
+   `lib/studio/studioKitClosure.test.ts`.
    **A remote image in agent Markdown loads only on a click.** Every
    renderer of agent text uses `MarkdownImage` as its `img`, and a renderer
    with `rehype-raw` also runs `rehypeGateRemoteMedia` after it. Both live in
@@ -199,6 +283,14 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    the gateway's `prose_of` share the `markdown_cases` of
    `tests/fixtures/task_ref_cases.json`. Fences:
    `components/markdownChatGolden.test.ts` and `lib/taskRefs.test.ts`.
+   The word form `task 123` links in the chat reply ONLY (task 1595,
+   `taskRefs.ts` rule 8). It links only a task that the reply used
+   (`lib/turnTasks.ts`), or by the «title» after it. Never look a word-form
+   number up on its own (`TaskWordRef`). The prop `wordForm` holds what was used,
+   and only `MessageBubble` passes it. The card, a generative-UI card
+   and the gateway's saved links keep the bare `#123`.
+   The fences of the word form are `lib/taskRefs.test.ts` and
+   `components/chatTaskPills.test.ts`, over `lib/taskRefWordForm.cases.json`.
    **Untrusted HTML has one DOMPurify policy,** `src/lib/untrustedHtml.ts`.
    The email pane and the `.docx` viewer use it. A new raw-HTML sink
    (`dangerouslySetInnerHTML`, an `innerHTML` write, a `srcdoc`) fails
@@ -206,6 +298,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    **An entity in chat text is one pill,** `src/components/ui/EntityPill.tsx`
    (WS-27bm S9). Do not draw a task, a project or a person as bold text or
    as a second chip. Fence: `src/components/ui/EntityPill.test.ts`.
+   **A Claude cloud place starts no run** (CLD-3b, `metorite_forge.md` §19.4).
+   `app/projects/lib/cloudHandoff.ts` makes the prompt and opens claude.ai. A
+   `CloudPlace` has no `id`, so its id never goes out as a `connection_id`. The
+   prompt never holds a title, a description or a comment. Fence:
+   `app/projects/lib/cloudHandoff.test.ts`.
    **The pull request chip is one descriptor** (WS-55 EA-13d).
    `pullRequestChip` in `src/lib/taskCard.ts` builds it from the `pr` of a
    task row. `prChipTone` and `PR_STATES` in `src/lib/statusAccent.ts` give
@@ -233,6 +330,13 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
      A long body uses `components/ui/ShowMore.tsx`. A typed message answers
      the one waiting question. The rules are C1 to C8 in
      `projects_ai_chat.md` §24.10. Fence: `src/lib/chatCardScroll.test.ts`.
+   - **Amended 2026-11-27 (D234, `projects_ai_chat.md` §24.11).** With
+     `WAITING_DOCK_ORGS` on, a card that WAITS on the member draws in the dock
+     above the message box. It is the one card there, and only its body may
+     scroll over its height cap. The dock has its own fold beside `RollupCard`. Every other card keeps the rules above, and
+     with the flag off nothing changes. Keyboard rules K1 to K7 are in §24.11.
+     A generative-UI ask stays in the
+     thread until WD-2. The dock slice (WD-1) names the fences that change.
    - A read draws inside its step in the trail, closed, and never after the
      answer.
    - A write's receipt draws compact after the text. An answer card is one
@@ -243,6 +347,15 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
      Each `generative_ui` event carries `segmentCutoff`, and `genUiFlow`
      draws the text that came after a card below it. The live hook, the
      chat proxy and `chat_fold.py` stamp it the same way.
+   - A step line of a long turn has one rule, `lib/stepNarration.ts`
+     (task 5843, `projects_ai_chat.md` §24.13). Only a turn with the
+     `step_narration` mark has step lines, and only a line that the model
+     marks `[step]` is one. Unmarked text is always the answer. Never guess
+     a step line from the shape of a text. `splitStepLines` takes each
+     marked line out of the body and keeps each segment index, because the
+     cutoffs count the segments. `MessageBubble` draws the lines in the flow while the turn
+     works, and in the trail after it. Fences: `stepNarration.test.ts` and
+     `e2e/chat-step-narration.spec.ts`.
    - `components/RecommendedBadge.tsx` is the one mark of a recommended
      option. Do not draw a star for it. Fences: `genUITemplates.test.ts`
      and `elicitationCard.test.ts`.
@@ -270,11 +383,19 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    (owner, 2026-10-12). The composer has ONE main control, Send or Stop,
    and no send mode and no queue. Do not add a second send path. Fences:
    `chatSteer.test.ts` and `e2e/chat-steer.spec.ts`.
+   **Server rows join a chat through one seam,** `src/lib/chatOrder.ts`
+   (task 4146, `projects_ai_chat.md` §20.9). The recovery poll, the
+   re-attach and the history load on open call it. The server's order wins
+   for the rows that it returned, and no merge compares a timestamp or an
+   id. A local row that the server does not know keeps its place. Never
+   append a server row to `messages` in a hook or a component. Fence:
+   `src/lib/chatOrder.test.ts`.
    **A long chat card rolls up through one seam,** `components/RollupCard.tsx`
    (owner, 2026-10-10). `src/lib/cardRollup.ts` holds the rules. The newest
    card stays open, unless it is a receipt (`receipt` prop, owner 2026-10-29): a
    receipt of a write that worked opens folded. A card that waits on the member never
-   folds. A toggle by hand wins. A long card folds when it is not the newest. Wrap a new flow card in it, and do
+   folds. *Amended 2026-11-27 (D234):* the waiting dock has its
+   own fold, and the member may fold a waiting card there. A toggle by hand wins. A long card folds when it is not the newest. Wrap a new flow card in it, and do
    not add a second fold. The transcript follows its bottom on each change
    of size (`src/lib/stickToBottom.ts`). Fences: `cardRollup.test.ts`,
    `stickToBottom.test.ts` and `e2e/chat-card-rollup.spec.ts`.
@@ -303,6 +424,15 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    the rules of the `dataGrid` template. A status is its chip, and the rows
    stack in a narrow box. A category column that the data names hides beside
    a status. Fence: `dataGridLayout.test.ts`.
+   The grid is `components/genui/DataGrid.tsx`, and its title row is
+   `genui/templateFrame.tsx`. The Table of a custom screen draws them too, so
+   they and `ValueChip.tsx` import no chat renderer, router or fetch. Fence:
+   `lib/studio/studioKitClosure.test.ts`.
+   In the frame of a custom screen, `StudioTable` and `StudioBoard` only show
+   rows. The kit build puts `lib/studio/kitGridWrites.ts` in the place of
+   `components/studio/gridWrites.ts`. A new write control in either block
+   must check `BLOCK_WRITES`. Import that module by its `@/` path only. Fences:
+   `lib/studio/kitGridWrites.test.ts` and `lib/studio/studioKitClosure.test.ts`.
    ⚠️ **The BOM trap binds at every hop, and "keep it a `Blob` in the client" is only
    half of it.** `Response.text()` is a UTF-8 *decode* and a UTF-8 decode strips a
    leading byte order mark, so **a BFF proxy that does `await res.text()` and rebuilds
@@ -320,6 +450,9 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    non-JSON route. *(The previous version of that fence asserted
    `toContain("await res.text()")` and claimed `res.text()` "keeps the bytes" — it
    pinned the defect in place. A fence that holds a bug still is worse than none.)*
+   The studio proxy is not on that list. Its one non-JSON answer is the file of a record
+   (STU-D13d), not a CSV. `app/api/studio/[[...path]]/route.test.ts` is its fence.
+
    The same rule again, off the visual axis: **`src/lib/emailOtp.ts` is the one
    outbound-email seam** — `resendSender` (the transport, and the only place in
    this app that builds a Resend bearer) and `emailOtpFrom` (the one verified
@@ -328,7 +461,12 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    on the live auth path, so refactoring it is a sign-in outage, and a second
    transport would put a second `Authorization: Bearer` mint into the route tree —
    which `src/lib/gateway.test.ts`'s three-name allow-list refuses by name. A
-   third consumer imports them too. Email bodies carry **no colour**: an email
+   third consumer imports them too. **A caller that SENDS takes its sender from
+   `mailSender` in `src/lib/mailTransport.ts`** (AROH-6, 2026-11-28), never from
+   `resendSender` directly. `MAIL_TRANSPORT` picks Resend (the default) or an
+   SMTP relay. That module is server only and is the one place that imports the
+   SMTP library, so `emailOtp.ts` stays safe for a client component. Fence:
+   `src/lib/mailTransport.test.ts`. Email bodies carry **no colour**: an email
    renders outside the theme system, so a hex value there can never follow the
    org's theme (fenced in `inviteEmail.test.ts`).
 5. **A category and a name must resolve to the same colour.** Some apps know
@@ -427,6 +565,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    Fences: `dataCache.test.ts` (including a source grep for the storage APIs)
    and `useCachedResource.test.ts`. **Advisory:** nothing tests that a NEW
    surface adopts the cache instead of a cold fetch.
+   **A timed read goes through the cache too** (STU-G16c-2, task 5162). The
+   screen preview reads the draft files again each 10 s with `refresh` of
+   `useCachedResource`. It reads only while the tab shows, and never over a
+   read in flight. `startDraftPoll` in `lib/studio/draftScreens.ts` holds the timer,
+   and the unmount removes it. Fence: `draftScreens.test.ts`.
    **The chat caches in `localStorage` live in one namespace per account**
    (PR #652). Build every chat key with `chatKey` in `lib/sessions.ts`. A
    switch of accounts deletes nothing, and a sign-out clears that account
@@ -448,6 +591,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    at `cc-sidebar-folds:<email>|<orgId>`, and a sign-out clears them. Read
    and write them through `lib/shell/sidebarFolds.ts`. Fence:
    `src/lib/shell/sidebarFolds.test.ts`.
+   **The last route of each app with a Home is per account too** (AH-1).
+   It lives at `cc-app-last-route:<email>|<orgId>`, holds paths only, and a
+   sign-out clears it. "Where I left off" opens it, and never the Home. Read
+   and write it through `lib/shell/lastRoute.ts`. Fence:
+   `src/lib/shell/lastRoute.test.ts`.
 10. **An app plugs into the shell. It never builds one.** *(D89, owner
    directive 2026-10-05.)* The owner said: "Future applications … should also
    follow the same UI/UX rules." The shell owns the top bar, the command bar,
@@ -567,6 +715,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    `globals.css` has no reduced-motion answer. Put an exception in its
    `MOTION_EXEMPT`, with the reason. `DESIGN_SYSTEM.md` §4 holds the
    rules, and §9 and §10 hold the advisory rules for states and words.
+
+   **A side panel has one motion** (task 7, owner 2026-11-22). A panel that
+   docks at the right of a page opens in `components/ui/SidePanelMotion.tsx`,
+   the assistant's dock form on the panel tokens. Do not give a side panel
+   its own open or close. Fence: `src/components/ui/SidePanelMotion.test.ts`.
 14. **Every UI change passes the UI gate** (owner directive, 2026-10-27).
    State the interaction in one sentence. Pass the ratchets. Put the four
    captures on a "Visual review:" line of the PR body. The gate blocks in
@@ -579,6 +732,14 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    The "Visual review line" step of the Frontend job in `pr-check.yml` fails
    a PR body with no such line. `tests/unit/test_fence_lists.py` keeps that
    step in the required job.
+
+   **The UX review** (task 5593). `UX_RUBRIC.md` holds the UX rules U1 to
+   U11 and the judgement lines, each with its rank and fence. The rig runs
+   the UX lint on each capture. A reviewer who did not build the change
+   scores the captures, and a P0 or P1 finding blocks. Write the result on a
+   "UX review:" line of the PR body. The "UX review line" step warns in build
+   and blocks with the `harden` label. Rule fences:
+   `src/lib/theme/uxLint.test.ts`.
 15. **A new UI action needs a chat tool, or a row in the parity table**
    (owner rule, 2026-11-01). The table is
    `packages/acb_skills/acb_skills/chat_parity.py`, and the spec is
@@ -588,7 +749,7 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
 
 **What CI cannot catch, and you must.** There is no structural or layout test in
 this tree: nothing asserts panel counts, shell adoption, mobile branches, or that
-two apps draw a card the same way. The conformance suite checks eight regexes.
+two apps draw a card the same way. The conformance suite checks nine regexes.
 (`src/lib/sharedTaskUi.test.ts` is the nearest thing to a structural test and is
 narrower than it sounds: it pins that a shared module is declared **once** and
 that each app still imports it — never that a surface actually uses it.)

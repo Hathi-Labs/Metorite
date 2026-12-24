@@ -23,6 +23,7 @@ import {
   approvalFor,
   approveRows,
   approvedCard,
+  cameBack,
   cardFromEvent,
   confirmationReducer,
   rowSummary,
@@ -36,7 +37,7 @@ import {
   type ConfirmationAction,
   type ConfirmationQueueState,
 } from "@/lib/confirmationQueue";
-import { respondFailure, sendRespondInput } from "@/lib/respondInput";
+import { ANSWERED_ONCE_TEXT, respondFailure, sendRespondInput } from "@/lib/respondInput";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const read = (rel: string) => readFileSync(join(SRC, rel), "utf8");
@@ -159,6 +160,21 @@ async function answerThrough(status: number | "throw") {
   }
 }
 
+// HRD-16: someone answered the card first. The card leaves, and its line
+// says so. Mutation caught: map "answered" to a restore (the card comes
+// back) or to a silent drop (no words).
+describe("the answer POST: a card someone already answered", () => {
+  it("leaves the queue, and its line says that someone answered it", () => {
+    const card = run(TEN).cards[1];
+    const s = run([...TEN, { type: "answering", key: card.key }, settleAnswer(card, "answered")]);
+    expect(s.cards.some((c) => c.key === card.key)).toBe(false);
+    expect(s.answering.has(card.key)).toBe(false);
+    expect(settleAnswer(card, "answered")).toEqual({
+      type: "dropped", key: card.key, reason: ANSWERED_ONCE_TEXT,
+    });
+  });
+});
+
 describe("the answer POST: restore only on a failure a retry can pass", () => {
   // Mutation caught: restoring on every failure (the 2026-10-06 loop).
   it("a 409 drops the card", async () => {
@@ -201,9 +217,9 @@ describe("the answer POST: restore only on a failure a retry can pass", () => {
   });
 
   it("a 400 or 422 retries, every other 4xx drops, every 5xx retries", () => {
-    expect([401, 403, 404, 409].map(respondFailure)).toEqual(Array(4).fill("drop"));
-    expect([400, 422].map(respondFailure)).toEqual(["retry", "retry"]);
-    expect([500, 502, 503, 504].map(respondFailure)).toEqual(Array(4).fill("retry"));
+    expect([401, 403, 404, 409].map((s) => respondFailure(s))).toEqual(Array(4).fill("drop"));
+    expect([400, 422].map((s) => respondFailure(s))).toEqual(["retry", "retry"]);
+    expect([500, 502, 503, 504].map((s) => respondFailure(s))).toEqual(Array(4).fill("retry"));
     expect(respondFailure(undefined)).toBe("retry");
   });
 
@@ -220,6 +236,68 @@ describe("the resolved event is kept off the message and out of the panel", () =
   it("both client lists name confirmation_resolved", () => {
     expect(read("hooks/useAgentChat.ts")).toMatch(/HITL_CONTROL_EVENTS[\s\S]*?"confirmation_resolved"[\s\S]*?\]\)/);
     expect(read("components/GenerativeUIPanel.tsx")).toMatch(/PANEL_HIDDEN_EVENTS[\s\S]*?"confirmation_resolved"[\s\S]*?\]\)/);
+  });
+});
+
+describe("the not-done event is kept off the message and out of the panel (task 3827)", () => {
+  // Mutation caught: the event lands on message.customEvents and draws a
+  // raw "Interactive view" fold under every refused approve.
+  it("both client lists name confirmation_not_done", () => {
+    expect(read("hooks/useAgentChat.ts")).toMatch(/HITL_CONTROL_EVENTS[\s\S]*?"confirmation_not_done"[\s\S]*?\]\)/);
+    expect(read("components/GenerativeUIPanel.tsx")).toMatch(/PANEL_HIDDEN_EVENTS[\s\S]*?"confirmation_not_done"[\s\S]*?\]\)/);
+  });
+});
+
+// Review of PR 4282, P1-1: `question_resolved` was not hidden, so each answered
+// question left a raw "Interactive view" box with a hex id after a reload. The
+// chat translator saves every custom event, so the replies are in store already.
+describe("no HITL control event draws the raw panel", () => {
+  const names = (rel: string, list: string): string[] => {
+    const body = read(rel).split(`${list}`)[1].split("])")[0];
+    return [...body.matchAll(/^\s*"([a-z_.]+)",/gm)].map((m) => m[1]);
+  };
+  const hidden = new Set(names("components/GenerativeUIPanel.tsx", "const PANEL_HIDDEN_EVENTS = new Set(["));
+
+  // Mutation: take any one of them out of PANEL_HIDDEN_EVENTS.
+  it("the panel hides each event that the chat reads as a control event", () => {
+    const control = names("hooks/useAgentChat.ts", "const HITL_CONTROL_EVENTS = new Set([");
+    const cards = names("lib/chatStore.ts", "export const CARD_EVENTS: ReadonlySet<string> = new Set([");
+    expect(control).toContain("question_resolved");
+    expect(control.length).toBeGreaterThanOrEqual(8);
+    expect(cards.length).toBeGreaterThanOrEqual(5);
+    expect([...control, ...cards].filter((n) => !hidden.has(n))).toEqual([]);
+  });
+});
+
+// Review of PR 4282, P1-2.
+describe("a card that the server proved to wait no more (ASK-1b)", () => {
+  const one = (over: Record<string, unknown> = {}) =>
+    confirmationReducer(EMPTY_CONFIRMATIONS, { type: "requested", value: { request_id: "r1", title: "Build it?", ...over } });
+
+  it("leaves, and the id is not remembered, so a card that the server sends again shows", () => {
+    const gone = confirmationReducer(one(), { type: "settled", requestId: "r1" });
+    expect(gone.cards).toEqual([]);
+    expect(gone.resolved.has("r1")).toBe(false);
+    expect(gone.receipts).toEqual([]);
+    const back = confirmationReducer(gone, { type: "requested", value: { request_id: "r1", title: "Build it?" } });
+    expect(back.cards.map((c) => c.key)).toEqual(["r1"]);
+  });
+
+  it("another card, and an id that no card has, change nothing", () => {
+    const state = one();
+    expect(confirmationReducer(state, { type: "settled", requestId: "r2" })).toBe(state);
+  });
+
+  // The new-mail card shows again under its own id, and its old row reads answered.
+  it("a new-mail card that came back stays", () => {
+    const state = one({ reply: {
+      kind: "new", reopened: true, subject: "Hello", body: "Hi", from: "me@acme.test",
+      to: [{ email: "kim@acme.test" }], cc: [], bcc: [],
+    } });
+    const shown = state.cards[0];
+    const came = { ...state, cards: [{ ...shown, reply: { ...(shown.reply ?? {}), kind: "new", reopened: true } as never }] };
+    expect(cameBack(came.cards[0])).toBe(true);
+    expect(confirmationReducer(came, { type: "settled", requestId: "r1" })).toBe(came);
   });
 });
 

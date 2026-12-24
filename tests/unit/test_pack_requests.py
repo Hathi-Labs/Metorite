@@ -16,9 +16,9 @@ Run: ``uv run pytest tests/unit/test_pack_requests.py -q``.
 from __future__ import annotations
 
 import pytest
-
 from acb_skills import skill_families as sf
 from acb_skills import tool_packs as tp
+
 from tests.unit.test_tool_packs_choice import EVERY, MEMBER, ORG, SESSION
 
 #: The base of the real run, in tools (the staging shape of OA-8e).
@@ -68,7 +68,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "delete_rule": ("delete my email rule for invoices",),
     "forget_pattern": ("forget the learned email rule pattern",),
     "generate_writing_style": ("learn my writing style from my sent emails",),
-    "get_rules_and_settings": ("show my email rules",),
+    "get_rules_and_settings": ("show the estimate of mail to import older mail in my mailbox",
+                               "show my email rules",),
     "install_default_rules": ("install the default email rules",),
     "learn_rule_pattern": ("learn an email rule from this",),
     "list_knowledge": ("list the email knowledge you saved",),
@@ -82,22 +83,62 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "set_sender_status": ("mark this sender as a newsletter in my inbox",),
     "test_rule_match": ("test if this email rule matches the email",),
     "unsubscribe_sender": ("unsubscribe me from this sender",),
-    "update_account": ("rename my mailbox account to Sales mail",),
+    # HIST-3b (task 5383): the extend and Stop of the mail history are modes of update_account.
+    "update_account": ("rename my mailbox account to Sales mail",
+                       "import older mail for the last 6 months into my mailbox",
+                       "stop the import of older mail",
+                       "extend my mail history to 12 months"),
     "update_assistant_settings": ("turn on auto-drafting of replies",),
     "update_rule": ("change my email rule for invoices",),
     "voice_profile": ("show my writing style",),
     # -- crm-records --
     "convert_lead": ("convert the lead Acme to a deal",),
+    # WS-CRM CRM-M2b: the edit of any field, and the task change.
+    "crm_update_record": ("change the amount of the Acme deal in the crm to 50000",),
+    "crm_update_task": ("mark my crm follow-up task with Acme as done",),
     "create_lead": ("create a lead for Acme",),
     "crm_search_notes": ("search my crm notes for pricing",),
     # WS-CRM CRM-M1: the read of the CRM Change history.
     "crm_change_history": ("what changed in the crm last tuesday",
                            "who changed the crm setup this week"),
+    # WS-CRM CRM-M3a: a new deal pipeline.
+    "crm_create_pipeline": ("create a new crm pipeline for AMC contracts",),
     "get_pipeline": ("show the sales pipeline",),
     "get_record": ("show the Acme record in the crm",),
     "get_timeline": ("show the timeline of the Acme deals",),
     "log_activity": ("log a call with Acme",),
     "search_crm": ("search the crm for Acme",),
+    # -- crm-forms (WF-6a, task 5905) --
+    "crm_add_module_record": ("add Asha to the Event sign-ups module",),
+    "crm_close_form": ("close the contact form for good",),
+    "crm_create_form": ("make a quote form with name, work email and what do you need to print",
+                        "make a form", "I need a landing page form for the Bengaluru launch",
+                        "set up a lead capture form", "create an event sign-up form"),
+    "crm_create_module": ("make a module for event sign-ups with company size and city",),
+    "crm_delete_form": ("delete the old demo form",),
+    "crm_form_embed": ("embed a form on our pricing page", "how do I embed the form"),
+    "crm_form_submissions": ("show today's form submissions",),
+    "crm_form_targets": ("which crm fields can a web form fill",),
+    "crm_funnel": ("where do website leads drop off?",),
+    "crm_get_form": ("show me the contact form",),
+    # WF-2d (task 5897): a module from the questions of a form.
+    "crm_module_from_form": ("make a module from this form", "turn this form into a module"),
+    "crm_list_forms": ("list my web forms",),
+    "crm_new_form_link": ("give the lead form a new link",),
+    "crm_pause_form": ("pause the demo form",),
+    "crm_publish_form": ("publish the contact form",),
+    # WF-3c (task 6092): the changes of a live form.
+    "crm_publish_form_changes": ("publish the changes of the contact form",
+                                 "update the live form with my edits"),
+    "crm_restore_form": ("go back to the old version of the quote form",
+                         "restore the last version of the form"),
+    "crm_test_form": ("test the enquiry form with a sample answer",),
+    # CRX 10f-1 (task 6199): the products and their prices.
+    "crm_list_products": ("list our catalog products",),
+    "crm_list_prices": ("what is the price list of PRN-1?",),
+    "crm_add_price": ("add a new price for PRN-1 from next month",),
+    "crm_change_price": ("change the price that starts in April",),
+    "crm_update_form": ("add a question to the form", "add an optional phone question to this form"),
     "update_deal_status": ("mark the Acme deal as won",),
     # -- projects (the core pack) --
     "add_subtasks": ("add subtasks to the website task",),
@@ -136,6 +177,7 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "export_tasks": ("export the tasks to CSV",),
     "find_conflicts": ("are there scheduling conflicts in the project plan?",),
     "fit_for_task": ("who is the best fit for this task?",),
+    "get_plan": ("what can start now in this epic?",),
     "link_tasks": ("make this task block the other task",),
     "link_tasks_batch": ("link these tasks in order as dependencies",),
     "update_tasks": ("update these tasks, a different due date for each",),
@@ -160,6 +202,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "unlink_tasks": ("unlink these two tasks",),
     "update_project": ("change the project deadline",),
     "waiting_agent_requests": ("which agent requests are waiting for me?",),
+    # SW-43c: the member's own answer to an agent.
+    "change_agent_answer": ("change my answer to the agent to Not now",),
     # -- projects-structure --
     "capture_intake": ("capture this into the intake queue",),
     "create_area": ("create an area called Health",),
@@ -177,6 +221,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "delete_view": ("delete my saved view Overdue",),
     "grant_access": ("give Ravi project access",),
     "intake_queue": ("show my intake queue",),
+    # WS-SF SF-2: a pasted report, with no word of intake.
+    "find_similar_tasks": ("is this a known bug? the pump at plant 7 leaks oil",
+                           "was this reported before? the login page shows a blank screen"),
     "mark_notifications_read": ("mark my notifications as read",),
     "merge_tags": ("merge the task tags urgent and asap",),
     "my_areas": ("list my areas",),
@@ -216,13 +263,71 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "my_led_projects": ("which projects do I lead?",),
     "nudge_task": ("nudge the assignee of the quote task",),
     "revert_activity": ("undo that change",),
+    # WS-SF SF-7a: the GitHub repository of a project.
+    "set_project_github_repo": ("link the github repo acme/widgets to this project",),
     "unarchive_project": ("unarchive the project Website Relaunch",),
     "unarchive_task": ("restore the archived task",),
     "watch": ("watch this task",),
     # -- projects-authority (WS-ALN ALN-4) --
     "project_authorities": ("which page is the authority page of this project?",),
     "pin_authority": ("pin this page as the authority of the project",),
-    "unpin_authority": ("remove the authority page of the project",),
+    "unpin_authority": ("remove the authority page of the project",
+                        # CO-11b (task 3563): the three phrases that took the
+                        # place of the bare "unpin".
+                        "unpin this page from the project",
+                        "unpin the page from the board", "unpin a page"),
+    # WS-39 LP-1a: the updates of a project sit in the same pack.
+    "list_project_updates": ("show the project updates of Website Relaunch",),
+    "post_project_update": ("post a project update: the vendor slipped a week",),
+    "delete_project_update": ("remove my last project update",),
+    # WS-39 TPL-1a: the project templates of the organization.
+    "list_templates": ("which project templates do we have?",),
+    "save_as_template": ("save this project as a template",),
+    "create_project_from_template": ("use the project template Install kit for the Acme job",
+                                     "start the Acme job from the template Install kit"),
+    # WS-39 SP-5a: the cycles pack.
+    "list_cycles": ("show the cycles of Website Relaunch",),
+    "cycle_detail": ("how is the current sprint of Website Relaunch going?",),
+    "create_cycle": ("plan a new cycle on Website Relaunch from Monday to Friday",),
+    "plan_cycle": ("add these six tasks to the next cycle",),
+    "start_cycle": ("start the planned cycle of Website Relaunch",),
+    "close_cycle": ("close the active cycle and send the unfinished tasks to the backlog",),
+    # SP-8a: the contract of an epic sits in the authority pack.
+    "set_epic_contract": ("set the epic contract of this epic",),
+    # WS-55 EA-18d: the authority pack holds the question tools. The phrasings are
+    # the ones of the review: none may load the plan pack alone.
+    "agent_questions": ("what agent questions wait on me?",
+                        "which questions wait on me?"),
+    "answer_agent_question": (
+        "answer the agent question: use the staging box",
+        "give my answer to the agent on the extruder task: use the staging box",
+        "the agent asked me which box to use. tell it the staging box.",
+        "reply to the agent's question: use the staging box",
+    ),
+    # WS-SF SF-5b: the stored verdict, and the card of one verdict. Each says
+    # "known bug", a word of the authority pack.
+    "triage_verdict": ("show the triage verdict: is this report a known bug?",),
+    "check_known_bug": ("I captured the report. Is it a known bug? Act on its verdict.",),
+    # WS-AGA AGA-11: the agents at work, and the recent runs of one agent.
+    "agents_list": ("show the agents at work", "what are the agents at work doing?"),
+    "agent_recent_runs": ("show the runs of the agent", "list this agent's runs"),
+    # WS-MCP SW-121c: who answers agent questions for the member.
+    "answer_stand_ins": ("who answers for me?", "who can answer agent questions for me?"),
+    "add_answer_stand_in": ("let Ravi answer for me", "let an admin answer agent questions for me"),
+    "remove_answer_stand_in": ("stop letting Ravi answer for me", "remove my stand-in"),
+    # -- projects-waiting (WS-AP AP-10a) --
+    "ask_person": ("ask her about this task",),
+    "withdraw_ask": ("withdraw my ask on this task",),
+    # SW-18c: the review of agent work. The authority pack is full after SW-121c.
+    "approve_agent_work": ("approve the agent's work on the extruder task",
+                           "send the work back to the agent: add the unit tests"),
+    # FORGE-W4: the member's own coding agents.
+    "agent_places": ("where can an agent work for me?",),
+    "start_agent": ("start an agent on the extruder task",
+                    "ask an agent to fix the login bug",
+                    "have an agent write the price page"),
+    "agent_sessions": ("what are my agents doing?", "show the agent sessions"),
+    "stop_agent": ("stop the agent on the extruder task",),
     # -- studio (STU-G1) --
     "studio_describe": ("which field types can a studio app manifest use?",),
     "studio_draft": ("draft an app manifest in AI Studio",),
@@ -239,9 +344,273 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # -- studio packages (STU-G1c) --
     "studio_save": ("save my studio app",),
     "studio_publish": ("publish my studio app",),
+    # -- studio package delete (STU-A5c-2) --
+    "studio_delete_package": ("delete my studio app", "delete the studio package of Ravi, who left",
+                              "keep my studio app"),
+    # -- studio ready apps (STU-K1d) --
+    "studio_template_list": ("list my studio app templates",),
+    "studio_create_from_template": ("create my studio app from a template",),
     # -- studio records (STU-D2b) --
     "studio_package_get": ("list my studio packages",),
     "studio_record_list": ("show the records of my studio package",),
+    # -- studio record writes (STU-B2c-2b) --
+    "studio_record_create": ("add a record to my studio package",),
+    "studio_record_update": ("change a record in my studio package",),
+    "studio_record_delete": ("delete a record from my studio package",),
+    # -- studio door read (STU-B2b-2c) --
+    "studio_app_read": ("read a knowledge page through my studio app",),
+    # -- studio workflow read (STB-6a) --
+    "studio_workflow_read": ("list my studio workflows",
+                             "read the studio workflow that chases invoices",
+                             # STU-E4b: the run id mode, the steps of a run.
+                             "list the steps of the playbook run in my studio app"),
+    # -- studio-approvals, the dark approval pack of the studio owner (STU-J2b-3a) --
+    "studio_request_approval": ("ask for the org approval of my studio app",),
+    "studio_list_approvals": ("list the pending approvals of studio apps",),
+    "studio_approve": ("approve version 2 of the studio app for the org",),
+    "studio_reject": ("reject version 2 of the studio app",),
+    # PAR-9b (task 4816): the install for the org or a group, in the same pack.
+    "studio_install_package": ("install the app for the organization",
+                               "install the app for the group ops"),
+    # STU-I8b-2 (task 3298): the ask of an admin to connect, in the same pack.
+    "studio_connection_ask": ("ask an admin to connect gmail for my studio app",
+                              "withdraw my ask for the gmail connection"),
+    # -- studio-views, the dark pack of the saved views of an app (STU-AF10b-3) --
+    "studio_view_manage": ("save this view of my studio app",
+                           "share the studio view with my team",
+                           "delete the view of my studio app"),
+    # -- studio-code, the dark pack of the code files of a draft (WS-STU G16a) --
+    "studio_files": ("read the code of the custom screen",
+                     "show me the screen files of my studio app"),
+    "studio_file_save": ("fix the screen code of my studio app",
+                         "write a custom screen for the scanner"),
+    # WS-STU G16c-1 (task 4902): the compile result of the screens, in the same pack.
+    "studio_check_screen": ("does the custom screen of my studio app compile",
+                            "check the screen code of my studio app"),
+    # -- studio-look, the dark pack of the look check (WS-STU LOOK-4c-1) --
+    "studio_check_look": ("check the look of my studio app",
+                          "does my app looks good on a phone",
+                          "read the layout report of the first page"),
+    # STU-LOGO (task 5588): the logo of an app, in the dark pack studio-logo.
+    "studio_logo": ("make a logo for my studio app",
+                    "make a new logo for my studio app"),
+    # STU-ART (task 6546): a graphic of an app, in the dark pack studio-art.
+    "studio_image": ("make icons for my studio app",
+                     "make a banner for my app"),
+    # BRAIN-4a (task 6662): the saved versions of a draft, in the dark pack studio-history.
+    "studio_revisions": ("which versions of my claims app do I have?",
+                         "undo my last change to the app",
+                         "restore version 4 of my claims app"),
+    # -- studio-workflows: the workflow writes (STB-6b) --
+    "studio_workflow_publish": ("publish the workflow that chases invoices",
+                                "roll back the workflow to version 2"),
+    "studio_workflow_live": ("pause the workflow that chases invoices",
+                             "turn on the workflow again"),
+    # -- studio-workflows: the other Workflows acts (PAR-8a, task 3903) --
+    "studio_workflow_runs": ("show the last run of the workflow that chases invoices",
+                             "why did the workflow run fail?"),
+    "studio_workflow_check": ("check the workflow before I publish it",),
+    "studio_workflow_catalog": ("which code modules can a workflow step use?",
+                                "list the workflow modules"),
+    "studio_workflow_run": ("run the workflow that chases invoices",
+                            "test run the workflow with this lead"),
+    "studio_workflow_save": ("create a workflow called Weekly digest",
+                             "delete the workflow that chases invoices"),
+    "studio_workflow_build": ("change the workflow so it also sends a summary",),
+    "studio_workflow_module": ("write a code module that splits a full name",),
+    # CH-TEAM-2d-1 (task 6314): the level of a channel post step.
+    "studio_workflow_post_level": ("move the post step of my workflow to act and report",
+                                   "set the post step back to ask each run"),
+    # -- studio-apps: the Custom Apps of the App Workshop (PAR-9, task 3950) --
+    "custom_app_read": ("list my custom apps", "show the files of the custom app expenses"),
+    "custom_app_save": ("rename the custom app expenses to Team expenses",
+                        "pin the app expenses to my sidebar"),
+    "custom_app_files": ("change the index.html of my custom app",
+                         "restore the app checkpoint from this morning"),
+    "custom_app_publish": ("publish the custom app expenses",
+                           "roll back the custom app to version 2"),
+    "custom_app_share": ("share the custom app with ravi@acme.test",),
+    "custom_app_data": ("delete the stored data of the app for key q3",),
+    # -- studio-share: the share of a skill with the org (WS-STU J2d) --
+    "studio_skill_share": ("share my skill with the team",
+                           "approve the skill share that waits for me"),
+    # -- org-admin: the members of the org (PAR-2a, task 3102) --
+    "list_members": ("list the members of our organization", "who are our org members?",
+                     "which sign-in requests wait?"),
+    "set_member_roles": ("give ravi@acme.test the admin role",
+                         "change the member roles of ravi@acme.test"),
+    "set_member_status": ("suspend the member ravi@acme.test",
+                          "reactivate the member ravi@acme.test"),
+    "answer_access_request": ("approve the sign-in request from kim@acme.test",
+                              "deny the access request from kim@acme.test"),
+    # -- org-admin: groups, roles, access and the org name (PAR-4a, task 3107) --
+    "list_org_groups": ("list the org groups", "who is in the organization groups?"),
+    "create_org_group": ("make a new org group called design",),
+    "edit_org_group": ("rename the org group design to Design team",),
+    "delete_org_group": ("delete the org group design",),
+    "add_org_group_member": ("add ravi@acme.test to the org group design",),
+    "remove_org_group_member": ("take ravi@acme.test out of the org group design",),
+    "list_roles_and_rights": ("list the roles and rights of our organization",
+                              "which custom roles do we have?"),
+    "create_org_role": ("make a custom role called auditor",),
+    "delete_org_role": ("delete the custom role auditor",),
+    "read_member_access": ("show the member access of ravi@acme.test",),
+    "set_member_overrides": ("set the permission overrides of ravi@acme.test",
+                             "deny ravi@acme.test the CRM with an access override"),
+    "preview_member_removal": ("what would the removal of a member like ravi@acme.test seal?",),
+    "rename_org": ("rename the organization to Acme Labs",),
+    # -- org-admin: the removal and the purge of a member (PAR-4c, task 3935) --
+    "remove_member": ("remove the member ravi@acme.test",),
+    "purge_member": ("purge the member ravi@acme.test",),
+    # -- org-admin: the seats (PAR-4d, task 3936) --
+    "read_seats": ("how many org seats are in use?", "show the seat assignments",
+                   "who holds a seat in our organization?"),
+    "set_seat": ("assign a seat to ravi@acme.test", "release the seat of ravi@acme.test",
+                 "free a seat for kim@acme.test"),
+    # -- org-admin: the Integrations app (PAR-6a, task 3109) --
+    "read_integrations": ("which integrations are connected?", "list our plugins",
+                          "is github connected?"),
+    "read_agent_access": ("which agent connections do I have?",
+                          "list the app requests that wait for me"),
+    "probe_integration": ("test the apollo integration", "test the MCP server tools-a"),
+    "discover_api_setup": ("how do I set up the Notion integration?",),
+    "revoke_agent_connection": ("revoke the agent connection of Claude Desktop",),
+    "disconnect_integration": ("disconnect the zoho integration", "remove the plugin weather",
+                               "disconnect github"),
+    "set_mcp_server": ("turn on always confirm for the MCP server tools-a",),
+    # WS-SF SF-7a: the issues of a GitHub repository.
+    "set_github_repo_issues": ("turn on the github issues of acme/widgets",),
+    # -- people: four reads of the People app and of Reach (P-5b-1, task 3114) --
+    "people_directory": ("search the people directory for Priya",
+                         "who works here in sales?"),
+    "people_me": ("show my person record", "what does my people profile say?"),
+    "people_work": ("what is on the plate of a colleague? show the work of a colleague",),
+    "reach_preview": ("show me the reach preview", "what would reach send me now?"),
+    # ACC-3c (task 5235): the member's own access to each integration.
+    "people_my_integrations": ("which integrations may I use?",
+                               "show my access to integrations"),
+    # -- people: five self writes of my own record (P-5b-2, task 3943) --
+    "update_my_profile": ("set my pronouns to she/her", "change my people record",
+                          "update my emergency contact"),
+    "set_my_skills": ("add python to the skills on my people profile",),
+    "set_my_credentials": ("add my AWS certificate to the credentials on my people profile",),
+    "add_my_absence": ("record my holiday from 24 to 31 December",
+                       "add my absence for next Friday"),
+    "remove_my_absence": ("remove my absence on Friday", "delete one of my absences"),
+    "set_work_schedule": ("change the company work schedule to four days",
+                          "set the working week of the company"),
+    # -- calendar-connections: Sync now and the task switch (P-1c, task 3923) --
+    # The pack is dark, and EVERY names each pack, so this table reads the pack
+    # set of a box whose TOOL_PACKS line names it.
+    "my_tasks_calendar_connection": ("sync my google calendar", "sync my outlook calendar",
+                                     "show my tasks in google calendar",
+                                     "stop sending my tasks to outlook",
+                                     "send my tasks to google calendar"),
+    # -- notes: six reads of the Notes app (task 3963) --
+    "notes_meetings": ("list my meetings", "search my meetings for the budget review"),
+    "notes_meeting": ("show the meeting transcript of the sales sync",
+                      "show the meeting summary of the sales sync"),
+    "notes_settings": ("show my note taker settings",),
+    "notes_templates": ("list the meeting templates",),
+    "notes_glossary": ("show my notes glossary",),
+    "notes_copilot_instructions": ("show my copilot instructions",),
+    # P-5b-5 (task 3946): the send of my own brief, on one card each time.
+    "reach_send_brief": ("send my brief now", "send the brief to my whatsapp"),
+    # -- notes: eight reads of one meeting and of the live state (task 4271) --
+    "notes_meeting_note": ("show my edited meeting notes of the sales sync",),
+    "notes_meeting_actions": ("list the meeting action items of the sales sync",
+                              "what action items came out of my meetings"),
+    "notes_meeting_agenda": ("show the meeting agenda of the board review",),
+    "notes_agenda_progress": ("how far through the meeting agenda are we",),
+    "notes_bot_diagnostics": ("why did the notetaker not join my call",),
+    "notes_live_session": ("is the copilot on in my live meeting",),
+    "notes_live_sessions": ("which live meetings do I have now",),
+    "notes_bot_status": ("is the notetaker set up",),
+    # -- notes: four writes of the Note Taker setup (task 4117) --
+    "notes_update_settings": ("change my note taker settings",
+                              "turn off live transcription"),
+    "notes_set_copilot_instructions": ("replace my copilot instructions with: be brief",),
+    "notes_add_glossary_term": ("add Metorite to my notes glossary",),
+    "notes_delete_glossary_term": ("remove a term from my transcript glossary",),
+    # -- notes: seven writes of one meeting of the member (task 4345) --
+    "notes_update_meeting": ("rename my meeting notes of the sales sync to Pilot review",),
+    "notes_set_meeting_note": ("replace my edited meeting notes of the sales sync",),
+    "notes_set_meeting_scratch": ("save my rough notes for the meeting transcript",),
+    "notes_set_meeting_brief": ("set the meeting brief of the board review",),
+    "notes_set_meeting_agenda": ("replace the meeting agenda of the board review",),
+    "notes_set_meeting_attendees": ("add Dev to the meeting attendees of the sales sync",),
+    "notes_name_meeting_speakers": ("name the speakers of the meeting transcript",),
+    # -- notes: the create, the delete and the action decisions (task 4645) --
+    "notes_create_meeting": ("add a meeting to my meeting library for the board review",),
+    "notes_delete_meeting": ("delete my meeting notes of the old sales sync",),
+    "notes_approve_action": ("approve the meeting action items of the sales sync",),
+    "notes_reject_action": ("reject a meeting action item of the sales sync",),
+    # -- notes: the AI question about one meeting (task 4727) --
+    "notes_ask_meeting": ("ask the meeting transcript of the sales sync who owns the quote",),
+    # -- team-chats: the group chats of the company (TC-3b, task 6037) --
+    "list_team_chats": ("which WhatsApp groups can you read?", "list my team chats"),
+    "search_team_chats": ("did anyone in the WhatsApp group promise something to Kaveri Foods?",
+                          "what did Arun say about the boxes in the group chat?"),
+    "read_team_chat": ("what happened in the Dispatch WhatsApp group this week?",
+                       "is any question still open in the team chat Site visits?"),
+    # TC-9b (task 6321): the day of every group of the member.
+    "team_chats_day": ("what happened in my WhatsApp groups today?",
+                       "give me the daily brief of my group chats for yesterday"),
+    # -- whatsapp-groups: the groups of the connected number (TC-WA-3b, task 6231) --
+    "whatsapp_groups": ("which WhatsApp groups can I link?", "show the linked WhatsApp groups"),
+    "link_whatsapp_group": ("link the WhatsApp group Dispatch for Arun and Meena",),
+    "unlink_whatsapp_group": ("unlink the WhatsApp group Dispatch",),
+    # -- maps: the map card of the chat (STU-MAPS MAPS-1b-i, task 6256) --
+    "show_map": ("show our customers on a map", "sales by state for this quarter",
+                 "where are our customer sites?"),
+    # STU-MAPS MAPS-2 slice B (task 6297): the road route of the chat.
+    "map_route": ("how far is it by road from 12.9716, 77.5946 to 13.0827, 80.2707?",
+                  "road distance from 18.5204, 73.8567 to 19.0760, 72.8777 by car"),
+    # STU-MAPS MAPS-3a (task 6251): a place name to a point, dark behind MAPS_PLACE_ORGS.
+    "map_place": ("show Pune and Nagpur on a map",),
+    # -- chat-threads: the chat list of the member (PAR-11 part a, task 4012) --
+    # The pack is dark, and EVERY names each pack, so this table reads the pack
+    # set of a box whose TOOL_PACKS line names it.
+    "list_chats": ("list my chats", "show my archived chats", "which chat topics do I have?"),
+    "edit_chat": ("rename this chat to Budget", "archive this chat",
+                  "move this chat to the topic Finance"),
+    "delete_chat": ("delete the chat about the old offsite",),
+    # PAR-11 part b (task 4013): who is in a chat, in the same dark pack.
+    "chat_room": ("who is in the chat about the offsite?",),
+    "share_directory": ("who can I share the chat with?",),
+    "share_chat": ("share the chat about the offsite with Bo",),
+    "change_chat_role": ("make Bo a watcher in the chat about the offsite, his role in the chat",),
+    "remove_from_chat": ("take Bo out of the chat about the offsite", "leave the chat about the offsite"),
+    "set_chat_history": ("in the chat about the offsite, new people read only from when they join",),
+    "add_chat_agent": ("add the CRM agent to the chat about the offsite",),
+    "remove_chat_agent": ("remove the CRM agent from the chat about the offsite",),
+    # -- chat-files: the Files panel of this chat (PAR-11c, task 4014) --
+    "list_chat_files": ("list the files of this chat", "show the file history of the report"),
+    "edit_chat_file": ("fix the typo in the chat files report",),
+    "promote_chat_file": ("move the upload into agent data",),
+    "delete_chat_file": ("delete the old draft from the files of this chat",),
+    # -- agent-registry: the Agent Registry and its office view (task 3970) --
+    "agent_registry_list": ("list the agents of the agent registry", "show the registered agents"),
+    "agent_registry_skills": ("show the agent skill switches of the sales agent",),
+    "agent_registry_config": ("read the agent config.json of acme/sales-agent",),
+    "agent_registry_mutations": ("show the mutation queue", "show the pending commit diff"),
+    "agent_registry_office": ("show the agent roster", "what is the ai cost this week"),
+    "agent_registry_runs": ("show the agent run history of the sales agent",),
+    "agent_registry_machines": ("show the agent machines and their room for more agents",),
+    "agent_registry_set_avatar": ("change the avatar of the agent sales to exec-f",),
+    "agent_registry_set_skills": ("turn off the memory skill in the agent skill switches of sales",),
+    "agent_registry_rename": ("rename the sales agent in the agent registry",),
+    "agent_registry_register": ("register acme/sales-agent in the agent registry",),
+    "agent_registry_pull": ("pull the new code of the sales agent in the agent registry",),
+    "agent_registry_remove": ("remove the sales agent from the agent registry",),
+    "agent_registry_reject_mutation": ("reject the pending commit in the mutation queue",),
+    "agent_registry_remutate": ("re-mutate the failed commit in the mutation queue",),
+    "agent_registry_delete_mutation": ("delete the approved commit from the mutation queue",),
+    "agent_registry_dismiss_mutation": ("dismiss the events of the sales agent in the "
+                                        "mutation queue",),
+    # -- studio-repair: the repair of a skill (TOF-3a F12c) --
+    "studio_skill_repair": ("fix my skill, it failed", "the skill was wrong, repair the skill"),
+    "studio_skill_undo": ("undo my skill to the version before",),
     # -- projects-reminders --
     "list_reminders": ("what reminders do I have?",),
     "promote_reminder": ("turn the reminder into a task",),
@@ -250,6 +619,67 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "resolve_reminder": ("mark the reminder as done",),
     "set_reminder": ("remind me to call Ravi at 5pm",),
     "update_reminder": ("change the reminder text",),
+    # -- calendar-day (CAL-1a, task 1675) --
+    "my_tasks_day_digest": ("start my day",),
+    "my_tasks_list_schedule": ("show my calendar for today",),
+    "my_tasks_plan_day": ("rebuild my day",),
+    "my_tasks_replan_day": ("I fell behind, fit what's left",),
+    "my_tasks_rollover": ("roll over my tasks from yesterday",),
+    "my_tasks_schedule": ("block an hour for the report",),
+    "my_tasks_set_one_thing": ("make the report my one thing for today",),
+    "my_tasks_unschedule": ("block an hour, then take that block off",),
+    # -- calendar-day settings (CAL-2, task 1676) --
+    "my_tasks_get_calendar_settings": ("what are my working hours?",),
+    "my_tasks_update_calendar_settings": (
+        "I work 8 to 6", "never book meetings before 10", "I'm sharpest 9 to 12",
+        "turn on auto rollover"),
+    # -- calendar-day rules (CAL-3, task 1677) --
+    "my_tasks_list_day_rules": ("what are my day rules?",),
+    "my_tasks_add_day_rule": ("keep mornings for deep work", "protect my mornings",
+                              "add a focus block on Fridays"),
+    "my_tasks_edit_day_rule": ("move my focus block to 9 to 12",),
+    "my_tasks_delete_day_rule": ("delete the second day rule",),
+    # -- calendar-day flows (CAL-4, task 1678) --
+    "my_tasks_start_my_day": ("start my day", "good morning plan"),
+    "my_tasks_close_my_day": ("close my day", "wrap up my day"),
+    # -- calendar-day state reads (CAL-6a, task 1680) --
+    "my_tasks_get_day_state": ("show my day state",),
+    "my_tasks_rollover_log": ("what did I roll over last week?", "show the rollover log"),
+    # -- calendar-day events (CE-15, task 3463) --
+    "my_tasks_list_events": ("what is on my calendar this week?",
+                             "which meetings are on my calendar tomorrow?"),
+    # -- calendar-day P-1a (task 3112) --
+    "my_tasks_list_calendar_connections": ("what calendars are connected",
+                                           "which calendars do I have connected",
+                                           "list my calendar connections"),
+    "my_tasks_suggest_title": ("improve the title of this task", "suggest a title for this task"),
+    "my_tasks_enrich": ("fill in the details of this task", "enrich this task"),
+    # -- settings (PAR-5, task 3108) --
+    "settings_read": ("am I on dark mode?", "what is my time zone?",
+                      "which number system do we use?",
+                      # Task 4662: the parts access and models.
+                      "what are my roles and my rights?", "which apps can I open?",
+                      "which model tiers does the chat use?",
+                      "which model does each tier use?", "what access do I have?"),
+    "profile_read": ("what do you know about me?", "show my assistant profile"),
+    "settings_set_appearance": ("switch me to light mode", "make the density compact"),
+    "settings_set_time_zone": ("change my time zone to Europe/London",),
+    "settings_star_app": ("star the app CRM in my sidebar",),
+    "settings_set_number_system": ("show numbers in million and billion",
+                                   "use lakh and crore for the number system"),
+    "settings_set_org_appearance": ("set the default look of the company to light mode",),
+    "settings_set_logo_style": ("show the logo in dark mode on a plate",),
+    "settings_remove_logo": ("remove the logo of our company",),
+    # PAR-14 (task 5117): the deletes of the assistant profile.
+    "profile_delete": ("forget everything about me", "delete my chat summaries"),
+    # SW-31c (task 1531): the agent guidance of Settings, Agents.
+    "agent_guidance": ("show the agent guidance of the Website project",
+                       "what are the rules for agents in Marketing?"),
+    "set_agent_guidance": ("change the agent guidance of the company to: ship small PRs",),
+    # P-1b (task 3922): a task from a mail, or from a reply that the member sent.
+    "my_tasks_draft_from_mail": ("make a task from this email", "draft a task from my reply"),
+    "my_tasks_capture_from_mail": ("turn this email into a task",
+                                   "add this email to my tasks"),
 }
 
 #: Known gaps, kept out of the table on purpose. A bare "calendar" or "project"
@@ -259,8 +689,25 @@ REQUESTS: dict[str, tuple[str, ...]] = {
 #: Projects apps load the core pack by surface, and the offered-pack lines in the
 #: rules of the loader show the member's model where the tools are.
 KNOWN_GAPS: dict[str, str] = {
-    "show my calendar": "bare calendar is out (Google or Notion calendar)",
     "summarise the Website Relaunch project": "a name sits between 'the' and 'project'",
+    # CO-11b (task 3563): the bare "unpin" left the authority words, so "unpin
+    # this chat" loads no pack. cal-tasks approved exactly three phrases:
+    # "unpin this page", "unpin the page" and "unpin a page". These asks of
+    # the authority pack load no pack by their words now.
+    "unpin that page": "only this, the and a stand before 'page' in the words",
+    "unpin the authority": "the bare 'unpin' is out, and 'authority' alone is no word",
+    "unpin the doc from the project": "the bare 'unpin' is out, and 'doc' is no word",
+    "unpin": "the bare 'unpin' is out, and no three-phrase form matches",
+    "unpin it": "the bare 'unpin' is out, and no three-phrase form matches",
+    "unpin that": "the bare 'unpin' is out, and no three-phrase form matches",
+    "unpin this doc": "the bare 'unpin' is out, and no three-phrase form matches",
+    "unpin the spec page": "the bare 'unpin' is out, and no three-phrase form matches",
+    "please unpin": "the bare 'unpin' is out, and no three-phrase form matches",
+    "unpin the project page": "the bare 'unpin' is out, and no three-phrase form matches",
+    "unpin page": "the bare 'unpin' is out, and no three-phrase form matches",
+    "unpin my page": "the bare 'unpin' is out, and no three-phrase form matches",
+    "unpin the pinned page": "the bare 'unpin' is out, and no three-phrase form matches",
+    "unpin our page": "the bare 'unpin' is out, and no three-phrase form matches",
 }
 
 #: Ordinary turns and the packs that they load. A change of a word list must
@@ -279,7 +726,32 @@ CONTROLS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("undo that send", ()),
     ("revert that draft", ()),
     ("revert that deal update", ()),
+    # AP-10a: a broad cue once loaded projects-waiting for these three turns.
+    # A named ask ("ask ravi about this task") loads only projects by words. Layer (b)
+    # offers projects-waiting, and projects-assistant holds both tools. No word list holds a name.
+    ("what's waiting on me?", ()),
+    ("which emails am I waiting on a reply for?", ("email",)),
+    ("plan my day, I wait for the courier", ("calendar-day",)),
     ("what senders email me most about the crm deals", ("email", "crm-records")),
+    # CO-11b (task 3563): the pin of a chat is a core tool of the orchestrator,
+    # so these turns load no pack. A bare "unpin" once loaded projects-authority.
+    ("unpin this chat", ()),
+    ("pin this chat", ()),
+    # AGA-11 review: a bare "our agents" or "my agents" once moved these turns.
+    # "list my agents" is a phrase of the Agent Registry pack.
+    ("assign this task to one of our agents", ("projects",)),
+    ("email the status report to our agents", ("email", "projects-reports")),
+    ("list my agents", ("agent-registry",)),
+)
+
+
+#: Task 4662: turns that name an access, a role, a right or a model tier, but
+#: do not ask to read the member's settings. None of them loads the pack
+#: ``settings``.
+SETTINGS_NOT_ASKED: tuple[str, ...] = (
+    "my access card", "restore my access", "my roles in the project",
+    "my rights as a tenant", "model tier pricing", "set the model tier of this agent",
+    "the llm settings of this workflow", "give Kim my permissions", "renew my access pass",
 )
 
 
@@ -289,7 +761,12 @@ def _all_tools() -> list[tuple[str, str]]:
 
 def _chosen(words: str) -> tuple[str, ...]:
     turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), words, True, surface="")
-    return tp.choose(turn, allowed=EVERY, base_tools=BASE).slugs
+    # FORGE-W4: with the pack that AGENT_CHAT_START_ORGS hides, as an org on it has.
+    # TC-3b: and with the one that TEAM_CHATS_ORGS hides.
+    # MAPS-1b-i: and with the one that MAPS_ORGS hides.
+    return tp.choose(turn, allowed=EVERY | {tp.AGENTS_PACK, tp.TEAM_CHATS_PACK, tp.MAPS_PACK,
+                                              tp.WA_GROUPS_PACK},
+                     base_tools=BASE).slugs
 
 
 def holders(tool: str) -> set[str]:
@@ -325,3 +802,68 @@ def test_the_known_gaps_stay_listed_with_a_reason() -> None:
 def test_an_ordinary_turn_keeps_its_packs(words: str, slugs: tuple[str, ...]) -> None:
     """Mutation: add a bare common word to a pack -> a control gains a pack."""
     assert _chosen(words) == slugs
+
+
+def test_the_question_tools_are_routed_to_the_authority_pack_and_no_rule_refuses_them() -> None:
+    """EA-18d review. Every phrasing loads ``projects-authority``. The plan rule
+    no longer tells the model to refuse an answer. The authority pack says when
+    to use the tools, and its catalog line names agent questions."""
+    for words in REQUESTS["answer_agent_question"] + REQUESTS["agent_questions"]:
+        assert "projects-authority" in _chosen(words), words
+    plan = tp.PACKS["projects-plan"]
+    assert "Never answer a question" not in plan.rules
+    assert "answer_agent_question" in tp.PACKS["projects-authority"].rules
+    assert "agent" in tp.PACKS["projects-authority"].when
+    assert "answer to an agent" not in plan.when
+
+
+@pytest.mark.parametrize("words", [
+    "open a pull request on github", "push the branch to github",
+    "clone the repo from github and fix the build",
+])
+def test_a_coding_turn_that_names_github_does_not_load_org_admin(words: str) -> None:
+    """PAR-6a fix round: a bare "github" once loaded the admin tools. Mutation:
+    add "github" back to ``_ORG_ADMIN_WORDS`` -> red."""
+    assert tp.matched_layer("org-admin", words) is None, words
+    assert "org-admin" not in _chosen(words)
+
+
+@pytest.mark.parametrize("words", [
+    "book a window seat on the flight to Pune", "reserve a seat at the conference",
+    "how many seats does the meeting room have?",
+])
+def test_a_turn_about_a_seat_elsewhere_does_not_load_org_admin(words: str) -> None:
+    """PAR-4d (task 3936): a bare "seat" is out of the words. Mutation: add
+    "seat" or "seats" to ``_ORG_ADMIN_WORDS`` -> red."""
+    assert tp.matched_layer("org-admin", words) is None, words
+    assert "org-admin" not in _chosen(words)
+
+
+@pytest.mark.parametrize("words", SETTINGS_NOT_ASKED)
+def test_a_turn_that_does_not_ask_for_my_settings_does_not_load_settings(words: str) -> None:
+    """Task 4662. Mutation: put back the bare words "my access", "my roles",
+    "my rights", "my permissions", "model tier" or "llm settings" -> red."""
+    assert "settings" not in _chosen(words), (words, _chosen(words))
+
+
+#: Review of task 5235: turns that name "my access" but are not about the
+#: member's integrations. A bare "my access" loaded the people pack in each.
+PEOPLE_NOT_ASKED = (
+    "my access card", "restore my access", "renew my access pass",
+    "I need my access reset on the vpn", "give Kim my access to the CRM",
+    "mail Ravi that I lost my access to the drive",
+)
+
+
+@pytest.mark.parametrize("words", PEOPLE_NOT_ASKED)
+def test_a_turn_about_other_access_does_not_load_people(words: str) -> None:
+    """Mutation: put the bare "my access" back in ``_PEOPLE_WORDS`` -> red."""
+    assert "people" not in _chosen(words), words
+
+
+def test_a_plain_read_of_mail_history_does_not_add_email_setup() -> None:
+    """HIST-3b (task 5383): "my email history with Anita" is a read of mail. It
+    loads no setup pack. Mutation: add "email history" to the words of
+    ``email-setup`` -> red."""
+    assert "email-setup" not in _chosen("show my email history with Anita")
+    assert "email-setup" in _chosen("extend the mail history of my mailbox")

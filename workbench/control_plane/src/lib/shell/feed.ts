@@ -30,6 +30,11 @@
  * summary counts the feed's open cards of Now and Needs you
  * (`feedNeedsCount`), and "The rest is handled." needs `handledClaim`.
  *
+ * **Why am I seeing this** (LOOP-4b, `proactive_loop.md` §7.2 W4). A card of
+ * an org that learns carries `why_seen`, and `readCard` keeps its strings.
+ * When the visit holds a card in another group, `visitCards` drops the first
+ * sentence, because that sentence names the group.
+ *
  * Fence: `feed.test.ts`, `feedState.test.ts` and `feedHandled.test.ts`.
  */
 import { PROJECTS_CACHE } from "@/app/projects/lib/api";
@@ -53,14 +58,16 @@ import {
   readFeed,
 } from "./needs";
 import { ACT_HOLD_MS } from "./needsActs";
+import { productName } from "@/lib/brand";
 
 // ── The shape (§14.1a) ──────────────────────────────────────────────────────
 
 /**
- * The app ids of the feed apps that are never a needs app, and the pane each
- * one opens. `calendar` came with MD-1. `crm`, `people` and `chat` come with
+ * The app ids of the feed apps that had no needs source, and the pane each
+ * one opens. CRM-FORMS S8 gave `crm` a needs source too (`crm_forms`), and the
+ * feed-only `crm` source keeps its line here. `calendar` came with MD-1. `crm`, `people` and `chat` come with
  * MD-3b (§5.8 item 6), before any of their kinds. `knowledge` comes with
- * WS-61 KB-9a (`knowledge_base.md` §9). A card's icon is the icon of this
+ * WS-61 KB-9a (`knowledge_base.md` §9), and `organization` with ORG-USAGE-4a. A card's icon is the icon of this
  * pane in the manifest (`feedAppIcon`).
  */
 const FEED_ONLY_APP_HREF = {
@@ -69,6 +76,8 @@ const FEED_ONLY_APP_HREF = {
   people: "/people",
   chat: "/chat",
   knowledge: "/knowledge",
+  // ORG-USAGE-4a: the weekly usage card of an admin opens Organisation.
+  organization: "/settings/organization",
 } as const;
 
 /** The app ids of the feed: the needs apps, and the feed-only apps above. */
@@ -139,7 +148,63 @@ export interface FeedCard {
   visits?: number;
   /** The state fingerprint that `POST /api/shell/feed/state` sends back (§6.8 item 1). */
   state_fp?: string;
+  /**
+   * "Why am I seeing this" (LOOP-4b, `proactive_loop.md` §7.2 W1 and W4): the
+   * server's sentences about this card, and the first one names its group. Only
+   * an org that learns gets it. Absent, the card has no such menu item.
+   */
+  why_seen?: string[];
+  /**
+   * PW-1 (`proactive_agent.md` §13.6). The start of the follow-up draft of a
+   * `no_answer` thread, read only (`facts.draft`). The card draws it with
+   * `DraftPreview`, and its one act opens the draft. Absent: no draft.
+   */
+  draft?: string;
 }
+
+/**
+ * PW-1 (`proactive_agent.md` §13.6, Metorite task 5787). The kind of the one
+ * offer "Draft follow-ups for me", and the act of its tap. The tap runs the
+ * email app's own settings write (`followUpOffer.ts`), never a needs act. The
+ * gateway sends the same two names (`feed.py`).
+ */
+export const FOLLOW_UP_OFFER_KIND = "followup_offer";
+export const FOLLOW_UP_OFFER_ACT = "follow_up_drafts";
+
+/** True for the card of the offer. Its why line states the cost, so the card draws it in full. */
+export const isOfferCard = (card: Pick<FeedCard, "kind">): boolean => card.kind === FOLLOW_UP_OFFER_KIND;
+
+/** True for the tap of the offer: it names its mailbox in `act_ref`. */
+export const isOfferAct = (act: Pick<FeedAct, "way" | "act" | "act_ref">): boolean =>
+  act.way === "tap" && act.act === FOLLOW_UP_OFFER_ACT && !!act.act_ref;
+
+/**
+ * The card of the agent questions that wait on the member (WS-55 EA-18c,
+ * `external_agent_access.md` §12.8). ONE card, keyed `questions:mine`. The
+ * gateway writes its why line (project path, the oldest question, its options,
+ * and how many more wait) and its one `answer` act, a link to the list in
+ * Projects (`?app=questions`). The answer runs the list's own write (D100,
+ * D101), so this file draws no answer and keeps no copy of the rules. `AiWaitingCard`
+ * is the chat's card, and it is not this one.
+ */
+export const AGENT_QUESTIONS_KIND = "agent_questions";
+export const AGENT_QUESTIONS_SIGNAL = "questions:mine";
+export const AGENT_QUESTIONS_HREF = "/projects?app=questions";
+
+/**
+ * EA-18e (task 2964, D100, D101). The one act that opens inside its card on
+ * My Day: the `answer` act of the agent-questions card. The gateway still sends
+ * it as a link (`open`, to `AGENT_QUESTIONS_HREF`), so an old client and the
+ * door stay as they were. The column draws it as an `expand` act: the list of
+ * questions opens under the card, and the answer runs the Questions list's own
+ * write. Pure, so a test fences it.
+ */
+export const isExpandAct = (card: Pick<FeedCard, "kind">, act: Pick<FeedAct, "id" | "way">): boolean =>
+  card.kind === AGENT_QUESTIONS_KIND && act.id === "answer" && act.way === "open";
+
+/** True for the card of the agent questions. */
+export const isAgentQuestionsCard = (card: Pick<FeedCard, "kind">): boolean =>
+  card.kind === AGENT_QUESTIONS_KIND;
 
 /** Who closed a Handled entry: the `by` table of the MD-2c ticket (§16). */
 export type HandledByKind = "you" | "person" | "agent" | "system" | "rules";
@@ -298,6 +363,12 @@ export function sendable(card: Pick<FeedCard, "signal_id" | "state_fp">): boolea
   return !!card.state_fp && STATE_FP.test(card.state_fp) && SIGNAL_ID.test(card.signal_id);
 }
 
+/** The sentences of `why_seen` (LOOP-4b): the strings only, and no key for an empty list. */
+function readWhy(raw: unknown): Pick<FeedCard, "why_seen"> {
+  const lines = Array.isArray(raw) ? raw.filter((l): l is string => typeof l === "string" && !!l) : [];
+  return lines.length > 0 ? { why_seen: lines } : {};
+}
+
 function readCard(raw: unknown): FeedCard | null {
   const c = raw as Record<string, unknown> | null;
   if (!c || typeof c !== "object") return null;
@@ -320,7 +391,17 @@ function readCard(raw: unknown): FeedCard | null {
     href: inApp(c.href) ?? "",
     acts: Array.isArray(c.acts) ? c.acts.map(readAct).filter((a): a is FeedAct => a !== null) : [],
     ...readState(c),
+    ...readWhy(c.why_seen),
+    ...readDraft(c),
   };
+}
+
+/** PW-1: the draft of a `no_answer` card, only as a text that is not empty. */
+function readDraft(c: Record<string, unknown>): Pick<FeedCard, "draft"> {
+  const facts = c.facts as Record<string, unknown> | null;
+  if (c.kind !== "no_answer" || !facts || typeof facts !== "object") return {};
+  const draft = typeof facts.draft === "string" ? facts.draft.trim() : "";
+  return draft ? { draft } : {};
 }
 
 const BY_KINDS: ReadonlySet<string> = new Set<HandledByKind>(["you", "person", "agent", "system", "rules"]);
@@ -611,13 +692,20 @@ export function carries(answer: Pick<FeedAnswer, "sources">, app: string): boole
   return answer.sources[app as FeedApp] === "failed";
 }
 
+/** The card with no `why_seen` key. The card itself does not change. */
+function withoutWhy(card: FeedCard): FeedCard {
+  const { why_seen, ...rest } = card;
+  return why_seen ? rest : card;
+}
+
 /**
  * The answer, with the cards of each source that failed (§6.1). They come
  * from the last raw answer in which that source read `ok`, and only for
  * `CARRY_MS` after it. After that they leave, and the caveat line stays. A
  * card that `next` holds, or that `forget` holds, never comes from the carry.
- * Calendar is a source too. The kept cards follow the new ones, and `groups`
- * counts them.
+ * A carried card drops `why_seen` (LOOP-4b, W4), because a time or visit
+ * sentence of an older answer can be false now. Calendar is a source too. The
+ * kept cards follow the new ones, and `groups` counts them.
  */
 export function carryCards(
   lastOkCards: ReadonlyMap<string, OkCards>,
@@ -628,7 +716,9 @@ export function carryCards(
   const kept: FeedCard[] = [];
   for (const [app, ok] of lastOkCards) {
     if (!carries(next, app) || next.fetchedAt - ok.at > CARRY_MS) continue;
-    for (const c of ok.cards) if (!have.has(c.signal_id) && !forget.has(c.signal_id)) kept.push(c);
+    for (const c of ok.cards) {
+      if (!have.has(c.signal_id) && !forget.has(c.signal_id)) kept.push(withoutWhy(c));
+    }
   }
   if (kept.length === 0) return next;
   const cards = [...next.cards, ...kept];
@@ -661,6 +751,17 @@ export function startVisit(cards: readonly FeedCard[]): Visit {
 }
 
 /**
+ * A card that the visit draws in `group`, not in the group of the answer. The
+ * first sentence of `why_seen` names the group of the answer, so it goes
+ * (LOOP-4b, W4). An empty list goes too.
+ */
+function holdGroup(card: FeedCard, group: FeedGroupId): FeedCard {
+  const { why_seen, ...rest } = card;
+  const kept = why_seen?.slice(1) ?? [];
+  return kept.length > 0 ? { ...rest, group, why_seen: kept } : { ...rest, group };
+}
+
+/**
  * The cards of a new answer, as the visit draws them. A card that the visit
  * knows keeps its place and its group, and takes the new content. A card that
  * the visit does not know waits: it is `fresh`, and the pill counts it. A card
@@ -674,7 +775,7 @@ export function visitCards(visit: Visit, cards: readonly FeedCard[]): { cards: F
     if (taken.has(card.signal_id)) continue;
     taken.add(card.signal_id);
     const at = visit.place.get(card.signal_id);
-    if (at) known.push({ card: at.group === card.group ? card : { ...card, group: at.group }, index: at.index });
+    if (at) known.push({ card: at.group === card.group ? card : holdGroup(card, at.group), index: at.index });
     else fresh.push(card);
   }
   known.sort((a, b) => a.index - b.index);
@@ -700,6 +801,9 @@ export function columnView(
   opts: { shown: number; marked: ReadonlySet<string>; hidden: ReadonlySet<string> },
 ): { visit: Visit | null; groups: ShownGroup[]; hidden: number; fresh: number } {
   if (!answer) return { visit: held, groups: [], hidden: 0, fresh: 0 };
+  // PW-1: drafted follow-ups take the first follow-up slots BEFORE the visit
+  // and the cut, so no cut hides a drafted card while an undrafted one shows.
+  answer = { ...answer, cards: draftsFirst(answer.cards) };
   const visit = held ?? startVisit(answer.cards);
   const live = (cards: readonly FeedCard[]) => cards.filter((c) => !opts.hidden.has(c.signal_id));
   const placed = visitCards(visit, answer.cards);
@@ -797,8 +901,91 @@ const TAP_ACTS = new Set(["done", "read"]);
  */
 export function drawnActs(card: Pick<FeedCard, "acts">): FeedAct[] {
   return card.acts.filter((a) =>
-    a.way === "tap" ? !!a.act && TAP_ACTS.has(a.act) && actRows(a).length > 0 : a.way === "open" ? !!a.href : false,
+    a.way === "tap"
+      ? isOfferAct(a) || (!!a.act && TAP_ACTS.has(a.act) && actRows(a).length > 0)
+      : a.way === "open"
+        ? !!a.href
+        : false,
   );
+}
+
+/** The icon of a `tap` act. */
+export function tapIcon(act: Pick<FeedAct, "act">): string {
+  if (act.act === "done") return "Check";
+  if (act.act === FOLLOW_UP_OFFER_ACT) return "Sparkles";
+  return "CheckCheck";
+}
+
+// ── PW-1: the fold of the follow-ups ────────────────────────────────────────
+
+/** The kind that folds: a mail of mine that waits for an answer. */
+export const FOLLOW_UP_KIND = "no_answer";
+
+/**
+ * The `no_answer` cards that show at once (PW-1, `proactive_agent.md` §13.6).
+ * The pilot holds 403 threads that wait. The rest fold into "Show more".
+ */
+export const FOLLOW_UPS_SHOWN = 5;
+
+/**
+ * Keep `FOLLOW_UPS_SHOWN` `no_answer` cards, and fold the rest. A card with a
+ * draft is kept first, so the fold never hides a drafted card while one with
+ * no draft shows (PW-1 review). Then the order of the groups and of the
+ * server (by weight) picks. The kept cards keep their places. `open` keeps
+ * them all. A group that loses cards keeps its full count in `total`, so its
+ * header says the truth. `at` names the group that draws "Show more". Pure,
+ * so `feedFollowUps.test.ts` fences it.
+ */
+export function foldFollowUps<
+  C extends { kind: string; draft?: string },
+  G extends { id: string; cards: C[]; total?: number },
+>(groups: readonly G[], open: boolean, shown: number = FOLLOW_UPS_SHOWN): { groups: G[]; folded: number; at: string | null } {
+  const all = groups.flatMap((g) => g.cards.filter((c) => c.kind === FOLLOW_UP_KIND));
+  const drafted = all.filter((c) => !!c.draft);
+  const kept = new Set([...drafted, ...all.filter((c) => !c.draft)].slice(0, Math.max(0, shown)));
+  let folded = 0;
+  let at: string | null = null;
+  const out = groups.map((g) => {
+    const cards = g.cards.filter((c) => c.kind !== FOLLOW_UP_KIND || kept.has(c));
+    if (cards.length === g.cards.length) return g;
+    folded += g.cards.length - cards.length;
+    at ??= g.id;
+    return { ...g, cards, total: g.total ?? g.cards.length };
+  });
+  return open ? { groups: [...groups], folded: 0, at: null } : { groups: out, folded, at };
+}
+
+/**
+ * PW-1 (live review of task 5787). Inside each group, the `no_answer` cards
+ * fill the places that `no_answer` cards hold, the drafted cards first, and
+ * each set in the server's order. Every other card keeps its place. So the
+ * first follow-up slot of a group holds a drafted card, and a cut that keeps
+ * only the first slots (`feedGroups`, `topGroups`, `foldFollowUps`) shows the
+ * drafts. The scores do not change (`feed_rank.py`). Pure: the same array
+ * comes back when nothing moves.
+ */
+export function draftsFirst<C extends { kind: string; group: string; draft?: string }>(cards: readonly C[]): C[] {
+  let out: C[] | null = null;
+  const groups = new Set(cards.filter((c) => c.kind === FOLLOW_UP_KIND).map((c) => c.group));
+  for (const group of groups) {
+    const slots: number[] = [];
+    cards.forEach((c, i) => {
+      if (c.kind === FOLLOW_UP_KIND && c.group === group) slots.push(i);
+    });
+    const now = slots.map((i) => cards[i]);
+    const ranked = [...now.filter((c) => !!c.draft), ...now.filter((c) => !c.draft)];
+    if (ranked.every((c, i) => c === now[i])) continue;
+    out ??= [...cards];
+    slots.forEach((slot, i) => {
+      out![slot] = ranked[i];
+    });
+  }
+  return out ?? (cards as C[]);
+}
+
+/** "Show more · 2 follow-ups": the words of the fold. */
+export function followUpsMoreLabel(n: number): string {
+  return `Show more · ${n} follow-up${n === 1 ? "" : "s"}`;
 }
 
 /** The refs of a `tap` act: `act_refs` for a merged read, else `[act_ref]`. */
@@ -1003,6 +1190,7 @@ export const FEED_APP_NAMES: Readonly<Record<FeedApp, string>> = {
   people: "People",
   chat: "Chat",
   knowledge: "Knowledge",
+  organization: "Organisation",
 };
 
 /** A card's icon: its app's own icon from the manifest, never a second list. */
@@ -1019,7 +1207,9 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   overdue: "Overdue",
   due_today: "Due today",
   approval: "Waiting for your approval",
+  timer_soon: "Timer ends soon",
   notification: "New activity",
+  form_record: "New from a form",
   needs_reply: "Waiting for your reply",
   block_soon: "Starts soon",
   block_overlap: "Overlap",
@@ -1032,13 +1222,19 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   absent_on_due: "Due while you are away",
   promise_due: "You promised",
   no_answer: "No answer yet",
+  // PW-1: the one offer "Draft follow-ups for me".
+  followup_offer: "Follow-up drafts",
   crm_followup_due: "Follow-up due",
   deal_quiet: "Quiet deal",
+  // CRM-M7 item 3: "N deals wait too long", one row for Needs you.
+  deals_waiting: "Deals waiting",
   deal_close_passed: "Close date passed",
   colleague_out: "Colleague away",
   agent_asks: "Waiting for your answer",
   // WS-ALN ALN-2b: a question that waits on me by name.
   decision: "Waiting for your decision",
+  // WS-55 EA-18c: the agent questions that wait on me (the "For me" list).
+  agent_questions: "Waiting for your answer",
   // WS-53 CRM-Q28 item 14: the weekly CRM digest is ready in Reports.
   digest_ready: "Weekly digest",
   // WS-53 CRM-Q32-4: new questions about the CRM data, for a CRM admin.
@@ -1054,7 +1250,46 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   reminder_due: "Reminder",
   reminder_check: "Check-back",
   reminder_unconfirmed: "Unconfirmed",
+  // AO-2: an AI vendor account is out of credit or low, for the operator's admins.
+  provider_alert: "AI vendor alert",
+  // WS-STU I8b-1b: members ask an admin to connect a provider. No card holds it yet.
+  connection_ask: "Connection ask",
+  // WS-STU I10a-2b: an org connection that an app needs broke. No card holds it yet.
+  connection_broken: "Connection broken",
+  // LCJ-5: a connection of the org that needs an admin. No card holds it yet.
+  connection_attention: "Connection needs you",
+  // CSY-12: an MCP server that stopped answering the chat. No card holds it yet.
+  server_down: "Server not answering",
+  // IDLE-6d: the work that the machines I may see would do when idle.
+  idle_work: "Idle work",
+  // ORG-USAGE-4a: the totals of last week for an admin, on a Monday.
+  usage_week: "Weekly usage",
 };
+
+/**
+ * How a row draws a kind, when it differs from the default (ORG-USAGE-4c). A
+ * kind with no entry gets one line for its meta line, and its time.
+ *
+ * - `whyLines: "all"` lets the meta line of the row wrap with no limit, so no
+ *   part of it is lost on a narrow phone. Use it only for a line that a fixed
+ *   template writes, so its length has a bound.
+ * - `showTime: false` draws no time, because the time of the signal tells the
+ *   member nothing.
+ *
+ * The owner chose this for `usage_week` on 2026-12-23 (`launch_surface.md` §12.8).
+ */
+export type FeedKindRow = { readonly whyLines: 1 | "all"; readonly showTime: boolean };
+
+export const FEED_KIND_ROWS: Readonly<Record<string, Partial<FeedKindRow>>> = {
+  // ORG-USAGE-4c: the totals line is long (about 100 letters), and the time is Monday 00:00.
+  usage_week: { whyLines: "all", showTime: false },
+};
+
+/** The row hints of a kind, with the defaults for a kind that has no entry. */
+export function feedKindRow(kind: string): FeedKindRow {
+  const row = FEED_KIND_ROWS[kind];
+  return { whyLines: row?.whyLines ?? 1, showTime: row?.showTime ?? true };
+}
 
 /**
  * The mark after the source line (§6.3 rules 3 and 4, MD-2b): "Updated" for a
@@ -1089,9 +1324,11 @@ export function sourceLine(card: Pick<FeedCard, "app" | "kind">): string {
  *
  * A due date is a day, so a task due today gives no clock (RX-5). The stored
  * hour means nothing, and the why line says "Due today".
+ *
+ * A kind that `FEED_KIND_ROWS` marks `showTime: false` gives no time at all.
  */
 export function cardTime(card: Pick<FeedCard, "kind" | "at">, nowMs: number): string {
-  if (!card.at) return "";
+  if (!card.at || !feedKindRow(card.kind).showTime) return "";
   const at = new Date(card.at);
   if (Number.isNaN(at.getTime())) return "";
   const now = new Date(nowMs);
@@ -1111,6 +1348,7 @@ const FEED_ONLY_MISSING: Readonly<Record<keyof typeof FEED_ONLY_APP_HREF, string
   people: "news about colleagues",
   chat: "questions from the assistant",
   knowledge: "pages to review, new pages and unanswered questions",
+  organization: "weekly usage totals",
 };
 
 /**
@@ -1128,7 +1366,12 @@ export function feedFailedLines(
     if (state !== "failed") continue;
     const app = sourceApp(sourceApps, source);
     // The noun follows the SOURCE (reminders, time blocks), the name its app.
-    if (Object.hasOwn(APP_NAMES, app)) needsFailed[isFailedSource(source) ? source : (app as FailedSource)] = "failed";
+    // A source that `failedLines` words by itself goes first: `providers`
+    // (AO-2) has no app of the client, and its line must not drop.
+    if (isFailedSource(source)) needsFailed[source] = "failed";
+    // An app that `failedLines` cannot word goes to the feed-only lines. CRM-FORMS S8 made `crm` a needs
+    // app too, and the feed-only `crm` source must keep its own line.
+    else if (isFailedSource(app)) needsFailed[app] = "failed";
     else others.add(app);
   }
   const lines = failedLines(needsFailed);
@@ -1156,7 +1399,7 @@ export function handledBy(by: HandledBy): string {
     case "agent":
       return by.name ?? "An agent";
     case "system":
-      return "Metorite";
+      return productName();
     case "rules":
       return "Email rules";
   }

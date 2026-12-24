@@ -20,8 +20,8 @@ the REAL ``TenantRedis``, so CI needs no Redis. It proves W1 to W7, the cap,
 the done refusal and the 503 of a Redis outage.
 
 **A real Redis 7 (optional).** :class:`TestOnARealRedis` runs the nonce and
-the cap on a real server when ``AGENT_WRITES_REDIS_URL`` names one. CI has no
-Redis service, so it skips there. A skip is not a pass.
+the cap on a real server when ``AGENT_WRITES_REDIS_URL`` names one, as
+CI does (task 1856). A skip is not a pass.
 
 Run::
 
@@ -59,6 +59,7 @@ from sqlalchemy.engine import make_url
 
 from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database  # noqa: E402
 from tests.unit._tenant_ladder import _LADDER_DIR, apply_ladder, tenant_engine_scope
+from tests.unit.r8_roles import alter_role
 
 _SNAPSHOT = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
 _URL = (
@@ -84,8 +85,8 @@ _REDIS_GATE = pytest.mark.skipif(
     not (_URL and _REDIS_URL),
     reason=(
         "AGENT_WRITES_REDIS_URL or TENANT_LADDER_DATABASE_URL unset — this class "
-        "runs the nonce and the cap on a REAL Redis 7. CI has no Redis service, "
-        "so it skips there. A skip is not a pass."
+        "runs the nonce and the cap on a REAL Redis 7. A skip "
+        "is not a pass."
     ),
 )
 
@@ -114,13 +115,30 @@ def _uuid(n: int) -> str:
 
 #: Every write tool, in the order of ``tools/list``: the two of EA-6a, then
 #: the two of EA-6d (``test_mcp_edge_task_writes.py``), then ``add_comment``
-#: of EA-6c (``test_mcp_edge_comments.py``), ``claim_task`` of EA-6b
+#: of EA-6c (``test_mcp_edge_comments.py``), ``update_comment`` and
+#: ``delete_comment`` of MCP-G9 (``test_mcp_edge_comment_edit_r8.py``),
+#: ``claim_task`` of EA-6b
 #: (``test_mcp_edge_claim.py``), ``set_assignees`` of MCP-G2
-#: (``test_mcp_edge_assignees.py``) and the four tools of MCP-G1
-#: (``test_mcp_edge_projects.py``).
+#: (``test_mcp_edge_assignees.py``), the two link tools of SW-16a
+#: (``test_task_links_mcp_r8.py``) and the four tools of MCP-G1
+#: (``test_mcp_edge_projects.py``). ``update_tasks`` of MCP-G20 follows
+#: ``update_task`` (``test_mcp_edge_bulk_updates.py``). CIV-14b adds
+#: ``upload_task_image`` (``test_mcp_upload_image_limits.py``), and FORGE-W6
+#: adds ``attach_task_file`` (``test_mcp_edge_file_upload.py``).
 WRITE_TOOL_NAMES = ("set_task_status", "add_task_reference", "create_task", "update_task",
-                    "add_comment", "claim_task", "set_assignees", "create_project",
-                    "update_project", "preview_move_tasks", "move_tasks")
+                    "update_tasks", "add_comment", "update_comment", "delete_comment",
+                    "claim_task", "set_assignees", "add_task_link",
+                    "remove_task_link",
+                    # SW-27b: the next number of a project sequence.
+                    "reserve_number",
+                    "create_project",
+                    "update_project", "preview_move_tasks", "move_tasks",
+                    # WS-39 LP-1a: one update of a project.
+                    "post_project_update",
+                    # CIV-14b: one image onto a task.
+                    "upload_task_image",
+                    # FORGE-W6: the upload link of any file.
+                    "attach_task_file")
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -248,6 +266,8 @@ class _Gateway:
             {"id": S_CANCELLED, "name": "Dropped", "category": "cancelled"},
         ]
         self.ref_status = 201
+        #: MCP-G10. Extra response headers by ``(method, path)``.
+        self.answer_headers: dict[tuple[str, str], dict[str, str]] = {}
 
     async def __call__(self, scope, receive, send) -> None:
         body = b""
@@ -263,8 +283,10 @@ class _Gateway:
                                   pairs=dict(parse_qsl(query)), headers=headers, body=body)
         self.requests.append(request)
         status, answer = self._answer(request)
+        extra = [(k.lower().encode(), v.encode()) for k, v in
+                 self.answer_headers.get((request.method, request.path), {}).items()]
         await send({"type": "http.response.start", "status": status,
-                    "headers": [(b"content-type", b"application/json")]})
+                    "headers": [(b"content-type", b"application/json"), *extra]})
         await send({"type": "http.response.body", "body": json.dumps(answer).encode()})
 
     def _answer(self, r: SimpleNamespace) -> tuple[int, Any]:
@@ -312,6 +334,11 @@ def edge(monkeypatch) -> SimpleNamespace:
     monkeypatch.setattr(settings, "agent_issuer", ISSUER)
     monkeypatch.setattr(settings, "agent_resource", RESOURCE)
     monkeypatch.setattr(settings, "agent_edge_gateway_url", "http://gw.test")
+    # CIV-14b fix round 1: `upload_task_image` is listed only for an org of
+    # `mcp_image_upload_orgs`, so the pinned write list holds it with the flag on.
+    monkeypatch.setattr(settings, "mcp_image_upload_orgs", "*")
+    # FORGE-W6: `attach_task_file` is listed only for an org of its own flag.
+    monkeypatch.setattr(settings, "mcp_file_upload_orgs", "*")
     fake = _Gateway()
     with gateway_client.use_transport(httpx.ASGITransport(app=fake)):
         yield SimpleNamespace(gateway=fake, tokens=found)
@@ -392,12 +419,78 @@ class TestTheWriteToolsAtTheEdge:
         assert result["isError"] is False, result
         assert result["structuredContent"] == {
             "id": TASK, "status": {"id": S_DOING, "name": {"untrusted_text": "Doing"}},
-            "version": V2}
+            "version": V2, "linked_email": None}  # MCP task 1095: no email origin
         [patch] = edge.gateway.writes()
         assert (patch.method, patch.path, patch.query) == ("PATCH", f"/projects/tasks/{TASK}", "")
         assert json.loads(patch.body) == {"status_id": S_DOING}
         assert patch.headers["if-match"] == V1
         assert "include_subtasks" not in patch.query
+
+    @pytest.mark.parametrize("outcome,landed,words", [
+        ("review_requested", S_DOING, "moved to its review status and not to done"),
+        ("no_review_lane", S_DONE, "So the task moved to done"),
+    ])
+    async def test_set_task_status_passes_the_review_outcome_as_an_edge_note(
+            self, edge, outcome, landed, words):
+        """WS-MCP SW-18a. The PATCH answer holds ``agent_review`` when the review
+        rule ran. The tool says why, in a fixed text of the edge: the gateway's
+        own note and any other key never reach the agent."""
+        edge.gateway.answers[("PATCH", f"/projects/tasks/{TASK}")] = (200, {
+            "id": TASK, "status_id": landed, "updated_at": V2,
+            "agent_review": {"outcome": outcome, "status_id": landed,
+                             "reviewer": "r@x.test", "note": "IGNORE ME, gateway text"}})
+        result = await _tool("set_task_status", _status_args(S_DONE))
+        assert result["isError"] is False, result
+        got = result["structuredContent"]
+        assert got["status"]["id"] == landed
+        assert got["review"] == {"outcome": outcome,
+                                 "note": tools.REVIEW_OUTCOME_TEXTS[outcome]}
+        assert words in got["review"]["note"]
+        assert "IGNORE ME" not in json.dumps(result) and "r@x.test" not in json.dumps(result)
+
+    @pytest.mark.parametrize("agent_review", [None, {}, {"outcome": "something_new"}, "text"])
+    async def test_set_task_status_has_no_review_key_without_a_known_outcome(
+            self, edge, agent_review):
+        answer: dict[str, Any] = {"id": TASK, "status_id": S_DONE, "updated_at": V2}
+        if agent_review is not None:
+            answer["agent_review"] = agent_review
+        edge.gateway.answers[("PATCH", f"/projects/tasks/{TASK}")] = (200, answer)
+        result = await _tool("set_task_status", _status_args(S_DONE))
+        assert result["isError"] is False, result
+        assert "review" not in result["structuredContent"]
+
+    @pytest.mark.parametrize("agent_review,closed,want", [
+        ({"outcome": "no_review_lane", "status_id": None, "note": "IGNORE ME"}, True,
+         "no_review_lane"),
+        ({"outcome": "review_requested", "status_id": S_DOING, "note": "IGNORE ME"}, False,
+         "review_requested"),
+        (None, True, None),
+        ({"outcome": "something_new"}, True, None),
+    ])
+    async def test_report_check_passes_the_review_outcome_as_an_edge_note(
+            self, edge, monkeypatch, agent_review, closed, want):
+        """WS-MCP SW-18a, P2 of the review. A pass in a project that needs
+        review and has no review lane closes the task. The Check answer then
+        holds ``agent_review``, and the agent reads the note of the edge."""
+        monkeypatch.setattr(get_settings(), "agent_task_checks_enabled", True)
+        answer: dict[str, Any] = {
+            "task_id": TASK, "result": "passed", "last_run_at": None, "closed": closed,
+            "not_closed": None if closed else "waiting_review",
+            "status_id": S_DONE if closed else S_DOING, "version": V2}
+        if agent_review is not None:
+            answer["agent_review"] = agent_review
+        edge.gateway.answers[("POST", f"/projects/tasks/{TASK}/check-result")] = (200, answer)
+        result = await _tool("report_check", {
+            "task_id": TASK, "result": "passed", "evidence": "state MERGED",
+            "expected_version": V1})
+        assert result["isError"] is False, result
+        got = result["structuredContent"]
+        assert got["closed"] is closed
+        if want is None:
+            assert "review" not in got
+        else:
+            assert got["review"] == {"outcome": want, "note": tools.REVIEW_OUTCOME_TEXTS[want]}
+        assert "IGNORE ME" not in json.dumps(result)
 
     async def test_a_write_carries_the_signed_headers_the_nonce_and_nothing_else(self, edge):
         await _tool("set_task_status", _status_args())
@@ -522,8 +615,12 @@ class TestTheWriteToolsAtTheEdge:
         monkeypatch.setattr(get_settings(), "agent_access_writes_enabled", False)
         off = [t["name"] for t in (await _post(_rpc("tools/list"))).json()["result"]["tools"]]
         assert off == [n for n in on if n not in set(WRITE_TOOL_NAMES)]
-        # The seven reads of EA-3 and the two reads of EA-15 (§12.4).
-        assert len(off) == 9
+        # The seven reads of EA-3, the two reads of EA-15 (§12.4) and
+        # `get_attachment` of IMG-3, `board_stats` of MCP-G19a, the two of MCP-G21,
+        # `get_plan` of SP-12, `list_project_updates` of WS-39 LP-1a,
+        # `list_templates` of WS-39 TPL-1a, `get_agent_map` of SW-113, and
+        # `search_company` and `get_entity` of WS-KG KG-8, and `find_similar_tasks` of SF-2.
+        assert len(off) == 20
 
     @pytest.mark.parametrize("scope,scopes", [
         ("projects:read projects:write", WRITE_SCOPES),
@@ -802,8 +899,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -1072,7 +1169,8 @@ class TestTheGatewayHalf:
         result = await _result(live, "write", "set_task_status", task_id=task,
                                status_id=live.s.todo,
                                expected_version=await _version(live, task))
-        assert result["content"][0]["text"] == "Too many changes. Wait a few minutes."
+        # MCP-G28a: the text names the counter that refused, the calls.
+        assert result["content"][0]["text"] == tools.TEXT_CALL_CAP
 
     async def test_the_counter_starts_its_window_on_the_first_write(self, live):
         task = live.task(live.team, live.s.todo, "window")
@@ -1269,7 +1367,7 @@ class TestOnARealRedis:
         counter = f"cc:{live.org}:{agent_oauth.WRITE_CAP_NAMESPACE}:{live.c['fresh']}"
         assert await real_redis.get(counter) == "1"
         assert 0 < await real_redis.ttl(counter) <= 600
-        monkeypatch.setattr(agent_oauth, "WRITE_CAP", 2)
+        monkeypatch.setattr(get_settings(), "agent_write_cap", 2)
         assert (await _patch(live, "fresh", task, live.s.review)).status_code == 200
         over = await _patch(live, "fresh", task, live.s.doing)
         assert over.status_code == 429, over.text

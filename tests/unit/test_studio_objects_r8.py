@@ -26,8 +26,9 @@ c. Each write is checked: a bad value raises a ``FieldError`` with its key
    and writes nothing.
 d. A hot field fills its side-table row in the statement of the record
    write, and only a hot field does.
-e. The budget: the 9th hot field of an object and the 25th of an org are
+e. The budget: the 17th hot field of an object and the 97th of an org are
    refused, by the store and by the trigger, also under two writers at once.
+   C10c (task 3094) raised the caps from 8 and 24 to 16 and 96 (migration 583).
 f. A record of more than 64 KiB is refused, by the store and by the CHECK.
 g. A field turns hot with a backfill, on an object of at most 50,000 records.
 h. A deleted package or object leaves no record and no hot row.
@@ -45,12 +46,12 @@ i. Only a Studio package owns an object. An App Workshop app owns none
   ``test_r8_a_foreign_key_cannot_cross_an_org`` goes red. The same holds for
   ``studio_objects_package_fk`` and its ``object`` case.
 * M4a. ``objects_store.add_field``: drop the ``_check_hot_room`` call.
-  ``test_r8_the_ninth_hot_field_of_an_object_is_refused`` and
+  ``test_r8_the_seventeenth_hot_field_of_an_object_is_refused`` and
   ``test_r8_two_writers_at_once_get_one_hot_field`` go red: the trigger
   refuses with a DBAPIError, not a BudgetExceeded.
 * M4b. The migration: drop the ``PERFORM pg_advisory_xact_lock`` of the
-  trigger. ``test_r8_two_raw_writers_at_once_the_trigger_refuses_the_25th``
-  goes red: both writers pass, and the org holds 25 hot fields.
+  trigger. ``test_r8_two_raw_writers_at_once_the_trigger_refuses_the_97th``
+  goes red: both writers pass, and the org holds 97 hot fields.
 * M5. ``studio_fields.hot_value``: drop ``not field.hot or``.
   ``test_r8_a_hot_field_fills_its_row_on_each_write`` goes red.
 * M6. The migration: drop the CHECK ``studio_records_data_size``.
@@ -87,6 +88,7 @@ pytest.importorskip("sqlalchemy")
 
 from acb_common import studio_fields as sf
 from acb_common.db import tenant_session
+from acb_common.studio_access import Viewer
 from acb_common.studio_fields import FieldError, RecordError
 from gateway.studio import objects_store as store
 from sqlalchemy import text
@@ -110,16 +112,34 @@ _POLICIES = _ROOT / "infra" / "postgres" / "generated" / "04_policies.sql"
 _STORE = _ROOT / "apps" / "services" / "gateway" / "gateway" / "studio" / "objects_store.py"
 
 
-def _latest_hot_type_sql() -> str:
-    """The text of the latest migration that defines the hot-type CHECK."""
+def _latest_check_sql(name: str) -> str:
+    """The text of the latest migration that defines the CHECK *name*."""
     defining = [
         p for p in (_ROOT / "infra" / "postgres").glob("*.sql")
-        if "CONSTRAINT studio_object_fields_hot_type CHECK" in p.read_text(encoding="utf-8")]
+        if f"CONSTRAINT {name} CHECK" in p.read_text(encoding="utf-8")]
     return max(defining, key=lambda p: int(p.name.split("_", 1)[0])).read_text(encoding="utf-8")
+
+
+def _latest_hot_budget_sql() -> str:
+    """The text of the latest migration that defines the budget trigger function.
+    C10c raised the caps in a later file, found by CONTENT (R1)."""
+    defining = [
+        p for p in (_ROOT / "infra" / "postgres").glob("*.sql")
+        if "CREATE OR REPLACE FUNCTION studio_object_fields_hot_budget()"
+        in p.read_text(encoding="utf-8")]
+    return max(defining, key=lambda p: int(p.name.split("_", 1)[0])).read_text(encoding="utf-8")
+
+
+def _latest_hot_type_sql() -> str:
+    """The text of the latest migration that defines the hot-type CHECK."""
+    return _latest_check_sql("studio_object_fields_hot_type")
 
 
 TAG = uuid.uuid4().hex[:8]
 ANA = f"ana.{TAG}@stuc1.test"
+#: C8a. The store takes a viewer. No object of this suite declares `access`,
+#: so each object is open and any member reads and writes it.
+_VIEWER = Viewer(ANA)
 _TABLES = ("studio_objects", "studio_object_fields", "studio_records", "studio_record_hot")
 
 _VISIT: list[dict[str, Any]] = [
@@ -205,7 +225,7 @@ async def _define(org: str, pkg: str, name: str = "visit",
 
 async def _create(org: str, obj: store.StudioObject, data: dict[str, Any]) -> store.Record:
     async with tenant_session(org) as db:
-        rec = await store.create_record(db, ANA, obj.id, data, package_id=obj.package_id)
+        rec = await store.create_record(db, ANA, obj.id, data, package_id=obj.package_id, viewer=_VIEWER)
     assert rec is not None
     return rec
 
@@ -275,13 +295,20 @@ def test_the_migration_holds_the_rls_the_keys_and_the_caps() -> None:
     assert len(re.findall(r"\bON DELETE CASCADE\b", sql)) >= 9
     # The caps of the module are the caps of the SQL.
     assert f"octet_length(data::text) <= {sf.MAX_RECORD_BYTES}" in sql
-    assert f"org_count >= {sf.MAX_HOT_PER_ORG}" in sql
-    assert f"object_count >= {sf.MAX_HOT_PER_OBJECT}" in sql
+    # C10c moved the budget to a later file, so the pin reads the LATEST one.
+    assert (sf.MAX_HOT_PER_OBJECT, sf.MAX_HOT_PER_ORG) == (16, 96)
+    budget = _latest_hot_budget_sql()
+    assert f"org_count >= {sf.MAX_HOT_PER_ORG}" in budget
+    assert f"object_count >= {sf.MAX_HOT_PER_OBJECT}" in budget
+    assert f"an organization holds at most {sf.MAX_HOT_PER_ORG} hot fields" in budget
+    assert f"an object holds at most {sf.MAX_HOT_PER_OBJECT} hot fields" in budget
     assert f"char_length(v_text) <= {sf.HOT_TEXT_CHARS}" in sql
     assert "PERFORM pg_advisory_xact_lock(" in sql
     assert "hashtextextended('studio_objects:' || NEW.organization_id::text, 0)" in sql
     assert "'studio_objects:' || CAST(" in store._ORG_LOCK_SQL
-    type_check = sql.split("CONSTRAINT studio_object_fields_type CHECK", 1)[1].split(";")[0]
+    # C14 widened the type CHECK, so the pin reads the LATEST file that defines it.
+    type_check = _latest_check_sql("studio_object_fields_type").split(
+        "CONSTRAINT studio_object_fields_type CHECK", 1)[1].split(";")[0]
     assert re.findall(r"'(\w+)'", type_check.split("),", 1)[0]) == list(sf.FIELD_TYPES)
     # The CHECK is widened by a later file (C7b), so the pin reads the LATEST file
     # that defines it, found by CONTENT and ordered by number (R1).
@@ -515,11 +542,11 @@ def test_r8_org_b_reads_and_writes_nothing_of_org_a(world) -> None:
         async with tenant_session(b) as db:
             out["get_object"] = await store.get_object(db, made.id)
             pkg = made.package_id
-            out["get_record"] = await store.get_record(db, made.id, rec.id, package_id=pkg)
-            out["create"] = await store.create_record(db, ANA, made.id, _RECORD, package_id=pkg)
+            out["get_record"] = await store.get_record(db, made.id, rec.id, package_id=pkg, viewer=_VIEWER)
+            out["create"] = await store.create_record(db, ANA, made.id, _RECORD, package_id=pkg, viewer=_VIEWER)
             out["update"] = await store.update_record(db, ANA, made.id, rec.id, {"hours": 9},
-                                                      package_id=pkg)
-            out["delete"] = await store.delete_record(db, ANA, made.id, rec.id, package_id=pkg)
+                                                      package_id=pkg, viewer=_VIEWER)
+            out["delete"] = await store.delete_record(db, ANA, made.id, rec.id, package_id=pkg, viewer=_VIEWER)
             out["add_field"] = await store.add_field(db, made.id, {"key": "x", "type": "text"})
             out["hot"] = await store.set_field_hot(db, made.id, "notes", True)
             out["drop"] = await store.drop_object(db, made.id)
@@ -605,17 +632,17 @@ def test_r8_a_bad_value_is_refused_with_its_key_and_writes_nothing(world) -> Non
                         {"colour": "red"}, {"customer": None}):
                 with pytest.raises(FieldError) as refused:
                     await store.create_record(db, ANA, made.id, {**_RECORD, **bad},
-                                              package_id=made.package_id)
+                                              package_id=made.package_id, viewer=_VIEWER)
                 out["errors"].append(refused.value.field)
                 with pytest.raises(FieldError):
                     await store.update_record(db, ANA, made.id, rec.id, bad,
-                                              package_id=made.package_id)
+                                              package_id=made.package_id, viewer=_VIEWER)
             with pytest.raises(RecordError):
                 await store.create_record(db, ANA, made.id, ["not", "an", "object"],
-                                          package_id=made.package_id)
+                                          package_id=made.package_id, viewer=_VIEWER)
             # A failed statement would end the transaction, and this read would raise.
             out["after"] = await store.get_record(db, made.id, rec.id,
-                                                  package_id=made.package_id)
+                                                  package_id=made.package_id, viewer=_VIEWER)
         return out
 
     out = _go(world, go)
@@ -632,8 +659,8 @@ def test_r8_a_record_round_trips_and_an_update_merges(world) -> None:
         async with tenant_session(world.a) as db:
             changed = await store.update_record(db, f"Ben.{TAG}@STUC1.test", made.id, rec.id,
                                                 {"status": "done", "notes": None},
-                                                package_id=made.package_id)
-            got = await store.get_record(db, made.id, rec.id, package_id=made.package_id)
+                                                package_id=made.package_id, viewer=_VIEWER)
+            got = await store.get_record(db, made.id, rec.id, package_id=made.package_id, viewer=_VIEWER)
         return rec, changed, got
 
     rec, changed, got = _go(world, go)
@@ -659,13 +686,13 @@ def test_r8_a_record_call_names_its_package_and_its_object(world) -> None:
             for name, oid, pid in (("wrong_package", mine.id, world.pkg_a2),
                                    ("wrong_object", other.id, world.pkg_a2)):
                 out[name] = (
-                    await store.get_record(db, oid, rec.id, package_id=pid),
-                    await store.update_record(db, ANA, oid, rec.id, {"n0": 2}, package_id=pid),
-                    await store.delete_record(db, ANA, oid, rec.id, package_id=pid),
-                    await store.create_record(db, ANA, oid, {"n0": 3}, package_id=pid)
+                    await store.get_record(db, oid, rec.id, package_id=pid, viewer=_VIEWER),
+                    await store.update_record(db, ANA, oid, rec.id, {"n0": 2}, package_id=pid, viewer=_VIEWER),
+                    await store.delete_record(db, ANA, oid, rec.id, package_id=pid, viewer=_VIEWER),
+                    await store.create_record(db, ANA, oid, {"n0": 3}, package_id=pid, viewer=_VIEWER)
                     if oid == mine.id else None,
                 )
-            out["right"] = await store.get_record(db, mine.id, rec.id, package_id=world.pkg_a)
+            out["right"] = await store.get_record(db, mine.id, rec.id, package_id=world.pkg_a, viewer=_VIEWER)
         return out
 
     out = _go(world, go)
@@ -690,10 +717,10 @@ def test_r8_a_hot_field_fills_its_row_on_each_write(world) -> None:
         async with tenant_session(world.a) as db:
             await store.update_record(db, ANA, made.id, rec.id,
                                       {"hours": 4, "status": None, "paid": True},
-                                      package_id=made.package_id)
+                                      package_id=made.package_id, viewer=_VIEWER)
         out["updated"] = _hot_rows(world, rec.id)
         async with tenant_session(world.a) as db:
-            assert await store.delete_record(db, ANA, made.id, rec.id, package_id=made.package_id)
+            assert await store.delete_record(db, ANA, made.id, rec.id, package_id=made.package_id, viewer=_VIEWER)
         out["deleted"] = _hot_rows(world, rec.id)
         return out
 
@@ -802,7 +829,7 @@ def test_r8_a_field_that_turns_hot_waits_for_an_open_record_write(world) -> None
         async def write() -> str:
             async with tenant_session(world.a) as db:
                 rec = await store.create_record(db, ANA, made.id, {"n": 8},
-                                                package_id=made.package_id)
+                                                package_id=made.package_id, viewer=_VIEWER)
                 locked.set()
                 await asyncio.sleep(hold)
             assert rec is not None
@@ -826,29 +853,32 @@ def test_r8_a_field_that_turns_hot_waits_for_an_open_record_write(world) -> None
 # ── e. The budget ──────────────────────────────────────────────────────────
 
 
-def test_r8_the_ninth_hot_field_of_an_object_is_refused(world) -> None:
+def test_r8_the_seventeenth_hot_field_of_an_object_is_refused(world) -> None:
+    cap = sf.MAX_HOT_PER_OBJECT
+
     async def go() -> store.StudioObject:
         with pytest.raises(store.BudgetExceeded):
-            await _define(world.a, world.pkg_a, fields=_number_fields(9, 9))
-        made = await _define(world.a, world.pkg_a, fields=_number_fields(9, 8))
+            await _define(world.a, world.pkg_a, fields=_number_fields(cap + 1, cap + 1))
+        made = await _define(world.a, world.pkg_a, fields=_number_fields(cap + 1, cap))
         async with tenant_session(world.a) as db:
             with pytest.raises(store.BudgetExceeded) as add:
                 await store.add_field(db, made.id, {"key": "x", "type": "number", "hot": True})
             assert str(sf.MAX_HOT_PER_OBJECT) in str(add.value)
             with pytest.raises(store.BudgetExceeded):
-                await store.set_field_hot(db, made.id, "n8", True)
+                await store.set_field_hot(db, made.id, f"n{cap}", True)
         return made
 
     made = _go(world, go)
-    assert _org_hot(world, world.a) == 8
+    assert _org_hot(world, world.a) == cap
     # The trigger refuses on its own, not only the store.
     err = _refused(world, world.a, _RAW_FIELD, {"oid": made.id, "key": "raw"})
-    assert "an object holds at most 8 hot fields" in err
-    assert _org_hot(world, world.a) == 8
+    assert f"an object holds at most {cap} hot fields" in err
+    assert _org_hot(world, world.a) == cap
 
 
 async def _fill_org_to(org: str, pkg: str, total: int) -> list[store.StudioObject]:
-    """Objects of 8 hot fields, then one with the rest, to *total* in the org."""
+    """Objects of ``MAX_HOT_PER_OBJECT`` hot fields, then one with the rest, to
+    *total* in the org."""
     made, left, i = [], total, 0
     while left > 0:
         hot = min(left, sf.MAX_HOT_PER_OBJECT)
@@ -858,7 +888,7 @@ async def _fill_org_to(org: str, pkg: str, total: int) -> list[store.StudioObjec
     return made
 
 
-def test_r8_the_twenty_fifth_hot_field_of_an_org_is_refused(world) -> None:
+def test_r8_the_ninety_seventh_hot_field_of_an_org_is_refused(world) -> None:
     async def go() -> store.StudioObject:
         await _fill_org_to(world.a, world.pkg_a, sf.MAX_HOT_PER_ORG)
         roomy = await _define(world.a, world.pkg_a2, fields=_number_fields(2, 0))
@@ -878,7 +908,7 @@ def test_r8_the_twenty_fifth_hot_field_of_an_org_is_refused(world) -> None:
     assert _org_hot(world, world.a) == sf.MAX_HOT_PER_ORG
     assert _org_hot(world, world.b) == 3
     err = _refused(world, world.a, _RAW_FIELD, {"oid": roomy.id, "key": "raw"})
-    assert "an organization holds at most 24 hot fields" in err
+    assert f"an organization holds at most {sf.MAX_HOT_PER_ORG} hot fields" in err
     assert _org_hot(world, world.a) == sf.MAX_HOT_PER_ORG
 
 
@@ -889,7 +919,7 @@ def _race(world: Any, first: Any, second: Any, hold: float = 0.6) -> tuple[Any, 
         objects = await _fill_org_to(world.a, world.pkg_a, sf.MAX_HOT_PER_ORG - 1)
         one = await _define(world.a, world.pkg_a2, name="one", fields=_number_fields(1, 0))
         two = await _define(world.a, world.pkg_a2, name="two", fields=_number_fields(1, 0))
-        assert len(objects) == 3
+        assert len(objects) == -(-(sf.MAX_HOT_PER_ORG - 1) // sf.MAX_HOT_PER_OBJECT)
         locked = asyncio.Event()
 
         async def a() -> Any:
@@ -916,8 +946,8 @@ def _race(world: Any, first: Any, second: Any, hold: float = 0.6) -> tuple[Any, 
 
 
 def test_r8_two_writers_at_once_get_one_hot_field(world) -> None:
-    """Two connections, 23 hot fields in the org. The first writer holds the
-    advisory lock of the org. The second waits for its commit, counts 24, and
+    """Two connections, one hot field below the org cap. The first writer holds
+    the advisory lock of the org. The second waits for its commit, counts the cap, and
     gets the store's clean refusal, never a DBAPIError."""
     async def add(db: Any, oid: str) -> Any:
         return await store.add_field(db, oid, {"key": "h", "type": "number", "hot": True})
@@ -929,7 +959,7 @@ def test_r8_two_writers_at_once_get_one_hot_field(world) -> None:
     assert _org_hot(world, world.a) == sf.MAX_HOT_PER_ORG
 
 
-def test_r8_two_raw_writers_at_once_the_trigger_refuses_the_25th(world) -> None:
+def test_r8_two_raw_writers_at_once_the_trigger_refuses_the_97th(world) -> None:
     """The same race with no store: two raw INSERTs as the app role. The
     trigger takes the lock and counts again, so the second is refused."""
     async def raw(db: Any, oid: str) -> Any:
@@ -969,9 +999,9 @@ def test_r8_an_oversize_record_is_refused(world) -> None:
         rec = await _create(world.a, made, exact)
         async with tenant_session(world.a) as db:
             with pytest.raises(RecordError):
-                await store.create_record(db, ANA, made.id, over, package_id=made.package_id)
+                await store.create_record(db, ANA, made.id, over, package_id=made.package_id, viewer=_VIEWER)
             assert await store.get_record(db, made.id, rec.id,
-                                          package_id=made.package_id) == rec
+                                          package_id=made.package_id, viewer=_VIEWER) == rec
         return made, rec
 
     made, rec = _go(world, go)
@@ -1076,7 +1106,7 @@ def test_r8_joined_calls_in_two_sessions_never_deadlock(world) -> None:
         async def first() -> Any:
             async with tenant_session(world.a) as db:
                 rec = await store.create_record(db, ANA, made.id, {"n": 1},
-                                                package_id=made.package_id)
+                                                package_id=made.package_id, viewer=_VIEWER)
                 started.set()
                 await asyncio.sleep(hold)
                 added = await store.add_field(db, made.id, {"key": "one", "type": "text"})
@@ -1121,12 +1151,12 @@ def test_r8_an_older_stored_spec_still_reads_and_writes(world) -> None:
         async with tenant_session(world.a) as db:
             out["object"] = await store.get_object(db, made.id)
             rec = await store.create_record(db, ANA, made.id, {"n": 1, "state": "open"},
-                                            package_id=made.package_id)
+                                            package_id=made.package_id, viewer=_VIEWER)
             out["rec"] = rec
             assert rec is not None
-            out["got"] = await store.get_record(db, made.id, rec.id, package_id=made.package_id)
+            out["got"] = await store.get_record(db, made.id, rec.id, package_id=made.package_id, viewer=_VIEWER)
             out["deleted"] = await store.delete_record(db, ANA, made.id, rec.id,
-                                                       package_id=made.package_id)
+                                                       package_id=made.package_id, viewer=_VIEWER)
         return out
 
     out = _go(world, go)

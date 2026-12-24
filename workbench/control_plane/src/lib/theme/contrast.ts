@@ -83,29 +83,116 @@ export function contrast(fg: string, bg: string): number | null {
 
 
 /**
- * The ink that stays legible on an arbitrary accent colour.
- *
- * A member's accent override replaces `--primary` (and `--ring`,
- * `--sidebar-primary`) but the token that pairs with it — `--primary-foreground`,
- * the ink drawn ON that fill — kept whatever value the theme chose for its OWN
- * primary. On Graphite dark that is near-black, because Graphite's primary is
- * near-white; override the accent with a mid-tone red and every primary-filled
- * surface renders black-on-red. The sidebar logo mark is the visible one, but
- * it is every primary button, every active pill, every badge.
- *
- * Black or white rather than a computed tint: those are the two ink colours
- * with the widest possible contrast range, one of them always clears AA against
- * any fill, and a member picking a brand colour is not also picking an ink.
+ * The darkest an accent may start and still be darkened to carry white ink.
+ * Blues, violets, roses and mid greens sit under it. A lighter accent, such as
+ * amber, yellow or a pale green, keeps its own colour and takes black ink.
  */
-export function accentInk(accent: string): string {
+const DARKEN_MAX_LUMINANCE = 0.3;
+
+/** White on a fill meets AA for normal text (4.5 : 1) at this luminance or less. */
+const WHITE_MAX_LUMINANCE = 1.05 / 4.5 - 0.05;
+
+export interface AccentFill {
+  /** The background under the ink. The accent itself, or a darker shade of it. */
+  fill: string;
+  ink: "#ffffff" | "#000000";
+}
+
+function hex({ r, g, b }: Rgb): string {
+  const part = (c: number) => Math.round(c * 255).toString(16).padStart(2, "0");
+  return `#${part(r)}${part(g)}${part(b)}`;
+}
+
+/** `rgb` scaled toward black until white reads on it, rounded to 8 bits. */
+function darkenForWhite(rgb: Rgb): string {
+  for (let step = 1000; step >= 0; step -= 2) {
+    const k = step / 1000;
+    const shade = hex({ r: rgb.r * k, g: rgb.g * k, b: rgb.b * k });
+    if (luminance(parseColor(shade)!) <= WHITE_MAX_LUMINANCE) return shade;
+  }
+  return "#000000";
+}
+
+/**
+ * The fill and the ink of an arbitrary accent (UI-INK, task 4788).
+ *
+ * Owner, 2026-12-01: the text on the member's chat bubble is white, and the
+ * contrast sets itself for each colour scheme. So the answer is a PAIR:
+ *
+ * 1. White already reads on the accent: the accent, with white ink.
+ * 2. A mid or dark accent where white does not read: a darker shade of the
+ *    same accent, with white ink.
+ * 3. A light accent: the accent itself, with black ink.
+ *
+ * Each pair meets 4.5 : 1. The accent itself (`--primary`) stays as it is for
+ * links, rings and borders: only the surface under the ink may darken.
+ *
+ * `null` for a colour that cannot be parsed (a named colour, an exotic space):
+ * the theme's own pairing stays, which is right more often than a guess.
+ */
+export function accentFill(accent: string): AccentFill | null {
   const rgb = parseColor(accent);
-  // Unparseable (a named colour, an exotic space): keep the theme's own pairing
-  // rather than guessing — that is the status quo, and it is right more often
-  // than a coin flip.
-  if (!rgb) return "";
-  // 0.5 rather than a contrast comparison: for pure black vs pure white the
-  // crossover IS relative luminance 0.1791, but rounding differences there are
-  // invisible while the extra maths is not free in the pre-paint script this
-  // duplicates. WCAG agrees with the simple form everywhere it matters.
-  return luminance(rgb) > 0.1791 ? "#000000" : "#ffffff";
+  if (!rgb) return null;
+  const l = luminance(rgb);
+  if (l <= WHITE_MAX_LUMINANCE) return { fill: accent, ink: "#ffffff" };
+  if (l <= DARKEN_MAX_LUMINANCE) return { fill: darkenForWhite(rgb), ink: "#ffffff" };
+  return { fill: accent, ink: "#000000" };
+}
+
+/** The ink of {@link accentFill}, or "" for a colour that cannot be parsed. */
+export function accentInk(accent: string): string {
+  return accentFill(accent)?.ink ?? "";
+}
+
+/**
+ * The accent as TEXT (UI-INK-2, task 4897).
+ *
+ * `--primary` is the member's accent, and `text-primary` draws it as a link, a
+ * count or a label, on the page surface and on its own 15% tint. UI-INK fixed
+ * the ink ON a fill. This fixes the accent AS ink: a navy accent on a dark
+ * card read 1.07 : 1, amber on white 2.67 : 1.
+ *
+ * The answer is one text colour per colour mode. It is the accent itself when
+ * that already reads, and else the accent mixed toward white (dark mode) or
+ * black (light mode) until it clears 4.5 : 1 on the worst surface of the mode
+ * AND on the tint of the fill at {@link TEXT_TINT_MAX} over that surface.
+ *
+ * The browser picks the mode, so the pair is written for both and CSS chooses
+ * (`--primary-text`, globals.css). `null` for a colour that cannot be parsed.
+ */
+export type AccentText = { onDark: string; onLight: string };
+
+/** The lightest dark surface and the darkest light surface a text sits on. */
+export const TEXT_SURFACES = { dark: "#2c2c2e", light: "#ececf0" } as const;
+
+/** The strongest tint of an accent that a pill or a chip lays under its text. */
+export const TEXT_TINT_MAX = 0.2;
+
+const mixRgb = (from: Rgb, to: Rgb, t: number): Rgb => ({
+  r: from.r * (1 - t) + to.r * t,
+  g: from.g * (1 - t) + to.g * t,
+  b: from.b * (1 - t) + to.b * t,
+});
+
+export function accentText(accent: string): AccentText | null {
+  const rgb = parseColor(accent);
+  if (!rgb) return null;
+  const fill = parseColor(accentFill(accent)?.fill ?? accent) ?? rgb;
+  const pick = (surfaceHex: string, toward: Rgb): string => {
+    const surface = parseColor(surfaceHex)!;
+    const tint = mixRgb(surface, fill, TEXT_TINT_MAX);
+    for (let step = 0; step <= 100; step += 1) {
+      // Measure the colour as it is written: 8 bits a channel. A float mix can
+      // pass at 4.50 and round to 4.4956.
+      const text = step === 0 ? rgb : parseColor(hex(mixRgb(rgb, toward, step / 100)))!;
+      if (contrastRatio(text, surface) >= AA_NORMAL_TEXT && contrastRatio(text, tint) >= AA_NORMAL_TEXT) {
+        return step === 0 ? accent : hex(text);
+      }
+    }
+    return hex(toward);
+  };
+  return {
+    onDark: pick(TEXT_SURFACES.dark, { r: 1, g: 1, b: 1 }),
+    onLight: pick(TEXT_SURFACES.light, { r: 0, g: 0, b: 0 }),
+  };
 }

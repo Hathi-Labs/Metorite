@@ -33,7 +33,6 @@ have been written later, or not at all.
 from __future__ import annotations
 
 import asyncio
-import os
 
 import pytest
 
@@ -55,13 +54,14 @@ from gateway.routes.projects.tree import (
     NODE_DESCENDANTS_SQL,
     node_counts_sql,
 )
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from tests.unit._tenant_ladder import apply_ladder
+from tests.unit._projects_clone import clone_url, module_clone
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+_TENANT_URL = clone_url("sql_asyncpg")
+_projects_clone = module_clone("sql_asyncpg")
 
 pytestmark = pytest.mark.skipif(
     not _TENANT_URL,
@@ -94,13 +94,9 @@ def built():
     ⚠️ Without it, this file passes only when an earlier module in the same
     shard has built the schema. Its sibling `test_projects_move_sql_asyncpg.py`
     failed that way when a new test file moved the shard split.
-    `apply_ladder` is idempotent, so a second call does nothing.
+    The H3 template clone (``_projects_clone``) now builds it.
     """
-    eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as connection:
-        apply_ladder(connection)
     yield
-    eng.dispose()
 
 
 @pytest.fixture

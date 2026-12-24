@@ -15,6 +15,10 @@
  * In Mirror mode Zoho owns the names, so the card shows one line and no box.
  * A member who is not an admin sees nothing. With no mode, nothing shows.
  *
+ * The result of Save shows in a `SaveMark` left of the button (CRM-U17b-2a):
+ * "Saved ✓" with Undo, or the reason with Try again. A failed Save keeps the
+ * typed names in the boxes. Undo writes the previous names with the same call.
+ *
  * `RecordNamesView` only draws, so the test renders it without a DOM.
  * `RecordNamesCard` reads, writes and owns the boxes. The rules live in
  * `lib/recordNames.ts`.
@@ -25,11 +29,13 @@ import { useState } from "react";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { useToast } from "@/components/ui/Toast";
+import SaveMark from "@/components/ui/SaveMark";
+import { useAction } from "@/lib/useAction";
 
-import { CrmError, saveRecordNames } from "../lib/api";
+import { saveRecordNames } from "../lib/api";
 import type { CrmMode } from "../lib/connect";
 import { useCrmModeValue } from "../lib/modeContext";
+import { namesSaveSpec } from "../lib/saveUndo";
 import {
   RECORD_NAME_MAX,
   RECORD_NAMES_MIRROR_NOTE,
@@ -64,6 +70,8 @@ export type RecordNamesViewProps = {
   saving: boolean;
   onChange: (slug: EntitySlug, row: NameRow) => void;
   onSave: () => void;
+  /** The `SaveMark` of the save. It sits left of the Save button. */
+  mark?: React.ReactNode;
 };
 
 /** The card, drawn from props only. */
@@ -75,6 +83,7 @@ export function RecordNamesView({
   saving,
   onChange,
   onSave,
+  mark,
 }: RecordNamesViewProps) {
   if (!isAdmin) return null;
   if (mode === "mirror") {
@@ -140,7 +149,8 @@ export function RecordNamesView({
           );
         })}
       </div>
-      <div className="flex justify-end border-t border-border px-4 py-3">
+      <div className="flex flex-wrap items-start justify-end gap-x-3 gap-y-1 border-t border-border px-4 py-3">
+        {mark}
         <Button size="sm" loading={saving} disabled={!changed || blocked} onClick={onSave}>
           {SAVE_NAMES_LABEL}
         </Button>
@@ -151,7 +161,7 @@ export function RecordNamesView({
 
 /** The card with its read and its write. The page shows it to an admin only. */
 export default function RecordNamesCard({ isAdmin }: { isAdmin: boolean }) {
-  const toast = useToast();
+  const save = useAction();
   const mode = useCrmModeValue();
   const names = useRecordNames(isAdmin && mode === "native");
   const stored = names.labels;
@@ -161,7 +171,7 @@ export default function RecordNamesCard({ isAdmin }: { isAdmin: boolean }) {
   // re-read lands, so the boxes never flash back to the old names.
   const base = JSON.stringify(stored ?? {});
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [saving, setSaving] = useState(false);
+  const saving = save.phase === "running";
   const live = draft && draft.base === base ? draft : null;
   const rows = live ? live.rows : rowsOf(stored);
   const against = live?.saved !== undefined ? live.saved : stored;
@@ -191,21 +201,14 @@ export default function RecordNamesCard({ isAdmin }: { isAdmin: boolean }) {
     );
   }
 
-  async function save() {
-    setSaving(true);
-    try {
-      const answer = await saveRecordNames(labelsBody(rows));
-      setDraft({ base, rows: rowsOf(answer.labels), saved: answer.labels });
-      toast.show({ key: "crm-record-names", variant: "success", title: "Record names saved" });
-    } catch (err) {
-      toast.show({
-        key: "crm-record-names",
-        variant: "error",
-        title: err instanceof CrmError ? err.message : "The record names did not save. Try again.",
-      });
-    } finally {
-      setSaving(false);
-    }
+  /** The one write path. The Undo and the redo use it too. */
+  const put = async (body: ReturnType<typeof labelsBody>) => {
+    const answer = await saveRecordNames(body);
+    setDraft({ base, rows: rowsOf(answer.labels), saved: answer.labels });
+  };
+
+  function onSave() {
+    void save.run(namesSaveSpec({ put, rows, stored: against }));
   }
 
   return (
@@ -218,7 +221,8 @@ export default function RecordNamesCard({ isAdmin }: { isAdmin: boolean }) {
       onChange={(slug, row) =>
         setDraft({ base, rows: { ...rows, [slug]: row }, saved: live?.saved })
       }
-      onSave={() => void save()}
+      onSave={onSave}
+      mark={<SaveMark action={save} />}
     />
   );
 }

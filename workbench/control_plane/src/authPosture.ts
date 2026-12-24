@@ -36,6 +36,9 @@ export interface AuthEnv {
   EMAIL_OTP_ENABLED?: string;
   RESEND_API_KEY?: string;
   EMAIL_OTP_FROM?: string;
+  MAIL_TRANSPORT?: string;
+  MAIL_SMTP_HOST?: string;
+  MAIL_SMTP_PORT?: string;
 }
 
 export interface AuthPosture {

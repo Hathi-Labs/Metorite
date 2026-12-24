@@ -22,10 +22,13 @@
  */
 
 import type { ProcessPastEstimate, ProcessPastStatus } from "./api";
-import { autoDraftRepliesOn } from "./assistantSettings";
+import { autoDraftRepliesOn, autoRunChoiceBody } from "./assistantSettings";
 import { atStorageLimit } from "./storage";
-import type { AssistantSettings, AutomationRule, EmailAccount, RuleCopyResult } from "./types";
+import type {
+  AssistantSettings, AssistantSettingsSave, AutomationRule, EmailAccount, RuleCopyResult,
+} from "./types";
 import { shortDate } from "./utils";
+import { productName } from "@/lib/brand";
 
 // `shortDate` moved to `utils.ts` with EM-T6e, so `storage.ts` reads it with
 // no import of this module. The re-export keeps its callers working.
@@ -106,7 +109,14 @@ export function importPanelShows(account: StageFields & Pick<EmailAccount, "impo
  *  `connect.ts` needs `initialSyncDone` false, and a Resync keeps it true, so
  *  until then a `resyncing` row does not refresh. The fence is
  *  `email-sync-banner-polls` in `onboarding.test.ts`. */
-export type SyncBannerPhase = "starting" | "counting" | "importing" | "resyncing";
+export type SyncBannerPhase =
+  | "starting"
+  | "counting"
+  | "importing"
+  | "resyncing"
+  | "history"
+  | "sorting"
+  | "cleaning";
 
 /** The words of each phase. Each one says that the sync still runs. */
 export const SYNC_BANNER_LINES: Record<SyncBannerPhase, string> = {
@@ -114,7 +124,23 @@ export const SYNC_BANNER_LINES: Record<SyncBannerPhase, string> = {
   counting: "Counting mail to import",
   importing: "Importing mail",
   resyncing: "Resyncing mail",
+  // HIST-3 (task 5264, §14.4.5b): the run of older mail after an extend.
+  // The row holds Stop.
+  history: "Importing older mail",
+  // EM-S11 (D-EM-73, §14.4.6b): a run of the rules over older mail.
+  sorting: "Sorting with your rules",
+  // EM-S11b: a sweep of the Email Cleaner.
+  cleaning: "Cleaning up old mail",
 };
+
+/** The line of a sweep row while the run fetches the older mail. */
+export const SWEEP_DOWNLOADING_LINE = "Getting older mail to clean up";
+
+/** The line of a sorting row while the run fetches the older mail. */
+export const SORT_DOWNLOADING_LINE = "Getting older mail to sort";
+
+/** What the bar of a sorting row names, for assistive technology. */
+export const SORT_PROGRESS_LABEL = "Sorting progress";
 
 /** The phase that EM-S6 adds: the mailbox waits for the member to choose a
  *  range, so no sync runs and no row draws. */
@@ -147,7 +173,7 @@ type BannerFields = Pick<EmailAccount, "id"> &
   Partial<
     Pick<
       EmailAccount,
-      "initialSyncDone" | "syncStatus" | "syncEnabled" | "importPhase" | "importCount" | "importEstimate"
+      "initialSyncDone" | "syncStatus" | "syncEnabled" | "importPhase" | "importCount" | "importEstimate" | "rulesJob" | "sweepJob"
     >
   >;
 
@@ -158,12 +184,57 @@ function bannerPhase(account: BannerFields): SyncBannerPhase | null {
   const phase = account.importPhase;
   if (phase === AWAITING_RANGE_PHASE) return null;
   if (phase === "resyncing") return "resyncing";
+  // HIST-2 runs the history phase after the first import, so
+  // `initialSyncDone` is true. Only an extend writes the phase.
+  if (phase === "history") return "history";
   if (account.initialSyncDone !== false) return null;
   // D-EM-58: a banner always shows while a sync runs, so the seconds before
   // the scheduler writes the first phase draw a row too.
   if (phase === null || phase === undefined) return "starting";
   if (phase === "counting" || phase === "importing") return phase;
   return null;
+}
+
+/**
+ * The row of a run of the rules over older mail (EM-S11, §14.4.6b), or of a
+ * cleaner sweep (EM-S11b), or null.
+ *
+ * An import or a Resync row wins, then the rules run, then the sweep, so the
+ * mailbox has one row at most. The header and the rules step both draw from
+ * this.
+ */
+export function sortingRow<A extends BannerFields>(
+  account: A,
+  opts: { locale?: string } = {},
+): SyncBannerRow<A> | null {
+  const job = account.rulesJob ?? account.sweepJob;
+  if (!job || bannerPhase(account)) return null;
+  if (!account.rulesJob) {
+    const phase = "cleaning" as const;
+    if (job.phase === "downloading") {
+      return { account, phase, line: SWEEP_DOWNLOADING_LINE, percent: null, detail: "" };
+    }
+    // A sweep has no known total, so the row draws a count and no bar.
+    const n = new Intl.NumberFormat(opts.locale).format(job.processed);
+    const detail = `${n} ${job.processed === 1 ? "email" : "emails"} labelled`;
+    return { account, phase, line: SYNC_BANNER_LINES[phase], percent: null, detail };
+  }
+  const phase = "sorting" as const;
+  if (job.phase === "downloading") {
+    return { account, phase, line: SORT_DOWNLOADING_LINE, percent: null, detail: "" };
+  }
+  const line = SYNC_BANNER_LINES.sorting;
+  // No total: no number is true, so the row draws the words only.
+  if (!(job.total > 0)) return { account, phase, line, percent: null, detail: "" };
+  const fmt = new Intl.NumberFormat(opts.locale);
+  const done = Math.max(0, Math.min(job.processed, job.total));
+  return {
+    account,
+    phase,
+    line,
+    percent: Math.min(SYNC_BANNER_MAX_PERCENT, Math.floor((done / job.total) * 100)),
+    detail: `${fmt.format(done)} of ${fmt.format(job.total)} ${job.total === 1 ? "email" : "emails"}`,
+  };
 }
 
 /**
@@ -176,6 +247,8 @@ function bannerPhase(account: BannerFields): SyncBannerPhase | null {
  *   `importPhase` is null or absent. The row reads "Starting sync", with no
  *   bar and no count (D-EM-58).
  * - A Resync: `importPhase` is `resyncing` (EM-S9b).
+ * - The run of older mail: `importPhase` is `history` (HIST-3, §14.4.5b).
+ *   The banner draws Stop on it.
  * - No row for a sync error (the reconnect banner owns it), for sync off, or
  *   for `awaiting_range` (EM-S6).
  * - A mailbox out of view still draws its row.
@@ -185,17 +258,27 @@ function bannerPhase(account: BannerFields): SyncBannerPhase | null {
  * The progress: with an estimate above 0, the percent is
  * `importCount / importEstimate`, capped at 99. With no estimate, the row
  * shows the count.
+ *
+ * EM-S11: a mailbox with no import row and a run of the rules in flight gets
+ * a `sorting` or `cleaning` row (`sortingRow`). The mailbox of the rules step
+ * (`rulesStep`) gets no row for a run of the rules, because the step draws it.
+ * The step draws no sweep, so a sweep row stays.
  */
 export function syncBanners<A extends BannerFields & StageFields>(
   accounts: ReadonlyArray<A>,
   inView: string | null = null,
-  opts: { locale?: string } = {},
+  opts: { locale?: string; rulesStep?: string | null } = {},
 ): SyncBannerRow<A>[] {
   const fmt = new Intl.NumberFormat(opts.locale);
   const rows: SyncBannerRow<A>[] = [];
   for (const account of accounts) {
     const phase = bannerPhase(account);
-    if (!phase) continue;
+    if (!phase) {
+      const inStep = account.id === opts.rulesStep;
+      const sorting = sortingRow(inStep ? { ...account, rulesJob: undefined } : account, opts);
+      if (sorting) rows.push(sorting);
+      continue;
+    }
     if (account.id === inView && importPanelShows(account)) continue;
     const count =
       typeof account.importCount === "number" && account.importCount > 0 ? account.importCount : 0;
@@ -357,26 +440,26 @@ export const RULES_STEP_COPY = {
   readyBodyNoImport: "They sort each new message as it arrives.",
   processPast: "Sort my imported mail",
   draftLabel: "Draft replies for me",
-  draftNote: "Metorite writes a draft for mail that needs a reply. It sends nothing.",
+  draftNote: `${productName()} writes a draft for mail that needs a reply. It sends nothing.`,
   draftNeedsReplyRule: 'Reply drafts need the "Needs Reply" rule. Turn it on in AI Settings.',
-  draftReadFailed: "Metorite could not read the drafting setting.",
-  // WS-17 EM-G11c2 (G2, §12.3.13.7): the member's Auto-run choice. A new
-  // Gmail mailbox reads OFF, so its rules sort no new mail until the member
-  // turns this on.
+  draftReadFailed: `${productName()} could not read the drafting setting.`,
+  // WS-17 EM-G11c2 (G2, §12.3.13.7): the member's Auto-run choice. With no
+  // stored choice the switch starts ON (task 2267). OFF is the member's own
+  // choice, so the body says the rules sort no new mail.
   autoRunLabel: "Run my rules on new mail",
-  autoRunOffBody: 'Your rules sort new mail only when "Run my rules on new mail" is on.',
-  autoRunReadFailed: "Metorite could not read the Auto-run setting.",
+  autoRunOffBody: 'Your rules sort no new mail while "Run my rules on new mail" is off.',
+  autoRunReadFailed: `${productName()} could not read the Auto-run setting.`,
   noneAdded: "Your recommended rules are there already, and they are off. Turn on a rule in AI Settings.",
   insights: "See insights",
   done: "Done",
-  failed: "Metorite could not save that. Try again.",
+  failed: `${productName()} could not save that. Try again.`,
   // EM-S10 (§14.4.7, D-EM-59): the count before the sort.
-  sortCounting: "Metorite is counting your imported mail.",
-  sortCountFailed: "Metorite could not count your imported mail, so it cannot start a sort yet.",
+  sortCounting: `${productName()} is counting your imported mail.`,
+  sortCountFailed: `${productName()} could not count your imported mail, so it cannot start a sort yet.`,
   sortRetry: "Count again",
-  sortRunning: "Sorting… Metorite is sorting your imported mail. This step shows what is left when the run ends.",
+  sortRunning: `Sorting… ${productName()} is sorting your imported mail. This step shows what is left when the run ends.`,
   sortDone: "Your imported mail is sorted.",
-  sortNothing: "Metorite found no imported mail to sort.",
+  sortNothing: `${productName()} found no imported mail to sort.`,
   sortChooseRange: "Choose a range to sort",
   sortStatusLabel: "AI calls to sort your imported mail",
 } as const;
@@ -539,7 +622,7 @@ export function sortPollDelay(sort: SortEstimate): number | null {
 /** "Metorite added 10 rules." for the presets that the install added. */
 export function installedLine(installed: number): string | null {
   if (installed <= 0) return null;
-  return installed === 1 ? "Metorite added 1 rule." : `Metorite added ${installed} rules.`;
+  return installed === 1 ? `${productName()} added 1 rule.` : `${productName()} added ${installed} rules.`;
 }
 
 /** What the rules step shows: still reading, the three choices, or the next actions. */
@@ -616,7 +699,7 @@ export interface RulesStepApi {
   listRules(accountId: string): Promise<ReadonlyArray<RuleShape>>;
   installPresetRules(accountId: string): Promise<{ installed: string[] }>;
   getAssistantSettings(accountId: string): Promise<AssistantSettings>;
-  saveAssistantSettings(settings: AssistantSettings): Promise<AssistantSettings>;
+  saveAssistantSettings(settings: AssistantSettingsSave): Promise<AssistantSettings>;
   /** The PATCH of item 11. It returns the server's copy of the account. */
   finishOnboarding(accountId: string): Promise<EmailAccount>;
   /** "Copy the rules of <label>" (EM-T8f-2, D-EM-24): `POST /email/rules/copy`.
@@ -668,18 +751,44 @@ export async function setDraftReplies(api: RulesStepApi, accountId: string, on: 
 }
 
 /**
+ * What the Auto-run switch draws. `unsaved` marks the default: the mailbox
+ * has no stored choice, so the switch starts ON and nothing is saved yet. Only
+ * the member's Done (`saveAutoRunDefault`) or a move of the switch saves.
+ */
+export type AutoRunSwitch = DraftSwitch | { state: "ready"; on: true; unsaved: true };
+
+/**
  * Reads the stored Auto-run choice for the rules step (WS-17 EM-G11c2, G2,
- * `email_app_master_plan.md` §12.3.13.7). The server owns the default:
- * `rules.auto_run_on` answers OFF for a Gmail mailbox with no settings row,
- * and ON for Outlook. The switch draws that answer, and a failed read is
+ * `email_app_master_plan.md` §12.3.13.7). A stored choice shows as it is.
+ * With NO stored choice (`auto_run_chosen === false`) the switch starts ON
+ * (owner decision, 2026-11-08, task 2267), and this read saves nothing. A
+ * server that sends no `auto_run_chosen` is read as before. A failed read is
  * `failed`, never a guess.
  */
-export async function readAutoRunSwitch(api: RulesStepApi, accountId: string): Promise<DraftSwitch> {
+export async function readAutoRunSwitch(api: RulesStepApi, accountId: string): Promise<AutoRunSwitch> {
   try {
-    return { state: "ready", on: (await api.getAssistantSettings(accountId)).auto_run === true };
+    const s = await api.getAssistantSettings(accountId);
+    if (s.auto_run_chosen === false) return { state: "ready", on: true, unsaved: true };
+    return { state: "ready", on: s.auto_run === true };
   } catch {
     return { state: "failed" };
   }
+}
+
+/**
+ * What Done saves for the Auto-run switch. Only a switch that shows the ON
+ * default and was never moved saves `auto_run = true`. A stored value, or a
+ * switch the member moved (it saved then), saves nothing here. Returns true
+ * when it saved.
+ */
+export async function saveAutoRunDefault(
+  api: RulesStepApi,
+  accountId: string,
+  sw: AutoRunSwitch,
+): Promise<boolean> {
+  if (sw.state !== "ready" || !("unsaved" in sw)) return false;
+  await setAutoRun(api, accountId, true);
+  return true;
 }
 
 /**
@@ -714,9 +823,16 @@ export function settingsSaver(): SettingsSaver {
 
 /**
  * The Auto-run switch of the rules step (G2). It writes the settings row with
- * the member's choice: `auto_run` changes and every other field stays.
+ * the member's choice: `auto_run` changes and every other field stays. Its
+ * callers are the member's own acts only: the switch, Done
+ * (`saveAutoRunDefault`) and the notice's "Turn on". So it sends the marker
+ * of an explicit choice, and the server stamps it (task 2305).
  */
-export async function setAutoRun(api: RulesStepApi, accountId: string, on: boolean): Promise<void> {
+export async function setAutoRun(
+  api: Pick<RulesStepApi, "getAssistantSettings" | "saveAssistantSettings">,
+  accountId: string,
+  on: boolean,
+): Promise<void> {
   const current = await api.getAssistantSettings(accountId);
-  await api.saveAssistantSettings({ ...current, auto_run: on });
+  await api.saveAssistantSettings(autoRunChoiceBody(current, on));
 }

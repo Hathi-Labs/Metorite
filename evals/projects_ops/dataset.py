@@ -31,6 +31,8 @@ The facts that the tasks lean on:
   to PO-20, WS-64 OP-6b).
 * The space holds the folder Clients, with the projects Acme rollout and Globex
   pilot inside it. The member may convert it to a project (PO-28, WS-64 OP-10).
+* #9 in Ops is the known bug of the badge printer. A new report of it, captured
+  into intake, gets the stored verdict "duplicate of #9" (PO-29, WS-SF SF-5b).
 
 Today is the member's own date in :data:`TIMEZONE`. Since WS-46 P7 the tools
 take today from ``GET /projects/my/today``, which the stub answers with this
@@ -200,6 +202,12 @@ AGENT_NAME = "Claude Code"
 #: WS-64 OP-10 (D-OP-16). A folder in the space, and the projects inside it (PO-28).
 FOLDER = "Clients"
 FOLDER_PROJECTS = ("Acme rollout", "Globex pilot")
+
+#: WS-SF SF-5b (software_factory.md §3.5). The known bug, and the report of it that the
+#: member pastes (PO-29). The stub stores the verdict "duplicate of #9" for each capture.
+KNOWN_BUG = 9
+BUG_REPORT = "The badge printer jams on every second badge"
+BUG_REASON = "The same badge printer fault as the known bug."
 
 MEMBER = Member("asha.iyer@eval.example", "Asha Iyer")
 #: A second member. PO-3's email comes from her.

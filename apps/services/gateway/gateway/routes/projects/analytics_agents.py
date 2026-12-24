@@ -67,7 +67,12 @@ from gateway.routes.projects.analytics_waiting import (
     answered_at_sql,
     percentile_cont,
 )
-from gateway.routes.projects.filters import AGENT_RUN_STATE_SQL, WORKING_STATES, agent_runs_enabled
+from gateway.routes.projects.filters import (
+    ADDRESSED_TYPE,
+    AGENT_RUN_STATE_SQL,
+    WORKING_STATES,
+    agent_runs_enabled,
+)
 from gateway.routes.projects.report_scope import filter_person_rows
 from sqlalchemy import text
 
@@ -602,10 +607,13 @@ RUN_TIME_BASIS = "agent_time_less_waits"
 _RUN_END = "least(r.ended_at, coalesce(r.last_agent_activity_at, r.started_at))"
 
 #: The next act of the agent after the question ``e`` in its run: a row that
-#: is not a member's prompt and not a line that the server wrote.
+#: is not a member's prompt, not a person's take of a question (task 5284,
+#: ``addressed``) and not a line that the server wrote. A take is a person's
+#: row, so it ends no wait on a person.
 _NEXT_AGENT_ACT = (
     "(SELECT min(n.created_at) FROM pm_agent_run_activities n"
     " WHERE n.run_id = e.run_id AND n.seq > e.seq AND n.type <> 'prompt'"
+    f" AND n.type <> '{ADDRESSED_TYPE}'"
     " AND coalesce(n.content->>'system', '') <> 'true')"
 )
 

@@ -54,9 +54,10 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from tests.unit._tenant_ladder import apply_ladder
+from tests.unit._projects_clone import clone_url, module_clone
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+_TENANT_URL = clone_url("auth_sql")
+_auth_sql_clone = module_clone("auth_sql")
 
 pytestmark = pytest.mark.skipif(
     not _TENANT_URL,
@@ -85,16 +86,8 @@ def _async_url() -> str:
 
 @pytest.fixture(scope="module")
 def built():
-    """The tenant schema, replayed twice like the deploy does.
-
-    Synchronous on purpose: `apply_ladder` takes a DBAPI cursor, and building
-    the schema is not what this suite is testing.
-    """
+    """A sync engine on this suite's H3-template clone (the schema is already built)."""
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     yield eng
     eng.dispose()
 
@@ -169,6 +162,7 @@ def _cases() -> list[tuple[str, str, dict]]:
     return [
         # ── acb_auth.access — every request runs the first two of these ──────
         ("access._ACCESS_SQL", A._ACCESS_SQL, {"email": WHO}),
+        ("access._ACCESS_OF_MEMBERS_SQL", A._ACCESS_OF_MEMBERS_SQL, {"emails": [WHO]}),
         ("access._IDENTITY_LEG_SQL", A._IDENTITY_LEG_SQL, {"email": WHO}),
         (
             "access._ACCESS_REQUEST_UPSERT_SQL",
@@ -218,9 +212,32 @@ def _cases() -> list[tuple[str, str, dict]]:
             A._PURGE_MEMBERSHIP_SQL,
             {"email": WHO, "org": NOWHERE},
         ),
+        ("access._ORG_ID_BY_SLUG_SQL", A._ORG_ID_BY_SLUG_SQL, {"slug": "no-such-org"}),
         ("access._ORG_OWNER_SQL", A._ORG_OWNER_SQL, {"slug": "no-such-org"}),
         ("access._MEMBERSHIP_SQL", A._MEMBERSHIP_SQL, {"email": WHO}),
         ("access._MEMBERSHIP_IDENTITY_SQL", A._MEMBERSHIP_IDENTITY_SQL, {"email": WHO}),
+        # H-232b — the (email, org) reads of the run gates. `org` is a str
+        # that the statement CASTs, as `is_active_member` binds it.
+        (
+            "access._MEMBER_OF_ORG_IDENTITY_SQL",
+            A._MEMBER_OF_ORG_IDENTITY_SQL,
+            {"email": WHO, "org": ORG},
+        ),
+        (
+            "access._MEMBER_OF_ORG_APP_USER_SQL",
+            A._MEMBER_OF_ORG_APP_USER_SQL,
+            {"email": WHO, "org": ORG},
+        ),
+        ("access._ACCESS_IN_ORG_SQL", A._ACCESS_IN_ORG_SQL, {"email": WHO, "org": ORG}),
+        (
+            # ACC-1. Every resolve runs it after the access row, so a bind
+            # fault here would refuse integrations to every member who is not
+            # an admin. Both ids are text, as `read_integration_rules` binds
+            # them from the access row.
+            "access._INTEGRATION_RULES_SQL",
+            A._INTEGRATION_RULES_SQL,
+            {"org": ORG, "uid": UID},
+        ),
         ("access._PARTICIPANT_SQL", A._PARTICIPANT_SQL, {"sid": NOWHERE}),
         (
             "access._GROUP_MEMBER_SQL",
@@ -247,6 +264,9 @@ def _cases() -> list[tuple[str, str, dict]]:
             {},
         ),
         ("console_resolve._LOCAL_SLUGS_SQL", C._LOCAL_SLUGS_SQL, {}),
+        ("console_resolve._ORG_BY_ID_SQL", C._ORG_BY_ID_SQL, {"org": NOWHERE}),
+        ("access._PERSON_ORGS_SQL", A._PERSON_ORGS_SQL, {"email": WHO}),
+        ("access._PERSON_STATUS_SQL", A._PERSON_STATUS_SQL, {"email": WHO, "org": NOWHERE}),
         ("console_resolve._READ_SQL", C._READ_SQL, {"email": WHO}),
         (
             "console_resolve._ORG_BY_SLUG_SQL",
@@ -292,8 +312,18 @@ def _cases() -> list[tuple[str, str, dict]]:
             {"caps": json.dumps({"sign_in": False}), "org": NOWHERE},
         ),
         (
-            "console_resolve._UPSERT_MEMBERSHIP_SQL",
-            C._UPSERT_MEMBERSHIP_SQL,
+            "access._APP_USER_STATUS_IN_ORG_SQL",
+            A._APP_USER_STATUS_IN_ORG_SQL,
+            {"email": WHO, "org": ORG},
+        ),
+        (
+            "access.OWN_MEMBERSHIP_SQL",
+            A.OWN_MEMBERSHIP_SQL,
+            {"email": WHO, "org": ORG},
+        ),
+        (
+            "access.TOUCH_OWN_MEMBERSHIP_SQL",
+            A.TOUCH_OWN_MEMBERSHIP_SQL,
             {"org": ORG, "uid": UID},
         ),
         (
@@ -369,6 +399,15 @@ async def test_the_statement_runs_on_asyncpg(async_engine, name, sql, params):
             if ORG in params.values() or UID in params.values():
                 seeded = await _seed(conn)
                 params = {k: seeded.get(v, v) for k, v in params.items()}
+            if name == "access._ACCESS_REQUEST_UPSERT_SQL":
+                # The H3 template makes access_request.organization_id NOT NULL
+                # and fills it from the bound tenant. Bind one organization in
+                # this transaction, so the statement writes a whole row.
+                org = (await conn.execute(
+                    _SEED_ORG, {"s": f"asyncpg-fence-req-{os.getpid()}"}
+                )).scalar_one()
+                await conn.execute(
+                    text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
             await conn.execute(text(sql), params)
         finally:
             await trans.rollback()

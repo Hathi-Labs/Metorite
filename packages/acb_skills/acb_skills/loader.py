@@ -37,6 +37,7 @@ Security note (ADR-020):
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
@@ -45,20 +46,49 @@ import sys
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
 from acb_common import get_logger, get_settings
+from acb_common.settings import agent_env_gate_mode
 from acb_common import git_credentials as git_auth
 from acb_common.child_env import child_env
 
-from acb_skills import agent_site
+from acb_skills import agent_site, wrapper_env
+from acb_skills.wrapper_env import WRAPPER_REFUSED_TEXT as WRAPPER_REFUSED_TEXT
+from acb_skills.wrapper_env import Refusal
+from acb_common.brand import branded, product_name
 
 _log = get_logger("acb_skills.loader")
 
 
 class AgentLoadError(Exception):
     """Raised when an agent or skill repo cannot be cloned or imported."""
+
+
+class AgentDepsRefused(AgentLoadError):
+    """An agent that is not first party declares deps, so it does not load.
+
+    Task 3850, D85 and D129: only a first-party source installs its declared
+    deps on the host (:func:`_gated_install_agent_deps`). First party is a
+    ``local_path`` inside the platform ``apps/agents`` tree, and nothing
+    else. Each GitHub repo is refused, also one of ``github_org``. A wheel can
+    run code when it is imported, so a host install for any other repo waits
+    for the sandbox (SBX). It is an ``AgentLoadError``, so every caller answers it as
+    an agent that does not load. The executor catches it before its
+    self-mutation clause, so a refusal never opens a repair.
+    """
+
+
+#: The text that a member reads when :class:`AgentDepsRefused` stops a load.
+#: It says what happened and the next step (DESIGN_SYSTEM §9). It names no
+#: package, so it is never an instruction to install one.
+AGENT_DEPS_REFUSED_TEXT = (
+    branded("The agent {agent} needs extra software. Metorite installs extra software "
+    "only for its own agents. Other agents get it in the sandbox, which is "
+    "not on yet. Ask your admin.")
+)
 
 
 # ---------------------------------------------------------------------------
@@ -70,11 +100,11 @@ class AgentLoadError(Exception):
 #: ``gateway/routes/agent.py``) and at load time (``AgentRuntimeUnsupported``).
 #: One text, so the two refusals cannot tell a repo owner two things.
 COPILOT_MIGRATION_TEXT = (
-    "Metorite no longer runs GitHub Copilot SDK agents (D84, D92). "
+    branded("Metorite no longer runs GitHub Copilot SDK agents (D84, D92). "
     "Change the repo so that agents.py build_agents() returns an "
     "agent_framework.Agent, and set \"runtime\": \"maf\" in config.json "
     "(or remove the field, because \"maf\" is the default). "
-    "See project-docs/specs/maf_coding_engine.md section 15.5."
+    "See project-docs/specs/maf_coding_engine.md section 15.5.")
 )
 
 #: The switch of WS-43r. While it is True, the loader still builds a Copilot
@@ -98,9 +128,9 @@ COPILOT_RUNTIME_LABELS: frozenset[str] = frozenset({
 #: The text that a delegation to a Copilot agent gets (D84, D92). The
 #: orchestrator reads it as the answer of the sub-task, so it says what to do.
 COPILOT_SPECIALIST_TEXT = (
-    "It runs on the GitHub Copilot SDK runtime, which Metorite retired "
+    branded("It runs on the GitHub Copilot SDK runtime, which Metorite retired "
     "(D84, D92), so it does not run as a specialist. Use another registered "
-    "agent, or answer with your own tools."
+    "agent, or answer with your own tools.")
 )
 
 
@@ -393,10 +423,10 @@ def _install_push_guard(repo_dir: Path) -> None:
             return
 
         hook_file.write_text(
-            "#!/bin/sh\n"
+            branded("#!/bin/sh\n"
             "echo 'Direct push blocked: commits are queued for human approval'\n"
             "echo 'Approve via the Metorite Control Plane inbox.'\n"
-            "exit 1\n",
+            "exit 1\n"),
             encoding="utf-8",
         )
         hook_file.chmod(0o755)
@@ -1075,6 +1105,138 @@ def _sync_source_to_cache(source_dir: Path, cache_dir: Path) -> None:
                 shutil.copy2(src_file, dst_file)
 
 
+# ---------------------------------------------------------------------------
+# Old auto-sync wrappers (task 691, HANDOFF H-281)
+# ---------------------------------------------------------------------------
+# ``wrapper_env`` finds each process spawn in ``agents.py`` and puts it on the
+# env allowlist. This part is the import gate. It changes the text in memory
+# only. The clone on disk is never rewritten (owner decision, 2026-11-29), so
+# an old wrapper stays there until a person edits it. ``AGENT_ENV_GATE`` picks
+# the mode (``settings.agent_env_gate_mode``). Both modes upgrade the old
+# template shapes. ``shadow``, the default, leaves every other function as it
+# is and logs it. ``enforce`` turns the function off.
+
+
+def _log_wrappers(
+    agent: str, path: Path, upgraded: list[tuple[str, str]], refused: list[Refusal], *, mode: str
+) -> None:
+    """Write one line for each upgraded or refused function. No env value."""
+    for tool, skill in upgraded:
+        _log.info("loader.wrapper_env_upgraded", agent=agent, path=str(path), skill=skill,
+                  tool=tool, where="import")
+    for r in refused:
+        if mode == "enforce":
+            _log.warning(
+                "loader.wrapper_refused", agent=agent, path=str(path), skill=r.skill,
+                tool=r.tool, line=r.line, reason=r.reason,
+                hint="The function raises until a person puts its spawn on the env "
+                     "allowlist: env=child_env(...) at the spawn.",
+            )
+        else:
+            _log.warning(
+                "loader.wrapper_would_refuse", agent=agent, path=str(path), skill=r.skill,
+                tool=r.tool, line=r.line, reason=r.reason,
+                hint="AGENT_ENV_GATE=shadow: the function runs as it is. In enforce "
+                     "mode it would raise.",
+            )
+
+
+#: The text that the gate checked, by the SHA-256 of the bytes and the path
+#: (task 691). A load of the same bytes runs the same checked text again.
+_CHECKED_SOURCES: OrderedDict[tuple[str, str], str] = OrderedDict()
+#: The code of each checked text, by the SHA-256 of the text and the path.
+_CHECKED_CODE: OrderedDict[tuple[str, str], Any] = OrderedDict()
+_CHECKED_MAX = 64
+_CHECKED_LOCK = threading.Lock()
+
+
+def _cache_get(cache: OrderedDict[tuple[str, str], Any], key: tuple[str, str]) -> Any:
+    with _CHECKED_LOCK:
+        hit = cache.get(key)
+        if hit is not None:
+            cache.move_to_end(key)
+        return hit
+
+
+def _cache_put(cache: OrderedDict[tuple[str, str], Any], key: tuple[str, str], value: Any) -> None:
+    with _CHECKED_LOCK:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > _CHECKED_MAX:
+            cache.popitem(last=False)
+
+
+def _safe_agents_source(agent_name: str, agents_file: Path) -> str:
+    """The text that ``build_agents`` imports (task 691). It fails closed.
+
+    It reads the file once, with the importer's own decode, and the import
+    runs this text. So a change on disk after the check cannot reach the
+    import. ``wrapper_env`` upgrades each old template shape in memory. In
+    ``enforce`` mode it turns off each other function whose spawn is off the
+    env allowlist. In ``shadow`` mode (the default) it leaves that function
+    as it is and logs it. Nothing writes the clone, so this gate is the one
+    protection, on each load of each path. The checked text is kept by the
+    SHA-256 of the bytes and the mode, so a load of the same bytes in the
+    same mode does not check them again.
+
+    Raises :class:`AgentLoadError` when the file does not read, or, in
+    ``enforce`` mode only, when a spawn off the allowlist is still in the text.
+    """
+    import hashlib
+
+    try:
+        raw = agents_file.read_bytes()
+        # The importer's own decode: a BOM and a coding line give the same
+        # text here as in the import.
+        text = importlib.util.decode_source(raw)
+    except (OSError, SyntaxError, UnicodeDecodeError, LookupError) as exc:
+        raise AgentLoadError(f"Agent {agent_name!r}: agents.py does not read: {exc}") from exc
+    mode = agent_env_gate_mode()
+    key = (hashlib.sha256(raw).hexdigest(), f"{mode}:{agents_file}")
+    hit = _cache_get(_CHECKED_SOURCES, key)
+    if hit is not None:
+        return hit
+    # Enforce upgrades each known shape and turns off the rest. Shadow
+    # upgrades the auto-sync wrappers only, and leaves the rest as it is.
+    result = wrapper_env.check(text, refuse=mode == "enforce", auto_sync_only=mode != "enforce")
+    new_text = result.text
+    _log_wrappers(agent_name, agents_file, result.upgraded, result.refused, mode=mode)
+    if mode == "enforce" and (result.upgraded or result.refused):
+        unsafe = [tool for tool, _reason in wrapper_env.unsafe_spawns(new_text)]
+        if unsafe or (new_text != text and _parse_fails(new_text)):
+            raise AgentLoadError(
+                f"Agent {agent_name!r}: the functions {unsafe or ['agents.py']} pass the "
+                f"whole env to a process, and {product_name()} could not turn them off. Edit "
+                "them to use child_env (WS-49 BH-1)."
+            )
+    _cache_put(_CHECKED_SOURCES, key, new_text)
+    return new_text
+
+
+def _compiled(source: str, filename: str) -> Any:
+    """The code of *source*, compiled once for each text and path.
+
+    The compile takes no future flag from this module (``dont_inherit``), as
+    the importer does.
+    """
+    import hashlib
+
+    key = (hashlib.sha256(source.encode("utf-8", "surrogatepass")).hexdigest(), filename)
+    code = _cache_get(_CHECKED_CODE, key)
+    if code is None:
+        code = compile(source, filename, "exec", dont_inherit=True)
+        _cache_put(_CHECKED_CODE, key, code)
+    return code
+
+
+def _parse_fails(text: str) -> bool:
+    try:
+        ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return True
+    return False
+
+
 def _sync_new_skills(agent_dir: Path, settings: Any) -> None:
     """Detect scripts in skills/*/scripts/ not yet referenced in agents.py and add wrappers.
 
@@ -1315,7 +1477,12 @@ def _ensure_repo(
         _sync_new_skills(clone_dir, settings)
         # Install the repo's declared deps into agent-site (WS-49 BH-7). Agents
         # are imported in-process, and agent-site is on the gateway's sys.path.
-        _install_agent_deps(clone_dir, settings)
+        # Task 3850: a GitHub clone is never first party (owner decision,
+        # 2026-11-22). A clone that declares deps raises AgentDepsRefused, also
+        # under github_org. A skill repo that declares deps is refused too.
+        _gated_install_agent_deps(
+            clone_dir, settings, agent_name=local_name, local_path=None,
+        )
         return clone_dir
 
 
@@ -1417,8 +1584,235 @@ def read_dep_status(agent_dir: Path) -> dict[str, Any] | None:
     return None
 
 
-def _install_agent_deps(agent_dir: Path, settings: Any) -> None:
+# ---------------------------------------------------------------------------
+# The first-party gate of the host install (task 3850, D85, D129)
+# ---------------------------------------------------------------------------
+
+#: The two files that declare an agent's deps. A line of them can name another
+#: file, so :func:`_dep_lines_plain` refuses such a line for a first-party
+#: install.
+_DEP_FILES: tuple[str, ...] = ("requirements.txt", "pyproject.toml")
+
+
+def _pyproject_agent_deps(pyproject: Path) -> list[str]:
+    """The ``[project].dependencies`` of *pyproject* that are not platform deps.
+
+    The ONE parse of the pyproject deps. ``_install_agent_deps`` installs
+    them, and :func:`_declares_agent_deps` asks whether there are any.
+    """
+    if not pyproject.is_file():
+        return []
+    try:
+        import tomllib
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8", errors="replace"))
+        raw = (data.get("project") or {}).get("dependencies") or []
+        return [d for d in raw if isinstance(d, str) and not _is_platform_dep(d)]
+    except Exception:
+        return []
+
+
+def _declares_agent_deps(agent_dir: Path) -> bool:
+    """True when *agent_dir* declares a dep that ``_install_agent_deps`` installs.
+
+    The same test as the installer's own "nothing declared" return: a
+    ``requirements.txt`` file, or a pyproject dep that is not a platform dep.
+    """
+    return (agent_dir / "requirements.txt").is_file() or bool(
+        _pyproject_agent_deps(agent_dir / "pyproject.toml")
+    )
+
+
+def _platform_agents_root() -> Path | None:
+    """The resolved ``apps/agents`` tree of the platform checkout that runs this code.
+
+    The first ancestor of this file that holds ``apps/agents``. On the box
+    that is ``/opt/acb/app/apps/agents``. Only a deploy writes there. The
+    path is resolved, so the compare in :func:`first_party_source` reads two
+    resolved paths.
+    """
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "apps" / "agents"
+        if candidate.is_dir():
+            return candidate.resolve()
+    return None
+
+
+def first_party_source(local_path: str | None) -> Path | None:
+    """The resolved first-party source dir of an agent, or None.
+
+    THE one test of a first-party source for the host install (task 3850).
+    The owner decided on 2026-11-22: "Count only the platform apps/agents
+    tree as first party. Refuse GitHub repos with deps until SBX."
+
+    * A ``local_path`` is first party only when its resolved path is a
+      directory strictly inside :func:`_platform_agents_root`, the code that
+      the deploy ships. The resolve follows each symlink and each ``..``. The
+      compare is by path parts, never by a string prefix.
+    * A GitHub repo is never first party, also when its owner is
+      ``settings.github_org``. So no GitHub clone installs its deps on the
+      host. The sandbox (SBX) will run them.
+
+    It reads the registry's ``local_path`` only, which the server holds. It
+    never reads a file of the working copy, and never the agent name.
+    """
+    if not local_path:
+        return None
+    root = _platform_agents_root()
+    if root is None:
+        return None
+    try:
+        source = Path(local_path).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if source == root or not source.is_relative_to(root) or not source.is_dir():
+        return None
+    return source
+
+
+def _dep_files_untouched(agent_dir: Path, *, source_dir: Path) -> bool:
+    """True when the dep files of the working copy are the source's own.
+
+    A run can write a file into its agent's working copy. So a first-party
+    source does not make a planted ``requirements.txt`` first party. Each dep
+    file is present in both dirs with the same bytes, or absent from both.
+    The sync leaves a file that only the copy holds, so a planted file fails
+    here. A read that fails is a change.
+    """
+    for name in _DEP_FILES:
+        ours, theirs = agent_dir / name, source_dir / name
+        if ours.is_file() != theirs.is_file():
+            return False
+        try:
+            if ours.is_file() and ours.read_bytes() != theirs.read_bytes():
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def _plain_dep_line(line: str) -> bool:
+    """True for a dep line that names a project from the index, and no file.
+
+    A ``-r`` or ``-c`` include, a ``--find-links`` dir, a path, a wheel file
+    or a ``name @ url`` reference can read a file that is not one of
+    :data:`_DEP_FILES`, and a run can write that file. Each is False.
+    """
+    text = line.strip()
+    if agent_site.requirement_name(text) is None:
+        return False
+    if any(ch in text for ch in "@/\\"):
+        return False
+    return not text.lower().endswith((".whl", ".zip", ".tar.gz", ".tgz"))
+
+
+def _dep_lines_plain(agent_dir: Path) -> bool:
+    """True when each declared dep of *agent_dir* is a :func:`_plain_dep_line`."""
+    lines = list(_pyproject_agent_deps(agent_dir / "pyproject.toml"))
+    req = agent_dir / "requirements.txt"
+    if req.is_file():
+        try:
+            text = req.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+        lines += agent_site.requirement_lines(text)
+    return all(_plain_dep_line(line) for line in lines)
+
+
+def _gated_install_agent_deps(
+    agent_dir: Path,
+    settings: Any,
+    *,
+    agent_name: str,
+    local_path: str | None,
+) -> None:
+    """THE gate of the host install. The ONLY caller of ``_install_agent_deps``.
+
+    Task 3850 (owner decision, 2026-11-22), D85 and D129:
+
+    * A repo that declares no dep loads as before. Nothing installs.
+    * A ``local_path`` inside the platform ``apps/agents`` tree
+      (:func:`first_party_source`) whose dep files are its own
+      (:func:`_dep_files_untouched`) and name only index projects
+      (:func:`_dep_lines_plain`) installs as before. The install reads the
+      dep files of the source dir, never of the copy (task 4375).
+    * Such a source whose dep files changed, or name a file, installs
+      nothing. It logs ``loader.agent_deps_skipped`` and still loads, so a
+      file that a run wrote into a shared copy cannot stop a built-in agent.
+    * Any other source that declares a dep raises :class:`AgentDepsRefused`.
+      That includes each GitHub clone, also one of ``github_org``. It
+      installs nothing, and the log line names the agent, never a package.
+
+    A clone has no ``local_path``, so the caller passes None, and the clone
+    never reaches the installer. Fence: ``tests/unit/test_agent_deps_first_party.py``.
+    """
+    agent_site.ensure_on_sys_path()
+    if not _declares_agent_deps(agent_dir):
+        return
+    source = "local" if local_path else "github"
+    source_dir = first_party_source(local_path)
+    if source_dir is not None:
+        if not _dep_files_untouched(agent_dir, source_dir=source_dir):
+            reason = "dep_files_changed"
+        elif not _dep_lines_plain(source_dir):
+            reason = "dep_line_names_a_file"
+        else:
+            # Task 4375: the install reads the dep files of the source, not
+            # of the copy. The check above found the same bytes in both. A
+            # run can write the copy after that check, and no lock stops it.
+            # The deploy owns the source. On the production unit only (BH-2),
+            # ProtectSystem=strict makes it read-only to the gateway. The
+            # rollback drop-in of BH-2 (acb-gateway-90-bh2-off.conf) sets
+            # ProtectSystem=no, and a dev box has no unit. There, the gateway
+            # can write the source too (task 4619).
+            _install_agent_deps(agent_dir, settings, dep_dir=source_dir)
+            return
+        _log.warning(
+            "loader.agent_deps_skipped", agent=agent_name, source=source, reason=reason,
+        )
+        return
+    _log.warning(
+        "loader.agent_deps_refused", agent=agent_name, source=source,
+        reason="not_first_party",
+    )
+    raise AgentDepsRefused(AGENT_DEPS_REFUSED_TEXT.format(agent=agent_name))
+
+
+def warm_install_agent_deps(
+    agent_name: str,
+    agent_dir: Path,
+    settings: Any,
+    *,
+    local_path: str | None,
+) -> bool:
+    """Gateway startup: install the deps of a working copy that is already on disk.
+
+    It goes through :func:`_gated_install_agent_deps`, with the registry's
+    ``local_path``. A refusal never stops the gateway. It logs one line that
+    names the agent, and it skips that agent. True when the gate passed,
+    False when it refused.
+    """
+    try:
+        _gated_install_agent_deps(
+            agent_dir, settings, agent_name=agent_name, local_path=local_path,
+        )
+    except AgentDepsRefused:
+        _log.warning("loader.agent_deps_skipped_at_startup", agent=agent_name)
+        return False
+    return True
+
+
+def _install_agent_deps(
+    agent_dir: Path, settings: Any, *, dep_dir: Path | None = None,
+) -> None:
     """Install an agent's (or skill's) declared dependencies into agent-site.
+
+    It reads ``requirements.txt`` and ``pyproject.toml`` from *dep_dir*, and
+    with no *dep_dir* from *agent_dir*. The marker and the dep status go to
+    *agent_dir*.
+
+    ⚠️ Call :func:`_gated_install_agent_deps`, never this. Only the gate may
+    call it, so only a first-party repo installs on the host (task 3850).
+    Fence: ``tests/unit/test_agent_deps_first_party.py``.
 
     Agents are imported into the gateway interpreter and run in-process, so a
     third-party package that an agent or its skills import must be importable
@@ -1455,33 +1849,28 @@ def _install_agent_deps(agent_dir: Path, settings: Any) -> None:
     next load. A failed install logs a warning and never blocks the agent run.
     When the unit's dirs are absent (``agent_site.not_ready``), the loader
     logs that it skipped the install, and it never falls back to the venv.
-    Runs under the caller's per-repo lock, so concurrent loads can't race the
-    installer.
+    On the ``local_path`` path no lock holds the working copy while this
+    runs, so a run can write the copy after the gate read it. So the gate
+    passes the first-party source as *dep_dir*, and this reads no dep file
+    of the copy (task 4375). The source is read-only to the gateway only on
+    the production unit, where BH-2 sets ``ProtectSystem=strict``. The BH-2
+    rollback drop-in (``acb-gateway-90-bh2-off.conf``) sets
+    ``ProtectSystem=no``, and a dev box has no unit (task 4619).
     """
     import hashlib  # noqa: PLC0415
 
     agent_site.ensure_on_sys_path()
+    src = agent_dir if dep_dir is None else dep_dir
     try:
-        req = agent_dir / "requirements.txt"
-        pyproject = agent_dir / "pyproject.toml"
+        req = src / "requirements.txt"
+        pyproject = src / "pyproject.toml"
         sources: list[str] = []
         pyproject_deps: list[str] = []
 
         if req.is_file():
             sources.append(req.read_text(encoding="utf-8", errors="replace"))
         if pyproject.is_file():
-            try:
-                import tomllib  # noqa: PLC0415
-                data = tomllib.loads(
-                    pyproject.read_text(encoding="utf-8", errors="replace")
-                )
-                raw = (data.get("project") or {}).get("dependencies") or []
-                pyproject_deps = [
-                    d for d in raw
-                    if isinstance(d, str) and not _is_platform_dep(d)
-                ]
-            except Exception:  # noqa: BLE001
-                pyproject_deps = []
+            pyproject_deps = _pyproject_agent_deps(pyproject)
             sources.append("\n".join(pyproject_deps))
 
         if not req.is_file() and not pyproject_deps:
@@ -1609,7 +1998,7 @@ def _install_agent_deps(agent_dir: Path, settings: Any) -> None:
             req_dir = agent_site.CACHE_ROOT / "requirements"
             req_dir.mkdir(exist_ok=True)
             to_file = req_dir / f"{agent_dir.name}.txt"
-            lines = agent_site.absolute_includes(req_v.to_install, agent_dir)
+            lines = agent_site.absolute_includes(req_v.to_install, src)
             to_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
             args += ["-r", str(to_file)]
         args += py_v.to_install
@@ -1688,8 +2077,16 @@ def _install_agent_deps(agent_dir: Path, settings: Any) -> None:
 # Module import helpers
 # ---------------------------------------------------------------------------
 
-def _import_module_file(agent_dir: Path, filename: str, *, module_name: str) -> Any:
-    """Load *filename* from *agent_dir* as an isolated Python module named *module_name*."""
+def _import_module_file(
+    agent_dir: Path, filename: str, *, module_name: str, source: str | None = None
+) -> Any:
+    """Load *filename* from *agent_dir* as an isolated Python module named *module_name*.
+
+    With *source*, run that text in place of the file's bytes. ``__file__``
+    still names the file, so a wrapper finds its scripts beside it. The
+    compile takes no future flag from this module (``dont_inherit``), as the
+    importer does.
+    """
     module_file = agent_dir / filename
     if not module_file.exists():
         raise AgentLoadError(f"No {filename} found in {agent_dir}")
@@ -1701,7 +2098,10 @@ def _import_module_file(agent_dir: Path, filename: str, *, module_name: str) -> 
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module  # register so relative imports inside the file work
     try:
-        spec.loader.exec_module(module)  # type: ignore[union-attr]
+        if source is None:
+            spec.loader.exec_module(module)  # type: ignore[union-attr]
+        else:
+            exec(_compiled(source, str(module_file)), module.__dict__)
     except Exception as exc:
         del sys.modules[module_name]
         raise AgentLoadError(
@@ -1785,7 +2185,8 @@ class LoadedAgent:
 
         module_name = f"_agent_{self.run_id.replace('-', '_')}_agents"
         agents_module = _import_module_file(
-            self.agent_dir, "agents.py", module_name=module_name
+            self.agent_dir, "agents.py", module_name=module_name,
+            source=_safe_agents_source(self.agent_name, agents_file),
         )
         if not hasattr(agents_module, "build_agents"):
             raise AgentLoadError(
@@ -1954,7 +2355,10 @@ def load_agent(
         # clean, git-tracked directory to mount.
         agent_dir = cache_root / agent_name
         _ensure_local_git_repo(source_dir, agent_dir, settings)
-        _install_agent_deps(agent_dir, settings)
+        # Task 3850: only a source inside the platform's apps/agents installs.
+        _gated_install_agent_deps(
+            agent_dir, settings, agent_name=agent_name, local_path=local_path,
+        )
 
         config_path = agent_dir / "config.json"
         config: dict[str, Any] = {}

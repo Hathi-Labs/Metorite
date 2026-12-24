@@ -401,9 +401,10 @@ def test_ad9_a_schema_over_16_kib_keeps_its_names_only():
 
 def test_the_app_scopes_come_from_the_manifests_after_the_fixed_three():
     assert agent_oauth.APP_SCOPES == ("knowledge:read", "knowledge:write")
+    # STU-ONE-5 puts studio:write beside projects:write (ai_studio.md §6.5 rule 11).
     assert agent_oauth.SUPPORTED_SCOPES == (
-        "projects:read", "projects:write", "context:read", "knowledge:read",
-        "knowledge:write", "offline_access")
+        "projects:read", "projects:write", "studio:write", "studio:release", "context:read",
+        "knowledge:read", "knowledge:write", "offline_access")
     assert agent_oauth.SUPPORTED_SCOPES[:-1] == agent_oauth.RESOURCE_SCOPES
     assert agent_oauth.parse_scope("knowledge:write knowledge:read") == (
         "knowledge:read", "knowledge:write")
@@ -426,11 +427,20 @@ def test_the_scope_of_a_dark_app_is_not_advertised(monkeypatch):
 
     settings = get_settings()
     monkeypatch.setattr(settings, "agent_door_apps", "")
+    monkeypatch.setattr(settings, "studio_folder_orgs", "")
+    lit = tuple(s for s in agent_oauth.FIXED_RESOURCE_SCOPES 
+                if s not in agent_oauth.OPT_IN_SCOPES)
     assert agent_oauth.door_apps() == frozenset()
-    assert agent_oauth.advertised_resource_scopes() == agent_oauth.FIXED_RESOURCE_SCOPES
+    assert agent_oauth.advertised_resource_scopes() == lit
     assert agent_oauth.advertised_scopes()[-1] == "offline_access"
     monkeypatch.setattr(settings, "agent_door_apps", " Knowledge , crm,nothing ")
     assert agent_oauth.door_apps() == frozenset({"knowledge"})
+    assert agent_oauth.advertised_resource_scopes() == (
+        *lit, "knowledge:read", "knowledge:write")
+    # STU-ONE-5: studio:write ships dark behind STUDIO_FOLDER_ORGS.
+    monkeypatch.setattr(settings, "studio_folder_orgs", "*")
+    # STU-MCP S1: studio:release needs STUDIO_MCP_PUBLISH_ORGS too.
+    monkeypatch.setattr(settings, "studio_mcp_publish_orgs", "*")
     assert agent_oauth.advertised_resource_scopes() == (
         *agent_oauth.FIXED_RESOURCE_SCOPES, "knowledge:read", "knowledge:write")
 
@@ -442,13 +452,44 @@ def test_the_door_flag_defaults_off():
 
 
 def test_the_shared_rule_of_availability(monkeypatch):
+    """MCP-P1b-2 (§19.4). A write that waits for the member needs the writes
+    flag and the runs flag of §12.1, and an op that can send mail stays off
+    until MCP-P2b (AD-19). A proposal needs the writes flag. A read is
+    available. Mutation: drop the runs check of ``door_available``, and the
+    write reads available with the runs flag off."""
     from acb_common import get_settings
 
+    settings = get_settings()
     write = base.DoorOp(am.KNOWLEDGE, base.Route("POST", "/x", "t", "B", op="w", title="t"))
-    assert agent_oauth.door_available(write) == (False, agent_oauth.APPROVAL_REQUIRED_CODE)
+    sends = base.DoorOp(am.KNOWLEDGE, base.Route("POST", "/y", "t", "C", op="s", title="t",
+                                                 sends=True))
+    monkeypatch.setattr(settings, "agent_access_writes_enabled", True)
+    monkeypatch.setattr(settings, "agent_runs_enabled", False)
+    assert agent_oauth.door_available(write) == (False, agent_oauth.REQUESTS_OFF_CODE)
+    monkeypatch.setattr(settings, "agent_runs_enabled", True)
+    assert agent_oauth.door_available(write) == (True, None)
+    assert agent_oauth.door_available(sends) == (False, agent_oauth.SENDS_OFF_CODE)
     propose = am.door_ops(am.KNOWLEDGE)["propose"]
-    monkeypatch.setattr(get_settings(), "agent_access_writes_enabled", False)
+    monkeypatch.setattr(settings, "agent_access_writes_enabled", False)
     assert agent_oauth.door_available(propose) == (False, agent_oauth.DOOR_WRITES_OFF_CODE)
-    monkeypatch.setattr(get_settings(), "agent_access_writes_enabled", True)
+    assert agent_oauth.door_available(write) == (False, agent_oauth.DOOR_WRITES_OFF_CODE)
+    monkeypatch.setattr(settings, "agent_access_writes_enabled", True)
     assert agent_oauth.door_available(propose) == (True, None)
     assert agent_oauth.door_available(am.door_ops(am.KNOWLEDGE)["get_page"]) == (True, None)
+
+
+def test_the_ask_takes_the_write_scope_of_a_served_door_app(monkeypatch):
+    """MCP-P1b-2 (AD-4). Branch 0 checks the ask of ``app_write`` against any
+    ``<app>:write`` of an app that the door serves, and the route checks the
+    app of its path. A read scope, ``projects:write`` alone, or the write
+    scope of an app that the door does not serve gives no scope."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "agent_door_apps", "knowledge")
+    assert agent_oauth.request_write_scope(("knowledge:write",)) == "knowledge:write"
+    assert agent_oauth.request_write_scope(("projects:read", "knowledge:write")) == (
+        "knowledge:write")
+    for scopes in ((), ("knowledge:read",), ("projects:write",), ("crm:write",)):
+        assert agent_oauth.request_write_scope(scopes) is None, scopes
+    monkeypatch.setattr(get_settings(), "agent_door_apps", "")
+    assert agent_oauth.request_write_scope(("knowledge:write",)) is None

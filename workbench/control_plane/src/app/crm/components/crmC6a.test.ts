@@ -116,9 +116,9 @@ describe("the whole map for a PUT", () => {
 });
 
 describe("the tables", () => {
-  const html = (mapping: ConversionMapping, error: string | null = null) =>
+  const html = (mapping: ConversionMapping) =>
     renderToStaticMarkup(
-      createElement(ConvertMappingView, { mapping, saving: false, error, onChange: () => undefined }),
+      createElement(ConvertMappingView, { mapping, saving: false, save: () => ({ write: async () => {} }) }),
     );
 
   it("draws one table for each target entity, with one row for each lead field", () => {
@@ -137,7 +137,7 @@ describe("the tables", () => {
     expect(html({ fields: [], targets: SERVED.targets })).toContain(NO_LEAD_FIELDS);
   });
 
-  it("shows a refused write and the problem of a target", () => {
+  it("shows the problem of a target", () => {
     const broken: ConversionMapping = {
       ...SERVED,
       fields: [
@@ -150,8 +150,7 @@ describe("the tables", () => {
         },
       ],
     };
-    const out = html(broken, "A refusal of the gateway.");
-    expect(out).toContain('role="alert"');
+    const out = html(broken);
     expect(out).toContain("Old is retired. Set this cell to Auto or Skip, or restore the field.");
     // Review P1: one click puts the broken cell back to Auto.
     expect(out).toContain(">Set to Auto<");

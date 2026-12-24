@@ -444,12 +444,14 @@ describe("every react-markdown renderer uses the gate", () => {
     /^import\s+[A-Za-z_$][\w$]*\b[^;\n]*from\s+["']react-markdown["']/m.test(f.src),
   );
 
-  it("finds the four renderers it guards", () => {
+  it("finds the five renderers it guards", () => {
     expect(renderers.map((f) => f.path).sort()).toEqual([
       "components/ArtifactViewerModal.tsx",
       "components/DocumentPane.tsx",
       "components/MarkdownMessage.tsx",
       "components/ThinkingContainer.tsx",
+      // The Detail block in the frame of a custom screen (task 4884).
+      "lib/studio/kitMarkdown.tsx",
     ]);
   });
 

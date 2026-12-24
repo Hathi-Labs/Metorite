@@ -6,7 +6,7 @@
 --
 -- SET NOT NULL + FK + index. ⚠️ THIS IS THE ACCESS EXCLUSIVE PHASE — it scans each table. Apply in a window, table by table if necessary, and never behind a long-running transaction (see the generator docstring: that is the exact shape of the 14h44m outage).
 --
--- Tables in this phase: 191
+-- Tables in this phase: 209
 --
 -- ⚠️ NOT a numbered migration. `apply_migrations.sh` does not replay this
 -- directory. Promoting it is a deliberate act taken against a database in a
@@ -110,6 +110,18 @@ ALTER TABLE agent_skill_setting ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE agent_skill_setting ADD CONSTRAINT agent_skill_setting_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS agent_skill_setting_org_idx ON agent_skill_setting (organization_id);
+
+-- api_org_templates
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM api_org_templates WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: api_org_templates still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE api_org_templates ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE api_org_templates ADD CONSTRAINT api_org_templates_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS api_org_templates_org_idx ON api_org_templates (organization_id);
 
 -- app_audit
 DO $$
@@ -255,6 +267,42 @@ ALTER TABLE calendar_entry_attendees ADD CONSTRAINT calendar_entry_attendees_org
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS calendar_entry_attendees_org_idx ON calendar_entry_attendees (organization_id);
 
+-- calendar_task_links
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM calendar_task_links WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: calendar_task_links still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE calendar_task_links ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE calendar_task_links ADD CONSTRAINT calendar_task_links_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS calendar_task_links_org_idx ON calendar_task_links (organization_id);
+
+-- chat_card_record
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM chat_card_record WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: chat_card_record still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE chat_card_record ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE chat_card_record ADD CONSTRAINT chat_card_record_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS chat_card_record_org_idx ON chat_card_record (organization_id);
+
+-- chat_join_log
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM chat_join_log WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: chat_join_log still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE chat_join_log ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE chat_join_log ADD CONSTRAINT chat_join_log_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS chat_join_log_org_idx ON chat_join_log (organization_id);
+
 -- chat_message
 DO $$
 BEGIN
@@ -303,6 +351,18 @@ ALTER TABLE chat_session_agent ADD CONSTRAINT chat_session_agent_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS chat_session_agent_org_idx ON chat_session_agent (organization_id);
 
+-- chat_session_member
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM chat_session_member WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: chat_session_member still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE chat_session_member ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE chat_session_member ADD CONSTRAINT chat_session_member_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS chat_session_member_org_idx ON chat_session_member (organization_id);
+
 -- chat_session_participant
 DO $$
 BEGIN
@@ -314,6 +374,30 @@ ALTER TABLE chat_session_participant ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE chat_session_participant ADD CONSTRAINT chat_session_participant_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS chat_session_participant_org_idx ON chat_session_participant (organization_id);
+
+-- chat_topic
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM chat_topic WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: chat_topic still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE chat_topic ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE chat_topic ADD CONSTRAINT chat_topic_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS chat_topic_org_idx ON chat_topic (organization_id);
+
+-- connection_semantic_models
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM connection_semantic_models WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: connection_semantic_models still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE connection_semantic_models ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE connection_semantic_models ADD CONSTRAINT connection_semantic_models_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS connection_semantic_models_org_idx ON connection_semantic_models (organization_id);
 
 -- copilot_config
 DO $$
@@ -723,6 +807,18 @@ ALTER TABLE email_assistant_settings ADD CONSTRAINT email_assistant_settings_org
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS email_assistant_settings_org_idx ON email_assistant_settings (organization_id);
 
+-- email_attachment_texts
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM email_attachment_texts WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: email_attachment_texts still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE email_attachment_texts ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE email_attachment_texts ADD CONSTRAINT email_attachment_texts_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS email_attachment_texts_org_idx ON email_attachment_texts (organization_id);
+
 -- email_attachments
 DO $$
 BEGIN
@@ -927,6 +1023,18 @@ ALTER TABLE email_sync_log ADD CONSTRAINT email_sync_log_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS email_sync_log_org_idx ON email_sync_log (organization_id);
 
+-- email_thread_counterparts
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM email_thread_counterparts WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: email_thread_counterparts still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE email_thread_counterparts ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE email_thread_counterparts ADD CONSTRAINT email_thread_counterparts_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS email_thread_counterparts_org_idx ON email_thread_counterparts (organization_id);
+
 -- email_thread_status
 DO $$
 BEGIN
@@ -1071,6 +1179,30 @@ ALTER TABLE calendar_rollover_log ADD CONSTRAINT gtd_rollover_log_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS gtd_rollover_log_org_idx ON calendar_rollover_log (organization_id);
 
+-- pm_github_issues
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_github_issues WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_github_issues still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_github_issues ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_github_issues ADD CONSTRAINT pm_github_issues_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_github_issues_org_idx ON pm_github_issues (organization_id);
+
+-- pm_github_repos
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_github_repos WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_github_repos still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_github_repos ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_github_repos ADD CONSTRAINT pm_github_repos_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_github_repos_org_idx ON pm_github_repos (organization_id);
+
 -- pm_import_runs
 DO $$
 BEGIN
@@ -1106,6 +1238,18 @@ ALTER TABLE user_settings ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE user_settings ADD CONSTRAINT gtd_settings_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS gtd_settings_org_idx ON user_settings (organization_id);
+
+-- integration_attention
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM integration_attention WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: integration_attention still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE integration_attention ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE integration_attention ADD CONSTRAINT integration_attention_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS integration_attention_org_idx ON integration_attention (organization_id);
 
 -- integration_connections
 DO $$
@@ -1202,6 +1346,8 @@ ALTER TABLE notes_glossary ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE notes_glossary ADD CONSTRAINT notes_glossary_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS notes_glossary_org_idx ON notes_glossary (organization_id);
+
+-- org_group: none here, migration 138 holds NOT NULL, the FK and UNIQUE (organization_id, slug).
 
 -- org_group_member
 DO $$
@@ -1322,6 +1468,30 @@ ALTER TABLE pm_agent_run_strands ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE pm_agent_run_strands ADD CONSTRAINT pm_agent_run_strands_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS pm_agent_run_strands_org_idx ON pm_agent_run_strands (organization_id);
+
+-- pm_project_sequences
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_project_sequences WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_project_sequences still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_project_sequences ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_project_sequences ADD CONSTRAINT pm_project_sequences_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_project_sequences_org_idx ON pm_project_sequences (organization_id);
+
+-- pm_sequence_reservations
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_sequence_reservations WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_sequence_reservations still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_sequence_reservations ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_sequence_reservations ADD CONSTRAINT pm_sequence_reservations_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_sequence_reservations_org_idx ON pm_sequence_reservations (organization_id);
 
 -- pm_agent_runs
 DO $$
@@ -1514,6 +1684,30 @@ ALTER TABLE pm_task_refs ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE pm_task_refs ADD CONSTRAINT pm_task_refs_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS pm_task_refs_org_idx ON pm_task_refs (organization_id);
+
+-- pm_release_events
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_release_events WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_release_events still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_release_events ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_release_events ADD CONSTRAINT pm_release_events_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_release_events_org_idx ON pm_release_events (organization_id);
+
+-- pm_github_writeback
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_github_writeback WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_github_writeback still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_github_writeback ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_github_writeback ADD CONSTRAINT pm_github_writeback_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_github_writeback_org_idx ON pm_github_writeback (organization_id);
 
 -- pm_task_personal
 DO $$
@@ -1814,6 +2008,18 @@ ALTER TABLE wa_contacts ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE wa_contacts ADD CONSTRAINT wa_contacts_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS wa_contacts_org_idx ON wa_contacts (organization_id);
+
+-- wa_event
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM wa_event WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: wa_event still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE wa_event ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE wa_event ADD CONSTRAINT wa_event_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS wa_event_org_idx ON wa_event (organization_id);
 
 -- wa_group_summaries
 DO $$
@@ -2546,6 +2752,18 @@ ALTER TABLE studio_skill_versions ADD CONSTRAINT studio_skill_versions_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS studio_skill_versions_org_idx ON studio_skill_versions (organization_id);
 
+-- studio_skill_runs
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM studio_skill_runs WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: studio_skill_runs still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE studio_skill_runs ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE studio_skill_runs ADD CONSTRAINT studio_skill_runs_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS studio_skill_runs_org_idx ON studio_skill_runs (organization_id);
+
 -- package_install
 DO $$
 BEGIN
@@ -2582,6 +2800,78 @@ ALTER TABLE studio_objects ADD CONSTRAINT studio_objects_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS studio_objects_org_idx ON studio_objects (organization_id);
 
+-- studio_batch_items
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM studio_batch_items WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: studio_batch_items still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE studio_batch_items ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE studio_batch_items ADD CONSTRAINT studio_batch_items_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS studio_batch_items_org_idx ON studio_batch_items (organization_id);
+
+-- studio_batches
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM studio_batches WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: studio_batches still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE studio_batches ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE studio_batches ADD CONSTRAINT studio_batches_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS studio_batches_org_idx ON studio_batches (organization_id);
+
+-- studio_saved_views
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM studio_saved_views WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: studio_saved_views still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE studio_saved_views ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE studio_saved_views ADD CONSTRAINT studio_saved_views_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS studio_saved_views_org_idx ON studio_saved_views (organization_id);
+
+-- studio_object_counters
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM studio_object_counters WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: studio_object_counters still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE studio_object_counters ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE studio_object_counters ADD CONSTRAINT studio_object_counters_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS studio_object_counters_org_idx ON studio_object_counters (organization_id);
+
+-- studio_mcp_tool_approvals
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM studio_mcp_tool_approvals WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: studio_mcp_tool_approvals still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE studio_mcp_tool_approvals ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE studio_mcp_tool_approvals ADD CONSTRAINT studio_mcp_tool_approvals_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS studio_mcp_tool_approvals_org_idx ON studio_mcp_tool_approvals (organization_id);
+
+-- studio_record_files
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM studio_record_files WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: studio_record_files still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE studio_record_files ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE studio_record_files ADD CONSTRAINT studio_record_files_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS studio_record_files_org_idx ON studio_record_files (organization_id);
+
 -- studio_object_fields
 DO $$
 BEGIN
@@ -2606,6 +2896,18 @@ ALTER TABLE studio_records ADD CONSTRAINT studio_records_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS studio_records_org_idx ON studio_records (organization_id);
 
+-- studio_record_changes
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM studio_record_changes WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: studio_record_changes still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE studio_record_changes ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE studio_record_changes ADD CONSTRAINT studio_record_changes_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS studio_record_changes_org_idx ON studio_record_changes (organization_id);
+
 -- studio_record_hot
 DO $$
 BEGIN
@@ -2617,6 +2919,18 @@ ALTER TABLE studio_record_hot ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE studio_record_hot ADD CONSTRAINT studio_record_hot_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS studio_record_hot_org_idx ON studio_record_hot (organization_id);
+
+-- studio_org_usage
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM studio_org_usage WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: studio_org_usage still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE studio_org_usage ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE studio_org_usage ADD CONSTRAINT studio_org_usage_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS studio_org_usage_org_idx ON studio_org_usage (organization_id);
 
 -- goal_records
 DO $$
@@ -2677,3 +2991,423 @@ ALTER TABLE crm_change_log ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE crm_change_log ADD CONSTRAINT crm_change_log_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS crm_change_log_org_idx ON crm_change_log (organization_id);
+
+-- package_field_value
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM package_field_value WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: package_field_value still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE package_field_value ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE package_field_value ADD CONSTRAINT package_field_value_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS package_field_value_org_idx ON package_field_value (organization_id);
+
+-- pm_agent_policies
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_agent_policies WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_agent_policies still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_agent_policies ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_agent_policies ADD CONSTRAINT pm_agent_policies_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_agent_policies_org_idx ON pm_agent_policies (organization_id);
+
+-- pm_cycles
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_cycles WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_cycles still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_cycles ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_cycles ADD CONSTRAINT pm_cycles_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_cycles_org_idx ON pm_cycles (organization_id);
+
+-- pm_cycle_tasks
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_cycle_tasks WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_cycle_tasks still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_cycle_tasks ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_cycle_tasks ADD CONSTRAINT pm_cycle_tasks_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_cycle_tasks_org_idx ON pm_cycle_tasks (organization_id);
+
+-- pm_cycle_committed
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_cycle_committed WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_cycle_committed still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_cycle_committed ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_cycle_committed ADD CONSTRAINT pm_cycle_committed_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_cycle_committed_org_idx ON pm_cycle_committed (organization_id);
+
+-- pm_cycle_capacity
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_cycle_capacity WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_cycle_capacity still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_cycle_capacity ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_cycle_capacity ADD CONSTRAINT pm_cycle_capacity_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_cycle_capacity_org_idx ON pm_cycle_capacity (organization_id);
+
+-- email_signature_images
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM email_signature_images WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: email_signature_images still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE email_signature_images ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE email_signature_images ADD CONSTRAINT email_signature_images_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS email_signature_images_org_idx ON email_signature_images (organization_id);
+
+-- pm_project_updates
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_project_updates WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_project_updates still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_project_updates ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_project_updates ADD CONSTRAINT pm_project_updates_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_project_updates_org_idx ON pm_project_updates (organization_id);
+
+-- pm_templates
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_templates WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_templates still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_templates ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_templates ADD CONSTRAINT pm_templates_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_templates_org_idx ON pm_templates (organization_id);
+
+-- pm_template_applies
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_template_applies WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_template_applies still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_template_applies ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_template_applies ADD CONSTRAINT pm_template_applies_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_template_applies_org_idx ON pm_template_applies (organization_id);
+
+-- crm_lead_pipeline_stages
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM crm_lead_pipeline_stages WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: crm_lead_pipeline_stages still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE crm_lead_pipeline_stages ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE crm_lead_pipeline_stages ADD CONSTRAINT crm_lead_pipeline_stages_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS crm_lead_pipeline_stages_org_idx ON crm_lead_pipeline_stages (organization_id);
+
+-- email_signature_settings
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM email_signature_settings WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: email_signature_settings still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE email_signature_settings ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE email_signature_settings ADD CONSTRAINT email_signature_settings_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS email_signature_settings_org_idx ON email_signature_settings (organization_id);
+
+-- pm_epic_contracts
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_epic_contracts WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_epic_contracts still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_epic_contracts ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_epic_contracts ADD CONSTRAINT pm_epic_contracts_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_epic_contracts_org_idx ON pm_epic_contracts (organization_id);
+
+-- failure_events
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM failure_events WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: failure_events still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE failure_events ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE failure_events ADD CONSTRAINT failure_events_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS failure_events_org_idx ON failure_events (organization_id);
+
+-- failure_org_days
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM failure_org_days WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: failure_org_days still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE failure_org_days ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE failure_org_days ADD CONSTRAINT failure_org_days_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS failure_org_days_org_idx ON failure_org_days (organization_id);
+
+-- focus_sessions
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM focus_sessions WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: focus_sessions still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE focus_sessions ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE focus_sessions ADD CONSTRAINT focus_sessions_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS focus_sessions_org_idx ON focus_sessions (organization_id);
+
+-- tool_gaps
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM tool_gaps WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: tool_gaps still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE tool_gaps ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE tool_gaps ADD CONSTRAINT tool_gaps_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS tool_gaps_org_idx ON tool_gaps (organization_id);
+
+-- user_tool_runs
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM user_tool_runs WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: user_tool_runs still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE user_tool_runs ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE user_tool_runs ADD CONSTRAINT user_tool_runs_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS user_tool_runs_org_idx ON user_tool_runs (organization_id);
+
+-- member_action
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM member_action WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: member_action still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE member_action ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE member_action ADD CONSTRAINT member_action_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS member_action_org_idx ON member_action (organization_id);
+
+-- kb_documents
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM kb_documents WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: kb_documents still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE kb_documents ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE kb_documents ADD CONSTRAINT kb_documents_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS kb_documents_org_idx ON kb_documents (organization_id);
+
+-- kb_source_includes
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM kb_source_includes WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: kb_source_includes still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE kb_source_includes ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE kb_source_includes ADD CONSTRAINT kb_source_includes_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS kb_source_includes_org_idx ON kb_source_includes (organization_id);
+
+-- agent_box_health
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM agent_box_health WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: agent_box_health still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE agent_box_health ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE agent_box_health ADD CONSTRAINT agent_box_health_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS agent_box_health_org_idx ON agent_box_health (organization_id);
+
+-- pm_task_vectors
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_task_vectors WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_task_vectors still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_task_vectors ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_task_vectors ADD CONSTRAINT pm_task_vectors_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_task_vectors_org_idx ON pm_task_vectors (organization_id);
+
+-- pm_alignment_findings
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_alignment_findings WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_alignment_findings still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_alignment_findings ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_alignment_findings ADD CONSTRAINT pm_alignment_findings_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_alignment_findings_org_idx ON pm_alignment_findings (organization_id);
+
+-- pm_agent_dispatches
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_agent_dispatches WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_agent_dispatches still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_agent_dispatches ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_agent_dispatches ADD CONSTRAINT pm_agent_dispatches_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_agent_dispatches_org_idx ON pm_agent_dispatches (organization_id);
+
+-- pm_agent_dispatch_runs
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_agent_dispatch_runs WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_agent_dispatch_runs still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_agent_dispatch_runs ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_agent_dispatch_runs ADD CONSTRAINT pm_agent_dispatch_runs_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_agent_dispatch_runs_org_idx ON pm_agent_dispatch_runs (organization_id);
+
+-- pm_answer_stand_ins
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_answer_stand_ins WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_answer_stand_ins still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_answer_stand_ins ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_answer_stand_ins ADD CONSTRAINT pm_answer_stand_ins_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_answer_stand_ins_org_idx ON pm_answer_stand_ins (organization_id);
+
+-- pm_agent_run_notices
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_agent_run_notices WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_agent_run_notices still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_agent_run_notices ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_agent_run_notices ADD CONSTRAINT pm_agent_run_notices_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_agent_run_notices_org_idx ON pm_agent_run_notices (organization_id);
+
+-- pm_agent_run_starts
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_agent_run_starts WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_agent_run_starts still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_agent_run_starts ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_agent_run_starts ADD CONSTRAINT pm_agent_run_starts_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_agent_run_starts_org_idx ON pm_agent_run_starts (organization_id);
+
+-- pm_agent_run_seen
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_agent_run_seen WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_agent_run_seen still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_agent_run_seen ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_agent_run_seen ADD CONSTRAINT pm_agent_run_seen_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_agent_run_seen_org_idx ON pm_agent_run_seen (organization_id);
+
+-- studio_draft_revisions
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM studio_draft_revisions WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: studio_draft_revisions still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE studio_draft_revisions ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE studio_draft_revisions ADD CONSTRAINT studio_draft_revisions_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS studio_draft_revisions_org_idx ON studio_draft_revisions (organization_id);
+
+-- studio_org_account_approvals
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM studio_org_account_approvals WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: studio_org_account_approvals still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE studio_org_account_approvals ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE studio_org_account_approvals ADD CONSTRAINT studio_org_account_approvals_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS studio_org_account_approvals_org_idx ON studio_org_account_approvals (organization_id);
+
+-- studio_package_logos
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM studio_package_logos WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: studio_package_logos still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE studio_package_logos ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE studio_package_logos ADD CONSTRAINT studio_package_logos_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS studio_package_logos_org_idx ON studio_package_logos (organization_id);
+
+-- crm_form_pictures
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM crm_form_pictures WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: crm_form_pictures still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE crm_form_pictures ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE crm_form_pictures ADD CONSTRAINT crm_form_pictures_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS crm_form_pictures_org_idx ON crm_form_pictures (organization_id);
+
+-- crm_form_versions
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM crm_form_versions WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: crm_form_versions still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE crm_form_versions ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE crm_form_versions ADD CONSTRAINT crm_form_versions_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS crm_form_versions_org_idx ON crm_form_versions (organization_id);

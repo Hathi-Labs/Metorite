@@ -16,7 +16,7 @@
  *
  * ## What the flag does and does not gate
  *
- * `MEMBER_INVITE_EMAIL_ENABLED` (+ a present `RESEND_API_KEY`) gates **the
+ * `MEMBER_INVITE_EMAIL_ENABLED` (+ a configured mail transport) gates **the
  * email only**. The invite itself, and CP-2f's Console membership mirror one
  * tier down, are unconditional: the mirror is the structural half of D49 and
  * gating it on a mail flag would mean the fix for the `console-empty` funnel
@@ -47,7 +47,7 @@ import {
   requireIdentity,
   gatewayFetch,
 } from "@/lib/gateway";
-import { resendSender } from "@/lib/emailOtp";
+import { mailSender } from "@/lib/mailTransport";
 import {
   type InviteEmailEnv,
   isInviteEmailConfigured,
@@ -157,7 +157,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     const orgName = to ? await organizationName(me.email) : "";
     if (to && orgName) {
       try {
-        await sendInviteEmail(resendSender(String(env.RESEND_API_KEY)), {
+        await sendInviteEmail(mailSender(env), {
           to,
           orgName,
           env,

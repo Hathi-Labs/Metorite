@@ -76,7 +76,10 @@ class TestTheClassifier:
             (_status_error(400), "model_refused"),
             (_status_error(422), "model_refused"),
             (_status_error(403), "permission"),
-            (_status_error(503), "connection"),
+            # AO-3: our Router door answers 502 or 503 when the AI produced
+            # no answer. A refused connection above stays `connection`.
+            (_status_error(503), "ai_unavailable"),
+            (_wrapped(_status_error(502)), "ai_unavailable"),
             (_status_error(504), "timeout"),
             (_status_error(401), "unknown"),
             (_status_error(409), "run_in_progress"),
@@ -156,3 +159,41 @@ def test_the_browser_holds_words_for_every_code():
     block = block[: block.index("\n};")]
     ts_codes = set(re.findall(r"^\s{2}([a-z_]+):\s*\{", block, re.M))
     assert ts_codes == set(RUN_ERROR_CODES)
+
+
+# ── STU-J3b-2b: the credit cap ──────────────────────────────────────────────
+
+
+def _forbidden(body: object) -> openai.APIStatusError:
+    return openai.APIStatusError(
+        "Error code: 403", response=httpx.Response(403, request=_REQ), body=body,
+    )
+
+
+# RUN-CEIL-1 (task 4718): the cap of a Studio build and the ceiling of one
+# answer are two codes. Only a build has a draft.
+@pytest.mark.parametrize(("reason", "code"), [
+    ("build_cap_exceeded", "credit_cap"),
+    ("run_ceiling_exceeded", "answer_cap"),
+])
+def test_a_403_with_a_cap_reason_names_that_cap(reason: str, code: str) -> None:
+    # Mutation: drop the reason read, and both fall back to `permission`.
+    assert code in RUN_ERROR_CODES
+    assert classify_run_error(_forbidden({"detail": {"reason": reason}})) == code
+    assert classify_run_error(_forbidden({"reason": reason})) == code
+    assert classify_run_error(_wrapped(_forbidden({"detail": {"reason": reason}}))) == code
+
+
+def test_a_403_with_no_body_or_another_reason_is_permission() -> None:
+    assert classify_run_error(_forbidden(None)) == "permission"
+    assert classify_run_error(_forbidden("text")) == "permission"
+    assert classify_run_error(_forbidden({"detail": {"reason": "feature_off"}})) == "permission"
+    assert classify_run_error(_status_error(403)) == "permission"
+
+
+def test_a_cap_reason_on_another_status_changes_nothing() -> None:
+    err = openai.APIStatusError(
+        "x", response=httpx.Response(402, request=_REQ),
+        body={"detail": {"reason": "build_cap_exceeded"}},
+    )
+    assert classify_run_error(err) == "credits"

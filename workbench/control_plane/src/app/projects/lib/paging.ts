@@ -44,7 +44,7 @@
  * draws what these return.
  */
 
-import type { AgentFocus } from "./agentRuns";
+import type { AnyAgentFocus } from "./agentRuns";
 import { type Filters, type SubtaskMode, toQuery } from "./grouping";
 import { statusLaneOf } from "./statusOrder";
 import { subtaskReadParams } from "./subtaskView";
@@ -90,9 +90,15 @@ export function boardReadParams(input: {
   /** The "Waiting on me" toggle. It wins over `agentFocus`, as the page sets one at a time. */
   waitingOnMe: boolean;
   /** The strip's focus, or null. */
-  agentFocus: AgentFocus | null;
+  agentFocus: AnyAgentFocus | null;
   /** The "Agent work" toggle. */
   agentWork: boolean;
+  /**
+   * SF-7a (task 4380): the Issues filter of a linked project. Page state, and
+   * the page sets it for the list and the board only. The export takes no
+   * such value, so it is not in `agentReadParams`.
+   */
+  fromIssues?: boolean;
 }): Record<string, string | number | boolean> {
   return {
     project_id: input.projectId,
@@ -108,6 +114,8 @@ export function boardReadParams(input: {
     ...subtaskReadParams(input.subtasks),
     // Task #986. Omitted when off, so a board without them keeps its read key.
     ...agentReadParams(input.waitingOnMe, input.agentFocus, input.agentWork),
+    // SF-7a. Omitted when off, so a board without it keeps its read key.
+    ...(input.fromIssues ? { from_issues: true } : {}),
     // #918. The true size of each status lane, so a column counts the whole
     // filtered set and not only the rows of one page.
     with_status_counts: true,
@@ -119,7 +127,7 @@ export function boardReadParams(input: {
  * is on, else the strip's focus, else none. The server takes ONE focus, so the
  * page clears the other when it sets one (`onWaitingOnMe`, `onAgentFocus`).
  */
-export function agentFocusParam(waitingOnMe: boolean, agentFocus: AgentFocus | null): AgentFocus | null {
+export function agentFocusParam(waitingOnMe: boolean, agentFocus: AnyAgentFocus | null): AnyAgentFocus | null {
   return waitingOnMe ? "waiting" : agentFocus;
 }
 
@@ -130,7 +138,7 @@ export function agentFocusParam(waitingOnMe: boolean, agentFocus: AgentFocus | n
  */
 export function agentReadParams(
   waitingOnMe: boolean,
-  agentFocus: AgentFocus | null,
+  agentFocus: AnyAgentFocus | null,
   agentWork: boolean,
 ): Record<string, string | boolean> {
   const focus = agentFocusParam(waitingOnMe, agentFocus);

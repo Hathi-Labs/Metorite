@@ -12,27 +12,27 @@
 
 import { useMemo, useState } from "react";
 
-import { dirtyState, viewById, type DirtyState } from "@/lib/savedViews";
+import { viewById, type DirtyState } from "@/lib/savedViews";
 
 import * as api from "./api";
 import { CrmError } from "./api";
 import {
   applyView,
+  cannotSave,
   captureView,
   clearFilters,
   deleteCopy,
-  isBlankState,
-  stateOf,
+  screenDirtyState,
   type SavedView,
   type ViewEntity,
 } from "./savedViews";
-import type { CrmView } from "./urlState";
+import { listOnly, type CrmView } from "./urlState";
 import { invalidateViews, useCrmViews } from "./useSavedViews";
 
 export type ViewActionsInput = {
   scope: ViewEntity | null;
   view: CrmView;
-  /** The deal pipeline in effect, for a deals view. */
+  /** The pipeline in effect: of the deals, or of the leads (CRM-M4b). */
   pipelineId: string | null;
   /** The columns this browser keeps for the default view, or null. */
   defaultColumns: string[] | null;
@@ -87,16 +87,10 @@ export function useViewActions({
   const draftOfView = draft?.viewId === view.viewId ? draft?.keys : undefined;
   const columns: string[] | null = active ? (draftOfView ?? active.columns ?? null) : defaultColumns;
 
-  const dirty = useMemo(() => {
-    if (active) {
-      return dirtyState(
-        { state: stateOf(active) },
-        { state: captureView(view, columns, view.pipelineId), blank: false },
-      );
-    }
-    const state = captureView(view, columns, pipelineId);
-    return dirtyState(null, { state, blank: isBlankState(state) });
-  }, [active, view, columns, pipelineId]);
+  const dirty = useMemo(
+    () => screenDirtyState(active, view, columns, pipelineId),
+    [active, view, columns, pipelineId],
+  );
 
   async function run(act: () => Promise<void>, fallback: string) {
     setBusy(true);
@@ -123,7 +117,9 @@ export function useViewActions({
       go(saved ? applyView(saved) : defaultViewOf(view));
     },
     save: async (name, shared) => {
-      if (!scope) return;
+      // A relation filter or a CRM Home filter (AH-5): a view cannot hold it. Nor the
+      // default lead list (CRM-M4b).
+      if (!scope || cannotSave(view)) return;
       await run(async () => {
         const state = captureView(view, columns, pipelineId);
         const made = await api.createView({ entity: scope, name, shared, ...state });
@@ -134,7 +130,7 @@ export function useViewActions({
       }, "The view was not saved.");
     },
     update: async () => {
-      if (!active) return;
+      if (!active || cannotSave(view)) return;
       await run(async () => {
         await api.patchView(active.id, captureView(view, columns, pipelineId));
         invalidateViews();

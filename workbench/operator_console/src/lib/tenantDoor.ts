@@ -7,7 +7,7 @@
 // source scan in `console.test.ts` fences it).
 //
 // This is the operator console's ONLY road to the tenant plane. It serves
-// three acts, and no others:
+// four acts, and no others:
 //
 //   1. `purgeTenantOrg` destroys an organization's tenant data after the
 //      Console (the lifecycle authority) already holds it at `deleted`.
@@ -18,8 +18,21 @@
 //      asked for it on 2026-10-27 (`customer_console.md` CP-8 "Rename an
 //      organization"), so one rename changes the name on both planes.
 //
+//   4. `findTenantForm` and `closeTenantForm` take ONE public form off the
+//      shared forms host (`crm_conversational.md` CRM-M10 "WF-4 build notes",
+//      "The takedown", task 5900). One bad page harms every customer.
+//
+//   5. `addTenantMember` makes one person an active member, when an operator
+//      seats them by email (task 6348, Ishaan, 2026-12-15). A seat with no
+//      membership left the person at the no-company screen of the app.
+//
+//   6. `makeTenantOwner` adds the `owner` role to one member (task 6438,
+//      AROH-OPS "Make owner"). The member keeps the roles they hold.
+//      `checkTenantOwner` asks the same door, in its no-write check mode,
+//      whether the act can run. The BFF asks it before any write.
+//
 // Everything else the console does stays Console-only (CP-8's "no
-// per-deployment round trip" rule). A fourth gateway call added here is a
+// per-deployment round trip" rule). A seventh gateway act added here is a
 // defect until a spec says otherwise.
 
 import type { ConsoleResult, FetchLike } from "./console";
@@ -129,6 +142,94 @@ export async function removeTenantMember(
   return { status: res.status, body: await res.text() };
 }
 
+// POST one member onto the tenant plane (task 6348). The same two tokens as
+// the acts above. The slug goes in the PATH, because the gateway takes the
+// tenant from the path. The body names the person and nothing else: the
+// gateway writes the `member` role and the `active` status, through the one
+// member writer of the in-app invite. A repeat answers `already_member`, so a
+// retry is safe. A removed or suspended person answers 409.
+//
+// Fails CLOSED when unconfigured, before any request.
+export async function addTenantMember(
+  slug: string,
+  email: string,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+): Promise<ConsoleResult> {
+  const env = deps.env ?? readTenantDoorEnv();
+  if (!env.url || !env.internalToken || !env.operatorToken) {
+    throw new TenantDoorUnconfigured(
+      "the gateway URL, internal token and operator-door token must all be " +
+        "set server-side before the operator console can add a member",
+    );
+  }
+  const fetchImpl = deps.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+  const res = await fetchImpl(
+    `${env.url}/internal/operator/organizations/${encodeURIComponent(slug)}/members`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.internalToken}`,
+        "X-Operator-Token": env.operatorToken,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ email }),
+    },
+  );
+  return { status: res.status, body: await res.text() };
+}
+
+// POST the owner role onto one member of the tenant plane (task 6438). The
+// same two tokens as the acts above. The slug and the address go in the
+// PATH, because the gateway takes the tenant from the path. There is no body,
+// so no role comes from this console: the gateway adds `owner` and keeps the
+// roles the member holds. A repeat answers `changed: false`, so a retry is
+// safe. An unset `GATEWAY_OPERATOR_ACTS` keeps the act off (403).
+//
+// Fails CLOSED when unconfigured, before any request.
+export const makeTenantOwner = (
+  slug: string,
+  email: string,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+): Promise<ConsoleResult> => callMakeOwner(slug, email, false, deps);
+
+// The same door in its check mode (`?check=true`, review P1). It runs the
+// same gate and the same member rules, and gives the same 403, 404 or 409.
+// It writes nothing. A 200 carries `{eligible, already_owner}`.
+export const checkTenantOwner = (
+  slug: string,
+  email: string,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+): Promise<ConsoleResult> => callMakeOwner(slug, email, true, deps);
+
+async function callMakeOwner(
+  slug: string,
+  email: string,
+  check: boolean,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike },
+): Promise<ConsoleResult> {
+  const env = deps.env ?? readTenantDoorEnv();
+  if (!env.url || !env.internalToken || !env.operatorToken) {
+    throw new TenantDoorUnconfigured(
+      "the gateway URL, internal token and operator-door token must all be " +
+        "set server-side before the operator console can make an owner",
+    );
+  }
+  const fetchImpl = deps.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+  const res = await fetchImpl(
+    `${env.url}/internal/operator/organizations/${encodeURIComponent(slug)}` +
+      `/members/${encodeURIComponent(email)}/make-owner` +
+      (check ? "?check=true" : ""),
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.internalToken}`,
+        "X-Operator-Token": env.operatorToken,
+      },
+    },
+  );
+  return { status: res.status, body: await res.text() };
+}
+
 // PATCH the organization's display name on the tenant plane (CP-8). The same
 // two tokens as the acts above. The slug goes in the PATH, because the
 // gateway takes the tenant from the path. The body carries the name and
@@ -164,3 +265,59 @@ export async function renameTenantOrg(
   );
   return { status: res.status, body: await res.text() };
 }
+
+// One call of the gateway's operator door for a form. The two tokens of the
+// acts above. Fails CLOSED when unconfigured, before any request.
+async function formDoor(
+  method: "GET" | "POST",
+  path: string,
+  body: unknown,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike },
+): Promise<ConsoleResult> {
+  const env = deps.env ?? readTenantDoorEnv();
+  if (!env.url || !env.internalToken || !env.operatorToken) {
+    throw new TenantDoorUnconfigured(
+      "the gateway URL, internal token and operator-door token must all be " +
+        "set server-side before the operator console can close a form",
+    );
+  }
+  const fetchImpl = deps.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+  const res = await fetchImpl(`${env.url}/internal/operator${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${env.internalToken}`,
+      "X-Operator-Token": env.operatorToken,
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  return { status: res.status, body: await res.text() };
+}
+
+const formPath = (slug: string, formId: string) =>
+  `/organizations/${encodeURIComponent(slug)}/forms/${encodeURIComponent(formId)}`;
+
+/** Whose form a public link opens (task 5900). It changes nothing. */
+export const findTenantForm = (
+  link: string,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+): Promise<ConsoleResult> => formDoor("POST", "/forms/find", { link }, deps);
+
+/** One form as it is now, with `up`: its link opens it (task 5900). */
+export const readTenantForm = (
+  slug: string,
+  formId: string,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+): Promise<ConsoleResult> => formDoor("GET", formPath(slug, formId), undefined, deps);
+
+/** Take one form off the public host for good (task 5900). `staff` is the
+ *  person, for our own records: the company never reads it. A repeat changes
+ *  nothing, so a retry is safe. */
+export const closeTenantForm = (
+  slug: string,
+  formId: string,
+  reason: string,
+  staff: string,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+): Promise<ConsoleResult> =>
+  formDoor("POST", `${formPath(slug, formId)}/close`, { reason, staff }, deps);

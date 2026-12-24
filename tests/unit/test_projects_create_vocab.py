@@ -33,7 +33,6 @@ without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
 from __future__ import annotations
 
 import json
-import os
 import re
 import uuid
 from types import SimpleNamespace
@@ -41,6 +40,7 @@ from typing import Any
 
 import httpx
 import pytest
+from acb_skills.ask_tools import CARD_DECLINED, card_outcome_text
 
 pytest.importorskip("skill_projects", reason="skill-projects not installed")
 
@@ -291,9 +291,9 @@ async def test_an_unticked_row_is_not_written(monkeypatch) -> None:
 async def test_zero_ticked_rows_and_a_declined_card_write_nothing(monkeypatch) -> None:
     answer_rows(monkeypatch, set())
     calls = fake_gateway(monkeypatch, _gateway())
-    assert await skill_projects.create_tags(UUID, THREE) == W.CANCELLED
+    assert await skill_projects.create_tags(UUID, THREE) == card_outcome_text(CARD_DECLINED)
     deny(monkeypatch)
-    assert await skill_projects.create_tags(UUID, THREE) == W.CANCELLED
+    assert await skill_projects.create_tags(UUID, THREE) == card_outcome_text(CARD_DECLINED)
     assert writes(calls) == []
 
 
@@ -312,7 +312,7 @@ async def test_a_door_that_answers_a_bool_writes_nothing(monkeypatch) -> None:
 
     monkeypatch.setattr(ask_tools, "request_confirmation", yes)
     calls = fake_gateway(monkeypatch, _gateway())
-    assert await skill_projects.create_tags(UUID, THREE) == W.CANCELLED
+    assert await skill_projects.create_tags(UUID, THREE) == card_outcome_text(CARD_DECLINED)
     assert writes(calls) == []
 
 
@@ -417,7 +417,10 @@ def test_the_tools_are_annotated_as_closed_world_writes() -> None:
 
 # ── R8 — the batch through the REAL tag route, on asyncpg ───────────────────
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+from tests.unit._projects_clone import clone_url, module_clone  # noqa: E402
+
+_TENANT_URL = clone_url("create_vocab")
+_projects_clone = module_clone("create_vocab")
 _r8 = pytest.mark.skipif(
     not _TENANT_URL, reason="TENANT_LADDER_DATABASE_URL unset — R8 requires a REAL Postgres."
 )
@@ -440,11 +443,8 @@ def _ladder():
     pytest.importorskip("asyncpg")
     from sqlalchemy import create_engine
 
-    from tests.unit._tenant_ladder import apply_ladder
 
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     eng.dispose()
 
 

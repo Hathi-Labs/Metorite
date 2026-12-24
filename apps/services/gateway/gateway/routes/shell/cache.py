@@ -137,7 +137,15 @@ def features_hash(user: Any) -> str:
     at the gateway restart that it needs, and no stored answer from before
     the restart is served after it. With no such permission and an empty
     list, the hash is the hash of before MD-3b. While ``crm`` is listed, the
-    CRM kill switch of the member's org joins it too (MD-3e)."""
+    CRM kill switch of the member's org joins it too (MD-3e). While
+    ``MY_DAY_LEARN_ORGS`` lists the member's org, ``learn=1`` joins it too
+    (LOOP-4a, ``state.learn_allowed``). While ``ASSISTANT_PROFILE_CONCERNS_ORGS``
+    lists it, ``concerns=1`` joins it too (PZ-57, ``state.concerns_on``).
+    While ``STUDIO_RUN_AS_CONSENT_ORGS`` lists it, ``run_as_consent=1`` joins
+    it too (STU-B6c-3b). While ``EMAIL_APPROVAL_ASK_ORGS`` lists it,
+    ``approval=1`` joins it too (APR-4, ``approval_ask.approval_ask_on``).
+    While ``org_usage`` is listed, the ``MEMBER_USAGE_ORGS`` gate of the
+    member's org joins it too (ORG-USAGE-4a)."""
     from acb_auth.permissions import FEATURES
     from gateway.routes.shell import needs
     from gateway.routes.shell.intent import ADMIN_PERMISSION
@@ -166,6 +174,43 @@ def features_hash(user: Any) -> str:
 
         allowed = knowledge_org_allowed(getattr(user, "organization_id", None))
         held.append(f"knowledge_org={int(allowed)}")
+    if "org_usage" in listed:
+        # ORG-USAGE-4a: MEMBER_USAGE_ORGS gates the `org_usage` source per org,
+        # as the CRM switch does. An org that leaves the flag drops a stored
+        # weekly card at once. Only while `org_usage` is listed.
+        from gateway.routes.admin._common import member_usage_allowed
+
+        allowed = member_usage_allowed(getattr(user, "organization_id", None))
+        held.append(f"usage_org={int(allowed)}")
+    from gateway.routes.shell.state import learn_allowed
+
+    if learn_allowed(getattr(user, "organization_id", None)):
+        # LOOP-4a: a learned answer is not the answer of before, so a flip or
+        # a rollback of MY_DAY_LEARN_ORGS misses at once. The part is there
+        # only for a listed org, so the key of every other org keeps its bytes.
+        held.append("learn=1")
+    from gateway.routes.shell.state import concerns_on
+
+    if concerns_on(user):
+        # PZ-57: a concern moves the order of the answer, so a flip of
+        # ASSISTANT_PROFILE_CONCERNS_ORGS misses at once. Only for a listed
+        # org, so the key of every other org keeps its bytes.
+        held.append("concerns=1")
+    from gateway.routes.studio.flags import run_as_consent_allowed
+
+    if run_as_consent_allowed(getattr(user, "organization_id", None)):
+        # STU-B6c-3b: the flag adds the run-as rows of the Studio source, so a
+        # flip of STUDIO_RUN_AS_CONSENT_ORGS misses at once. Only for a listed
+        # org, so the key of every other org keeps its bytes.
+        held.append("run_as_consent=1")
+    from gateway.routes.email.automation.approval_ask import approval_ask_on
+
+    if approval_ask_on(getattr(user, "organization_id", None)):
+        # APR-4 (email_app_master_plan.md §26.4 items 1 to 4): the flag moves
+        # the read order, the why line and the weight of the needs_reply
+        # cards, so a flip of EMAIL_APPROVAL_ASK_ORGS misses at once. Only for
+        # a listed org, so the key of every other org keeps its bytes.
+        held.append("approval=1")
     return hashlib.sha256(",".join(held).encode("utf-8")).hexdigest()[:16]
 
 

@@ -73,6 +73,15 @@ API_HOSTS: frozenset[str] = frozenset(dc.api_host for dc in ZOHO_DATA_CENTRES.va
 META_ACCOUNTS_SERVER = "accounts_server"
 META_API_DOMAIN = "api_domain"
 META_LOCATION = "location"
+#: FLOW-1 (``api_connections.md`` §2.2a): the mark of a credential whose
+#: token answer named no usable ``scope``. Its scopes are the ASKED list. The
+#: value is always ``"1"``. A confirmed list has no such key.
+META_SCOPES_UNCONFIRMED = "scopes_unconfirmed"
+
+#: The shape of one granted scope name, and the most names that one answer
+#: may hold (FLOW-1). A name off the shape or more names read as unconfirmed.
+SCOPE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,80}")
+MAX_GRANTED_SCOPES = 64
 
 #: A multi-DC client always starts the consent at the US accounts server.
 CONSENT_SERVER = "https://accounts.zoho.com"
@@ -224,6 +233,26 @@ def _is_token_throttle(error: str, body: Mapping[str, Any]) -> bool:
     return error.lower() == "access denied" and "too many requests" in description
 
 
+def granted_scopes(raw: object, asked: Sequence[str]) -> tuple[tuple[str, ...], bool]:
+    """The scopes of a token answer (FLOW-1), and True when they are confirmed.
+
+    *raw* is the ``scope`` value of the answer: a text split at each comma or
+    space, with the empty parts dropped. Each name must match
+    :data:`SCOPE_NAME`, and at most :data:`MAX_GRANTED_SCOPES` names may come.
+    No value, an empty one, a bad name or too many names give *asked* and
+    False. The answer text never reaches a log or an error.
+    """
+    # A text longer than the most names of the longest shape cannot pass, so
+    # it is not split at all.
+    if not isinstance(raw, str) or len(raw) > MAX_GRANTED_SCOPES * 82:
+        return tuple(asked), False
+    names = [n for n in re.split(r"[,\s]+", raw) if n]
+    if (not names or len(names) > MAX_GRANTED_SCOPES
+            or not all(SCOPE_NAME.fullmatch(n) for n in names)):
+        return tuple(asked), False
+    return tuple(dict.fromkeys(names)), True
+
+
 def _expiry(body: Mapping[str, Any], now: datetime) -> datetime:
     try:
         seconds = int(body.get("expires_in") or 3600)
@@ -241,8 +270,16 @@ async def exchange_code(
     location: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     clock: Clock = utcnow,
+    read_granted_scopes: bool = False,
 ) -> SourceCredential:
-    """Trade the consent code for tokens at the data centre that issued it."""
+    """Trade the consent code for tokens at the data centre that issued it.
+
+    FLOW-1: with *read_granted_scopes* (off by default, so the CRM row stays
+    as it was), the scopes are those of the answer (:func:`granted_scopes`).
+    An answer with no usable ``scope`` keeps *scopes* and marks the
+    credential with :data:`META_SCOPES_UNCONFIRMED`. Only the API connect
+    asks for it.
+    """
     server = check_accounts_server(accounts_server)
     location = checked_location(location, server)
     status, body = await _token_call(
@@ -267,11 +304,16 @@ async def exchange_code(
         META_API_DOMAIN: api_domain,
         META_LOCATION: location,
     }
+    kept = tuple(scopes)
+    if read_granted_scopes:
+        kept, confirmed = granted_scopes(body.get("scope"), scopes)
+        if not confirmed:
+            provider_meta[META_SCOPES_UNCONFIRMED] = "1"
     return SourceCredential(
         access_token=str(body["access_token"]),
         refresh_token=str(body["refresh_token"]),
         expires_at=_expiry(body, clock()),
-        scopes=tuple(scopes),
+        scopes=kept,
         provider_meta=provider_meta,
     )
 
@@ -366,9 +408,12 @@ __all__ = [
     "ACCOUNTS_HOSTS",
     "API_HOSTS",
     "CONSENT_SERVER",
+    "MAX_GRANTED_SCOPES",
     "META_ACCOUNTS_SERVER",
     "META_API_DOMAIN",
     "META_LOCATION",
+    "META_SCOPES_UNCONFIRMED",
+    "SCOPE_NAME",
     "ZOHO_DATA_CENTRES",
     "DataCentre",
     "check_accounts_server",
@@ -376,6 +421,7 @@ __all__ = [
     "checked_location",
     "consent_url",
     "exchange_code",
+    "granted_scopes",
     "meta",
     "needs_refresh",
     "refresh",

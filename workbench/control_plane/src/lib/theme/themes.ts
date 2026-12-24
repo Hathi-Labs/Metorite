@@ -17,6 +17,8 @@
  */
 
 import type { Theme } from "./types";
+// A relative path: a browser spec imports this file, and it has no "@/" alias.
+import { productName } from "../brand";
 
 const GEIST = "var(--font-geist-sans)";
 const GEIST_MONO = "var(--font-geist-mono)";
@@ -86,7 +88,7 @@ const MONO_FALLBACK = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
 const rapidtool: Theme = {
   id: "rapidtool",
   name: "RapidTool",
-  description: "The Metorite original — deep blue-gray surfaces, professional blue, soft glass.",
+  description: `The ${productName()} original — deep blue-gray surfaces, professional blue, soft glass.`,
   typography: {
     app: `${GEIST}, ${SYSTEM_FALLBACK}`,
     mono: `${GEIST_MONO}, ${MONO_FALLBACK}`,
@@ -130,6 +132,8 @@ const rapidtool: Theme = {
     path: "hsl(156 72% 67%)",
     keyword: "hsl(199 95% 74%)",
     output: "hsl(168 53% 55%)",
+    success: "hsl(142 69% 58%)",
+    error: "hsl(0 91% 71%)",
   },
   colors: {
     dark: {
@@ -163,6 +167,8 @@ const rapidtool: Theme = {
       infoForeground: "hsl(220 13% 8%)",
       violet: "hsl(268 80% 70%)",
       violetForeground: "hsl(220 13% 8%)",
+      hatchStripe: "hsl(215 20% 65% / 0.3)",
+      externalPending: "hsl(220 13% 11.5%)",
       // Categorical ramp — vivid, matching RapidTool's saturated register.
       "cat-1": "hsl(215 85% 61%)",
       "cat-2": "hsl(27 85% 47%)",
@@ -218,6 +224,8 @@ const rapidtool: Theme = {
       infoForeground: "hsl(210 40% 98%)",
       violet: "hsl(268 70% 50%)",
       violetForeground: "hsl(210 40% 98%)",
+      hatchStripe: "hsl(215 16% 47% / 0.24)",
+      externalPending: "hsl(210 40% 98.5%)",
       "cat-1": "hsl(215 85% 47%)",
       "cat-2": "hsl(27 85% 36%)",
       "cat-3": "hsl(142 85% 26%)",
@@ -266,3 +274,53 @@ const rapidtool: Theme = {
  * the two drift. Change a colour in both, or not at all.
  */
 export const THEME: Theme = rapidtool;
+
+/**
+ * The Aroh look, as data (AROH-10b, task 6046): the fourteen colour roles of
+ * `project-docs/specs/aroh_look.md` §3.1, in each mode.
+ *
+ * ⚠️ A MIRROR. The source is the brand layer of `globals.css`, which is what
+ * the browser reads in a build with `BRAND=aroh`. `brandLayer.test.ts` reads
+ * that layer and fails if the two drift. Change a colour in both, or not at
+ * all. The same test lets a brand colour sit only in the layer and between
+ * the two markers below. A Metorite build never reads this record.
+ */
+// AROH-LOOK-MIRROR-START
+export const AROH_LOOK = {
+  dark: {
+    background: "#080e0c",
+    sidebar: "#080e0c",
+    surface: "#111b17",
+    elevated: "#1b2a22",
+    text: "#f1f5f2",
+    textSecondary: "#a3b3aa",
+    border: "#263b30",
+    controlEdge: "#647a6f",
+    tile: "#1b2a22",
+    tileInk: "#35d68a",
+    activeInk: "#35d68a",
+    primary: "#35d68a",
+    onPrimary: "#080e0c",
+    fresh: "#35d68a",
+  },
+  light: {
+    background: "#f7f9f7",
+    sidebar: "#f0f4f1",
+    surface: "#ffffff",
+    elevated: "#ffffff",
+    text: "#17211c",
+    textSecondary: "#47544d",
+    border: "#c2cec5",
+    controlEdge: "#7e8c83",
+    tile: "#f0f4f1",
+    tileInk: "#087a50",
+    activeInk: "#065c3c",
+    primary: "#087a50",
+    onPrimary: "#ffffff",
+    fresh: "#20b879",
+  },
+} as const;
+// AROH-LOOK-MIRROR-END
+
+/** One colour role of the Aroh look. */
+export type ArohLookRole = keyof (typeof AROH_LOOK)["dark"];

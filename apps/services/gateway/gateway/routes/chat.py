@@ -10,7 +10,11 @@ DELETE /chat/sessions/{session_id}             Delete session + all its messages
 GET    /chat/sessions/{session_id}/messages    Fetch messages the caller may read
 POST   /chat/sessions/{session_id}/messages    Upsert a batch of messages
 POST   /chat/sessions/{session_id}/supersede   An edit replaces the last message
-POST   /chat/sessions/{session_id}/continue    Continue a held chat in a fresh chat (WT-1)
+POST   /chat/sessions/{session_id}/continue    Continue a held chat in a fresh chat (WT-1),
+                                                or move a typed message to a new chat (CO-19a)
+PUT    /chat/sessions/{session_id}/pin         Pin a chat for the caller (CO-11)
+DELETE /chat/sessions/{session_id}/pin         Unpin a chat for the caller (CO-11)
+PUT    /chat/sessions/{session_id}/topic       Move a chat into a topic, for the caller (CO-2b)
 
 Authorization moved from ownership to membership (migration 138 + gateway/rooms.py).
 Every predicate that used to be ``WHERE user_id = :uid`` is now "is this person
@@ -36,24 +40,32 @@ writes nothing under an id that exists in another tenant.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import re
+import time
 import uuid
-from typing import Any, Literal
+from dataclasses import dataclass
+from typing import Any, Literal, NamedTuple
 
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
 from acb_common.assistant_profile import PROFILE_USED_EVENT
-from acb_common.chat_continue_flag import continue_allowed
+from acb_common.chat_continue_flag import continue_allowed, move_allowed
+from acb_common.linear_text import unescape
 from acb_common.pg_text import storable
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from gateway import chat_deleted, chat_topic
+from gateway import chat_session_member as chat_pins
 from gateway.rooms import (
     SESSION_VISIBLE_SQL,
     RoomAccess,
     SessionOfAnotherTenant,
+    refuse_run_of_another_org,
     resolve_room_access,
     session_exists_elsewhere,
 )
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _log = get_logger("gateway.chat")
 
@@ -123,6 +135,86 @@ class MessageRecord(BaseModel):
 # Thin sync helpers (run in a thread to stay non-blocking)
 # ---------------------------------------------------------------------------
 
+#: The start of the id of a day's brief row (``chat_brief.brief_message_id``
+#: writes ``brief-<YYYY-MM-DD>``). ``_upsert_messages`` refuses a sealing write
+#: of such an id, so only ``chat_brief._post_row`` seals one (task 3564).
+BRIEF_ID_PREFIX = "brief-"
+
+#: The whole id of a brief row, as Postgres reads it: the rule of
+#: ``isBriefRow`` in ``briefTurn.ts``, with each ``\d`` as ``[0-9]``.
+#: ``assistant_summaries.BRIEF_ROW`` names the same shape in Python.
+BRIEF_ID_SQL_PATTERN = "^brief-[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+
+#: The bound of the ids of a brief row on ``chat_message_pkey`` (review of
+#: a26ff7dda). The regex cannot bound an index scan under a non-C collation,
+#: so without this the probe reads each row of each chat. Each valid id sorts
+#: inside it in C, in en_US.utf8 and in ICU, and the R8 suite checks each
+#: collation that the server holds. ⚠️ Never ``>= 'brief-' AND < 'brief.'``:
+#: en_US.utf8 skips the hyphen at first, so the real brief sorts after
+#: ``'brief.'`` and the mark is lost.
+BRIEF_ID_RANGE = ("brief-0000-00-00", "brief-9999-99-99")
+
+#: Whether a chat holds the day's brief: the ``isBrief`` of the list (task
+#: 3564). It reads only what the server writes and a member cannot write. A
+#: client save inserts only a human row (S14), and the brief row is an agent
+#: row. A client update of a sealed row is refused (S13). Only
+#: ``chat_brief._post_row`` seals a row with a brief id, because
+#: ``_upsert_messages`` refuses a fold of one. The mark is computed and never
+#: stored, so it needs no migration. RLS binds the tenant of each row it reads.
+#:
+#: The probe reads one chat. ``BETWEEN`` gives ``chat_message_pkey`` the range
+#: of ids, so the scan reads only the rows of the chat inside that range. The
+#: regex stays the exact rule.
+#:
+#: ⚠️ A scalar subquery with ``LIMIT 1``, never ``EXISTS``. The planner can
+#: turn an ``EXISTS`` of the list into ONE hashed scan of every
+#: ``chat_message`` row of the tenant, for each list read. A scalar subquery
+#: is never hashed. The R8 suite reads the plan.
+#:
+#: The mark belongs to the chat, not to the reader. A room that holds the
+#: brief of another member reads true for each viewer, so the client folds a
+#: chat only when ``isOwner`` is true too.
+#: Fence: ``tests/unit/test_chat_sessions_is_brief_r8.py``.
+_IS_BRIEF_SQL = (
+    "COALESCE((SELECT true FROM chat_message b "
+    "          WHERE b.session_id = s.id "
+    f"           AND b.id BETWEEN '{BRIEF_ID_RANGE[0]}' AND '{BRIEF_ID_RANGE[1]}' "
+    f"           AND b.id ~ '{BRIEF_ID_SQL_PATTERN}' "
+    "            AND b.author_kind = 'agent' "
+    "            AND b.run_final_at IS NOT NULL "
+    "          LIMIT 1), false)"
+)
+
+#: The session list of ``_get_sessions``. A module constant, so the R8 suite
+#: reads the plan of this exact statement.
+_SESSIONS_SQL = (
+    "SELECT s.id, s.agent_name, s.title, s.last_preview, "
+    "       s.message_count, s.created_at, s.updated_at, "
+    "       s.user_id, COALESCE(s.visibility, 'private') AS visibility, "
+    "       (SELECT count(*) FROM chat_session_participant p "
+    "          WHERE p.session_id = s.id) AS participant_count, "
+    # WS-62 CF-5 (review of #1216): whether a MEMBER wrote in it.
+    # The brief row is an agent turn, so a chat that holds only
+    # the brief reads false, and the nudge stays (§4.7). A scalar
+    # subquery for the reason of ``_IS_BRIEF_SQL`` (task 3564). It reads
+    # the rows of one chat by ``session_id`` until the first member row.
+    "       COALESCE((SELECT true FROM chat_message m "
+    "                 WHERE m.session_id = s.id AND m.role = 'user' "
+    "                 LIMIT 1), false) AS has_user_message, "
+    f"      {_IS_BRIEF_SQL} AS is_brief, "
+    "       me.role AS my_role, s.archived_at, "
+    # CO-13: the link of a chat that continues another one. The
+    # title is found below, in this same result (§17.5).
+    "       s.continued_from "
+    "FROM chat_session s "
+    # One join on the participant key, so no query per row.
+    "LEFT JOIN chat_session_participant me "
+    "  ON me.session_id = s.id AND me.subject = :uid "
+    f"WHERE {SESSION_VISIBLE_SQL} "
+    "ORDER BY s.updated_at DESC"
+)
+
+
 def _get_sessions(user_id: str, *, organization_id: str | None) -> list[dict]:
     """Every room this person can open, newest first.
 
@@ -133,31 +225,34 @@ def _get_sessions(user_id: str, *, organization_id: str | None) -> list[dict]:
     from acb_graph import tenant_session  # noqa: PLC0415
     from sqlalchemy import text  # noqa: PLC0415
 
+    # CO-11 (`chat_organization.md` §18): the caller's own pins, only with the
+    # switch on. Off, the list sends today's one statement and today's keys.
+    pins_on = chat_pins.pin_allowed(organization_id)
+    pins: dict[str, Any] = {}
+    # CO-2b (§6): the caller's own topic of each chat, only with the switch on.
+    topics_on = chat_topic.topics_allowed(organization_id)
+    topics: dict[str, Any] = {}
     with tenant_session(organization_id) as s:
-        rows = s.execute(
-            text(
-                "SELECT s.id, s.agent_name, s.title, s.last_preview, "
-                "       s.message_count, s.created_at, s.updated_at, "
-                "       s.user_id, COALESCE(s.visibility, 'private') AS visibility, "
-                "       (SELECT count(*) FROM chat_session_participant p "
-                "          WHERE p.session_id = s.id) AS participant_count, "
-                # WS-62 CF-5 (review of #1216): whether a MEMBER wrote in it.
-                # The brief row is an agent turn, so a chat that holds only
-                # the brief reads false, and the nudge stays (§4.7).
-                "       EXISTS (SELECT 1 FROM chat_message m "
-                "               WHERE m.session_id = s.id AND m.role = 'user') "
-                "         AS has_user_message, "
-                "       me.role AS my_role, s.archived_at "
-                "FROM chat_session s "
-                # One join on the participant key, so no query per row.
-                "LEFT JOIN chat_session_participant me "
-                "  ON me.session_id = s.id AND me.subject = :uid "
-                f"WHERE {SESSION_VISIBLE_SQL} "
-                "ORDER BY s.updated_at DESC"
-            ),
-            {"uid": user_id},
-        ).fetchall()
-    return [
+        rows = s.execute(text(_SESSIONS_SQL), {"uid": user_id}).fetchall()
+        if pins_on:
+            pins = chat_pins.pinned_at_of(s, user_id)
+        if topics_on:
+            topics = chat_pins.topics_of_chats(s, [r.id for r in rows], user_id)
+    # CO-13 (§17.5): the source of a continued chat is readable by this member
+    # exactly when it is a row of this list. The list holds every row that
+    # SESSION_VISIBLE_SQL passes, with no limit, under the bound tenant, so a
+    # source of another org or one that the member cannot read is not here.
+    # No second rule and no second query. A deleted source left a NULL link.
+    readable = {r.id: r.title for r in rows}
+
+    def _mark(link: str | None) -> dict | None:
+        if not link:
+            return None
+        if link in readable:
+            return {"id": link, "title": readable[link]}
+        return {"id": None, "title": None}
+
+    listed = [
         {
             "id": r.id,
             "agentName": r.agent_name,
@@ -185,12 +280,32 @@ def _get_sessions(user_id: str, *, organization_id: str | None) -> list[dict]:
             # badge on exactly this signal, so it never lies about a solo thread.
             "participantCount": int(r.participant_count or 0),
             "hasUserMessage": bool(r.has_user_message),
+            # Task 3564: the chat holds the day's brief (``_IS_BRIEF_SQL``).
+            # The sidebar folds a brief chat with no member message.
+            "isBrief": bool(r.is_brief),
             # D99 (migration 254): an archived chat stays in the list, and
             # the assistant shows it under "Archived".
             "archivedAt": r.archived_at.isoformat() if r.archived_at else None,
+            # CO-13: null for a chat that continues nothing. An archived
+            # source stays in the list, so it keeps its title and its link.
+            "continuedFrom": _mark(r.continued_from),
         }
         for r in rows
     ]
+    if pins_on:
+        # Only the caller's pin: a colleague in the same room reads none of
+        # it. An archived chat reads as not pinned (`pin_fields`).
+        for item, r in zip(listed, rows, strict=True):
+            item.update(chat_pins.pin_fields(pins.get(r.id),
+                                             archived=r.archived_at is not None))
+    if topics_on:
+        # Only the caller's topic, and only a topic that shows to the caller.
+        # A colleague in the same room reads none of it (CO-2b). An archived
+        # chat reads as no topic, as it reads as not pinned.
+        for item, r in zip(listed, rows, strict=True):
+            item.update(chat_pins.topic_fields(topics.get(r.id),
+                                               archived=r.archived_at is not None))
+    return listed
 
 
 def _refuse_if_elsewhere(s: Any, session_id: str) -> bool:
@@ -230,6 +345,12 @@ def _refuse_if_elsewhere(s: Any, session_id: str) -> bool:
 # a chat id with ``crypto.randomUUID()`` (``lib/sessions.ts``), so no real id
 # holds a colon. The server mints ``<agent>:<run id>`` and ``email-chat:...``
 # itself, through none of these doors, and an existing row keeps its id.
+#
+# H-242 step 3 (``projects_ai_chat.md`` §22.9): ``POST /chat/sessions`` and
+# the three run doors make a new chat through ONE step, :func:`open_new_session`.
+# It takes the advisory lock of the id, checks again that no row exists,
+# purges, and inserts the row, in one transaction. So a door that comes
+# second waits, finds the row, and purges nothing of the first door's chat.
 
 
 def refuse_run_shaped_id(session_id: str) -> None:
@@ -241,24 +362,116 @@ def refuse_run_shaped_id(session_id: str) -> None:
         )
 
 
-async def prepare_new_session(session_id: str, organization_id: str | None) -> None:
+_NOT_STARTED = "This chat could not be started. Try again."
+
+
+async def prepare_new_session(
+    session_id: str, organization_id: str | None, *, db: Any = None,
+) -> None:
     """Make *session_id* safe to create as a NEW chat. Call it before the row.
 
     It refuses a run's id (:func:`refuse_run_shaped_id`), then removes every
     file and row that the id left in the caller's organization
     (``workspace.purge_thread_files``). When that fails, it answers 503 and
     no row may be made, so the new chat never sees an old chat's files.
+    *db* is the open session of :func:`open_new_session`, so the purge of the
+    store runs in its transaction (H-242 step 3).
     """
     from gateway.routes.workspace import ThreadPurgeFailed, purge_thread_files
 
     refuse_run_shaped_id(session_id)
     try:
-        await purge_thread_files(session_id, organization_id)
+        await purge_thread_files(session_id, organization_id, db=db)
     except ThreadPurgeFailed:
-        raise HTTPException(
-            status_code=503,
-            detail="This chat could not be started. Try again.",
-        ) from None
+        raise HTTPException(status_code=503, detail=_NOT_STARTED) from None
+
+
+#: How long a new-chat step waits for the lock of its id (H-242 step 3).
+#: The step that holds the lock purges one id, which takes far less time. A
+#: longer wait answers 503, and the member tries again.
+_NEW_CHAT_LOCK_TIMEOUT = "10s"
+
+
+def _lock_chat_id(s: Any, session_id: str) -> None:
+    """Take the lock of one chat id for the life of the transaction of *s*.
+
+    A step that makes a chat with the id (:func:`open_new_session`) and a
+    delete that keeps the files of one (:func:`_delete_and_keep`) both hold
+    it, so the second waits and then reads what the first did. A wait past
+    :data:`_NEW_CHAT_LOCK_TIMEOUT` raises.
+    """
+    from sqlalchemy import text
+
+    s.execute(
+        text("SELECT set_config('lock_timeout', :t, true)"),
+        {"t": _NEW_CHAT_LOCK_TIMEOUT},
+    )
+    s.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended('chat_new:' || :id, 0))"),
+        {"id": session_id},
+    )
+
+
+def _open_new_session_locked(
+    session_id: str, organization_id: str, insert: Any,
+) -> bool:
+    """The body of :func:`open_new_session`, in one worker thread.
+
+    The transaction stays inside one ``with`` block, so a cancelled request
+    never leaves the lock held. The purge is async, so it runs to its end on
+    a loop of this thread. The store calls (``session_paths``,
+    ``file_history``, ``purge_files``) go through ``asyncio.to_thread``. So
+    the one session crosses threads, one call after another and never at the
+    same time. No code may run two calls on the session at once, for example
+    with ``asyncio.gather``. Its store reads and deletes use this same
+    session (``db=s``), so the step takes no second connection of the small
+    sync pool, and two steps cannot starve each other.
+    """
+    from acb_graph import tenant_session  # noqa: PLC0415
+
+    with tenant_session(organization_id) as s:
+        _lock_chat_id(s, session_id)
+        if _refuse_if_elsewhere(s, session_id):
+            return False  # Another door made the row first, so it is no new chat.
+        asyncio.run(prepare_new_session(session_id, organization_id, db=s))
+        insert(s)
+    return True
+
+
+async def open_new_session(
+    session_id: str, organization_id: str | None, *, insert: Any,
+) -> bool:
+    """Make the row of a NEW chat, safely. True when this call made the row.
+
+    H-242 step 3. In one transaction, it takes the advisory lock of the id,
+    checks again that the caller's tenant has no row, purges what the id left
+    (:func:`prepare_new_session`), and calls *insert* with the session to
+    write the row. A door that comes second waits on the lock, then finds the
+    row and returns False with no purge. So no create purges the files of a
+    run that another door started. Each door calls it: ``POST /chat/sessions``
+    and the three run doors (``agent._prepare_if_new_thread``).
+
+    A colon id answers 400. A failed purge, a failed insert or a lock wait
+    that runs out answers 503, and no row is made. A row of another tenant
+    raises ``SessionOfAnotherTenant``. With no tenant there is nothing to
+    purge and no row to make, so it refuses a colon id and returns False, as
+    the purge did before.
+    """
+    if not organization_id:
+        refuse_run_shaped_id(session_id)
+        return False
+    try:
+        return await asyncio.to_thread(
+            _open_new_session_locked, session_id, organization_id, insert,
+        )
+    except (HTTPException, SessionOfAnotherTenant):
+        raise
+    except Exception as exc:
+        _log.warning(
+            "chat.new_session_failed", session_id=session_id[:12],
+            error=type(exc).__name__,
+        )
+        raise HTTPException(status_code=503, detail=_NOT_STARTED) from None
 
 
 def _session_is_new(session_id: str, *, organization_id: str | None) -> bool:
@@ -274,9 +487,13 @@ def _session_is_new(session_id: str, *, organization_id: str | None) -> bool:
 
 def _upsert_session(
     user_id: str, req: SessionUpsertRequest, *, organization_id: str | None,
-    channel: str | None = None,
+    channel: str | None = None, make: bool = True,
 ) -> None:
     """Create or update one session row, in the caller's tenant.
+
+    ``make=False`` is for a chat that the caller knows has a row. It updates
+    only, and raises ``chat_deleted.ChatDeleted`` when a delete took the row
+    (task 6075).
 
     ``channel`` is for a SERVER caller only (WS-47 WAC-3 writes
     ``whatsapp``). It is a keyword and never a field of
@@ -286,61 +503,75 @@ def _upsert_session(
     before.
     """
     from acb_graph import tenant_session  # noqa: PLC0415
-    from sqlalchemy import text  # noqa: PLC0415
 
     with tenant_session(organization_id) as s:
-        _refuse_if_elsewhere(s, req.id)
-        s.execute(
-            text(
-                """
-                INSERT INTO chat_session (id, user_id, agent_name, title, last_preview, message_count)
-                VALUES (:id, :uid, :agent_name, :title, :last_preview, :message_count)
-                ON CONFLICT (id) DO UPDATE SET
-                    agent_name    = EXCLUDED.agent_name,
-                    title         = COALESCE(EXCLUDED.title,        chat_session.title),
-                    last_preview  = COALESCE(EXCLUDED.last_preview, chat_session.last_preview),
-                    message_count = EXCLUDED.message_count,
-                    updated_at    = now()
-                WHERE (
-                       chat_session.user_id = :uid
-                       -- S14 round 3: the creator only while the room has no
-                       -- membership. An owner may have removed her. Round 5:
-                       -- a non-email creator has no row, so it keeps the arm.
-                       AND (
-                           chat_session.user_id NOT LIKE '%@%'
-                           OR NOT EXISTS (
-                               SELECT 1 FROM chat_session_participant p0
-                               WHERE p0.session_id = chat_session.id
-                           )
+        if not make:
+            chat_deleted.hold_row(s, req.id)
+        _upsert_session_rows(s, user_id, req, channel=channel)
+
+
+def _upsert_session_rows(
+    s: Any, user_id: str, req: SessionUpsertRequest, *, channel: str | None = None,
+) -> None:
+    """The body of :func:`_upsert_session`, on a bound session *s*.
+
+    :func:`open_new_session` calls it too, so the new chat of ``POST
+    /chat/sessions`` is written in the transaction of its lock (H-242).
+    """
+    from sqlalchemy import text  # noqa: PLC0415
+
+    _refuse_if_elsewhere(s, req.id)
+    s.execute(
+        text(
+            """
+            INSERT INTO chat_session (id, user_id, agent_name, title, last_preview, message_count)
+            VALUES (:id, :uid, :agent_name, :title, :last_preview, :message_count)
+            ON CONFLICT (id) DO UPDATE SET
+                agent_name    = EXCLUDED.agent_name,
+                title         = COALESCE(EXCLUDED.title,        chat_session.title),
+                last_preview  = COALESCE(EXCLUDED.last_preview, chat_session.last_preview),
+                message_count = EXCLUDED.message_count,
+                updated_at    = now()
+            WHERE (
+                   chat_session.user_id = :uid
+                   -- S14 round 3: the creator only while the room has no
+                   -- membership. An owner may have removed her. Round 5:
+                   -- a non-email creator has no row, so it keeps the arm.
+                   AND (
+                       chat_session.user_id NOT LIKE '%@%'
+                       OR NOT EXISTS (
+                           SELECT 1 FROM chat_session_participant p0
+                           WHERE p0.session_id = chat_session.id
                        )
                    )
-                   OR EXISTS (
-                       SELECT 1 FROM chat_session_participant p
-                       WHERE p.session_id = chat_session.id
-                         AND p.subject = :uid
-                         AND p.role IN ('owner', 'member')
-                   )
-                """
+               )
+               OR EXISTS (
+                   SELECT 1 FROM chat_session_participant p
+                   WHERE p.session_id = chat_session.id
+                     AND p.subject = :uid
+                     AND p.role IN ('owner', 'member')
+               )
+            """
+        ),
+        {
+            "id": req.id,
+            "uid": user_id,
+            "agent_name": req.agent_name,
+            # The preview is the last reply, so it can hold a NUL too, and
+            # a SETUP marker of the model (WS-54 fix round 4, item 2).
+            "title": _storable_text(req.title),
+            "last_preview": _storable_text(req.last_preview),
+            "message_count": req.message_count,
+        },
+    )
+    if channel:
+        s.execute(
+            text(
+                "UPDATE chat_session SET channel = :channel "
+                "WHERE id = :id AND user_id = :uid AND channel IS NULL"
             ),
-            {
-                "id": req.id,
-                "uid": user_id,
-                "agent_name": req.agent_name,
-                # The preview is the last reply, so it can hold a NUL too, and
-                # a SETUP marker of the model (WS-54 fix round 4, item 2).
-                "title": _storable_text(req.title),
-                "last_preview": _storable_text(req.last_preview),
-                "message_count": req.message_count,
-            },
+            {"channel": channel, "id": req.id, "uid": user_id},
         )
-        if channel:
-            s.execute(
-                text(
-                    "UPDATE chat_session SET channel = :channel "
-                    "WHERE id = :id AND user_id = :uid AND channel IS NULL"
-                ),
-                {"channel": channel, "id": req.id, "uid": user_id},
-            )
 
 
 def _ensure_session(
@@ -349,6 +580,7 @@ def _ensure_session(
     agent_name: str = "orchestrator",
     *,
     organization_id: str | None,
+    make: bool = True,
 ) -> None:
     """Insert a minimal chat_session row IF one doesn't already exist.
 
@@ -369,10 +601,16 @@ def _ensure_session(
     primary.
     A browser-created session (``_upsert_session``) still gets both on its
     first run, because that writer makes neither.
+
+    ⚠️ **It never brings a deleted chat back** (task 6075). A run whose chat
+    had a row at its start passes ``make=False``. With no row it then raises
+    ``chat_deleted.ChatDeleted`` and writes nothing.
     """
     from acb_graph import tenant_session  # noqa: PLC0415
 
     with tenant_session(organization_id) as s:
+        if not make:
+            chat_deleted.hold_row(s, session_id)
         _ensure_session_rows(s, session_id, user_id, agent_name)
 
 
@@ -516,23 +754,307 @@ def _delete_session(
     session_id: str, user_id: str, *, organization_id: str | None,
 ) -> bool:
     from acb_graph import tenant_session  # noqa: PLC0415
-    from sqlalchemy import text  # noqa: PLC0415
 
     with tenant_session(organization_id) as s:
-        result = s.execute(
-            text("DELETE FROM chat_session s WHERE " + _MAY_DELETE_SQL),
-            {"id": session_id, "uid": user_id},
-        )
-        deleted = result.rowcount > 0
-        if deleted:
-            # WS-51 S2 (review of #813): a deleted chat asks nothing more. Its
-            # questions close in the SAME transaction, so no "needs you" and
-            # no late answer can bring the chat back.
-            from orchestrator import pending_ask  # noqa: PLC0415
+        return _delete_session_row(s, session_id, user_id)
 
-            if pending_ask.durable_asks_enabled():
-                pending_ask.close_thread_asks(s, session_id)
-        return deleted
+
+def _delete_session_row(s: Any, session_id: str, user_id: str) -> bool:
+    """The body of :func:`_delete_session`, on a bound session *s*."""
+    from sqlalchemy import text
+
+    result = s.execute(
+        text("DELETE FROM chat_session s WHERE " + _MAY_DELETE_SQL),
+        {"id": session_id, "uid": user_id},
+    )
+    deleted = result.rowcount > 0
+    if deleted:
+        # WS-51 S2 (review of #813): a deleted chat asks nothing more. Its
+        # questions close in the SAME transaction, so no "needs you" and
+        # no late answer can bring the chat back.
+        from orchestrator import pending_ask
+
+        if pending_ask.durable_asks_enabled():
+            pending_ask.close_thread_asks(s, session_id)
+    return deleted
+
+
+#: How many times a delete looks for a file that a run wrote meanwhile (AM-10).
+_LATE_KEEPS = 3
+#: How often a delete tries to take the lock of its chat id, and the seconds
+#: between two tries. No connection waits for the lock: the sync pool is three.
+_LOCK_TRIES = 8
+_LOCK_PAUSE_S = 0.25
+
+
+def _in_chat_lock(session_id: str, organization_id: str, work: Any) -> Any:
+    """Call ``work(session)`` in one transaction that holds the lock of a chat id.
+
+    The lock of :func:`_lock_chat_id`, but it never waits on a connection: a
+    failed try gives the connection back, and sleeps. After the last try it
+    raises. It runs in a worker thread.
+    """
+    import time
+
+    from acb_graph import tenant_session
+    from sqlalchemy import text
+
+    for attempt in range(_LOCK_TRIES):
+        if attempt:
+            time.sleep(_LOCK_PAUSE_S)
+        with tenant_session(organization_id) as s:
+            s.execute(
+                text("SELECT set_config('lock_timeout', :t, true)"),
+                {"t": _NEW_CHAT_LOCK_TIMEOUT},
+            )
+            if s.execute(
+                text("SELECT pg_try_advisory_xact_lock("
+                     "hashtextextended('chat_new:' || :id, 0))"),
+                {"id": session_id},
+            ).scalar():
+                return work(s)
+    raise RuntimeError("another step holds this chat")
+
+
+def _delete_and_keep(session_id: str, member: str, *, organization_id: str) -> bool:
+    """Delete the chat and keep its files (WS-60 AM-10). False when it is not
+    *member*'s to delete. One worker thread, so a cancelled request still ends it.
+
+    **First, with no lock held long:** the files on disk are read and hashed,
+    and what the store does not hold yet goes into it (``chat_keep.prepare``).
+
+    **One transaction** then moves the files to the kept folder in the store
+    AND deletes the row, under the lock of the chat id. So a failure changes
+    nothing: the chat and every file stay, and the member can try again. The
+    second of two deletes at once finds the lock taken, or no row.
+
+    **Then the disk**, in :func:`_keep_late`. Only a file whose bytes the
+    commit kept goes, so no order of failures loses one. A failure there does
+    not undo the delete: the files are kept, and the door of a new chat with
+    this id clears what is left (``workspace.purge_thread_files``).
+    """
+    from gateway import chat_keep
+    from sqlalchemy import text
+
+    files = chat_keep.locate(session_id, organization_id, member=member)
+    found = chat_keep.scan(files)
+
+    def _with_the_chat(work: Any) -> Any:
+        """``work(session, title)`` while the chat is the member's to delete, else ``None``."""
+
+        def _step(s: Any) -> Any:
+            row = s.execute(
+                text("SELECT s.title FROM chat_session s WHERE " + _MAY_DELETE_SQL),
+                {"id": session_id, "uid": member},
+            ).first()
+            return None if row is None else work(s, row[0])
+
+        return _in_chat_lock(session_id, organization_id, _step)
+
+    if not chat_keep.prepare(
+        files, found, owner=member, run=lambda step: _with_the_chat(lambda s, _t: step(s)),
+    ):
+        return False
+
+    def _move(s: Any, title: str | None) -> tuple[Any, str | None]:
+        kept = chat_keep.move(s, files, found, owner=member, title=title)
+        if not _delete_session_row(s, session_id, member):
+            raise RuntimeError("the chat changed while its files moved")
+        return kept, title
+
+    done = _with_the_chat(_move)
+    if done is None:
+        return False
+    kept, title = done
+    _log.info("chat.deleted_files_kept", session_id=session_id[:12], moved=kept.moved)
+    try:
+        _keep_late(session_id, member, organization_id, files, kept.safe, title)
+    except Exception as exc:
+        _log.warning(
+            "chat.keep_late_failed", session_id=session_id[:12], error=str(exc)[:200],
+        )
+    return True
+
+
+def _keep_late(
+    session_id: str, member: str, organization_id: str, files: Any,
+    safe: frozenset[tuple[str, str, str]], title: str | None,
+) -> None:
+    """Clear the disk of a deleted chat, and keep a file that a run wrote
+    meanwhile. Each pass reads and hashes the disk first, and then holds the
+    lock of the id. It stops when a new chat has the id: the files there are
+    that chat's own.
+    """
+    from gateway import chat_keep
+    from sqlalchemy import text
+
+    for _ in range(_LATE_KEEPS):
+        found = chat_keep.scan(files)
+
+        def _pass(s: Any, found: list = found, safe: frozenset = safe) -> Any:
+            if s.execute(
+                text("SELECT 1 FROM chat_session WHERE id = :id"), {"id": session_id},
+            ).first():
+                return None
+            gone = chat_keep.clear(files, found, safe)
+            left = [f for f in found if (f.agent, f.rel, f.sha) not in safe]
+            return gone, chat_keep.move(s, files, left, owner=member, title=title)
+
+        done = _in_chat_lock(session_id, organization_id, _pass)
+        if done is None or (done[0] and not done[1].moved):
+            return
+        safe |= done[1].safe
+
+
+def _pin_session(
+    session_id: str, user_id: str, *, organization_id: str | None,
+) -> chat_pins.PinResult:
+    """Pin the chat for *user_id* in the caller's tenant (CO-11)."""
+    from acb_graph import tenant_session
+
+    with tenant_session(organization_id) as s:
+        return chat_pins.pin(s, session_id, viewer=user_id)
+
+
+def _unpin_session(
+    session_id: str, user_id: str, *, organization_id: str | None,
+) -> bool:
+    """Clear the pin of *user_id* in the caller's tenant (CO-11)."""
+    from acb_graph import tenant_session
+
+    with tenant_session(organization_id) as s:
+        return chat_pins.unpin(s, session_id, viewer=user_id)
+
+
+def _move_session(
+    session_id: str, user_id: str, topic_id: str | None, *, organization_id: str | None,
+) -> chat_pins.TopicMove:
+    """Move the chat of *user_id* into a topic, or to "No topic" (CO-2b)."""
+    from acb_graph import tenant_session
+
+    with tenant_session(organization_id) as s:
+        return chat_pins.set_topic(s, session_id, viewer=user_id, topic_id=topic_id)
+
+
+#: The rows that a reader sees (S14, §20): every row but the empty agent row
+#: that the gateway mints before the first checkpoint. The names are bare, so
+#: they bind to the nearest ``chat_message`` of the statement. ONE predicate:
+#: :func:`_get_messages` and :data:`_LAST_TURN_SQL` both use it.
+_SHOWN_ROW_SQL = (
+    "NOT (COALESCE(author_kind, CASE role WHEN 'assistant' "
+    "THEN 'agent' ELSE 'other' END) = 'agent' "
+    "AND content = '' "
+    "AND jsonb_array_length(COALESCE(tool_events, '[]'::jsonb)) = 0 "
+    "AND jsonb_array_length(COALESCE(custom_events, '[]'::jsonb)) = 0 "
+    "AND COALESCE(reasoning, '') = '')"
+)
+
+#: RESUME-2b (``chat_run_continuity.md`` §4.12.4 item 2, case A): the reply
+#: row *mid*, and whether it is the last turn of its chat. One row back means
+#: it exists. Its first column is True when no row that a reader sees comes
+#: after it. "After" is the order of :func:`_get_messages`: a larger
+#: ``(timestamp_ms, id)``. So a row with the same ``timestamp_ms`` and a
+#: larger ``id`` shows after the reply, and it counts (review of 2026-11-17,
+#: P2-2). The second column is the ``authority`` label of the reply, which the
+#: fold at the park wrote. The third column is True when a participant joined
+#: after the reply row: its ``join_message_ts`` (the history waterline) is
+#: later than the row's ``timestamp_ms`` (review round 2, P2-b). The org
+#: stands beside RLS (R5).
+_LAST_TURN_SQL = (
+    "SELECT NOT EXISTS ("
+    "  SELECT 1 FROM chat_message "
+    "  WHERE session_id = r.session_id AND organization_id = r.organization_id "
+    "    AND (timestamp_ms, id) > (r.timestamp_ms, r.id) AND " + _SHOWN_ROW_SQL
+    + "), r.authority, EXISTS ("
+    "  SELECT 1 FROM chat_session_participant p "
+    "  WHERE p.session_id = r.session_id AND p.organization_id = r.organization_id "
+    "    AND p.join_message_ts > r.timestamp_ms"
+    ") FROM chat_message r "
+    "WHERE r.organization_id = CAST(:org AS uuid) AND r.session_id = :sid "
+    "  AND r.id = :mid"
+)
+
+#: A label: the sorted members and the sorted caps of an ``authority`` value.
+Label = tuple[tuple[str, ...], tuple[str, ...]]
+
+#: The label of an ``authority`` value of another shape. It never equals a
+#: real label, which names two members or more (fail closed).
+_BAD_LABEL: Label = ((), ())
+
+
+@dataclass(frozen=True)
+class ReplyTurn:
+    """The reply row of a parked turn, as RESUME-2b reads it (:func:`reply_turn`).
+
+    *last* is True when no row that a reader sees comes after it. *label* is
+    the ``authority`` label of the row (:func:`label_of`): the members and
+    the caps of a shared room when the fold at the park wrote the row. It is
+    None when the row has no label, which is a solo run at the park.
+    *late_join* is True when a participant's history waterline is later than
+    the row (review round 2, P2-b)."""
+
+    last: bool
+    label: Label | None
+    late_join: bool = False
+
+
+def label_of(authority: Any) -> Label | None:
+    """The label of an ``authority`` value (``chat_fold._run_authority``):
+    ``(members, caps)``, each sorted, the members in lower case. None for no
+    label. A value of another shape gives :data:`_BAD_LABEL`. RESUME-2b reads
+    the label of a row and the label of now through this one function."""
+    if authority is None:
+        return None
+    if isinstance(authority, str):
+        try:
+            authority = json.loads(authority)
+        except ValueError:
+            return _BAD_LABEL
+    if not isinstance(authority, dict):
+        return _BAD_LABEL
+    members, caps = authority.get("members"), authority.get("caps", [])
+    if (not isinstance(members, list) or not all(isinstance(m, str) for m in members)
+            or not isinstance(caps, list) or not all(isinstance(c, str) for c in caps)):
+        return _BAD_LABEL
+    return (tuple(sorted({m.strip().lower() for m in members if m.strip()})),
+            tuple(sorted(set(caps))))
+
+
+def reply_turn(
+    session_id: str, message_id: str, *, organization_id: str | None,
+) -> ReplyTurn | None:
+    """The reply row *message_id* of the chat *session_id* (RESUME-2b, case A),
+    or None when it is not there.
+
+    ``gateway.routes.agent._same_reply_of`` and the final fold of a
+    same-reply run (``chat_fold``) call it. A late Approve goes on in the same
+    reply only when nothing shows after the row, no member joined after it,
+    and the label of the room did not change since the park. The org is the
+    session's: the read opens ``tenant_session(organization_id)``, and the SQL
+    names the org beside RLS. A missing row, another org and no org give
+    None. Sync: call it through ``asyncio.to_thread``. Fence:
+    ``tests/unit/test_resume_continuation_r8.py`` (R8)."""
+    from acb_graph import tenant_session
+    from sqlalchemy import text
+
+    if not organization_id or not session_id or not message_id:
+        return None
+    with tenant_session(organization_id) as s:
+        row = s.execute(
+            text(_LAST_TURN_SQL),
+            {"org": organization_id, "sid": session_id, "mid": message_id},
+        ).first()
+    if row is None:
+        return None
+    return ReplyTurn(last=bool(row[0]), label=label_of(row[1]), late_join=bool(row[2]))
+
+
+def reply_is_last_turn(
+    session_id: str, message_id: str, *, organization_id: str | None,
+) -> bool:
+    """True when :func:`reply_turn` finds the row and it is the last turn."""
+    turn = reply_turn(session_id, message_id, organization_id=organization_id)
+    return turn is not None and turn.last
 
 
 def _get_messages(
@@ -589,12 +1111,7 @@ def _get_messages(
             # content before the first checkpoint. A reader does not see it
             # until it holds content, a tool event, a custom event or
             # reasoning. SQL, not Python, so a LIMIT does not count it.
-            " AND NOT (COALESCE(author_kind, CASE role WHEN 'assistant' "
-            "THEN 'agent' ELSE 'other' END) = 'agent' "
-            "AND content = '' "
-            "AND jsonb_array_length(COALESCE(tool_events, '[]'::jsonb)) = 0 "
-            "AND jsonb_array_length(COALESCE(custom_events, '[]'::jsonb)) = 0 "
-            "AND COALESCE(reasoning, '') = '')"
+            " AND " + _SHOWN_ROW_SQL
         )
         params: dict = {"sid": session_id}
         if before is not None:
@@ -805,6 +1322,16 @@ MONOTONIC_MESSAGE_COLUMNS = ("tool_events", "progress_lines", "custom_events")
 #: save can neither set the mark nor clear it. ``RETURNING`` also says
 #: whether the row is new (``xmax = 0``), so the seam can move the chat's
 #: ``updated_at`` (``_TOUCH_SESSION_SQL``).
+#:
+#: 🔴 **No save takes the forward mark off a member turn** (WB-45, task 4733).
+#: ``bot_run._write_turn`` marks the turn of a WhatsApp forward with the
+#: custom event ``forwarded``. The guards of tasks 4732 and 5514 read that
+#: mark with no flag, and so do the act and CRM checks of ``bot_run``. A
+#: client names the events of its save, so a plain overwrite would take the
+#: mark off. So a write that does not carry the mark gets it appended. The
+#: rule is in the SQL and not in ``save_messages``, because
+#: ``agent._write_prompt_row`` reaches the same row with an id that the
+#: client chose. Fence: ``tests/unit/test_chat_write_under_rls.py`` (R8).
 _MESSAGE_UPSERT_SQL = """
     INSERT INTO chat_message
         (id, session_id, role, content, timestamp_ms,
@@ -852,6 +1379,12 @@ _MESSAGE_UPSERT_SQL = """
         agent_state    = COALESCE(EXCLUDED.agent_state, chat_message.agent_state),
         custom_events  = CASE
             WHEN jsonb_array_length(COALESCE(EXCLUDED.custom_events, '[]'::jsonb)) > 0
+                 AND chat_message.role = 'user'
+                 AND chat_message.custom_events @> CAST('[{"name": "forwarded"}]' AS jsonb)
+                 AND NOT EXCLUDED.custom_events @> CAST('[{"name": "forwarded"}]' AS jsonb)
+            THEN EXCLUDED.custom_events
+                 || CAST('[{"name": "forwarded", "value": {}}]' AS jsonb)
+            WHEN jsonb_array_length(COALESCE(EXCLUDED.custom_events, '[]'::jsonb)) > 0
             THEN EXCLUDED.custom_events ELSE chat_message.custom_events END
     WHERE NOT CAST(:mint AS boolean)
       AND CASE COALESCE(
@@ -879,6 +1412,124 @@ _MESSAGE_UPSERT_SQL = """
         END
     RETURNING id, (xmax = 0) AS inserted
 """
+
+
+def _replace_once(sql: str, old: str, new: str) -> str:
+    """*sql* with the one *old* line set to *new*. It raises when *old* is not
+    there exactly once, so a change of the base text breaks the import."""
+    if sql.count(old) != 1:
+        raise RuntimeError(f"the upsert text holds {sql.count(old)} of {old!r}")
+    return sql.replace(old, new)
+
+
+#: 🔴 **No shrink before the seal** (HRD-17e-1, task 3646,
+#: ``chat_failure_modes.md`` §6). A client write may update an agent row of
+#: a run before the fold seals it. ``content`` is a plain overwrite, so an
+#: old second tab can write older, shorter text. ``gateway/chat_no_shrink.py``
+#: holds the two flags and the log line.
+#:
+#: Each variant comes from ``_MESSAGE_UPSERT_SQL`` by a replace of one line,
+#: so the write rules stay in one text. ``_no_shrink_sql`` gives a variant
+#: only to a client write of an agent row of a listed org. Each other write,
+#: and each write of an org on no list, runs ``_MESSAGE_UPSERT_SQL`` byte for
+#: byte, with no extra read.
+#:
+#: * **Shadow** is the same write. The CTE ``prior`` reads the stored length
+#:   in the same statement, through the primary key, so it adds no round
+#:   trip. Under READ COMMITTED the CTE reads the snapshot of the statement,
+#:   and the ``DO UPDATE`` acts on the newest row. So a write that races
+#:   another write can log a length that is one write old.
+#: * **Enforce** keeps the stored ``content`` when the new text has fewer
+#:   characters. A shorter text can never start with the longer stored one,
+#:   so the length test is the whole rule. A longer text, an equal text and
+#:   a text of equal length pass. ``RETURNING`` says whether the guard kept
+#:   the stored text (``kept``). The other columns merge as before.
+#:
+#: The lengths are ``char_length``, a count of characters and not of bytes.
+#: ``content`` is ``NOT NULL`` (``02_chat_history.sql``). A NULL would fail
+#: the test and take the plain overwrite.
+_CONTENT_OVERWRITE = "        content        = EXCLUDED.content,\n"
+_UPSERT_RETURNING = "    RETURNING id, (xmax = 0) AS inserted\n"
+
+_NO_SHRINK_SHADOW_SQL = (
+    "\n    WITH prior AS (\n"
+    "        SELECT char_length(content) AS old_chars,\n"
+    "               starts_with(content, CAST(:content AS text)) AS prefix\n"
+    "        FROM chat_message\n"
+    "        WHERE session_id = CAST(:sid AS text) AND id = CAST(:id AS text))"
+    + _replace_once(
+        _MESSAGE_UPSERT_SQL, _UPSERT_RETURNING,
+        "    RETURNING id, (xmax = 0) AS inserted,\n"
+        "        (SELECT old_chars FROM prior) AS old_chars,\n"
+        "        char_length(CAST(:content AS text)) AS new_chars,\n"
+        "        (SELECT prefix FROM prior) AS prefix\n",
+    )
+)
+
+_NO_SHRINK_ENFORCE_SQL = _replace_once(
+    _replace_once(
+        _MESSAGE_UPSERT_SQL, _CONTENT_OVERWRITE,
+        "        content        = CASE\n"
+        "            WHEN char_length(EXCLUDED.content) < char_length(chat_message.content)\n"
+        "            THEN chat_message.content ELSE EXCLUDED.content END,\n",
+    ),
+    _UPSERT_RETURNING,
+    "    RETURNING id, (xmax = 0) AS inserted,\n"
+    "        (content IS DISTINCT FROM CAST(:content AS text)) AS kept,\n"
+    "        char_length(content) AS old_chars,\n"
+    "        char_length(CAST(:content AS text)) AS new_chars,\n"
+    "        starts_with(content, CAST(:content AS text)) AS prefix\n",
+)
+
+
+def _no_shrink_sql(
+    mode: str, *, kind: str | None, author_from_run: bool, mint: bool,
+    server_write: bool = False,
+) -> str:
+    """The upsert text of one write (HRD-17e-1). THE choice of the guard.
+
+    Only a client write of an agent row of a listed org gets a variant. The
+    fold (``author_from_run``), the mint, the server fill of
+    ``chat_brief._post_row`` (``server_write``), a human row and a system row
+    get ``_MESSAGE_UPSERT_SQL``, the same object, in every mode.
+    """
+    from gateway.chat_no_shrink import OFF, ON
+
+    if mode == OFF or kind != "agent" or author_from_run or mint or server_write:
+        return _MESSAGE_UPSERT_SQL
+    return _NO_SHRINK_ENFORCE_SQL if mode == ON else _NO_SHRINK_SHADOW_SQL
+
+
+def _note_shrink(sql: str, row: Any, *, session_id: str, message_id: str,
+                 organization_id: str | None) -> None:
+    """Log a shorter client write that the guard saw (HRD-17e-1). No text.
+
+    It never raises an ``Exception`` (a ``BaseException`` still goes up). It
+    runs inside the tenant session of the save, so a
+    fault of the log must not fail the save (``gateway/AGENTS.md`` 0e: a
+    shadow never changes the answer).
+    """
+    from gateway import chat_no_shrink
+
+    with contextlib.suppress(Exception):
+        if row is None or getattr(row, "inserted", False) is True:
+            return
+        if sql is _NO_SHRINK_ENFORCE_SQL:
+            if not row.kept:
+                return
+            event = chat_no_shrink.REFUSED_EVENT
+        elif sql is _NO_SHRINK_SHADOW_SQL:
+            if row.old_chars is None or row.new_chars >= row.old_chars:
+                return
+            event = chat_no_shrink.SHADOW_EVENT
+        else:
+            return
+        chat_no_shrink.log_shrink(
+            event, session_id=session_id, message_id=message_id,
+            organization_id=organization_id, old_chars=row.old_chars,
+            new_chars=row.new_chars, prefix=bool(row.prefix),
+        )
+
 
 #: A new row moves its chat's ``updated_at`` (WS-63 PZ-33b round 4). The seed
 #: of the summary job reads only the chats that a row reached in its window,
@@ -927,6 +1578,7 @@ def _upsert_messages(
     author_from_run: bool = False,
     mint: bool = False,
     member_typed: bool | None = None,
+    server_write: bool = False,
     organization_id: str | None,
 ) -> list[str]:
     """Write a batch of turns, stamping who produced each one.
@@ -961,6 +1613,10 @@ def _upsert_messages(
     (``_TOUCH_SESSION_SQL``, PZ-33b round 4). The seed of the summary job
     finds the chats of its window by that column.
 
+    With ``author_from_run`` an id that starts with :data:`BRIEF_ID_PREFIX`
+    writes nothing and is in the return value (task 3564). So the brief mark
+    of the list stays a mark that only the brief route makes.
+
     ⚠️ **No setup value is stored** (WS-54 fix round 2, item 5). Every text
     field of every turn passes through ``acb_common.setup_markers``, so a
     ``<<<SETUP:service:KEY=value>>>`` marker in a model answer leaves no
@@ -971,6 +1627,19 @@ def _upsert_messages(
     write of a new agent row or a new system row inserts nothing, and its id
     is in the return value. A client may still update an agent row that the
     server created, under the S13 rules.
+
+    HRD-17e-1: for an org that ``CHAT_NO_SHRINK_SHADOW_ORGS`` or
+    ``CHAT_NO_SHRINK_ORGS`` names, a client write of an agent row runs a
+    variant of the upsert (``_no_shrink_sql``). Shadow logs a shorter write.
+    Enforce keeps the stored text, and the id still counts as saved, because
+    the other columns merge. Each other write runs ``_MESSAGE_UPSERT_SQL``.
+
+    ``server_write`` is for ``chat_brief._post_row`` ONLY (HRD-17e-1 fix
+    round 1). It is the server fill of a row that the server minted, so it
+    runs ``_MESSAGE_UPSERT_SQL`` in every mode. Without it, a client text
+    saved into the minted row would keep its place over the lead, and the
+    seal would close the row on the client text.
+    ``test_chat_upsert_no_shrink.py`` checks the source of each caller.
 
     🔴 **Every value passes through ``acb_common.pg_text.storable`` before
     the bind** (incident 2026-10-09). A tool result can hold the raw bytes of
@@ -983,17 +1652,21 @@ def _upsert_messages(
     """
     messages = [_without_setup_values(m) for m in messages]
     from acb_graph import tenant_session  # noqa: PLC0415
-    from sqlalchemy import text  # noqa: PLC0415
-
     from gateway.chat_recovery import gate_card_answer_events  # noqa: PLC0415
+    from sqlalchemy import text  # noqa: PLC0415
 
     if not messages:
         return []
+
+    from gateway.chat_no_shrink import no_shrink_mode
 
     authority_json = json.dumps(authority) if authority else None
     # An empty member is no member: store NULL, so only the fold may update.
     run_member = (actor_email or "").strip().lower() or None
     typed_mark = None if member_typed is None else bool(member_typed)
+    # HRD-17e-1: the org is the tenant of this write, which the caller took
+    # from the session. A settings read, and no query.
+    shrink_mode = no_shrink_mode(organization_id)
     declined: list[str] = []
     inserted = False
 
@@ -1006,6 +1679,16 @@ def _upsert_messages(
         except SessionOfAnotherTenant:
             return [m.id for m in messages]
         for m in messages:
+            # Task 3564: a sealing write never takes a brief id. The fold
+            # seals the row under the id that the client sent, so a run could
+            # otherwise forge the list's brief mark (``_IS_BRIEF_SQL``). Only
+            # ``chat_brief._post_row`` seals a brief row, with no fold. The
+            # run's final reply is then not saved, and only the log says so.
+            # That is accepted: no client of ours sends a ``brief-`` id.
+            if author_from_run and m.id.startswith(BRIEF_ID_PREFIX):
+                _log.warning("chat.brief_id_fold_refused", session_id=session_id[:12])
+                declined.append(m.id)
+                continue
             kind, author = _attribute(m, actor_email, agent_name)
             # S14: a client inserts a human row only. The fold and the mint
             # are the server, and they may insert an agent row.
@@ -1020,8 +1703,11 @@ def _upsert_messages(
                 "progress_lines": m.progress_lines, "reasoning": m.reasoning,
                 "agent_state": m.agent_state, "custom_events": events,
             })
+            sql = _no_shrink_sql(shrink_mode, kind=kind,
+                                 author_from_run=bool(author_from_run), mint=bool(mint),
+                                 server_write=bool(server_write))
             result = s.execute(
-                text(_MESSAGE_UPSERT_SQL),
+                text(sql),
                 {
                     "id": m.id,
                     "sid": session_id,
@@ -1056,6 +1742,9 @@ def _upsert_messages(
                 declined.append(m.id)
             elif getattr(row, "inserted", False) is True:
                 inserted = True
+            if sql is not _MESSAGE_UPSERT_SQL:
+                _note_shrink(sql, row, session_id=session_id, message_id=m.id,
+                             organization_id=organization_id)
         if inserted:
             s.execute(text(_TOUCH_SESSION_SQL), {"sid": session_id})
     return declined
@@ -1104,14 +1793,27 @@ async def upsert_session(
     user: UserContext = Depends(get_current_user),
 ) -> dict:
     org = user.organization_id
+    uid = user.email or "default"
     try:
         # H-227 fix round 3: before a NEW row, refuse a run's id and purge
-        # what the id left. An update of an existing row skips both.
+        # what the id left. An update of an existing row skips both. H-242:
+        # the check, the purge and the new row are one locked step, so a run
+        # door that made the row in between keeps its files.
         if await asyncio.to_thread(_session_is_new, req.id, organization_id=org):
-            await prepare_new_session(req.id, org)
+            # Task 6075: another tab still shows a chat that the member
+            # deleted. Its save must not make the chat again.
+            if await chat_deleted.marked(req.id, org):
+                chat_deleted.refuse(req.id)
+            made = await open_new_session(
+                req.id, org, insert=lambda s: _upsert_session_rows(s, uid, req),
+            )
+            if made:
+                return {"ok": True, "id": req.id}
         await asyncio.to_thread(
-            _upsert_session, user.email or "default", req, organization_id=org,
+            _upsert_session, uid, req, organization_id=org, make=False,
         )
+    except chat_deleted.ChatDeleted:
+        chat_deleted.refuse(req.id)
     except SessionOfAnotherTenant:
         # The same answer as a session that does not exist for this caller.
         raise HTTPException(status_code=404, detail="Session not found") from None
@@ -1133,11 +1835,121 @@ async def patch_session(
     return {"ok": True}
 
 
+def _pin_member(user: UserContext) -> str:
+    """The address of the session, the key of a pin (CO-11). A caller with no
+    address gets 403: a shared key such as ``default`` would give every such
+    caller one pin row."""
+    email = (user.email or "").strip()
+    if not email:
+        raise HTTPException(status_code=403, detail="Sign in to pin a chat.")
+    return email
+
+
+@router.put("/sessions/{session_id}/pin", summary="Pin a chat for the caller")
+async def pin_session(
+    session_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict:
+    """CO-11 (`chat_organization.md` §18). The pin is the caller's own: the
+    member is the session's, never a request field (R11). Any member who can
+    read the chat may pin it. 404 while `CHAT_PIN_ORGS` leaves the org out,
+    and for a chat that the caller cannot read. 409 for an archived chat. A
+    second pin keeps the time of the first."""
+    org = user.organization_id
+    if not chat_pins.pin_allowed(org):
+        raise HTTPException(status_code=404, detail="Not Found")
+    member = _pin_member(user)
+    result = await asyncio.to_thread(
+        _pin_session, session_id, member, organization_id=org,
+    )
+    if result.state == "missing":
+        raise HTTPException(status_code=404, detail="Session not found")
+    if result.state == "archived":
+        raise HTTPException(
+            status_code=409, detail="This chat is archived. Restore it, then pin it.",
+        )
+    return {"ok": True, "pinned": True,
+            "pinnedAt": result.at.isoformat() if result.at else None}
+
+
+@router.delete("/sessions/{session_id}/pin", summary="Unpin a chat for the caller")
+async def unpin_session(
+    session_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict:
+    """CO-11. Clears the caller's own pin, and no pin of a colleague. A chat
+    with no pin answers 200 too. 404 while the switch is off, and for a chat
+    that the caller cannot read."""
+    org = user.organization_id
+    if not chat_pins.pin_allowed(org):
+        raise HTTPException(status_code=404, detail="Not Found")
+    member = _pin_member(user)
+    found = await asyncio.to_thread(
+        _unpin_session, session_id, member, organization_id=org,
+    )
+    if not found:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {"ok": True, "pinned": False, "pinnedAt": None}
+
+
+class TopicMoveIn(BaseModel):
+    """The move of a chat (CO-2b): a topic id, or null for "No topic". The
+    member and the org come from the session, so any other key gets 422."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    topic_id: str | None = Field(max_length=64)
+
+
+@router.put("/sessions/{session_id}/topic", summary="Move a chat into a topic, for the caller")
+async def move_session_topic(
+    session_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict:
+    """CO-2b (`chat_organization.md` §6, D163). The topic is the caller's own:
+    a colleague in the same room keeps their topic. The pass never writes over
+    this move. The member is the session's, never a request field (R11).
+
+    404 while `CHAT_TOPICS_ORGS` leaves the org out, before the body is read.
+    No body parameter is declared, because FastAPI parses a declared body
+    before the handler. 404 "Topic not found" for a topic that the caller may
+    not use: a colleague's topic, a hidden company topic, an unknown id and an
+    id that is not a UUID. 404 "Session not found" for a chat that the caller
+    cannot read. 409 for an archived chat, as for the pin. The body is
+    :class:`TopicMoveIn`."""
+    from gateway.routes.chat_topics import NOT_FOUND, _body
+
+    org = user.organization_id
+    if not chat_topic.topics_allowed(org):
+        raise HTTPException(status_code=404, detail="Not Found")
+    member = (user.email or "").strip()
+    if not member:
+        raise HTTPException(status_code=403, detail="Sign in to move a chat.")
+    payload = await _body(request, TopicMoveIn)
+    tid: str | None = None
+    if payload.topic_id is not None:
+        tid = chat_topic.topic_id(payload.topic_id)
+        if tid is None:
+            raise HTTPException(status_code=404, detail=NOT_FOUND)
+    moved = await asyncio.to_thread(_move_session, session_id, member, tid, organization_id=org)
+    if moved.state == "no_topic":
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if moved.state == "archived":
+        raise HTTPException(
+            status_code=409, detail="This chat is archived. Restore it, then move it.",
+        )
+    if moved.state != "set":
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {"ok": True, **chat_pins.topic_fields(moved.topic)}
+
+
 @router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_session(
     session_id: str,
     user: UserContext = Depends(get_current_user),
 ) -> None:
+    from acb_memory import artifacts as registry
     from gateway.routes.workspace import ThreadPurgeFailed, purge_thread_files
 
     email, org = user.email or "default", user.organization_id
@@ -1145,6 +1957,31 @@ async def delete_session(
         _may_delete_session, session_id, email, organization_id=org,
     ):
         raise HTTPException(status_code=404, detail="Session not found")
+    # Task 6075: the mark goes BEFORE the row, so a door that finds no row
+    # always finds the mark (`gateway/chat_deleted.py`).
+    await chat_deleted.mark(session_id, org)
+    # WS-60 AM-10 (D162.8): with the registry on, the chat goes and its files
+    # STAY, in the library of the member who deletes. With it off no row could
+    # find a moved file, so the files are purged, as below.
+    if registry.enabled() and org and "@" in email:
+        try:
+            kept = await asyncio.to_thread(
+                _delete_and_keep, session_id, email, organization_id=org,
+            )
+        except Exception as exc:
+            _log.warning(
+                "chat.delete_keep_failed", session_id=session_id[:12], error=str(exc)[:200],
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="The files of this chat could not be moved to Files, "
+                       "so the chat is kept. Try again.",
+            ) from None
+        if not kept:
+            raise HTTPException(status_code=404, detail="Session not found")
+        await chat_deleted.stop_run(session_id, org)
+        await _bump_my_day_after_delete(org)
+        return
     # H-227 (PR #616 review): a client chooses a session id, so a member who
     # knows this id could make a new session with it. The files of the chat
     # go first, so a failed purge keeps the chat and the member can try
@@ -1161,6 +1998,7 @@ async def delete_session(
     found = await asyncio.to_thread(_delete_session, session_id, email, organization_id=org)
     if not found:
         raise HTTPException(status_code=404, detail="Session not found")
+    await chat_deleted.stop_run(session_id, org)
     await _bump_my_day_after_delete(org)
     await purge_thread_files(session_id, org, best_effort=True)
 
@@ -1201,11 +2039,20 @@ async def get_messages(
         resolve_room_access, session_id, email,
         organization_id=user.organization_id,
     )
+    if room.resolve_failed:
+        # Task 5635: the check failed, so we cannot say. An empty list here
+        # read as an empty chat, and the screen polled in silence. A 503
+        # with a retry hint lets the chat show the outage.
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("read messages"),
+            headers=room.refusal_headers,
+        )
     if not room.can_read:
         # Historically a non-owner got [] rather than 403, and clients rely on
         # that: a session the browser knows locally but the server has never
         # seen must render empty, not error.
         return []
+    await chat_deleted.refuse_if_deleted(room, session_id, user.organization_id)
 
     held = await _held_permissions(user, room)
     return await asyncio.to_thread(
@@ -1240,6 +2087,67 @@ async def _held_permissions(
         return frozenset()
 
 
+#: The newest stamp of one chat (task 4146). The index
+#: ``chat_message_session_ts_idx`` (session_id, timestamp_ms DESC) answers it.
+_NEWEST_STAMP_SQL = (
+    "SELECT max(timestamp_ms) FROM chat_message WHERE session_id = :sid"
+)
+
+
+def _newest_stamp(session_id: str, *, organization_id: str | None) -> int | None:
+    """The newest ``timestamp_ms`` of *session_id*, or None. Never raises.
+
+    The run route puts a new turn after it (``routes/agent.py``
+    ``_prompt_after``, ``_mint_stamp``). A slow browser clock, or a row that
+    old code saved with a fast stamp, then never sorts the new turn above
+    the reply before it. The read runs under the run's tenant (R5). A failed
+    read gives None, and the run keeps the stamps it had.
+    """
+    from acb_graph import tenant_session  # noqa: PLC0415
+    from sqlalchemy import text  # noqa: PLC0415
+
+    try:
+        with tenant_session(organization_id) as s:
+            value = s.execute(text(_NEWEST_STAMP_SQL), {"sid": session_id}).scalar()
+    except Exception as exc:  # The read must never stop a run.
+        _log.warning(
+            "chat.newest_stamp_failed",
+            session_id=session_id[:12], error=str(exc)[:200],
+        )
+        return None
+    return int(value) if value is not None else None
+
+
+def _bounded_by_server_clock(
+    messages: list[MessageRecord], now_ms: int | None = None,
+) -> list[MessageRecord]:
+    """*messages* with each stamp capped at the server's clock (task 4146).
+
+    The client save (the browser, and the chat proxy's checkpoint) names
+    each stamp. The prompt that the run route saves (``prompt_to_save``) and
+    the agent row that the mint stamps are on the server's clock, so a fast
+    browser clock here would sort rows out of the order they were sent in.
+    A stamp that is not ahead stays as it is. The SQL of the upsert stays
+    the same.
+
+    The rows that are ahead keep their order (task 4207): the last one gets
+    the server's clock, and each one before it gets 1 ms less. A tie would
+    let the random id set their order.
+    """
+    import time  # noqa: PLC0415
+
+    now = int(time.time() * 1000) if now_ms is None else now_ms
+    # Oldest stamp first, and the body's order for equal stamps.
+    ahead = sorted(
+        (m.timestamp, i) for i, m in enumerate(messages) if m.timestamp > now
+    )
+    capped = {i: now - (len(ahead) - 1 - rank) for rank, (_, i) in enumerate(ahead)}
+    return [
+        m.model_copy(update={"timestamp": capped[i]}) if i in capped else m
+        for i, m in enumerate(messages)
+    ]
+
+
 @router.post(
     "/sessions/{session_id}/messages",
     status_code=status.HTTP_200_OK,
@@ -1269,8 +2177,17 @@ async def save_messages(
         organization_id=user.organization_id,
     )
     if not room.can_send:
-        raise HTTPException(status_code=room.refusal_status, detail=room.denied("save messages"))
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("save messages"),
+            headers=room.refusal_headers,
+        )
+    # Task 6075: a tab that still shows a deleted chat.
+    await chat_deleted.refuse_if_deleted(room, session_id, user.organization_id)
 
+    # Task 4146: no client stamp is after the server's clock. The browser's
+    # save of a reply with an empty stored row sets its stamp (the upsert's
+    # GREATEST), and a fast stamp there sorted the next prompt above it.
+    messages = _bounded_by_server_clock(messages)
     # A declined write is not an error (S13, §19.4 rule 5). The row stays as
     # it was, and ``unchanged`` names it so the caller can tell.
     unchanged = await asyncio.to_thread(
@@ -1318,7 +2235,20 @@ async def supersede_message(
         organization_id=user.organization_id,
     )
     if not room.can_send:
-        raise HTTPException(status_code=room.refusal_status, detail=room.denied("edit messages"))
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("edit messages"),
+            headers=room.refusal_headers,
+        )
+    # Task 4831: an edit stops the run that it replaces. A thread with no row
+    # whose live run is of another org answers 404, before that stop.
+    await refuse_run_of_another_org(room, session_id, user.organization_id)
+    # WB-45 (task 4733): an edit deletes the row that holds the forward mark.
+    # Then the web door would open on the edited text. So for an org of
+    # WHATSAPP_FORWARD_GUARD_ORGS this answers 409 ``forwarded_thread``, as
+    # the run doors do. With the flag off, it reads no row.
+    from gateway.routes.agent import _refuse_forward_thread
+
+    await _refuse_forward_thread(session_id, user.organization_id)
     try:
         plan = await supersede_turn(
             session_id, req.superseded_id,
@@ -1384,6 +2314,406 @@ def _carry_text(
     return None if row is None else str(row.content or "")
 
 
+# ── WT-1b: the stranger-text frame (§9.3 item 9, owner option A, 2026-11-07) ──
+#
+# A typed row can hold mail that the member pasted. When the carry shares a
+# run of `_MAIL_RUN` normalized characters with a stored mail of the SAME
+# member (its text part or the visible text of its HTML part), the route wraps
+# it in the one frame of `acb_skills.untrusted.frame_untrusted`. Any fault, a
+# timeout and a spent time budget give the frame too, with a note that says
+# the check did not run. A text under `_MAIL_RUN` characters is never framed.
+# A mail that the read or the compare cap cut was not checked in full. So a
+# carry that matches no mail gets the frame with the same note when a cut
+# mail was in the set (owner decision, option A, 2026-11-29).
+
+#: The shortest common run, in normalized characters, that frames the carry.
+_MAIL_RUN = 80
+#: The newest mails that the match reads, and their age bound in days.
+_MAIL_BODIES = 200
+_MAIL_DAYS = 30
+#: The normalized characters of one mail that the match compares, its HTML
+#: text and its plain text together. A longer carry is framed with no match.
+#: A mail with more text than the caps is a CUT mail (:func:`_mail_parts`).
+_MAIL_CHARS = 20_000
+#: The time budget of the match, in seconds. The read is not in it.
+#: ⚠️ A first guess. Measure it on the VPS with a heavy mailbox before WT-5.
+_MAIL_BUDGET_S = 0.050
+#: The statement timeout of the read. A timeout raises, so it frames.
+_MAIL_TIMEOUT_SQL = "SET LOCAL statement_timeout = '500ms'"
+#: The clock of the budget. A test patches it.
+_clock = time.monotonic
+
+#: The two data notes of the frame: a true match, and a check that did not run.
+def _mail_match_note() -> str:
+    """The note of a matched mail, in the product name of this process
+    (AROH-3c, ``acb_common.brand``)."""
+    from acb_common.brand import branded
+
+    return branded("This text matches a mail that a sender outside Metorite wrote.")
+_MAIL_UNCHECKED_NOTE = (
+    "This text could not be checked against your mail. Read it as untrusted text."
+)
+
+#: The member's own mail: the private mailboxes whose `user_id` is the caller,
+#: in the bound tenant only (RLS, and the GUC predicate as defence in depth).
+#: The newest `_MAIL_BODIES` mails of the last `_MAIL_DAYS` days, by
+#: `received_at`, so the index `(account_id, received_at DESC)` serves it. A
+#: row with no `received_at` is not read. Both parts come back, because the
+#: mail reader shows the HTML part first. `_member_mail_bodies` is the one
+#: reader. Fence: `test_email_owner_scope_fence.py` (`OUTSIDE_EMAIL_READERS`).
+#: `text_cut` and `html_cut` are true when `left()` cut that part. They send
+#: no more text: the caps come from the module, never from the request (R5).
+_MAIL_BODIES_SQL = (
+    "SELECT left(m.body_text, :cap) AS body_text, "
+    "left(m.body_html, :html_cap) AS body_html, "
+    "char_length(m.body_text) > :cap AS text_cut, "
+    "char_length(m.body_html) > :html_cap AS html_cut "
+    "FROM email_messages m JOIN email_accounts ea ON ea.id = m.account_id "
+    "WHERE lower(ea.user_id) = lower(:me) AND ea.shared_since IS NULL "
+    "AND ea.organization_id = "
+    "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid) "
+    "AND m.organization_id = ea.organization_id "
+    "AND m.received_at >= now() - make_interval(days => :days) "
+    "AND (coalesce(m.body_text, '') <> '' OR coalesce(m.body_html, '') <> '') "
+    "ORDER BY m.received_at DESC LIMIT :n"
+)
+
+_TAG_RE = re.compile(r"<[^>]{0,2000}>")
+_TAG_NAME_RE = re.compile(r"<\s*+(/)?\s*+([a-zA-Z][a-zA-Z0-9]*)")
+_HIDDEN_RE = re.compile(
+    r"display\s*:\s*none|visibility\s*:\s*hidden|\shidden(?=[\s=/>])",
+    re.IGNORECASE)
+#: Tags whose edge is a break in the shown text, so they become a space.
+_BLOCK_TAGS = frozenset({
+    "br", "p", "div", "li", "tr", "td", "th", "ul", "ol", "table", "tbody",
+    "thead", "blockquote", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "pre",
+    "section", "article", "header", "footer",
+})
+#: Tags whose content is never shown.
+_UNSHOWN_TAGS = frozenset({"script", "style", "head", "title", "template"})
+#: Tags with no content, so a hidden one hides nothing after it.
+_VOID_TAGS = frozenset({
+    "br", "img", "input", "hr", "meta", "link", "wbr", "col", "area", "base",
+    "source", "track", "embed", "param",
+})
+_SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([.,;:!?)\]}])")
+_SPACE_AFTER_OPEN_RE = re.compile(r"([(\[{])\s+")
+
+
+def _shown_text(value: str) -> str:
+    """The text that a reader shows: tags dropped, entities read.
+
+    One linear pass over the tags. A block tag becomes a space, and an
+    inline tag becomes nothing, so ``in<b>voice</b>`` reads ``invoice``. The
+    content of a hidden element (``display:none``, ``visibility:hidden``, the
+    ``hidden`` attribute) and of a script or style is dropped.
+    """
+    out: list[str] = []
+    pos = 0
+    hide: list[Any] | None = None  # [tag name, depth]
+    for m in _TAG_RE.finditer(value):
+        if hide is None:
+            out.append(value[pos:m.start()])
+        pos = m.end()
+        tag = m.group(0)
+        named = _TAG_NAME_RE.match(tag)
+        if not named:
+            continue
+        closing, name = bool(named.group(1)), named.group(2).lower()
+        selfclosed = tag.rstrip(">").rstrip().endswith("/") or name in _VOID_TAGS
+        if hide is not None:
+            if name == hide[0] and not selfclosed:
+                hide[1] += -1 if closing else 1
+                if hide[1] <= 0:
+                    hide = None
+            continue
+        if (not closing and not selfclosed
+                and (name in _UNSHOWN_TAGS or _HIDDEN_RE.search(tag))):
+            hide = [name, 1]
+            continue
+        if name in _BLOCK_TAGS:
+            out.append(" ")
+    if hide is None:
+        out.append(value[pos:])
+    return unescape("".join(out))
+
+
+def _normalize_mail(value: str) -> str:
+    """The LIGHT normalizer of plain text: the carry and the text part.
+
+    Lower case, each run of white space as one space (a no-break space too),
+    and no space before a closing sign or after an opening one. It deletes
+    no text: no tag step and no entity step, because the reader shows a
+    text part as it is, and a tag in it is text that the member can copy.
+    It keeps each invisible character too. :func:`_folded` is the second
+    form, and the match reads both.
+    """
+    from acb_skills.untrusted import collapse
+
+    flat = collapse(str(value or "")).lower()
+    flat = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", flat)
+    return _SPACE_AFTER_OPEN_RE.sub(r"\1", flat)
+
+
+def _folded(light: str) -> str:
+    """The FOLDED form of a normalized text: no character that a reader
+    cannot see, then :func:`_normalize_mail` again.
+
+    ``acb_skills.untrusted.is_invisible`` is the one rule. A browser drops a
+    soft hyphen or a zero-width space when the member copies, so a stored
+    mail with one every 35 characters must still meet the paste. This form
+    only ADDS a compare (:func:`_shares_mail_run`). It never replaces the
+    light form, because the TAG block and a zero-width code are a smuggling
+    channel: a paste of them must still match. *light* itself comes back
+    when nothing folds, so ``is`` tells the two forms apart at no cost. The
+    rule reads each DISTINCT non-ASCII character once, and one ``replace``
+    for each invisible character drops it.
+    """
+    from acb_skills.untrusted import is_invisible
+
+    if light.isascii():
+        return light
+    drop = [ch for ch in set(light) if ord(ch) > 127 and is_invisible(ch)]
+    if not drop:
+        return light
+    folded = light
+    for ch in drop:
+        folded = folded.replace(ch, "")
+    return _normalize_mail(folded)
+
+
+def _normalize_html(value: str) -> str:
+    """The normalizer of an HTML part: its shown text (:func:`_shown_text`),
+    then :func:`_normalize_mail`. A paste of what the reader shows then
+    compares equal to the light form of that paste."""
+    return _normalize_mail(_shown_text(str(value or "")))
+
+
+def _member_mail_bodies(
+    me: str, *, organization_id: str | None,
+) -> list[tuple[str, str, bool]]:
+    """The member's own mails as ``(text part, html part, cut)``, raw.
+
+    THE one reader of mail in this module (:data:`_MAIL_BODIES_SQL`). *cut*
+    is True when the read cut a part, so its tail was not read.
+    """
+    from acb_graph import tenant_session
+    from sqlalchemy import text
+
+    with tenant_session(organization_id) as s:
+        # A slow read raises, and the caller then frames the carry.
+        s.execute(text(_MAIL_TIMEOUT_SQL))
+        rows = s.execute(text(_MAIL_BODIES_SQL), {
+            "me": me, "days": _MAIL_DAYS, "n": _MAIL_BODIES,
+            "cap": _MAIL_CHARS, "html_cap": _MAIL_CHARS * 3,
+        }).fetchall()
+    return [(row.body_text or "", row.body_html or "",
+             bool(row.text_cut) or bool(row.html_cut))
+            for row in rows[:_MAIL_BODIES]
+            if row.body_text or row.body_html]
+
+
+class _BudgetSpent(Exception):
+    """The match ran past :data:`_MAIL_BUDGET_S`."""
+
+
+class _MailCheck(NamedTuple):
+    """The answer of :func:`_shares_mail_run`.
+
+    *matched*: the carry shares a run with a mail. *cut*: a mail that the
+    match read was cut, so a part of it was never compared.
+    """
+
+    matched: bool
+    cut: bool
+
+
+def _mail_parts(
+    mail: tuple[str, str] | tuple[str, str, bool],
+) -> tuple[list[tuple[str, str, bool]], bool]:
+    """The normalized parts of one mail, HTML first, as the reader shows it,
+    as ``(light form, folded form, is HTML)``. The folded form is the light
+    form itself when nothing folds (:func:`_folded`). The light forms of
+    both parts together hold at most :data:`_MAIL_CHARS` characters.
+
+    The second value is True when the mail is CUT: the read cut it (its
+    third item), or its parts hold more than the cap. A part that gets no
+    room is cut with no normalize step, unless it is only white space.
+    """
+    body_text, body_html = mail[0], mail[1]
+    cut = len(mail) > 2 and bool(mail[2])
+    parts: list[tuple[str, str, bool]] = []
+    room = _MAIL_CHARS
+    for raw, is_html in ((body_html, True), (body_text, False)):
+        if not raw:
+            continue
+        if room <= 0:
+            cut = cut or bool(raw.strip())
+            continue
+        part = _normalize_html(raw) if is_html else _normalize_mail(raw)
+        if len(part) > room:
+            cut = True
+            part = part[:room]
+        room -= len(part)
+        if part:
+            parts.append((part, _folded(part), is_html))
+    return parts, cut
+
+
+def _gram_index(text_n: str, half: int) -> dict[str, list[int]]:
+    grams: dict[str, list[int]] = {}
+    for i in range(len(text_n) - half + 1):
+        grams.setdefault(text_n[i:i + half], []).append(i)
+    return grams
+
+
+def _scan_part(
+    text_n: str, grams: dict[str, list[int]], body_n: str, half: int,
+    deadline: float,
+) -> bool:
+    """True when one form of the carry and one mail part share a run of
+    :data:`_MAIL_RUN` characters. Raises :class:`_BudgetSpent` past *deadline*."""
+    for j in range(0, len(body_n) - half + 1, half):
+        hits = grams.get(body_n[j:j + half])
+        if not hits:
+            continue
+        # Every hit is tried, with no cap: a repeated gram in a pasted mail
+        # cannot push the true hit out of reach. A long list costs time, and
+        # the clock check turns that cost into the frame.
+        for k, i in enumerate(hits):
+            left = 0
+            while (left < i and left < j
+                   and text_n[i - left - 1] == body_n[j - left - 1]):
+                left += 1
+            right = half
+            while (i + right < len(text_n) and j + right < len(body_n)
+                   and text_n[i + right] == body_n[j + right]):
+                right += 1
+            if left + right >= _MAIL_RUN:
+                return True
+            if k % 64 == 63 and _clock() > deadline:
+                raise _BudgetSpent
+        if _clock() > deadline:
+            raise _BudgetSpent
+    return False
+
+
+def _shares_mail_run(
+    carried: str, mails: list[tuple[str, str]] | list[tuple[str, str, bool]],
+) -> _MailCheck:
+    """``matched`` is True when *carried* and one part of one mail share a
+    run of :data:`_MAIL_RUN` normalized characters. ``cut`` is True when a
+    mail that the match read was cut (:func:`_mail_parts`), so the check of
+    a carry with no match is not complete. Raises :class:`_BudgetSpent` past
+    the budget.
+
+    The carry has a LIGHT form (:func:`_normalize_mail`), and it meets both
+    parts. When it holds ``<`` or ``>``, a second form, its shown text
+    (:func:`_normalize_html`), meets the HTML part only, for a paste of HTML
+    with its tags. The second form can only add a match. The threshold of
+    the unframed return is on the light form (:func:`_guard_carry`).
+
+    Each form is compared twice: light to light, as before the fold, and
+    folded to folded (:func:`_folded`). A match on either is a match, so the
+    fold only adds coverage. A paste of TAG characters or of a zero-width
+    code still meets its light twin, and a soft hyphen that the browser
+    dropped cannot hide a paste. The folded compare runs only when a side
+    holds an invisible character, so a plain mail costs one compare. A
+    folded carry under :data:`_MAIL_RUN` gets no folded compare, and its
+    light compare still runs. Both compares share one deadline.
+
+    The half-run index: each run of ``2h`` characters (``h`` = half of
+    :data:`_MAIL_RUN`) holds a gram of ``h`` characters that starts at a
+    multiple of ``h`` in the part. So the match looks up those grams only,
+    in a set of every ``h``-gram of the carry, and extends each hit both ways.
+    """
+    deadline = _clock() + _MAIL_BUDGET_S
+    half = _MAIL_RUN // 2
+    light = _normalize_mail(carried)
+    if len(light) < _MAIL_RUN:
+        # No run of _MAIL_RUN characters can exist, so no cut can hide one.
+        return _MailCheck(matched=False, cut=False)
+    bases = [(light, True)]  # (form, meets the text part too)
+    if "<" in carried or ">" in carried:
+        shown = _normalize_html(carried)
+        if len(shown) >= _MAIL_RUN and shown != light:
+            bases.append((shown, False))
+    # (form, its index, its folded form or None, that index, meets text)
+    forms = []
+    for text_n, meets_text in bases:
+        grams = _gram_index(text_n, half)
+        fold_n: str | None = _folded(text_n)
+        if fold_n is text_n:
+            fold_grams = grams
+        elif len(fold_n) >= _MAIL_RUN:
+            fold_grams = _gram_index(fold_n, half)
+        else:
+            fold_n, fold_grams = None, {}
+        forms.append((text_n, grams, fold_n, fold_grams, meets_text))
+    any_cut = False
+    for mail in mails:
+        if _clock() > deadline:
+            raise _BudgetSpent
+        parts, cut = _mail_parts(mail)
+        any_cut = any_cut or cut
+        for body_n, body_f, is_html in parts:
+            for text_n, grams, fold_n, fold_grams, meets_text in forms:
+                if not is_html and not meets_text:
+                    continue
+                if _scan_part(text_n, grams, body_n, half, deadline):
+                    return _MailCheck(matched=True, cut=any_cut)
+                # The folded compare, unless it is the same compare again.
+                if fold_n is None or (fold_n is text_n and body_f is body_n):
+                    continue
+                if _scan_part(fold_n, fold_grams, body_f, half, deadline):
+                    return _MailCheck(matched=True, cut=any_cut)
+    return _MailCheck(matched=False, cut=any_cut)
+
+
+def _frame_carry(text_value: str, *, matched: bool) -> str:
+    """*text_value* in the one stranger-text frame, with its data note first.
+
+    *matched* picks the note: a true match, or a check that did not run.
+    """
+    from acb_skills.untrusted import frame_untrusted
+
+    framed, note = frame_untrusted(
+        "pasted mail", text_value,
+        what=_mail_match_note() if matched else _MAIL_UNCHECKED_NOTE,
+    )
+    return f"{note}\n\n{framed}"
+
+
+def _guard_carry(carried: str, me: str, *, organization_id: str | None) -> str:
+    """The carry, framed when it matches the member's own stored mail.
+
+    A text under :data:`_MAIL_RUN` normalized characters comes back as is.
+    Each fault, a timeout, a spent budget and a carry over the cap FAIL
+    TOWARD THE FRAME, with the note that the check did not run. So does a
+    carry with no match when a CUT mail was in the set (owner decision,
+    option A, 2026-11-29): the tail of that mail was never compared.
+    """
+    # The light form only, with NO fold: no tag step and no fold of an
+    # invisible character can shrink the carry under the rule.
+    size = len(_normalize_mail(carried))
+    if size < _MAIL_RUN:
+        return carried
+    try:
+        if size > _MAIL_CHARS:
+            raise _BudgetSpent
+        mails = _member_mail_bodies(me, organization_id=organization_id)
+        check = _shares_mail_run(carried, mails)
+    except Exception as exc:  # fail toward the frame
+        _log.warning("chat.continue_frame_fault", error=type(exc).__name__)
+        return _frame_carry(carried, matched=False)
+    if check.matched:
+        return _frame_carry(carried, matched=True)
+    if check.cut:
+        _log.info("chat.continue_frame_cut_mail")
+        return _frame_carry(carried, matched=False)
+    return carried
+
+
 def _open_continued_chat(
     new_id: str, source_id: str, me: str, agent_name: str, *,
     organization_id: str | None,
@@ -1409,13 +2739,59 @@ def _open_continued_chat(
     return True
 
 
+#: The one value of the body field ``mode`` that asks for the CO-19a move.
+CONTINUE_MODE_MOVE = "move"
+
+
+async def continue_mode(request: Request) -> str:
+    """The mode of a continue request: ``move`` or ``continue`` (CO-19a, §7.4).
+
+    The body is optional. Only a JSON object whose ``mode`` is ``"move"`` asks
+    for the move. Any other body, and no body, is WT-1, as before this field
+    existed, so the default mode keeps its exact behaviour. The route reads no
+    other field: the org, the member and the new id never come from the body
+    (R5).
+    """
+    try:
+        raw = await request.body()
+        body = json.loads(raw) if raw else None
+    except Exception:
+        return "continue"
+    if isinstance(body, dict) and body.get("mode") == CONTINUE_MODE_MOVE:
+        return CONTINUE_MODE_MOVE
+    return "continue"
+
+
+#: CO-19b (§7.4): the codes of how the member asked for a move. ``key`` is
+#: Ctrl+Shift+Enter, ``menu`` is the entry of the newest message, and
+#: ``offer`` is the offer line of a new request. The log takes a code only.
+MOVE_VIA: frozenset[str] = frozenset({"key", "menu", "offer"})
+
+
+async def move_via(request: Request) -> str:
+    """The ``via`` code of a move body, or ``"none"`` (CO-19b, §7.4).
+
+    Only a value in :data:`MOVE_VIA` passes. A missing field, a value off the
+    list and a body that is not a JSON object read as ``"none"``, and the move
+    goes on as before. The value never reaches the log as free text.
+    """
+    try:
+        raw = await request.body()
+        body = json.loads(raw) if raw else None
+    except Exception:
+        return "none"
+    via = body.get("via") if isinstance(body, dict) else None
+    return via if isinstance(via, str) and via in MOVE_VIA else "none"
+
+
 @router.post(
     "/sessions/{session_id}/continue",
     status_code=status.HTTP_200_OK,
-    summary="Continue a held chat in a fresh chat",
+    summary="Continue a held chat in a fresh chat, or move a message to a new chat",
 )
 async def continue_session(
     session_id: str,
+    request: Request,
     user: UserContext = Depends(get_current_user),
 ) -> dict:
     """Open a fresh chat that continues *session_id*. Answers ``{session_id, text}``.
@@ -1425,28 +2801,50 @@ async def continue_session(
     while ``CHAT_CONTINUE_ORGS`` does not hold the caller's org, and when the
     caller cannot read the source. It is 409 when the source holds no row
     that the caller typed. The request names no id, no org and no member.
+    Beside it, HRD-19a copies the member's decisions and item in focus to the new
+    chat, key to key. They are in no field of the answer, and the log holds their
+    counts. The answer keeps the shape that ``test_continue_carry.py`` pins.
+
+    CO-19a: the body ``{"mode": "move"}`` asks for the MOVE. The gate is
+    ``CHAT_MOVE_ORGS`` (``move_allowed``), and it answers 404 while it reads
+    off. The access checks and the link are the same. The move carries
+    nothing: no typed row (so no 409), no decisions and no item in focus.
+    ``text`` is empty, and the browser sends the member's own words to the
+    new chat. The old chat stays as it was. CO-19b: an optional ``via`` code
+    (``move_via``) goes on the ``chat.moved`` log line, and nothing else.
     """
     org = user.organization_id
     me = (user.email or "").strip()
-    if not continue_allowed(org) or not me:
+    move = await continue_mode(request) == CONTINUE_MODE_MOVE
+    allowed = move_allowed(org) if move else continue_allowed(org)
+    if not allowed or not me:
         raise HTTPException(status_code=404, detail="Not Found")
     room = await asyncio.to_thread(
         resolve_room_access, session_id, me, organization_id=org,
     )
     if room.resolve_failed:
         # An outage and a refusal must never share an answer (`RoomAccess.refusal_status`).
-        raise HTTPException(status_code=room.refusal_status, detail=room.denied("continue this chat"))
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("continue this chat"),
+            headers=room.refusal_headers,
+        )
     if not room.can_read or room.unknown_session:
         raise HTTPException(status_code=404, detail="Session not found")
 
-    carried = await asyncio.to_thread(
-        _carry_text, session_id, me,
-        since_ms=room.since_message_ts, organization_id=org,
-    )
-    if carried is None:
-        raise HTTPException(
-            status_code=409,
-            detail="This chat holds no message that you typed, so nothing can continue.",
+    carried = ""
+    if not move:
+        found = await asyncio.to_thread(
+            _carry_text, session_id, me,
+            since_ms=room.since_message_ts, organization_id=org,
+        )
+        if found is None:
+            raise HTTPException(
+                status_code=409,
+                detail="This chat holds no message that you typed, so nothing can continue.",
+            )
+        # WT-1b (§9.3 item 9): pasted mail crosses only inside the frame.
+        carried = await asyncio.to_thread(
+            _guard_carry, found, me, organization_id=org,
         )
 
     # §9.3 item 7: the server mints the id, and the new chat passes the two
@@ -1465,7 +2863,27 @@ async def continue_session(
     if not linked:
         # The source left between the read and the write.
         raise HTTPException(status_code=404, detail="Session not found")
-    _log.info("chat.continued", source=session_id[:12], session_id=new_id[:12])
+    if move:
+        # CO-19a: the move carries no record and no text. Short ids only.
+        # CO-19b: `via` is a code of MOVE_VIA, or "none" for an older body.
+        via = await move_via(request)
+        _log.info("chat.moved", source=session_id[:12], session_id=new_id[:12], via=via)
+        return {"session_id": new_id, "text": ""}
+    # HRD-19a (chat_failure_modes.md E3): the member's own decisions and the item in
+    # focus cross KEY TO KEY, each under the flag of its own store. Nothing is written
+    # into `text` or into a `chat_message` row, so a decision never becomes a message that
+    # the member "typed". The org and the member come from the session. A shared room
+    # carries nothing: its records are the records of one member in one chat.
+    carried_records = {"decisions": 0, "focus": False}
+    if not room.is_shared:
+        from acb_skills import chat_constraints, chat_focus
+
+        carried_records["decisions"] = await chat_constraints.carry_decisions(
+            org or "", session_id, new_id, me)
+        carried_records["focus"] = await chat_focus.carry_focus(
+            org or "", session_id, new_id, me)
+    _log.info("chat.continued", source=session_id[:12], session_id=new_id[:12],
+              decisions=carried_records["decisions"], focus=carried_records["focus"])
     return {"session_id": new_id, "text": carried}
 
 
@@ -1480,20 +2898,31 @@ async def record_message_feedback(
     req: MessageFeedbackRequest,
     user: UserContext = Depends(get_current_user),
 ) -> dict:
-    """Persist a 👍/👎 vote as an audit event (actor = the voting user)."""
+    """Persist a 👍/👎 vote as an audit event (actor = the voting user).
+
+    The row lands in the org of the voter (task 2221). The org is
+    ``user.organization_id``, which ``get_current_user`` resolved from the
+    identity, never a request field (R5). This frame reads it before the
+    thread hop. With no org and ``ACB_GRAPH_TENANT_BIND`` on,
+    ``refuse_tenantless`` skips the row, so it never lands under the operator
+    org. Fence: ``tests/unit/test_audit_writers_org_r8.py`` (R8).
+    """
     if req.vote not in ("up", "down"):
         raise HTTPException(status_code=400, detail="vote must be 'up' or 'down'")
-    from acb_audit import AuditEvent, record  # noqa: PLC0415
+    from acb_audit import AuditEvent, record, refuse_tenantless  # noqa: PLC0415
+
+    org = user.organization_id
+    event = AuditEvent(
+        actor=f"human:{user.email or 'anonymous'}",
+        action="message_feedback",
+        target=f"message:{req.message_id}",
+        payload={"vote": req.vote, "session_id": req.session_id},
+        organization_id=str(org) if org else None,
+    )
 
     def _write() -> None:
-        record(
-            AuditEvent(
-                actor=f"human:{user.email or 'anonymous'}",
-                action="message_feedback",
-                target=f"message:{req.message_id}",
-                payload={"vote": req.vote, "session_id": req.session_id},
-            )
-        )
+        if not refuse_tenantless(event):
+            record(event)
 
     await asyncio.to_thread(_write)
     return {"ok": True}
@@ -1512,7 +2941,9 @@ async def _my_waiting_asks(org: str, me: str) -> dict[str, dict] | None:
     ``my_day_feed.md`` §5.9 item 4) adds a summary of every waiting row of
     the thread: ``request_ids`` (sorted), ``newest_asked_at``,
     ``newest_agent_name`` and ``latest_expires_at``. So a new question in a
-    thread that already waits moves the My Day card.
+    thread that already waits moves the My Day card. RESUME-3b adds
+    ``newest_run_id``: the ``run_id`` of the newest waiting row, which
+    ``list_active_sessions`` sends as ``parkedRunId`` of a parked thread.
     """
     from orchestrator import pending_ask  # noqa: PLC0415
 
@@ -1530,11 +2961,13 @@ async def _my_waiting_asks(org: str, me: str) -> dict[str, dict] | None:
         entry = out.setdefault(str(row["thread_id"]), {
             **row, "request_ids": [], "newest_asked_at": None,
             "newest_agent_name": None, "latest_expires_at": None,
+            "newest_run_id": None,
         })
         entry["request_ids"] = sorted({*entry["request_ids"], str(row.get("request_id") or "")})
         if _later(row.get("asked_at"), entry["newest_asked_at"]):
             entry["newest_asked_at"] = row.get("asked_at")
             entry["newest_agent_name"] = row.get("agent_name")
+            entry["newest_run_id"] = row.get("run_id")
         if _later(row.get("expires_at"), entry["latest_expires_at"]):
             entry["latest_expires_at"] = row.get("expires_at")
     return out
@@ -1568,6 +3001,7 @@ def _later(value: Any, than: Any) -> bool:
 )
 async def list_pending_asks(
     thread_id: str = Query(..., min_length=1, max_length=200),
+    ids: str = Query("", max_length=1200),
     user: UserContext = Depends(get_current_user),
 ) -> list[dict]:
     """The cards a chat must show again: WS-51 S2.
@@ -1586,6 +3020,17 @@ async def list_pending_asks(
     ``event`` (the card's event name), ``payload`` (the card's own event
     value), ``askedAt`` and ``answerBy``: ``run`` while the run that asked
     still waits on it live, ``new_run`` when an answer starts a new run.
+
+    **ASK-1b (task 5887): the proof.** With ``ids``, a comma list of the cards
+    that the chat shows as waiting, the list also holds one row
+    ``{"requestId", "state": "settled"}`` for each of those ids whose own row
+    reads answered or closed (``pending_ask.settled_asks``). The chat takes a
+    card away only on that row, never because an id is missing. A card that a
+    run here still waits on is never settled (``pending_ask.waits_here``).
+
+    A failed read is a 500 and never ``[]``: an empty list says "no card
+    waits", and a fault does not know that. 500, and not 503, so the shell
+    draws no "updating" notice for it (``lib/shell/serviceHealth.ts``).
 
     ``[]`` with ``CHAT_DURABLE_ASKS`` OFF. Fence (R7):
     ``tests/unit/test_pending_ask_flow.py``.
@@ -1611,15 +3056,25 @@ async def list_pending_asks(
         rows = await asyncio.to_thread(
             pending_ask.waiting_asks, org, thread_id=thread_id, actor_email=email,
         )
-    except Exception:  # noqa: BLE001
+        wanted = pending_ask.request_ids_of(ids)
+        proven = await asyncio.to_thread(
+            pending_ask.settled_asks, org, thread_id=thread_id, actor_email=email,
+            request_ids=wanted,
+        ) if wanted else []
+    except Exception as exc:
         _log.warning("chat.pending_asks_read_failed", exc_info=True)
-        return []
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The questions of this chat could not be read. Try again.",
+        ) from exc
+    settled = [{"requestId": rid, "state": "settled"}
+               for rid in proven if not pending_ask.waits_here(rid)]
     if not rows:
-        return []
+        return settled
     from orchestrator.run_liveness import run_liveness  # noqa: PLC0415
 
-    liveness = await run_liveness(thread_id)
-    out: list[dict] = []
+    liveness = await run_liveness(thread_id, organization_id=org)
+    out: list[dict] = settled
     for row in rows:
         live = row.get("state") == "open" and liveness == "live"
         out.append({
@@ -1644,6 +3099,55 @@ RUNS_PARTIAL_HEADER = "X-Runs-Partial"
 def _mark_partial(response: Response | None) -> None:
     if response is not None:
         response.headers[RUNS_PARTIAL_HEADER] = "1"
+
+
+def _parked_runs_on(org: str, asks: dict[str, dict]) -> bool:
+    """RESUME-3b: True when a parked row of *org* may name its run. Both
+    ``CHAT_RESUME_ORGS`` and ``CHAT_LATE_APPROVE_ORGS`` must name the
+    session's org. Each flag reader fails closed. With no question waiting,
+    it reads no flag."""
+    if not asks:
+        return False
+    from acb_skills.late_approve import late_approve_on
+    from acb_skills.stored_call import chat_resume_on
+
+    return chat_resume_on(org) and late_approve_on(org)
+
+
+def _parked_run_field(ask: dict, *, live: bool, on: bool) -> dict[str, str]:
+    """RESUME-3b: ``{"parkedRunId": <run id>}`` for a parked row, else ``{}``.
+
+    The run id is the ``run_id`` of the thread's newest waiting question of
+    the caller (``newest_run_id`` of :func:`_my_waiting_asks`). A row with a
+    live run, a flag that is off (*on* False) and a question with no run id
+    add no key, so the row stays the row of before, byte for byte."""
+    run_id = ask.get("newest_run_id") if on and not live else None
+    return {"parkedRunId": run_id} if isinstance(run_id, str) and run_id else {}
+
+
+def _live_replies_on(org: str, live: list[dict]) -> bool:
+    """RESUME-3d: True when a live row of *org* may name its reply row. Both
+    ``CHAT_RESUME_ORGS`` and ``CHAT_LATE_APPROVE_ORGS`` must name the
+    session's org. Each flag reader fails closed. With no entry that names a
+    reply row, it reads no flag."""
+    if not any(run.get("messageId") for run in live):
+        return False
+    from acb_skills.late_approve import late_approve_on
+    from acb_skills.stored_call import chat_resume_on
+
+    return chat_resume_on(org) and late_approve_on(org)
+
+
+def _live_reply_field(run: dict | None, *, on: bool) -> dict[str, str]:
+    """RESUME-3d: ``{"messageId": <reply row>}`` for the live row of a
+    continuation run, else ``{}``.
+
+    Only a continuation's entry in the live-run index names a reply row
+    (``stream_relay.register_live_run``). A plain run, a parked row with no
+    live run and a flag that is off (*on* False) add no key, so the row stays
+    the row of before, byte for byte."""
+    mid = (run or {}).get("messageId") if on else None
+    return {"messageId": mid} if isinstance(mid, str) and mid else {}
 
 
 @router.get(
@@ -1698,6 +3202,23 @@ async def list_active_sessions(
     card, and an answer starts a new run. The open chat draws "waiting for
     you" and "parked" differently from it.
 
+    **RESUME-3b: ``parkedRunId``.** A parked row (``needs_input`` and ``live:
+    false``) carries the ``run_id`` of the thread's newest waiting question,
+    only when ``CHAT_RESUME_ORGS`` and ``CHAT_LATE_APPROVE_ORGS`` both name
+    the caller's org. A late Approve of case A goes on under that run id
+    (RESUME-2b), so the open chat reads the run that the list names next as
+    the SAME run, in the same reply. The key is absent in every other case.
+    It comes from the caller's own questions only, read under the caller's
+    tenant, so it widens nothing.
+
+    **RESUME-3d: ``messageId``.** The row of a live continuation run (the run
+    of a late Approve, RESUME-2a) names its reply row, only when
+    ``CHAT_RESUME_ORGS`` and ``CHAT_LATE_APPROVE_ORGS`` both name the
+    caller's org. A tab that did not get the 200 then replays the run into
+    that row (case A and case B). The value comes from the org's own index
+    entry of the run, and only a row that this route already lists carries
+    it, so it widens nothing. The key is absent in every other case.
+
     **WS-51 S3: ``lastStep``.** With ``?steps=1`` a running row carries the
     run's latest step, for example "Search tasks" or "Writing a reply", read
     from the tail of its own stream (``stream_relay.latest_step``). The step is
@@ -1744,6 +3265,8 @@ async def list_active_sessions(
         return []
     by_tid = {run["threadId"]: run for run in live}
     ids = list(dict.fromkeys([*by_tid, *asks]))
+    parked_runs = _parked_runs_on(org, asks)
+    live_replies = _live_replies_on(org, live)
 
     def _state(tid: str) -> dict:
         # ``live``: a run runs for the thread. A ``needs_input`` row with no
@@ -1755,9 +3278,11 @@ async def list_active_sessions(
         # run (re-review of #1171). Only for a row this route already lists.
         run_id = (by_tid.get(tid) or {}).get("runId") or None
         ask = asks.get(tid)
+        reply = _live_reply_field(by_tid.get(tid), on=live_replies)
         if ask is None:
-            return {"state": "running", "askKind": None, "live": live, "runId": run_id}
-        return {"state": "needs_input", "askKind": ask.get("kind"), "live": live, "runId": run_id}
+            return {"state": "running", "askKind": None, "live": live, "runId": run_id, **reply}
+        return {"state": "needs_input", "askKind": ask.get("kind"), "live": live, "runId": run_id,
+                **_parked_run_field(ask, live=live, on=parked_runs), **reply}
 
     def _own_unknown(tid: str) -> dict:
         return {
@@ -1778,7 +3303,7 @@ async def list_active_sessions(
                 return None  # the badge poll: no stream read at all
             if row.get("state") != "running" or row["threadId"] not in by_tid:
                 return None
-            return await latest_step(row["threadId"])
+            return await latest_step(row["threadId"], organization_id=org)
 
         found = await asyncio.gather(*(_one(r) for r in rows), return_exceptions=True)
         for row, step in zip(rows, found, strict=True):

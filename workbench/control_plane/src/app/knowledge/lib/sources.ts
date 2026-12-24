@@ -9,6 +9,7 @@
 
 import { KnowledgeError, call } from "./api";
 import { KNOWLEDGE_HOME } from "./links";
+import { productName } from "@/lib/brand";
 
 /** The Sources view. */
 export const KNOWLEDGE_SOURCES = `${KNOWLEDGE_HOME}/sources`;
@@ -160,12 +161,12 @@ const RETURN_GENERIC = "Google Drive was not connected. Try again.";
 
 const RETURN_MESSAGES: Record<string, string> = {
   invalid_state: "The sign-in link expired. Start again.",
-  google_not_configured: "Google Drive is not set up for Metorite yet. Ask your administrator.",
+  google_not_configured: `Google Drive is not set up for ${productName()} yet. Ask your administrator.`,
   scope_missing: "Google did not give read access to Drive. Connect again and keep the Drive box ticked.",
-  scope_extra: "Google gave more access than Metorite asks for. Nothing was connected. Try again.",
-  no_refresh_token: "Google did not give a lasting access. Remove Metorite in your Google account settings, then connect again.",
+  scope_extra: `Google gave more access than ${productName()} asks for. Nothing was connected. Try again.`,
+  no_refresh_token: `Google did not give a lasting access. Remove ${productName()} in your Google account settings, then connect again.`,
   exchange_failed: "Google did not finish the sign-in. Try again in a moment.",
-  account_unreadable: "Metorite could not read which Google account you chose. Try again.",
+  account_unreadable: `${productName()} could not read which Google account you chose. Try again.`,
   no_code: "Google sent no sign-in code. Start again.",
   access_denied: "You did not allow access. Nothing was connected.",
   failed: RETURN_GENERIC,
@@ -193,7 +194,7 @@ export function disconnectCopy(
   return {
     title: "Disconnect Google Drive?",
     subject: source.account_email,
-    body: `The folder tree of ${account} leaves Knowledge, and Metorite stops reading this drive. ${tail}`,
+    body: `The folder tree of ${account} leaves Knowledge, and ${productName()} stops reading this drive. ${tail}`,
   };
 }
 

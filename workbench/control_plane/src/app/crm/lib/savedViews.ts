@@ -12,7 +12,15 @@
 // divergence check (`viewDiverges`) reads those two functions and holds no
 // second opinion about what a view is.
 
-import { canEditView, stableJson, type SavedView as BaseView } from "@/lib/savedViews";
+import { hasPlaceFilter, type PlaceFilter } from "./places";
+import { DEFAULT_LEAD_LIST } from "./pipelines";
+import {
+  canEditView,
+  dirtyState,
+  stableJson,
+  type DirtyState,
+  type SavedView as BaseView,
+} from "@/lib/savedViews";
 
 import { MAX_COLUMNS } from "./fields";
 import {
@@ -20,6 +28,9 @@ import {
   RANGE_KEYS,
   defaultLayout,
   hasBoard,
+  hasHomeFilter,
+  hasLinked,
+  listOnly,
   type CrmLayout,
   type CrmView,
   type RangeKey,
@@ -34,6 +45,11 @@ export type SavedFilters = {
   source?: string;
   converted?: boolean;
   custom?: Record<string, string[]>;
+  /**
+   * CRX 11a: the place filter. The gateway keeps it for an org on
+   * `CRM_PLACES_ORGS` only, as the view holds it only on the flag (`withPlaces`).
+   */
+  place?: PlaceFilter;
 } & Partial<Record<RangeKey, string>>;
 
 export type SavedSort = { key: string; dir: "asc" | "desc" };
@@ -64,6 +80,11 @@ export type SavedView = BaseView & {
   sort: SavedSort | null;
   columns: string[] | null;
   pipeline_id: string | null;
+  /**
+   * The filter keys that this read left out, because the list cannot apply
+   * them now (CRM-C4a, CRM-UI-1g). Such a view shows no count (CRM-UI-3).
+   */
+  skipped_filters?: string[];
 };
 
 /** The body of a create. A patch sends a part of it. */
@@ -100,6 +121,7 @@ export function captureFilters(view: CrmView): SavedFilters {
     Object.entries(view.custom).filter(([, items]) => items.length > 0),
   );
   if (Object.keys(custom).length > 0) out.custom = custom;
+  if (hasPlaceFilter(view.place)) out.place = { ...view.place };
   return out;
 }
 
@@ -120,7 +142,11 @@ export function captureView(
     filters: captureFilters(view),
     sort: view.sort ? { key: view.sort, dir: view.dir } : null,
     columns: columns === null ? null : columns.slice(0, MAX_COLUMNS),
-    pipeline_id: view.tab === "deals" ? pipelineId : null,
+    // CRM-M4b: a leads view keeps its lead pipeline. The default list has no id.
+    pipeline_id:
+      view.tab === "deals" || (view.tab === "leads" && pipelineId !== DEFAULT_LEAD_LIST)
+        ? pipelineId
+        : null,
   };
 }
 
@@ -161,6 +187,8 @@ export function applyView(saved: SavedView): CrmView {
     source: f.source ?? null,
     ranges,
     custom: { ...(f.custom ?? {}) },
+    // CRX 11a: a view that holds a place filter opens with it.
+    ...(hasPlaceFilter(f.place) ? { place: { ...f.place } } : {}),
     viewId: saved.id,
   };
 }
@@ -186,6 +214,39 @@ export function viewDiverges(saved: SavedView, current: ViewState): boolean {
 
 export { canEditView };
 
+/** May no view hold this screen? Then the save control does not show. */
+export function cannotSave(view: CrmView): boolean {
+  // CRM-M4b: the default lead list has no id that a view can hold.
+  return listOnly(view) || (view.tab === "leads" && view.pipelineId === DEFAULT_LEAD_LIST);
+}
+
+/**
+ * Which save control the toolbar shows for the screen.
+ *
+ * A relation filter (CRM-UI-4) offers none. A view cannot hold it, because
+ * the server refuses the name. A view saved without it would show another
+ * list than the screen shows. The deal filters of a CRM Home link (AH-5)
+ * follow the same rule, so the test is `cannotSave`. A picked
+ * lead pipeline (CRM-M4b) is a change that a view keeps.
+ */
+export function screenDirtyState(
+  active: SavedView | null,
+  view: CrmView,
+  columns: string[] | null,
+  pipelineId: string | null,
+): DirtyState {
+  if (cannotSave(view)) return "blank";
+  if (active) {
+    return dirtyState(
+      { state: stateOf(active) },
+      { state: captureView(view, columns, view.pipelineId), blank: false },
+    );
+  }
+  const state = captureView(view, columns, pipelineId);
+  const picked = view.tab === "leads" && state.pipeline_id !== null;
+  return dirtyState(null, { state, blank: !picked && isBlankState(state) });
+}
+
 /**
  * Does the screen hold nothing a view would keep? No filter, no sort, and no
  * columns picked. The default view with a blank state shows no save control.
@@ -206,7 +267,7 @@ export function activeSavedView(
 
 /** Is any filter in force? Drives the "Clear" button and the Save view button. */
 export function isFiltered(view: CrmView): boolean {
-  return Object.keys(captureFilters(view)).length > 0;
+  return hasLinked(view) || hasHomeFilter(view) || Object.keys(captureFilters(view)).length > 0;
 }
 
 /** Clear every filter, keep the tab, the layout, the pipeline and the sort. */
@@ -220,6 +281,12 @@ export function clearFilters(view: CrmView): CrmView {
     source: null,
     ranges: {},
     custom: {},
+    // CRX 11a: the place filter.
+    place: undefined,
+    linked: {},
+    // AH-5: the deal filters of a CRM Home link.
+    state: null,
+    closed: {},
   };
 }
 

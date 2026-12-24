@@ -39,7 +39,7 @@ Run::
 * A6. ``G/tasks.py`` ``delete_task``: no ``assert_may_delete_task``. ``test_1_the_creator_deletes_and_a_viewer_gets_403``.
 * A7. ``G/tasks.py`` ``agent_delete_task``: no ``assert_may_delete_task``. ``test_6_one_answer_for_the_viewer_at_every_door``.
 * A8. ``G/tree.py`` ``delete_node``: no ``assert_may_delete_project``. ``test_4_the_creator_of_a_sub_project_deletes_it_with_its_tasks``.
-* A9. ``G/tree.py`` ``create_grant``: no ``assert_may_write_grant``. ``test_5_a_lead_and_an_admin_write_a_grant_and_a_viewer_gets_403``.
+* A9. ``G/tree.py`` ``create_grant``: no ``assert_may_add_grant``. ``test_5_a_lead_and_an_admin_write_a_grant_and_a_viewer_gets_403``.
 * A10. ``G/tree.py`` ``delete_grant``: no ``assert_may_write_grant``. ``test_5_a_lead_and_an_admin_write_a_grant_and_a_viewer_gets_403``.
 * A11. ``G/bulk.py`` ``bulk_edit``: no ``may_delete_task``. ``test_the_bulk_delete_fails_the_task_a_viewer_may_not_delete``.
 * A12. ``E/tools.py`` ``_delete_task``: no ``(403, TEXT_DELETE_NOT_ALLOWED)`` entry. ``test_6_one_answer_for_the_viewer_at_every_door``.
@@ -72,6 +72,8 @@ from typing import Any
 
 import httpx
 import pytest
+
+from tests.unit.r8_roles import alter_role
 
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("skill_projects", reason="skill-projects not installed")
@@ -124,9 +126,9 @@ def test_every_door_calls_the_one_module() -> None:
         tasks.delete_task: "assert_may_delete_task(db, user, doomed)",
         tasks.agent_delete_task: "assert_may_delete_task(db, user, doomed)",
         tree.delete_node: "assert_may_delete_project(db, user, node)",
-        tree.create_grant: "assert_may_write_grant(db, user, node)",
+        tree.create_grant: "assert_may_add_grant(db, user, node, subject, payload.role)",
         tree.delete_grant: "assert_may_revoke_grant(db, user, node, found.subject)",
-        bulk.bulk_edit: "may_delete_task(db, user, task, led=led)",
+        bulk.bulk_edit: "may_delete_task(db, user, task, reach=reach)",
         tasks.get_task: 'attach_can_delete(db, user, [result], kind="task")',
         tasks.list_tasks: 'attach_can_delete(db, user, page_rows, kind="task")',
         tree.get_node: 'attach_can_delete(db, user, [result], kind="project")',
@@ -245,8 +247,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -357,7 +359,7 @@ async def _chat(world, monkeypatch, who: str, act) -> Any:
         TransportError=httpx.TransportError, Response=httpx.Response))
     monkeypatch.setattr(client, "gateway_url", lambda: "http://gateway.test")
     monkeypatch.setattr(client, "current_user_email", lambda: who)
-    monkeypatch.setattr(client, "internal_token", lambda: tw.INTERNAL)
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", tw.INTERNAL)
     return await tw._in_scope(world, act)
 
 
@@ -567,7 +569,9 @@ def test_the_new_doors_call_the_one_module() -> None:
     from gateway.routes.projects import move, personal, tasks, tree
 
     doors = {
-        tree.create_node: "assert_may_name_lead(db, user, parent_row, values.get(\"lead\"))",
+        # WS-39 TPL-1a: the create's body is `create_node_in`, the one creator
+        # of a node, which `POST /nodes` and the apply of a template call.
+        tree.create_node_in: "assert_may_name_lead(db, user, parent_row, values.get(\"lead\"))",
         tree.patch_node: "assert_may_change_lead(db, user, before, values)",
         tree.move_node: "assert_may_move_project(db, user, moved)",
         tasks.move_task_in: "assert_may_move_task(db, user, task)",

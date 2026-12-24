@@ -32,11 +32,27 @@ took it from the signed-in session. A cap may key on a proven member alone
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
+from collections.abc import Iterator
+from contextvars import ContextVar
+from decimal import ROUND_DOWN, Decimal
 from typing import Any
 
 import httpx
 
-__all__ = ["attributed_copilot_provider", "attributed_openai", "attribution_headers"]
+__all__ = [
+    "BUILD",
+    "attributed_copilot_provider",
+    "attributed_openai",
+    "attribution_headers",
+    "build_key",
+    "build_scope",
+    "current_build",
+    "in_run_ceiling",
+    "run_ceiling_scope",
+    "run_ceiling_text",
+]
 
 #: The headers the gateway's ``/v1`` reads. Named once, so the gateway and this
 #: module cannot spell one of them two ways. ``X-CC-Source`` was the second
@@ -45,6 +61,132 @@ MEMBER = "X-CC-Member"
 MODULE = "X-CC-Module"
 RUN = "X-CC-Run"
 AGENT = "X-CC-Agent"
+#: The ceiling of one run, in credits (AUTO-8b-2b). It can only LOWER the
+#: Router's fixed tripwire. The Console parses it and takes the min.
+RUN_CEILING = "X-CC-Run-Ceiling"
+#: The key of one Studio build (STU-J3b-2a, ``ai_studio_rows/J3b.md``). The
+#: Console sums the spend of the build and stops it at its cap.
+#: ``acb_auth.console_resolve.BUILD_HEADER`` spells the same name, and
+#: ``tests/unit/test_build_key_header.py`` pins the two.
+BUILD = "X-CC-Build"
+
+#: The places of a ceiling on the wire. The Console refuses a fifth place.
+_CEILING_PLACES = Decimal("0.0001")
+
+#: The ceiling text that :func:`run_ceiling_scope` bound on this task, or None.
+#: ⚠️ A ContextVar, not a run-context key. So it never reaches a log line, no
+#: request can set it, and a task or ``asyncio.to_thread`` inherits it.
+_RUN_CEILING: ContextVar[str | None] = ContextVar("acb_run_ceiling", default=None)
+
+#: The build key that :func:`build_scope` bound on this task, or None. The
+#: same shape as ``_RUN_CEILING``, for the same reasons: no request can set
+#: it, and it reaches no log line.
+_BUILD: ContextVar[str | None] = ContextVar("acb_build_key", default=None)
+
+
+def run_ceiling_text(credits: Decimal) -> str:
+    """*credits* as the wire text of ``X-CC-Run-Ceiling``: 4 places, never more.
+
+    ⚠️ It rounds DOWN, because a lower ceiling is the safe side. A value
+    below 0 gives ``"0.0000"``, so the Router refuses each call of the run.
+    A value that is not a finite ``Decimal`` raises ``ValueError``.
+    """
+    if isinstance(credits, bool) or not isinstance(credits, Decimal | int):
+        raise ValueError("a run ceiling is a Decimal of credits")
+    amount = Decimal(credits)
+    if not amount.is_finite():
+        raise ValueError("a run ceiling must be finite")
+    amount = max(amount, Decimal(0))
+    return str(amount.quantize(_CEILING_PLACES, rounding=ROUND_DOWN))
+
+
+@contextlib.contextmanager
+def run_ceiling_scope(credits: Decimal) -> Iterator[str]:
+    """Send ``X-CC-Run-Ceiling: <credits>`` on each model call in this block.
+
+    The headless turn (AUTO-8b-2b) binds the credits that its goal has left,
+    at the start of each round. A skill test (TOF-3b F4b,
+    ``gateway.studio.skill_tests.run_suite``) binds the credits that its cap
+    has left, for each test. A chat call binds nothing, so it sends no header.
+
+    🔴 The header can only LOWER the Router's ceiling of the run, never raise
+    it. The Console holds that rule (``customer_console.credits.run_ceiling_for``).
+    This module only formats the value, and the gateway only forwards it.
+
+    Scoped: the value before the block comes back on exit.
+    """
+    text = run_ceiling_text(credits)
+    held = _RUN_CEILING.get()
+    token = _RUN_CEILING.set(text)
+    try:
+        yield text
+    finally:
+        try:
+            _RUN_CEILING.reset(token)
+        except ValueError:  # a token from another context
+            _RUN_CEILING.set(held)
+
+
+def in_run_ceiling() -> bool:
+    """True inside :func:`run_ceiling_scope`: a round of the headless turn,
+    the one caller. A chat call is never inside it. A tool reads this to
+    keep within the time cap of the round (CRM-Q25e: no long CRM read)."""
+    return _RUN_CEILING.get() is not None
+
+
+def build_key(thread_id: str | None) -> str | None:
+    """The build key of the chat session *thread_id*, or None (STU-J3b-2a).
+
+    The key is ``b-`` and the first 32 hex characters of
+    ``sha256(<tenant org id> + "\\x1f" + <thread id>)``. The org id is the
+    BOUND tenant of the run (``acb_common.db.current_tenant``), never an
+    argument, so a caller cannot choose the org (R5). The key never names
+    the session, and two orgs never share a key.
+
+    None with no bound tenant or no thread id. Then no build key travels,
+    and the run ceiling still covers the call.
+    """
+    thread = str(thread_id or "").strip()
+    if not thread:
+        return None
+    try:
+        from acb_common.db import current_tenant
+
+        org = str(current_tenant() or "").strip()
+    except Exception:
+        return None
+    if not org:
+        return None
+    digest = hashlib.sha256(f"{org}\x1f{thread}".encode()).hexdigest()
+    return f"b-{digest[:32]}"
+
+
+@contextlib.contextmanager
+def build_scope(key: str | None) -> Iterator[str | None]:
+    """Send ``X-CC-Build: <key>`` on each model call in this block.
+
+    The executor's stream path is the one caller. It opens the scope only for
+    a turn of the ``studio`` pack, for a member that Studio admits
+    (``ai_studio_rows/J3b.md`` decision 4). Fence:
+    ``tests/unit/test_build_key_header.py::test_only_the_executor_binds_the_build_scope``.
+
+    A *key* of None binds nothing, so the block sends no header. Scoped: the
+    value before the block comes back on exit.
+    """
+    held = _BUILD.get()
+    token = _BUILD.set(key)
+    try:
+        yield key
+    finally:
+        try:
+            _BUILD.reset(token)
+        except ValueError:  # a token from another context
+            _BUILD.set(held)
+
+
+def current_build() -> str | None:
+    """The build key that :func:`build_scope` bound on this task, or None."""
+    return _BUILD.get()
 
 
 def _proof_for(member: str) -> str | None:
@@ -111,6 +253,17 @@ def attribution_headers(ctx: dict[str, str] | None = None) -> dict[str, str]:
     agent = attributed_agent(ctx, app) or ""
     if agent:
         out[AGENT] = agent
+    # AUTO-8b-2b. Only :func:`run_ceiling_scope` sets it. It does not wait for
+    # a run id: a ceiling with no run reaches the Console, which answers 400.
+    # Dropping it here would serve the call with no ceiling at all.
+    ceiling = _RUN_CEILING.get()
+    if ceiling is not None:
+        out[RUN_CEILING] = ceiling
+    # STU-J3b-2a. Only :func:`build_scope` sets it, from a key that the
+    # executor derived on the server.
+    build = _BUILD.get()
+    if build:
+        out[BUILD] = build
     return out
 
 
@@ -161,6 +314,21 @@ async def _stamp(request: httpx.Request) -> None:
         pass
 
 
+async def _learn_served(response: httpx.Response) -> None:
+    """The response hook. Task 6391: keep the family of the served model.
+
+    It only reads the headers of a LiteLLM proxy answer
+    (``acb_llm.served_family``). It changes no request and no answer, and it
+    swallows its own failures.
+    """
+    try:
+        from acb_llm.served_family import learn_from_headers
+
+        learn_from_headers(response.headers)
+    except Exception:
+        pass
+
+
 def attributed_openai(
     *,
     base_url: str,
@@ -197,13 +365,21 @@ def attributed_openai(
     import openai
     from acb_common._log import chat_agent_label
 
+    from acb_llm.budget_stop import BudgetStopTransport
     from acb_llm.ride_through import RideThroughTransport
 
     headers = dict(default_headers) if default_headers is not None else None
     if headers and headers.get(AGENT):
         headers[AGENT] = chat_agent_label(headers[AGENT])
-    http_client = openai.DefaultAsyncHttpxClient(event_hooks={"request": [_stamp]})
-    http_client._transport = RideThroughTransport(http_client._transport)
+    http_client = openai.DefaultAsyncHttpxClient(
+        event_hooks={"request": [_stamp], "response": [_learn_served]},
+    )
+    # Task 6368: after a budget refusal, each send of the turn gets the same
+    # refusal here, and no byte leaves the process. It sits inside the
+    # ride-through, because a local refusal is an answer and is passed on.
+    http_client._transport = RideThroughTransport(
+        BudgetStopTransport(http_client._transport),
+    )
     return openai.AsyncOpenAI(
         base_url=base_url,
         api_key=api_key,

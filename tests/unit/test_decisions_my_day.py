@@ -120,6 +120,26 @@ async def test_the_asker_is_named_by_the_directory_name_and_falls_back_to_the_lo
     assert signal.facts["who"] == "ravi"
 
 
+async def test_a_decision_that_no_member_asked_names_its_source_in_words(provider) -> None:
+    """FO-43c-2a: a channel card names "A team channel", and an unattended
+    run names its words. No card shows a raw ``system:...`` actor. "Waiting"
+    reads the same map (``needs.decision_asker``)."""
+    for source, asked_by, words in (
+            ("channel", "system:team-channel:c-1", "A team channel"),
+            ("auto", "system:workflow:w-1", "An unattended run"),
+            ("align", "system:align", "The alignment check")):
+        row = _decision(asked_by=asked_by, source=source)
+        provider.rows = [row]
+        [signal] = (await needs.REGISTRY["decisions"].run(_user())).signals()
+        assert signal.facts["who"] == words, source
+        assert needs.decision_asker(row) == words, source
+        assert "system:" not in signal.facts["who"]
+    assert set(needs.DECISION_SOURCE_WORDS) == {"align", "auto", "channel"}
+    from gateway.routes.projects.decisions import SOURCES
+
+    assert set(SOURCES) - {"person"} == set(needs.DECISION_SOURCE_WORDS)
+
+
 async def test_with_the_flag_off_the_source_reads_absent(provider) -> None:
     provider.on = False
     with pytest.raises(needs.SourceAbsent):

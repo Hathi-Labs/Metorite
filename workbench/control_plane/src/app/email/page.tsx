@@ -1,5 +1,6 @@
 "use client";
 
+import { usePhoneBar, useSheetTab } from "@/lib/shell/phoneBarEvent";
 import Button from "@/components/ui/Button";
 import AppIcon, { themedIcon } from "@/components/Icon";
 import { Suspense, useState, useEffect, useRef, useCallback, useMemo } from "react";
@@ -27,16 +28,32 @@ import { AutomationView } from "./components/automation/AutomationView";
 import { ConnectChoices } from "./components/ConnectChoices";
 import { ConnectEmptyState } from "./components/ConnectEmptyState";
 import { DisconnectDialog } from "./components/DisconnectDialog";
+import { ImportOlderMailDialog } from "./components/ImportOlderMailDialog";
 import { MailboxAvatar, MailboxChip } from "./components/MailboxChip";
 import { MailboxEditDialog, type MailboxEdit } from "./components/MailboxEditDialog";
-import { updateEmailAccount } from "./lib/api";
+import { extendMailHistory, stopMailHistory, updateEmailAccount } from "./lib/api";
+import {
+  currentStart,
+  historyEnds,
+  historyLine,
+  historyRunning,
+  isoDay,
+  type HistoryEndKind,
+} from "./lib/mailHistory";
+import { useMailHistory } from "./components/useMailHistory";
 import { OnboardingPanel } from "./components/OnboardingPanel";
+import { useSortRuns } from "./hooks/useSortRuns";
+import { endRun, RUN_KINDS, type RunKind, runJob, runKey, sortSignInStep, type SortEnd } from "./lib/sortRun";
 import { OnboardingRulesStep } from "./components/OnboardingRulesStep";
 import { RemoveOlderMailDialog } from "./components/RemoveOlderMailDialog";
+import { AutoRunNotice } from "./components/AutoRunNotice";
 import { StorageNotice } from "./components/StorageNotice";
 import { StorageStep } from "./components/StorageStep";
 import { SyncBanner } from "./components/SyncBanner";
 import { EmailDeepLink } from "./components/EmailDeepLink";
+import { useMarkDone } from "./components/useMarkDone";
+import { useUndo } from "@/components/UndoProvider";
+import { MARK_DONE_KEY } from "./lib/markDone";
 import Modal from "@/components/ui/Modal";
 import {
   useEmailStore, isRealFolder, backfillKey, scopeBusy, ALL_INBOXES,
@@ -55,9 +72,10 @@ import {
   shouldPollFirstSync,
   type ConnectProviderId,
 } from "./lib/connect";
-import { importPanelShows, importProgress, onboardingStage, syncBanners } from "./lib/onboarding";
+import { importPanelShows, importProgress, onboardingStage, sortingRow, syncBanners } from "./lib/onboarding";
+import { reconnectSentence } from "./lib/reconnectBanner";
 import { pickSettingsMailbox } from "./lib/mailboxSettings";
-import { folderLabel } from "./lib/utils";
+import { NO_DATE, folderLabel } from "./lib/utils";
 import {
   attentionMailbox,
   ownAddresses,
@@ -70,6 +88,7 @@ import { keepStorage, readStorageKept, withRemovalMeter } from "./lib/storage";
 import { isSearchActive } from "./lib/searchFilters";
 import { useLiveRefresh } from "@/lib/liveRefresh";
 import { tasksLink } from "@/app/projects/lib/tasksRedirect";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 /** D99: the chat bar's one assistant replaces this app's chat scene. */
 const ONE_ASSISTANT = shellChatOn();
@@ -85,6 +104,8 @@ export default function EmailPage() {
   const [disconnecting, setDisconnecting] = useState<EmailAccount | null>(null);
   // The mailbox whose name and colour the member edits (EM-T8b).
   const [editingMailbox, setEditingMailbox] = useState<EmailAccount | null>(null);
+  // "Import older mail" of an IMAP mailbox (task 5225).
+  const [importingOlder, setImportingOlder] = useState<EmailAccount | null>(null);
   // The id of the mailbox that "Remove older mail from Metorite" acts on
   // (EM-T6e). The notice or the step that names a mailbox sets it, never the
   // selection (D3). `null` closes the dialog.
@@ -108,7 +129,13 @@ export default function EmailPage() {
   // other way into an automation view clears it too.
   const [processPastFrom, setProcessPastFrom] = useState<string | null>(null);
 
-  const { open: openDrawer, close: closeDrawer } = useMobileDrawer();
+  // EM-S11: "See what changed" opens AI Settings on History. The view reports
+  // when it opened, and the page clears the request.
+  const [sortHistory, setSortHistory] = useState(false);
+  const [historySince, setHistorySince] = useState<string | null>(null);
+
+  const { open: openDrawer, close: closeDrawer, isOpen: drawerOpen, shows: drawerShows } = useMobileDrawer();
+  const [sheetTab, markSheetTab] = useSheetTab(drawerOpen, drawerShows);
 
   // ── Zustand store ──
   const {
@@ -219,6 +246,9 @@ export default function EmailPage() {
   );
   // The live set of the capability read, for the reconnect banner (EM-G8-f1).
   const liveConnect = liveProviders(connectProviders);
+  // EM-S11b: the inbox line and the Email Cleaner name the same step.
+  const signInStepOf = (account: EmailAccount, run: RunKind) =>
+    sortSignInStep(reconnectAction(account, liveConnect), run);
   useEffect(() => {
     if (connectParamRef.current || accounts.length === 0) return;
     if (!wantsConnectChoices(window.location.search)) return;
@@ -353,16 +383,12 @@ export default function EmailPage() {
   const noAccounts = surface === "empty";
 
   // Tell the mobile bottom bar, so it hides the email tabs that would open
-  // empty sheets (AppShell listens for `cc-email-empty`).
-  useEffect(() => {
-    window.dispatchEvent(new CustomEvent("cc-email-empty", { detail: noAccounts }));
-  }, [noAccounts]);
-  useEffect(
-    () => () => {
-      window.dispatchEvent(new CustomEvent("cc-email-empty", { detail: false }));
-    },
-    []
-  );
+  // empty sheets (`cc-phone-bar`, MOB-12). Write holds the compose button
+  // that the list toolbar drops on a phone.
+  usePhoneBar({
+    active: sheetTab,
+    hide: noAccounts ? ["email-accounts", "email-automation", "email-compose", "email-ai"] : [],
+  });
 
   // ── First sync ──
   // A new mailbox reports initial_sync_done=false until its first sync ends.
@@ -372,14 +398,79 @@ export default function EmailPage() {
   // request, and the poll ticks once when the tab comes back. The interval
   // stops when the page unmounts.
   const firstSyncPending = shouldPollFirstSync(accounts);
+  // HIST-3 (task 5264): a run of older mail polls too, so its row counts up
+  // and its end shows.
+  const historyPending = accounts.some(historyRunning);
   // The mailbox in view draws the import panel, with the detail of its first
   // import. Each other import draws one row of the sync banner, in view or
   // not (EM-S9, §14.4.6). The banner leaves out the mailbox of the panel.
   const importPanelAccount =
     !viewAll && selectedAccount && importPanelShows(selectedAccount) ? selectedAccount : null;
-  const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null);
+  // EM-S11: the rules step draws the run of its own mailbox.
+  const rulesStepFor = setupStage === "rules" ? selectedAccountId : null;
+  const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null, { rulesStep: rulesStepFor });
+  // A run of the rules or a sweep polls too, so its row counts up.
+  const {
+    ends: sortEnds,
+    dismiss: dismissSortEnd,
+    expect: expectRun,
+    awaiting: sweepAwaited,
+  } = useSortRuns(accounts, refreshAccounts);
+  const sortingPending = sweepAwaited || accounts.some((a) => a.rulesJob || a.sweepJob);
+  const sortEndsShown = accounts.flatMap((account) =>
+    RUN_KINDS.flatMap((run) => {
+      const end = sortEnds.get(runKey(account.id, run));
+      // A new run of the same kind hides its old end.
+      return end && !runJob(account, run) ? [{ account, end }] : [];
+    }),
+  );
+  // ── The mail history (HIST-3, task 5264, §14.4.5b) ──
+  // The gate and the stored count of each mailbox. The extend act is on for
+  // a mailbox only when HIST-2's route says so (`useMailHistory`).
+  const mailHistory = useMailHistory(accounts);
+  const [historyStopping, setHistoryStopping] = useState<ReadonlySet<string>>(() => new Set());
+  // The mailboxes whose run the member stopped, so its end reads "stopped".
+  const [historyStopped, setHistoryStopped] = useState<ReadonlySet<string>>(() => new Set());
+  const [historyEndRows, setHistoryEndRows] = useState<{ id: string; kind: HistoryEndKind }[]>([]);
+  // A run that ended between two reads of the list draws its end row. This
+  // is the adjustment of state during render that React documents.
+  const [historyBefore, setHistoryBefore] = useState(accounts);
+  if (historyBefore !== accounts) {
+    const ended = historyEnds(historyBefore, accounts, historyStopped);
+    setHistoryBefore(accounts);
+    if (ended.length > 0) {
+      const ids = new Set(ended.map((e) => e.account.id));
+      setHistoryEndRows((rows) => [
+        ...rows.filter((r) => !ids.has(r.id)),
+        ...ended.map((e) => ({ id: e.account.id, kind: e.kind })),
+      ]);
+    }
+  }
+  const historyEndsShown = historyEndRows.flatMap((r) => {
+    const account = accounts.find((a) => a.id === r.id);
+    // A new run of the same mailbox hides its old end.
+    return account && !historyRunning(account) ? [{ account, kind: r.kind }] : [];
+  });
+  const stopHistory = useCallback(
+    async (account: EmailAccount) => {
+      setHistoryStopping((s) => new Set(s).add(account.id));
+      try {
+        await stopMailHistory(account.id);
+        setHistoryStopped((s) => new Set(s).add(account.id));
+      } catch {
+        // 409: the run ended already. The re-read shows how.
+      }
+      await refreshAccounts();
+      setHistoryStopping((s) => {
+        const next = new Set(s);
+        next.delete(account.id);
+        return next;
+      });
+    },
+    [refreshAccounts]
+  );
   useEffect(() => {
-    if (!firstSyncPending) return;
+    if (!firstSyncPending && !historyPending && !sortingPending) return;
     let cancelled = false;
     const tick = () =>
       void firstSyncTick({
@@ -403,7 +494,7 @@ export default function EmailPage() {
       clearInterval(id);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [firstSyncPending, refreshAccounts, fetchFolders, fetchEmails]);
+  }, [firstSyncPending, historyPending, sortingPending, refreshAccounts, fetchFolders, fetchEmails]);
 
   // ── Mobile drawer content builders ──
 
@@ -505,6 +596,50 @@ export default function EmailPage() {
     [refreshAccounts]
   );
 
+  const handleImportOlder = useCallback(
+    (account: EmailAccount) => {
+      setImportingOlder(account);
+      closeDrawer();
+    },
+    [closeDrawer]
+  );
+
+  // The re-read shows `initialSyncDone` false, so the sync banner draws the
+  // progress and the page polls until the import ends (task 5225).
+  const importOlderMail = useCallback(
+    async (id: string, months: number): Promise<string | null> => {
+      try {
+        await updateEmailAccount(id, { importMonths: months });
+      } catch (e) {
+        return e instanceof Error && e.message ? e.message : "The import could not start. Try again.";
+      }
+      await refreshAccounts();
+      return null;
+    },
+    [refreshAccounts]
+  );
+
+  // HIST-3: the extend of the history form. The re-read shows the phase
+  // `history`, so the banner draws the run and the page polls.
+  const extendHistory = useCallback(
+    async (id: string, body: { months: number } | { since: string }): Promise<string | null> => {
+      try {
+        await extendMailHistory(id, body);
+      } catch (e) {
+        return e instanceof Error && e.message ? e.message : "The import could not start. Try again.";
+      }
+      setHistoryEndRows((rows) => rows.filter((r) => r.id !== id));
+      setHistoryStopped((s) => {
+        const next = new Set(s);
+        next.delete(id);
+        return next;
+      });
+      await refreshAccounts();
+      return null;
+    },
+    [refreshAccounts]
+  );
+
   // "Keep separate" and "Show in All inboxes" (EM-T8g-2 item 1). The store
   // sends the PATCH, and in All inboxes it reads the list again.
   const toggleSeparate = useCallback(
@@ -545,6 +680,30 @@ export default function EmailPage() {
     [isMobile, closeDrawer]
   );
 
+  // HIST-3: "Process past emails" from the history dialog or from "What your
+  // AI can read". It opens on the mailbox of the dialog, from the start of
+  // its mail history, because imported older mail runs no rules until then.
+  const processPastFor = useCallback(
+    (account: EmailAccount) => {
+      setImportingOlder(null);
+      if (account.id !== selectedAccountId) selectAccount(account.id);
+      openFromSetup("ai-settings", isoDay(currentStart(account, new Date())));
+    },
+    [selectedAccountId, selectAccount, openFromSetup]
+  );
+
+  // EM-S11: "See what changed" opens the History of the mailbox that ran, on
+  // the rows from the start of that run (EM-S11b).
+  const openSortHistory = useCallback(
+    (account: EmailAccount, end: SortEnd) => {
+      if (account.id !== selectedAccountId) selectAccount(account.id);
+      setHistorySince("since" in end ? (end.since ?? null) : null);
+      setSortHistory(true);
+      openFromSetup("ai-settings");
+    },
+    [selectedAccountId, selectAccount, openFromSetup]
+  );
+
   accountsDrawerRef.current = (
     <AccountSidebar
       accounts={accounts}
@@ -557,6 +716,8 @@ export default function EmailPage() {
       onSetDefault={setDefaultAccount}
       onDisconnect={handleDisconnectRequest}
       onEditMailbox={handleEditMailbox}
+      onImportOlder={handleImportOlder}
+      historyLine={(a) => (mailHistory.on(a.id) ? historyLine(a, mailHistory.stats(a.id), new Date()) : null)}
       onToggleSeparate={toggleSeparate}
       viewAll={viewAll}
       folderSums={allFolderCounts}
@@ -585,11 +746,17 @@ export default function EmailPage() {
     const handler = (e: Event) => {
       const tab = (e as CustomEvent<string>).detail;
       if (tab === "email-accounts" && accountsDrawerRef.current) {
-        // "Inbox" — folders/labels only (no automation section).
+        // "Mailboxes" — folders/labels only (no automation section).
+        markSheetTab("email-accounts");
         openDrawer(accountsDrawerRef.current);
       } else if (tab === "email-automation" && automationDrawerRef.current) {
         // "Automation" — the email-automation app list.
+        markSheetTab("email-automation");
         openDrawer(automationDrawerRef.current);
+      } else if (tab === "email-compose") {
+        // "Write" — the compose window. It holds the list toolbar's New button.
+        closeDrawer();
+        openCompose();
       } else if (tab === "email-ai" && ONE_ASSISTANT) {
         closeDrawer();
         openAssistant();
@@ -602,7 +769,7 @@ export default function EmailPage() {
     };
     window.addEventListener("cc-mobile-nav", handler);
     return () => window.removeEventListener("cc-mobile-nav", handler);
-  }, [openDrawer, closeDrawer]);
+  }, [openDrawer, closeDrawer, markSheetTab, openCompose]);
 
   // Opening an email from a chat card (EmailToolCards) must leave any open
   // automation scene — the full-screen Chat otherwise covers the inbox so the
@@ -671,8 +838,9 @@ export default function EmailPage() {
             accountId: email.accountId || undefined,
             to: to.join(", "),
             subject: email.subject.startsWith("Re:") ? email.subject : `Re: ${email.subject}`,
-            quote: `On ${email.receivedAt}, ${email.from.name} wrote:\n> ${quoteSrc.replace(/\n/g, "\n> ")}`,
+            quote: `On ${email.receivedAt ?? NO_DATE}, ${email.from.name} wrote:\n> ${quoteSrc.replace(/\n/g, "\n> ")}`,
             replyToMessageId: email.providerMessageId,
+            kind: "reply",
           });
           break;
         }
@@ -688,8 +856,9 @@ export default function EmailPage() {
             to: to.join(", "),
             cc: cc.length ? cc.join(", ") : undefined,
             subject: email.subject.startsWith("Re:") ? email.subject : `Re: ${email.subject}`,
-            quote: `On ${email.receivedAt}, ${email.from.name} wrote:\n> ${quoteSrc.replace(/\n/g, "\n> ")}`,
+            quote: `On ${email.receivedAt ?? NO_DATE}, ${email.from.name} wrote:\n> ${quoteSrc.replace(/\n/g, "\n> ")}`,
             replyToMessageId: email.providerMessageId,
+            kind: "reply",
           });
           break;
         }
@@ -699,7 +868,8 @@ export default function EmailPage() {
             accountId: email.accountId || undefined,
             to: "",
             subject: email.subject.startsWith("Fwd:") ? email.subject : `Fwd: ${email.subject}`,
-            quote: `---------- Forwarded message ----------\nFrom: ${email.from.name} <${email.from.email}>\nDate: ${email.receivedAt}\nSubject: ${email.subject}\n\n${quoteSrc}`,
+            quote: `---------- Forwarded message ----------\nFrom: ${email.from.name} <${email.from.email}>\nDate: ${email.receivedAt ?? NO_DATE}\nSubject: ${email.subject}\n\n${quoteSrc}`,
+            kind: "forward",
           });
           break;
         }
@@ -710,6 +880,19 @@ export default function EmailPage() {
   );
 
   const handleBack = () => setMobileView("inbox");
+
+  // Mark done (task 3995): the gateway says whether this organization has it.
+  const { enabled: canMarkDone, markDone } = useMarkDone();
+  // Ctrl+Z reaches the acts of this app only (`UndoProvider`). With Mark done
+  // off, Email puts nothing on the stack, so it claims no scope: a claim would
+  // clear the history of the surface the member came from.
+  const { setScope: setUndoScope } = useUndo();
+  useEffect(() => {
+    if (canMarkDone) setUndoScope("email");
+  }, [canMarkDone, setUndoScope]);
+  useEffect(() => {
+    void useEmailStore.getState().fetchMarkDone();
+  }, []);
 
   // ── Keyboard shortcuts (Gmail/Superhuman style) ──
   const navigateList = useCallback(
@@ -768,6 +951,10 @@ export default function EmailPage() {
         case "u":
           if (em) { e.preventDefault(); updateEmail(em.id, { isRead: !em.isRead }); }
           break;
+        case MARK_DONE_KEY:
+          // A held key must not run down the list.
+          if (em && canMarkDone && !e.repeat) { e.preventDefault(); void markDone([em]); }
+          break;
         case "#":
         case "Delete":
           if (em) { e.preventDefault(); deleteEmail(em.id); }
@@ -780,6 +967,7 @@ export default function EmailPage() {
     selectedEmail, navigateList, openCompose, handleToolbarAction,
     updateEmail, deleteEmail, composeOpen, showAddModal, noAccounts,
     disconnecting, editingMailbox, removingAccount, automationFeature,
+    canMarkDone, markDone,
   ]);
 
   // ── Render ──
@@ -800,7 +988,7 @@ export default function EmailPage() {
   // reveal or focus in the panes can shift the email layout (owner report,
   // 2026-10-10).
   return (
-    <div className="flex h-full w-full flex-col bg-background overflow-clip select-none">
+    <div className="flex h-full w-full flex-col bg-background overflow-clip select-none" {...(DESIGN_REFRESH ? { "data-design-refresh": "email" } : {})}>
       {/* The reader of `?email=<id>`. `useSearchParams` needs a Suspense
           boundary, and this one holds only the reader, so the page still
           renders on the server. */}
@@ -926,6 +1114,8 @@ export default function EmailPage() {
               onSetDefault={setDefaultAccount}
               onDisconnect={handleDisconnectRequest}
               onEditMailbox={handleEditMailbox}
+              onImportOlder={handleImportOlder}
+              historyLine={(a) => (mailHistory.on(a.id) ? historyLine(a, mailHistory.stats(a.id), new Date()) : null)}
               onToggleSeparate={toggleSeparate}
               viewAll={viewAll}
               folderSums={allFolderCounts}
@@ -974,6 +1164,19 @@ export default function EmailPage() {
             }}
             processPastFrom={processPastFrom}
             onProcessPastOpened={() => setProcessPastFrom(null)}
+            onProcessPast={processPastFor}
+            mailHistory={mailHistory}
+            onExtendHistory={extendHistory}
+            openHistory={sortHistory}
+            historySince={historySince}
+            onHistoryOpened={() => setSortHistory(false)}
+            onPastRunStarted={() => void refreshAccounts()}
+            onSweepStarted={(id) => {
+              expectRun(id, "sweep");
+              void refreshAccounts();
+            }}
+            signInStep={selectedAccount ? signInStepOf(selectedAccount, "rules") : undefined}
+            sweepSignInStep={selectedAccount ? signInStepOf(selectedAccount, "sweep") : undefined}
             onOpenEmail={(id) => {
               // A dashboard row navigates to its conversation: fetch/select the
               // message (it may live outside the loaded folder) and drop back
@@ -1125,22 +1328,33 @@ export default function EmailPage() {
         {/* ── Reconnect banner: account auth/sync is failing ──
             In All inboxes it names the first mailbox that needs it, so a
             second mailbox cannot fail out of sight (EM-T8d review). */}
-        {attentionAccount && (
+        {attentionAccount && (() => {
+          // EM-G8-f1: a Gmail mailbox gets no button while the capability
+          // read says Gmail is not live. Outlook keeps its button.
+          const action = reconnectAction(attentionAccount, liveConnect);
+          return (
           <div className="flex items-start gap-2 px-3 py-2 border-b border-warning/30 bg-warning/10 flex-shrink-0">
             <AppIcon name="AlertCircle" size={14} className="text-warning mt-0.5 flex-shrink-0" />
             <div className="flex-1 min-w-0">
-              <p className="text-xs text-foreground">
-                <span className="font-medium">{attentionAccount.emailAddress}</span>{" "}can&apos;t
-                reach the provider — message bodies, folders and statuses may be stale.
-              </p>
-              <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                {attentionAccount.syncError || authErrors[attentionAccount.id] || "The connection may have expired. Reconnect to restore full access."}
-              </p>
+              {attentionAccount.needsReconnect ? (
+                // Task 4211: a failed sign-in gets one plain sentence, with
+                // the cause and the day. The raw sync error stays out.
+                <p className="text-xs text-foreground break-words">
+                  {reconnectSentence(attentionAccount, { canReconnect: action.kind === "button" })}
+                </p>
+              ) : (
+                <>
+                  <p className="text-xs text-foreground">
+                    <span className="font-medium">{attentionAccount.emailAddress}</span>{" "}can&apos;t
+                    reach the provider — message bodies, folders and statuses may be stale.
+                  </p>
+                  <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
+                    {attentionAccount.syncError || authErrors[attentionAccount.id] || "The connection may have expired. Reconnect to restore full access."}
+                  </p>
+                </>
+              )}
             </div>
             {(() => {
-              // EM-G8-f1: a Gmail mailbox gets no button while the capability
-              // read says Gmail is not live. Outlook keeps its button.
-              const action = reconnectAction(attentionAccount, liveConnect);
               if (action.kind !== "button") {
                 return (
                   <span className="text-[11px] text-muted-foreground flex-shrink-0 max-w-[40%]">
@@ -1161,12 +1375,24 @@ export default function EmailPage() {
               );
             })()}
           </div>
-        )}
+          );
+        })()}
 
         {/* ── The sync banner (EM-S9, §14.4.6, D-EM-58) ──
             One row for each mailbox whose import runs, with its chip and a
             percent or a count. A row goes away when its phase ends. */}
-        <SyncBanner rows={syncRows} />
+        <SyncBanner
+          rows={syncRows}
+          onStop={(a) => void stopHistory(a)}
+          stopping={historyStopping}
+          ends={historyEndsShown}
+          onStorage={(a) => setRemovingId(a.id)}
+          onDismissEnd={(a) => setHistoryEndRows((rows) => rows.filter((r) => r.id !== a.id))}
+          sortEnds={sortEndsShown}
+          onSortHistory={openSortHistory}
+          onDismissSortEnd={(a, end) => dismissSortEnd(a.id, endRun(end))}
+          signInStepFor={(a, end) => signInStepOf(a, endRun(end))}
+        />
 
         {/* ── Storage notice (EM-T6e, D2 and D3) ──
             Below the reconnect banner, which wins for its own mailbox. The
@@ -1180,6 +1406,14 @@ export default function EmailPage() {
             named={accounts.length > 1}
             onRemove={() => setRemovingId(storageAccount.id)}
           />
+        )}
+
+        {/* ── Auto-run notice (task 2267, EM-G11c2) ──
+            For the Gmail mailbox in view that has an enabled rule and no
+            stored Auto-run choice. The rules step shows its own switch, so
+            the notice waits until the setup ends. */}
+        {selectedAccount && selectedAccount.provider === "gmail" && setupStage !== "rules" && (
+          <AutoRunNotice key={`auto-run-notice-${selectedAccount.id}`} account={selectedAccount} />
         )}
 
         {/* ── The first import of the mailbox in view ──
@@ -1222,6 +1456,7 @@ export default function EmailPage() {
               replaceAccount(updated);
               void refreshAccounts();
             }}
+            sorting={selectedAccount.rulesJob ? sortingRow(selectedAccount) : null}
             mailboxes={accounts}
           />
         )}
@@ -1236,13 +1471,14 @@ export default function EmailPage() {
         {(!isMobile || mobileView === "inbox") && <QuickFilters />}
 
         {/* ── Content: email list + detail ── */}
-        <div className="flex-1 flex min-w-0 overflow-hidden">
+        <div className="flex-1 flex min-w-0 overflow-hidden" {...(DESIGN_REFRESH ? { "data-rf-mail-panes": isMobile ? "phone" : "desk" } : {})}>
           {/* DESKTOP: email list pane */}
           {!isMobile && (
             <div
               className={`flex-shrink-0 border-r border-border transition-all duration-200 overflow-hidden ${
                 listOpen ? "w-96" : "w-0"
               }`}
+              {...(DESIGN_REFRESH ? { "data-rf-mail-pane": listOpen ? "list" : "list-off" } : {})}
             >
               {listOpen && (
                 <EmailList
@@ -1292,7 +1528,7 @@ export default function EmailPage() {
 
           {/* DESKTOP: email detail pane */}
           {!isMobile && (
-            <div className="flex-1 min-w-0 overflow-hidden">
+            <div className="flex-1 min-w-0 overflow-hidden" {...(DESIGN_REFRESH ? { "data-rf-mail-pane": "reader" } : {})}>
               <EmailDetail email={selectedEmail} />
             </div>
           )}
@@ -1341,7 +1577,7 @@ export default function EmailPage() {
             })
           : null;
         return (
-          <div className="fixed bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px)+1rem)] sm:bottom-4 left-1/2 -translate-x-1/2 z-[80] flex items-center gap-3 bg-card border border-border shadow-xl rounded-lg px-4 py-2.5 text-xs">
+          <div className="fixed bottom-[calc(var(--phone-bar-h)+1rem)] sm:bottom-4 left-1/2 -translate-x-1/2 z-[80] flex items-center gap-3 bg-card border border-border shadow-xl rounded-lg px-4 py-2.5 text-xs">
             <span className="text-foreground">
               {isMessage ? (
                 n.title
@@ -1373,7 +1609,7 @@ export default function EmailPage() {
 
       {/* Undo-send toast — on mobile, sits above the fixed bottom nav bar */}
       {pendingSend && (
-        <div className="fixed bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px)+1rem)] sm:bottom-4 left-1/2 -translate-x-1/2 z-[80] flex items-center gap-3 bg-card border border-border shadow-xl rounded-lg px-4 py-2.5 text-xs">
+        <div className="fixed bottom-[calc(var(--phone-bar-h)+1rem)] sm:bottom-4 left-1/2 -translate-x-1/2 z-[80] flex items-center gap-3 bg-card border border-border shadow-xl rounded-lg px-4 py-2.5 text-xs">
           <span className="text-foreground">Sending message…</span>
           <button
             onClick={() => useEmailStore.getState().undoSend()}
@@ -1399,6 +1635,8 @@ export default function EmailPage() {
         defaultSubject={composeDefaults?.subject}
         defaultCc={composeDefaults?.cc}
         replyToBody={composeDefaults?.replyToBody}
+        kind={composeDefaults?.kind}
+        keptBody={composeDefaults?.keptBody}
         unsavedEdit={composeDefaults?.unsavedEdit}
         aiFilled={composeDefaults?.aiFilled}
         handOver={composeDefaults?.handOver}
@@ -1439,6 +1677,21 @@ export default function EmailPage() {
         account={editingMailbox}
         onSave={saveMailboxEdit}
         onClose={() => setEditingMailbox(null)}
+      />
+
+      <ImportOlderMailDialog
+        account={importingOlder}
+        onImport={importOlderMail}
+        onClose={() => setImportingOlder(null)}
+        history={
+          importingOlder && mailHistory.on(importingOlder.id)
+            ? {
+                stats: mailHistory.stats(importingOlder.id),
+                onExtend: extendHistory,
+                onProcessPast: processPastFor,
+              }
+            : null
+        }
       />
 
       {/* "Remove older mail from Metorite" (EM-T6e). Both routes take the id

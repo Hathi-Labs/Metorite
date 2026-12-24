@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * "Not now": the member declines a card that parks a run (owner request,
  * 2026-10-18).
@@ -54,9 +56,9 @@ export function declinedNoteFor(defaults: readonly string[]): string {
   if (said.length === 1) {
     const one = said[0].replace(/[.\s]+$/, "");
     // "Keep them open for now" already says "for now": no second one.
-    return /\bfor now$/i.test(one) ? `Metorite uses ${one}.` : `Metorite uses ${one} for now.`;
+    return /\bfor now$/i.test(one) ? `${productName()} uses ${one}.` : `${productName()} uses ${one} for now.`;
   }
-  return "Metorite uses the stated defaults for now.";
+  return `${productName()} uses the stated defaults for now.`;
 }
 
 /**

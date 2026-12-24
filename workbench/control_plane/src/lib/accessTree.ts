@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * The project tree of an agent grant, as pure decisions (WS-55 EA-17b).
  *
@@ -337,13 +339,13 @@ export function projectsProblem(
   extraLeftOut = 0,
 ): string | null {
   if (mode === "all") return null;
-  if (!tree) return "Metorite has not listed your projects yet.";
+  if (!tree) return `${productName()} has not listed your projects yet.`;
   if (tree.nodes.length === 0 && tree.truncated) {
     return TOO_LONG_NOTICE;
   }
   if (selectedCount(tree, sel) === 0) return "Pick one project or more, or choose All my projects.";
   if (sel.pins.length + personalPins > MAX_MARKS || sel.leftOut.length + extraLeftOut > MAX_MARKS) {
-    return `Metorite takes at most ${MAX_MARKS} picks and ${MAX_MARKS} left-out projects. Your personal projects count as picks. Tick a parent to cover more.`;
+    return `${productName()} takes at most ${MAX_MARKS} picks and ${MAX_MARKS} left-out projects. Your personal projects count as picks. Tick a parent to cover more.`;
   }
   return null;
 }
@@ -419,7 +421,21 @@ export function grantSummary(f: GrantFacts): SummaryPart[] {
   const read = f.scopes.includes("projects:read");
   const write = f.scopes.includes("projects:write");
   const context = f.scopes.includes("context:read");
+  // STU-ONE-5 and STU-MCP S1: a publish reaches other people, so the line names it.
+  const release = f.scopes.includes("studio:release");
+  const studio: SummaryPart[] = release || f.scopes.includes("studio:write")
+    ? [
+        { text: release ? "build and publish" : "build", strong: true },
+        // STU-MCP S3a: the scope also reads the data, so the line above Approve says it.
+        { text: release ? " your Studio apps, and read their records and files" : " your Studio apps, and not publish them" },
+      ]
+    : [];
   const parts: SummaryPart[] = [{ text: `${f.who} will ` }];
+  if (!read && !write && !context && studio.length) {
+    parts.push(...studio, { text: "." });
+    if (f.offline) parts.push({ text: " It stays connected until you remove it." });
+    return parts;
+  }
   if (!read && !write && !context) {
     parts.push({ text: "do nothing", strong: true }, { text: " yet. Choose one permission." });
     return parts;
@@ -441,6 +457,7 @@ export function grantSummary(f: GrantFacts): SummaryPart[] {
     }
     if (context) parts.push({ text: ". It can also read company context" });
   }
+  if (studio.length) parts.push({ text: ". It can " }, ...studio);
   parts.push({ text: "." });
   if (f.offline) parts.push({ text: " It stays connected until you remove it." });
   return parts;

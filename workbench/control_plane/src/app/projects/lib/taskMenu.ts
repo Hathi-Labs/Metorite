@@ -111,6 +111,22 @@ export interface TaskMenuContext {
    * and the entry drops, as `canMerge` does.
    */
   canAskAgent?: boolean;
+  /**
+   * WS-AP AP-9a. The person ask is on for the org (`DECISIONS_ORGS` and
+   * `WAITING_ORGS`), and the surface can open the task and its form. Absent
+   * and the entry drops.
+   */
+  canWaitOnSomeone?: boolean;
+  /**
+   * SP-6. The project's epic type, set by a surface that knows the project's
+   * types. Absent and "Make it an epic" drops, as `canMerge` does. The entry
+   * also drops on a task that is already of an epic type.
+   */
+  epicTypeId?: string | null;
+  /** SP-6. This task already wears an epic type. */
+  isEpic?: boolean;
+  /** Start a focus session on this task (CC-4). The board offers it on an open task. */
+  canFocus?: boolean;
 }
 
 /**
@@ -232,6 +248,17 @@ export interface TaskMenuActions {
    * does not send: the member picks a connection and writes the instruction.
    */
   askAgent?(task: TaskRow): void;
+  focus?(task: TaskRow): void;
+  /**
+   * Open "Wait on someone" for this task (WS-AP AP-9a). It OPENS the task card
+   * at the form, it does not send: the member picks the person and the need.
+   */
+  waitOnSomeone?(task: TaskRow): void;
+  /**
+   * SP-6. Set the task's type to the project's epic type. The surface owns
+   * the write. It refuses a subtask first, with the reason in words.
+   */
+  makeEpic?(task: TaskRow): void;
   /**
    * File the task out of every default list, board, calendar and search.
    *
@@ -340,7 +367,7 @@ export const isArchived = (ctx: TaskMenuContext): boolean =>
  * The acts that only Projects offers (`taskMenuVocabulary.ts` keeps the shared
  * ones). They sit after every shared act. Fence: `taskMenuVocabulary.test.ts`.
  */
-export const PROJECTS_ONLY_ACTS = ["askAgent"] as const;
+export const PROJECTS_ONLY_ACTS = ["askAgent", "focus", "waitOnSomeone", "makeEpic"] as const;
 
 export const TASK_MENU_ACTIONS: readonly TaskMenuAction[] = [
   {
@@ -495,6 +522,35 @@ export const TASK_MENU_ACTIONS: readonly TaskMenuAction[] = [
     group: 1,
     when: (ctx) => Boolean(ctx.canAskAgent),
     run: (actions, ctx) => actions.askAgent?.(ctx.task),
+  },
+  // CC-4: start focus from the board. One session at a time; the start moves
+  // a to-do company task to In progress, with an Undo (`focusStart.ts`).
+  {
+    id: "task.focus",
+    label: () => "Start focus",
+    icon: "Play",
+    group: 1,
+    when: (ctx) => Boolean(ctx.canFocus),
+    run: (actions, ctx) => actions.focus?.(ctx.task),
+  },
+  {
+    id: "task.waitOnSomeone",
+    // Local to Projects: the person ask lives on the Projects task card.
+    label: () => "Wait on someone\u2026",
+    icon: "Hourglass",
+    group: 1,
+    when: (ctx) => Boolean(ctx.canWaitOnSomeone),
+    run: (actions, ctx) => actions.waitOnSomeone?.(ctx.task),
+  },
+  {
+    id: "task.makeEpic",
+    // Local to Projects: My Tasks has no task types. Shown on a subtask too,
+    // so the click can say why it cannot work (the surface refuses it).
+    label: () => "Make it an epic",
+    icon: "Layers",
+    group: 1,
+    when: (ctx) => Boolean(ctx.epicTypeId) && !ctx.isEpic,
+    run: (actions, ctx) => actions.makeEpic?.(ctx.task),
   },
 ];
 

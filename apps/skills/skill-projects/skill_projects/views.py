@@ -44,6 +44,7 @@ from skill_projects.reads import (
     _status_names,
     _task_line,
     hidden_people_line,
+    lane_nodes,
     legend,
     pulse_status_words,
 )
@@ -278,9 +279,7 @@ async def render_tasks(
     # A list row carries `status_id` only (`SELECT t.*`); the name lives on
     # the lane. Resolved the way `list_tasks` does (S4 verifier: the Status
     # column was blank for every row).
-    names = await _status_names(
-        {str(t.get("root_project_id")) for t in tasks if t.get("root_project_id")}
-    )
+    names = await _status_names(lane_nodes(tasks))
     rows = [
         {
             "id": str(t.get("id") or ""),
@@ -756,7 +755,8 @@ REPORT_CHARTS: dict[str, tuple[str, str, str, str, str]] = {
 #: A bar chart holds 12 bars and a line chart 60 points (``whatsapp_render``).
 REPORT_CHART_BARS = 12
 REPORT_CHART_POINTS = 60
-#: A table visual holds 20 rows (``write_artifact.GENUI_REPORT_MAX_TABLE_ROWS``).
+#: A table visual of a project report shows 20 rows, the rows of one table
+#: image (``whatsapp_render.MAX_ROWS``). The card takes more since CAPS-4.
 REPORT_ROWS = 20
 #: A report holds 12 visuals, and the KPI tiles count as one (``documents``).
 REPORT_VISUALS = 12

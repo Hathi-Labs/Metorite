@@ -1,30 +1,34 @@
-"""Production moves once a day. A merge moves `staging` and deploys nothing.
+"""Production moves three times a day, at 05:30, 13:30 and 21:30 UTC
+(CIV-21, D194). A merge moves `staging` and deploys nothing.
 
 WS-38, ``project-docs/specs/staging_and_daily_release.md`` §4 and §5.6 phase 1.
 
 Measured 2026-10-16: 36 gateway starts on production in 24 hours, because
 every merge to ``main`` deployed. Each start ended every live agent run. The
-owner asked for one production release a day.
+owner asked for one production release a day. On 2026-11-07 the owner
+moved to three release slots a day (CIV-21, D194).
 
 What this file fences, in ``.github/workflows/deploy.yml``:
 
 1. A push publishes ``staging`` and never ``release``, and never deploys.
-2. The daily schedule and a manual dispatch publish ``release``, and the
+2. The slot schedule and a manual dispatch publish ``release``, and the
    unit tests gate them. ``skip_tests`` on a dispatch is the only way past.
 3. ``RELEASE_HOLD=1`` stops the schedule and says so. It does not stop a
    dispatch, which is a person's deliberate act.
 4. The deploy waits for ``release`` to move, and sends that exact commit.
 5. A schedule run that GitHub starts so late that it reaches the release
-   after 02:00 UTC waits a day, and says so (spec §4.1a). A plain dispatch
-   never waits.
-6. CIV-13 (D178): the home box dispatches with ``nightly=true`` at 21:30 UTC.
+   outside the window of each slot waits for the next slot, and says so
+   (spec §4.1a). A window opens 30 min before its slot: 21:00 to 02:00,
+   05:00 to 10:00 and 13:00 to 18:00 UTC. A plain dispatch never waits.
+6. CIV-13 (D178): the home box dispatches with ``nightly=true`` at each slot.
    A nightly dispatch is a nightly run: ``RELEASE_HOLD`` holds it, the window
-   holds it, and it cannot skip the tests. A night ships once. A nightly run
-   does not publish when another nightly run published since 21:00 UTC.
+   holds it, and it cannot skip the tests. A slot ships once. A nightly run
+   does not publish when another nightly run published since the window of
+   the current slot opened.
 
 And in ``.github/workflows/vps-health.yml``: the hourly delivery check
-compares the box with ``release``, not with ``main``. Under the daily clock a
-comparison with ``main`` fails every day by design.
+compares the box with ``release``, not with ``main``. ``main`` is hours ahead
+by design. It also names a slot that did not ship what waited for it (CIV-21b, task 2219).
 
 The behaviour of ``vps_apply.sh`` with a named commit is fenced next door,
 in ``test_deploy_target_ref.py``.
@@ -144,9 +148,42 @@ def test_no_job_after_a_skipped_job_reads_a_bare_success(deploy: dict) -> None:
 # ── 2. The schedule and the dispatch publish release, behind the tests ───────
 
 
-def test_the_daily_schedule_exists(deploy: dict) -> None:
-    crons = [c["cron"] for c in _on(deploy)["schedule"]]
-    assert crons == ["30 21 * * *"], "21:30 UTC is 03:00 IST (spec §4.1)"
+# CIV-21 (D194): the three slots, in UTC, as (hour, minute).
+_SLOTS = [(5, 30), (13, 30), (21, 30)]
+# The window of each slot, in minutes of the UTC day, as (open, close).
+# Each opens 30 min before its slot. The 21:30 window spans midnight.
+_WINDOWS = [(21 * 60, 2 * 60), (5 * 60, 10 * 60), (13 * 60, 18 * 60)]
+
+
+def _crons(deploy: dict) -> list[str]:
+    return [c["cron"] for c in _on(deploy)["schedule"]]
+
+
+def _windows(deploy: dict) -> list[tuple[int, int]]:
+    env = deploy["jobs"]["release-window"]["steps"][0]["env"]
+    out = []
+    for w in env["WINDOWS"].split():
+        lo, hi = w.split("-")
+        out.append((int(lo), int(hi)))
+    return out
+
+
+def _inside(minute: int, window: tuple[int, int]) -> bool:
+    lo, hi = window
+    if lo < hi:
+        return lo <= minute < hi
+    return minute >= lo or minute < hi
+
+
+def test_the_slot_schedule_exists(deploy: dict) -> None:
+    assert _crons(deploy) == ["30 5 * * *", "30 13 * * *", "30 21 * * *"], (
+        "05:30, 13:30 and 21:30 UTC are 11:00, 19:00 and 03:00 IST (CIV-21, D194)"
+    )
+
+
+@pytest.mark.parametrize(("hour", "minute"), _SLOTS)
+def test_each_slot_has_a_cron(deploy: dict, hour: int, minute: int) -> None:
+    assert f"{minute} {hour} * * *" in _crons(deploy), f"the {hour:02d}:{minute:02d} UTC slot has no cron"
 
 
 def test_a_dispatch_can_release_outside_the_clock(deploy: dict) -> None:
@@ -178,7 +215,8 @@ def test_the_tests_gate_the_release(deploy: dict) -> None:
 
 def test_release_is_fast_forward_only(deploy: dict) -> None:
     body = "\n".join(s.get("run", "") for s in deploy["jobs"]["publish-release"]["steps"])
-    assert 'git push origin "${GITHUB_SHA}:refs/heads/release"' in body
+    # CIV-30: the release commit, which is green/main on a slot run.
+    assert 'git push origin "${RELEASE_SHA}:refs/heads/release"' in body
     assert "--force" not in body and " -f " not in body
 
 
@@ -206,13 +244,13 @@ def test_a_held_day_says_so(deploy: dict) -> None:
 
 def test_the_deploy_sends_its_own_sha(deploy: dict) -> None:
     raw = _DEPLOY.read_text(encoding="utf-8")
-    assert '"DEPLOY_REF=${GITHUB_SHA} DEPLOY_FORCE=' in raw
+    assert '"DEPLOY_REF=${RELEASE_SHA} DEPLOY_FORCE=' in raw
 
 
-# ── 5. A late schedule run waits a day ──────────────────────────────────────
+# ── 5. A late schedule run waits for the next slot ──────────────────────────
 
 
-def test_a_late_nightly_run_waits_a_day(deploy: dict) -> None:
+def test_a_late_nightly_run_waits_for_the_next_slot(deploy: dict) -> None:
     job = deploy["jobs"]["release-window"]
     assert _if(job) == (
         "${{ always() && (github.event_name == 'schedule' || inputs.nightly) "
@@ -223,7 +261,7 @@ def test_a_late_nightly_run_waits_a_day(deploy: dict) -> None:
     # `once` writes `open` when the clock is open. A crash of `once` before
     # it writes falls back to the clock: the release ships (fail open, CIV-13).
     assert job["outputs"]["open"] == "${{ steps.once.outputs.open || steps.clock.outputs.open }}"
-    # A renamed step id would leave `open` empty, and hold every night.
+    # A renamed step id would leave `open` empty, and hold every slot.
     assert [s.get("id") for s in job["steps"]] == ["clock", "once"]
     publish = deploy["jobs"]["publish-release"]
     assert "release-window" in _needs(publish)
@@ -255,18 +293,35 @@ def test_the_run_name_marks_a_nightly_dispatch(deploy: dict) -> None:
     )
 
 
-def test_the_window_holds_the_planned_hour(deploy: dict) -> None:
-    env = deploy["jobs"]["release-window"]["steps"][0]["env"]
-    open_min, close_min = int(env["OPEN_MIN"]), int(env["CLOSE_MIN"])
-    assert (open_min, close_min) == (21 * 60, 2 * 60), "21:00 to 02:00 UTC (spec §4.1a)"
-    (cron,) = [c["cron"] for c in _on(deploy)["schedule"]]
-    minute, hour = (int(p) for p in cron.split()[:2])
-    planned = hour * 60 + minute
-    # The window spans midnight. Move OPEN_MIN with the cron, or an on-time
-    # run is held every night.
-    assert planned >= open_min or planned < close_min, (
-        "an on-time run must find the window open"
+def test_the_windows_are_the_planned_windows(deploy: dict) -> None:
+    assert _windows(deploy) == _WINDOWS, (
+        "21:00 to 02:00, 05:00 to 10:00 and 13:00 to 18:00 UTC (CIV-21, D194)"
     )
+
+
+@pytest.mark.parametrize(("hour", "minute"), _SLOTS)
+def test_each_slot_has_its_window(deploy: dict, hour: int, minute: int) -> None:
+    """Each window opens 30 min before its slot. Move a window with its
+    cron, or an on-time run of that slot is held each day."""
+    planned = hour * 60 + minute
+    mine = [w for w in _windows(deploy) if w[0] == planned - 30]
+    assert len(mine) == 1, f"the {hour:02d}:{minute:02d} UTC slot has no window"
+    assert _inside(planned, mine[0]), "an on-time run must find the window open"
+
+
+def test_each_cron_finds_a_window_open(deploy: dict) -> None:
+    for cron in _crons(deploy):
+        minute, hour = (int(p) for p in cron.split()[:2])
+        assert any(_inside(hour * 60 + minute, w) for w in _windows(deploy)), cron
+
+
+def test_the_windows_do_not_overlap(deploy: dict) -> None:
+    """Two windows that overlap would let one slot see the release of the
+    other as its own, and the step `once` would hold it."""
+    windows = _windows(deploy)
+    for minute in range(24 * 60):
+        inside = [w for w in windows if _inside(minute, w)]
+        assert len(inside) <= 1, f"minute {minute} is in {inside}"
 
 
 def _bash() -> str | None:
@@ -284,20 +339,39 @@ _BASH = _bash()
 @pytest.mark.parametrize(("clock", "attempt", "is_open"), [
     ("2059", "1", False), ("2100", "1", True), ("2130", "1", True), ("2359", "1", True),
     ("0000", "1", True), ("0159", "1", True), ("0200", "1", False),
-    # 08 and 09 are not octal. 10# reads them as base 10.
-    ("0806", "1", False), ("0959", "1", False), ("1200", "1", False),
+    # CIV-21: the 05:30 and 13:30 slots. 08 and 09 are not octal, and 10#
+    # reads them as base 10.
+    ("0459", "1", False), ("0500", "1", True), ("0530", "1", True),
+    ("0806", "1", True), ("0959", "1", True), ("1000", "1", False),
+    ("1200", "1", False), ("1259", "1", False), ("1300", "1", True),
+    ("1330", "1", True), ("1759", "1", True), ("1800", "1", False),
+    ("2000", "1", False),
     # A person's rerun of a held run releases, as a dispatch does.
-    ("1000", "2", True), ("0806", "3", True),
+    ("1000", "2", True), ("1200", "3", True),
 ])
 def test_the_window_reads_the_clock(deploy: dict, tmp_path: pathlib.Path,
                                     clock: str, attempt: str, is_open: bool) -> None:
     step = deploy["jobs"]["release-window"]["steps"][0]
-    assert 'hm="$(date -u +%H%M)"' in step["run"], "it reads the real clock"
+    # CIV-30c: one read gives the minute of the day and the Unix time.
+    assert '''read -r hm epoch <<< "$(date -u '+%H%M %s')"''' in step["run"], "it reads the real clock"
     out, summary = tmp_path / "out", tmp_path / "summary"
     # A shell function shadows `date`, so the step's own text runs unchanged.
-    script = f"date() {{ echo {clock}; }}\n" + step["run"]
+    # The Unix time is the same minute on 2026-11-05. The run picked at the
+    # slot itself, as the box's run does, so this test reads the window
+    # alone. test_green_slot.py fences the pick time (CIV-30c).
+    import datetime as _dt
+    at = _dt.datetime(2026, 11, 5, int(clock[:2]), int(clock[2:]), tzinfo=_dt.UTC)
+    epoch = int(at.timestamp())
+    picked = epoch
+    for h, m in _SLOTS:
+        for day in (-1, 0):
+            slot = at.replace(hour=h, minute=m) + _dt.timedelta(days=day)
+            if _dt.timedelta(minutes=-30) <= at - slot < _dt.timedelta(hours=4, minutes=30):
+                picked = int(slot.timestamp())
+    script = f"date() {{ echo {clock} {epoch}; }}\n" + step["run"]
     # GITHUB_RUN_ATTEMPT is pinned: a rerun of CI itself sets it to 2.
-    env = {**os.environ, **step["env"], "GITHUB_RUN_ATTEMPT": attempt,
+    env = {**os.environ, **{k: v for k, v in step["env"].items() if "${{" not in v},
+           "PICKED_AT": str(picked), "GITHUB_RUN_ATTEMPT": attempt,
            "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(summary)}
     done = subprocess.run([_BASH, "-c", script], env=env, capture_output=True,
                           text=True, timeout=30)
@@ -306,8 +380,9 @@ def test_the_window_reads_the_clock(deploy: dict, tmp_path: pathlib.Path,
     if is_open:
         assert not summary.exists()
     else:
-        assert "::warning title=Release waits a day::" in done.stdout
-        assert "Release WAITS" in summary.read_text(encoding="utf-8")
+        assert "::warning title=Release waits for the next slot::" in done.stdout
+        text = summary.read_text(encoding="utf-8")
+        assert "Release WAITS" in text and "The next slot ships." in text
 
 
 # ── 6. Each kind of run, through the release conditions (CIV-13) ─────────────
@@ -392,7 +467,7 @@ def _eval(expr: str, ctx: dict) -> object:
 
 def _ctx(event: str, *, nightly: bool | None = None, skip_tests: bool | None = None,
          hold: str = "", test: str = "success", window_open: str = "",
-         r8: str | None = None) -> dict:
+         r8: str | None = None, types: str = "success") -> dict:
     # CIV-4b: `r8-gate` runs on the same release events as `test`, and a
     # `skip_tests` dispatch skips both. So its result follows `test` here.
     return {
@@ -402,6 +477,8 @@ def _ctx(event: str, *, nightly: bool | None = None, skip_tests: bool | None = N
         "inputs.skip_tests": skip_tests,
         "vars.RELEASE_HOLD": hold,
         "needs.lint.result": "success",
+        # Task 6303: the type check gates every release, skip_tests too.
+        "needs.workbench-types.result": types,
         "needs.test.result": test,
         "needs.r8-gate.result": test if r8 is None else r8,
         "needs.release-window.outputs.open": window_open,
@@ -459,6 +536,29 @@ def test_the_schedule_still_releases_as_before(deploy: dict) -> None:
     assert not _runs(deploy, "publish-release", held)
 
 
+@pytest.mark.parametrize("types", ["failure", "cancelled", "skipped"])
+@pytest.mark.parametrize("kind", ["schedule", "nightly", "plain skip_tests"])
+def test_a_type_check_that_did_not_pass_publishes_nothing(
+        deploy: dict, kind: str, types: str) -> None:
+    """Task 6303: the box build skips the type check, so this job is the
+    check. No release passes it, and `skip_tests` is no way past it."""
+    ctx = {
+        "schedule": _ctx("schedule", window_open="true"),
+        "nightly": _ctx("workflow_dispatch", nightly=True, window_open="true"),
+        "plain skip_tests": _ctx("workflow_dispatch", nightly=False, skip_tests=True,
+                                 test="skipped"),
+    }[kind]
+    assert _runs(deploy, "publish-release", ctx), "the green case must publish"
+    assert not _runs(deploy, "publish-release", {**ctx, "needs.workbench-types.result": types})
+
+
+@pytest.mark.parametrize("types", ["failure", "cancelled", "skipped"])
+def test_a_type_check_that_did_not_pass_stops_staging(deploy: dict, types: str) -> None:
+    ctx = _ctx("push")
+    assert _runs(deploy, "publish-staging", ctx), "the green case must publish"
+    assert not _runs(deploy, "publish-staging", {**ctx, "needs.workbench-types.result": types})
+
+
 def test_a_push_never_releases_or_reads_the_window(deploy: dict) -> None:
     ctx = _ctx("push", window_open="true")
     for job in ("release-hold", "release-window", "publish-release"):
@@ -476,7 +576,7 @@ def test_the_run_name_of_each_kind_of_run(deploy: dict, ctx: dict, title: str) -
     assert _eval(deploy["run-name"], ctx) == title
 
 
-# ── 7. A night ships once (CIV-13) ──────────────────────────────────────────
+# ── 7. A slot ships once (CIV-13, CIV-21) ───────────────────────────────────
 
 _REPO_ENV = {"GITHUB_REPOSITORY": "Hathi-Labs/Metorite", "GITHUB_RUN_ID": "500",
              "GITHUB_SERVER_URL": "https://github.com"}
@@ -532,9 +632,11 @@ def _run_once(deploy: dict, tmp_path: pathlib.Path, *, now: str = "2026-11-05T22
     return out.read_text(encoding="utf-8").strip(), done.stdout, text, calls
 
 
-def _publish(conclusion: str | None) -> list[dict]:
-    return [{"name": "Lint & type-check", "conclusion": "success"},
-            {"name": "Publish release ref", "conclusion": conclusion}]
+def _publish(conclusion: str | None, completed_at: str | None = None) -> list[dict]:
+    job = {"name": "Publish release ref", "conclusion": conclusion}
+    if completed_at:
+        job["completed_at"] = completed_at
+    return [{"name": "Lint & type-check", "conclusion": "success"}, job]
 
 
 _SCHEDULE_RUN = {"id": 401, "event": "schedule", "display_title": "deploy"}
@@ -554,8 +656,8 @@ def test_once_ships_when_no_nightly_run_shipped(deploy: dict, tmp_path: pathlib.
         jobs={"401": _publish("skipped")})
     assert open_ == "open=true"
     assert "::warning" not in stdout and not summary
-    # It reads the window of tonight, and never its own run.
-    assert any("created=>=2026-11-05T21:00:00Z" in c for c in calls)
+    # It reads the window of this slot, and never its own run.
+    assert any("created=>=2026-11-05T18:00:00Z" in c for c in calls)
     assert not any("/runs/500/" in c for c in calls)
 
 
@@ -565,7 +667,7 @@ def test_once_holds_when_a_nightly_dispatch_shipped(deploy: dict, tmp_path: path
         deploy, tmp_path, dispatch=[_SELF_RUN, _NIGHTLY_RUN],
         jobs={"402": _publish("success")})
     assert open_ == "open=false"
-    assert "::notice title=Release shipped tonight::" in stdout
+    assert "::notice title=Release shipped in this slot::" in stdout
     assert "Release SKIPPED" in summary and "/actions/runs/402" in summary
 
 
@@ -595,8 +697,9 @@ def test_a_plain_dispatch_never_counts(deploy: dict, tmp_path: pathlib.Path) -> 
 
 @needs_bash
 def test_once_ships_with_a_warning_when_the_api_fails(deploy: dict, tmp_path: pathlib.Path) -> None:
-    """FAIL OPEN, on purpose. A second ship of one night is one more apply of
-    the same or a newer commit. A missed night is a day of merges held back."""
+    """FAIL OPEN, on purpose. A second ship of one slot is one more apply of
+    the same or a newer commit. A missed slot holds merges back until the
+    next slot."""
     open_, stdout, _, calls = _run_once(deploy, tmp_path, fail=True)
     assert open_ == "open=true"
     assert "::warning title=Release may ship twice::" in stdout
@@ -628,13 +731,28 @@ def test_a_rerun_skips_the_check(deploy: dict, tmp_path: pathlib.Path) -> None:
     ("2026-11-06T01:59:00Z", "2026-11-05T21:00:00Z"),
     ("2026-12-01T01:30:00Z", "2026-11-30T21:00:00Z"),
     ("2027-01-01T00:10:00Z", "2026-12-31T21:00:00Z"),
+    ("2026-11-06T04:59:59Z", "2026-11-05T21:00:00Z"),
+    # CIV-21: the 05:30 slot looks back to 05:00, not to the night before.
+    ("2026-11-06T05:00:00Z", "2026-11-06T05:00:00Z"),
+    ("2026-11-06T05:40:00Z", "2026-11-06T05:00:00Z"),
+    ("2026-11-06T09:59:00Z", "2026-11-06T05:00:00Z"),
+    # The 13:30 slot looks back to 13:00, not to 05:00.
+    ("2026-11-06T13:00:00Z", "2026-11-06T13:00:00Z"),
+    ("2026-11-06T13:40:00Z", "2026-11-06T13:00:00Z"),
+    ("2026-11-06T17:59:00Z", "2026-11-06T13:00:00Z"),
+    ("2026-11-06T20:59:00Z", "2026-11-06T13:00:00Z"),
+    ("2027-01-01T05:10:00Z", "2027-01-01T05:00:00Z"),
 ])
-def test_once_looks_back_to_the_window_open(deploy: dict, tmp_path: pathlib.Path,
+def test_once_looks_back_to_the_window_open_of_this_slot(deploy: dict, tmp_path: pathlib.Path,
                                             now: str, since: str) -> None:
     _, _, _, calls = _run_once(deploy, tmp_path, now=now)
     runs = [c for c in calls if "/workflows/deploy.yml/runs?" in c]
     assert len(runs) == 2, "one list for the schedule, one for the dispatch"
-    assert all(f"created=>={since}&" in c for c in runs), runs
+    # The list starts 3 h before the window opens (the gap), so a cron that
+    # GitHub started in the gap and that published inside the window shows.
+    import datetime as _dt
+    start = (_dt.datetime.strptime(since, "%Y-%m-%dT%H:%M:%SZ") - _dt.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert all(f"created=>={start}&" in c for c in runs), runs
 
 
 # ── The hourly delivery check reads release ──────────────────────────────────
@@ -648,10 +766,158 @@ def test_the_health_check_compares_with_release_not_main() -> None:
         "HEAD is main. Under the daily clock main is ahead by design, and the "
         "check would fail every day."
     )
-    # It also notices a daily release that did not run.
+    # It also notices a slot that shipped nothing.
     assert "origin/release..origin/main" in run
-    assert "-ge 30" in run
     assert job["permissions"]["actions"] == "read"
+
+
+# CIV-30b: a slot ships `green/main` (CIV-30). When main stays red, the slots
+# run and ship `green/main` again, and release falls behind main. The alarm
+# must name a red main then, not a release that did not run.
+
+
+def _git(cwd: pathlib.Path, *args: str, when: str | None = None) -> str:
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    if when:
+        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = when
+    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True,
+                          text=True, encoding="utf-8", timeout=60).stdout.strip()
+
+
+def _run_delivery_check(tmp_path: pathlib.Path, green: str | None, *, now: str | None = None,
+                        merged: str | None = None, newest: str | None = None, waiting: int = 2,
+                        hold: str = "") -> tuple[int, str, list[str]]:
+    """The step of the delivery job, in a clone whose main is 2 commits ahead
+    of release, both 40 h old. `green` is "release", "main" or None (no ref).
+    A curl stub gives no /version answer, so only the release check speaks.
+    `now` and `merged` (UTC) set the clock of the step and the commit time.
+    `newest` gives the last waiting commit its own time. `waiting` is their count."""
+    import datetime as _dt
+    import time
+
+    def epoch(at: str) -> int:
+        return int(_dt.datetime.strptime(at, "%Y-%m-%d %H:%M").replace(tzinfo=_dt.UTC).timestamp())
+
+    origin, work, bin_ = tmp_path / "origin.git", tmp_path / "work", tmp_path / "bin"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, timeout=60)
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    old = f"@{epoch(merged) if merged else int(time.time()) - 40 * 3600} +0000"
+    _git(work, "commit", "-q", "--allow-empty", "-m", "base", when=old)
+    _git(work, "remote", "add", "origin", str(origin))
+    _git(work, "push", "-q", "origin", "HEAD:refs/heads/release")
+    base = _git(work, "rev-parse", "HEAD")
+    shas = []
+    for n in range(1, waiting + 1):
+        when = f"@{epoch(newest)} +0000" if newest and n == waiting else old
+        _git(work, "commit", "-q", "--allow-empty", "-m", f"red {n}", when=when)
+        shas.append(_git(work, "rev-parse", "HEAD"))
+    _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+    if green:
+        tip = base if green == "release" else _git(work, "rev-parse", "HEAD")
+        _git(work, "push", "-q", "origin", f"{tip}:refs/heads/green/main")
+    bin_.mkdir()
+    (bin_ / "curl").write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
+    (bin_ / "curl").chmod(0o755)
+    if now:
+        real = shutil.which("date")
+        (bin_ / "date").write_text(
+            f'#!/bin/sh\nif [ "$*" = "+%s" ]; then echo {epoch(now)}; else exec {real} "$@"; fi\n', encoding="utf-8")
+        (bin_ / "date").chmod(0o755)
+    job = _load(_HEALTH)["jobs"]["delivery"]
+    step = next(s for s in job["steps"] if s.get("name") == "Compare the serving SHA against origin/release")
+    env = {**os.environ, "PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}",
+           "BASE": "http://127.0.0.1:9", "RELEASE_HOLD": hold, "GH_TOKEN": "",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    proc = subprocess.run([_BASH, "-eo", "pipefail", "-c", step["run"]], cwd=work, env=env,
+                          capture_output=True, text=True, encoding="utf-8", timeout=120)
+    return proc.returncode, proc.stdout, shas
+
+
+@needs_bash
+def test_a_red_main_with_green_main_at_release_names_the_red_main(tmp_path: pathlib.Path) -> None:
+    rc, out, shas = _run_delivery_check(tmp_path, green="release")
+    assert rc == 1, out
+    assert f"main has been red since {shas[0][:12]}. green/main holds the release." in out
+    assert "did not run" not in out
+    assert "--event push --branch main" in out
+
+
+@needs_bash
+@pytest.mark.parametrize("green", ["main", None])
+def test_a_release_that_did_not_run_keeps_its_message(tmp_path: pathlib.Path, green: str | None) -> None:
+    """green/main is ahead of release, or does not exist: the slot did not ship."""
+    rc, out, _ = _run_delivery_check(tmp_path, green=green)
+    assert rc == 1, out
+    assert "UTC release slot did not ship it." in out
+    assert "--event workflow_dispatch" in out
+    assert "main has been red" not in out
+
+
+@needs_bash
+@pytest.mark.parametrize(("now", "merged", "slot", "alarm"), [
+    # The lost slot of 2026-12-22 13:30. The check of 16:54 was green then.
+    ("2026-12-22 16:54", "2026-12-22 05:42", "2026-12-22 13:30", True),
+    # The slot is not closed yet, so the 05:30 slot counts, and it shipped.
+    ("2026-12-22 15:59", "2026-12-22 05:42", "2026-12-22 05:30", False),
+    ("2026-12-22 16:00", "2026-12-22 05:42", "2026-12-22 13:30", True),
+    # A commit 6 h old at the slot raises it. A younger one can wait for its
+    # batch, because a slot ships green/main.
+    ("2026-12-22 17:00", "2026-12-22 07:30", "2026-12-22 13:30", True),
+    ("2026-12-22 17:00", "2026-12-22 07:31", "2026-12-22 13:30", False),
+    # The rule holds until the next slot closes.
+    ("2026-12-22 23:59", "2026-12-22 07:00", "2026-12-22 13:30", True),
+    # After midnight, the last closed slot is of the day before.
+    ("2026-12-23 00:00", "2026-12-22 15:30", "2026-12-22 21:30", True),
+    ("2026-12-23 07:59", "2026-12-22 15:31", "2026-12-22 21:30", False),
+    ("2026-12-23 08:00", "2026-12-22 23:30", "2026-12-23 05:30", True),
+    ("2027-01-01 01:00", "2026-12-31 15:00", "2026-12-31 21:30", True),
+])
+def test_the_alarm_names_a_slot_that_did_not_ship(
+    tmp_path: pathlib.Path, now: str, merged: str, slot: str, alarm: bool,
+) -> None:
+    """CIV-21b (task 2219). Before it, the alarm waited 30 h, about four slots."""
+    rc, out, _ = _run_delivery_check(tmp_path, green="main", now=now, merged=merged)
+    assert rc == (1 if alarm else 0), out
+    assert ("::error::release is 2 commit(s) behind main" in out) is alarm
+    assert (f"The {slot} UTC release slot did not ship it." if alarm else f"Normal: the {slot} UTC slot") in out
+
+
+def test_the_alarm_reads_the_slots_of_the_deploy_workflow(deploy: dict) -> None:
+    """Move a slot, and the alarm must move with it."""
+    job = _load(_HEALTH)["jobs"]["delivery"]
+    run = "\n".join(s.get("run", "") for s in job["steps"])
+    seconds = " ".join(str(int(h) * 3600 + int(m) * 60) for m, h, *_ in (c.split() for c in _crons(deploy)))
+    assert f"for s in {seconds}; do" in run
+    assert f"slot=$(( day - 86400 + {seconds.split()[-1]} ))" in run
+
+
+@needs_bash
+def test_the_alarm_reads_the_oldest_waiting_commit(tmp_path: pathlib.Path) -> None:
+    """main takes a merge every few minutes. A step that reads the newest one
+    stays silent for ever."""
+    rc, out, _ = _run_delivery_check(tmp_path, green="main", now="2026-12-22 17:00",
+                                     merged="2026-12-22 05:42", newest="2026-12-22 16:30")
+    assert rc == 1, out
+    assert "the oldest has waited 11h. The 2026-12-22 13:30 UTC release slot did not ship it." in out
+
+
+@needs_bash
+def test_no_waiting_commit_gives_no_alarm(tmp_path: pathlib.Path) -> None:
+    rc, out, _ = _run_delivery_check(tmp_path, green="main", waiting=0)
+    assert rc == 0, out
+    assert "behind main" not in out
+
+
+@needs_bash
+@pytest.mark.parametrize(("hold", "alarm"), [("1", False), ("0", True), ("", True)])
+def test_only_release_hold_1_silences_the_slot_alarm(tmp_path: pathlib.Path, hold: str, alarm: bool) -> None:
+    rc, out, _ = _run_delivery_check(tmp_path, green="main", hold=hold)
+    assert rc == (1 if alarm else 0), out
+    assert ("RELEASE_HOLD=1, so no slot ships" in out) is not alarm
+    assert "Normal" not in out
 
 
 def test_a_stale_rerun_does_not_roll_production_back(deploy: dict) -> None:
@@ -659,5 +925,23 @@ def test_a_stale_rerun_does_not_roll_production_back(deploy: dict) -> None:
     ids = [s.get("id") for s in steps]
     assert ids.index("stale") < ids.index("deploy"), "check before the ssh opens"
     stale = steps[ids.index("stale")]["run"]
-    assert 'git merge-base --is-ancestor "$GITHUB_SHA" "$rel"' in stale
+    assert 'git merge-base --is-ancestor "$RELEASE_SHA" "$rel"' in stale
     assert steps[ids.index("deploy")]["if"] == "${{ steps.stale.outputs.stale != 'true' }}"
+
+
+@needs_bash
+def test_once_ignores_a_publish_that_ended_before_the_window(deploy: dict, tmp_path: pathlib.Path) -> None:
+    # The 13:30 slot published at 17:50. At 22:40 the 21:00 window is the
+    # slot, so that publish is the slot before and must not hold this run.
+    open_, _, _, _ = _run_once(deploy, tmp_path, schedule=[_SCHEDULE_RUN], dispatch=[],
+                               jobs={"401": _publish("success", "2026-11-05T17:50:00Z")})
+    assert open_ == "open=true"
+
+
+@needs_bash
+def test_once_holds_for_a_run_created_in_the_gap_that_published_in_the_window(
+        deploy: dict, tmp_path: pathlib.Path) -> None:
+    # A cron that GitHub started at 20:40 published at 21:20, inside the window.
+    open_, _, _, _ = _run_once(deploy, tmp_path, schedule=[_SCHEDULE_RUN], dispatch=[],
+                               jobs={"401": _publish("success", "2026-11-05T21:20:00Z")})
+    assert open_ == "open=false"

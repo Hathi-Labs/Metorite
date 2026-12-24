@@ -44,6 +44,11 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
+from gateway.routes.projects.agent_review import (
+    end_waits_out_of_lane,
+    refuse_agent_move,
+    refuse_agent_move_out,
+)
 from gateway.routes.projects.authority import assert_may_move_task
 from gateway.routes.projects.bulk import MAX_BULK, dedupe_ids
 from gateway.routes.projects.cascade import (
@@ -58,7 +63,9 @@ from gateway.routes.projects.core import (
     actor,
     assert_holds_tasks,
     assert_move_keeps_privacy,
-    assert_not_archived,
+    assert_project_open_for_writes,
+    assert_task_project_open,
+    drop_lost_goal,
     emit,
     from_jsonb,
     load_visible_project,
@@ -72,13 +79,16 @@ from gateway.routes.projects.core import (
     router,
     status_order_sql,
     status_owner_id,
+    transient_as_409,
     update_row,
+    visible_parent_ids,
     vocabulary_scope,
 )
 from gateway.routes.projects.custom_fields import (
     _is_blank,
     load_definitions,
 )
+from gateway.routes.projects.cycles import detach_moved_tasks
 from gateway.routes.projects.landing import (
     CHOICE_TYPES as _CHOICE_TYPES,
 )
@@ -89,18 +99,20 @@ from gateway.routes.projects.landing import (
     apply_field_map as _apply_field_map,
 )
 from gateway.routes.projects.landing import (
-    compatible as _compatible,
-)
-from gateway.routes.projects.landing import (
+    claim_target,
     completion_correction,
     land_custom_fields,
     record_drops,
+)
+from gateway.routes.projects.landing import (
+    compatible as _compatible,
 )
 from gateway.routes.projects.landing import (
     resolve_field_map as _resolve_field_map,
 )
 from gateway.routes.projects.notifications import project_grant_holders
 from gateway.routes.projects.tasks import MoveTask, move_task_in
+from gateway.routes.projects.write_fence import check_task
 from pydantic import BaseModel, field_validator
 from sqlalchemy import text
 
@@ -295,7 +307,7 @@ async def _destination(db: Any, vis: Any, project_id: str) -> Any:
     # After the visibility load, so a caller who cannot see the folder still
     # gets 404 and never learns from a 422 that it exists (R5).
     assert_holds_tasks(dest, then="Move into")
-    assert_not_archived(dest, then="Move into")
+    assert_project_open_for_writes(dest)
     return dest
 
 
@@ -378,6 +390,67 @@ async def _type_proposal(
     return out
 
 
+def choose_field_map(
+    auto_fields: dict[str, str],
+    source_defs: list[dict[str, Any]],
+    dest_defs: list[dict[str, Any]],
+    hand_map: dict[str, str] | None,
+) -> dict[str, str]:
+    """The resolved map with the caller's entries laid over it, or a 422."""
+    # ⚠️ A caller-supplied entry clears the SAME bar the resolved ones do.
+    #
+    # `chosen` used to merge `payload.field_map` straight over the resolved
+    # map, and `apply_field_map` only ever checks `target in dest_keys`. So a
+    # client could post `{"<a number key>": "<a boolean key>"}` and write a
+    # value the destination's own coercer refuses — the exact hole closed for
+    # `status_map` in the same commit that left this one open.
+    src_by_key = {str(d["field_key"]): d for d in source_defs}
+    dst_by_key = {str(d["field_key"]): d for d in dest_defs}
+    chosen = dict(auto_fields)
+    for raw_from, raw_to in (hand_map or {}).items():
+        src = src_by_key.get(str(raw_from))
+        dst = dst_by_key.get(str(raw_to))
+        if src is None or dst is None:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Cannot map {raw_from!r} to {raw_to!r}: one of them is "
+                    "not a field of its project."
+                ),
+            )
+        if not compatible(
+            str(src["field_type"]), str(dst["field_type"]),
+            src.get("options"), dst.get("options"),
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Cannot map {src['name']!r} to {dst['name']!r}: a "
+                    f"{src['field_type']} value does not fit a "
+                    f"{dst['field_type']} field."
+                ),
+            )
+        chosen[str(raw_from)] = str(raw_to)
+    # ⚠️ Two source keys may not share one destination key. The resolved map
+    # already obeys this, so only a hand entry can break it. Without the check
+    # `apply_field_map` keeps whichever key comes first in each task's JSONB, so
+    # the winner differs task by task in one bulk move (H-129). Sorted, so the
+    # refusal and its message do not depend on the order the client posted.
+    claimed: dict[str, str] = {}
+    for src_key, dst_key in sorted(chosen.items()):
+        holder = claim_target(claimed, dst_key, src_key)
+        if holder is not None:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Cannot map both {holder!r} and {src_key!r} to "
+                    f"{dst_key!r}: one destination field takes one source "
+                    "field. Pick one."
+                ),
+            )
+    return chosen
+
+
 async def _plan(
     db: Any, vis: Any, payload: MoveIn, user: Any,
 ) -> dict[str, Any]:
@@ -388,6 +461,10 @@ async def _plan(
     than two that drift apart.
     """
     tasks = await _selection(db, vis, payload.task_ids)
+    # ARC-2b: a move OUT of an archived project is refused (409). The
+    # destination check is in `_destination`. The preview refuses too.
+    for task in tasks:
+        await assert_task_project_open(db, task)
     source_project_id = shared_source(tasks)          # D-PM-30
     dest = await _destination(db, vis, payload.destination_project_id)
     dest_id = str(dest.id)
@@ -435,6 +512,10 @@ async def _plan(
     #: through `move_task_in`, so the preview names them first: the card
     #: then holds Move and says which subtask, and why.
     privacy_refused = await subtree_privacy_refusals(db, carried, dest_id)
+    #: WS-MCP SW-18a. A signed agent moves no work out of a reviewed project,
+    #: the named tasks and each carried subtask alike. In `_plan`, so the
+    #: preview refuses it too, by the rule above.
+    await refuse_agent_move_out(db, user, [*tasks, *carried], dest_id)
     #: WS-55 MCP-G1, fix round 1. For an agent only: the audience of every
     #: task that the move takes, the named ones and the carried ones.
     audience = (
@@ -460,40 +541,9 @@ async def _plan(
     source_defs = await load_definitions(db, source_root)
     dest_defs = await load_definitions(db, dest_root)
     auto_fields, orphan_defs = resolve_field_map(source_defs, dest_defs)
-    # ⚠️ A caller-supplied entry clears the SAME bar the resolved ones do.
-    #
-    # `chosen` used to merge `payload.field_map` straight over the resolved
-    # map, and `apply_field_map` only ever checks `target in dest_keys`. So a
-    # client could post `{"<a number key>": "<a boolean key>"}` and write a
-    # value the destination's own coercer refuses — the exact hole closed for
-    # `status_map` in the same commit that left this one open.
-    src_by_key = {str(d["field_key"]): d for d in source_defs}
-    dst_by_key = {str(d["field_key"]): d for d in dest_defs}
-    chosen = dict(auto_fields)
-    for raw_from, raw_to in (payload.field_map or {}).items():
-        src = src_by_key.get(str(raw_from))
-        dst = dst_by_key.get(str(raw_to))
-        if src is None or dst is None:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    f"Cannot map {raw_from!r} to {raw_to!r}: one of them is "
-                    "not a field of its project."
-                ),
-            )
-        if not compatible(
-            str(src["field_type"]), str(dst["field_type"]),
-            src.get("options"), dst.get("options"),
-        ):
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    f"Cannot map {src['name']!r} to {dst['name']!r}: a "
-                    f"{src['field_type']} value does not fit a "
-                    f"{dst['field_type']} field."
-                ),
-            )
-        chosen[str(raw_from)] = str(raw_to)
+    chosen = choose_field_map(
+        auto_fields, source_defs, dest_defs, payload.field_map,
+    )
     dest_keys = frozenset(str(d["field_key"]) for d in dest_defs)
 
     # What each task would actually lose, which is NOT the same as the orphan
@@ -658,8 +708,13 @@ async def _plan(
     }
 
 
-def _public(plan: dict[str, Any]) -> dict[str, Any]:
-    """The plan minus the rows and the internals the wire has no use for."""
+async def _public(db: Any, vis: Any, plan: dict[str, Any]) -> dict[str, Any]:
+    """The plan minus the rows and the internals the wire has no use for.
+
+    Task 6656 (``project_management_app.md`` §14.9, row HP-3b, B4). A root
+    that the caller cannot see goes out as null, with its flag true. The apply
+    reads :func:`_plan`, so it keeps the real ids.
+    """
     public = {
         key: value for key, value in plan.items()
         if key not in {
@@ -668,6 +723,12 @@ def _public(plan: dict[str, Any]) -> dict[str, Any]:
         }
     }
     public["task_count"] = len(plan["tasks"])
+    roots = {public["source_root_id"], public["destination_root_id"]}
+    hidden = roots - await visible_parent_ids(db, vis, roots)
+    for end in ("source", "destination"):
+        public[f"{end}_root_hidden"] = public[f"{end}_root_id"] in hidden
+        if public[f"{end}_root_hidden"]:
+            public[f"{end}_root_id"] = None
     return public
 
 
@@ -683,7 +744,7 @@ async def preview_move(
     """
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
-        return _public(await _plan(db, vis, payload, user))
+        return await _public(db, vis, await _plan(db, vis, payload, user))
 
 
 def _refuse_unless_agreed(plan: dict[str, Any], payload: MoveIn) -> None:
@@ -743,6 +804,7 @@ AGENT_MOVE_NEEDS_DROPS = (
 
 
 @router.post("/tasks/move")
+@transient_as_409
 async def move_tasks(
     payload: MoveIn, user: UserContext = Depends(get_current_user),
 ) -> dict:
@@ -762,6 +824,9 @@ async def move_tasks(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         plan = await _plan(db, vis, payload, user)
+        # SW-16b: each task of the move is inside the write fence. After
+        # `_plan`, which loads each one through the visibility seam.
+        await check_task(db, user, *payload.task_ids)
         # WS-55 MCP-G1, fix round 1. An agent never widens who sees a task.
         # Before any write, and before the drops: the member makes this move.
         # Fail closed: an agent moves only on a KNOWN same or narrower
@@ -839,6 +904,12 @@ async def move_tasks(
                         ),
                     )
                 values["status_id"] = landing
+            # WS-MCP SW-18a. A signed agent's move never skips the review:
+            # no landing in done of a project that needs review. `_plan`
+            # already refused a waiting task and a move out of a reviewed
+            # project. A member's move is unchanged.
+            await refuse_agent_move(db, user, task, plan["destination_project_id"],
+                                    landing_category)
 
             dropped: dict[str, Any] = {}
             if plan["crosses_root"]:
@@ -848,7 +919,7 @@ async def move_tasks(
                 # answer; this is the one that refuses, so the two cannot
                 # drift — and the two routes cannot either.
                 landed, dropped = await land_custom_fields(
-                    db, task,
+                    db, vis, task,
                     dest_root=plan["destination_root_id"],
                     field_map=plan["field_map"],
                     dest_defs=plan["dest_defs"],
@@ -864,6 +935,8 @@ async def move_tasks(
                 )
                 if task.type_id:
                     values["type_id"] = type_to.get(str(task.type_id))
+                # WS-39 WM-5. A type that lands as no epic clears the Goal.
+                await drop_lost_goal(db, task, values, dropped)
 
             old_number = task.task_number
             lost_type = (
@@ -913,6 +986,13 @@ async def move_tasks(
             )
             moved.append(str(task.id))
 
+        # WS-MCP SW-18e (task 5932). The loop above writes `status_id` with no
+        # `apply_status_transition`, so a wait that a new status set leaves
+        # out of its review lane ends here, with its bells. The carried
+        # subtasks below go through `move_task_in`, which does the same. One
+        # read of the waits only, when no set is crossed: each lane holds.
+        await end_waits_out_of_lane(db, moved)
+
         # ── The subtree (D-PM-38 decision 4), in the SAME transaction ───────
         #
         # Through the narrow seam, one task at a time, because each
@@ -923,16 +1003,20 @@ async def move_tasks(
         # any one rolls the whole move back: no split tree.
         dest_id = plan["destination_project_id"]
         carried: list[str] = []
+        crosses_root = bool(plan["crosses_root"])
         for child in subtree:
             if str(child.project_id) == dest_id:
                 continue
-            await move_task_in(
+            taken = await move_task_in(
                 db, vis, child, MoveTask(project_id=dest_id), by=actor(user),
                 # Carried by the checked selection (D-OP-14).
                 user=None,
                 field_map=plan["subtree_maps"].get(str(child.root_project_id)),
             )
+            crosses_root = crosses_root or taken["crosses_root"]
             carried.append(str(child.id))
+        # WS-39 SP-1. A task that left the node of its open cycle leaves it.
+        await detach_moved_tasks(db, [*moved, *carried], by=actor(user))
 
     for task_id in [*moved, *carried]:
         await emit("pm.task.moved", {"task_id": task_id})
@@ -941,6 +1025,8 @@ async def move_tasks(
         "task_ids": moved,
         "destination_project_id": plan["destination_project_id"],
         "dropped_fields": sorted(plan["drops"]),
+        # Task 6656 (B7). Undo reads it, because two hidden roots are both null.
+        "crosses_root": crosses_root,
     }
     if payload.include_subtasks:
         answer["subtasks_moved"] = len(carried)

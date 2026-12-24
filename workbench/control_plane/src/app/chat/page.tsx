@@ -21,6 +21,7 @@ import {
   buildEmailAssistantPersona,
   type PersonaAccountSettings,
 } from "@/app/email/lib/emailAssistantPersona";
+import { askDeleteChat } from "@/lib/chatDelete";
 import { getAssistantSettings } from "@/app/email/lib/api";
 import { EMAIL_CHAT_TIER } from "@/app/email/lib/assistantSettings";
 import AgentChat from "@/components/AgentChat";
@@ -39,7 +40,8 @@ import { mergeFileEntry } from "@/lib/shell/chatHistory";
 import FileUploadButton from "@/components/FileUploadButton";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { useMobileDrawer } from "@/components/AppShell";
-import { useActiveSessions, useUnreadIds } from "@/hooks/useActiveSessions";
+import { usePhoneBar, useSheetTab } from "@/lib/shell/phoneBarEvent";
+import { useActiveSessions, useNeedsInputIds, useUnreadIds } from "@/hooks/useActiveSessions";
 import SessionRunDot from "@/components/SessionRunDot";
 import { useChatMemories } from "@/hooks/useChatMemories";
 import { useTierRouted } from "@/hooks/useTierRouted";
@@ -59,6 +61,9 @@ import { ShellJob, jobFields } from "@/lib/shell/doJob";
 import { openAssistant, useAssistant } from "@/lib/shell/assistant";
 import { reminderParam } from "@/lib/shell/reminderOpen";
 import { shellChatOn } from "@/lib/shell/chatFlag";
+import { productName } from "@/lib/brand";
+import { companyName } from "@/lib/brandText";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 // Agent names that receive the Metorite persona (general-purpose brain).
 // All agents get persistent Mem0 memory — conversations are saved to Mem0
@@ -66,8 +71,9 @@ import { shellChatOn } from "@/lib/shell/chatFlag";
 const PERSONA_AGENTS = new Set(["orchestrator", "default"]);
 
 // Metorite persona injected as system context for the default agent.
+// AROH-3: the self-name is this build's product name (`lib/brand.ts`).
 const METORITE_PERSONA =
-  "You are Metorite, the AI operations brain for Fracktal Works. You help the team " +
+  `You are ${productName()}, the AI operations brain for ${companyName()}. You help the team ` +
   "with tasks, project tracking, the sales pipeline, and company intelligence. You have " +
   "access to memories from past conversations — use them for continuity. When you take " +
   "actions that modify company data, confirm before proceeding. Be concise and direct.";
@@ -229,10 +235,10 @@ function AgentPickerModal({
           </div>
           <AgentPickerCard
             name="orchestrator"
-            displayName="Metorite"
+            displayName={productName()}
             description="General-purpose AI company brain — tasks, projects, sales pipeline, and company intelligence."
             avatarId={agentAvatars["orchestrator"]}
-            onClick={() => onSelect("orchestrator", "Metorite — AI company brain")}
+            onClick={() => onSelect("orchestrator", `${productName()} — AI company brain`)}
           />
         </div>
 
@@ -324,6 +330,7 @@ function SessionList({
   activeId,
   activeRunIds,
   unreadIds,
+  needsInputIds,
   onSelect,
   onNew,
   onDelete,
@@ -334,6 +341,7 @@ function SessionList({
   activeRunIds: Set<string>;
   /** Chats with a reply the member has not read (WS-51 S5). */
   unreadIds: ReadonlySet<string>;
+  needsInputIds: ReadonlySet<string>;
   onSelect: (id: string) => void;
   onNew: () => void;
   onDelete: (id: string) => void;
@@ -398,7 +406,7 @@ function SessionList({
 
   if (sessions.length === 0) {
     return (
-      <div className="flex flex-col gap-1">
+      <div className="flex flex-col gap-1" {...(DESIGN_REFRESH ? { "data-chat-sessions": "" } : {})}>
         <button
           onClick={onNew}
           className="mb-2 w-full rounded-md bg-primary/10 border border-primary/30 px-3 py-2 text-left text-sm font-medium text-primary hover:bg-primary/15 tech-transition"
@@ -413,7 +421,7 @@ function SessionList({
   const searching = query.trim().length > 0;
 
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-1" {...(DESIGN_REFRESH ? { "data-chat-sessions": "" } : {})}>
       <button
         onClick={onNew}
         className="mb-1.5 w-full rounded-md bg-primary/10 border border-primary/30 px-3 py-2 text-left text-sm font-medium text-primary hover:bg-primary/15 tech-transition"
@@ -448,6 +456,7 @@ function SessionList({
             {/* Accordion header — the agent's character fronts its group */}
             <button
               onClick={() => toggleAgent(agentName)}
+              {...(DESIGN_REFRESH ? { "data-chat-agent-group": "" } : {})}
               className={`w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${
                 isActiveAgent
                   ? "bg-secondary/60 text-foreground"
@@ -485,12 +494,13 @@ function SessionList({
 
             {/* Sessions for this agent */}
             {isExpanded && (
-              <div className="mt-1 ml-2.5 flex flex-col gap-0.5 border-l border-border/60 pl-1.5">
+              <div className="mt-1 ml-2.5 flex flex-col gap-0.5 border-l border-border/60 pl-1.5" {...(DESIGN_REFRESH ? { "data-chat-session-rows": "" } : {})}>
                 {agentSessions.map((s) => {
                   const isActive = s.id === activeId;
                   return (
                     <div
                       key={s.id}
+                      {...(DESIGN_REFRESH ? { "data-chat-session": isActive ? "active" : "" } : {})}
                       className={`group relative flex items-start justify-between rounded-md py-2 pl-3 pr-1.5 cursor-pointer tech-transition ${
                         isActive
                           ? "bg-primary/10 text-sidebar-foreground"
@@ -504,7 +514,7 @@ function SessionList({
                       )}
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex items-center gap-1.5 text-xs leading-snug">
-                          <SessionRunDot running={activeRunIds.has(s.id)} unread={unreadIds.has(s.id)} />
+                          <SessionRunDot running={activeRunIds.has(s.id)} unread={unreadIds.has(s.id)} needsInput={needsInputIds.has(s.id)} />
                           {/* A cut title shows whole in a tip (owner, 2026-10-10). The
                               row stays a two-line card, so only this line gets it. */}
                           <OverflowTip
@@ -579,11 +589,17 @@ function ChatPageInner() {
 
   const { isMobile } = useViewMode();
   const {
-    open: openDrawer, close: closeDrawer, isOpen: drawerIsOpen,
+    open: openDrawer, close: closeDrawer, isOpen: drawerIsOpen, shows: drawerShows,
   } = useMobileDrawer();
+  // The place tab whose sheet shows is selected in the bar (MOB-12).
+  const [sheetTab, markSheetTab] = useSheetTab(drawerIsOpen, drawerShows);
+  usePhoneBar({ active: sheetTab });
+  // The bar's "New chat" tab starts a chat as the page's own button does.
+  const newChatRef = useRef<() => void>(() => {});
   const activeRunIds = useActiveSessions();
   // WS-51 S5: a chat whose run ended while the member looked away.
   const unreadIds = useUnreadIds();
+  const needsInputIds = useNeedsInputIds();
 
   // Refs to hold drawer content (defined later in render).
   const conversationsRef = useRef<React.ReactNode>(null);
@@ -599,15 +615,19 @@ function ChatPageInner() {
       const tab = (e as CustomEvent<string>).detail;
       if (tab === "chats" && conversationsRef.current) {
         drawerTabRef.current = "chats";
+        markSheetTab("chats");
         openDrawer(conversationsRef.current);
       } else if (tab === "files" && filesRef.current) {
         drawerTabRef.current = "files";
+        markSheetTab("files");
         openDrawer(filesRef.current);
+      } else if (tab === "chat-new") {
+        newChatRef.current();
       }
     };
     window.addEventListener("cc-mobile-nav", handler);
     return () => window.removeEventListener("cc-mobile-nav", handler);
-  }, [openDrawer]);
+  }, [openDrawer, markSheetTab]);
 
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>("");
@@ -730,6 +750,15 @@ function ChatPageInner() {
       setSessionPanelOpen(true);
     }
   }, [isMobile]);
+  /* eslint-enable react-hooks/set-state-in-effect */
+
+  // H-332 (task 757): the panes do not all fit on a narrow desktop. When the
+  // Files pane opens below 1400 px, the conversations list folds (its header
+  // toggle brings it back), so the message column keeps its room.
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    if (!isMobile && artifactPanelOpen && window.innerWidth < 1400) setSessionPanelOpen(false);
+  }, [artifactPanelOpen, isMobile]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   // Auto-reveal the artifact sidebar the first time an agent writes a file
@@ -918,6 +947,7 @@ function ChatPageInner() {
     newChatWaitingRef.current = action === "wait";
     setShowPicker(true);
   }, [agentChoice, startOrchestratorChat]);
+  newChatRef.current = handleNewSession;
 
   // The list answered: a waiting press starts the orchestrator chat, or the
   // picker that it asked for now draws (`agentPickerShows`).
@@ -973,30 +1003,28 @@ function ChatPageInner() {
       // irreversible (it wipes the conversation's history) — confirm first so a
       // stray tap can't destroy a thread.
       const label = deleted?.title ?? deleted?.name ?? "this conversation";
-      if (typeof window !== "undefined" &&
-          !window.confirm(`Delete "${label}"? This can't be undone.`)) {
-        return;
-      }
-      deleteSession(id);
-      const remaining = getSessions();
-      setSessions(remaining);
-      if (id === activeSessionId) {
-        setRestoredId(null);
-        if (remaining.length > 0) {
-          // Prefer a sibling of the SAME agent so deleting a session doesn't
-          // bounce the user into an unrelated agent's conversation (sessions are
-          // sorted across all agents by recency).
-          const sameAgent = deleted
-            ? remaining.find((s) => s.agentName === deleted.agentName)
-            : undefined;
-          setActiveSessionId((sameAgent ?? remaining[0]).id);
-        } else {
-          // All sessions gone — show the agent picker instead of
-          // silently defaulting to the orchestrator.
-          setActiveSessionId("");
-          setShowPicker(true);
+      askDeleteChat(id, `Delete "${label}"? This can't be undone.`, () => {
+        deleteSession(id);
+        const remaining = getSessions();
+        setSessions(remaining);
+        if (id === activeSessionId) {
+          setRestoredId(null);
+          if (remaining.length > 0) {
+            // Prefer a sibling of the SAME agent so deleting a session doesn't
+            // bounce the user into an unrelated agent's conversation (sessions are
+            // sorted across all agents by recency).
+            const sameAgent = deleted
+              ? remaining.find((s) => s.agentName === deleted.agentName)
+              : undefined;
+            setActiveSessionId((sameAgent ?? remaining[0]).id);
+          } else {
+            // All sessions gone — show the agent picker instead of
+            // silently defaulting to the orchestrator.
+            setActiveSessionId("");
+            setShowPicker(true);
+          }
         }
-      }
+      });
     },
     [activeSessionId]
   );
@@ -1075,6 +1103,7 @@ function ChatPageInner() {
           activeId={activeSessionId}
           activeRunIds={activeRunIds}
           unreadIds={unreadIds}
+          needsInputIds={needsInputIds}
           onSelect={(id) => { handleSelectSession(id); closeDrawer(); }}
           onNew={() => { handleNewSession(); closeDrawer(); }}
           onDelete={handleDeleteSession}
@@ -1150,7 +1179,7 @@ function ChatPageInner() {
 
   // ── Render ─────────────────────────────────────────────────────────────
   return (
-    <div className="relative flex h-full flex-col overflow-hidden">
+    <div className="relative flex h-full flex-col overflow-hidden" {...(DESIGN_REFRESH ? { "data-design-refresh": "chat" } : {})}>
       {/* NS-2: the command bar's "New chat" is the "+ New conversation"
           press. `handleNewSession` waits by itself while the agent list is
           still out. The job waits for the session load, which sets the
@@ -1205,16 +1234,17 @@ function ChatPageInner() {
               <SessionRunDot
                 running={sessions.some((s) => activeRunIds.has(s.id))}
                 unread={sessions.some((s) => unreadIds.has(s.id))}
+                needsInput={sessions.some((s) => needsInputIds.has(s.id))}
               />
             )
           }
         />
       )}
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 flex-1 overflow-x-auto overflow-y-hidden" data-chat-row="">
       {/* ── Desktop: conversations sidebar ────────────────────────────── */}
       {!isMobile && sessionPanelOpen && (
-        <aside className="w-72 shrink-0 border-r border-border bg-sidebar flex flex-col overflow-hidden">
+        <aside className="w-72 min-w-44 shrink border-r border-border bg-sidebar flex flex-col overflow-hidden">
           <div className="flex items-center gap-2 border-b border-border px-4 py-3">
             <div className="text-sm font-semibold text-sidebar-foreground">Conversations</div>
           </div>
@@ -1225,6 +1255,7 @@ function ChatPageInner() {
               activeId={activeSessionId}
               activeRunIds={activeRunIds}
               unreadIds={unreadIds}
+              needsInputIds={needsInputIds}
               onSelect={handleSelectSession}
               onNew={handleNewSession}
               onDelete={handleDeleteSession}
@@ -1258,7 +1289,9 @@ function ChatPageInner() {
       {!isMobile && <SidePanelEditor />}
 
       {/* ── Chat area ──────────────────────────────────────────────────── */}
-      <div className="flex flex-1 overflow-hidden min-w-0">
+      {/* H-332 (task 757): the message column keeps a floor. With the panes open
+          the row scrolls sideways before the column is crushed under a card. */}
+      <div data-chat-column="" className="flex flex-1 overflow-hidden min-w-[min(100%,26rem)]">
         <div className="flex flex-1 flex-col overflow-hidden min-w-0">
 
           {activeSession ? (
@@ -1332,8 +1365,8 @@ function ChatPageInner() {
                 }}
               />
           ) : (
-            <div className="flex flex-1 flex-col items-center justify-center gap-4 text-muted-foreground">
-              <div className="text-sm">
+            <div className="flex flex-1 flex-col items-center justify-center gap-4 text-muted-foreground" {...(DESIGN_REFRESH ? { "data-chat-empty": "" } : {})}>
+              <div className="text-sm" {...(DESIGN_REFRESH ? { "data-chat-greeting": "" } : {})}>
                 {agentChoice === "member" ? "Choose an agent to start chatting" : "Start a new conversation"}
               </div>
               <Button size="none" layout="" onClick={handleNewSession} className="px-5 py-2.5 text-sm">

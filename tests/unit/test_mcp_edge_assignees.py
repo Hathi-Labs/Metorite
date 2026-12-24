@@ -34,8 +34,8 @@ Run::
 * A2. ``G/tasks.py``: ``_refuse_agent_assignees`` checks a member caller too. ``test_r10_a_members_put_is_not_narrowed``.
 * A3. ``G/tasks.py``: ``_write_assignees`` notifies ``wanted``, not ``added``. ``test_r2_one_bell_for_the_added_person_only``.
 * A4. ``G/tasks.py``: ``_agent_via_note`` returns None. ``test_r1_create_with_an_assignee_and_the_planning_fields`` and ``test_r2_one_bell_for_the_added_person_only``.
-* A5. ``G/tasks.py``: ``set_assignees`` drops the agent's ``_require_exact_version``. ``test_r4_a_stale_version_is_refused_for_set_assignees`` and ``test_r14_an_agent_put_keeps_strict_equality``.
-* A6. ``G/tasks.py``: ``move_task`` drops ``_check_version``. ``test_r5_a_stale_version_is_refused_for_the_move``.
+* A5. ``G/tasks.py``: ``set_assignees`` drops the agent's ``require_exact_version`` (in ``core`` since SP-8a). ``test_r4_a_stale_version_is_refused_for_set_assignees`` and ``test_r14_an_agent_put_keeps_strict_equality``.
+* A6. ``G/tasks.py``: ``move_task`` drops ``require_task_precondition``. ``test_r5_a_stale_version_is_refused_for_the_move``.
 * A7. ``G/tasks.py``: ``move_task_in`` drops ``_refuse_agent_parent``. ``test_r6_a_move_to_another_project_is_refused``.
 * A8. ``G/tasks.py``: ``AGENT_MOVE_FIELDS`` gains ``project_id``. ``test_r6_a_move_to_another_project_is_refused``.
 * A9. ``E/tools.py``: ``_MOVE_DETAILS`` loses the cycle row. ``test_r7_a_cycle_is_refused``.
@@ -52,8 +52,8 @@ Fix round 1 adds these.
 
 * A18. ``G/tasks.py``: ``_refuse_agent_assignees`` as the first build had it, after the insert and with the assignee arm. ``test_r13_an_agent_cannot_widen_who_sees_a_task``.
 * A19. ``G/notifications.py``: ``grant_holders`` reads ``task_visibility_clause``. ``test_r19_the_grant_only_seam_leaves_out_the_assignee_arm``.
-* A20. ``G/tasks.py``: the agent's PUT uses ``_check_version`` (``precondition_holds``). ``test_r14_an_agent_put_keeps_strict_equality``.
-* A21. ``G/tasks.py``: the member's PUT drops ``_check_version``. ``test_r10_a_members_put_is_not_narrowed``.
+* A20. ``G/tasks.py``: the agent's PUT uses ``require_task_precondition`` (``precondition_holds``). ``test_r14_an_agent_put_keeps_strict_equality``.
+* A21. ``G/tasks.py``: the member's PUT drops ``require_task_precondition``. ``test_r10_a_members_put_is_not_narrowed``.
 * A22. ``E/tools.py``: ``ASSIGN_ANNOTATIONS`` loses ``destructiveHint``. ``test_set_assignees_is_listed_with_the_hints_of_a_write``.
 * A23. ``G/tasks.py``: ``_assert_agent_may_assign_here`` gives the plain 422. ``test_r18_a_personal_project_gets_its_own_text``.
 * A24. ``G/tasks.py``: ``_write_assignees`` drops the cap of an agent. ``test_r15_the_gateway_caps_an_agent_at_50_assignees``.
@@ -76,6 +76,8 @@ from typing import Any
 
 import httpx
 import pytest
+
+from tests.unit.r8_roles import alter_role
 
 pytest.importorskip("sqlalchemy")
 
@@ -506,8 +508,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "

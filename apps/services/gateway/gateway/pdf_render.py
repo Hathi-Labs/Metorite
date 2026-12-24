@@ -59,6 +59,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from acb_common.brand import branded
 from acb_common.child_env import child_env
 
 #: The largest source a caller may convert, in bytes. A report is a few KB and a
@@ -777,7 +778,7 @@ class _Writer:
             return
         png = base64.b64decode(str(visual.get("png") or ""), validate=True)
         if not png.startswith(b"\x89PNG"):
-            raise PdfRenderError("A visual is not an image that Metorite drew.")
+            raise PdfRenderError(branded("A visual is not an image that Metorite drew."))
         page.insert_image(rect, stream=png, keep_proportion=True)
 
     def visual_size(self, visual: dict[str, Any]) -> tuple[float, float]:
@@ -951,6 +952,9 @@ def _report(w: _Writer, layout: dict[str, Any]) -> None:
             place(f"<p>{_inline(para)}</p>", 7)
         for bullet in section.get("bullets", []):
             place(f"<ul><li>{_inline(bullet)}</li></ul>", 2)
+        if section.get("table") is not None:
+            # DATA-2g: the rows of a dataset, in the paged text writer.
+            page, y = _report_table(w, page, y, bottom, section["table"])
         visual = section.get("visual")
         if visual:
             vw, vh = w.visual_size(visual)
@@ -963,8 +967,346 @@ def _report(w: _Writer, layout: dict[str, Any]) -> None:
         y += 8
 
 
+# ── The record: a fixed layout for one business record (STU-D13a) ────────────
+#
+# A title, an optional logo, label/value pairs and a lines table. There is no
+# template language. EVERY label and value is written as literal text with a
+# text writer, so no markup, no `**x**` and no `{{x}}` is read. The logo is
+# PNG or JPEG bytes checked by magic number, and nothing is ever fetched.
+# The logo sits on page 1 only. The table header repeats on each page.
+# This code logs nothing.
+
+#: The most label/value pairs, table columns and table rows of one record.
+MAX_RECORD_FIELDS = 60
+MAX_RECORD_COLUMNS = 12
+MAX_RECORD_ROWS = 500
+#: A cell or a value is cut at this many characters. A label is cut at 200.
+MAX_RECORD_CELL_CHARS = 2000
+MAX_RECORD_LABEL_CHARS = 200
+#: The logo: bytes and pixels per side.
+MAX_RECORD_LOGO_BYTES = 128 * 1024
+MAX_RECORD_LOGO_SIDE = 2048
+_RECORD_KEYS = frozenset({"format", "title", "fields", "columns", "rows", "logo"})
+_RECORD_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
+
+def record_source(record: dict[str, Any]) -> str:
+    """The JSON source of a record, for ``render_pdf("document", ...)``.
+
+    *record* is ``{title, fields: [{label, value}], columns: [str],
+    rows: [[str]], logo: bytes | None}``. The logo bytes travel as base64.
+    This function only builds the JSON. :func:`document_to_pdf` checks it.
+    """
+    out = {k: v for k, v in record.items() if k != "logo"}
+    out["format"] = "record"
+    logo = record.get("logo")
+    if isinstance(logo, (bytes, bytearray)):
+        out["logo"] = base64.b64encode(bytes(logo)).decode("ascii")
+    elif logo is not None:
+        raise PdfRenderError("The logo must be image bytes or empty.")
+    return json.dumps(out, ensure_ascii=False)
+
+
+def _record_text(value: Any, what: str, limit: int) -> str:
+    """One label or value as literal text: hidden characters stripped, cut."""
+    from acb_skills.hidden_text import strip_hidden
+
+    if not isinstance(value, str):
+        raise PdfRenderError(f"{what} must be text.")
+    text = strip_hidden(value).replace("\r\n", "\n").replace("\r", "\n")
+    text = _RECORD_CONTROL.sub("", text.replace("\t", " "))
+    return text[:limit]
+
+
+def _record_logo(raw: Any) -> bytes | None:
+    """The logo bytes when they are a PNG or a JPEG that decodes, else a refusal."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise PdfRenderError("The logo must be base64 text or empty.")
+    if len(raw) > MAX_RECORD_LOGO_BYTES * 4 // 3 + 8:
+        raise PdfRenderError("The logo is larger than 128 KiB.", status=413)
+    try:
+        data = base64.b64decode(raw, validate=True)
+    except ValueError as exc:
+        raise PdfRenderError("The logo is not valid base64.") from exc
+    if len(data) > MAX_RECORD_LOGO_BYTES:
+        raise PdfRenderError("The logo is larger than 128 KiB.", status=413)
+    from acb_common.image_probe import UnsupportedImage, probe_image
+
+    try:
+        info = probe_image(data)
+    except UnsupportedImage as exc:
+        raise PdfRenderError("The logo must be a PNG or a JPEG image.") from exc
+    if info.mime not in ("image/png", "image/jpeg") or (
+            info.mime == "image/jpeg" and not data.startswith(b"\xff\xd8\xff")):
+        raise PdfRenderError("The logo must be a PNG or a JPEG image.")
+    if not (0 < info.width <= MAX_RECORD_LOGO_SIDE and 0 < info.height <= MAX_RECORD_LOGO_SIDE):
+        raise PdfRenderError(
+            f"The logo is larger than {MAX_RECORD_LOGO_SIDE} pixels on a side.")
+    # MuPDF reads a cut file in silence, so the end of the file is checked.
+    if not data.rstrip(b"\x00").endswith(
+            b"IEND\xaeB`\x82" if info.mime == "image/png" else b"\xff\xd9"):
+        raise PdfRenderError("The logo image is damaged.")
+    import pymupdf
+
+    try:
+        pix = pymupdf.Pixmap(data)
+        ok = pix.width > 0 and pix.height > 0
+    except Exception as exc:
+        raise PdfRenderError("The logo image is damaged.") from exc
+    if not ok:
+        raise PdfRenderError("The logo image is damaged.")
+    return data
+
+
+def _record_clean(layout: dict[str, Any]) -> dict[str, Any]:
+    """Check the shape and the caps of a record, and return clean text."""
+    unknown = sorted(str(k) for k in layout if k not in _RECORD_KEYS)
+    if unknown:
+        raise PdfRenderError("The record has a key that is not allowed: " + ", ".join(unknown) + ".")
+    fields, columns, rows = layout.get("fields", []), layout.get("columns", []), layout.get("rows", [])
+    if not isinstance(fields, list) or not isinstance(columns, list) or not isinstance(rows, list):
+        raise PdfRenderError("The fields, the columns and the rows must be lists.")
+    if len(fields) > MAX_RECORD_FIELDS:
+        raise PdfRenderError(f"A record has at most {MAX_RECORD_FIELDS} fields.", status=413)
+    if len(columns) > MAX_RECORD_COLUMNS:
+        raise PdfRenderError(f"A table has at most {MAX_RECORD_COLUMNS} columns.", status=413)
+    if len(rows) > MAX_RECORD_ROWS:
+        raise PdfRenderError(f"A table has at most {MAX_RECORD_ROWS} rows.", status=413)
+    if rows and not columns:
+        raise PdfRenderError("A table with rows needs columns.")
+    pairs = []
+    for item in fields:
+        if not isinstance(item, dict) or set(item) != {"label", "value"}:
+            raise PdfRenderError("Each field must be an object with a label and a value.")
+        pairs.append((_record_text(item["label"], "A label", MAX_RECORD_LABEL_CHARS),
+                      _record_text(item["value"], "A value", MAX_RECORD_CELL_CHARS)))
+    heads = [_record_text(c, "A column", MAX_RECORD_LABEL_CHARS) for c in columns]
+    body = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) != len(heads):
+            raise PdfRenderError("Each row must be a list with one cell for each column.")
+        body.append([_record_text(c, "A cell", MAX_RECORD_CELL_CHARS) for c in row])
+    return {"title": _record_text(layout.get("title"), "The title", MAX_RECORD_LABEL_CHARS),
+            "fields": pairs, "columns": heads, "rows": body,
+            "logo": _record_logo(layout.get("logo"))}
+
+
+class _RecordCanvas:
+    """A4 pages, a cursor and literal text. The text writer reads no markup.
+
+    A record starts on a new page. A table of a report (DATA-2g) starts on
+    the *page* of the report at *y*, and keeps the *bottom* of the report."""
+
+    SIZE, LEAD, MARGIN = 9.0, 12.0, 54.0
+
+    def __init__(self, w: _Writer, *, page: Any = None, y: float | None = None,
+                 bottom: float | None = None, noun: str = "The record") -> None:
+        self.w, self.m = w, w.pymupdf
+        paper = self.m.paper_rect("a4")
+        self.width, self.height = paper.width, paper.height
+        self.bottom = self.height - self.MARGIN if bottom is None else bottom
+        self.noun = noun
+        regular, bold = (_GEIST / _GEIST_FACES[0][0], _GEIST / _GEIST_FACES[1][0])
+        if regular.is_file() and bold.is_file():
+            self.fonts = {False: self.m.Font(fontfile=str(regular)),
+                          True: self.m.Font(fontfile=str(bold))}
+        else:
+            self.fonts = {False: self.m.Font("helv"), True: self.m.Font("hebo")}
+        self.writers: dict[tuple[bool, str], Any] = {}
+        self.page: Any = None
+        self.y = 0.0
+        if page is None:
+            self.new_page()
+        else:
+            self.page, self.y = page, float(y if y is not None else self.MARGIN)
+
+    def flush(self) -> None:
+        for (_bold, colour), tw in self.writers.items():
+            tw.write_text(self.page, color=_rgb(colour))
+        self.writers = {}
+
+    def new_page(self) -> None:
+        if self.page is not None:
+            self.flush()
+        if self.w.doc.page_count >= MAX_DOCUMENT_PAGES:
+            raise PdfRenderError(f"{self.noun} runs past {MAX_DOCUMENT_PAGES} pages.", status=413)
+        self.page = self.w.doc.new_page(width=self.width, height=self.height)
+        self.y = self.MARGIN
+
+    def text(self, x: float, y: float, text: str, colour: str, *, bold: bool = False,
+             size: float | None = None) -> None:
+        tw = self.writers.setdefault((bold, colour), self.m.TextWriter(self.page.rect))
+        tw.append((x, y), text, font=self.fonts[bold], fontsize=size or self.SIZE)
+
+    def wrap(self, text: str, width: float, *, bold: bool = False,
+             size: float | None = None) -> list[str]:
+        """The lines of *text* in *width* points. A long word breaks by letter."""
+        font, size = self.fonts[bold], size or self.SIZE
+        lines: list[str] = []
+        for para in text.split("\n"):
+            line = ""
+            for word in para.split(" "):
+                trial = f"{line} {word}" if line else word
+                if font.text_length(trial, fontsize=size) <= width:
+                    line = trial
+                    continue
+                if line:
+                    lines.append(line)
+                    line = ""
+                while font.text_length(word, fontsize=size) > width and len(word) > 1:
+                    cut = 1
+                    while cut < len(word) and font.text_length(word[:cut + 1], fontsize=size) <= width:
+                        cut += 1
+                    lines.append(word[:cut])
+                    word = word[cut:]
+                line = word
+            lines.append(line)
+        return lines
+
+
+def _record_fields(cv: _RecordCanvas, c: dict[str, str], pairs: list[tuple[str, str]]) -> None:
+    m, inner = cv.MARGIN, cv.width - 2 * cv.MARGIN
+    label_w = inner * 0.3
+    for label, value in pairs:
+        left = cv.wrap(label, label_w - 8)
+        right = cv.wrap(value, inner - label_w)
+        for i in range(max(len(left), len(right))):
+            if cv.y + cv.LEAD > cv.bottom:
+                cv.new_page()
+            cv.y += cv.LEAD
+            if i < len(left):
+                cv.text(m, cv.y, left[i], c["muted"])
+            if i < len(right):
+                cv.text(m + label_w, cv.y, right[i], c["fg"])
+        cv.y += 3
+
+
+def _record_table(cv: _RecordCanvas, c: dict[str, str], columns: list[str],
+                  rows: list[list[str]]) -> None:
+    m, width = cv.MARGIN, cv.width
+    col_w = (width - 2 * m) / len(columns)
+    heads = [cv.wrap(h, col_w - 6, bold=True) for h in columns]
+
+    def header() -> None:
+        if cv.y + cv.LEAD * max(len(h) for h in heads) + 8 > cv.bottom:
+            cv.new_page()
+        for i in range(max(len(h) for h in heads)):
+            cv.y += cv.LEAD
+            for k, h in enumerate(heads):
+                if i < len(h):
+                    cv.text(m + k * col_w, cv.y, h[i], c["fg"], bold=True)
+        cv.y += 4
+        cv.page.draw_line((m, cv.y), (width - m, cv.y), color=_rgb(c["border"]), width=0.8)
+        cv.y += 2
+
+    cv.y += 12
+    header()
+    for row in rows:
+        cells = [cv.wrap(cell, col_w - 6) for cell in row]
+        for i in range(max(len(x) for x in cells)):
+            if cv.y + cv.LEAD > cv.bottom:
+                cv.new_page()
+                header()
+            cv.y += cv.LEAD
+            for k, cell in enumerate(cells):
+                if i < len(cell):
+                    cv.text(m + k * col_w, cv.y, cell[i], c["fg"])
+        cv.y += 3
+        cv.page.draw_line((m, cv.y), (width - m, cv.y), color=_rgb(c["stripe"]), width=0.4)
+        cv.y += 2
+
+
+#: The keys of a table part of a report section (DATA-2g).
+_TABLE_KEYS = frozenset({"title", "columns", "rows", "notes"})
+#: The most lines under a table: "N of M rows", "Partial" and "No row".
+_MAX_TABLE_NOTES = 4
+
+
+def _table_clean(raw: Any) -> dict[str, Any]:
+    """Check a table part of a report as :func:`_record_clean` checks a
+    record: the shape, the caps of ``datasets/bounds.py``, and each text
+    through :func:`_record_text` (DATA-2g, ``datasets.md`` §7a)."""
+    from gateway.datasets.bounds import MAX_TABLE_CELL_CHARS, MAX_TABLE_COLUMNS, MAX_TABLE_ROWS
+
+    if not isinstance(raw, dict) or set(raw) - _TABLE_KEYS:
+        raise PdfRenderError("A table of the report has a key that is not allowed.")
+    columns, rows, notes = raw.get("columns"), raw.get("rows", []), raw.get("notes", [])
+    if not isinstance(columns, list) or not isinstance(rows, list) or not isinstance(notes, list):
+        raise PdfRenderError("The columns, the rows and the notes of a table must be lists.")
+    if not 1 <= len(columns) <= MAX_TABLE_COLUMNS:
+        raise PdfRenderError(f"A table has 1 to {MAX_TABLE_COLUMNS} columns.", status=413)
+    if len(rows) > MAX_TABLE_ROWS:
+        raise PdfRenderError(f"A table has at most {MAX_TABLE_ROWS} rows.", status=413)
+    if len(notes) > _MAX_TABLE_NOTES:
+        raise PdfRenderError("A table has too many notes.", status=413)
+    heads = [_record_text(c, "A column", MAX_TABLE_CELL_CHARS) for c in columns]
+    body = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) != len(heads):
+            raise PdfRenderError("Each row must be a list with one cell for each column.")
+        body.append([_record_text(c, "A cell", MAX_TABLE_CELL_CHARS) for c in row])
+    return {"title": _record_text(raw.get("title") or "", "The title of a table",
+                                  MAX_RECORD_LABEL_CHARS),
+            "columns": heads, "rows": body,
+            "notes": [_record_text(n, "A note", MAX_RECORD_LABEL_CHARS) for n in notes]}
+
+
+def _report_table(w: _Writer, page: Any, y: float, bottom: float,
+                  raw: Any) -> tuple[Any, float]:
+    """Draw one table part of a report from *y* on *page*, with the record
+    writer, and return the page and the cursor after it. The header repeats
+    on each page."""
+    t = _table_clean(raw)
+    cv = _RecordCanvas(w, page=page, y=y, bottom=bottom, noun="The report")
+    c, m, inner = w.c, cv.MARGIN, cv.width - 2 * cv.MARGIN
+    for line in cv.wrap(t["title"], inner, bold=True, size=11) if t["title"] else []:
+        if cv.y + 14 > cv.bottom:
+            cv.new_page()
+        cv.y += 14
+        cv.text(m, cv.y, line, c["fg"], bold=True, size=11)
+    _record_table(cv, c, t["columns"], t["rows"])
+    for note in t["notes"]:
+        for line in cv.wrap(note, inner):
+            if cv.y + cv.LEAD > cv.bottom:
+                cv.new_page()
+            cv.y += cv.LEAD
+            cv.text(m, cv.y, line, c["muted"])
+    cv.flush()
+    return cv.page, cv.y + 14
+
+
+def _record_to_pdf(layout: dict[str, Any]) -> bytes:
+    rec = _record_clean(layout)
+    w = _Writer()
+    try:
+        cv = _RecordCanvas(w)
+        c, m = w.c, cv.MARGIN
+        if rec["logo"]:
+            pix = w.pymupdf.Pixmap(rec["logo"])
+            scale = min(160.0 / pix.width, 48.0 / pix.height)
+            box = w.pymupdf.Rect(m, cv.y, m + pix.width * scale, cv.y + pix.height * scale)
+            cv.page.insert_image(box, stream=rec["logo"], keep_proportion=True)
+            cv.y = box.y1 + 14
+        for line in cv.wrap(rec["title"], cv.width - 2 * m, bold=True, size=20)[:6]:
+            cv.y += 24
+            cv.text(m, cv.y, line, c["fg"], bold=True, size=20)
+        cv.y += 14
+        _record_fields(cv, c, rec["fields"])
+        if rec["columns"]:
+            _record_table(cv, c, rec["columns"], rec["rows"])
+        cv.flush()
+        return w.finish()
+    except PdfRenderError:
+        raise
+    except Exception as exc:
+        raise PdfRenderError("The record could not be laid out as a PDF.") from exc
+
+
 def document_to_pdf(source: str) -> bytes:
-    """A checked document layout as a PDF: a 16:9 deck or an A4 report.
+    """A checked document layout as a PDF: a 16:9 deck, an A4 report or an A4
+    record (:func:`record_source`).
 
     Pure, like :func:`html_to_pdf`: no network, and no file but the font
     folder. ⚠️ **It runs in the worker only.** A caller uses
@@ -975,6 +1317,8 @@ def document_to_pdf(source: str) -> bytes:
         layout = json.loads(source)
     except ValueError as exc:
         raise PdfRenderError("The document layout is not JSON.", status=422) from exc
+    if isinstance(layout, dict) and layout.get("format") == "record":
+        return _record_to_pdf(layout)
     if not isinstance(layout, dict) or layout.get("format") not in ("deck", "report") \
             or not isinstance(layout.get(
                 "slides" if layout.get("format") == "deck" else "sections"), list):
@@ -1052,7 +1396,12 @@ def _outcome(returncode: int | None, stdout: bytes, stderr: bytes) -> bytes:
     if returncode == _EXIT_REFUSED:
         status, _, message = stderr.decode("utf-8", "replace").partition("|")
         if status.isdigit():
-            raise PdfRenderError(message.strip(), status=int(status))
+            message = message.strip()
+            # AROH-3c: the child has no BRAND in its environment, so the
+            # parent names the product in the one line that holds the word.
+            if message.startswith("A visual is not an image"):
+                message = branded("A visual is not an image that Metorite drew.")
+            raise PdfRenderError(message, status=int(status))
     raise PdfRenderError("The document could not be laid out as a PDF.")
 
 
@@ -1282,6 +1631,7 @@ __all__ = [
     "markdown_to_html",
     "markdown_to_pdf",
     "pdf_filename",
+    "record_source",
     "render_pdf",
     "sanitize_html",
     "source_to_pdf",

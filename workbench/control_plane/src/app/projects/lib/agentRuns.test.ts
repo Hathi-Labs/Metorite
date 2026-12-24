@@ -36,7 +36,12 @@ import { AgentPill } from "../components/AgentPill";
 import {
   AGENT_STATE_VALUES,
   ARCHIVE_CARD_TITLE,
+  ARE_YOU_SURE,
+  confirmLabels,
+  hasConfirmOption,
+  replacePayload,
   CLIENT_LABELS,
+  WAITING_ON_LABELS,
   activityAttribution,
   githubMergeReason,
   viaLabel,
@@ -111,6 +116,23 @@ describe("the pill: state → text, by the table in §12.1", () => {
     expect(agentPillText("stale", facts).text).toBe("Claude Code idle");
     expect(agentPillText("stopping", facts).text).toBe("Stopping");
     expect(agentPillText("failed", facts).text).toBe("Agent failed");
+    // Task 1045a: the pill says that the agent waits, and the hover says on what.
+    const wait = {
+      ...facts,
+      waiting: { on: "review" as const, until: "2026-11-06T11:00:00Z" },
+      nowMs: Date.parse("2026-11-06T10:30:00Z"),
+    };
+    expect(agentPillText("waiting", wait)).toEqual({
+      text: "Claude Code waiting",
+      title: "Claude Code waiting on a review · about 30 min",
+    });
+    // Owner, 2026-11-07: the agent's own sub-agents are work, never a wait.
+    // `agent` is another (external) agent.
+    expect(Object.keys(WAITING_ON_LABELS)).toEqual(["ci", "review", "deploy", "member", "agent"]);
+    expect(WAITING_ON_LABELS.agent).toBe("another agent");
+    expect(
+      agentPillText("waiting", { ...wait, waiting: { on: "agent" as const } }).title,
+    ).toBe("Claude Code waiting on another agent");
   });
 
   it("shows the newest thought as the tooltip of working", () => {
@@ -172,6 +194,9 @@ describe("the pill: state → accent, through statusAccent.ts", () => {
     expect(AGENT_STATES.failed.hue).toBe("red"); // error
     expect(AGENT_STATES.stale).toMatchObject({ hue: "gray", muted: true });
     expect(AGENT_STATES.stopping).toMatchObject({ hue: "gray", muted: true });
+    // Task 1045a: neutral, as working is, with its own glyph.
+    expect(AGENT_STATES.waiting).toMatchObject({ hue: "gray", icon: "Hourglass" });
+    expect(AGENT_STATES.waiting.muted).toBeFalsy();
   });
 
   it("draws neutral as the chip, and muted as the faint pair", () => {
@@ -351,6 +376,13 @@ describe("the run panel's reads", () => {
     expect(
       newestEphemeral([{ id: "x", seq: 1, type: "action", content: { action: "run_tests" } }]),
     ).toBe("Running run_tests");
+  });
+
+  it("skips a plan write, so the newest thought shows (SW-32)", () => {
+    const thought: AgentActivity = { id: "t1", seq: 1, type: "thought", content: { body: "Reading" } };
+    const plan: AgentActivity = { id: "p1", seq: 2, type: "action", content: { action: "set_run_plan" } };
+    expect(newestEphemeral([thought, plan])).toBe("Reading");
+    expect(newestEphemeral([plan])).toBeNull();
   });
 });
 
@@ -620,6 +652,15 @@ describe("SW-43 who sees the withdraw line", () => {
     expect(withdrawShown(run, answer, true, false)).toBe(true);
   });
 
+  it("shows nothing under the answer of the person the question named", () => {
+    // SW-120. Mutation: drop the author test, and the member reads
+    // "Claude Code has your answer" under the answer of the addressee.
+    const mine = { ...run, member_email: "priya@example.com" } as AgentRun;
+    const theirs = { ...answer, actor: "Vijay@Example.com" } as AgentActivity;
+    expect(withdrawShown(mine, theirs, true, true)).toBe(false);
+    expect(withdrawShown(mine, { ...answer, actor: "Priya@example.com" }, true, true)).toBe(true);
+  });
+
   it("shows nothing with no live answer", () => {
     expect(withdrawShown({ ...run, answer: null } as AgentRun, answer, true, true)).toBe(false);
     expect(withdrawShown(run, null, true, true)).toBe(false);
@@ -635,5 +676,51 @@ describe("SW-43 the id to withdraw", () => {
     expect(
       withdrawTarget({ answer: { id: "local:k", seq: 1, changeable: true } } as AgentRun),
     ).toBeNull();
+  });
+});
+
+describe("SW-43b confirm and replace", () => {
+  const COSTLY: AgentActivity = {
+    ...ELICIT,
+    id: "a9",
+    signal_metadata: {
+      options: [
+        { id: "go", label: "Restart it now", confirm: true },
+        { id: "no", label: "Not now" },
+      ],
+      allow_multiple: false,
+    },
+  };
+
+  it("asks only for an option that carries confirm", () => {
+    // Mutation: ignore `confirm` and a costly option goes out with no second step.
+    expect(confirmLabels(COSTLY, { Question: { selected: ["Restart it now"] } })).toEqual([
+      "Restart it now",
+    ]);
+    expect(confirmLabels(COSTLY, { Question: { selected: ["Not now"] } })).toEqual([]);
+    expect(ARE_YOU_SURE).toBe("Are you sure?");
+  });
+
+  it("builds the replace body from labels, with the key", () => {
+    expect(replacePayload("p9", COSTLY, { Question: { selected: ["Not now"] } }, "k1")).toEqual({
+      answer_id: "p9",
+      selected: ["no"],
+      idempotency_key: "k1",
+    });
+  });
+
+  it("sends a typed answer with no option, and nothing when both are empty", () => {
+    expect(replacePayload("p9", COSTLY, { Question: { freeform: "hi" } }, "k1")).toEqual({
+      answer_id: "p9",
+      body: "hi",
+      idempotency_key: "k1",
+    });
+    expect(replacePayload("p9", COSTLY, { Question: {} }, "k1")).toBeNull();
+  });
+
+  it("finds a costly option on the question", () => {
+    expect(hasConfirmOption(COSTLY)).toBe(true);
+    expect(hasConfirmOption(ELICIT)).toBe(false);
+    expect(hasConfirmOption(null)).toBe(false);
   });
 });

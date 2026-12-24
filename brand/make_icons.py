@@ -35,6 +35,8 @@ a dark tab strip lost the black comet of the PNGs (owner, 2026-11-01). They
 copy its path, cut the same ring, and draw the same dot as `with_dot`.
 """
 
+import re
+import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -118,5 +120,79 @@ def main() -> None:
     with_dot(base, REPLY_DOT).save(APP / "public" / "favicon-reply.png")
 
 
+# ── Aroh (AROH-3e, task 4689) ───────────────────────────────────────────────
+# Run `uv run --with pillow python brand/make_icons.py aroh`.
+#
+# The master is `brand/aroh-logo.png`, a raster of `brand/aroh-logo.svg`
+# (1056 x 1040). The source of both is the 2026-12 brand guide (Dewin, Figma
+# 2026-12-09), cut by Dewin-Solutions/aroh-web `tools/mark/extract_mark.py`.
+# The mark is nearly square, and `square()` pads the rest.
+#
+# Every Aroh icon sits on a Deep Forest tile with a white mark, so one file
+# reads on a light and a dark tab strip. White on Deep Forest `#087A50` is 5.4 : 1. The vector icons follow the colour
+# mode instead, the same as the Metorite `icon.svg`.
+#
+# It writes the files of `src/lib/brandIcons.ts` into
+# `workbench/control_plane/public/brand/aroh/`. `next.config.ts` rewrites the
+# Metorite path to each file at `next build`.
+AROH_MASTER = ROOT / "brand" / "aroh-logo.png"
+AROH_SVG = ROOT / "brand" / "aroh-logo.svg"
+AROH_OUT = APP / "public" / "brand" / "aroh"
+FOREST = (8, 122, 80, 255)  # #087A50, an emerald with 5.4 : 1 against white (AROH-10c)
+# The status dots. The raster icons sit on a Deep Forest tile, so "needs you" is
+# the fresh emerald and "reply" is Sky Blue. The vector icons sit
+# on the browser's own tab strip, light or dark, so their "needs you" dot is the
+# fresh emerald, which reads on both. Contrast decides the role.
+AROH_NEEDS_DOT = (53, 214, 138, 255)  # #35D68A, the fresh accent
+AROH_REPLY_DOT = (124, 204, 228, 255)  # #7CCCE4
+AROH_INK = "#087A50"  # Deep Forest: the mark is never black or near-black (Ishaan, 2026-12-02)
+
+
+def aroh_svg(dot: str | None = None) -> str:
+    """The vector tab icon: the figure in ink, white on a dark browser frame."""
+    path = re.search(r'\sd="([^"]+)"', AROH_SVG.read_text(encoding="utf-8")).group(1)
+    # The mark, padded to a square (the viewBox of ArohMark.tsx).
+    box = "658 408 264 264"
+    if dot is None:
+        body = f'<path class="a" d="{path}"/>'
+    else:
+        # The same ring and dot as `with_dot`, at the same share of the box.
+        r = 264 * 0.22
+        cx = 658 + 264 - r - 4.5
+        cy = 408 + 264 - r - 4.5
+        body = (
+            f'<mask id="m"><rect x="658" y="408" width="264" height="264" fill="#fff"/>'
+            f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r + 13:.1f}" fill="#000"/></mask>'
+            f'<path class="a" mask="url(#m)" d="{path}"/>'
+            f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="{dot}"/>'
+        )
+    style = f"<style>.a{{fill:{AROH_INK}}}@media (prefers-color-scheme:dark){{.a{{fill:#ffffff}}}}</style>"
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{box}">{style}{body}</svg>\n'
+
+
+def aroh() -> None:
+    master = Image.open(AROH_MASTER).convert("RGBA")
+    mark = square(ink(master, WHITE))
+    AROH_OUT.mkdir(parents=True, exist_ok=True)
+
+    tile(mark, 256, 0.74, FOREST).save(AROH_OUT / "favicon.ico", sizes=[(16, 16), (32, 32), (48, 48)])
+    # iOS paints a clear pixel black, so the apple icon is a full square.
+    fit(mark, 180, 0.7, FOREST).convert("RGB").save(AROH_OUT / "apple-icon.png")
+    tile(mark, 192, 0.7, FOREST).save(AROH_OUT / "icon-192.png")
+    tile(mark, 512, 0.7, FOREST).save(AROH_OUT / "icon-512.png")
+    fit(mark, 512, 0.6, FOREST).convert("RGB").save(AROH_OUT / "icon-maskable-512.png")
+
+    base = tile(mark, 64, 0.74, FOREST)
+    with_dot(base, AROH_NEEDS_DOT).save(AROH_OUT / "favicon-needs.png")
+    with_dot(base, AROH_REPLY_DOT).save(AROH_OUT / "favicon-reply.png")
+
+    (AROH_OUT / "icon.svg").write_text(aroh_svg(), encoding="utf-8")
+    (AROH_OUT / "favicon-needs.svg").write_text(aroh_svg("#35d68a"), encoding="utf-8")
+    (AROH_OUT / "favicon-reply.svg").write_text(aroh_svg("#7ccce4"), encoding="utf-8")
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["aroh"]:
+        aroh()
+    else:
+        main()

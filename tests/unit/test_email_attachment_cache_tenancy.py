@@ -199,7 +199,11 @@ def test_the_handler_no_longer_reaches_redis_by_hand() -> None:
     # EM-T11: the download route and the text route share the one owned
     # fetch, so the cache lives in that helper and in no route body. Review
     # round 1: the key holds the id of the ROW, never the path text.
-    handler = inspect.getsource(m._fetch_owned_attachment)
+    # EM-T14b-2: the cache lives in ONE inner fetch, ``_bytes_of_row``,
+    # which the member fetch and the job fetch of a mailbox both call.
+    handler = inspect.getsource(m._bytes_of_row)
+    for caller in (m._fetch_owned_attachment, m.fetch_attachment_for_account):
+        assert "_bytes_of_row(" in inspect.getsource(caller)
     assert "organization_scope(org_id)" in handler
     assert 'key("email-att", str(row.id))' in handler
     assert 'key("email-att", attachment_id)' not in handler
@@ -208,22 +212,17 @@ def test_the_handler_no_longer_reaches_redis_by_hand() -> None:
 
 
 # ---------------------------------------------------------------------------
-# A real Redis, when one answers. The fake above stores what it is handed, so
+# A real Redis, when HELD_R8_REDIS_URL names one, as CI does. The fake above stores what it is handed, so
 # only a real server proves that the binary pool does not decode the reply.
 # ---------------------------------------------------------------------------
 
+_REDIS_URL = os.environ.get("HELD_R8_REDIS_URL", "").strip()
+
+
+@pytest.mark.skipif(not _REDIS_URL, reason="HELD_R8_REDIS_URL unset: this test needs a real Redis. "
+                                           "A skip is not a pass.")
 async def test_binary_pool_round_trips_non_utf8_on_a_real_redis(monkeypatch) -> None:
-    import redis.asyncio as aioredis
-
-    url = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
-    probe = aioredis.from_url(url, socket_connect_timeout=0.5)
-    try:
-        await probe.ping()
-    except Exception:
-        pytest.skip(f"no Redis answers on {url}")
-    finally:
-        await probe.aclose()
-
+    url = _REDIS_URL
     monkeypatch.setattr(tr.get_settings(), "redis_url", url, raising=False)
     tr.reset_pool_for_tests()
     org = f"t2b-{uuid.uuid4().hex[:12]}"

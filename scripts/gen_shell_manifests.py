@@ -16,6 +16,7 @@ committed copy is stale (WS-PKG, PKG-1; ``project-docs/specs/package_host.md`` Â
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -41,15 +42,24 @@ def _q(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _words(value: str) -> str:
+    """A member-facing word. The product name comes from the brand (AROH-3b)."""
+    if not re.search(r"\bMetorite\b", value):
+        return _q(value)
+    escaped = value.replace("\\", "\\\\").replace("`", "\\`").replace("${", "\\${")
+    return "`" + re.sub(r"\bMetorite\b", "${productName()}", escaped) + "`"
+
+
 def render_ts(jobs) -> str:
     """The text of ``jobs.generated.ts`` for these ``JobSpec`` values, LF only."""
-    out = [HEADER]
+    branded = any(re.search(r"\bMetorite\b", j.label) for j in jobs)
+    out = [HEADER.replace("import type", 'import { productName } from "@/lib/brand";\nimport type') if branded else HEADER]
     for j in jobs:
         out.append("  {\n")
         if j.note:
             out.append(f"    // {j.note}\n")
         out.append(f"    id: {_q(j.id)},\n")
-        out.append(f"    label: {_q(j.label)},\n")
+        out.append(f"    label: {_words(j.label)},\n")
         out.append(f"    words: [{', '.join(_q(w) for w in j.words)}],\n")
         out.append(f"    app: {_q(j.app)},\n")
         out.append(f"    href: {_q(j.href)},\n")

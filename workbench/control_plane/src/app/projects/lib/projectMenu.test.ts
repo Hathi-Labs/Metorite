@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { PROJECT_STATE_ORDER } from "@/lib/statusAccent";
 import type { ProjectRow } from "./api";
-import { type ProjectMenuUi, projectMenuItems } from "./projectMenu";
+import { type ProjectMenuUi, WORK_STYLE_LABEL, projectMenuItems } from "./projectMenu";
 
 const project = (over: Partial<ProjectRow> = {}): ProjectRow => ({
   id: "p1",
@@ -82,6 +82,21 @@ describe("projectMenuItems", () => {
     const filed = project({ archived_at: "2026-08-13T00:00:00Z" });
     expect(labels(projectMenuItems(filed, handlers()))).toContain("Unarchive");
     expect(labels(projectMenuItems(filed, handlers()))).not.toContain("Archive");
+  });
+
+  it("offers no Unarchive when a hidden space or project filed the row (task 6484, A4)", () => {
+    const filed = project({
+      archived_at: "2026-08-13T00:00:00Z",
+      archived_root_id: null,
+      archived_root_hidden: true,
+    });
+    const items = projectMenuItems(filed, handlers());
+    expect(labels(items)).not.toContain("Unarchive");
+    expect(labels(items)).not.toContain("Archive");
+    // The group is gone with it, so no separator stands alone.
+    const kinds = items.map((i) => i.kind);
+    expect(kinds[kinds.length - 1]).not.toBe("sep");
+    expect(kinds.some((k, i) => k === "sep" && kinds[i + 1] === "sep")).toBe(false);
   });
 
   // ── Delete (H-8) ─────────────────────────────────────────────
@@ -397,6 +412,15 @@ describe("projectMenuItems · the row menu's scope", () => {
         "Custom fields"
       );
     }
+  });
+
+  it("offers How this team works on EVERY level, when the page wires it (SP-3a)", () => {
+    // The style sits on any node, set by hand, with no inheritance (§13.1).
+    for (const level of LEVELS) {
+      const items = labels(projectMenuItems(project(), handlers(), ui({ onWorkStyle: vi.fn() }), level));
+      expect(items, `the picker missing on a ${level}`).toContain(WORK_STYLE_LABEL);
+    }
+    expect(labels(projectMenuItems(project(), handlers(), ui(), "project"))).not.toContain(WORK_STYLE_LABEL);
   });
 
   it("offers Statuses on every level that can OWN a set, not just a space", () => {

@@ -39,6 +39,7 @@ import asyncio
 import dataclasses
 import inspect
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -61,6 +62,7 @@ from tests.unit.test_shell_needs import (
     _freeze,
     _install,
 )
+from tests.unit.test_shell_needs import _thread as _needs_thread
 
 #: The features of a member who holds Projects, Email, and the Calendar pane.
 FULL = ("projects", "email", "tasks")
@@ -349,10 +351,24 @@ class TestOneRegistry:
         # WS-61 KB-9a adds the gated `knowledge`. WS-66 RM-2b makes `reminders`
         # a needs provider: it registers before `approvals`, which stays last.
         # WS-ALN ALN-2b adds the gated `decisions` at the end of `needs.py`.
-        assert list(shell.REGISTRY) == ["tasks", "projects", "email", "reminders",
-                                        "approvals", "decisions", "calendar",
+        # WS-55 EA-18c adds the gated `agent_questions`, after `chat`. AO-2
+        # adds the needs source `providers`, after `studio`. WS-STU I8b-1b
+        # adds the needs source `integrations`, after `email`. IDLE-6d adds
+        # the gated `idle_work`, after `agent_questions`. STU-E9c-1 adds the
+        # needs source `studio_timers`, after `studio`. WS-STU I10a-2b adds the
+        # needs source `studio_connections`, after `integrations`. CSY-12 adds
+        # the needs source `mcp_health`, after `studio_connections`. WA-C4b adds
+        # the needs source `whatsapp_numbers`, after `mcp_health`. CRM-FORMS S8
+        # adds the needs source `crm_forms`, after `studio_timers`.
+        # ORG-USAGE-4a adds the gated `org_usage`, after `idle_work`.
+        assert list(shell.REGISTRY) == ["tasks", "projects", "email", "integrations",
+                                        "studio_connections", "mcp_health", "whatsapp_numbers",
+                                        "studio", "studio_timers",
+                                        "crm_forms", "providers",
+                                        "reminders", "approvals", "decisions", "calendar",
                                         "tasks_followups",
                                         "email_followups", "crm", "people", "chat",
+                                        "agent_questions", "idle_work", "org_usage",
                                         "knowledge"]
         again = shell.Provider("tasks", ("projects",), shell.REGISTRY["tasks"].run,
                                frozenset({"overdue"}))
@@ -361,7 +377,10 @@ class TestOneRegistry:
         assert shell.REGISTRY["tasks"] is not again
 
     def test_the_needs_subset_is_todays_five_in_todays_order(self):
-        assert list(shell.PROVIDERS) == ["tasks", "projects", "email", "reminders",
+        assert list(shell.PROVIDERS) == ["tasks", "projects", "email", "integrations",
+                                         "studio_connections", "mcp_health", "whatsapp_numbers",
+                                         "studio", "studio_timers",
+                                         "crm_forms", "providers", "reminders",
                                          "approvals"]
         assert [p.source for p in shell.needs_providers()] == list(shell.PROVIDERS)
         assert [p.source for p in shell.feed_only_providers()] == ["calendar"]
@@ -396,7 +415,10 @@ class TestOneRegistry:
             "tasks:t-soon", "projects:n-2", "projects:n-1",
             "email:a-mine:th-old", "email:a-mine:th-new",
         ]
-        assert set(today["sources"]) == {"tasks", "projects", "email", "reminders",
+        assert set(today["sources"]) == {"tasks", "projects", "email", "integrations",
+                                         "studio_connections", "mcp_health", "whatsapp_numbers",
+                                         "studio", "studio_timers",
+                                         "crm_forms", "providers", "reminders",
                                          "approvals"}
 
     @pytest.mark.parametrize("limit", [1, 5, 40, 80, 500])
@@ -432,7 +454,10 @@ class TestOneRegistry:
         fakes.calls.clear()
         alone = run_needs(user)
         assert {i["kind"] for i in alone["items"]} <= NEEDS_KINDS
-        assert set(alone["sources"]) == {"tasks", "projects", "email", "reminders",
+        assert set(alone["sources"]) == {"tasks", "projects", "email", "integrations",
+                                         "studio_connections", "mcp_health", "whatsapp_numbers",
+                                         "studio", "studio_timers",
+                                         "crm_forms", "providers", "reminders",
                                          "approvals"}
         assert not {name for name, _, _ in fakes.calls} & CALENDAR_CALLS
 
@@ -590,7 +615,11 @@ class TestTheCardShape:
         assert {c["app"] for c in answer["cards"]} == {
             "tasks", "projects", "email", "approvals", "calendar"}
         assert answer["sources"] == {"tasks": "ok", "projects": "ok", "email": "ok",
-                                     "reminders": "absent", "approvals": "ok",
+                                     "integrations": "absent", "studio_connections": "absent",
+                                     "mcp_health": "absent", "whatsapp_numbers": "absent",
+                                     "reminders": "absent", "studio": "absent", "providers": "absent",
+                                     "studio_timers": "absent", "crm_forms": "absent",
+                                     "approvals": "ok",
                                      "calendar": "ok"}
 
     def test_done_and_read_tap_and_every_other_act_opens(self, fakes):
@@ -1120,8 +1149,19 @@ class TestTheBudgets:
         assert answer["sources"]["calendar"] == "failed"
         assert {answer["sources"][k] for k in shell.PROVIDERS} == {"ok", "absent"}
         assert answer["sources"]["reminders"] == "absent"
+        assert answer["sources"]["studio"] == "absent"
+        assert answer["sources"]["providers"] == "absent"
+        assert answer["sources"]["integrations"] == "absent"
+        assert answer["sources"]["studio_timers"] == "absent"
+        assert answer["sources"]["studio_connections"] == "absent"
+        assert answer["sources"]["mcp_health"] == "absent"
+        # WA-C4b: `whatsapp_numbers` is absent while WHATSAPP_REAUTH_ORGS is off.
+        assert answer["sources"]["whatsapp_numbers"] == "absent"
+        assert answer["sources"]["crm_forms"] == "absent"
+        absent = ("reminders", "studio", "providers", "integrations", "studio_timers",
+                  "studio_connections", "mcp_health", "whatsapp_numbers", "crm_forms")
         assert answer["needs"]["sources"] == {
-            k: "absent" if k == "reminders" else "ok" for k in shell.PROVIDERS}
+            k: "absent" if k in absent else "ok" for k in shell.PROVIDERS}
         assert answer["needs"] == run_needs(user)
 
     def test_the_feed_only_budget_is_its_own(self, fakes, monkeypatch):
@@ -1157,6 +1197,14 @@ class TestTheBudgets:
         answer = run_needs(admin(*FULL, "approvals"))
         # `reminders` is absent while CALENDAR_REMINDERS is off (RM-2b).
         assert answer["sources"].pop("reminders") == "absent"
+        assert answer["sources"].pop("studio") == "absent"
+        assert answer["sources"].pop("providers") == "absent"
+        assert answer["sources"].pop("integrations") == "absent"
+        assert answer["sources"].pop("studio_timers") == "absent"
+        assert answer["sources"].pop("studio_connections") == "absent"
+        assert answer["sources"].pop("mcp_health") == "absent"
+        assert answer["sources"].pop("whatsapp_numbers") == "absent"
+        assert answer["sources"].pop("crm_forms") == "absent"
         assert set(answer["sources"].values()) == {"ok"}
 
 
@@ -1192,7 +1240,8 @@ class TestTheCallsStayInStep:
         # The Calendar provider, the read, the task kinds of MD-3c, the mail
         # kinds of MD-3d, the CRM kinds of MD-3e, the people provider of
         # MD-3f. The reminders provider left for needs.py in WS-66 RM-2b.
-        assert inspect.getsource(feed).count("needs._now()") == 6
+        # ORG-USAGE-4a adds the weekly usage card, which shows on a Monday.
+        assert inspect.getsource(feed).count("needs._now()") == 7
 
     def test_the_calendar_provider_opens_no_session_of_its_own(self):
         source = inspect.getsource(feed)
@@ -1238,8 +1287,16 @@ def with_source_apps(old_text: str) -> str:
         out[key] = value
         if key == "sources":
             # RM-2b: `reminders` is a needs source now, and its app is the Calendar.
-            out["source_apps"] = {source: "calendar" if source == "reminders" else source
-                                  for source in value}
+            # STU-E9c-1: `studio_timers` is a needs source of the Studio app.
+            # WS-STU I10a-2b: `studio_connections` is a needs source of Integrations.
+            # CSY-12: `mcp_health` is a needs source of Integrations too.
+            # WA-C4b: `whatsapp_numbers` is a needs source of Integrations too.
+            # CRM-FORMS S8: `crm_forms` is a needs source of the CRM app.
+            apps = {"reminders": "calendar", "studio_timers": "studio",
+                    "studio_connections": "integrations", "mcp_health": "integrations",
+                    "whatsapp_numbers": "integrations",
+                    "crm_forms": "crm"}
+            out["source_apps"] = {source: apps.get(source, source) for source in value}
     return json.dumps(out, default=str)
 
 
@@ -1281,6 +1338,75 @@ class TestTheAnswerBeforeMD3b:
         answer = run_feed(member(*FULL))
         assert answer["source_apps"]["crm_followups"] == "crm"
         assert answer["source_apps"]["calendar"] == "calendar"
+
+
+class TestTheLearningFlagOff:
+    """LOOP-4a P5 (``proactive_loop.md`` §7.2, §11.1): with the member's org
+    off ``MY_DAY_LEARN_ORGS``, the answer keeps its bytes, also when the
+    member has stored mutes and counts that would change it. The learned
+    path makes no read at all: no prefs row, no count and no Redis key.
+
+    Mutations, each killed here: a join that reads the mutes with the flag
+    off, a flag reader that takes another org's entry, and a reader that
+    treats an empty list as every org."""
+
+    @staticmethod
+    def _store(monkeypatch) -> tuple[list[str], list[str]]:
+        """Stored mutes of every kind, and counts that would lower each kind
+        by 20. Answers the learned reads made, and the Redis keys named."""
+        from acb_common import tenant_redis
+        from acb_common.tenant_redis import TenantRedis
+        from gateway.routes.shell import feed_decide, prefs
+
+        from tests.unit.test_feed_decide import FakeRedis
+
+        made: list[str] = []
+        redis = FakeRedis()
+        kinds = sorted(feed_rank.BASE)
+
+        async def _read(db, uid):
+            made.append("prefs")
+            return (json.dumps({"mutes": kinds}),)
+
+        async def _habits(db, m):
+            made.append("counts")
+            return {k: {"shown": 9, "acted": 0, "not_useful": 9} for k in kinds}
+
+        monkeypatch.setattr(prefs, "_read", _read)
+        monkeypatch.setattr(feed_decide, "_habits", _habits)
+        monkeypatch.setattr(tenant_redis, "get_tenant_redis", lambda **_: TenantRedis(redis))
+        return made, redis.names
+
+    @staticmethod
+    def _user() -> UserContext:
+        return UserContext(email=ME, role=UserRole.EMPLOYEE, organization_id=ORG,
+                           access=EffectiveAccess(role_granted=frozenset(
+                               f"feature:{f}" for f in FULL)))
+
+    @pytest.mark.parametrize("listed", ["", "org-other", "org-other, org-third"])
+    def test_the_answer_keeps_its_bytes(self, fakes, monkeypatch, listed):
+        from acb_common.settings import get_settings
+
+        user = self._user()
+        monkeypatch.setattr(get_settings(), "my_day_learn_orgs", "")
+        before = json.dumps(run_feed(user), default=str)
+        made, keys = self._store(monkeypatch)
+        monkeypatch.setattr(get_settings(), "my_day_learn_orgs", listed)
+        assert json.dumps(run_feed(user), default=str) == before
+        assert (made, keys) == ([], [])
+        # Non-vacuity: the same store, with the org listed, changes the answer.
+        monkeypatch.setattr(get_settings(), "my_day_learn_orgs", ORG)
+        learned = run_feed(user)
+        assert json.dumps(learned, default=str) != before
+        assert made == ["prefs", "counts"] and keys
+        # LOOP-4b (W1): each card of a listed org says why, and no card before.
+        assert "why_seen" not in before
+        assert learned["cards"] and all(c["why_seen"] for c in learned["cards"])
+
+    def test_the_score_of_a_provider_card_holds_no_affinity(self):
+        """Only the state join adds the member's term, so a card with no
+        state keeps the score it had before LOOP-4a."""
+        assert "affinity(" not in inspect.getsource(feed_rank.score)
 
 
 # ── MD-3b done-whens 2 and 3: the seam of the new sources (§5.8) ────────────
@@ -1571,8 +1697,10 @@ class TestTheFeedOnlyGather:
               _feed_only("early", _recorder(ran, "early")))
         answer = run_feed(member(*FULL))
         assert list(answer["sources"]) == [
-            "tasks", "projects", "email", "reminders", "approvals", "calendar",
-            "late", "early"]
+            "tasks", "projects", "email", "integrations", "studio_connections", "mcp_health",
+            "whatsapp_numbers", "studio",
+            "studio_timers", "crm_forms", "providers",
+            "reminders", "approvals", "calendar", "late", "early"]
 
     def test_the_needs_providers_still_run_one_after_another(self, fakes, monkeypatch):
         live = {"now": 0, "most": 0}
@@ -1644,6 +1772,27 @@ class TestThePermissionGate:
         assert not p.held_by(member(*FULL))
         assert p.held_by(admin(*FULL))
         assert _feed_only("y", feed._calendar).held_by(member(*FULL))
+
+    def test_the_usage_card_needs_the_audit_read_and_the_admin_floor(self):
+        """ORG-USAGE-4a (``launch_surface.md`` §12.4): the gates of the report
+        route. A manager holds the admin floor and not ``admin:audit:read``."""
+        p = shell.REGISTRY["org_usage"]
+        assert p.gated and not p.needs and p.admin and p.permission == "admin:audit:read"
+
+        def holder(*grants: str) -> UserContext:
+            return UserContext(email=ME, role=UserRole.EMPLOYEE,
+                               access=EffectiveAccess(role_granted=frozenset(
+                                   {"feature:chat", *grants})))
+
+        assert p.held_by(holder(shell.ADMIN_PERMISSION, "admin:audit:read"))
+        assert p.held_by(holder("*"))
+        assert not p.held_by(holder(shell.ADMIN_PERMISSION))
+        assert not p.held_by(holder("admin:audit:read"))
+        assert not p.held_by(holder())
+        # The feature gate is the one every member of the shell holds.
+        assert not p.held_by(UserContext(email=ME, role=UserRole.EMPLOYEE,
+                                         access=EffectiveAccess(role_granted=frozenset(
+                                             {shell.ADMIN_PERMISSION, "admin:audit:read"}))))
 
 
 class TestTheReminderCards:
@@ -1753,3 +1902,114 @@ class TestTheReminderCards:
         r = card(answer, "reminders:r-1")
         assert r["score"] >= feed_rank.BASE["reminder_due"]
         assert feed_rank.BASE["reminder_due"] > feed_rank.BASE["agent_asks"]
+
+
+# ── APR-3: the approval mark (email_app_master_plan.md §26.4, §26.7) ─────────
+
+
+class TestTheApprovalMarkIsDark:
+    """§26.7 APR-3 items 1, 2 and 4. The fake read of a mailbox acts as the
+    real one: only with ``EMAIL_APPROVAL_ASK_ORGS`` on does a marked thread
+    read first, and only then does each row hold ``approval_ask``. The R8
+    half, with the real read, is ``test_email_approval_ask_r8.py``. The
+    flag-off read itself is ``test_email_digest.py::TestTheApprovalReadIsDark``.
+    """
+
+    @staticmethod
+    def _marks(monkeypatch, fakes, marks: set[str], flag: str) -> None:
+        from acb_common.settings import get_settings
+        from gateway.routes.email import digest
+        from gateway.routes.email.automation.approval_ask import approval_ask_on
+
+        plain = fakes.needs_reply_threads
+
+        async def read(user, account_id, limit):
+            rows = await plain(user, account_id, 10_000)
+            if approval_ask_on():
+                rows = sorted(rows, key=lambda t: t["thread_id"] not in marks)
+                rows = [{**t, "approval_ask": t["thread_id"] in marks} for t in rows]
+            return rows[:limit]
+
+        monkeypatch.setattr(digest, "needs_reply_threads", read)
+        monkeypatch.setattr(get_settings(), "email_approval_ask_orgs", flag)
+
+    @staticmethod
+    def _main(monkeypatch) -> None:
+        """Main's code of the four parts that APR-3 changed, in place."""
+        import functools
+
+        from tests.unit import _feed_before_apr3 as before
+
+        monkeypatch.setitem(shell.REGISTRY, "email", dataclasses.replace(
+            shell.REGISTRY["email"], run=before.old_email))
+        monkeypatch.setattr(feed, "why", functools.partial(before.old_why, today_why=feed.why))
+        monkeypatch.setattr(feed_rank, "weight", before.old_weight)
+
+    @staticmethod
+    def _both(monkeypatch, user) -> tuple[str, str, str, str]:
+        """The feed and the needs answer of today, then of main, as JSON."""
+        today_feed = json.dumps(run_feed(user), default=str)
+        today_needs = json.dumps(run_needs(user), default=str)
+        with monkeypatch.context() as m:
+            TestTheApprovalMarkIsDark._main(m)
+            main_feed = json.dumps(run_feed(user), default=str)
+            main_needs = json.dumps(run_needs(user), default=str)
+        return today_feed, main_feed, today_needs, main_needs
+
+    def test_with_the_flag_off_the_feed_and_the_needs_are_mains(self, fakes, monkeypatch):
+        """Item 4: a stored mark, and the flag off. Byte for byte."""
+        self._marks(monkeypatch, fakes, {"th-new"}, flag="")
+        today_feed, main_feed, today_needs, main_needs = self._both(
+            monkeypatch, admin(*FULL, "approvals"))
+        assert today_feed == main_feed
+        assert today_needs == main_needs
+        # Non-vacuity: the marked thread has its card, with the line of before.
+        c = card(json.loads(today_feed), "email:a-mine:th-new")
+        assert (c["why_key"], "approval_ask" in c["facts"]) == ("asked", False)
+
+    def test_the_control_the_flag_on_changes_the_feed(self, fakes, monkeypatch):
+        """The compare above sees a change. Items 2 and 3, and the needs view
+        keeps its rows, its order and its shape."""
+        self._marks(monkeypatch, fakes, {"th-new"}, flag=ORG)
+        today_feed, main_feed, today_needs, main_needs = self._both(
+            monkeypatch, admin(*FULL, "approvals"))
+        assert today_feed != main_feed
+        assert today_needs == main_needs
+        marked = card(json.loads(today_feed), "email:a-mine:th-new")
+        before = card(json.loads(main_feed), "email:a-mine:th-new")
+        assert marked["why_key"] == "approval_asked"
+        assert marked["why"] == "Asks for your approval. " + before["why"]
+        # The one clock of My Day is 24-hour (`feed._clock`).
+        assert re.fullmatch(r"Asks for your approval\. Asked (today|yesterday|on \w+) "
+                            r"at \d{2}:\d{2}\.", marked["why"]), marked["why"]
+        assert marked["score"] == before["score"] + feed_rank.APPROVAL_WEIGHT
+        assert marked["facts"]["approval_ask"] is True
+        # The fingerprints stay, so a flip brings back no dismissed card.
+        assert (marked["fingerprint"], marked["state_fp"]) == (
+            before["fingerprint"], before["state_fp"])
+        plain = card(json.loads(today_feed), "email:a-mine:th-old")
+        assert (plain["why_key"], plain["facts"]["approval_ask"]) == ("asked", False)
+
+    def test_a_marked_thread_newer_than_15_rows_reaches_the_needs_and_the_feed(
+        self, fakes, monkeypatch,
+    ):
+        """Item 1, the cut of ``needs._email``: one mailbox gives 15 older
+        threads, and a second mailbox gives one newer marked thread."""
+        fakes.accounts[ME].append({"id": "a-two", "in_all_inboxes": True})
+        fakes.threads["a-mine"] = [
+            _needs_thread(f"th-{i:02d}", f"m-{i:02d}", f"Old {i}",
+                          fakes.now - timedelta(days=20 - i)) for i in range(15)]
+        fakes.threads["a-two"] = [
+            _needs_thread("th-ask", "m-ask", "Approve the PO", fakes.now - timedelta(hours=1))]
+        user = member(*FULL)
+        self._marks(monkeypatch, fakes, {"th-ask"}, flag="")
+        dark = run_needs(user)
+        assert "email:a-two:th-ask" not in [i["id"] for i in dark["items"]]
+        self._marks(monkeypatch, fakes, {"th-ask"}, flag=ORG)
+        lit = run_needs(user)
+        mail = [i["id"] for i in lit["items"] if i["app"] == "email"]
+        assert len(mail) == shell.PER_APP and "email:a-two:th-ask" in mail
+        # The needs view keeps its order: the oldest first, the marked row last.
+        assert mail[-1] == "email:a-two:th-ask"
+        answer = run_feed(user)
+        assert card(answer, "email:a-two:th-ask")["why_key"] == "approval_asked"

@@ -37,6 +37,12 @@ ORG = "77777777-7777-7777-7777-777777777777"
 ACC = "acc-triage-once"
 
 
+async def _no_auth_wait(*_a, **_k):
+    """No sign-in wait (task 4211), so the loop syncs at once and reads no
+    database."""
+    return None
+
+
 @pytest.fixture()
 def wiring(monkeypatch):
     """The real gateway hooks, with each leaf of ``process_new_mail`` and the
@@ -98,6 +104,7 @@ async def _one_cycle(monkeypatch, *, synced: int) -> None:
 
     monkeypatch.setattr(sched, "_sync_account", _sync)
     monkeypatch.setattr(sched, "_get_account_sync_interval", _interval)
+    monkeypatch.setattr(sched, "_auth_wait_left", _no_auth_wait)
     monkeypatch.setattr(sched.asyncio, "sleep", _stop)
     with pytest.raises(asyncio.CancelledError):
         await sched._account_sync_loop(ACC, 300, organization_id=ORG)

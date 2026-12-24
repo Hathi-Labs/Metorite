@@ -29,6 +29,33 @@
 // icon = Lucide icon name (rendered via dynamic import in Sidebar / AppShell).
 
 import { CENTERS } from "@/lib/centers";
+import { isInAppPath } from "@/lib/inAppLink";
+
+/**
+ * The Home of Projects (AH-3, `navigation_shell.md` §4.6.7). The path sits in
+ * its own constant, never in an inline href literal of an object: three
+ * source fences read each such literal of this file as a pane
+ * (`test_auth_me_shell.py` `TestOneVocabulary`, `test_show_in_app.py` and
+ * `test_usage_attribution.py`), and a Home is no pane. `nav.test.ts` fails
+ * when the Home has no page.
+ */
+const PROJECTS_HOME_HREF = "/projects/home";
+const PROJECTS_HOME: PaneHome = {
+  href: PROJECTS_HOME_HREF,
+  // No card component yet: `app/projects/components/ProjectsHome.tsx` draws
+  // each region, in the canvas of the Projects page (AH-6).
+  // The company Home (Rung 5) names the cards that it reuses here.
+  regions: {},
+};
+
+/** AH-5 (task 5136, navigation_shell.md §4.6.9a): the CRM Home, by the same rule. */
+const CRM_HOME_HREF = "/crm/home";
+const CRM_HOME: PaneHome = {
+  href: CRM_HOME_HREF,
+  // No card component yet: `app/crm/components/CrmHome.tsx` draws each
+  // region, in the canvas of the CRM page (AH-6).
+  regions: {},
+};
 
 /**
  * Whether a pane is part of what we sell today.
@@ -100,6 +127,12 @@ export type NavPane = {
    */
   adminOnly?: boolean;
   /**
+   * The href of the host pane. Only an install pane with `extends` sets it
+   * (`package_host.md` §8.2, PKG-15b). The sidebar draws the pane indented
+   * under its host. Optional, so a pane without it draws as before.
+   */
+  parent?: string;
+  /**
    * Launch status — REQUIRED, so adding a pane forces the decision rather than
    * defaulting into the customer's sidebar. `nav.test.ts` pins the live set
    * against `launch_surface.md` §2, so promoting an app is a one-line edit
@@ -141,7 +174,59 @@ export type NavPane = {
    * owns it, and an agent no pane names counts on Chat.
    */
   agent?: string;
+  /**
+   * The app's Home (`navigation_shell.md` §4.6.6, D253, AH-1). `href` is the
+   * route of the Home, such as `/projects/home`. The old first page keeps its
+   * route, so every old link still works (R6). `regions` names the card
+   * component of each region of the frame (`components/appHome/`). The
+   * sidebar opens `home.href` only while `APP_HOME_ORGS` holds the org
+   * (`paneOpenHref`). `nav.test.ts` fails when `home.href` is no route.
+   */
+  home?: PaneHome;
 };
+
+/** The `home` field of a pane (§4.6.6). */
+export type PaneHome = {
+  href: string;
+  regions: {
+    numbers?: string;
+    places?: string;
+    needs?: string;
+    recent?: string;
+  };
+};
+
+/** "Open on" for one app (§4.6.5): its Home, or where the member left off. */
+export type OpenOnChoice = "home" | "last";
+
+/**
+ * The href the sidebar opens for a pane (AH-1). The ONE rule, and both
+ * links of `NavLink` use it.
+ *
+ * - A pane with no `home`, or the flag off, opens `pane.href`, as before.
+ *   A failed shell read reads as the flag off.
+ * - "Home", the default, opens `home.href`.
+ * - "Where I left off" opens the last route of the app on this device. It
+ *   never opens `home.href`. With no route kept, or a route outside the
+ *   app, it opens `pane.href`, the old first page.
+ */
+export function paneOpenHref(
+  pane: Pick<NavPane, "href" | "home">,
+  a: { appHome: boolean; openOn?: OpenOnChoice | null; lastRoute?: string | null },
+): string {
+  const home = pane.home;
+  if (!home || !a.appHome) return pane.href;
+  if (a.openOn !== "last") return home.href;
+  const last = a.lastRoute;
+  // `isInAppPath` is the one rule of an in-app path (AGENTS.md rule 4). The
+  // prefix keeps the route inside this app.
+  const inApp =
+    typeof last === "string" &&
+    isInAppPath(last) &&
+    (last === pane.href || last.startsWith(`${pane.href}/`));
+  if (!inApp || last === home.href || last.startsWith(`${home.href}/`)) return pane.href;
+  return last;
+}
 
 /**
  * A pane's team. `personal` is the member's own work, `across` is shared
@@ -191,6 +276,22 @@ export const NAV_SECTIONS: NavSection[] = [
     id: "personal",
     label: "Personal Center",
     items: [
+      // WS-AP AP-2a (`waiting_on_me.md` §5.1). The first item of Personal
+      // Center, so it sits under My Day. Team `personal`, never `across`.
+      // ⚠️ `preview` until AP-2c, which makes it `live`, with `LIVE_SET` and
+      // `launch_surface.md` §2 in the same PR.
+      // No `feature`: every member has a list of their own, as `/integrations`
+      // has no gate. The gateway answers 404 for an org that is off, and the
+      // page shows its off state. No nav filter hides the row on a 404.
+      {
+        href: "/waiting",
+        team: "personal",
+        blurb: "What waits on you: agents, approvals, decisions",
+        label: "Waiting",
+        icon: "Hourglass",
+        note: "Every agent question, approval and decision that waits on you",
+        launch: "preview",
+      },
       {
         href: "/tasks",
         team: "personal",
@@ -283,15 +384,15 @@ export const NAV_SECTIONS: NavSection[] = [
         href: "/whatsapp",
         team: "personal",
         blurb: "Your WhatsApp Business chats, with AI help",
-        // "My WhatsApp", and `live`, since 2026-10-08 by owner decision (WS-20
-        // WA-C6). A member connects a WhatsApp Business account through Meta's
-        // Embedded Signup, the one official way in. `launch_surface.md` §2
-        // moved in the same change.
+        // `preview` since 2026-11-30, by owner decision (D241.18, QW-4). By
+        // D241.14, no app connects the WhatsApp of a person, and the
+        // organization's numbers stay. The routes, the API, the tests and the `whatsapp` feature
+        // stay too. `launch_surface.md` §2 moved in the same change.
         label: "My WhatsApp",
         icon: "MessageSquare",
         note: "AI-powered WhatsApp inbox",
         feature: "whatsapp",
-        launch: "live",
+        launch: "preview",
       },
       {
         href: "/notes",
@@ -349,6 +450,10 @@ export const NAV_SECTIONS: NavSection[] = [
         feature: "projects",
         launch: "live",
         agent: "projects-assistant",
+        // AH-3 (task 5130, navigation_shell.md §4.6.7): the Projects Home.
+        // The sidebar opens it only while APP_HOME_ORGS holds the org
+        // (`paneOpenHref`). `/projects` keeps its route (R6).
+        home: PROJECTS_HOME,
       },
       {
         href: "/crm",
@@ -366,6 +471,10 @@ export const NAV_SECTIONS: NavSection[] = [
         // assistant counts on the CRM, not on Chat. The shell's assistant
         // dock (NS-6 slice 6b) is not built, so nothing docks it yet.
         agent: "crm-assistant",
+        // AH-5 (task 5136, navigation_shell.md §4.6.9a): the CRM Home. The
+        // sidebar opens it only while APP_HOME_ORGS holds the org
+        // (`paneOpenHref`). `/crm` keeps its route (R6).
+        home: CRM_HOME,
       },
       {
         href: "/people",
@@ -406,6 +515,36 @@ export const NAV_SECTIONS: NavSection[] = [
         //
         // ⚠️ The gateway answers only for an org on `KNOWLEDGE_ORGS` (`*` on
         // production). For any other org the app shows its off state.
+        launch: "live",
+      },
+      // TC-4 (task 6038, `team_chats.md` §8). `live` since 2026-12-11, by owner
+      // decision on task 6039 (TC-L1, task 6161). ⚠️ The gateway answers only
+      // for an org on `TEAM_CHATS_ORGS`, which is `*` on production. For any
+      // other org the page says that Team chats is not on yet. The feature is `chat`, because the
+      // gateway gates each `/team-chats` route on it.
+      {
+        href: "/team-chats",
+        team: "across",
+        blurb: "Read the company's group chats in one place",
+        label: "Team chats",
+        icon: "MessagesSquare",
+        note: "The messages of the company's groups",
+        feature: "chat",
+        launch: "live",
+      },
+      // MAP-2 (task 5811, `proactive_agent.md` §13.10). `live` since 2026-12-12,
+      // by owner decision on task 5811 (answer 03d0981d). The gateway answers
+      // 404 while `COMPANY_MAP_ORGS` does not hold the org (`*` on production),
+      // and the page then says that the map is not on. The feature is `crm`, because the map
+      // reads the CRM routes, and the CRM access rule decides who sees them.
+      {
+        href: "/company-map",
+        team: "across",
+        blurb: "See where the money of sales comes in and leaks",
+        label: "Company map",
+        icon: "Network",
+        note: "From an enquiry to an order won, with the leaks of each stage",
+        feature: "crm",
         launch: "live",
       },
       // The six Center landing pages, kept as `preview` so they remain

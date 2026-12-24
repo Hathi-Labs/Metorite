@@ -18,11 +18,16 @@
  * Pure. Fence (R7): `cardReplay.test.ts`.
  */
 
+import { QUESTION_RESOLVED, questionResolvedFold } from "./typedAnswer";
+import type { CardKept, TurnPlace } from "./cardSlots";
+
 /** One entry of the log. `moved`: the run sent an event after it. */
 export interface CardLogEntry {
   name: string;
   value: unknown;
   moved?: boolean;
+  /** ASK-1b: where the card stands in its reply (`turnPlaceOf`). */
+  place?: TurnPlace;
 }
 
 /** The log entry of an answer the member sent. */
@@ -42,6 +47,10 @@ export interface CardRedraw {
   answer?: string;
   /** The member declined the card. */
   declined?: boolean;
+  /** Task 5538: the place and the picks of the answer. */
+  kept?: CardKept;
+  /** ASK-1b: where the card stands in its reply. */
+  place?: TurnPlace;
 }
 
 const KIND_OF: Record<string, CardKind> = {
@@ -68,18 +77,84 @@ export function planCardRedraw(log: readonly CardLogEntry[]): CardRedraw[] {
         kind, requestId: id, value: e.value,
         // A question the run moved past is answered, here or elsewhere.
         waiting: !(kind !== "confirmation" && e.moved),
+        ...(e.place ? { place: e.place } : {}),
       });
       continue;
     }
     const card = out.get(id);
     if (!card) continue;
     if (e.name === "confirmation_resolved") card.waiting = false;
+    // ASK-1: a question card that the server closed (answered here or in
+    // another tab, declined, or closed by the member's message).
+    if (e.name === QUESTION_RESOLVED && card.kind !== "confirmation"
+      && questionResolvedFold((e.value as { answer?: unknown }).answer)) card.waiting = false;
     if (e.name === CARD_ANSWERED) {
       const v = e.value as { answer?: unknown; declined?: unknown };
       card.waiting = false;
       if (typeof v.answer === "string") card.answer = v.answer;
       if (v.declined === true) card.declined = true;
+      const kept = (e.value as { kept?: CardKept }).kept;
+      if (kept) card.kept = kept;
     }
   }
   return [...out.values()];
 }
+
+// ── Task 5535 item 7: the status waits, and no card shows ──────────────────
+
+/** The event name that draws a card of each kind. */
+export const EVENT_OF: Record<CardKind, string> = {
+  confirmation: "confirmation_requested",
+  elicitation: "elicitation_requested",
+  user_input: "user_input_requested",
+};
+
+/**
+ * True when the run status says that the run waits on the member, and the
+ * chat draws no card that waits (owner report, 2026-12-07, a phone). The
+ * status comes from the server's run list too, so a card event that the
+ * live stream missed leaves the status and the chat in disagreement.
+ */
+export function statusWaitsWithNoCard(phase: string, cardWaits: boolean): boolean {
+  return (phase === "waiting_for_you" || phase === "parked") && !cardWaits;
+}
+
+/**
+ * The ids that the chat must not draw again as waiting: each card it shows
+ * now, and each card the member answered or declined here (the log).
+ */
+export function knownCardIds(
+  log: readonly CardLogEntry[],
+  shown: readonly (string | null | undefined)[],
+): Set<string> {
+  const out = new Set<string>();
+  for (const id of shown) if (id) out.add(id);
+  for (const e of log) if (e.name === CARD_ANSWERED) { const id = rid(e.value); if (id) out.add(id); }
+  return out;
+}
+
+/**
+ * The waiting cards of the log that the chat does not show: the same cards
+ * that a reload draws. A card in `known` never draws again.
+ */
+export function missingWaitingCards(
+  log: readonly CardLogEntry[],
+  known: ReadonlySet<string>,
+): { name: string; value: unknown; requestId: string }[] {
+  return planCardRedraw(log)
+    .filter((c) => c.waiting && !known.has(c.requestId))
+    .map((c) => ({ name: EVENT_OF[c.kind], value: c.value, requestId: c.requestId }));
+}
+
+// ── ASK-1b (task 5887): a question that the run moved past ─────────────────
+
+/**
+ * The chat signal of the stream loops: the run wrote model output after these
+ * questions (`noteRunMoved`). Never saved on a message, and never a server
+ * event. It proves nothing alone: the chat asks the server about each id
+ * (`fetchSettledAsks`), and only an id that the server proves settles.
+ */
+export const QUESTION_MOVED = "question_moved";
+
+/** The same signal for an approval card. Only the replay of a run sends it. */
+export const APPROVAL_MOVED = "approval_moved";

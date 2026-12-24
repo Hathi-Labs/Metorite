@@ -5,6 +5,13 @@ The owner accepted every proposal of §15 and every default of §16 the same
 day ("Go with defaults"), recorded as **D104**. Board row **WS-61**.
 Verified against the code on 2026-10-25.
 
+**KR-ZERO is BUILT, 2026-11-12** (branch `mt-bdf0d8ea-kr-zero`, no
+migration, behind `CONTEXT_RECENCY`, Metorite task 2974). A zero answer of
+`GET /search/company` asks again with each word alone. The answer says what
+became of the meaning half, and the tool says that zero is not proof
+(§20.4, §20.7). Merged with `main` and checked again on 2026-11-14, with
+the Fracktal queries in the fence.
+
 **KB-9b slice 2 is BUILT, 2026-10-26** (branch `kb-9b2-sync-card`, no
 migration, dark behind `MY_DAY_PROVIDERS` and `KNOWLEDGE_SOURCES`, Metorite
 task #461). The card `source_sync_failed` for the member who connected a
@@ -397,7 +404,7 @@ the artifact sweep (AM-5). KB-2c reads the registry behind the same flag,
 and page files stay off until `ARTIFACT_REGISTRY_ENABLED` is on for the
 org.
 
-The text of a file is indexed under its page. `attachment_text.extract_text`
+The text of a file is indexed under its page. `attachment_child.extract_text`
 reads it once at upload, and the chunks carry `source_kind = 'file'`.
 
 ### 4.4 A link on a page
@@ -757,8 +764,7 @@ answer a company question, and cite what you used.
 | `account_identity(cred)` | The remote account id and display name, for the same-account check |
 | `discover(cred, cursor)` | One page of the folder tree, as `SourceNode(ext_id, parent_ext_id, kind, name, mime, size, modified_at, web_url)` |
 | `list_changed(cred, cursor, folder_ext_ids)` | The changes since the cursor, with the provider's own delta API |
-| `fetch_text(cred, node)` | The text of one document, capped, through `attachment_text.extract_text` or the provider's export |
-| `fetch_bytes(cred, node)` | The bytes, only for "Keep a copy" |
+| `fetch_document(cred, node)` | The bytes of one file and their suffix (`FetchedFile`). KC-5a replaced `fetch_text` and `fetch_bytes`. The index pass reads the text with `attachment_text.extract_text`. A Google-native file exports as OOXML. The Google adapter raises `NotImplementedError("KC-5b")` until the real fetch ships |
 | `deep_link(node)` | The URL that opens the document at the provider |
 
 **The providers:**
@@ -805,8 +811,10 @@ that opens read-only, with a "Open in Google Drive" link.
 The defaults keep it cheap and safe:
 
 - Nothing is included at connect. The tree is visible, the text is not.
-- A document larger than 25 MB, or over 100 pages, indexes as its first 100
-  pages, and says so on the page.
+- A document larger than 25 MB is not indexed. A longer PDF indexes the
+  pages that the shared reader reads, and says so on the page. That reader
+  stops at 1,000 pages, 2,000,000 characters or 20 seconds (CAPS-4, task
+  5431, raised it from 100 pages).
 - A type the extractor does not read (a video, a CAD file, an archive) is a
   node with a name and nothing else.
 - "Keep a copy" on one document registers the bytes as an artifact and
@@ -911,6 +919,15 @@ loads tool packs (OA-7), every app's writes are such tools.
 
 KB-4 adds the last sentence, "offer to draft a page", when a member can
 save one.
+
+WS-FIND FIND-6 (`find_engine.md` §5.4) ends the paragraph with the standing
+rule. Only an org of `FIND_ORGS` with `CONTEXT_RECENCY` on gets it. Every
+other org keeps the paragraph above, byte for byte:
+
+> When the member names a person, a company or a record, call
+> `search_company` once, with all their words. Read how each hit matched. A
+> near or related hit is a lead: say the spelling or the link you used.
+> Before you say that a record does not exist, read the "Where else" line.
 
 The sentences on work in one app came from the chat speed review
 (owner go, 2026-10-25). Before them, a request to write an email searched
@@ -1608,7 +1625,7 @@ rows.
 ### 20.2 The decision — federate, do not copy
 
 **The rule.** Company retrieval asks each app through the app's own
-authorized search. It never reads a central copy of app data. Knowledge is
+authorized search. It never reads a central copy of app data (amended by D247, see `work_plan.md` §3). Knowledge is
 the one exception, because Knowledge is a store and not a copy: its pages
 and its connected documents exist only in `kb_chunks`.
 
@@ -1646,6 +1663,12 @@ their own (§20.7, KR-6). The retrieval seam does not change when one does.
                                                                     ├─ whatsapp   search_messages
                                                                     └─ knowledge  kb_index.query (KB-3)
 ```
+
+**Studio relation names (REL-R4a, `ai_studio_rows/REL-R4a.md`)** are a consumer too. The Studio action door names a relation to a CRM record through `REGISTRY["crm"].open_refs`, as the caller, after its own session closes. It adds no CRM read and no visibility rule. A record that the caller cannot open gives no hit, so the name stays `null`. It ships dark behind `STUDIO_CORE_NAMES_ORGS`.
+
+REL-R4c-1 (`ai_studio_rows/REL-R4c.md`) adds two consumers in the same door, behind the same flag. A relation to a bare `task` reads `REGISTRY["tasks"].open_refs`, and a relation to a bare `person` reads `REGISTRY["people"].open_refs`. The door calls the sources one after the other, never two at once. It changes no source, and no source of `REGISTRY` opens a project.
+
+REL-R4c-2 adds the project reader `sources.PROJECTS_OPEN` for the same door. It holds the reader out of `REGISTRY`, so the graph and the company search show no `project` end. Fence: `test_studio_core_names.py::test_no_registry_source_opens_a_project`.
 
 **A source** is one record in `gateway/retrieval/sources.py`:
 
@@ -1692,8 +1715,9 @@ page.
 
 - **Input.** `q` (2 to 300 characters), `apps` (an optional comma list of
   source keys), `k` (1 to 10 hits an app, default 5).
-- **Order.** The sources run one after another, never at once. The pool
-  budget is small, and `search.py` records why. Each gets 1.5 s, and the
+- **Order.** The sources run at once, four at most (`FIND_SESSIONS`,
+  D-FIND-6, HRD-4). The pool budget is small, and `search.py` records why.
+  A fifth source waits for a slot. Each gets 1.5 s from its own start, and the
   whole answer 4 s. A source can fail, refuse or run out of time. Then the
   answer leaves it out and names it in `skipped`. It never fails the call.
 - **Fusion.** Each app ranks its own hits, and the scores of two apps do not
@@ -1705,9 +1729,44 @@ page.
 - **Meaning (KB-3c).** When `KNOWLEDGE_EMBED` names the member's org, the
   route asks the Knowledge source for the vector half. That source embeds
   the words once, within 0.8 s, and answers the lexical half when the door
-  fails. So one search makes at most one embedding call. The command bar
+  fails. With `CONTEXT_RECENCY` on, the meaning half is an ask of its own
+  (task 6027, below). So one search makes at most one embedding call. The command bar
   asks for the lexical half only, so a keystroke costs no embedding.
 - **Output.** `{query, hits: [hit], skipped: [key]}`. No chat model runs.
+- **A zero is not proof (KR-ZERO, task 2974).** Each app matches every word
+  of the query in one record. So "Aroh Attero" found nothing on production,
+  over a mailbox with about 10 Aroh threads. On 2026-11-14, "Sharath 3D
+  printer" and "Neuropeak Sharath" also found nothing. Each word was in a
+  different CRM record, such as the deal «Neuropeak - Snowflake 3D printer».
+  With `CONTEXT_RECENCY` on, the route does three more things:
+  1. It starts the query embed at its start, as one task, when a source with
+     meaning is asked. The task runs while the keyword sources run. The
+     meaning half of Email and of Knowledge is its own ask (task 6027). It
+     waits for that task, and the word hits of the source do not.
+     The log line is `search.company.embed`, with `ms`, `read_ms`,
+     `read_fault`, `budget_ms`, `cached`, `waited` and `outcome`.
+  2. The answer says in `meaning` what became of that half: `ran`,
+     `timed_out`, `failed` or `off`. It is `ran` when one
+     source read its vectors. When no read answered and one was late, it is
+     `timed_out`.
+  3. When every app that answered found nothing, and the query holds 2 to 5
+     bare words, the route asks those apps again with each word alone. It
+     skips a stop word and a one-letter word, and it runs no vector half.
+     `broadened` names each word and its hits. `hits` holds the merged hits,
+     with no repeated id. A query with a quote, `or` or a leading `-` is not
+     broadened.
+
+  The budgets are constants in `retrieval/company.py`. The embed task has
+  2.5 s (`EMBED_BUDGET_S`). The meaning half ends 0.5 s before the first pass
+  (`MEANING_RESERVE_S`), so the 4 s and the 6 s below do not change.
+  The second pass has 2.5 s (`BROADEN_BUDGET_S`), and the words share it
+  equally. The whole answer stops at 6 s (`ANSWER_CAP_S`), so the worst case
+  is 1.5 times the 4 s of the first pass. With the flag off, the answer of
+  KR-1 does not change.
+
+  The first pass still asks the apps one at a time, in one budget. So a
+  slow app can run out of time, as Email did for "Sharath 3D printer". The
+  second pass does not ask that app again. HRD-4 (task 2983) owns that gap.
 
 ### 20.5 `search_company` — the assistant's tool
 
@@ -1770,6 +1829,7 @@ Somebody should write a page from those emails.
 | **KR-4** | `narrow_and_read` gets a `company` adapter over the route, and per-app reads | A question over 60 records from three apps narrows with no model | AGENT-SAFE |
 | **KR-5** | The My Day context join of §20.6 | A `needs_reply` card from a CRM contact shows the contact's open deal | AGENT-SAFE. The `decide` modes stay owner flips (MD-10) |
 | **KR-6** | A vector column for tasks and for CRM records, in their own tables, behind their own reads | The source's answer changes, and the seam does not | AGENT-SAFE to build. The embed spend is the owner's flip |
+| **KR-ZERO** ✅ BUILT 2026-11-12 (task 2974) | A zero answer is not proof (§20.4). With `CONTEXT_RECENCY` on, the route starts one embed task at its start, and it asks again with each word alone after a zero. The answer carries `meaning` and `broadened`. The `search_company` text says that every word must be in one record. A dated zero answer names what the route tried | `test_company_search_zero.py` passes, and so does the second-pass case of `test_company_search_r8.py` (R8). The other `test_company_search_*.py` suites stay green. With the flag off, the answer of KR-1 does not change | AGENT-SAFE. The flip of `EMAIL_SEMANTIC_SEARCH_ENABLED` stays the owner's |
 
 The order is KR-1, KR-2, then KB-3 with KR-3, then KR-5, KR-4 and KR-6.
 
@@ -1818,6 +1878,16 @@ isolation for tasks and people, and the other four sources rest on their
 apps' own R8 suites. With the flag on, the persona's citation rule also
 moves from `[entity:uuid]` to the `full_id` line. The legacy citation
 names tables that hold no rows.
+
+### 20.10 The find engine (WS-FIND, 2026-11-14)
+
+`find_engine.md` extends this section, and this section stays the owner of the
+seam. It keeps the source, the hit, the route and the fences of §20.9. The
+find engine owns the ladder of `GET /search/company`: eight rungs in three
+passes, inside 6 seconds. It also owns `matched_by` on each hit, the honest
+zero, the source contract `contributes.search` and the chat's find tools.
+Each rung calls the app's own search function, as §20.2 and §20.3 set. So
+the engine adds no second read path.
 
 ---
 

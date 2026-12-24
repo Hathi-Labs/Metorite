@@ -44,7 +44,9 @@ from typing import Any
 from acb_common import get_logger
 
 __all__ = [
+    "BUDGET_CODES",
     "RUN_ERROR_CODES",
+    "budget_code",
     "classify_run_error",
     "classify_status",
     "run_error_event",
@@ -89,6 +91,31 @@ RUN_ERROR_CODES: tuple[str, ...] = (
     # starts, and the chat route names the code from that body. The chat
     # keeps the member's words and never retries by itself.
     "too_many_runs",
+    # AO-3 (incident 2026-11-17): the AI Router could not answer. Every step
+    # of its chain refused, the Router was down, or it answered a 502 or a
+    # 503. The chat draws the resting card with "Try again". A transport
+    # failure (nothing listened) stays `connection`.
+    "ai_unavailable",
+    # HRD-16, the browser's own: a card answer that a run already took, from
+    # another device or a double tap. `POST /agent/respond-input` refuses the
+    # repeat with 409 `answered_once`, and the chat sends nothing again.
+    "answered_once",
+    # Task 4036, the browser's own: the same 409 with `by_you` true. The run
+    # already took THIS member's answer, so the words stay out of the composer.
+    "answered_by_you",
+    # STU-J3b-2b: a 403 whose reason is `build_cap_exceeded` (the Studio build
+    # used its credits). `run_ceiling_exceeded` is `answer_cap`, the last code.
+    # Each other 403 stays `permission`.
+    "credit_cap",
+    # Task 4731 (WB-45), the browser's own: a 409 whose body names
+    # `forwarded_thread`. The thread holds a message that was forwarded on
+    # WhatsApp, so the gateway refuses each web run in it, and the card
+    # offers no Retry. Each other 409 stays `run_in_progress`.
+    "forwarded_thread",
+    # RUN-CEIL-1 (task 4718): a 403 whose reason is `run_ceiling_exceeded`. One
+    # answer used the credits that one answer may use. The work so far is
+    # saved, and the chat offers Continue.
+    "answer_cap",
 )
 
 #: The longest raw text a RUN_ERROR keeps. It is shown inside the fold only.
@@ -105,6 +132,12 @@ def classify_status(status: int) -> str:
     ⚠️ **A 401 is ``unknown``, not ``permission``.** It means our own key to
     our own Router is wrong. The member cannot fix that, and "ask an admin"
     would send them to a person who cannot fix it either.
+
+    ⚠️ **A 502 or a 503 is ``ai_unavailable`` (AO-3).** A model call goes to
+    our own Router door, and that door answers 502 when the Router produced
+    no answer: every step of the chain refused, or the Router was down. A
+    refused connection, where nothing listened, is ``connection``, because
+    it carries no status.
     """
     if status == 402:
         return "credits"
@@ -121,7 +154,7 @@ def classify_status(status: int) -> str:
     if status in (400, 404, 413, 422):
         return "model_refused"
     if status in (502, 503):
-        return "connection"
+        return "ai_unavailable"
     return "unknown"
 
 
@@ -167,13 +200,34 @@ def _status_of(exc: BaseException) -> int | None:
     return None
 
 
+#: The 403 reasons that name a credit cap, and the code of each one. A Studio
+#: build has a draft (STU-J3b-2b). A chat answer has none (RUN-CEIL-1).
+_CAP_CODES = {"build_cap_exceeded": "credit_cap", "run_ceiling_exceeded": "answer_cap"}
+
+
+def _reason_of(exc: BaseException) -> str | None:
+    """The ``reason`` slug in the body of a 403, or None with no body.
+
+    Reads ``exc.body`` (the OpenAI SDK), then ``exc.detail`` (FastAPI). A
+    reason sits at the top, under ``detail`` or under ``error``.
+    """
+    for raw in (getattr(exc, "body", None), getattr(exc, "detail", None)):
+        if not isinstance(raw, dict):
+            continue
+        for node in (raw, raw.get("detail"), raw.get("error")):
+            if isinstance(node, dict) and isinstance(node.get("reason"), str):
+                return node["reason"]
+    return None
+
+
 def _code_of(exc: BaseException) -> str | None:
     """The code ONE exception names by itself, or None when it names none."""
     if isinstance(exc, asyncio.CancelledError):
         return "cancelled"
     status = _status_of(exc)
     if status is not None:
-        return classify_status(status)
+        cap = _CAP_CODES.get(_reason_of(exc) or "") if status == 403 else None
+        return cap or classify_status(status)
     if "ContentFilter" in type(exc).__name__:
         return "model_refused"
     # The OpenAI SDK's errors, by class NAME in the MRO. Importing the SDK
@@ -219,6 +273,31 @@ def classify_run_error(exc: BaseException) -> str:
     return "unknown"
 
 
+#: The codes of a budget refusal (task 6368). Each one ends the turn: no retry,
+#: no recovery call, no repair, and the sibling sub-runs stop
+#: (``acb_llm.budget_stop``).
+BUDGET_CODES: frozenset[str] = frozenset({"credits", "answer_cap", "credit_cap"})
+
+
+def budget_code(exc: BaseException | None) -> str | None:
+    """The budget code that *exc* carries anywhere in its chain, or None.
+
+    It reads every link, not only the first link that names a code. So a
+    402 inside a ``ChatClientException`` or under an ``AgentRunError`` is
+    found. It never raises.
+    """
+    if exc is None:
+        return None
+    try:
+        for cur in _chain(exc):
+            code = _code_of(cur)
+            if code in BUDGET_CODES:
+                return code
+    except Exception:
+        pass
+    return None
+
+
 def run_ref(run_id: str | None = None) -> str:
     """A short id the member can read out. Eight hex characters.
 
@@ -251,6 +330,12 @@ def run_error_event(
         code = classify_run_error(exc) if exc is not None else "unknown"
     if code not in RUN_ERROR_CODES:
         code = "unknown"
+    if code in BUDGET_CODES:
+        # Task 6368: the turn stops, so no sibling and no parent sends again.
+        with contextlib.suppress(Exception):
+            from acb_llm import budget_stop
+
+            budget_stop.note(code)
     ref = run_ref(run_id)
     text = message if message is not None else (str(exc) if exc is not None else "")
     # Logging must not fail the error path.

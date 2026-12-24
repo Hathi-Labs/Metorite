@@ -454,6 +454,23 @@ export default function MeetingPrep({ meeting, onChanged, onSendBot }: Props) {
             >
               {filled} of {layers.length} context layers filled
             </p>
+            {ctx?.failed && (
+              <p
+                role="status"
+                className="mb-2 text-[11px] text-muted-foreground"
+              >
+                The context did not load.{" "}
+                <Button
+                  variant="text"
+                  size="none"
+                  layout="inline"
+                  className="underline"
+                  onClick={() => void refresh()}
+                >
+                  Retry
+                </Button>
+              </p>
+            )}
             {ctx && (
               <div className="space-y-1 text-[11px] leading-relaxed text-muted-foreground">
                 {ctx.past.slice(0, 2).map((p, i) => (
@@ -471,7 +488,7 @@ export default function MeetingPrep({ meeting, onChanged, onSendBot }: Props) {
                     <span className="uppercase text-foreground">{k}:</span> {v}
                   </p>
                 ))}
-                {filled === 0 && (
+                {filled === 0 && !ctx.failed && (
                   <p>
                     Nothing yet — a briefing above is the fastest way to make it
                     useful.

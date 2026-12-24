@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { EDGE_ALLOWANCE, edgeMask, hiddenEdges, pageTarget, wheelToRow, type Span } from "./scrollStrip";
+import { describe, expect, it, vi } from "vitest";
+import { EDGE_ALLOWANCE, edgeMask, hiddenEdges, onNarrower, pageTarget, wheelToRow, type Span } from "./scrollStrip";
 
 /** Ten chips, 100px wide, 8px apart, from 0. */
 const SPANS: Span[] = Array.from({ length: 10 }, (_, i) => ({ left: i * 108, right: i * 108 + 100 }));
@@ -97,5 +97,32 @@ describe("edgeMask", () => {
     const start = edgeMask({ start: true, end: false })!;
     expect(start).toContain("transparent 0");
     expect(start.endsWith("var(--foreground) 100%)")).toBe(true);
+  });
+});
+
+describe("onNarrower", () => {
+  it("acts when the row gets narrower, and only then, until it stops", () => {
+    let resized = () => {};
+    const disconnect = vi.fn();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(cb: () => void) { resized = cb; }
+      observe() {}
+      disconnect = disconnect;
+    });
+    const el = { clientWidth: 400 } as unknown as Element & { clientWidth: number };
+    const to = (w: number) => { Object.assign(el, { clientWidth: w }); resized(); };
+    const act = vi.fn();
+    const stop = onNarrower(el, act);
+    to(400);
+    to(500);
+    expect(act).not.toHaveBeenCalled();
+    to(320);
+    to(320);
+    expect(act).toHaveBeenCalledTimes(1);
+    to(300);
+    expect(act).toHaveBeenCalledTimes(2);
+    stop();
+    expect(disconnect).toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 });

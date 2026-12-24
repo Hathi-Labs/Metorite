@@ -24,10 +24,11 @@ import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 
 import { claimAutoReload, isChunkLoadError, sessionStore } from "./chunkReload";
+import { productName } from "@/lib/brand";
 
 export const ERROR_COPY = {
   updated: {
-    title: "Metorite was just updated",
+    title: `${productName()} was just updated`,
     reloading: "Loading the new version…",
     manual: "Reload this page to get the new version.",
   },

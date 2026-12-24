@@ -1,0 +1,22 @@
+{
+  "tag": "hello-visits@1.0.0",
+  "source": {
+    "repository_id": 1,
+    "repository": "Hathi-Labs/aroh-apps",
+    "tier": "aroh",
+    "publisher": "aroh",
+    "proof_type": "publisher_key",
+    "public_key": "ZvzaOipGm0LXPxKDEOrJAPt2P+PgvLl/1YolIwCpCSM=",
+    "app_root": "apps/{slug}"
+  },
+  "tree": {
+    "README.md": "e059bbfc2eac0b8a35360c95df4015a539ec516e",
+    "apps/hello-visits/AGENTS.md": "278b258f901ca64efd1a45424b0799a888514d67",
+    "apps/hello-visits/app.json": "a7f7be8756afe238bac1ce38561cd67a058e6460",
+    "apps/hello-visits/data/visit.json": "25ce52a6a4336d9ef9c7980a67eb967a820c789f",
+    "apps/hello-visits/lib/format.ts": "735fa42019519bc3c870fa26047376547fc85e88",
+    "apps/hello-visits/listing.json": "5fbc01f4dd1da6d4c93b8b2183bcdcb02aac47ae",
+    "apps/hello-visits/pages/Board.tsx": "3756025e7f4336a3f7faab70586d7425080a623b",
+    "apps/hello-visits/skill/SKILL.md": "e4093a2ec5379c01666d03672106d08b18aba539"
+  }
+}

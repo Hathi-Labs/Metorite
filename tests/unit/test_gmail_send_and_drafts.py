@@ -70,6 +70,8 @@ import pytest
 from email_ingestion.providers.app_credentials import OAuthApp
 from email_ingestion.providers.gmail import GmailDraftNotFound, GmailProvider
 
+from tests.unit._draft_send_lock import draft_lock_answer
+
 pytest.importorskip("sqlalchemy")
 
 from acb_auth.roles import UserContext, UserRole
@@ -748,6 +750,8 @@ class _Rows:
     async def execute(self, stmt: Any, _params: Any = None) -> Any:
         sql = str(stmt)
         self.statements.append(sql)
+        if (lock := draft_lock_answer(stmt)) is not None:
+            return lock
         row: Any = None
         if "FROM email_messages WHERE id" in sql and sql.startswith("SELECT"):
             row = self.draft
@@ -788,7 +792,8 @@ def _draft_row(pmid: str, *, to: tuple[str, ...] = (RAVI,),
     return SimpleNamespace(
         provider_message_id=pmid, subject="Re: Quote", body_text="Thanks",
         to_addresses=_listed(*to), cc_addresses=_listed(*cc),
-        bcc_addresses=_listed(*bcc), thread_id="t-1", body_html=None)
+        bcc_addresses=_listed(*bcc), thread_id="t-1", body_html=None,
+        internet_message_id="<own-1@test>")
 
 
 async def test_a_signed_send_sends_the_id_that_the_update_returns(
@@ -994,7 +999,10 @@ async def test_the_imap_fallback_sends_each_to_cc_and_bcc(
     sent = imap.send_message.await_args.kwargs
     assert sent["to"] == [RAVI, "meera@contoso-em-g3a.test"]
     assert sent["cc"] == [LEAD] and sent["bcc"] == [AUDIT]
-    imap.trash_message.assert_awaited_once_with("draft-Drafts")
+    # Task 4100: the IMAP trash gets the draft's OWN Message-ID, never the
+    # thread id, which can name the parent mail.
+    imap.trash_message.assert_awaited_once_with(
+        "draft-Drafts", message_id="<own-1@test>")
 
 
 def _forwarded_draft(name: str | None) -> bytes:

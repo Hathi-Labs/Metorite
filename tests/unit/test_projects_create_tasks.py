@@ -45,7 +45,6 @@ from __future__ import annotations
 import inspect
 import itertools
 import json
-import os
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -54,6 +53,7 @@ from typing import Any
 
 import httpx
 import pytest
+from acb_skills.ask_tools import CARD_DECLINED, card_outcome_text
 
 pytest.importorskip("skill_projects", reason="skill-projects not installed")
 
@@ -328,7 +328,7 @@ async def test_zero_ticked_rows_write_nothing(monkeypatch) -> None:
     answer_rows(monkeypatch, set())
     calls = fake_gateway(monkeypatch, _gateway())
     out = await skill_projects.create_tasks(UUID, THREE)
-    assert out == W.CANCELLED and writes(calls) == []
+    assert out == card_outcome_text(CARD_DECLINED) and writes(calls) == []
 
 
 async def test_a_forged_row_id_is_refused_and_nothing_is_written(monkeypatch) -> None:
@@ -350,14 +350,14 @@ async def test_a_door_that_answers_a_bool_writes_nothing(monkeypatch) -> None:
 
     monkeypatch.setattr(ask_tools, "request_confirmation", yes)
     calls = fake_gateway(monkeypatch, _gateway())
-    assert await skill_projects.create_tasks(UUID, THREE) == W.CANCELLED
+    assert await skill_projects.create_tasks(UUID, THREE) == card_outcome_text(CARD_DECLINED)
     assert writes(calls) == []
 
 
 async def test_a_declined_card_writes_nothing(monkeypatch) -> None:
     deny(monkeypatch)
     calls = fake_gateway(monkeypatch, _gateway())
-    assert await skill_projects.create_tasks(UUID, THREE) == W.CANCELLED
+    assert await skill_projects.create_tasks(UUID, THREE) == card_outcome_text(CARD_DECLINED)
     assert writes(calls) == []
 
 
@@ -403,7 +403,7 @@ def test_the_row_keys_are_create_tasks_arguments() -> None:
     The mutation: a new create_task argument with no decision here fails.
     """
     params = set(inspect.signature(skill_projects.create_task).parameters)
-    decided = set(F.ROW_KEYS) | set(F.REPEAT_KEYS) | {"project_id", "importance"}
+    decided = set(F.ROW_KEYS) | set(F.REPEAT_KEYS) | {"project_id", "importance", "files"}
     assert params == decided, f"undecided: {sorted(params ^ decided)}"
     assert set(inspect.signature(skill_projects.create_tasks).parameters) == {
         "project_id",
@@ -684,7 +684,10 @@ def test_every_create_tasks_witness_is_on_the_create_and_assign_routes() -> None
 
 # ── R8 — the batch and its retry through the REAL routes, on asyncpg ────────
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+from tests.unit._projects_clone import clone_url, module_clone  # noqa: E402
+
+_TENANT_URL = clone_url("create_tasks")
+_projects_clone = module_clone("create_tasks")
 _r8 = pytest.mark.skipif(
     not _TENANT_URL, reason="TENANT_LADDER_DATABASE_URL unset — R8 requires a REAL Postgres."
 )
@@ -708,11 +711,8 @@ def _ladder():
     pytest.importorskip("asyncpg")
     from sqlalchemy import create_engine
 
-    from tests.unit._tenant_ladder import apply_ladder
 
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     eng.dispose()
 
 

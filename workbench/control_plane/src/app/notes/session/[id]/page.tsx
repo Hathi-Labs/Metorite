@@ -220,7 +220,7 @@ export default function SessionPage({
             <MicPicker value={micId} onChange={setMicId} disabled={active} />
             <button
               onClick={begin}
-              className="rounded-full bg-primary w-16 h-16 flex items-center justify-center text-primary-foreground hover:opacity-90 tech-transition tech-glow"
+              className="rounded-full bg-primary w-16 h-16 flex items-center justify-center text-primary-foreground hover:bg-primary-hover tech-transition tech-glow"
               aria-label="Start recording"
             >
               <span className="w-5 h-5 rounded-full bg-primary-foreground" />

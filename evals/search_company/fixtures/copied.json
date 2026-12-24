@@ -1,0 +1,468 @@
+{
+ "name": "copied",
+ "note": "A synthetic copy of the rows of one accounting connection (Books), for SEM-V6 and KG-V2 (SEM-VM, task 4969). Invented names. No table holds such a copy yet, so nothing seeds this set.",
+ "records": [
+  {
+   "key": "cust-harbourline-freight",
+   "source": "connections",
+   "fields": {
+    "record": "customer",
+    "name": "Harbourline Freight Pvt Ltd"
+   }
+  },
+  {
+   "key": "inv-harbourline-freight",
+   "source": "connections",
+   "fields": {
+    "record": "invoice",
+    "number": "INV-HLF-001",
+    "customer": "cust-harbourline-freight",
+    "item": "cold chain haulage",
+    "status": "open"
+   }
+  },
+  {
+   "key": "cust-harbourline-foods",
+   "source": "connections",
+   "fields": {
+    "record": "customer",
+    "name": "Harbourline Foods LLP"
+   }
+  },
+  {
+   "key": "inv-harbourline-foods",
+   "source": "connections",
+   "fields": {
+    "record": "invoice",
+    "number": "INV-HLFD-002",
+    "customer": "cust-harbourline-foods",
+    "item": "dry goods storage",
+    "status": "paid"
+   }
+  },
+  {
+   "key": "cust-kestrel-optics",
+   "source": "connections",
+   "fields": {
+    "record": "customer",
+    "name": "Kestrel Optics Private Limited"
+   }
+  },
+  {
+   "key": "inv-kestrel-optics",
+   "source": "connections",
+   "fields": {
+    "record": "invoice",
+    "number": "INV-KO-003",
+    "customer": "cust-kestrel-optics",
+    "item": "anti-glare lens batch",
+    "status": "overdue"
+   }
+  },
+  {
+   "key": "cust-brightwater",
+   "source": "connections",
+   "fields": {
+    "record": "customer",
+    "name": "Brightwater Textiles Ltd"
+   }
+  },
+  {
+   "key": "inv-brightwater",
+   "source": "connections",
+   "fields": {
+    "record": "invoice",
+    "number": "INV-BWT-004",
+    "customer": "cust-brightwater",
+    "item": "indigo dye lot",
+    "status": "open"
+   }
+  },
+  {
+   "key": "cust-ninefold",
+   "source": "connections",
+   "fields": {
+    "record": "customer",
+    "name": "Ninefold Robotics Inc"
+   }
+  },
+  {
+   "key": "inv-ninefold",
+   "source": "connections",
+   "fields": {
+    "record": "invoice",
+    "number": "INV-NFR-005",
+    "customer": "cust-ninefold",
+    "item": "gripper arm kit",
+    "status": "paid"
+   }
+  },
+  {
+   "key": "cust-saltmarsh",
+   "source": "connections",
+   "fields": {
+    "record": "customer",
+    "name": "Saltmarsh Agro Co-operative"
+   }
+  },
+  {
+   "key": "inv-saltmarsh",
+   "source": "connections",
+   "fields": {
+    "record": "invoice",
+    "number": "INV-SAC-006",
+    "customer": "cust-saltmarsh",
+    "item": "drip irrigation valves",
+    "status": "overdue"
+   }
+  },
+  {
+   "key": "cust-verdigris",
+   "source": "connections",
+   "fields": {
+    "record": "customer",
+    "name": "Verdigris Design Studio"
+   }
+  },
+  {
+   "key": "inv-verdigris",
+   "source": "connections",
+   "fields": {
+    "record": "invoice",
+    "number": "INV-VDS-007",
+    "customer": "cust-verdigris",
+    "item": "brand refresh retainer",
+    "status": "open"
+   }
+  },
+  {
+   "key": "cust-quillon",
+   "source": "connections",
+   "fields": {
+    "record": "customer",
+    "name": "Quillon Medical Supplies"
+   }
+  },
+  {
+   "key": "inv-quillon",
+   "source": "connections",
+   "fields": {
+    "record": "invoice",
+    "number": "INV-QMS-008",
+    "customer": "cust-quillon",
+    "item": "sterile glove cartons",
+    "status": "paid"
+   }
+  },
+  {
+   "key": "cust-ambercrest",
+   "source": "connections",
+   "fields": {
+    "record": "customer",
+    "name": "Ambercrest Hotels"
+   }
+  },
+  {
+   "key": "inv-ambercrest",
+   "source": "connections",
+   "fields": {
+    "record": "invoice",
+    "number": "INV-ACH-009",
+    "customer": "cust-ambercrest",
+    "item": "linen refit",
+    "status": "overdue"
+   }
+  },
+  {
+   "key": "cust-tessellate",
+   "source": "connections",
+   "fields": {
+    "record": "customer",
+    "name": "Tessellate Software LLP"
+   }
+  },
+  {
+   "key": "inv-tessellate",
+   "source": "connections",
+   "fields": {
+    "record": "invoice",
+    "number": "INV-TSL-010",
+    "customer": "cust-tessellate",
+    "item": "seat licences",
+    "status": "open"
+   }
+  }
+ ],
+ "questions": [
+  {
+   "id": "b01",
+   "source": "connections",
+   "kind": "legal_name",
+   "text": "Harbourline Freight Pvt Ltd",
+   "gold": [
+    "cust-harbourline-freight"
+   ]
+  },
+  {
+   "id": "b02",
+   "source": "connections",
+   "kind": "legal_name",
+   "text": "Harbourline Foods LLP",
+   "gold": [
+    "cust-harbourline-foods"
+   ]
+  },
+  {
+   "id": "b03",
+   "source": "connections",
+   "kind": "legal_name",
+   "text": "Kestrel Optics Private Limited",
+   "gold": [
+    "cust-kestrel-optics"
+   ]
+  },
+  {
+   "id": "b04",
+   "source": "connections",
+   "kind": "legal_name",
+   "text": "Brightwater Textiles Ltd",
+   "gold": [
+    "cust-brightwater"
+   ]
+  },
+  {
+   "id": "b05",
+   "source": "connections",
+   "kind": "legal_name",
+   "text": "Ninefold Robotics Inc",
+   "gold": [
+    "cust-ninefold"
+   ]
+  },
+  {
+   "id": "b06",
+   "source": "connections",
+   "kind": "legal_name",
+   "text": "Saltmarsh Agro Co-operative",
+   "gold": [
+    "cust-saltmarsh"
+   ]
+  },
+  {
+   "id": "b07",
+   "source": "connections",
+   "kind": "legal_name",
+   "text": "Verdigris Design Studio",
+   "gold": [
+    "cust-verdigris"
+   ]
+  },
+  {
+   "id": "b08",
+   "source": "connections",
+   "kind": "legal_name",
+   "text": "Quillon Medical Supplies",
+   "gold": [
+    "cust-quillon"
+   ]
+  },
+  {
+   "id": "b09",
+   "source": "connections",
+   "kind": "legal_name",
+   "text": "Ambercrest Hotels",
+   "gold": [
+    "cust-ambercrest"
+   ]
+  },
+  {
+   "id": "b10",
+   "source": "connections",
+   "kind": "legal_name",
+   "text": "Tessellate Software LLP",
+   "gold": [
+    "cust-tessellate"
+   ]
+  },
+  {
+   "id": "b11",
+   "source": "connections",
+   "kind": "short_name",
+   "text": "what do we know about Harbourline Freight",
+   "gold": [
+    "cust-harbourline-freight"
+   ]
+  },
+  {
+   "id": "b12",
+   "source": "connections",
+   "kind": "short_name",
+   "text": "what do we know about Harbourline Foods",
+   "gold": [
+    "cust-harbourline-foods"
+   ]
+  },
+  {
+   "id": "b13",
+   "source": "connections",
+   "kind": "short_name",
+   "text": "what do we know about Kestrel Optics",
+   "gold": [
+    "cust-kestrel-optics"
+   ]
+  },
+  {
+   "id": "b14",
+   "source": "connections",
+   "kind": "short_name",
+   "text": "what do we know about Brightwater",
+   "gold": [
+    "cust-brightwater"
+   ]
+  },
+  {
+   "id": "b15",
+   "source": "connections",
+   "kind": "short_name",
+   "text": "what do we know about Ninefold",
+   "gold": [
+    "cust-ninefold"
+   ]
+  },
+  {
+   "id": "b16",
+   "source": "connections",
+   "kind": "short_name",
+   "text": "what do we know about Saltmarsh Agro",
+   "gold": [
+    "cust-saltmarsh"
+   ]
+  },
+  {
+   "id": "b17",
+   "source": "connections",
+   "kind": "short_name",
+   "text": "what do we know about Verdigris",
+   "gold": [
+    "cust-verdigris"
+   ]
+  },
+  {
+   "id": "b18",
+   "source": "connections",
+   "kind": "short_name",
+   "text": "what do we know about Quillon Medical",
+   "gold": [
+    "cust-quillon"
+   ]
+  },
+  {
+   "id": "b19",
+   "source": "connections",
+   "kind": "short_name",
+   "text": "what do we know about Ambercrest",
+   "gold": [
+    "cust-ambercrest"
+   ]
+  },
+  {
+   "id": "b20",
+   "source": "connections",
+   "kind": "short_name",
+   "text": "what do we know about Tessellate",
+   "gold": [
+    "cust-tessellate"
+   ]
+  },
+  {
+   "id": "b21",
+   "source": "connections",
+   "kind": "invoice_number",
+   "text": "INV-HLF-001",
+   "gold": [
+    "inv-harbourline-freight"
+   ]
+  },
+  {
+   "id": "b22",
+   "source": "connections",
+   "kind": "invoice_number",
+   "text": "INV-HLFD-002",
+   "gold": [
+    "inv-harbourline-foods"
+   ]
+  },
+  {
+   "id": "b23",
+   "source": "connections",
+   "kind": "invoice_number",
+   "text": "INV-KO-003",
+   "gold": [
+    "inv-kestrel-optics"
+   ]
+  },
+  {
+   "id": "b24",
+   "source": "connections",
+   "kind": "invoice_number",
+   "text": "INV-BWT-004",
+   "gold": [
+    "inv-brightwater"
+   ]
+  },
+  {
+   "id": "b25",
+   "source": "connections",
+   "kind": "invoice_number",
+   "text": "INV-NFR-005",
+   "gold": [
+    "inv-ninefold"
+   ]
+  },
+  {
+   "id": "b26",
+   "source": "connections",
+   "kind": "row_text",
+   "text": "which invoice is for drip irrigation valves",
+   "gold": [
+    "inv-saltmarsh"
+   ]
+  },
+  {
+   "id": "b27",
+   "source": "connections",
+   "kind": "row_text",
+   "text": "which invoice is for brand refresh retainer",
+   "gold": [
+    "inv-verdigris"
+   ]
+  },
+  {
+   "id": "b28",
+   "source": "connections",
+   "kind": "row_text",
+   "text": "which invoice is for sterile glove cartons",
+   "gold": [
+    "inv-quillon"
+   ]
+  },
+  {
+   "id": "b29",
+   "source": "connections",
+   "kind": "row_text",
+   "text": "which invoice is for linen refit",
+   "gold": [
+    "inv-ambercrest"
+   ]
+  },
+  {
+   "id": "b30",
+   "source": "connections",
+   "kind": "row_text",
+   "text": "which invoice is for seat licences",
+   "gold": [
+    "inv-tessellate"
+   ]
+  }
+ ]
+}

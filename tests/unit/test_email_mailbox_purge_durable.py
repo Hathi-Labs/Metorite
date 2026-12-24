@@ -60,7 +60,7 @@ from gateway.routes.email.automation import drafting
 from gateway.routes.email.transport import accounts
 from sqlalchemy import text
 
-from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit._tenant_ladder import tenant_engine_scope, triggers_off
 
 # ``wired``, ``r8_doubles``, ``mem0``, ``promoted`` and ``app_engine`` are
 # fixtures, used by name, so the imports are load-bearing.
@@ -665,7 +665,8 @@ class TestNoMemoryWriteToDefault:
         """The Mem0 writes outside ``routes/email`` key on a member, an agent or
         a room. None of them builds a mailbox key, so no purge owes them."""
         outside = {k for k in _gateway_writers() if not k.startswith("routes/email/")}
-        assert outside == {"main.py", "routes/agent.py"}, (
+        # Task 5519: /copilot/chat (main.py) keeps no Mem0 write at run end.
+        assert outside == {"routes/agent.py"}, (
             f"a new Mem0 writer: {outside}. Check its key against the purge")
         tools = (_REPO / "packages/acb_skills/acb_skills/memory_tools.py")
         for path in [*(_GATEWAY / k for k in outside), tools]:
@@ -1243,11 +1244,10 @@ class TestEachChildIsEmptyAfterADisconnect:
                            "WHERE id = CAST(:a AS uuid)"), {"a": acc})
         seeded.update({table: seeder.fill(table)
                        for table in tables if table in _SHARED_ONLY})
-        with p.admin_engine.begin() as c:
-            # The unshare trigger of 296 deletes those rows, so the superuser
-            # turns triggers off for this one write. The fence needs a row of
-            # each child on a mailbox that each delete path reaches.
-            c.execute(text("SET LOCAL session_replication_role = replica"))
+        # The unshare trigger of 296 deletes those rows, so the seed turns the
+        # triggers off for this one write. The fence needs a row of each child
+        # on a mailbox that each delete path reaches.
+        with p.admin_engine.begin() as c, triggers_off(c, "email_accounts"):
             c.execute(text("UPDATE email_accounts SET shared_since = NULL "
                            "WHERE id = CAST(:a AS uuid)"), {"a": acc})
         seeded["email_messages"] = {"id": msg}

@@ -5,6 +5,8 @@
 // and `limits.test.ts` holds each one. Over a limit the import refuses with a
 // clear message and creates nothing.
 
+import { zipEntryPath } from "@/lib/zipRead";
+
 /** The most bytes in one file, or in one zip entry once it is read. */
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
 /** The most bytes in one import, counted uncompressed. */
@@ -48,17 +50,14 @@ export function mb(bytes: number): string {
  * trailing `/` (a folder entry) stays.
  */
 export function safeEntryPath(raw: string): string {
-  if (raw.includes("\0")) throw new ImportRefusal(`The zip has an entry with a NUL in its path. Nothing was imported.`);
-  const path = raw.replace(/\\/g, "/");
-  if (path.startsWith("/") || /^[A-Za-z]:/.test(path)) {
+  // The one rule of a safe entry path is `zipEntryPath` (STORE-2). These are its words for an import.
+  const found = zipEntryPath(raw);
+  if ("path" in found) return found.path;
+  if (found.unsafe === "nul") throw new ImportRefusal(`The zip has an entry with a NUL in its path. Nothing was imported.`);
+  if (found.unsafe === "absolute") {
     throw new ImportRefusal(`The zip has an entry with an absolute path ("${shown(raw)}"). Nothing was imported.`);
   }
-  const parts = path.split("/");
-  if (parts.some((part) => part === "..")) {
-    throw new ImportRefusal(`The zip has an entry that leaves its folder ("${shown(raw)}"). Nothing was imported.`);
-  }
-  const kept = parts.filter((part, i) => part !== "." && (part !== "" || i === parts.length - 1));
-  return kept.join("/");
+  throw new ImportRefusal(`The zip has an entry that leaves its folder ("${shown(raw)}"). Nothing was imported.`);
 }
 
 function shown(text: string): string {

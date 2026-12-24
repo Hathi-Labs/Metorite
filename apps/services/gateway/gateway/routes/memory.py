@@ -61,6 +61,11 @@ ROOM_SCOPE_PREFIX = "room:"
 PREFS_SCOPE_PREFIX = "prefs:"
 
 
+#: Why the save on close kept nothing (TC-3a). The words of a chat that is gone
+#: and of a fault are neutral, because nobody knows what that chat read.
+_SKIPPED = {"used": "team_chat", "gone": "chat_gone", "unknown": "not_checked"}
+
+
 class SearchRequest(BaseModel):
     query: str
     limit: int = 8
@@ -69,6 +74,9 @@ class SearchRequest(BaseModel):
 class AddRequest(BaseModel):
     messages: list[dict[str, str]]
     agent_id: str = "orchestrator"
+    #: The chat thread that the turns come from (task 4732). When it holds a
+    #: forwarded WhatsApp message, the save is skipped.
+    thread_id: str | None = None
 
 
 def _deny(detail: str, status_code: int = 403) -> HTTPException:
@@ -303,6 +311,30 @@ async def add_memories(
     """
     scope = _canonical_scope(scope)
     _authorize_scope(scope, user, write=True)
+    # Task 4732 (WB-45): a forwarded WhatsApp message is never the member's
+    # own words. The web chat sends its thread's turns as plain member turns,
+    # so a thread that holds a forward is not saved at all. The org is the
+    # session's (R5), and a fault of the read skips the save (fail closed).
+    # No flag: the path is older than WB-45. Fence:
+    # ``tests/unit/test_memory_forward_guard.py``.
+    from gateway.routes.whatsapp_channel.bot_run import forward_blocks_memory
+
+    if await forward_blocks_memory(getattr(user, "organization_id", None), req.thread_id):
+        _log.info("memory.add_skipped_forwarded_thread")
+        return {"status": "skipped", "reason": "forwarded_thread"}
+    # TC-3a (team_chats.md §7.3): no memory keeps a message of a team chat
+    # (D251). A chat that read one saves nothing. A chat that is gone saves
+    # nothing too, because it can have read one before its delete in another
+    # tab. So does a fault of the read. The org is the session's. A chat that
+    # read mail is not held here (H-336). Fence:
+    # ``tests/unit/test_team_chats_guards_r8.py``.
+    from gateway import team_chat_mark
+
+    state = await team_chat_mark.chat_state(
+        getattr(user, "organization_id", None), req.thread_id)
+    if state != team_chat_mark.CLEAR:
+        _log.info("memory.add_skipped_team_chat", state=state)
+        return {"status": "skipped", "reason": _SKIPPED.get(state, "not_checked")}
     client = _get_mem0()
     if client is None:
         return {"status": "mem0_disabled"}

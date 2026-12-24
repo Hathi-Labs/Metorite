@@ -48,6 +48,11 @@ EXAMPLE_NAMES: frozenset[str] = frozenset(
         "NOTES.md",
         "SCRIPTS.md",
         "PLAYBOOK.md",
+        # Specs that an epic writes in its first slice (INDEX.md section PLANNED, D205). Delete each name when its file lands.
+        "knowledge_shared.md",
+        "AGENTS.override.md",
+        # A file inside the downloaded agent kit zip (KIT-4), not a file of this repo.
+        "METORITE_KIT.md",
         # Example file names inside a spec's worked examples and mockups.
         "notes.md",
         "q3_summary.md",
@@ -90,12 +95,7 @@ BASELINE: frozenset[str] = frozenset(
 )
 
 #: Rooted paths that were already missing on 2026-10-29. Same rule.
-BASELINE_PATHS: frozenset[str] = frozenset(
-    {
-        # The planned member guide of specs/agent_sandbox.md:782.
-        "docs/agent_sandbox.md",
-    }
-)
+BASELINE_PATHS: frozenset[str] = frozenset()
 
 _MENTION = re.compile(r"(?<![\w/.:@-])((?:\.\./|\./)*[A-Za-z0-9_][\w./-]*\.md)(?![\w])")
 _URL_BEFORE = re.compile(r"https?://\S*$")

@@ -1052,9 +1052,13 @@ def test_the_credential_is_provider_neutral() -> None:
     # ``client_secret`` (WS-54 IN-8a) is the sealed secret of a DCR client.
     # It names no provider either, and it is empty for Zoho. ``issued_at``
     # (WS-54 IN-8b) is when the token was issued: no provider word, and None
-    # for Zoho.
+    # for Zoho. ``server_url`` (INT-SEC-1 release 1) is the sealed URL of an
+    # MCP server: no provider word, and empty for Zoho. ``resource_url``
+    # (INT-SEC-1 release 2) is the sealed OAuth resource of an MCP server: no
+    # provider word, and empty for Zoho.
     assert names == {"access_token", "refresh_token", "expires_at", "scopes",
-                     "provider_meta", "client_secret", "issued_at"}
+                     "provider_meta", "client_secret", "issued_at", "server_url",
+                     "resource_url"}
     params = inspect.signature(CrmSource.finish_consent).parameters
     assert set(params) == {"self", "params", "scopes"}
 
@@ -1084,11 +1088,15 @@ def test_the_protocol_exposes_the_current_credential() -> None:
     assert isinstance(inspect.getattr_static(CrmSource, "credential"), property)
 
 
-def test_the_registry_has_one_line_for_zoho() -> None:
-    assert dict(SOURCES) == {"zoho": ZohoSource}
+def test_the_registry_has_one_line_for_each_provider() -> None:
+    """Zoho, and since MIR-1a the Salesforce mirror adapter."""
+    from gateway.crm_sources.salesforce import SalesforceSource
+
+    assert dict(SOURCES) == {"zoho": ZohoSource, "salesforce": SalesforceSource}
     assert source_class("zoho") is ZohoSource
+    assert source_class("salesforce") is SalesforceSource
     with pytest.raises(KeyError):
-        source_class("salesforce")
+        source_class("hubspot")
 
 
 async def test_the_deep_link_needs_the_org_domain() -> None:
@@ -1171,6 +1179,57 @@ async def test_a_read_by_ids_reads_a_generic_module_and_an_empty_answer() -> Non
     assert await fake.source().list_by_ids("call", ["1"]) == ()
     assert fake.requests[0].url.path == "/crm/v2/Calls"
     assert await Fake([]).source().list_by_ids("note", []) == ()
+
+
+async def test_a_read_by_ids_in_any_state_asks_for_unapproved_records() -> None:
+    """Task 4254. ``approved`` defaults to ``true`` at Zoho, so only this read
+    sends ``both``. A lead sends ``converted=both`` too."""
+    row = {"id": "1", "$approved": False}
+    fake = Fake([ok({"data": [row]}), ok({"data": [row]}), ok({"data": [row]})])
+    source = fake.source()
+    records = await source.list_by_ids("module:Quotes", ["1", "2"], any_state=True)
+    assert [r.ext_id for r in records] == ["1"]
+    assert dict(fake.requests[0].url.params) == {"ids": "1,2", "approved": "both"}
+    await source.list_by_ids("lead", ["1"], any_state=True)
+    assert dict(fake.requests[1].url.params) == {
+        "ids": "1", "approved": "both", "converted": "both"}
+    await source.list_by_ids("lead", ["1"])
+    assert dict(fake.requests[2].url.params) == {"ids": "1"}, "a plain read is unchanged"
+
+
+async def test_the_reads_of_the_normal_sync_send_no_approved_parameter() -> None:
+    """The list decides what the mirror imports, and the walk compares it with
+    the count. Both keep Zoho's default, so they stay one set of records."""
+    fake = Fake([ok({"data": []}), ok({"count": 1})])
+    source = fake.source()
+    await source.list_changed("module:Quotes")
+    await source.count_records("module:Quotes")
+    assert all("approved" not in r.url.params for r in fake.requests)
+
+
+@pytest.mark.parametrize(("status", "body"), [
+    (400, {"code": "INVALID_DATA", "message": "approved"}),
+    (200, {"info": {}}),
+    (200, {"data": [{"Name": "no id"}]}),
+    # A row that nobody asked for says that Zoho did not apply ``ids``.
+    (200, {"data": [{"id": "999"}]}),
+    (304, {}),
+    # Task 6467: an answer that says it is cut.
+    (200, {"data": [], "info": {"more_records": True}}),
+])
+async def test_a_read_in_any_state_never_takes_an_odd_answer_as_empty(
+    status: int, body: dict[str, Any],
+) -> None:
+    """The caller deletes what the answer lacks (task 4254)."""
+    fake = Fake([ok(body, status=status)])
+    with pytest.raises(SourceError):
+        await fake.source().list_by_ids("module:Quotes", ["1"], any_state=True)
+
+
+async def test_a_whole_answer_in_any_state_passes_also_with_more_records() -> None:
+    fake = Fake([ok({"data": [{"id": "1"}], "info": {"more_records": True}})])
+    got = await fake.source().list_by_ids("module:Quotes", ["1"], any_state=True)
+    assert [r.ext_id for r in got] == ["1"]
 
 
 async def test_a_read_by_ids_refuses_more_than_the_cap_and_an_odd_id() -> None:

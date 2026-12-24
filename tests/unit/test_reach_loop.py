@@ -59,7 +59,14 @@ class FakeOutbox:
 
     def __init__(self) -> None:
         self.log_rows: dict[tuple[str, str, str, str], str] = {}
+        #: The ``rule_id`` of each log row (BR-5 slice 2b-1).
+        self.log_rules: dict[tuple[str, str, str, str], str | None] = {}
         self.rows: list[dict] = []
+        #: The member's ``block_notify`` setting (BR-5 slice 2b-2).
+        self.notify = False
+
+    async def block_notify(self, org, member):
+        return self.notify
 
     async def has_log(self, org, member):
         return any(k[0] == org and k[1] == member for k in self.log_rows)
@@ -69,7 +76,9 @@ class FakeOutbox:
 
     async def log(self, org, member, pairs, outcome, outbox_id=None):
         n = 0
-        for s, f in pairs:
+        for s, f, *rule in pairs:
+            if (org, member, s, f) not in self.log_rows:
+                self.log_rules[(org, member, s, f)] = rule[0] if rule else None
             self.log_rows.setdefault((org, member, s, f), outcome)
             n += 1
         return n
@@ -151,7 +160,7 @@ class Sent:
 def world(monkeypatch):
     fake, sent = FakeOutbox(), Sent()
     for name in ("has_log", "logged_pairs", "log", "plan", "finish", "interrupts_since",
-                 "urgent_since", "brief_planned", "full_brief_due"):
+                 "urgent_since", "brief_planned", "full_brief_due", "block_notify"):
         monkeypatch.setattr(outbox, name, getattr(fake, name))
     monkeypatch.setattr(channel, "deliver", sent)
     seed_brief(fake)
@@ -1355,6 +1364,44 @@ class TestTheMutedRules:
         assert world.calls == []
 
 
+class TestTheRuleAndTheSetting:
+    """BR-5 slices 2b-1 and 2b-2: the log row of an interrupt names its rule,
+    and ``block_notify`` lets rule 3 fire."""
+
+    async def _on(self, world, monkeypatch, on: bool = True) -> None:
+        from gateway.brief import flags as brief_flags
+
+        async def no_mutes(org, member):
+            return frozenset()
+
+        monkeypatch.setattr(brief_flags, "exceptions", lambda org: on)
+        monkeypatch.setattr(outbox, "muted_rules", no_mutes)
+        assert await loop.member_pass(ORG, ME) == "baseline"
+
+    async def test_an_interrupt_logs_its_rule_id(self, world, monkeypatch):
+        await self._on(world, monkeypatch)
+        world.cards = [card("agent_asks:1", "agent_asks")]
+        assert await loop.member_pass(ORG, ME) == "interrupt:sent"
+        rules = {k[2]: v for k, v in world.outbox.log_rules.items()}
+        assert rules["agent_asks:1"] == "agent_asks"
+        # The baseline row has no rule.
+        assert {v for k, v in rules.items() if k != "agent_asks:1"} == {None}
+
+    async def test_the_setting_on_lets_a_block_soon_interrupt(self, world, monkeypatch):
+        await self._on(world, monkeypatch)
+        world.outbox.notify = True
+        world.cards = [card("tasks:b1", "block_soon", at=NOW.isoformat())]
+        assert await loop.member_pass(ORG, ME) == "interrupt:sent"
+        assert world.outbox.log_rules[(ORG, ME, "tasks:b1",
+                                       plan.reach_print(world.cards[0]))] == "block_soon_asked"
+
+    async def test_the_setting_off_holds_a_block_soon(self, world, monkeypatch):
+        await self._on(world, monkeypatch)
+        world.cards = [card("tasks:b1", "block_soon", at=NOW.isoformat())]
+        assert await loop.member_pass(ORG, ME) == "nothing"
+        assert world.sent.calls == []
+
+
 class TestTheMuteReadFailsOpen:
     """BR-5: a failed read of the mutes counts as no mutes, and is logged.
     This is on purpose, so a database fault never silences the loop."""
@@ -1379,3 +1426,44 @@ class TestTheMuteReadFailsOpen:
         monkeypatch.setattr(acb_common, "get_logger", lambda name: _Log())
         assert await outbox.muted_rules(ORG, ME) == frozenset()
         assert logged == [("reach.mutes_failed", {"error_class": "RuntimeError"})]
+
+
+class TestTheLearnerLowersInTheLoop:
+    """LOOP-5 (``proactive_loop.md`` §7.3 L4 and L6): the member pass and
+    ``GET /reach/preview`` pass ``Snapshot.lowered`` to the interrupt gate.
+    Mutations, each killed here: a pass or a preview that drops the set, and
+    a set that reaches a second member."""
+
+    PEER = "peer@reach.test"
+
+    def _lowered(self, world, monkeypatch, sets: dict[str, frozenset[str]]) -> None:
+        async def snapshot(org, user, now=None):
+            return loop.Snapshot(list(world.cards), now or world.now, DAY, world.working,
+                                 world.complete, sets.get(user.email, frozenset()))
+
+        monkeypatch.setattr(loop, "snapshot", snapshot)
+
+    async def test_the_pass_holds_a_lowered_kind_for_one_member(self, world, monkeypatch):
+        monkeypatch.setattr(get_settings(), "reach_members", f"{ME},{self.PEER}")
+        world.outbox.rows.append({**world.outbox.rows[0], "id": "ob-peer", "member": self.PEER,
+                                  "key": plan.brief_key(self.PEER, TODAY)})
+        self._lowered(world, monkeypatch, {ME: frozenset({"approval"})})
+        assert await loop.member_pass(ORG, ME) == "baseline"
+        assert await loop.member_pass(ORG, self.PEER) == "baseline"
+        world.cards = [approval("approvals:9", "Refund")]
+        assert await loop.member_pass(ORG, ME) == "nothing"
+        # The other member of the org keeps the class, with the same cards.
+        assert await loop.member_pass(ORG, self.PEER) == "interrupt:sent"
+        assert [c["member"] for c in world.sent.calls] == [self.PEER]
+        # The held card is logged for nobody: the brief still names it (L8, L9).
+        assert (ORG, ME, *plan.pair(world.cards[0])) not in world.outbox.log_rows
+
+    def test_the_preview_shows_no_interrupt_of_a_lowered_kind(self, world, monkeypatch):
+        world.cards = [approval("approvals:9", "Refund")]
+        client = TestTheRoutes._client(None, ME, ORG)
+        self._lowered(world, monkeypatch, {})
+        assert client.get("/reach/preview").json()["interrupts"].startswith("*Needs you now*")
+        self._lowered(world, monkeypatch, {ME: frozenset({"approval"})})
+        body = client.get("/reach/preview").json()
+        assert body["interrupts"] is None and body["held"] is False
+        assert world.sent.calls == []

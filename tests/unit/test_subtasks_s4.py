@@ -134,7 +134,7 @@ async def test_add_subtasks_hands_the_lane_and_the_overlay_to_the_capture(
     monkeypatch.setattr(personal, "touch_task", touch_task)
     ids = await personal._add_subtasks(
         _DB(lane=lane, stated="NEXT"), "me@fracktal.in", PARENT,
-        ["one", "  ", "two"],
+        ["one", "  ", "two"], source="manual",
     )
     assert ids == ["child-1", "child-2"]
     assert made == [
@@ -284,7 +284,7 @@ def door(monkeypatch):
     async def resolve_visibility(db, user):
         return object()
 
-    async def _add_subtasks(db, email, parent, titles):
+    async def _add_subtasks(db, email, parent, titles, **_kw):
         wrote.extend(titles)
         return ["x"]
 

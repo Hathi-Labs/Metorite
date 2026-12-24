@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from acb_auth import agent_oauth
+from acb_common.brand import branded
 
 
 def authorization_server_metadata() -> dict[str, Any]:
@@ -47,5 +48,5 @@ def protected_resource_metadata() -> dict[str, Any]:
         "authorization_servers": [agent_oauth.issuer()],
         "scopes_supported": list(agent_oauth.advertised_resource_scopes()),
         "bearer_methods_supported": ["header"],
-        "resource_name": "Metorite",
+        "resource_name": branded("Metorite"),
     }

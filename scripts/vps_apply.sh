@@ -544,7 +544,8 @@ else
   # apply of origin/main ships the day's untested merges to customers.
   #
   # So the target is ONE NAMED COMMIT, and never the tip of a moving branch:
-  #   • DEPLOY_REF, when a caller names one. deploy.yml sends its GITHUB_SHA,
+  #   • DEPLOY_REF, when a caller names one. deploy.yml sends its release
+  #     commit (CIV-30: `green/main` on a slot run, else its GITHUB_SHA),
   #     and vps_pull.sh sends origin/$RELEASE_REF as a sha.
   #   • origin/$RELEASE_REF otherwise (default `release`). That covers a hand
   #     run during an incident: it re-applies what production should serve.
@@ -710,6 +711,21 @@ if grep -qE '^GRAPHITI_ENABLED=true' "$ENV_FILE" 2>/dev/null; then
   sed -i 's/^GRAPHITI_ENABLED=true/GRAPHITI_ENABLED=false/' "$ENV_FILE"
   echo "    Disabled GRAPHITI (Neo4j) — saves ~500MB RAM"
 fi
+
+# 2449 S1 (owner rule 2026-11-08, every AI call goes through the console): Mem0
+# and Graphiti call an embeddings vendor with their own key, and D132 item 4
+# keeps both off. A line with any value but false is written back as false on
+# EVERY release, also when an earlier line of the same key says false (the last
+# line wins in the env file). The guard compares the number of lines of the key
+# with the number of lines that say false. env_edit_in_place keeps the inode of
+# .env and keeps a full copy when the write fails.
+# Fence: tests/unit/test_no_direct_ai_vendor_calls_web.py.
+for _var in MEM0_ENABLED GRAPHITI_ENABLED; do
+  if [ "$(grep -cE "^${_var}=" "$ENV_FILE" 2>/dev/null)" != "$(grep -cxE "${_var}=false" "$ENV_FILE" 2>/dev/null)" ]; then
+    env_edit_in_place "$ENV_FILE" sed "s/^${_var}=.*/${_var}=false/"
+    echo "    = forced $_var=false in .env"
+  fi
+done
 
 echo "==> Ensuring public-URL env vars"
 # This block used to also seed MICROSOFT_TENANT_ID / AUTH_MICROSOFT_ENTRA_ID_TENANT
@@ -1131,6 +1147,24 @@ if [ -n "$CC_DSN" ] && ! cc_reachable; then
   echo "       serve the Console -> ladder SKIPPED, deploy CONTINUES."
   echo "       ⚠️ Still a defect: the .env names a database that does not answer."
 elif [ -n "$CC_DSN" ]; then
+  # 🔴 H-170: back up the Console database BEFORE its ladder, and fail closed.
+  # The pre-migration backup of apply_migrations.sh never covered it: it has no
+  # Console DSN, and it does not run when no tenant migration is pending. So a
+  # Console migration ran with no restore point. Now a failed or refused dump
+  # stops the deploy here, and the ladder below never runs.
+  # The DSN is the libpq form that the applier uses, so the backup reads the
+  # same database that the ladder writes. backup_db.sh sends the stderr of
+  # pg_dump to a file, so no password reaches this log. It is not in the
+  # applier, because pr-check and dev_db.sh run that on throwaway databases.
+  # Fence: tests/unit/test_console_backup_gate.py.
+  cc_backup_dsn="${CC_DSN/+psycopg2/}"
+  cc_backup_dsn="${cc_backup_dsn/+psycopg/}"
+  if ! CUSTOMER_CONSOLE_DATABASE_URL="$cc_backup_dsn" bash scripts/backup_db.sh --console-only < /dev/null; then
+    echo "    !! ERROR: the Console backup FAILED, so the Console ladder did NOT run."
+    echo "       A Console migration runs only after a good dump of its database."
+    echo "       Read the backup lines above, fix the cause, then deploy again."
+    exit 1
+  fi
   CUSTOMER_CONSOLE_DATABASE_URL="$CC_DSN" \
     bash scripts/apply_customer_console_migrations.sh < /dev/null
 elif systemctl is-enabled --quiet acb-customer-console 2>/dev/null; then
@@ -1285,9 +1319,8 @@ fi
 # Spec: project-docs/specs/box_hardening.md §5 BH-7 (B7-2, B7-3, Q3c, Q3e).
 #
 # 🔴 **THIS RUNS BEFORE THE FIRST SERVICE RESTART OF THE APPLY.** That is the
-# WhatsApp bridge restart below, and then the gateway restart. A drop-in that
-# goes in after a restart applies only at the NEXT restart, so the BH-2 strict
-# check would read stale properties. The BO-23 unit loop near the end stays
+# gateway restart below. A drop-in that goes in after a restart applies only
+# at the NEXT restart, so the BH-2 strict check would read stale properties. The BO-23 unit loop near the end stays
 # where it is, after the restarts, on purpose.
 #
 # 1. strip_t2_vendor_env_line removes a CUSTOM_APPS_T2_VENDOR_DIR line from
@@ -1492,6 +1525,31 @@ compile_bytecode() {  # <app dir>
   return 0
 }
 
+# Task 6072: the gateway process reads no attachment itself. Each read starts a
+# confined child. When that child cannot confine itself on this box, EVERY read
+# of an attachment stops. So the deploy reads two tiny files with the new code,
+# as the owner of the checkout, before the restart. It tries three times, so
+# that a busy box does not stop a release. It takes about 2 s.
+attachment_reader_check() {  # <app dir>
+  local app="$1" owner py
+  owner="$(stat -c '%U' "$app")"
+  py="${BH2_PYTHON:-$app/.venv/bin/python}"
+  # In the app dir, so that the settings read its .env as the gateway does.
+  local -a cmd=(timeout 180 "$py" "$app/scripts/attachment_reader_check.py")
+  if [ "$(id -un)" != "$owner" ]; then cmd=(sudo -u "$owner" -H "${cmd[@]}"); fi
+  if (cd "$app" && "${cmd[@]}"); then return 0; fi
+  echo "    !! no attachment reads in the confined child (task 6072)."
+  echo "       Look for attachment.reader_unavailable above. The cause is Landlock, seccomp or a package."
+  # The way out for a hotfix: ATTACHMENT_CHECK=warn in the environment of this
+  # script, or as a line of the .env, which a release reads.
+  if [ "${ATTACHMENT_CHECK:-}" = "warn" ] || grep -qx 'ATTACHMENT_CHECK=warn' "$app/.env" 2>/dev/null; then
+    echo "    WARN ATTACHMENT_CHECK=warn: the release goes on, and NO attachment reads after it."
+    return 0
+  fi
+  echo "       To ship a hotfix first, set ATTACHMENT_CHECK=warn in $app/.env."
+  return 1
+}
+
 # On a failure it sets BH2_FAIL_WHY to the reason, for the deploy's last line.
 bh2_strict_check() {
   local active nnp psys rb_out rb_rc=0
@@ -1525,68 +1583,53 @@ bh2_strict_check() {
 }
 # <<< bh2 helpers
 
-# ── WhatsApp bridge (whatsmeow, personal-number QR) ───────────────
-# A localhost-only Go service that links a PERSONAL number by QR and
-# streams messages to the gateway's /whatsapp/bridge/ingest (same
-# triage brain as a Cloud API number). Env is added BEFORE the gateway
-# restart below so the gateway picks up WHATSAPP_BRIDGE_URL/SECRET.
-# Opt out any time with WHATSAPP_BRIDGE_ENABLED=0 in .env. Fail-safe:
-# a build/start hiccup only skips the bridge, never the whole deploy.
-# NOTE: unofficial multi-device is outside WhatsApp's ToS — the number
-# can be banned; idle is harmless, risk begins when a number is paired.
-echo "==> WhatsApp bridge (whatsmeow, personal-number QR)"
-grep -qE '^WHATSAPP_BRIDGE_ENABLED=' "$ENV_FILE" || echo "WHATSAPP_BRIDGE_ENABLED=1" >> "$ENV_FILE"
-grep -qE '^WHATSAPP_BRIDGE_URL='         "$ENV_FILE" || echo "WHATSAPP_BRIDGE_URL=http://localhost:8790" >> "$ENV_FILE"
-grep -qE '^WHATSAPP_BRIDGE_GATEWAY_URL=' "$ENV_FILE" || echo "WHATSAPP_BRIDGE_GATEWAY_URL=http://localhost:8080" >> "$ENV_FILE"
-grep -qE '^WHATSAPP_BRIDGE_ADDR='        "$ENV_FILE" || echo "WHATSAPP_BRIDGE_ADDR=127.0.0.1:8790" >> "$ENV_FILE"
-grep -qE '^WHATSAPP_BRIDGE_STORE='       "$ENV_FILE" || echo "WHATSAPP_BRIDGE_STORE=/opt/acb/data/whatsapp_bridge/bridge-store.db" >> "$ENV_FILE"
-# Voice calls: recorded audio lands beside the session store and is
-# swept after RETENTION_DAYS (recording runs ~115 MB per call-hour,
-# so unbounded would fill the VPS). Blank RECORD_DIR = no recording.
-grep -qE '^WHATSAPP_BRIDGE_CALL_RECORD_DIR='    "$ENV_FILE" || echo "WHATSAPP_BRIDGE_CALL_RECORD_DIR=/opt/acb/data/whatsapp_bridge/call-recordings" >> "$ENV_FILE"
-grep -qE '^WHATSAPP_BRIDGE_CALL_RETENTION_DAYS=' "$ENV_FILE" || echo "WHATSAPP_BRIDGE_CALL_RETENTION_DAYS=7" >> "$ENV_FILE"
-# Generate a strong shared secret once (used by BOTH gateway + bridge).
-if ! grep -qE '^WHATSAPP_BRIDGE_SECRET=.+' "$ENV_FILE"; then
-  _wbsecret="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-  env_edit_in_place "$ENV_FILE" grep -vE '^WHATSAPP_BRIDGE_SECRET='
-  echo "WHATSAPP_BRIDGE_SECRET=$_wbsecret" >> "$ENV_FILE"
-  echo "    + generated WHATSAPP_BRIDGE_SECRET"
+# ── The retired WhatsApp bridge (FO-70d, task 6492) ──────────────
+# The owner retired the personal-number bridge on 2026-10-08 and decided its
+# end on 2026-12-23 (task 4854). Its code left the repo. This step stops the
+# unit on a box that still has it, and removes the unit file and its drop-ins.
+# Spec: project-docs/specs/front_office_apps.md §2.7 TR9.
+#
+# 🔴 **NEVER REMOVE THE LINE `WHATSAPP_BRIDGE_ENABLED=0` FROM .env.** An older
+# copy of this script writes the value 1 when the line is absent, and then it
+# builds and starts the bridge again. Nothing else reads the line now.
+#
+# The other WHATSAPP_BRIDGE_* lines of a live .env stay as they are. No code
+# reads them, and one of them is a secret, so the owner removes them by hand.
+# The session store and the call recordings on the disk stay too: the owner
+# decides what happens to them. /usr/local/go stays as an installed tool.
+# wa_group_trial builds its binary in Docker and does not use it.
+#
+# `stop` and `disable` are two calls on purpose. When the unit file is gone,
+# `disable --now` fails before it stops a process that still runs.
+# No failure here fails the deploy. Fence: tests/unit/test_vps_retires_wa_bridge.py.
+echo "==> The retired WhatsApp bridge: off and removed"
+# >>> fo-70d retire
+wb_unit="acb-whatsapp-bridge"
+wb_units="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
+# The old script reads the FIRST line of the key, so every line gets the 0.
+if ! grep -qE '^WHATSAPP_BRIDGE_ENABLED=' "$ENV_FILE"; then
+  echo "WHATSAPP_BRIDGE_ENABLED=0" >> "$ENV_FILE" \
+    || echo "    !! could not write WHATSAPP_BRIDGE_ENABLED=0 to .env (non-fatal)"
+elif grep -E '^WHATSAPP_BRIDGE_ENABLED=' "$ENV_FILE" | grep -qvx 'WHATSAPP_BRIDGE_ENABLED=0'; then
+  env_edit_in_place "$ENV_FILE" sed 's/^WHATSAPP_BRIDGE_ENABLED=.*/WHATSAPP_BRIDGE_ENABLED=0/' \
+    || echo "    !! could not set WHATSAPP_BRIDGE_ENABLED=0 in .env (non-fatal)"
 fi
-
-WB_ENABLED="$(grep -E '^WHATSAPP_BRIDGE_ENABLED=' "$ENV_FILE" | head -1 | cut -d= -f2-)"
-if [ "$WB_ENABLED" = "1" ]; then
-  mkdir -p /opt/acb/data/whatsapp_bridge
-  # Ensure a Go >=1.24 toolchain (pure-Go / CGO-free build). Install to
-  # /usr/local/go on demand; cached across deploys.
-  GO=""
-  if command -v go >/dev/null 2>&1 && go version 2>/dev/null | grep -qE 'go1\.(2[4-9]|[3-9][0-9])'; then
-    GO="$(command -v go)"
-  elif [ -x /usr/local/go/bin/go ] && /usr/local/go/bin/go version | grep -qE 'go1\.(2[4-9]|[3-9][0-9])'; then
-    GO="/usr/local/go/bin/go"
-  else
-    echo "    installing Go 1.24.7…"
-    if curl -fsSL -o /tmp/go.tgz https://go.dev/dl/go1.24.7.linux-amd64.tar.gz; then
-      sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf /tmp/go.tgz && GO="/usr/local/go/bin/go" && echo "    + Go installed"
-    fi
-  fi
-  if [ -n "$GO" ] && ( cd "$APP_DIR/apps/services/whatsapp_bridge" && GOFLAGS=-mod=mod CGO_ENABLED=0 "$GO" build -o whatsapp_bridge . ); then
-    sudo cp "$APP_DIR/deploy/hostinger/acb-whatsapp-bridge.service" /etc/systemd/system/acb-whatsapp-bridge.service || true
-    sudo systemctl daemon-reload || true
-    sudo systemctl enable acb-whatsapp-bridge >/dev/null 2>&1 || true
-    sudo systemctl restart acb-whatsapp-bridge || true
-    sleep 2
-    if systemctl is-active --quiet acb-whatsapp-bridge; then
-      echo "    WhatsApp bridge is active (localhost:8790)"
-    else
-      echo "    ! WhatsApp bridge not active (non-fatal) — journalctl -u acb-whatsapp-bridge"
-    fi
-  else
-    echo "    ! bridge build/toolchain unavailable (non-fatal) — personal-number linking stays offline"
-  fi
+sudo systemctl stop "$wb_unit" >/dev/null 2>&1 || true
+sudo systemctl disable "$wb_unit" >/dev/null 2>&1 || true
+if systemctl is-active --quiet "$wb_unit" 2>/dev/null; then
+  echo "    !! $wb_unit STILL RUNS (non-fatal). Stop it: sudo systemctl kill -s SIGKILL $wb_unit"
 else
-  echo "    WHATSAPP_BRIDGE_ENABLED != 1 — ensuring bridge is stopped"
-  sudo systemctl disable --now acb-whatsapp-bridge >/dev/null 2>&1 || true
+  echo "    $wb_unit is not active"
 fi
+if [ -e "$wb_units/$wb_unit.service" ] || [ -e "$wb_units/$wb_unit.service.d" ]; then
+  if sudo rm -rf -- "$wb_units/$wb_unit.service" "$wb_units/$wb_unit.service.d"; then
+    echo "    removed the unit file and the drop-ins of $wb_unit"
+  else
+    echo "    !! could not remove the unit file of $wb_unit (non-fatal)"
+  fi
+  sudo systemctl daemon-reload || true
+fi
+# <<< fo-70d retire
 
 # ── Self-hosted meeting bot (Note Taker §3.13) ────────────────────
 # A headless-Chrome participant that joins a Meet link, records the
@@ -1798,6 +1841,12 @@ ensure_gateway_rw_paths "$APP_DIR" || {
   echo "    The gateway that runs now keeps serving. Fix the cause above, then deploy again."
   exit 1
 }
+echo "==> Task 6072: one read through the confined attachment reader"
+attachment_reader_check "$APP_DIR" || {
+  echo "GATEWAY NOT RESTARTED: no attachment can be read with the new code."
+  echo "    The gateway that runs now keeps serving. Fix the cause above, then deploy again."
+  exit 1
+}
 sudo cp "$APP_DIR/deploy/hostinger/acb-gateway.service" /etc/systemd/system/acb-gateway.service
 sudo cp "$APP_DIR/deploy/hostinger/acb-workbench.service" /etc/systemd/system/acb-workbench.service
 # WS-49 BH-6, step 4. Here, after ensure_gateway_rw_paths: acb-gateway holds
@@ -1868,6 +1917,32 @@ else
   echo "    $edge_unit is not enabled here — skipping restart (the edge stays off)"
 fi
 # <<< ea10 edge restart
+
+echo "==> The WhatsApp link service (systemd, TC-WA-2)"
+# One linked device for each org (team_chats.md section 7.12, D272). The
+# owner's first `systemctl enable --now` is the last TR10 act. After it, each
+# release builds the binary of this commit, and `systemctl try-restart` loads
+# it. A unit that the owner stopped stays stopped.
+#
+# 🔴 **ONLY WHEN THE UNIT IS ENABLED.** On a box where the owner has not
+# enabled it, this step builds nothing and starts nothing, and the BO-23 loop
+# below copies the unit file only. `release` checks the same thing again.
+#
+# A failure here does not fail the deploy: the service is a side door of
+# Team chats, and its devices hold each message until it is back. The line
+# below says it loudly. Fence: tests/unit/test_wa_trial_isolation.py.
+# >>> tc-wa release
+wa_unit="acb-wa-group-trial"
+if systemctl is-enabled --quiet "$wa_unit" 2>/dev/null; then
+  if sudo env APP_DIR="$APP_DIR" bash "$APP_DIR/deploy/hostinger/wa_group_trial.sh" release; then
+    echo "    $wa_unit released with this commit (try-restart: a stopped unit stays stopped)"
+  else
+    echo "!! $wa_unit FAILED to build or start: sudo journalctl -u $wa_unit -n 40"
+  fi
+else
+  echo "    $wa_unit is not enabled here — skipping (the owner enables it once)"
+fi
+# <<< tc-wa release
 
 echo "==> Restarting the Customer Console (systemd)"
 # The unit FILE arrives via the BO-23 sync loop below, which deliberately does
@@ -1977,8 +2052,30 @@ fi
 # ~6 GB free and the kernel killed nothing. The box has 8 GB and no swap. The
 # running servers use under 1.5 GB, so 3072 MB leaves room for them. The two
 # builds never run at once, because the deploy lock serialises them.
+# 2026-12-02 (task 4951): the control-plane build outgrew 3072 MB again. Round 1
+# of the 13:30 release died with the same "Ineffective mark-compacts" and
+# SIGABRT, and round 2 only passed by luck at the same cap. 4096 MB still leaves
+# 4 GB of the 8 GB box for the running servers (under 1.5 GB) and the kernel.
+# 2026-12-13 (task 6303): a new failure. In 2 of 5 releases, round 1 died in
+# "Running TypeScript" with SIGKILL, not SIGABRT. Round 2 passed. SIGKILL with
+# no V8 message points at the kernel OOM killer, not at this cap. Next 16 runs
+# the type check in a SECOND Node process, and that process gets this same
+# cap. The build process keeps its own memory while the check runs. So two
+# processes could each grow to 4096 MB on an 8 GB box with no swap.
+# The fix: the box build skips the type check (NEXT_SKIP_TYPECHECK=1 below).
+# The `workbench-types` job of deploy.yml type-checks the same commit before `release`
+# or `staging` can move to it. Then only one Node process builds. The cap
+# stays at 4096 MB, because the one build process needed more than 3072 MB.
+# `build_next_staged` logs MemAvailable before the build and after a failure.
 # Fence: test_deploy_next_build_swap.py::test_the_build_heap_cap_fits_the_app.
-NEXT_BUILD_HEAP_MB="${NEXT_BUILD_HEAP_MB:-3072}"
+NEXT_BUILD_HEAP_MB="${NEXT_BUILD_HEAP_MB:-4096}"
+# One log line with the free memory of the box, for the build log. It reads
+# only /proc/meminfo, so it holds no secret. It never fails the apply.
+log_mem_available() {
+  lma_kb="$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo 2>/dev/null || true)"
+  echo "    $1: MemAvailable ${lma_kb:-unknown} kB ($2)"
+  return 0
+}
 # Remove a build-tree directory without ever aborting the deploy.
 #
 # 🔴 **A HOUSEKEEPING `rm` KILLED TWO PRODUCTION DEPLOYS ON 2026-09-20.**
@@ -2141,11 +2238,18 @@ build_next_staged() {
   #
   # `run_tethered_build` adds the `timeout`, and it is the ONLY step that an
   # ended CI session may kill. See `tether_to_session`.
+  #
+  # Task 6303: NEXT_SKIP_TYPECHECK=1 skips the type check, and with it the
+  # second Node process that the kernel killed. See NEXT_BUILD_HEAP_MB above.
+  # Only the workbench config reads it. The operator console still checks.
+  log_mem_available "$name" "before the build"
   build_rc=0
   run_tethered_build env NEXT_DIST_DIR=".next.staging" \
+    NEXT_SKIP_TYPECHECK=1 \
     NODE_OPTIONS="--max-old-space-size=$NEXT_BUILD_HEAP_MB" \
     npm run build || build_rc=$?
   if [ "$build_rc" != "0" ]; then
+    log_mem_available "$name" "after the failed build"
     if [ "$build_rc" = "124" ] || [ "$build_rc" = "137" ]; then
       echo "    !! $name: build TIMED OUT after ${NEXT_BUILD_TIMEOUT_S}s and was killed"
     fi
@@ -2262,8 +2366,11 @@ if systemctl is-enabled --quiet "$OC_UNIT" 2>/dev/null; then
   for oc_page in "$OC_DIR"/src/app/*/page.tsx; do
     [ -f "$oc_page" ] || continue
     oc_route="$(basename "$(dirname "$oc_page")")"
+    # One code, never two. `|| echo 000` inside the `$(...)` turns a 404
+    # that ends in a curl error into `404000`, and that hides a stale route.
+    # The same idiom hid an outage in vps-health.yml on 2026-10-03.
     oc_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
-      "http://127.0.0.1:$OC_PORT/$oc_route" 2>/dev/null || echo 000)"
+      "http://127.0.0.1:$OC_PORT/$oc_route" 2>/dev/null)" || true
     [ "$oc_code" = "404" ] && oc_stale="$oc_stale /$oc_route"
   done
   if [ -n "$oc_stale" ]; then
@@ -2449,9 +2556,9 @@ systemctl list-timers --no-pager 'acb-*' 2>/dev/null | head -5 || true
 echo "==> WS-49 BH-7: one restart for a unit whose drop-in changed"
 # The BH-7 step installed the drop-ins before every restart of this apply. A
 # unit that this apply restarted after that already runs with them. A unit
-# that is active and started BEFORE its newest drop-in (the WhatsApp bridge
-# when its build is off, for one) gets ONE restart here. A unit that is not
-# active (the oneshot acb-smoke-chat) gets none: its next start applies them.
+# that is active and started BEFORE its newest drop-in gets ONE restart here.
+# A unit that is not active (the oneshot acb-smoke-chat) gets none: its next
+# start applies them.
 restart_stale_dropin_units "$APP_DIR/deploy/hostinger"
 
 echo "==> WS-49 BH-2: the strict check of the gateway sandbox"

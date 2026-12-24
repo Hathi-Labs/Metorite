@@ -62,19 +62,13 @@ async def _run(db: AsyncMock, taken: list[str], errors: list[dict],
         kw["errors_out"].extend(errors)
         return list(taken)
     fake_apply.seen_pmid = None
-    with patch.object(m, "_apply_rule_actions", fake_apply), \
-         patch.object(m, "_sender_is_a_correspondent",
-                      AsyncMock(return_value=False)), \
-         patch.object(m, "_sender_consistent_for_rule",
-                      AsyncMock(return_value=True)), \
-         patch.object(m, "_ai_confirms_sender_pattern",
-                      AsyncMock(return_value=True)), \
-         patch.object(m, "_upsert_rule_pattern", AsyncMock()) as upsert:
-        await m._apply_and_log_match(
+    with patch.object(m, "_apply_rule_actions", fake_apply):
+        # The match that may teach (EM-T4a-3 item 8). The history, the model
+        # and the write run after the commit, in `learning.learn_sender_pin`.
+        _run.pin = await m._apply_and_log_match(
             db, object(), _row(), {"email": "n@x.com"}, {}, _MATCH, apply,
             "", "", "me@x.com", _ACC, sole_match=True)
     _run.pmid = fake_apply.seen_pmid
-    _run.upsert = upsert
 
 
 def _logged(db: AsyncMock) -> dict:
@@ -165,14 +159,14 @@ async def test_a_failed_run_never_teaches_a_pattern() -> None:
     rule forever, off a mailbox that was never touched."""
     db = _db()
     await _run(db, taken=[], errors=[{"type": "LABEL", "error": "404"}])
-    _run.upsert.assert_not_called()
+    assert _run.pin is None
 
 
 async def test_a_successful_run_still_teaches() -> None:
     """The tightening must not switch auto-learning off."""
     db = _db()
     await _run(db, taken=["LABEL"], errors=[])
-    _run.upsert.assert_called_once()
+    assert _run.pin is not None and _run.pin.message_id == "msg-1"
 
 
 def test_the_learn_gate_reads_the_status_it_just_computed() -> None:
@@ -180,7 +174,7 @@ def test_the_learn_gate_reads_the_status_it_just_computed() -> None:
     keeps running off the old unconditional `if apply:`."""
     src = inspect.getsource(m._apply_and_log_match)
     assert 'if (status == "APPLIED"' in src
-    assert src.index('status = "FAILED"') < src.index('if (status == "APPLIED"')
+    assert src.index("run_status(") < src.index('if (status == "APPLIED"')
 
 
 # ── a rule draft whose file fails (WS-17 EM-T9 item 11) ─────────────────────
@@ -273,3 +267,38 @@ async def test_a_rule_reply_writes_a_typed_to_at_outlook(
     (patch_call,) = client.patch.await_args_list
     sent = patch_call.kwargs["json"]
     assert sent.get("toRecipients") == to_patch
+
+
+# ── a mail that is gone is not a failure (WS-17 task 894) ───────────────────
+
+_GONE = {"type": "LABEL", "error": m.MESSAGE_GONE_DETAIL}
+
+
+def test_run_status_all_gone_is_SKIPPED_with_reason() -> None:
+    assert m.run_status([], [_GONE, dict(_GONE, type="MOVE_FOLDER")]) == (
+        "SKIPPED", "The mail was moved or deleted before the rule ran.")
+
+
+def test_run_status_gone_plus_other_error_is_FAILED() -> None:
+    assert m.run_status([], [_GONE, {"type": "LABEL", "error": "boom"}]) \
+        == ("FAILED", None)
+
+
+def test_run_status_any_action_taken_is_APPLIED() -> None:
+    assert m.run_status(["LABEL"], [_GONE]) == ("APPLIED", None)
+    assert m.run_status([], []) == ("APPLIED", None)
+
+
+async def test_a_gone_mail_logs_SKIPPED_and_teaches_nothing() -> None:
+    db = _db()
+    await _run(db, taken=[], errors=[_GONE])
+    row = _logged(db)
+    assert row["status"] == "SKIPPED"
+    assert row["reason"] == m.GONE_RUN_REASON
+    assert "no longer in the mailbox" in row["aerr"]
+    assert _run.pin is None
+
+
+def test_the_retry_path_uses_run_status() -> None:
+    src = inspect.getsource(m.retry_failed_executions)
+    assert "run_status(taken, errors)" in src

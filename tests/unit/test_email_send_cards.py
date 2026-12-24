@@ -40,6 +40,7 @@ from gateway.routes.email.automation import drafting as d
 from gateway.routes.email.automation import senders as s
 from sqlalchemy import text
 
+from tests.unit._draft_send_lock import draft_lock_answer
 from tests.unit._email_fakes import bind_db
 from tests.unit._tenant_ladder import tenant_engine_scope
 
@@ -257,9 +258,10 @@ async def test_an_unknown_target_kind_sends_nothing(gw: Gateway) -> None:
 
 
 @pytest.mark.parametrize(("answer", "channel", "lead"), [
-    (False, True, "Cancelled"),
-    # EM-G11c1: no card channel answers the one Chat-app text.
-    (False, False, "Nothing changed. This needs your approval on a card"),
+    # HRD-7: the leads of the one table of card outcomes.
+    (False, True, "Declined: "),
+    # EM-G11c1: no card channel answers the one text of no card.
+    (False, False, "Not shown: "),
 ])
 async def test_a_refusal_or_a_headless_call_unsubscribes_nothing(
     gw: Gateway, answer: bool, channel: bool, lead: str,
@@ -394,9 +396,10 @@ async def test_the_card_shows_no_hidden_text_in_an_address(gw: Gateway) -> None:
 
 
 @pytest.mark.parametrize(("answer", "channel", "lead"), [
-    (False, True, "Send cancelled"),
-    # EM-G11c1: no card channel answers the one Chat-app text.
-    (False, False, "Nothing changed. This needs your approval on a card"),
+    # HRD-7: the leads of the one table of card outcomes.
+    (False, True, "Declined: "),
+    # EM-G11c1: no card channel answers the one text of no card.
+    (False, False, "Not shown: "),
 ])
 async def test_a_refused_or_headless_draft_card_sends_nothing(
     gw: Gateway, answer: bool, channel: bool, lead: str,
@@ -484,7 +487,14 @@ class _Reached(Exception):
 
 async def _send(expect: dict[str, list[str]] | None, drow: SimpleNamespace):
     db = AsyncMock()
-    db.execute.return_value = SimpleNamespace(fetchone=lambda: drow)
+
+    async def execute(stmt: Any, params: Any = None) -> SimpleNamespace:
+        # Task 5642: the lock of the draft send is free here.
+        if (lock := draft_lock_answer(stmt)) is not None:
+            return lock
+        return SimpleNamespace(fetchone=lambda: drow)
+
+    db.execute.side_effect = execute
     reached: list[str] = []
 
     @asynccontextmanager
@@ -725,6 +735,8 @@ async def _send_to(provider: _OutlookDraft, *, expect: Any, drow: SimpleNamespac
     db = AsyncMock()
 
     async def execute(stmt: Any, params: Any = None) -> SimpleNamespace:
+        if (lock := draft_lock_answer(stmt)) is not None:
+            return lock
         if "email_assistant_settings" in str(stmt):
             return SimpleNamespace(
                 fetchone=lambda: SimpleNamespace(signature=signature))
@@ -1096,7 +1108,8 @@ async def test_one_bad_target_of_several_asks_nothing(two: Gateway) -> None:
 async def test_a_no_on_the_card_of_several_senders_sends_nothing(two: Gateway) -> None:
     two.answer = False
     out = await agents.unsubscribe_sender(BOX, emails=[SENDER, SENDER_2])
-    assert out.startswith("Cancelled") and two.posts == []
+    assert out.startswith("Declined:") and two.posts == []
+    assert "No sender of the 2 was unsubscribed." in out
 
 
 async def test_email_and_emails_together_are_refused(two: Gateway) -> None:

@@ -52,6 +52,7 @@ import {
   buyMoreMessage,
   canAssign,
   interpretSeatAction,
+  offeredPlans,
   readMembers,
   releaseBody,
 } from "./lib/manage";
@@ -375,14 +376,20 @@ function ManagePanel({
   canManage: boolean;
   onChanged: () => void | Promise<void>;
 }) {
+  // The Core seat has no assign and no release (task 4255).
+  const offered = offeredPlans(plans);
+  const coreOnly = plans.length > 0 && offered.length === 0;
+
   return (
     <section>
       <div className="mb-3 flex items-baseline justify-between">
         <h2 className="text-sm font-semibold text-foreground">Members</h2>
         <p className="text-xs text-muted-foreground">
-          {canManage
-            ? "Assign or release a seat, per member"
-            : "Roster only — seat changes need the billing capability"}
+          {coreOnly
+            ? "Membership includes the Core seat"
+            : canManage
+              ? "Assign or release a seat, per member"
+              : "Roster only — seat changes need the billing capability"}
         </p>
       </div>
 
@@ -391,8 +398,8 @@ function ManagePanel({
           <MemberRow
             key={member.email}
             member={member}
-            plans={plans}
-            canManage={canManage && plans.length > 0}
+            plans={offered}
+            canManage={canManage && offered.length > 0}
             onChanged={onChanged}
           />
         ))}

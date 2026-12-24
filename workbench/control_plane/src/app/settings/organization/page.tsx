@@ -4,8 +4,8 @@
  * Organisation — the admin destination for the company (D49).
  *
  * A thin route wrapper. The surface itself is `./OrganizationAdmin`, which owns
- * the five tabs (`launch_surface.md` §6.2): Members & roles · Seat assignments ·
- * Branding · Requests · Email.
+ * the six tabs (`launch_surface.md` §6.2 and §12): Members & roles · Seat
+ * assignments · Branding · Requests · Email · Usage.
  *
  * Separate from the component so the route stays a route: this file's only job
  * is to say what lives at `/settings/organization`, and the tab surface can be
@@ -13,8 +13,15 @@
  * Next page along with it.
  */
 
+import { Suspense } from "react";
+
 import OrganizationAdmin from "./OrganizationAdmin";
 
 export default function OrganizationPage() {
-  return <OrganizationAdmin />;
+  // `OrganizationAdmin` reads `?tab=` (PAR-1), which needs a Suspense boundary at build.
+  return (
+    <Suspense fallback={null}>
+      <OrganizationAdmin />
+    </Suspense>
+  );
 }

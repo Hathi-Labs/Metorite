@@ -38,6 +38,8 @@ from types import MappingProxyType
 from typing import Any
 from urllib.parse import quote
 
+from acb_common.brand import branded
+
 # ── The run's artifact context (H-201, projects_ai_chat.md §21.16) ──────────
 #
 # The workspace, the tenant partition, the session and the gateway of the run
@@ -231,8 +233,11 @@ def _current_agent_name() -> str:
     if name:
         return str(name)
     root = artifact_context().get("workspace_root")
-    if not root:
-        return ""
+    return workspace_agent_name(root) if root else ""
+
+
+def workspace_agent_name(root: str | Path) -> str:
+    """The agent that a working dir belongs to, from its path alone."""
     p = Path(root)
     if p.parent.parent.name == "state":
         return p.parent.name
@@ -432,7 +437,7 @@ def announce_file(
         workspace_root=workspace_root,
         artifact=artifact,
         gateway_url=ctx.get("gateway_url", "http://127.0.0.1:8000"),
-        gateway_token=ctx.get("gateway_token", "sk-local-dev-change-me"),
+        gateway_token=ctx.get("gateway_token") or "",
     ))
     return workspace_file_url(session_id, rel)
 
@@ -675,6 +680,9 @@ async def _deliver(
     if isinstance(placed, dict):
         return placed
     root, rel = placed
+    reason = await team_chat_write_refusal(rel, dest)
+    if reason:
+        return {"error": f"Path '{path}' was refused: {reason}."}
     try:
         # The same lock as the chat's own file tools and every container on
         # its dir, and the same quota rule (TenantFileStore.write).
@@ -710,7 +718,7 @@ async def _deliver(
             "modified_at": datetime.now(tz=UTC).isoformat(), "is_dir": False,
         },
         gateway_url=ctx.get("gateway_url", "http://127.0.0.1:8000"),
-        gateway_token=ctx.get("gateway_token", "sk-local-dev-change-me"),
+        gateway_token=ctx.get("gateway_token") or "",
     ))
     return {
         "path": rel, "size": len(data), "sha256": _sha256(data), "mime_type": mime,
@@ -748,6 +756,79 @@ def _thread_scoped(rel: str, ctx: Mapping[str, Any]) -> str | None:
         return None
 
 
+#: Why a chat that read a team chat may not write a file there (TC-3a).
+TEAM_CHAT_FILE_REFUSED = (
+    "this chat used a team chat, and other people or a later chat can read that "
+    "folder"
+)
+#: The same, when nobody could say whether the chat read one.
+CHAT_NOT_CHECKED = "this chat could not be checked. Try again"
+
+
+async def team_chat_write_refusal(
+    rel: str, ctx: Mapping[str, Any], *, own_slug: str | None = None,
+) -> str | None:
+    """Why the chat of this run may not write *rel*, or ``None`` (TC-3a,
+    ``team_chats.md`` §6.1).
+
+    Only a person whom the admin names may read a group. So a chat that read
+    one writes only where no other person reads:
+
+    * ``agent-data/`` is refused in EVERY dir. It is the memory of the agent:
+      a later run reads it (``recall_notes``), and in a shared dir a later run
+      of any member of the organization.
+    * In a dir that more than one member uses (``agent_paths.is_shared_instance``:
+      a tenant dir, a team dir and the key ``''``), only this chat's own
+      ``inputs/`` and ``outputs/`` folders are free. Each other path is
+      refused: the flat folders, another thread's folder and the root.
+    * In a personal dir (``u:<email>``), each other path is free.
+
+    *rel* is the RESOLVED path, so ``outputs/../agent-data/x`` and a link read
+    as the folder that they reach. *ctx* names the dir that the file goes to:
+    its ``instance`` and ``session_id``. *own_slug* is this chat's folder name,
+    for a caller that holds it. The chat is the one of the run on this frame
+    (``egress.team_chat_state``), and a fault of that read refuses. The read
+    comes last, so a file in the chat's own folder costs nothing.
+
+    Each writer of a working dir asks it: :func:`write_artifact`,
+    :func:`_deliver`, ``documents.save_outputs`` and ``TenantFileStore.write``.
+    ``save_note`` needs no call, because ``egress.STORE_WRITES`` holds it.
+    Fence: ``tests/unit/test_team_chats_files.py``.
+    """
+    from acb_skills.agent_paths import (
+        THREAD_HEADS,
+        is_personal_instance,
+        is_shared_instance,
+        is_tenant_instance,
+        thread_slug,
+    )
+
+    instance = ctx.get("instance") or ""
+    try:
+        own = own_slug or thread_slug(ctx.get("session_id"))
+    except ValueError:
+        own = ""
+    parts = [p for p in str(rel or "").replace("\\", "/").split("/") if p not in ("", ".")]
+    if not parts or parts[0] != "agent-data":
+        if not is_shared_instance(instance):
+            return None
+        if len(parts) >= 3 and parts[0] in THREAD_HEADS and own and parts[1] == own:
+            return None
+    from acb_skills import egress
+
+    state = await egress.team_chat_state()
+    if state is egress.TeamChatState.CLEAR:
+        return None
+    if state is not egress.TeamChatState.READ:
+        return CHAT_NOT_CHECKED
+    # A tenant dir sends `outputs/` to this chat's own folder, and a personal dir
+    # has one reader. In each other dir only the chat's own folder is free.
+    free = "" if is_tenant_instance(instance) or is_personal_instance(instance) else own
+    if not (free or own):
+        return TEAM_CHAT_FILE_REFUSED
+    return f"{TEAM_CHAT_FILE_REFUSED}. Save it in outputs/{free + '/' if free else ''} instead"
+
+
 def resolve_in_workspace(root: str | Path, rel: str) -> Path | None:
     """Resolve *rel* under *root*, returning it ONLY if it stays inside the root.
 
@@ -769,6 +850,41 @@ def resolve_in_workspace(root: str | Path, rel: str) -> Path | None:
     return target
 
 
+async def _refused_place(
+    root: Path, rel: str, path: str, ctx: Mapping[str, Any],
+) -> str | None:
+    """Why a run may not write *rel* in its own working dir *root*, or ``None``.
+
+    *path* is what the model sent, for the text. The chat's own folder can hold
+    a link, so *rel* resolves again first.
+    """
+    # WS-43d (review P1, fix round 1): never another chat's output folder,
+    # another member's skill folder, or the skill author marker.
+    from acb_skills.agent_paths import refused_write
+
+    real = resolve_in_workspace(root, rel)
+    if real is None:
+        return f"Path '{path}' escapes the workspace and was refused."
+    reason = refused_write(
+        root, rel, member=ctx.get("member"), thread_id=ctx.get("session_id"),
+    ) or await team_chat_write_refusal(real.relative_to(root).as_posix(), ctx)
+    return f"Path '{path}' was refused: {reason}." if reason else None
+
+
+def _write_refusal(workspace_root: object, path: str, content: str | bytes) -> str | None:
+    """Why :func:`write_artifact` writes nothing, or None.
+
+    H-201: a frame with no workspace writes nothing. Task 6440: no file draws the
+    border of India by hand, because only show_map draws the official outline
+    (:mod:`acb_skills.india_outline_guard`). Fence: ``tests/unit/test_india_outline_guard.py``.
+    """
+    if not workspace_root:
+        return "No workspace is configured for this run, so nothing was written."
+    from acb_skills.india_outline_guard import outline_refusal
+
+    return outline_refusal(content, Path(str(path)).suffix)
+
+
 async def write_artifact(
     path: str,
     content: str | bytes,
@@ -778,38 +894,29 @@ async def write_artifact(
 ) -> dict:
     """Write a file to the agent's workspace and surface it in the UI file browser.
 
-    Call this any time you generate a document, report, script, spreadsheet,
-    PDF, image, or any other file that the operator should be able to view or
-    download from the Control Plane.
+    Call this for any file you make (a document, report, script, sheet, PDF
+    or image) that the operator can view or download.
 
-    Files are automatically placed in ``outputs/`` unless you specify
-    ``inputs/`` (user-provided files) or ``agent-data/`` (reference data).
-    In a chat of a shared agent, ``outputs/`` and ``inputs/`` are that chat's
-    own folders, so the returned ``path`` shows where the file went.
+    Files go in ``outputs/`` unless you specify ``inputs/`` (user-provided
+    files) or ``agent-data/`` (reference data). In a chat of a shared agent,
+    ``outputs/`` and ``inputs/`` are that chat's own folders, so the returned
+    ``path`` shows where the file went.
 
     The chat shows a card that opens and downloads the file. Name the file in
     your reply, and do not paste ``download_url``.
 
     Args:
-        path:     Relative file path, e.g. ``"summary.md"`` or
-                  ``"reports/q2_summary.md"``.  If the path does not start
-                  with ``inputs/``, ``outputs/``, or ``agent-data/``, it is
-                  automatically placed in ``outputs/``.
-                  Parent directories are created automatically.
-        content:  File content — either a ``str`` (written with *encoding*)
-                  or ``bytes`` (written as-is; set *encoding* to ``None``).
-        encoding: Text encoding for ``str`` content.  Default ``"utf-8"``.
-                  Pass ``None`` when *content* is already ``bytes``.
-        overwrite: By default (``False``) an existing file is **never**
-                  clobbered — the new file is written to a uniquified name
-                  (``report (1).md``) so originals/user uploads are preserved.
-                  Set ``True`` to deliberately replace the file in place.
+        path: Relative file path, e.g. ``"reports/q2.md"``. Parent folders
+              are created.
+        content: A ``str`` (written with *encoding*) or ``bytes`` (set
+              *encoding* to ``None``).
+        encoding: Text encoding for ``str`` content. Default ``"utf-8"``.
+        overwrite: ``False`` (the default) never replaces a file: the new
+              file takes a new name (``report (1).md``). ``True`` replaces it.
 
     Returns:
-        ``{"path": str, "size": int, "sha256": str, "download_url": str}``
-
-        ``path`` is the file *actually* written (which may be a uniquified
-        name if a file already existed and ``overwrite`` is off).
+        ``{"path", "size", "sha256", "download_url"}``. ``path`` is the file
+        actually written.
     """
     import asyncio
 
@@ -817,13 +924,14 @@ async def write_artifact(
     workspace_root = ctx.get("workspace_root")
     session_id = ctx.get("session_id")
     gateway_url = ctx.get("gateway_url", "http://127.0.0.1:8000")
-    gateway_token = ctx.get("gateway_token", "sk-local-dev-change-me")
+    gateway_token = ctx.get("gateway_token") or ""
 
-    if not workspace_root:
+    refused = _write_refusal(workspace_root, path, content)
+    if refused:
         # H-201: fail closed. A frame with no run context writes nothing and
         # emits nothing. The temp-dir fallback that was here put the file
         # outside every tenant dir, keyed by a session id it could not know.
-        return {"error": "No workspace is configured for this run, so nothing was written."}
+        return {"error": refused}
 
     # A delegated run delivers its document to the chat that called it, so
     # the card opens there (``delegation_target``). ``agent-data/`` is the
@@ -857,15 +965,9 @@ async def write_artifact(
             return scoped
         if scoped != clean_path:
             clean_path, target = scoped, root_r / scoped
-    # WS-43d (review P1, fix round 1): never another chat's output folder,
-    # another member's skill folder, or the skill author marker.
-    from acb_skills.agent_paths import refused_write
-
-    reason = refused_write(
-        root_r, clean_path, member=ctx.get("member"), thread_id=session_id,
-    )
-    if reason:
-        return {"error": f"Path '{path}' was refused: {reason}."}
+    refused = await _refused_place(root_r, clean_path, path, ctx)
+    if refused:
+        return {"error": refused}
 
     # Ensure parent directory exists
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -1095,7 +1197,7 @@ async def share_artifact(path: str) -> dict:
     workspace_root = ctx.get("workspace_root")
     session_id = ctx.get("session_id")
     gateway_url = ctx.get("gateway_url", "http://127.0.0.1:8000")
-    gateway_token = ctx.get("gateway_token", "sk-local-dev-change-me")
+    gateway_token = ctx.get("gateway_token") or ""
 
     if not workspace_root:
         return {"error": "No workspace is configured for this run.", "artifacts": []}
@@ -1258,6 +1360,11 @@ async def _notify(
     (``lib/artifactCards.ts``). A report file has its own ``report`` card
     (``reports.make_report``), so its files get no second card
     (``projects_ai_chat.md`` §14.10). Code passes it, never a tool argument.
+
+    *gateway_token* is the service token that the executor binds as ctx
+    ``gateway_token``. A caller with no such key passes ``""``, and the call
+    then goes with no ``Authorization`` header. No caller falls back to a
+    literal key, because the dev LLM key is not an identity (task 3847).
     """
     artifact_id = None
     if mirror_task is not None and _registry_on():
@@ -1302,8 +1409,10 @@ async def _notify(
     try:
         import httpx
 
+        # An empty token sends no Authorization header: ``Bearer `` is an
+        # illegal header value, and the gateway answers 401 (WS-24c).
         headers = {
-            "Authorization": f"Bearer {gateway_token}",
+            **({"Authorization": f"Bearer {gateway_token}"} if gateway_token else {}),
             "Content-Type": "application/json",
         }
 
@@ -1350,7 +1459,8 @@ GENUI_TEMPLATES: frozenset[str] = frozenset({
     "weatherCard", "statDashboard", "barChart", "sparkTrend", "comparison",
     "progressTracker", "recipeCard", "flightStatus", "trainStatus", "formCard",
     "optionPicker", "timeline", "taskBoard", "dataGrid", "reportCard",
-    "planCard", "chart", "report", "reminderCard", "buddyHello",
+    "planCard", "chart", "report", "reminderCard", "buddyHello", "formPreview",
+    "crmSetupUnderstood", "crmSetupPath",
 })
 
 #: The renderer drops a node deeper than this (``Node``'s depth guard).
@@ -1375,6 +1485,39 @@ def run_numbering() -> str:
         return run_number_system()
     except Exception:  # a preference never costs the chart
         return DEFAULT
+
+
+def _genui_code_suffix(kind: str) -> str | None:
+    """The file kind of the code of a node, for :func:`genui_outline_refusal`.
+    A function, not a dict: H-201 allows no module-level dict in this module."""
+    return {"html": ".html", "react": ".jsx"}.get(kind)
+
+
+def genui_outline_refusal(spec: object, depth: int = 0) -> str | None:
+    """Task 6440: why an ``html`` or ``react`` node of *spec* may not draw, or None.
+
+    The code of such a node runs in a closed frame, as a file does, so it cannot
+    load the official outline of India. A node whose code draws the border of
+    India or of a state by hand is refused with
+    :func:`acb_skills.india_outline_guard.outline_refusal`. It walks each object
+    and list of the card, to the depth guard. Fence: ``tests/unit/test_india_outline_guard.py``.
+    """
+    if depth > _GENUI_MAX_DEPTH:
+        return None
+    if isinstance(spec, list):
+        return next((r for r in (genui_outline_refusal(v, depth + 1) for v in spec) if r), None)
+    if not isinstance(spec, dict):
+        return None
+    suffix = _genui_code_suffix(str(spec.get("type")))
+    props = spec.get("props") if isinstance(spec.get("props"), dict) else {}
+    code = props.get("code") or props.get("html")
+    if suffix and isinstance(code, str):
+        from acb_skills.india_outline_guard import outline_refusal
+
+        found = outline_refusal(code, suffix)
+        if found:
+            return found
+    return next((r for r in (genui_outline_refusal(v, depth + 1) for v in spec.values()) if r), None)
 
 
 def genui_refusal(spec: dict) -> str | None:
@@ -1406,17 +1549,10 @@ def genui_refusal(spec: dict) -> str | None:
                 f"{', '.join(sorted(GENUI_NODE_TYPES))}. For a hierarchy, use "
                 "a markdown node with a nested list."
             )
-        # `source` binds a node to a Studio page's data door (STU-D1). Chat
-        # has no door, so a binding would do nothing there. A string `source`
-        # is a harmless caption and passes.
-        node_props = node.get("props")
-        node_source = node_props.get("source") if isinstance(node_props, dict) else None
-        if (
-            isinstance(node_source, dict)
-            and isinstance(node_source.get("action"), str)
-            and node_source["action"].strip()
-        ):
-            return f"{where}.props.source: source works on a Studio page only. Remove it."
+        # A Studio `source` or a `dataset` on a table (DATA-2g) is refused.
+        found = _genui_props_refusal(kind, node.get("props"), where)
+        if found:
+            return found
         if kind == "template":
             props = node.get("props")
             name = props.get("name") if isinstance(props, dict) else None
@@ -1447,10 +1583,60 @@ def genui_refusal(spec: dict) -> str | None:
 #: the same. Fence: ``test_genui_report_refusal.py``.
 GENUI_REPORT_MAX_KPIS = 8
 GENUI_REPORT_MAX_SOURCES = 30
-GENUI_REPORT_MAX_TABLE_COLUMNS = 6
-GENUI_REPORT_MAX_TABLE_ROWS = 20
+#: CAPS-4 (task 5431) raised the table from 6 x 20 to 15 x 500, the caps of
+#: ``documents.TABLE_MAX_COLUMNS`` and ``documents.TABLE_MAX_ROWS``. The chat
+#: card draws the first 50 rows (``REPORT_CARD_TABLE_ROWS`` in
+#: ``lib/report.ts``), and the full view draws every row.
+#: :data:`GENUI_REPORT_MAX_CHARS` still bounds the JSON.
+GENUI_REPORT_MAX_TABLE_COLUMNS = 15
+GENUI_REPORT_MAX_TABLE_ROWS = 500
 #: The whole report as JSON, in characters. A card is not a document store.
 GENUI_REPORT_MAX_CHARS = 200_000
+#: DATA-2g (``datasets.md`` §7a): a card draws in the browser, so it never
+#: binds a dataset. Only a ``make_document`` report draws its rows, in a PDF.
+GENUI_DATASET_TEXT = ('a card cannot hold a table of a dataset. Use make_document with '
+                      '"format": "report", which draws the rows in a PDF.')
+
+
+def _genui_props_refusal(kind: str, props: object, where: str) -> str | None:
+    """Why the props of one node bind data that chat cannot serve, or None.
+
+    `source` binds a node to a Studio page's data door (STU-D1). Chat has no
+    door, so a binding would do nothing there. A string `source` is a
+    harmless caption and passes. DATA-2g: a table node or a table template
+    that names a ``dataset`` is refused, because a card draws in the browser."""
+    node_source = props.get("source") if isinstance(props, dict) else None
+    if (
+        isinstance(node_source, dict)
+        and isinstance(node_source.get("action"), str)
+        and node_source["action"].strip()
+    ):
+        return f"{where}.props.source: source works on a Studio page only. Remove it."
+    if _genui_binds_dataset(kind, props):
+        return f"{where}: {GENUI_DATASET_TEXT}"
+    return None
+
+
+def _genui_binds_dataset(kind: str, props: object) -> bool:
+    """True when a table card names a ``dataset`` where a binding would sit.
+
+    The check reads only the top level of the props of a ``table`` node, of
+    the ``dataGrid`` template and its ``data``, and of the ``reportCard``
+    template, its ``data`` and each of its ``data.tables``. It never reads
+    ``rows`` or ``cells``, so a row with a column named ``dataset`` passes."""
+    if not isinstance(props, dict):
+        return False
+    if kind == "table":
+        return "dataset" in props
+    name = props.get("name") if kind == "template" else None
+    if name not in ("dataGrid", "reportCard"):  # a name that is not text never matches
+        return False
+    data = props.get("data")
+    holders: list[object] = [props, data]
+    tables = data.get("tables") if name == "reportCard" and isinstance(data, dict) else None
+    if isinstance(tables, list):
+        holders += tables
+    return any(isinstance(h, dict) and "dataset" in h for h in holders)
 
 
 def _report_too_long(obj: dict, at: str, caps: tuple[tuple[str, int], ...]) -> str | None:
@@ -1497,6 +1683,8 @@ def _report_visual_refusal(visual: dict, kind: str, at: str) -> str | None:
     """
     from acb_skills import whatsapp_cards as cards
 
+    if "dataset" in visual:
+        return f"{at}.visual: {GENUI_DATASET_TEXT}"
     lists = {
         "table": (("columns", GENUI_REPORT_MAX_TABLE_COLUMNS, "columns"), ("rows", GENUI_REPORT_MAX_TABLE_ROWS, "rows")),
         "stats": (("tiles", cards.MAX_TILES, "tiles"),),
@@ -1592,11 +1780,15 @@ GENUI_TEMPLATE_SHAPES: Mapping[str, str] = MappingProxyType({
     "report": "{ kind?('metorite.report'), path?, pdf?, title, subtitle?, for?, date?, period?, summary?(bold, italic, lists), kpis?:[{label,value,unit?,delta?,good?('up'|'down')}](8), sections:[{ heading?, text?, bullets?:[string], visual?:{ kind('chart'|'stats'|'table'|'board'|'timeline'|'gantt'|'agenda'), title?, ... } }](1-30), sources?:[string] }",
     "reminderCard": "{ reminderId, title, when?, zone?, state('scheduled'|'due'|'unconfirmed'|'done'|'dropped'|'cancelled'), resolution?, kind?('action'|'notice'), link? }",
     "buddyHello": "{ chips:[{ id('tour'|'ask'|'look'), label }] }",
+    "formPreview": "{ form_id }",
+    "crmSetupUnderstood": "{ title?, facts:[{ text, source? }] }",
+    "crmSetupPath": "{ title?, question?, pipelines:[{ name, kind?('deal'|'lead'), stages:[{ name, type?('open'|'ongoing'|'on_hold'|'won'|'lost'), win_chance? }] }] }",
 })
 
 #: The templates that collect the member's input. Each one pairs with
 #: ``"hitl": true``.
-_GENUI_ASKS = frozenset({"formCard", "optionPicker", "planCard"})
+_GENUI_ASKS = frozenset(
+    {"formCard", "optionPicker", "planCard", "crmSetupUnderstood", "crmSetupPath"})
 
 #: The rules of the two code modes, returned on demand (:func:`genui_guide`).
 #: Moved from the tool's docstring on 2026-10-09, word for word.
@@ -1626,7 +1818,7 @@ Write ordinary modern React and DEFAULT-EXPORT the component
 
 If it compiles but the build fails, the tool result carries the compiler
 errors — fix them and emit again.""",
-    "html": """CUSTOM HTML — the escape hatch for bespoke animation/layout or genuinely
+    "html": branded("""CUSTOM HTML — the escape hatch for bespoke animation/layout or genuinely
 interactive controls no template, tree, or React component covers. Shape:
 {"type":"html","props":{"code":"<div>…</div>"}}. Your HTML/CSS/JS runs in an
 ISOLATED sandbox (its own opaque origin): it cannot reach the app, cookies,
@@ -1657,7 +1849,7 @@ INTERACTIVITY — two channels back to the agent:
   their VALUES back as the user's next message. Or call
   ccSubmit("Temperature", 22) / ccSubmit({temp:22,unit:"C"}) directly. Use
   this whenever the user SETS a value, so the agent receives what they
-  chose.""",
+  chose."""),
 })
 
 
@@ -1797,7 +1989,7 @@ async def emit_generative_ui(ui: str) -> dict:
        statDashboard, barChart, sparkTrend, comparison, progressTracker,
        recipeCard, flightStatus, trainStatus, formCard, optionPicker,
        timeline, taskBoard, dataGrid, reportCard, planCard, chart, report,
-       reminderCard, buddyHello. To get
+       reminderCard, buddyHello, formPreview, crmSetupUnderstood, crmSetupPath. To get
        the data shape of a template, call with its name and no ``data``. Nothing is
        drawn. An empty or unknown name returns the shape of each template.
 
@@ -1842,7 +2034,7 @@ async def emit_generative_ui(ui: str) -> dict:
         return guide
     # Refuse a kind the renderer cannot draw BEFORE anything is parked or
     # pushed, so a refused HITL card never waits for an answer.
-    refusal = genui_refusal(spec)
+    refusal = genui_refusal(spec) or genui_outline_refusal(spec)
     if refusal:
         return {"ok": False, "error": refusal}
     # Every chart draws in the member's number system. The server writes
@@ -1898,6 +2090,12 @@ async def emit_generative_ui(ui: str) -> dict:
                 from orchestrator.executor import _pending_user_input
                 _pending_user_input.pop(_request_id, None)
             return {"ok": False, "error": "no active run stream to render into"}
+        # ASK-1 (task 5887): read the steers BEFORE the card reaches the
+        # member. A new steer then closes a blocking card.
+        _baseline = None
+        if _blocking and _fut is not None:
+            from acb_skills.ask_tools import question_baseline
+            _baseline = question_baseline()
         await queue.put({
             "type": "CUSTOM",
             "name": "generative_ui",
@@ -1912,10 +2110,41 @@ async def emit_generative_ui(ui: str) -> dict:
                 _pending_user_input,
                 wait_user_future,
             )
+
+            from acb_skills.ask_tools import (
+                QUESTION_CLOSED_TEXT,
+                question_closed_by_message,
+                question_outcome,
+                question_resolved_event,
+                question_was_parked,
+                stop_question_watch,
+                watch_question,
+            )
+            _watch = watch_question(_fut, _baseline, _request_id or "")
+            _outcome = "CANCELLED"
             try:
                 _result = await wait_user_future(_fut, 3600)
+                _outcome = question_outcome(_result)
+            except TimeoutError:
+                _outcome = "TIMEOUT"
+                raise
             finally:
                 _pending_user_input.pop(_request_id, None)
+                stop_question_watch(_watch)
+                # The card closes in each tab. A parked card stays open.
+                with contextlib.suppress(Exception):
+                    if _request_id and not question_was_parked(_request_id):
+                        await queue.put(question_resolved_event(_request_id, _outcome))
+            if question_closed_by_message(_result):
+                # ASK-1: the member wrote in the chat. Their words come next.
+                return {
+                    "ok": True,
+                    "closed_by_message": True,
+                    "response": None,
+                    "note": QUESTION_CLOSED_TEXT,
+                    "request_id": _request_id,
+                    **_warn_fields(_ui_warnings),
+                }
             # The member's "Not now" (owner request, 2026-10-18): the run
             # goes on, and the note says what to do without the answer. The
             # ``declined`` key lets the chat draw the card as "Not answered"

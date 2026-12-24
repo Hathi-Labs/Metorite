@@ -79,6 +79,8 @@ export function EmptyState({
    */
   tone = "muted",
   className = "",
+  actionNode,
+  children,
 }: {
   /** Lucide name for the glyph above the copy. */
   icon: string;
@@ -86,13 +88,19 @@ export function EmptyState({
   /** One line of what to do about it. Omitted when there is nothing to say. */
   hint?: string;
   action?: EmptyStateAction;
+  /** A control of the caller, drawn where `action` draws (the Studio screen kit, STU-KIT-ONE). */
+  actionNode?: React.ReactNode;
   tone?: "muted" | "success";
   className?: string;
+  /** Extra content under the action, such as a help link (CRX-HELP). */
+  children?: React.ReactNode;
 }) {
   const reasonId = useId();
   const reasonShown = Boolean(action?.disabled && action.disabledReason);
   return (
     <div
+      // LOOK-4b-3: the layout probe finds the empty state of a Studio view by this mark.
+      data-empty-state=""
       className={`flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center ${className}`}
     >
       <Icon
@@ -125,6 +133,8 @@ export function EmptyState({
           {action?.disabledReason}
         </p>
       ) : null}
+      {actionNode}
+      {children}
     </div>
   );
 }

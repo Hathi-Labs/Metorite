@@ -18,3 +18,26 @@ deploy/hostinger/root_env_names.txt text eol=lf
 # WEB-3 file fixtures are bytes. A CRLF checkout would move the offsets of the PDF.
 tests/unit/fixtures/web/files/* binary
 tests/unit/fixtures/web/files/make_files.py -binary text eol=lf
+# CIV-20 slice 3: INDEX.md is an append-only list of spec rows. Two PRs that each
+# add a row used to conflict (8 of 21 BACK lines on 2026-11-07). Union keeps both.
+# Fence: tests/unit/test_index_union.py (no row is listed twice).
+project-docs/INDEX.md merge=union
+# CIV-25 item 3: two more append-only lists. HANDOFF.md gets one entry per ### H-<n>
+# heading, and .env.example gets one KEY= line per setting. Two PRs that each add one
+# used to conflict. Union keeps both. Fence: tests/unit/test_union_append_only.py
+# (no H-id and no env key repeats, and every union path is on its allow-list).
+project-docs/HANDOFF.md merge=union
+.env.example merge=union
+# PUB-2a-3: the golden release is bytes. A CRLF checkout would change the
+# blob SHA-1 and the SHA-256 that the fence compares. -text keeps the bytes
+# and still shows a diff of the text files.
+tests/fixtures/app_release/** -text
+tests/fixtures/app_release/make_golden.py text eol=lf
+
+# STU-MAPS 11c (task 6242): the map files are bytes that a build makes. A CRLF checkout would
+# differ from a fresh build (`--check`) and from what the gateway serves.
+apps/services/gateway/gateway/maps/data/*.geojson text eol=lf
+workbench/control_plane/src/lib/maps/styles/*.json text eol=lf
+*.pmtiles binary
+# The worker copy and the asset files are hashed by `maps-styles.mjs --check`, so git keeps their bytes.
+workbench/control_plane/public/maps/** -text

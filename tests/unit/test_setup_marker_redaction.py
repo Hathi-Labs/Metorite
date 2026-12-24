@@ -83,7 +83,7 @@ def test_the_native_session_body_holds_no_setup_value() -> None:
         outcome=store.NO_ROW, session=session,
         history=store.SessionHistoryProvider(), fingerprint="f", save_digest="d",
     )
-    body, count = asyncio.run(store._session_body(turn, 100_000))
+    body, count, _size, _tried = asyncio.run(store._session_body(turn, 100_000, 10**9))
     assert count == 2
     assert TOKEN not in body
     assert "setup value removed" in body

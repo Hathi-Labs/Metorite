@@ -34,24 +34,31 @@ import contextlib
 from collections.abc import Iterable
 from typing import Any
 
+from acb_common.brand import branded, product_name
+
 GITHUB_TOKEN_KEY = "GITHUB_TOKEN"
 
 #: What the answer says when the org is on the App, and the chat may not
 #: replace it.
 APP_CONNECTED_NOTE = (
-    "Metorite did not save the GitHub token, because the Metorite GitHub App is "
+    branded("Metorite did not save the GitHub token, because the Metorite GitHub App is "
     "connected and a token replaces it. To use a token, paste it in Integrations, "
-    "under Advanced."
+    "under Advanced.")
 )
 
 #: What the answer says when the server did not answer.
 UNREACHABLE_NOTE = (
-    "Metorite could not reach its server to save the GitHub token. Paste it in "
-    "Integrations, under Advanced."
+    branded("Metorite could not reach its server to save the GitHub token. Paste it in "
+    "Integrations, under Advanced.")
 )
 
 #: The longest refusal detail that the note repeats. The gateway's words are short.
 MAX_DETAIL = 120
+
+#: What the answer says in a skill test (WS-STU F4b). A token in the model
+#: text is no tool call, so the hold of the dry run never sees it. So this
+#: writer saves nothing while a dry run is bound, and says so.
+DRY_RUN_NOTE = branded("This run is a skill test, so Metorite saved no key.")
 
 
 def split_setup_vars(
@@ -84,7 +91,7 @@ def github_setup_note(status: int, detail: Any, token: str) -> str:
     words = "GitHub refused this token."
     if isinstance(detail, str) and detail and len(detail) <= MAX_DETAIL and token not in detail:
         words = detail if detail.endswith(".") else f"{detail}."
-    return f"Metorite did not save the GitHub token: {words} Paste it in Integrations, under Advanced."
+    return f"{product_name()} did not save the GitHub token: {words} Paste it in Integrations, under Advanced."
 
 
 async def save_setup_vars(
@@ -94,7 +101,13 @@ async def save_setup_vars(
     """Save the keys of one answer. Returns the note for the answer, or ``""``.
 
     *client* is an ``httpx.AsyncClient``. Never raises, and never logs a value.
+    In a skill test (``skill_dry_run.current_dry_run()`` is set) it sends no
+    request and answers :data:`DRY_RUN_NOTE`.
     """
+    from acb_skills.skill_dry_run import current_dry_run
+
+    if current_dry_run() is not None:
+        return DRY_RUN_NOTE
     token, rest = split_setup_vars(matches)
     if rest:
         # The configure keeps its own refusals (layers A, B and C).
@@ -118,6 +131,7 @@ async def save_setup_vars(
 
 __all__ = [
     "APP_CONNECTED_NOTE",
+    "DRY_RUN_NOTE",
     "GITHUB_TOKEN_KEY",
     "UNREACHABLE_NOTE",
     "github_setup_note",

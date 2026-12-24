@@ -1,14 +1,19 @@
 """GET and PUT /shell/feed/prefs — My Day's feed preferences (WS-58 MD-2d).
 
 Spec: ``project-docs/specs/my_day_feed.md`` §13.3 and §16 MD-2d. The column
-is ``user_settings.my_day_prefs`` (migration 259). It holds three keys, and
+is ``user_settings.my_day_prefs`` (migration 259). It holds these keys, and
 any other key is a 422:
 
 =================  ==========================================================
 Key                Value
 =================  ==========================================================
-``mutes``          A list of feed kinds, 20 at most (§6.6). MD-9 reads it
-                   first. A mute changes the feed only, never the bell.
+``mutes``          A list of feed kinds, 20 at most (§6.6). The feed reads it
+                   for an org in ``MY_DAY_LEARN_ORGS`` (LOOP-4a,
+                   ``state.learned``). A mute never changes the bell, and a
+                   needs card goes to Later at worst. The reach loop, the
+                   briefs and the chat brief read the same feed, so a muted
+                   kind leaves them too. A muted needs card in Later is no
+                   interrupt and is in no brief. LOOP-5 owns the rest.
 ``open_in_app``    A list of feed kinds, 20 at most (§11.2 rule 4). MD-8
                    reads it.
 ``corrections``    The member's lines for ``decide``, newest first: 10 at
@@ -18,7 +23,40 @@ Key                Value
                    ``reach.exceptions.RULES`` each (BR-5, ``core_brief.md``
                    §6). A muted rule matches nothing. Reach reads it through
                    :func:`muted_rules`. A mute never changes the feed.
+``block_notify``   A boolean (BR-5 slice 2b-2, ``core_brief.md`` §9 Q8 "One
+                   setting"). True marks every ``block_soon`` card with
+                   ``notify_me``, so exception rule 3 may fire. Reach reads
+                   it through :func:`block_notify`. It never changes the feed.
+``setup``          The state of the Get started card (OB-1b, ``onboarding.md``
+                   §7.2): ``{hidden_at, done_seen_at, skipped}``. The two
+                   times are an ISO time with an offset, or null. ``skipped``
+                   maps a step id of ``gateway.setup_status.REGISTRY`` to the
+                   time of the skip, 20 entries at most. An unknown step id,
+                   a time with no offset and an unknown field are a 422.
+                   ``setup_status`` reads ``skipped``. The card reads all
+                   three.
+``calendar_offer_  The calendar offers that the member put off with "Later"
+later``            (CE-10h, task 5908): a list of ``provider:address``, 20 at
+                   most, lower case. The provider is ``google`` or
+                   ``outlook``. The mail sidebar and the Calendar page hide
+                   the one-line offer while each offer is in the list. The
+                   mailbox menu and Calendar settings ignore it.
+``team_digest_     A boolean (CH-TEAM-3a, ``whatsapp_assistant_channel.md``
+line_off``         §19.3 CH-TEAM-3, Q-CHT-5). True leaves the member's own
+                   line out of each team digest. The digest reads it through
+                   :func:`digest_lines_off`. One truthy value under any
+                   spelling of the address hides the line, so a write puts
+                   the value under each spelling. A read error hides each
+                   line. It never changes the feed.
 =================  ==========================================================
+
+**One key of the answer is not stored** (CH-TEAM-3c-1). The GET adds
+``team_digest_open: true`` when the team standup can post in the org of the
+session (:func:`team_digest_open`). My Profile draws the
+``team_digest_line_off`` switch only then. In any other org the key is absent,
+so the answer does not change. The PUT never takes it. In such an org the GET
+also gives ``team_digest_line_off: true`` when the digest reads the line as off
+under another spelling of the address.
 
 A kind is a row of ``feed_rank.BASE``, the one table of the feed's kinds.
 Each kind that a provider of ``needs.REGISTRY`` gives is in it, and so is
@@ -67,9 +105,10 @@ logger = logging.getLogger(__name__)
 #: The keys of ``my_day_prefs``: three of §16 MD-2d, and ``hide_push_details``
 #: (WS-66 RE-9a), a boolean.
 PREF_KEYS: tuple[str, ...] = ("mutes", "open_in_app", "corrections", "hide_push_details",
-                              "push_prompt", "rule_mutes")
+                              "push_prompt", "rule_mutes", "block_notify", "setup",
+                              "calendar_offer_later", "team_digest_line_off")
 #: The longest list of kinds that ``mutes`` and ``open_in_app`` take.
-MAX_KINDS = 30
+MAX_KINDS = 42
 #: The most lines that ``corrections`` takes.
 MAX_CORRECTIONS = 10
 #: The longest correction line.
@@ -87,8 +126,16 @@ def feed_kinds() -> frozenset[str]:
     added ``kb_gap``, 25 after WS-61 KB-9b added ``doc_needs_review``
     and ``doc_shared_with_me``, 26 after KB-9b slice 2 added
     ``source_sync_failed``, and 29 after WS-66 RM-2 added the three
-    reminder kinds, and 30 after WS-ALN ALN-2b added ``decision``, which is
-    ``MAX_KINDS``
+    reminder kinds, 30 after WS-ALN ALN-2b added ``decision``, and 31 after
+    WS-55 EA-18c added ``agent_questions``, 32 after AO-2 added
+    ``provider_alert``, 33 after WS-STU I8b-1b added ``connection_ask``,
+    34 after IDLE-6d added ``idle_work``, 35 after STU-E9c-1 added
+    ``timer_soon``, 36 after WS-STU I10a-2b added ``connection_broken``,
+    37 after CRM-FORMS S8 added ``form_record``, 38 after LCJ-5 added
+    ``connection_attention``, and 39 after PW-1 added ``followup_offer``,
+    40 after CRM-M7 item 3 added ``deals_waiting``, 41 after CSY-12
+    added ``server_down``, and 42 after ORG-USAGE-4a added ``usage_week``,
+    which is ``MAX_KINDS``
     (§5.9 item 10.6: a ticket that adds a kind raises the cap)."""
     return frozenset(feed_rank.BASE)
 
@@ -180,6 +227,59 @@ def _push_prompt(value: Any) -> dict[str, Any]:
     return out
 
 
+#: The most skip marks that ``setup`` takes. The registry is smaller, so the
+#: cap only stops a body that is all padding.
+SETUP_MAX_SKIPPED = 20
+
+
+def setup_step_ids() -> frozenset[str]:
+    """The ids of the setup steps: the rows of ``setup_status.REGISTRY``."""
+    from gateway.setup_status import REGISTRY
+
+    return frozenset(s.id for s in REGISTRY)
+
+
+def _setup_time(key: str, value: Any) -> str | None:
+    """A time with an offset as the member sent it, or None for null."""
+    if value is None:
+        return None
+    if _prompt_time(value) is None:
+        raise ValueError(f"{key} is a time with an offset, or null")
+    return value.strip()
+
+
+def _setup(value: Any) -> dict[str, Any]:
+    """The Get started card's state (OB-1b). Strict: an unknown field, an
+    unknown step id, a time with no offset and too many marks are refused."""
+    if not isinstance(value, dict):
+        raise ValueError("the value is an object")
+    unknown = sorted(k for k in value if k not in ("hidden_at", "done_seen_at", "skipped"))
+    if unknown:
+        raise ValueError(f"unknown field: {', '.join(map(str, unknown))[:200]}")
+    out: dict[str, Any] = {
+        "hidden_at": _setup_time("hidden_at", value.get("hidden_at")),
+        "done_seen_at": _setup_time("done_seen_at", value.get("done_seen_at")),
+    }
+    skipped = value.get("skipped", {})
+    if skipped is None:
+        skipped = {}
+    if not isinstance(skipped, dict):
+        raise ValueError("skipped is a map of step id to time")
+    if len(skipped) > SETUP_MAX_SKIPPED:
+        raise ValueError(f"at most {SETUP_MAX_SKIPPED} skipped steps")
+    ids = setup_step_ids()
+    marks: dict[str, str] = {}
+    for step, when in skipped.items():
+        if step not in ids:
+            raise ValueError(f"unknown step: {str(step)[:80]}")
+        stamp = _setup_time("skipped", when)
+        if stamp is None:
+            raise ValueError("a skipped step holds a time")
+        marks[step] = stamp
+    out["skipped"] = marks
+    return out
+
+
 def rule_ids() -> frozenset[str]:
     """The ids of the exception rules: the rows of ``exceptions.RULES``."""
     from gateway.reach import exceptions
@@ -199,9 +299,44 @@ def _rule_mutes(value: Any) -> list[str]:
     return _unique(value)
 
 
+#: The most offers that ``calendar_offer_later`` holds (CE-10h).
+OFFER_LATER_MAX = 20
+#: The providers of a calendar offer (``calendarConnections.PROVIDERS``).
+OFFER_PROVIDERS = ("google", "outlook")
+
+
+def _offer_key(v: Any) -> str | None:
+    """``provider:address`` in lower case, or None when it is not one."""
+    if not isinstance(v, str) or len(v) > 340:
+        return None
+    provider, sep, address = v.strip().lower().partition(":")
+    if not sep or provider not in OFFER_PROVIDERS:
+        return None
+    if address.count("@") != 1 or any(c.isspace() or unicodedata.category(c) == "Cc" for c in address):
+        return None
+    local, _, domain = address.partition("@")
+    return f"{provider}:{address}" if local and domain else None
+
+
+def _offer_later(value: Any) -> list[str]:
+    """The offers put off with "Later" (CE-10h): strict on write."""
+    if not isinstance(value, list):
+        raise ValueError("the value is a list of provider:address")
+    if len(value) > OFFER_LATER_MAX:
+        raise ValueError(f"at most {OFFER_LATER_MAX} offers")
+    out: list[str] = []
+    for v in value:
+        key = _offer_key(v)
+        if key is None:
+            raise ValueError("each offer is provider:address, with google or outlook")
+        out.append(key)
+    return _unique(out)
+
+
 _CLEAN = {"mutes": _kinds, "open_in_app": _kinds, "corrections": _corrections,
           "hide_push_details": _flag, "push_prompt": _push_prompt,
-          "rule_mutes": _rule_mutes}
+          "rule_mutes": _rule_mutes, "block_notify": _flag, "setup": _setup,
+          "calendar_offer_later": _offer_later, "team_digest_line_off": _flag}
 
 
 class PrefPut(BaseModel):
@@ -210,7 +345,8 @@ class PrefPut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     key: Literal["mutes", "open_in_app", "corrections", "hide_push_details", "push_prompt",
-                 "rule_mutes"]
+                 "rule_mutes", "block_notify", "setup", "calendar_offer_later",
+                 "team_digest_line_off"]
     value: Any
 
     @model_validator(mode="after")
@@ -243,13 +379,30 @@ def stored_prefs(raw: Any) -> dict[str, Any]:
     if isinstance(v, list):
         ids = rule_ids()
         out["rule_mutes"] = _unique([x for x in v if isinstance(x, str) and x in ids])
-    if isinstance(raw.get("hide_push_details"), bool):
-        out["hide_push_details"] = raw["hide_push_details"]
+    for key in ("hide_push_details", "block_notify", "team_digest_line_off"):
+        if isinstance(raw.get(key), bool):
+            out[key] = raw[key]
     if isinstance(raw.get("push_prompt"), dict):
         # A stored object that fails the check drops from the answer, as a
         # stale kind does. The member sees the sheet again.
         with contextlib.suppress(ValueError):
             out["push_prompt"] = _push_prompt(raw["push_prompt"])
+    v = raw.get("calendar_offer_later")
+    if isinstance(v, list):
+        out["calendar_offer_later"] = _unique(
+            [k for k in (_offer_key(x) for x in v) if k])[:OFFER_LATER_MAX]
+    if isinstance(raw.get("setup"), dict):
+        # Same rule: a stored object that fails the check drops, and the card
+        # shows again. An unknown step id in a stored mark drops alone.
+        ids = setup_step_ids()
+        stored = raw["setup"]
+        # The read drops a field that it does not know, so a later slice may add
+        # one and an older gateway still shows the known fields. The write stays strict.
+        clean = {k: stored[k] for k in ("hidden_at", "done_seen_at") if k in stored}
+        if isinstance(stored.get("skipped"), dict):
+            clean["skipped"] = {k: v for k, v in stored["skipped"].items() if k in ids}
+        with contextlib.suppress(ValueError):
+            out["setup"] = _setup(clean)
     return out
 
 
@@ -295,20 +448,27 @@ _HIDE_ANY_CASE_SQL = (
 )
 
 
-#: The hide switch WRITTEN under every OTHER spelling of the address (task
-#: 1209). The read above fails closed on any ``true``, so a stale ``true``
-#: under another spelling kept the details hidden after the member turned the
-#: switch off. The own row is written by ``_write``. The shape is EA-6i's
-#: ``_SET_ALL_SQL``. It runs first, so two PUTs of two spellings wait on each
-#: other in one order and cannot deadlock.
-_SET_HIDE_OTHER_SPELLINGS_SQL = (
+#: A switch WRITTEN under every OTHER spelling of the address (task 1209).
+#: The read of the switch fails closed on any ``true``, so a stale ``true``
+#: under another spelling kept the switch on after the member turned it off.
+#: The key is the bind ``:okey``, one of :data:`_ALL_SPELLINGS_KEYS`. The own
+#: row is written by ``_write``. The shape is EA-6i's ``_SET_ALL_SQL``. It
+#: runs first, so two PUTs of two spellings wait on each other in one order
+#: and cannot deadlock.
+_SET_OTHER_SPELLINGS_SQL = (
     "UPDATE user_settings SET my_day_prefs = jsonb_set("
     "CASE WHEN jsonb_typeof(my_day_prefs) = 'object' "
     "THEN my_day_prefs ELSE CAST('{{}}' AS jsonb) END, "
-    "ARRAY['hide_push_details'], CAST(:pval AS jsonb), true), updated_at = now() "
+    "ARRAY[CAST(:okey AS text)], CAST(:pval AS jsonb), true), updated_at = now() "
     "WHERE organization_id = {org} AND lower(user_id) = lower(:uid) "
     "AND user_id <> :uid"
 )
+
+#: The keys whose read takes the union of every spelling, so a write puts the
+#: value under each spelling (task 1209). ``hide_push_details`` reads through
+#: :func:`hide_push_details` (RE-9b), and ``team_digest_line_off`` through
+#: :func:`digest_lines_off` (CH-TEAM-3a).
+_ALL_SPELLINGS_KEYS = frozenset({"hide_push_details", "team_digest_line_off"})
 
 
 async def hide_push_details(db: Any, member: str) -> bool:
@@ -351,6 +511,108 @@ async def muted_rules(db: Any, member: str) -> frozenset[str]:
     return frozenset(str(r[0]) for r in rows) & rule_ids()
 
 
+#: The ``block_notify`` switch over EVERY spelling of the address in the
+#: BOUND tenant (BR-5 slice 2b-2). It FAILS CLOSED, unlike
+#: ``_HIDE_ANY_CASE_SQL``: ``true`` here SENDS an interrupt, so a union of
+#: ``true`` would keep the switch on after the member turned it off under
+#: another spelling. ``bool_and`` runs over the rows that hold the key only.
+#: The switch is on when each such row holds JSON ``true``. One row with any
+#: other value turns it off. No row with the key is off.
+_BLOCK_NOTIFY_ANY_CASE_SQL = (
+    "SELECT COALESCE(bool_and("
+    "my_day_prefs -> 'block_notify' = CAST('true' AS jsonb)) "
+    "FILTER (WHERE my_day_prefs -> 'block_notify' IS NOT NULL), false) "
+    "FROM user_settings "
+    "WHERE organization_id = {org} AND lower(user_id) = lower(:uid)"
+)
+
+
+async def block_notify(db: Any, member: str) -> bool:
+    """True when *member* asked to be told before each block starts
+    (``block_notify``). Each spelling of the address that holds the key must
+    hold ``true``, so one ``false`` under any spelling is off. Read on *db*, a
+    session that the caller bound to the tenant. A read error raises: the
+    caller logs it and counts the setting as off."""
+    from gateway.routes.tasks.settings import _BOUND_ORG
+    from sqlalchemy import text
+
+    return bool((await db.execute(text(_BLOCK_NOTIFY_ANY_CASE_SQL.format(org=_BOUND_ORG)),
+                                  {"uid": member})).scalar())
+
+
+#: The spellings of a true value that :func:`digest_line_off` reads as true.
+_TRUE_WORDS = frozenset({"true", "1", "yes", "on", "y", "t"})
+
+
+def digest_line_off(raw: Any) -> bool:
+    """True when the stored column *raw* turns the member's digest line off
+    (``team_digest_line_off``, CH-TEAM-3a).
+
+    It fails closed for privacy: each truthy spelling hides the line. That is
+    ``True``, a number that is not 0, and a word of :data:`_TRUE_WORDS` in any
+    case. The write takes a strict boolean (:func:`_flag`), but a value that a
+    hand-run statement wrote is read the same way. A column that is not an
+    object, or has no key, keeps the line.
+    """
+    if isinstance(raw, str | bytes):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return False
+    if not isinstance(raw, dict):
+        return False
+    value = raw.get("team_digest_line_off")
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int | float):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in _TRUE_WORDS
+    return False
+
+
+#: The column under EVERY spelling of each address, in the BOUND tenant
+#: (CH-TEAM-3a). The union is right, as for ``_HIDE_ANY_CASE_SQL``: one
+#: truthy value under any spelling hides the line. The test is Python
+#: (:func:`digest_line_off`), so a string ``"true"`` hides too.
+_DIGEST_PREFS_SQL = (
+    "SELECT lower(user_id) AS member, my_day_prefs FROM user_settings "
+    "WHERE organization_id = {org} AND lower(user_id) = ANY(CAST(:uids AS text[]))"
+)
+
+
+async def digest_lines_off(db: Any, members: list[str]) -> frozenset[str]:
+    """The addresses among *members*, in lower case, that turned their digest
+    line off, under ANY spelling. Read on *db*, a session that the caller
+    bound to the tenant, in one statement. A read error raises. The digest
+    then shows no line (``team_channels/digest.py``)."""
+    from gateway.routes.tasks.settings import _BOUND_ORG
+    from sqlalchemy import text
+
+    wanted = sorted({str(m).strip().lower() for m in members if str(m or "").strip()})
+    if not wanted:
+        return frozenset()
+    rows = (await db.execute(text(_DIGEST_PREFS_SQL.format(org=_BOUND_ORG)),
+                             {"uids": wanted})).all()
+    return frozenset(str(r[0]) for r in rows if digest_line_off(r[1])) & frozenset(wanted)
+
+
+def team_digest_open(organization_id: str | None) -> bool:
+    """True when a team standup can post in the org (CH-TEAM-3c-1).
+
+    The one reader is the gate of the step ``channel.post``
+    (``channel_post.org_allowed``), so the switch on My Profile and the digest
+    open together. The org comes from the session. A fault gives False.
+    """
+    try:
+        from gateway.routes.workflows.channel_post import org_allowed
+
+        return org_allowed(organization_id)
+    except Exception as exc:
+        logger.warning("shell.prefs.digest_gate_failed", extra={"error": type(exc).__name__})
+        return False
+
+
 async def _read(db: Any, uid: str) -> Any:
     from gateway.routes.tasks.settings import _BOUND_ORG
     from sqlalchemy import text
@@ -364,12 +626,12 @@ async def _write(db: Any, uid: str, key: str, value: Any) -> Any:
     from sqlalchemy import text
 
     params: dict[str, Any] = {"uid": uid, "pkey": key, "pval": json.dumps(value)}
-    if key == "hide_push_details":
+    if key in _ALL_SPELLINGS_KEYS:
         from gateway.routes.tasks.settings import _BOUND_ORG as _org
 
         await db.execute(
-            text(_SET_HIDE_OTHER_SPELLINGS_SQL.format(org=_org)),
-            {"uid": uid, "pval": params["pval"]})
+            text(_SET_OTHER_SPELLINGS_SQL.format(org=_org)),
+            {"uid": uid, "okey": key, "pval": params["pval"]})
     seed: dict[str, Any] = {}
     if await _read(db, uid) is None:
         seed = await _seed_from_work_schedule(db, uid)
@@ -391,17 +653,28 @@ async def get_feed_prefs(user: UserContext = Depends(get_current_user)) -> dict[
 
     A failed read answers 503, never an empty object, so a database fault
     never reads as "no mutes".
+
+    ``team_digest_open`` is not a stored key. It is here, and true, only when
+    :func:`team_digest_open` opens the org of the session.
     """
     uid = _member(user)
     if not uid:
         raise HTTPException(status_code=401, detail="Authentication required")
+    standup = team_digest_open(getattr(user, "organization_id", None))
     try:
         async with _tenant_session() as db:
             row = await _read(db, uid)
+            # The digest takes each spelling of the address, so the switch does.
+            off = standup and uid.strip().lower() in await digest_lines_off(db, [uid])
     except Exception as exc:
         logger.warning("shell.prefs.read_failed", extra={"error": type(exc).__name__})
         raise HTTPException(status_code=503, detail="unavailable") from exc
-    return stored_prefs(row[0]) if row is not None else {}
+    out = stored_prefs(row[0]) if row is not None else {}
+    if standup:
+        out["team_digest_open"] = True
+    if off:
+        out["team_digest_line_off"] = True
+    return out
 
 
 @router.put("/feed/prefs", summary="Save one of My Day's feed preferences (MD-2d)")

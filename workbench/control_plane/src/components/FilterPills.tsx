@@ -21,6 +21,15 @@
 import React from "react";
 import ScrollStrip from "@/components/ScrollStrip";
 
+/**
+ * The count of an inactive pill. It is dimmed to 60%, which put it at
+ * 2.62 : 1 in Aroh light. Under the design refresh (`html[data-refresh]`) it
+ * keeps the pill's own muted ink, 4.5 : 1 or more (THEME-1m, task 5451). Flag
+ * off: unchanged. A CSS variant, not `DESIGN_REFRESH`: this file is in the
+ * Studio screen kit, whose runtime has no `process` (`frameRuntime.test.ts`).
+ */
+export const INACTIVE_COUNT_CLASS = "ml-1 opacity-60 [html[data-refresh]_&]:opacity-100";
+
 export interface FilterPillDef {
   id: string;
   label: string;
@@ -32,6 +41,11 @@ export interface FilterPillsProps {
   activeId: string;
   onChange: (id: string) => void;
   className?: string;
+  /**
+   * The name that a screen reader gives the strip. "Filters" unless the pills
+   * do something else, such as "Sort by" (ORG-USAGE-1 fix round 2).
+   */
+  label?: string;
 }
 
 export default function FilterPills({
@@ -39,12 +53,13 @@ export default function FilterPills({
   activeId,
   onChange,
   className = "",
+  label = "Filters",
 }: FilterPillsProps) {
   return (
     <div
       className={`flex items-center px-3 sm:px-4 py-2 border-b border-border shrink-0 ${className}`}
     >
-      <ScrollStrip label="Filters" revealKey={activeId} className="gap-1">
+      <ScrollStrip label={label} revealKey={activeId} className="gap-1">
         {items.map((item) => (
           <button
             key={item.id}
@@ -58,7 +73,7 @@ export default function FilterPills({
           >
             {item.label}
             {item.count !== undefined && (
-              <span className="ml-1 opacity-60">{item.count}</span>
+              <span className={activeId === item.id ? "ml-1" : INACTIVE_COUNT_CLASS}>{item.count}</span>
             )}
           </button>
         ))}

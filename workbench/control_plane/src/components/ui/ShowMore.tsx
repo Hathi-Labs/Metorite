@@ -61,7 +61,7 @@ export default function ShowMore({
           type="button"
           variant="text"
           size="none"
-          layout="inline"
+          layout="inline-flex items-center gap-1"
           icon={open ? "ChevronUp" : "ChevronDown"}
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}

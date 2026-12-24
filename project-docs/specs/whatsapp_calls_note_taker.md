@@ -1,12 +1,13 @@
 # WhatsApp Calls → Note Taker — feasibility study & UX design
 
-> ⚠️ **DEFERRED — FUTURE SCOPE (2026-08-10 consolidation, D26).** No work dispatches from
-> this document; no board row exists. The active plan is `project-docs/work_plan.md` §2;
-> the classification of record is `project-docs/INDEX.md`.
-
+> 🪦 **HISTORICAL (2026-12-23, FO-70d, task 6492).** The owner decided on task 4854:
+> "Delete the Calls code with the bridge". Surface C (§12) shipped on 2026-08-02, and it is
+> deleted now. Each path of `apps/services/whatsapp_bridge/`, of `/whatsapp/calls` and of
+> `transport/calls*.py` below is history. No work dispatches from this document. The owning
+> rule is `front_office_apps.md` §2.7 TR9.
 
 > **Product:** Metorite · **Feature:** extend the AI Note Taker (`/notes`) to WhatsApp voice calls, including group calls
-> **Created:** 2026-08-01 · **Updated:** 2026-08-02 · **Status:** 🔬 feasibility study (§0–§11, the design record) · ✅ **Surface C SHIPPED + DEPLOYED** — see §12. Place and answer 1:1 and group WhatsApp calls from `/whatsapp/calls` or a chat's Call button, **speak and listen** through the browser, and every call is recorded server-side. **Transcription is not wired yet** (§12.5) — the recording is produced but nothing consumes it.
+> **Created:** 2026-08-01 · **Updated:** 2026-08-02 · **Status:** 🔬 feasibility study (§0–§11, the design record) · 🪦 **Surface C was live from 2026-08-02, and it is deleted** — see §12. Place and answer 1:1 and group WhatsApp calls from `/whatsapp/calls` or a chat's Call button, **speak and listen** through the browser, and every call is recorded server-side. **Transcription is not wired yet** (§12.5) — the recording is produced but nothing consumes it.
 > **Siblings:** [`note_taker_app.md`](note_taker_app.md) (the note taker we're extending) · [`meeting_bot_platform_plan.md`](meeting_bot_platform_plan.md) (the bot-joins-a-call pattern) · [`whatsapp_message_manager.md`](whatsapp_message_manager.md) (the WhatsApp vertical we'd hang this off)
 > **Touches:** `apps/services/meeting_bot/` · `apps/services/whatsapp_bridge/` (Go + whatsmeow) · `gateway/routes/notes/meeting_bot.py` · `gateway/routes/whatsapp/`
 
@@ -491,7 +492,7 @@ Env (all seeded by the deploy):
 
 | Variable | Purpose |
 |---|---|
-| `WHATSAPP_BRIDGE_SECRET` | Bridge auth **and** the audio-token signing key. |
+| `WHATSAPP_BRIDGE_SECRET` | Bridge auth **and** the audio-token signing key. With no value, the gateway refuses both (task 4119). |
 | `GATEWAY_PUBLIC_URL` | Origin the browser opens the audio socket against — Next cannot proxy a WS upgrade, so audio goes straight to the gateway. |
 | `WHATSAPP_BRIDGE_CALL_RECORD_DIR` | WAV output; blank disables recording. |
 | `WHATSAPP_BRIDGE_CALL_RETENTION_DAYS` | Sweep age (default 7). Recording runs **~115 MB per call-hour**. |

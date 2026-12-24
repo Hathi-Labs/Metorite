@@ -62,6 +62,21 @@ LANES = {"rows": [
 ]}
 
 
+#: The one day rule that the Recorder answers for ``GET /tasks/settings``, and the
+#: version that a proposal of it shows (CAL-3). A confirmed write names it.
+STORED_RULES = [{"days": [0, 1, 2, 3, 4], "start_hour": 8, "end_hour": 11,
+                 "kind": "focus", "label": "", "theme": ""}]
+
+
+def _rules_version() -> str:
+    from skill_my_tasks import core
+
+    return core.day_rules_token(STORED_RULES)
+
+
+RULES_VERSION = _rules_version()
+
+
 class Recorder:
     """A fake `_request` that records `(method, path)` and answers in the
     shape each route answers with. Query params are kept for inspection."""
@@ -130,6 +145,9 @@ class Recorder:
     @staticmethod
     def _answer_projects(method: str, path: str, kw: dict[str, Any]) -> Any:
         """`/projects/tasks/*` and `/projects/nodes*` — the board's doors."""
+        if (method, path) == ("GET", "/tasks/settings"):
+            # CAL-3: one day rule, so the edit and the delete have a number 1.
+            return {"day_templates": [dict(r) for r in STORED_RULES]}
         if path == "/projects/nodes":
             return {"rows": [{"id": PID, "name": "Alpha", "kind": "project"}], "total": 1}
         if path.endswith("/statuses"):
@@ -171,6 +189,9 @@ LANES_OF = f"{MY}/lanes"
 SHOW = [("GET", "/projects/my/project"), ("GET", "/projects/my/areas")]
 
 #: (tool, kwargs, the exact calls it makes, in order)
+#: WS-64 PJM-4: a hand-over to an address first asks who would join.
+GATE = [("GET", T), ("GET", f"/projects/nodes/{ROOT}/audience")]
+
 CASES: list[tuple[str, dict[str, Any], list[tuple[str, str]]]] = [
     ("my_tasks_capture", {"title": "Buy tape"},
      [("POST", "/projects/my/tasks"), ("POST", "/tasks/ai/atomize")]),
@@ -211,11 +232,11 @@ CASES: list[tuple[str, dict[str, Any], list[tuple[str, str]]]] = [
     ("my_tasks_set_stage", {"item_id": TID, "stage": "done"},
      [("GET", MY), *SHOW, ("GET", LANES_OF), ("PATCH", T), ("GET", MY)]),
     ("my_tasks_delegate", {"item_id": TID, "assignee_name": "Bob", "assignee_email": "bob@x"},
-     [("PUT", f"{T}/assignees"), ("PATCH", f"{T}/personal"), ("GET", MY), *SHOW]),
+     [*GATE, ("PUT", f"{T}/assignees"), ("PATCH", f"{T}/personal"), ("GET", MY), *SHOW]),
     ("my_tasks_delegate",
      {"item_id": TID, "assignee_name": "Bob", "assignee_email": "bob@x",
       "due_at": "2026-10-01"},
-     [("PUT", f"{T}/assignees"), ("PATCH", T), ("PATCH", f"{T}/personal"),
+     [*GATE, ("PUT", f"{T}/assignees"), ("PATCH", T), ("PATCH", f"{T}/personal"),
       ("GET", MY), *SHOW]),
     ("my_tasks_delegate",
      {"item_id": TID, "assignee_name": "Bob", "project_id": PID, "next_action": "Do it"},
@@ -232,12 +253,68 @@ CASES: list[tuple[str, dict[str, Any], list[tuple[str, str]]]] = [
     ("my_tasks_list_schedule",
      {"from_iso": "2026-09-24T00:00:00+05:30", "to_iso": "2026-09-25T00:00:00+05:30"},
      [("GET", "/projects/my/calendar")]),
+    # CE-15 (task 3463): the same read, the `entries` key only.
+    # CE-16e (task 5050): with events on it also reads the new invites. This
+    # recorder answers no ``entries``, so that read does not run here
+    # (``test_calendar_new_invites_tool.py`` pins it).
+    ("my_tasks_list_events",
+     {"from_iso": "2026-09-24T00:00:00+05:30", "to_iso": "2026-09-25T00:00:00+05:30"},
+     [("GET", "/projects/my/calendar")]),
+    # P-1a (task 3112): the connected calendars and the two task proposals.
+    ("my_tasks_list_calendar_connections", {}, [("GET", "/tasks/calendar/connections")]),
+    ("my_tasks_suggest_title", {"item_id": TID}, [("POST", f"/tasks/items/{TID}/suggest-title")]),
+    ("my_tasks_enrich", {"item_id": TID}, [("POST", f"/tasks/items/{TID}/enrich")]),
+    # P-1b (task 3922): the draft of a task from a mail, three ways. The write
+    # reads the source mail for its card (task 3973), then shows the card. A run
+    # with no card channel writes nothing. Its three routes are checked in
+    # test_my_tasks_p1b_tools.py.
+    ("my_tasks_draft_from_mail", {"account_id": PID, "email_id": CID},
+     [("POST", "/tasks/capture/from-email/preview")]),
+    ("my_tasks_draft_from_mail", {"account_id": PID, "email_id": CID, "ai": True},
+     [("POST", "/tasks/capture/from-email/enhance")]),
+    ("my_tasks_draft_from_mail", {"account_id": PID, "thread_id": "t-1",
+                                  "reply_body": "I will send the deck by Friday."},
+     [("POST", "/tasks/capture/from-reply/detect")]),
+    ("my_tasks_capture_from_mail", {"account_id": PID, "email_id": CID,
+                                    "title": "Send the deck"},
+     [("POST", "/tasks/capture/from-email/preview")]),
+    # Task 4015: the reply card reads the sent mail of the thread first. This
+    # recorder answers no mail, so no card shows and no write goes.
+    ("my_tasks_capture_from_mail", {"account_id": PID, "thread_id": "t-1",
+                                    "title": "Send the deck"},
+     [("POST", "/tasks/capture/from-reply/preview")]),
+    # P-1c (task 3923): the list read comes first. This recorder answers no
+    # connection, so no card shows and no write goes. The writes and the cards
+    # are fenced in test_my_tasks_p1c_tools.py.
+    ("my_tasks_calendar_connection", {"provider": "google", "action": "sync"},
+     [("GET", "/tasks/calendar/connections")]),
     ("my_tasks_plan_day", {}, [("POST", "/tasks/calendar/plan-today")]),
     ("my_tasks_replan_day", {}, [("POST", "/tasks/calendar/replan-today")]),
     ("my_tasks_rollover", {}, [("POST", "/tasks/calendar/rollover-today")]),
     ("my_tasks_day_digest", {}, [("GET", "/tasks/calendar/day-summary")]),
     ("my_tasks_estimate_stats", {}, [("GET", "/projects/my/calendar/estimate-stats")]),
     ("my_tasks_set_one_thing", {"item_id": TID}, [("PUT", "/tasks/calendar/day-state")]),
+    ("my_tasks_get_calendar_settings", {}, [("GET", "/tasks/settings")]),
+    ("my_tasks_update_calendar_settings", {"day_start_hour": 8, "confirmed": True},
+     [("GET", "/tasks/settings"), ("PUT", "/tasks/settings")]),
+    ("my_tasks_get_day_state", {"date": "2026-11-08"}, [("GET", "/tasks/calendar/day-state")]),
+    ("my_tasks_rollover_log", {}, [("GET", "/tasks/calendar/rollover/log")]),
+    ("my_tasks_list_day_rules", {}, [("GET", "/tasks/settings")]),
+    ("my_tasks_add_day_rule",
+     {"days": [0, 1], "start_hour": 8, "end_hour": 11, "confirmed": True,
+      "version": RULES_VERSION},
+     [("GET", "/tasks/settings"), ("PUT", "/tasks/settings")]),
+    ("my_tasks_edit_day_rule", {"number": 1, "start_hour": 9, "confirmed": True, "version": RULES_VERSION},
+     [("GET", "/tasks/settings"), ("PUT", "/tasks/settings")]),
+    ("my_tasks_delete_day_rule", {"number": 1, "confirmed": True, "version": RULES_VERSION},
+     [("GET", "/tasks/settings"), ("PUT", "/tasks/settings")]),
+    # CAL-4 (task 1678): the two day flows. Reads and apply=False proposals only.
+    ("my_tasks_start_my_day", {},
+     [("GET", "/tasks/calendar/day-summary"), ("POST", "/tasks/calendar/rollover-today"),
+      ("GET", "/projects/my/inbox"), ("POST", "/tasks/calendar/plan-today")]),
+    ("my_tasks_close_my_day", {},
+     [("GET", "/tasks/calendar/day-summary"), ("POST", "/tasks/calendar/rollover-today"),
+      ("GET", "/projects/my/inbox")]),
 ]
 
 
@@ -259,8 +336,11 @@ def test_each_tool_calls_exactly_the_lens_routes(gw: Recorder, tool, kwargs, exp
 
 # ── 2. The retired doors are named nowhere ──────────────────────────────────
 
+#: ``/tasks/settings`` left this list in CAL-2 (task 1676). That route reads
+#: ``user_settings``, not ``gtd_items``, and it is live. The calendar settings
+#: tools call it. The mounted-router test above still checks that it exists.
 RETIRED = (
-    "/tasks/items", "/tasks/projects", "/tasks/hierarchy", "/tasks/settings",
+    "/tasks/items", "/tasks/projects", "/tasks/hierarchy",
     "/tasks/accounts", "/tasks/sync", "/tasks/spaces", "/tasks/folders",
     "/tasks/local-projects", "/tasks/calendar/estimate-stats",
 )
@@ -269,6 +349,9 @@ RETIRED = (
 #: store at call time, so this one `/tasks/items/...` path is live under the
 #: lens. It is spelled here in full so nothing broader slips past.
 AI_DOOR = "/tasks/items/{item_id}/clarify"
+#: P-1a (task 3112): the two proposal doors of `ai.py`. They read through
+#: `item_source()` too, and the seam test above checks it.
+AI_DOORS = (AI_DOOR, "/tasks/items/{item_id}/suggest-title", "/tasks/items/{item_id}/enrich")
 
 
 def _string_constants() -> list[str]:
@@ -302,10 +385,16 @@ def _string_constants() -> list[str]:
     return out
 
 
+def _without_ai_doors(s: str) -> str:
+    for door in AI_DOORS:
+        s = s.replace(door, "")
+    return s
+
+
 def test_no_tool_source_names_a_retired_door():
     hits = sorted({
         d for s in _string_constants() for d in RETIRED
-        if d in s.replace(AI_DOOR, "")
+        if d in _without_ai_doors(s)
     })
     assert not hits, (
         f"skill_my_tasks.core still names {hits}. Those routes read gtd_items, "
@@ -315,7 +404,7 @@ def test_no_tool_source_names_a_retired_door():
 
 def test_the_ai_door_is_the_only_items_path_left():
     items = [s for s in _string_constants() if "/tasks/items" in s]
-    assert items == [AI_DOOR], items
+    assert sorted(items) == sorted(AI_DOORS), items
 
 
 def test_the_two_connector_tools_call_nothing(gw: Recorder):
@@ -378,7 +467,16 @@ def test_every_path_the_skill_calls_is_served_with_that_method():
 #: it reads and why that table survives the retirement.
 STORE_NEUTRAL: dict[str, str] = {
     "/tasks/calendar/day-state": "calendar_day_state — the member's day, not a task (D53.6)",
+    "/tasks/calendar/rollover/log": "calendar_rollover_log — the member's roll-over history, no task store (CAL-6a, task 1680)",
     "/tasks/people": "people — slice 1 of the rename (2026-09-21)",
+    "/tasks/settings": "user_settings — the calendar fields of the member, no task (CAL-2, task 1676)",
+    "/tasks/calendar/connections": "the member's calendar connections, no task (P-1a, task 3112)",
+    "/tasks/capture/from-email/enhance": (
+        "email_messages and people only. It drafts a task and reads or writes none "
+        "(P-1b, task 3922)"),
+    "/tasks/capture/from-reply/preview": (
+        "email_accounts and email_messages only. It reads the sent mail that the "
+        "reply card shows, and reads or writes no task (task 4015)"),
 }
 
 SEAMS = ("item_source(", "agent_source(")
@@ -763,8 +861,9 @@ def test_a_status_miss_after_a_committed_organize_is_reported_not_raised(gw: Rec
 def test_delegate_writes_the_three_facts_the_lens_writes(gw: Recorder):
     run(core.my_tasks_delegate(item_id=TID, assignee_name="Bob", assignee_email="bob@x",
                           next_action="Send the quote"))
-    assert gw.kwargs[0]["json"] == {"assignees": ["bob@x"]}
-    overlay = gw.kwargs[1]["json"]
+    assert gw.calls[:2] == GATE
+    assert gw.kwargs[2]["json"] == {"assignees": ["bob@x"]}
+    overlay = gw.kwargs[3]["json"]
     assert overlay["disposition"] == "WAITING"
     assert overlay["waiting_on"] == {"name": "Bob", "email": "bob@x"}
     assert overlay["delegated_at"]
@@ -776,9 +875,10 @@ def test_delegate_with_a_project_is_one_organize_request(gw: Recorder):
     task's title is the ask when none is given."""
     run(core.my_tasks_delegate(item_id=TID, assignee_name="Bob", assignee_email="bob@x",
                           project_id=PID))
-    assert gw.calls[0] == ("GET", MY)
-    assert gw.calls[1] == ("POST", f"{MY}/organize")
-    body = gw.kwargs[1]["json"]
+    # The gate reads the project that the task goes to.
+    assert gw.calls[:4] == [("GET", T), ("GET", f"/projects/nodes/{PID}/audience"),
+                            ("GET", MY), ("POST", f"{MY}/organize")]
+    body = gw.kwargs[3]["json"]
     assert body["kind"] == "delegate"
     assert body["project_id"] == PID
     assert body["next_action"] == "Call Sanjay"

@@ -11,7 +11,8 @@ the four ``generated/`` phases applied, so ``dynamic_agents`` has
    go red.
 2. A load of the agents does not bring the row back. The importer
    (``routes/agent.py::_sync_file_into_db``) copies each ``agents.json``
-   entry that the table lacks. The control case proves that it WOULD copy the
+   entry that the rows of its org lack. Since task 2956 only the one
+   ``AGENT_REGISTRY_ORGS`` org imports. The control case proves that it WOULD copy the
    old entry back, so the empty ``agents.json`` is what keeps the row gone.
 
 The migration is found by CONTENT, never by number (R1).
@@ -136,7 +137,7 @@ def test_a_load_does_not_bring_the_row_back(ns, monkeypatch, tmp_path) -> None:
         old = tmp_path / "agents.json"
         old.write_text(json.dumps([{"name": NAME, "description": "old"}]), encoding="utf-8")
         monkeypatch.setattr(routes_agent, "_get_agents_file", lambda: old)
-        routes_agent._sync_file_into_db()
+        routes_agent._sync_file_into_db(ns.org_a)
         assert _count(ns.admin_engine, NAME) == 1, "the control did not import"
 
         _run_migration(ns.admin_engine)
@@ -145,7 +146,15 @@ def test_a_load_does_not_bring_the_row_back(ns, monkeypatch, tmp_path) -> None:
         # The real file: a load leaves the table without the row.
         monkeypatch.undo()
         _bound_graph(monkeypatch, ns, ns.org_a)
-        loaded = routes_agent._load_dynamic_agents()
+        # Task 2956: the load reads the table only with a tenant bound, as
+        # a request or a run binds it. Unbound, it reads the file alone.
+        from acb_common.db import bind_tenant, release_tenant
+
+        token = bind_tenant(ns.org_a)
+        try:
+            loaded = routes_agent._load_dynamic_agents()
+        finally:
+            release_tenant(token)
         assert NAME not in {a["name"] for a in loaded}
         assert _count(ns.admin_engine, NAME) == 0
     finally:

@@ -1,0 +1,47 @@
+# Connectors
+
+<!-- ste-tier: strict -->
+
+## Purpose
+
+A connector is a program that runs on the **customer's machine**, not on ours.
+Metorite never deploys it. The customer installs it, and it reads a local
+system for the chat, such as TallyPrime. Spec: `integrations_console.md` §3.8.
+Build brief of the first one: `docs/tally_bridge_brief.md`.
+
+## Rules
+
+1. **A connector imports nothing from `apps/services/` or `packages/`.** It
+   ships alone, with its own bundled Python. Fence:
+   `tests/unit/test_tally_bridge_fences.py`.
+2. **A connector is not a uv workspace member.** Its `pyproject.toml` names its
+   own dependencies. The root workspace globs do not match `apps/connectors/*`.
+3. **Three modules, kept apart:** the reader of the local system, the MCP
+   tools, and the transport. The reader does not import the tools or the
+   transport. The tools do not import the transport. A later connector, such
+   as one for Busy, reuses the transport and writes a new reader and new tools.
+   Fence: `tests/unit/test_tally_bridge_fences.py`.
+   The setup page (`setup/`) is a fourth module. The reader and the tools
+   never import it.
+4. **No name, domain, ledger or address of ours** in the program or its
+   defaults (brief test 17). Fence: `tests/unit/test_tally_bridge_fences.py`.
+5. **Put SYNTHETIC in the file name of a fixture that we wrote by hand.** A
+   synthetic match never counts as a pass of brief tests 6, 7 or 8.
+
+## Folders
+
+- `tally_bridge/`: the Tally bridge (TLY-1, task 3656). Its README lists what
+  is built, and the Tally answers to record on a real TallyPrime.
+- `tally_bridge/tally_bridge/bc/`: Business Central on-premises, one more
+  connector kind of the same program (BC-OP, `integrations_console.md`
+  §3.8.15). `bc/reader/` reads BC and imports only `settings`.
+  `bc/tools/` holds the `bc_` read tools. It imports only `bc/reader/`,
+  `settings` and `tools/base.py`, and `bc/tools/guard.py` maps the BC
+  errors to sentences. `tools/base.py` holds the tool helpers of every
+  kind and imports no reader (BC-D8). `bc/credentials.py` holds the BC
+  credential stores. The BC kind stays off
+  until `bc_enabled` is on. Fence: `tests/unit/test_tally_bridge_fences.py`.
+- `tally_bridge/fixtures/bc/`: the SYNTHETIC answers of Business Central that
+  the fake BC server (`tests/unit/bc_fake_server.py`) serves.
+- `tally_bridge/update/`: the signed update (LNK-5, task 3662). `verify.py` is pure: Ed25519 over the exact manifest bytes, the version rules and the sha256 of the installer. `check.py` is the once-a-day check, with the clock, the HTTP client, the state and the install step behind seams. `pinned.py` holds the public key and ships EMPTY, so updates are off. The package imports nothing else of the program, and it holds no private key. Fence: `tests/unit/test_tally_bridge_update.py`.
+- `foreman/`: the Foreman (FORGE-1, task 5930). It is a Node program with no dependency. It starts and controls other coding agents on one PC. Only `foreman/src/metorite.mjs` uses the network (FORGE-W2, task 5945). It reads Metorite, and it sends the one sync of FORGE-7 (task 5960). `foreman watch` runs that sync when a runner token is saved (FORGE-7b), and `sync.mjs` alone starts the loop of `forge.mjs`. Its inputs are in `connection.mjs` (the runner token), `bindings.mjs` and `machine.mjs`. No code prints, saves or sends the raw number of `machine.mjs`. Fence: `foreman/test/*.test.mjs`, run by pr-check. Its state folder is `~/.metorite/foreman`, so rule 4 does not apply to it.

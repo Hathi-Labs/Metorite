@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -15,7 +16,9 @@ import httpx
 import yaml
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common import get_logger, get_settings
+from acb_common.brand import branded
 from acb_common.env_guard import EnvWriteRefused, check_env_write
+from acb_llm.key_store import PROVIDER_ENV_VARS as _STORE_PROVIDERS
 from acb_llm.model_limits import FALLBACK_CONTEXT_WINDOWS, MODEL_CAPABILITIES
 from fastapi import APIRouter, Depends, HTTPException
 from gateway.db import current_tenant
@@ -214,13 +217,19 @@ def _write_env_key(var: str, value: str) -> None:
     env_file.write_bytes(("\n".join(new_lines) + "\n").encode("utf-8"))
 
 
-def _refuse_unsafe_env_write(var: str, value: str, *, actor: str | None) -> None:
+def _refuse_unsafe_env_write(
+    var: str, value: str, *, actor: str | None,
+    owned: frozenset[str] | None = None,
+) -> None:
     """Layers A (400) and B (403) for a Models route, before any write.
 
+    ``owned`` is the set of platform names that this route may write, and
+    ``None`` means ``_MODELS_PAGE_ENV_KEYS``. A key save passes
+    ``_KEY_SAVE_ENV_VARS``, and it then writes the store only.
     The detail names the key and a character code, never the value.
     """
     try:
-        check_env_write(var, value, owned=_MODELS_PAGE_ENV_KEYS)
+        check_env_write(var, value, owned=_MODELS_PAGE_ENV_KEYS if owned is None else owned)
     except EnvWriteRefused as exc:
         _log.warning(
             "settings.env_write_refused", key=exc.key, reason=exc.reason,
@@ -244,72 +253,6 @@ def _recreate_litellm_bg() -> None:
 _restart_litellm_bg = _recreate_litellm_bg
 
 
-def _inject_env_into_litellm(env_var: str, value: str) -> None:
-    """Update the live os.environ and encrypted key store with a new provider key.
-
-    Since there's no separate LiteLLM proxy, keys are set in the current
-    process environment AND the encrypted Postgres key store.  The gateway's
-    /v1 endpoint reads from the key store on every request.
-
-    ⚠️ **The ``os.environ`` half is PROCESS-WIDE and therefore not tenantable
-    here.** ``key_store.configure_litellm`` sets ``litellm.<provider>_api_key``
-    and the matching env var once per process, so a second organization saving
-    its own key would overwrite the first's for every caller. MT-1j slice 5
-    threads the *persisted* half (``_sync_key_to_store`` below, per-org and
-    correct); the in-process half is the same class as
-    ``acb_llm.client._ensure_keys_loaded`` — see its ``H4`` note — and belongs
-    to whichever ticket makes provider credentials per-request rather than
-    per-process. Recorded, not fixed: `saas_multitenancy.md` §11 MT-1j slice 5.
-    """
-    # Update os.environ immediately so _is_provider_configured() returns True.
-    os.environ[env_var] = value
-    # Also update the encrypted key store (best-effort).
-    _sync_key_to_store(env_var, value)
-
-
-def _sync_key_to_store(env_var: str, value: str) -> None:
-    """Write a provider key to the encrypted Postgres key store.
-
-    Maps env var name (e.g. GEMINI_API_KEY) → provider slug (e.g. gemini)
-    using the reverse of _PROVIDER_ENV_MAP.
-
-    MT-1j slice 5: the write is scoped to the caller's organization. Read the
-    binding HERE, on the request's own context, and pass it explicitly — never
-    from inside the scheduled coroutine. ``ensure_future`` does copy the
-    context, but the value this write owns must not depend on that: the tenant
-    is resolved at the call site or it is ``None``, and ``put`` then raises the
-    moment a second organization exists rather than writing an ownerless
-    credential (``key_store.put``'s docstring, MT-0d). Before this, org #2's
-    admin saving a provider key hit exactly that raise and lost it silently to
-    the ``except`` below.
-    """
-    import asyncio as _asyncio
-
-    # Reverse _PROVIDER_ENV_MAP: "GEMINI_API_KEY" → "gemini", etc.
-    _env_to_provider: dict[str, str] = {
-        v: k for k, v in _PROVIDER_ENV_MAP.items() if v
-    }
-    provider = _env_to_provider.get(env_var)
-    if not provider:
-        return
-    org = current_tenant()
-    try:
-        from acb_llm.key_store import get_key_store
-        store = get_key_store()
-        loop = _asyncio.get_event_loop()
-        if loop.is_running():
-            # We're in an async context — schedule and forget
-            _asyncio.ensure_future(
-                store.put(provider, value.strip(), organization_id=org)
-            )
-        else:
-            loop.run_until_complete(
-                store.put(provider, value.strip(), organization_id=org)
-            )
-    except Exception:
-        pass  # best-effort — key will be re-seeded from .env on restart
-
-
 # ---------------------------------------------------------------------------
 # Provider detection helpers
 # ---------------------------------------------------------------------------
@@ -330,19 +273,26 @@ _PROVIDER_ENV_MAP: dict[str, str] = {
     "vllm":        "VLLM_BASE_URL",
 }
 
-#: The platform keys that the Models routes own (``acb_common.env_guard``,
-#: layer B, ``owned``). They are the one legitimate writer of these names, and
-#: layer A still applies to every value.
+#: The platform names that the Models routes may write to the ENV FILE
+#: (``acb_common.env_guard``, layer B, ``owned``). Layer A still applies to
+#: every value. Only ``COPILOT_CHAT_MODEL``, a model name.
 #:
-#: * ``COPILOT_CHAT_MODEL``, a model name.
-#: * The LLM and speech provider keys of ``_PROVIDER_ENV_MAP``. The deny list
-#:   holds them, so no Integrations route writes them (round 1, 2026-10-05).
-#:   ``POST /settings/llm/key`` writes them only while BYOK is on.
-#:
-#: ``VLLM_BASE_URL`` is NOT here. It is a URL, and a vLLM client sends its key
-#: to the host it names, so ``POST /settings/llm/key`` refuses it.
-_MODELS_PAGE_ENV_KEYS: frozenset[str] = frozenset({"COPILOT_CHAT_MODEL"}) | frozenset(
-    v for v in _PROVIDER_ENV_MAP.values() if v and v != "VLLM_BASE_URL"
+#: 🔒 D58.2 (task 625): NO provider key is here. The box has ONE env file, and
+#: systemd loads it into every process at the next start, so a key written
+#: there reaches every organization. ``_write_env_key`` therefore refuses each
+#: provider key as a platform name. A BYOK key save goes to the store of the
+#: caller's organization only. Fences: ``test_integrations_env_hardening.py``
+#: (the pinned set) and ``test_llm_call_credentials.py`` (``TestTheSaveDoor``).
+_MODELS_PAGE_ENV_KEYS: frozenset[str] = frozenset({"COPILOT_CHAT_MODEL"})
+
+#: The env names of the provider keys that ``POST /settings/llm/key`` saves.
+#: The save checks each value with layers A and B against this set, and then
+#: writes the key store, never a file or the env. A provider that the store
+#: cannot send per call (``acb_llm.key_store.PROVIDER_ENV_VARS``) is not here.
+#: ``github`` runs on the operator's ``GITHUB_TOKEN``, and ``VLLM_BASE_URL`` is
+#: a URL that a vLLM client sends its key to. The save refuses both (403).
+_KEY_SAVE_ENV_VARS: frozenset[str] = frozenset(
+    v for k, v in _PROVIDER_ENV_MAP.items() if v and k in _STORE_PROVIDERS
 )
 
 _PROVIDER_LABELS: dict[str, str] = {
@@ -558,18 +508,75 @@ def _provider_from_entry(entry: dict[str, Any]) -> str:
     return _provider_from_model(model)
 
 
-def _is_provider_configured(provider: str) -> bool:
+def _is_provider_configured(provider: str, keyed: frozenset[str] = frozenset()) -> bool:
+    """Whether a call of the CALLER's organization has a key for *provider*.
+
+    Two sources, and only these two (D58.2, task 625):
+
+    * the operator's PLATFORM key: ``os.environ``, then Settings (which reads
+      the env file of the box, where only the operator writes a provider key);
+    * ``keyed``: the slugs that the caller's own organization holds in the
+      store, from :func:`_caller_keyed_providers`. Empty with BYOK off.
+
+    It never reads another organization's saved key.
+    """
     env_var = _PROVIDER_ENV_MAP.get(provider, "")
     if not env_var:
         return provider == "ollama"  # local — assume available
+    if provider in keyed:
+        return True
     # Check os.environ first (Docker / CI), then Settings (pydantic-settings loads .env)
     val = os.environ.get(env_var, "").strip()
     if not val:
         try:
             val = (getattr(get_settings(), env_var.lower(), "") or "").strip()
-        except Exception:
-            pass
+        except Exception:  # a settings read must not break the page
+            val = ""
     return bool(val)
+
+
+async def _caller_keyed_providers() -> frozenset[str]:
+    """The provider slugs that the caller's organization holds in the store.
+
+    ``acb_llm.key_store.caller_stored_providers``: the bound tenant, never
+    request input, and the empty set with BYOK off. Never raises, because a
+    settings read must never break the page.
+    """
+    try:
+        from acb_llm.key_store import caller_stored_providers
+
+        return await caller_stored_providers()
+    except Exception:
+        return frozenset()
+
+
+async def _caller_api_key(provider: str) -> str | None:
+    """The key that a call of the caller's organization sends to *provider*.
+
+    A store provider asks ``acb_llm.key_store.caller_provider_key``: the
+    caller's stored key while BYOK is on, else the platform key. Any other
+    provider (``github``, ``vllm``) and a miss read the platform env, then
+    Settings. Never another organization's key. ``None`` when there is none.
+    """
+    if provider in _STORE_PROVIDERS:
+        try:
+            from acb_llm.key_store import caller_provider_key
+
+            key = (await caller_provider_key(provider)).strip()
+            if key:
+                return key
+        except Exception:  # the platform read below still answers
+            pass
+    env_var = _PROVIDER_ENV_MAP.get(provider, "")
+    if not env_var:
+        return None
+    key = os.environ.get(env_var, "").strip()
+    if not key:
+        try:
+            key = (getattr(get_settings(), env_var.lower(), "") or "").strip()
+        except Exception:
+            key = ""
+    return key or None
 
 
 # ---------------------------------------------------------------------------
@@ -640,6 +647,7 @@ async def get_llm_config(_user: UserContext = Depends(get_current_user)) -> LLMC
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     model_list: list[dict] = cfg.get("model_list", [])
+    keyed = await _caller_keyed_providers()
 
     tiers: list[TierInfo] = []
     for entry in model_list:
@@ -660,7 +668,7 @@ async def get_llm_config(_user: UserContext = Depends(get_current_user)) -> LLMC
             description=meta["description"],
             model=model,
             provider=provider,
-            provider_configured=_is_provider_configured(provider),
+            provider_configured=_is_provider_configured(provider, keyed),
         ))
 
     providers: list[ProviderInfo] = []
@@ -668,7 +676,7 @@ async def get_llm_config(_user: UserContext = Depends(get_current_user)) -> LLMC
         providers.append(ProviderInfo(
             id=pid,
             label=label,
-            configured=_is_provider_configured(pid),
+            configured=_is_provider_configured(pid, keyed),
             env_var=_PROVIDER_ENV_MAP.get(pid, ""),
             models=_PROVIDER_MODELS.get(pid, []),
         ))
@@ -777,7 +785,9 @@ async def update_tier(
         description=meta["description"],
         model=display_model,
         provider=provider,
-        provider_configured=_is_provider_configured(provider),
+        provider_configured=_is_provider_configured(
+            provider, await _caller_keyed_providers(),
+        ),
     )
 
 
@@ -873,9 +883,9 @@ async def test_tier(
 # 2026-10-05), but a direct gateway call still can, so the guard stays.
 
 _BYOK_REFUSAL = (
-    "Provider API keys are managed by Metorite on this deployment. "
+    branded("Provider API keys are managed by Metorite on this deployment. "
     "Model and provider configuration is not part of the customer product "
-    "(customer_console.md 5.1)."
+    "(customer_console.md 5.1).")
 )
 
 
@@ -891,7 +901,7 @@ def refuse_if_byok_disabled() -> None:
 
 
 # ---------------------------------------------------------------------------
-# POST /settings/llm/key  — write a provider API key to infra/.env + restart
+# POST /settings/llm/key  — save a provider API key to the caller org store
 # ---------------------------------------------------------------------------
 
 class ProviderKeyRequest(BaseModel):
@@ -908,28 +918,49 @@ async def set_provider_key(
     env_var = _PROVIDER_ENV_MAP.get(req.provider)
     if not env_var:
         raise HTTPException(status_code=400, detail=f"No env var for provider: {req.provider}")
-    if not req.api_key.strip():
+    key = req.api_key.strip()
+    if not key:
         raise HTTPException(status_code=400, detail="api_key cannot be empty")
-    # Layers A and B (acb_common.env_guard), before the file, os.environ and
-    # the store. VLLM_BASE_URL is a URL, so it is refused here with 403.
-    _refuse_unsafe_env_write(env_var, req.api_key.strip(), actor=_user.email)
+    # Layers A and B (acb_common.env_guard), before the store write. A provider
+    # that the store cannot send per call is refused here (403). For vllm,
+    # layer B refuses VLLM_BASE_URL, a URL. github runs on the operator's
+    # GITHUB_TOKEN, and a stored row of it would reach no call, so a 200 here
+    # would say a key was saved when nothing changed.
+    _refuse_unsafe_env_write(env_var, key, actor=_user.email, owned=_KEY_SAVE_ENV_VARS)
+    if req.provider not in _STORE_PROVIDERS:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"{_PROVIDER_LABELS.get(req.provider, req.provider)} runs on a key "
+                "that the operator sets on this deployment. The Models page "
+                "cannot save it."
+            ),
+        )
+    # D58.2 (task 625): the store of the caller's organization is the WHOLE
+    # save. No env file write: systemd loads that one file into every process
+    # at the next start, so a key there would reach every organization. No
+    # `os.environ` write: litellm reads it for every caller. The next direct
+    # call of THIS organization sends the key (`key_store.provider_key`).
+    # The write is awaited. A save that did not land never answers 200.
     try:
-        _write_env_key(env_var, req.api_key.strip())
-        # Update the live process environment so _is_provider_configured()
-        # returns True immediately without a gateway restart.
-        os.environ[env_var] = req.api_key.strip()
-        # Bust the settings LRU cache so get_settings() also picks up the new value.
-        try:
-            from acb_common.settings import get_settings as _gs
-            _gs.cache_clear()
-        except Exception:
-            pass
+        from acb_llm.key_store import get_key_store
+
+        await get_key_store().put(req.provider, key, organization_id=current_tenant())
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to write env: {exc}") from exc
+        # The type only. The text of a store error can hold a DSN.
+        _log.warning(
+            "settings.llm.key_save_failed", provider=req.provider,
+            error_type=type(exc).__name__, actor=_user.email,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"Could not save the {_PROVIDER_LABELS.get(req.provider, req.provider)} "
+                "key. The key store did not answer, so no key changed. "
+                "Try again in a minute."
+            ),
+        ) from None
     _log.info("settings.llm.key_updated", provider=req.provider, actor=_user.email)
-    # Inject key into running LiteLLM container immediately (no restart needed).
-    # Fallback: restart the container so it picks up the new .env value.
-    _inject_env_into_litellm(env_var, req.api_key.strip())
     return {"ok": "true", "env_var": env_var, "provider": req.provider}
 
 
@@ -1590,40 +1621,7 @@ async def list_provider_models(
     Checks the on-disk cache first.  If the cache entry is stale or missing,
     falls back to the static list so the UI is never empty.  Use the refresh
     endpoint to populate / update the cache.
-
-    GitHub is special-cased to the LIVE Copilot SDK list (the same source the
-    chat model dropdown uses via ``/copilot/models``).  Without this the Models
-    page showed a stale static ``github/...`` list whose IDs never matched the
-    dropdown's live IDs (e.g. ``claude-sonnet-4.5``), so enabling a Copilot
-    model here had no effect on the picker.  Serving the same live IDs makes the
-    Models page the real source of truth for the picker's allow-list filter.
     """
-    if provider == "github":
-        try:
-            # Lazy import to avoid a circular import at module load (main.py
-            # imports this router).  Reuses main.py's 5-min cache + SDK fetch.
-            from gateway.main import copilot_models
-            data = await copilot_models()
-            raw_models = data.get("models", []) if isinstance(data, dict) else []
-            live = [
-                ModelInfo(
-                    id=str(m.get("id")),
-                    label=str(m.get("label") or m.get("id") or ""),
-                    provider="github",
-                    reasoning=bool(m.get("reasoning", False)),
-                    context_window=int(m.get("context_window") or 0),
-                    desc="Via your GitHub Copilot subscription",
-                )
-                # Drop the "auto" picker convenience — it's not a real
-                # toggleable model on the Models page.
-                for m in raw_models
-                if m.get("id") and str(m.get("id")) != "auto"
-            ]
-            if live:
-                return live
-        except Exception as exc:  # fall back to cache/static
-            _log.warning("settings.github_live_models_failed", error=str(exc)[:160])
-
     cache = _load_models_cache()
     entry = cache.get(provider, {})
     if entry and _cache_entry_fresh(entry):
@@ -1648,6 +1646,50 @@ async def list_provider_models(
 _TIER_CONTEXT_WINDOWS = FALLBACK_CONTEXT_WINDOWS
 
 
+def _put_tier_windows(out: dict[str, int], put: Callable[[str, int], None]) -> None:
+    """The tier ids and "auto" of the context-window map (task 5883).
+
+    Resolved dynamically, so the ring tracks the model that really serves the
+    tier. With routing on, that is the Router's table, for the aliases, the
+    picker's wire ids and each tier the Router reported (``tier-code`` too).
+
+    * The static fallback (``_TIER_CONTEXT_WINDOWS``) never overrides a window
+      that the Router reported: it pinned ``tier2-sonnet`` at 200,000 while
+      the Router served that tier at 1,000,000.
+    * ``auto`` means the platform picks the model at runtime, so it is never
+      pinned to a (mis)matched window. With the Router's table, the least
+      window over every tier fits each tier that an ``auto`` turn can take.
+      Without it, the frontend applies a conservative default.
+    * A Router window is held to the server's history ceiling
+      (``executor.ring_window``), so the browser compacts, and tells the
+      member, before the server drops the oldest turns and tells nobody.
+    """
+    router_ids: set[str] = set()
+    floor: int | None = None
+    try:
+        from acb_llm.client import _TIER_ALIAS_MAP
+        from acb_llm.model_limits import get_limits, router_tier_table
+        from acb_llm.routed import PICKER_WIRE_IDS
+        from orchestrator.executor import auto_ring_window, ring_window
+
+        for alias in dict.fromkeys([*_TIER_ALIAS_MAP, *PICKER_WIRE_IDS, *router_tier_table()]):
+            limits = get_limits(alias)
+            if limits.context_source == "router":
+                put(alias, ring_window(alias, limits.context_window))
+                router_ids.add(alias)
+            elif limits.context_window > 0:
+                put(alias, limits.context_window)
+        floor = auto_ring_window()
+    except Exception:
+        pass
+    for mid, cw in _TIER_CONTEXT_WINDOWS.items():
+        if mid not in router_ids:
+            put(mid, cw)
+    out.pop("auto", None)
+    if floor:
+        out["auto"] = floor
+
+
 @router.get("/llm/context-windows")
 async def get_context_windows(
     _user: UserContext = Depends(get_current_user),
@@ -1660,11 +1702,17 @@ async def get_context_windows(
       2. The live provider-models cache (covers refreshed provider lists, e.g.
          the full OpenRouter catalogue with real context sizes).
       3. Tier routing aliases (``tier-fast`` / ``tier-balanced`` /
-         ``tier-powerful``).
+         ``tier-powerful``), the picker's wire ids (``tier2-sonnet`` and the
+         other two) and each tier that the Router reported.
 
     Keys are stored under both their full id and their bare suffix (after the
     last ``/``) so lookups succeed regardless of provider-prefix differences
     between the picker id and the capability key.
+
+    Task 5883: with routing on, a tier's window is the Router's (the least
+    window over its live chain, ``acb_llm.model_limits``). The static fallback
+    never overrides it, and ``auto`` gets the least window over every Router
+    tier, because the platform picks the tier of an ``auto`` turn.
     """
     out: dict[str, int] = {}
 
@@ -1698,24 +1746,8 @@ async def get_context_windows(
     for mid, caps in _MODEL_CAPABILITIES.items():
         _put_with_bare(mid, int(caps.get("context_window", 0) or 0))
 
-    # 3. Tier aliases — resolved dynamically so the ring tracks the currently-
-    #    configured model (Settings UI changes propagate immediately).
-    try:
-        from acb_llm.client import _TIER_ALIAS_MAP
-        from acb_llm.context import context_window_for as _cwf
-        for alias in _TIER_ALIAS_MAP:
-            cw = _cwf(alias)
-            if cw > 0:
-                _put_with_bare(alias, cw)
-    except Exception:
-        pass
-    # Static fallback for legacy / non-gateway tier aliases.
-    for mid, cw in _TIER_CONTEXT_WINDOWS.items():
-        _put_with_bare(mid, cw)
-
-    # "auto" means the SDK picks the model at runtime — never pin it to a
-    # (mis)matched window; let the frontend apply a conservative default.
-    out.pop("auto", None)
+    # 3. Tier ids, and the picker's "auto".
+    _put_tier_windows(out, _put_with_bare)
 
     return out
 
@@ -1761,18 +1793,9 @@ async def refresh_provider_models(
     results: list[RefreshResult] = []
 
     for provider in to_refresh:
-        # Resolve API key from env
-        env_var = _PROVIDER_ENV_MAP.get(provider, "")
-        api_key: str | None = None
-        if env_var:
-            api_key = os.environ.get(env_var, "").strip() or None
-            if not api_key:
-                try:
-                    api_key = (
-                        getattr(get_settings(), env_var.lower(), "") or ""
-                    ).strip() or None
-                except Exception:
-                    pass
+        # D58.2 (task 625): the key that a call of the CALLER's organization
+        # sends. Never another organization's saved key.
+        api_key = await _caller_api_key(provider)
 
         # Skip providers that need a key but don't have one (except openrouter)
         if provider != "openrouter" and provider not in ("ollama", "vllm") and not api_key:
@@ -2097,8 +2120,7 @@ async def get_number_system(
     and the member's own settings need it."""
     from gateway.db import tenant_session
 
-    if not current_tenant():
-        raise HTTPException(status_code=503, detail="no organization is bound")
+    # No tenant raises inside the block, so `gateway.main` knows the cause.
     try:
         async with tenant_session() as db:
             return await _number_system(db, user.email or "")
@@ -2414,7 +2436,7 @@ def _accept_logo(raw: str) -> OrgLogo:
     import base64  # noqa: PLC0415
     import binascii  # noqa: PLC0415
 
-    from gateway.image_probe import UnsupportedImage, probe_image  # noqa: PLC0415
+    from acb_common.image_probe import UnsupportedImage, probe_image  # noqa: PLC0415
 
     payload = raw.strip()
     # Accept a data URI prefix so a caller that pasted one is not stuck, but

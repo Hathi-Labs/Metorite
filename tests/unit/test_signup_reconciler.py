@@ -54,6 +54,7 @@ from acb_common.provisioning import (
 )
 from sqlalchemy import create_engine, text
 
+from tests.unit import _r8_lists as r8_lists
 from tests.unit._customer_console_ladder import (
     apply_ladder as apply_console_ladder,
 )
@@ -97,9 +98,7 @@ class TestThisSuiteIsRegistered:
     and the owning spec's verify block, in the same PR."""
 
     def test_named_in_the_ci_skip_guard(self):
-        workflow = (_ROOT / ".github/workflows/pr-check.yml").read_text(
-            encoding="utf-8")
-        assert "tests/unit/test_signup_reconciler.py" in workflow
+        assert "tests/unit/test_signup_reconciler.py" in r8_lists.must_run()
 
     def test_named_in_the_owning_spec_verify_block(self):
         spec = (_ROOT / "project-docs/specs/customer_console.md").read_text(
@@ -460,8 +459,20 @@ class TestReconcilerCannotHijack:
     here."""
 
     async def test_a_stranger_owned_console_slug_is_refused_marker_stays_null(
-        self, tenant_db, console_db, wired, clean_sweep
+        self, tenant_db, console_db, wired, clean_sweep, monkeypatch
     ):
+        from acb_auth import console_resolve
+
+        errors: list[tuple[str, dict]] = []
+
+        class _Log:
+            def error(self, event, **kw):
+                errors.append((event, kw))
+
+            def __getattr__(self, _name):
+                return lambda *_a, **_k: None
+
+        monkeypatch.setattr(console_resolve, "_log", _Log())
         slug, tenant_owner = _new_org()
         stranger = f"stranger-{uuid.uuid4().hex[:8]}@x.example"
 
@@ -483,6 +494,11 @@ class TestReconcilerCannotHijack:
         assert summary.unavailable >= 1
         assert _console_owner_emails(console_db, slug) == [stranger]
         assert _tenant_marker(tenant_db, slug) is None
+        # Task 6336: the 409 is logged as a taken slug, never as a bad SHAPE.
+        refused = [kw for ev, kw in errors
+                   if ev == "console_resolve.reconcile_refused" and kw.get("slug") == slug]
+        assert refused and refused[0]["cause"] == "slug_taken"
+        assert "SHAPE" not in refused[0]["detail"]
 
 
 # ══ done-when 5 · signup marker on success; NULL on failure, then swept ══════
@@ -530,6 +546,12 @@ class TestSignupConsoleFailureLeavesMarkerNull:
     it up and re-drives faithfully — the end-to-end proof that the CP-2c dark
     window is closed.
 
+    ⚠️ Task 6336 (Fault 2): the route now REMOVES the tenant org after a
+    step-2 refusal, so in the normal case nothing is left to re-drive
+    (``test_a_step2_failure_leaves_no_tenant_org_for_the_sweep``). The sweep
+    still re-drives an org whose removal failed, and the first test makes the
+    removal fail to prove that path.
+
     ⚠️ Red-first / mutation: removing the route's step-2 marker write leaves a
     CLEAN signup reading NULL too, so the sweep would re-drive an already-mirrored
     org (the marker would no longer distinguish success from failure). Here the
@@ -554,6 +576,12 @@ class TestSignupConsoleFailureLeavesMarkerNull:
             raise ConsoleProvisionUnavailable("503")
 
         monkeypatch.setattr(route, "provision_org_on_console", _raise)
+
+        # Task 6336: the removal of the tenant org fails, so the org stays.
+        async def _purge_fails(**_k):
+            raise RuntimeError("the purge failed")
+
+        monkeypatch.setattr(route, "purge_tenant_organization", _purge_fails)
 
         async with tenant_engine_scope(_TENANT_URL):
             out = await route.provision_signup(
@@ -581,3 +609,37 @@ class TestSignupConsoleFailureLeavesMarkerNull:
             "gstin": VALID_GSTIN, "billing_state": STATE,
         }
         assert _console_owner_emails(console_db, slug) == [owner]
+
+    async def test_a_step2_failure_leaves_no_tenant_org_for_the_sweep(
+        self, tenant_db, console_db, wired, clean_sweep, monkeypatch
+    ):
+        """Task 6336 (Fault 2): a refused sign-up leaves no tenant org."""
+        from acb_common.settings import get_settings
+
+        monkeypatch.setenv("SELF_SERVE_SIGNUP_ENABLED", "true")
+        get_settings.cache_clear()
+        from gateway.routes import signup as route
+
+        slug, owner = _new_org()
+
+        async def _raise(*_a, **_k):
+            raise ConsoleProvisionUnavailable("503")
+
+        monkeypatch.setattr(route, "provision_org_on_console", _raise)
+
+        async with tenant_engine_scope(_TENANT_URL):
+            out = await route.provision_signup(
+                _Req({"slug": slug, "display_name": "Acme Inc",
+                      "registered_state": STATE, "gstin": VALID_GSTIN}),
+                _person(owner),
+            )
+            await reconcile()
+
+        get_settings.cache_clear()
+        assert out == {"admit": False, "code": "ConsoleUnavailable"}
+        with tenant_db.connect() as c:
+            assert c.execute(
+                text("SELECT count(*) FROM organization WHERE slug = :s"),
+                {"s": slug},
+            ).scalar_one() == 0
+        assert _console_org(console_db, slug) is None

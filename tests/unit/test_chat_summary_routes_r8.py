@@ -256,7 +256,7 @@ async def test_forget_clears_every_summary_and_keeps_the_switch(db) -> None:
     assert all(s.text == "" and not s.follow_ups for s in mine)
     assert off == summaries.Stored(off=True), "a Delete must stay off after Forget"
     assert bobs.text == ANSWER.text and other.text == ANSWER.text
-    assert after["apps"]["chat"] == {"summaries": False}
+    assert after["apps"]["chat"] == {"summaries": False, "follow_up_suggestions": False, "voice_language": "auto"}
 
 
 def _make_an_owner(ns) -> None:
@@ -288,7 +288,7 @@ async def test_the_removal_door_clears_every_summary_of_the_member(db) -> None:
             # Alice is not an owner, so the owner rule lets her go.
             async with tenant_session(db.org_a) as session:
                 member = await get_member(session, db.org_a, ALICE)
-                await remove_member_rows(session, db.org_a, member)
+                await remove_member_rows(session, db.org_a, member, actor_email="admin@example.test")
         mine = [await _read(db.org_a, w[k]) for k in ("mine", "also", "off")]
         bobs = await _read(db.org_a, w["bobs"])
         other = await _read(db.org_b, w["elsewhere"])
@@ -328,12 +328,13 @@ async def test_the_switch_is_stored_and_read(db) -> None:
     async with tenant_engine_scope(_app_dsn(db)):
         with _tenant(db.org_a):
             assert (await ap.get_assistant_profile(user=_user(ALICE)))["apps"]["chat"] \
-                == {"summaries": True}
+                == {"summaries": True, "follow_up_suggestions": False, "voice_language": "auto"}
             put = await ap.put_assistant_profile(
                 body={"key": "apps", "value": {"chat": {"summaries": False}}},
                 user=_user(ALICE), x_profile_via=None)
             got = await ap.get_assistant_profile(user=_user(ALICE))
-    assert put["apps"]["chat"] == {"summaries": False}
+    off = {"summaries": False, "follow_up_suggestions": False, "voice_language": "auto"}
+    assert put["apps"]["chat"] == off
     assert app_prefs({"apps": {"chat": {"summaries": False}}}, "chat")["summaries"] is False
-    assert got["apps"]["chat"] == {"summaries": False}
+    assert got["apps"]["chat"] == off
     assert got["apps"]["brief"]["enabled"] is True, "the other app keeps its default"

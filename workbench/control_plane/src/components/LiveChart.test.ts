@@ -16,9 +16,9 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import LiveChart, { WEB_MAX_SCALE, buildChart, chartScrollProps, webScale, withHues } from "./LiveChart";
+import LiveChart, { WEB_MAX_SCALE, buildChart, chartScrollProps, pickedIndex, webScale, withHues } from "./LiveChart";
 import { barChartSpec, TEMPLATE_REGISTRY } from "./genUITemplates";
-import { KINDS, chartOption } from "@/lib/charts/kinds.mjs";
+import { APP_KINDS, KINDS, chartOption } from "@/lib/charts/kinds.mjs";
 
 const SRC = join(__dirname, "..");
 type Spec = Record<string, unknown>;
@@ -74,7 +74,7 @@ describe("wac10g-review", () => {
     expect(src).toMatch(/const specKey = JSON\.stringify\(spec\)/);
     // `maxHeight` is a number, so it keys by value too (report fix round 2).
     // `numbering` is a string, the member's number system (§13.10).
-    expect(src).toMatch(/\[specKey, width, mode, maxHeight, numbering\]/);
+    expect(src).toMatch(/\[specKey, width, mode, maxHeight, numbering, scale\]/);
     expect(src).not.toMatch(/\[spec, /);
   });
   it("sets no px font size: the type scale follows the member's density", () => {
@@ -102,6 +102,21 @@ describe("wac10g-every-kind-loads", () => {
     waterfall: "BarChart", funnel: "FunnelChart", calendar: "HeatmapChart", gantt: "CustomChart",
   };
   const reg = readFileSync(join(SRC, "lib", "charts", "echarts.ts"), "utf8");
+  it("registers the series of each app kind", () => {
+    expect(Object.keys(APP_KINDS)).toEqual(["sankey", "valueflow"]);
+    expect(reg.match(/SankeyChart/g)).toHaveLength(2);
+    // MAP-2: the value flow of the Company map draws on the custom series.
+    expect(reg.match(/CustomChart/g)).toHaveLength(2);
+  });
+  it("a click on a mark of a value flow picks its index in [...stages, ...leaks]", () => {
+    expect(pickedIndex({ type: "valueflow" }, { componentType: "series", dataIndex: 4 })).toBe(4);
+    expect(pickedIndex({ type: "valueflow" }, { componentType: "title" })).toBeNull();
+  });
+  it("a click on a band of a sankey picks it, and a click on a node picks nothing", () => {
+    const e = { componentType: "series", dataIndex: 2 };
+    expect(pickedIndex({ type: "sankey" }, { ...e, dataType: "edge" })).toBe(2);
+    expect(pickedIndex({ type: "sankey" }, { ...e, dataType: "node" })).toBeNull();
+  });
   it("names a series for every kind", () => {
     expect(Object.keys(SERIES).sort()).toEqual(Object.keys(KINDS).sort());
   });
@@ -270,5 +285,32 @@ describe("a chart box that scrolls", () => {
     const src = readFileSync(join(SRC, "components", "LiveChart.tsx"), "utf8");
     expect(src).toContain("{...(scrollProps ?? {})}");
     expect(src).toContain("data-chart-scroll-hint");
+  });
+});
+
+/**
+ * STU-LY-7c-2: the index of the mark that a click picked. Mutation: read `dataIndex` for a calendar. "a calendar"
+ * turns red, because a calendar draws only its days above zero.
+ */
+describe("pickedIndex", () => {
+  it("a bar, a slice or a funnel stage: the data index, and a click off the series picks nothing", () => {
+    expect(pickedIndex({ type: "bar" }, { componentType: "series", dataIndex: 2 })).toBe(2);
+    expect(pickedIndex({ type: "donut" }, { componentType: "series", dataIndex: 0 })).toBe(0);
+    expect(pickedIndex({ type: "bar" }, { componentType: "legend", dataIndex: 2 })).toBeNull();
+    expect(pickedIndex({ type: "bar" }, { componentType: "series" })).toBeNull();
+  });
+  it("a calendar: the index of the day in the spec, and a gantt: the row of the mark", () => {
+    const cal = { type: "calendar", days: [["2026-11-01", 0], ["2026-11-02", 3]] };
+    expect(pickedIndex(cal, { componentType: "series", dataIndex: 0, value: ["2026-11-02", 3] })).toBe(1);
+    expect(pickedIndex(cal, { componentType: "series", dataIndex: 0, value: ["2026-12-01", 3] })).toBeNull();
+    expect(pickedIndex({ type: "gantt" }, { componentType: "series", dataIndex: 4, value: [1, 0, 0, 50] })).toBe(1);
+  });
+  it("a chat chart takes no pick: LiveChart registers a click only with onPick", () => {
+    const src = readFileSync(join(SRC, "components", "LiveChart.tsx"), "utf8");
+    expect(src).toMatch(/if \(picks\) \{/);
+    const tpl = readFileSync(join(SRC, "components", "genUITemplates.tsx"), "utf8");
+    const card = tpl.slice(tpl.indexOf("function ChartCard("), tpl.indexOf("// ── Registry"));
+    expect(card).toContain("<LiveChart ");
+    expect(card).not.toMatch(/onPick/);
   });
 });

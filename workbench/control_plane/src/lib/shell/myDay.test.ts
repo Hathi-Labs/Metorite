@@ -20,10 +20,12 @@ import {
   emptyNeedsLine,
   failedLines,
   firstName,
+  GREETING_TABLE,
   greeting,
   greetingLine,
   groupNeeds,
   keepApprovals,
+  RUN_AS_ROW,
   needsTaskIds,
   nextActions,
   rowTime,
@@ -56,12 +58,17 @@ const row = (id: string, kind: NeedsKind, extra: Partial<NeedsItem> = {}): Needs
 
 describe("the header", () => {
   it("greets by the member's local hour", () => {
-    expect(greeting(0)).toBe("Good morning");
+    expect(greeting(2)).toBe("Hello");
+    expect(greeting(4)).toBe("Hello");
+    expect(greeting(5)).toBe("Good morning");
     expect(greeting(11)).toBe("Good morning");
     expect(greeting(12)).toBe("Good afternoon");
-    expect(greeting(17)).toBe("Good afternoon");
-    expect(greeting(18)).toBe("Good evening");
-    expect(greeting(23)).toBe("Good evening");
+    expect(greeting(16)).toBe("Good afternoon");
+    expect(greeting(17)).toBe("Good evening");
+    expect(greeting(20)).toBe("Good evening");
+    expect(greeting(21)).toBe("Hello");
+    expect(greeting(23)).toBe("Hello");
+    expect(GREETING_TABLE).toHaveLength(4);
   });
 
   it("uses the first word of a display name, and never an address", () => {
@@ -127,6 +134,30 @@ describe("Needs you", () => {
     ]);
     expect(KIND_LABELS.needs_reply).toBe("Waiting for your reply");
     expect(KIND_LABELS.approval).toBe("Waiting for your approval");
+    // CRM-FORMS S8: the group of the form rows.
+    expect(KIND_LABELS.form_record).toBe("New from a form");
+    expect(failedLines({ crm_forms: "failed" })).toEqual([
+      "CRM did not answer, so its form records may be missing.",
+    ]);
+  });
+
+  // Task 5567. Mutation: label by kind alone, and a failed answer reads "New from a form".
+  it("gives a failed answer and a full form their own words, after the new records", () => {
+    const items = [
+      row("crm_forms:lead:1", "form_record"),
+      { ...row("crm_forms:failed:1", "form_record"), group: "form_failed" },
+      { ...row("crm_forms:failed:2", "form_record"), group: "form_failed" },
+      { ...row("crm_forms:full:1", "form_record"), group: "form_full" },
+      { ...row("crm_forms:x:1", "form_record"), group: "toString" },
+    ];
+    const groups = groupNeeds(items);
+    expect(groups.map((g) => [g.label, g.items.length])).toEqual([
+      ["New from a form", 2], ["Failed form answers", 2], ["Form full today", 1],
+    ]);
+    expect(new Set(groups.map((g) => g.key)).size).toBe(3);
+    expect(groups.flatMap((g) => g.items)).toHaveLength(5);
+    // With the flag off the server sends no group, so the bell draws as before.
+    expect(groupNeeds(items.map(({ id, kind }) => row(id, kind))).map((g) => g.label)).toEqual(["New from a form"]);
   });
 
   it("keeps the server's order inside a group, and drops an empty group", () => {
@@ -230,6 +261,18 @@ describe("Needs you", () => {
     expect(summaryLine(0, 0, failed)).toBe("Your calendar is clear.");
   });
 
+  // AO-2 review. Mutation: take `providers` out of MISSING, and the failed
+  // source reads as the all-clear "Nothing needs you right now."
+  it("words a failed AI vendor alert source, which has no app of the client", () => {
+    const sources = { tasks: "ok", projects: "ok", email: "ok", providers: "failed" } as const;
+    expect(failedLines(sources)).toEqual([
+      "AI providers did not answer, so its AI vendor alerts may be missing.",
+    ]);
+    const failed = failedLines(sources).length > 0;
+    expect(emptyNeedsLine(failed)).toBe("Nothing else needs you right now.");
+    expect(failedLines({ providers: "absent" })).toEqual([]);
+  });
+
   it("draws each app with its own manifest icon", () => {
     expect(appIcon("tasks")).toBe("CheckSquare");
     expect(appIcon("projects")).toBe("FolderKanban");
@@ -312,6 +355,16 @@ describe("which cards a member gets", () => {
     const items = [row("o", "overdue"), row("a", "approval"), row("d", "due_today")];
     expect(keepApprovals(items, false).map((i) => i.id)).toEqual(["o", "d"]);
     expect(keepApprovals(items, true).map((i) => i.id)).toEqual(["o", "a", "d"]);
+  });
+
+  // STU-B6c-3b. Mutation: drop the `RUN_AS_ROW` branch, and a member who is no admin loses the
+  // run-as row. Drop the flag, and the row shows with the consent screen off.
+  it("keeps a run-as row for each member while the consent flag is on, and drops it while off", () => {
+    const items = [row(`${RUN_AS_ROW}p1:org`, "approval"), row("a", "approval")];
+    expect(keepApprovals(items, false, true).map((i) => i.id)).toEqual([`${RUN_AS_ROW}p1:org`]);
+    expect(keepApprovals(items, true, true).map((i) => i.id)).toEqual([`${RUN_AS_ROW}p1:org`, "a"]);
+    expect(keepApprovals(items, true, false).map((i) => i.id)).toEqual(["a"]);
+    expect(keepApprovals(items, false, false)).toEqual([]);
   });
 
   it("asks for what the server asks for: the lens needs feature:projects", () => {

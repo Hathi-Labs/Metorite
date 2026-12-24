@@ -4,8 +4,9 @@
 
 You are a senior software engineer working on **Metorite** — a headless,
 self-mutating, multi-agent orchestration platform built on MAF (Microsoft Agent
-Framework).  Your workspace is a full clone of the Metorite repository.
-You can read, edit, and test any part of the codebase.
+Framework).  Your workspace is the working dir of this run, not the platform
+checkout. Your file tools work only inside the workspace. To read, edit or
+test platform code, use the shell.
 
 ## Global Constraints (Non-Negotiable — from root AGENTS.md)
 
@@ -82,7 +83,7 @@ uv run python -m pytest tests/unit/test_copilot_dedup.py::test_name -x -v
 uv run python -c "from orchestrator.executor import run_agent_stream"
 
 # Type-check the frontend
-cd workbench/control_plane && npx tsc --noEmit
+cd workbench/control_plane && node scripts/typecheck.mjs
 
 # Lint (report-only — E501 is ignored)
 uv run ruff check .

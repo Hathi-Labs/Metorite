@@ -21,12 +21,15 @@ export default function DeclareModel({
   tasks,
   accounts = [],
   accountsKnown = true,
+  machineIdentityVendors = [],
 }: {
   tasks: Task[];
   accounts?: ProviderAccount[];
   /** False when the credential read failed — the no-key warning would then
    *  be a claim from absent evidence, so it stays quiet. */
   accountsKnown?: boolean;
+  /** Vendors that sign with the platform's identity and need no key (AROH-4c). */
+  machineIdentityVendors?: string[];
 }) {
   const [model, setModel] = useState("");
   const [task, setTask] = useState(tasks[0]?.slug ?? "chat");
@@ -37,7 +40,7 @@ export default function DeclareModel({
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const warning = accountsKnown ? vendorWarning(model, accounts) : null;
+  const warning = accountsKnown ? vendorWarning(model, accounts, machineIdentityVendors) : null;
 
   async function declare() {
     setBusy(true);

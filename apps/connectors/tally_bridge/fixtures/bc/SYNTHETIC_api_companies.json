@@ -1,0 +1,17 @@
+{
+  "@odata.context": "SYNTHETIC hand-written, not recorded",
+  "value": [
+    {
+      "id": "1b2c3d4e-0001-4a5b-8c6d-000000000001",
+      "name": "SYNTHETIC Trading Ltd",
+      "displayName": "SYNTHETIC Trading Ltd",
+      "systemVersion": "23.0.12034.0"
+    },
+    {
+      "id": "1b2c3d4e-0002-4a5b-8c6d-000000000002",
+      "name": "SYNTHETIC Kay's Stores & Co",
+      "displayName": "SYNTHETIC Kay's Stores & Co",
+      "systemVersion": "23.0.12034.0"
+    }
+  ]
+}

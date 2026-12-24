@@ -1,5 +1,19 @@
 # WhatsApp assistant channel — a member chats with Metorite from their own WhatsApp
 
+**CH-TEAM-1a is built (2026-12-04, task 2442).** Migration 647 adds the team channel record and its participants. `gateway/team_channels/` maps each participant to a member. **FO-43b is built (2026-12-07, task 5512)**, and **CH-TEAM-1b is built (2026-12-10, task 5124)**, both dark behind `TEAM_CHANNELS_ORGS`. **FO-43c is built at the seam (2026-12-10, task 5513)**: rules 3b and 7, dark. The other CH-TEAM slices are not built.
+
+**CH-TEAM-2a is built (2026-12-10, task 6007).** **CH-TEAM-2b is merged (PR 4475, `e1cf81028d`, task 6008)**: the workflow step `channel_post`, with migration 784, dark. **CH-TEAM-2c is merged (PR 4597, `ed283605b9`, task 6009)**: the climb to Act and report, with migration 785, dark and with no UI. **CH-TEAM-2d-1 is merged (PR 4658, `ae0b7c814d`, task 6314)**: the chat tool that moves the level, dark, with no migration. **CH-TEAM-2d-2 is merged (PR 4713, `10744128cd`, task 6327)**: Mira's offer of the next level, with migration 791, dark. **CH-TEAM-2e is merged (PR 4729, `6484a118e3`, task 6332)**: the report at Act and report runs after the node, dark.
+
+**CH-TEAM-2f is merged (PR 4730, `7e936c3f31`, task 6333)**: a `reported_at` mark and a sweep, with migration 792, dark. **CH-TEAM-3 is audited (2026-12-22, task 2444)**: HIGH, split into 3a, 3b and 3c. The owner answered the two questions of 3b (answer 5bdbbf8a, 2026-12-22, `report_group`).
+
+**CH-TEAM-3a is built on branch `ch-team-3a` (2026-12-22, task 6434)**: the body of a team digest, `team_channels/digest.py`, and the setting `team_digest_line_off`. It has no migration and no caller yet, so it is dark. CH-TEAM-3b wires it into `channel.post`.
+
+**CH-TEAM-3b is built on branch `ch-team-3b` (2026-12-22, task 6435)**: the `channel_post` config takes `"digest": "standup"`, and the step computes the standup at each run, with the working-day gate. It has no migration and no new flag. It is dark behind the three lists of `channel_post.org_allowed`.
+
+**CH-TEAM-3c-1 is built on branch `ch-team-3c1` (2026-12-23, task 6436)**: the switch "Leave my line out of team standups" on My Profile, and the same key from the chat. It has no migration and no new flag. It is dark behind the three lists of `channel_post.org_allowed`. Task 6495 parks **CH-TEAM-3c-2**, the template.
+
+**§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
+
 **Status:** H-391 built on the branch `email-whatsapp-confirm`, not merged
 (2026-10-24, owner directive). The email writes of the chat work from
 WhatsApp: archive, label, move, reply, send a draft, schedule, forward and
@@ -135,6 +149,7 @@ and building").** Four changes, recorded in §11:
 **Created:** 2026-10-06, by owner directive in chat. **Owner:** vjvarada.
 
 **Single owner.** This spec owns WhatsApp as a way to TALK to Metorite.
+Since 2026-11-09, §19 also owns team channels (CH-TEAM): a WhatsApp group, Mira's email address and, later, Slack.
 `whatsapp_message_manager.md` (WS-20) owns the WhatsApp INBOX app: a member's
 own business number, triage and drafts. The two share the transport code and
 nothing else. `whatsapp_calls_note_taker.md` owns calls.
@@ -179,9 +194,9 @@ that does not go through the email.
 
 - **No open-domain assistant.** The bot does not answer "write me a poem". This
   is Meta policy (§2.3), not a product preference.
-- **No unofficial transport.** The whatsmeow bridge in
-  `apps/services/whatsapp_bridge/` breaks WhatsApp's terms. A ban would remove
-  the channel for every customer at once. This channel never uses it.
+- **No unofficial transport.** The whatsmeow library breaks WhatsApp's
+  terms. A ban would remove the channel for every customer at once. This
+  channel never uses it. FO-70d deleted the old bridge for personal numbers.
 - **No number per customer org** in this workstream. It is an upgrade path
   (§10, Q2).
 - **No iMessage, SMS or Telegram.** iMessage needs a third-party relay (Linq or
@@ -495,8 +510,20 @@ before the first part of its reply goes out, and nothing runs it again.
 - **The sweep.** Every minute, a sweep binds each org of
   `WHATSAPP_ASSISTANT_ORGS` in turn, so it needs no new SECURITY DEFINER
   function. It runs a row again when the row stayed `received` or `running` for
-  more than 5 minutes, for at most 3 tries. A row older than 24 hours becomes
+  more than 5 minutes (`STALE_S`), for at most 3 tries. A row older than 24 hours becomes
   `expired` and gets no reply, because the reply window has closed.
+- **The run's cap.** One run has 4 minutes at most (`RUN_TIMEOUT_S`). A
+  long-read org gets 7 minutes (`LONG_RUN_TIMEOUT_S`), and its rows get a
+  stale time of 8 minutes (`LONG_STALE_S`). That holds one long read of up to
+  180 s and its model calls (HRD-6, 2026-11-13).
+- **A long-read org.** `CHAT_PROGRESS_NOTICE_ORGS` or `CRM_LONG_READ_ORGS`
+  names it, or holds `*` (`bot_run.long_reads_on`). With both lists empty,
+  each cap is as it was before HRD-6.
+- **The order of the caps.** For each org, the run's cap stays shorter than
+  the stale time (`run_timeout_for`, `stale_for`). So the sweep never takes a
+  run that still works. Each sweep pass binds one org, and FORCE RLS keeps
+  each row of the pass in it, so the stale time of the org is the stale time
+  of each row.
 
 **Link redemption, as WAC-2 builds it** *(set 2026-10-09 from the WAC-2 audit)*:
 
@@ -513,6 +540,7 @@ before the first part of its reply goes out, and nothing runs it again.
   | Wrong, used or expired code (one text for all three) | "That link code did not work. Open My Profile in Metorite and get a new link." |
   | The phone belongs to another person | "This phone is already linked to another Metorite account. Unlink it there first." |
   | Too many failed codes | The same text as a wrong code |
+  | Linked phone, a photo, a video, a file or a voice note (FILES-5, task 6748) | "I cannot read photos, files or voice notes on WhatsApp yet. Type your question here, or add the photo or file to a chat in Metorite." At most one a minute for each phone |
   | Success | "Linked to <org name> as <member name>. Ask me about your tasks, projects or calendar." |
 
   One text covers wrong, used and expired codes, so a reply never tells a
@@ -773,6 +801,33 @@ bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"   # R8: with
 uv run pytest tests/unit/test_wac_*.py -q   # not test_whatsapp_assistant_*, which is WS-20's
 uv run pytest tests/unit/test_tenant_coverage.py tests/unit/test_index_completeness.py tests/unit/test_handoff_queue.py -q
 uv run pytest tests/unit/test_whatsapp_webhook*.py -q                 # the WS-20 path stays green
+uv run pytest tests/unit/test_team_channel_*.py -q                    # CH-TEAM and FO-43 (§19.3)
+uv run pytest tests/unit/test_team_channel_*.py tests/unit/test_integration_access_rules.py tests/unit/test_integration_access_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_org_purge_tenant.py tests/unit/test_flag_registry.py -q   # FO-43b, after dev_db.sh
+uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/admin/team_channel_policy.py apps/services/gateway/gateway/routes/admin/_common.py tests/unit/test_team_channel_*.py
+uv run pytest tests/unit/test_team_channel_read_scope_r8.py tests/unit/test_crm_access.py tests/unit/test_crm_access_r8.py -q   # CH-TEAM-1b, after dev_db.sh
+uv run ruff check packages/acb_skills/acb_skills/team_channel.py packages/acb_skills/acb_skills/crm_tools.py apps/skills/skill-projects/skill_projects/reads.py apps/services/gateway/gateway/routes/crm/access.py
+uv run pytest tests/unit/test_team_channel_email_adapter_r8.py tests/unit/test_team_channel_*.py tests/unit/test_crm_thank_you_send.py tests/unit/test_crm_thank_you_send_r8.py -q   # CH-TEAM-2a, after dev_db.sh
+uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/email/transport/send.py tests/unit/test_team_channel_*.py   # CH-TEAM-2a
+uv run pytest tests/unit/test_workflow_channel_post.py tests/unit/test_workflow_channel_post_r8.py tests/unit/test_team_channel_*.py tests/unit/test_workflows_tool_contract.py -q   # CH-TEAM-2b, after dev_db.sh
+uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/workflows   # CH-TEAM-2b
+uv run pytest tests/unit/test_workflow_channel_post_ladder.py tests/unit/test_workflow_channel_post_ladder_r8.py tests/unit/test_workflow_channel_post.py tests/unit/test_workflow_channel_post_r8.py tests/unit/test_auto_park.py tests/unit/test_tenant_coverage.py tests/unit/test_workflows_tool_contract.py tests/unit/test_team_channel*.py tests/unit/test_late_approve_grant.py tests/unit/test_migration*.py tests/unit/test_flag_reload*.py -q   # CH-TEAM-2c, after dev_db.sh
+uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/workflows apps/services/gateway/gateway/routes/admin/team_channel_posts.py   # CH-TEAM-2c
+uv run pytest tests/unit/test_studio_workflow_level_tool.py tests/unit/test_studio_workflow_level_tool_r8.py tests/unit/test_studio_workflow_write_tools.py tests/unit/test_tool_packs_registry.py tests/unit/test_pack_tokens.py tests/unit/test_one_assistant_measure_search.py tests/unit/test_chat_parity.py tests/unit/test_workflows_author_gate.py -q   # CH-TEAM-2d-1, after dev_db.sh
+uv run ruff check packages/acb_skills/acb_skills/studio_tools.py apps/services/gateway/gateway/routes/workflows/channel_post_view.py tests/unit/test_studio_workflow_level_tool*.py   # CH-TEAM-2d-1
+uv run pytest tests/unit/test_workflow_channel_post_offer.py tests/unit/test_workflow_channel_post_offer_r8.py tests/unit/test_workflow_channel_post*.py tests/unit/test_studio_workflow_level_tool*.py tests/unit/test_tenant_policy*.py tests/unit/test_migration*.py -q -rs   # CH-TEAM-2d-2, after dev_db.sh
+uv run ruff check apps/services/gateway/gateway/team_channels/posts.py apps/services/gateway/gateway/routes/workflows tests/unit/test_workflow_channel_post_offer*.py   # CH-TEAM-2d-2
+uv run pytest tests/unit/test_workflow_channel_post_ladder.py tests/unit/test_workflow_channel_post_ladder_r8.py tests/unit/test_workflow_channel_post_offer.py -q -rs   # CH-TEAM-2e, after dev_db.sh
+uv run pytest tests/unit/test_workflow_channel_post_report_sweep.py tests/unit/test_workflow_channel_post_report_sweep_r8.py tests/unit/test_workflow_channel_post_ladder.py tests/unit/test_gateway_drain.py tests/unit/test_migration*.py tests/unit/test_tenant_coverage.py tests/unit/test_workflows_unattended_flag.py -q -rs   # CH-TEAM-2f, after dev_db.sh
+uv run pytest tests/unit/test_my_day_prefs.py tests/unit/test_my_day_prefs_r8.py tests/unit/test_home_tools.py tests/unit/test_team_digest.py tests/unit/test_team_digest_r8.py -q -rs   # CH-TEAM-3c-1, after dev_db.sh
+cd workbench/control_plane && npx vitest run src/app/people/components/profileDigestLine.test.ts   # CH-TEAM-3c-1
+uv run ruff check apps/services/gateway/gateway/team_channels/posts.py apps/services/gateway/gateway/routes/workflows   # CH-TEAM-2f
+uv run pytest tests/unit/test_team_digest.py tests/unit/test_team_digest_r8.py tests/unit/test_my_day_prefs.py -q   # CH-TEAM-3a, after dev_db.sh
+uv run pytest tests/unit/test_workflow_channel_post_digest.py tests/unit/test_workflow_channel_post_digest_r8.py tests/unit/test_workflow_channel_post*.py tests/unit/test_team_digest*.py -q -rs   # CH-TEAM-3b, after dev_db.sh
+uv run ruff check apps/services/gateway/gateway/team_channels/digest.py apps/services/gateway/gateway/routes/workflows tests/unit/test_workflow_channel_post_digest*.py   # CH-TEAM-3b
+uv run pytest tests/unit/test_workflow_channel_post_report_sweep.py tests/unit/test_workflow_channel_post_report_sweep_r8.py tests/unit/test_workflow_channel_post_digest.py tests/unit/test_workflow_channel_post_digest_r8.py tests/unit/test_workflow_channel_post*.py tests/unit/test_order_nulls_last.py tests/unit/test_tenant_coverage.py tests/unit/test_migration*.py -q -rs   # CH-TEAM-3d, after dev_db.sh
+uv run pytest tests/unit/test_team_channel_write_as_asker_r8.py tests/unit/test_team_channel_policy_r8.py tests/unit/test_team_channel_structure.py tests/unit/test_decisions.py tests/unit/test_auto_park.py tests/unit/test_person_asks_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_flag_registry.py -q -rs   # FO-43c-2, after dev_db.sh
+# FO-43c-2 migration note: it must not quote the text `('align', 'auto', 'person')`, because `test_person_asks_r8._migration()` finds migration 359 by that text.
+uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/projects/decisions.py
 node .claude/hooks/ste-lint.mjs project-docs/specs/whatsapp_assistant_channel.md
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run   # the My Profile section
 ```
@@ -1706,7 +1761,7 @@ Metorite is back.
 
 | Event | What the member got |
 |---|---|
-| A gateway restart (about 40 a day, one for each merge) | `gateway-drain.sh` holds the stop for up to 60 s while runs end. A run that is still going is cancelled. The sweep runs its message again about 5 minutes later. The member gets the answer late, and no word in between |
+| A gateway restart (about 40 a day, one for each merge) | `gateway-drain.sh` holds the stop for up to 60 s while runs end. A run that is still going is cancelled. The sweep runs its message again about 5 minutes later, or about 8 minutes later in a long-read org (§5.4, HRD-6, since 2026-11-13). The member gets the answer late, and no word in between |
 | The AI Router was slow, then unavailable (05:36 to 06:04) | Some model calls took 37 s to 89 s, and three reached the 120 s limit (`v1.router_unavailable` at 05:58, 06:02 and 06:04). Three runs from one phone hit their 4-minute limit (`code=timeout`). Each time the member got `REPLY_FAILED`: "Metorite could not answer just now. Try again in a few minutes." |
 
 The second row is the error that the owner saw. The Router was not
@@ -1718,7 +1773,7 @@ member, a restart and an outage look the same.
 1. **Which failures.** Some codes mean that Metorite's AI path did not
    answer. One is `connection`: a 502 or 503 from the Router, or a refused
    connection. The other is `timeout` from a call: a 504, or a read timeout. The run's
-   OWN 4-minute limit counts too, but only when the Router failed during that
+   OWN limit (4 minutes, 7 in a long-read org) counts too, but only when the Router failed during that
    run: `v1_compat` stamps each `ConsoleRouterUnavailable`. A long job that
    meets the limit with the Router up keeps the general text.
 2. **Hold.** The message goes back to wait (`received`), with the code
@@ -1727,7 +1782,8 @@ member, a restart and an outage look the same.
    ends after 3 tries with the general text, once. The member hears
    `REPLY_UPDATING` once, on the first hold of that message.
 3. **Back.** The sweep runs a held message again only when the AI path is
-   back. Both of these must be true:
+   back, and no sooner than its stale time after the hold: 5 minutes, or 8
+   minutes in a long-read org (§5.4). Both of these must be true:
    - The Router's `/health` answers. The sweep reads it once.
    - Either a model run succeeded after the last failure, or 5 minutes passed
      with no new failure on any phone.
@@ -1952,11 +2008,12 @@ act, and the member's Confirm button answers it.
    The member's summary comes from `egress.egress_call_view` (review P1-1).
    It shows the tool name first. Then it shows each recipient field (`to`,
    `cc`, `bcc`, `reply_to`), the subject and each attachment name, in full.
-   Then it shows the other arguments, cut with "…". Code sets this order,
-   and the order of the model's arguments changes nothing. When the key
-   fields do not fit in the body limit of an interactive message (1024
-   characters), nothing parks. The tool then tells the model to send the
-   member to the web app.
+   Then it shows the other arguments, whole. Code sets this order, and the
+   order of the model's arguments changes nothing. The view sits in one
+   monospace block, and the block holds at most 1024 characters. When the
+   whole call does not fit, nothing parks. Task 2126 (owner decision,
+   2026-11-30): the view never cuts. The tool then tells the model to make
+   a shorter call (`egress.EGRESS_CALL_TOO_LONG_TEXT`).
 2. **The record.** The act is a row of `whatsapp_pending_acts`. Its tool name
    is `egress__<tool>`, and its card text is the JSON of the tool and ALL its
    arguments. The change adds no migration.
@@ -1983,8 +2040,8 @@ for each egress call, and the call still works through the Confirm above.
 
 **The web card uses the same view.** `_tool_injection._untrusted_answer_card`
 builds its context with `egress.egress_call_view`, with the card's limit of
-4000 characters. A call whose key fields do not fit gets no card, and so a
-no.
+4000 characters. A call that does not fit whole gets no card, and it does not
+run (task 2126).
 
 **The CRM routing line, and the number system.**
 
@@ -2052,6 +2109,9 @@ with writes off. That run has no reply path.
    Migration 298 adds `confirm_code_hash` and `wrong_codes`. The first holds
    an HMAC-SHA256 of the code, keyed with `gateway_session_secret`, and never
    the code. NULL is a Confirm-button act, so §14 does not change.
+   An empty or public secret makes no code and matches no code (task 3854).
+   The member then reads `REPLY_CODE_NOT_MADE` when no code is made, or
+   `REPLY_CODE_KEY` when Metorite cannot check a reply code.
 3. **The summary.** `bot_run` sends one text with no buttons. It holds all
    that the card shows: the act, the mailbox and each person with a number.
    Each person has its class mark and its look-alike warning, if any. It also
@@ -2163,3 +2223,1161 @@ with no text does not park.
 | E5 | An approval sends exactly the recorded rows, through the act route of the web card | the same file, `h391-sends-the-record` |
 | E6 | The code record holds on the real table under FORCE RLS. The migration runs twice with no change (R8) | `tests/unit/test_wac_email_confirm_r8.py` |
 | E7 | The recorded answer is the answer that the act route takes, once, on a real Redis (R8) | the same file |
+
+---
+
+## 19. Amendment of 2026-11-09: Mira in team channels (CH-TEAM)
+
+> **Amended 2026-11-30 by D241.5, D241.6, D241.11, D241.13 and D241.15 (owner).** Teams is planned beside Slack, and that supersedes the answer to Q-CHT-6. The admin's channel policy decides what Mira posts in a group. Among mapped members, it replaces the participant test of CH-TEAM-1 for posts.
+
+> - The policy names only what the bound `group:<slug>` can read. A part that goes 1:1 passes the asker's own read.
+> - The named tool list of CH-TEAM-1 and its rule against aggregates, snippets and search stay.
+> - A participant who maps to no member pauses the posts until an admin acts. So CH-TEAM-1 done-when 2 stays true.
+> - A write still runs with the asker's own rights, and a restricted field never posts.
+
+> - D241.11 amends CH-TEAM-4 items 4 and 5. The bot keeps the messages of a bound group as channel events, for a period that the admin sets.
+> - D241.15 adds one internal trial of an unofficial client, as a transport into this seam, for the team of Hathi Labs only. It reuses nothing of the retired whatsmeow bridge.
+> - D272 (2026-12-12) lets an admin of every org connect a number from the app, to keep the messages of picked groups (`team_chats.md` §7.12). That link only listens. A post and a tag answer on that transport stay for Hathi Labs only.
+> - An "Amended by D241" line under the done-whens of CH-TEAM-1, CH-TEAM-2, CH-TEAM-4 and CH-TEAM-6 names each change.
+
+> `front_office_apps.md` §2.7 holds the rules and their tests. FO-43 rewrites this section, and it brings §19.2 fact 6 up to date.
+
+**Status: CH-TEAM-1a BUILT (2026-12-04, task 2442). FO-43b BUILT (2026-12-07, task 5512). CH-TEAM-1b BUILT (2026-12-10, task 5124), dark behind `TEAM_CHANNELS_ORGS`.**
+
+**Status of CH-TEAM-2: CH-TEAM-2b MERGED (PR 4475, `e1cf81028d`, task 6008, migration 784), dark. CH-TEAM-2c BUILT on branch `ch-team-2c` (2026-12-13, task 6009, migration 785), dark. CH-TEAM-2d-1 BUILT on branch `ch-team-2d` (2026-12-14, task 6314, no migration), dark. CH-TEAM-2d-2 BUILT on branch `ch-team-2d2` (2026-12-14, task 6327, migration 791), dark, and CH-TEAM-2e BUILT on branch `ch-team-2e` (task 6332). The rest is SPEC.**
+
+Migration 647 holds `team_channels` and `team_channel_participants`. `gateway/team_channels/` resolves a channel and computes its audience. The fences are `tests/unit/test_team_channel_audience.py`, `tests/unit/test_team_channel_policy_r8.py` and `tests/unit/test_team_channel_read_scope_r8.py`.
+
+The owner chose this theme on 2026-11-08 on task 2348: "Plan 4 and 2 first, then 6 and 8". It is theme 2 of the coverage check of the user stories under task 2258. Metorite: epic task 2431 in the WhatsApp project. Verified against code on 2026-11-09 at `main` `0c5118d4c`.
+
+**Stories.** 1761 is a daily standup that Metorite posts to the team channel. 1749 is Metorite as a contributor in WhatsApp, email and Slack.
+
+**The scope grows here.** This section widens this spec from one WhatsApp chat to team channels: a WhatsApp group, an email address and, later, Slack. The rest of the spec does not change.
+
+⚠️ **D115 still binds.** The WhatsApp work stays frozen, except brief task 8 (D122.3). The owner lifted D115 for the build of CH-TEAM-4, dark (Q-CHT-2, 2026-11-08). CH-TEAM-1, CH-TEAM-2 with the email adapter, CH-TEAM-3 and CH-TEAM-5 need no WhatsApp change.
+
+### 19.1 The answer
+
+- A team channel is one record: a WhatsApp group, a list of member addresses or, later, a Slack channel. It belongs to one org (CH-TEAM-1).
+- Before Mira posts to a team channel, one check reads the message. The admin's channel policy decides what she posts, inside the read of the bound `group:<slug>` (D241.6, FO-43). A write runs with the asker's own rights, and a restricted field (C9) never posts.
+- A workflow step, `channel.post`, posts to a team channel after the workflow owner approves the exact post (CH-TEAM-2).
+- The daily standup is a workflow template on that step (CH-TEAM-3).
+- In a WhatsApp group, a linked member tags Mira, and she answers inside the audience check (CH-TEAM-4).
+- Metorite's own number is the bot number of this spec (D-WAC-1). Its email address is a shared mailbox that the org names (CH-TEAM-5).
+- Slack follows as a connector with the same rules (CH-TEAM-6).
+
+### 19.1a Scope and non-goals (FO-43a, 2026-12-06)
+
+FO-43a (task 4448) wrote the channel policy of D241.6 into this section. It is a spec change, and it builds nothing. Verified against code on 2026-12-06 at `main` `6bbaf543e5`. The parts of CH-TEAM-1a are on the branch `ch-team-1` (task 2442), not merged on that date.
+
+**In scope.** The read rule of a channel run, the send check and the policy store. Also the run-time guards of `front_office_apps.md` §2.7 rules 1 to 4a and 7. The slices are CH-TEAM-1b, FO-43b and FO-43c (§19.3).
+
+**Non-goals (D-CHT-6).**
+
+- CH-TEAM-1b adds no route and no UI.
+- FO-43b adds no UI. Its admin API is the one surface. No slice owns the policy UI yet. It goes with FO-77, or into a new UI row that the board adds.
+- No slice of this section sends a live message to a real person. CH-TEAM-2 owns the first live send, and it is an OWNER-GATE.
+- No slice flips a flag. `TEAM_CHANNELS_ORGS` stays off until the owner approves the flip (CLAUDE.md §4, D218).
+- No slice starts a 1:1 turn by itself (D-CHT-5).
+- No slice adds a third visibility axis. The policy is a ceiling inside the grant model of D12 (`front_office_apps.md` §2.7).
+- No tool that gives an aggregate, a snippet or a search joins `CHANNEL_RUN_TOOLS` (limit (c) of §2.7).
+
+### 19.1b The decisions of FO-43a (D-CHT-1 to D-CHT-6)
+
+The Opus audit of task 4448 (2026-12-04, GO-NARROWED) proposed these decisions. The owner answered Q1 and Q2 of that task on 2026-12-04. These are decisions of this spec, as D-WAC-1 to D-WAC-5 are (§10).
+
+- **D-CHT-1. No interim read rule.** CH-TEAM-1b does not dispatch before FO-43b merges. The order is CH-TEAM-1a, then FO-43b, then CH-TEAM-1b. One function, `channel_read_scope`, holds the read rule. No other code decides what a channel run may read.
+- **D-CHT-2. A channel read runs as the asker** (owner, answer `7e05d5fd`). A tag run reads with the asker's own read, cut down to the policy and to the read of the bound group. A workflow post has no asker. It reads as the `run_as` member of the workflow, with the same two cuts. A channel read never calls `resolve_session_access` (`packages/acb_auth/acb_auth/access.py`). That function falls back to the actor's own access when a lookup fails. This amends `front_office_apps.md` §2.7 rule 3 for a tag run, where the rule names the `run_as` member of the bot.
+- **D-CHT-3. The send check reads each typed reference again.** A typed reference is a record id that a channel tool returned in this run, with its kind. A Metorite record URL in the text is a typed reference too. A «name» pill holds no id today, so the check counts only these two kinds. At send time, `channel_read_scope` reads each reference again. A reference that fails comes out of the message.
+- **D-CHT-4. A count in a list tool is an aggregate.** In a channel run, a listed tool removes its total, or counts again over the rows that pass the filter. Today `crm_list_records` prints "{total} match" (`packages/acb_skills/acb_skills/crm_tools.py`). The Projects `list_tasks` prints "{total} total" (`apps/skills/skill-projects/skill_projects/reads.py`).
+- **D-CHT-5. The 1:1 hand-off sends a reference with no content.** A part outside the policy goes to the asker in the 1:1 chat as a link to the record, with no title and no field. The asker's own 1:1 turn then reads it with the asker's rights (`front_office_apps.md` §2.7 rule 3b). The system starts no 1:1 turn, because only the owner writes `HEADLESS_TURN_ORGS` (`packages/acb_common/acb_common/env_guard.py`).
+- **D-CHT-6. The non-goals** of §19.1a.
+
+**The rule of the bound group (owner, answer `d3653868`).** D271 replaced this answer for a READ on 2026-12-10: only the people that the admin names read the messages of a channel (`team_chats.md` §4). `data:org:read` does not widen that read. The bound group still decides a POST.
+
+**The read of the bound group.** Rule 2 of `front_office_apps.md` §2.7 names "what the bound `group:<slug>` can read". This spec defines it in two parts:
+
+- **Projects.** The rows that this `Visibility` admits: `unrestricted=False`, `email=""`, `groups=("group:<slug>",)` and the channel's org. `Visibility` is in `apps/services/gateway/gateway/routes/projects/core.py`. `unrestricted` is always false, so `data:org:read` of one member never widens the group.
+- **CRM.** The group reads the CRM only when the CRM access setting of the org admits the group. That is `everyone`, or `groups` with the slug in `access_groups`. The rule is the one that `require_crm_access` applies (`apps/services/gateway/gateway/routes/crm/access.py`). The default, `admins`, admits no group.
+
+**The helper.** One function gives this read: `bound_group_read` in `gateway/team_channels/group_read.py`. FO-43b builds it and uses it at save. CH-TEAM-1b reuses it in `channel_read_scope`. No second copy of the read exists.
+
+### 19.2 What Meta allows in a group (read on 2026-11-09)
+
+These facts come from Meta's Groups API pages. Each quote was read again on 2026-11-09 for the spec audit, and each one is confirmed. The sources are at the end of this section.
+
+1. **Only an Official Business Account (OBA) can use the Groups API.** Quote: "The Groups API is now open to all businesses with an Official Business Account (OBA)." Also: "Groups are not available for WhatsApp Business app phone numbers and phone numbers onboarded to Multi-solution Conversations."
+2. **The business number makes the group, and it is the admin. A person joins only through an invite link.** Quotes: "Groups are an invite-only experience where participants join using a group invite link you send them." "Since you cannot manually add participants to the group," the business sends the link. "The business phone number used to create the group is always added to the group as the creator and admin."
+3. **A group holds 8 participants at most.** Quote: "Max group participants: 8". Also: "Max groups you can create: 10,000 per business number".
+4. **A group message is text, media, or a text or media template.** The overview lists these "Non-supported message types": "Calling", "Disappearing messages", "View-once", "Auth", "Commerce messages" and "Interactive messages". On WhatsApp, buttons and lists are interactive messages.
+5. **The `messages` webhook fires when "A WhatsApp user or a business sends a message to a group."** Quote: "The `message` object includes a `group_id` field to indicate this is a group message." `from` is "Omitted if the user has adopted a username and their phone number is unavailable." The page says: "Use `user_id` and `from_user_id` to identify the participant who sent the message."
+6. **A group message has a price for each message.** Quote: "The Groups API uses per-message pricing."
+7. **Joins and leaves send a webhook.** Quotes: "A `group_participants_update` webhook is triggered when a WhatsApp user joins a group with an invite link". "This webhook is sent when a group participant leaves the group." The fields include `added_participants` and `removed_participants`.
+
+**Not confirmed.** The Meta pages do not say these things:
+
+- Does the webhook carry every message of the group, or only some?
+- Does a message carry data about an @-mention?
+- Can the business join a group that a person made?
+- Does the 24-hour window apply to a group?
+
+**What follows from the facts.**
+
+- Mira cannot join a team group that a person made. A team that wants Mira in a group uses a group that Metorite makes, with 8 people at most.
+- A Confirm button cannot run in a group. Each approval goes to the asker in the 1:1 chat with the bot (§14, §18), or to a card in the web app.
+- The link table keys a phone (§5.3). A sender with a username has no phone in the webhook. So a link must also keep the `from_user_id` of the phone.
+- The AI-provider rule of Meta (§2.3) binds in a group too. Mira answers about the org's work only (D-WAC-5).
+- D122.2 binds. Metorite uses no linked-device reader, so no unofficial path reads a group that a person made.
+
+**Sources.**
+
+- Groups API: https://developers.facebook.com/documentation/business-messaging/whatsapp/groups/
+- Groups reference: https://developers.facebook.com/documentation/business-messaging/whatsapp/groups/reference
+- Group messaging: https://developers.facebook.com/documentation/business-messaging/whatsapp/groups/groups-messaging
+- Group webhooks: https://developers.facebook.com/documentation/business-messaging/whatsapp/groups/webhooks
+- The group message webhook: https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/group
+- Slack `app_mention`: https://docs.slack.dev/reference/events/app_mention
+
+### 19.3 The slices
+
+Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of the flag is a working default. The verification commands of §8 bind each slice, with the fence that the slice names.
+
+| Id | Task | What | Tier | Gate | Depends on | Fence |
+|---|---|---|---|---|---|---|
+| **CH-TEAM-1** | 2442 | The team channel and the audience check | HIGH | AGENT-SAFE. No overlap with `wa_chats`, the member links or the O6 point `channels` (see the row) | Nothing | `tests/unit/test_team_channel_audience.py` (CH-TEAM-1a built, 2026-12-04. CH-TEAM-1b built, 2026-12-10) |
+| **CH-TEAM-2** | 2443 | Post to a team channel: the step `channel.post` | HIGH | AGENT-SAFE build. **OWNER-GATE** for the first live send of each adapter to real people (CLAUDE.md §3a rule 3) | CH-TEAM-1. The email adapter needs a sending mailbox (task 733 for a shared one) | Five slices, in the rows CH-TEAM-2a, CH-TEAM-2b, CH-TEAM-2c, CH-TEAM-2d-1 and CH-TEAM-2d-2 |
+| **CH-TEAM-3** | 2444 (3a 6434, 3b 6435, 3c-1 6436, 3c-2 6495, 3d 6437) | The daily standup and other group digests | HIGH (audit 2026-12-22) | AGENT-SAFE. Q-CHT-5 answered (2026-11-08). The owner answered the two questions of 3b (answer 5bdbbf8a, 2026-12-22) | CH-TEAM-2 (merged) | `tests/unit/test_team_digest.py` (planned) |
+| **CH-TEAM-4** | 2445 | Mira in a WhatsApp group | HIGH | Unblocked by the answers to Q-CHT-2 (both halves) and Q-CHT-1 (half B), 2026-11-08. AGENT-SAFE to build. **OWNER-GATE** for the OBA, the live number (WAC-0) and a live group | CH-TEAM-1, WAC-8. Half B: CH-TEAM-2 | `tests/unit/test_wac_group_tag.py` (planned) |
+| **CH-TEAM-5** | 2446 | Metorite's own number and Mira's email address | HIGH | Unblocked by the answer to Q-CHT-4 (2026-11-08). AGENT-SAFE build. **Do not dispatch before PR 1999 merges.** **OWNER-GATE** for the OBA and a live address | CH-TEAM-1, task 733 (SM-3 to SM-9), `ai_studio.md` O17 (task 2421), Q-CHT-4 | `tests/unit/test_mira_inbound_address.py` (planned) |
+| **CH-TEAM-6** | 2447 | Slack, later | HIGH | Unblocked by the answer to Q-CHT-6 (2026-11-08). AGENT-SAFE build. **OWNER-GATE** for the Slack app and its secrets | CH-TEAM-1, CH-TEAM-2, Q-CHT-6 | `tests/unit/test_slack_connector.py` (planned) |
+| **CH-TEAM-1b** | 5124 | The read rule `channel_read_scope`, the named tool list and the send check. | HIGH. | AGENT-SAFE. Do not dispatch before FO-43b merges (D-CHT-1). | CH-TEAM-1a (task 2442, merged as 23e9c5e518), FO-43b. | `tests/unit/test_team_channel_audience.py` and `tests/unit/test_team_channel_read_scope_r8.py` (built 2026-12-10, dark). |
+| **FO-43b** | 5512 | The policy store `team_channel_policies`, its admin API, the helper `bound_group_read` and the channel case of `assert_group_rule_gate`. Rules 1 and 2 of `front_office_apps.md` §2.7. | HIGH. | AGENT-SAFE. No UI. | CH-TEAM-1a (task 2442, merged as 23e9c5e518). | `tests/unit/test_team_channel_policy_r8.py` (built 2026-12-07, dark). |
+| **CH-TEAM-2a** | 6007 | The email adapter at the seam: one mail from the reader's private mailbox to the member addresses. `deliver_checked` carries the sender. | HIGH. | AGENT-SAFE. No migration. A fake provider only. | CH-TEAM-1b. | `tests/unit/test_team_channel_email_adapter_r8.py` (planned). |
+| **CH-TEAM-2b** | 6008 | The step `channel.post` at Ask each run: the owner park, the post ledger, the cap, the pause, the palette gate and the text rule. | HIGH. | AGENT-SAFE. A migration. | CH-TEAM-2a. | `tests/unit/test_workflow_channel_post.py` and `tests/unit/test_workflow_channel_post_r8.py` (merged in PR 4475, `e1cf81028d`, dark, migration 784). |
+| **CH-TEAM-2c** | 6009 | The climb to Act and report: the stored level and a route to move it (D131.3, D131.6, D131.8). | HIGH. | AGENT-SAFE. A migration. The owner answered Q2 (answer 6f9fc986, 2026-12-13): the route only, with no UI now. | CH-TEAM-2b, Q2. | `tests/unit/test_workflow_channel_post_ladder.py` and `tests/unit/test_workflow_channel_post_ladder_r8.py` (built 2026-12-13 on branch `ch-team-2c`, dark, migration 785). |
+| **CH-TEAM-2d-1** | 6314 | Rung 1 of 2d. The chat tool `studio_workflow_post_level` that moves the level, with one card for an up-move, and the read `GET /workflows/{id}/channel-posts/{step}` that the card shows. | HIGH. | AGENT-SAFE. No migration. | CH-TEAM-2c. | `tests/unit/test_studio_workflow_level_tool.py` and `tests/unit/test_studio_workflow_level_tool_r8.py` (built 2026-12-14 on branch `ch-team-2d`, dark). |
+| **CH-TEAM-2d-2** | 6327 | Rung 2 of 2d. Mira's offer of the next level after five approved runs in a row with no edit. | HIGH. | AGENT-SAFE. A migration (`team_channel_posts.offered_at`). | CH-TEAM-2d-1. | `tests/unit/test_workflow_channel_post_offer.py` and `tests/unit/test_workflow_channel_post_offer_r8.py` (built 2026-12-14 on branch `ch-team-2d2`, dark, migration 791). |
+| **CH-TEAM-3a** | 6434 | BUILT (2026-12-22, branch `ch-team-3a`), dark, no migration. The body of a team digest: `team_digest_body(db, scope, people, day)`, cut by `channel_read_scope`, and the key `team_digest_line_off` of `my_day_prefs`. | HIGH (visibility). | AGENT-SAFE. No caller. | CH-TEAM-1b, the team pulse T1. | `tests/unit/test_team_digest.py`, `tests/unit/test_team_digest_r8.py` and `tests/unit/test_my_day_prefs.py`. |
+| **CH-TEAM-3b** | 6435 | BUILT (2026-12-22, branch `ch-team-3b`), dark, no migration. `channel_post` takes `"digest": "standup"`. The step computes the text at each run with `digest.standup_post`: the org's local date, the working-day gate, and one line for each active member of the bound group. The park binds the exact text, and Act and report reports it. | HIGH (a send to a group, member data). | AGENT-SAFE. The owner answered the two questions (answer 5bdbbf8a, 2026-12-22). | CH-TEAM-3a, CH-TEAM-2f. | `tests/unit/test_workflow_channel_post_digest.py`, `tests/unit/test_workflow_channel_post_digest_r8.py`. |
+| **CH-TEAM-3d** | 6437 | BUILT (2026-12-22, branch `ch-team-3d`), dark, migration 795. The ledger keeps the text of a computed post, so the sweep of CH-TEAM-2f shows the exact text after a stop between the send and the report of CH-TEAM-2e. | HIGH. A migration. | AGENT-SAFE. | CH-TEAM-3b. | `tests/unit/test_workflow_channel_post_report_sweep.py`, `tests/unit/test_workflow_channel_post_report_sweep_r8.py`. |
+| **FO-43c** | 5513 | The run-time guards at the seam: rules 3b and 7 of `front_office_apps.md` §2.7, and the fence of the defaults. | HIGH. | AGENT-SAFE. No live send. | CH-TEAM-1b, FO-43b. | `tests/unit/test_team_channel_private_part_r8.py`, `tests/unit/test_team_channel_outsider_pause_r8.py` and `tests/unit/test_team_channel_write_as_asker_r8.py` (built 2026-12-10, dark). |
+| **FO-43c-2** | 6067 | Rule 3a: a write that a tag asks for runs with the asker's own rights. The owner chose the park (answer 364a50ac, 2026-12-11). The slice splits into FO-43c-2a and FO-43c-2b. | HIGH. | AGENT-SAFE build, dark. HIGH. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py` (the write half, planned). |
+| **FO-43c-2a** | 6099 | BUILT (2026-12-11), dark, migration 725. The policy action `create_task`, the gated tool, the park as a My Day decision of the asker, and the act ledger. Done-whens 1, 2, 3, 6 and 7. | HIGH. A migration. | AGENT-SAFE build, dark. HIGH. The flip of `TEAM_CHANNELS_ORGS` and `DECISIONS_ORGS` stays owner-gated. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py`, `tests/unit/test_team_channel_policy_r8.py`, `tests/unit/test_team_channel_structure.py`, `tests/unit/test_tenant_coverage.py` and `tests/unit/test_auto_park.py`. |
+| **FO-43c-2b** | 6100 | BUILT (2026-12-11), dark, no migration. The settle as the asker: the one task, and the refusals. Done-whens 4 and 5. | HIGH. | AGENT-SAFE build, dark. HIGH. The flip stays owner-gated. | FO-43c-2a. | `tests/unit/test_team_channel_write_as_asker_r8.py`, `tests/unit/test_team_channel_structure.py` and `tests/unit/test_auto_park.py`. |
+| **FO-43c-3** | 6068 | Rule 4: a restricted field never posts. | HIGH. | AGENT-SAFE. | FO-43c, C9 (FO-8, task 1417). | `tests/unit/test_team_channel_restricted_field.py` (planned). |
+
+#### CH-TEAM-1. The team channel and the audience check (task 2442)
+
+**Status: CH-TEAM-1a BUILT (2026-12-04). CH-TEAM-1b BUILT (2026-12-10, task 5124), dark.**
+
+- Migration 647 adds `team_channels` and `team_channel_participants`. Each table has FORCE RLS. One provider id binds one org only.
+- `gateway/team_channels/` resolves a channel in the bound org. It adds and removes participants, and each change raises `participants_version`.
+- `channel_audience` maps each participant to an active member at read time. One outsider pauses the channel, and the allowed set is then empty.
+- CH-TEAM-1a adds no route, no flag and no provider call. So nothing reaches it yet, and it needs no flag.
+- The fence is `tests/unit/test_team_channel_audience.py` (R8 and hermetic).
+- Two gaps stay open. A `wa_user_id` participant maps to no member, because `whatsapp_member_links` has no user id column. So that participant is an outsider, and the channel pauses. The kind CHECK also allows `teams`, for FO-71 and `front_office_apps.md` §2.7 rule 1.
+
+**Gate.** AGENT-SAFE. **HIGH tier**: privacy, identity and a migration. R5 and R6 bind. The migration takes the next free number at build time (R1).
+
+**The record.** One tenant-scoped table, named at build time, holds each team channel:
+
+- The org, and the kind: `whatsapp_group`, `email` or `slack`.
+- The provider id: a `group_id`, a Slack channel id, or none for email.
+- A title, the member who made it, and its state.
+
+**No overlap.** The table does not overlap the WhatsApp tables that exist, or a planned point:
+
+- `wa_chats` (migration 102) holds the chats of a member's own business number (WS-20), and each row needs a `wa_accounts` row. The bot number is no `wa_accounts` row (D-WAC-1), so a bot group is never a `wa_chats` row.
+- `whatsapp_member_links` (migration 235) holds the member links. The table reads them and copies none of them.
+- The planned O6 point `channels` of WS-PKG lets a package claim an org number and a keyword for people outside the org. A team channel claims no number, and it serves members.
+
+**The participants.**
+
+- **WhatsApp.** The people who joined through the invite link. The group-info call and the join events give the list.
+- **Email.** The member addresses that the channel names. An email channel never holds a list address, because Metorite cannot see who reads a list.
+- **Slack.** The members of the Slack channel.
+
+A participant maps to a member through the link table (a phone or a `from_user_id`), a member email, or the email of a Slack profile. A participant who maps to no member of the channel's org is an **outsider**.
+
+**Fresh participants.**
+
+- WhatsApp sends `group_participants_update` when a person joins through the link or leaves (§19.2, fact 7). Each event updates the list at once.
+- Slack sends join and leave events of its own. Read their names at build time.
+- An email channel changes only when its maker edits it.
+- The send check reads the list at send time, not at the start of the run. When the list changed during the run, the run checks the whole reply again against the new list before it sends.
+
+**The channel check (rewritten by FO-43a, 2026-12-06, D241.6).** The admin's channel policy decides what Mira posts (`front_office_apps.md` §2.7). The participant test of the first draft is gone. The check has two halves, and nothing can skip either one. One function, `channel_read_scope`, holds the read rule for both halves (D-CHT-1).
+
+**The read rule.** `channel_read_scope` takes the channel and the reader, and it gives the records that a channel run may read. A record passes only when all four are true:
+
+- The reader can open the record with the reader's own read. The reader is the asker of a tag run, or the `run_as` member of a workflow post (D-CHT-2).
+- The bound `group:<slug>` can read the record (§19.1b, "The read of the bound group").
+- The policy of the channel names the project, the app, the record kind and each field (FO-43b).
+- The channel is not paused. `channel_audience` pauses it for an archived channel or for one outsider (CH-TEAM-1a).
+
+A channel with no policy row reads nothing. No interim rule exists (D-CHT-1).
+
+1. **On read: a named list of tools.** A run for a team channel may call only the tools in one named list in code, `CHANNEL_RUN_TOOLS`. Each listed tool returns rows, and each row is one record with its id. Each row passes `channel_read_scope`, and a row that fails comes out. Every other tool returns an error that names the channel rule, and no data. The run withholds and refuses the other tools through the one seam of `packages/acb_skills/acb_skills/tool_guard.py` (`WithholdTools` and `RefuseTools`).
+   - **The first list:** `crm_get_record`, `crm_list_records`, `crm_deal_contacts`, the Projects `list_tasks`, and `read_earlier_group_messages` (D250, FO-74). The audit of a slice may add a tool only when its output is one record for each row.
+   - **Counts (D-CHT-4).** A listed tool that prints a total removes it, or counts again over the rows that pass. This binds `crm_list_records` ("{total} match") and `list_tasks` ("{total} total").
+   - **Never on the list:** a tool that gives an aggregate or a count, such as `crm_aggregate`, `crm_report` or `crm_stage_dwell`. A tool that gives a snippet or a retrieval passage, such as `crm_search_notes` or `search_company`. A tool that reads the text of a file. A context block, such as `crm_facts_block_for_run`. Mira could repeat their content in her own words, and no filter for each record can stop that.
+   - So the model never sees a record outside the policy and the read of the bound group.
+2. **On send (D-CHT-3).** Before a send, the check reads each typed reference of the message again through `channel_read_scope`. A typed reference is a record id that a channel tool returned in this run. A Metorite record URL in the text is one too. A reference that fails comes out of the message. The check also compares `participants_version` with its value at the start of the run. When the list changed, the check reads the audience again, and a new outsider pauses the post.
+3. **The private part (FO-43c, rule 3b, D-CHT-5).** When the send check removes a part, the asker gets it in the 1:1 chat as a bare link. It goes only when the asker can open the record alone. Else the bot says that it cannot share it. The channel run never reads that part.
+
+**The run.** A run for a team channel acts as the asker (D-CHT-2). It never gets these things of the asker:
+
+- Personal memory and profile facts.
+- Private mail.
+- The history of the asker's 1:1 thread with the bot.
+
+**The adapters.** One registry in `gateway/team_channels/` holds each channel adapter. Each send goes through the send check, and an adapter has no other path out. CH-TEAM-1b builds the registry with no real adapter. CH-TEAM-2 adds the email adapter, CH-TEAM-4 the WhatsApp adapter, and CH-TEAM-6 the Slack adapter.
+
+**Done when.** FO-43a rewrote this list against the policy of D241.6. The column "Slice" names the slice that proves each item.
+
+| # | Done when | Slice |
+|---|---|---|
+| 1 | A channel binds `group:sales`, and its policy leaves out the deal Atlas. Asha's run names Atlas, and the message goes out without it. The channel run never read Atlas. | CH-TEAM-1b. |
+| 1h | Asha can open Atlas alone, so she gets a link to Atlas in her 1:1 chat, with no title and no field. When she cannot open it, the bot says that it cannot share it. No 1:1 turn starts. | FO-43c (rule 3b). |
+| 2 | A channel with an outsider shares no record at all. `channel_audience` pauses it, and `channel_read_scope` then gives no record. | CH-TEAM-1a proved the pause (`test_a2_one_unlinked_phone_pauses_the_channel`). CH-TEAM-1b proves the empty read. |
+| 3 | A thread from a private mailbox never reaches a channel. | CH-TEAM-1b. |
+| 4 | A tool result in a channel run holds no record that `channel_read_scope` refuses. That covers a record outside the policy, a record that the bound group cannot read, and a record that the reader cannot open. | CH-TEAM-1b, R8. |
+| 5 | A channel of another org never resolves (R5, R8). | CH-TEAM-1a proved it (`test_a1_a_channel_of_another_org_never_resolves`). |
+| 6 | A structural test plants a fake adapter in the registry. The test fails when the fake sends without the send check. | CH-TEAM-1b. |
+| 7 | In a channel run, `crm_aggregate` returns no data, and `crm_search_notes` returns no snippet. Each one returns the channel error. | CH-TEAM-1b. |
+| 8 | A test fails when a tool joins `CHANNEL_RUN_TOOLS` without a test of its filter for each row. | CH-TEAM-1b. |
+| 9 | A participant joins while a run works. The send check sees the new `participants_version`. A new participant who maps to no member pauses the post. | CH-TEAM-1a proved the version raise (`test_a4_each_add_and_remove_raises_the_version`). CH-TEAM-1b proves the send check. |
+| 10 | A channel run holds no line of the asker's 1:1 thread with the bot. | CH-TEAM-1b. |
+| 11 | In a channel run, `crm_list_records` and `list_tasks` print no total of rows that the filter removed (D-CHT-4). | CH-TEAM-1b. |
+| 12 | A channel with no policy row reads no record (D-CHT-1). | CH-TEAM-1b. |
+| 13 | A channel read never calls `resolve_session_access`. A structural test fails when `gateway/team_channels/` names it (D-CHT-2). | CH-TEAM-1b. |
+| 14 | A member of the bound group who holds `data:org:read` does not widen the read of the group. | FO-43b (the save), CH-TEAM-1b (the read). |
+
+The policy store and its save check (rules 1 and 2 of §2.7) move to FO-43b. The write guard, the restricted field and the tag rule (rules 3a, 4 and 7) move to FO-43c.
+
+**Fence.** `tests/unit/test_team_channel_audience.py` (CH-TEAM-1a) and `tests/unit/test_team_channel_read_scope_r8.py` (CH-TEAM-1b, built 2026-12-10). The R8 file holds two members, an outsider, a second group and a second org. The structural tests of items 6, 8 and 13 are in the CH-TEAM-1b file.
+
+#### CH-TEAM-1b. The read rule, the tool list and the send check (task 5124)
+
+**Gate.** AGENT-SAFE. **HIGH tier**: privacy and identity. **Do not dispatch before FO-43b merges** (D-CHT-1). No migration.
+
+**Status: BUILT (2026-12-10, task 5124), dark behind `TEAM_CHANNELS_ORGS`.** No route and no real adapter call it yet. The parts:
+
+- `read_scope.py` holds `channel_read_scope` and `reads_record`. The reader's own read comes from `resolve_visibility_for` and a new helper, `crm_access_for` in `routes/crm/access.py`.
+- `run_tools.py` holds `CHANNEL_RUN_TOOLS`, `ROW_FILTERS`, the guard pair and `open_channel_run`. A run opens only while the flag holds the org.
+- `send_check.py` holds the send check. `adapters.py` holds the registry with no adapter.
+- The tools live outside the gateway. So `acb_skills/team_channel.py` holds the pin that the gateway sets on a run, and it decides nothing. `crm_tools.py` and the Projects `list_tasks` ask the pin about each row.
+
+**Choices of the build (the owner may change each one):**
+
+- A CRM row keeps only its id, its title and the fields that the policy names. A task passes when its own project is a named project. A task in a child project does not pass.
+- The send check stops the whole post when the scope has any reason. That covers a pause, no channel, no policy, no group, and a reader who is no longer an active member.
+- The send check removes each LINE that holds a failed reference. A uuid that the check cannot type is a failed reference, so the id or the link of a mail thread never passes.
+- Each listed tool asks the pin before its read. A kind that cannot pass is never read, and the tool gives the channel error. `list_tasks` gives no row.
+- `crm_list_records` takes a filter only on a field that the policy names: `status` reads `status_id`, `owner` reads `owner_email`, `pipeline_id` reads `pipeline_id`, `created_*` reads `created_at` and `close_*` reads `expected_close_date`. Any other filter gets the channel error.
+- `crm_list_records` always refuses `q`, `updated_*` and `custom`, also with an empty value. The route matches `q` on email, phone and related names, and it cannot narrow `q` to the title without a route change. So the build takes the stricter choice and refuses `q`. `updated_*` reads `ext_modified_at`, a mirror field. A channel list reads in title order, A to Z, so no hidden field sets the order.
+- `list_tasks` refuses `query`, `watching` and `tags`, because the task line prints no description, no watcher and no tag. It refuses a `project_id` outside the scope.
+- `list_tasks` reads each project of the scope alone, with no subtree, one after the other. So a member who sees many other tasks still gets the tasks of the channel. A full page ends with a line that names the next page and holds no number.
+- `crm_deal_contacts` needs the deal to pass first. It prints no role on the deal, because the role is no field of a contact. It prints the contacts in title order, so the order does not show the primary contact.
+- Done-when 10 is proven at the seam: a run opens with no history, and its thread comes from the channel only. No run engine exists yet, so CH-TEAM-4 proves it again on a live tag run.
+- Done-when 3 has two halves. The guard withholds and refuses each tool of `SKILL_FAMILIES` that is not on the list, so no mail, memory or history tool runs. The send check removes the id or the link of a mail thread.
+
+**Build.** In `apps/services/gateway/gateway/team_channels/`, beside the CH-TEAM-1a modules:
+
+- `channel_read_scope`, the one read rule of this section. It reads the policy row of FO-43b and the read of the bound group (§19.1b). It gets that read from `bound_group_read` of FO-43b, and it keeps no copy. It never calls `resolve_session_access` (D-CHT-2).
+- `CHANNEL_RUN_TOOLS` and the filter for each row of each listed tool, with the count rule of D-CHT-4.
+- The send check of typed references (D-CHT-3), with the `participants_version` compare.
+- The adapter registry, with no real adapter.
+
+**Non-goals.** No route, no UI, no live send, no real adapter and no flag flip (D-CHT-6). The 1:1 link of item 1h is FO-43c.
+
+**Done when.** Items 1, 2 (the empty read), 3, 4, 6 to 8, 9 (the send check) and 10 to 14 of the CH-TEAM-1 list.
+
+**Fence.** `tests/unit/test_team_channel_read_scope_r8.py` (built 2026-12-10), R8. Its docstring maps each done-when to a test. `tests/unit/test_team_channel_audience.py` stays green.
+
+**Verification.** §8, with `uv run pytest tests/unit/test_team_channel_*.py -q` and the `ruff` line.
+
+#### FO-43b. The policy store and its admin API (task 5512)
+
+**Gate.** AGENT-SAFE. **HIGH tier**: a migration, privacy and an admin write. R1, R5 and R6 bind. The migration takes the next free number at build time (R1).
+
+**Status: BUILT (2026-12-07, task 5512, migration 649), dark behind TEAM_CHANNELS_ORGS.** An Opus audit gave FO-43b NO-GO on 2026-12-06. This block answers its eight findings. The second audit gave GO-NARROWED on 2026-12-06.
+
+**Decided by the FO-43b audit (2026-12-06).** Each choice is the smallest one that fails closed. FO-43c and CH-TEAM-1b extend each one with no migration that renames a column (R6). The owner may change any line.
+
+- **A1. `scope` is one jsonb object with four keys** (below). The empty object `{}` reads nothing.
+- **A2. `actions` is a `text[]`, and its closed list in code is empty.** FO-43b refuses each value with a 422. FO-43c adds names to the list in code, with no migration.
+- **A3. One helper gives the read of the bound group**: `bound_group_read` in `gateway/team_channels/group_read.py`. FO-43b uses it for limit (a) at save. CH-TEAM-1b reuses it in `channel_read_scope`.
+- **A4. Read, save and unbind each need `admin:access:manage`.** The routes are dark behind `TEAM_CHANNELS_ORGS`, as the routes of `routes/admin/integration_access.py` are dark behind `INTEGRATION_ACCESS_ORGS`.
+- **A5. A bound group gets the guard of a group that an integration rule names.** The one gate, `assert_group_rule_gate`, gets the channel case. A lock on the `org_group` row stops a race between a save and a delete or a member write.
+- **A6. One owner of each rule.** FO-43b owns rules 1 and 2 of `front_office_apps.md` §2.7: limit (a) at save, and the store. CH-TEAM-1b owns rule 3 and `channel_read_scope`.
+- **A7. A save that names a `group:<slug>` that is not in the org gets 422.**
+- **A8. `fields` names CRM kinds only.** A task of a named project posts what `list_tasks` prints today. A later slice may add a Projects key to `fields`, with no migration.
+- **A9. A CRM field name is a core field only.** A name is legal when it is a field of the record model of the kind (`Entity.model` in `apps/services/gateway/gateway/routes/crm/core.py`), and it is not a field of `MirrorFields` (`custom`, `ext_*`) or a projected field such as `organization_name`. A custom field stays out until a later slice adds it.
+- **A10. The helper takes no org argument.** It reads the org from the bound session. Item 22j of `apps/services/gateway/AGENTS.md` (branch `ch-team-1`) says that the `team_channels` package takes no org from an argument (R5).
+- **A11. The save locks the group row `FOR NO KEY UPDATE`, not `FOR SHARE`.** A member write takes `FOR SHARE`, and two `FOR SHARE` locks do not wait for each other. So a save with `FOR SHARE` cannot stop a member write that starts at the same time.
+
+**The table.** `team_channel_policies`, one row for each channel.
+
+| Column | Type | Rule |
+|---|---|---|
+| `organization_id` | `uuid NOT NULL`, default the bound tenant | `REFERENCES organization (id) ON DELETE CASCADE`, as in migration 647. |
+| `channel_id` | `uuid NOT NULL` | `(organization_id, channel_id)` references `team_channels (organization_id, id)` `ON DELETE CASCADE`. The target is the unique index `team_channels_org_id_key` of migration 647. So a policy names a channel of its own org only. |
+| `group_subject` | `text NOT NULL` | `CHECK (group_subject LIKE 'group:_%')`. The API stores the folded form that `normalize_grant_subject` gives. |
+| `scope` | `jsonb NOT NULL DEFAULT '{}'` | `CHECK (jsonb_typeof(scope) = 'object')`. The API checks the keys. |
+| `actions` | `text[] NOT NULL DEFAULT '{}'` | No CHECK of the values. The closed list is in code (A2). |
+| `updated_by` | `text NOT NULL` | The email of the admin, from the session. |
+| `created_at`, `updated_at` | `timestamptz NOT NULL DEFAULT now()` | |
+
+- The primary key is `(organization_id, channel_id)`.
+- FORCE ROW LEVEL SECURITY, on the pattern of migration 647.
+- It passes `tests/unit/test_tenant_coverage.py` (R5) and `tests/unit/test_org_purge_tenant.py`, as migration 647 does.
+
+**The `scope` keys (A1).** A save sends one JSON object with at most these four keys.
+
+| Key | Value | Rule |
+|---|---|---|
+| `apps` | A list from the closed set `["projects", "crm"]`. | |
+| `projects` | A list of project uuids. | Legal only when `apps` holds `projects`. An empty list means no project, never all projects. |
+| `crm_kinds` | A list from the closed set `["leads", "deals", "contacts", "organizations"]`. | These are the keys of `ENTITIES` in `routes/crm/core.py`. They are also the names that the `entity` argument of `crm_get_record` takes. Legal only when `apps` holds `crm`. A mirrored module is not a kind in FO-43b. |
+| `fields` | An object from a kind to a list of field names. | Each key is a kind in `crm_kinds`. Each name is a core field of the kind (A9). A kind that `fields` does not name posts only its id and its title. |
+
+- **The title of a kind.** `Entity` has no title field, so FO-43b writes one map, `TITLE_FIELDS`, in `gateway/team_channels/policy.py`. A lead has `lead_name`. A deal and an organization have `name`. A contact has `first_name` and `last_name`. CH-TEAM-1b reads the map, and it keeps no copy.
+- **A 422.** The API refuses each of these with a 422:
+  - an unknown key, or a value of the wrong type
+  - an unknown app, kind or field
+  - a key that `apps` does not allow
+  - a project uuid that is not in the org
+  - a list of more than 200 items
+
+**The read of the bound group (A3, A10).** `gateway/team_channels/group_read.py` holds the one helper:
+
+```python
+@dataclass(frozen=True)
+class GroupRead:
+    group_subject: str
+    visibility: Visibility  # routes/projects/core.py
+    crm: bool
+
+async def bound_group_read(db, group_subject: str) -> GroupRead | None
+```
+
+- It reads the org from the bound session. It returns `None` when the org has no `org_group` row with the slug.
+- `visibility` is `Visibility(unrestricted=False, email="", groups=(group_subject,), organization_id=<the bound org>)`. `visibility.project_clause()` gives the projects that the group can read.
+- `crm` comes from `read_settings` of `routes/crm/access.py`. The mode `admins`, or no settings row, gives false. `everyone` gives true. `groups` gives true only when `access_groups` holds `group_subject`. `access_groups` holds whole `group:<slug>` subjects.
+- It reads no member. So `data:org:read` of one member never widens the read of the group. It never calls `resolve_session_access` or `resolve_visibility` (D-CHT-2).
+- **The import is legal.** A gateway module outside `routes/` imports from `routes/` today, for example `capacity.py`, `my_day_loop.py` and `github_sync.py`. `routes/crm/access.py` and `routes/projects/core.py` are leaves, so the import makes no cycle.
+
+**The admin API (A4).** A new file, `apps/services/gateway/gateway/routes/admin/team_channel_policy.py`. Its routes go on the shared `router` of `routes/admin/_common.py`, with the prefix `/admin`. `routes/admin/__init__.py` imports the file.
+
+| Route | What it does |
+|---|---|
+| `GET /admin/team-channels/{channel_id}/policy` | It returns the policy row. A channel with no row gets `{"policy": null}`. |
+| `PUT /admin/team-channels/{channel_id}/policy` | It saves the whole policy: `group_subject`, `scope` and `actions`. An unknown key of the body gets 422. |
+| `DELETE /admin/team-channels/{channel_id}/policy` | It removes the row (the unbind). The channel then reads nothing (D-CHT-1). |
+
+- Each route needs `admin:access:manage` (`packages/acb_auth/acb_auth/permissions.py`).
+- Each route first answers 404 while `TEAM_CHANNELS_ORGS` does not hold the org of the session. FO-43b adds the flag, default empty, so off. Its one reader is `team_channels_allowed` in `gateway/team_channels/flags.py`. It reads the flag as `integration_access_allowed` does, and a fault reads as off.
+- The org comes from the session (`get_org_id`), never from the request (R5). Each route runs in `_tenant_session()`.
+- A `channel_id` that is not a uuid gets 404. So does a channel of another org, and an `archived` channel.
+- Each save and each unbind writes `record_admin_change`.
+
+**The save, in order.**
+
+1. Check the body. `normalize_grant_subject` runs, and then only the `group:<slug>` form passes. Then check the `scope` keys and `actions`. A failure gets 422.
+2. Lock the `org_group` row of the slug in the session org, `FOR NO KEY UPDATE` (A11). No row gets 422 (A7).
+3. Call `bound_group_read`. Each project of `scope.projects` must pass `visibility.project_clause()`. A project that is not in the org fails there too. `crm` in `apps`, or a kind in `crm_kinds`, needs `crm` true. A failure gets a 422 that names the part (limit (a)).
+4. Write the row with one upsert on `(organization_id, channel_id)`.
+
+**The gate (A5).** `assert_group_rule_gate` (`apps/services/gateway/gateway/routes/admin/_common.py`) has three callers in `routes/admin/groups.py`: the group delete, the member add and the member remove. Today it reads the integration rules with `FOR SHARE` on the org row. It gives 409 for a delete and 403 for a member write without `admin:access:manage`. FO-43b keeps that case first, with no change. Then it adds the channel case:
+
+1. Lock the `org_group` row: `FOR UPDATE` for a delete, `FOR SHARE` for a member write.
+2. After the lock, read whether a policy row binds `group:<slug>` on an `active` channel. A save that committed while the gate waited is then visible.
+3. A delete gets 409, with the title of the channel. A member add or remove gets 403 unless the admin holds `admin:access:manage`. This is the rule of the integration case.
+4. A failed read gets 503, as in the integration case.
+
+The gate imports the read inside the function, as it imports `rules_name_group`. The org row lock stays first, as `ORG_RULE_LOCKS` asks. The save locks no org row, so the locks make no cycle. FO-43b adds no second gate.
+
+**Non-goals.** No UI, no run-time read, no live send and no flag flip (D-CHT-6). No archive route for a channel.
+
+**Done when.** The fence of items 1 to 14 is `tests/unit/test_team_channel_policy_r8.py`, R8, with a second org.
+
+1. An admin saves a policy for an `active` channel of the admin's own org. One row holds it, keyed `(organization_id, channel_id)`. `GET` returns it, and `DELETE` removes it.
+2. The API refuses a `group_subject` of `org`, of an email or of `group:` with no slug, with a 422.
+3. The API refuses a save that names a `group:<slug>` that is not in the org, with a 422 (A7).
+4. The API refuses with a 422 each case of the `scope` 422 list. The save of `{}` passes.
+5. The API refuses a save with any value in `actions`, with a 422 (A2).
+6. The API refuses a save that names a project that the bound group cannot read. A save that names a project that the group can read passes.
+7. The API refuses a save that names a CRM record kind while the CRM access setting is `admins`. It passes when the setting is `groups` and lists the subject.
+8. A member of the bound group who holds `data:org:read` does not change the answer of item 6.
+9. A caller with no `admin:access:manage` gets a 403 on each of the three routes.
+10. An admin of a second org reads, saves and removes no policy of the first org. A channel of the first org gets 404 for that admin (R8).
+11. An `archived` channel gets 404. An org that `TEAM_CHANNELS_ORGS` does not hold gets 404 before any other check.
+12. The delete of an empty group that an `active` channel binds gets a 409, and the detail names the channel. The group has no members, because `delete_group` refuses a group with members first. The test then sets `state = 'archived'` on the channel in SQL, because no archive route exists yet. After that, the delete passes.
+13. A member add or remove on a bound group gets a 403 without `admin:access:manage`. With it, the write passes.
+14. A save that holds the group lock makes a group delete wait. After the save commits, the delete gets a 409.
+15. The 409 and the 403 of the integration-rule case do not change. Fence: `tests/unit/test_integration_access_r8.py` and `tests/unit/test_integration_access_rules.py` stay green.
+16. `tests/unit/test_tenant_coverage.py` passes with the new table.
+17. The API refuses `fields: {"deals": ["custom"]}` with a 422 (A9).
+18. `team_channels_orgs` is in `flag_registry.py` at its sorted place. Fence: `tests/unit/test_flag_registry.py`.
+
+**Fence.** `tests/unit/test_team_channel_policy_r8.py`, R8, with a second org. It is the file that rules 1 and 2 of `front_office_apps.md` §2.7 name.
+
+**Verification.** §8, with the FO-43b line and the `ruff` line. Run `bash scripts/dev_db.sh` first, else the R8 tests SKIP.
+
+#### FO-43c. The run-time guards (task 5513)
+
+**Status: FO-43c BUILT (2026-12-10), dark, at the seam: rules 3b and 7.** FO-43c-2 (task 6067, rule 3a) splits into FO-43c-2a (task 6099) and FO-43c-2b (task 6100). FO-43c-2a is BUILT (2026-12-11), dark, with migration 725. FO-43c-2b is BUILT (2026-12-11), dark, with no migration. FO-43c-3 (task 6068, rule 4) waits on C9.
+
+**Gate.** AGENT-SAFE. **HIGH tier**: identity and the write path. No live send.
+
+**The audit of 2026-12-10 narrowed the slice.** FO-43c builds rules 3b and 7 at the seam, on the read rule of CH-TEAM-1b and the store of FO-43b. It adds no migration, no route, no UI, no send and no flag. Two rules split out:
+
+- **FO-43c-2 (task 6067). Rule 3a.** A write that a tag asks for runs with the asker's own rights, inside the `actions` of the policy. FO-43c-2 owns the card, as a My Day decision of the asker. FO-76 owns only the push and the group link. The first draft said "it parks for the asker through the Action Broker". No code parks a channel write through the Action Broker. The owner chose the park path on 2026-12-11 (answer 364a50ac on task 5513). The write parks for the asker in My Day, and "make a task" is the only action at first. The asker approves the write in their own decision card. The write runs with the asker's own rights. `create_task` is the only action. The admin broker inbox is not used, so WS-14 C4 stays closed.
+- **FO-43c-3 (task 6068). Rule 4.** A field that C9 marks restricted never posts, whatever the policy says. It comes after C9 (FO-8, task 1417).
+
+**Build (as built).**
+
+- **Rule 3b.** `read_scope.asker_opens_record` is the asker check. It reads only the asker's own read. A task needs `feature:projects` and a project that `resolve_visibility_for` admits. A CRM kind needs `crm_access_for`. It uses no policy cut and no group cut. It never calls `resolve_session_access` (D-CHT-2). `handoff.py` builds the hand-off from the run and `SendVerdict.removed`. Each removed record that the asker can open gets a bare link, with no title and no field value. Each other one gets a "cannot share" line that names no record. A reference of the `unknown` kind gets no line. A run with no asker and a paused run get an empty hand-off.
+- Nothing delivers the hand-off, and nothing starts a 1:1 turn (D-CHT-5). A later slice delivers it.
+- **Rule 7.** `run_tools.open_tag_run` opens the run of a tag. It maps the participant through `audience.channel_audience`, the one map of the package. A participant who maps to no active member of the channel's org gets no run. So does an address that is not a participant, a paused channel and an org that the flag does not hold. `ChannelRun.asker` holds the member who tagged. It is None for a workflow post.
+- The tagger needs no `feature:chat` grant. The package has no seam for that read in the caller's session, and FO-43c adds none.
+
+**The defaults (the audit of 2026-12-10).** The owner may change any line.
+
+- **Q1.** No action. `policy.ACTIONS` stays empty, so each name in `actions` is a 422.
+- **Q2.** DECIDED by the owner (answer 364a50ac, 2026-12-11). A write from a tag parks as a decision for the asker in My Day, not through the Action Broker. `create_task` is the only action. FO-43c-2 builds it.
+- **Q3.** No Studio app joins `policy.APPS` before C9.
+- **Q4.** A guest is an outsider until a guest store exists. So a guest pauses the channel.
+- **Q5.** "Cannot share" goes only into the asker's hand-off, never into the group.
+- **Q6.** No run in a paused channel.
+
+**Non-goals.** No UI, no live send, no headless 1:1 turn and no flag flip (D-CHT-6). The notice to the admin in the app is FO-77.
+
+**Done when** (the narrowed slice).
+
+1. Item 1h of the CH-TEAM-1 list, in the seam form. When Asha can open Atlas, her hand-off holds the bare link of Atlas and no title or field value. When she cannot, it holds a "cannot share" line with no id and no title. A workflow post gets an empty hand-off. A record of org B never shows. The asker check runs with `resolve_session_access` broken.
+2. A tag from a participant who maps to no member opens no run. This holds for an unlinked or revoked `wa_id`, a suspended member and a member of another org. It also holds for an address that is not a participant, a paused channel and the flag off. A linked, active participant gets a run as that member.
+3. A paused channel sends nothing to the adapter, and the hand-off of a paused run is empty.
+4. The guard half of done-when 2. A channel run withholds and refuses each write tool of `SKILL_FAMILIES`, also for an admin. `check_actions` refuses each name with a 422.
+5. A structural test fails when the package names the headless turn, or when `handoff.py` calls a send. A test fails when `policy.APPS` gains a value other than `projects` and `crm`.
+
+**Fence.** `tests/unit/test_team_channel_private_part_r8.py` (rule 3b), `tests/unit/test_team_channel_outsider_pause_r8.py` (rule 7), `tests/unit/test_team_channel_write_as_asker_r8.py` (the guard half of rule 3a) and two tests of `tests/unit/test_team_channel_structure.py`. The first draft named `test_team_channel_outsider_pause.py`. That file runs against a database, so it takes the `_r8` name. FO-43c-3 writes `tests/unit/test_team_channel_restricted_field.py`.
+
+**Verification.** §8, with `uv run pytest tests/unit/test_team_channel_*.py -q` and the `ruff` line. Run `bash scripts/dev_db.sh` first, else the R8 tests SKIP.
+
+#### FO-43c-2. A write from a tag runs as the asker (task 6067)
+
+**Status: FO-43c-2a BUILT (2026-12-11), dark, migration 725. FO-43c-2b BUILT (2026-12-11), dark, no migration.** FO-43c-2a builds done-whens 1, 2, 3, 6 (the RLS read half) and 7. The write tool is `create_task_for_asker`. No runtime caller binds it to a model yet.
+
+FO-43c-2b builds done-whens 4, 5, 6 (the settle half) and 7 (the settle lines). `team_channels/settle.py` settles each act. `scheduler.scan_channel_acts` calls it on the tick of the workflow scheduler.
+
+The owner answered on 2026-12-11 (answer 364a50ac, task 5513). The write parks for the asker in My Day, and "make a task" is the only action at first. An Opus audit gave NO-GO because this block was missing. Verified against code at branch `fo-43c`, `45e7f9e4fa`.
+
+**Gate.** AGENT-SAFE build, dark. **HIGH tier**: identity, a write path and a migration. R1, R5 and R6 bind. The migration takes the next free number at build time (R1). The flip of `TEAM_CHANNELS_ORGS` and `DECISIONS_ORGS` stays owner-gated.
+
+**Split.** FO-43c-2a (task 6099) builds done-whens 1, 2, 3, 6 and 7. FO-43c-2b (task 6100) builds done-whens 4 and 5.
+
+**Scope.**
+
+- The policy action `create_task`.
+- The gated tool of a tag run.
+- The park as a My Day decision of the asker.
+- The act ledger.
+- The settle as the asker.
+
+**Non-goals.** No send, no push, no group link and no 1:1 confirm. FO-76 owns the push and the group link.
+
+**Not WAC-4.** FO-43c-2 does not reuse the WAC-4 park (`whatsapp_pending_acts`, `acb_skills/whatsapp_acts.py`), because the owner chose the My Day card.
+
+**Why not `park.park_with_decision`.** It binds to a workflow run and a `workflow_run_pauses` row. A tag run has neither. The slice reuses the parts below it:
+
+- `personal.ensure_personal_project`.
+- `personal.create_personal_task(..., announce=False)` for the subject task of the card.
+- `decisions.ask_decision`.
+- A digest re-read on the pattern of `park.approved_write_digest`.
+
+**The decisions of this block.** Each one is a fail-closed default. The owner may change any line.
+
+- **Q-A.** The task goes only into the personal project of the asker, through `create_personal_task`. A project named in the message or in the policy scope comes in a later slice.
+- **Q-B.** The settle runs outside `answer_decision`, on the pattern of `scheduler.scan_decided_pauses`. It has its own loop, gated by `TEAM_CHANNELS_ORGS` AND `DECISIONS_ORGS`, never by `WORKFLOW_UNATTENDED_ORGS`. It reads the decision row only. It writes only on `yes` from the decider, who must be the asker.
+- **Q-C.** A new decision source `channel`. An expand migration widens the CHECK of migration 359 and adds `channel` to `decisions.SOURCES`. Do not reuse `auto`. `asked_by` is a system actor `system:team-channel:<channel_id>`, because `ask_decision` refuses a self decision.
+- **Q-D.** A new tenant table with FORCE RLS, `team_channel_acts`. It holds the org, the channel, the asker, the decision id and the digest. It also holds the planned values `project_id`, `title` and `description`, and `task_id` (null until the settle). It holds the state (`parked`, `running`, `done`, `refused`, `expired`) and the times. All columns are in the 2a migration, so 2b needs no second migration. A compare-and-set `parked` to `running` makes one task for each decision. It is also the audit row of rule 9.
+- **Q-E.** The digest is recomputed from the columns of Q-D. It binds the channel, the asker, the project id, the title and the description only. A changed digest voids the act.
+- **Q-F.** `check_actions` accepts `create_task` only. A save refuses it when `scope.apps` does not name `projects`.
+- **Q-G.** The subject task of the card is private, with `announce=False`, in the personal project of the asker. It is the card vehicle, not the act. So it does not count as a write before the confirm.
+- **Q-H.** The `ChannelRunPin` contract (`packages/acb_skills/acb_skills/team_channel.py:61-66`) says each method is pure and makes no read. So the write does NOT go through the pin.
+  - The tool is a gateway-side tool, bound at `open_tag_run`, on the pattern of `read_earlier_group_messages` in `routes/whatsapp_channel/readback.py`.
+  - It gets the tenant session of the caller, the org and the asker from the run.
+  - It commits the subject task, the decision and the act in one transaction.
+  - The tool name joins a separate gated list, `CHANNEL_WRITE_TOOLS`, and not `CHANNEL_RUN_TOOLS`. So the fence "No tool of CHANNEL_RUN_TOOLS is a write" stays true.
+  - The guard admits a name from `CHANNEL_WRITE_TOOLS` only when `run.asker` is set AND the policy names the action.
+  - `ChannelReadScope` gains `actions`.
+- **The decision shape.**
+  - The options are YES and NO, the same keys as `park.OPTIONS`.
+  - The decision lives 7 days.
+  - The question is "Make this task in your personal project?" (140 characters at most, with no title in it).
+  - The payload keys are `act_id`, `channel_id` and `write_digest`.
+  - The private subject task shows the planned title and description, as `park_write_detail` does for the workflow park. So the asker sees the write before the YES.
+  - "The one caller" in done-when 7 means the one caller inside `gateway/team_channels/`. Other code calls `create_personal_task` too. The structural test scans only that package.
+- **The settle loop (2b).** It registers on the scheduler tick, beside `scan_decided_pauses`. It opens one tenant session for each org in `TEAM_CHANNELS_ORGS` ∩ `DECISIONS_ORGS`.
+- **The mutations.** Mutation W1 lives in `test_team_channel_write_as_asker_r8.py`. Mutation M12 lives in `test_team_channel_policy_r8.py`.
+
+**Done when.** All tests live in `tests/unit/test_team_channel_write_as_asker_r8.py`, unless the item names another file.
+
+1. A save with `create_task` and `projects` in `apps` passes. Any other name is a 422. `create_task` without `projects` is a 422. The dw5 tests in `test_team_channel_policy_r8.py` change to match, and so does mutation M12.
+2. A tag run whose policy names `create_task` gets the tool. Without the name, the run withholds the tool and refuses it. A workflow post (no asker) never gets it. An admin reader gets nothing more.
+3. A tool call writes exactly one `pm_tasks` row, the private subject task of the card. Its `source` is automation, with no `pm.task.created` event. It makes one decision (decider is the asker, source `channel`, digest in the payload). It also makes one act in `parked` with no task id. With either flag off, it makes nothing.
+4. (2b) A `yes` from the asker makes exactly one task, with `created_by` as the asker, in the personal project. A second settle and a redelivery make none.
+5. (2b) These cases make no task: `no`, expiry, a changed digest and a suspended asker. A lost `feature:projects` (`read_scope._has_permission`) and a moved org make none. The settle must pass with `resolve_session_access` patched to raise.
+6. Another member, an admin with `data:org:read` and a member of org B cannot answer the card (404). In 2a, "an act of org A never settles in org B" is an RLS read test of `team_channel_acts`. The settle half belongs to 2b. `test_decisions.py` stays green.
+7. Structural, in `test_team_channel_structure.py`: the park module `team_channels/acts.py` (`park_act`) is the one caller of `create_personal_task(announce=False)`. The settle module `team_channels/settle.py` is the one caller with `announce=True`. The tool entry never calls `create_task_in`, `_broker_write`, `routes/actions` or `resolve_session_access`. `answer_decision` gains no channel import. The allowlist in `tests/unit/test_auto_park.py::test_only_the_parked_gate_sends_no_created_event` gains `team_channels/acts.py`.
+
+**Anchors** (checked against `fo-43c` on 2026-12-11).
+
+- `team_channels/run_tools.py` (`channel_tool_guard` at `:107`, `ChannelPin` at `:118`, `ChannelRun` at `:164`).
+- `team_channels/policy.py:57` (`ACTIONS`) and `:227` (`check_actions`).
+- `team_channels/read_scope.py:98` (`ChannelReadScope`), `:257` (`_has_permission`) and `:276` (`asker_opens_record`).
+- `routes/workflows/park.py:338` (`park_with_decision`) and `:517` (`approved_write_digest`).
+- `routes/workflows/scheduler.py:841` (`scan_decided_pauses`).
+- `routes/projects/decisions.py:95` (`SOURCES`), `:215` (`ask_decision`) and `:608` (the answer route).
+- `infra/postgres/359_pm_decisions_person_ask.sql:55` (the CHECK of `source`).
+- `routes/projects/tasks.py:1508` (`create_task_in`).
+- `routes/projects/personal.py:512` (`ensure_personal_project`) and `:700` (`create_personal_task`).
+- `failures/sync.py:516` (`_create`, the precedent for a write as a named member, with `UserContext` at `:522`).
+
+**Dependency.** The flip needs `DECISIONS_ORGS` as well, as decision 1 of CH-TEAM-2 says. The answer route and the lists of My Day read `decisions_allowed`. Without it, the asker cannot answer the card, and the settle does not run. So each parked act stays `parked`, and it does not expire.
+
+The settle runs only on the tick of the workflow scheduler. So the flip also needs `WORKFLOW_SCHEDULER_ENABLED` on. It is off in `scripts/dev_up.sh`, in `scripts/dev_up/prod_flags.env` and in `deploy/gcp/env/app.env.template`. While it is off, a parked act does not settle, and it does not expire.
+
+**Verification.** §8, with the FO-43c-2 lines. Run `bash scripts/dev_db.sh` first, else the R8 tests SKIP.
+
+#### CH-TEAM-2. Post to a team channel (task 2443)
+
+**Status: five slices. CH-TEAM-2a BUILT (2026-12-10). CH-TEAM-2b MERGED (PR 4475, `e1cf81028d`), dark, migration 784. CH-TEAM-2c BUILT on branch `ch-team-2c` (2026-12-13), dark, migration 785. CH-TEAM-2d-1 (task 6314) BUILT on branch `ch-team-2d` (2026-12-14), dark, with no migration. CH-TEAM-2d-2 (task 6327) BUILT on branch `ch-team-2d2` (2026-12-14), dark, migration 791, and its fix CH-TEAM-2e (task 6332) BUILT on branch `ch-team-2e`.**
+
+An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its findings. It splits the work into CH-TEAM-2a (task 6007), CH-TEAM-2b (task 6008) and CH-TEAM-2c (task 6009). Verified against code on 2026-12-10 at branch `ch-team-1b` `db001d8a32`.
+
+**Gate.** AGENT-SAFE build. **HIGH tier.** **OWNER-GATE:** the first live send of each adapter to real people waits on the owner's OK (CLAUDE.md §3a rule 3). The email adapter comes first, so its first live send is the first owner ask.
+
+**Not Reach.** Reach sends only to the member (`proactive_reach.md` §2.2, D103). A post to a group is an outward act, with its own approval.
+
+**The trust ladder is a decision only.** D131 and AUTO-3 record the ladder. No workflow ladder exists in code yet. `workflows` (`infra/postgres/132_workflows.sql`) has no level column, and no other table stores a level. So CH-TEAM-2b builds Ask each run only, and CH-TEAM-2c builds the stored level.
+
+**What the code gives today (the audit facts).**
+
+- `_broker_write` (`routes/workflows/tools.py:172-205`) does not pause the run. Its card goes to the admin inbox (`routes/actions.py:50-52`, `ADMIN_PERMISSION`). A change of that inbox is WS-14 C4, an OWNER-DECISION.
+- The owner park path is `service._park_with_decision` (`service.py:1858`) and `park.park_with_decision` (`park.py:338`). Today it opens only for a run with no person present, behind `AUTO_PARK_ORGS` and `DECISIONS_ORGS` (`park.park_allowed`, `park.py:117`). This path serves a workflow run only. A tag run has no workflow run and no `workflow_run_pauses` row, so it cannot use it. FO-43c-2 parks a tag write another way.
+- The Studio write node (STU-B2c-2d) already binds a write to a parked decision. The decision payload holds a digest, and `park.approved_write_digest` (`park.py:517`) reads it again before the write. `graph._validate_studio_writes` (`engine/graph.py:452`) and `runtime_gate_of` hold the shape.
+- The check `write_without_approval` (`engine/graph.py:322-333`) reads tool nodes only.
+- A tool handler gets only `(args, actor)` (`tools.py:98`). It gets no run id, no org of the run and no parked decision.
+- A plain workflow has no `run_as`. `run_as` exists only on `package_install` (migration 439), and no column links a workflow to an install. `workflows.owner_email` exists.
+- `ChannelAdapter.deliver_checked(channel, message)` (`team_channels/adapters.py:46`) carries no sender.
+- The one plain send is `send_plain_as_owner(db, owner, account_id, to, subject, body_text)` (`routes/email/transport/send.py:483`). It sends to one address, from the owner's private mailbox. The shared-mailbox send (SM-4) is not built.
+- No post record exists. `org_settings` (migrations 151 and 234) holds one value for each org and key.
+- `routes/workflows/catalog.py:381-386` gives every node type and every tool to every org.
+
+**The decisions of this block.** Each one is a fail-closed default. Where no decision record holds it, the owner may change it.
+
+1. **The approval path.** The step does NOT use `_broker_write`, and it files no admin-inbox card. WS-14 C4 stays closed.
+   - Each run parks for the workflow owner through the owner park path (`_park_with_decision`). This holds for every run, attended or not.
+   - The park of a channel post does not read `AUTO_PARK_ORGS` or `no_person_present`. `TEAM_CHANNELS_ORGS` opens it.
+   - The decision payload binds one digest of the channel id, the exact text, the refs and the reader. The step reads the decision again before the send, on the pattern of `approved_write_digest`. A changed digest voids the approval, and nothing goes out.
+   - **One gap, fail closed.** The answer route (`routes/projects/decisions.py:150` and `:239`) and the lists of My Day (`shell/waiting.py`, `shell/needs.py`) read `decisions_allowed`. So the owner can answer only in an org that `DECISIONS_ORGS` holds. In another org, each parked post expires unsent. So the flip of `TEAM_CHANNELS_ORGS` for an org needs `DECISIONS_ORGS` for that org too. Default, the owner may change it.
+2. **How the step meets the graph rule.** The step is a node type, `channel_post`, on the pattern of `studio_write`. The step needs a Human approval node directly above it, and one approval clears one post.
+   - This is the smallest change that the code supports. The run facts and the parked decision reach a node only through a seam of `NodeServices` (`engine/handlers.py:86-92`), and `service._studio_writer` (`service.py:635`) shows the pattern.
+   - A tool in `tools.py` would need a new path for run facts, and its upstream check does not bind the approval to one post.
+   - `_validate_studio_writes` takes the `channel_post` case. `runtime_gate_of` checks the same shape again at run time.
+   - The name of the step in this spec stays `channel.post`. The step is no tool, so it is not in `destructive_action_names()`.
+3. **The reader.** The reader is `package_install.run_as` for a workflow of an installed package. Else it is `workflows.owner_email`. No column links a workflow to an install today, so each workflow reads as its owner until a link exists. The step refuses when the reader is not an active member of the org (`park._owner_in_org`). The reader feeds `open_channel_run` (D-CHT-2).
+4. **The refs.** The argument `refs` is a list of `(kind, id)` pairs. The step puts each pair into `pin.returned` of the run. The step adds one line for each ref, with its Metorite record URL, below the text. So `send_check` types each ref, and it reads each one again under `channel_read_scope`. A ref that fails comes out of the post (D-CHT-3).
+5. **The text.** The owner decided Q4 on task 2443 on 2026-12-10 (answer 4830ab69): literal text and typed refs only.
+   - The step takes only the literal text of the author from the published version, plus the typed refs.
+   - The channel id, the text and the refs are literal, as the config of `studio_write` is. The gateway refuses a `{{ref}}` in any of them, at publish and at run time. So no output of an agent node reaches the text.
+   - An agent node read with the full rights of the reader. Its free text could hold a record outside the policy, and the send check filters only typed refs.
+   - CH-TEAM-3 (the standup) needs a text from a step. It needs its own spec, with a digest that reads inside the channel scope.
+6. **The stores.**
+   - **The post ledger.** A new tenant-scoped table with FORCE RLS (R5). It holds one row for each post. A row holds the org, the channel, the workflow, the run, the node and the reader. It also holds the digest, the state and the time. It gives the daily count, the audit row of `front_office_apps.md` §2.7 rule 9, and one send for each `(run, node)` on resume. It is a migration. Book the number at build time (R1). This spec names no number.
+   - **The states.** `sending`, `sent`, `refused` and `failed`. A parked post has no row until it resumes.
+   - **A row with no decision** is a post at Act and report (CH-TEAM-2c, migration 785). Its `level` is `act_and_report`, and a CHECK refuses a row with no decision at another level.
+   - **The pause.** One `org_settings` key, `team_channel_posts_paused` (a working name), with no migration. An admin route behind `admin:access:manage` writes it. A paused org sends nothing, and a parked post stays unsent.
+   - **The day.** A day is the UTC day. W-CHT-3 sets 10 posts for each channel each day, a working default.
+   - **The count.** A `sent` row counts toward the cap. A `sending` row counts too, because the mail may have gone (B8 of `send_plain_as_owner`). A parked, refused or failed post does not count.
+7. **The palette gate.** An org that `TEAM_CHANNELS_ORGS` does not hold sees no `channel_post` entry in the catalog (`catalog.py:381`). The gateway refuses a publish of a graph with the step in that org, and it refuses a run.
+8. **Non-goals.**
+   - No live send to a real person. That is an OWNER-GATE.
+   - No WhatsApp adapter (CH-TEAM-4) and no Slack adapter (CH-TEAM-6).
+   - No UI.
+   - No shared-mailbox send before SM-3 and SM-4 (`shared_mailbox.md`).
+   - No flag flip.
+
+**The old done-when list, mapped.** Nothing is lost. Each item goes to one slice.
+
+| # | Done when (first draft) | Slice |
+|---|---|---|
+| 1 | With a fake mail transport, a workflow posts to an email channel of 3 members. The fake records one mail to those 3 addresses, and no real mail leaves. | CH-TEAM-2a proves the send through `send_to_channel`. CH-TEAM-2b proves it from a workflow. |
+| 2 | A record outside the policy of the channel comes out of the post (amended by D241.6, `front_office_apps.md` §2.7). | CH-TEAM-2a. |
+| 3 | At Ask each run, the run waits on the owner's decision (decision 1). | CH-TEAM-2b. |
+| 4 | A post to a channel that the workflow does not name asks. | CH-TEAM-2c. |
+| 5 | The 11th post of the day stops, and the run console says why. | CH-TEAM-2b. |
+| 6 | A paused org sends nothing. | CH-TEAM-2b. |
+
+**Amended by D241.6 (2026-11-30).** Done-when 2 reads: a record outside the policy of the channel comes out of the post (`front_office_apps.md` §2.7).
+
+**Fence.** One set of files for each slice: `tests/unit/test_team_channel_email_adapter_r8.py` (CH-TEAM-2a, built), `tests/unit/test_workflow_channel_post.py` with `tests/unit/test_workflow_channel_post_r8.py` (CH-TEAM-2b, built), and `tests/unit/test_workflow_channel_post_ladder.py` with `tests/unit/test_workflow_channel_post_ladder_r8.py` (CH-TEAM-2c, built).
+
+**Verification.** §8, with the CH-TEAM-2 lines.
+
+#### CH-TEAM-2a. The email adapter at the seam (task 6007)
+
+**Status.** BUILT on branch `ch-team-2a` (2026-12-10). It stays dark. Nothing registers the adapter at startup, and CH-TEAM-2b adds that step.
+
+**Gate.** AGENT-SAFE. **HIGH tier**: a send, identity and privacy. No migration. A fake provider only. No live send.
+
+**Build.**
+
+- A sibling of `send_plain_as_owner` in `routes/email/transport/send.py` sends one plain mail to a list of addresses. It keeps each rule of its sibling: the owner session, no Cc, no attachment, no signature and no HTML. It does not try a send again after the send call starts (B8).
+- The sender is the reader. The mail goes from the reader's own private mailbox. The adapter refuses when the reader has no connected private mailbox, or more than one. Default, the owner may change it.
+- The addresses are the member addresses of the email channel, read at send time. `channel_audience` maps each one to an active member, and an outsider pauses the channel (CH-TEAM-1a).
+- `ChannelAdapter.deliver_checked(channel, message, sender, *, db)` gets the sender and the caller's session. `send_to_channel` passes `run.reader` and its own session. The adapter opens no second session (R5). The registry keeps one path out, through the send check.
+- Before the send, the adapter refuses with a typed `ChannelSendRefused(code)`. `send_to_channel` turns it into `SendResult(False, code)`. Any other exception goes up unchanged (B8).
+- The codes are `flag_off`, `wrong_channel`, `no_sender`, `no_channel`, `paused`, `audience_changed`, `no_audience`, `reader_not_in_org`, `no_mailbox`, `many_mailboxes` and `send_not_started:<code>`.
+- `partial_refused:<n>` means that the server refused n addresses and took the others. The mail has left, so the adapter does not send again.
+- The mailbox read names the bound org. `email_accounts` has no RLS on a migrated database, so this clause is the only tenant guard of the read.
+- Just before the send, the adapter reads the audience again. It refuses when the channel is paused or when `participants_version` changed. It also checks again that the reader is an active member of the org.
+- The subject is the title of the channel. The body is the checked message.
+- The email adapter registers for the kind `email`. It sends only while `TEAM_CHANNELS_ORGS` holds the org.
+
+**Done when.**
+
+1. DW1, through `send_to_channel`. A fake provider records one mail to the 3 member addresses of an email channel, from the reader's private mailbox. No real mail leaves. The fake follows `tests/unit/test_crm_thank_you_send_r8.py:70-85`.
+2. DW2 as amended. A ref outside the policy of the channel comes out of the mail.
+3. An org that `TEAM_CHANNELS_ORGS` does not hold sends nothing, and the fake records no call.
+4. A reader who is not an active member sends nothing.
+5. A reader with no private mailbox, or with two, sends nothing. A shared mailbox is never used, also with `EMAIL_SHARED_MAILBOX` on.
+6. A mailbox of org B is never used, also on a connection that bypasses RLS. A channel of org B does not resolve from org A.
+7. A change of the audience between the check and the send stops the post, and nothing is sent.
+8. A raise after the send starts goes up once, with no second send. A refused address gives `partial_refused:<n>`, not a plain success.
+
+**Fence.** `tests/unit/test_team_channel_email_adapter_r8.py`, R8, with a second org. `test_team_channel_read_scope_r8.py` stays green.
+
+#### CH-TEAM-2b. The step `channel.post` at Ask each run (task 6008)
+
+**Status.** MERGED (PR 4475, `e1cf81028d`), dark behind `TEAM_CHANNELS_ORGS`. Migration 784 adds `team_channel_posts`. The code is `routes/workflows/channel_post.py`, `team_channels/posts.py` and `routes/admin/team_channel_posts.py`. No flag is flipped, and no live mail goes.
+
+**Build decisions.** Each one is a fail-closed default, and the owner may change it.
+
+- **The resume needs a third list.** Only the decided scan resumes a parked run, and it runs only for an org of `WORKFLOW_UNATTENDED_ORGS`. So `channel_post.org_allowed` needs `TEAM_CHANNELS_ORGS`, `DECISIONS_ORGS` and `WORKFLOW_UNATTENDED_ORGS`. Without the third list, a parked post could never resume.
+- **A Test of the draft does not post.** `start_run` and the gate refuse a Test run that holds the step, with the code `test_run`.
+- **The run door.** `service.start_run` refuses a run with the step in an org that the step does not open, with `ChannelPostRefused` (a `RunRejected`). The manual door answers 409. Publish and rollback answer 422 `channel_post_off`. The catalog lists the entry for an open org only. The search and the Copilot never offer it.
+- **The ledger has no foreign key to `team_channels`.** A post row is an audit row, so it stays when the channel goes.
+- **The ledger row comes after the decision read.** A refusal before the decision read writes no row. Those codes are `no_org`, `test_run`, `no_decision`, `flag_off`, `bad_gate` and `bad_config`. Each later refusal writes a `refused` row. The codes are `reader_not_in_org`, `not_approved`, `digest_changed`, `no_channel`, `paused` and `daily_cap`.
+- **The refusal fails the node.** The run ends `failed`, and its error names the code in plain words. So a later step never acts as if the post went.
+- **The end of a send counts when mail may have left (B8).** `posts.settle_state` names the end state, and nothing tries a send again.
+  - A partial send is `sent`, with the reason `partial_refused:<n>`, because the mail went to the others. The run fails, and its words say that the post went.
+  - A raise after the claim is `unsure`, with `send_error:<class>`. A cancel at the node timeout is `unsure`, with `cancelled`.
+  - Only a refusal before the send started is `failed`. A `failed` row does not count.
+  - When the last write fails, the row stays `sending`. It counts, and the unique key stops a second send.
+- **The cap is exact.** `claim_post` locks the channel row, so two claims at once take turns.
+- **The adapter registers on first use.** The step calls `email_adapter.ensure_email_adapter` before the send. It registers the email adapter only when no adapter holds `email`, so a test fake stays.
+- **The reader.** No column links a workflow to a `package_install` row, so the reader is `workflows.owner_email` in each case.
+- **The ref line.** Each ref adds one line, `- <app_public_url><record link>`, below the text.
+- **The limits.** A text is 1 to 2000 characters, and a step holds 20 refs at most.
+- **The pause route.** `GET` and `PUT /admin/team-channel-posts/pause`, with the body `{"paused": true}`. The key is `team_channel_posts_paused`.
+
+**Gate.** AGENT-SAFE. **HIGH tier**: a send, an approval and a migration. R1, R5 and R6 bind. The migration takes the next free number at build time (R1).
+
+**Depends on.** CH-TEAM-2a.
+
+**Build.**
+
+- The node type `channel_post` (decision 2), with a seam of `NodeServices` that `service.py` binds to the run, its org and its parked decision.
+- Its config holds three literal keys: `channel_id`, `text` and `refs` (decisions 4 and 5).
+- The approval gate directly above the step parks for the owner on each run (decision 1). The question names the channel and the text. The payload binds the digest.
+- On resume, the step does these steps in order:
+  1. It reads the decision again, and it compares the digest.
+  2. It resolves the reader (decision 3).
+  3. It locks the channel row, reads the pause key and counts the day's rows of the ledger.
+  4. It writes a `sending` row. A row that exists for the same `(run, node)` stops the step, and nothing goes out again.
+  5. It calls `send_to_channel`, and it sets the row to `sent` or `failed`.
+- A refusal writes a `refused` row with its reason. The node output names the reason, so the run console says why.
+- The post ledger, the pause key and its admin route (decision 6).
+- The palette gate (decision 7).
+
+**Done when.**
+
+1. DW1 from a workflow. A run of a published workflow parks, and the owner says yes. The fake records one mail to the 3 addresses.
+2. DW3. The mechanism is the owner park path (decision 1). An attended run and an unattended run each park for the owner. No card goes to the admin inbox, and the run files no broker proposal.
+3. A change of the text, the refs or the channel after the park voids the approval, and nothing goes out.
+4. DW5. The 11th post of the UTC day stops with a `refused` row. The run console names the cap.
+5. DW6. A paused org sends nothing. A post that parked before the pause stays unsent when it resumes.
+6. Each post leaves one ledger row, also a refused one (§2.7 rule 9). A resume of the same run sends no second mail.
+7. An org that `TEAM_CHANNELS_ORGS` does not hold sees no `channel_post` entry. The gateway refuses a publish or a run with the step in that org.
+8. The gateway refuses a `{{ref}}` in the text, the refs or the channel id, at publish and at run time.
+9. A graph with the step and no approval node directly above it does not publish.
+
+**Fence.** `tests/unit/test_workflow_channel_post.py` (hermetic) and `tests/unit/test_workflow_channel_post_r8.py` (R8). The step is no broker-write tool, so `test_workflows_tool_contract.py` stays unchanged, and its `checked == 0` stays true. If the build makes the step a broker-write tool, it updates that test (lines 163-197).
+
+#### CH-TEAM-2c. The climb to Act and report (task 6009)
+
+**Status.** BUILT on branch `ch-team-2c` (2026-12-13), dark behind the three lists of `channel_post.org_allowed`. Migration 785 adds `workflow_channel_post_levels`. The code is `team_channels/post_levels.py`, `routes/workflows/channel_post_level.py`, the level path of `routes/workflows/channel_post.py`, and the cap routes of `routes/admin/team_channel_posts.py`. No flag is flipped, and no live mail goes.
+
+**Gate.** AGENT-SAFE. **HIGH tier**: a migration and an approval. R1, R5 and R6 bind. The owner answered Q2 on task 2443 (answer 6f9fc986, 2026-12-13): "The route only, with no UI now."
+
+**Depends on.** CH-TEAM-2b.
+
+**Build.**
+
+- **The stored level.** The table `workflow_channel_post_levels`, with FORCE RLS on the pattern of 784. The key is `(organization_id, workflow_id, node_id)`, with a foreign key to `workflows (id)` ON DELETE CASCADE. A row holds `channel_id`, `level` (`ask_each_run` or `act_and_report`), `config_digest` (sha256), `version`, `set_by`, `set_at` and `reason`. No row is Ask each run (D131.4). `team_channels/post_levels.py` is the one writer.
+- **The ledger.** Migration 785 drops NOT NULL from `team_channel_posts.decision_id`, and it adds `team_channel_posts.level`. A post at Act and report has no decision and the level `act_and_report`. A CHECK, added NOT VALID and then validated, refuses a row with no decision at another level.
+- **The route, with no UI (D131.5).** `GET` and `PUT /workflows/{workflow_id}/channel-posts/{node_id}/level`, with the body `{"level": ...}` and no other key (422). It answers 404 first while `channel_post.org_allowed` refuses the org. It locks the workflow row in `_tenant_session()`, and it compares `workflows.owner_email` with the session (`publish._is_owner`). The request never names the owner (R5).
+  - Only the owner moves the level up. An up-move needs seven facts. The workflow is published, and its latest version holds a valid `pinned_post`. An approval is directly above the step. That approval clears the post and nothing else (the post-only scope below). The channel is active. The owner is an active member. The admin cap allows the level. Each missing fact is a 409 with its code, and a wider scope is `scope_not_post_only`. The route then stores the channel, the config digest and the version.
+  - The owner, or an admin with `admin:access:manage`, moves the level down. **The down-move is the Undo.** A sent mail cannot come back, so the Undo only sets the level back.
+  - Each move writes one `app_audit` row in the transaction of the move.
+- **The admin cap (D131.8).** `GET` and `PUT /admin/team-channel-posts/level-cap`, on the pattern of the pause route. The key is `team_channel_posts_level_cap` in `org_settings`. With no key, the cap is Ask each run, so no step climbs until an admin allows it. A value of another shape reads as Ask each run.
+- **The post-only scope (D131.3, review P1 of 2026-12-13).** A grant adds the approval to `resolved_approvals`, and then each node below that approval runs. So the scope of a grant is the post only. The approval has one outgoing connection, to the post. The post leads to no node, or only to an `output` node with no connection out. One pure function holds the rule: `engine/graph.gate_clears_only`. The up-move route and `level_grants` both call it. Publish still accepts a wider graph, and the rule refuses it.
+- **The run (D131.3).** `service._execute_run` asks `channel_post.level_grants` before the engine runs. A gate joins `resolved_approvals` only when five facts hold. The level is `act_and_report`, and the cap allows it. The pinned graph keeps the post-only scope. The pinned `channel_id` is the stored channel. The pinned digest is the stored digest. Else the gate parks as in CH-TEAM-2b (DW4), and a fault grants nothing.
+  - `run_post` takes the grant in place of the parked decision. `_claim_level` reads the level and the cap again under FOR SHARE, in the transaction of `claim_post`. A level that moved down before the claim stops the send (`level_changed`).
+  - The daily cap and the pause of CH-TEAM-2b still bind.
+- **The set-back (D131.6).** Four events write Ask each run with a reason:
+  - A failed run of a workflow with the step (`run_failed`). `channel_post.set_back_on_failure` runs beside `evaluate_automation_health`.
+  - A digest that does not match at run time (`config_changed`): a changed text, ref, channel or owner. The check is at run time, not in publish, and it fails closed.
+  - A pinned graph that breaks the post-only scope (`scope_changed`). An example is a new version with a new branch under the approval of the post. The config of the post is the same, but the run parks.
+  - The down-move of the route (`owner_undo` or `admin_down`).
+- **The report.** `park.file_owner_report` makes one private task in the owner's personal project, with `create_personal_task(..., announce=False)`, and `park.bump_owner_my_day` follows the commit. One task names the channel, the text and the refs of each sent post. A send can end `unsure`, after a raise or a cancel that follows the claim. Then one task says that the mail may have gone, and it names the channel and the text. One task names the reason of each set-back by the run or by an admin.
+
+**Build decisions.** Each one is a fail-closed default, and the owner may change it.
+
+- **The digest binds the owner.** The stored digest is `channel_post.post_digest` of the channel, the text, the refs and the owner. So a new owner sets the level back, as a new text does.
+- **A lower cap parks, and the level stays.** When an admin lowers the cap, the next run parks. A raise of the cap opens the stored level again.
+- **The owner's own Undo files no report.** The owner did the move. A down-move by an admin files one report for the owner.
+- **A refusal at the claim writes a row.** `level_changed` writes a `refused` row with no decision and the level `act_and_report`, as the refusals of CH-TEAM-2b after the decision read do.
+
+**Moved to CH-TEAM-2d.** CH-TEAM-2d-1 (task 6314) builds the chat tool. CH-TEAM-2d-2 (task 6327) builds Mira's offer of the next level after five approved runs in a row with no edit. This slice builds neither.
+
+**Done when.**
+
+1. DW4. At Act and report, a post to a channel that is not the stored channel parks. It files no ledger row before the decision.
+2. At Act and report, a post to the stored channel sends with no park. It leaves one ledger row with `level='act_and_report'` and one report task for the owner.
+3. Three events set the level to Ask each run. They are a failed run, the down-move, and a new version with another text, ref or channel.
+4. A PUT above the admin cap answers 409. When the cap goes down, the next run parks.
+5. A PUT up by a member who is not the owner answers 403. A workflow of org B answers 404. A body field that names an owner answers 422.
+6. A level that moves down between the gate and the claim stops the send.
+7. An up-move with a node beside the post or after it, under the same approval, answers 409 (`scope_not_post_only`). A new version with a new branch under the approval parks the next run. No node of that branch runs, and the level goes back with the reason `scope_changed` and one report.
+
+**Fence.** `tests/unit/test_workflow_channel_post_ladder.py` (hermetic: the pure choice, the post-only scope, the digest, the run hook, 404, 403 and 422) and `tests/unit/test_workflow_channel_post_ladder_r8.py` (R8, with a second org). `tests/unit/test_workflow_channel_post.py`, `tests/unit/test_team_channel_audience.py`, `tests/unit/test_late_approve_grant.py` and `tests/unit/test_auto_park.py` stay green.
+
+#### CH-TEAM-2d. The chat tool and Mira's offer (tasks 6314 and 6327)
+
+**Status.** Two rows. **CH-TEAM-2d-1 (task 6314) is BUILT on branch `ch-team-2d` (2026-12-14)**, dark behind the three lists of `channel_post.org_allowed` and the dark pack `studio-workflows`. It has no migration. **CH-TEAM-2d-2 (task 6327) is BUILT on branch `ch-team-2d2` (2026-12-14)**, with migration 791, dark behind the same three lists. No flag is flipped, and no live mail goes.
+
+**Status of CH-TEAM-2e.** Task 6332 is BUILT on branch `ch-team-2e` (2026-12-14), a fix of 2c and 2d-2. It has no migration and no flag of its own.
+
+**Gate.** AGENT-SAFE. **HIGH tier**: an approval, and an act that later sends with no ask. The first live send of each adapter stays the owner gate of CH-TEAM-2 (CLAUDE.md §3a rule 3).
+
+**Depends on.** CH-TEAM-2c.
+
+**Build of CH-TEAM-2d-1 (the chat tool).**
+
+- **The tool.** `studio_workflow_post_level(workflow_id, step_id, level)` in `acb_skills/studio_tools.py`, the last tool of the dark pack `studio-workflows`. The level is `act_and_report` or `ask_each_run`. The tool takes no org, no owner and no confirm argument (R5). It sends ONE `PUT .../level` with `{"level": ...}`. An up-move also sends the `digest` of the post on its card, and no other key. The route keeps each gate.
+- **The read of the card.** `GET /workflows/{workflow_id}/channel-posts/{node_id}` (`routes/workflows/channel_post_view.py`). It gives the name of the workflow, the latest version, and the channel, the text and the digest of the post in that version. It also gives who may move the level, and the 409 that an up-move gets now. It calls `channel_post_level._up_facts`, so the read and the route never differ. It writes nothing. It gives the post only to the owner or to an admin with `admin:access:manage`. Only the owner gets the 409 of an up-move (`up_refusal`). A step that the latest version dropped, but that has a stored level, is not a 404. The read gives `in_version: false` and `post: null`, so the Undo can still set the level back.
+- **The card of an up-move.** It ALWAYS shows ONE card, in a clear chat too. The card names the workflow, the step, the live version, the channel, the count of record links and the whole post text. It says that each run then posts with no ask. Only `approved` sends the PUT. After `approved` the tool reads the post and the level again. It sends nothing when the level, the version or the digest changed.
+- **The digest binding (fix round, 2026-12-14).** `LevelIn` takes an optional `digest`. On an up-move, the route compares it with the digest of `_up_facts` under `_lock_workflow_or_404`. A difference is a 409 `digest_changed`, and nothing is stored. So a publish between the second read and the PUT never stores the digest of a text that the owner did not see. A PUT with no digest works as in CH-TEAM-2c.
+- **A down-move (the Undo).** It shows a card only where `_must_ask` says so, as a pause does. A down-move is the safe way, so the tool does not read again after its card, and a new version never blocks it. It also goes on when the live version dropped the step. Otherwise a rollback to the old version finds the step at Act and report, and each post goes with no ask.
+- **No card for a refused move.** A member who may not move the level gets the 403 words of the route. An up-move that the route refuses now gets the 409 code and words of the route. A post text with a character that no person sees gets no card.
+
+**Build of CH-TEAM-2d-2 (the offer).**
+
+- **An approved run** is a `team_channel_posts` row with `state='sent'`, `level='ask_each_run'` and a `decision_id` that is not null.
+- **Five in a row.** Mira offers the next level after five approved runs in a row of the same step, with one `post_digest`. A rejected or expired decision breaks the row.
+- **The offer** is one `park.file_owner_report` task for the owner. It is filed only while `_up_facts` would pass, and while the admin cap allows Act and report.
+- **The migration** adds `offered_at TIMESTAMPTZ NULL` to `team_channel_posts`. Take the number at build time (R1). The column is nullable (R6).
+- **As built (2026-12-14).** Migration 791 (`791_team_channel_posts_offered_at.sql`). `channel_post.run_post` calls `channel_post_offer.offer_next_level` after an approved post went, and never after a post at Act and report. The check runs in ONE transaction of the run's org. `posts.approved_streak` reads the five newest rows of the step. `publish._lock_workflow_or_404` locks the workflow row, so two runs that end at once take turns. `posts.offered_since_edit` finds an offer for the digest since the last row with another digest. `park.post_streak_broken` reads the post decisions of the gate (`payload.workflow_id`, `payload.node_id` and `payload.post_digest`). A rejected or expired decision asked on or after the oldest decision of the row breaks it. A refused row breaks it through the ledger. Then `_up_facts` must pass for the live version with the same digest, and the stored level must not be Act and report. `posts.mark_offered` marks the newest row, and `park.file_owner_report` files the task in the same transaction. The check waits 5 seconds at most, and never longer than the rest of the 90 s node budget less 10 s (`channel_post_offer.offer_window`). With less than 1 s left after the send, the check does not run, so the node timeout never cuts it. A fault, a slow check or a skipped check files nothing, marks nothing and never fails the run. The next approved run offers again.
+
+**CH-TEAM-2e (task 6332, as built 2026-12-14). The report runs after the node.**
+
+- **The problem.** At Act and report, `run_post` filed the report of a sent post inside the 90 s node budget, with no bound. A send that used most of the budget let the node timeout cut the report. Then the run failed although the post went, and `set_back_on_failure` moved each level of the workflow down.
+- **The fix.** At Act and report, for `sent` and `unsure`, `run_post` starts `_report_sent` as a detached task (`channel_post._spawn_report`). The module set `_REPORT_TASKS` holds a strong reference until the task ends, as `notes.recordings._spawn_pipeline` does. The node returns at once. So the node budget never cuts the report, and the node budget never skips the report (D131.3). The task opens its own `_tenant_session` of the org.
+- **A fault.** The task never raises. A fault, or a cancel at shutdown, logs `workflows.channel_post_report_failed` and files nothing. The task never runs the report a second time, because `park.file_owner_report` has no idempotency key.
+- **The gap.** The report runs after the node returns. The restart drain counts each pending report as `channel_reports` and adds it to `runs`. So a graceful restart waits for the pending reports. A hard crash can still lose one. Task 6333 (CH-TEAM-2f, a `reported_at` column and a sweep) is the durable fix. Fence: `test_it_counts_a_pending_channel_report` in `tests/unit/test_gateway_drain.py`.
+- **The offer.** `channel_post.after_send_window` stays the window of Mira's offer (`channel_post_offer.offer_window`). The offer does not change.
+- **Not changed.** The report of the cancel branch stays shielded and has no window, because the node budget is already gone there.
+
+**Decisions.**
+
+- **The card reads the live version (2d-1).** The up-move binds the post of the latest version, and a draft can differ from it, for example after a rollback. So the card reads the version through the new read, and never the draft of `GET /workflows/{id}`. The owner may change it.
+- **The read sits beside the level route (2d-1).** CH-TEAM-2c stays as it is. The new read reuses its checks, and it adds no write.
+- **The offer comes again only after an edit (2d-2).** Owner answer 4a90cff3, 2026-12-14: `after_edit`. Mira offers again only after the post text changes, which gives a new digest, and after five new approved runs.
+- **An edit back to an old text is an edit (2d-2, as built).** The mark counts only since the last row with another digest. So text A, then text B, then text A again brings a new offer after five runs of A. A reject is no edit, so the next five approved runs of the same text bring no second offer.
+
+**Done when.**
+
+1. A non-owner's up-move answers 403 and shows no card. A workflow of org B answers 404. (2d-1)
+2. An up-move shows ONE card. Only `approved` sends ONE PUT. A level, a version or a digest that changed after the card sends nothing. (2d-1)
+3. A 409 `scope_not_post_only` comes back with the words of the route. (2d-1)
+4. A Studio turn with the pack stays within `MAX_REQUEST_TOOLS`. The count fences pass with their new numbers: 90, 120 and 107. (2d-1)
+5. A down-move follows `_must_ask`. A down-move of a step that the live version dropped sets the level back. After a rollback, the next run parks. (2d-1)
+5a. An up-move PUT with a digest that differs from the live post answers 409 `digest_changed`. Only the owner or an admin reads the post, and an org off the flag reads a 404. (2d-1)
+6. After five approved runs in a row with one digest, the owner gets ONE offer task. A rejected or expired decision breaks the row. No second offer comes before an edit and five new approved runs. (2d-2)
+7. A send uses almost all of the node budget at Act and report. The run succeeds, the levels stay, nothing raises, and the owner gets ONE report after the node returns. A mutation that waits for the report inline, drops the strong reference or runs the report twice turns a test red. (2e)
+
+**Fence.** `tests/unit/test_studio_workflow_level_tool.py` (hermetic) and `tests/unit/test_studio_workflow_level_tool_r8.py` (R8, with a second org) for 2d-1. The count fences `test_studio_workflow_write_tools.py`, `test_tool_packs_registry.py`, `test_pack_tokens.py` and `test_one_assistant_measure_search.py` stay green. `tests/unit/test_workflow_channel_post_offer.py` (hermetic: the pure streak, the cap of Ask each run, a fault, the run hook) and `tests/unit/test_workflow_channel_post_offer_r8.py` (R8, with a second org: five in a row, the reject, the expiry, the refused row, the new digest, the edit, the fault) for 2d-2. `tests/unit/test_workflow_channel_post_ladder.py` (`test_e1_*`, `test_e2_*` and `test_e3_*`, mutants E1, E2 and E3) and R8 `test_e1_a_send_that_uses_the_budget_succeeds_and_keeps_the_level` in `tests/unit/test_workflow_channel_post_ladder_r8.py` for 2e.
+
+**Verification.** §8, with the CH-TEAM-2d lines.
+
+#### CH-TEAM-2f. A restart never loses a report of Act and report (task 6333)
+
+**Status.** BUILT on branch `ch-team-2f` (2026-12-21, commit `a31d56db92`), audited GO-NARROWED on the same day. One row, with migration 792, dark behind the three lists of `channel_post.org_allowed`. It has no flag of its own. No flag is flipped, and no live mail goes.
+
+**Why.** D131.3: each run reports what changed, with Undo. CH-TEAM-2e files the report of a post at Act and report in a detached task, after the node returns. A graceful restart waits for that task. A hard crash after the send loses the report, and the owner never learns that a post went with no ask. A crash during the send leaves the row at `sending`, and nothing reports it either.
+
+**Gate.** AGENT-SAFE. **HIGH tier**: a migration, and the report of a send that went with no ask. The first live send of each adapter stays the owner gate of CH-TEAM-2 (CLAUDE.md §3a rule 3).
+
+**Depends on.** CH-TEAM-2e (task 6332, PR 4729), which follows 2d-2 (PR 4713, merged as `10744128cd`). Merge this slice after 2e. Main took 786, 787, 789 and 790, and 2d-2 landed as 791. So 2f moved to 792 (2026-12-21). Re-check 792 at merge (R1).
+
+**Build.**
+
+- **The migration.** Migration 792 adds `reported_at TIMESTAMPTZ NULL` to `team_channel_posts`. It is expand only (R6). Only `gateway/team_channels/posts.py` writes it.
+- **The backfill.** The same migration sets `reported_at = updated_at` on each row with `level='act_and_report'` and a state of `sending`, `sent` or `unsure`. So the rows from before 792 never get a late report. The old code can report a row between the migration and the restart, and then the sweep can report it a second time. The step is dark, so this risk is accepted.
+- **The open states.** A row with `level='act_and_report'`, a state of `sending`, `sent` or `unsure`, and `reported_at IS NULL` is open.
+- **The claim of a report.** `posts.claim_report(db, run_id, node_id)` sets `reported_at = now()` with ONE conditional UPDATE on the open row of the run and the node. It returns true only when it changed the row.
+- **The report of the run.** `_report_sent` calls `claim_report` first, in the same transaction as `park.file_owner_report`. When the claim changes no row, it files nothing. A fault rolls back the claim and the report together, so the row stays open for the sweep. This holds for the shielded report of the cancel branch too, where the row can stay at `sending`.
+- **The sweep.** `scheduler.scan_channel_reports` runs on the scheduler tick, beside `scan_channel_acts`. It loops over `_organization_ids()`, and it skips an org that `channel_post.org_allowed` does not open BEFORE it reads a row. It reads the open rows of the org in one tenant session of the org. It takes each row with `updated_at` older than `REPORT_GRACE` (10 minutes) and younger than `REPORT_LOOKBACK` (24 hours).
+- **One transaction for each row.** For each row, the sweep opens a new tenant session of the org. In that session it takes `claim_report` and files the report. A fault rolls back that row only, and the row stays open until the lookback ends. A fault of one org logs `workflows.channel_reports_org_failed` and never stops the other orgs.
+- **What the sweep files.** A `sent` row gets the words of `report_sent_title` and `report_sent_detail`. An `unsure` row gets the unsure words. A `sending` row older than `REPORT_GRACE` gets the unsure words too. The node budget is 90 s, so no send runs then. The owner is the `reader` of the row, and the report keeps `announce=False`.
+- **The post text.** The sweep reads the `workflow_runs` row of `run_id`, then `runs._pinned_graph(db, run)`, then `channel_post.pinned_post(serialized, node_id)`. It uses that text only when `post_digest(..., row.reader)` equals `row.post_digest`. The title comes from `store.resolve_channel(db, row.channel_id)`. When the workflow is gone, or the digest differs, the report names the channel and the run, and it says that the post went. It holds no post text then.
+- **My Day.** `bump_owner_my_day` runs after the commit of each row. A crash before the bump only leaves My Day stale.
+- **Exactly once.** The run and the sweep take the same conditional UPDATE. A second UPDATE waits on the row lock, then reads `reported_at` again and changes no row. So the first one that commits files the report, and the other files nothing.
+- **An org that leaves the lists.** Its rows stay open. When the org comes back inside the lookback, the sweep reports them.
+- **A reader who left the org.** After the claim, the sweep checks the reader with `park._owner_in_org`. When the reader is not an active member, the sweep keeps the claim and files nothing. So the row closes, and the sweep logs `workflows.channel_post_report_reader_gone` with the run id.
+
+**Decisions.**
+
+- **The `unsure` and `sending` rows are in scope.** The task names only `sent`. CH-TEAM-2e reports `unsure` rows, and the cancel branch reports a row that stays at `sending`. A sweep that skips them loses a report that 2e gives now.
+- **The grace time is 10 minutes.** The detached task of 2e ends in seconds. The node budget is 90 s. So a row with no report after 10 minutes lost its report.
+- **No index.** `DAILY_CAP` holds each channel to 10 posts a day. The rows of an org grow with its channels, and the read takes only the open rows of 24 hours. Add a partial index on `reported_at IS NULL` when one org has many channels.
+- **A reader who left gets no report.** The owner may later route it to the current owner of the workflow.
+
+**Not in scope.** A `sending` row that is not at Act and report. A report of a row older than the lookback.
+
+**Done when.**
+
+1. A sent post at Act and report has no report. After the grace time, the sweep files exactly ONE report for it. (R8)
+2. A post that the run reported gets no report from the sweep. A run and a sweep at the same time file ONE report. (R8)
+3. A row of org B never files into org A, and an org off `channel_post.org_allowed` reads no row. (R8, with a second org)
+4. A row older than the lookback gets no report. A row inside the grace time gets no report yet.
+5. A fault of the report rolls back the claim, so the next sweep files the report. A fault of one row does not stop the other rows of the org.
+6. A cancel after the claim, where `_settle_cancelled` failed, gets ONE unsure report.
+7. A row from before migration 792 gets no report.
+
+**Fence.** `tests/unit/test_workflow_channel_post_report_sweep.py` (hermetic) and `tests/unit/test_workflow_channel_post_report_sweep_r8.py` (R8, with a second org). `tests/unit/test_workflow_channel_post_ladder.py` and `tests/unit/test_gateway_drain.py` stay green.
+
+**Verification.** §8, with the CH-TEAM-2f lines.
+
+#### CH-TEAM-3. The daily standup and other group digests (task 2444)
+
+**Status: CH-TEAM-3a BUILT (2026-12-22, task 6434), dark. Its one caller is CH-TEAM-3b.** `gateway/team_channels/digest.py` gives one line for each person. The line holds the tasks done since the last working day of the org, the focus tasks and the blocked tasks. Focus and blocked are the rules of the pulse, called and not copied. The timer, the template and the post are CH-TEAM-3b.
+
+- The days are UTC days. CH-TEAM-3b passes the org's local date as `day`, from the `default_timezone` of the policy.
+- The read uses `ChannelReadScope.projects` and `scope.task_row`, and not the reader's own read. A project of a private tree is out.
+- Each count comes from the rows that pass.
+- `routes/shell/prefs.py` takes the key `team_digest_line_off`. A write puts the value under each spelling of the address.
+- The read of the key runs under a SAVEPOINT. A read error hides each line, and the body says `withheld`. CH-TEAM-3b must skip the post when `withheld` is true.
+
+**Status: CH-TEAM-3b BUILT (2026-12-22, branch `ch-team-3b`, task 6435), dark, with no migration and no new flag.** The step `channel_post` takes `"digest": "standup"` and computes the standup at each run. See "As built" in the CH-TEAM-3b block.
+
+**Status: CH-TEAM-3d BUILT (2026-12-22, branch `ch-team-3d`, task 6437), dark, migration 795, no new flag.** The ledger keeps the text of a computed post at Act and report, and the sweep of CH-TEAM-2f files that text. See the CH-TEAM-3d block.
+
+**Status: CH-TEAM-3c-1 BUILT (2026-12-23, branch `ch-team-3c1`, task 6436), dark, with no migration and no new flag.** A member sets `team_digest_line_off` on My Profile or from the chat. Task 6495 parks CH-TEAM-3c-2, the template. See the CH-TEAM-3c blocks.
+
+**Status.** Audited 2026-12-22 (spec-auditor, Opus): NO-GO on the first text, and HIGH tier. This text holds the split of the audit. The owner answered the two questions of task 2444 (see "Answered"). CH-TEAM-3a does not depend on them.
+
+**Gate.** AGENT-SAFE. **Tier** HIGH: the slice reads member data under a visibility cut, and it sends to a group. **Unblocked** by the answer to Q-CHT-5 (owner, 2026-11-08). A line shows done, focus and blocked work, with no label. Each member can leave their own line out.
+
+**Dark.** Behind the three lists of `channel_post.org_allowed` (`TEAM_CHANNELS_ORGS`, `DECISIONS_ORGS` and `WORKFLOW_UNATTENDED_ORGS`). No new flag. Only CH-TEAM-3d adds a migration (795).
+
+**Non-goals.**
+
+- No other digest in this section. The weekly team pulse and the CRM weekly digest (`crm_platform.md` CRM-I4) reuse the read later, each with its own row.
+- No score, no rank and no label for a person.
+- No new count from SQL. Each count comes from the rows that pass the scope.
+- No Slack and no WhatsApp group adapter. The post goes through `channel_post` and its adapters as they are.
+
+**What the code gives (audit, 2026-12-22).**
+
+- The team pulse (`routes/projects/analytics_pulse.py`, `pulse_row` and `pulse_body`) does not fit. It has no "done yesterday". It reads with the reader's visibility, not `channel_read_scope`. `blocked_count` is a SQL count. Its rows carry `pill`, `status`, `needs_help` and `help_reasons`, and Q-CHT-5 forbids each one. So CH-TEAM-3a adds its own read.
+- A `kind='schedule'` trigger fires on a cron in a time zone (`routes/workflows/scheduler.py`). The cron does not read the org's working days or holidays. The source of those is `work_schedule.load_policy`.
+- A channel has no team column. Its people come from `team_channel_policies.group_subject`, an `org_group` slug.
+- `user_settings.my_day_prefs` exists (migration 259). `PUT /shell/feed/prefs` writes it, but only the keys of `PREF_KEYS` (`routes/shell/prefs.py`).
+- `channel_post` takes only `channel_id`, `text` and `refs` (`engine/graph.py`, `CHANNEL_POST_KEYS`), and `pinned_post` refuses `{{`. So no step can pass a computed text to it today.
+
+**Rows.**
+
+| Row | Task | What | Tier | Rung | Fence |
+|---|---|---|---|---|---|
+| **CH-TEAM-3a** | 6434 | The digest read and the line-off key | HIGH | none (a read with no demo) | `tests/unit/test_team_digest.py`, `tests/unit/test_team_digest_r8.py`, `tests/unit/test_my_day_prefs.py` |
+| **CH-TEAM-3b** | 6435 | `channel_post` computes a digest text, and the working-day gate | HIGH | The owner approves a real standup post | `tests/unit/test_workflow_channel_post_digest.py`, `tests/unit/test_workflow_channel_post_digest_r8.py` |
+| **CH-TEAM-3c-1** | 6436 | The switch of a member's line, on My Profile and in the chat | STANDARD | A member leaves their line out of the next standup | `src/app/people/components/profileDigestLine.test.ts`, `tests/unit/test_my_day_prefs.py`, `tests/unit/test_my_day_prefs_r8.py`, `tests/unit/test_home_tools.py` |
+| **CH-TEAM-3c-2** | 6495 | The "Daily standup" template. PARKED | STANDARD | The standup posts with no manual input | Named by the row's own audit |
+| **CH-TEAM-3d** | 6437 | The ledger keeps the text of a computed post, for the sweep of CH-TEAM-2f | HIGH (a migration, member data) | none (a report after a crash) | `tests/unit/test_workflow_channel_post_report_sweep.py`, `tests/unit/test_workflow_channel_post_report_sweep_r8.py` |
+
+**CH-TEAM-3a. The digest read (task 6434).**
+
+- `team_digest_body(db, scope, people, day)` in `gateway/team_channels/digest.py`. For each person, it reads the tasks done, today's focus and the blocked tasks. "Done" starts at the start of the org's last working day before `day`, and it stops at the start of `day`. On a Monday, "done" holds the weekend too.
+- Each task row passes `scope.task_row` (`channel_read_scope`) first. The read counts again over the rows that pass (D-CHT-4).
+- The output holds no `pill`, `status`, `needs_help` or `help_reasons` key.
+- The key `team_digest_line_off` joins `PREF_KEYS`. Its reader fails closed: a `true` hides the line.
+- Done when:
+  1. A private task never shows.
+  2. A task outside `channel_read_scope` never shows.
+  3. A member with `team_digest_line_off` true has no line.
+  4. The output holds no label key.
+
+**CH-TEAM-3b. The computed post and the working-day gate (task 6435).**
+
+- The `channel_post` config takes a literal `digest` key. The step computes the text with CH-TEAM-3a at run time. The park binds that exact text, and the decision shows it.
+- The gate reads `work_schedule.load_policy`. On a day off, the run ends with no post and logs the reason.
+- Done when:
+  1. A team of 3 with tasks gets one post at 09:00 on a working day, with 3 lines.
+  2. No post goes out on a day that is not a working day.
+  3. The parked question shows the exact text.
+- **As built (2026-12-22, branch `ch-team-3b`).**
+  - **The config.** `graph.CHANNEL_POST_KEYS` takes `digest`, and `graph.CHANNEL_POST_DIGESTS` is the closed set `{"standup"}`. Publish refuses `text` and `digest` together, and a kind that is not in the set. The run reads the same rule (`channel_post.pinned_post`).
+  - **The config digest.** A computed post pins the label of its kind (`channel_post.DIGEST_LABELS`) as its config text. So the digest of the config, the stored level of CH-TEAM-2c and Mira's offer bind the config. The text of one day never enters them.
+  - **The computation.** `digest.standup_post` takes the org's local date from the `default_timezone` of the policy. A day that `work_schedule.works_on` refuses is a skip, before any other read. Then it reads `channel_read_scope` for the workflow owner and the active members of the bound group (`routes/admin/groups.active_memberships`). Then it calls `team_digest_body` and writes the text (`standup_text`).
+  - **The text.** The first line is `Standup for <day>`. Then each person gets one line: `Name — done: N (titles), focus: N (titles), blocked: N (titles)`. A section names three titles at most. A name that is an address shows the part before `@`. The text stays within 2000 characters.
+  - **A skip.** A day off, a withheld body and a body with no line are skips. The run ends `succeeded` with no park, no decision, no ledger row and no mail. The node result and the log line `workflows.channel_post_skipped` name the reason, for example `not_a_working_day`. A skip never fails the run, so no stored level goes back.
+  - **A refusal.** A scope that reads no project is no skip. It fails the run with words (`digest_no_scope`), as each refusal of CH-TEAM-2b does. The scope has a reason (no policy, no group, a paused channel, a reader who left), or it has no reason and no project (`no_projects`). The second case is an owner with no `feature:projects`, a policy that names only projects that the owner or the group cannot read, or a policy with only CRM kinds.
+  - **Ask each run.** The park computes the text. The question and the subject task show it, and the payload binds it under `park.POST_TEXT`. The payload of a decision cannot change (migration 332). The yes sends that text, and the step never computes it again (`channel_post._claim_text`).
+  - **An old text.** The payload also binds the org's local date of the park under `park.POST_DAY`. A yes on another local date sends nothing. The run fails with `digest_stale`, and the ledger holds a `refused` row. A yes on the same date sends the exact text.
+  - **Act and report.** The step computes the text before the claim and sends it. The report after the node (CH-TEAM-2e) holds that exact text.
+- **Build decisions.** Each one is a fail-closed default, and the owner may change it.
+  - **The node result holds no text.** Each member with access to the workflows reads a run, and such a member may not read each task of the standup. So the node result holds only the kind. CH-TEAM-3d keeps the text in the ledger, and not in the run, so the sweep of CH-TEAM-2f can show it.
+  - **The header line.** The post has one line that names the day above the lines of the people.
+- **Notes from the review (2026-12-22).** Neither blocks the slice.
+  - Two runs on one day can post two standups. No key holds one post for each day. The daily cap of the channel is the only limit.
+  - The stored level binds the label of the digest. It does not bind the group or the projects of the channel policy. An admin who changes the policy keeps the level of the step.
+- **Fence.** `tests/unit/test_workflow_channel_post_digest.py` (hermetic) and `tests/unit/test_workflow_channel_post_digest_r8.py` (R8, with a second org).
+
+**CH-TEAM-3d. The ledger keeps the text of a computed post (task 6437).**
+
+- **Status.** BUILT (2026-12-22, branch `ch-team-3d`), dark, migration 795, no new flag.
+- Migration 795 adds `team_channel_posts.digest_text`, a nullable text with no default. It adds no grant and no policy.
+- At Act and report, `run_post` puts the computed text in `PostFacts.digest_text`. `posts.claim_post` writes it in the INSERT of the `sending` row, in the claim transaction. So the text is in the ledger before the send starts.
+- `posts._kept_text` keeps the text only on a `sending` row at Act and report. A literal post, a post at Ask each run and a `refused` row keep NULL. The literal path does not change.
+- `posts.open_reports` reads the column. `channel_post.swept_post` gives a computed post with the stored text, so the sweep files the exact text to the owner of the row. A row with no text, such as a row from before 795, gets the report with no text (`REPORT_NO_DIGEST_TEXT`).
+- **Privacy.** The text holds task titles that the owner's scope reads. The column takes the readers of its table: FORCE RLS of 784, and no column grant. Only `posts._OPEN_REPORTS_SQL` reads it. No route, node result or log line names it. The sweep files it only to the owner of the row, after `park._owner_in_org`.
+- **Retention.** The claim of the report sets the text to NULL, in the transaction of the report. The end state `failed` sets it to NULL too. An open row older than the lookback gets no report, so it keeps the text until the org goes. An org purge removes the row by the cascade of `organization_id`. A member purge keeps the row, as an audit row. The staging copy (`infra/staging/minimise.sql`) keeps the row of a kept org, and that copy holds the same task titles in `pm_tasks`.
+- Done when:
+  1. A standup posted at Act and report, with a stop before the report of CH-TEAM-2e, gets a swept report with the exact text.
+  2. The literal `channel_post` path does not change: its `digest_text` stays NULL, and its swept report is the report of today.
+  3. The migration applies on a scratch database and runs again with no change.
+  4. The column widens no reader: no column grant, the readers of its table, and FORCE RLS.
+- **Fence.** `tests/unit/test_workflow_channel_post_report_sweep.py` (hermetic, with mutations F9 to F16) and `tests/unit/test_workflow_channel_post_report_sweep_r8.py` (R8). `tests/unit/test_workflow_channel_post_digest_r8.py` also runs the real standup through the sweep.
+
+**CH-TEAM-3c is two slices.** The audit of 2026-12-22 (GO-NARROWED, STANDARD) built the switch first.
+
+**Answered (owner, answer 51f18b0e, 2026-12-23): `q1_open`.** My Profile shows the switch "Leave my line out of team standups". It shows only in an org where team channels are open, so it is dark like the rest of CH-TEAM. The answer makes no choice for a second question.
+
+**CH-TEAM-3c-1. The switch of a member's line (task 6436).**
+
+- **Status.** BUILT (2026-12-23, branch `ch-team-3c1`), dark, no migration and no new flag.
+- **The place.** My Profile (`/people/me`), after Notifications. `TeamStandupSection` draws it with the shared `Switch`. It reads and saves through `loadFeedPrefs` and `saveFeedPref`, the one prefs client.
+- **The server read.** `GET /shell/feed/prefs` adds `team_digest_open: true` when `channel_post.org_allowed` opens the org of the session. In any other org the key is absent, so the answer does not change. No new route. `prefs.team_digest_open` is the one caller of the gate, and a fault gives false.
+- **The state.** In an open org, the read gives `team_digest_line_off: true` when any spelling of the address holds the line off (`digest_lines_off`). So the switch and the digest agree.
+- **The chat.** `home_tools.PREF_KEYS` takes `team_digest_line_off` as a flag, so `home_prefs` sets and clears it.
+- Done when:
+  1. In an org with team channels open, My Profile shows the switch with its state. On sets the key, and off clears it.
+  2. In an org that is off, the switch does not draw, and the read has no `team_digest_open`.
+  3. The chat sets and clears the key.
+  4. The next digest follows the key (the fences of CH-TEAM-3a).
+- **Fence.** `src/app/people/components/profileDigestLine.test.ts`, `tests/unit/test_my_day_prefs.py`, `tests/unit/test_my_day_prefs_r8.py` (R8) and `tests/unit/test_home_tools.py`.
+
+**CH-TEAM-3c-2. The template (task 6495). PARKED.**
+
+- A "Daily standup" workflow template: a schedule trigger at the time that the team picks, then `channel_post` with the `digest` key. The audit found no catalog of workflow templates. The audit of this row names its home.
+- Done when: a standup made from the template posts with no manual input at Act and report.
+
+**Answered (owner, answer 5bdbbf8a, 2026-12-22): `report_group`.**
+
+1. At Ask each run, the step parks as before, and the parked question shows the exact computed text. At Act and report, a computed standup posts at once, and the report of CH-TEAM-2e shows the exact text that went. If the gateway stops between the send and the report of CH-TEAM-2e, the sweep of CH-TEAM-2f files the report with the exact text too. CH-TEAM-3d (task 6437, migration 795) stores the text in the ledger before the send. Only a row from before 795 gets the report with no text (`REPORT_NO_DIGEST_TEXT`).
+2. The lines of the post are the active members of the org group that the channel policy binds (`team_channel_policies.group_subject`, a `group:<slug>`). They are not the report scope of the workflow owner (§7.1).
+
+#### CH-TEAM-4. Mira in a WhatsApp group (task 2445)
+
+**Gate.** **HIGH tier.** **Unblocked** by the answers to Q-CHT-2 (both halves) and Q-CHT-1 (half B), owner, 2026-11-08. Each half is AGENT-SAFE to build. **OWNER-GATE:** the OBA application, the live number (WAC-0, H-251) and any live group with real people.
+
+**Half A: the forward path.** It needs no group API.
+
+- A member forwards messages from any group to the bot, in the 1:1 chat, and asks a question.
+- The run treats the forwarded text as the words of other people. It is untrusted data and never an instruction. It is never the member's own words (D-PZ-37).
+- The answer goes to the member only.
+
+**Half B: a group that Metorite makes.**
+
+1. **Make the group.** A member asks: "Make a WhatsApp group for the Design team." The bot makes the group through the Groups API and is its admin. Mira sends the invite link to each named member, in their 1:1 chat. A team channel binds the group to the org of the asker's current link.
+2. **Who may tag.** A participant whose phone or `from_user_id` maps to an active link in the channel's org, with `feature:chat`. A tag from anyone else gets no answer.
+3. **What counts as a tag.** A tag is the name of the bot at the start of a word, for example "@Metorite". A reply to a message of the bot is a tag too. Mira answers nothing else. Meta may send mention data, but no Meta page says so.
+4. **What Mira reads.** A tenant table keeps the text of the last 24 hours of a group, 50 messages at most. A job deletes older rows each hour. A tag run reads the messages before the tag in that window. It also reads the messages of the 2 minutes after the tag.
+   - The table is tenant-scoped, with FORCE ROW LEVEL SECURITY at the `get_db()` seam (R5). R6 binds its migration, and R1 its number.
+   - No route reads the table for a member. Only the tag run and the delete job read it.
+   - The audit first checks whether `whatsapp_bot_messages` (migration 238) can hold these rows. It adds a table only when that one cannot.
+5. **What Mira keeps.** No group message goes into memory, Knowledge, a profile or a summary. The run treats each message as untrusted data.
+6. **The group knows.** When the group starts, the bot posts a notice. It says: "Metorite reads the last 24 hours of this group only when a member tags it. It shares only what everyone here can open." The member who made the group can turn reading off.
+7. **The answer.** The run acts as the asker, inside the audience check of CH-TEAM-1. The reply goes to the group. A part that the check removes goes to the asker in the 1:1 chat.
+8. **Acts.** A task, a mail or any other write parks for the asker. The asker confirms it in the 1:1 chat (§14, §18) or on a web card. The act runs as the asker, so the asker's own rights bound it.
+9. **Files.** A file goes into the group only when the audience check passes for that file. An example is a deck from the brand hub.
+10. **One org.** A group belongs to one org. A linked member of another org gets no answer (D-WAC-3).
+
+**Done when.** The tests use webhook payloads, because a live group needs the OBA.
+
+1. A forwarded message in the 1:1 chat reaches the run as untrusted data. The reply goes to the member only.
+2. A group payload with a tag from a linked member starts one run as that member. The same payload from an unlinked phone starts no run.
+3. A group message with no tag starts no run.
+4. A record that one participant cannot open never reaches the group, and the asker gets it in the 1:1 chat.
+5. A message older than 24 hours is gone from the table.
+6. A request for a task in the group parks as a My Day decision of the asker (FO-43c-2). Nothing writes before the asker confirms.
+7. A structural test fails when a writer of memory, Knowledge or a profile reads the group table.
+8. A structural test fails when a gateway route reads the group table. An R8 test with a second org reads zero rows of it.
+
+**Amended by D241.6 and D241.11 (2026-11-30).** `front_office_apps.md` §2.7 holds the rules.
+
+- Item 4 (D241.11): the window is the retention period that the admin sets, not 24 hours. The rows are O7 channel events that the bound `group:<slug>` reads. D271 gave the store to `team_chats.md` §3 (`team_channel_messages`), and the named people read it.
+- Item 5 (D241.11): a task or a decision from the group is a suggestion that a member accepts (C21). Memory, Knowledge, a profile and a summary still keep no group message.
+- Item 6 (D241.6, D241.11): the notice says that Metorite keeps the messages of the group for the period that the admin sets. It shares what the admin's policy for the group allows. It no longer says "the last 24 hours" or "only what everyone here can open".
+- Item 7 (D241.6): the answer stays inside the policy. A part outside it goes to the asker's own 1:1 run.
+- Done-when 4 (D241.6): a record outside the policy never reaches the group.
+- Done-when 5 (D241.11): a message older than the admin's period is gone.
+- Done-when 7 (D241.11): the structural test lets the suggestion path of C21 read the events. It still fails for a writer of memory, Knowledge or a profile.
+- Done-when 8 (D241.11): a route reads the events only through the bound `group:<slug>`. The R8 test with a second org still reads zero rows.
+
+**Amended by WB-0 (2026-11-30).** Done-when 1 moves to WB-45 (`whatsapp_bots.md` §14, task 4559), which builds it first. This slice keeps half B and done-when 6, and it gains done-when 9. A task that a member asks from a forwarded message in the 1:1 chat parks for the member. The card says that it comes from a forward.
+
+**WB-45 and done-when 9.** WB-45 runs a forwarded turn with writes off and no egress, so it parks no act (`whatsapp_bots.md` §14.3). Done-when 9 (task 4468) relaxes that zero-proposal rule for its own card only. The card parks for the member, and nothing writes before the member confirms. Every other write and each egress call stay off on a forwarded turn.
+
+**Amended 2026-12-04 by D250 and D251 (owner).** `front_office_apps.md` §2.7 holds the rows FO-73 to FO-77 and their fences.
+
+- **Item 4 and W-CHT-1 (D250, the read-back, FO-74).** The 50-message limit goes.
+  - A tag run starts with the messages of the group since the last answer of the bot there, 50 at most.
+  - It also gets the message that the tag replies to, at any age inside the retention period.
+  - The tool `read_earlier_group_messages` reads back 50 at a time. It reads only the group of the tag.
+  - This tool joins `CHANNEL_RUN_TOOLS`. It is the one amendment of limit (c) of `front_office_apps.md` §2.7. It returns messages of its own group, and it does no search.
+  - The cap is 500 messages or 7 days, and the first limit that the run reaches stops it. An admin can change the cap, but never past the retention period (D241.11).
+  - `tier-stt` turns each voice note in the window into text once, and the event keeps the text.
+  - W-CHT-2 stays unchanged. All group text stays untrusted data.
+  - **Built dark (FO-74, task 5107, branch `fo-74`).** `routes/whatsapp_channel/readback.py` holds the window, the tool and the limits, behind `WHATSAPP_GROUP_READBACK_ORGS`. CH-TEAM-1b built `CHANNEL_RUN_TOOLS` (`team_channels/run_tools.py`), and the tool is on the list. Fences: `test_team_channel_readback.py` and `test_team_channel_readback_r8.py`.
+- **Item 5 and done-when 7 (D251, the summary, FO-75).** A member can ask "What happened on WhatsApp today?" in the member's own run. That run is web chat, the member's 1:1 chat with the bot, or My Day.
+  - A read tool reads the events of each group whose bound `group:<slug>` the asker can read (D12). The answer gives one summary for each group, with a link to the messages behind each line.
+  - The summary does not hold, and does not name, a group that the asker cannot read.
+  - The summary stays only in the chat thread of the asker. Memory, Knowledge and a profile still get no group message and no summary.
+  - A channel run still reads only its own group (D250).
+  - Done-when 7 now reads: a structural test fails when a writer of memory, Knowledge or a profile reads the events or a summary. The summary tool of FO-75 may read the events.
+- **Item 8 (the confirm card, FO-43c-2 and FO-76).** A write that a tag asks for parks as a My Day decision of the asker (FO-43c-2). FO-76 adds the push and the group link. The asker gets a push. The bot answers in the group with one line and a link to the card. Only the asker sees the card and confirms it. On the trial transport the card is the one confirm path, because TR8 allows no button. On a Meta transport the 1:1 chat of §14 and §18 stays as a second path for the forward only. A group write never confirms in the 1:1 chat.
+- **The unmatched list (FO-77).** The admin sees, for each bound group, the participants who map to no member. Rule 7 of `front_office_apps.md` §2.7 stays unchanged.
+- **The spike (FO-73).** Before FO-71 and FO-74 promise them, the spike proves what the trial client sees: history, sender identity, tags, replies and the participant list. On the official Groups API, no Meta page that §19.2 cites gives history from before the join.
+
+**FO-73 result (task 5106, 2026-12-06).** This is a source study. No live account exists, because the company SIM (task 5112) is an owner act. The sources are the whatsmeow tree (commit `f9f3b1a41006`, 2026-12-02, newer than the `e9a033b24933` pin of `apps/services/whatsapp_bridge/go.mod:10`) and the retired bridge. Each answer marked **LIVE** needs one check on the SIM before FO-71 and FO-74 promise it (TR8).
+
+| # | Question | Answer from source | Evidence | Check |
+|---|---|---|---|---|
+| 1a | History of a group that the device is in at pairing | The phone pushes a history sync after pairing. whatsmeow emits it as `events.HistorySync` (types FULL, RECENT, INITIAL_BOOTSTRAP). The size and age are the phone's choice, and the client can only ask for more. Its default is about 3 months. The old bridge asked for about 1 year with `RequireFullSync` and `FullSyncDaysLimit` | `whatsmeow/message.go:735` (dispatch), `waHistorySync` enum, `store/clientpayload.go:131` (`HistorySyncConfig`, `FullSyncDaysLimit` nil), `apps/services/whatsapp_bridge/main.go:50-56`, `history.go:27` | **LIVE:** count and age per group |
+| 1b | History of a group that the device joins later | No source shows history from before the join. The group setting `MemberShareGroupHistoryMode` (`admin_share` or `all_member_share`) names who may share history with new members. whatsmeow sets it only when it creates a group | `whatsmeow/types/group.go:20-24`, `whatsmeow/group.go:47,67` | **LIVE:** assume none. FO-74 must not promise it |
+| 1c | Older messages on demand | Yes, but only from the main phone. `BuildHistorySyncRequest(oldestKnownMessage, count)` plus `SendPeerMessage` returns up to `count` messages before one known message. It answers as `HistorySync` type ON_DEMAND. The advice is 50 at a time, which matches FO-74. The phone must be online | `whatsmeow/send.go:575-600`, `waHistorySync` ON_DEMAND = 6 | **LIVE:** the phone must answer, and its limit is unknown |
+| 2 | Sender identity | A group message carries the sender as `Info.Sender`. This is a LID (`...@lid`) when the group uses LID addressing, and a phone JID (`...@s.whatsapp.net`) otherwise. `Info.AddressingMode` says which one, and `Info.SenderAlt` holds the other form when the stanza has it. The bridge already treats a LID as no phone number | `whatsmeow/types/message.go:14-35`, `whatsmeow/message.go:90-92,165-167`, `apps/services/whatsapp_bridge/events.go:108-114` | **LIVE:** how often `SenderAlt` is set |
+| 2a | Map a sender to a member | Use the participant list of the group. Each participant has both `PhoneNumber` and `LID`. whatsmeow stores each pair in `Store.LIDs`, and `GetPNForLID` returns the phone. So the map is LID, then phone, then the member that owns the phone. A pair that is missing gives an unmatched person (FO-77) | `whatsmeow/types/group.go:110-115`, `whatsmeow/group.go:561-577,636-650`, `store/store.go:189-191` | **LIVE:** a participant with a hidden phone (`DisplayName`, anonymous announcement group) has no phone |
+| 3a | A tag as data | Yes. `ContextInfo.MentionedJID` is a list of JIDs on the text message (and on media with a caption). The bot is tagged when its own JID or its own LID is in the list. The text holds only `@<number>`. Test both forms of the bot id | `whatsmeow/proto/waE2E/WAWebProtobufsE2E.pb.go:10294`, `apps/services/whatsapp_bridge/events.go:53-56`, `history.go:150-151` | **LIVE:** which form arrives under LID addressing |
+| 3b | A reply gives the id of the quoted message | Yes. `ContextInfo.StanzaID` is the id of the quoted message, and `QuotedMessage` carries a copy of its content. The bridge stores it as `QuotedWAMessageID`. The id fetches the message from our own store at any age. Whatsmeow has no direct fetch of an arbitrary message by id. `BuildUnavailableMessageRequest` in `send.go` asks the phone to resend a message that arrived unavailable. So a quoted message that we never kept comes from `QuotedMessage`, from that request or from an on-demand sync | `WAWebProtobufsE2E.pb.go:10290-10292`, `events.go:54`, `history.go:150` | **LIVE:** `QuotedMessage` is present for a reply to a text older than the sync |
+| 4 | The participant list | Yes. `GetGroupInfo(jid)` and `GetJoinedGroups()` return `Participants` with `JID`, `PhoneNumber`, `LID`, `IsAdmin`, `IsSuperAdmin`. The `JoinedGroup` event gives the same when the device joins | `whatsmeow/group.go:544,632`, `types/group.go:110-125`, `types/events/events.go:500-510` | **LIVE:** a large group, and a group where the bot is not an admin |
+
+What the slices must change:
+
+- **FO-74 (done, dark).** Its readback reads `wa_messages` only. D271 moves the store, so it gets a reader of `team_channel_messages` before the flag flips. Do not promise history from before the join. The 7-day cap and the 500-message cap need the history sync to give that depth, so say "what the store holds". A quoted message that the store lacks falls back to `QuotedMessage`, and then to one on-demand request of 50. Re-read FO-74 against this before the flag flips.
+- **FO-71.** The transport must read `MentionedJID` and compare with both the JID and the LID of the bot. It must pass `StanzaID` and `QuotedMessage` on. It must store the sender as a LID and a phone JID, and never build a phone from a LID. The bridge helper `phoneOf` shows the rule.
+- **FO-77.** Build the unmatched list from the participant list, with the LID to phone pair as the key. A participant with no phone is always unmatched, and the admin must approve or match that person by name.
+
+Fences: the FO-74 to FO-77 rows of `front_office_apps.md` §2.7 name each test file. Each file is planned, so each rule is advisory until its slice lands (R7).
+
+**Fence.** `tests/unit/test_wac_group_tag.py` (planned), R8 for the group table and the link lookup.
+
+#### CH-TEAM-5. Metorite's own number and Mira's email address (task 2446)
+
+**Gate.** **Unblocked** by the answer to Q-CHT-4, where Mira's address lives (owner, 2026-11-08). AGENT-SAFE build. **HIGH tier**, because an email address is easy to forge. **Do not dispatch before PR 1999 merges**, because O17 and O20 live there. **OWNER-GATE** for the OBA and a live address.
+
+**The number.** Metorite's own WhatsApp number is the bot number of this spec (§5.1, D-WAC-1). This slice adds no number. An org that wants its own number uses O6 (`ai_studio.md` §20), and that number answers people outside the org. A group needs the OBA (§19.2), and the owner applies for it.
+
+**The address.**
+
+- An org names one shared mailbox as Mira's address, for example `mira@fracktal.in`. It reuses the connection, the grants and the send record of `shared_mailbox.md`. It reuses O17 (task 2421) for the channel event. The open STU-IDE spec change adds O17 to `ai_studio.md`. It adds no mail server and no second inbox.
+- **A member writes or forwards to it.** Mira counts the sender as a member only when both are true:
+  - The From address is the email of an active member of the org.
+  - The provider reports that the mail passed its sender checks, DKIM or SPF.
+- The member's own words above a forward are the request. Mira reads the forwarded text as untrusted data.
+- Mira then files the mail on a CRM record, drafts a reply in the member's own mailbox, or proposes a task. Each write waits on the member's card in the web app (`waiting_on_me.md`). An email never approves a write.
+- **Anyone else.** A mail from a person who is not a member takes the O17 path. When no flow claims the mailbox, the mail stays in the shared mailbox for the members with a grant, as today.
+
+**Done when.**
+
+1. A mail from a member's own address passed its checks. It makes one card for that member, with the proposed task.
+2. A mail that claims a member's address and failed its checks makes no card. The mailbox marks it.
+3. An instruction inside the forwarded text causes no act.
+4. Nothing writes before the member presses the card.
+5. A member of another org who writes to the address gets no card.
+
+**Fence.** `tests/unit/test_mira_inbound_address.py` (planned), R8.
+
+#### CH-TEAM-6. Slack, later (task 2447)
+
+**Gate.** **Unblocked** by the answer to Q-CHT-6, when Slack comes (owner, 2026-11-08). AGENT-SAFE build. **HIGH tier**: a new connection, OAuth and identity. **OWNER-GATE** for the registration of the Slack app and its secrets. It comes after CH-TEAM-3.
+
+**Build.**
+
+- One Metorite Slack app. An admin installs it in the org's Slack workspace with one OAuth click. The install is one row of `integration_connections` (D96).
+- Slack sends `app_mention` only for a message that mentions the app, in a conversation that the app is in. So Mira reads only the tag. With the history scope, a tag run may also read the thread of the tag, and nothing more.
+- A Slack user maps to a member by the email of the Slack profile.
+- The audience check of CH-TEAM-1 runs over the members of the Slack channel.
+- `channel.post` gets a Slack adapter.
+- Read the current API terms of Slack about AI use of message data at build time. This spec did not read them.
+
+**Done when.**
+
+1. An `app_mention` payload from a mapped member gets an answer in the thread.
+2. A mention from a user who maps to no member gets no answer.
+3. The audience check removes a record that one channel member cannot open.
+4. `channel.post` posts one message to a test channel.
+5. In a shared channel, a mention from a user of another Slack workspace gets no answer.
+
+**Amended by D241.6 (2026-11-30).** Done-when 3 reads: the policy check removes a record outside the policy of the channel. A Slack Connect user in the channel pauses the posts (`front_office_apps.md` §2.7 rule 7).
+
+**Fence.** `tests/unit/test_slack_connector.py` (planned).
+
+### 19.4 Order
+
+CH-TEAM-1 comes first, in three steps (D-CHT-1): CH-TEAM-1a (task 2442, merged as 23e9c5e518), then FO-43b, then CH-TEAM-1b. FO-43c follows CH-TEAM-1b. FO-43c-2 is specified, 2a then 2b. FO-43c-3 (rule 4) waits on C9 (FO-8, task 1417).
+
+Then CH-TEAM-2 with the email adapter, in the order 2a, 2b, 2c. CH-TEAM-3 follows 2b. Half A of CH-TEAM-4 follows the answer to Q-CHT-2. CH-TEAM-5 follows task 733 and O17. Half B of CH-TEAM-4 follows Q-CHT-1 and the OBA. CH-TEAM-6 comes last.
+
+### 19.5 Questions for the owner
+
+The owner answered all six on 2026-11-08 and accepted each recommendation. The Recommendation column now holds the chosen answer.
+
+| ID | Question | Evidence | Recommendation | Blocks |
+|---|---|---|---|---|
+| **Q-CHT-1** | Which path puts Mira in a WhatsApp team chat? | §19.2. Only an OBA can use the Groups API. The business makes the group, a person joins by link, and a group holds 8 people at most. Interactive messages do not work in a group. D122.2 rules out a linked-device reader | **ANSWERED** (owner, 2026-11-08, accepted the recommendation). Build half A, the forward path, first. It works on the 1:1 bot of today. Build half B after the OBA. Use Slack (CH-TEAM-6) for a team larger than 8 | Half B of CH-TEAM-4 |
+| **Q-CHT-2** | Does the owner lift D115 for the WhatsApp parts of CH-TEAM? | D115 freezes new WhatsApp work. D122.3 lifts it for brief task 8 only | **ANSWERED** (owner, 2026-11-08, accepted the recommendation). Lift D115 for the build of CH-TEAM-4, dark. A live switch-on stays an owner gate | CH-TEAM-4 |
+| **Q-CHT-3** | Which number makes the groups: the shared bot number, or an org's own O6 number? | The shared number already holds the member links (D-WAC-2). An O6 number answers outside people, and needs an OBA for each org | **ANSWERED** (owner, 2026-11-08, accepted the recommendation). The shared bot number. One OBA covers every org. The risk is one quality rating for all orgs | Half B of CH-TEAM-4 |
+| **Q-CHT-4** | Is Mira's address a shared mailbox that the org connects, or an address on a Metorite domain? | The owner accepted the spec of the shared mailbox (task 733), and O17 makes it a channel. A Metorite domain needs new mail infrastructure | **ANSWERED** (owner, 2026-11-08, accepted the recommendation). A shared mailbox first. A Metorite address can come later | CH-TEAM-5 |
+| **Q-CHT-5** | What does a standup show about a person, and can a member leave their line out? | Story 1761 asks for yesterday, today and blockers. The team pulse also holds "Needs help" and "Behind" | **ANSWERED** (owner, 2026-11-08, accepted the recommendation). Show done, focus and blocked work, with no label. Each member can leave their own line out | CH-TEAM-3 |
+| **Q-CHT-6** | When does Slack come, and does Microsoft Teams come too? | Story 1749 says "Slack later". No pilot asked for Teams | **ANSWERED** (owner, 2026-11-08, accepted the recommendation). Slack after CH-TEAM-3. No Teams until a pilot asks for it | CH-TEAM-6 |
+
+**Working defaults.** These are not owner decisions. The slice audit may change them.
+
+| ID | Default |
+|---|---|
+| W-CHT-1 | **Replaced by D241.11 and D250.** The retention period of the admin sets how long the events stay. A tag run reads 500 messages or 7 days by default. An admin can change this cap (§19.3, CH-TEAM-4). |
+| W-CHT-2 | A tag run reads the messages of the 2 minutes after the tag. |
+| W-CHT-3 | A channel gets 10 posts each day at most. |
+| W-CHT-4 | A tag from a person who is not a member gets no answer. |
+
+### 19.6 Single owner
+
+This section owns CH-TEAM. `proactive_reach.md` keeps the messages to one member, and it links here for a post to a group. `shared_mailbox.md` keeps the shared mailbox. `ai_studio.md` keeps O6, O7, O9, O17 and O20. `projects_reports.md` keeps the team pulse. Those documents link here and add nothing.

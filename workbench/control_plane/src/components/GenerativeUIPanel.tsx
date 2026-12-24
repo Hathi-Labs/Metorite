@@ -102,6 +102,14 @@ const PANEL_HIDDEN_EVENTS = new Set([
   // A closed card. The chat translator saves every custom event on the
   // message, so a reloaded thread carries this one too.
   "confirmation_resolved",
+  // A question card that the server closed (ASK-1): saved on the message too.
+  "question_resolved",
+  // A refused approve (task 3827): saved on the message like the one above.
+  "confirmation_not_done",
+  // WT-6a: the Undo of an archive receipt. The receipt line draws it.
+  "confirmation_undo",
+  // SBX-3b: the row results of a held sandbox card. The receipt line draws them.
+  "confirmation_row_results",
   "generative_ui",
   // A dispatched browser action (H-164): a side effect with nothing to show.
   "frontend_tool",
@@ -125,6 +133,15 @@ const PANEL_HIDDEN_EVENTS = new Set([
   // The offer of the pill "Continue in a fresh chat" (WT-2). The chat draws
   // the pill, and the fold must not show the event as data.
   "chat_continue_offer",
+  // The switch line of a turn that loaded another tool pack (WT-4). The
+  // chat draws one line, and the fold must not show the event as data.
+  "chat_pack_switched",
+  // The step-line mark of a turn (task 5843, `lib/stepNarration.ts`). A
+  // label: the chat draws the step lines, and the fold shows no data for it.
+  "step_narration",
+  // The map card of show_map (STU-MAPS MAPS-1b-i). `MapToolCard` draws it, so the fold must not
+  // show its points again as data.
+  "map_card",
 ]);
 
 /** A typed renderer for a specific custom-event `name`, returning the card body

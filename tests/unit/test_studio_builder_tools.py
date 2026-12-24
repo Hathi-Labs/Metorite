@@ -16,6 +16,7 @@ import ast
 import copy
 import inspect
 import json
+import re
 from pathlib import Path
 from typing import ClassVar
 
@@ -58,6 +59,11 @@ class _Fake:
             raise self.error
         return httpx.Response(self.status, json=self.body, request=httpx.Request("GET", url))
 
+    async def request(self, method, url, headers=None, json=None):
+        """SHARE-2c-2. The plan asks for the apps of the member. This member has none."""
+        assert (method, json) == ("GET", None), (method, url)
+        return httpx.Response(200, json={"packages": []}, request=httpx.Request("GET", url))
+
 
 def _serve(monkeypatch, status=200, body=None, error=None):
     _Fake.calls = []
@@ -87,7 +93,8 @@ def _with_action(uses: str) -> list[dict]:
 
 async def test_draft_is_a_valid_skeleton_with_the_four_keys() -> None:
     out = await st.studio_draft("Track customer orders")
-    assert set(out) == {"ok", "errors", "diff", "manifest"}
+    assert set(out) == {"ok", "errors", "diff", "manifest", "note"}
+    assert 'part "frame"' in out["note"]  # STU-LOOK-3: the design step is reached from a first build
     assert out["ok"] and out["errors"] == []
     m = out["manifest"]
     assert m["studio"] == 1 and m["id"] == "track-customer-orders"
@@ -528,6 +535,25 @@ async def test_list_actions_filters_by_id_and_title_and_hides_the_schema(catalog
     assert out["total"] == 2 and out["shown"] == 2
 
 
+async def test_list_actions_leaves_out_the_chat_tool_rows(monkeypatch) -> None:
+    """TOF-1e (TOF-1a, "Before the flip" item 3): a ``tool`` row is a chat tool
+    for a skill, and an app cannot use it. The page, its total and the query
+    skip it. Mutation: drop the filter of ``studio_list_actions`` → red."""
+    rows = [*ROWS, {"id": "tool:create_lead", "title": "Create lead", "class": "C",
+                    "source": "tool", "connection": None, "input_schema": None}]
+    _serve(monkeypatch, body={"actions": rows})
+    out = await st.studio_list_actions()
+    assert [r["id"] for r in out["actions"]] == ["tasks.create", "tasks.list",
+                                                 "integration:slack.post"]
+    assert out["total"] == 3
+    assert (await st.studio_list_actions("lead"))["actions"] == []
+    # P1 of the review: the skill flow keeps the rows, or a skill could not hold one.
+    both = await st.studio_list_actions(for_skill=True)
+    assert [r["id"] for r in both["actions"]][-1] == "tool:create_lead" and both["total"] == 4
+    assert [r["id"] for r in (await st.studio_list_actions("lead", for_skill=True))["actions"]] == [
+        "tool:create_lead"]
+
+
 async def test_list_actions_is_capped(monkeypatch) -> None:
     rows = [{"id": f"a.op{i}", "title": "t", "class": "A"} for i in range(80)]
     _serve(monkeypatch, body={"actions": rows})
@@ -593,6 +619,21 @@ def test_the_skill_list_is_read_only_and_the_other_two_write_and_all_are_closed_
     assert all(h["open_world"] is False for h in hints.values())
 
 
+def test_the_view_tool_takes_no_identity_and_is_a_closed_world_write() -> None:
+    """STU-AF10b-3: the one tool of the pack studio-views takes no identity
+    argument, and it is annotated as a write. Mutation: add a ``member`` or
+    ``organization_id`` parameter, or mark it read only -> red."""
+    identity = {"organization_id", "org_id", "organization", "org", "tenant", "tenant_id",
+                "member", "member_email", "user", "user_email", "email", "actor", "as_user",
+                "owner", "owner_email", "visibility", "confirm", "confirmed"}
+    assert [fn.__name__ for fn in st.STUDIO_VIEW_TOOLS] == ["studio_view_manage"]
+    for fn in st.STUDIO_VIEW_TOOLS:
+        assert not set(inspect.signature(fn).parameters) & identity, fn.__name__
+        assert inspect.iscoroutinefunction(fn)
+        hints = fn.__tool_risk__
+        assert hints["read_only"] is False and hints["open_world"] is False, fn.__name__
+
+
 # -- the fence: no studio module runs code -----------------------------------
 
 _STUDIO_MODULES = (
@@ -631,3 +672,33 @@ def test_the_fence_catches_a_code_runner() -> None:
     """Non-vacuity: the same walk flags ``eval``, ``subprocess`` and ``run_command``."""
     bad = "import subprocess\neval('1')\nfrom x import run_command\n"
     assert sorted(_violations(bad)) == ["eval", "run_command", "subprocess"]
+
+
+# -- STU-FIX (task 3227): a manifest alone, and an id from the name ----------
+
+
+async def test_patch_takes_a_manifest_alone_and_ops_default_to_nothing(catalog) -> None:
+    m = await _valid()
+    out = await st.studio_patch(m)
+    assert out["ok"] and out["diff"] == [] and out["manifest"]["id"] == m["id"]
+    assert (await st.studio_patch(m, None))["ok"]
+
+
+@pytest.mark.parametrize("brief, mid", [
+    ("Event inquiry tracker for a stall at an exhibition", "event-inquiry-tracker"),
+    ("I want to build an app. Ask me what it should track, then build it.", "ask-me-what-it"),
+    ("Build me an app: lead tracker that logs calls", "lead-tracker"),
+    ("Track customer orders", "track-customer-orders"),
+    ("for", "for"),
+    ])
+async def test_draft_id_comes_from_the_name_part_of_the_brief(brief, mid) -> None:
+    out = await st.studio_draft(brief)
+    assert out["ok"], out
+    assert out["manifest"]["id"] == mid
+    assert not out["manifest"]["id"].startswith("new-app-")
+
+
+async def test_a_brief_with_no_latin_word_gives_app_and_a_tail() -> None:
+    for brief in ("ನನಗೆ ಅಪ್ಲಿಕೇಶನ್ ಬೇಕು", "मुझे एक ऐप चाहिए", "123 !!!"):
+        mid = (await st.studio_draft(brief))["manifest"]["id"]
+        assert re.fullmatch(r"app-[0-9a-f]{4}", mid), mid

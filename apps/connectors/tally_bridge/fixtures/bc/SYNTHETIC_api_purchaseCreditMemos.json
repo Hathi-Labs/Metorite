@@ -1,0 +1,8 @@
+{
+  "@odata.context": "SYNTHETIC hand-written, not recorded",
+  "company_id": "1b2c3d4e-0001-4a5b-8c6d-000000000001",
+  "value": [
+    {"number": "PCM-0001", "creditMemoDate": "2026-04-07", "vendorNumber": "V00010", "vendorName": "SYNTHETIC Paper Mills", "status": "Open", "totalAmountExcludingTax": 500, "totalAmountIncludingTax": 590, "currencyCode": ""},
+    {"number": "PCM-0002", "creditMemoDate": "2026-06-12", "vendorNumber": "V00020", "vendorName": "O'Neil Freight & Sons", "status": "Released", "totalAmountExcludingTax": 75.25, "totalAmountIncludingTax": 88.8, "currencyCode": ""}
+  ]
+}

@@ -57,7 +57,8 @@ CRM = "crm-assistant"
 #: turns the reports family off. ``packs_on`` adds the reports pack wherever
 #: ``projects-plan`` is on (``tool_packs.FOLLOWS``).
 PROJ = frozenset(("projects", "projects-plan", "projects-structure", "projects-bulk",
-                  "projects-reminders", "projects-authority"))
+                  "projects-reminders", "projects-authority", "projects-cycles",
+                  "projects-waiting"))
 UUID = "0b0b0b0b-0000-4000-8000-0000000000b1"
 #: The turn of OA-8e run 4 on the Tasks page. The surface loads the core
 #: pack, and the plan and structure packs cannot join it, so the specialist
@@ -137,7 +138,7 @@ async def _held_projects(agents: list[Any]) -> Any:
 
 
 def _wrote(tool: str) -> str:
-    return tp.WROTE_HANDOFF_REFUSED.format(tool=tool)
+    return tp.LEGACY_WROTE_HANDOFF_REFUSED.format(tool=tool)
 
 
 # ── 1. Forward: a pack write, then a hand-off ───────────────────────────────
@@ -188,7 +189,7 @@ async def test_a_cancelled_card_still_refuses_the_hand_off(store, agents, monkey
     with L._in_run(applied):
         made = await _tool(agents, "create_personal_task").func(title="Order the bearings")
         out = await L.agent_tools.call_agent(PA, "Make the task: order the bearings")
-    assert str(made).startswith("Cancelled"), made
+    assert str(made).startswith("Declined:"), made  # HRD-7: the one table
     assert len(asked) == 1 and _posts(calls) == []
     assert out == _wrote("create_personal_task") and ran == []
 
@@ -569,14 +570,23 @@ def test_the_write_kinds_cover_each_projects_write() -> None:
     import skill_projects  # noqa: F401  (it registers the risk marks)
     from acb_skills.subagent_contract import annotated_read_only
 
-    owner = {slug for slug in sf.pack_slugs() if sf.SKILL_FAMILIES[slug].get("owner") == PA}
-    assert owner == PROJ | {"projects-reports"}, "non-vacuity"  # PJP-2 + ALN-4: 7 packs
+    # CAL-1a: `calendar-day` has the same owner but holds day-planner tools of
+    # skill-my-tasks. They are not Projects writes: a plan is proposed and then
+    # applied by the server, and `HELD_OFF_PACK_WRITES` classifies them.
+    owner = {slug for slug in sf.pack_slugs()
+             if sf.SKILL_FAMILIES[slug].get("owner") == PA and slug != "calendar-day"}
+    # P-1b (task 3922): mail-tasks holds one write that makes a task.
+    # CAL-6a (task 1680): calendar-day-state holds two reads and no write.
+    # FORGE-W4: projects-agents holds the start and the stop of a coding agent.
+    assert owner == PROJ | {"projects-reports", "mail-tasks", "calendar-day-state",
+                            tp.AGENTS_PACK}, "non-vacuity"
     writes = {name for slug in owner for name in sf.SKILL_FAMILIES[slug]["tools"]
               if not annotated_read_only(name) and name not in tp.CHAT_FILE_TOOLS}
     assert set(tp.WRITE_KINDS) == writes
     assert tp.write_kind("create_tasks") == tp.write_kind("create_task") == tp.write_kind(
         "create_personal_task") == "task.create"
     assert tp.write_kind("set_reminder") != tp.write_kind("create_task")
+    assert tp.write_kind("my_tasks_capture_from_mail") == "task.create"
     assert tp.write_kind("send_email") == "send_email", "no entry: its own kind"
 
 
@@ -753,14 +763,23 @@ async def test_email_parity_a_pack_call_after_a_setup_hand_off_still_runs(
 CRM_TOOLS = tuple(sf.SKILL_FAMILIES["crm-records"]["tools"])
 
 
+@pytest.mark.parametrize(("words", "held"), [
+    ("log a call on the deal", ("crm-records",)),
+    ("log a call on the deal, then pause the web form", ("crm-records", "crm-forms")),
+    ("log a call on the deal, then reply to the mail", ("email", "crm-records")),
+    ("log a call on the deal, then add a task to the project", ("crm-records", "projects")),
+])
 async def test_crm_parity_the_write_is_recorded_and_the_pack_refusal_keeps_its_text(
-    store, agents, monkeypatch,
+    words: str, held: tuple[str, ...], store, agents, monkeypatch, email_owner,
 ) -> None:
-    """``crm-records`` is the only CRM pack, so a run that holds it refuses
-    the hand-off already. A write is recorded, and the older refusal keeps its
-    text. A read records nothing. Mutation: put the OA-8i answer before the
-    pack refusal in ``PackRun.refusal`` -> red."""
-    _owner_stub(monkeypatch, CRM, CRM_TOOLS)
+    """A run that holds ``crm-records`` refuses the hand-off already, with mail
+    or Projects beside it too. WF-6a (task 5905) gave the CRM assistant a second
+    pack, ``crm-forms``, and for a time the hand-off opened while that pack was
+    out, also after ``log_activity`` wrote. A write is recorded, and the older
+    refusal keeps its text. A read records nothing. Mutations: put the OA-8i
+    answer before the pack refusal in ``PackRun.refusal``, or empty
+    ``CLOSES_WITH_ONE_PACK`` -> red."""
+    _owner_stub(monkeypatch, CRM, (*CRM_TOOLS, *tp.PACKS["crm-forms"].tools))
     monkeypatch.setattr(ti, "_load_disabled_skill_families", lambda _name: frozenset())
 
     async def native() -> str:
@@ -769,15 +788,20 @@ async def test_crm_parity_the_write_is_recorded_and_the_pack_refusal_keeps_its_t
     monkeypatch.setattr("acb_skills.crm_tools.crm_mode", native)
     monkeypatch.setitem(ta.TOOL_ANNOTATIONS, "get_pipeline", dict(_READ_ONLY))
     monkeypatch.setitem(ta.TOOL_ANNOTATIONS, "log_activity", dict(_WRITE))
-    applied = await _apply_on(agents, "log a call on the deal", "crm", frozenset({"crm-records"}))
-    assert applied is not None and applied.record.slugs == ("crm-records",), "non-vacuity"
+    applied = await _apply_on(agents, words, "crm",
+                              frozenset({"crm-records", "crm-forms", *held}))
+    assert applied is not None
+    assert applied.record.slugs == held, "non-vacuity"
     with L._in_run(applied):
         await _tool(agents, "get_pipeline")()
         assert applied.record.wrote == {}
         await _tool(agents, "log_activity")(deal_id="d-1")
         refused = tp.delegation_refusal(CRM)
+        ran = L._fake_run_agent(monkeypatch)
+        out = await L.agent_tools.call_agent(CRM, "Log the call, then pause the web form.")
     assert applied.record.wrote == {CRM: "log_activity"}
-    assert refused == tp.PACKS["crm-records"].delegation_refusal
+    assert refused == out == tp.PACKS["crm-records"].delegation_refusal
+    assert ran == []
 
 
 # ── 6. The order of the answers ─────────────────────────────────────────────
@@ -830,7 +854,7 @@ def test_only_an_owner_of_a_pack_is_recorded_and_an_ask_records_nothing() -> Non
 def test_the_texts_name_the_tool_and_no_other_assistant() -> None:
     """The house voice of the pack refusals: "Not run.", and no assistant
     named. Mutation: name the specialist in a text -> red."""
-    for text in (tp.WROTE_HANDOFF_REFUSED, tp.HANDED_WRITE_REFUSED,
+    for text in (tp.WROTE_HANDOFF_REFUSED, tp.LEGACY_WROTE_HANDOFF_REFUSED, tp.HANDED_WRITE_REFUSED,
                  tp.HANDED_FAILED_WRITE_REFUSED):
         assert text.startswith("Not run.") and "{tool}" in text
         filled = text.format(tool="create_task")

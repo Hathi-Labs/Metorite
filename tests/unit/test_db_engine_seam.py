@@ -373,16 +373,20 @@ H2_CONVERTED_PACKAGES: tuple[str, ...] = (
 #: WS-20 WA-C1 (2026-10-06) took the two post-sync hooks off the list:
 #: `intent.py` and `replyzero.py` open `_tenant_session()`, and the Meta
 #: webhook POST binds the account's tenant before it fires them.
-#: `webhook.py` keeps 2: the GET verify fallback (WA-C1b) and the POST's
-#: tenant-DISCOVERY read `_resolve_account`, which reads only through the
-#: SECURITY DEFINER resolver (H2_TENANT_DISCOVERY_SITES below).
+#: `webhook.py` keeps 2: the POST's tenant-DISCOVERY reads `_resolve_account`
+#: and `_resolve_waba`, which read only through the SECURITY DEFINER resolvers
+#: (H2_TENANT_DISCOVERY_SITES below). The GET verify fallback left (task 4637).
 H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
+    # Task 4637: 2, after the GET verify fallback left. The two are the
+    # tenant-discovery reads (H2_TENANT_DISCOVERY_SITES below).
     "apps/services/gateway/gateway/routes/whatsapp/transport/webhook.py": 2,
-    "apps/services/gateway/gateway/routes/whatsapp/transport/bridge.py": 5,
     "apps/services/gateway/gateway/routes/whatsapp/scheduler.py": 2,
     "apps/services/gateway/gateway/routes/whatsapp/automation/transcription.py": 1,
     "apps/services/gateway/gateway/routes/whatsapp/automation/groups.py": 1,
     "apps/services/gateway/gateway/routes/whatsapp/automation/outbound.py": 1,
+    # WS-WB WB-1a: the tenant-discovery read of the `wa_event` retention
+    # sweep (H2_TENANT_DISCOVERY_SITES below).
+    "apps/services/gateway/gateway/routes/whatsapp/org_events.py": 1,
 }
 
 #: The unconverted remainder OUTSIDE routes/projects at the time the Projects
@@ -471,7 +475,52 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
 #: session of its own (-1). The one new unbound read is
 #: `service._organization_ids`, a tenant-discovery site that is not counted
 #: here (+1 in H2_TENANT_DISCOVERY_SITES). Measured drop: 5.
-H2_BASELINE_ELSEWHERE = 62
+#: 62 → 58: H-328 part (c) (2026-11-12). The base measured 60 already: two
+#: sites left in earlier work, and no PR banked them. In routes/workflows,
+#: the hook door (`hooks.workflow_hook`) and the event door
+#: (`triggers.dispatch_event`) moved their read to `_tenant_session(org)`
+#: (-2). The hook door finds the org through `service._organization_ids`,
+#: which is already a discovery site, so it adds no new one. Measured: 58.
+#: `test_workflows_triggers_r8.py` fences both doors under FORCE RLS.
+#: 58 → 55: H2 (task 566, 2026-11-22). `routes/agent_skills.py` held three
+#: unbound sites (a helper and two request handlers). The handlers run in a
+#: member's request, so they now open the ambient `tenant_session()`. The
+#: file has no `get_db()` left. `test_agent_skills_per_org_r8.py` fences it
+#: under FORCE RLS with two orgs.
+#: 55 → 48: task 3966 (2026-11-27). In routes/notes, `meeting_bot` keeps one
+#: unbound site in `_bot_session` for the poller, and the 5 inline sites of
+#: `_refresh_bot` and `_ingest_recording` go through it (-5). `dispatch`
+#: keeps one in `_dispatch_session` for `auto_dispatch`, and the sites of
+#: `_dispatch_document`, `_mark` and the task write go through it (-2). A
+#: member request passes `bound=True` and opens `tenant_session()`.
+#: `test_notes_meeting_owner_r8.py` fences the request paths under FORCE RLS.
+#: 48 → 33: task 4778 slice B1 (2026-12-01). The base measured 47 already. The
+#: spawned notes jobs bind the tenant of the meeting at their entry through
+#: `live.job_meeting_org`, and their sessions moved to `_tenant_session()`:
+#: `pipeline` (-3), `summaries` (-5), `speaker_id` (-2), `live_speakers`
+#: (-1), `live_session` (-1) and `meeting_bot` (-2). `dispatch` and
+#: `settings` keep theirs for slice B2. `test_notes_jobs_bound_r8.py` fences
+#: the jobs under FORCE RLS.
+#: 33 → 32: task 4778 slice B2 (2026-12-02). `auto_dispatch` binds the tenant
+#: of the meeting and opens `_tenant_session()` (-1). It passes `bound=True`,
+#: so no production caller takes the unbound path of `_dispatch_session`.
+#: `settings.load` keeps its site for `load_for_meeting`. Fence:
+#: `test_notes_auto_dispatch_flag_r8.py`.
+#: 32 → 31: task 4778 slice C (2026-12-02). `copilot._read_start` binds the
+#: tenant of the meeting and reads in one `_tenant_session()`. The private
+#: `copilot._deep_context` takes that session and lost its unbound site
+#: (-1). `copilot_agenda.get_agenda`, `copilot_context._local_context` and
+#: `settings.load_for_meeting` keep their branch for a call with no `db`.
+#: Fence: `test_notes_copilot_bound_r8.py`.
+#: 31 → 30: task 4778 slice D (task 4956, 2026-12-03). `copilot._persist`
+#: binds the tenant of the meeting and writes in one `_tenant_session()`
+#: (-1). `copilot.py` has no `get_db()` left.
+#: Fence: `test_notes_copilot_persist_bound_r8.py`.
+#: 30 → 27: task 3886 (2026-12-11). `settings.load` and
+#: `settings.load_for_meeting` take a required bound `db` and lost their
+#: unbound branch (-2). `copilot_agenda.instructions_for_meeting` had no
+#: caller and is gone (-1). Fence: `test_notes_copilot_bound_r8.py`.
+H2_BASELINE_ELSEWHERE = 27
 
 #: routes/apps (H2 slice, 2026-08-10): the sites that STAY on the unbound
 #: seam, as file → exact remaining count. Counts rather than whole files
@@ -485,12 +534,16 @@ H2_BASELINE_ELSEWHERE = 62
 #:     helpers are dual-audience: the HTTP route AND the orchestrator's
 #:     in-process agent tools (``orchestrator/app_tools.py``), which run with
 #:     no request and no bound tenant.
-#:   * ``_common.py`` (1) — ``record_app_audit``, reached from that same
-#:     agent path; converting it would silently drop agent-action audit rows.
 #:   * ``tools.py`` (1) — ``_apply_publish_review``, an Action Broker
 #:     handler that runs when an admin approves a queued proposal.
+#:
+#: ``_common.py`` (1 → 0): task 1317 (2026-11-11) removed the unbound
+#: ``record_app_audit``. Under FORCE RLS its insert wrote no row as
+#: ``acb_app``. The request handlers now write through
+#: ``record_app_audit_bound``, and ``execute_app_action`` writes through
+#: ``tenant_session(<the org of the app row>)``. Fence:
+#: ``test_app_audit_bound_r8.py``.
 H2_APPS_EXEMPT_SITES: dict[str, int] = {
-    "apps/services/gateway/gateway/routes/apps/_common.py": 1,
     "apps/services/gateway/gateway/routes/apps/actions.py": 4,
     "apps/services/gateway/gateway/routes/apps/tools.py": 1,
 }
@@ -607,7 +660,7 @@ def _tenant_session_functions(module_rel: str) -> frozenset[str]:
 
     AST calls, not source text — an H4 marker comment that merely *mentions*
     tenant_session must not read as an opener (first version's false positive:
-    `record_app_audit`'s own exemption comment).
+    the old `record_app_audit`'s own exemption comment).
     """
     path = _REPO / module_rel
     if not path.exists():
@@ -723,6 +776,13 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "entries above it does NOT go blind under FORCE RLS: it reads only "
         "through the SECURITY DEFINER `wa_account_for_phone_number_id`, "
         "granted to `acb_app` alone, and the route binds the org it returns",
+    ("apps/services/gateway/gateway/routes/whatsapp/transport/webhook.py",
+     "_resolve_waba"):
+        "WS-WB WB-1b: which tenant owns the WhatsApp Business Account of an "
+        "account event, which names no number. The org is the answer, so the "
+        "read cannot run bound. It reads only through the SECURITY DEFINER "
+        "`wa_org_accounts_for_waba_id`, which returns verified org rows only, "
+        "and the route binds the org only when the rows name exactly one",
     ("apps/services/gateway/gateway/routes/whatsapp_channel/inbound.py",
      "_active_links_for_phone"):
         "WS-47 WAC-2: is the sender of a bot-number message linked, and in "
@@ -749,6 +809,13 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "through the SECURITY DEFINER `whatsapp_member_link_for_code`, "
         "granted to `acb_app` alone, and the redemption then writes inside "
         "`tenant_session` with the org it returns",
+    ("apps/services/gateway/gateway/routes/whatsapp/org_events.py",
+     "_organization_ids"):
+        "WS-WB WB-1a: which organizations the `wa_event` retention sweep "
+        "looks at. It lists the RLS-EXEMPT `organization` table, so it does "
+        "not go blind, and it lists every org so a `*` flag value keeps no "
+        "row for ever. Each delete after it binds one organization with "
+        "`tenant_session`",
     ("apps/services/gateway/gateway/my_day_loop.py",
      "_organization_ids"):
         "WS-58 MD-5b: which organizations the `my_day` loop looks at. It "
@@ -769,6 +836,13 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "blind. It runs only when `KNOWLEDGE_EMBED` names an org, and every "
         "chunk read and write after it binds one organization with "
         "`tenant_session`",
+    ("apps/services/gateway/gateway/calendar_sync/scheduler.py",
+     "_organization_ids"):
+        "WS-CAL CE-10: which organizations the calendar sync loop looks at. "
+        "It lists the RLS-EXEMPT `organization` table, so it does not go "
+        "blind. It keeps the orgs that `CALENDAR_SYNC_READ` names, and every "
+        "connection read and write after it binds one organization with "
+        "`tenant_session`",
     ("apps/services/gateway/gateway/kb_sync/scheduler.py",
      "_organization_ids"):
         "WS-61 KC-3: which organizations the Knowledge sync loop looks at. It "
@@ -788,6 +862,44 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "not go blind. Every read and write after it binds one organization "
         "with `tenant_session`, and the sweep starts only while "
         "`agent_run_sweep_enabled` is on",
+    ("apps/services/gateway/gateway/datasets/sweep.py",
+     "_organization_ids"):
+        "WS-DATA DATA-2a: which organizations the sweep of expired datasets "
+        "looks at (datasets.md §5.4). It lists the RLS-EXEMPT `organization` "
+        "table, so it does not go blind. Each delete after it runs in "
+        "`datasets/store.sweep_org`, which binds one organization with "
+        "`tenant_session`. It reads no flag, so a set never outlives its life",
+    ("apps/services/gateway/gateway/package_host/expiry_loop.py",
+     "_organization_ids"):
+        "WS-PKG PKG-10b: which organizations the daily expiry of the package "
+        "host looks at. It lists the RLS-EXEMPT `organization` table, so it "
+        "does not go blind. It keeps the orgs that `PACKAGE_HOST_ORGS` names, "
+        "and each call of `expire_due` after it binds one organization with "
+        "`tenant_session`. The loop starts only while "
+        "`PACKAGE_EXPIRY_ENABLED` is on",
+    ("apps/services/gateway/gateway/studio/backups_loop.py",
+     "_organization_ids"):
+        "STU-MCP S3a (task 6507): which organizations the daily end of old "
+        "Studio data backups looks at. It lists the RLS-EXEMPT `organization` "
+        "table, so it does not go blind. Each delete after it runs in "
+        "`data_backups.drop_expired`, which binds one organization with "
+        "`tenant_session`. It reads no flag, so a backup never outlives its life",
+    ("apps/services/gateway/gateway/studio/files_sweep.py",
+     "_organization_ids"):
+        "STU-FILE slice 5 (task 5773): which organizations the daily sweep of "
+        "the files of Studio records looks at. It lists the RLS-EXEMPT "
+        "`organization` table, so it does not go blind. Each read and delete "
+        "after it binds one organization with `tenant_session`, and each call "
+        "of the object store names that one organization. The loop starts "
+        "only while `STUDIO_FILE_SWEEP_ENABLED` is on",
+    ("apps/services/gateway/gateway/routes/notes/live.py",
+     "_meeting_org"):
+        "Task 4126: which org owns the meeting that the meeting-bot worker "
+        "asks about on `/live/wanted`. The worker has no member, so the read "
+        "cannot run bound. It reads only through the SECURITY DEFINER "
+        "`notes_meeting_org`, granted to `acb_app` alone, AFTER the bot-token "
+        "check. The route binds the org it returns with `tenant_session`, and "
+        "the org never leaves the gateway",
     ("apps/services/gateway/gateway/routes/github/webhook.py",
      "_installation_org"):
         "WS-54 GH-4: which org owns the GitHub installation of a webhook. "
@@ -795,6 +907,13 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "through the SECURITY DEFINER `github_installation_org` of migration "
         "282, granted to `acb_app` alone, AFTER the HMAC check, and the route "
         "binds the org it returns",
+    ("apps/services/gateway/gateway/public_door.py",
+     "_door_for_token"):
+        "STU-O1 (task 1506): which org owns the public door of a token. The "
+        "org is the answer, so the read cannot run bound. It reads only "
+        "through the SECURITY DEFINER `public_door_for_token` of migration "
+        "607, granted to `acb_app` alone, with the SHA-256 of the token, and "
+        "the door binds the org it returns with `tenant_session`",
     ("packages/acb_memory/acb_memory/tenant_guard.py",
      "_probe_organizations"):
         "WS-KG KG-9: the memory tenant guard asks which organizations exist, "
@@ -904,7 +1023,7 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "second engine.",
     ),
     "packages/acb_auth/acb_auth/access.py": (
-        11,
+        12,
         "reviewed access-resolution sites: `mirror_identity_membership` / "
         "`mirror_membership_status` / `purge_identity_shadow` (write only the "
         "RLS-EXEMPT shadow tables user_identity/org_membership — unbound by "
@@ -915,8 +1034,9 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "as benign); `resolve_access`'s role-leg unbound FALLBACK (bound via "
         "`tenant_session()` when the cutover is on + a tenant is bound — slice "
         "3b); `resolve_identity`'s tenant-DISCOVERY read (must be unbound — it "
-        "resolves WHICH tenant); `org_owner_of` / `membership_of` (EXEMPT "
-        "organization/shadow, UX-only reads); and the two H6-hardened sites — "
+        "resolves WHICH tenant); `org_owner_of` (the EXEMPT `organization` slug "
+        "read; its owner read then runs in `tenant_session(org)`, task 4174) / "
+        "`membership_of` (EXEMPT shadow, a UX-only read); and the two H6-hardened sites — "
         "`resolve_session_access` (reads via `tenant_session()` when a tenant is "
         "bound, raw+fail-closed otherwise) and `ensure_owner_bootstrap` "
         "(EXEMPT-`organization` probe, then `tenant_session(default_org)` for "
@@ -925,7 +1045,10 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "shadow to find `invited` rows — unbound by design; its WRITES go "
         "through `tenant_session`); the entry was stale for a day because "
         "this fence was red on the drift, which is exactly the state it "
-        "exists to prevent — measured by WS-36's verifier.",
+        "exists to prevent — measured by WS-36's verifier. Raised 11→12 for "
+        "SGN-1's `read_person_row`: it reads the EXEMPT `org_membership` shadow "
+        "to find WHICH org holds an address, so it cannot bind one. The "
+        "`app_user` read then runs in `tenant_session(org)`.",
     ),
     "packages/acb_auth/acb_auth/offboard.py": (
         1,
@@ -937,7 +1060,7 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "operator member door calls it too. It stays ONE open.",
     ),
     "packages/acb_auth/acb_auth/console_resolve.py": (
-        6,
+        7,
         "the control-plane sign-in resolver's reads — RLS-EXEMPT tables only "
         "(`user_identity` / `org_membership` / `organization`); the console "
         "plane is cross-tenant by design (see `_ALLOWED_SYNC`'s customer_console "
@@ -949,7 +1072,10 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "is impossible by construction rather than merely inconvenient — the "
         "sweep exists to CREATE the missing tenants, so there is nothing to "
         "bind to until it has run. Its write is not here: it goes through "
-        "`provision_local_organization`, i.e. migration 179's own statement.",
+        "`provision_local_organization`, i.e. migration 179's own statement. "
+        "Raised 6→7 for SGN-1's `_is_tenant_org`: one read of the EXEMPT "
+        "`organization` table that asks if a Console slug names the tenant org "
+        "of the landing. It writes nothing.",
     ),
     "packages/acb_auth/acb_auth/email_otp.py": (
         1,
@@ -970,8 +1096,11 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "WS-55 EA-1 — the outside-agent token store. ONE helper (`_session`) "
         "that only the token acts open, and it MUST start unbound: an outside "
         "agent sends only an opaque token, so the edge finds the token BEFORE "
-        "it knows the tenant. The first read touches only `agent_token`, which "
-        "is RLS-EXEMPT (`gen_tenant_migration.EXEMPT`, external_agent_access.md "
+        "it knows the tenant. The first read touches only `agent_token`, or "
+        "`sandbox_capabilities` for the sandbox door (SBX-2), or "
+        "`connector_pairing` and `connector_link_credential` for a local "
+        "connector (LNK-2, through `agent_tokens._run`), which all "
+        "are RLS-EXEMPT (`gen_tenant_migration.EXEMPT`, external_agent_access.md "
         "§10.3). Before it touches the tenant-scoped `agent_connection`, the "
         "act binds the tenant FROM THE TOKEN ROW inside the same transaction, "
         "with the seam's own `set_config(..., true)` statement (the "
@@ -1220,3 +1349,83 @@ class TestThePoolCeilingFitsThePoolerInFront:
             "packages/acb_common/acb_common/db.py"
         ).read_text(encoding="utf-8")
         assert "pool_timeout=settings.db_pool_timeout" in src
+
+
+# ── Task 4778: the email `_get_db` stays inside the email package ───────────
+#
+# The H2 ratchet above counts `await _?get_db()`. The notes dispatch imported
+# the email `_get_db` as `_email_db`, and called `await _email_db()`. The regex
+# did not see it. So a member's click read the mailbox with no tenant bound,
+# and under FORCE RLS it failed (task 4778). This fence reads the imports, so
+# an alias does not hide the site.
+#
+# ⚠️ Limit of the scan: it reads `apps/` and `packages/`. The operator scripts
+# under `scripts/` are out of its reach. It sees an import of the name, and an
+# attribute `_get_db` on a module name that imports the email package. It does
+# not see a `getattr` with a string.
+
+_EMAIL_PACKAGE = "apps/services/gateway/gateway/routes/email/"
+_EMAIL_MODULES = frozenset({"gateway.routes.email", "gateway.routes.email.core"})
+
+
+def _email_get_db_uses(source: str) -> list[int]:
+    """The line of each use of the email `_get_db` in ``source``."""
+    tree = ast.parse(source)
+    module_names: set[str] = set()
+    lines: list[int] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                if node.module in _EMAIL_MODULES and alias.name == "_get_db":
+                    lines.append(node.lineno)
+                if f"{node.module}.{alias.name}" in _EMAIL_MODULES:
+                    module_names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in _EMAIL_MODULES and alias.asname:
+                    module_names.add(alias.asname)
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Attribute) and node.attr == "_get_db"
+                and isinstance(node.value, ast.Name)
+                and node.value.id in module_names):
+            lines.append(node.lineno)
+    return sorted(lines)
+
+
+def test_no_module_outside_the_email_package_uses_its_get_db() -> None:
+    """Outside ``routes/email``, a session comes from the seam of its own
+    package. A member route opens ``tenant_session()``. The email `_get_db` is
+    unbound, and under FORCE RLS it reads no rows or fails (task 4778)."""
+    offenders: list[str] = []
+    for base in ("apps", "packages"):
+        for path in (_REPO / base).rglob("*.py"):
+            rel = str(path.relative_to(_REPO)).replace("\\", "/")
+            if rel.startswith(_EMAIL_PACKAGE) or "node_modules" in rel:
+                continue
+            src = path.read_text(encoding="utf-8-sig")
+            if "_get_db" not in src:
+                continue
+            offenders += [f"{rel}:{n}" for n in _email_get_db_uses(src)]
+    assert offenders == [], (
+        "the unbound email `_get_db` is used outside the email package: "
+        f"{offenders}. Open the session seam of the caller's own package, "
+        "such as `_tenant_session()` for a member route."
+    )
+
+
+@pytest.mark.parametrize("source", [
+    "from gateway.routes.email.core import _get_db as _email_db\n",
+    "from gateway.routes.email.core import _get_db\n",
+    "from gateway.routes.email import _get_db\n",
+    "from gateway.routes.email import core as ec\nasync def f():\n"
+    "    return await ec._get_db()\n",
+    "import gateway.routes.email.core as ec\nasync def f():\n"
+    "    return await ec._get_db()\n",
+])
+def test_the_email_get_db_scan_can_go_red(source: str) -> None:
+    assert _email_get_db_uses(source) != []
+
+
+def test_the_email_get_db_scan_passes_the_notes_seam() -> None:
+    src = "from gateway.routes.notes.core import _get_db\n"
+    assert _email_get_db_uses(src) == []

@@ -123,7 +123,33 @@ def test_a_crm_read_is_evidence_and_a_crm_write_is_a_write() -> None:
     src = CRM_AGENT.read_text(encoding="utf-8")
     hints = {m.group(2): m.group(1)
              for m in re.finditer(r"@_annotate_risk\(([^)]*)\)\s*\n\s*async def (\w+)", src)}
-    assert len(hints) == 8
+    # 24: 8 before, crm_create_pipeline of CRM-M3a, crm_update_record and
+    # crm_update_task of CRM-M2b, and the two writes of CRM-M2e (task 3951).
+    # P-3 (task 3954) added three reads and two writes of the suggestions and
+    # the AI analysis. Task 3953 added the two reads and four writes of the
+    # Field map and its plan (CRM-M2f, CRM-M2i). Task 3955 added the three reads
+    # and three writes of the setup questions (CRM-M2h). Task 3994 added the two
+    # deletes and the order of the set-up. P-3e (task 3955) added the Undo of a
+    # dismissal, the clear of a pick and the change of an answer in use. Task
+    # 3952 added the two reads and six writes of the Field studio and the lead
+    # conversion map. P-3f (task 3956) added the three reads and four writes of
+    # the business rules, the saved views and the digests. P-3g (task 3957)
+    # added the read of a module timeline and four writes of the records. P-3h
+    # (task 3958) added three reads and two writes of the Zoho sync. P-3i
+    # (task 3959) added four reads and one write of the cutover and settings.
+    # CRM-M10 S10a (task 4943) added the five reads of the web forms, and
+    # S10b (task 5352) the seven writes. CRM-M10-UX-4 (task 5014) added the
+    # test submit of a form, a read.
+    # CRX-1b (task 2734) added the two writes of own modules.
+    # WF-2d (task 5897) added the module from a form.
+    # CRX-4f (task 6059) added the read of the funnel.
+    # WF-3c (task 6092) added the two writes of the changes of a live form.
+    # CRX 10f-1 (task 6199) added two reads (products, prices) and two
+    # writes (add a price, change a price).
+    # CRM-SET SET-1a (task 6263) added crm_apply_setup, a write.
+    # 8 + 1 + 2 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 + 1 + 1 + 2 + 4
+    # + 1 = 90.
+    assert len(hints) == 90
     wrong = []
     for name, hint in sorted(hints.items()):
         want = "evidence" if "read_only=True" in hint else "write"

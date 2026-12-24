@@ -1,15 +1,20 @@
 "use client";
 
+import { PasteRefChip } from "@/components/PasteRefChip";
+import { readRef, refToArtifact, type ClipRef } from "@/lib/appClipboard";
+import { useFileDrop } from "@/lib/useFileDrop";
+import { DropOverlay } from "@/components/DropOverlay";
 import Button from "@/components/ui/Button";
 import AppIcon, { themedIcon } from "@/components/Icon";
 import { useState, useEffect, useRef } from "react";
 import { Email } from "../lib/types";
-import { fullDateLabel, initials, buildOptimisticSent, bodyMatchKey } from "../lib/utils";
+import { NO_DATE, fullDateLabel, initials, buildOptimisticSent, bodyMatchKey } from "../lib/utils";
 import { useEmailStore, isRealFolder, foldersInScope } from "../lib/emailStore";
 import {
-  fromWarning, mailboxOf, ownAddresses, replyRecipients, sendBlocked, swapSignature,
+  fromWarning, mailboxOf, ownAddresses, replyRecipients, sendBlocked,
 } from "../lib/mailbox";
 import { getSentFrom } from "../lib/api";
+import { withFailedFiles } from "../lib/attachmentRow";
 import { FromRow } from "./FromRow";
 import { MailboxChip, mailboxLabel } from "./MailboxChip";
 import {
@@ -35,14 +40,16 @@ import { ComposerBody, ComposerExpandButton, useComposerSize } from "./ComposerS
 import { MessageContent } from "./MessageContent";
 import { remoteHtmlId } from "../lib/htmlPrefetch";
 import { AttachmentList } from "./AttachmentList";
-import { getSignatureText, seededBody, stripSignature } from "../lib/signature";
+import { createSignatureTurns, getSignatureForms, kindFrom, NO_FORMS, seedReply, stripSignature } from "../lib/signature";
 import { RecipientInput } from "./RecipientInput";
 import { ConversationView, DraftCard, isDraftEmail } from "./ConversationView";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { ContactTrigger, RecipientSummary } from "./ContactCard";
 import { LabelMenu } from "./LabelMenu";
 import { LabelChip } from "./LabelChip";
 import { MessageTimelineModal } from "./MessageTimelineModal";
 import { MessageActions, MessageReplyBar } from "./MessageActions";
+import { useMarkDone } from "./useMarkDone";
 import { showsReplyBar } from "../lib/messageActions";
 import { toggleLightVersion, useLightVersions } from "../lib/lightVersion";
 import { useViewMode } from "@/components/ViewModeProvider";
@@ -51,11 +58,14 @@ import { useLiveRefresh } from "@/lib/liveRefresh";
 import {
   FILES_TOO_LARGE, autosaveWait, createAutosave, draftsToDiscard, failedSaveStatus,
   continuedBody, draftToContinue, isForwardSubject, draftToUpdate, holdPick, pickProblem, recordSave,
+  sendsFilesDirect,
+  DRAFT_HOLDS_REMOVED_FILE, filesForSave, filesSaved, type DraftFiles,
   saveFailureText, sendFailureText,
   supersededDraft, NO_COMPOSER_DRAFTS, draftsAfterSend, markGone, newReplyDrafts, ownDraft,
   retireDrafts, threadWithoutComposerDrafts,
   type ComposerDrafts, type DraftHandOver, type DraftStatus, type SavedDraft,
 } from "../lib/draftAutosave";
+import { sendWithFiles, settleSaves } from "../lib/sendWithFiles";
 
 interface EmailDetailProps {
   email: Email | null;
@@ -97,6 +107,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
   const dropStaleDrafts = () => dropDrafts(staleDraftsRef.current);
   const [usualSender, setUsualSender] = useState<Record<string, string>>({});
   const { isMobile } = useViewMode();
+  const { enabled: canMarkDone, markDone } = useMarkDone();
   const [starred, setStarred] = useState(email?.isStarred ?? false);
   const [read, setRead] = useState(email?.isRead ?? true);
   const [flagged, setFlagged] = useState(email?.isFlagged ?? false);
@@ -130,11 +141,17 @@ export function EmailDetail({ email }: EmailDetailProps) {
   // The account signature's plain text — it lives IN the reply body (seeded on
   // open, no separate card); kept here to judge whether the user has typed
   // anything beyond it (the AI bar's Draft-vs-Improve).
-  const [sigText, setSigText] = useState("");
+  const [sigForms, setSigForms] = useState(NO_FORMS);
+  // The seed of each reply, and each change of From (WS-17 SG-5c).
+  const [signature] = useState(() => createSignatureTurns(seedReply, setReplyBody));
+  // A read that waits must not change a reply that closed.
+  useEffect(() => {
+    if (!replyMode) signature.end();
+  }, [replyMode, signature]);
   useEffect(() => {
     let alive = true;
-    void getSignatureText(fromId).then((s) => {
-      if (alive) setSigText(s);
+    void getSignatureForms(fromId).then((s) => {
+      if (alive) setSigForms(s);
     });
     return () => {
       alive = false;
@@ -203,6 +220,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
   const lastSaveRef = useRef<SavedDraft | null>(null);
   // `hasAttachments` of the row that the last save returned (EM-G3c-2 item 12).
   const replyHasFileRef = useRef(false);
+  // The files that a save before a send put on a draft (task 4965).
+  const draftFilesRef = useRef<DraftFiles | null>(null);
   // The bytes of the picks that are being read (EM-G3c-3 item 5).
   const readingRef = useRef(0);
   const [loadingFullBody, setLoadingFullBody] = useState(false);
@@ -304,7 +323,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
       `From: ${target.from.name} <${target.from.email}>\n` +
       `To: ${target.to.map((t) => t.email).join(", ")}\n` +
       `Subject: ${target.subject}\n` +
-      `Date: ${target.receivedAt}\n\n` +
+      `Date: ${target.receivedAt ?? NO_DATE}\n\n` +
       body;
     const url = URL.createObjectURL(
       new Blob([eml], { type: "message/rfc822" })
@@ -363,6 +382,18 @@ export function EmailDetail({ email }: EmailDetailProps) {
     const id = setInterval(tick, 20000);
     return () => clearInterval(id);
   }, [email?.threadId, mailboxId]);
+
+  // Mark done and its move back change the labels of the whole conversation
+  // (task 3995), so the open one reads again.
+  const markStamp = useEmailStore((s) => s.markStamp);
+  useEffect(() => {
+    if (!markStamp || !email?.threadId) return;
+    listThread(mailboxId ?? undefined, email.threadId)
+      .then((t) => setThread(mergeThread(t)))
+      .catch(() => {});
+    // Only a new mark reads here. A switch of mail has its own read below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [markStamp]);
 
   // Task #124: the assistant wrote to the mailbox, so the open conversation
   // reads now (a draft it made shows at once), not at the next tick.
@@ -427,7 +458,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
         }
       })
       .catch(() => {
-        if (!cancelled) setDetail(email); // fall back to list row
+        // Fall back to the list row. The fetch threw, so its files did not load.
+        if (!cancelled) setDetail(withFailedFiles(email));
       })
       .finally(() => {
         // Each fetch clears its own id, also after a switch to another mail.
@@ -502,6 +534,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
           bcc: bccArr,
           subject,
           body,
+          // The gateway cannot tell a forward from new mail (WS-17 SG-5c).
+          kind: isForward && sameConversation ? "forward" : undefined,
         });
         // The reply or the mail changed while this save ran. The save holds
         // the message, so the drafts that its reply left can go, unless the
@@ -616,6 +650,21 @@ export function EmailDetail({ email }: EmailDetailProps) {
     runAiDraftRef.current();
   }, [autoDraftTick]);
 
+  // Task 5783: this hook sits above the `if (!email)` return below, so the
+  // order of hooks never changes. `addReplyFiles` is a closure and runs later.
+  // Task 5783: a drop or a paste goes through the same add path as the button.
+  const attachReplyRef = (r: ClipRef) => {
+    const a = refToArtifact(r);
+    replyDirty.current = true;
+    setReplyArtifacts((prev) => (prev.some((x) => x.path === a.path) ? prev : [...prev, a]));
+  };
+  const drop = useFileDrop({
+    enabled: replyMode !== null && !sending,
+    guardWindow: replyMode !== null,
+    reference: { read: () => readRef(), onRef: attachReplyRef },
+    onFiles: (f) => void addReplyFiles(f),
+  });
+
   // Keep state in sync when email changes
   if (email && starred !== email.isStarred) setStarred(email.isStarred);
   if (email && read !== email.isRead) setRead(email.isRead);
@@ -646,6 +695,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
   // `detail` resets only after the first render of a new mail, so it can still
   // hold the last mail. Read it only when it is this mail (EM-T10 item 5, C2).
   const view: Email = detail?.id === email.id ? detail : email;
+  // The chips of the open mail. With Mark done on, they come from the list row,
+  // which the store changes at once. `detail` is the copy of the open (§6.6).
+  const headerLabels = canMarkDone ? email.categories : view.categories;
   // "Loading message…" shows only while THIS mail has no body to draw. A mail
   // that has its body and waits for its file list draws the body at once.
   const loadingDetail = loadingDetailFor?.id === email.id && !view.bodyHtml && !view.bodyText;
@@ -746,10 +798,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
     // chain is kept separate in `replyQuote`, shown collapsed below the box and
     // reattached on send — so it can never be edited or AI-rewritten by mistake.
     setReplyBody("");
-    void getSignatureText(mailboxId).then((sig) => {
-      // Seed only while the box is still untouched — never clobber typing.
-      if (sig) setReplyBody((prev) => (prev.trim() ? prev : seededBody(sig)));
-    });
+    // The form of its kind (WS-17 SG-5c), and only while the box is still
+    // untouched: never clobber typing (`seedReply`).
+    void signature.open(mailboxId ?? "", mode === "forward" ? "forward" : "reply");
     // Reveal Cc/Bcc for Reply All / Forward; hide them for a sender-only Reply.
     setShowReplyCc(mode !== "reply");
     if (mode === "forward") {
@@ -758,12 +809,12 @@ export function EmailDetail({ email }: EmailDetailProps) {
       setReplyQuote(
         `---------- Forwarded message ----------\n` +
         `From: ${src.from.name} <${src.from.email}>\n` +
-        `Date: ${src.receivedAt}\nSubject: ${src.subject}\n\n${quoteSrc}`
+        `Date: ${src.receivedAt ?? NO_DATE}\nSubject: ${src.subject}\n\n${quoteSrc}`
       );
     } else {
       const { to, cc } = replyRecipients(src, mode, own, sendingAddress);
       const quote =
-        `On ${src.receivedAt}, ${src.from.name} wrote:\n> ` +
+        `On ${src.receivedAt ?? NO_DATE}, ${src.from.name} wrote:\n> ` +
         quoteSrc.replace(/\n/g, "\n> ");
       if (held) {
         // The draft keeps its own text and recipients.
@@ -901,6 +952,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
         body: replyBody, // NEW text only — the quote is excluded by design
         instruction,
         mode: replyMode === "forward" ? "forward" : "reply",
+        // The signature of the result (WS-17 SG-5c).
+        kind: kindFrom(replyMode === "forward" ? "forward" : "reply", mailboxId ?? "", fromId),
         // The drafter reads the thread only inside the mailbox of the mail.
         messageId: sameConversation ? target.id : undefined,
         to: toArr,
@@ -998,6 +1051,10 @@ export function EmailDetail({ email }: EmailDetailProps) {
     // The send starts here, after the early returns and before the drain, so
     // the Send button shows it while the drain waits (EM-T10 item 7).
     sendingRef.current = true;
+    // Task 4965: an IMAP draft holds no file, so a reply with files goes out
+    // with `sendWithFiles`, which waits for the server.
+    const direct = !isForward
+      && sendsFilesDirect(fromAccount?.provider, replyAttachments.length + replyArtifacts.length);
     setSending(true);
     setOfferNoFiles(false);
     setForwardUnsure(false);
@@ -1008,6 +1065,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
       // that runs settles first: a first save gives its draft id, and no older
       // text without Cc lands after this save (EM-G3c-2 review round 2). A
       // save of a reply that the member closed still runs (EM-G3c-3 item 1).
+      // A direct send saves no draft of its own, so the pending save runs
+      // first: after a failure, the draft holds the last text and Bcc.
+      if (direct) await settleSaves(autosave);
       await autosave.drain(replySessionRef.current);
       // Native draft-send now carries Cc/Bcc AND attachments (all stored on the
       // provider draft), so whenever there's a draft OR attachments we save the
@@ -1015,6 +1075,17 @@ export function EmailDetail({ email }: EmailDetailProps) {
       // reply stays threaded). A plain reply with no draft/attachments still
       // sends fresh.
       const hasAtt = replyAttachments.length > 0 || replyArtifacts.length > 0;
+      // Task 4965: each file goes on the draft once. A draft that holds a
+      // removed file gives way to a new draft, and it goes after the send.
+      const { freshAtt, freshArt, removed } = filesForSave(
+        draftFilesRef.current, { id: draftIdRef.current, session },
+        replyAttachments, replyArtifacts);
+      if (!isForward && !direct && removed === "refuse") throw new Error(DRAFT_HOLDS_REMOVED_FILE);
+      if (!isForward && !direct && removed === "replace" && draftIdRef.current) {
+        staleDraftsRef.current.push(draftIdRef.current);
+        draftIdRef.current = null;
+        replyHasFileRef.current = false;
+      }
       // A change of From with an old draft takes the draft path too: it awaits
       // the real send, so the old draft goes only after the send (§11.6
       // case 8). The direct path returns before the send runs.
@@ -1028,6 +1099,31 @@ export function EmailDetail({ email }: EmailDetailProps) {
           note: replyBody,
           files,
         }));
+      } else if (direct) {
+        await sendWithFiles(
+          {
+            accountId: fromId,
+            to: toArr,
+            cc: ccArr.length ? ccArr : undefined,
+            bcc: bccArr.length ? bccArr : undefined,
+            subject: replySubject(),
+            bodyText: composedReply(replyBody),
+            replyToMessageId: sameConversation ? target.providerMessageId : undefined,
+            attachments: replyAttachments.length ? replyAttachments : undefined,
+            artifacts: replyArtifacts.length ? replyArtifacts : undefined,
+          },
+          {
+            autosave,
+            session,
+            live: () => ({ session: replySessionRef.current, draftId: draftIdRef.current }),
+            last: () => lastSaveRef.current,
+            stale,
+          },
+          (id) => {
+            setComposerDrafts((d) => markGone(d, [id]));
+            void deleteEmail(id);
+          },
+        );
       } else if (draftIdRef.current || hasAtt || staleDraftsRef.current.length > 0) {
         const saved = await saveDraft({
           accountId: fromId,
@@ -1038,11 +1134,18 @@ export function EmailDetail({ email }: EmailDetailProps) {
           bcc: bccArr,
           subject: replySubject(),
           body: composedReply(replyBody),
-          attachments: replyAttachments.length ? replyAttachments : undefined,
-          artifacts: replyArtifacts.length ? replyArtifacts : undefined,
+          attachments: freshAtt.length ? freshAtt : undefined,
+          artifacts: freshArt.length ? freshArt : undefined,
         });
-        // When the send fails, the next autosave updates this draft, and it
-        // holds the files now (EM-G3c-2 item 12).
+        draftFilesRef.current = filesSaved(
+          draftFilesRef.current, { id: saved.id, session }, replyAttachments, replyArtifacts,
+          replyHasFileRef.current);
+        // When the send fails, the next Send and the next autosave update this
+        // draft, a new one too, and it holds the files now (EM-G3c-2 item 12).
+        if (replySessionRef.current === session) {
+          draftIdRef.current = saved.id;
+          lastSaveRef.current = recordSave(lastSaveRef.current, { session, from: fromId, id: saved.id });
+        }
         if (saved.id === draftIdRef.current) replyHasFileRef.current = saved.hasAttachments;
         // The reply holds this draft too, so the reset ends it. A reply that
         // the member opened since then does not take it (review round 1, P2).
@@ -1106,10 +1209,11 @@ export function EmailDetail({ email }: EmailDetailProps) {
     refreshThreadAfterSend(sent);
   };
 
+
   /** Read picked files into base64 and append them to the reply's attachments.
    *  A pick that makes the files pass 7.5 MB is refused whole (EM-G3c-2 item 10).
    *  The limit counts the picks that are being read too (EM-G3c-3 item 5). */
-  const addReplyFiles = async (files: FileList | null) => {
+  const addReplyFiles = async (files: FileList | File[] | null) => {
     if (!files || files.length === 0) return;
     const picked = Array.from(files);
     const problem = pickProblem(replyAttachments, picked, readingRef.current);
@@ -1133,10 +1237,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
   /** Change the sending mailbox of the inline reply. The signature follows
    *  it, and a saved draft moves to the new mailbox on the next save. */
   const changeFrom = async (next: string) => {
-    if (!email || !next || next === fromId) return;
-    const [oldSig, newSig] = await Promise.all([
-      getSignatureText(fromId), getSignatureText(next),
-    ]);
+    if (!email || !(await signature.change(next))) return;
     if (draftIdRef.current) {
       staleDraftsRef.current.push(draftIdRef.current);
       draftIdRef.current = null;
@@ -1144,7 +1245,6 @@ export function EmailDetail({ email }: EmailDetailProps) {
     // The next save makes a new draft in the new mailbox, with no file.
     replyHasFileRef.current = false;
     replyDirty.current = true;
-    setReplyBody((prev) => swapSignature(prev, oldSig, newSig));
     setFromPick({ mail: email.id, id: next });
   };
 
@@ -1206,6 +1306,11 @@ export function EmailDetail({ email }: EmailDetailProps) {
       cc: replyCc,
       subject: replySubject(),
       replyToBody: replyBody,   // the typed new text
+      // The server signs by the kind, so the composer shows that form. From
+      // another mailbox, the composer reads each kind as new mail (SG-5c).
+      kind: replyMode === "forward" ? "forward" : "reply",
+      // The server holds this text, so the composer reads the forms again.
+      keptBody: draftIdRef.current !== null,
       // The composer opens dirty in each case, so its first save writes the
       // text that the member sees, at the cost of one save. The drain cannot
       // tell a save that failed, and this closure cannot see `draftStatus`
@@ -1281,6 +1386,14 @@ export function EmailDetail({ email }: EmailDetailProps) {
             onClick={() => startReply("forward")}
             active={replyMode === "forward"}
           />
+          {canMarkDone && email.threadId && (
+            // An icon like its neighbours. Print moves into the menu below.
+            <TBtn
+              icon={themedIcon("Check")}
+              label="Mark done"
+              onClick={() => void markDone([email])}
+            />
+          )}
 
           <TBtn
             icon={themedIcon("ListChecks")}
@@ -1389,9 +1502,15 @@ export function EmailDetail({ email }: EmailDetailProps) {
             )}
           </div>
 
-          <Divider />
+          {/* With Mark done on, Print moves into the "..." menu, so the bar
+              stays one row at 390 px (task 3995). */}
+          {!canMarkDone && (
+            <>
+              <Divider />
 
-          <TBtn icon={themedIcon("Printer")} label="Print" onClick={() => window.print()} />
+              <TBtn icon={themedIcon("Printer")} label="Print" onClick={() => window.print()} />
+            </>
+          )}
         </div>
 
         {/* More menu */}
@@ -1430,6 +1549,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
                     label: "Download email",
                     run: () => downloadEml(),
                   },
+                  ...(canMarkDone
+                    ? [{ label: "Print", run: () => window.print() }]
+                    : []),
                 ].map((item) => (
                   <button
                     key={item.label}
@@ -1459,7 +1581,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
       >
         {/* Subject + status badges */}
         <div className="flex items-start gap-2 mb-4">
-          <h2 className="flex-1 text-foreground text-lg font-semibold">
+          <h2 className="flex-1 select-text text-foreground text-lg font-semibold" {...(DESIGN_REFRESH ? { "data-rf-mail-subject": "" } : {})}>
             {email.subject}
           </h2>
           <div className="flex items-center gap-1 flex-shrink-0 mt-1">
@@ -1470,7 +1592,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
             )}
             {flagged && (
               <span className="inline-flex items-center gap-0.5 text-[9px] px-1.5 py-0.5 bg-warning/15 text-warning rounded-full">
-                <AppIcon name="Flag" size={9} /> Flagged
+                <AppIcon name="Flag" size={9} weight="fill" /> Flagged
               </span>
             )}
             {!read && (
@@ -1492,9 +1614,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
         )}
 
         {/* Categories / labels — rendered in their assigned colours */}
-        {view.categories && view.categories.length > 0 && (
+        {headerLabels && headerLabels.length > 0 && (
           <div className="flex flex-wrap gap-1 mb-4">
-            {view.categories.map((cat) => (
+            {headerLabels.map((cat) => (
               <LabelChip
                 key={cat}
                 name={cat}
@@ -1533,8 +1655,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
           >
             {initials(email.from.name)}
           </ContactTrigger>
-          <div className="flex-1 min-w-0">
-            <div className="flex items-baseline gap-2 flex-wrap">
+          <div className="flex-1 min-w-0 select-text">
+            <div className="flex items-baseline gap-2 flex-wrap" {...(DESIGN_REFRESH ? { "data-rf-mail-from": "" } : {})}>
               <ContactTrigger
                 contact={email.from}
                 accountId={email.accountId}
@@ -1556,7 +1678,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
               accountId={email.accountId}
               className="mt-0.5"
             />
-            <div className="text-xs text-muted-foreground">
+            <div className="text-xs text-muted-foreground" {...(DESIGN_REFRESH ? { "data-rf-mail-time": "" } : {})}>
               {fullDateLabel(email.receivedAt)}
             </div>
           </div>
@@ -1571,6 +1693,13 @@ export function EmailDetail({ email }: EmailDetailProps) {
         {view.hasAttachments && (
           <AttachmentList
             attachments={view.attachments}
+            status={view.attachmentsStatus}
+            onRetry={async () => {
+              // One message only: the thread and the pane stay as they are.
+              const full = await getEmail(email.id);
+              setDetail((cur) => (cur?.id === full.id || cur === null ? full : cur));
+              hydrateEmail(full);
+            }}
             pending={detail?.id !== email.id}
             className="mb-4"
           />
@@ -1582,20 +1711,23 @@ export function EmailDetail({ email }: EmailDetailProps) {
             <AppIcon name="Loader2" size={14} className="animate-spin" /> Loading message…
           </div>
         ) : fullBodyText ? (
-          <div className="text-sm text-foreground/85 leading-relaxed whitespace-pre-wrap max-w-2xl">
+          <div className="select-text text-sm text-foreground/85 leading-relaxed whitespace-pre-wrap max-w-2xl">
             {fullBodyText}
           </div>
+        ) : !view.bodyHtml && !view.bodyText && view.bodyNotice && !view.bodyRetry ? (
+          <p className="text-sm text-muted-foreground py-4">{view.bodyNotice}</p>
         ) : !view.bodyHtml && !view.bodyText ? (
           <div className="text-sm text-muted-foreground italic py-4">
-            This message has no preview text.{" "}
+            {view.bodyNotice || "This message has no preview text."}{" "}
             <button
               onClick={async () => {
                 setLoadingFullBody(true);
                 try {
                   const fb = await fetchFullBody(view.id);
                   setFullBodyText(fb.body_text || "(empty message)");
-                } catch {
-                  setFullBodyText("(failed to load message)");
+                } catch (err) {
+                  // The gateway says why, such as a mail it cannot prove (task 6066).
+                  setFullBodyText((err as Error)?.message || "(failed to load message)");
                 } finally {
                   setLoadingFullBody(false);
                 }
@@ -1653,9 +1785,11 @@ export function EmailDetail({ email }: EmailDetailProps) {
             ref={composerRef}
             data-email-composer=""
             data-ask-clear=""
+            {...drop.zoneProps}
             style={composerSize.rootStyle}
-            className={`mt-8 border border-primary/30 rounded-lg bg-secondary/30 ${composerSize.rootClass || "overflow-hidden"}`}
+            className={`relative mt-8 border border-primary/30 rounded-lg bg-secondary/30 ${composerSize.rootClass || "overflow-hidden"}`}
           >
+            <DropOverlay show={drop.over} />
             <div className="px-4 py-2 bg-secondary text-xs text-muted-foreground border-b border-border flex items-center justify-between">
               <div className="flex items-center gap-2">
                 {replyMode === "forward" ? (
@@ -1785,6 +1919,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
             <ComposerBody size={composerSize} value={replyBody}>
             <textarea
               ref={replyBoxRef}
+              onPaste={drop.onPaste}
               value={replyBody}
               readOnly={forwarding}
               onChange={(e) => { replyDirty.current = true; setReplyBody(e.target.value); }}
@@ -1870,7 +2005,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
                 instruction={aiInstruction}
                 onInstruction={setAiInstruction}
                 busy={ai.busy}
-                hasText={stripSignature(replyBody, sigText).trim().length > 0}
+                hasText={stripSignature(replyBody, sigForms).trim().length > 0}
                 hasDraft={ai.hasDraft}
                 steps={ai.steps}
                 thinking={ai.thinking}
@@ -1919,6 +2054,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
                 </Button>
               </div>
             )}
+            <PasteRefChip attachedPaths={replyArtifacts.map((a) => a.path)} onPaste={attachReplyRef} className="px-3 pt-2" />
             {/* Footer — on phones the labels compress to icons so the full
                 action row (incl. Send) always fits inside the card. */}
             <div className="px-3 sm:px-4 py-2 bg-secondary/50 border-t border-border flex items-center justify-between gap-2">

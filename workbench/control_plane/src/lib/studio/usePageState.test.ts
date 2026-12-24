@@ -44,8 +44,11 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(hist.url.split("?")[1] ?? ""),
 }));
 
-import { FILTER_DEBOUNCE_MS, mergePageQuery, usePageState, type PageStateApi } from "@/lib/studio/usePageState";
+import { decodePageState } from "@/lib/studio/pageState";
+import { FILTER_DEBOUNCE_MS, enterPage, mergePageQuery, usePageState, type PageStateApi } from "@/lib/studio/usePageState";
+import { withTileLink } from "@/lib/studio/periodModel";
 import { PAGE_STATE_LIMITS, type PageTabs } from "@/lib/studio/pageState";
+import { closeRecord, openRecord, withFullPage } from "@/lib/studio/recordPageModel";
 
 const PAGE: PageTabs = { tabs: [{ id: "list" }, { id: "plan" }] };
 
@@ -229,5 +232,189 @@ describe("an edit typed in the last 300 ms", () => {
     const src = readFileSync(new URL("./usePageState.ts", import.meta.url), "utf-8");
     const cleanup = src.slice(src.indexOf("useEffect(() => () =>"));
     expect(cleanup).toMatch(/shouldFlushOnUnmount\([\s\S]*write\(\(s\) => s, "replace"\)/);
+  });
+});
+
+describe("the page id in the URL (STU-AF1)", () => {
+  it("keeps the page over a reload and writes ?page=<id>", () => {
+    mount().setPage("client");
+    expect(hist.url).toContain("page=client");
+    expect(mount().state.page).toBe("client");
+  });
+
+  it("clears the tab and the pick when the page changes", () => {
+    mount().setPage("visit");
+    mount().setTab("plan");
+    mount().setSelected("v1");
+    expect(mount().state).toMatchObject({ page: "visit", tab: "plan", selected: "v1" });
+    mount().setPage("client");
+    const s = mount().state;
+    expect(s.page).toBe("client");
+    expect(s.tab).toBeNull();
+    expect(s.selected).toBeNull();
+    expect(hist.url).not.toContain("tab=");
+    expect(hist.url).not.toContain("sel=");
+  });
+
+  it("goes back to the earlier page, with its tab, on Back", () => {
+    mount().setPage("visit");
+    mount().setTab("plan");
+    mount().setPage("client");
+    hist.back();
+    expect(mount().state).toMatchObject({ page: "visit", tab: "plan" });
+    hist.back();
+    expect(mount().state.tab).toBeNull();
+    hist.back();
+    expect(mount().state.page).toBeUndefined();
+  });
+
+  it("reads an unknown page id from the URL without an error", () => {
+    hist.reset("/studio/package-preview?pkg=x&page=nope");
+    expect(() => mount()).not.toThrow();
+    expect(mount().state.page).toBe("nope");
+  });
+
+  it("keeps each key that it does not own, such as pkg", () => {
+    hist.reset("/studio/package-preview?pkg=abc");
+    mount().setPage("client");
+    expect(hist.url).toContain("pkg=abc");
+    expect(mergePageQuery("pkg=abc&page=a&tab=b", { selected: null, filters: {}, tab: null, page: "c" })).toBe("pkg=abc&page=c");
+  });
+});
+
+/**
+ * STU-D23a: `floor=1` is a key of the viewer, so the hook never owns it.
+ * Mutation: add `key === "floor"` to `OWNED`. Each test below turns red.
+ */
+describe("the floor view key (STU-D23a)", () => {
+  const floorOf = () => new URLSearchParams(hist.url.split("?")[1] ?? "").get("floor");
+
+  it("survives a page change, a tab, a pick and a filter", () => {
+    hist.reset("/studio/package-preview?pkg=abc&floor=1");
+    mount().setPage("client");
+    expect(floorOf()).toBe("1");
+    mount().setTab("plan");
+    mount().setSelected("v1");
+    mount().setFilter("q", "x");
+    vi.advanceTimersByTime(FILTER_DEBOUNCE_MS);
+    expect(floorOf()).toBe("1");
+    expect(hist.url).toContain("pkg=abc");
+  });
+
+  it("survives a record open, the full page and a close", () => {
+    hist.reset("/studio/package-preview?pkg=abc&floor=1");
+    mount().go((s) => openRecord(s, "visit", "r1"));
+    expect(mount().state).toMatchObject({ ro: "visit", rec: "r1" });
+    expect(floorOf()).toBe("1");
+    mount().go((s) => withFullPage(s, true));
+    expect(floorOf()).toBe("1");
+    mount().go(closeRecord);
+    expect(mount().state.rec).toBeUndefined();
+    expect(floorOf()).toBe("1");
+  });
+
+  it("is still there after Back, at each entry", () => {
+    hist.reset("/studio/package-preview?pkg=abc&floor=1");
+    mount().setPage("client");
+    mount().go((s) => openRecord(s, "visit", "r1"));
+    hist.back();
+    expect(mount().state.rec).toBeUndefined();
+    expect(floorOf()).toBe("1");
+    hist.back();
+    expect(mount().state.page).toBeUndefined();
+    expect(floorOf()).toBe("1");
+  });
+
+  it("is kept by mergePageQuery, whatever the state", () => {
+    const q = mergePageQuery("pkg=abc&floor=1&page=a&rec=r1&ro=visit", { selected: null, filters: {}, tab: null, page: "b" });
+    expect(new URLSearchParams(q).get("floor")).toBe("1");
+    expect(q).not.toContain("rec=");
+  });
+});
+
+// Task 4115: `hide` is a key that the page owns. Without it, a merge kept the old `hide` and added a new
+// one, the decoder read the first, and no second column could hide or show again (LY-2b).
+describe("mergePageQuery and the hidden columns", () => {
+  const base = decodePageState("");
+  it("replaces `hide` on each merge, and keeps a foreign key", () => {
+    const one = mergePageQuery("pkg=abc", { ...base, hide: "owner" });
+    const two = mergePageQuery(one, { ...base, hide: "owner,day" });
+    const q = new URLSearchParams(two);
+    expect(q.getAll("hide")).toEqual(["owner,day"]);
+    expect(q.get("pkg")).toBe("abc");
+    expect(decodePageState(two).hide).toBe("owner,day");
+  });
+  it("drops `hide` when every column shows again", () => {
+    const one = mergePageQuery("pkg=abc", { ...base, hide: "owner" });
+    expect(new URLSearchParams(mergePageQuery(one, base)).has("hide")).toBe(false);
+  });
+});
+
+
+/**
+ * STU-LY-7b: `period` is a key that the page owns, as `hide` is (task 4115).
+ * Mutation: take `key === "period"` out of `OWNED`. The first test turns red, because the second merge keeps two keys.
+ * Mutation: take `period: undefined` out of `setPage`. The third test turns red.
+ */
+describe("mergePageQuery and the period of a dashboard", () => {
+  const base = decodePageState("");
+  it("replaces `period` on each merge, and keeps a foreign key", () => {
+    const one = mergePageQuery("pkg=abc", { ...base, period: "7d" });
+    const two = mergePageQuery(one, { ...base, period: "30d" });
+    const q = new URLSearchParams(two);
+    expect(q.getAll("period")).toEqual(["30d"]);
+    expect(q.get("pkg")).toBe("abc");
+    expect(decodePageState(two).period).toBe("30d");
+  });
+  it("drops `period` for all time", () => {
+    const one = mergePageQuery("pkg=abc", { ...base, period: "90d" });
+    expect(new URLSearchParams(mergePageQuery(one, base)).has("period")).toBe(false);
+  });
+  it("leaves out the period on another page, and Back gives it again", () => {
+    hist.reset("/studio/package-preview?pkg=abc&period=7d");
+    expect(mount().state.period).toBe("7d");
+    mount().setPage("list");
+    expect(hist.url).not.toContain("period=");
+    hist.back();
+    expect(mount().state.period).toBe("7d");
+  });
+});
+
+/**
+ * STU-LY-7c: Open the list goes to the list with the tile keys, and Back returns to the dashboard (task 5113).
+ * Mutation: take `key === "tile"` out of `OWNED`. "replaces the tile keys" turns red.
+ * Mutation: take `tile: undefined` out of `enterPage`. "a page change takes the tile away" turns red.
+ */
+describe("the list that a tile opens", () => {
+  const keys = () => new URLSearchParams(hist.url.split("?")[1] ?? "");
+  it("adds a history entry, and Back returns to the dashboard with its period", () => {
+    hist.reset("/studio/package-preview?pkg=abc&page=home&period=7d");
+    mount().go((s) => withTileLink(enterPage(s, "list"), "open", "home", "7d"));
+    expect(keys().get("page")).toBe("list");
+    expect(keys().get("tile")).toBe("open");
+    expect(keys().get("tpage")).toBe("home");
+    expect(keys().get("tperiod")).toBe("7d");
+    expect(keys().has("period")).toBe(false);
+    expect(keys().get("pkg")).toBe("abc");
+    hist.back();
+    const back = mount().state;
+    expect(back.page).toBe("home");
+    expect(back.period).toBe("7d");
+    expect(back.tile).toBeUndefined();
+  });
+  it("replaces the tile keys on each merge", () => {
+    const one = mergePageQuery("pkg=abc", withTileLink(decodePageState(""), "open", "home", "7d"));
+    const two = mergePageQuery(one, withTileLink(decodePageState(""), "late", "home", null));
+    const q = new URLSearchParams(two);
+    expect(q.getAll("tile")).toEqual(["late"]);
+    expect(q.has("tperiod")).toBe(false);
+  });
+  it("a page change takes the tile away", () => {
+    hist.reset("/studio/package-preview?pkg=abc&page=list&tile=open&tpage=home&tperiod=7d&bucket=v.won");
+    mount().setPage("other");
+    expect(keys().has("bucket")).toBe(false);
+    expect(keys().has("tile")).toBe(false);
+    expect(keys().has("tpage")).toBe(false);
+    expect(keys().has("tperiod")).toBe(false);
   });
 });

@@ -27,6 +27,12 @@ Callers: ``gateway/routes/chat.py`` (``_upsert_messages``, the session upsert
 and the session patch), ``gateway/run_trace.py`` (``_persist_row``) and
 ``orchestrator/native_session_store.py`` (``_session_body``).
 Fence: ``tests/unit/test_chat_nul_persist.py`` (hermetic and R8).
+
+**The mail persist seam removes each such character** (task 5528).
+``email_ingestion.persist.strip_nul`` calls ``storable(value, replacement="")``.
+A mail field kept the removal of task 5395, so the stored text of a mail does
+not change. The rule stays here, in one place. Fence:
+``tests/unit/test_email_batch_write.py``.
 """
 from __future__ import annotations
 
@@ -47,8 +53,11 @@ REPLACEMENT = "\ufffd"
 _UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
 
 
-def storable(value: Any) -> Any:
+def storable(value: Any, *, replacement: str = REPLACEMENT) -> Any:
     """*value*, with each NUL and each lone surrogate replaced by U+FFFD.
+
+    A caller can give another *replacement*. The empty string removes each
+    such character (the mail persist seam, task 5528).
 
     It walks a ``dict`` (keys and values), a ``list`` and a ``tuple`` to any
     depth, and it returns a new container. A ``str`` with nothing to replace
@@ -64,21 +73,21 @@ def storable(value: Any) -> Any:
     if isinstance(value, str):
         if _UNSTORABLE.search(value) is None:
             return value
-        return _UNSTORABLE.sub(REPLACEMENT, value)
+        return _UNSTORABLE.sub(replacement, value)
     if isinstance(value, dict):
         out: dict[Any, Any] = {}
         dropped = 0
         for k, v in value.items():
-            key = storable(k)
+            key = storable(k, replacement=replacement)
             if key in out:
                 dropped += 1
                 continue
-            out[key] = storable(v)
+            out[key] = storable(v, replacement=replacement)
         if dropped:
             _log.warning("pg_text.key_collision", dropped_keys=dropped)
         return out
     if isinstance(value, list):
-        return [storable(v) for v in value]
+        return [storable(v, replacement=replacement) for v in value]
     if isinstance(value, tuple):
-        return tuple(storable(v) for v in value)
+        return tuple(storable(v, replacement=replacement) for v in value)
     return value

@@ -17,9 +17,11 @@ import re
 from typing import Any
 
 from email_ingestion.llm_cap import LLMBudgetExhausted, llm_slot
+from email_ingestion.providers.base import trash_checked
 from gateway import outbound_guard
 from gateway.routes.email.automation.assistant import EMAIL_TASK_TIERS
 from gateway.routes.email.automation.drafting import (
+    _NO_FORMS,
     _agent_draft_reply,
     _build_reply_context,
     _fetch_reply_memories,
@@ -28,6 +30,7 @@ from gateway.routes.email.automation.drafting import (
     _is_no_draft,
     _record_rule_draft,
     _resolve_existing_thread_draft,
+    _signed_draft,
     _upsert_local_draft,
 )
 from gateway.routes.email.automation.identity import (
@@ -41,8 +44,10 @@ from gateway.routes.email.core import (
     _persist_rotated_creds,
     _provider_for_message,
     _savepoint,
+    _trash_message_id,
 )
 from gateway.routes.email.provider_errors import MESSAGE_GONE_DETAIL, is_message_gone
+from gateway.routes.email.signature import SignatureForms
 from sqlalchemy import text
 
 
@@ -133,7 +138,7 @@ async def remove_label(
 
     Same one-writer discipline — provider FIRST (so an authoritative round-trip
     provider like Outlook doesn't re-add it on the next sync), then the local
-    ``categories`` mirror via a race-free ``array_remove``. This is what makes a
+    ``categories`` mirror (:func:`mirror_removal`). This is what makes a
     Fix correction visible on the message it was corrected from, not just on
     future mail.
     """
@@ -142,10 +147,23 @@ async def remove_label(
         return
     if provider is not None and provider_msg_id:
         await provider.set_labels(provider_msg_id, add=[], remove=[lbl])
+    await mirror_removal(db, message_id, [lbl])
+
+
+async def mirror_removal(db: Any, message_id: str, labels: list[str]) -> None:
+    """The DB half of ``remove_label``: take *labels* off the ``categories``
+    mirror in one race-free statement. Call it after the provider took them.
+    A label that stays here looks to the next sync as a removal by the member,
+    and the label learner stores an exclude pattern (task 6640).
+
+    The case of a name does not count, as in the label learner and in Gmail:
+    a sync writes "Newsletter" over the "newsletter" of a rule."""
     await db.execute(text(
-        "UPDATE email_messages SET categories = array_remove(categories, :lbl), "
-        "updated_at = now() WHERE id = :id"
-    ), {"id": message_id, "lbl": lbl})
+        "UPDATE email_messages SET categories = ARRAY("
+        "  SELECT c FROM unnest(categories) AS c WHERE lower(c) NOT IN ("
+        "    SELECT lower(l) FROM unnest(CAST(:rm AS text[])) AS l)"
+        "), updated_at = now() WHERE id = :id"
+    ), {"id": message_id, "rm": labels})
 
 
 async def _rule_label_values(db: Any, rule_id: str) -> list[str]:
@@ -547,6 +565,8 @@ async def _rule_draft_files(db: Any, message_id: str, owner: str) -> Any:
     from acb_auth.roles import UserContext, UserRole  # noqa: PLC0415
     from acb_common.db import current_tenant  # noqa: PLC0415
     from gateway.routes.email.automation.draft_files import (  # noqa: PLC0415
+        RULE_FILE_CHARS,
+        RULE_TOTAL_CHARS,
         load_draft_files,
     )
 
@@ -556,7 +576,8 @@ async def _rule_draft_files(db: Any, message_id: str, owner: str) -> Any:
     member = UserContext(email=owner, role=UserRole.EMPLOYEE, organization_id=str(org))
     try:
         return await load_draft_files(db, message_id, member, budget_s=RULE_FILES_BUDGET_S,
-                                      vision=None)
+                                      vision=None, max_file_chars=RULE_FILE_CHARS,
+                                      max_total_chars=RULE_TOTAL_CHARS)
     except Exception as exc:  # noqa: BLE001 - a rule draft still writes
         _log.warning("email.rule_draft_files_failed", error=type(exc).__name__)
         return None
@@ -570,10 +591,32 @@ def _action_copies(action: dict[str, Any]) -> tuple[list[str] | None, list[str] 
     return ([cc] if cc else None), ([bcc] if bcc else None)
 
 
+async def _unsigned_reply_to(
+    provider: Any, draft_id: str, forms: SignatureForms, to: str,
+) -> list[str]:
+    """The To of a new reply draft, for its local row (WS-17 SG-5b).
+
+    ``createReply`` of Outlook sets the Reply-To of the mail, and the rule
+    knows the sender only. In ``none`` mode a send goes with no rewrite, so a
+    chat card compares its people with the provider draft. The row then holds
+    what the provider holds, or that send answers 409 for a draft that nobody
+    changed. In each other mode, and after a failed read, it is *to*, as on
+    main."""
+    if forms.reply_mode == "none":
+        try:
+            held = await provider.get_draft_recipients(draft_id)
+            return list(held.get("to") or []) or [to]
+        except NotImplementedError:
+            pass  # IMAP: its send takes the people of the row
+        except Exception as exc:  # the draft exists, so keep it
+            _log.warning("email.rule_draft_recipients_unread", error=type(exc).__name__)
+    return [to]
+
+
 async def _apply_rule_actions(
     db: Any, provider: Any, message_id: str, provider_msg_id: str,
     actions: list[dict[str, Any]], email: dict[str, str] | None = None,
-    about: str = "", signature: str = "", user_email: str = "",
+    about: str = "", forms: SignatureForms = _NO_FORMS, user_email: str = "",
     account_id: str = "", errors_out: list[dict[str, str]] | None = None,
     rule_id: str = "",
 ) -> list[str]:
@@ -582,7 +625,9 @@ async def _apply_rule_actions(
 
     ``rule_id`` keys the NOTIFY_ME request, so a second run of one rule on one
     message records one request (WS-59 RE-5). ``user_email`` is the mailbox
-    owner, and NOTIFY_ME tells that member only.
+    owner, and NOTIFY_ME tells that member only. ``forms`` is the signature of
+    the mailbox: a reply draft takes its ``reply`` form and FORWARD takes its
+    ``forward`` form (SG-5b part 2, §23.3.6 decision 10).
 
     If ``errors_out`` is provided, each action that raises is appended as
     ``{"type", "error"}`` so the History view can show inbox-zero-style
@@ -626,7 +671,9 @@ async def _apply_rule_actions(
                 await provider.move_to_folder(provider_msg_id, "archive")
                 await db.execute(text("UPDATE email_messages SET folder='archive', updated_at=now() WHERE id=:id"), {"id": message_id})
             elif t == "TRASH":
-                await provider.trash_message(provider_msg_id)
+                # Task 4095: the IMAP trash checks the stored Message-ID.
+                await trash_checked(provider, provider_msg_id,
+                                    await _trash_message_id(db, provider, message_id))
                 await db.execute(text("UPDATE email_messages SET folder='trash', updated_at=now() WHERE id=:id"), {"id": message_id})
             elif t == "MARK_SPAM":
                 await provider.move_to_folder(provider_msg_id, "junk")
@@ -732,8 +779,9 @@ async def _apply_rule_actions(
                     # (H-377). No member waits, so the budget is longer.
                     draft_email["_files"] = await _rule_draft_files(
                         db, str(message_id), user_email)
+                    draft_email["_rule_draft"] = True  # old thread cap (task 5890)
                     body = await _agent_draft_reply(
-                        draft_email, about, signature, user_email, use_agent=True,
+                        draft_email, about, forms.of("reply"), user_email, use_agent=True,
                         confidence=draft_conf,
                         model=draft_tier, account_id=account_id,
                     )
@@ -745,10 +793,7 @@ async def _apply_rule_actions(
                     continue
                 # Signature-in-body: the rule-created draft shows the signature
                 # upstream too (idempotent; send re-signing dedups).
-                from gateway.routes.email.signature import (
-                    append_signature_text,
-                )
-                body = append_signature_text(signature, body)
+                body = _signed_draft(forms, body, "reply")
                 to = a.get("to_address") or email.get("from", "")
                 if not to:
                     continue
@@ -779,12 +824,15 @@ async def _apply_rule_actions(
                 # in-thread immediately (matches the manual draft write-path).
                 # The From is the sending mailbox (MB-14, EM-T8e-1).
                 if draft_pid and account_id:
+                    held_to = ([to] if a.get("to_address") else
+                               await _unsigned_reply_to(provider, draft_pid, forms, to))
                     await _upsert_local_draft(
-                        db, account_id, draft_pid,
+                        db, account_id, draft_pid, kind="reply",
                         thread_id=email.get("thread_id") or None,
                         owner_email=await _draft_from_address(
                             db, account_id, None if tmpl else draft_email, email),
-                        to_email=to, subject=subj, body=body, cc=cc, bcc=bcc,
+                        to_email=to, to_addresses=held_to,
+                        subject=subj, body=body, cc=cc, bcc=bcc,
                     )
                 # AI-written (non-template) drafts: remember for edit-learning.
                 # commit=False: every caller of _apply_rule_actions holds a
@@ -813,10 +861,7 @@ async def _apply_rule_actions(
                 fwd_subject = a.get("subject") or f"Fwd: {email.get('subject', '')}"
                 # Sign the forward note too — the splitter keeps the signature
                 # ABOVE the "---------- Forwarded message" block.
-                from gateway.routes.email.signature import (
-                    append_signature_text,
-                )
-                fwd = append_signature_text(signature, fwd)
+                fwd = _signed_draft(forms, fwd, "forward")
                 fcc, fbcc = _action_copies(a)  # H-404, as for a reply
                 fwd_pid = await provider.create_draft(
                     to=[a["to_address"]],
@@ -827,7 +872,7 @@ async def _apply_rule_actions(
                 )
                 if fwd_pid and account_id:
                     await _upsert_local_draft(
-                        db, account_id, fwd_pid, thread_id=None,
+                        db, account_id, fwd_pid, kind="forward", thread_id=None,
                         owner_email=await _draft_from_address(
                             db, account_id, email),
                         to_email=a["to_address"],

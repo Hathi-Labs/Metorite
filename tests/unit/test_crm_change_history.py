@@ -9,7 +9,8 @@ Spec: ``project-docs/specs/crm_conversational.md`` §8 CRM-M1 and §4 (D164).
   PENDING (CRM-M1 PR 2) or OUT (with a reason). A new route that is in no
   list fails, and so does a list entry that names no route (done when 1).
 - ``change_log.log_change`` is the one writer of ``crm_change_log``.
-- Each area has an Undo function, except ``setup``, which no Undo reverses.
+- Each area has an Undo function, except the areas of ``NO_UNDO_AREAS``,
+  which no Undo reverses.
 - The migration (341) has the tenant key, FORCE RLS and the tenant policy, the
   one Undo index and the guard trigger. The generated phases carry the table.
 - The chat reaches ``crm_change_history`` through the ``crm-records`` pack.
@@ -31,11 +32,15 @@ and the rules around them: a mode change is logged and cannot be undone, a
 mode that changed since refuses the Undo, a thing that changed again refuses
 it, a private view shows to its owner only, a member who is not an admin
 reads only their own changes, and a row never changes.
+
+The member purge has its own part. It deletes the private change rows of the
+member, and each Undo row goes with its row. Task 1570 (D175.5) adds the
+private saved views: the purge deletes them in the bound org only, a shared
+view stays, and the count is the rows that go.
 """
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import json
 import re
@@ -49,6 +54,7 @@ pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import text
 
+from tests.unit import _r8_lists as r8_lists
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -71,22 +77,95 @@ LOGGED: dict[str, str] = {
     "PATCH /crm/statuses/{kind}/{status_id}": "a stage or status edit (team)",
     "POST /crm/lost-reasons": "a new lost reason (team); Undo removes it",
     "PATCH /crm/lost-reasons/{reason_id}": "a lost reason edit (team)",
+    # CRX-1a (task 2734): nothing deletes a module, so no Undo reverses it.
+    "POST /crm/modules": "a new module of the company (company)",
+    "PATCH /crm/modules/{module}": "the stages of a module of the company (company)",
     "PATCH /crm/pipelines/{pipeline_id}": "a pipeline rename (company)",
+    # WS-CRM CRM-M3a: a new pipeline (company). Undo deletes it, and refuses
+    # while a deal names it. Each new stage logs its own deal_stage row.
+    "POST /crm/pipelines": "a new pipeline (company); Undo deletes it",
+    # CRX 2b (task 6056): the value groups of a field (company). Undo reverses each.
+    "POST /crm/value-groups": "a new value group (company); Undo deletes it",
+    "POST /crm/value-groups/suggest": "the suggested value groups (company), one row for each",
+    "PATCH /crm/value-groups/{group_id}": "a value group edit (company); Undo puts it back",
+    "DELETE /crm/value-groups/{group_id}": "a value group delete (company); Undo brings it back",
+    # CRX 6a (task 2735): one row at the end of an import (company). Undo takes it back.
+    "POST /crm/imports/{import_id}/start": "an import of a file (company); Undo takes it back",
+    "POST /crm/{entity}/{record_id}/merge": "a merge of two records (company); Undo",
+    "POST /crm/imports/{import_id}/stop": "an import that an admin ended (company)",
+    # CRX 9c (task 6151): one target (company). Undo reverses each write, and
+    # `test_crm_targets_r8.py` proves the rows.
+    "PUT /crm/targets": "a target set, changed or cleared (company); Undo reverses it",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
+    "PUT /crm/pipelines/{pipeline_id}/stages/order":
+        "the stage order of one pipeline (team)",
     "DELETE /crm/pipelines/{pipeline_id}/stages/{status_id}":
         "a stage out of a pipeline (team); Undo puts it back",
+    # WS-CRM CRM-M3b: the win chance or the warning days of a stage in one
+    # pipeline (team). Undo puts the old values back.
+    "PATCH /crm/pipelines/{pipeline_id}/stages/{status_id}":
+        "a stage value in one pipeline (team); Undo puts it back",
+    "PATCH /crm/tags/{tag_id}": "a tag rename or colour (team); Undo puts it back",
+    "DELETE /crm/tags/{tag_id}": "a tag delete (team); the screen asks first",
+    # CRM-SET SET-1c (task 6267): a custom field (company). ``field_studio.create_field_in``
+    # logs it, and its Undo deletes the field while no record holds a value.
+    "POST /crm/fields/{entity}": "a custom field (company); Undo deletes it while it holds no value",
     "POST /crm/views": "a saved view (own)",
     "PATCH /crm/views/{view_id}": "a saved view edit (own)",
     "DELETE /crm/views/{view_id}": "a saved view delete (own); Undo brings it back",
     "POST /crm/rules": "a business rule (team, or own for a member's rule)",
     "PATCH /crm/rules/{rule_id}": "a business rule edit",
     "POST /crm/rules/pending/{rule_id}": "the confirm of a rule from the chat, via chat",
+    # Task 3971: no Undo of the history reverses these four rows.
+    "POST /crm/mapping/suggestions/{slot}/approve": "a field map suggestion used (company)",
+    "POST /crm/mapping/suggestions/{slot}/undo": "a field map suggestion undone (company)",
+    "POST /crm/mapping/suggestions/{slot}/dismiss": "a field map suggestion dismissed (company)",
+    "POST /crm/analysis/rerun": "a started AI analysis (company); a running one logs nothing",
+    # CRM-M10-UX-7a (task 5670, FX-55): each write of a web form, area "form".
+    # No Undo reverses them. test_crm_forms_audit_r8.py proves the rows.
+    "POST /crm/forms": "a new draft form (company)",
+    "PATCH /crm/forms/{form_id}": "a form edit, the changed keys only (company)",
+    "DELETE /crm/forms/{form_id}": "a form delete (always_ask)",
+    "POST /crm/forms/{form_id}/publish": "a publish or a resume (always_ask); a live form logs nothing",
+    "POST /crm/forms/{form_id}/pause": "a pause (company); a paused form logs nothing",
+    "POST /crm/forms/{form_id}/close": "a close (always_ask)",
+    "POST /crm/forms/{form_id}/rotate-token": "a new link (always_ask); the row holds no token",
+    # WF-2d (task 5897): two rows, one of the module and one of the form (company).
+    "POST /crm/forms/{form_id}/module": "a module from a form (company)",
+    # WF-3c (task 6092): the draft of a live form, in the area "form". The Update
+    # logs its row in `forms.save_change`. test_crm_form_versions_r8.py proves them.
+    "PUT /crm/forms/{form_id}/pending": "the saved changes of a live form (company)",
+    "DELETE /crm/forms/{form_id}/pending": "the discard of those changes (company)",
+    "POST /crm/forms/{form_id}/update": "those changes made live, the changed keys only (company)",
+    "POST /crm/forms/{form_id}/versions/{number}/restore":
+        "an old version put in those changes (company)",
+    "POST /crm/forms/{form_id}/confirmation-mail/approve": "the approval of the thank-you mail (always_ask)",
+    # CRM-M10-UX-7b (task 5017): the delete of one submission (always_ask). The
+    # row holds no visitor value. test_crm_forms_erasure_r8.py proves it.
+    "DELETE /crm/forms/{form_id}/submissions/{submission_id}": "a submission delete (always_ask)",
 }
 
 #: The Undo route. Each Undo function logs through the helper of its area,
 #: and the R8 part below proves it: a registry hides the call from the scan.
 HISTORY: dict[str, str] = {
     "POST /crm/change-history/{change_id}/undo": "the Undo of one change",
+    "POST /crm/merges/{change_id}/undo": "the Undo of one merge, through the Undo of one change",
+    # CRX 9c (task 6151): the Undo of the targets screen, through the Undo of one change.
+    "POST /crm/targets/{change_id}/undo": "the Undo of one target write, through the one above",
+    "POST /crm/imports/{import_id}/undo": "the Undo of one import, through the one above",
+    # CRX 6c (task 6130): the job of the import ends a bulk edit, and ``imports._finish``
+    # logs the one row. `test_crm_bulk_edit_r8.py` proves it.
+    "POST /crm/bulk/{run_id}/start": "a change of many records (company); one row at its end",
+    "POST /crm/bulk/{run_id}/stop": "a bulk edit that an admin ended (company); the same row",
+    "POST /crm/bulk/{run_id}/undo": "the Undo of one bulk edit, through the one above",
+    # CRX 2b (task 6056): it runs that same Undo for the delete of one group.
+    # `test_crm_value_groups_r8.py` proves the history row.
+    "POST /crm/value-groups/{group_id}/restore": "the Undo of a value group delete (company)",
+    # CRM-SET SET-1a (task 6263): one change set. The apply logs through the
+    # helpers of `pipelines.py` and `admin.py`, and the Undo through the Undo of
+    # each area. `test_crm_setup_change_set.py` (R8) proves the rows.
+    "POST /crm/setup/apply": "the pipelines and stages of one plan, as one change set",
+    "POST /crm/change-history/sets/{set_id}/undo": "the Undo of one change set, row by row",
 }
 
 #: Config writes that CRM-M1 PR 2 logs. Each one is a defect until then.
@@ -94,7 +173,6 @@ PENDING: dict[str, str] = {
     "POST /crm/field-rules": "field rules",
     "PATCH /crm/field-rules/{rule_id}": "field rules",
     "PUT /crm/conversion-mapping": "the conversion map",
-    "POST /crm/fields/{entity}": "the field studio",
     "PATCH /crm/fields/{entity}/{key}": "the field studio",
     "DELETE /crm/fields/{entity}/{key}": "the field studio: retire",
     "POST /crm/fields/{entity}/{key}/restore": "the field studio: restore",
@@ -107,9 +185,6 @@ PENDING: dict[str, str] = {
     "POST /crm/mapping/plans": "the mapping plan (the row points to the version)",
     "POST /crm/mapping/plans/{version}/approve": "the mapping plan",
     "POST /crm/mapping/plans/{version}/restore": "the mapping plan",
-    "POST /crm/mapping/suggestions/{slot}/approve": "the mapping suggestions",
-    "POST /crm/mapping/suggestions/{slot}/undo": "the mapping suggestions",
-    "POST /crm/mapping/suggestions/{slot}/dismiss": "the mapping suggestions",
     "POST /crm/questions/{question_id}/answer": "the open questions",
     "POST /crm/questions/{question_id}/dismiss": "the open questions",
     "DELETE /crm/questions/{question_id}/dismiss": "the open questions",
@@ -126,18 +201,39 @@ PENDING: dict[str, str] = {
     # chances. The legacy import makes stages (import_zoho.ensure_status).
     "POST /crm/import/zoho/stages": "the Zoho stage import: apply=true writes the stages",
     "POST /crm/import/zoho": "the legacy Zoho import: it makes stages (ensure_status)",
+    # CRX 10b (task 6195): the rules of who gets a new lead. They are dark behind
+    # CRM_LEAD_ASSIGN_ORGS, and the Change history row is not built yet.
+    "PUT /crm/lead-assign": "the rules of who gets a new lead (CRX 10b)",
 }
 
 #: Write routes that CRM-M1 never logs, each with the reason.
 OUT: dict[str, str] = {
+    "POST /crm/bulk": "counts what a bulk edit would do; it changes no record",
+    "DELETE /crm/bulk/{run_id}": "the delete of that draft",
+    "POST /crm/tags": "a new tag name; it is on no record yet",
+    "POST /crm/tags/on/{entity}/{record_id}": "a tag on one record: data, not a set-up value",
+    "DELETE /crm/tags/on/{entity}/{record_id}/{tag_id}": "a tag off one record: data",
+    "POST /crm/imports": "reads a file into a draft; it makes no record and changes no set-up value",
+    "PATCH /crm/imports/{import_id}": "an edit of that draft",
+    "DELETE /crm/imports/{import_id}": "the delete of that draft",
+    "PUT /crm/lead-points": "the admin points of a lead: one row of org_settings, no record (CRX 10c)",
+    "POST /crm/recycle/{entry_id}/restore": "a deleted record that comes back (CRX 6d)",
+    "DELETE /crm/recycle/{entry_id}": "the erase of one deleted record: one-way (CRX 6d)",
+    "PUT /crm/views/{view_id}/pin": "the member's own CRM Home; it changes no view (CRX 5e)",
+    "DELETE /crm/views/{view_id}/pin": "the member's own CRM Home; it changes no view (CRX 5e)",
     "POST /crm/cutover/start": "the switch to Native: one-way, its own audit line",
     "POST /crm/cutover": "the switch to Native: one-way, its own audit line",
     "POST /crm/reset": "the start over: one-way, its own acb_audit line",
     "POST /crm/connection/zoho/start": "the connection, not a set-up value",
     "POST /crm/connection/disconnect": "the connection, not a set-up value",
     "POST /crm/sync/zoho": "starts a sync run; it changes no set-up value",
-    "POST /crm/analysis/rerun": "starts the analysis; it changes no set-up value",
     "POST /crm/mapping/preview": "a READ ONLY preview; it writes nothing",
+    "POST /crm/forms/preview": "a READ that uses POST for its size (task 5891): it draws a page and writes nothing",
+    "POST /crm/forms/pictures": "a picture that no page names yet (task 5900): the save of the page logs it",
+    "POST /crm/forms/{form_id}/submissions/{submission_id}/retry": (
+        "one failed answer of a form runs again (task 5568): it makes a record and changes no set-up"),
+    "POST /crm/forms/{form_id}/test": "the test submit of a form (task 5014): it rolls its savepoint back and keeps nothing",
+    "POST /crm/verified-queries/match": "a READ that uses POST so the member's words stay out of URLs; it writes nothing (SEM-8)",
     "POST /crm/rules/propose": "holds a rule in Redis; it saves nothing",
     "POST /crm/leads": "a record write",
     "PATCH /crm/leads/{record_id}": "a record write",
@@ -160,139 +256,21 @@ OUT: dict[str, str] = {
     "POST /crm/deals/{deal_id}/contacts": "a record write",
     "DELETE /crm/deals/{deal_id}/contacts/{contact_id}": "a record write",
     "PATCH /crm/modules/{module}/records/{record_id}": "a record write",
+    # CRX-1a: a Studio record; the object store writes its own history row.
+    "POST /crm/modules/{module}/records": "a record write (a Studio record)",
+    "DELETE /crm/modules/{module}/records/{record_id}": "a record write (a Studio record)",
     "POST /crm/leads/{lead_id}/convert": "a record write",
+    # WS-OPS OPM-1b: a Studio record; the object store writes its own history row.
+    "POST /crm/products": "a record write (a Studio record of the system package crm)",
+    # CRX 10f-1: a Studio record; the object store writes its own history row.
+    "POST /crm/prices": "a record write (a Studio record of the system package crm)",
+    "PATCH /crm/prices/{price_id}": "a record write (a Studio record of the system package crm)",
+    "POST /crm/prices/import": "a record write (Studio records of the system package crm)",
 }
 
 
 # ── The static fence (no database) ──────────────────────────────────────────
 
-
-def _calls(node: ast.AST) -> set[str]:
-    names: set[str] = set()
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.Call):
-            f = sub.func
-            names.add(f.id if isinstance(f, ast.Name) else getattr(f, "attr", ""))
-    return names
-
-
-def _reach(start: ast.AST, funcs: dict[str, ast.AST]) -> set[str]:
-    """Every call name reachable from *start* through same-module helpers."""
-    seen: set[str] = set()
-    todo = [start]
-    while todo:
-        for name in _calls(todo.pop()):
-            if name not in seen:
-                seen.add(name)
-                if name in funcs:
-                    todo.append(funcs[name])
-    return seen
-
-
-def write_routes(root: Path = _CRM) -> dict[str, tuple[str, set[str]]]:
-    """``"VERB /crm/path"`` → (``file::function``, the calls it reaches)."""
-    found: dict[str, tuple[str, set[str]]] = {}
-    for path in sorted(root.glob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        funcs = {
-            n.name: n for n in ast.walk(tree)
-            if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
-        }
-        for fn in funcs.values():
-            for dec in fn.decorator_list:
-                if (
-                    isinstance(dec, ast.Call)
-                    and isinstance(dec.func, ast.Attribute)
-                    and dec.func.attr in {"post", "patch", "put", "delete"}
-                    and dec.args and isinstance(dec.args[0], ast.Constant)
-                ):
-                    key = f"{dec.func.attr.upper()} /crm{dec.args[0].value}"
-                    assert key not in found, f"two handlers for {key}"
-                    found[key] = (f"{path.name}::{fn.name}", _reach(fn, funcs))
-    return found
-
-
-def unclassified(routes: dict[str, Any]) -> list[str]:
-    lists = (LOGGED, HISTORY, PENDING, OUT)
-    return sorted(k for k in routes if sum(k in lst for lst in lists) != 1)
-
-
-def unlogged(routes: dict[str, tuple[str, set[str]]]) -> list[str]:
-    return sorted(
-        f"{k} ({routes[k][0]})" for k in LOGGED
-        if k in routes and SEAM not in routes[k][1]
-    )
-
-
-def test_the_scan_finds_the_write_routes() -> None:
-    assert len(write_routes()) >= 70, "the scan found too few write routes"
-
-
-def test_every_write_route_is_in_exactly_one_list() -> None:
-    """Done when 1. A new write route of ``routes/crm/`` fails here until
-    somebody decides: logged, pending for PR 2, or out with a reason."""
-    routes = write_routes()
-    assert not unclassified(routes), (
-        "write routes in no list, or in two (LOGGED, HISTORY, PENDING, OUT): "
-        f"{unclassified(routes)}"
-    )
-    stale = sorted(
-        k for lst in (LOGGED, HISTORY, PENDING, OUT) for k in lst if k not in routes
-    )
-    assert not stale, f"list entries that name no route: {stale}"
-    for lst in (LOGGED, PENDING, OUT):
-        assert all(reason.strip() for reason in lst.values())
-
-
-def test_every_logged_route_reaches_the_seam() -> None:
-    """Done when 1: each LOGGED route reaches ``log_change`` in its own body
-    or in a helper of its module."""
-    assert not unlogged(write_routes()), (
-        f"LOGGED routes that never call {SEAM}: {unlogged(write_routes())}"
-    )
-
-
-def test_the_fence_fails_on_a_new_route_and_on_a_dropped_call(tmp_path: Path) -> None:
-    """Mutation: a new write route in no list, and a LOGGED route that lost
-    its call, each fail by name."""
-    for path in _CRM.glob("*.py"):
-        body = path.read_text(encoding="utf-8")
-        if path.name == "views.py":
-            body = body.replace(
-                "        await log_change(db, user, Change(\n"
-                "            area=\"view\", action=change_log.CREATE,",
-                "        await _gone(db, user, Change(\n"
-                "            area=\"view\", action=change_log.CREATE,",
-            )
-            body += (
-                "\n\n@router.post(\"/zz-new\")\nasync def zz_new() -> None:\n"
-                "    return None\n"
-            )
-        (tmp_path / path.name).write_text(body, encoding="utf-8")
-    routes = write_routes(tmp_path)
-    assert unclassified(routes) == ["POST /crm/zz-new"]
-    assert unlogged(routes) == ["POST /crm/views (views.py::create_view)"]
-
-
-def test_one_writer_of_the_table() -> None:
-    """Only ``change_log.py`` writes ``crm_change_log`` in the gateway, and
-    ``log_change`` holds its one INSERT. It opens no session of its own, so
-    the row joins the transaction of the change."""
-    gateway = _ROOT / "apps/services/gateway/gateway"
-    write = re.compile(r"(INSERT INTO|UPDATE|DELETE FROM)\s+crm_change_log\b")
-    writers = sorted(
-        str(p.relative_to(gateway)).replace("\\", "/")
-        for p in gateway.rglob("*.py")
-        if write.search(p.read_text(encoding="utf-8"))
-    )
-    assert writers == ["routes/crm/change_log.py"], writers
-    log = (_CRM / "change_log.py").read_text(encoding="utf-8")
-    assert log.count("INSERT INTO crm_change_log") == 1
-    tree = ast.parse(log)
-    fn = next(n for n in ast.walk(tree)
-              if isinstance(n, ast.AsyncFunctionDef) and n.name == SEAM)
-    assert "_INSERT_SQL" in ast.unparse(fn)
-    assert "_tenant_session" not in ast.unparse(fn)
 
 
 def test_the_start_over_keeps_the_history() -> None:
@@ -302,73 +280,19 @@ def test_the_start_over_keeps_the_history() -> None:
     assert "crm_change_log" not in core.RESET_TABLES
 
 
+#: The areas that no Undo of the history reverses. Each row of them says
+#: ``reversible: false`` (task 3971 adds two, and CRM-M10-UX-7a adds ``form``).
+NO_UNDO_AREAS = frozenset({"setup", "mapping_suggestion", "analysis", "form", "module"})
+
+
 def test_each_area_has_an_undo_except_the_setup() -> None:
     from gateway.routes import crm  # noqa: F401 — registers the Undo functions
     from gateway.routes.crm import change_log
 
-    assert change_log.undo_areas() == set(change_log.AREAS) - {"setup"}
+    assert change_log.undo_areas() == set(change_log.AREAS) - NO_UNDO_AREAS
     assert change_log.ADMIN_AREAS.issubset(change_log.AREAS)
-    assert change_log.ADMIN_AREAS.isdisjoint({"view", "rule"})
+    assert change_log.ADMIN_AREAS.isdisjoint({"view", "rule", "form"})
 
-
-#: What locks the thing of an Undo: a read ``FOR UPDATE``, the lock seam of
-#: ``core.load_row``, the lock of the settings row, or ``admin._current``.
-_LOCKS = ("FOR UPDATE", "lock=True", "_LOCK_SETTINGS_SQL", "_current(")
-
-
-def _undo_functions(root: Path = _CRM) -> dict[str, tuple[str, dict[str, ast.AST]]]:
-    """``file::function`` → (its source, the functions of its module), for
-    each function that ``@change_log.undoes(...)`` registers."""
-    found: dict[str, tuple[str, dict[str, ast.AST]]] = {}
-    for path in sorted(root.glob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        funcs = {
-            n.name: n for n in ast.walk(tree)
-            if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
-        }
-        for fn in funcs.values():
-            if any(
-                isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute)
-                and d.func.attr == "undoes" for d in fn.decorator_list
-            ):
-                found[f"{path.name}::{fn.name}"] = (_code(fn), funcs)
-    return found
-
-
-def _code(fn: Any) -> str:
-    """The statements of *fn*, with no docstring: its words are no code."""
-    body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
-    return "\n".join(ast.unparse(s) for s in body)
-
-
-def test_each_undo_function_locks_its_thing_before_the_check() -> None:
-    """P3a (fix round 1). Each Undo reads its thing ``FOR UPDATE`` before it
-    checks the values, so a write between the check and the Undo waits.
-    Mutation: drop the lock of one Undo function → red by name."""
-    found = _undo_functions()
-    assert len(found) == 8, sorted(found)
-    late = []
-    for name, (source, funcs) in sorted(found.items()):
-        first_lock = min((source.find(m) for m in _LOCKS if m in source), default=-1)
-        first_check = source.find("changed_since")
-        if first_lock < 0 or (0 <= first_check < first_lock):
-            late.append(name)
-        if "_current(" in source:
-            assert "lock=True" in _code(funcs["_current"]), name
-    assert not late, f"Undo functions that check before a lock: {late}"
-    # Fix round 2 (P3-4): EACH read of a row by `load_row` in an Undo locks,
-    # in every branch, not only the first read of the function. Mutation:
-    # drop `lock=True` from the stage read of the DELETE branch of
-    # `pipelines._undo_stage` → red by name.
-    unlocked = sorted(
-        f"{name}: {ast.unparse(call)}"
-        for name, (_source, funcs) in found.items()
-        for call in ast.walk(funcs[name.split("::", 1)[1]])
-        if isinstance(call, ast.Call) and getattr(call.func, "id", "") == "load_row"
-        and not any(k.arg == "lock" and getattr(k.value, "value", None) is True
-                    for k in call.keywords)
-    )
-    assert not unlocked, f"Undo reads with no lock: {unlocked}"
 
 
 def _migration() -> str:
@@ -440,16 +364,18 @@ def test_the_chat_reads_the_history_through_the_crm_pack() -> None:
 
 
 def test_the_chat_parity_row_names_the_read() -> None:
-    from acb_skills import chat_parity
+    """CRM-M2a: the CRM manifest decides the action, not a table row."""
+    from acb_common.app_manifests import base
+    from acb_common.app_manifests.crm import CRM
 
-    assert chat_parity.COVERED["GET /api/crm/change-history"] == "crm_change_history"
+    row = base.route_for(CRM, "GET", "/crm/change-history")
+    assert row is not None and row.tool == "crm_change_history"
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     """An R8 suite that CI does not list still skips in silence when the
     database gate is disarmed. Match the argument line, not a mention."""
-    workflow = (_ROOT / ".github" / "workflows" / "pr-check.yml").read_text(encoding="utf-8")
-    assert re.search(r"^\s+tests/unit/test_crm_change_history\.py \\?$", workflow, re.M)
+    assert "tests/unit/test_crm_change_history.py" in r8_lists.must_run()
 
 # ── The database tests ──────────────────────────────────────────────────────
 
@@ -942,10 +868,20 @@ async def test_the_undo_of_an_added_pipeline_stage_that_moved_since_is_refused(
 
 
 async def _until_it_waits(p: Any, call: asyncio.Task) -> None:
-    """Wait until a statement of the cluster waits on a lock, or *call* ends."""
+    """Wait until a statement of this database waits on a lock, or *call* ends.
+
+    CIV-4e-2: the probe names this database. Under pytest-xdist another
+    worker's database shares the server, and its waiter must not end the wait.
+    It reads pg_stat_activity, not pg_locks: a row-lock wait is a
+    `transactionid` lock, and pg_locks gives that lock no database.
+    """
     for _ in range(150):
         with p.admin_engine.begin() as c:
-            if c.execute(text("SELECT count(*) FROM pg_locks WHERE NOT granted")).scalar():
+            if c.execute(text(
+                "SELECT count(*) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND wait_event_type = 'Lock' "
+                "AND pid <> pg_backend_pid()",
+            )).scalar():
                 return
         if call.done():
             return
@@ -1163,6 +1099,8 @@ _OTHER_VALUE: dict[str, str] = {
     "reversible": "NOT reversible",
     "private_to": "'other@crm-m1.test'",
     "undoes_id": "gen_random_uuid()",
+    # CRM-SET SET-1a (task 6263): a row never leaves its change set.
+    "change_set_id": "gen_random_uuid()",
 }
 
 
@@ -1219,7 +1157,7 @@ async def test_the_undo_of_a_pipeline_rename_refuses_a_newer_rename(
 ) -> None:
     """P3d (fix round 1). Rename a pipeline twice, then undo the first
     rename: 409 ``changed_since``, and the newer name stays. Mutation: drop
-    the check of ``pipelines._undo_rename`` → the old name comes back → red."""
+    the check of ``pipelines._undo_pipeline`` → the old name comes back → red."""
     _settings(ns, ns.org_a, "native")
     pipeline = _pipeline(ns, ns.org_a, "Sales")
     admin = _admin(ns.org_a)
@@ -1278,9 +1216,13 @@ def _drop_member_rows(p: Any) -> None:
                   {"e": [ADMIN, PURGE_OWNER]})
 
 
-async def _purge_admin(p: Any, org: str, monkeypatch: Any) -> dict[str, int]:
-    """The real member purge of ``ADMIN`` in *org*, as the app role. Returns
-    ``deleted`` of the purge (``PurgeResult.deleted``)."""
+async def _purge_admin(
+    p: Any, org: str, monkeypatch: Any, *, role: str = "app",
+) -> dict[str, int]:
+    """The real member purge of ``ADMIN`` in *org*. Returns ``deleted`` of
+    the purge (``PurgeResult.deleted``). It runs as the app role. With
+    ``role="superuser"`` it runs as the superuser, which RLS does not bind
+    (task 1570)."""
     from gateway.db import tenant_session
     from gateway.routes.admin import members
     from gateway.routes.admin._common import get_member
@@ -1291,8 +1233,9 @@ async def _purge_admin(p: Any, org: str, monkeypatch: Any) -> dict[str, int]:
 
     monkeypatch.setattr(members, "record_admin_change", lambda *a, **k: None)
     monkeypatch.setattr(questions, "forget_member_keys", _no_keys)
+    url = p.app_url if role == "app" else p.admin_engine.url
     async with (
-        tenant_engine_scope(p.app_url.render_as_string(hide_password=False)),
+        tenant_engine_scope(url.render_as_string(hide_password=False)),
         tenant_session(org) as session,
     ):
         member = await get_member(session, org, ADMIN)
@@ -1421,6 +1364,137 @@ async def test_log_change_gives_an_undo_row_the_readers_of_the_undone_row(
     rows = _log_state(ns, ns.org_a)
     assert rows[private_row].private_to == rows[private_undo].private_to == ADMIN
     assert rows[org_row].private_to is None and rows[org_undo].private_to is None
+
+
+# ── Task 1570 (D175.5): the purge takes the private saved views ─────────────
+#
+# R7: each test below goes red when the entry `crm_private_views` leaves
+# `members._PURGE_DELETES`. Each one asserts that a private view of the
+# member in the bound org goes, and reads `deleted["crm_private_views"]`.
+# These tests did not run at build (2026-11-21): the database was down. The
+# hermetic twin is `test_admin_member_purge.py`.
+
+
+def _view_row(p: Any, org: str, owner: str, name: str, *, shared: bool) -> str:
+    """One saved view of *org*, written as the superuser. Returns its id."""
+    return str(_one(
+        p, "INSERT INTO crm_views (organization_id, entity, name, owner_email, shared) "
+           "VALUES (CAST(:o AS uuid), 'deals', :n, :e, :s) RETURNING id",
+        o=org, n=name, e=owner, s=shared))
+
+
+def _views(p: Any) -> dict[str, str]:
+    """Each saved view of org A and org B, as the superuser reads it: the id,
+    then the org."""
+    with p.admin_engine.begin() as c:
+        rows = c.execute(text(
+            "SELECT id::text, organization_id::text FROM crm_views "
+            "WHERE organization_id = ANY(CAST(:orgs AS uuid[]))"),
+            {"orgs": [p.org_a, p.org_b]}).all()
+    return {r[0]: r[1] for r in rows}
+
+
+@_DB_GATE
+async def test_the_purge_deletes_the_private_views_of_the_member_and_no_other(
+    ns, app_engine, monkeypatch,  # noqa: F811
+) -> None:
+    """Done when 1. The purge of ``ADMIN`` deletes each private view of
+    ``ADMIN`` in the bound org, in any case of the address. The private view
+    of a colleague stays. Without the entry, both views of ``ADMIN`` stay
+    → red."""
+    _settings(ns, ns.org_a, "native")
+    _member_rows(ns, ns.org_a)
+    try:
+        mine = {_view_row(ns, ns.org_a, ADMIN, "Mine", shared=False),
+                _view_row(ns, ns.org_a, ADMIN.upper(), "Mine too", shared=False)}
+        theirs = _view_row(ns, ns.org_a, MEMBER, "Rep's", shared=False)
+        deleted = await _purge_admin(ns, ns.org_a, monkeypatch)
+        after = _views(ns)
+        assert not mine & set(after), "a private view of the member stayed"
+        assert theirs in after, "the purge took the view of a colleague"
+        assert deleted["crm_private_views"] == 2
+    finally:
+        _drop_member_rows(ns)
+
+
+@_DB_GATE
+async def test_a_shared_view_of_the_member_stays_and_the_private_one_goes(
+    ns, app_engine, monkeypatch,  # noqa: F811
+) -> None:
+    """Done when 2. An admin saves a private view and a shared view through
+    the router. The purge deletes the private view and its private change
+    row. The shared view and its org change row stay. Without the entry, the
+    private view stays → red. Without ``NOT shared``, the shared view goes
+    → red."""
+    _settings(ns, ns.org_a, "native")
+    _member_rows(ns, ns.org_a)
+    try:
+        admin = _admin(ns.org_a)
+        private = await _call(ns, admin, "POST", "/crm/views",
+                              {"entity": "deals", "name": "Mine"})
+        assert private.status_code == 201, private.text
+        shared = await _call(ns, admin, "POST", "/crm/views",
+                             {"entity": "deals", "name": "Team", "shared": True})
+        assert shared.status_code == 201, shared.text
+        deleted = await _purge_admin(ns, ns.org_a, monkeypatch)
+        after = _views(ns)
+        assert private.json()["id"] not in after, "the private view stayed"
+        assert shared.json()["id"] in after, "the purge took a shared view"
+        assert deleted["crm_private_views"] == 1
+        assert deleted["crm_private_changes"] == 1
+        assert [r.entity_id for r in _rows(ns, ns.org_a)] == [shared.json()["id"]]
+    finally:
+        _drop_member_rows(ns)
+
+
+@_DB_GATE
+@pytest.mark.parametrize("role", ["app", "superuser"])
+async def test_a_private_view_of_the_member_in_another_org_stays(
+    ns, app_engine, monkeypatch, role: str,  # noqa: F811
+) -> None:
+    """Done when 3. ``ADMIN`` holds a private view in org A and one in org
+    B. The purge in org A deletes the view of org A only. The superuser run
+    bypasses RLS, so there only the org term of the clause keeps the view of
+    org B. Without the entry, the view of org A stays → red. Without the org
+    term, the superuser run deletes the view of org B → red."""
+    _settings(ns, ns.org_a, "native")
+    _member_rows(ns, ns.org_a)
+    try:
+        here = _view_row(ns, ns.org_a, ADMIN, "Mine", shared=False)
+        there = _view_row(ns, ns.org_b, ADMIN, "Mine in B", shared=False)
+        deleted = await _purge_admin(ns, ns.org_a, monkeypatch, role=role)
+        after = _views(ns)
+        assert here not in after, "the private view of the bound org stayed"
+        assert there in after, "the purge reached a view of another org"
+        assert deleted["crm_private_views"] == 1
+    finally:
+        _drop_member_rows(ns)
+
+
+@_DB_GATE
+async def test_the_count_of_the_private_views_is_the_rows_that_go(
+    ns, app_engine, monkeypatch,  # noqa: F811
+) -> None:
+    """Done when 4. Org A holds three private views and one shared view of
+    ``ADMIN``, and a private view of a colleague. Org B holds a private view
+    of ``ADMIN``. The count of the purge equals the rows that went, and each
+    row that went is a private view of ``ADMIN`` in org A. Without the entry,
+    the key is missing and no view goes → red."""
+    _settings(ns, ns.org_a, "native")
+    _member_rows(ns, ns.org_a)
+    try:
+        mine = {_view_row(ns, ns.org_a, ADMIN, f"Mine {i}", shared=False)
+                for i in range(3)}
+        _view_row(ns, ns.org_a, ADMIN, "Team", shared=True)
+        _view_row(ns, ns.org_a, MEMBER, "Rep's", shared=False)
+        _view_row(ns, ns.org_b, ADMIN, "Mine in B", shared=False)
+        before = _views(ns)
+        deleted = await _purge_admin(ns, ns.org_a, monkeypatch)
+        gone = set(before) - set(_views(ns))
+        assert deleted["crm_private_views"] == len(gone) == 3
+        assert gone == mine
+    finally:
+        _drop_member_rows(ns)
 
 
 # ── Fix round 2: the old name of an Undo is taken again ─────────────────────

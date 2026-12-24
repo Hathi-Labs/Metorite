@@ -37,14 +37,14 @@ import json
 import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, NamedTuple
 from uuid import UUID
 
 from acb_auth import require_feature_router
-from acb_common import get_logger
+from acb_common import get_logger, name_match
 
 # The shared seam (BO-10 / D-CRM-4 → MT-1c/H2). `_tenant_session` IS
 # `acb_common.db.tenant_session`, aliased per-package for the same reason
@@ -65,8 +65,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from gateway.db import get_db as _get_db  # noqa: F401
 from gateway.db import tenant_session as _tenant_session  # noqa: F401
 from gateway.routes.crm.access import require_crm_access
-from gateway.routes.crm.flags import require_crm_enabled
-from pydantic import BaseModel
+from gateway.routes.crm.flags import (
+    mirror_journey_allowed,
+    require_crm_enabled,
+    stage_edit_allowed,
+)
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 _log = get_logger("gateway.crm")
@@ -89,8 +93,10 @@ router = APIRouter(
 
 #: The `source` vocabulary, mirrored from the CHECK constraint in migration 144.
 #: Kept here so a bad value is a 422 at the boundary rather than an IntegrityError
-#: 500 from the driver.
-SOURCES: tuple[str, ...] = ("manual", "import", "email", "agent")
+#: 500 from the driver. CRM-FORMS S2 (task 4936): migration 612 widens the CHECK
+#: of the four record tables with `form`, the source of a record that a web
+#: form makes (S3). Fence: ``tests/unit/test_crm_forms_r8.py``.
+SOURCES: tuple[str, ...] = ("manual", "import", "email", "agent", "form")
 
 #: `crm_*_statuses.type` — the machine-readable class the pipeline rules key off.
 STATUS_TYPES: tuple[str, ...] = ("open", "ongoing", "on_hold", "won", "lost")
@@ -150,6 +156,42 @@ WEIGHTED_SQL = (
 STAGE_REQUIREABLE_FIELDS: tuple[str, ...] = (
     "amount", "expected_close_date", "company_id", "owner_email",
 )
+
+#: The lead columns a lead status may demand before a lead may ENTER it (CRX
+#: 9d, task 6150, migration 762). The same rule as the deal list above: each
+#: one is a nullable column of ``crm_leads`` that a person fills in. The name
+#: of the lead is not here (it is never empty), nor is ``status_id`` (the move
+#: sets it). Only an org on ``CRM_STAGE_RULES_ORGS`` may store one.
+#:
+#: Cross-language twin: ``lib/board.ts::LEAD_REQUIREABLE_FIELDS``. Fence:
+#: ``tests/unit/test_crm_stage_discipline_parity.py``.
+LEAD_STAGE_REQUIREABLE_FIELDS: tuple[str, ...] = (
+    "email", "phone", "organization_name", "lead_source", "owner_email",
+)
+
+#: The prefix of a field that the company made, in ``required_fields`` (CRX
+#: 9d): ``custom.<key>`` names the key of a ``crm_field_defs`` row of the
+#: entity. Only an org on ``CRM_STAGE_RULES_ORGS`` may store one.
+REQUIRED_CUSTOM_PREFIX = "custom."
+
+#: Each fixed field that a stage may need, in the words a person reads, with
+#: the kind of input that a dialog asks it with (CRX 9d). The labels of
+#: ``lib/board.ts`` say the same words.
+REQUIREABLE_FIELD_WORDS: dict[str, dict[str, tuple[str, str]]] = {
+    "crm_deal_statuses": {
+        "amount": ("Amount", "number"),
+        "expected_close_date": ("Expected close date", "date"),
+        "company_id": ("Company", "company"),
+        "owner_email": ("Owner", "email"),
+    },
+    "crm_lead_statuses": {
+        "email": ("Email", "email"),
+        "phone": ("Phone", "phone"),
+        "organization_name": ("Company", "text"),
+        "lead_source": ("Lead source", "text"),
+        "owner_email": ("Owner", "email"),
+    },
+}
 
 #: `crm_activities.type`, mirrored from the same migration.
 ACTIVITY_TYPES: tuple[str, ...] = (
@@ -220,6 +262,10 @@ class OrganizationIn(BaseModel):
     source: str | None = None
     #: CRM-C4a: a partial map of custom key to value. See :class:`CustomMerge`.
     custom: dict[str, Any] | None = None
+    #: CRX 11a: the place, an object of ``country_code``, ``state_name``,
+    #: ``district``, ``city`` and ``pin``. Any value passes here, as an unknown
+    #: key did before the slice. ``places.resolve`` checks it, on the flag only.
+    place: Any = None
 
 
 class ContactModel(MirrorFields):
@@ -255,6 +301,10 @@ class ContactIn(BaseModel):
     source: str | None = None
     #: CRM-C4a: a partial map of custom key to value. See :class:`CustomMerge`.
     custom: dict[str, Any] | None = None
+    #: CRX 11a: the place, an object of ``country_code``, ``state_name``,
+    #: ``district``, ``city`` and ``pin``. Any value passes here, as an unknown
+    #: key did before the slice. ``places.resolve`` checks it, on the flag only.
+    place: Any = None
 
 
 class LeadModel(MirrorFields):
@@ -276,6 +326,9 @@ class LeadModel(MirrorFields):
     status_name: str | None = None
     lead_source: str | None = None
     owner_email: str | None = None
+    #: CRX 10b: why a rule gave the lead its owner ("Rule 1: source Expo"). Left
+    #: out for each lead that no rule placed, so its body is as before.
+    owner_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
     description: str | None = None
     lost_reason_id: str | None = None
     lost_note: str | None = None
@@ -283,6 +336,9 @@ class LeadModel(MirrorFields):
     converted_contact_id: str | None = None
     converted_organization_id: str | None = None
     converted_deal_id: str | None = None
+    #: CRM-M4b: the lead pipeline. Left out for a lead on the default lead
+    #: list, so the body of such a lead is as before.
+    pipeline_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     source: str = "manual"
     zoho_id: str | None = None
     last_activity_at: str | None = None
@@ -308,9 +364,15 @@ class LeadIn(BaseModel):
     description: str | None = None
     lost_reason_id: str | None = None
     lost_note: str | None = None
+    #: CRM-M4b: the lead pipeline of a NEW lead. A PATCH that changes it is a 422.
+    pipeline_id: str | None = None
     source: str | None = None
     #: CRM-C4a: a partial map of custom key to value. See :class:`CustomMerge`.
     custom: dict[str, Any] | None = None
+    #: CRX 11a: the place, an object of ``country_code``, ``state_name``,
+    #: ``district``, ``city`` and ``pin``. Any value passes here, as an unknown
+    #: key did before the slice. ``places.resolve`` checks it, on the flag only.
+    place: Any = None
 
 
 class DealModel(MirrorFields):
@@ -407,10 +469,12 @@ class StatusModel(BaseModel):
     is_default: bool = False
     #: Deal statuses only — a lead status has no win probability.
     probability: int | None = None
-    #: Deal statuses only (WS-26h) — the deal columns a deal must carry before
-    #: it may ENTER this stage, drawn from :data:`STAGE_REQUIREABLE_FIELDS`.
-    #: Empty on a lead status, which is the honest answer rather than a
-    #: convenient one: leads have no entry requirements.
+    #: WS-26h — the fields a record must carry before it may ENTER this stage,
+    #: drawn from :data:`STAGE_REQUIREABLE_FIELDS`. CRX 9d (migration 762): a
+    #: lead status has the column too, drawn from
+    #: :data:`LEAD_STAGE_REQUIREABLE_FIELDS`, and a name may be
+    #: ``custom.<key>``. Only an org on ``CRM_STAGE_RULES_ORGS`` stores one of
+    #: those, so for each other org a lead status holds ``[]``, as before.
     required_fields: list[str] = []
     #: Deal statuses only (WS-26h) — days a deal may sit here before its card
     #: wears an age badge. ``None`` = this stage never rots.
@@ -453,6 +517,14 @@ class ListResponse(BaseModel):
 
     rows: list[dict]
     total: int
+    #: CRX 2b (task 6056): the key of a filter on a value group or on one value
+    #: of it → the stored values that it counted. Absent without such a filter.
+    matched: dict[str, list[str]] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+    #: CRX 10c (task 6190): set only when "Best first" ranked the newest
+    #: ``lead_points.MAX_RANKED`` leads and the filters match more. Absent otherwise.
+    ranked_cap: int | None = Field(
+        default=None, exclude_if=lambda value: value is None)
 
 
 # ── Entity registry ─────────────────────────────────────────────────────────
@@ -466,6 +538,38 @@ OPEN_LEAD_SQL = (
     "converted_deal_id IS NULL "
     "AND NOT COALESCE(ext_source > '' AND converted_at > '-infinity'::timestamptz, false)"
 )
+
+
+@dataclass(frozen=True)
+class RelatedSearch:
+    """A ``?q=`` match on the names of a related table (CRM-X1, HRD-18a).
+
+    :func:`related_hits` reads each one ONCE for a request, before the list
+    query. So the count, the page and each lane of the board share one read,
+    and the list query holds no sub-select. Each text is a constant of THIS
+    module, never caller text. FORCE RLS keeps each read in the tenant of the
+    session.
+    """
+
+    #: The FROM of the read, with its aliases.
+    source: str
+    #: The name columns that a word matches, by the aliases of :attr:`source`.
+    columns: tuple[str, ...]
+    #: Each link: an expression of :attr:`source`, and the column of the
+    #: entity that its value fills.
+    links: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class RelatedHits:
+    """What each word of ``?q=`` reaches through a name (HRD-18a).
+
+    One dict for each word of :func:`search_words`: a column of the entity,
+    and the values that the word reaches in it. :func:`related_hits` builds
+    the exact hits. The near pass builds its own, of the near names.
+    """
+
+    words: tuple[dict[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -488,10 +592,10 @@ class Entity:
     default_sort: str
     #: Columns ``?q=`` matches with ILIKE.
     search: tuple[str, ...] = ()
-    #: More ``?q=`` predicates, each a SQL constant of THIS module that reads
-    #: the bound ``:q`` (WS-53 CRM-X1). :func:`list_contract` adds each one to
-    #: the OR group of :attr:`search`. Never caller text.
-    search_sql: tuple[str, ...] = ()
+    #: The names of related tables that ``?q=`` matches too (WS-53 CRM-X1,
+    #: HRD-18a). :func:`search_where` adds each one to the OR group of each
+    #: word, beside :attr:`search`.
+    related_search: tuple[RelatedSearch, ...] = ()
     #: Phone columns that ``?q=`` also matches on their digits alone, so
     #: "98450 12345" finds "+91-98450-12345" (CRM-X1 review round 1). Each
     #: name is a constant of this module, never caller text.
@@ -612,10 +716,24 @@ DEALS = Entity(
     },
     default_sort="last_activity_at",
     search=("name", "next_step"),
-    # A deal also matches the name of its company (CRM-X1). FORCE RLS keeps
-    # the inner read in the tenant of the session.
-    search_sql=(
-        "company_id IN (SELECT c.id FROM crm_companies c WHERE c.name ILIKE :q)",
+    # A deal also matches the name of its company (CRM-X1), the names of its
+    # contacts and the name of its source lead (HRD-18a). A lead is the
+    # source when it converted into the deal, or when the deal names it.
+    # FORCE RLS keeps each inner read in the tenant of the session.
+    related_search=(
+        RelatedSearch(
+            source="crm_companies c", columns=("c.name",),
+            links=(("c.id", "company_id"),),
+        ),
+        RelatedSearch(
+            source="crm_contacts c JOIN crm_deal_contacts dc ON dc.contact_id = c.id",
+            columns=("c.first_name", "c.last_name"),
+            links=(("dc.deal_id", "id"),),
+        ),
+        RelatedSearch(
+            source="crm_leads l", columns=("l.lead_name",),
+            links=(("l.converted_deal_id", "id"), ("l.id", "lead_id")),
+        ),
     ),
     status_table="crm_deal_statuses",
     cascades=(
@@ -641,6 +759,21 @@ DEALS = Entity(
 ENTITIES: dict[str, Entity] = {
     e.slug: e for e in (LEADS, DEALS, CONTACTS, ORGANIZATIONS)
 }
+
+#: ``crm_status_changes.event`` of the birth of a record in its first stage
+#: (CRX 4a). It is no stage change, so each reader of moves
+#: leaves it out. The other event is ``move``, the column default, so a writer
+#: that names no event writes a move.
+EVENT_ENTERED = "entered"
+
+#: The log rows of a Mirror org that no screen shows yet (CRX 7a): the moves of
+#: the sync and of the Zoho history. Slice 7b shows them. A read of the log that
+#: answers in Mirror mode puts this in its WHERE. Native rows always pass.
+SHOWN_MOVES_SQL = (
+    "NOT (COALESCE(crm_status_changes.origin, '') IN "
+    "('mirror', 'zoho_history') AND EXISTS (SELECT 1 FROM crm_settings t "
+    "WHERE t.organization_id = crm_status_changes.organization_id AND t.mode = 'mirror'))"
+)
 
 #: Activity target column → the table whose recency that target drives.
 #: :func:`record_activity` bumps through this, so no caller can forget to.
@@ -848,8 +981,13 @@ def status_wire(row: Any) -> StatusModel:
 ADMIN_ORDER_TAIL = 1_000_000
 
 
-def _effective_columns(table: str, *, deal: bool) -> str:
-    """The SELECT list of one status table, over the alias ``s``."""
+def _effective_columns(table: str, *, deal: bool, membership: str | None = None) -> str:
+    """The SELECT list of one status table, over the alias ``s``.
+
+    *membership* is the alias of a ``crm_pipeline_stages`` row of the read
+    (CRM-M3b, D166). Then the win chance and the warning days come from that
+    row, and a NULL there reads the stage row. The Mirror overlay
+    ``ui_probability`` still wins over both."""
     # A scalar subquery with no WHERE: row level security binds it to the
     # tenant, and it reads the whole kind even when the outer read is a subset.
     ordered = f"(SELECT bool_or(o.ui_position IS NOT NULL) FROM {table} o)"
@@ -864,14 +1002,24 @@ def _effective_columns(table: str, *, deal: bool) -> str:
         "COALESCE(s.ui_color, s.color) AS color",
     ]
     # Both kinds carry a win chance since migration 288 (CRM-U6).
+    source = f"COALESCE({membership}.probability, s.probability)" if membership else "s.probability"
     columns += [
-        "s.ui_probability", "s.probability AS source_probability",
-        "COALESCE(s.ui_probability, s.probability) AS probability",
+        "s.ui_probability", f"{source} AS source_probability",
+        f"COALESCE(s.ui_probability, {source}) AS probability",
     ]
     if deal:
+        dwell = (
+            f"COALESCE({membership}.max_dwell_days, s.max_dwell_days)"
+            if membership else "s.max_dwell_days"
+        )
         columns += [
-            "s.required_fields", "s.max_dwell_days", "s.forecast_category",
+            "s.required_fields", f"{dwell} AS max_dwell_days", "s.forecast_category",
         ]
+    else:
+        # CRX 9d (migration 762): a lead status has the rules of a stage too.
+        # It holds `[]` until an org on `CRM_STAGE_RULES_ORGS` sets one, so the
+        # wire is the wire of before for each other org.
+        columns.append("s.required_fields")
     return ", ".join(columns)
 
 
@@ -887,6 +1035,15 @@ EFFECTIVE_STATUS_COLUMNS: dict[str, str] = {
     "crm_lead_statuses": _effective_columns("crm_lead_statuses", deal=False),
 }
 
+#: CRM-M3b (D166, migration 513): the SELECT list of a deal stage ``s`` in one
+#: deal pipeline, over its membership ``ps`` (``crm_pipeline_stages``). The win
+#: chance is ``COALESCE(s.ui_probability, ps.probability, s.probability)``, and
+#: the warning days are ``COALESCE(ps.max_dwell_days, s.max_dwell_days)``. A
+#: read with no membership row (a LEFT JOIN that found none) reads the stage
+#: row, as :data:`EFFECTIVE_STATUS_COLUMNS` does. ``GET /crm/statuses/{kind}``
+#: keeps that list, because it serves the stage row.
+PIPELINE_STAGE_COLUMNS = _effective_columns("crm_deal_statuses", deal=True, membership="ps")
+
 
 async def read_statuses(db: Any, table: str) -> list[Any]:
     """Each row of one status table, with the effective values, in lane order."""
@@ -896,6 +1053,28 @@ async def read_statuses(db: Any, table: str) -> list[Any]:
             "ORDER BY position, name"
         ),
         {},
+    )).fetchall())
+
+
+async def read_deal_stages(db: Any, pipeline_id: str | None = None) -> list[Any]:
+    """Each deal stage, with the values of its membership of one deal pipeline,
+    in lane order (CRM-M3b).
+
+    The pipeline is *pipeline_id*, else the default deal pipeline: the board
+    of all pipelines and the reports read the default one. A stage that the
+    pipeline does not list reads its stage row. With no deal pipeline at all,
+    this is :func:`read_statuses`."""
+    target = pipeline_id or await default_pipeline_id(db)
+    if not target:
+        return await read_statuses(db, "crm_deal_statuses")
+    return list((await db.execute(
+        text(
+            f"SELECT {PIPELINE_STAGE_COLUMNS} FROM crm_deal_statuses s "
+            "LEFT JOIN crm_pipeline_stages ps ON ps.status_id = s.id "
+            "AND ps.pipeline_id = CAST(:pipeline_id AS uuid) "
+            "ORDER BY position, name"
+        ),
+        {"pipeline_id": str(target)},
     )).fetchall())
 
 
@@ -971,16 +1150,68 @@ DIRECTIONS: dict[str, str] = {"asc": "ASC", "desc": "DESC"}
 #: Fewer would match nearly every number.
 MIN_PHONE_DIGITS = 4
 
+#: A ``?q=`` of more words than this is one phrase, as before HRD-18a. It
+#: bounds the size of the SQL.
+MAX_SEARCH_WORDS = 8
+
+#: The longest ``?q=``, in characters. A longer one is a 422, never a slow
+#: read (HRD-18a repair round: 5,000 characters took 33 s).
+MAX_Q_CHARS = 200
+
+#: The most rows of one near pass (HRD-18a). The pass answers page 1 only.
+NEAR_LIMIT = 20
+
+#: The most near rows that the ``also`` mode adds after the exact rows
+#: (HRD-18a repair round). The chat must see «Sharat» beside «Sharath .».
+NEAR_ALSO_LIMIT = 5
+
+#: The most rows that the last read of a near pass orders by nearness.
+NEAR_SCAN = 500
+
+#: The near modes of a list read. ``fallback`` answers the near pass when the
+#: exact read finds no row. ``also`` does that too, and when the exact read
+#: has rows, it adds the near rows that are not exact.
+NEAR_MODES = ("fallback", "also")
+
+
+@dataclass(frozen=True)
+class NearPlan:
+    """The near pass of one list read (HRD-18a). :func:`run_list` runs it.
+
+    ``clauses`` are the clauses of the list, with the exact search clause
+    ``exact`` at ``search_at``. The pass reads candidates with the other
+    clauses, judges them with ``acb_common.name_match``, and reads the near
+    rows with each clause. ``also`` leaves the exact rows out.
+    """
+
+    q: str
+    related: RelatedHits | None
+    clauses: tuple[str, ...]
+    search_at: int
+    params: dict[str, Any]
+    exact: str
+    order_by: str
+    limit: int
+    also: bool = False
+
 
 @dataclass(frozen=True)
 class ListQuery:
-    """A validated list request, rendered as SQL fragments + bound parameters."""
+    """A validated list request, rendered as SQL fragments + bound parameters.
+
+    ``near`` is the near pass of HRD-18a, when the caller asked for one and
+    the query allows one. :func:`run_list` runs it only when this query finds
+    no row. ``also`` is the near pass without the exact rows (the ``also``
+    mode), and :func:`run_list` runs it only when this query finds rows.
+    """
 
     where: str
     order_by: str
     limit: int
     offset: int
     params: dict[str, Any]
+    near: NearPlan | None = None
+    also: NearPlan | None = None
 
 
 def checked_uuid(value: str, what: str) -> str:
@@ -993,28 +1224,161 @@ def checked_uuid(value: str, what: str) -> str:
         ) from None
 
 
-def search_where(entity: Entity, q: str | None) -> tuple[str | None, dict[str, Any]]:
-    """The ONE search predicate of ``?q=`` and its bound values (CRM-X1).
+def search_words(q: str | None) -> list[str]:
+    """The words of ``?q=`` (HRD-18a). Each word must match.
+
+    A word holds a letter or a digit, so a lone dash is no word. A query with
+    no such word, or with more than :data:`MAX_SEARCH_WORDS` words, is one
+    phrase, as before HRD-18a. A query of more than :data:`MAX_Q_CHARS`
+    characters is a 422.
+    """
+    phrase = (q or "").strip()
+    if not phrase:
+        return []
+    if len(phrase) > MAX_Q_CHARS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"The search is longer than {MAX_Q_CHARS} characters.",
+        )
+    found = [w for w in phrase.split() if any(ch.isalnum() for ch in w)]
+    if not found or len(found) > MAX_SEARCH_WORDS:
+        return [phrase]
+    return found
+
+
+def clip_query(q: str | None) -> str:
+    """*q* cut to :data:`MAX_Q_CHARS` characters at the last word bound.
+
+    For a search that is no route: the command bar and the company search
+    take a longer query (``retrieval/company.MAX_CHARS`` is 300), and a 422
+    there would leave the CRM out. A list route keeps its 422 for a long
+    ``?q=``. One word longer than the cap is cut at the cap.
+    """
+    phrase = " ".join((q or "").split())
+    if len(phrase) <= MAX_Q_CHARS:
+        return phrase
+    head = phrase[:MAX_Q_CHARS + 1]
+    cut = head.rfind(" ")
+    return (head[:cut] if cut > 0 else head[:MAX_Q_CHARS]).strip()
+
+
+def near_words(q: str | None) -> list[tuple[int, str]]:
+    """The words of ``?q=`` that may match nearly, each with its index in
+    :func:`search_words`. None when the query has more than
+    ``name_match.NEAR_MAX_WORDS`` words: a long query gets no near pass, and
+    neither does the one phrase of a query of more than
+    :data:`MAX_SEARCH_WORDS` words."""
+    tokens = [w for w in (q or "").split() if any(ch.isalnum() for ch in w)]
+    if not name_match.near_query(tokens):
+        return []
+    return [(i, w) for i, w in enumerate(tokens) if name_match.near_eligible(w)]
+
+
+def _value_arms(found: dict[str, tuple[str, ...]], key: str,
+                params: dict[str, Any]) -> list[str]:
+    """One ``= ANY`` arm for each column of *found* that holds a value. The
+    column names are constants of this module, and the values are bound."""
+    arms = []
+    for column in sorted(found):
+        if not found[column]:
+            continue
+        params[f"{key}_{column}"] = list(found[column])
+        arms.append(f"{column} = ANY(CAST(:{key}_{column} AS uuid[]))")
+    return arms
+
+
+def _exact_arms(entity: Entity, i: int, related: RelatedHits | None,
+                params: dict[str, Any]) -> list[str]:
+    """The exact arms of word *i*: each search column, and its related hits."""
+    arms = [f"{col} ILIKE :q{i}" for col in entity.search]
+    if related is not None and i < len(related.words):
+        arms += _value_arms(related.words[i], f"r{i}", params)
+    return arms
+
+
+def search_where(
+    entity: Entity, q: str | None, *,
+    related: RelatedHits | None = None, near: RelatedHits | None = None,
+) -> tuple[str | None, dict[str, Any]]:
+    """The ONE search predicate of ``?q=`` and its bound values (CRM-X1, HRD-18a).
 
     The list contract and the board read (``GET /crm/pipeline``) both call it,
     so a search finds the same deals on both. ``(None, {})`` when there is
     nothing to search for.
+
+    Each word must match one search column or one related name: AND across
+    the words, OR across the columns. A deal also matches the names of its
+    company, its contacts and its source lead. Those come from *related*,
+    which :func:`related_hits` read for this request, so the predicate holds
+    no sub-select. An entity with related names refuses to build without them.
+    *near* adds the near names of the near pass (:func:`run_list`).
     """
-    if not (q and (entity.search or entity.search_sql)):
+    found = search_words(q)
+    if not found or not (entity.search or entity.related_search):
         return None, {}
-    params: dict[str, Any] = {"q": f"%{q.strip()}%"}
-    terms = [*(f"{col} ILIKE :q" for col in entity.search), *entity.search_sql]
-    digits = "".join(ch for ch in q if ch.isascii() and ch.isdigit())
+    if entity.related_search and related is None:
+        raise ValueError(
+            f"{entity.slug}: read related_hits() first, so ?q= matches the "
+            "related names",
+        )
+    params: dict[str, Any] = {}
+    groups: list[str] = []
+    for i, word in enumerate(found):
+        params[f"q{i}"] = f"%{word}%"
+        arms = _exact_arms(entity, i, related, params)
+        if near is not None and i < len(near.words):
+            arms += _value_arms(near.words[i], f"n{i}", params)
+        groups.append(f"({' OR '.join(arms) or 'false'})")
+    clause = " AND ".join(groups)
+    digits = "".join(ch for ch in (q or "") if ch.isascii() and ch.isdigit())
     if entity.phone_search and len(digits) >= MIN_PHONE_DIGITS:
         # The digits are their own bound parameter. The column names are
         # constants of the entity. No index serves this, and none is
         # needed at the size of one tenant's CRM.
         params["q_digits"] = f"%{digits}%"
-        terms += [
+        phones = " OR ".join(
             f"regexp_replace({col}, '\\D', '', 'g') LIKE :q_digits"
             for col in entity.phone_search
+        )
+        clause = f"({clause}) OR {phones}"
+    return f"({clause})", params
+
+
+async def related_hits(db: Any, entity: Entity, q: str | None) -> RelatedHits:
+    """What each word of ``?q=`` reaches through the related names of *entity*.
+
+    One read of each :class:`RelatedSearch`, for all the words at once. The
+    list, the board and the command bar call it before they build the
+    predicate, in the session of their read. An entity with no related name
+    gives no read.
+    """
+    found = search_words(q)
+    hits: list[dict[str, set[str]]] = [{} for _ in found]
+    if not found or not entity.related_search:
+        return RelatedHits(tuple({} for _ in found))
+    params = {f"q{i}": f"%{w}%" for i, w in enumerate(found)}
+    for related in entity.related_search:
+        flags = [
+            "(" + " OR ".join(f"{col} ILIKE :q{i}" for col in related.columns) + ")"
+            for i in range(len(found))
         ]
-    return f"({' OR '.join(terms)})", params
+        picked = [f"{expr} AS link_{j}" for j, (expr, _col) in enumerate(related.links)]
+        picked += [f"{flag} AS hit_{i}" for i, flag in enumerate(flags)]
+        rows = (await db.execute(text(
+            f"SELECT {', '.join(picked)} FROM {related.source} WHERE {' OR '.join(flags)}"
+        ), params)).fetchall()
+        for row in rows:
+            for i in range(len(found)):
+                if not getattr(row, f"hit_{i}", None):
+                    continue
+                for j, (_expr, column) in enumerate(related.links):
+                    value = getattr(row, f"link_{j}", None)
+                    if value is not None:
+                        hits[i].setdefault(column, set()).add(str(value))
+    return RelatedHits(tuple(
+        {column: tuple(sorted(values)) for column, values in word.items()}
+        for word in hits
+    ))
 
 
 def list_contract(
@@ -1029,14 +1393,28 @@ def list_contract(
     owner: str | None = None,
     source: str | None = None,
     pipeline_id: str | None = None,
+    pipeline_takes_unset: bool = False,
     extra_where: tuple[str, ...] = (),
     extra_params: dict[str, Any] | None = None,
+    near: bool | str = False,
+    related: RelatedHits | None = None,
 ) -> ListQuery:
     """Validate one list request and render it. The same contract for all four.
 
     Raises 422 for an unknown sort key or direction. That is deliberately not a
     silent fall back to the default: a client sorting by a column it thinks
     exists and quietly getting `created_at` is a bug that survives review.
+
+    *related* is the read of :func:`related_hits` for ``q``. An entity with
+    related names needs it.
+
+    ``near=True`` (or ``"fallback"``) adds the near pass of HRD-18a as
+    ``ListQuery.near``, for page 1 of a query that :func:`near_words` allows.
+    The pass keeps every other filter. It answers at most :data:`NEAR_LIMIT`
+    rows, nearest first. ``near="also"`` adds ``ListQuery.also`` too: the same
+    pass with the exact rows left out, at most :data:`NEAR_ALSO_LIMIT` rows.
+    Only :func:`run_list` runs either, so an export and an aggregate stay
+    exact.
     """
     column = entity.sorts.get(sort or entity.default_sort)
     if column is None:
@@ -1057,7 +1435,8 @@ def list_contract(
     clauses: list[str] = list(extra_where)
     params: dict[str, Any] = dict(extra_params or {})
 
-    search_clause, search_params = search_where(entity, q)
+    search_at = len(clauses)
+    search_clause, search_params = search_where(entity, q, related=related)
     if search_clause:
         clauses.append(search_clause)
         params.update(search_params)
@@ -1077,7 +1456,15 @@ def list_contract(
             )
         clauses.append("status_id = CAST(:status_id AS uuid)")
         params["status_id"] = status_id
-    if pipeline_id:
+    if pipeline_id and entity.table == "crm_leads":
+        # CRM-M4b: one lead pipeline, or the default lead list, which holds
+        # each lead with no pipeline.
+        if pipeline_id.strip().lower() == DEFAULT_LEAD_LIST:
+            clauses.append("pipeline_id IS NULL")
+        else:
+            clauses.append("pipeline_id = CAST(:pipeline_id AS uuid)")
+            params["pipeline_id"] = checked_uuid(pipeline_id, "pipeline_id")
+    elif pipeline_id:
         if entity.table != "crm_deals":
             raise HTTPException(
                 status_code=422,
@@ -1086,7 +1473,7 @@ def list_contract(
                     "filter them. Drop the parameter."
                 ),
             )
-        clauses.append("pipeline_id = CAST(:pipeline_id AS uuid)")
+        clauses.append(pipeline_scope_sql(pipeline_takes_unset))
         params["pipeline_id"] = checked_uuid(pipeline_id, "pipeline_id")
     if owner:
         # R10 — email comparisons are case-insensitive on both sides.
@@ -1098,14 +1485,30 @@ def list_contract(
 
     page = max(1, page)
     page_size = max(1, min(page_size, MAX_PAGE_SIZE))
+    # `column` is a value from the entity's own allowlist and `order` is one
+    # of two literals — neither is caller text.
+    order_by = f"{column} {order} NULLS LAST, id {order}"
+    mode = "fallback" if near is True else (near or "")
+    if mode and mode not in NEAR_MODES:
+        raise ValueError(f"unknown near mode {mode!r}")
+    near_pass: NearPlan | None = None
+    also_pass: NearPlan | None = None
+    if mode and search_clause and page == 1 and near_words(q):
+        near_pass = NearPlan(
+            q=q or "", related=related, clauses=tuple(clauses), search_at=search_at,
+            params=dict(params), exact=search_clause, order_by=order_by,
+            limit=min(page_size, NEAR_LIMIT),
+        )
+        if mode == "also":
+            also_pass = replace(near_pass, limit=NEAR_ALSO_LIMIT, also=True)
     return ListQuery(
         where=(" WHERE " + " AND ".join(clauses)) if clauses else "",
-        # `column` is a value from the entity's own allowlist and `order` is one
-        # of two literals — neither is caller text.
-        order_by=f"{column} {order} NULLS LAST, id {order}",
+        order_by=order_by,
         limit=page_size,
         offset=(page - 1) * page_size,
         params=params,
+        near=near_pass,
+        also=also_pass,
     )
 
 
@@ -1204,6 +1607,22 @@ def custom_pairs(query_params: Any) -> list[tuple[str, str]]:
     ]
 
 
+#: The query name of the place filters (CRX 11a): ``place.country``,
+#: ``place.state``, ``place.city`` and ``place=none``.
+PLACE_PARAM = "place"
+
+
+def place_pairs(query_params: Any) -> list[tuple[str, str]]:
+    """Every ``place`` and ``place.<part>`` pair of a query string, in order
+    (CRX 11a). ``places.list_filters`` checks them, on the flag only."""
+    if query_params is None:
+        return []
+    return [
+        (key, value) for key, value in query_params.multi_items()
+        if key == PLACE_PARAM or key.startswith(PLACE_PARAM + ".")
+    ]
+
+
 def resolve_owner(owner: str | None, user: Any) -> str | None:
     """``me`` is the caller. The identity comes from the session (R5), never
     from the request."""
@@ -1222,7 +1641,63 @@ class ExtraFilterInput:
     updated_to: str | None = None
     close_from: str | None = None
     close_to: str | None = None
+    #: Deals only (AH-4, ``navigation_shell.md`` §4.6.9a): a range of
+    #: ``closed_at`` by day in the CRM zone, for the "Won this month" link.
+    closed_from: str | None = None
+    closed_to: str | None = None
     custom: tuple[tuple[str, str], ...] = ()
+    #: CRX 11a: the ``place`` pairs of :func:`place_pairs`.
+    place: tuple[tuple[str, str], ...] = ()
+
+
+#: ``?state=`` of the deal list (AH-4, ``navigation_shell.md`` §4.6.9a): the
+#: deals whose stage type is open (not won and not lost), or won. The Home
+#: tiles "Closing this month" and "Won this month" link to these lists. Each
+#: value is a literal of this module, and the types are bound.
+DEAL_STATES: dict[str, tuple[str, str]] = {
+    "open": ("type <> ALL(CAST(:state_types AS text[]))", "closing"),
+    "won": ("type = ANY(CAST(:state_types AS text[]))", "won"),
+}
+
+
+def deal_state_filter(
+    entity: Entity, state: str | None,
+) -> tuple[tuple[str, ...], dict[str, Any]]:
+    """The ``?state=`` filter of a list, as SQL and bound values.
+
+    ``open`` keeps a deal whose stage type is not in :data:`CLOSING_TYPES`.
+    ``won`` keeps a deal whose stage type is ``won``. A value outside
+    :data:`DEAL_STATES`, or the filter on an entity other than deals, is a
+    422. A silent drop would answer with the whole table. The stage read
+    keeps the row level security scope of the session.
+    """
+    if not state:
+        return (), {}
+    word = str(state).strip().lower()
+    if entity.table != "crm_deals":
+        raise HTTPException(
+            status_code=422,
+            detail=f"{entity.slug} have no deal stage, so '?state' cannot filter "
+                   "them. Drop the parameter.",
+        )
+    if word not in DEAL_STATES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unknown state '{state}'. One of: {', '.join(DEAL_STATES)}.",
+        )
+    clause, types = DEAL_STATES[word]
+    return (
+        (f"status_id IN (SELECT id FROM crm_deal_statuses WHERE {clause})",),
+        {"state_types": list(CLOSING_TYPES) if types == "closing" else ["won"]},
+    )
+
+
+def in_parts(value: str) -> list[str]:
+    """The values of one ``.in`` filter: *value* split on commas, each part
+    trimmed, and each empty part dropped. The ONE grammar of ``.in``: the
+    ``custom.<key>.in`` filter of a list and the ``field.<key>.in`` filter
+    of a module (CRM-Q34-5, ``field_sql``) both read it."""
+    return [part.strip() for part in value.split(",") if part.strip()]
 
 
 def custom_value_clauses(
@@ -1251,13 +1726,22 @@ def custom_value_clauses(
             )
             bound[f"cv{index}"] = values
         else:
-            clauses.append(
-                f"({column} ->> :ck{index} = :cv{index} "
-                f"OR (jsonb_typeof({column} -> :ck{index}) = 'array' "
-                f"AND jsonb_exists({column} -> :ck{index}, :cv{index})))"
-            )
+            clauses.append(custom_exact_clause(column, f"ck{index}", f"cv{index}"))
             bound[f"cv{index}"] = values[0]
     return clauses, bound
+
+
+def custom_exact_clause(column: str, k: str, v: str) -> str:
+    """The exact ``=`` clause of one custom value over the JSONB *column*:
+    the text of the key, or one item of a JSON array. *k* and *v* are the
+    bound names of the key and the value, never caller text. The ``.not``
+    word of a core list (CRM-UI-1g, ``field_sql.core_word_filter``) negates
+    this same clause."""
+    return (
+        f"({column} ->> :{k} = :{v} "
+        f"OR (jsonb_typeof({column} -> :{k}) = 'array' "
+        f"AND jsonb_exists({column} -> :{k}, :{v})))"
+    )
 
 
 async def extra_filters(
@@ -1277,6 +1761,16 @@ async def extra_filters(
     is the bound ``field_sql.ZONE_PARAM``, never text. ``close_*`` reads a
     ``date`` column, which has no time, so no zone moves it. The list, the
     pipeline, the export and the aggregate all take this one rule.
+
+    **The filter words** (CRM-UI-1g, ``crm_platform.md`` §21). For an org on
+    ``CRM_CORE_FILTER_WORDS_ORGS``, a name ``<key><word>`` with a word of
+    ``field_sql.CORE_WORDS`` filters the field ``<key>``. The order of the
+    parse: a known key wins, then ``<key>.in``, then a word
+    (``field_sql.filter_end``). So a key ``Notes.has`` stays a key, and
+    ``.in`` keeps its clause of before. ``field_sql.core_word_filter``
+    builds each word, after the clauses of ``=`` and ``.in``. With the flag
+    off, a word is the 422 of before, and the SQL of each other filter is
+    the SQL of before.
     """
     from gateway.routes.crm.field_sql import ZONE_PARAM, crm_zone, day_start
 
@@ -1298,6 +1792,11 @@ async def extra_filters(
         ("close_from", given.close_from,
          "expected_close_date >= CAST(:close_from AS date)"),
         ("close_to", given.close_to, "expected_close_date <= CAST(:close_to AS date)"),
+        # AH-4: a day of `closed_at` in the CRM zone, as `created_*` reads.
+        ("closed_from", given.closed_from,
+         f"closed_at >= {day_start('CAST(:closed_from AS date)')}"),
+        ("closed_to", given.closed_to,
+         f"closed_at < {day_start('CAST(:closed_to AS date) + 1')}"),
     )
     mirror: bool | None = None
     for name, raw, clause in ranges:
@@ -1306,6 +1805,17 @@ async def extra_filters(
             continue
         if not name.startswith("close_") and ZONE_PARAM not in bound:
             bound[ZONE_PARAM] = await crm_zone(db, current_tenant())
+        if name.startswith("closed_"):
+            # AH-4: the Zoho sync writes no `closed_at`, so in Mirror mode a
+            # range on it would answer with no deal. Refused, as `created_*`.
+            if mirror is None:
+                mirror = await is_mirror_mode(db, current_tenant())
+            if mirror:
+                raise HTTPException(status_code=422, detail={
+                    "code": "closed_range_mirror",
+                    "message": "The close time of a synced deal is not kept. "
+                               "Filter by the close date instead.",
+                })
         if name.startswith("created_"):
             # ⚠️ In Mirror mode `created_at` is the import time:
             # `upsert_from_source` refuses to write it. A range on it would
@@ -1319,7 +1829,7 @@ async def extra_filters(
                     "message": "The created date of a synced record is not "
                                "kept. Filter by the updated date instead.",
                 })
-        if name.startswith("close_") and entity.table != "crm_deals":
+        if name.startswith(("close_", "closed_")) and entity.table != "crm_deals":
             raise HTTPException(
                 status_code=422,
                 detail=f"{entity.slug} have no close date, so '?{name}' cannot "
@@ -1328,43 +1838,138 @@ async def extra_filters(
         clauses.append(clause)
         bound[name] = parsed
     if given.custom:
-        # CRM-C4a (§20.7 item 11): a row with `is_system` overlays a fixed
-        # column, so it is no custom key. A retired key is refused with 422.
-        rows = (await db.execute(
-            text(
-                "SELECT key, label, is_system, retired_at FROM crm_field_defs "
-                "WHERE entity = :entity"
-            ),
-            {"entity": FIELD_ENTITY_BY_SLUG[entity.slug]},
-        )).fetchall()
-        known = {r.key for r in rows if not getattr(r, "is_system", False)}
-        retired = {
-            r.key: getattr(r, "label", None) or r.key for r in rows
-            if r.key in known and getattr(r, "retired_at", None) is not None
-        }
-        grouped: dict[tuple[str, bool], list[str]] = {}
-        for name, value in given.custom:
-            base = name[:-3] if name.endswith(".in") and name not in known else name
-            if base in retired:
-                raise HTTPException(status_code=422, detail={
-                    "code": "field_retired",
-                    "message": f"{retired[base]} is retired. Restore it to filter by it.",
-                })
-            if name in known:
-                grouped.setdefault((name, False), []).append(value)
-            elif name.endswith(".in") and name[:-3] in known:
-                grouped.setdefault((name[:-3], True), []).extend(
-                    part.strip() for part in value.split(",") if part.strip()
-                )
-            else:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"'{name}' is not a custom field of {entity.slug}.",
-                )
-        more, more_bound = custom_value_clauses("custom", grouped)
+        more, more_bound = await _custom_filters(
+            db, entity, given.custom, zoned=ZONE_PARAM in bound)
+        clauses.extend(more)
+        bound.update(more_bound)
+    if given.place:
+        # CRX 11a: the place filters. Off the flag, no pair is taken and no
+        # clause is added, as an unknown name was before. `places` imports
+        # this module, so the import is here.
+        from gateway.routes.crm import places
+        from gateway.routes.crm.flags import places_allowed
+
+        # A Mirror CRM answers as off: Zoho owns its records (one read, on the flag only).
+        mirror = places_allowed(current_tenant()) and await is_mirror_mode(db, current_tenant())
+        more, more_bound = places.list_filters(entity, given.place, mirror=mirror)
         clauses.extend(more)
         bound.update(more_bound)
     return tuple(clauses), bound
+
+
+async def _custom_filters(
+    db: Any, entity: Entity, custom: tuple[tuple[str, str], ...], *, zoned: bool,
+) -> tuple[list[str], dict[str, Any]]:
+    """The clauses of the ``custom.<name>`` filters of :func:`extra_filters`.
+
+    CRM-C4a (§20.7 item 11): a row with ``is_system`` overlays a fixed
+    column, so it is no custom key. A retired key is refused with 422. The
+    clauses of ``=`` and ``.in`` come first, then each word (CRM-UI-1g).
+    *zoned* is True when the caller bound ``field_sql.ZONE_PARAM`` already.
+    """
+    rows = (await db.execute(
+        text(
+            "SELECT key, label, is_system, retired_at FROM crm_field_defs "
+            "WHERE entity = :entity"
+        ),
+        {"entity": FIELD_ENTITY_BY_SLUG[entity.slug]},
+    )).fetchall()
+    known = {r.key for r in rows if not getattr(r, "is_system", False)}
+    retired = {
+        r.key: getattr(r, "label", None) or r.key for r in rows
+        if r.key in known and getattr(r, "retired_at", None) is not None
+    }
+    # CRX 2b (task 6056): a field with value groups, such as the lead source.
+    # It is a fixed column, so it is no custom key. Off the flag, no pair is
+    # taken and no statement runs.
+    # CRX 6e (task 6132): the tag filter, on the same terms.
+    from gateway.routes.crm import tags
+    from gateway.routes.crm.value_groups import list_filters
+
+    left, tag_clauses, tag_bound = await tags.list_filters(db, entity, custom)
+    left, group_clauses, group_bound = await list_filters(db, entity, left, known)
+    grouped, worded = _parse_custom(entity, tuple(left), known, retired)
+    clauses, bound = custom_value_clauses("custom", grouped)
+    clauses.extend([*tag_clauses, *group_clauses])
+    bound.update({**tag_bound, **group_bound})
+    if worded:
+        more, more_bound = await _word_clauses(db, entity, worded, zoned=zoned)
+        clauses.extend(more)
+        bound.update(more_bound)
+    return clauses, bound
+
+
+def _parse_custom(
+    entity: Entity, custom: tuple[tuple[str, str], ...], known: set[str],
+    retired: dict[str, str],
+) -> tuple[dict[tuple[str, bool], list[str]], list[tuple[str, str, str]]]:
+    """Each ``custom.<name>`` pair as ``=``, ``.in`` or a word, or a 422.
+
+    The order: a known key wins, then ``<key>.in``, then a word of
+    ``field_sql.CORE_WORDS`` (``field_sql.core_word_name``, the parse that
+    a saved view reads too), only for an org on
+    ``CRM_CORE_FILTER_WORDS_ORGS``. ``.in`` is no word there, so it keeps
+    its clause of before. Returns the ``(key, is_in)`` groups of
+    :func:`custom_value_clauses`, and ``(key, word, value)`` of each word,
+    in order.
+    """
+    from gateway.routes.crm.field_sql import core_word_name
+    from gateway.routes.crm.flags import core_filter_words_allowed
+
+    grouped: dict[tuple[str, bool], list[str]] = {}
+    worded: list[tuple[str, str, str]] = []
+    words = core_filter_words_allowed(current_tenant())
+    for name, value in custom:
+        base = name[:-3] if name.endswith(".in") and name not in known else name
+        word: str | None = None
+        found = core_word_name(name, known) if words else None
+        if found is not None:
+            base, word = found
+        if base in retired:
+            raise HTTPException(status_code=422, detail={
+                "code": "field_retired",
+                "message": f"{retired[base]} is retired. Restore it to filter by it.",
+            })
+        if name in known:
+            grouped.setdefault((name, False), []).append(value)
+        elif name.endswith(".in") and name[:-3] in known:
+            grouped.setdefault((name[:-3], True), []).extend(in_parts(value))
+        elif word is not None and base in known:
+            worded.append((base, word, value))
+        else:
+            raise HTTPException(
+                status_code=422,
+                detail=f"'{name}' is not a custom field of {entity.slug}.",
+            )
+    return grouped, worded
+
+
+async def _word_clauses(
+    db: Any, entity: Entity, worded: list[tuple[str, str, str]], *, zoned: bool,
+) -> tuple[list[str], dict[str, Any]]:
+    """The clause of each filter word (CRM-UI-1g), through
+    ``field_sql.core_word_clause`` on ``field_sql.core_scope``: the one
+    check that a saved view reads too. A key that the defs lost between the
+    two reads is the 422 of before. A datetime range binds the CRM zone,
+    unless *zoned* says it is bound already."""
+    from gateway.routes.crm.field_sql import (
+        ZONE_PARAM,
+        core_scope,
+        core_word_clause,
+        core_word_zone,
+        crm_zone,
+    )
+
+    scope = await core_scope(db, entity.slug)
+    clauses: list[str] = []
+    bound: dict[str, Any] = {}
+    for index, (key, end, value) in enumerate(worded):
+        clause, word_bound = core_word_clause(scope, key, end, value, index)
+        if core_word_zone(scope.fields[key], end) and not zoned and ZONE_PARAM not in bound:
+            bound[ZONE_PARAM] = await crm_zone(db, current_tenant())
+        clauses.append(clause)
+        bound.update(word_bound)
+    return clauses, bound
 
 
 def project_joined(entity: Entity, inner: str, order_by: str) -> str:
@@ -1418,7 +2023,30 @@ async def run_list(
     the page and nothing else: no count, no provider link and no next
     activity, because the command bar has 1.5 seconds for every app. Then
     ``total`` is the count of the rows on the page.
+
+    **The near pass (HRD-18a).** When the query finds no row and carries
+    ``query.near``, the near pass answers instead. Each of its rows carries
+    ``near: true``, and ``total`` counts the near rows. When the query finds
+    rows and carries ``query.also``, the near rows that are not exact follow
+    the exact rows, each with ``near: true``. ``total`` then counts the exact
+    rows only. A caller that shows the rows must say that the near rows are
+    near spellings, not matches.
     """
+    found = await _read_list(db, entity, query, rows_only=rows_only)
+    if found.total:
+        if query.also is None:
+            return found
+        extra = await _near_read(db, entity, query.also, rows_only=True)
+        return ListResponse(rows=[*found.rows, *extra.rows], total=found.total)
+    if query.near is None:
+        return found
+    return await _near_read(db, entity, query.near, rows_only=rows_only)
+
+
+async def _read_list(
+    db: Any, entity: Entity, query: ListQuery, *, rows_only: bool,
+) -> ListResponse:
+    """One exact read of :func:`run_list`: the count, then the page."""
     if not rows_only:
         total = (await db.execute(
             text(f"SELECT count(*) FROM {entity.table}{query.where}"), query.params,
@@ -1437,6 +2065,143 @@ async def run_list(
     await attach_ext_urls(db, entity.table, wired)
     await attach_next_activity(db, entity, wired)
     return ListResponse(rows=wired, total=int(total))
+
+
+async def _near_candidates(
+    db: Any, source: str, links: tuple[tuple[str, str], ...], columns: tuple[str, ...],
+    filters: list[str], words: list[tuple[int, str]], params: dict[str, Any],
+) -> list[tuple[dict[str, str], list[str], float]]:
+    """The candidates of one table for the near words: SQL only finds them.
+
+    ``strict_word_similarity`` at the low floor ``name_match.
+    NEAR_CANDIDATE_SIMILARITY``, nearest first, ``name_match.NEAR_CANDIDATES``
+    rows at most. Each candidate is its links, its names and its SQL score.
+    Every text is a constant of this module, and each word a bound value.
+    """
+    # One call for each word over all the names of the row, not one for each
+    # column: the measure stops at word bounds, so the result is the same.
+    names = f"concat_ws(' ', {', '.join(columns)})" if len(columns) > 1 else columns[0]
+    scores = ", ".join(f"strict_word_similarity(:w{i}, {names})" for i, _w in words)
+    picked = [f"{expr} AS link_{j}" for j, (expr, _col) in enumerate(links)]
+    picked += [f"{col} AS name_{k}" for k, col in enumerate(columns)]
+    where = f" WHERE {' AND '.join(filters)}" if filters else ""
+    rows = (await db.execute(text(
+        f"SELECT * FROM (SELECT {', '.join(picked)}, GREATEST({scores}) AS near_s "
+        f"FROM {source}{where}) cand WHERE near_s >= :near_floor "
+        "ORDER BY near_s DESC LIMIT :near_cap"
+    ), params)).fetchall()
+    out = []
+    for row in rows:
+        link = {col: getattr(row, f"link_{j}") for j, (_expr, col) in enumerate(links)}
+        names = [getattr(row, f"name_{k}") for k in range(len(columns))]
+        out.append(({c: str(v) for c, v in link.items() if v is not None},
+                    [str(n) for n in names if n], float(row.near_s or 0.0)))
+    return out
+
+
+async def _near_read(
+    db: Any, entity: Entity, plan: NearPlan, *, rows_only: bool,
+) -> ListResponse:
+    """The near pass of HRD-18a, with the cost bounded (repair round 2).
+
+    1. SQL finds candidates: the entity's own rows under the list's other
+       clauses, and each related table (:func:`_near_candidates`).
+    2. ``acb_common.name_match`` judges each one. Only a name at
+       ``NEAR_SCORE`` or more is near, so the CRM search never calls near a
+       name that the colleague lookups call far. A pair whose raw letters
+       differ a lot (Laxmi and Lakshmi) is not a candidate yet (HRD-18b).
+    3. One read takes the rows that each word matches exactly or nearly, with
+       every clause of the list, by ``= ANY`` of the near values. No
+       sub-select runs for each row.
+    4. Python orders them by their nearness. A word that the row holds
+       exactly counts in full, because the candidates of a common word stop
+       at ``NEAR_CANDIDATES``. A tie goes to the raw spelling
+       that SQL scored nearer ("Sharat" before "Sarath" for "Sharath", which
+       fold alike), then to the list's order.
+
+    Each row carries ``near: true``. ``total`` is what the pass can answer:
+    the near rows, :data:`NEAR_LIMIT` at most.
+    """
+    words = near_words(plan.q)
+    if not words:
+        return ListResponse(rows=[], total=0)
+    params: dict[str, Any] = {
+        **plan.params,
+        "near_floor": name_match.NEAR_CANDIDATE_SIMILARITY,
+        "near_cap": name_match.NEAR_CANDIDATES,
+        **{f"w{i}": w for i, w in words},
+    }
+    filters = [c for k, c in enumerate(plan.clauses) if k != plan.search_at]
+    sources = [(entity.table, (("id", "id"),), entity.search, filters)]
+    sources += [(r.source, r.links, r.columns, []) for r in entity.related_search]
+    #: For each word: an entity column → a value → its best (score, SQL score).
+    scored: dict[int, dict[str, dict[str, tuple[float, float]]]] = {i: {} for i, _w in words}
+    for source, links, columns, where in sources:
+        for link, names, sql_score in await _near_candidates(
+            db, source, links, columns, where, words, params,
+        ):
+            for i, word in words:
+                score = max((name_match.name_score(word, n) for n in names), default=0.0)
+                if score < name_match.NEAR_SCORE:
+                    continue
+                for column, value in link.items():
+                    best = scored[i].setdefault(column, {})
+                    best[value] = max((score, sql_score), best.get(value, (0.0, 0.0)))
+    if not any(scored[i] for i, _w in words):
+        return ListResponse(rows=[], total=0)
+    count = len(search_words(plan.q))
+    near_hits = RelatedHits(tuple(
+        {col: tuple(sorted(vals)) for col, vals in scored.get(i, {}).items()}
+        for i in range(count)
+    ))
+    clause, near_params = search_where(
+        entity, plan.q, related=plan.related, near=near_hits,
+    )
+    clauses = list(plan.clauses)
+    clauses[plan.search_at] = clause or "false"
+    if plan.also:
+        # COALESCE, because a NULL column can make the exact group NULL, and
+        # NOT NULL is NULL, which would drop a near row.
+        clauses.append(f"NOT COALESCE({plan.exact}, false)")
+    # Whether each near word matches the row exactly, for the order below.
+    flags = [
+        f"COALESCE(({' OR '.join(_exact_arms(entity, i, plan.related, near_params))}),"
+        f" false) AS near_exact_{i}"
+        for i, _w in words
+    ]
+    inner = (
+        f"SELECT *, {', '.join(flags)} FROM {entity.table} WHERE {' AND '.join(clauses)} "
+        f"ORDER BY {plan.order_by} LIMIT :near_scan"
+    )
+    rows = (await db.execute(
+        text(project_joined(entity, inner, qualify(plan.order_by, "base"))),
+        {**params, **near_params, "near_scan": NEAR_SCAN},
+    )).fetchall()
+
+    def nearness(row: Any) -> tuple[float, float]:
+        score = sql_score = 0.0
+        for i, _w in words:
+            if getattr(row, f"near_exact_{i}", False):
+                best = (1.0, 1.0)
+            else:
+                best = max(
+                    (vals.get(str(getattr(row, col, None)), (0.0, 0.0))
+                     for col, vals in scored[i].items()),
+                    default=(0.0, 0.0),
+                )
+            score += best[0]
+            sql_score += best[1]
+        return score, sql_score
+
+    # `sorted` is stable, so a tie keeps the order of the list.
+    ranked = sorted(rows, key=nearness, reverse=True)
+    page = [row_to_dict(r, entity.model) for r in ranked[:plan.limit]]
+    for row in page:
+        row["near"] = True
+    if not rows_only:
+        await attach_ext_urls(db, entity.table, page)
+        await attach_next_activity(db, entity, page)
+    return ListResponse(rows=page, total=min(len(ranked), NEAR_LIMIT))
 
 
 # ── The link to a record in the provider's app (WS-53 CRM-Q1) ──────────────
@@ -1587,30 +2352,485 @@ async def add_stage_to_default_pipeline(db: Any, status_id: str) -> None:
     pipeline = await default_pipeline_id(db)
     if pipeline is None:
         return
+    # CRM-M3b: the membership copies the win chance and the warning days of
+    # the stage row (migration 513).
     await db.execute(
         text(
-            "INSERT INTO crm_pipeline_stages (pipeline_id, status_id, position) "
-            "VALUES (CAST(:p AS uuid), CAST(:s AS uuid), COALESCE((SELECT "
+            "INSERT INTO crm_pipeline_stages (pipeline_id, status_id, position, "
+            "probability, max_dwell_days) "
+            "SELECT CAST(:p AS uuid), s.id, COALESCE((SELECT "
             "max(position) + 1 FROM crm_pipeline_stages WHERE pipeline_id = "
-            "CAST(:p AS uuid)), 0)) ON CONFLICT (pipeline_id, status_id) DO NOTHING"
+            f"CAST(:p AS uuid)), 0), {copied_values_sql()} "
+            "FROM crm_deal_statuses s WHERE s.id = CAST(:s AS uuid) "
+            "ON CONFLICT (pipeline_id, status_id) DO NOTHING"
         ),
         {"p": pipeline, "s": str(status_id)},
     )
+
+
+def pipeline_scope_sql(takes_unset: bool) -> str:
+    """The WHERE term for ``:pipeline_id`` on ``crm_deals``.
+
+    With *takes_unset* a deal with no pipeline matches too (see
+    :func:`pipeline_takes_unset`).
+    """
+    if takes_unset:
+        return "(pipeline_id = CAST(:pipeline_id AS uuid) OR pipeline_id IS NULL)"
+    return "pipeline_id = CAST(:pipeline_id AS uuid)"
+
+
+async def pipeline_takes_unset(db: Any, pipeline_id: str | None) -> bool:
+    """True when a deal with no pipeline belongs on *pipeline_id*'s board.
+
+    A deal with no pipeline belongs to the default pipeline (CRM-M4), but only
+    in an organization with two or more pipelines. With one or none, no
+    filter is in play and nothing changes. The list, the board, the export and
+    the aggregate all call this, so every reader agrees.
+    """
+    if not pipeline_id:
+        return False
+    row = (await db.execute(
+        text(f"SELECT count(*) AS total FROM crm_pipelines WHERE {DEAL_PIPELINE_SQL}"), {},
+    )).first()
+    if row is None or int(row.total or 0) < 2:
+        return False
+    default = await default_pipeline_id(db)
+    return default is not None and str(default).lower() == str(pipeline_id).strip().lower()
+
+
+#: CRM-M4a (migration 386): ``crm_pipelines`` holds the deal pipelines AND the
+#: lead pipelines, told apart by ``kind``. Each reader that means a deal
+#: pipeline names this term: the list, the board, a deal's own pipeline, the
+#: default, the reports, the switch and the sync. A lead pipeline never
+#: reaches a deal surface. ``tests/unit/test_crm_lead_pipelines.py`` holds it.
+DEAL_PIPELINE_SQL = "kind = 'deal'"
+
+
+#: The order that picks the default deal pipeline: the flagged one, then the
+#: first by place and age. :func:`default_pipeline_id` and
+#: :func:`default_deal_pipeline_sql` share it, so the two never disagree.
+_DEFAULT_PIPELINE_ORDER = "ORDER BY is_default DESC, position, created_at LIMIT 1"
 
 
 async def default_pipeline_id(db: Any) -> str | None:
     """The id of the organization's default deal pipeline, or ``None``.
 
     A deal with no stated pipeline joins it (native create and lead convert).
+    A lead pipeline is never the default (CRM-M4a).
     """
     row = (await db.execute(
         text(
-            "SELECT id FROM crm_pipelines "
-            "ORDER BY is_default DESC, position, created_at LIMIT 1"
+            f"SELECT id FROM crm_pipelines WHERE {DEAL_PIPELINE_SQL} "
+            f"{_DEFAULT_PIPELINE_ORDER}"
         ),
         {},
     )).first()
     return str(row.id) if row is not None else None
+
+
+async def own_stage_order(db: Any, pipeline_id: Any) -> bool:
+    """True when the board of one deal pipeline ranks its stages by its own
+    places (CRM-M3c): an org on ``CRM_STAGE_EDIT_ORGS``, and a pipeline that is
+    not the default. Each other board keeps the lane order of the CRM. The two
+    funnels read this, so a report never ranks in another order than the board."""
+    return (
+        stage_edit_allowed(current_tenant())
+        and str(pipeline_id) != await default_pipeline_id(db)
+    )
+
+
+def default_deal_pipeline_sql(org_column: str) -> str:
+    """The default deal pipeline of the org in *org_column*, as a scalar
+    subquery (CRM-M3b). The rule of :func:`default_pipeline_id`.
+
+    It names the org itself, so a read under a role that row level security
+    does not bind still reads one org. *org_column* is SQL of this package,
+    such as ``d.organization_id``, never caller text."""
+    return (
+        f"(SELECT dp.id FROM crm_pipelines dp WHERE {DEAL_PIPELINE_SQL} "
+        f"AND dp.organization_id = {org_column} {_DEFAULT_PIPELINE_ORDER})"
+    )
+
+
+# ── The win chance and the warning days of a stage in a pipeline (CRM-M3b) ──
+
+#: The two values of a deal stage that sit on its membership of one deal
+#: pipeline (D166, migration 513). NULL there reads the stage row. The stage
+#: row keeps both columns: ``GET /crm/statuses/deal`` serves it, and a new
+#: membership copies it.
+MEMBERSHIP_COLUMNS: tuple[str, ...] = ("probability", "max_dwell_days")
+
+#: D-CRM-10: a ``won`` stage forecasts 100 and a ``lost`` stage 0, in each
+#: pipeline. ``admin.py`` and ``pipelines.py`` refuse a write that breaks it,
+#: with a 422 and words. A write that copies a value, or puts a stored value
+#: back, writes NULL in its place (:func:`fitted_value_sql`).
+CLAMPED_PROBABILITY: dict[str, int] = {"won": 100, "lost": 0}
+
+
+def fitted_value_sql(column: str, value: str, stage: str = "s") -> str:
+    """*value*, as SQL, when it passes each rule of *column* for the stage row
+    *stage* NOW, else NULL (CRM-M3b repair 1).
+
+    The rules are the CHECKs of migration 513, and for the win chance the
+    clamp of D-CRM-10 for the CURRENT type of the stage. NULL on a membership
+    reads the stage row, and the old route keeps that row clamped. So a write
+    that copies a value, or puts a stored value back, leaves a state that
+    ``PATCH /crm/pipelines/{id}/stages/{status_id}`` takes. It never refuses,
+    so no Undo stays stuck on a stage whose type changed. *value* and *stage*
+    are SQL of this package, never caller text."""
+    if column == "max_dwell_days":
+        return f"CASE WHEN {value} >= 1 THEN {value} END"
+    if column != "probability":
+        raise ValueError(f"not a membership column: {column}")
+    pinned = " ".join(
+        f"WHEN '{kind}' THEN {value} = {chance}"
+        for kind, chance in sorted(CLAMPED_PROBABILITY.items())
+    )
+    return (
+        f"CASE WHEN {value} BETWEEN 0 AND 100 "
+        f"AND (CASE {stage}.type {pinned} ELSE true END) THEN {value} END"
+    )
+
+
+def copied_values_sql(source: str | None = None) -> str:
+    """The two values of a new membership of the deal stage ``s``, as SQL, in
+    the order of :data:`MEMBERSHIP_COLUMNS`.
+
+    With *source*, the alias of the membership of the pipeline that a create
+    copies, each value comes from there first. Else from the stage row. Each
+    value passes :func:`fitted_value_sql`, else it is NULL."""
+    return ", ".join(
+        fitted_value_sql(c, f"COALESCE({source}.{c}, s.{c})" if source else f"s.{c}")
+        for c in MEMBERSHIP_COLUMNS
+    )
+
+
+def restored_values_sql() -> str:
+    """The two values that the Undo of a take-out puts back, from the binds
+    ``:probability`` and ``:max_dwell_days``, as SQL over the stage row ``s``.
+    Each value passes :func:`fitted_value_sql` for the stage now, else it is
+    NULL (CRM-M3b repair 1)."""
+    return ", ".join(
+        fitted_value_sql(c, f"CAST(:{c} AS smallint)") for c in MEMBERSHIP_COLUMNS
+    )
+
+
+async def fit_member_values(
+    db: Any, status_id: str, values: dict[str, Any],
+) -> dict[str, Any]:
+    """Each membership value of *values*, or None where it fails the rules of
+    the deal stage *status_id* NOW (CRM-M3b repair 1).
+
+    One read through :func:`fitted_value_sql`, so SQL holds the one rule. An
+    Undo that puts stored values back calls it before its write, so its row
+    logs what it wrote."""
+    columns = [c for c in MEMBERSHIP_COLUMNS if c in values]
+    if not columns:
+        return {}
+    row = (await db.execute(
+        text(
+            "SELECT "
+            + ", ".join(
+                f"{fitted_value_sql(c, f'CAST(:{c} AS smallint)')} AS {c}" for c in columns
+            )
+            + " FROM crm_deal_statuses s WHERE s.id = CAST(:status_id AS uuid)"
+        ),
+        {"status_id": str(status_id), **{c: values[c] for c in columns}},
+    )).first()
+    return {c: (getattr(row, c, None) if row is not None else None) for c in columns}
+
+
+async def entry_probability(db: Any, status: Any, pipeline_id: Any) -> int | None:
+    """The win chance that a deal takes when it enters *status* (CRM-M3b).
+
+    It reads the membership of the deal's pipeline, else of the default deal
+    pipeline when the deal names none. A NULL there, or no membership, reads
+    the stage row, as before CRM-M3b. A new deal, a moved deal and the deal of
+    a convert call it, so the three agree. Two small reads, so the hermetic
+    fakes answer them too."""
+    fallback = getattr(status, "probability", None)
+    target = str(pipeline_id) if pipeline_id else await default_pipeline_id(db)
+    if not target:
+        return fallback
+    row = (await db.execute(
+        text(
+            "SELECT probability FROM crm_pipeline_stages "
+            "WHERE pipeline_id = CAST(:p AS uuid) AND status_id = CAST(:s AS uuid)"
+        ),
+        {"p": target, "s": str(status.id)},
+    )).first()
+    found = getattr(row, "probability", None) if row is not None else None
+    return found if found is not None else fallback
+
+
+async def stage_memberships(
+    db: Any, status_id: str, columns: Sequence[str],
+) -> dict[str, dict[str, Any]]:
+    """The stored values of *columns* in each membership of one deal stage, by
+    pipeline id. It locks the rows ``FOR UPDATE`` in pipeline id order, so
+    two writers of one stage take them in one order (CRM-M3b)."""
+    rows = (await db.execute(
+        text(
+            "SELECT pipeline_id, probability, max_dwell_days FROM crm_pipeline_stages "
+            "WHERE status_id = CAST(:s AS uuid) ORDER BY pipeline_id FOR UPDATE"
+        ),
+        {"s": str(status_id)},
+    )).fetchall()
+    return {
+        str(r.pipeline_id): {c: getattr(r, c, None) for c in columns}
+        for r in rows
+    }
+
+
+async def write_memberships(
+    db: Any, status_id: str, values: dict[str, dict[str, Any]],
+) -> None:
+    """Write the values of each membership of one deal stage (CRM-M3b).
+
+    *values* is ``{pipeline id: {column: value}}``, with columns of
+    :data:`MEMBERSHIP_COLUMNS` only. The memberships follow the guard of the
+    stage row, because each write here goes with a write of that row: a
+    Mirror admin may write ``max_dwell_days`` (UX-Q5) and no other column."""
+    for pipeline_id, row in sorted(values.items()):
+        columns = [c for c in MEMBERSHIP_COLUMNS if c in row]
+        if not columns:
+            continue
+        await assert_writable(
+            db, current_tenant(), "crm_deal_statuses", {c: row[c] for c in columns},
+        )
+        await db.execute(
+            text(
+                "UPDATE crm_pipeline_stages SET "
+                + ", ".join(f"{c} = :{c}" for c in columns)
+                + " WHERE pipeline_id = CAST(:p AS uuid) AND status_id = CAST(:s AS uuid)"
+            ),
+            {**{c: row[c] for c in columns}, "p": pipeline_id, "s": str(status_id)},
+        )
+
+
+async def fan_out_stage_values(
+    db: Any, status_id: str, values: dict[str, Any],
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Each membership of one deal stage takes the membership columns of
+    *values* (CRM-M3b). The write of the stage row calls it in the same
+    transaction: the old route ``PATCH /crm/statuses/deal/{id}`` sets a value
+    for every pipeline, and so does the stage import.
+
+    Returns ``(before, after)`` of each membership that changed, by pipeline
+    id, so a Change history row can put each one back. The caller has locked
+    the stage row first, then this locks the memberships (one order)."""
+    columns = [c for c in MEMBERSHIP_COLUMNS if c in values]
+    if not columns:
+        return {}, {}
+    held = await stage_memberships(db, status_id, columns)
+    before: dict[str, dict[str, Any]] = {}
+    after: dict[str, dict[str, Any]] = {}
+    for pipeline_id, stored in held.items():
+        changed = {c: values[c] for c in columns if stored.get(c) != values[c]}
+        if changed:
+            before[pipeline_id] = {c: stored.get(c) for c in changed}
+            after[pipeline_id] = changed
+    await write_memberships(db, status_id, after)
+    return before, after
+
+
+async def clamp_stage_memberships(
+    db: Any, status_id: str,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Each membership of one deal stage that holds a value that fails the
+    rules of the stage NOW takes NULL there (CRM-M3b round 2).
+
+    A write that changes the ``type`` of a stage calls it after the stage row:
+    the status PATCH, its Undo and the stage repair. NULL reads the stage row,
+    which those writes keep clamped. So no pipeline shows a ``won`` stage at
+    a win chance other than 100, and a value that a membership took while
+    the stage had another type cannot stay. The rule is
+    :func:`fitted_value_sql`. It locks the memberships ``FOR UPDATE`` in
+    pipeline id order, as :func:`stage_memberships` does.
+
+    Returns ``(before, after)`` of each membership that it changed, by
+    pipeline id, so the change row of the caller can put each one back."""
+    fitted = ", ".join(
+        f"ps.{c} AS {c}, {fitted_value_sql(c, f'ps.{c}')} AS fitted_{c}"
+        for c in MEMBERSHIP_COLUMNS
+    )
+    rows = (await db.execute(
+        text(
+            f"SELECT ps.pipeline_id, {fitted} FROM crm_pipeline_stages ps "
+            "JOIN crm_deal_statuses s ON s.id = ps.status_id "
+            "WHERE ps.status_id = CAST(:s AS uuid) ORDER BY ps.pipeline_id FOR UPDATE OF ps"
+        ),
+        {"s": str(status_id)},
+    )).fetchall()
+    before: dict[str, dict[str, Any]] = {}
+    after: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        broken = [
+            c for c in MEMBERSHIP_COLUMNS
+            if getattr(row, c, None) is not None and getattr(row, f"fitted_{c}", None) is None
+        ]
+        if broken:
+            before[str(row.pipeline_id)] = {c: getattr(row, c, None) for c in broken}
+            after[str(row.pipeline_id)] = dict.fromkeys(broken)
+    await write_memberships(db, status_id, after)
+    return before, after
+
+
+async def require_deal_pipeline(db: Any, pipeline_id: str) -> Any:
+    """The row of one deal pipeline, else 404 (CRM-M4a).
+
+    A deal names a deal pipeline only, so the id of a lead pipeline reads as
+    an unknown pipeline: the board, a new deal, a moved deal and a convert
+    all call this. The row of a lead pipeline has ``kind = 'lead'``.
+    """
+    row = await require_row(db, "crm_pipelines", pipeline_id, "Pipeline")
+    if str(getattr(row, "kind", "deal") or "deal") != "deal":
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    return row
+
+
+async def require_lead_pipeline(db: Any, pipeline_id: str) -> Any:
+    """The row of one lead pipeline, else 404 (CRM-M4b). The mirror of
+    :func:`require_deal_pipeline`: a lead never names a deal pipeline."""
+    row = await require_row(db, "crm_pipelines", pipeline_id, "Pipeline")
+    if str(getattr(row, "kind", "deal") or "deal") != "lead":
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    return row
+
+
+#: ``?pipeline_id=none`` on ``GET /crm/leads``: the leads with no pipeline.
+DEFAULT_LEAD_LIST = "none"
+
+
+async def fed_pipeline_id(db: Any, lead_pipeline_id: Any) -> str | None:
+    """The deal pipeline that a lead pipeline feeds, or ``None`` (CRM-M4b).
+
+    ``None`` for a lead with no pipeline, a lead pipeline with no feed, and a
+    feed that is gone or is no deal pipeline. The caller then takes the
+    default, so a convert never fails on its feed."""
+    if not lead_pipeline_id:
+        return None
+    row = (await db.execute(
+        text(
+            "SELECT fed.id FROM crm_pipelines p "
+            "JOIN crm_pipelines fed ON fed.id = p.feeds_pipeline_id AND fed.kind = 'deal' "
+            "WHERE p.id = CAST(:p AS uuid) AND p.kind = 'lead'"
+        ),
+        {"p": str(lead_pipeline_id)},
+    )).first()
+    return str(row.id) if row is not None else None
+
+
+async def lead_closing_status(
+    db: Any, closing: str, *, pipeline_id: Any = None, visible_only: bool = False,
+) -> Any | None:
+    """The lead status that closes a lead: the ONE rule of a convert and of a
+    lead pipeline create (CRM-M4b). *closing* is ``won`` or ``lost``.
+
+    The first status of the type, in this order: a visible one before a hidden
+    one (hidden, or gone from the source), one of the lead's own *pipeline_id*
+    in that pipeline's order, then the lane order. With *visible_only* a
+    hidden status never counts: a create puts no hidden status in a pipeline.
+    A convert takes a hidden one when the org has no other, as before."""
+    rows = list((await db.execute(
+        text("SELECT * FROM crm_lead_statuses WHERE type = :t ORDER BY position, name"),
+        {"t": closing},
+    )).fetchall())
+    place: dict[str, int] = {}
+    if pipeline_id and rows:
+        listed = (await db.execute(
+            text(
+                "SELECT status_id FROM crm_lead_pipeline_stages "
+                "WHERE pipeline_id = CAST(:p AS uuid) ORDER BY position, status_id"
+            ),
+            {"p": str(pipeline_id)},
+        )).fetchall()
+        place = {str(r.status_id): i for i, r in enumerate(listed)}
+
+    def hidden(row: Any) -> bool:
+        return bool(getattr(row, "hidden", False)) or (
+            getattr(row, "source_gone_at", None) is not None)
+
+    if visible_only:
+        rows = [r for r in rows if not hidden(r)]
+    # A stable sort, so the lane order breaks each tie.
+    rows.sort(key=lambda r: (hidden(r), place.get(str(r.id), len(place))))
+    return rows[0] if rows else None
+
+
+#: One pipeline create at a time in an org (CRM-M3a). ``crm_pipelines`` has no
+#: unique index on the name (migration 247), so the create holds this lock
+#: from the check of the name to the INSERT.
+PIPELINE_CREATE_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
+
+
+async def lock_pipeline_creates(db: Any) -> None:
+    """Take the pipeline create lock of the bound org until the transaction ends.
+
+    ⚠️ One lock order (CRM-M4a repair 3): this lock FIRST, then a row of
+    ``crm_change_log``, then a status row or a pipeline row. Each path that
+    can change who holds a status takes it first: the create of a pipeline,
+    each Undo (``change_log.undo_change``, before it locks its row), each
+    delete of a status, and the routes that put a stage in a pipeline or take
+    it out. So no two of them wait on each other in a cycle (40P01). A status
+    delete then reads :func:`pipelines_holding` and deletes in one state. The
+    status PATCH of a deal stage takes it first too (CRM-M3b repair 3), and
+    so does the stage repair of the Zoho import (``stage_metadata.
+    apply_repair``). Each locks the memberships of the stage after the stage
+    row. The lock is re-entrant inside one transaction.
+    ``tests/unit/test_crm_lead_pipelines.py`` holds the order in the source."""
+    await db.execute(text(PIPELINE_CREATE_LOCK_SQL), {
+        "key": f"crm_pipeline_create:{current_tenant()}",
+    })
+
+
+class Holder(NamedTuple):
+    """A pipeline that holds a status (:func:`pipelines_holding`)."""
+
+    id: str
+    name: str
+
+
+#: CRM-M4a repair 4: the pipelines of one kind that hold a status, by their
+#: names now. A pipeline holds the status when it still exists AND an open
+#: change of that pipeline (not undone, and not itself an Undo) names it:
+#:
+#: * its create lists the status, new or reused (``after.stages``);
+#: * a stage add put the status in it (``after.status_id``);
+#: * a take-out took the status out of it (``before.status_id``).
+#:
+#: The Undo of each of these needs the status. A pipeline that only holds the
+#: status, with no open change, holds nothing here, as on main: an imported
+#: pipeline, or the default deal pipeline that a new stage joins with no row
+#: (:func:`add_stage_to_default_pipeline`). The ids are canonical
+#: (:func:`checked_uuid` and :class:`uuid.UUID`), because JSONB compares text.
+_HOLDERS_SQL = (
+    "SELECT p.id, p.name FROM crm_pipelines p WHERE p.kind = :kind AND EXISTS ("
+    "SELECT 1 FROM crm_change_log c WHERE c.organization_id = p.organization_id "
+    "AND c.entity_id = p.id::text AND c.undone_by IS NULL AND c.undoes_id IS NULL AND ("
+    "(c.area = 'pipeline' AND c.action = 'create' "
+    "AND c.after -> 'stages' @> CAST(:listed AS jsonb)) "
+    "OR (c.area = 'pipeline_stage' AND c.action = 'create' AND c.after ->> 'status_id' = :s) "
+    "OR (c.area = 'pipeline_stage' AND c.action = 'delete' AND c.before ->> 'status_id' = :s))) "
+    "ORDER BY p.position, p.name, p.id"
+)
+
+
+async def pipelines_holding(db: Any, table: str, status_id: str) -> list[Holder]:
+    """The pipelines that hold one status of *table*, in order.
+
+    A status that a pipeline holds cannot go (CRM-M4a repairs 2 to 4). The
+    cascade would take it out of that pipeline with no row, and then an Undo
+    of that pipeline never matches again. A lead pipeline has no route that
+    removes a status, so it could never go. It reads the tables under the
+    tenant session. *status_id* may come from a path in any case, so it is
+    made canonical first."""
+    canonical = str(UUID(str(status_id)))
+    kind = "lead" if table == "crm_lead_statuses" else "deal"
+    rows = (await db.execute(text(_HOLDERS_SQL), {
+        "s": canonical, "kind": kind, "listed": json.dumps([{"id": canonical}]),
+    })).fetchall()
+    return [Holder(str(r.id), str(r.name)) for r in rows]
 
 
 # ── SQL helpers ─────────────────────────────────────────────────────────────
@@ -1650,7 +2870,13 @@ async def load_row(
 ) -> Any | None:
     """One row by id, or None. ``lock=True`` reads it ``FOR UPDATE``, so a
     check of its values holds until the write of the same transaction (the
-    Undo of a change, CRM-M1)."""
+    Undo of a change, CRM-M1). An id that is not a UUID names no row, so it
+    is None and the caller answers 404, not a 500 from the cast (task 2313:
+    ``GET /crm/deals/aggregate`` read "aggregate" as a deal id)."""
+    try:
+        UUID(str(record_id))
+    except ValueError:
+        return None
     return (await db.execute(
         text(
             f"SELECT * FROM {table} WHERE id = CAST(:id AS uuid)"
@@ -1660,8 +2886,12 @@ async def load_row(
     )).fetchone()
 
 
-async def require_row(db: Any, table: str, record_id: str, what: str) -> Any:
-    row = await load_row(db, table, record_id)
+async def require_row(
+    db: Any, table: str, record_id: str, what: str, *, lock: bool = False,
+) -> Any:
+    """One row by id, or 404. ``lock=True`` reads it ``FOR UPDATE``
+    (:func:`load_row`)."""
+    row = await load_row(db, table, record_id, lock=lock)
     if row is None:
         raise HTTPException(status_code=404, detail=f"{what} not found")
     return row
@@ -1669,7 +2899,11 @@ async def require_row(db: Any, table: str, record_id: str, what: str) -> Any:
 
 #: Columns declared ``JSONB`` in migration 144. asyncpg has no codec for a bare
 #: Python dict, so these are serialized here and cast in the statement.
-JSONB_COLUMNS: frozenset[str] = frozenset({"address", "meta", "custom"})
+JSONB_COLUMNS: frozenset[str] = frozenset({
+    "address", "meta", "custom",
+    # CRX 2a: the touches of a lead and of a deal (``touch.py``).
+    "first_touch", "latest_touch",
+})
 
 #: ``TIMESTAMPTZ`` / ``DATE`` columns a request body may set as an ISO string.
 #: asyncpg binds real ``datetime``/``date`` objects, so the string is parsed
@@ -1722,7 +2956,11 @@ NOT_NULL_DEFAULTED: dict[str, frozenset[str]] = {
     "crm_deals": frozenset({"source", "currency", "status_changed_at"}),
     # CRM-C3 (migration 257): `hidden` on the three settings tables. An admin
     # PATCHes it from the settings grid, in both modes.
-    "crm_lead_statuses": frozenset({"color", "is_default", "hidden", "probability"}),
+    # CRX 9d (migration 762): `required_fields` arrives by ALTER, as on the deal
+    # stages below.
+    "crm_lead_statuses": frozenset({
+        "color", "is_default", "hidden", "probability", "required_fields",
+    }),
     # `required_fields` arrives by ALTER in the WS-26h migration rather than in
     # 144's CREATE TABLE, and it is here for the same reason the others are: the
     # settings grid PATCHes it, so an explicit `null` is a request a client can
@@ -1735,7 +2973,8 @@ NOT_NULL_DEFAULTED: dict[str, frozenset[str]] = {
     # Platform-written only (pipeline.apply_status_transition), and named here
     # anyway: the map is keyed by table, so a table left out is silently
     # unguarded rather than loudly wrong.
-    "crm_status_changes": frozenset({"changed_at"}),
+    # `event` came with the journey log (CRX 4a). No request body names it.
+    "crm_status_changes": frozenset({"changed_at", "event"}),
 }
 
 
@@ -1838,11 +3077,34 @@ MIRROR_RECORD_TABLES: frozenset[str] = frozenset({
     "crm_module_records",
 })
 
+#: Targets that the guard refuses on a CREATE only (WS-OPS OPM-1b). They are no
+#: table. The catalog product is a Studio record of the system package
+#: ``crm``. In Mirror mode Zoho owns the products: the sync mirrors its
+#: ``Products`` module into ``crm_module_records``. So a new product is made in
+#: Zoho, and ``POST /crm/products`` gives 409 ``mirror_mode_create``.
+CATALOG_PRODUCT = "studio:crm.product"
+#: CRX 10f-1 (task 6199): the price of a catalog product. Zoho owns the products of
+#: a Mirror org, and so their prices. ``routes/crm/prices.py`` passes
+#: ``creating=True`` on each write of a price, so a Mirror org gets 409
+#: ``mirror_mode_create`` for a new price and for a change alike.
+CATALOG_PRICE = "studio:crm.price"
+MIRROR_CREATE_ONLY: frozenset[str] = frozenset({CATALOG_PRODUCT, CATALOG_PRICE})
+
+#: Targets that the guard refuses on each write (CRX-1a). They are no table. A
+#: module that the org makes is a Studio object of the system package ``crm``,
+#: and it belongs to the Native CRM. So a Mirror org makes none, and it
+#: changes no record of one: 409 ``mirror_mode_module``.
+OWN_MODULE = "studio:crm.module"
+MIRROR_NATIVE_ONLY: frozenset[str] = frozenset({OWN_MODULE})
+
 #: Pipeline settings. In Mirror mode the provider owns the stage picklist and
 #: the deal pipelines (WS-53 CRM-Q2).
 MIRROR_SETTINGS_TABLES: frozenset[str] = frozenset({
     "crm_deal_statuses", "crm_lead_statuses", "crm_lost_reasons",
     "crm_pipelines", "crm_pipeline_stages",
+    # CRM-M4a: the lead statuses of each lead pipeline. A Mirror org creates
+    # no pipeline, so each write gives 409.
+    "crm_lead_pipeline_stages",
     # CRM-C4a (§20.7 item 10): the field studio. In Mirror mode Zoho owns the
     # fields until CRM-C5, so each studio route gives 409. The sync writes
     # `crm_field_defs` with raw SQL and never calls the guard.
@@ -1924,6 +3186,59 @@ async def refuse_in_mirror_mode(db: Any, code: str, message: str) -> None:
         raise _conflict(code, message)
 
 
+#: The fewest moves of the log that let a Mirror org read its stage moves (CRX
+#: 7b). With fewer, a funnel of estimates only would look like a finding.
+MIRROR_MOVES_MIN = 10
+
+#: The moves of a Mirror org: the ones that the sync saw and the ones of the
+#: Zoho history (CRX 7a). ``n`` counts both. ``since`` is the first move of the
+#: SYNC only: one old history row of one deal must not move the day of the org.
+#: With no move of the sync, it is the first move of the history.
+_MIRROR_MOVES_SQL = (
+    "SELECT count(*) AS n, COALESCE(min(changed_at) FILTER (WHERE origin = 'mirror'), "
+    "min(changed_at)) AS since FROM crm_status_changes "
+    "WHERE organization_id = CAST(:org AS uuid) AND event = 'move' "
+    "AND origin IN ('mirror', 'zoho_history')"
+)
+
+
+async def mirror_moves_since(db: Any, organization_id: str | None) -> datetime | None:
+    """The time of the first move that the sync saw, for a Mirror org that may
+    read its moves, else None (CRX 7b, task 6189).
+
+    The org needs ``CRM_MIRROR_JOURNEY_ORGS`` (``flags.mirror_journey_allowed``)
+    AND :data:`MIRROR_MOVES_MIN` moves. The gate counts the moves of the sync AND
+    of the Zoho history. The time is the first move of the sync only (origin
+    ``mirror``), because the history of one deal can go back years. With no move
+    of the sync, it is the first move of the history. An org off the flag sends no
+    SQL. The caller knows that the org is in Mirror mode."""
+    if not organization_id or not mirror_journey_allowed(organization_id):
+        return None
+    row = (await db.execute(
+        text(_MIRROR_MOVES_SQL), {"org": str(organization_id)},
+    )).first()
+    if row is None or int(row.n or 0) < MIRROR_MOVES_MIN:
+        return None
+    return row.since
+
+
+async def refuse_unread_moves(db: Any, code: str, message: str) -> datetime | None:
+    """The ONE gate of each read of the stage moves (CRX 7b, task 6189): the
+    funnel, the flow and the journey strip. The cohorts (5d) keep the 409 of a
+    Mirror org, because a Mirror record has no entry date and is in no month.
+
+    A Native org reads, and gets None. A Mirror org reads when
+    :func:`mirror_moves_since` gives a time, and gets that time: the moves count
+    from then. Each other org gets the 409 ``code`` of before."""
+    org = current_tenant()
+    if not await is_mirror_mode(db, org):
+        return None
+    since = await mirror_moves_since(db, org)
+    if since is None:
+        raise _conflict(code, message)
+    return since
+
+
 async def assert_writable(
     db: Any, organization_id: str | None, entity: Any,
     fields: dict[str, Any] | None = None, *,
@@ -1939,6 +3254,10 @@ async def assert_writable(
 
     * a write to a row with ``ext_source`` set: 409 ``mirrored_record``;
     * a new lead, deal, contact or company: 409 ``mirror_mode_create``;
+    * a new catalog product (:data:`MIRROR_CREATE_ONLY`, OPM-1b): 409
+      ``mirror_mode_create``. Only a create of it is guarded;
+    * a write to a module that the org made (:data:`MIRROR_NATIVE_ONLY`,
+      CRX-1a): 409 ``mirror_mode_module``;
     * a write to pipeline settings: 409 ``mirror_mode_settings``, except an
       edit whose every column is in :data:`MIRROR_OVERLAY_COLUMNS` (CRM-C3);
     * an activity with ``ext_source`` NULL passes (§3.3).
@@ -1952,9 +3271,17 @@ async def assert_writable(
     guarded = (
         table in MIRROR_RECORD_TABLES or table in MIRROR_SETTINGS_TABLES
         or table == "crm_activities"
+        or (table in MIRROR_CREATE_ONLY and creating)
+        or table in MIRROR_NATIVE_ONLY
     )
     if not guarded or not await is_mirror_mode(db, organization_id, lock=True):
         return
+    if table in MIRROR_NATIVE_ONLY:
+        raise _conflict(
+            "mirror_mode_module",
+            "Your CRM shows a copy of Zoho, so it takes no module of your own. "
+            "Move the CRM here first.",
+        )
     if table in MIRROR_SETTINGS_TABLES:
         # The overlay is Metorite-only, so a Mirror admin may edit it. A create
         # or a delete is never an overlay edit, and neither is an empty edit.
@@ -2034,6 +3361,19 @@ CUSTOM_MERGE_SQL = (
 )
 
 
+#: CRX 10b: a new owner of a lead clears the reason of the rule that gave the
+#: old one. This is the ONE place for it, so the patch, the import, the merge,
+#: the bulk edit and the chat cannot miss it. The right side of SET reads the
+#: old row. A lead with no reason keeps its NULL, and the case and the spaces
+#: of an address do not count as a new owner. Fence: ``test_crm_assign_r8.py``.
+OWNER_REASON_CLEAR_SQL = (
+    "owner_reason = CASE WHEN owner_reason IS NOT NULL "
+    "AND lower(btrim(COALESCE(owner_email, ''))) IS DISTINCT FROM "
+    "lower(btrim(COALESCE(CAST(:owner_email AS text), ''))) "
+    "THEN NULL ELSE owner_reason END"
+)
+
+
 async def update_row(
     db: Any, table: str, record_id: str, values: dict[str, Any],
     *, touch: bool = True,
@@ -2052,6 +3392,8 @@ async def update_row(
         assignments.append(CUSTOM_MERGE_SQL)
         bound["custom"] = json.dumps(merge.put)
         bound["custom_drop"] = list(merge.drop)
+    if table == "crm_leads" and "owner_email" in plain and "owner_reason" not in plain:
+        assignments.append(OWNER_REASON_CLEAR_SQL)
     if touch:
         assignments.append("updated_at = now()")
     return (await db.execute(
@@ -2319,6 +3661,13 @@ STATUS_REFERENCES: dict[str, tuple[str, str]] = {
 }
 
 
+#: The pipeline membership table of each status table (CRM-Q2, CRM-M4a).
+_STAGE_TABLES: dict[str, str] = {
+    "crm_deal_statuses": "crm_pipeline_stages",
+    "crm_lead_statuses": "crm_lead_pipeline_stages",
+}
+
+
 async def merge_status_from_source(
     db: Any, table: str, keep_id: str, drop_id: str, name: str,
 ) -> None:
@@ -2339,9 +3688,10 @@ async def merge_status_from_source(
       names *drop_id* moves to *keep_id*. A pipeline that holds both rows
       keeps one membership, at the place of *keep_id*. These are the only
       references to a status id: the foreign keys of ``crm_deals``,
-      ``crm_leads`` and ``crm_pipeline_stages``, and the ``status`` filter of
-      a view.
-    * ``crm_status_changes`` stores names, not ids, so it needs no change.
+      ``crm_leads``, ``crm_pipeline_stages`` and ``crm_lead_pipeline_stages``
+      (CRM-M4a), and the ``status`` filter of a view.
+    * ``crm_status_changes`` keeps the names and, since CRX 4a, the stage ids
+      of the time of the move. A row that names the merged stage keeps its id.
     * **The overlay rule** (task #1096). The kept row's overlay wins. A NULL
       overlay column of the kept row takes the value of the folded row, so a
       value that only the folded row holds does not go. The columns are
@@ -2381,19 +3731,29 @@ async def merge_status_from_source(
         ),
         ids,
     )
-    if table == "crm_deal_statuses":
+    # CRM-M4a repair 1: a lead status sits in lead pipelines, so a merged
+    # lead status keeps its places there too, and the cascade takes none.
+    stages = _STAGE_TABLES.get(table)
+    if stages is not None:
         await db.execute(
             text(
-                "DELETE FROM crm_pipeline_stages ps "
+                f"DELETE FROM {stages} ps "
                 "WHERE ps.status_id = CAST(:drop AS uuid) AND EXISTS ("
-                "SELECT 1 FROM crm_pipeline_stages k WHERE k.pipeline_id = "
+                f"SELECT 1 FROM {stages} k WHERE k.pipeline_id = "
                 "ps.pipeline_id AND k.status_id = CAST(:keep AS uuid))"
             ),
             ids,
         )
+        # CRM-M3b: a moved deal membership holds the values of the folded row.
+        # It takes NULL, so it reads the kept row, as one value per stage of
+        # Mirror mode needs (migration 513).
+        values = (
+            ", probability = NULL, max_dwell_days = NULL"
+            if stages == "crm_pipeline_stages" else ""
+        )
         await db.execute(
             text(
-                "UPDATE crm_pipeline_stages SET status_id = CAST(:keep AS uuid) "
+                f"UPDATE {stages} SET status_id = CAST(:keep AS uuid){values} "
                 "WHERE status_id = CAST(:drop AS uuid)"
             ),
             ids,
@@ -2506,24 +3866,70 @@ async def upsert_module_records_from_source(
 
 async def delete_module_records_from_source(
     db: Any, ext_source: str, module: str, ext_ids: Sequence[str],
+    *, org: str | None = None,
 ) -> int:
     """Delete the generic records that a provider deleted. Returns how many went.
 
     The sixth door of the mirror write path (WS-53 CRM-Q6a), with the same
     fence as :func:`delete_from_source`. It matches the module, ``ext_source``
     and ``ext_id``, and the tenant policy binds the organization.
+
+    *org* (task 3870): the delete walk of a generic module names the org in
+    the statement too, beside the policy. The deleted list passes none, and
+    its statement is as before.
     """
     _module_key(ext_source, module)
     ids = sorted({str(i) for i in ext_ids if i})
     if not ids:
         return 0
-    result = await db.execute(
-        text(
-            "DELETE FROM crm_module_records WHERE ext_source = :ext_source "
-            "AND module = :module AND ext_id = ANY(CAST(:ext_ids AS text[]))"
-        ),
-        {"ext_source": ext_source, "module": module, "ext_ids": ids},
+    params: dict[str, Any] = {"ext_source": ext_source, "module": module, "ext_ids": ids}
+    sql = (
+        "DELETE FROM crm_module_records WHERE ext_source = :ext_source "
+        "AND module = :module AND ext_id = ANY(CAST(:ext_ids AS text[]))"
     )
+    if org is not None:
+        sql += " AND organization_id = CAST(:org AS uuid)"
+        params["org"] = org
+    result = await db.execute(text(sql), params)
+    return int(result.rowcount or 0)
+
+
+#: Task 3870: the seen stamp of the generic records that one page of a
+#: complete full read listed. It sets ``ext_seen_at`` and nothing else, so
+#: ``updated_at`` and the content stay as they are. A row that has the stamp
+#: already is not written again.
+MARK_MODULE_SEEN_SQL = (
+    "UPDATE crm_module_records SET ext_seen_at = :seen "
+    "WHERE organization_id = CAST(:org AS uuid) AND ext_source = :ext_source "
+    "AND module = :module AND ext_id = ANY(CAST(:ext_ids AS text[])) "
+    "AND (ext_seen_at IS NULL OR ext_seen_at < :seen)"
+)
+
+
+async def mark_module_records_seen_from_source(
+    db: Any, ext_source: str, module: str, ext_ids: Sequence[str], seen_at: datetime,
+    *, org: str,
+) -> int:
+    """Stamp the generic records that a full read of the provider listed
+    (WS-53 task 3870, ``crm_platform.md`` §18.7). Returns how many rows moved.
+
+    The third door of the generic record store, with the same fence as
+    :func:`delete_module_records_from_source`. Only the delete walk of
+    ``gateway/crm_sync/engine.py`` calls it, in the transaction of the page.
+    *seen_at* is the start of that read. The statement names the org, and the
+    tenant policy binds it too. It is an UPDATE, so an id with no row here
+    makes no row.
+    """
+    _module_key(ext_source, module)
+    if not org:
+        raise ValueError("module records: 'org' is required")
+    ids = sorted({str(i) for i in ext_ids if i})
+    if not ids:
+        return 0
+    result = await db.execute(text(MARK_MODULE_SEEN_SQL), {
+        "seen": seen_at, "org": org, "ext_source": ext_source, "module": module,
+        "ext_ids": ids,
+    })
     return int(result.rowcount or 0)
 
 
@@ -2779,6 +4185,9 @@ RESET_TABLES: tuple[str, ...] = (
     "crm_activities", "crm_deal_contacts", "crm_deals", "crm_leads",
     "crm_contacts", "crm_companies", "crm_module_records",
     "crm_status_changes", "crm_field_defs", "crm_pipeline_stages",
+    # CRM-M4a: the lead statuses of each lead pipeline. The cascade from the
+    # two tables below takes them too, and naming them keeps the list whole.
+    "crm_lead_pipeline_stages",
     "crm_pipelines", "crm_deal_statuses", "crm_lead_statuses",
     "crm_lost_reasons",
     # The sync state of the old account. A cursor with ``initial_done_at``
@@ -2801,6 +4210,20 @@ RESET_TABLES: tuple[str, ...] = (
     "crm_field_fill",
     # CRM-Q28: the weekly digests count the records of the old account.
     "crm_digests",
+    # CRX 2b (task 6056): the value groups hold the values of the records above.
+    "crm_value_group_members", "crm_value_groups",
+    # CRX 6a (task 2735): an import names the records above, and it holds the
+    # rows of a file of the old account.
+    "crm_import_rows", "crm_import_runs",
+    # CRX 6e (task 6132): the tags name the records above.
+    "crm_record_tags", "crm_tags",
+    # CRX 10b (task 6195): the owner rules name the lead pipelines above.
+    "crm_lead_assign_rules",
+    # CRX 6d (task 6114): the Recycle bin holds deleted records of the old account.
+    "crm_deleted_records",
+    # CRX 9c (task 6151): a target names the pipelines and the owners of the old
+    # setup. A start over starts a new plan too.
+    "crm_targets",
 )
 
 #: What the start over keeps: the access rule and the mode row, the saved
@@ -2809,21 +4232,74 @@ RESET_TABLES: tuple[str, ...] = (
 #: amounts net of GST"), never the old Zoho account.
 #: CRM-M1: the Change history too. It is the record of what changed, and a
 #: start over does not erase it. The Undo of a row whose thing went refuses.
+#: CRM-FORMS S2 (task 4936): the web forms and their submissions too. A form is
+#: the capture of the business, not of the old account. Its live door stays,
+#: so a start over never breaks a snippet on a site. A pipeline or stage that
+#: went reads as gone (FX-9), and a submission keeps its answers.
+#: CRM-FORMS S4 (task 1439): the consent records too. A consent is the record
+#: of what a person agreed to. Only an org purge, and later UX-7 (task 5017),
+#: removes one.
 RESET_KEEPS: tuple[str, ...] = (
     "crm_settings", "crm_views", "crm_sync_runs", "crm_auto_lead_cursors",
-    "crm_business_rules", "crm_change_log",
+    "crm_business_rules", "crm_change_log", "crm_forms", "crm_form_submissions",
+    "crm_consents",
+    # CRM-FORMS S13b (task 5349): the thank-you mail queue names the forms and
+    # the submissions above, so it stays with them.
+    "crm_form_mails",
+    # CRM-FORMS WF-4 LP-3 (task 5900): the pictures of the pages of those forms.
+    "crm_form_pictures",
+    # CRM-FORMS WF-3c (task 6092): the old versions of those forms.
+    "crm_form_versions",
+)
+
+
+#: MIR-1b (``crm_connectors.md`` §4.8): the counts of the CRM leave out each
+#: row of the Salesforce mirror. The setup hub, the start-over dialog and the
+#: switch show the CRM's own records, and an admin of the CRM may hold no
+#: grant of the Salesforce connection (§4.7). The literal matches
+#: ``crm_sync.salesforce_mirror.EXT_SOURCE``. Fence:
+#: ``tests/unit/test_salesforce_mirror_r8.py``.
+_COUNT_KEEP: dict[str, str] = {
+    "crm_module_records": "ext_source IS DISTINCT FROM 'salesforce'",
+}
+
+#: The key of the start-over answer that names the Salesforce rows it
+#: deleted. Present only when the org held some.
+SALESFORCE_REMOVED_KEY = "salesforce_records"
+
+#: The rows that the start over keeps in a table it empties. The 24-hour
+#: spend of the Salesforce mirror stays, so a start over gives no API call
+#: back to the Salesforce org (``crm_connectors.md`` §4.8).
+RESET_KEEP_ROWS: dict[str, str] = {
+    "crm_sync_cursors": "module <> 'salesforce:budget'",
+}
+
+_SALESFORCE_COUNT_SQL = (
+    "SELECT count(*) FROM crm_module_records "
+    "WHERE organization_id = CAST(:o AS uuid) AND ext_source = 'salesforce'"
 )
 
 
 async def count_records(db: Any, organization_id: str) -> dict[str, int]:
-    """The records of the org, by key of :data:`RECORD_COUNT_TABLES`."""
+    """The records of the org, by key of :data:`RECORD_COUNT_TABLES`. A row of
+    the Salesforce mirror is not a record of the CRM (:data:`_COUNT_KEEP`)."""
     counts: dict[str, int] = {}
     for key, table in RECORD_COUNT_TABLES:
+        keep = _COUNT_KEEP.get(table)
         counts[key] = int((await db.execute(
-            text(f"SELECT count(*) FROM {table} WHERE organization_id = CAST(:o AS uuid)"),
+            text(f"SELECT count(*) FROM {table} WHERE organization_id = CAST(:o AS uuid)"
+                 + (f" AND {keep}" if keep else "")),
             {"o": str(organization_id)},
         )).scalar() or 0)
     return counts
+
+
+async def count_salesforce_records(db: Any, organization_id: str) -> int:
+    """The rows of the Salesforce copy of the org. They are not in
+    :func:`count_records`. The start-over dialog shows them on their own line,
+    because the start over deletes them (``crm_connectors.md`` §4.8)."""
+    return int((await db.execute(
+        text(_SALESFORCE_COUNT_SQL), {"o": str(organization_id)})).scalar() or 0)
 
 
 async def reset_crm_from_admin(db: Any, organization_id: str) -> dict[str, int]:
@@ -2839,13 +4315,23 @@ async def reset_crm_from_admin(db: Any, organization_id: str) -> dict[str, int]:
     The caller owns the transaction (one ``tenant_session``) and holds the
     ``crm_settings`` row ``FOR UPDATE``. Each statement also names the
     organization, so a session with row level security off still deletes one
-    organization. It keeps :data:`RESET_KEEPS`.
+    organization. It keeps :data:`RESET_KEEPS`, and the rows of
+    :data:`RESET_KEEP_ROWS`.
+
+    MIR-1b: it deletes the Salesforce copy too. The counts name those rows
+    under :data:`SALESFORCE_REMOVED_KEY`, apart from ``module_records``, so
+    the answer names each row it destroyed.
     """
     org = str(organization_id)
     counts = await count_records(db, org)
+    salesforce = await count_salesforce_records(db, org)
+    if salesforce:
+        counts[SALESFORCE_REMOVED_KEY] = salesforce
     for table in RESET_TABLES:
+        keep = RESET_KEEP_ROWS.get(table)
         await db.execute(
-            text(f"DELETE FROM {table} WHERE organization_id = CAST(:o AS uuid)"),
+            text(f"DELETE FROM {table} WHERE organization_id = CAST(:o AS uuid)"
+                 + (f" AND {keep}" if keep else "")),
             {"o": org},
         )
     return counts
@@ -2903,6 +4389,68 @@ async def load_default_status(db: Any, table: str) -> Any:
         status_code=422,
         detail=f"No statuses are configured in {table}; create one first.",
     )
+
+
+async def hold_deal_place(db: Any, pipeline_id: Any, status_id: Any) -> bool:
+    """Hold the place of one deal stage in one pipeline until the transaction
+    ends (CRM-M3c). Each write that puts a deal in a stage calls it BEFORE it
+    reads whether the pipeline lists the stage. A deal with no pipeline holds
+    the place of the DEFAULT pipeline, because that board shows it.
+
+    It returns False when that pipeline does not list the stage. The caller
+    then decides: a pipeline that lists no stage takes any of them. The removal of a stage locks the
+    stage row ``FOR UPDATE`` first. So the removal waits for this transaction
+    and counts its deal, or this call waits and reads no membership.
+
+    ``FOR KEY SHARE``: an edit of the order or of the win chance never waits.
+    ⚠️ One lock order: the stage, the pipeline, then the membership. The INSERT
+    of a deal takes the key locks of the first two in that order, and each
+    Undo of a pipeline takes them in that order too, so none waits in a cycle
+    (40P01). Off ``CRM_STAGE_EDIT_ORGS`` it reads nothing."""
+    if not status_id or not stage_edit_allowed(current_tenant()):
+        return True
+    pipeline = pipeline_id or await default_pipeline_id(db)
+    if not pipeline:
+        return True
+    place = {"p": str(pipeline), "s": str(status_id)}
+    row = None
+    for statement in (
+        "SELECT 1 FROM crm_deal_statuses WHERE id = CAST(:s AS uuid) FOR KEY SHARE",
+        "SELECT 1 FROM crm_pipelines WHERE id = CAST(:p AS uuid) FOR KEY SHARE",
+        "SELECT 1 FROM crm_pipeline_stages WHERE pipeline_id = CAST(:p AS uuid) "
+        "AND status_id = CAST(:s AS uuid) FOR KEY SHARE",
+    ):
+        row = (await db.execute(text(statement), place)).first()
+    return row is not None
+
+
+async def load_pipeline_start_status(db: Any, table: str, pipeline_id: Any) -> Any:
+    """The stage a new deal in *pipeline_id* starts in (CRM-M3), or the status
+    of a new lead in a lead pipeline (CRM-M4b).
+
+    The first not-closed stage (type ``open`` or ``ongoing``) that the pipeline
+    lists, else its first listed stage.
+    A pipeline that lists none falls back to :func:`load_default_status`.
+
+    CRM-M3c: the place of a deal stage is held (:func:`hold_deal_place`). A
+    removal that took the stage out since the read starts the read again.
+    """
+    while pipeline_id:
+        row = (await db.execute(
+            text(
+                f"SELECT s.* FROM {table} s "
+                f"JOIN {_STAGE_TABLES.get(table, 'crm_pipeline_stages')} ps "
+                "ON ps.status_id = s.id "
+                "WHERE ps.pipeline_id = CAST(:p AS uuid) "
+                "ORDER BY (s.type IN ('open', 'ongoing')) DESC, ps.position, s.name LIMIT 1"
+            ),
+            {"p": str(pipeline_id)},
+        )).fetchone()
+        if row is None:
+            break
+        if table != "crm_deal_statuses" or await hold_deal_place(db, pipeline_id, row.id):
+            return row
+    return await load_default_status(db, table)
 
 
 def has_column(entity: Entity, name: str) -> bool:

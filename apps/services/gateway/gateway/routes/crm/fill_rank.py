@@ -160,7 +160,7 @@ _CHANGED_SQL = (
 _MODULES_SQL = (
     "SELECT profile -> 'modules' AS modules FROM crm_source_profiles "
     "WHERE organization_id = CAST(:org AS uuid) "
-    "ORDER BY fetched_at DESC, version DESC LIMIT 1"
+    "ORDER BY fetched_at DESC NULLS LAST, version DESC LIMIT 1"
 )
 
 

@@ -282,6 +282,18 @@ const SEAM: {
       "app/projects/components/SpaceSummary.tsx":
         "the same 'Direct work' row, in the space table of Reports' " +
         "Overview (WS-27bn R5f). A project fact, not a subtask",
+      "components/studio/StudioTree.tsx":
+        "the 'Move under' button on a record row (STU-D18-2b). The glyph " +
+        "is an action, not a parent crumb. A Studio record is not a subtask",
+      "lib/studio/frameRuntime.ts":
+        "a name in the icon map of a Studio screen (KIT_ICON_NAMES). The " +
+        "frame draws no parent crumb, and a Studio record is not a subtask",
+      "components/MarkdownMessage.tsx":
+        "a step line of a chat turn that still works (task 5843, " +
+        "projects_ai_chat.md §24.13). A progress line, not a subtask",
+      "components/ThinkingContainer.tsx":
+        "the same step line, in the trail of a finished turn (task 5843). " +
+        "A progress line, not a subtask",
     },
   },
   {
@@ -313,6 +325,12 @@ const SEAM: {
     what: "the subtask tree",
     home: "lib/taskTree.ts",
     declaration: /(?:^|\n)\s*(?:export\s+)?function\s+treeRows\b/,
+    except: {
+      "lib/studio/treeModel.ts":
+        "the Studio record tree: a different input shape (records with a " +
+        "parent ref, not tasks), lazy expand over up to 2,000 records. " +
+        "Not the task tree",
+    },
   },
 ];
 

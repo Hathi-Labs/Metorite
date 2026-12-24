@@ -37,7 +37,7 @@ import {
   withSelectedMailbox,
 } from "./connect";
 import { backfillKey } from "./emailStore";
-import { fromWarning, mailboxLabel, sendBlocked, swapSignature } from "./mailbox";
+import { fromWarning, mailboxLabel, sendBlocked } from "./mailbox";
 import type { EmailAccount } from "./types";
 
 const ROOT = join(__dirname, "..");
@@ -136,14 +136,6 @@ describe("a mailbox that cannot send", () => {
   });
 });
 
-describe("the signature follows the From mailbox", () => {
-  it("swaps an unchanged signature and keeps a body without it", () => {
-    expect(swapSignature("Hi\n\n-- VJ, Fracktal", "-- VJ, Fracktal", "-- VJ")).toBe("Hi\n\n-- VJ");
-    expect(swapSignature("Hi\n\n-- VJ, Fracktal", "-- VJ, Fracktal", "")).toBe("Hi");
-    expect(swapSignature("Hi, edited", "-- VJ, Fracktal", "-- VJ")).toBe("Hi, edited");
-  });
-});
-
 describe("the From row", () => {
   const render = (accounts: EmailAccount[], authErrors: Record<string, string> = {}) =>
     renderToStaticMarkup(createElement(FromRow, {
@@ -161,17 +153,17 @@ describe("the From row", () => {
     expect(html).not.toMatch(/<select\b/);
   });
 
-  it("offers each mailbox by label, with the address as its hint", () => {
+  it("offers each mailbox by label, with the address below it", () => {
     expect(fromOptions(all, "home", {})).toEqual([
-      { value: "work", label: "Fracktal", hint: "vj@fracktal.in", keywords: "vj@fracktal.in", disabled: false },
-      { value: "home", label: "Personal", hint: "vj@outlook.com", keywords: "vj@outlook.com", disabled: false },
-      { value: "side", label: "Constellation", hint: "vj@constellation.io", keywords: "vj@constellation.io", disabled: false },
+      { value: "work", label: "Fracktal", description: "vj@fracktal.in", keywords: "vj@fracktal.in", disabled: false },
+      { value: "home", label: "Personal", description: "vj@outlook.com", keywords: "vj@outlook.com", disabled: false },
+      { value: "side", label: "Constellation", description: "vj@constellation.io", keywords: "vj@constellation.io", disabled: false },
     ]);
   });
 
   it("marks a mailbox that cannot send, and blocks it when it is the From", () => {
     const [w] = fromOptions(all, "home", { work: "401" });
-    expect(w).toMatchObject({ disabled: true, hint: "vj@fracktal.in · reconnect to send" });
+    expect(w).toMatchObject({ disabled: true, description: "vj@fracktal.in · reconnect to send" });
     // The current mailbox stays choosable, so the member can see why.
     expect(fromOptions(all, "work", { work: "401" })[0].disabled).toBe(false);
     expect(render(all, { home: "401" })).toContain("Reconnect Personal to send from it");
@@ -196,9 +188,9 @@ describe("both composers act in the chosen mailbox (D-EM-20)", () => {
   it("sends, drafts and signs from the chosen mailbox", () => {
     expect(compose).toContain("accountId: fromId,");
     expect(compose).toContain("await sendDraft(fromId, saved.id);");
-    expect(compose).toContain("void getSignatureText(fromId)");
+    expect(compose).toContain("void getSignatureForms(fromId)");
     expect(detail).toContain("await sendDraft(fromId, saved.id);");
-    expect(detail).toContain("void getSignatureText(fromId)");
+    expect(detail).toContain("void getSignatureForms(fromId)");
     const page = codeOnly(read("page.tsx"));
     expect(page).toContain("await sendEmail({ ...params, accountId: sender });");
   });
@@ -219,7 +211,9 @@ describe("both composers act in the chosen mailbox (D-EM-20)", () => {
 
   it("drops the old drafts only after the new mailbox holds the message", () => {
     for (const src of [compose, detail]) {
-      expect(src).toContain("staleDraftsRef.current.length > 0) {");
+      // The draft path of a stale draft. Task 4965 adds one case before it:
+      // the direct send of the files of an IMAP mailbox.
+      expect(src).toMatch(/staleDraftsRef\.current\.length > 0\)[\s)]*\{/);
       expect(src).toContain("dropStaleDrafts();");
       // The direct path returns before the send runs, so it deletes none.
       expect(src).not.toMatch(/sendEmail\([\s\S]{0,400}dropStaleDrafts/);
@@ -235,7 +229,8 @@ describe("both composers act in the chosen mailbox (D-EM-20)", () => {
   it("keeps the From of the inline reply in the pop-out", () => {
     expect(detail).toContain("fromAccountId: fromId && fromId !== mailboxId ? fromId : undefined,");
     expect(compose).toContain("setFromPick(defaultFromId && defaultFromId !== accountId");
-    expect(compose).toContain("void getSignatureText(defaultFromId || accountId)");
+    expect(compose).toContain("const from = defaultFromId || accountId;");
+    expect(compose).toContain("void signature.open(accountId, openedKind, from, Boolean(keptBody));");
     expect(codeOnly(read("page.tsx"))).toContain("defaultFromId={composeDefaults?.fromAccountId}");
   });
 

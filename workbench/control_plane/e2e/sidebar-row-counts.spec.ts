@@ -1,5 +1,8 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 
+import { contrast } from "../src/lib/theme/contrast";
+import { ACCENTS, useAccent, useModeAndBrand } from "./accentPaint";
+
 /**
  * The sidebar's row counts in a browser (owner, 2026-10-11). Each app row
  * shows what needs the member there, from the one feed of My Day and the
@@ -327,6 +330,65 @@ test.describe("desktop", () => {
     await expect(email).toHaveAttribute("title", /\(3 need you\)$/);
     // Projects carries the due tasks since OP-4 (2026-10-25), so its row has a dot too.
     await expect(row(page, "/projects").locator('[data-nav-needs="dot"]')).toHaveCount(1);
+  });
+
+  // UI-INK (task 4788, owner 2026-12-01): the count pills on the rail's icons
+  // drew dark text on the blue accent. This reads the COMPUTED paint of the
+  // real pills: My Day's and each app's, on every accent, mode and brand.
+  test("folded, each count on an icon reads at 4.5 : 1 on every accent", async ({ page }) => {
+    test.setTimeout(240_000);
+    await stub(page, { folded: true, myDay: true });
+    await page.goto("/settings/appearance");
+    const pills = sidebar(page).locator("[data-rail-corner]");
+    const failures: string[] = [];
+    const fills = new Set<string>();
+    for (const accent of ACCENTS) {
+      await useAccent(page, accent);
+      // My Day, Email and Projects each carry a count.
+      await expect(pills).toHaveCount(3);
+      for (const brand of [null, "aroh"]) {
+        for (const light of [false, true]) {
+          await useModeAndBrand(page, light, brand);
+          const painted = await pills.evaluateAll((els) =>
+            els.map((el) => {
+              const hex = (value: string) => {
+                const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+                ctx.fillStyle = value;
+                ctx.fillRect(0, 0, 1, 1);
+                const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+                return { hex: "#" + [r, g, b].map((n) => n.toString(16).padStart(2, "0")).join(""), alpha: a };
+              };
+              const style = getComputedStyle(el);
+              // The fill must be the live accent's, not any colour that reads.
+              const probe = document.createElement("div");
+              probe.className = "bg-primary";
+              document.body.appendChild(probe);
+              const token = hex(getComputedStyle(probe).backgroundColor);
+              probe.remove();
+              const plain = style.opacity === "1" && style.filter === "none" && style.backgroundImage === "none";
+              return { text: el.textContent ?? "", ink: hex(style.color), fill: hex(style.backgroundColor), token, plain };
+            }),
+          );
+          for (const got of painted) {
+            const ratio = contrast(got.ink.hex, got.fill.hex) ?? 0;
+            const where = `accent=${accent ?? "default"} brand=${brand ?? "metorite"} ${light ? "light" : "dark"} pill ${got.text}`;
+            if (got.fill.alpha !== 255 || got.ink.alpha !== 255 || !got.plain || ratio < 4.5) {
+              failures.push(
+                `${where}: ${got.ink.hex} on ${got.fill.hex} = ${ratio.toFixed(2)} (alpha ${got.ink.alpha}/${got.fill.alpha}, plain ${got.plain})`,
+              );
+            }
+            if (got.fill.hex !== got.token.hex) failures.push(`${where}: fill ${got.fill.hex}, the accent fill is ${got.token.hex}`);
+            fills.add(got.fill.hex);
+            // The owner's rule: a blue accent draws white.
+            const blue = accent === "hsl(206 100% 42%)" || accent === "#0a84ff" || (accent === null && brand === null);
+            if (blue && got.ink.hex !== "#ffffff") failures.push(`${where}: ink ${got.ink.hex}`);
+          }
+        }
+      }
+    }
+    expect(failures).toEqual([]);
+    // The accents reached the pills: they did not all paint one fill.
+    expect(fills.size).toBeGreaterThanOrEqual(6);
   });
 
   test("a Done in My Day takes the task out of the Tasks count at once", async ({ page }) => {

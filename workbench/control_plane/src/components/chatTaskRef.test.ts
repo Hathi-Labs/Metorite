@@ -5,29 +5,21 @@
  * and "#87" in the same paragraph stayed text. The fenced form linked because
  * the plugin knew it. The bare form did not reach the plugin's arm at all.
  *
- * vitest here is node-env with no DOM. `ControlLink` is a stub that keeps its
- * `onActivate`, and the test calls it: that is the plain left click, as in
+ * vitest here is node-env with no DOM. `next/link` is a stub that keeps its
+ * `onClick`, and the test plays a plain left click on it, as in
  * `ui/EntityPill.test.ts`.
  */
-import { createElement, type ReactNode } from "react";
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { click, type RenderedLink } from "@/lib/nextLinkMock.fixture";
+
 const push = vi.fn();
-const activations: Array<{ href: string; go: () => void }> = [];
+const links = vi.hoisted(() => [] as unknown[]) as RenderedLink[];
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
-vi.mock("@/components/ControlLink", () => ({
-  ControlLink: ({
-    href,
-    onActivate,
-    children,
-    ...rest
-  }: { href: string; onActivate: () => void; children?: ReactNode } & Record<string, unknown>) => {
-    activations.push({ href, go: onActivate });
-    return createElement("a", { href, ...rest }, children);
-  },
-}));
+vi.mock("next/link", async () => (await import("@/lib/nextLinkMock.fixture")).nextLinkModule(links));
 
 import MessageBubble from "@/components/MessageBubble";
 import { MarkdownBody } from "@/components/MarkdownMessage";
@@ -58,7 +50,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   push.mockClear();
-  activations.length = 0;
+  links.length = 0;
 });
 
 function body(content: string, extra: Record<string, unknown> = {}): string {
@@ -95,9 +87,9 @@ describe("a bare #N in an assistant answer", () => {
 
   it("opens the task card on a click", () => {
     body("Look at #171.");
-    const link = activations.find((a) => a.href === `/projects?task=${T171}`);
+    const link = links.find((a) => a.href === `/projects?task=${T171}`);
     expect(link).toBeDefined();
-    link!.go();
+    click(link!, push);
     expect(push).toHaveBeenCalledWith(`/projects?task=${T171}`);
   });
 

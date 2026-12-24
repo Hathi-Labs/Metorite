@@ -21,12 +21,21 @@ from gateway.routes.email.automation import runner as r
 # ── both paths must do the two thread-level writes ──────────────────────────
 
 
+def _with_seam(src: str) -> str:
+    """A path that calls ``project_and_reconcile`` (task 3995) does both writes
+    through it, so its source counts as part of the path."""
+    if "project_and_reconcile(" in src:
+        src += inspect.getsource(rz.project_and_reconcile)
+    return src
+
+
 def test_both_jobs_record_thread_status_and_reconcile_labels() -> None:
     """The status row and the labels are two views of ONE decision. A path that
     writes only one of them is how they came to disagree."""
-    live = inspect.getsource(r._run_rules_job)
-    backfill = (inspect.getsource(r._process_past_emails_job)
-                + inspect.getsource(r._project_thread_status_for_backfill))
+    live = _with_seam(inspect.getsource(r._run_rules_job)
+                      + inspect.getsource(r._project_and_stamp))
+    backfill = _with_seam(inspect.getsource(r._process_past_emails_job)
+                          + inspect.getsource(r._project_thread_status_for_backfill))
     for name, src in (("live", live), ("backfill", backfill)):
         assert "project_reply_status_from_matches" in src, (
             f"{name} path no longer records Reply Zero thread status"
@@ -40,7 +49,7 @@ def test_the_periodic_classifier_also_reconciles() -> None:
     """_maybe_classify_threads wrote the status row but never reconciled the
     labels — 68 threads on the live account ended up with messages disagreeing
     with each other."""
-    src = inspect.getsource(rz._maybe_classify_threads)
+    src = _with_seam(inspect.getsource(rz._maybe_classify_threads))
     assert "project_reply_status_from_matches" in src
     assert "_reconcile_thread_labels" in src, (
         "the periodic classifier no longer collapses stale conversation labels"
@@ -109,12 +118,23 @@ def test_one_bad_thread_does_not_abort_the_rest() -> None:
 # ── the classifier must be able to reach old mail at all ───────────────────
 
 
+def _classifier_selection_src() -> str:
+    """The source of the classifier and of the SQL that selects its threads.
+    WS-17 HIST-2 moved that SQL into ``_backfill_candidates_sql``. The
+    classifier must still call it, so the two read as one."""
+    src = inspect.getsource(rz._maybe_classify_threads)
+    assert "_backfill_candidates_sql()" in src, (
+        "the classifier no longer selects through _backfill_candidates_sql"
+    )
+    return src + inspect.getsource(rz._backfill_candidates_sql)
+
+
 def test_classifier_selects_threads_that_need_work_not_merely_recent_ones() -> None:
     """It used to take the newest 200 threads from the last 30 days and skip the
     already-classified ones — which, on a real mailbox, is all of them. Measured
     live: 295 of 3,487 threads had a status, and nothing older than a month
     could ever acquire one."""
-    src = inspect.getsource(rz._maybe_classify_threads)
+    src = _classifier_selection_src()
     assert "interval '30 days'" not in src, (
         "the 30-day window is back — threads older than a month become "
         "permanently unclassifiable"
@@ -128,7 +148,7 @@ def test_classifier_prioritises_inbox_threads() -> None:
     """Filed threads outnumber live ones by ~10:1. Ordering by date alone put
     2,622 already-handled threads ahead of the 273 that might still need a
     reply."""
-    src = inspect.getsource(rz._maybe_classify_threads)
+    src = _classifier_selection_src()
     assert "WHEN 'inbox' THEN 0" in src
 
 

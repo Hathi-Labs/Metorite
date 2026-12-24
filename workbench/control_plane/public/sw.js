@@ -38,7 +38,9 @@
  * Fence: `src/lib/push.test.ts` runs this file against a fake worker scope.
  */
 
-const DEFAULT_TITLE = "Metorite";
+// AROH-3b: this file has no build step, so `lib/push.ts` names a brand that is
+// not Metorite in the address of the worker.
+const DEFAULT_TITLE = String(self.location?.search || "").includes("brand=aroh") ? "Aroh" : "Metorite";
 const ICON = "/icon-192.png";
 const REMINDER_ROUTE = "/api/projects/my/reminders/";
 /** The card kinds of a reminder that waits on the member. Only these get buttons. */

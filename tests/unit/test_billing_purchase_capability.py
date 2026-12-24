@@ -48,7 +48,8 @@ pytest.importorskip("sqlalchemy")
 from acb_auth.permissions import CAPABILITIES
 from sqlalchemy import create_engine, text
 
-from tests.unit._tenant_ladder import apply_ladder, ladder
+from tests.unit import _r8_lists as r8_lists
+from tests.unit._tenant_ladder import apply_ladder, ladder, ledger_applies
 
 #: The launch snapshot (``tests/conftest.py``), not the live variable. Falls
 #: back to the live one only when the snapshot was never taken, i.e. when this
@@ -218,9 +219,7 @@ class TestTheVocabulary:
         green — the exact failure that step exists to catch, which is why the
         suite asserts its own membership rather than trusting a reviewer.
         """
-        workflow = (_ROOT / ".github/workflows/pr-check.yml").read_text(
-            encoding="utf-8")
-        assert "tests/unit/test_billing_purchase_capability.py" in workflow
+        assert "tests/unit/test_billing_purchase_capability.py" in r8_lists.must_run()
 
     def test_the_owning_spec_names_this_suite(self):
         """§5's command block, in the same change that creates the file."""
@@ -309,6 +308,12 @@ class TestTheSeed:
         that safe, and a duplicate row here would be a second grant nobody
         issued — invisible in the UI and permanent in the table.
         """
+        with replayed.connect() as conn:
+            if ledger_applies(conn):
+                pytest.skip(
+                    "the login is no superuser, so apply_ladder follows the "
+                    "ledger and a second call runs no file (AROH-1f). CI, as "
+                    "a superuser, proves the replay")
         before = {}
         with replayed.begin() as conn:
             for role in GRANTED_ROLES:

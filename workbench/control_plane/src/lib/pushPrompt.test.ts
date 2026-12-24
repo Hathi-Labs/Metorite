@@ -3,10 +3,16 @@ import { describe, expect, it } from "vitest";
 import {
   SHOWN_GAP_MS,
   SNOOZE_MS,
+  deskAskKey,
+  deskAskedOn,
+  localDay,
+  markDeskAsked,
   mergePromptState,
   promptStateOf,
   shouldShowPushPrompt,
+  shouldShowDeskCard,
   snoozeUntil,
+  type DeskInput,
   type PromptInput,
 } from "@/lib/pushPrompt";
 
@@ -132,5 +138,108 @@ describe("the state helpers", () => {
   it("a snooze is seven days", () => {
     expect(Date.parse(snoozeUntil(NOW)) - NOW.getTime()).toBe(SNOOZE_MS);
     expect(SNOOZE_MS).toBe(7 * 24 * 3600 * 1000);
+  });
+});
+
+// ── PUSH-ASK (task 4960): the desktop card ─────────────────────────────────
+
+/** A store in memory, as `localStorage` holds it. */
+function memStore() {
+  const m = new Map<string, string>();
+  return {
+    getItem: (k: string) => m.get(k) ?? null,
+    setItem: (k: string, v: string) => void m.set(k, v),
+    map: m,
+  };
+}
+
+const DESK: DeskInput = {
+  flag: true,
+  phone: false,
+  ownChat: true,
+  support: "supported",
+  permission: "default",
+  registered: false,
+  messageCount: 2,
+  streaming: false,
+  never: false,
+  askedOn: null,
+};
+const desk = (patch: Partial<DeskInput>) => shouldShowDeskCard({ ...DESK, ...patch }, NOW);
+
+describe("shouldShowDeskCard", () => {
+  it("shows on a desktop with the flag on and push off for this account", () => {
+    expect(desk({})).toBe(true);
+  });
+  it("shows nothing with the flag off", () => {
+    expect(desk({ flag: false })).toBe(false);
+  });
+  it("shows nothing on a phone: the phone gets the OB-8 sheet", () => {
+    expect(desk({ phone: true })).toBe(false);
+  });
+  it("shows nothing outside the member's own assistant", () => {
+    expect(desk({ ownChat: false })).toBe(false);
+  });
+  it.each([
+    ["supported", true],
+    ["ios-tab", false],
+    ["unsupported", false],
+  ] as const)("support %s gives %s", (support, want) => {
+    expect(desk({ support })).toBe(want);
+  });
+  it("shows nothing when push is on for this account on this browser", () => {
+    expect(desk({ permission: "granted", registered: true })).toBe(false);
+  });
+  it("shows when the browser allows push but this account has no row here", () => {
+    expect(desk({ permission: "granted", registered: false })).toBe(true);
+  });
+  it("shows nothing after a refusal, because the browser allows no second request", () => {
+    expect(desk({ permission: "denied" })).toBe(false);
+    expect(desk({ permission: "unsupported" })).toBe(false);
+  });
+  it("shows nothing in an empty chat or while a run streams", () => {
+    expect(desk({ messageCount: 0 })).toBe(false);
+    expect(desk({ streaming: true })).toBe(false);
+  });
+  it("shows nothing after Don't ask again", () => {
+    expect(desk({ never: true })).toBe(false);
+  });
+
+  describe("once a day", () => {
+    it("an ask today holds the card back", () => {
+      expect(desk({ askedOn: localDay(NOW) })).toBe(false);
+    });
+    it("an ask on another day lets it show again", () => {
+      expect(desk({ askedOn: localDay(new Date(NOW.getTime() - 24 * 3600 * 1000)) })).toBe(true);
+      expect(desk({ askedOn: "2020-01-01" })).toBe(true);
+    });
+  });
+});
+
+describe("the ask of each account on this browser", () => {
+  it("the local day is the date in the browser's zone", () => {
+    expect(localDay(new Date(2026, 0, 5, 23, 59))).toBe("2026-01-05");
+    expect(localDay(new Date(2026, 11, 31, 0, 0))).toBe("2026-12-31");
+  });
+  it("each account has its own key, and case does not count", () => {
+    expect(deskAskKey("Asha@Example.com ")).toBe(deskAskKey("asha@example.com"));
+    expect(deskAskKey("asha@example.com")).not.toBe(deskAskKey("ravi@example.com"));
+  });
+  it("a mark today holds this account back and leaves another account free", () => {
+    const store = memStore();
+    markDeskAsked(store, "asha@example.com", NOW);
+    expect(deskAskedOn(store, "asha@example.com")).toBe(localDay(NOW));
+    expect(desk({ askedOn: deskAskedOn(store, "asha@example.com") })).toBe(false);
+    expect(deskAskedOn(store, "ravi@example.com")).toBeNull();
+    expect(desk({ askedOn: deskAskedOn(store, "ravi@example.com") })).toBe(true);
+  });
+  it("a storage fault reads null and records nothing, and never throws", () => {
+    const broken = {
+      getItem: () => { throw new Error("blocked"); },
+      setItem: () => { throw new Error("blocked"); },
+    };
+    expect(deskAskedOn(broken, "asha@example.com")).toBeNull();
+    expect(() => markDeskAsked(broken, "asha@example.com", NOW)).not.toThrow();
+    expect(deskAskedOn(null, "asha@example.com")).toBeNull();
   });
 });

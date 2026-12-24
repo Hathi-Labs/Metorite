@@ -1,11 +1,16 @@
 "use client";
 
+import { PasteRefChip } from "@/components/PasteRefChip";
+import { readRef, refToArtifact, type ClipRef } from "@/lib/appClipboard";
+import { useFileDrop } from "@/lib/useFileDrop";
+import { DropOverlay } from "@/components/DropOverlay";
 import Button from "@/components/ui/Button";
 import AppIcon from "@/components/Icon";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Email } from "../lib/types";
 import { fullDateLabel, initials, buildOptimisticSent } from "../lib/utils";
 import { getEmail, fetchFullBody, detectReplyCommitment } from "../lib/api";
+import { withFailedFiles } from "../lib/attachmentRow";
 import { useDraftSession } from "../lib/useDraftSession";
 import { splitQuotedText } from "../lib/quoting";
 import { useEmailStore, withPatch } from "../lib/emailStore";
@@ -16,15 +21,23 @@ import { useViewMode } from "@/components/ViewModeProvider";
 import { MessageContent } from "./MessageContent";
 import { remoteHtmlId } from "../lib/htmlPrefetch";
 import { AttachmentList } from "./AttachmentList";
-import { getSignatureText, stripSignature } from "../lib/signature";
+import { getSignatureForms, NO_FORMS, stripSignature } from "../lib/signature";
 import { RecipientInput } from "./RecipientInput";
 import { draftRecipients, ownAddresses, replyRecipients } from "../lib/mailbox";
 import { TaskCaptureModal, type CommitmentContext } from "./TaskCaptureModal";
 import { ContactTrigger, RecipientSummary } from "./ContactCard";
 import {
-  autosaveWait, createAutosave, failedSaveStatus, saveFailureText, sendFailureText,
-  type DraftStatus,
+  FILES_TOO_LARGE, autosaveWait, createAutosave, failedSaveStatus, holdPick, pickProblem,
+  sendsFilesDirect,
+  DRAFT_HOLDS_REMOVED_FILE, filesForSave, filesSaved, type DraftFiles,
+  isForwardSubject, saveFailureText, sendFailureText, type DraftStatus,
 } from "../lib/draftAutosave";
+import {
+  fileToSendAttachment, listThread, type SendAttachment, type ArtifactAttachmentRef,
+} from "../lib/api";
+import { sendWithFiles, settleSaves } from "../lib/sendWithFiles";
+import { ArtifactAttachPicker } from "./ArtifactAttachPicker";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import {
   draftSavePayload, draftText, isHtmlUnavailable, needsHtmlRead, noticeAfterSave,
   noticeWords, sendAfterPreSave, showsFormattingNotice,
@@ -159,7 +172,7 @@ export function ConversationView({
           .then((full) => setHydrated((h) => ({ ...h, [m.id]: full })))
           // On failure, cache the list row so the effect doesn't retry this
           // message forever every time `hydrated` changes for another card.
-          .catch(() => setHydrated((h) => ({ ...h, [m.id]: m })));
+          .catch(() => setHydrated((h) => ({ ...h, [m.id]: withFailedFiles(m) })));
       }
     });
   }, [expanded, visible, hydrated]);
@@ -198,6 +211,7 @@ export function ConversationView({
             className={`border border-border rounded-lg overflow-hidden ${
               isOpen ? "" : "bg-secondary/20"
             }`}
+            {...(DESIGN_REFRESH ? { "data-rf-mail-message": isOpen ? "open" : "closed" } : {})}
           >
             {/* The row toggles the message; the avatar and name inside it open
                 the sender's contact card instead. A div (not a button) so those
@@ -223,7 +237,7 @@ export function ConversationView({
                 {initials(m.from.name)}
               </ContactTrigger>
               <div className="flex-1 min-w-0">
-                <div className="text-xs font-medium text-foreground truncate flex items-center gap-1">
+                <div className="text-xs font-medium text-foreground truncate flex items-center gap-1" {...(DESIGN_REFRESH ? { "data-rf-mail-sender": "" } : {})}>
                   <ContactTrigger
                     contact={m.from}
                     accountId={m.accountId}
@@ -236,7 +250,7 @@ export function ConversationView({
                   )}
                 </div>
                 {!isOpen && (
-                  <div className="text-[11px] text-muted-foreground truncate">
+                  <div className="text-[11px] text-muted-foreground truncate" {...(DESIGN_REFRESH ? { "data-rf-mail-snippet": "" } : {})}>
                     {m.snippet}
                   </div>
                 )}
@@ -244,7 +258,7 @@ export function ConversationView({
               {m.hasAttachments && (
                 <AppIcon name="Paperclip" size={11} className="text-muted-foreground flex-shrink-0" />
               )}
-              <span className="text-[10px] text-muted-foreground whitespace-nowrap flex-shrink-0">
+              <span className="text-[10px] text-muted-foreground whitespace-nowrap flex-shrink-0" {...(DESIGN_REFRESH ? { "data-rf-mail-time": "" } : {})}>
                 {fullDateLabel(m.receivedAt)}
               </span>
               <AppIcon name="ChevronDown"
@@ -261,7 +275,7 @@ export function ConversationView({
                       Bcc of a mail the member sent, in one line until the
                       member asks (owner, 2026-11-01). The Cc stays in the
                       line by name: one cut line hid it (2026-10-24). */}
-                  <RecipientSummary to={m.to} cc={m.cc} bcc={m.bcc} accountId={m.accountId} className="min-w-0 space-y-0.5 text-[11px]" />
+                  <RecipientSummary to={m.to} cc={m.cc} bcc={m.bcc} accountId={m.accountId} className="min-w-0 select-text space-y-0.5 text-[11px]" />
                   {/* A direct child: the row measures this line for its width. */}
                   {renderActions?.(view)}
                 </div>
@@ -272,6 +286,12 @@ export function ConversationView({
                 {view.hasAttachments && (
                   <AttachmentList
                     attachments={view.attachments}
+                    status={view.attachmentsStatus}
+                    onRetry={async () => {
+                      // This one message: the other cards stay as they are.
+                      const again = await getEmail(m.id);
+                      setHydrated((h) => ({ ...h, [m.id]: again }));
+                    }}
                     pending={!hydrated[m.id]}
                     className="mb-3"
                   />
@@ -286,7 +306,7 @@ export function ConversationView({
                   />
                 ) : (
                   <div className="text-xs text-muted-foreground italic py-2">
-                    No preview text.
+                    {view.bodyNotice || "No preview text."}
                   </div>
                 )}
                 {renderReplyBar?.(view)}
@@ -311,6 +331,12 @@ export function ConversationView({
 }
 
 export const isDraftEmail = isDraft;
+
+/** "1.2 MB" for a file chip. */
+function fileSizeText(bytes: number): string {
+  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1000))} KB`;
+}
 
 /** Inline editable draft: edit the body/recipients and send it into the thread. */
 export function DraftCard({
@@ -353,6 +379,10 @@ export function DraftCard({
   // A real inbound message to reply to (vs a from-scratch / compose draft) —
   // gates the Reply / Reply All toggle and the reply-all recipient maths.
   const hasReplyTarget = !!replyTo && replyTo.id !== draft.id;
+  // What the draft is, for the signature that "Draft with AI" gives and that a
+  // direct send adds (WS-17 SG-5c). A draft with no reply target here names
+  // none, and the gateway decides as before.
+  const draftKind = isForwardSubject(draft.subject) ? "forward" : hasReplyTarget ? "reply" : undefined;
   const draftTo = draft.to.map((t) => t.email).filter(Boolean);
   // REPLY-ALL recipients: the original sender + everyone on To, minus the
   // member; original Cc carried over. Falls back to what the draft has.
@@ -425,6 +455,46 @@ export function DraftCard({
   const [sending, setSending] = useState(false);
   // The text of a failed send. Before EM-G3c-2 the card dropped it (item 14).
   const [sendError, setSendError] = useState<string | null>(null);
+  // Task 3812: files the member adds to this reply, from the computer or from
+  // Metorite. Only the save before the send carries them: a provider ADDS the
+  // files of each save, so an autosave that sent them would double them.
+  const [attachments, setAttachments] = useState<SendAttachment[]>([]);
+  const [artifacts, setArtifacts] = useState<ArtifactAttachmentRef[]>([]);
+  const readingRef = useRef(0);
+  // The files that an earlier save of this card already put on the draft.
+  const draftFilesRef = useRef<DraftFiles | null>(null);
+  const addFiles = async (files: FileList | File[] | null) => {
+    if (!files || files.length === 0) return;
+    const picked = Array.from(files);
+    const problem = pickProblem(attachments, picked, readingRef.current);
+    if (problem) {
+      setSendError(problem);
+      return;
+    }
+    const release = holdPick(readingRef, picked);
+    try {
+      const added = await Promise.all(picked.map(fileToSendAttachment));
+      setAttachments((prev) => [...prev, ...added]);
+      dirty.current = true;
+      setSendError((prev) => (prev === FILES_TOO_LARGE ? null : prev));
+    } catch {
+      setSendError("Couldn't read one of the attachments");
+    } finally {
+      release();
+    }
+  };
+  // Task 5783: a drop or a paste goes through the same add path as the button.
+  const attachRef = (r: ClipRef) => {
+    const a = refToArtifact(r);
+    dirty.current = true;
+    setArtifacts((prev) => (prev.some((x) => x.path === a.path) ? prev : [...prev, a]));
+  };
+  const drop = useFileDrop({
+    enabled: !sending,
+    guardWindow: true,
+    reference: { read: () => readRef(), onRef: attachRef },
+    onFiles: (f) => void addFiles(f),
+  });
   // EM-G3a-f7: the HTML that the card read for a Gmail draft with none, a
   // save that answered `lost`, and a stopped send. The member saw the notice
   // after a stop, so the next press sends the text only (D-G3a-f7-11, -12).
@@ -456,11 +526,11 @@ export function DraftCard({
   // The signature's plain text — it rides IN the stored draft body now (the
   // draft-write paths sign it), so the editor shows it as ordinary body text;
   // kept here to judge whether the user wrote anything beyond it.
-  const [sigText, setSigText] = useState("");
+  const [sigForms, setSigForms] = useState(NO_FORMS);
   useEffect(() => {
     let alive = true;
-    void getSignatureText(draft.accountId || selectedAccountId).then((s) => {
-      if (alive) setSigText(s);
+    void getSignatureForms(draft.accountId || selectedAccountId).then((s) => {
+      if (alive) setSigForms(s);
     });
     return () => {
       alive = false;
@@ -585,33 +655,88 @@ export function DraftCard({
     // that runs settles first, so no older text lands after this save
     // (EM-G3c-2 review round 2). The key gives each draft its own card, so
     // the card has one session, 0 (EM-G3c-3 item 1).
+    // Task 4965: an IMAP draft holds no file, so the card sends the mail with
+    // its files and `sendWithFiles`. That send saves no draft of its own, so
+    // the pending save runs first.
+    const direct = sendsFilesDirect(provider, attachments.length + artifacts.length);
+    if (direct) await settleSaves(autosave);
     await autosave.drain(0);
     try {
-      // Persist the latest edits — Cc/Bcc included, now carried on the provider
-      // draft — then send THIS draft natively (Drafts → Sent, no duplicate).
-      // sendDraft removes it from the list. No more full-send detour for a Cc'd
-      // reply, which used to start a fresh (unthreaded) message.
-      // A save with the text at open keeps the HTML of a Gmail draft
-      // (EM-G3a-f7, D-G3a-f7-2).
-      const saved = await saveDraft(draftSavePayload({
-        accountId,
-        draftId: draft.id,
-        to: recipients(),
-        cc: ccList(),
-        bcc: bccList(),
-        subject: draft.subject || "",
-      }, openedText, combinedBody(), provider));
-      if (noticeAfterSave(saved)) markLost();
-      // A `lost` stops the first press, and the card shows the notice. The
-      // next press sends the text only (D-G3a-f7-12). A `lost` of an earlier
-      // autosave stops it too, because this save then answers `none`.
-      if (sendAfterPreSave(saved, textOnlyConfirmed, htmlLostRef.current) === "stop") {
-        stopSend();
-        return;
+      // The provider ADDS the files of each save, so a retry of a failed send
+      // sends only the files that the draft does not hold (task 4965).
+      const { freshAtt, freshArt, removed } = filesForSave(
+        draftFilesRef.current, { id: draft.id, session: 0 }, attachments, artifacts);
+      if (direct) {
+        // In the Drafts folder the card has no reply target, so the mail
+        // that the draft answers comes from its thread.
+        let answered = hasReplyTarget ? replyTo?.providerMessageId : undefined;
+        if (!hasReplyTarget && draft.threadId) {
+          const thread = await listThread(accountId, draft.threadId).catch(() => []);
+          answered = thread
+            .filter((m) => !isDraft(m))
+            .sort((a, b) => (b.receivedAt ?? "").localeCompare(a.receivedAt ?? ""))[0]
+            ?.providerMessageId;
+        }
+        await sendWithFiles(
+          {
+            accountId,
+            to: recipients(),
+            cc: ccList(),
+            bcc: bccList(),
+            subject: draft.subject || "",
+            bodyText: combinedBody(),
+            replyToMessageId: answered,
+            kind: draftKind,
+            attachments: attachments.length ? attachments : undefined,
+            artifacts: artifacts.length ? artifacts : undefined,
+          },
+          {
+            autosave,
+            session: 0,
+            live: () => ({ session: 0, draftId: draft.id }),
+            last: () => null,
+            stale: [],
+          },
+          (id) => {
+            // The card hides at once, so no second press sends again.
+            onDismiss?.();
+            void deleteEmail(id);
+          },
+        );
+      } else {
+        // The card keeps its one draft, so it cannot replace it.
+        if (removed !== "no") throw new Error(DRAFT_HOLDS_REMOVED_FILE);
+        // Persist the latest edits — Cc/Bcc included, now carried on the provider
+        // draft — then send THIS draft natively (Drafts → Sent, no duplicate).
+        // sendDraft removes it from the list. No more full-send detour for a Cc'd
+        // reply, which used to start a fresh (unthreaded) message.
+        // A save with the text at open keeps the HTML of a Gmail draft
+        // (EM-G3a-f7, D-G3a-f7-2).
+        const saved = await saveDraft(draftSavePayload({
+          accountId,
+          draftId: draft.id,
+          to: recipients(),
+          cc: ccList(),
+          bcc: bccList(),
+          subject: draft.subject || "",
+          attachments: freshAtt.length ? freshAtt : undefined,
+          artifacts: freshArt.length ? freshArt : undefined,
+        }, openedText, combinedBody(), provider));
+        draftFilesRef.current = filesSaved(
+          draftFilesRef.current, { id: draft.id, session: 0 }, attachments, artifacts,
+          draft.hasAttachments);
+        if (noticeAfterSave(saved)) markLost();
+        // A `lost` stops the first press, and the card shows the notice. The
+        // next press sends the text only (D-G3a-f7-12). A `lost` of an earlier
+        // autosave stops it too, because this save then answers `none`.
+        if (sendAfterPreSave(saved, textOnlyConfirmed, htmlLostRef.current) === "stop") {
+          stopSend();
+          return;
+        }
+        // A Gmail send asks for a 409 when the gateway cannot read the HTML,
+        // until the member saw the notice. Each other send is as on main.
+        await sendDraft(accountId, draft.id, gmail ? textOnlyConfirmed : undefined);
       }
-      // A Gmail send asks for a 409 when the gateway cannot read the HTML,
-      // until the member saw the notice. Each other send is as on main.
-      await sendDraft(accountId, draft.id, gmail ? textOnlyConfirmed : undefined);
       // Surface the reply in the conversation at once + pull the real copy.
       const sentThreadId = replyTo?.threadId || draft.threadId;
       onSent?.(
@@ -677,6 +802,7 @@ export function DraftCard({
         body,
         instruction,
         mode: replyTo ? "reply" : "new",
+        kind: draftKind,
         messageId: replyTo?.id,
         to: recipients(),
         subject: draft.subject || "",
@@ -704,9 +830,11 @@ export function DraftCard({
       ref={cardRef}
       data-email-composer=""
       data-ask-clear=""
+      {...drop.zoneProps}
       style={size.rootStyle}
-      className={`border border-primary/40 rounded-lg bg-primary/5 px-3 py-3 ${size.rootClass}`}
+      className={`relative border border-primary/40 rounded-lg bg-primary/5 px-3 py-3 ${size.rootClass}`}
     >
+      <DropOverlay show={drop.over} />
       <div className="flex items-center gap-1.5 mb-2">
         <AppIcon name="PenLine" size={12} className="text-primary" />
         <span className="text-xs font-medium text-primary">Draft</span>
@@ -791,6 +919,7 @@ export function DraftCard({
         )}
         <ComposerBody size={size} value={body}>
         <textarea
+          onPaste={drop.onPaste}
           value={body}
           onChange={(e) => { dirty.current = true; setSendStopped(false); setBody(e.target.value); }}
           rows={7}
@@ -809,7 +938,7 @@ export function DraftCard({
             instruction={aiInstruction}
             onInstruction={setAiInstruction}
             busy={ai.busy}
-            hasText={stripSignature(body, sigText).trim().length > 0}
+            hasText={stripSignature(body, sigForms).trim().length > 0}
             hasDraft={ai.hasDraft}
             steps={ai.steps}
             thinking={ai.thinking}
@@ -824,6 +953,7 @@ export function DraftCard({
           />
         </div>
       )}
+      <PasteRefChip attachedPaths={artifacts.map((a) => a.path)} onPaste={attachRef} className="mt-2" />
       <div className="flex items-center gap-2 mt-2">
         <Button layout="flex items-center" onClick={send} disabled={sending || recipients().length === 0}>
           {sending ? (
@@ -840,6 +970,25 @@ export function DraftCard({
           <AppIcon name="Trash2" size={13} /> Discard
         </button>
         <AiButton active={aiOpen} onClick={() => setAiOpen((v) => !v)} />
+        <label
+          className="flex items-center px-2 py-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
+          title="Attach files from this computer (7.5 MB in all)"
+        >
+          <AppIcon name="Paperclip" size={13} />
+          <input
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => { void addFiles(e.target.files); e.target.value = ""; }}
+          />
+        </label>
+        <ArtifactAttachPicker
+          exclude={artifacts.map((a) => a.path)}
+          onPick={(ref) => {
+            dirty.current = true;
+            setArtifacts((prev) => (prev.some((a) => a.path === ref.path) ? prev : [...prev, ref]));
+          }}
+        />
         {saveFailure ? (
           <span className="text-[10px] text-destructive ml-auto">{saveFailure}</span>
         ) : (
@@ -852,6 +1001,44 @@ export function DraftCard({
           </span>
         )}
       </div>
+      {(attachments.length > 0 || artifacts.length > 0) && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {attachments.map((a, i) => (
+            <span
+              key={`f-${i}`}
+              className="inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded-md border border-border bg-secondary text-muted-foreground"
+            >
+              <AppIcon name="Paperclip" size={10} />
+              <span className="truncate max-w-[160px]" title={a.filename}>{a.filename}</span>
+              <span>{fileSizeText(Math.floor((a.contentB64.length * 3) / 4))}</span>
+              <button
+                onClick={() => { dirty.current = true; setAttachments((prev) => prev.filter((_, j) => j !== i)); }}
+                className="hover:text-foreground"
+                title="Remove attachment"
+              >
+                <AppIcon name="X" size={10} />
+              </button>
+            </span>
+          ))}
+          {artifacts.map((a, i) => (
+            <span
+              key={`a-${i}`}
+              className="inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded-md border border-primary/40 bg-primary/5 text-primary"
+              title={a.path}
+            >
+              <AppIcon name="Paperclip" size={10} />
+              <span className="truncate max-w-[160px]">{a.name || a.path}</span>
+              <button
+                onClick={() => { dirty.current = true; setArtifacts((prev) => prev.filter((_, j) => j !== i)); }}
+                className="hover:text-foreground"
+                title="Remove attachment"
+              >
+                <AppIcon name="X" size={10} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       {/* The slot of a failed send (EM-G3c-2 item 14) */}
       {sendError && (
         <p role="alert" className="mt-1.5 text-[10px] text-destructive">

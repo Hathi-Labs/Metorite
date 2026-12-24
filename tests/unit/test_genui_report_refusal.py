@@ -77,8 +77,9 @@ def test_an_oversize_report_is_refused_through_emit_generative_ui() -> None:
         ({"summary": "s" * 2401}, '"summary" is longer than 2400'),
         ({"sections": [{"heading": "s", "bullets": ["b"] * 17}]}, "at most 16 lines"),
         ({"sections": [{"visual": {"kind": "map"}}]}, '"kind" must be one of'),
-        ({"sections": [{"visual": {"kind": "table", "columns": list("abcdefg"), "rows": []}}]}, "at most 6 columns"),
-        ({"sections": [{"visual": {"kind": "table", "columns": ["a"], "rows": [["x"]] * 21}}]}, "at most 20 rows"),
+        # CAPS-4 (task 5431): a table takes 15 columns and 500 rows.
+        ({"sections": [{"visual": {"kind": "table", "columns": list("abcdefghijklmnop"), "rows": []}}]}, "at most 15 columns"),
+        ({"sections": [{"visual": {"kind": "table", "columns": ["a"], "rows": [["x"]] * 501}}]}, "at most 500 rows"),
         ({"sections": [{"visual": {"kind": "chart", "type": "bar"}}] * 13}, "at most 12 visuals"),
         ({"sections": ["not an object"]}, "a section is an object"),
         # Review of #1065, P1: each cap the renderer has, the tool refuses.
@@ -87,7 +88,7 @@ def test_an_oversize_report_is_refused_through_emit_generative_ui() -> None:
         ({"sections": [{"visual": {"kind": "board", "columns": [{"name": "c", "cards": [{"title": "x"}] * 7}]}}]}, "at most 6 cards"),
         ({"sections": [{"visual": {"kind": "timeline", "events": [{"date": "2026-10-01", "title": "e"}] * 13}}]}, "at most 12 events"),
         ({"sections": [{"visual": {"kind": "agenda", "items": [{"start": "09:00", "title": "i"}] * 17}}]}, "at most 16 items"),
-        ({"sections": [{"visual": {"kind": "table", "columns": ["a"], "rows": [["1", "2", "3", "4", "5", "6", "7"]]}}]}, "at most 6 cells"),
+        ({"sections": [{"visual": {"kind": "table", "columns": ["a"], "rows": [[str(n) for n in range(16)]]}}]}, "at most 15 cells"),
     ],
 )
 def test_each_cap_is_refused_by_name(over: dict, words: str) -> None:
@@ -132,7 +133,9 @@ def test_the_caps_are_the_documents_caps() -> None:
     for name, value in caps.items():
         assert getattr(documents, name) == value, name
     assert documents.VISUAL_KINDS == ("chart", "stats", "table", "board", "timeline", "gantt", "agenda")
-    assert (wa.GENUI_REPORT_MAX_KPIS, wa.GENUI_REPORT_MAX_TABLE_COLUMNS, wa.GENUI_REPORT_MAX_TABLE_ROWS) == (8, 6, 20)
+    # CAPS-4 (task 5431): the table caps of the card are the document's.
+    assert (wa.GENUI_REPORT_MAX_KPIS, wa.GENUI_REPORT_MAX_TABLE_COLUMNS, wa.GENUI_REPORT_MAX_TABLE_ROWS) == (8, 15, 500)
+    assert (documents.TABLE_MAX_COLUMNS, documents.TABLE_MAX_ROWS) == (15, 500)
 
 
 def test_the_renderer_caps_match() -> None:

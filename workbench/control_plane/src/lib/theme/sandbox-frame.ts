@@ -31,16 +31,31 @@ import type { Theme, ThemeMode } from "./types";
 // IS inline), forbid every remote fetch surface. 'unsafe-inline'/'unsafe-eval'
 // are scoped to this opaque-origin frame only — they grant the generated code
 // nothing outside its own sandbox.
-const FRAME_CSP = [
+//
+// Exported for `e2e/react-artifact.spec.ts` (task 2432, F4), which runs a
+// React bundle under THIS policy rather than under a copy of it.
+export const FRAME_CSP = [
   "default-src 'none'",
   "style-src 'unsafe-inline'",
   "script-src 'unsafe-inline' 'unsafe-eval'",
-  "img-src data:",
+  // STU-FILE Q7 (task 5776): `blob:` lets the kit draw a thumbnail from bytes that the bridge gave the frame
+  // (`FileField`, `FileView`). A `blob:` URL of an opaque frame names only memory of that frame, and
+  // `connect-src 'none'` still holds, so the frame reaches no network.
+  "img-src data: blob:",
   "font-src data:",
   "connect-src 'none'",
   "form-action 'none'",
   "base-uri 'none'",
 ].join("; ");
+
+/**
+ * STU-MAPS MAPS-1a D2 (task 6291). The CSP of a screen frame of an org with the `studio_maps` fact: `FRAME_CSP` plus
+ * `worker-src blob:` and nothing more. MapLibre draws in a worker, and the vendor file of the engine starts it from a
+ * `blob:` URL of its own source (the spike of task 6235). A `blob:` worker takes the CSP of the frame that starts it,
+ * so `connect-src 'none'` binds the worker too. `buildSrcDoc` gives it to the kind `screen` only, and only with the
+ * fact. The artifact frame keeps `FRAME_CSP` byte for byte (`customScreenFrame.test.ts`).
+ */
+export const SCREEN_MAP_CSP = `${FRAME_CSP}; worker-src blob:`;
 
 /** The bridge injected into every frame: exposes ccAction/ccSubmit/ccIcon +
  *  auto-height, and applies live theme patches. `__ICONS__` is replaced with the
@@ -152,8 +167,12 @@ export const BRIDGE = `
 /** JSON for injection into a <script>: escape `<`/`>` and the U+2028/U+2029 line
  *  separators (legal in JSON, illegal bare in a JS string literal) so the value
  *  cannot break out of the script context. Uses charCode literals to avoid
- *  embedding the raw separators in this source file. */
-function safeScriptJson(value: unknown): string {
+ *  embedding the raw separators in this source file.
+ *
+ *  Exported for the frame of a custom screen (`lib/studio/frameRuntime.ts`, L1a
+ *  S1): the compiled code of a screen crosses as JSON text, so the script element
+ *  holds no `<` at all, and `<!--<script>` in member code cannot reach the parser. */
+export function safeScriptJson(value: unknown): string {
   const LS = String.fromCharCode(0x2028);
   const PS = String.fromCharCode(0x2029);
   return JSON.stringify(value ?? {})
@@ -170,12 +189,25 @@ function safeScriptJson(value: unknown): string {
  *  ccSubmit("Confirm")              → 'Confirm' */
 
 
+/**
+ * What runs in the frame. `artifact` (the default) is an HTML or React artifact,
+ * and gets the `.cc-*` kit and the styles of native controls below. `screen` is a
+ * custom screen from the UI kit (L4a, `lib/studio/frameRuntime.ts`). It brings the
+ * stylesheet of the app, so it gets the `--cc-*` tokens only: the native control
+ * styles here are unlayered, and they would beat each Tailwind utility of a kit
+ * block. The CSP, the tokens and the bridge are the same for both.
+ */
+export type FrameKind = "artifact" | "screen";
+
 export function buildSrcDoc(
   html: string,
   theme: Theme,
   mode: ThemeMode,
   icons: Record<string, string>,
   look: Look = "classic",
+  kind: FrameKind = "artifact",
+  /** MAPS-1a D2: the `studio_maps` fact. Only a `screen` frame with it gets `SCREEN_MAP_CSP`. */
+  maps = false,
 ): string {
   // Base styling gives generated code the REAL Metorite design system —
   // the ACTIVE theme's tokens, not a frozen copy of one — so generated HTML is
@@ -666,6 +698,14 @@ ${appTokenCss(theme, mode, "    ", look)}
     .cc-bar > .cc-track::after { transition: none; }
   }
 </style>`;
+  const screenBase = `
+<style>
+  :root {
+    color-scheme: ${mode};
+${appTokenCss(theme, mode, "    ", look)}
+  }
+</style>`;
+  const head = kind === "screen" ? screenBase : base;
   const bridge = BRIDGE.replace("__ICONS__", safeScriptJson(icons));
   // `data-theme` here is the colour MODE, not the theme id — generated CSS has
   // used `[data-theme="dark"]` selectors since long before the theming engine,
@@ -673,7 +713,9 @@ ${appTokenCss(theme, mode, "    ", look)}
   // what those apps assume is the compatible choice; the theme's identity
   // reaches them through the token values instead, which is where it belongs
   // (an app should not have to know a theme's NAME to look right in it).
+  // MAPS-1a D2: `worker-src blob:` for a screen with the map fact, and for no other frame.
+  const csp = kind === "screen" && maps ? SCREEN_MAP_CSP : FRAME_CSP;
   return `<!doctype html><html data-theme="${mode}"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="${FRAME_CSP}">
-${base}</head><body>${html}${bridge}</body></html>`;
+<meta http-equiv="Content-Security-Policy" content="${csp}">
+${head}</head><body>${html}${bridge}</body></html>`;
 }

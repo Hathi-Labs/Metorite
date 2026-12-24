@@ -46,6 +46,11 @@ function block(css: string, head: string): Record<string, string> {
 
 /** Tokens glass adds that classic does not define. Each has a fallback in `@theme inline`. */
 const GLASS_ONLY_TOKENS = [
+  // UI-INK (task 4788): the surface under the accent ink. The `@theme inline`
+  // bridge falls back to the accent, so classic draws as before.
+  "--primary-fill",
+  // The ink on the raw tint, which only a sandboxed frame reads.
+  "--primary-tint-foreground",
   "--background-grouped",
   "--field",
   "--segment",
@@ -253,6 +258,17 @@ function utilityOf(token: string): string {
  */
 const GLASS_ONLY_FILES: string[] = [];
 
+/**
+ * A token that looks like a glass-only class but is not a class, by file and with its reason. Only
+ * the named token in the named file is skipped. Every other token of that file is still read.
+ */
+const NOT_A_CLASS: Record<string, { tokens: string[]; reason: string }> = {
+  "lib/maps/layers.ts": {
+    tokens: ["text-field"],
+    reason: "the layout key of a MapLibre label (STU-MAPS 11c). The file builds map layers and holds no class.",
+  },
+};
+
 // ── The colour edge and the scrollbars (GL-10) ───────────────────────────────
 
 describe("the colour edge round the chat", () => {
@@ -336,12 +352,25 @@ describe("glass-only classes", () => {
       // A class token: variants joined by ':' and then the utility.
       for (const m of text.matchAll(/[!\w:/\[\].-]+/g)) {
         const token = m[0];
+        if (NOT_A_CLASS[rel]?.tokens.includes(token)) continue;
         if (!GLASS_ONLY_CLASS.test(utilityOf(token))) continue;
         if (token.split(":").slice(0, -1).includes("glass")) continue;
         offenders.push(`${rel}: ${token}`);
       }
     }
     expect(offenders).toEqual([]);
+  });
+
+  it("each token that is not a class is still in its file, and has a reason", () => {
+    for (const [rel, entry] of Object.entries(NOT_A_CLASS)) {
+      const text = readFileSync(join(SRC, rel), "utf8");
+      expect(entry.reason.length, rel).toBeGreaterThan(20);
+      for (const token of entry.tokens) {
+        expect(text.includes(`"${token}"`), `${rel} no longer holds ${token}: drop it from NOT_A_CLASS`).toBe(true);
+        // The token is a glass-only class form, so the skip is what keeps the file clean.
+        expect(GLASS_ONLY_CLASS.test(utilityOf(token)), token).toBe(true);
+      }
+    }
   });
 
   it("recognise the forms a later slice could slip past it", () => {
@@ -421,11 +450,13 @@ const PAIRS: Pair[] = [
   { fg: "--tooltip-foreground", bg: "--tooltip", min: AA },
   { fg: "--muted-foreground", bg: "--background", min: AA },
   { fg: "--muted-foreground", bg: "--card", min: AA },
-  { fg: "--primary-foreground", bg: "--primary", min: AA },
+  { fg: "--primary-tint-foreground", bg: "--primary", min: AA },
+  // UI-INK: a filled surface paints `--primary-fill`, so the ink is measured on it.
+  { fg: "--primary-foreground", bg: "--primary-fill", min: AA },
   { fg: "--secondary-foreground", bg: "--secondary", under: SURFACES, min: AA },
   { fg: "--foreground", bg: "--muted", under: SURFACES, min: AA },
-  { fg: "--accent-foreground", bg: "--accent", min: AA },
-  { fg: "--sidebar-primary-foreground", bg: "--sidebar-primary", min: AA },
+  { fg: "--accent-foreground", bg: "--primary-fill", min: AA },
+  { fg: "--sidebar-primary-foreground", bg: "--primary-fill", min: AA },
   { fg: "--sidebar-foreground", bg: "--sidebar-background", under: SURFACES, min: AA },
   { fg: "--primary", bg: "--background", min: AA },
   { fg: "--primary", bg: "--card", min: AA },

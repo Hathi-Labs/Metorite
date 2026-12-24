@@ -22,6 +22,9 @@ _HOOK_NAMES = (
     "send_digest",
     "send_follow_up_reminders",
     "ensure_subscription",
+    # CE-16b: the calendar side of a mailed invite.
+    "invites_wanted",
+    "apply_mail_invite",
 )
 
 

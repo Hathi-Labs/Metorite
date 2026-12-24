@@ -62,6 +62,7 @@ from fastapi.testclient import TestClient
 from gateway.routes import signup as route
 from sqlalchemy import create_engine, text
 
+from tests.unit import _r8_lists as r8_lists
 from tests.unit._customer_console_ladder import (
     apply_ladder as apply_console_ladder,
 )
@@ -69,9 +70,7 @@ from tests.unit._customer_console_ladder import (
     ensure_deployment,
     mint_deployment_key,
 )
-from tests.unit._tenant_ladder import (
-    apply_ladder as apply_tenant_ladder,
-)
+from tests.unit._projects_clone import clone_url, module_clone
 from tests.unit._tenant_ladder import tenant_engine_scope
 
 # A valid GSTIN and a structurally broken one (customer_console.md CP-2c item 4).
@@ -99,9 +98,7 @@ class TestThisSuiteIsRegistered:
     it in BOTH the workflow and the spec verify block, in the same PR."""
 
     def test_named_in_the_ci_skip_guard(self):
-        workflow = (_ROOT / ".github/workflows/pr-check.yml").read_text(
-            encoding="utf-8")
-        assert "tests/unit/test_signup_provision_route.py" in workflow
+        assert "tests/unit/test_signup_provision_route.py" in r8_lists.must_run()
 
     def test_named_in_the_owning_spec_verify_block(self):
         spec = (_ROOT / "project-docs/specs/customer_console.md").read_text(
@@ -111,12 +108,8 @@ class TestThisSuiteIsRegistered:
 
 # ── DB gates (the pr-check skip-guard greps for these exact substrings) ───────
 
-_TENANT_SNAPSHOT = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
-_TENANT_URL = (
-    _TENANT_SNAPSHOT
-    if _TENANT_SNAPSHOT is not None
-    else os.environ.get("TENANT_LADDER_DATABASE_URL", "")
-).strip()
+_TENANT_URL = clone_url("signup_route")
+_signup_route_clone = module_clone("signup_route")
 _CONSOLE_URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
 
 _TENANT_GATE = pytest.mark.skipif(
@@ -183,11 +176,36 @@ def _client(user: UserContext = None) -> TestClient:
     return TestClient(app)
 
 
+#: The three sign-up settings of a deployment (task 6341). Unset, each is
+#: Metorite's rule: a cap of ten and one seat (D123.3), and a required state
+#: (D33.4a). ``aroh_signup`` sets the values of ``deploy/gcp/env/app.env.template``.
+_SIGNUP_RULE_ENVS = (
+    "SIGNUP_MAX_TEAM_SIZE",
+    "SIGNUP_DEFAULT_CORE_SEATS",
+    "SIGNUP_STATE_OPTIONAL",
+)
+
+
 @pytest.fixture
 def flag_on(monkeypatch):
     from acb_common.settings import get_settings
 
     monkeypatch.setenv("SELF_SERVE_SIGNUP_ENABLED", "true")
+    for name in _SIGNUP_RULE_ENVS:
+        monkeypatch.delenv(name, raising=False)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def aroh_signup(flag_on, monkeypatch):
+    """Aroh's sign-up settings (task 6341): 250, 25 and an optional state."""
+    from acb_common.settings import get_settings
+
+    monkeypatch.setenv("SIGNUP_MAX_TEAM_SIZE", "250")
+    monkeypatch.setenv("SIGNUP_DEFAULT_CORE_SEATS", "25")
+    monkeypatch.setenv("SIGNUP_STATE_OPTIONAL", "true")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -225,6 +243,25 @@ def _stub_mirror_writes(monkeypatch):
     (`test_signup_reconciler.py`)."""
     monkeypatch.setattr(route, "persist_org_billing_profile", _areturn(None))
     monkeypatch.setattr(route, "mark_console_mirrored", _areturn(None))
+    _stub_the_undo(monkeypatch)
+
+
+def _stub_the_undo(monkeypatch, *, before=None, after="org-id"):
+    """Task 6336: the slug read before step 1, and the undo after a refusal.
+
+    The slug reads *before* first and *after* next. It returns the list of
+    slugs that the undo purged.
+    """
+    answers = iter([before, after])
+    monkeypatch.setattr(route, "organization_id_for_slug", lambda _s: _areturn(next(answers))())
+    purged: list[str] = []
+
+    async def _purge(*, slug):
+        purged.append(slug)
+        return {"slug": slug}
+
+    monkeypatch.setattr(route, "purge_tenant_organization", _purge)
+    return purged
 
 
 @pytest.mark.usefixtures("_stub_mirror_writes")
@@ -292,11 +329,73 @@ class TestTheOutcomeCodes:
             route, "provision_org_on_console",
             _araise(ConsoleProvisionUnavailable("503")),
         )
+        purged = _stub_the_undo(monkeypatch)
 
         r = _client().post("/signup/provision", json=_body())
 
         assert r.status_code == 200
         assert r.json() == {"admit": False, "code": "ConsoleUnavailable"}
+        # Task 6336: a refused sign-up leaves no tenant org.
+        assert purged == ["acme"]
+
+    def test_a_Console_409_answers_SlugTaken_and_removes_the_tenant_org(
+        self, flag_on, monkeypatch
+    ):
+        """Task 6336 (Fault 2): a Console org of another tenant holds the slug."""
+        from acb_auth.console_resolve import ConsoleProvisionSlugTaken
+
+        purged = _stub_the_undo(monkeypatch)
+        monkeypatch.setattr(route, "membership_of", _areturn(None))
+        monkeypatch.setattr(route, "org_owner_of", _areturn(None))
+        monkeypatch.setattr(
+            route, "provision_local_organization", _areturn("org-id")
+        )
+        monkeypatch.setattr(
+            route, "provision_org_on_console",
+            _araise(ConsoleProvisionSlugTaken("HTTP 409")),
+        )
+
+        r = _client().post("/signup/provision", json=_body())
+
+        assert r.json() == {"admit": False, "code": "SlugTaken"}
+        assert purged == ["acme"]
+
+    def test_a_slug_that_had_a_tenant_org_before_is_never_removed(
+        self, flag_on, monkeypatch
+    ):
+        purged = _stub_the_undo(monkeypatch, before="org-id")
+        monkeypatch.setattr(route, "membership_of", _areturn(None))
+        monkeypatch.setattr(route, "org_owner_of", _areturn(None))
+        monkeypatch.setattr(
+            route, "provision_local_organization", _areturn("org-id")
+        )
+        monkeypatch.setattr(
+            route, "provision_org_on_console",
+            _araise(ConsoleProvisionUnavailable("503")),
+        )
+
+        r = _client().post("/signup/provision", json=_body())
+
+        assert r.json() == {"admit": False, "code": "ConsoleUnavailable"}
+        assert purged == []
+
+    def test_the_undo_skips_an_org_that_is_not_this_requests(
+        self, flag_on, monkeypatch
+    ):
+        purged = _stub_the_undo(monkeypatch, after="another-org")
+        monkeypatch.setattr(route, "membership_of", _areturn(None))
+        monkeypatch.setattr(route, "org_owner_of", _areturn(None))
+        monkeypatch.setattr(
+            route, "provision_local_organization", _areturn("org-id")
+        )
+        monkeypatch.setattr(
+            route, "provision_org_on_console",
+            _araise(ConsoleProvisionUnavailable("503")),
+        )
+
+        _client().post("/signup/provision", json=_body())
+
+        assert purged == []
 
     def test_the_happy_path_admits(self, flag_on, monkeypatch):
         monkeypatch.setattr(route, "membership_of", _areturn(None))
@@ -315,6 +414,7 @@ class TestTheOutcomeCodes:
         assert r.json() == {"admit": True, "code": None, "slug": "acme"}
 
 
+@pytest.mark.usefixtures("_stub_mirror_writes")
 class TestStepOnesTypedRaisesAreTheBackstop:
     """The TOCTOU-safe backstop: a signup that raced its own pre-flight is
     mapped to the SAME codes, never a raw-prose parse.
@@ -430,6 +530,8 @@ class TestTheShapeClasses:
         assert r.status_code == 400
         assert r.json()["code"] == "InvalidBody"
 
+    # ── Metorite's rule (D33.4a): the registered state is REQUIRED. ──
+
     def test_a_missing_registered_state_is_400_MissingState(self, flag_on):
         body = _body()
         del body["registered_state"]
@@ -441,6 +543,57 @@ class TestTheShapeClasses:
         r = _client().post("/signup/provision", json=_body(registered_state=""))
         assert r.status_code == 400
         assert r.json()["code"] == "MissingState"
+
+    def test_the_state_is_checked_before_the_GSTIN(self, flag_on):
+        """Main's order: a bad GSTIN with no state is ``MissingState``."""
+        body = _body(gstin=BAD_GSTIN)
+        del body["registered_state"]
+        r = _client().post("/signup/provision", json=body)
+        assert r.status_code == 400
+        assert r.json()["code"] == "MissingState"
+
+    # ── Aroh's setting (task 6341): `SIGNUP_STATE_OPTIONAL=true`. Its form
+    # asks only for the company name, so a body without a state provisions,
+    # and the state reaches both planes as NULL.
+
+    @pytest.mark.parametrize("state", [None, "", "   "])
+    def test_aroh_a_missing_registered_state_provisions_with_NULL_state(
+        self, aroh_signup, monkeypatch, _stub_mirror_writes, state
+    ):
+        capture = self._admits(monkeypatch)
+        body = _body()
+        if state is None:
+            del body["registered_state"]
+        else:
+            body["registered_state"] = state
+        r = _client().post("/signup/provision", json=body)
+        assert r.status_code == 200
+        assert r.json()["admit"] is True
+        assert capture.calls[0][4] is None  # billing_state
+        assert r.json().get("code") != "MissingState"
+
+    def test_aroh_the_name_and_slug_alone_provision(
+        self, aroh_signup, monkeypatch, _stub_mirror_writes
+    ):
+        """The one-question form's body: no state, no GSTIN, no team size."""
+        from acb_common.settings import get_settings
+
+        capture = self._admits(monkeypatch)
+        r = _client().post(
+            "/signup/provision", json={"slug": "acme", "display_name": "Acme Inc"}
+        )
+        assert r.json()["admit"] is True
+        slug, name, _email, gstin, state, seats = capture.calls[0]
+        assert (slug, name, gstin, state) == ("acme", "Acme Inc", None, None)
+        assert seats == get_settings().signup_default_core_seats == 25
+
+    def test_aroh_a_GSTIN_without_a_state_is_still_checked(self, aroh_signup):
+        """Optional is not unchecked: a GSTIN that IS sent keeps its gate."""
+        body = _body(gstin=BAD_GSTIN)
+        del body["registered_state"]
+        r = _client().post("/signup/provision", json=body)
+        assert r.status_code == 400
+        assert r.json()["code"] == "InvalidGstin"
 
     def test_a_structurally_invalid_gstin_is_400_InvalidGstin(self, flag_on):
         r = _client().post("/signup/provision", json=_body(gstin=BAD_GSTIN))
@@ -499,14 +652,71 @@ class TestTheShapeClasses:
         """The old wire shape keeps working, and keeps meaning what it meant.
 
         A caller that predates the field must not start failing, and must not
-        silently start buying seats either.
+        silently start buying seats either. Metorite's default is ONE (D123.3).
         """
+        from acb_common.settings import get_settings
+
         capture = self._admits(monkeypatch)
 
         r = _client().post("/signup/provision", json=_body())
 
         assert r.json()["admit"] is True
-        assert capture.calls[0][5] == route.DEFAULT_TEAM_SIZE == 1
+        assert capture.calls[0][5] == get_settings().signup_default_core_seats == 1
+
+    def test_metorite_keeps_the_cap_of_ten(
+        self, flag_on, monkeypatch, _stub_mirror_writes
+    ):
+        """D123.3: ten is accepted, and eleven is a 400 that names ten."""
+        capture = self._admits(monkeypatch)
+        assert _client().post(
+            "/signup/provision", json=_body(team_size=10)
+        ).json()["admit"] is True
+        assert capture.calls[0][5] == 10
+
+        r = _client().post("/signup/provision", json=_body(team_size=11))
+        assert r.status_code == 400
+        assert r.json()["code"] == "InvalidTeamSize"
+        assert "between 1 and 10" in r.json()["detail"]
+
+    def test_aroh_a_body_with_no_team_size_provisions_25(
+        self, aroh_signup, monkeypatch, _stub_mirror_writes
+    ):
+        """Aroh's setting (task 6341): its form does not ask the team size, so
+        a body without one gets ``SIGNUP_DEFAULT_CORE_SEATS=25``, never one.
+        One seat left the first invited colleague refused at the cap."""
+        from acb_common.settings import get_settings
+
+        capture = self._admits(monkeypatch)
+
+        r = _client().post("/signup/provision", json=_body())
+
+        assert r.json()["admit"] is True
+        assert capture.calls[0][5] == get_settings().signup_default_core_seats == 25
+
+    def test_the_default_seats_follow_the_env(
+        self, aroh_signup, monkeypatch, _stub_mirror_writes
+    ):
+        from acb_common.settings import get_settings
+
+        monkeypatch.setenv("SIGNUP_DEFAULT_CORE_SEATS", "40")
+        get_settings.cache_clear()
+        capture = self._admits(monkeypatch)
+
+        r = _client().post("/signup/provision", json=_body())
+
+        assert r.json()["admit"] is True
+        assert capture.calls[0][5] == 40
+
+    def test_aroh_has_no_cap_of_ten(
+        self, aroh_signup, monkeypatch, _stub_mirror_writes
+    ):
+        """Aroh's setting (task 6341): `SIGNUP_MAX_TEAM_SIZE=250`."""
+        capture = self._admits(monkeypatch)
+
+        r = _client().post("/signup/provision", json=_body(team_size=40))
+
+        assert r.json()["admit"] is True
+        assert capture.calls[0][5] == 40
 
     def test_a_digit_STRING_is_accepted(
         self, flag_on, monkeypatch, _stub_mirror_writes
@@ -524,7 +734,10 @@ class TestTheShapeClasses:
     @pytest.mark.parametrize(
         "bad",
         [
-            0, -1, 11, 9999, "abc", "7.5", 7.5, [], {},
+            0, -1, 11, "11", 9999, "abc", "7.5", 7.5, [], {},
+            # Main refused these on the digit count, and Metorite still
+            # must (task 6341): the cap is the digits of the max of ten.
+            "010", "001",
             # `isdigit()` admits these two and `int()` crashes on the first,
             # which let a shape violation escape as a 500 (review finding).
             "²",
@@ -539,6 +752,29 @@ class TestTheShapeClasses:
         r = _client().post("/signup/provision", json=_body(team_size=bad))
         assert r.status_code == 400, bad
         assert r.json()["code"] == "InvalidTeamSize", bad
+
+    @pytest.mark.parametrize(
+        "bad", [0, 251, "251", 10001, "100000", "²", "0250", "0010", "0001"]
+    )
+    def test_aroh_a_team_size_over_250_is_400_InvalidTeamSize(
+        self, aroh_signup, bad
+    ):
+        r = _client().post("/signup/provision", json=_body(team_size=bad))
+        assert r.status_code == 400, bad
+        assert r.json()["code"] == "InvalidTeamSize", bad
+
+    @pytest.mark.parametrize("given,seats", [("010", 10), ("001", 1), ("250", 250)])
+    def test_aroh_a_three_digit_string_is_parsed(
+        self, aroh_signup, monkeypatch, _stub_mirror_writes, given, seats
+    ):
+        """Aroh's max is 250, so its digit cap is three (task 6341). "010" is
+        ten there, and the same string is a 400 on Metorite."""
+        capture = self._admits(monkeypatch)
+
+        r = _client().post("/signup/provision", json=_body(team_size=given))
+
+        assert r.json()["admit"] is True, given
+        assert capture.calls[0][5] == seats
 
     @pytest.mark.parametrize("blank", ["", "   ", None])
     def test_a_blank_team_size_is_the_DEFAULT_not_a_refusal(
@@ -555,7 +791,9 @@ class TestTheShapeClasses:
 
         assert r.status_code == 200
         assert r.json()["admit"] is True
-        assert capture.calls[0][5] == route.DEFAULT_TEAM_SIZE
+        from acb_common.settings import get_settings
+
+        assert capture.calls[0][5] == get_settings().signup_default_core_seats == 1
 
     def test_a_JSON_true_is_refused_rather_than_read_as_ONE(self, flag_on):
         """``isinstance(True, int)`` is True in Python.
@@ -587,11 +825,49 @@ class TestTheShapeClasses:
         assert r.status_code == 400
         assert called == []
 
-    def test_the_bound_is_named_rather_than_a_literal(self):
-        """`MAX_TEAM_SIZE` is mirrored by `SignUpForm.tsx`, which can only
-        mirror something that has a name."""
-        assert route.MAX_TEAM_SIZE == 10
-        assert route.DEFAULT_TEAM_SIZE == 1
+    def test_metorite_keeps_its_defaults(self):
+        """D123.3 and D33.4a are the field defaults: ten, one, and a required
+        state. `SignUpForm.tsx` mirrors the ten. Reads the field defaults, so
+        an env of the box does not change the answer."""
+        from acb_common.settings import Settings
+
+        fields = Settings.model_fields
+        assert fields["signup_max_team_size"].default == 10
+        assert fields["signup_default_core_seats"].default == 1
+        assert fields["signup_state_optional"].default is False
+
+    def test_the_ceiling_is_the_bound_of_both_settings(self):
+        """The route's ceiling and the `le` of each setting are one number."""
+        from acb_common.settings import Settings
+
+        for name in ("signup_max_team_size", "signup_default_core_seats"):
+            bounds = {
+                type(m).__name__: m
+                for m in Settings.model_fields[name].metadata
+            }
+            assert bounds["Ge"].ge == 1, name
+            assert bounds["Le"].le == route.TEAM_SIZE_CEILING == 250, name
+
+    def test_default_seats_above_the_max_fail_at_start(self):
+        """25 seats with Metorite's cap of ten is a bad box, refused at start."""
+        from acb_common.settings import Settings
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError, match="SIGNUP_DEFAULT_CORE_SEATS"):
+            Settings(signup_default_core_seats=25, signup_max_team_size=10)
+        ok = Settings(signup_default_core_seats=25, signup_max_team_size=250)
+        assert (ok.signup_default_core_seats, ok.signup_max_team_size) == (25, 250)
+
+    @pytest.mark.parametrize("edge", [250, "250"])
+    def test_aroh_the_bound_itself_is_accepted(
+        self, aroh_signup, monkeypatch, _stub_mirror_writes, edge
+    ):
+        capture = self._admits(monkeypatch)
+
+        r = _client().post("/signup/provision", json=_body(team_size=edge))
+
+        assert r.status_code == 200
+        assert capture.calls[0][5] == 250
 
     # ── The slug SHAPE gate (P2 repair) — a missing/blank/whitespace or
     # non-DNS-label-safe slug is a 400 shape refusal, never the transient
@@ -919,6 +1195,21 @@ class TestTheConsoleProvisionClient:
         with pytest.raises(ConsoleProvisionUnavailable):
             await provision_org_on_console("s", "N", "o@x.example")
 
+    async def test_a_409_becomes_ConsoleProvisionSlugTaken(
+        self, wired, monkeypatch
+    ):
+        """Task 6336: another org holds the slug. Permanent, never transient."""
+        from acb_auth.console_resolve import (
+            ConsoleProvisionRefused,
+            ConsoleProvisionSlugTaken,
+            provision_org_on_console,
+        )
+
+        self._mock(monkeypatch, lambda req: httpx.Response(409, json={"detail": "slug unavailable"}))
+        with pytest.raises(ConsoleProvisionSlugTaken) as caught:
+            await provision_org_on_console("s", "N", "o@x.example")
+        assert isinstance(caught.value, ConsoleProvisionRefused)
+
     async def test_a_network_error_becomes_ConsoleProvisionUnavailable(
         self, wired, monkeypatch
     ):
@@ -959,10 +1250,6 @@ def tenant_db():
         yield None
         return
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_tenant_ladder(conn)
-    with eng.begin() as conn:
-        apply_tenant_ladder(conn)
     yield eng
     eng.dispose()
 
@@ -986,6 +1273,14 @@ def _owner_emails(conn, slug: str) -> set[str]:
 def _app_user_count(conn, email: str) -> int:
     return conn.execute(
         text("SELECT count(*) FROM app_user WHERE lower(email) = :e"),
+        {"e": email.lower()},
+    ).scalar_one()
+
+
+def _people_count(conn, email: str) -> int:
+    """The founder's directory row (migration 206's trigger on ``app_user``)."""
+    return conn.execute(
+        text("SELECT count(*) FROM people WHERE lower(email) = :e"),
         {"e": email.lower()},
     ).scalar_one()
 
@@ -1174,38 +1469,74 @@ class TestTheFounderResolvesFresh:
 
 @_TENANT_GATE
 class TestTheTenantPlaneConverges:
-    """done-when 5(a), tenant half: a transient Console failure leaves the
-    tenant org created, and a resubmit converges (idempotent on the slug)."""
+    """done-when 5(a), tenant half, as task 6336 changed it.
 
-    async def test_a_transient_console_failure_leaves_the_tenant_org_and_converges(
+    A refused step 2 leaves NO tenant org (Fault 2): a tenant org that the
+    Console did not confirm can share its slug with a Console org of another
+    tenant. The founder resubmits, and both planes are idempotent on the slug.
+    """
+
+    async def _signup(self, slug: str, email: str) -> dict:
+        return await route.provision_signup(
+            _Req({"slug": slug, "display_name": "Carol Co",
+                  "registered_state": STATE}),
+            _person(email),
+        )
+
+    async def test_a_transient_console_failure_leaves_no_tenant_org_and_converges(
         self, tenant_db, flag_on, monkeypatch
     ):
-        # Step 2 fails transiently AFTER the tenant commit.
         monkeypatch.setattr(
             route, "provision_org_on_console",
             _araise(ConsoleProvisionUnavailable("503")),
         )
-
         slug = f"cp2c5conv-{uuid.uuid4().hex[:8]}"
         carol = f"carol-{uuid.uuid4().hex[:8]}@c.example"
 
         async with tenant_engine_scope(_TENANT_URL):
-            from acb_common.provisioning import provision_local_organization
-
-            out = await route.provision_signup(
-                _Req({"slug": slug, "display_name": "Carol Co",
-                      "registered_state": STATE}),
-                _person(carol),
-            )
+            out = await self._signup(slug, carol)
             assert out == {"admit": False, "code": "ConsoleUnavailable"}
+            with tenant_db.connect() as c:
+                assert _org_count(c, slug) == 0
+                assert _app_user_count(c, carol) == 0
+                assert _people_count(c, carol) == 0
 
-            # Resubmit — both planes are idempotent on the slug, so a re-run of
-            # the tenant provision converges to ONE org / ONE owner.
-            await provision_local_organization(slug, "Carol Co", carol)
+            # Resubmit with the Console back: one org, one owner.
+            monkeypatch.setattr(
+                route, "provision_org_on_console",
+                _areturn({"organization_id": "cid", "slug": slug}),
+            )
+            again = await self._signup(slug, carol)
 
+        assert again["admit"] is True
         with tenant_db.connect() as c:
             assert _org_count(c, slug) == 1
             assert _owner_emails(c, slug) == {carol}
+            # The directory row exists after a success, so the zero below
+            # (and in the 409 case) is a removal, not a row never written.
+            assert _people_count(c, carol) == 1
+
+    async def test_a_console_409_answers_SlugTaken_and_leaves_no_tenant_org(
+        self, tenant_db, flag_on, monkeypatch
+    ):
+        """The slug is a Console org of another tenant (task 6336, Fault 2)."""
+        from acb_auth.console_resolve import ConsoleProvisionSlugTaken
+
+        monkeypatch.setattr(
+            route, "provision_org_on_console",
+            _araise(ConsoleProvisionSlugTaken("HTTP 409")),
+        )
+        slug = f"cp2c5taken-{uuid.uuid4().hex[:8]}"
+        erin = f"erin-{uuid.uuid4().hex[:8]}@e.example"
+
+        async with tenant_engine_scope(_TENANT_URL):
+            out = await self._signup(slug, erin)
+
+        assert out == {"admit": False, "code": "SlugTaken"}
+        with tenant_db.connect() as c:
+            assert _org_count(c, slug) == 0
+            assert _app_user_count(c, erin) == 0
+            assert _people_count(c, erin) == 0
 
 
 # ══ The Console ladder — GST landing + Console-plane idempotence (R8) ═════════

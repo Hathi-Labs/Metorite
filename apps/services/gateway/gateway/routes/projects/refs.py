@@ -33,6 +33,10 @@ Five rules, each one stated in the spec:
   no token, or on any failure, a row keeps what it has, and the route still
   answers. The token never leaves this process.
 
+A reference can also name a record of the CRM (CRX 8a, task 6141): the kind
+``crm_record``, for an org on ``CRM_TASK_LINKS_ORGS``. ``routes/crm/task_links.py``
+says which URL is one, who may add it and what each member sees of it.
+
 **Disclosure.** The read uses the organization's token, so each member who can
 see the task sees the title and the state of a private repository the token
 can reach. That is the reach the organization chose when it connected GitHub
@@ -44,7 +48,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from acb_auth import UserContext, get_current_user
@@ -54,6 +58,7 @@ from gateway.routes.projects.core import (
     ACTOR_VIA,
     _tenant_session,
     actor,
+    assert_task_id_project_open,
     load_visible_task,
     record_activity,
     resolve_visibility,
@@ -61,6 +66,7 @@ from gateway.routes.projects.core import (
     wire,
 )
 from gateway.routes.projects.refs_classify import NAME_RE, Classified, RefRefused, classify
+from gateway.routes.projects.write_fence import check_task
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -79,6 +85,10 @@ MAX_TITLE = 300
 READABLE_KINDS: frozenset[str] = frozenset({"pull_request", "issue"})
 
 GITHUB_API = "https://api.github.com"
+
+#: The kind of a link to a CRM record (CRX 8a, migration 730). The URL decides
+#: every other kind (``refs_classify.KINDS``). ``crm/task_links.py`` owns this one.
+CRM_RECORD = "crm_record"
 
 _COLUMNS = (
     "id, task_id, kind, provider, ref, url, title, state, fetched_at, via, "
@@ -99,6 +109,10 @@ class RefIn(BaseModel):
 
     url: str = Field(min_length=1, max_length=4096)
     title: str | None = Field(default=None, max_length=MAX_TITLE)
+    #: LBB-2 (``engineering_practice.md`` §7b.2): the landing mark of a pull
+    #: request. ``queued``: a merger has it. ``parked``: it waits on purpose.
+    #: ``gone``: it is merged or closed. Absent: the add changes no mark.
+    landing: Literal["queued", "parked", "gone"] | None = None
 
 
 def _via() -> str:
@@ -111,7 +125,8 @@ def _via() -> str:
     value = ACTOR_VIA.get("")
     if value.startswith("mcp:") and len(value) > 4:
         return value
-    if value.startswith("chat"):
+    # H-444 gap 5: a dispatched run is the assistant at work, as a chat is.
+    if value.startswith(("chat", "dispatch:")):
         return "chat"
     return "ui"
 
@@ -126,6 +141,10 @@ def _clean_title(value: str | None) -> str | None:
 def _label(row: Any) -> str:
     """The short name the card shows. Derived from the URL each time, so a
     change to the label rule needs no migration."""
+    if row.kind == CRM_RECORD:
+        from gateway.routes.crm.task_links import label_of
+
+        return label_of(row.ref)
     try:
         return classify(str(row.url)).label
     except RefRefused:
@@ -518,11 +537,27 @@ async def list_refs(
                 {"tid": task_id},
             )).fetchall()
         ]
+        crm: dict[str, bool] = {}
+        if _task_links_on(user):
+            from gateway.routes.crm import task_links
+
+            rows = await task_links.dress(db, user, rows)
+            # The card offers "Link a CRM record" to a member who may read one.
+            crm = {"crm": True} if await task_links.may_read(db, user) else {}
+        else:
+            rows = [r for r in rows if r["kind"] != CRM_RECORD]
     if not refresh:
-        return {"rows": rows}
+        return {"rows": rows, **crm}
     refreshed = await refresh_from_github(task_id, rows)
     await _refresh_checks(refreshed)
-    return {"rows": refreshed}
+    return {"rows": refreshed, **crm}
+
+
+def _task_links_on(user: Any) -> bool:
+    """True for a person of an org on ``CRM_TASK_LINKS_ORGS`` (CRX 8a)."""
+    from gateway.routes.crm.task_links import person_on
+
+    return person_on(user)
 
 
 #: The checks reads that a list started, held so the loop does not collect them.
@@ -585,8 +620,27 @@ async def _refresh_checks(rows: list[dict[str, Any]], *, now: datetime | None = 
     return started
 
 
+#: LBB-2: an add that sends ``landing``. A new row takes the mark at once. A
+#: row that already holds the reference takes the three columns, and no
+#: other column changes. ``landing_at`` moves at each send, so a lane that
+#: queues again renews the 24 hours of a ``queued`` mark.
+_INSERT_LANDING_SQL = (
+    "INSERT INTO pm_task_refs "
+    "(task_id, kind, provider, ref, url, title, via, created_by,"
+    " landing_state, landing_at, landing_by) "
+    "VALUES (CAST(:tid AS uuid), :kind, :provider, :ref, :url, :title, "
+    "        :via, :who, :landing, now(), :who) "
+    "ON CONFLICT (organization_id, task_id, kind, provider, ref) DO UPDATE"
+    " SET landing_state = EXCLUDED.landing_state,"
+    "     landing_at = EXCLUDED.landing_at,"
+    "     landing_by = EXCLUDED.landing_by "
+    f"RETURNING {_COLUMNS}, (xmax = 0) AS made"
+)
+
+
 async def insert_ref(
     db: Any, task_id: str, found: Classified, *, title: str | None, via: str, by: str,
+    landing: str | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
     """Write one reference inside the caller's transaction: ``(row, made)``.
 
@@ -598,7 +652,16 @@ async def insert_ref(
 
     The caller has checked that the task is visible. This calls no network:
     a new row has no ``fetched_at``, so the next list reads GitHub.
+
+    LBB-2: with *landing*, a row that already holds the reference takes the
+    mark (:data:`_INSERT_LANDING_SQL`), and the change writes one ``link``
+    activity with ``ref_action`` ``landing``. A new row writes the ``added``
+    activity, with the mark in its meta. Without *landing* nothing changes:
+    a repeat of the same URL writes nothing, as before.
     """
+    if landing is not None:
+        return await _insert_landing(db, task_id, found, title=title, via=via, by=by,
+                                     landing=landing)
     made = (await db.execute(
         text(
             "INSERT INTO pm_task_refs "
@@ -629,12 +692,51 @@ async def insert_ref(
     await record_activity(
         db, activity_type="link", created_by=by, task_id=task_id,
         body=f"Added a reference: {found.label}",
-        meta={
+        meta=_link_meta(found.kind, {
             "ref_action": "added", "ref_id": row["id"], "kind": found.kind,
             "provider": found.provider, "ref": found.ref, "url": found.url,
-        },
+        }),
     )
     return row, True
+
+
+def _link_meta(kind: str, meta: dict[str, Any]) -> dict[str, Any]:
+    """The meta of a ``link`` line. A CRM link keeps no ref and no url (CRX 8a)."""
+    if kind != CRM_RECORD:
+        return meta
+    from gateway.routes.crm.task_links import activity_meta
+
+    return activity_meta(kind, meta)
+
+
+async def _insert_landing(
+    db: Any, task_id: str, found: Classified, *, title: str | None, via: str, by: str,
+    landing: str,
+) -> tuple[dict[str, Any] | None, bool]:
+    """The add of :func:`insert_ref` that sends a landing mark (LBB-2)."""
+    got = (await db.execute(text(_INSERT_LANDING_SQL), {
+        "tid": task_id, "kind": found.kind, "provider": found.provider,
+        "ref": found.ref, "url": found.url, "title": title,
+        "via": via, "who": by, "landing": landing,
+    })).fetchone()
+    if got is None:  # cannot happen: DO UPDATE always returns the row
+        return None, False
+    row = _row(got)
+    made = bool(got.made)
+    meta = _link_meta(found.kind, {"kind": found.kind, "provider": found.provider,
+                                   "ref": found.ref, "url": found.url, "ref_id": row["id"],
+                                   "landing": landing})
+    if made:
+        await record_activity(
+            db, activity_type="link", created_by=by, task_id=task_id,
+            body=f"Added a reference: {found.label}",
+            meta={"ref_action": "added", **meta})
+    else:
+        await record_activity(
+            db, activity_type="link", created_by=by, task_id=task_id,
+            body=f"Marked a reference {landing}: {found.label}",
+            meta={"ref_action": "landing", **meta})
+    return row, made
 
 
 @router.post("/tasks/{task_id}/refs", status_code=201)
@@ -650,22 +752,38 @@ async def add_ref(
     ``open_world=False`` and a no-egress run keeps it. ``fetched_at`` stays
     NULL, so the card's next GET reads the title and state."""
     task_id = _parse_uuid(task_id, "Task")
-    try:
-        found = classify(payload.url)
-    except RefRefused as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    title = _clean_title(payload.title)
+    link = None
+    if _task_links_on(user):
+        from gateway.routes.crm import task_links
+
+        link = task_links.parse_link(payload.url)
+    if link is not None:
+        found, title = task_links.classified(link), None
+    else:
+        try:
+            found = classify(payload.url)
+        except RefRefused as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        title = _clean_title(payload.title)
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         await load_visible_task(db, vis, task_id)
+        # SW-16b: the write fence, after the visibility load.
+        await check_task(db, user, task_id)
+        await assert_task_id_project_open(db, task_id)
+        if link is not None:
+            await task_links.linkable(db, user, link)
         row, made = await insert_ref(
             db, task_id, found, title=title, via=_via(), by=actor(user),
+            landing=payload.landing if link is None else None,
         )
         if row is None:  # deleted between the two statements
             raise HTTPException(status_code=409, detail="Add the link again.")
+        if link is not None:
+            row = (await task_links.dress(db, user, [row]))[0]
         if not made:
             response.status_code = 200
-    if not refresh:
+    if not refresh or link is not None:
         return row
     rows = await refresh_from_github(task_id, [row])
     return rows[0]
@@ -681,6 +799,7 @@ async def delete_ref(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         await load_visible_task(db, vis, task_id)
+        await assert_task_id_project_open(db, task_id)
         gone = (await db.execute(
             text(
                 "DELETE FROM pm_task_refs "
@@ -691,13 +810,18 @@ async def delete_ref(
         )).fetchone()
         if gone is None:
             raise HTTPException(status_code=404, detail="Reference not found")
+        if gone.kind == CRM_RECORD:
+            # CRX 8a: the raise ends the session with no commit, so the row stays.
+            from gateway.routes.crm import task_links
+
+            await task_links.unlinkable(db, user, gone.kind)
         await record_activity(
             db, activity_type="link", created_by=actor(user), task_id=task_id,
             body=f"Removed a reference: {_label(gone)}",
-            meta={
+            meta=_link_meta(gone.kind, {
                 "ref_action": "removed", "ref_id": rid, "kind": gone.kind,
                 "provider": gone.provider, "ref": gone.ref, "url": gone.url,
-            },
+            }),
         )
     return {"deleted": rid}
 

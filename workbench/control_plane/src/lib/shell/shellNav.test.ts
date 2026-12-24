@@ -7,12 +7,14 @@ import { describe, expect, it } from "vitest";
 
 import { PANES, visibleSections, type NavPane, type NavSection } from "@/lib/nav";
 import {
+  AGENTS_LINK,
   ASSISTANT_LINK,
   CHANGE_LAYOUT_ITEM,
   MY_ACCESS,
   TAKE_TOUR_ITEM,
   TEAM_GROUPS,
   HOME_PANE,
+  USAGE_LINK,
   accountLinks,
   accountMenu,
   desktopFrame,
@@ -28,9 +30,9 @@ const shape = (sections: NavSection[]) => sections.map((s) => [s.id, s.items.map
 describe("the sidebar holds places to work, by team", () => {
   it("for a fully granted admin: four groups, Organisation in Admin, and no page about the member", () => {
     expect(shape(shellSidebar(visibleSections(ALL, true)))).toEqual([
-      ["personal", ["/calendar", "/email", "/whatsapp", "/artifacts"]],
+      ["personal", ["/calendar", "/email", "/artifacts"]],
       // Knowledge since 2026-10-18 (WS-61 KB-12), when its pane went live.
-      ["across", ["/projects", "/crm", "/people", "/knowledge"]],
+      ["across", ["/projects", "/crm", "/people", "/knowledge", "/team-chats", "/company-map"]],
       ["studio", ["/chat", "/studio"]],
       ["admin", ["/approvals", "/settings/organization", "/settings/appearance", "/integrations"]],
     ]);
@@ -160,6 +162,83 @@ describe("the Assistant settings row of the account menu (PZ-25, PZ-28)", () => 
     expect(PANES.some((p) => p.href === "/settings/assistant")).toBe(false);
   });
 });
+
+// WS-MCP SW-31b. Settings → Agents is the door for every member, because a
+// project lead who is not an admin writes guidance too, and the Organisation
+// bar is admin-only. It shows only while guidance is on for the org.
+// Mutation: show the row with `agents` off, and the first test fails. Put it
+// in You, and the last test fails.
+describe("the Agents row of the account menu (SW-31b)", () => {
+  const member = visibleSections(ALL, false);
+
+  it("is absent with guidance off, and by default", () => {
+    for (const links of [accountLinks(member), accountLinks(member, { agents: false })]) {
+      expect(links.map((l) => l.href)).not.toContain("/settings/agents");
+    }
+  });
+
+  it("shows once, after Appearance and Assistant settings, with guidance on", () => {
+    expect(accountLinks(member, { assistant: true, agents: true }).map((l) => l.href)).toEqual([
+      "/people/me",
+      MY_ACCESS.href,
+      "/settings/appearance",
+      "/settings/assistant",
+      "/settings/agents",
+    ]);
+    expect(AGENTS_LINK).toEqual({ href: "/settings/agents", label: "Agents", icon: "Bot" });
+  });
+
+  it("sits in Settings, not in You", () => {
+    const groups = accountMenu(member, { layout: true, switcher: false, others: 0, agents: true });
+    const hrefs = (id: string) =>
+      (groups.find((g) => g.id === id)?.items ?? []).flatMap((i) => (i.kind === "link" ? [i.href] : []));
+    expect(hrefs("you")).toEqual(["/people/me", "/people/access"]);
+    expect(hrefs("settings")).toEqual(["/settings/appearance", "/settings/agents"]);
+  });
+});
+
+// ORG-USAGE-3a (`launch_surface.md` §12, D273). "Your usage" shows only when
+// the own read answers 200, so an org off `MEMBER_USAGE_ORGS` gets no link.
+// Mutation: show the row with `usage` off, and the first test fails. Put it
+// in Settings, and the fourth test fails.
+describe("the Your usage row of the account menu (ORG-USAGE-3a)", () => {
+  const member = visibleSections(ALL, false);
+
+  it("is absent when the own read is not a 200, and by default", () => {
+    for (const links of [accountLinks(member), accountLinks(member, { usage: false })]) {
+      expect(links.map((l) => l.href)).not.toContain("/settings/usage");
+    }
+    const menu = accountMenu(member, { layout: true, switcher: false, others: 0, usage: false });
+    expect(menu.flatMap((g) => g.items).some((i) => i.kind === "link" && i.href === "/settings/usage")).toBe(false);
+  });
+
+  it("shows once, right after My access, on a 200 of the own read", () => {
+    expect(accountLinks(member, { usage: true }).map((l) => l.href)).toEqual([
+      "/people/me",
+      MY_ACCESS.href,
+      "/settings/usage",
+      "/settings/appearance",
+    ]);
+    expect(USAGE_LINK).toEqual({ href: "/settings/usage", label: "Your usage", icon: "BarChart3" });
+  });
+
+  it("an unresolved viewer gets no row, also on a 200", () => {
+    expect(accountLinks(visibleSections(null, true), { usage: true })).toEqual([]);
+  });
+
+  it("sits in You, not in Settings, in the foot menu", () => {
+    const groups = accountMenu(member, { layout: true, switcher: false, others: 0, usage: true });
+    const hrefs = (id: string) =>
+      (groups.find((g) => g.id === id)?.items ?? []).flatMap((i) => (i.kind === "link" ? [i.href] : []));
+    expect(hrefs("you")).toEqual(["/people/me", "/people/access", "/settings/usage"]);
+    expect(hrefs("settings")).toEqual(["/settings/appearance"]);
+  });
+
+  it("is not a pane, so the live set does not change", () => {
+    expect(PANES.some((p) => p.href === "/settings/usage")).toBe(false);
+  });
+});
+
 
 /**
  * The sidebar foot's one menu (owner, 2026-10-14): the accounts, then You,
@@ -294,9 +373,9 @@ describe("accountMenu: the account, You, Settings and sign-out, from one list", 
 describe("All apps lists every app the member holds, never a preference", () => {
   it("for an admin: every held app, Organisation too, and no setting", () => {
     expect(shape(launcherGroups(visibleSections(ALL, true)))).toEqual([
-      ["personal", ["/calendar", "/email", "/whatsapp", "/artifacts"]],
+      ["personal", ["/calendar", "/email", "/artifacts"]],
       // Knowledge since 2026-10-18 (WS-61 KB-12), when its pane went live.
-      ["across", ["/projects", "/crm", "/people", "/knowledge"]],
+      ["across", ["/projects", "/crm", "/people", "/knowledge", "/team-chats", "/company-map"]],
       ["studio", ["/chat", "/studio"]],
       ["admin", ["/approvals", "/settings/organization", "/settings/appearance", "/integrations"]],
     ]);
@@ -407,4 +486,5 @@ describe("the star model: each category lists only its starred apps (owner, 2026
     expect(shellSidebar(all, { pins: null, known: null })).toEqual(shellSidebar(all));
   });
 });
+
 

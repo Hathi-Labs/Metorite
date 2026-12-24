@@ -11,6 +11,9 @@
 // stays hidden and the CRM behaves as it did before.
 
 import { relativeTime } from "@/lib/taskCard";
+import { productName } from "@/lib/brand";
+import type { ResultCard } from "../../integrations/lib/apiConnect";
+import { connectResultCard, resultCardEnabled } from "../../integrations/lib/connectResult";
 
 export type CrmMode = "native" | "mirror" | null;
 
@@ -147,7 +150,7 @@ export function modeLine(input: {
   sync: SyncStatus | null;
   nowMs?: number;
 }): string | null {
-  if (input.mode === "native") return "Metorite";
+  if (input.mode === "native") return productName();
   if (input.mode !== "mirror") return null;
   const last = input.sync?.last_success_at ?? input.connection?.last_sync_at ?? null;
   const when = last ? relativeTime(last, input.nowMs) : "";
@@ -179,13 +182,13 @@ export function mirrorStalled(connection: ConnectionInfo | null): boolean {
 export const CONNECT_ERROR_MESSAGES: Record<string, string> = {
   access_denied: "Zoho did not allow the connection. Connect again and choose Accept.",
   invalid_state: "The connection link has expired. Connect again.",
-  untrusted_host: "Metorite does not trust that Zoho address. Ask support.",
-  mode_is_native: "This CRM already uses Metorite as its CRM. It cannot sync from Zoho.",
+  untrusted_host: `${productName()} does not trust that Zoho address. Ask support.`,
+  mode_is_native: `This CRM already uses ${productName()} as its CRM. It cannot sync from Zoho.`,
   zoho_not_configured: "Zoho CRM is not set up for this workspace yet. Ask support.",
   // CRM-X0: the callback compares the account with the one the records came from.
   different_org:
     "That Zoho account is not the one your records came from. Nothing synced. CRM setup shows what you can do.",
-  org_unreadable: "Metorite could not read the Zoho account. Nothing changed. Connect again.",
+  org_unreadable: `${productName()} could not read the Zoho account. Nothing changed. Connect again.`,
 };
 
 export const CONNECT_ERROR_FALLBACK = "Zoho CRM did not connect. Try again.";
@@ -207,6 +210,19 @@ export function returnNotice(search: string): ReturnNotice | null {
   }
   if (params.get("connected") === "zoho") return { kind: "connected" };
   return null;
+}
+
+/**
+ * IN-9d: the result card of a successful Zoho return, or null. An error
+ * return, no return and the flag off all give null. `env` is for tests.
+ * The `zoho` row has a built-in app, so the card has no build offer.
+ */
+export function zohoResultCard(
+  notice: ReturnNotice | null | undefined,
+  env?: Record<string, string | undefined>,
+): ResultCard | null {
+  if (notice?.kind !== "connected" || !resultCardEnabled(env)) return null;
+  return connectResultCard("zoho");
 }
 
 /** The query with the two return parameters removed. Others stay. */

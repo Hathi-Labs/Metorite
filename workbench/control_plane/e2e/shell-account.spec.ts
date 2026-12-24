@@ -204,44 +204,6 @@ test.describe("the bar holds no account", () => {
   });
 });
 
-// CIV-8e: NEEDS OWNER WORD. These 18 cases measure the right group of the top
-// bar, and that bar is gone (GL-12, 30e72d332). They stay red and unchanged
-// until the owner says whether to retire them or to measure the Ask bar.
-test.describe("the right group never crowds the command bar", () => {
-  for (const width of [1024, 1280, 1440]) {
-    for (const dock of [true, false]) {
-      for (const scale of ["1", "0.875", "1.125"]) {
-        test(`${width}px, bell ${dock ? "on" : "off"}, scale ${scale}`, async ({ page }) => {
-          await page.setViewportSize({ width, height: 800 });
-          await flags(page, { extra: dock ? { "cc-shell-dock": "1" } : {} });
-          await stub(page);
-          await page.goto("/settings/appearance");
-          await expect(trigger(page)).toBeVisible();
-          await expect(aside(page).locator("nav a").first()).toBeVisible();
-          await setScale(page, scale);
-          const group = bar(page).locator(":scope > div").last();
-          // The bell (with the dock on) and the activity control. No account.
-          await expect(group.locator(":scope > *")).toHaveCount(dock ? 2 : 1);
-          const first = await box(group.locator(":scope > *").first());
-          const cmd = await box(bar(page).getByRole("button", { name: /^Search or ask anything/ }));
-          expect(first.x, `the first control at ${first.x} vs the command bar's end at ${cmd.x + cmd.width}`).toBeGreaterThan(cmd.x + cmd.width);
-          // Each control clear of the next, and the last inside the window.
-          const xs = await group.locator(":scope > *").evaluateAll((els) =>
-            els.map((e) => {
-              const r = e.getBoundingClientRect();
-              return [r.left, r.right];
-            }),
-          );
-          for (let i = 1; i < xs.length; i++) expect(xs[i][0]).toBeGreaterThanOrEqual(xs[i - 1][1] - 0.5);
-          expect(xs[xs.length - 1][1]).toBeLessThanOrEqual(width);
-          // The scale held for the whole measure.
-          expect(await rootPx(page)).toBe(ROOT_PX[scale]);
-        });
-      }
-    }
-  }
-});
-
 test.describe("the sidebar foot is the account row", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -377,13 +339,15 @@ test.describe("the foot's one menu", () => {
       "Add another account",
       "My Profile",
       "My access",
+      "Your usage",
       "Appearance",
+      "Agents",
       expect.stringMatching(/^(Light|Dark) mode$/),
       "Change my layout",
       "Sign out",
       "Sign out of all accounts",
     ]);
-    await expect(menu(page).getByRole("group", { name: "You" }).getByRole("link")).toHaveText(["My Profile", "My access"]);
+    await expect(menu(page).getByRole("group", { name: "You" }).getByRole("link")).toHaveText(["My Profile", "My access", "Your usage"]);
     await expect(menu(page).getByRole("link", { name: "My access" })).toHaveAttribute("href", "/people/access");
     const settings = menu(page).getByRole("group", { name: "Settings" });
     await expect(settings.getByRole("link", { name: "Appearance" })).toBeVisible();
@@ -720,13 +684,44 @@ test.describe("no organization", () => {
   const ORGLESS = { ...MEMBER, features: [], organization: {} };
   const TWO = { ...THREE, others: [THREE.others[0]] };
   const card = (page: Page) => page.locator("[data-orgless-accounts]");
+  const title = "This address is not a member of any company here";
+  // Task 6025: the screen names no other address until the person asks.
+  const openCard = async (page: Page) => {
+    await page.getByRole("button", { name: "Sign in with another address" }).click();
+    await expect(card(page)).toBeVisible();
+  };
 
-  test("the org-less card shows the account, the other account, Add and Sign out", async ({ page }) => {
+  test("one screen: the address, the three acts, and no app around it", async ({ page }) => {
+    const asked: string[] = [];
+    page.on("request", (r) => {
+      const { pathname } = new URL(r.url());
+      // The one read of the layout starts beside the access read, so it may go.
+      if (/^\/api\/(agent|chat)\b/.test(pathname) || (pathname === "/api/auth/me/shell" && r.method() !== "GET")) {
+        asked.push(`${r.method()} ${pathname}`);
+      }
+    });
+    await flags(page);
+    await stub(page, TWO, [], {}, NO_LOGO, ORGLESS);
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+    await expect(page.getByText("vjvarada@hathilabs.com")).toBeVisible();
+    for (const name of ["Sign in with another address", "Ask an admin", "Sign out"]) {
+      await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
+    }
+    // No other address, and no part of the app.
+    await expect(page.getByText(TWO.others[0].email)).toHaveCount(0);
+    await expect(page.locator("[data-app-shell], [data-phone-nav-bar]")).toHaveCount(0);
+    await expect(bar(page)).toHaveCount(0);
+    expect(asked).toEqual([]);
+  });
+
+  test("the org-less screen shows the account, the other account, Add and Sign out", async ({ page }) => {
     await flags(page);
     await stub(page, TWO, [], {}, NO_LOGO, ORGLESS);
     await page.goto("/settings/appearance");
-    await expect(page.getByRole("heading", { name: "No organization is linked to this email" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
     await expect(aside(page)).toHaveCount(0);
+    await openCard(page);
     await expect(card(page).locator("[data-current-account]")).toContainText("vjvarada@hathilabs.com");
     await expect(card(page).getByRole("list", { name: "Other accounts" }).getByRole("listitem")).toHaveCount(1);
     await expect(card(page).getByRole("button", { name: "Add another account" })).toBeVisible();
@@ -744,6 +739,7 @@ test.describe("no organization", () => {
     await flags(page);
     await stub(page, TWO, calls, {}, NO_LOGO, ORGLESS);
     await page.goto("/settings/appearance");
+    await openCard(page);
     await card(page).getByRole("button", { name: /Vijay Raghav Varada/ }).click();
     await page.waitForURL((u) => u.pathname === "/");
     expect(calls).toEqual(['/api/accounts/switch {"slot":2}']);
@@ -754,7 +750,7 @@ test.describe("no organization", () => {
     await flags(page);
     await stub(page, TWO, calls, {}, NO_LOGO, ORGLESS);
     await page.goto("/settings/appearance");
-    await card(page).getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await page.waitForURL((u) => u.pathname === "/");
     expect(calls).toEqual(['/api/accounts/switch {"slot":2}', '/api/accounts/remove {"slot":2}']);
   });
@@ -764,7 +760,7 @@ test.describe("no organization", () => {
     await flags(page);
     await stub(page, TWO, calls, { remove: 500 }, NO_LOGO, ORGLESS);
     await page.goto("/settings/appearance");
-    await card(page).getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await page.waitForURL((u) => u.pathname === "/signin");
     expect(calls).toEqual([
       '/api/accounts/switch {"slot":2}',
@@ -784,8 +780,8 @@ test.describe("no organization", () => {
     await flags(page);
     await stub(page, ONE, calls, {}, NO_LOGO, ORGLESS);
     await page.goto("/settings/appearance");
-    await expect(card(page).getByRole("button", { name: /^Sign out/ })).toHaveCount(1);
-    await card(page).getByRole("button", { name: "Sign out", exact: true }).click();
+    await expect(page.getByRole("button", { name: /^Sign out/ })).toHaveCount(1);
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await page.waitForURL((u) => u.pathname === "/signin");
     expect(calls).toEqual(["/api/accounts/signout-all "]);
   });

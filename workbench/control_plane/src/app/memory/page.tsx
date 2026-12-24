@@ -10,6 +10,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import type { Mem0Memory } from "@/lib/memory";
+import { productName } from "@/lib/brand";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -258,7 +259,7 @@ export default function MemoryPage() {
           <div>
             <h1 className="text-xl font-semibold text-foreground">Memory</h1>
             <p className="mt-1 text-sm text-muted-foreground">
-              Facts Metorite has learned about you from past conversations.
+              Facts {productName()} has learned about you from past conversations.
             </p>
             <p className="mt-0.5 text-xs text-muted-foreground">{userId}</p>
           </div>
@@ -386,7 +387,7 @@ export default function MemoryPage() {
           <p className="text-muted-foreground text-xs mt-1">
             {query
               ? "Try a different query or clear the search."
-              : "Metorite will learn from your conversations as you chat."}
+              : `${productName()} will learn from your conversations as you chat.`}
           </p>
         </div>
       )}

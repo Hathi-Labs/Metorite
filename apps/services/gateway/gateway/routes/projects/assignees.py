@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/people_center_app.md`` §6.1 · D-PM-4 · D-PC-12.
 
-    GET /projects/assignees?q=…&due=…   → people + agents a task can go to
+    GET /projects/assignees?q=…&due=…&project_id=…   → people + agents a task can go to
 
 **Backed by the directory, not by ``app_user``** — the whole point. Three rules
 from §6.1, each of which the old free-text input silently got wrong:
@@ -35,8 +35,15 @@ from datetime import date, timedelta
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
-from fastapi import Depends
-from gateway.routes.projects.core import router
+from fastapi import Depends, HTTPException, Query
+from gateway.routes.projects.authority import AssignScope, assign_scope, members_on
+from gateway.routes.projects.core import (
+    _tenant_session,
+    load_visible_project,
+    resolve_visibility,
+    router,
+)
+from gateway.routes.projects.notifications import project_grant_holders
 from gateway.routes.tasks.core import can_read_hr_fields
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -68,6 +75,9 @@ class PickerRow(BaseModel):
     #: §6.1's one line: why this is or is not a good idea right now.
     warnings: list[str] = []
     description: str | None = None             # agents only
+    #: PJM-4: is this person in the project of the task? ``None`` when the
+    #: question does not apply (no project, or a project open to everyone).
+    member: bool | None = None
 
 
 class PickerResponse(BaseModel):
@@ -76,6 +86,9 @@ class PickerResponse(BaseModel):
     #: False when the capacity half was projected away — "no load shown" and
     #: "no load exists" must not read identically.
     hr_visible: bool
+    #: PJM-4: may the caller add a person who is not a member? The server's
+    #: answer, ``authority.assign_scope``. ``None`` when nobody has to be added.
+    may_add: bool | None = None
 
 
 #: How many addresses one label lookup may resolve. A board shows a few dozen
@@ -142,10 +155,62 @@ async def person_names(
     return NamesResponse(names=names)
 
 
+class ReachResponse(BaseModel):
+    #: The lowercased addresses that the directory names AND whose person cannot
+    #: open a task given to them. No reason: why (suspended, removed, no login)
+    #: is an admin fact, and this route is open to each member of Projects.
+    #: A stranger is absent (``/people/names`` tells that), and so is a person
+    #: who can. Its own route, because ``NamesResponse`` is one field on purpose
+    #: (``test_projects_assignees``).
+    not_reachable: list[str]
+
+
+@router.get("/people/reach", response_model=ReachResponse)
+async def person_reach(
+    emails: str = "",
+    user: UserContext = Depends(get_current_user),
+) -> ReachResponse:
+    """Task 3636: which of these addresses are a known person who cannot open
+    a task that is given to them. The card of a chat write warns on it BEFORE
+    Approve. It answers the addresses only, never the reason. The address list and the cap are the
+    ones of ``/people/names``, and a read changes nothing."""
+    wanted = [
+        part.strip().lower()
+        for part in (emails or "").split(",")
+        if part.strip() and not part.strip().startswith("agent:")
+    ][:MAX_NAME_LOOKUP]
+    if not wanted:
+        return ReachResponse(not_reachable=[])
+    from gateway.routes.people.core import _tenant_session, not_reachable
+
+    async with _tenant_session() as db:
+        return ReachResponse(not_reachable=await not_reachable(db, wanted))
+
+
+async def picker_scope(db: Any, user: UserContext, project_id: Any) -> AssignScope | None:
+    """The rule 10 answer for the picker, or ``None`` when it does not apply.
+
+    Flag off, the project is not read. A project that the caller does not see
+    says nothing about its members, and the answer does not tell it from no
+    project (R5). The write decides.
+    """
+    if not project_id or not members_on(user):
+        return None
+    try:
+        project = await load_visible_project(
+            db, await resolve_visibility(db, user), str(project_id))
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        return None
+    return await assign_scope(db, user, project.id)
+
+
 @router.get("/assignees", response_model=PickerResponse)
 async def suggest_assignees(
     q: str = "",
     due: str | None = None,
+    project_id: str | None = None,
     user: UserContext = Depends(get_current_user),
 ) -> PickerResponse:
     """People and agents matching ``q``, with the facts an assigner needs.
@@ -153,6 +218,11 @@ async def suggest_assignees(
     ``due`` (ISO date, optional) sharpens the engagement-end warning: an
     engagement ending *before the task is due* is a different sentence from
     one ending soon.
+
+    ``project_id`` (optional, PJM-4) is the project of the task. It must be
+    seen by the caller, or the rows come back as with no project. A person can
+    hold a task in a project that they do not see. In a members-only project the members come
+    first, and each person says whether they are one.
     """
     from gateway.routes.people.absences import away_today
     from gateway.routes.people.core import _tenant_session, compute_load
@@ -180,11 +250,20 @@ async def suggest_assignees(
             clauses.append(
                 "(name ILIKE :q OR email ILIKE :q OR title ILIKE :q)")
             params["q"] = f"%{needle}%"
+        scope: AssignScope | None = None
+        if project_id is not None:
+            scope = await picker_scope(db, user, project_id)
+        order = "name"
+        if scope is not None:
+            # In the SQL, because the list is short: a member after row 8
+            # would not be in it.
+            order = "(lower(btrim(email)) = ANY(:members)) DESC NULLS LAST, name"
+            params["members"] = sorted(scope.people)
         rows = (await db.execute(text(
             "SELECT id, name, email, title, department, avatar, end_date, "
             "       working_hours, skills "
             "  FROM people WHERE " + " AND ".join(clauses) +
-            " ORDER BY name LIMIT :cap"),
+            f" ORDER BY {order} LIMIT :cap"),
             {**params, "cap": MAX_PEOPLE})).fetchall()
 
         away = await away_today(db, [str(r.id) for r in rows])
@@ -250,11 +329,15 @@ async def suggest_assignees(
                 has_login=email in logins,
                 away=away_now, top_skills=skills, load=load,
                 contracted_hours=contracted, warnings=warnings,
+                member=None if scope is None else email in scope.people,
             ))
 
         agents = await _agent_rows(db, needle)
 
-    return PickerResponse(people=people, agents=agents, hr_visible=hr)
+    return PickerResponse(
+        people=people, agents=agents, hr_visible=hr,
+        may_add=None if scope is None else scope.may_add,
+    )
 
 
 async def _agent_rows(db: Any, needle: str) -> list[PickerRow]:
@@ -282,3 +365,77 @@ async def _agent_rows(db: Any, needle: str) -> list[PickerRow]:
         if len(out) >= MAX_AGENTS:
             break
     return out
+
+
+# ── Who a task of a project can go to (MCP-G21) ─────────────────────────────
+
+#: The most members one answer holds. A tenant has far fewer people than this.
+MAX_ASSIGNABLE = 2000
+
+#: The visible, live, non-personal projects of the caller, for the answer that
+#: names no project.
+_ASSIGNABLE_SCOPE_SQL = (
+    "SELECT p.id FROM pm_projects p"
+    " WHERE p.personal_owner IS NULL AND p.archived_at IS NULL"
+    " AND p.organization_id = CAST(:vis_org AS uuid) AND {clause}"
+)
+
+
+class AssignableMember(BaseModel):
+    address: str
+    #: The directory name, or ``None`` when the directory holds none.
+    name: str | None = None
+
+
+class AssignableMembers(BaseModel):
+    rows: list[AssignableMember]
+    total: int
+
+
+@router.get("/assignable-members", response_model=AssignableMembers)
+async def assignable_members(
+    project_id: str | None = Query(None),
+    user: UserContext = Depends(get_current_user),
+) -> AssignableMembers:
+    """The active members that an outside agent may add to a task (MCP-G21).
+
+    The rule is ``tasks._refuse_agent_assignees``: a member opens the task
+    through a GRANT on its project. The predicate is
+    :func:`notifications.project_grant_holders`, the project form of
+    ``grant_holders`` that the assignee guard reads. So this list and the
+    guard cannot drift. A member of another organization is not in the
+    tenant's member list, and a member with no grant is not in the holders.
+
+    With ``project_id`` the project must be visible to the caller, else 404.
+    A personal project takes only its owner (``assert_assignable_here``).
+    With no project, the answer is every member who opens at least one live,
+    shared project that the caller sees. A signed agent sees only its own
+    pin. Only the address and the directory name leave: no role, grant,
+    title or contact fact.
+    """
+    from gateway.routes.people.core import names_of
+
+    async with _tenant_session() as db:
+        vis = await resolve_visibility(db, user)
+        organization = vis.organization_id
+        if project_id is not None:
+            project = await load_visible_project(db, vis, project_id)
+            ids = [str(project.id)]
+            owner = (getattr(project, "personal_owner", None) or "").lower() or None
+        else:
+            found = (await db.execute(
+                text(_ASSIGNABLE_SCOPE_SQL.format(clause=vis.project_clause("p.id"))),
+                vis.params,
+            )).fetchall()
+            ids = [str(r.id) for r in found]
+            owner = None
+        holders = await project_grant_holders(db, ids, organization)
+        people = sorted({who for held in holders.values() for who in held})
+        if owner is not None:
+            people = [who for who in people if who == owner]
+        people = people[:MAX_ASSIGNABLE]
+        names = await names_of(db, people)
+    return AssignableMembers(
+        rows=[AssignableMember(address=who, name=names.get(who)) for who in people],
+        total=len(people),
+    )

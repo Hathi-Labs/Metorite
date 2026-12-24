@@ -2,8 +2,12 @@
 
 /**
  * The node palette (RFC §5.2) — drag a node type onto the canvas, or click to
- * append. Everything here comes from the served catalog (spec D7): agents,
- * integration actions, ready modules — never a hard-coded capability.
+ * append. Everything here comes from the served catalog (spec D7): the AI
+ * step, integration actions, ready modules — never a hard-coded capability.
+ *
+ * The AI step is ONE entry since WFC-2 (D223): Ask Mira. The gateway
+ * offers no specialist, and a dropped node takes the member's label of the
+ * step, never its runtime name.
  *
  * With many agents/tools the tree alone doesn't scale, so the palette leads
  * with search (`/workflows/catalog/search` — keyword-ranked for now, the same
@@ -15,22 +19,38 @@
 import AppIcon, { themedIcon } from "@/components/Icon";
 import { useEffect, useRef, useState } from "react";
 import { searchCatalog } from "../lib/api";
+import { NEW_HUMAN_STEP_CONFIG } from "../lib/humanStep";
+import { studioWriteChangePair, studioWritePair } from "../lib/studioWrite";
 import { FALLBACK_ICON, NODE_ICON } from "../lib/nodeVisuals";
-import { NODE_CATEGORY_STYLE } from "../lib/types";
-import type { Catalog, NodeType, SearchResult } from "../lib/types";
+import { NODE_CATEGORY_STYLE, agentLabel } from "../lib/types";
+import type { Catalog, CatalogAgent, NodeType, SearchResult } from "../lib/types";
 
 export type PaletteDrop = {
   nodeType: NodeType;
   label: string;
   config: Record<string, unknown>;
+  /**
+   * Blocks that follow this one, in order (WFC-4a-2a). A drop with a chain adds
+   * each block and joins each to the next with ONE edge.
+   */
+  then?: PaletteDrop[];
 };
 
 type SectionIcon = React.ComponentType<{ className?: string }>;
 
+/** The drop of an offered agent: the member's label, the runtime name. */
+export function dropForAgent(agent: CatalogAgent): PaletteDrop {
+  return {
+    nodeType: "agent",
+    label: agentLabel(agent),
+    config: { agent: agent.name, message: "" },
+  };
+}
+
 /** Map one search result onto a draggable drop, joined against the catalog. */
-function dropForResult(r: SearchResult, catalog: Catalog | null): PaletteDrop | null {
+export function dropForResult(r: SearchResult, catalog: Catalog | null): PaletteDrop | null {
   if (r.kind === "agent")
-    return { nodeType: "agent", label: r.key, config: { agent: r.key, message: "" } };
+    return { nodeType: "agent", label: r.label || r.key, config: { agent: r.key, message: "" } };
   if (r.kind === "tool")
     return { nodeType: "tool", label: r.label, config: { action: r.key, args: {} } };
   if (r.kind === "module") {
@@ -51,20 +71,49 @@ function dropForResult(r: SearchResult, catalog: Catalog | null): PaletteDrop | 
       return { nodeType: type, label: r.label, config: { seconds: 3600 } };
     if (type === "output")
       return { nodeType: type, label: r.label, config: { value: "" } };
+    if (type === "human_step") return humanStepDrop(r.label);
   }
-  return null; // integrations without actions, trigger, etc. — not droppable
+  // Integrations without actions, the trigger, and a node type that the
+  // palette does not offer (pm_task, pm_lifecycle, studio_write, channel_post):
+  // not droppable.
+  return null;
+}
+
+/** A new human step (WFC-4a-1): the three literal keys, empty. */
+export function humanStepDrop(label = "Human step"): PaletteDrop {
+  return { nodeType: "human_step", label, config: { ...NEW_HUMAN_STEP_CONFIG } };
+}
+
+/** The pair that adds a record: a Human approval, then the Studio write (WFC-4a-2a). */
+export function studioWriteDrop(): PaletteDrop {
+  return studioWritePair();
+}
+
+/** The pair that changes a record (WFC-4a-2b-1): the same chain, and the owner picks the change action. */
+export function studioWriteChangeDrop(): PaletteDrop {
+  return studioWriteChangePair();
 }
 
 export default function NodePalette({
   catalog,
   onAdd,
+  studioWriteOffered = false,
+  fill = false,
 }: {
   catalog: Catalog | null;
   onAdd: (drop: PaletteDrop) => void;
+  /** True for the owner of the workflow only: the step runs as the owner. */
+  studioWriteOffered?: boolean;
+  /** E7a: a phone draws the palette alone, at the full width. A desktop keeps its fixed width. */
+  fill?: boolean;
 }) {
   const [open, setOpen] = useState<Record<string, boolean>>({
     agent: true, tool: true, module: true, logic: true, output: false,
   });
+  // WB-46b-2: the catalog lists the step only for an org with WhatsApp events.
+  const messageWaitOffered = Boolean(
+    catalog?.node_types?.some((t) => t.type === "wait_for_message"),
+  );
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[] | null>(null);
   const [searching, setSearching] = useState(false);
@@ -185,14 +234,14 @@ export default function NodePalette({
   const integrations = catalog?.integrations ?? [];
 
   return (
-    <div className="w-52 sm:w-60 shrink-0 overflow-y-auto scrollbar-thin p-2">
+    <div className={`${fill ? "w-full min-w-0" : "w-52 sm:w-60 shrink-0"} overflow-y-auto scrollbar-thin p-2`}>
       {/* Search — the front door once the catalog is big */}
       <div className="relative mb-2">
         <AppIcon name="Search" className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search agents, tools, modules…"
+          placeholder="Search steps"
           className="w-full rounded-lg border border-input bg-background pl-8 pr-7 py-1.5 text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
         />
         {query && (
@@ -219,10 +268,12 @@ export default function NodePalette({
               r.kind === "node"
                 ? (r.category || "logic")
                 : r.kind === "integration" ? "tool" : r.kind;
+            // The member's word for the one agent kind (WFC-2).
+            const kindWord = r.kind === "agent" ? "AI step" : r.kind;
             return item(
               `s:${r.kind}:${r.key}`, drop,
               r.label,
-              `${r.kind} · ${r.description || "—"}`,
+              `${kindWord} · ${r.description || "—"}`,
               category,
               r.kind === "integration",
             );
@@ -237,17 +288,14 @@ export default function NodePalette({
         <>
           <div className="flex items-center gap-1.5 px-1 pb-2 text-[10px] text-muted-foreground">
             <AppIcon name="Zap" className="w-3 h-3 text-cat-12" />
-            Drag onto the canvas, or click to append
+            {/* E7e: the phone layout draws no canvas beside the palette, so a tap adds. */}
+            {fill ? "Tap a step to add it" : "Drag onto the canvas, or click to append"}
           </div>
 
           {section(
-            "agent", "Agents", themedIcon("Bot"), (catalog?.agents ?? []).length,
+            "agent", "AI step", themedIcon("Bot"), (catalog?.agents ?? []).length,
             (catalog?.agents ?? []).map((a) =>
-              item(
-                `agent:${a.name}`,
-                { nodeType: "agent", label: a.name, config: { agent: a.name, message: "" } },
-                a.name, a.description, "agent",
-              ),
+              item(`agent:${a.name}`, dropForAgent(a), agentLabel(a), a.description, "agent"),
             ),
           )}
 
@@ -313,7 +361,8 @@ export default function NodePalette({
           )}
 
           {section(
-            "logic", "Logic", themedIcon("GitBranch"), 4,
+            "logic", "Logic", themedIcon("GitBranch"),
+            (studioWriteOffered ? 7 : 5) + (messageWaitOffered ? 1 : 0),
             <>
               {item(
                 "logic:condition",
@@ -336,6 +385,28 @@ export default function NodePalette({
                 { nodeType: "wait", label: "Wait", config: { seconds: 3600 } },
                 "Wait", "pause for a duration, then continue", "logic",
               )}
+              {messageWaitOffered &&
+                item(
+                  "logic:wait_for_message",
+                  { nodeType: "wait_for_message", label: "Wait for a message", config: {} },
+                  "Wait for a message", "until the next message", "logic",
+                )}
+              {item(
+                "logic:human_step", humanStepDrop(),
+                "Human step", "give a member a task, wait until it is done", "logic",
+              )}
+              {studioWriteOffered &&
+                item(
+                  "logic:add_record", studioWriteDrop(),
+                  "Add a record", "approval, then a new record in your app", "tool",
+                  false, "studio_write",
+                )}
+              {studioWriteOffered &&
+                item(
+                  "logic:change_record", studioWriteChangeDrop(),
+                  "Change a record", "approval, then a change to a record in your app", "tool",
+                  false, "studio_write",
+                )}
             </>,
           )}
 

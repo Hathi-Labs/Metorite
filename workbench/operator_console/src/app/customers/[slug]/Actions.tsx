@@ -25,7 +25,15 @@ import {
   removePrompt,
   type MemberRemoveMode,
 } from "@/lib/memberRemove";
+import {
+  isSplitAnswer,
+  makeOwnerPrompt,
+  makeOwnerSummary,
+  rowOffersMakeOwner,
+} from "@/lib/makeOwner";
 import { renameBlocked } from "@/lib/orgRename";
+import { brand, productName } from "@/lib/brand";
+import { firstPlan, planLabel, seatAnswer, seatPlans, type SeatAnswer } from "@/lib/seatAssign";
 
 // The management ACTIONS for one customer. Every action POSTs to a server-side
 // `/api/operator/*` BFF route that holds the operator token; NOTHING here holds
@@ -33,7 +41,7 @@ import { renameBlocked } from "@/lib/orgRename";
 // 409, the double-grant 409, an illegal lifecycle transition 409) — this UI
 // relays whatever it answers rather than pre-judging it.
 
-export type Result = { ok: boolean; text: string } | null;
+export type Result = { ok: boolean; text: string; status?: number } | null;
 
 export async function post(path: string, body: unknown): Promise<Result> {
   // ⚠️ This helper must not THROW. Every caller sets a busy flag before the
@@ -47,7 +55,7 @@ export async function post(path: string, body: unknown): Promise<Result> {
       body: JSON.stringify(body),
     });
     const text = await res.text();
-    return { ok: res.ok, text };
+    return { ok: res.ok, text, status: res.status };
   } catch {
     return {
       ok: false,
@@ -131,7 +139,7 @@ export function PeopleActions({
       <MembersPanel slug={slug} plans={plans} members={members} membersError={membersError} />
       <div className="row">
         <SeatCountPanel slug={slug} plans={plans} seats={seats} />
-        <SeatsPanel slug={slug} plans={plans} />
+        <SeatsPanel slug={slug} plans={plans} seats={seats} />
       </div>
     </>
   );
@@ -176,10 +184,12 @@ export function AccessActions({
  * of store reads the customer's own Organisation surface uses, so the two
  * cannot disagree.
  *
- * ⚠️ **Inviting a member stays customer-side, deliberately.** Seating somebody
- * who is not already a member is refused Console-side (no identity, no
- * membership), and we are not adding a door that creates people inside a
- * customer's directory with no customer in the loop.
+ * ⚠️ **Inviting a member stays customer-side on Metorite, deliberately.** We
+ * are not adding a door that creates people inside a Metorite customer's
+ * directory with no customer in the loop. **Aroh is the exception (task
+ * 6348, Ishaan, 2026-12-15):** there "Assign seat" on the Core plan also
+ * makes the person an active member of the app, because an Aroh company is
+ * set up by the operator and a seat with no membership let nobody in.
  *
  * **Removing a member is an operator act (owner request, 2026-10-15).** Each
  * row offers "Remove" ("Revoke invite" for an invited person) and "Delete
@@ -188,6 +198,13 @@ export function AccessActions({
  * keeps only "Delete permanently". The delete arms only when the operator
  * types the address, the same protocol as the purge's typed slug. On the row
  * of the only active owner, both confirm steps also need a new billing owner.
+ *
+ * **Make owner is an Aroh operator act (task 6438).** Each active or invited
+ * row that is not an owner offers "Make owner". A confirm names the person
+ * and the org. `/api/operator/members/make-owner` writes the Console, then
+ * the app, and the line under the table names both results. The act adds an
+ * owner and demotes nobody. The row reads `owner` at once, with no reload,
+ * so the line stays on the screen.
  */
 function MembersPanel({
   slug,
@@ -214,6 +231,15 @@ function MembersPanel({
   const [typed, setTyped] = useState("");
   // The new billing owner, when the person removed is the only active owner.
   const [newOwner, setNewOwner] = useState("");
+  // The one row whose "Make owner" waits for a confirmation (task 6438).
+  const [owning, setOwning] = useState<string | null>(null);
+  // The rows made owner on this screen, and the line that names both results.
+  const [madeOwner, setMadeOwner] = useState<string[]>([]);
+  const [ownerLine, setOwnerLine] = useState<string | null>(null);
+  // The rows that a failed press left split: the Console wrote, the app did
+  // not. Their button stays until a press succeeds (review P1).
+  const [splitOwner, setSplitOwner] = useState<string[]>([]);
+  const brandKey = brand().key;
 
   async function act(email: string, path: string) {
     setBusy(email);
@@ -242,9 +268,42 @@ function MembersPanel({
 
   function ask(email: string, mode: MemberRemoveMode) {
     setResult(null);
+    setOwnerLine(null);
+    setOwning(null);
     setTyped("");
     setNewOwner("");
     setConfirming({ email, mode });
+  }
+
+  function askOwner(email: string) {
+    setResult(null);
+    setOwnerLine(null);
+    setConfirming(null);
+    setOwning(email);
+  }
+
+  async function makeOwner(email: string) {
+    setBusy(email);
+    const r = await post("/api/operator/members/make-owner", {
+      org_slug: slug,
+      email,
+      confirm: email,
+    });
+    setBusy("");
+    setOwning(null);
+    if (r?.ok) {
+      // No reload: a reload would drop the line that names both results.
+      setResult(null);
+      setMadeOwner((done) => [...done, email]);
+      setSplitOwner((split) => split.filter((e) => e !== email));
+      setOwnerLine(makeOwnerSummary(email, r.text));
+    } else {
+      setOwnerLine(null);
+      setResult(r);
+      if (r !== null && isSplitAnswer(r.text)) {
+        setSplitOwner((split) => (split.includes(email) ? split : [...split, email]));
+      }
+    }
   }
 
   return (
@@ -276,6 +335,8 @@ function MembersPanel({
                   const seat = seatControl(m);
                   const label = removeLabel(m.status);
                   const open = confirming?.email === m.email ? confirming : null;
+                  const role = madeOwner.includes(m.email) ? "owner" : m.role;
+                  const canOwn = rowOffersMakeOwner(m, brandKey, madeOwner, splitOwner);
                   return (
                     <Fragment key={m.email}>
                       <tr>
@@ -283,7 +344,7 @@ function MembersPanel({
                           {m.email}
                           {m.status !== "active" ? ` (${m.status})` : ""}
                         </td>
-                        <td>{m.role}</td>
+                        <td>{role}</td>
                         <td>
                           <strong>{seated ? "Seated" : "Unassigned"}</strong>
                           {seated && m.seats.length > 1
@@ -332,6 +393,21 @@ function MembersPanel({
                         <td>
                           {/* `nowrap`: the pair stays on one line (round 4). */}
                           <div className="rowactions nowrap">
+                            {canOwn && (
+                              <button
+                                type="button"
+                                className="linklike"
+                                title={
+                                  "Make this person an owner of the company, " +
+                                  "in the Console and in the app. The owners " +
+                                  "it has now stay owners."
+                                }
+                                disabled={busy !== "" || open !== null || owning !== null}
+                                onClick={() => askOwner(m.email)}
+                              >
+                                Make owner
+                              </button>
+                            )}
                             {label !== null && (
                               <button
                                 type="button"
@@ -343,7 +419,7 @@ function MembersPanel({
                                     : "Take this person's access away at " +
                                       "once. Their work stays."
                                 }
-                                disabled={busy !== "" || open !== null}
+                                disabled={busy !== "" || open !== null || owning !== null}
                                 onClick={() => ask(m.email, "remove")}
                               >
                                 {label}
@@ -356,7 +432,7 @@ function MembersPanel({
                                 "Remove this person and delete their own " +
                                 "data. This cannot be undone."
                               }
-                              disabled={busy !== "" || open !== null}
+                              disabled={busy !== "" || open !== null || owning !== null}
                               onClick={() => ask(m.email, "purge")}
                             >
                               Delete permanently
@@ -364,6 +440,18 @@ function MembersPanel({
                           </div>
                         </td>
                       </tr>
+                      {owning === m.email && canOwn && (
+                        <tr className="confirmrow">
+                          <td colSpan={5}>
+                            <ConfirmMakeOwner
+                              prompt={makeOwnerPrompt(m.email, slug)}
+                              busy={busy === m.email}
+                              onConfirm={() => makeOwner(m.email)}
+                              onCancel={() => setOwning(null)}
+                            />
+                          </td>
+                        </tr>
+                      )}
                       {open && (
                         // The confirm step gets a row of its own under the
                         // person, so its warning has the full width to wrap
@@ -399,6 +487,7 @@ function MembersPanel({
           </div>
         </>
       )}
+      {ownerLine !== null && <div className="result ok">✓ {ownerLine}</div>}
       {/* `refusedBy` reads the BFF's mark: the tenant plane, the operator
           console itself, or else the Console. A seat answer carries no mark,
           so it keeps "The Console refused". */}
@@ -407,6 +496,37 @@ function MembersPanel({
         who={result ? refusedBy(result.text) : undefined}
       />
     </form>
+  );
+}
+
+/**
+ * The confirmation for one row's "Make owner" (task 6438). It asks once and
+ * names the person and the org. Nothing needs typing, because the act adds
+ * a role and takes nothing away.
+ */
+function ConfirmMakeOwner({
+  prompt,
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  prompt: string;
+  busy: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="confirmblock">
+      <div className="field-hint">{prompt}</div>
+      <div className="rowactions">
+        <button type="button" disabled={busy} onClick={onConfirm}>
+          {busy ? "…" : "Make owner now"}
+        </button>
+        <button type="button" className="secondary" disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -546,10 +666,14 @@ function PlanPicker({
   value,
   onChange,
   showPrice = false,
+  label = (p: CatalogPlan) => p.name,
 }: {
   plans: CatalogPlan[];
   value: string;
   onChange: (v: string) => void;
+  /** The name of each option. The seat form names the Core plan after the
+   *  product (task 6348). */
+  label?: (p: CatalogPlan) => string;
   // Only the ACTIVATE form prices the ladder. Assigning a seat spends capacity
   // that is already bought, so quoting a monthly price there would read as a
   // charge this action does not make.
@@ -566,7 +690,7 @@ function PlanPicker({
     <select value={value} onChange={(e) => onChange(e.target.value)}>
       {plans.map((p) => (
         <option key={p.slug} value={p.slug}>
-          {p.name}
+          {label(p)}
           {showPrice ? ` (${formatPaise(p.price_paise)}/seat/month)` : ""}
         </option>
       ))}
@@ -743,6 +867,7 @@ function SeatCountPanel({
       <PlanPicker
         plans={plans}
         value={plan}
+        label={(p) => planLabel(p, productName())}
         onChange={(p) => {
           setPlan(p);
           const l = seats.find((s) => s.plan_slug === p);
@@ -788,18 +913,47 @@ function SeatCountPanel({
   );
 }
 
-function SeatsPanel({ slug, plans }: { slug: string; plans: CatalogPlan[] }) {
-  const [plan, setPlan] = useState(plans[0]?.slug ?? "core");
+/**
+ * "Seat a person by email" (task 6348). The Plan list holds only the plans
+ * this org holds seats on, and the Core plan reads as the product. With one
+ * plan, the form names it and shows no select. On the Aroh brand the route
+ * also makes the person a member of the app (`api/operator/seats/route.ts`).
+ * Every answer becomes one sentence (`seatAnswer`), so a refusal is never
+ * silent and a success says what changed.
+ */
+function SeatsPanel({
+  slug,
+  plans,
+  seats,
+}: {
+  slug: string;
+  plans: CatalogPlan[];
+  seats: SeatRow[];
+}) {
+  const offered = seatPlans(plans, seats);
+  const [plan, setPlan] = useState(firstPlan(offered));
   const [email, setEmail] = useState("");
-  const [result, setResult] = useState<Result>(null);
+  const [answer, setAnswer] = useState<SeatAnswer | null>(null);
   const [busy, setBusy] = useState(false);
+  const product = productName();
 
   async function act(path: string) {
     setBusy(true);
-    const r = await post(path, { org_slug: slug, plan_slug: plan, email });
-    setResult(r);
+    setAnswer(null);
+    const typed = email.trim();
+    const r = await post(path, { org_slug: slug, plan_slug: plan, email: typed });
     setBusy(false);
-    if (r?.ok) reload();
+    if (r === null) return;
+    if (r.status === undefined) {
+      // `post` answered for a dropped network, with its own sentence.
+      setAnswer({ ok: false, text: r.text });
+      return;
+    }
+    if (path.endsWith("/release")) {
+      setAnswer(r.ok ? { ok: true, text: `${typed}'s seat is free again.` } : seatAnswer(typed, r.status, r.text));
+    } else {
+      setAnswer(seatAnswer(typed, r.status, r.text));
+    }
   }
 
   return (
@@ -810,8 +964,21 @@ function SeatsPanel({ slug, plans }: { slug: string; plans: CatalogPlan[] }) {
         sign in, or release it to free the seat. The customer&apos;s own admin
         can also do this in the app.
       </p>
-      <label>Plan</label>
-      <PlanPicker plans={plans} value={plan} onChange={setPlan} />
+      {offered.length === 1 ? (
+        <p className="muted" data-testid="seat-plan">
+          Plan: <strong>{planLabel(offered[0], product)}</strong>
+        </p>
+      ) : (
+        <>
+          <label>Plan</label>
+          <PlanPicker
+            plans={offered}
+            value={plan}
+            onChange={setPlan}
+            label={(p) => planLabel(p, product)}
+          />
+        </>
+      )}
       <label>Person&apos;s email</label>
       <input
         type="email"
@@ -830,7 +997,7 @@ function SeatsPanel({ slug, plans }: { slug: string; plans: CatalogPlan[] }) {
           disabled={busy || !email}
           onClick={() => act("/api/operator/seats")}
         >
-          Assign seat
+          {busy ? "Working…" : "Assign seat"}
         </button>
         <button
           type="button"
@@ -846,7 +1013,22 @@ function SeatsPanel({ slug, plans }: { slug: string; plans: CatalogPlan[] }) {
           Release seat
         </button>
       </div>
-      <ResultLine result={result} />
+      {answer && (
+        <div className={answer.ok ? "result ok" : "result err"} role={answer.ok ? "status" : "alert"}>
+          {answer.ok ? "✓ " : ""}
+          {answer.text}
+          {answer.ok && (
+            <>
+              {" "}
+              {/* No reload on its own: the sentence may carry a warning, and
+                  a reload would erase it before the operator reads it. */}
+              <button type="button" className="linklike" onClick={reload}>
+                Reload the counts
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </form>
   );
 }
@@ -1083,7 +1265,7 @@ function LifecyclePanel({ slug, status }: { slug: string; status: string }) {
     <form className="panel" onSubmit={(e) => e.preventDefault()}>
       <h2 style={{ marginTop: 0 }}>Account access</h2>
       <p className="muted">
-        Whether this customer can use Metorite. Suspending (for example, for
+        Whether this customer can use {productName()}. Suspending (for example, for
         non-payment) locks AI and seat changes, and sign-in keeps working so
         they can still pay. Their data is kept either way, and resuming
         restores access at once.

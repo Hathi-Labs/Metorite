@@ -26,27 +26,49 @@ than conveniences:
    enters this table is by uploading the bytes in the same request.
 2. **A personal capture stays unreachable here.** It has no join row, so the
    serve route below cannot find it no matter who asks.
+
+**The type comes from the bytes (CIV-14b, ``external_agent_access.md``
+§12.9 item 4).** :func:`stored_type` refuses an SVG, and it checks that a
+file that says that it is an image holds one. The route is also the route of
+the MCP tool ``upload_task_image``: a signed agent attaches only a raster
+image of at most 3.75 MB, and only while ``mcp_image_upload_orgs`` names its
+organization. Fences: ``test_mcp_upload_image_types.py`` and
+``test_mcp_upload_image_tenant_r8.py``.
+
+**A file of an agent (FORGE-W6, ``metorite_forge.md`` §11.7).** The route is
+also the route of the MCP tool ``attach_task_file``. While
+``mcp_file_upload_orgs`` names its organization, a signed agent attaches any
+file of the closed list ``acb_common.file_probe``, of at most 10 MB.
+:func:`_agent_type` decides the type from the name and the first bytes.
+Fences: ``test_mcp_edge_file_upload.py`` and
+``test_mcp_edge_file_upload_r8.py``.
 """
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
-from acb_auth import UserContext, get_current_user
-from fastapi import Depends, HTTPException, UploadFile
+from acb_auth import UserContext, agent_oauth, agent_upload_link, get_current_user
+from acb_common.file_probe import agent_file_type
+from acb_common.image_probe import RASTER_MIMES, looks_like_svg, sniff_image_mime
+from fastapi import Depends, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from gateway.routes.projects.core import (
     ListResponse,
     _tenant_session,
     actor,
     emit,
+    assert_task_project_open,
     load_visible_task,
     record_activity,
     resolve_visibility,
     router,
+    transient_as_409,
 )
+from gateway.routes.projects.write_fence import check_task
 
 # Imported, never re-implemented: one answer to "what may be uploaded".
 from gateway.routes.tasks.attachments import (
@@ -57,6 +79,9 @@ from gateway.routes.tasks.attachments import (
     _storage_dir,
 )
 from sqlalchemy import text
+
+#: The most bytes that the preview of the app viewer reads (FORGE-W5).
+MAX_PREVIEW_BYTES = 25 * 1024 * 1024
 
 #: The types served INLINE, so the browser renders them in place.
 #:
@@ -128,6 +153,135 @@ def _mb(size: int) -> str:
     return f"{size / (1024 * 1024):.1f} MB"
 
 
+#: CIV-14b (spec §12.9 item 4). The type and the file endings of an SVG.
+#: An SVG is a document that can hold a script, so no caller stores one.
+_SVG_MIME = "image/svg+xml"
+_SVG_SUFFIXES = frozenset({".svg", ".svgz"})
+
+#: The words of each refusal of :func:`stored_type`. Each 415 says what the
+#: member can do next.
+SVG_REFUSED = (
+    "SVG files are not accepted, because an SVG can hold a script. "
+    "Export the image as a PNG or a JPEG and attach that."
+)
+NOT_THE_DECLARED_TYPE = (
+    "This file says that it is a {kind} image, but its content is not a PNG, "
+    "JPEG, GIF or WebP image. Attach the image file itself."
+)
+#: CIV-14b. The refusal of a signed agent upload that is not a raster image.
+AGENT_IMAGE_ONLY = "An agent can attach only a PNG, JPEG, GIF or WebP image."
+#: FORGE-W6. The refusal of a signed agent upload that is not a file of the
+#: closed list, or whose bytes are not of the type that its name says.
+AGENT_FILE_ONLY = (
+    "An agent can attach only a file of a type on its list, and the content must"
+    " be of that type."
+)
+#: The 413 of a signed agent upload over 3.75 MB carries the code
+#: ``agent_oauth.AGENT_IMAGE_TOO_LARGE``, so the edge tells it apart from the
+#: 413 of the budget of each task (fix round 1).
+
+
+def stored_type(name: str, declared: str | None, content: bytes) -> str:
+    """The type to store for an upload, or raise the 415 (CIV-14b, §12.9 item 4).
+
+    THE one type rule of a task upload, for every caller. An SVG is refused:
+    by its declared type, by its file ending, or by its first bytes. A file
+    that says that it is a PNG, JPEG, GIF or WebP image must hold one of those
+    four, by its first bytes (``acb_common.image_probe.sniff_image_mime``),
+    and the bytes then decide which of the four it is. The client's label
+    never makes the server serve a type that the bytes do not hold. Any other
+    declared type stays as it came, and the serve route downloads it.
+    """
+    base = (declared or "").split(";")[0].strip().lower()
+    if (base == _SVG_MIME or Path(name).suffix.lower() in _SVG_SUFFIXES
+            or looks_like_svg(content)):
+        raise HTTPException(status_code=415, detail=SVG_REFUSED)
+    if base in RASTER_MIMES:
+        sniffed = sniff_image_mime(content)
+        if sniffed is None:
+            kind = base.removeprefix("image/").upper()
+            raise HTTPException(status_code=415,
+                                detail=NOT_THE_DECLARED_TYPE.format(kind=kind))
+        return sniffed
+    return declared or "application/octet-stream"
+
+
+def _agent_upload_refusal(user: UserContext) -> None:
+    """For a signed agent: the dark switches of CIV-14b and FORGE-W6, before
+    any read.
+
+    An organization off both ``mcp_image_upload_orgs`` and
+    ``mcp_file_upload_orgs`` gets 404 with ``agent_oauth.IMAGE_UPLOAD_OFF``,
+    which the edge maps to its own text. A person in the app never meets this.
+    """
+    if getattr(user, "agent", None) is None:
+        return
+    org = getattr(user, "organization_id", None)
+    if not (agent_oauth.image_upload_allowed(org) or agent_oauth.file_upload_allowed(org)):
+        raise HTTPException(status_code=404, detail=agent_oauth.IMAGE_UPLOAD_OFF)
+
+
+def _agent_type(user: UserContext, name: str, mime: str, content: bytes) -> str:
+    """The type to store for a signed agent, or the refusal. A person keeps
+    *mime*, the answer of :func:`stored_type`.
+
+    With ``mcp_image_upload_orgs`` alone: a raster image of at most 3.75 MB
+    (CIV-14b). With ``mcp_file_upload_orgs`` too: any file of the closed list
+    ``file_probe.AGENT_FILE_TYPES`` of at most 10 MB, and the list gives the
+    type, so the label of the caller decides nothing (FORGE-W6). The edge runs
+    the same rule before it sends one byte. This is the gateway half, so an
+    edge fault cannot store another file.
+    """
+    if getattr(user, "agent", None) is None:
+        return mime
+    org = getattr(user, "organization_id", None)
+    small = len(content) <= agent_oauth.AGENT_IMAGE_MAX_BYTES
+    if agent_oauth.image_upload_allowed(org) and mime in RASTER_MIMES and small:
+        return mime
+    if not agent_oauth.file_upload_allowed(org):
+        if not small:
+            raise HTTPException(status_code=413, detail=agent_oauth.AGENT_IMAGE_TOO_LARGE)
+        raise HTTPException(status_code=415, detail=AGENT_IMAGE_ONLY)
+    if len(content) > agent_oauth.AGENT_FILE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail=agent_oauth.AGENT_FILE_TOO_LARGE)
+    kind = agent_file_type(name, content)
+    if kind is None:
+        raise HTTPException(status_code=415, detail=AGENT_FILE_ONLY)
+    return kind
+
+
+
+#: FORGE-W6. The 503 of an agent upload whose bytes nothing could count.
+UPLOADS_NOT_COUNTED = "The upload could not be counted. Try again."
+
+
+async def _agent_day_refusal(user: UserContext, size: int) -> None:
+    """For a signed agent: the bytes of a day of its organization (FORGE-W6).
+
+    The caller runs it right before it writes the file, so the count is of
+    bytes on the disk. Past the cap it is 429, and a store that does not answer
+    is 503, so nothing lands that nothing counted. A person is never counted,
+    and neither is an organization off ``mcp_file_upload_orgs``: with the image
+    flag alone, an image lands as it did before FORGE-W6.
+    """
+    org = getattr(user, "organization_id", None)
+    if getattr(user, "agent", None) is None or not agent_oauth.file_upload_allowed(org):
+        return
+    try:
+        fits = await agent_upload_link.spend_bytes(str(org), size)
+    except agent_upload_link.StoreUnavailable:
+        raise HTTPException(status_code=503, detail=UPLOADS_NOT_COUNTED,
+                            headers={"Retry-After": "2"}) from None
+    if not fits:
+        raise HTTPException(status_code=429, detail=agent_oauth.AGENT_UPLOAD_DAY_FULL)
+
+
+def served_url(attachment_id: object, name: str) -> str:
+    """The cookie serve route of a file, as the UI loads it through the BFF
+    proxy. ONE builder: the descriptor, the upload answer and the images of an
+    agent question (CIV-14b) all read it. The route ignores the name."""
+    return f"/api/projects/attachments/{attachment_id}/{name}"
+
 
 def descriptor(row: Any) -> dict[str, Any]:
     """The shape the UI renders — the same field names the capture flow uses."""
@@ -143,11 +297,12 @@ def descriptor(row: Any) -> dict[str, Any]:
         "created_at": (
             row.created_at.isoformat() if getattr(row, "created_at", None) else None
         ),
-        "url": f"/api/projects/attachments/{row.id}/{name}",
+        "url": served_url(row.id, name),
     }
 
 
 @router.post("/tasks/{task_id}/attachments", status_code=201)
+@transient_as_409
 async def attach_file(
     task_id: str,
     file: UploadFile,
@@ -158,11 +313,23 @@ async def attach_file(
     Visibility is checked FIRST — before the bytes are read, let alone written.
     Validating a 15MB upload and then discovering the caller cannot see the task
     would mean an unauthorised caller could still make the server do the work.
+
+    CIV-14b (spec §12.9). :func:`stored_type` checks the first bytes against
+    the declared type and refuses an SVG, for every caller. A signed agent
+    also needs its organization on ``mcp_image_upload_orgs``, and it uploads
+    only a raster image of at most 3.75 MB. FORGE-W6: with its organization on
+    ``mcp_file_upload_orgs`` it attaches a file of a closed list, of at most 10
+    MB (:func:`_agent_type`). A deadlock or a lock timeout is a 409 "try again"
+    (``core.transient_as_409``), never a 500.
     """
+    _agent_upload_refusal(user)
     email = actor(user)
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, task_id)
+        # SW-16b: the write fence, after the visibility load.
+        await check_task(db, user, task.id)
+        await assert_task_project_open(db, task)
 
         name = _safe_name(file.filename or "attachment")
         if Path(name).suffix.lower() in _BLOCKED_EXT:
@@ -178,6 +345,9 @@ async def attach_file(
                 detail=f"Attachment too large ({len(content)} bytes; "
                        f"max {_MAX_BYTES}).",
             )
+        # CIV-14b: the bytes decide the type of an image, and no SVG lands.
+        mime = stored_type(name, file.content_type, content)
+        mime = _agent_type(user, name, mime, content)
 
         # ⚠️ The budget is PER TASK, not per file (owner directive,
         # 2026-09-19: "limit the max size of the attachments that each task
@@ -256,8 +426,10 @@ async def attach_file(
                 ),
             )
 
+        # FORGE-W6: the bytes of a day, last, so a refused file counts nothing.
+        await _agent_day_refusal(user, len(content))
+
         att_id = str(uuid4())
-        mime = file.content_type or "application/octet-stream"
         dest = _storage_dir() / f"{att_id}{Path(name).suffix.lower()}"
         dest.write_bytes(content)
 
@@ -288,7 +460,7 @@ async def attach_file(
             "attachment_id": att_id, "name": name, "mime": mime,
             "size": len(content), "added_by": email,
             "kind": "image" if mime in _IMAGE_MIMES else "file",
-            "url": f"/api/projects/attachments/{att_id}/{name}",
+            "url": served_url(att_id, name),
         }
         project_id = str(task.project_id)
 
@@ -355,6 +527,14 @@ async def serve_attachment(
     attachment_id: str,
     filename: str,  # cosmetic — the stored name wins, as in the personal route
     user: UserContext = Depends(get_current_user),
+    format_: Literal["table", "slides", "text"] | None = Query(
+        None,
+        alias="format",
+        description=(
+            "FORGE-W5. `table` gives a sheet as JSON, `slides` a deck, `text` an "
+            "OpenDocument text, for the app viewer (FV-1, FV-2, FV-4)."
+        ),
+    ),
 ) -> FileResponse:
     """Serve the bytes if the caller can see a task this file is attached to.
 
@@ -369,6 +549,17 @@ async def serve_attachment(
         row = await visible_task_attachment(db, user, attachment_id)
     if row is None or not Path(row.path).is_file():
         raise HTTPException(status_code=404, detail="Attachment not found")
+    if format_ is not None:
+        # FORGE-W5. The preview of the app viewer. The visibility check above
+        # is the download's own, so the preview has the download's access and
+        # never more. It is ONE seam with the workspace and email routes.
+        from gateway.table_preview import preview_response
+
+        path = Path(row.path)
+        if path.stat().st_size > MAX_PREVIEW_BYTES:
+            raise HTTPException(status_code=413, detail="This file is too large to show here.")
+        data = await asyncio.to_thread(path.read_bytes)
+        return await preview_response(format_, data, Path(row.name or "").suffix.lower())  # type: ignore[return-value]
     mime = (row.mime or "application/octet-stream").split(";")[0].strip().lower()
     inline = mime in _INLINE_MIMES
     return FileResponse(
@@ -415,7 +606,7 @@ async def detach_file(
     email = actor(user)
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
-        await load_visible_task(db, vis, task_id)
+        await assert_task_project_open(db, await load_visible_task(db, vis, task_id))
         result = await db.execute(
             text(
                 "DELETE FROM pm_task_attachments "

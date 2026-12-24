@@ -27,6 +27,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import Icon from "@/components/Icon";
+import PushCopyAddress from "@/components/PushCopyAddress";
 import Button from "@/components/ui/Button";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { loadFeedPrefs, saveFeedPref } from "@/lib/shell/feed";
@@ -41,11 +42,12 @@ import {
 // The STRICT read: it throws on a failed read, and `push.ts` then keeps the
 // browser subscription, so one failed read never ends another account's pushes.
 import { otherAccountsStay } from "@/lib/accountSwitch";
+import { productName } from "@/lib/brand";
 
-export type Note = { ok: boolean; message: string } | null;
+export type Note = { ok: boolean; message: string; copy?: string } | null;
 
 /** The title the gateway sends when the member hides details (`HIDDEN_TITLE` in `reach/push_message.py`). */
-const HIDDEN_PUSH_TITLE = "Metorite: a reminder";
+const HIDDEN_PUSH_TITLE = `${productName()}: a reminder`;
 export const HIDE_SAVE_FAILED = "Could not save the lock screen setting. Try again.";
 export const HIDE_LOAD_FAILED =
   "Could not load the lock screen setting. Reload the page to try again.";
@@ -101,7 +103,7 @@ export function NotificationsSection() {
     try {
       if (next) {
         const res = await enablePush(otherAccountsStay);
-        if (!res.ok) setNote({ ok: false, message: res.message });
+        if (!res.ok) setNote({ ok: false, message: res.message, copy: res.copy });
       } else {
         await disablePush(otherAccountsStay).catch(() => undefined);
       }
@@ -177,18 +179,18 @@ export function NotificationsPanel({
 
       {view.kind === "ios-tab" && (
         <div className="mt-1 space-y-1 text-[11px] text-muted-foreground">
-          <p>On iPhone and iPad, notifications come only to Metorite on your Home Screen.</p>
+          <p>On iPhone and iPad, notifications come only to {productName()} on your Home Screen.</p>
           <ol className="list-decimal space-y-0.5 pl-4">
             <li>Tap the Share button in the browser bar.</li>
             <li>Tap Add to Home Screen, then tap Add.</li>
-            <li>Open Metorite from your Home Screen, and turn notifications on here.</li>
+            <li>Open {productName()} from your Home Screen, and turn notifications on here.</li>
           </ol>
         </div>
       )}
 
       {view.kind === "unsupported" && (
         <p className="mt-1 text-[11px] text-muted-foreground">
-          This browser cannot show notifications from Metorite.
+          This browser cannot show notifications from {productName()}.
         </p>
       )}
 
@@ -203,11 +205,11 @@ export function NotificationsPanel({
               checked={view.on}
               disabled={busy}
               onChange={(e) => void onToggle(e.target.checked)}
-              aria-label="Show Metorite notifications on this device"
+              aria-label={`Show ${productName()} notifications on this device`}
             />
             <span className="space-y-0.5">
               <span className="block text-xs font-medium text-foreground">
-                Show Metorite notifications on this device
+                Show {productName()} notifications on this device
               </span>
               <span className="block text-[11px] text-muted-foreground">
                 Your browser asks you to allow them when you turn this on. Signing out turns
@@ -267,6 +269,11 @@ export function NotificationsPanel({
         >
           {note.message}
         </p>
+      )}
+      {note?.copy && (
+        <div className="mt-2">
+          <PushCopyAddress value={note.copy} />
+        </div>
       )}
     </section>
   );

@@ -70,6 +70,7 @@ __all__ = [
     "MAX_SPAWNS_PER_TURN",
     "FREE_SOURCES",
     "source_allowed",
+    "MEMBER_CHAT_TOOLS",
     "MEMBER_TOOLS",
     "SPAWN_TOOL",
     "TIERS",
@@ -104,27 +105,30 @@ SPAWN_TOOL = "spawn_subagents"
 
 #: The most jobs that run in one spawn call. It is the cap of the one fan-out,
 #: ``agent_tools._PARALLEL_MAX``, and the fence pins the two together.
-MAX_JOBS = 5
+MAX_JOBS = 10
 
 #: The most jobs past the cap that a refusal line names. The rest are counted.
 MAX_NAMED_OVERFLOW = 10
 
-#: The most spawn calls in one turn, so a turn runs at most 10 children.
-MAX_SPAWNS_PER_TURN = 2
+#: The most spawn calls in one turn, so a turn runs at most 40 children.
+MAX_SPAWNS_PER_TURN = 4
 
-#: The most model rounds of one child.
-MAX_CHILD_ROUNDS = 4
+#: The most model calls of one child of a spawn: 14 tool rounds, then the one
+#: final call with the tools off. :attr:`Job.rounds` holds the value of ONE
+#: job, and a job of another runner can bind less (CAPS-2).
+MAX_CHILD_ROUNDS = 15
 
 #: A job stops after this many seconds and gives an error item.
-JOB_TIMEOUT_S = 120.0
+JOB_TIMEOUT_S = 900.0
 
 #: The time that the tool loop of a child may use. It is below
 #: :data:`JOB_TIMEOUT_S`, which also holds the loads, so the final call with
 #: no tools runs before the job clock stops the child (§6.6).
-CHILD_LOOP_BUDGET_S = 90.0
+#: :attr:`Job.loop_budget_s` holds the value of ONE job.
+CHILD_LOOP_BUDGET_S = 870.0
 
 #: A whole fan-out stops after this many seconds.
-FANOUT_TIMEOUT_S = 180.0
+FANOUT_TIMEOUT_S = 960.0
 
 #: The tiers a job may ask for. ``fast`` sends ``tier-fast``, and ``main``
 #: sends the resolved tier of the parent (§6.6).
@@ -157,6 +161,15 @@ _LABEL_CHARS = 60
 #: child has no member to ask (§6.5: each card is the main assistant's).
 MEMBER_TOOLS = frozenset({"ask_questions", "ask_user", "request_confirmation", "share_artifact"})
 
+#: FORGE-W4 (``metorite_forge.md`` §11.5). Tools of the member's OWN chat: they
+#: start, show or stop a coding agent on a machine of the member. Text that a
+#: sub-agent read must not reach them. So a child holds none (:func:`child_may_hold`),
+#: and ``orchestrator._tool_injection`` takes them out of each run but the top
+#: chat run. The tools refuse such a call too (``skill_projects.agent_starts``).
+MEMBER_CHAT_TOOLS = frozenset({
+    "agent_places", "agent_sessions", "start_agent", "stop_agent",
+})
+
 #: Tools that draw a card, open a panel or move the member's page (OA-9c
 #: review). Several say read-only, because they change no data. But each one
 #: puts an event on the run's stream. A child copies the parent's run queue,
@@ -176,11 +189,30 @@ DISPLAY_TOOLS = frozenset({
     "open_in_app", "show_view",
     # the Studio plan card (STU-G2): a read-only pack tool that awaits one card
     "studio_plan",
+    # WF-6a (task 5905): the open Forms tab of the CRM shows a new web form
+    "crm_create_form",
+    # STU-MAPS MAPS-1b-i (task 6256): the map card of the chat (one CUSTOM event)
+    "show_map",
+    # STU-MAPS MAPS-2 slice B (task 6297): the route card of the chat (one CUSTOM event)
+    "map_route",
 })
 
 #: Tools that add model calls of their own, and so break the 4-round cap of a
 #: child (§6.6). ``decide`` runs a second model call inside the tool.
 EXTRA_CALL_TOOLS = frozenset({"decide"})
+
+#: CAPS-2: tools that the parent's ``run_tools`` can name and that no child
+#: gets. ``read_tool_result`` is an OWN tool of the orchestrator, so the worker
+#: never holds it, and a job that names it is refused (``parse_jobs``).
+PARENT_ONLY_TOOLS = frozenset({"read_tool_result"})
+
+#: TC-3b (``team_chats.md`` §6). The reads of a team chat. Only the chat that
+#: asked holds the mark of such a read, so no child gets one
+#: (:func:`child_may_hold`). The tools refuse such a call too.
+TEAM_CHAT_READS = frozenset({
+    "list_team_chats", "search_team_chats", "read_team_chat", "team_chats_day",
+    # TC-WA-3b (task 6231): the titles of the groups are for an admin only.
+    "whatsapp_groups", "link_whatsapp_group", "unlink_whatsapp_group"})
 
 #: The source that a child item gets when its own source is not one that the
 #: parser can check (§6.4). The kind is ``inferred`` too. A page can tell a
@@ -217,6 +249,15 @@ class Job:
     #: OA-9c. The run key of :attr:`pack_tools`. The spawn mints it for this
     #: child only, so a pack tool of the child acts in no other run.
     pack_run: str = field(default="", compare=False, repr=False)
+    #: CAPS-2. The most model calls of the child, the final call with the
+    #: tools off included. A spawn job takes :data:`MAX_CHILD_ROUNDS`. The
+    #: headless AUTO runner binds its own smaller value, because its round
+    #: has a shorter clock (``gateway.jobs.headless_turn.run_worker``).
+    rounds: int = field(default_factory=lambda: MAX_CHILD_ROUNDS)
+    #: CAPS-2. The seconds that the tool loop of the child may use. A spawn
+    #: job takes :data:`CHILD_LOOP_BUDGET_S`, and the headless runner binds
+    #: its own value.
+    loop_budget_s: float = field(default_factory=lambda: CHILD_LOOP_BUDGET_S)
 
 
 @dataclass(frozen=True)
@@ -376,12 +417,18 @@ def _refusal(
     if tools is None:
         return "its tools must be a list of tool names.", None
     for name in tools:
-        if name in MEMBER_TOOLS or name in DISPLAY_TOOLS:
+        if name in MEMBER_TOOLS or name in DISPLAY_TOOLS or name in MEMBER_CHAT_TOOLS:
             return (f"a sub-agent cannot ask the member or show a card, so it cannot "
                     f"hold '{_clip(name)}'."), None
         if name in handoff:
             return (f"a sub-agent cannot start another agent, so it cannot hold "
                     f"'{_clip(name)}'."), None
+        if name in PARENT_ONLY_TOOLS:
+            return (f"a sub-agent cannot read a stored result of this chat, so it "
+                    f"cannot hold '{_clip(name)}'. Read it yourself."), None
+        if name in TEAM_CHAT_READS:
+            return (f"a sub-agent cannot read a team chat, so it cannot hold "
+                    f"'{_clip(name)}'. Read it yourself."), None
         if name in EXTRA_CALL_TOOLS:
             return (f"'{_clip(name)}' makes model calls of its own, and a "
                     "sub-agent has a fixed number of model calls. Do that step "
@@ -694,6 +741,8 @@ def child_may_hold(name: str, read_only: Callable[[str], bool] = annotated_read_
     name = str(name or "")
     if not name or name in MEMBER_TOOLS or name in DISPLAY_TOOLS:
         return False
+    if name in MEMBER_CHAT_TOOLS or name in TEAM_CHAT_READS:
+        return False
     if name in EXTRA_CALL_TOOLS:
         return False
     if name in _handoff_tools():
@@ -774,7 +823,7 @@ _SPAWNS_KEPT = 2048
 
 #: One lock for each run, so two spawn calls of one model step run one after
 #: the other. Then at most :data:`MAX_JOBS` children of a run run at once
-#: (§6.2), and not 2 x 5. The table keeps the newest runs only.
+#: (§6.2), and not 2 x 10. The table keeps the newest runs only.
 _SPAWN_LOCKS: dict[str, asyncio.Lock] = {}
 
 
@@ -792,7 +841,8 @@ def spawn_lock(run_id: object) -> asyncio.Lock:
 
 
 def take_spawn(run_id: object) -> bool:
-    """Count one spawn call of the run *run_id*. False when the run used its 2.
+    """Count one spawn call of the run *run_id*. False when the run used its
+    :data:`MAX_SPAWNS_PER_TURN`.
 
     The run id comes from the run binding of the executor, never from the
     model. A call with no run id is refused (fail closed).

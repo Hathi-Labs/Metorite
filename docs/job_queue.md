@@ -12,6 +12,10 @@ seam, and the first two detached kinds: `brief.plan` and `brief.run`
 AUTO-2 (Metorite #814) adds the ledger of unattended runs in section 9. It is
 BUILT and dark, and its switch `UNATTENDED_LEDGER` is OFF.
 
+AUTO-8a (task 1392) adds the detached kind `auto.turn` in section 10, the
+capped headless turn. It is BUILT and dark. It registers only with
+`JOB_QUEUE` on, and no code enqueues it.
+
 The first producer is the brief. The seed hook of section 5c enqueues
 `brief.plan`, and `brief.plan` enqueues `brief.run`. The switch `JOB_QUEUE`
 is OFF. The rest of BR-1b moves the reminder loop, send-later and the
@@ -88,7 +92,10 @@ The writes of a handler and `done` commit together, or neither commits.
   before the handler runs. The job is then `failed`, and `last_error` holds
   `worker.NOT_IDEMPOTENT`. Register with `idempotent=True` only when a
   second try is safe. An example is a handler that reads an intent mark
-  first.
+  first. ⚠️ This guard needs `max_attempts` above 1. A job with
+  `max_attempts=1` never reaches a claim of try 2. After a lost lease, the
+  next claim sets it `failed` with `lease expired` (section 4). The worker
+  does not call its handler again.
 - **A detached handler must await all of its work.** It must not start a
   task with `create_task`, and it must not leave work to run after it
   returns. The time limit cancels the current task only, so a task that the
@@ -182,6 +189,35 @@ aborts the member's write. The gate needs the worker on and the org in
 new producer on a request path. `project_alignment.md` §5 holds the design, and
 `test_align_trigger.py` is the fence.
 
+**A producer on a public write.** `routes/crm/public_form.py::_queue_retry`
+(CRM-FORMS UX-1b) enqueues `crm.form_retry` at the public form door, when a
+lead or deal write fails. It runs in its own savepoint of the door
+transaction, only when `worker.worker_enabled()` is true. The payload holds
+the submission id only, and the dedupe key is `form_retry:<id>`.
+
+The handler,
+`routes/crm/form_retry.py`, is a detached kind with `idempotent=True`. It
+runs `hold`, the write and `complete` in one session, so a lost lease writes
+nothing. It puts a fixed reason or an error class in `last_error`, never the
+text of an error, because that text can hold a visitor answer.
+`crm_conversational.md` "UX-1b build notes" holds the design, and
+`test_crm_public_form_retry_r8.py` is the fence.
+
+**A producer in the sync cycle.** `routes/email/transport/attachment_texts.py::queue_new_mail`
+(WS-MIQ MIQ-2) enqueues `email.attachment_text`, one job for each new mail with
+a file that has no stored text. It is a post-sync hook. It reads
+`EMAIL_ATTACHMENT_TEXT_ORGS` and `worker.worker_enabled()` before it opens a
+session. The payload holds the message id only, and the dedupe key is that id.
+
+The handler is a detached kind with `idempotent=True` and `effect="own_rows"`.
+It opens no session across a provider call or a parse. A busy reader, a rate
+limit or a sign-in fault goes to `queue.fail`, so the backoff of the queue
+spaces the calls. A run that is short of time completes, and the next cycle
+enqueues the mail for the files that are left. An error becomes `StoreFailed`
+with the error class only, so `last_error` holds no text of a file.
+`mail_intelligence.md` §5.1 holds the design, and
+`test_email_attachment_texts_r8.py` is the fence.
+
 ## 5a. The detached mode (BR-1b-a, built)
 
 The adversarial review of BR-1a recorded this contract. BR-1b-a built it.
@@ -264,6 +300,13 @@ worker.register("email.send_later", send, mode="detached", idempotent=True)
   own delete, on the same session. A hook that raises fails the try, and the
   whole prune rolls back. BR-2a-1 added the retention of the brief runs
   here, with its 90 day cut-off (`core_brief.md` §3.4, `brief/run.py`).
+  WS-STU I8b-1a added the asks of a connection, with a 30 day cut-off
+  (`connections/attention.py`). Task 3435 added the waiting chat cards
+  (`orchestrator/pending_ask.py`, `chat_run_continuity.md` §4.12.4 item 1).
+  An expired card loses its stored call, and the card goes 7 days after it
+  expires. These two hooks run in a savepoint and never raise. WS-TOF TOF-2e
+  added the failure rows (`failures/sync.py`, `tool_failure_log.md` §5.4),
+  in a savepoint too.
 
 ## 5c. Seed hooks: a job every 15 minutes (BR-2a-1, built)
 
@@ -271,7 +314,7 @@ worker.register("email.send_later", send, mode="detached", idempotent=True)
   callables. `run_org` runs each one once for each org and each 15-minute
   bucket of the UTC clock (`worker.SEED_BUCKET`, `worker.seed_bucket`). It
   is the ONE recurring seam of the queue. A consumer that needs a job on a
-  clock adds a hook here, and starts no second loop.
+  clock adds a hook here, and starts no second loop. One recorded exception: the thank-you mail job of CRM-FORMS S13c is its own loop on the `send_later` pattern (`crm_conversational.md`, note N1).
 - **What a hook does.** It reads its own switch, and it returns when the
   switch or the org is off. Then it opens `tenant_session(org)` and calls
   `enqueue` with a dedupe key of the bucket, for example
@@ -297,6 +340,78 @@ worker.register("email.send_later", send, mode="detached", idempotent=True)
   session kind `brief.slo` once each hour and org, with the dedupe key
   `slo:<hour>`. It logs `brief.slo_missed` at error when the org is under
   99% on time over 7 days. `core_brief.md` §7 holds the rules.
+- **The fourth consumer (WS-KG KG-4, built dark).**
+  `kb_entities/graph.seed` seeds the session kind `graph.sweep` once each
+  UTC night and org, from 20:00 UTC, with the dedupe key
+  `graph_sweep:<day>`. It runs only for an org that `GRAPH_SWEEP_ORGS`
+  names. The job writes the structural edges of `knowledge_graph.md` §4.1,
+  with no model.
+- **The fifth consumer (AO-2, built dark).** `provider_alerts.seed` seeds
+  the detached kind `provider_alerts.check` once in each bucket, with the
+  dedupe key `provider_alerts:<bucket>`. It runs only for an org that
+  `PROVIDER_ALERT_ORGS` names. The job reads the AI vendor alerts of the
+  Console and tells the admins of that org (`customer_console.md` §6A.17b).
+  Its effect is `send`, and it gets one try.
+
+- **The sixth consumer (WS-TOF TOF-2e, built dark).**
+  `failures/sync.seed` seeds the detached kind `failure.sync` once in each
+  bucket, with the dedupe key `failure_sync:<bucket>`. It runs only in the
+  org that `TOOL_FAILURE_ORG_ID` names, and only with `TOOL_FAILURE_TASKS`
+  on. The job makes or moves one task for each fingerprint of the failure
+  store. `tool_failure_log.md` §7 holds the rules. The module also adds a
+  prune hook (section 5b) for the failure rows of each org.
+- **The seventh consumer (WS-SEM SEM-13e-3, built dark).**
+  `connections/profile_job.seed_week` seeds the detached kind
+  `connection.profile` once in each ISO week for each connected `mcp:` org
+  row. The slot of a row is the SHA-256 of its id, modulo 672 quarters of an
+  hour. The dedupe key is `profile:<id>:<YYYY-Www>`. `queue.seen_key` stops
+  a second job in the week after a restart. It runs only for an org that
+  `CONNECTION_MODEL_ORGS` names.
+
+  The kind is not idempotent, and each enqueue sets `max_attempts=1`. So
+  after a lost lease, the next claim sets the job `failed` with
+  `lease expired` (section 4), not with `worker.NOT_IDEMPOTENT`. The job
+  runs the profiler of `semantic_model.md` §10.10, and its effect is
+  `own_rows`. Three member routes queue the same kind after their write
+  commits. A settle queues at most one follow-up job, never a retry of the
+  same job.
+
+  `CONNECTION_MODEL_ORGS` can turn on for an org in the middle of a week.
+  Then the next tick of the seed queues a job due now for each connected
+  row whose slot passed. The worker runs at most `worker.BATCH` (20) jobs of
+  the org in a tick, and the rest in the next ticks.
+- **The eighth consumer (DIG-2, built dark).** `mail_health.seed` seeds the
+  detached kind `mail_health.check` once in each UTC hour, with the dedupe key
+  `mail_health:<YYYY-MM-DDTHH>`. `queue.seen_key` stops a second job in the
+  same hour, because the seed runs in each 15-minute bucket. It runs only for
+  an org that `MAIL_HEALTH_ORGS` names. The job reads the mail invariants of
+  `email_app_master_plan.md` §24.2 and files one task for each finding in the
+  operator project. Its effect is `write`. Since DIG-6a (task 5257), the job
+  serves each synced store of `mail_health.STORES`. The seed also runs for an
+  org that `CRM_HEALTH_ORGS` names, and the job then reads the CRM invariants
+  of §24.2a. `CALENDAR_HEALTH_ORGS` does the same for the Calendar invariants
+  of §24.2b, `SALESFORCE_HEALTH_ORGS` for the Salesforce invariants of
+  §24.2c, and `ZOHO_BOOKS_HEALTH_ORGS` for the Zoho Books invariants of
+  §24.2d. A store adds an entry there, never a second kind or seed hook.
+- **The ninth consumer (TC-5a, built dark).** `team_chat_insights_job.seed`
+  seeds the detached kind `team_chats.insights` for each group that has new
+  messages. The dedupe key is the id of the group, so a group has one live job.
+  An import of a group queues the same kind after it commits. It runs only for
+  an org that `TEAM_CHATS_ORGS` names, with the Router on. The payload is the
+  id of the group. Its effect is `own_rows`. `team_chats.md` §6.2 holds the
+  rules. A group linked from Connect WhatsApp has no import, and the member
+  who linked it pays (D-TCH-11a, §7.13.1).
+- **The tenth consumer (WS-MIQ MIQ-9a, built dark).**
+  `routes/email/automation/thread_counterparts.seed` seeds the session kind
+  `email.thread_counterparts` once each UTC night for each mailbox, from 22:00
+  UTC. That is after `graph.sweep` and the pass of KG-20. The dedupe key is
+  `thread_counterparts:<mailbox id>:<day>`, and `queue.seen_key` stops a second
+  job in the night. It runs only for an org that
+  `EMAIL_THREAD_COUNTERPARTS_ORGS` names. One statement resolves the whole
+  mailbox and writes only the rows that differ, so a second run changes
+  nothing. Its effect is `own_rows`. A failure becomes `ResolveFailed` with the
+  error class only, so `last_error` holds no address. `mail_intelligence.md`
+  §6.2 holds the rules.
 - **Fence.** `test_r8_run_org_runs_each_seed_hook_once_for_each_org_and_bucket`
   in `test_job_queue.py`.
 
@@ -541,3 +656,60 @@ function does nothing. Reach behaves as before. The one reader is
 - A UI, a retry of a send, a new queue, and a change to `reach_outbox`.
 - The workflows scheduler (after H4), My Day and the BR-2a brief wiring.
 - A production deploy and the flip of `UNATTENDED_LEDGER`.
+
+## 10. The headless turn (AUTO-8a)
+
+One job of kind `auto.turn` runs one capped turn of the assistant for one
+goal, with no person present. `proactive_agent.md` §4.4 holds the design.
+
+| Part | Path |
+|---|---|
+| The handler | `apps/services/gateway/gateway/jobs/headless_turn.py` |
+| The goal and the cap rule | `packages/acb_common/acb_common/goal_store.py` |
+| The switch | `HEADLESS_TURN_ORGS`, default empty. The one reader is `headless_turn.headless_allowed` |
+| The fences | `tests/unit/test_headless_turn.py`, and `tests/unit/test_headless_turn_r8.py` (R8) |
+
+- **The kind.** `auto.turn` uses the detached mode, and it is not
+  idempotent. So the worker gives each job one try. `register_jobs` registers it only when `JOB_QUEUE`
+  is on. No production code enqueues it.
+- **The payload** is `{goal_id, candidate}`, with no other key. Another key
+  gives up with `BadPayload`. The member comes from the goal row, never from
+  the payload.
+- **The ledger.** The turn runs inside `unattended.once`, and the slot is
+  the job id. At the cap the ledger row ends `ok`, because `cap_reached`
+  lives on the goal row.
+- **The time limit.** A turn has 120 seconds, and 180 seconds at most. The
+  clock starts in `run()`, before `unattended.recover`. That bound and a
+  settle margin of 60 seconds stay at or below `HANDLER_TIMEOUT`. The meter
+  and the record of a round each get a share of the margin, and the share
+  grows with the time left before the deadline (`_share`).
+  `test_the_caps_are_bounded` fences the order.
+- **The mark of a call (AUTO-8b-2a).** Before each call, the turn writes a
+  mark on the goal (`goal_records.job_id`). The record of the round clears
+  the mark in the same write. A mark that stays means a lost round: the next
+  turn of that goal charges the rest of the budget, blocks with `cap_reached`
+  and makes no call. A mark that cannot be written makes no call, and the job
+  gives up with `MarkFailed`.
+- **The meter (AUTO-8b-2d).** The default meter reads the spend of the run
+  of a round at the Console door `POST /registry/usage/run`. A door error
+  before the first call makes no call: the job gives up with
+  `CostReadFailed`, and `headless_turn.cost_read_failed` logs at error. A
+  meter that does not answer in time gives up with `NoCostReader`. A door
+  error after a call charges the rest of the budget. A round that the time
+  cap cut, or whose call raised, reads no meter and charges the rest too,
+  because the Console can write the row of that call after a read.
+
+| Event | Level | When |
+|---|---|---|
+| `headless_turn.skipped` | info | The job made no model call: the switch is off, the goal takes no round, the member left, or no candidate exists. The line names the reason |
+| `headless_turn.ended` | info | A turn ended, with its outcome and its count of rounds |
+| `headless_turn.cap_reached` | info | A round moved the goal to its cap. One line for each goal |
+| `headless_turn.no_cost_reader` | error | The meter did not answer in time, or answered no number, before the first call. So the turn made no model call |
+| `headless_turn.cost_read_failed` | error | The Console spend door failed before the first call: no proven member, no wiring, no answer, a refusal or a bad answer. The line names the code and `status_class` (`4xx`, `5xx` or `none`), never the body. The turn made no model call, and the job gives up with `CostReadFailed` |
+| `headless_turn.round_cut` | warning | The time cap cut the call of a round (`TimeCap`), or the call raised. The round read no meter and counts as the rest of the budget |
+| `headless_turn.cost_unknown` | error | The meter failed or timed out (`MeterTimeout`) after a call, so the round counts as the rest of the budget |
+| `headless_turn.round_unrecorded` | warning | The turn did not record a round, because the goal changed twice or is not active now |
+| `headless_turn.round_unrecorded` | error | The record of a round timed out (`RecordTimeout`). The cost of that round does not reach the goal, and the job gives up with `TurnFailed`. The mark stays on the goal, so the next turn blocks |
+| `headless_turn.lost_round` | error | A goal holds a mark from a turn that died. The turn charges the rest of the budget and blocks the goal. The job can give up with `LostRound` |
+| `headless_turn.mark_failed` | error | The mark could not be written, so the turn made no model call. The job gives up with `MarkFailed` |
+| `headless_turn.meter_failed` | error | The meter failed after an earlier call in the same turn. The job gives up with `MeterFailed` |

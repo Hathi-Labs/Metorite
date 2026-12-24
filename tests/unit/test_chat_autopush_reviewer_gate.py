@@ -35,6 +35,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import acb_auth
+import acb_auth.access as acb_auth_access
 import acb_common
 import pytest
 from acb_auth import agent_operator
@@ -60,6 +61,9 @@ OP_EMPLOYEE = "employee@operator.example"            # no agents:manage
 CUST_OWNER = "owner@customer.example"                # '*' in a customer org
 FP_ADMIN = "admin@fracktal.example"                  # agents:manage, FP_ORG
 FP_EMPLOYEE = "employee@fracktal.example"            # no agents:manage
+#: H-232b: agents:manage in its OWN customer org (its ``app_user`` row), and a
+#: plain active membership in the operator org too.
+CUST_AGENT_ADMIN = "agents@customer.example"
 
 _ACCESS: dict[str, EffectiveAccess] = {
     OP_ADMIN: build_access(["agents:manage", "agents:run:*"], roles=["admin"]),
@@ -67,6 +71,19 @@ _ACCESS: dict[str, EffectiveAccess] = {
     CUST_OWNER: build_access(["*"], roles=["owner"]),
     FP_ADMIN: build_access(["agents:manage", "agents:run:*"], roles=["admin"]),
     FP_EMPLOYEE: build_access(["agents:run:*"], roles=["employee"]),
+    CUST_AGENT_ADMIN: build_access(["agents:manage", "agents:run:*"], roles=["admin"]),
+}
+
+#: H-232b. The org of each member's ``app_user`` row, the one org of its roles.
+_ROLE_ORG: dict[str, str] = {
+    OP_ADMIN: OP_ORG, OP_EMPLOYEE: OP_ORG, CUST_OWNER: CUST_ORG,
+    FP_ADMIN: FP_ORG, FP_EMPLOYEE: FP_ORG, CUST_AGENT_ADMIN: CUST_ORG,
+}
+
+#: H-232b. The active memberships of each member. OP_ADMIN is in two orgs.
+_MEMBER_OF: dict[str, set[str]] = {
+    OP_ADMIN: {OP_ORG, CUST_ORG}, OP_EMPLOYEE: {OP_ORG}, CUST_OWNER: {CUST_ORG},
+    FP_ADMIN: {FP_ORG}, FP_EMPLOYEE: {FP_ORG}, CUST_AGENT_ADMIN: {CUST_ORG, OP_ORG},
 }
 
 
@@ -241,12 +258,28 @@ def run_binding(monkeypatch, operator_settings):
     async def _resolve(email: str | None, **_kw: Any) -> EffectiveAccess:
         return _ACCESS.get(str(email or "").lower(), EffectiveAccess(is_active=False))
 
+    async def _is_member(email: str | None, org: str | None) -> bool:
+        if state.get("member_raises") is not None:
+            raise state["member_raises"]
+        return str(org or "") in _MEMBER_OF.get(str(email or "").lower(), set())
+
+    async def _access_in_org(email: str | None, org: str | None) -> EffectiveAccess:
+        key = str(email or "").lower()
+        if _ROLE_ORG.get(key) != org:
+            return EffectiveAccess(is_active=False)
+        return _ACCESS.get(key, EffectiveAccess(is_active=False))
+
     monkeypatch.setattr(acb_common, "get_run_context", _ctx)
     monkeypatch.setattr(executor, "_current_run_org", lambda: state.get("org"))
+    # The email-keyed read stays stubbed: a gate that goes back to it reads the
+    # roles of the member's own org, and the H-232b case below turns red.
     monkeypatch.setattr(acb_auth, "resolve_access", _resolve)
+    monkeypatch.setattr(acb_auth_access, "is_active_member", _is_member)
+    monkeypatch.setattr(acb_auth_access, "resolve_access_in_org", _access_in_org)
 
     def _bind(member: str | None, org: str | None, verified: str = "1") -> None:
         state.update(member=member, org=org, verified=verified)
+    _bind.state = state  # type: ignore[attr-defined]
     return _bind
 
 
@@ -265,6 +298,9 @@ def test_the_decision_takes_no_argument_from_the_request() -> None:
     (OP_ADMIN, OP_ORG, "0", False),   # an unverified claim is no member
     (None, OP_ORG, "1", False),
     (OP_ADMIN, None, "1", False),
+    # H-232b: the roles of the member's own org do not count in the run's org.
+    (CUST_AGENT_ADMIN, OP_ORG, "1", False),
+    (FP_ADMIN, OP_ORG, "1", False),   # not a member of the run's org
 ])
 def test_the_decision_reads_the_member_and_org_of_the_run(
     run_binding, member, org, verified, allowed,
@@ -274,6 +310,16 @@ def test_the_decision_reads_the_member_and_org_of_the_run(
     run_binding(member, org, verified)
     ok, why = asyncio.run(executor._agent_push_allowed())
     assert ok is allowed, why
+
+
+def test_a_membership_read_that_raises_is_refused(run_binding) -> None:
+    """H-232b: fail closed. ``is_active_member`` raises on a pool timeout."""
+    import orchestrator.executor as executor
+
+    run_binding(OP_ADMIN, OP_ORG)
+    run_binding.state["member_raises"] = acb_auth_access.IdentityUnavailable("t")
+    ok, why = asyncio.run(executor._agent_push_allowed())
+    assert not ok and why.startswith("the membership check failed"), why
 
 
 def test_a_refused_host_shell_binds_false_without_a_read(monkeypatch) -> None:
@@ -579,13 +625,159 @@ def test_a_pushed_commit_from_before_the_run_keeps_its_record(monkeypatch, repo)
     assert by_sha[base]["status"] == "approved"
 
 
+# ── 5b. The security rows of a delegated sub-run keep the parent org ──────
+# Task 2221 slice 3, review P1. A delegated sub-run calls
+# ``_settle_agent_push`` with no ``thread_id``, and the gate reads the parent
+# org through ``_current_run_org``. With ``ACB_GRAPH_TENANT_BIND`` on,
+# ``acb_audit.record`` refuses an event with no org and no marker. So a row
+# that took its org only from ``_RUN_ORG.get(thread_id)`` was lost. These
+# tests drive the real ``record`` with the bind on, and a spy stands in for
+# ``_persist`` only.
+
+#: The org of the parent run that delegated to the sub-run.
+PARENT_ORG = "dddddddd-0000-4000-8000-000000000004"
+#: The thread of the parent run. The sub-run passes no thread of its own.
+PARENT_THREAD = "t-parent-2221"
+_SECURITY_ROWS = (
+    "agent_push_request_refused", "agent_push_without_reviewer",
+    "agent_self_commit_detected",
+)
+
+
+def _persist_spy(monkeypatch) -> list[Any]:
+    """The bind on, the real ``record``, and a spy on ``_persist``."""
+    import acb_audit.log as audit_log
+    import orchestrator.executor as executor
+
+    assert executor.record is audit_log.record, "the executor must use the real record"
+    persisted: list[Any] = []
+    monkeypatch.setattr(audit_log, "_persist", persisted.append)
+    monkeypatch.setenv("ACB_GRAPH_TENANT_BIND", "1")
+    return persisted
+
+
+async def _as_sub_run(coro_fn, *, parent_bound: bool) -> Any:
+    """Run *coro_fn* as a sub-run: the parent thread on this frame, no thread_id."""
+    import acb_audit
+    import orchestrator.executor as executor
+
+    token = executor._stream_relay_thread_id.set(PARENT_THREAD if parent_bound else None)
+    try:
+        out = await coro_fn()
+    finally:
+        executor._stream_relay_thread_id.reset(token)
+    await acb_audit.drain()
+    return out
+
+
+def _settle_on_sub_run(monkeypatch, *, parent_bound: bool) -> tuple[Any, list[Any]]:
+    import acb_skills.permission_policy as pp
+    import orchestrator.executor as executor
+
+    persisted = _persist_spy(monkeypatch)
+    monkeypatch.setattr(pp, "take_agent_push_request", lambda _run_id: True)
+
+    async def _gate() -> tuple[bool, str]:
+        return False, "not a reviewer"
+
+    monkeypatch.setattr(executor, "_agent_push_allowed", _gate)
+    if parent_bound:
+        monkeypatch.setitem(executor._RUN_ORG, PARENT_THREAD, PARENT_ORG)
+    text = asyncio.run(_as_sub_run(
+        # The call shape of ``_run_sub_agent_streaming``: no thread_id.
+        lambda: executor._settle_agent_push("agent-x", None, "run-sub", since_sha=None),
+        parent_bound=parent_bound,
+    ))
+    return text, persisted
+
+
+def test_a_refused_push_on_a_sub_run_records_under_the_parent_org(monkeypatch) -> None:
+    """RED when the row takes its org only from ``_RUN_ORG.get(thread_id)``."""
+    text, persisted = _settle_on_sub_run(monkeypatch, parent_bound=True)
+    assert text and text.startswith("Metorite did not push")
+    rows = [e for e in persisted if e.action == "agent_push_request_refused"]
+    assert [e.organization_id for e in rows] == [PARENT_ORG], (
+        "the refused push of a sub-run was lost or filed under another org"
+    )
+    assert rows[0].system is False, "a security row never takes the system marker"
+
+
+def test_a_refused_push_with_no_org_anywhere_is_refused_not_marked(monkeypatch) -> None:
+    """No parent org: ``record`` refuses the row. It never goes to the operator org."""
+    text, persisted = _settle_on_sub_run(monkeypatch, parent_bound=False)
+    assert text and text.startswith("Metorite did not push")
+    assert [e for e in persisted if e.action in _SECURITY_ROWS] == []
+
+
+def test_the_sub_run_call_passes_no_thread_id() -> None:
+    """The reason for the fallback: the sub-run push step names no thread."""
+    import orchestrator.executor as executor
+
+    src = inspect.getsource(executor._run_sub_agent_streaming)
+    i = src.index("await _settle_agent_push(")
+    call = src[i:src.index(")", src.index("since_sha=", i))]
+    assert "thread_id" not in call, call
+
+
+def _detect_on_sub_run(monkeypatch, repo_dir: str, since: str) -> list[Any]:
+    """``_detect_agent_commits`` with no thread_id and a refused push gate."""
+    import orchestrator.executor as executor
+    import orchestrator.mutation as mutation
+
+    persisted = _persist_spy(monkeypatch)
+
+    async def _on_remote(_d: str, _sha: str) -> bool:
+        return True
+
+    async def _register(**_kw: Any) -> None:
+        return None
+
+    async def _diff(_d: str, _sha: str) -> str:
+        return "diff"
+
+    async def _gate() -> tuple[bool, str]:
+        return False, "not a reviewer"
+
+    monkeypatch.setattr(executor, "_host_git_ok", lambda p: bool(p))
+    monkeypatch.setattr(executor, "_commit_on_remote", _on_remote)
+    monkeypatch.setattr(executor, "_graph_session_opener", lambda tid: None)
+    monkeypatch.setattr(executor, "_agent_push_allowed", _gate)
+    monkeypatch.setattr(mutation, "_register_pending_commit", _register)
+    monkeypatch.setattr(mutation, "_git_diff", _diff)
+    monkeypatch.setitem(executor._RUN_ORG, PARENT_THREAD, PARENT_ORG)
+    asyncio.run(_as_sub_run(
+        lambda: executor._detect_agent_commits(
+            "agent-x", repo_dir, "run-sub", since_sha=since,
+        ),
+        parent_bound=True,
+    ))
+    return persisted
+
+
+@pytest.mark.parametrize("action", [
+    "agent_push_without_reviewer", "agent_self_commit_detected",
+])
+def test_a_commit_scan_with_no_thread_records_under_the_run_org(
+    monkeypatch, repo, action: str,
+) -> None:
+    """RED when either row takes its org only from ``_RUN_ORG.get(thread_id)``."""
+    _r, base, _head, repo_dir = repo
+    persisted = _detect_on_sub_run(monkeypatch, repo_dir, base)
+    rows = [e for e in persisted if e.action == action]
+    assert [e.organization_id for e in rows] == [PARENT_ORG], (
+        f"the {action} row was lost or filed under another org"
+    )
+    assert rows[0].system is False
+
+
 # ── 6. The addendum matches the control ────────────────────────────────────
 
 def test_the_addendum_no_longer_promises_an_approval() -> None:
     from acb_skills import addendum
 
     src = inspect.getsource(addendum)
-    assert "Metorite checks this, not you" in src
+    # AROH-3d (task 4272): the product name follows the brand.
+    assert "{product_name()} checks this, not you" in src
     assert "the user does not need to approve it again" not in src
 
 

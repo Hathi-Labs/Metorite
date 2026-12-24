@@ -45,8 +45,8 @@ class DraftUnavailable(Exception):
     A NO_DRAFT verdict is a decision and returns None. This is no decision,
     so the route must not say "not enough to say".
     """
-_THREAD_LIMIT = 12
-_THREAD_MSG_MAX = 500
+_THREAD_LIMIT = 60
+_THREAD_MSG_MAX = 2000
 
 # Devanagari (Hindi/Marathi) block. A Latin-only thread is treated as English
 # (which covers Hinglish written in Latin script — the founder replies in kind).

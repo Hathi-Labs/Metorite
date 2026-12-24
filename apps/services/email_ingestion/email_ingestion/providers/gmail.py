@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import mimetypes
@@ -21,22 +22,26 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timezone
 from email import encoders, message_from_bytes
 from email import policy as mail_policy
-from email.errors import HeaderParseError
-from email.header import decode_header, make_header
 from email.message import Message
 from email.mime.base import MIMEBase
 from email.mime.message import MIMEMessage
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from email.utils import getaddresses, parsedate_to_datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import unquote
 
 import httpx
+from acb_common.invite import SIZE_MAX as INVITE_SIZE_MAX
+from acb_common.linear_text import decode
 
+from ..addresses import NO_SENDER, parse_address_list, parse_sender, reply_addresses
+from ..mail_policy import MAIL_COMPAT32
 from ..persist import MAX_BODY_HTML_BYTES, MAX_BODY_TEXT_BYTES
+from ..sender_auth import first_header
 from .app_credentials import OAuthApp, token_fields
 from .base import (
+    SAVE_CHUNK,
     Attachment,
     BaseEmailProvider,
     EmailAddress,
@@ -45,17 +50,30 @@ from .base import (
     EstimateCallback,
     InlineImage,
     InlineRead,
+    MailInvite,
     ProviderMailTooLarge,
     ProviderRateLimited,
+    ProviderSignInThrottled,
+    ProviderSignInUnchecked,
     RefreshingBearer,
     SyncResult,
+    base64_field,
     canonical_folder,
     find_unsubscribe_link_in_html,
+    guard_client,
+    inline_document,
     normalize_content_id,
+    probe_answer,
     received_key,
+    refresh_for_sign_in,
+    sign_in_fault,
+    write_chunks,
 )
 
 logger = logging.getLogger(__name__)
+
+#: The provider name in the text of a sign-in check that got no answer.
+_SIGN_IN_NAME = "Gmail"
 
 # Gmail system label IDs → canonical folder keys (D-EM-33). A message can carry
 # several labels, and the first match in this order wins. A message with none of
@@ -148,27 +166,54 @@ def _gmail_opens_part(part: dict) -> bool:
     return not str(part.get("mimeType") or "").lower().startswith("message/")
 
 
+def _gmail_calendar_part(payload: dict) -> dict | None:
+    """The part that holds the calendar invite of a mail, or None (CE-16b).
+
+    A ``text/calendar`` part comes first, then an ``application/ics`` part or a
+    ``*.ics`` file. The walk never opens an attached mail, because its invite
+    belongs to that mail."""
+    parts = [p for p in _iter_gmail_parts(payload, descend=_gmail_opens_part)
+             if (p.get("body") or {}).get("data")
+             or (p.get("body") or {}).get("attachmentId")]
+    for part in parts:
+        if str(part.get("mimeType") or "").lower() == "text/calendar":
+            return part
+    for part in parts:
+        if (str(part.get("mimeType") or "").lower() == "application/ics"
+                or str(part.get("filename") or "").lower().endswith(".ics")):
+            return part
+    return None
+
+
 def _collect_gmail_attachments(part: dict, msg_id: str) -> list[Attachment]:
     """Walk a Gmail payload tree and collect real (non-inline) attachments.
 
     Recurses through nested multiparts (``multipart/mixed`` →
     ``multipart/related`` → …) so attachments below the top level are found,
-    and skips inline body images (see ``_gmail_part_is_inline``). A part counts
-    as an attachment only when it has both a filename and a provider
-    ``attachmentId`` (the handle used to download its bytes).
+    and skips inline body images (see ``_gmail_part_is_inline``). An inline
+    part that is no picture is a file (``base.inline_document``, task 6040). A
+    part counts as an attachment only when it has both a filename and a
+    provider ``attachmentId`` (the handle used to download its bytes).
     """
     out: list[Attachment] = []
     for p in _iter_gmail_parts(part):
         body = p.get("body", {}) or {}
         att_id = body.get("attachmentId")
         filename = p.get("filename")
-        if filename and att_id and not _gmail_part_is_inline(p):
+        inline = _gmail_part_is_inline(p)
+        if filename and att_id and (
+                not inline or inline_document(filename, p.get("mimeType"))):
             out.append(Attachment(
                 id=f"{msg_id}_{att_id}",
                 filename=filename,
                 mime_type=p.get("mimeType", "application/octet-stream"),
                 size_bytes=int(body.get("size", 0) or 0),
                 provider_attachment_id=att_id,
+                # Task 5779: the partId is stable, the attachmentId is not.
+                provider_part_id=p.get("partId") or None,
+                # The one part of a mail that IS the file has no part id. With
+                # no id, only its name and size find its row again.
+                inline=inline and bool(p.get("partId")),
             ))
     return out
 
@@ -192,9 +237,12 @@ def _gmail_part_charset(part: dict) -> str:
     """The ``charset`` of the ``Content-Type`` of a part, else UTF-8."""
     content_type = _gmail_part_header(part, "Content-Type")
     if content_type:
-        holder = Message()
+        holder = Message(policy=MAIL_COMPAT32)
         holder["Content-Type"] = content_type
-        charset = holder.get_content_charset()
+        try:
+            charset = holder.get_content_charset()
+        except Exception:  # a parameter of RFC 2231 that does not parse
+            charset = None
         if charset:
             return charset
     return "utf-8"
@@ -208,16 +256,13 @@ def _decode_gmail_part(part: dict, data: str) -> str:
     The padding is added, because base64url can come without it.
 
     ⚠️ A sender picks the charset. ``idna``, ``punycode`` and ``undefined``
-    are real codecs, and each raises ``UnicodeError`` even with
-    ``errors="replace"``. A raise here fails the parse, and
-    ``list_messages`` then skips the mail at each sync. So a codec that
-    raises falls back to UTF-8 too (EM-G2 review round 1, P3a).
+    are codecs that raise ``UnicodeError`` even with ``errors="replace"``. A
+    raise here fails the parse, and ``list_messages`` then skips the mail at
+    each sync. So :func:`acb_common.linear_text.decode` reads a charset that
+    is no real one as UTF-8 (EM-G2 review round 1, P3a).
     """
     raw = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
-    try:
-        return raw.decode(_gmail_part_charset(part), errors="replace")
-    except (LookupError, UnicodeError):
-        return raw.decode("utf-8", errors="replace")
+    return decode(raw, _gmail_part_charset(part))
 
 
 def _gmail_bodies(payload: dict) -> tuple[str, str | None]:
@@ -253,35 +298,6 @@ def _gmail_message_id(headers: dict[str, str]) -> str | None:
     ``headers`` has lower-case keys (``_parse_headers``).
     """
     return headers.get("message-id", "").strip() or None
-
-
-def _decode_display_name(name: str) -> str:
-    """Decode the RFC 2047 encoded words of one display name.
-
-    A name that does not decode stays as it came.
-    """
-    if "=?" not in name:
-        return name
-    try:
-        return str(make_header(decode_header(name)))
-    except (LookupError, ValueError, HeaderParseError):
-        return name
-
-
-def _split_addresses(header: str) -> list[tuple[str, str]]:
-    """The ``(name, address)`` pairs of one raw address header.
-
-    ``getaddresses`` runs with ``strict=False``. Since the fix of
-    CVE-2023-27043 the strict parser refuses a whole header for one defect,
-    so ``a@x.org, b@x.org,`` gave no address at all. The lenient parser keeps
-    each real address. It also splits on ``;`` and keeps a quoted ``;``
-    inside its name. A Python with no ``strict`` keyword parses leniently
-    already (EM-G2 review round 1, P3b).
-    """
-    try:
-        return getaddresses([header], strict=False)
-    except TypeError:  # a Python from before the CVE-2023-27043 fix
-        return getaddresses([header])
 
 
 def _parse_list_unsubscribe(header: str) -> str | None:
@@ -391,6 +407,20 @@ def _repeatable(request: httpx.Request) -> bool:
         return True
     return (request.method == "POST"
             and request.url.path.endswith(_REPEATABLE_POST_ACTIONS))
+
+
+def _write_kind(request: httpx.Request) -> str | None:
+    """``"send"`` or ``"draft"`` for a POST that writes mail, else None
+    (HRD-20). The upload URI ends in the same path. A PUT that updates a draft
+    is repeatable, so it keeps its old path."""
+    if request.method != "POST":
+        return None
+    path = request.url.path.rstrip("/")
+    if path.endswith(("/messages/send", "/drafts/send")):
+        return "send"
+    if path.endswith("/drafts"):
+        return "draft"
+    return None
 
 
 async def _is_rate_limit(response: httpx.Response) -> bool:
@@ -532,6 +562,32 @@ GMAIL_FETCH_HOLD_CYCLES = 3
 GMAIL_RESET_SWEEP_NAME = "all mail"
 
 
+def _json_or_empty(resp: httpx.Response) -> Any:
+    """The JSON body of a Gmail read, or ``{}`` for an empty body.
+
+    Google can answer 200 with an EMPTY body (production, 2026-11-08, task
+    2268). An empty or blank body, and a JSON ``null``, both give ``{}``.
+    A body that is not empty and not JSON still raises ``ValueError``
+    (``json.JSONDecodeError``), so a real fault reaches the log.
+
+    Four reads use it, and each one is safe on ``{}``: ``list_filters``
+    (a mailbox with no filter), ``_history_page`` (no record and no token,
+    so the cursor stays and the next cycle reads again),
+    ``_draft_id_for`` (no draft found) and ``fetch_label_assignments`` (one
+    label must not abort a restore).
+
+    Every other read keeps ``.json()``, so an empty body raises. That holds
+    for a read whose answer is never empty: the labels list always holds
+    the system labels, and the profile always holds ``historyId``. It also
+    holds where an empty list ends a job: the message lists of an import or
+    a sweep would end as complete with 0 messages. A JSON value that is not
+    an object passes through unchanged."""
+    if not resp.content.strip():
+        return {}
+    data = resp.json()
+    return {} if data is None else data
+
+
 class _StaleCursor(Exception):
     """``history.list`` answered 404. Gmail holds no history after the
     cursor, so the provider seeds again and sweeps (item 5)."""
@@ -569,8 +625,9 @@ _SWEEP_LAST = ("SPAM", "TRASH")
 
 #: One label of the first sweep: its id, and its ``canonical_override``.
 SweepLabel = tuple[str, str | None]
-#: The seed of a reset sweep, and the time range that it still has to read.
-ResetPoint = tuple[str, datetime | None, datetime | None]
+#: The seed of a reset sweep, the time range that it still has to read, and
+#: the cycles that a failed fetch held its bound (EM-G4b-f4).
+ResetPoint = tuple[str, datetime | None, datetime | None, int]
 
 
 def _parse_sweep(raw: Any) -> tuple[str, list[SweepLabel]] | None:
@@ -598,8 +655,10 @@ def _parse_reset(raw: Any) -> ResetPoint | None:
     (EM-G4b-f3), or None for each other text.
 
     The form is ``{"v": 1, "seed": "<id>", "reset": [<after>, <until>]}``,
-    with epoch seconds or null. It has no ``history_id``, so ``_parse_cursor``
-    reads it as no cursor. An older process then sweeps from the start."""
+    with epoch seconds or null. A bound that a failed fetch holds adds
+    ``"held": <n>`` (EM-G4b-f4). It has no ``history_id``, so
+    ``_parse_cursor`` reads it as no cursor. An older process then sweeps
+    from the start, and a process before EM-G4b-f4 ignores ``held``."""
     text = str(raw or "").strip()
     if not text.startswith("{"):
         return None
@@ -608,19 +667,23 @@ def _parse_reset(raw: Any) -> ResetPoint | None:
         seed = str(data["seed"])
         after, until = (None if at is None else datetime.fromtimestamp(int(at), UTC)
                         for at in data["reset"])
+        held = max(int(data.get("held", 0)), 0)
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError):
         return None
-    return (seed, after, until) if _is_history_id(seed) else None
+    return (seed, after, until, held) if _is_history_id(seed) else None
 
 
 def _format_reset(
-    seed: str, after: datetime | None, until: datetime | None,
+    seed: str, after: datetime | None, until: datetime | None, held: int = 0,
 ) -> str:
-    """The stored form of a reset sweep that stopped early."""
+    """The stored form of a reset sweep that stopped early. A count of held
+    cycles above 0 goes in ``held``, as ``_format_cursor`` does."""
     bounds = [None if at is None else int(_utc(at).timestamp())
               for at in (after, until)]
-    return json.dumps({"reset": bounds, "seed": seed, "v": 1},
-                      sort_keys=True, separators=(",", ":"))
+    data: dict[str, Any] = {"reset": bounds, "seed": seed, "v": 1}
+    if held > 0:
+        data["held"] = held
+    return json.dumps(data, sort_keys=True, separators=(",", ":"))
 
 
 def _format_sweep(seed: str, labels: list[SweepLabel]) -> str:
@@ -799,6 +862,21 @@ def _index_of_failure(
     tail = set(ids[ids.index(failed_id):])
     return next((index for index in range(start, len(messages))
                  if messages[index].provider_message_id in tail), len(messages))
+
+
+def _older_bound(
+    read: list[EmailMessage], until: datetime | None,
+) -> datetime | None:
+    """The time of the oldest mail of *read*, when its whole second is older
+    than *until*. None when the bound of a reset sweep cannot move: *read*
+    holds no dated mail, or its oldest mail has the second of *until*."""
+    dates = [m.received_at for m in read if m.received_at is not None]
+    oldest = min(dates, default=until)
+    if oldest is None or (until is not None
+                          and int(_utc(oldest).timestamp())
+                          >= int(_utc(until).timestamp())):
+        return None
+    return oldest
 
 
 def _in_import_window(
@@ -980,15 +1058,18 @@ def _attachment_type(att: dict[str, Any]) -> tuple[str, str]:
     name (``mimetypes.guess_type``), else it is ``application/octet-stream``.
     """
     given = str(att.get("mime_type") or "").split(";", 1)[0].strip().lower()
-    if given and given != _OCTET_STREAM:
+    # A sender chose the type of a forwarded file, so it must be a type.
+    if given != _OCTET_STREAM and re.fullmatch(r"[\w.+-]+/[\w.+-]+", given, re.ASCII):
         main, _, sub = given.partition("/")
-        if main and sub:
-            return main, sub
+        return main, sub
     guessed, _ = mimetypes.guess_type(str(att.get("filename") or ""))
     if guessed:
         main, _, sub = guessed.partition("/")
         return main, sub
     return "application", "octet-stream"
+
+
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
 
 
 def _attachment_part(att: dict[str, Any]) -> Message:
@@ -1007,10 +1088,15 @@ def _attachment_part(att: dict[str, Any]) -> Message:
         part = MIMEBase(main, sub)
         part.set_payload(content)
         encoders.encode_base64(part)
+        # CE-19b: an iTIP part names its method (RFC 6047 §2.4).
+        if (main, sub) == ("text", "calendar") and att.get("calendar_method"):
+            part.set_param("method", str(att["calendar_method"]))
+            part.set_param("charset", "utf-8")
     # ``add_header`` writes the name with RFC 2231 when it needs it, so a
-    # quote or a letter outside ASCII survives (item 3).
-    part.add_header("Content-Disposition", "attachment",
-                    filename=str(att.get("filename") or "attachment"))
+    # quote or a letter outside ASCII survives (item 3). A line break in a name
+    # that a sender chose failed the whole send (task 6029).
+    name = _CONTROL_CHARS.sub(" ", str(att.get("filename") or "")).strip()
+    part.add_header("Content-Disposition", "attachment", filename=name or "attachment")
     return part
 
 
@@ -1249,6 +1335,9 @@ class GmailProvider(BaseEmailProvider):
     # Gmail can list message ids per label, so labels really can be read back.
     SUPPORTS_LABEL_READBACK = True
 
+    #: ``resultSizeEstimate`` is rough, so the estimate says "about" (EM-S7).
+    ESTIMATE_EXACT = False
+
     def __init__(
         self, credentials: dict[str, Any], *, app: OAuthApp | None = None,
     ):
@@ -1271,6 +1360,12 @@ class GmailProvider(BaseEmailProvider):
         # fetching the whole label list once per label per message.
         self._label_ids_by_name: dict[str, str] | None = None   # lower name → id
         self._label_names_by_id: dict[str, str] = {}            # id → display name
+        #: Each id of the label list, system labels too. Empty until Gmail
+        #: gives an honest list (task 6640).
+        self._listed_label_ids: set[str] = set()
+        #: The unknown label ids that already caused one more read of the
+        #: list, so one id never causes a read for each mail (task 6640).
+        self._asked_label_ids: set[str] = set()
         #: The record of each message that a fetch could not read, for the
         #: life of this instance (EM-G4a item 10). No entry names content.
         self.fetch_failures: list[str] = []
@@ -1315,13 +1410,16 @@ class GmailProvider(BaseEmailProvider):
         # (EM-T4c). It also waits out a rate limit (EM-G4a), so each Gmail
         # call through this client gets one rule.
         if self._http is None:
-            await self.authenticate()
-            self._http = httpx.AsyncClient(
+            # A check that got no answer does not stop the client (task
+            # 4211). Its calls raise their own errors, as before.
+            with contextlib.suppress(ProviderSignInUnchecked):
+                await self.authenticate()
+            self._http = guard_client(httpx.AsyncClient(
                 base_url=GMAIL_API_BASE,
                 headers={"Content-Type": "application/json"},
                 auth=GmailBearer(self),
                 timeout=30.0,
-            )
+            ), "Gmail", _write_kind, retry_reads=False)
         return self._http
 
     def _record_fetch_failure(self, message_id: Any, exc: BaseException) -> str:
@@ -1396,11 +1494,17 @@ class GmailProvider(BaseEmailProvider):
             self._creds_dirty = True
 
     async def authenticate(self) -> bool:
-        """Validate and refresh token if needed."""
+        """Validate and refresh token if needed.
+
+        False only when Google refused the sign-in: no refresh token, a 400
+        or a 401 of the token endpoint, or a 401 or a 403 of the profile
+        read. A 403 with a rate-limit reason is a throttle and no refusal. A
+        timeout, a network error, a 5xx or a 429 raises
+        ``ProviderSignInUnchecked`` (task 4211), because it proves nothing."""
         if not self._access_token:
-            if self._refresh_token:
-                await self._refresh_access_token()
-            else:
+            if not self._refresh_token:
+                return False
+            if not await refresh_for_sign_in(self, _SIGN_IN_NAME):
                 return False
 
         # Test the token with a lightweight API call
@@ -1410,16 +1514,17 @@ class GmailProvider(BaseEmailProvider):
                 timeout=10.0,
             ) as client:
                 resp = await client.get(f"{GMAIL_API_BASE}/users/me/profile")
-                # A token that a refresh on this instance made, and that
-                # still gets a 401, gets no second refresh (EM-T4c). A sync
-                # calls this twice, once itself and once in _get_client.
-                if (resp.status_code == 401 and self._refresh_token
-                        and not self._creds_dirty):
-                    await self._refresh_access_token()
-                    return True
-                return resp.is_success
-        except Exception:
-            return False
+        except httpx.HTTPError as exc:
+            raise sign_in_fault(_SIGN_IN_NAME, "profile check", exc) from None
+        # A token that a refresh on this instance made, and that still gets
+        # a 401, gets no second refresh (EM-T4c). A sync calls this twice,
+        # once itself and once in _get_client.
+        if (resp.status_code == 401 and self._refresh_token
+                and not self._creds_dirty):
+            return await refresh_for_sign_in(self, _SIGN_IN_NAME)
+        if await _is_rate_limit(resp):
+            raise ProviderSignInThrottled(_SIGN_IN_NAME, "profile check", resp)
+        return probe_answer(_SIGN_IN_NAME, "profile check", resp)
 
     async def list_folders(self) -> list[EmailFolder]:
         client = await self._get_client()
@@ -1515,7 +1620,11 @@ class GmailProvider(BaseEmailProvider):
                     resp.raise_for_status()
                 except httpx.HTTPError:
                     break  # one bad label must not abort the whole restore
-                data = resp.json()
+                data = _json_or_empty(resp)
+                if not data:
+                    # An empty body skips this label, and the restore goes on.
+                    # The line makes the partial restore visible (task 2434).
+                    logger.warning("gmail.label_restore_empty_page label_id=%s", lid)
                 for ref in data.get("messages", []) or []:
                     mid = ref.get("id")
                     if mid:
@@ -1540,6 +1649,34 @@ class GmailProvider(BaseEmailProvider):
         except Exception:  # noqa: BLE001 — labels are optional for a sync
             pass
 
+    def _unknown_label_ids(self, label_ids: list[str]) -> set[str]:
+        """The user label ids of a mail that the label list does not name.
+
+        A system id (``INBOX``, ``CATEGORY_UPDATES``, ``YELLOW_STAR``) has no
+        small letter, and a user label id has one (``Label_12``). So a system
+        id that Gmail does not list is never unknown (task 6640)."""
+        return {lid for lid in label_ids
+                if lid != lid.upper() and lid not in self._listed_label_ids}
+
+    async def _learn_new_labels(self, raw: dict[str, Any]) -> None:
+        """Read the label list again when the mail *raw* has a user label that
+        the cached list does not name (task 6640, point 1).
+
+        The member, or a rule of Metorite, can make a label after this
+        instance read the list. Each unknown id causes one read in the life
+        of the instance. An id that stays unknown makes the parse say
+        ``categories_authoritative=False``."""
+        unknown = (self._unknown_label_ids(raw.get("labelIds") or [])
+                   - self._asked_label_ids)
+        if not unknown or self._label_ids_by_name is None:
+            return
+        self._asked_label_ids |= unknown
+        # Labels are optional for a sync, as in ``_ensure_label_names``.
+        try:
+            await self._label_name_id_map(refresh=True)
+        except Exception as exc:
+            logger.warning("gmail.label_list_failed error=%s", type(exc).__name__)
+
     def _share_spent(self) -> bool:
         """True when this cycle read its ``IMPORT_CYCLE_MAILS`` (EM-G4b-f3)."""
         return self.mails_read >= self.IMPORT_CYCLE_MAILS
@@ -1554,6 +1691,7 @@ class GmailProvider(BaseEmailProvider):
         )
         resp.raise_for_status()
         raw = resp.json()
+        await self._learn_new_labels(raw)
         # The one place of the fill (EM-G2-f1, D-G2-f1-2): each caller of
         # the parse, the HTML route of §14 too, comes through here.
         await self._fill_attachment_bodies(client, raw)
@@ -1574,7 +1712,7 @@ class GmailProvider(BaseEmailProvider):
         resp.raise_for_status()
         headers = self._parse_headers(
             ((resp.json() or {}).get("payload") or {}).get("headers") or [])
-        return [a for _n, a in getaddresses([headers.get("reply-to", "")]) if "@" in a]
+        return reply_addresses(headers.get("reply-to", ""))
 
     async def _fill_attachment_bodies(
         self, client: httpx.AsyncClient, raw: dict[str, Any],
@@ -1973,7 +2111,7 @@ class GmailProvider(BaseEmailProvider):
                 params["pageToken"] = token
             resp = await client.get("/users/me/drafts", params=params)
             resp.raise_for_status()
-            data = resp.json() or {}
+            data = _json_or_empty(resp)
             for draft in data.get("drafts") or []:
                 mid = (draft.get("message") or {}).get("id")
                 if mid and draft.get("id"):
@@ -2091,6 +2229,7 @@ class GmailProvider(BaseEmailProvider):
     async def bulk_apply(
         self, provider_message_ids: list[str], action: str,
         failed_out: list[str] | None = None,
+        *, message_ids: dict[str, str | None] | None = None,
     ) -> dict[str, str]:
         """Collapse a bulk label action into batchModify calls of 1000.
 
@@ -2110,7 +2249,7 @@ class GmailProvider(BaseEmailProvider):
         ops = self._BULK_LABEL_OPS.get(action)
         if ops is None:
             return await super().bulk_apply(
-                provider_message_ids, action, failed_out)
+                provider_message_ids, action, failed_out, message_ids=message_ids)
         add, remove = ops
         client = await self._get_client()
         for i in range(0, len(provider_message_ids), self._BATCH_MODIFY_MAX):
@@ -2281,7 +2420,13 @@ class GmailProvider(BaseEmailProvider):
         client = await self._get_client()
         resp = await client.get("/users/me/labels")
         resp.raise_for_status()
-        labels = resp.json().get("labels", [])
+        labels = resp.json().get("labels") or []
+        if not labels and self._listed_label_ids:
+            return self._label_ids_by_name or {}
+        # Gmail always lists its system labels. An answer with no label is
+        # therefore no list, and no id in it is honest (task 6640, point 4).
+        # The empty map stays cached, so the next mail asks no more.
+        self._listed_label_ids = {lbl["id"] for lbl in labels if lbl.get("id")}
         self._label_ids_by_name = {
             lbl.get("name", "").lower(): lbl["id"]
             for lbl in labels
@@ -2299,6 +2444,23 @@ class GmailProvider(BaseEmailProvider):
             and not lbl["name"].startswith("CATEGORY_")
         }
         return self._label_ids_by_name
+
+    def label_name(self, label_id: str) -> str | None:
+        """See the base. None for a system label and for an unlisted id."""
+        return self._label_names_by_id.get(label_id)
+
+    async def labels_listed_now(self, label_ids: set[str]) -> dict[str, str]:
+        """See the base. A renamed label keeps its id and has its new name."""
+        try:
+            client = await self._get_client()
+            resp = await client.get("/users/me/labels")
+            resp.raise_for_status()
+            return {lbl["id"]: lbl["name"]
+                    for lbl in resp.json().get("labels") or []
+                    if lbl["id"] in label_ids and lbl.get("name")}
+        except Exception as exc:
+            logger.warning("gmail.label_list_failed error=%s", type(exc).__name__)
+            return {}
 
     async def _ensure_label_id(
         self, name: str, color: str | None = None
@@ -2430,7 +2592,8 @@ class GmailProvider(BaseEmailProvider):
         if resp.status_code == 403:
             return []
         resp.raise_for_status()
-        filters = resp.json().get("filter") or []
+        # An EMPTY 200 body means no filter, the same as {} (task 2268).
+        filters = _json_or_empty(resp).get("filter") or []
         if any(self._filter_user_label_ids(f) for f in filters):
             # Fills ``_label_names_by_id`` with the names of the user labels.
             await self._label_name_id_map()
@@ -2685,7 +2848,7 @@ class GmailProvider(BaseEmailProvider):
         if resp.status_code == 404:
             raise _StaleCursor
         resp.raise_for_status()
-        return resp.json()
+        return _json_or_empty(resp)
 
     async def _apply_history_page(
         self, records: list[dict[str, Any]], marked: set[str],
@@ -2824,14 +2987,14 @@ class GmailProvider(BaseEmailProvider):
         follows gets each change made during the sweep."""
         if resume is None:
             seed = await self._try_seed()
-            after, until = _reset_sweep_after(catch_up, since), None
+            after, until, held = _reset_sweep_after(catch_up, since), None, 0
         else:
-            seed, after, until = resume
+            seed, after, until, held = resume
         result = result if result is not None else SyncResult()
         result.reseed_history_id = seed
         result.cursor_reset = True
         complete = await self._sweep_after_reset(
-            max_results, after, until, seed, result)
+            max_results, after, until, seed, result, held=held)
         if result.rate_limited:
             return result
         if complete and seed is not None:
@@ -2843,7 +3006,7 @@ class GmailProvider(BaseEmailProvider):
 
     async def _sweep_after_reset(
         self, max_results: int, after: datetime | None, until: datetime | None,
-        seed: str | None, result: SyncResult,
+        seed: str | None, result: SyncResult, *, held: int = 0,
     ) -> bool:
         """Page all mail after *after* and before *until* into *result* (item
         6, E-B1).
@@ -2858,8 +3021,10 @@ class GmailProvider(BaseEmailProvider):
         the sweep through ``_cut_reset`` (EM-G4b-f3). A fetch that a later
         cycle can fix does not lift the share. The list runs newest first, so
         ``held_at`` keeps the bound at the mail before the failed one, and
-        the next cycle reads the failed mail again. With no seed the sweep
-        reads on, because a cursor could not hold the point that it reached."""
+        the next cycle reads the failed mail again. *held* counts the cycles
+        that a failed fetch held the bound (EM-G4b-f4, ``_cut_reset``). With
+        no seed the sweep reads on, because a cursor could not hold the point
+        that it reached."""
         client = await self._get_client()
         params: dict[str, Any] = {"maxResults": max_results,
                                   "includeSpamTrash": "true"}
@@ -2869,6 +3034,8 @@ class GmailProvider(BaseEmailProvider):
         first = len(result.messages)
         complete = True
         held_at: int | None = None
+        failed_ids: list[str] = []
+        listed: list[str] = []
         for page in range(self.DEEP_SYNC_MAX_PAGES):
             kept = (len(result.messages), result.messages_synced,
                     len(result.errors))
@@ -2885,16 +3052,20 @@ class GmailProvider(BaseEmailProvider):
                 del result.messages[kept[0]:]
                 result.messages_synced = kept[1]
                 del result.errors[kept[2]:]
-                return self._cut_reset(seed, after, until,
-                                       result.messages[first:held_at], result)
+                return self._cut_reset(
+                    seed, after, until, result.messages[first:], result,
+                    held_at=None if held_at is None else held_at - first,
+                    failed=failed_ids, listed=listed, held=held)
             except Exception as exc:
                 logger.warning("gmail.reset_sweep_failed error=%s status=%s",
                                type(exc).__name__, getattr(
                                    getattr(exc, "response", None),
                                    "status_code", None))
                 return False
+            listed.extend(ids)
             if failed:
                 complete = False
+                failed_ids.extend(failed)
                 if held_at is None:
                     held_at = _index_of_failure(result.messages, kept[0], ids,
                                                 failed[0])
@@ -2902,33 +3073,67 @@ class GmailProvider(BaseEmailProvider):
             if not token:
                 return complete
             if self._share_spent() and seed is not None:
-                return self._cut_reset(seed, after, until,
-                                       result.messages[first:held_at], result)
+                return self._cut_reset(
+                    seed, after, until, result.messages[first:], result,
+                    held_at=None if held_at is None else held_at - first,
+                    failed=failed_ids, listed=listed, held=held)
             params["pageToken"] = token
         return False
 
     def _cut_reset(
         self, seed: str, after: datetime | None, until: datetime | None,
-        read: list[EmailMessage], result: SyncResult,
+        read: list[EmailMessage], result: SyncResult, *,
+        held_at: int | None = None, failed: list[str] | None = None,
+        listed: list[str] | None = None, held: int = 0,
     ) -> bool:
-        """Stop a reset sweep at the oldest mail of *read*, and return False
-        for a sweep that did not move.
+        """Stop a reset sweep, and return False for a sweep that did not move.
 
-        The bound is the whole second of that mail, and the next cycle reads
-        that second again, so the upsert makes the overlap harmless. A sweep
-        that cannot move the bound counts as short, and the stored cursor
-        stays. That is a page whose mail all has one second, or a failed
-        fetch at the top of the read. The scheduler abandons the sweep after
-        ``CATCH_UP_MAX_MISSES``, so a mail that always fails cannot stop it
-        from ending."""
-        dates = [m.received_at for m in read if m.received_at is not None]
-        oldest = min(dates, default=until)
-        if oldest is None or (until is not None
-                              and int(_utc(oldest).timestamp())
-                              >= int(_utc(until).timestamp())):
+        The bound is the whole second of the oldest mail of *read* before
+        *held_at*, the index of the first failed fetch. The next cycle reads
+        that second again, so the upsert makes the overlap harmless.
+
+        A failed fetch at the top of the read cannot move the bound. The
+        bound then stays, and the cycle counts in ``held`` (EM-G4b-f4). On
+        the cycle that reaches ``GMAIL_FETCH_HOLD_CYCLES``, the bound moves
+        to the oldest mail of the whole read. A mail of *failed* that
+        *listed*, the ids of the finished pages, names before the last mail
+        of the read is passed. It gets the log ``gmail.fetch_abandoned`` and
+        a record in ``result.errors``, with its id only, as
+        ``_cursor_after_read`` does. A failed mail below the last mail of the
+        read is older than the bound, so the next cycle reads it again, and
+        it gets no record (verifier finding, task 1448). Before EM-G4b-f4 the sweep counted as short, and the abandon after
+        ``CATCH_UP_MAX_MISSES`` dropped the older mail with no record.
+
+        A sweep that still cannot move counts as short, and the stored cursor
+        stays. That is a page whose mail all has one second, or a read with
+        no mail that came. The scheduler abandons it after
+        ``CATCH_UP_MAX_MISSES``."""
+        bound = _older_bound(read[:held_at], until)
+        cycles = 0
+        if bound is None and held_at is not None:
+            cycles = held + 1
+            if cycles < GMAIL_FETCH_HOLD_CYCLES:
+                logger.warning("gmail.reset_held held_cycles=%d", cycles)
+                result.new_history_id = _format_reset(seed, after, until, cycles)
+                result.rate_limited = True
+                return True
+            bound = _older_bound(read, until)
+            if bound is not None:
+                last = read[-1].provider_message_id
+                above = (set(listed[:listed.index(last)])
+                         if listed and last in listed else None)
+                for mid in (m for m in failed or []
+                            if above is None or m in above):
+                    logger.warning(
+                        "gmail.fetch_abandoned message_id=%s held_cycles=%d",
+                        mid, cycles)
+                    result.errors.append(
+                        f"gmail.fetch_abandoned id={mid} held_cycles={cycles}")
+                held_at = None
+        if bound is None:
             return False
-        logger.warning("gmail.reset_partial read=%d", len(read))
-        result.new_history_id = _format_reset(seed, after, oldest)
+        logger.warning("gmail.reset_partial read=%d", len(read[:held_at]))
+        result.new_history_id = _format_reset(seed, after, bound)
         result.rate_limited = True
         return True
 
@@ -3077,6 +3282,24 @@ class GmailProvider(BaseEmailProvider):
         return ([(label, None) for label in _SWEEP_FIRST] + users
                 + [(label, None) for label in _SWEEP_LAST])
 
+    async def estimate_window(
+        self, since: datetime, until: datetime | None = None,
+    ) -> int | None:
+        """The ``resultSizeEstimate`` of the import list (WS-17 EM-S7).
+
+        One ``messages.list`` with ``maxResults=1`` and the ``q`` of the
+        import (``_import_query``), so the count covers the mail that
+        :meth:`import_batches` reads. Gmail gives a rough number, so
+        ``ESTIMATE_EXACT`` is False. A failed request raises."""
+        client = await self._get_client()
+        params: dict[str, Any] = {"maxResults": 1, "includeSpamTrash": "true"}
+        query = _import_query(since, until)
+        if query:
+            params["q"] = query
+        resp = await client.get("/users/me/messages", params=params)
+        resp.raise_for_status()
+        return _estimate_of(resp.json())
+
     async def import_batches(
         self,
         since: datetime | None,
@@ -3224,6 +3447,70 @@ class GmailProvider(BaseEmailProvider):
         data = resp.json()
         return base64.urlsafe_b64decode(data["data"])
 
+    async def save_attachment(
+        self, provider_message_id: str, provider_attachment_id: str, out: Any,
+        *, max_bytes: int,
+    ) -> int:
+        """Write the raw bytes of an attachment to *out*, a chunk at a time (task 6227).
+
+        Gmail gives the file only as base64 in JSON. :func:`base64_field`
+        decodes it while it arrives, so the JSON is never whole in memory.
+        """
+        client = await self._get_client()
+        url = f"/users/me/messages/{provider_message_id}/attachments/{provider_attachment_id}"
+        async with client.stream("GET", url) as resp:
+            resp.raise_for_status()
+            parts = base64_field(resp.aiter_bytes(SAVE_CHUNK), "data")
+            return await write_chunks(parts, out, max_bytes)
+
+    async def get_calendar_text(self, provider_message_id: str) -> str | None:
+        """The text of the calendar part of one mail, or None (CE-16b)."""
+        found = await self.get_calendar_invite(provider_message_id)
+        return None if found is None else found.text
+
+    async def get_calendar_invite(self, provider_message_id: str) -> MailInvite | None:
+        """The calendar part of one mail (CE-16b), with its sender check
+        (CE-16i): the first ``Authentication-Results`` header. Two reads at
+        most. None means that there is no invite to read: no such mail, no
+        calendar part, a part over the size bound of the parser, or data that
+        does not decode. Each other failure raises, so the caller tries again.
+
+        ⚠️ A stranger writes this mail, so the size is checked before the
+        second read and again on the data."""
+        client = await self._get_client()
+        url = f"/users/me/messages/{provider_message_id}"
+        try:
+            resp = await client.get(url, params={"format": "full"})
+            resp.raise_for_status()
+            payload = (resp.json() or {}).get("payload") or {}
+            part = _gmail_calendar_part(payload)
+            if part is None:
+                return None
+            results = first_header([
+                str(h.get("value") or "") for h in payload.get("headers") or []
+                if str(h.get("name") or "").lower() == "authentication-results"])
+            body = part.get("body") or {}
+            data = body.get("data")
+            if not data:
+                if int(body.get("size") or 0) > INVITE_SIZE_MAX:
+                    return None
+                resp = await client.get(f"{url}/attachments/{body['attachmentId']}")
+                resp.raise_for_status()
+                data = resp.json()["data"]
+        except Exception as exc:
+            _raise_rate_limit(exc)
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 404:
+                return None
+            raise
+        if len(data) > INVITE_SIZE_MAX * 4 // 3 + 4:
+            return None
+        try:
+            # CE-16i item 2: the decode runs off the loop of the sync.
+            found = await asyncio.to_thread(_decode_gmail_part, part, data)
+        except ValueError:  # data that is not base64
+            return None
+        return MailInvite(found, results)
+
     async def get_inline_images(
         self, provider_message_id: str, *, max_count: int, max_bytes: int,
         max_total: int,
@@ -3354,7 +3641,9 @@ class GmailProvider(BaseEmailProvider):
             folder=_gmail_folder_from_labels(label_ids),
             internet_message_id=_gmail_message_id(headers),
             labels=label_ids,
-            from_address=self._parse_from(headers.get("from", "")),
+            from_address=self._parse_from([
+                str(h.get("value", "")) for h in payload.get("headers") or []
+                if str(h.get("name", "")).lower() == "from"]),
             to_addresses=self._parse_address_list(headers.get("to", "")),
             cc_addresses=self._parse_address_list(headers.get("cc", "")),
             bcc_addresses=self._parse_address_list(headers.get("bcc", "")),
@@ -3369,13 +3658,19 @@ class GmailProvider(BaseEmailProvider):
             is_flagged=is_flagged,
             importance=importance,
             categories=categories,
-            # Only authoritative once the label map actually loaded — otherwise
-            # an empty list is ignorance, not "the user removed the labels", and
-            # ingest must keep whatever is already stored.
-            categories_authoritative=self._label_ids_by_name is not None,
+            # Only authoritative once the label list actually loaded and names
+            # each user label of this mail. Otherwise a missing name is
+            # ignorance, not "the user removed the label", and ingest must
+            # keep whatever is already stored (tasks 6635 and 6640).
+            categories_authoritative=(
+                bool(self._listed_label_ids)
+                and not self._unknown_label_ids(label_ids)),
+            unnamed_labels=(self._unknown_label_ids(label_ids)
+                            if self._listed_label_ids else set()),
             unsubscribe_link=unsubscribe_link,
             received_at=self._parse_internal_date(raw.get("internalDate")),
             raw=raw,
+            has_invite_part=_gmail_calendar_part(payload) is not None,
         )
 
     @staticmethod
@@ -3404,53 +3699,25 @@ class GmailProvider(BaseEmailProvider):
         return result
 
     @staticmethod
-    def _extract_email(header: str) -> str:
-        """Extract email address from a header like 'Name <email>'."""
-        if "<" in header and ">" in header:
-            return header.split("<")[1].split(">")[0].strip()
-        return header.strip()
-
-    @staticmethod
     def _parse_address_list(header: str) -> list[EmailAddress]:
         """Each address of one address header (WS-17 EM-G2 item 6, GM-4).
 
-        ``_split_addresses`` splits the RAW header, so a quoted comma, as in
-        ``"Doe, John" <j@x.com>``, stays inside its name. The encoded words of
-        each name decode AFTER the split, because a decoded name can hold a
-        comma with no quotes.
-
-        An entry with no ``@`` is left out. A comma outside quotes, as in
-        ``Doe, John <j@x.com>``, splits off the fragment ``Doe``, and a
-        fragment must never become a recipient (review round 1, P2).
+        ``addresses.parse_address_list`` splits the RAW header, so a quoted
+        comma, as in ``"Doe, John" <j@x.com>``, stays inside its name. The
+        encoded words of each name decode AFTER the split, because a decoded
+        name can hold a comma with no quotes. A fragment with no address,
+        such as ``Doe`` of ``Doe, John <j@x.com>``, is left out (review
+        round 1, P2).
         """
-        if not header:
-            return []
-        addresses: list[EmailAddress] = []
-        for name, email in _split_addresses(header):
-            email = email.strip()
-            if "@" in email:
-                addresses.append(EmailAddress(
-                    name=_decode_display_name(name.strip()), email=email))
-        return addresses
+        return parse_address_list(header)
 
-    @classmethod
-    def _parse_from(cls, header: str) -> EmailAddress:
-        """The sender: the first address of ``From``.
+    @staticmethod
+    def _parse_from(values: str | list[str]) -> EmailAddress:
+        """The sender: the one address of ``From`` (task 4016).
 
-        A comma outside quotes, as in ``Doe, John <j@x.com>``, makes the
-        first entry the fragment ``Doe``, with no ``@`` (review round 1, P2).
-        Then the old reading holds: the address is the text inside the angle
-        brackets, and the name is the text before them. A header with no
-        angle brackets keeps its text as the address, so the sender never
-        goes blank.
+        *values* is the value of each ``From`` header. ``Doe, John <j@x.com>``
+        gives the name ``Doe, John`` at ``j@x.com`` (review round 1, P2). A
+        header that is malformed or ambiguous gives an empty address, never
+        the text of the display name or a guessed address.
         """
-        pairs = _split_addresses(header) if header else []
-        name, email = pairs[0] if pairs else ("", "")
-        if "@" in email:
-            return EmailAddress(
-                name=_decode_display_name(name.strip()), email=email.strip())
-        if "<" in header and ">" in header:
-            before = header.split("<", 1)[0].strip().strip('"').strip()
-            return EmailAddress(name=_decode_display_name(before),
-                                email=cls._extract_email(header))
-        return EmailAddress(name="", email=header.strip())
+        return parse_sender(values) or NO_SENDER

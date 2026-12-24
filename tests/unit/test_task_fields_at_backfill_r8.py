@@ -38,13 +38,21 @@ from typing import Any
 
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
-from tests.unit._tenant_ladder import INIT_SCHEMA, _exec_file, ladder
+from tests.unit._tenant_ladder import (
+    _exec_file,
+    create_scratch_db,
+    exec_ladder_files,
+    ladder,
+    owner_parity,
+)
 from tests.unit.test_agent_runs_r8 import _principal, _seed_task, _session
 from tests.unit.test_h3_rls_promotion_rehearsal import (
     _DB_GATE,
@@ -83,27 +91,31 @@ def before():
     dedicated = f"{admin_url.database}_g7fill"
     _drop(admin_url, dedicated)
     with create_engine(admin_url, isolation_level="AUTOCOMMIT").connect() as c:
-        c.execute(text(f'CREATE DATABASE "{dedicated}"'))
+        create_scratch_db(c, dedicated)
     ded_url = admin_url.set(database=dedicated)
     eng = create_engine(ded_url, future=True)
     with eng.begin() as conn:
-        _exec_file(conn, INIT_SCHEMA)
-        for path in ladder():
-            if Path(path).name != _MIGRATION.name:
-                _exec_file(conn, path)
+        exec_ladder_files(conn, [p for p in ladder() if Path(p).name != _MIGRATION.name],
+                          init_schema=True)
     for phase in ("01_add_columns.sql", "02_backfill.sql",
                   "03_constraints.sql", "04_policies.sql"):
         with eng.begin() as conn:
             _apply_generated_phase(conn, phase)
+    with eng.begin() as conn:
+        # The admin login seeds and reads unbound. The policy names only that
+        # login, so the owner role of pm_tasks stays bound, as the test needs.
+        owner_parity(conn)
 
     with create_engine(ded_url, isolation_level="AUTOCOMMIT").connect() as c:
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
             f"rolname='{_OWNER_ROLE}') THEN CREATE ROLE {_OWNER_ROLE} LOGIN; "
             f"END IF; END $$;"))
-        c.execute(text(
-            f"ALTER ROLE {_OWNER_ROLE} WITH LOGIN PASSWORD '{_OWNER_PW}' "
-            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_OWNER_ROLE} WITH LOGIN PASSWORD '{_OWNER_PW}' "
+            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
+        # PG16 gives the maker of a role ADMIN but no SET right. A login with no
+        # superuser needs SET for the ALTER TABLE ... OWNER TO below.
+        c.execute(text(f'GRANT "{_OWNER_ROLE}" TO CURRENT_USER WITH SET TRUE'))
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_OWNER_ROLE}'))
         # CREATE, so the owner can write the function of the migration.
         c.execute(text(f"GRANT USAGE, CREATE ON SCHEMA public TO {_OWNER_ROLE}"))
@@ -111,7 +123,7 @@ def before():
                        f"IN SCHEMA public TO {_OWNER_ROLE}"))
         c.execute(text("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public "
                        f"TO {_OWNER_ROLE}"))
-        c.execute(text(f"ALTER TABLE pm_tasks OWNER TO {_OWNER_ROLE}"))
+        c.execute(text(f'ALTER TABLE pm_tasks OWNER TO "{_OWNER_ROLE}"'))
 
     org_a, org_b = str(uuid.uuid4()), str(uuid.uuid4())
     with eng.begin() as c:

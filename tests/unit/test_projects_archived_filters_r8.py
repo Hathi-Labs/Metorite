@@ -12,7 +12,6 @@ Hermetic tests for the route guards sit in ``test_projects_archived_guards.py``.
 """
 from __future__ import annotations
 
-import os
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,12 +27,13 @@ from gateway.routes.projects.tree import (
     node_counts_sql,
 )
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+from tests.unit._projects_clone import clone_url, module_clone
+
+_TENANT_URL = clone_url("archived_filters_r8")
+_projects_clone = module_clone("archived_filters_r8")
 
 pytest.importorskip("sqlalchemy")
 from sqlalchemy import create_engine, text  # noqa: E402
-
-from tests.unit._tenant_ladder import apply_ladder  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     not _TENANT_URL, reason="TENANT_LADDER_DATABASE_URL unset - R8 needs Postgres",
@@ -45,8 +45,6 @@ WHO = "archived-r8@example.test"
 @pytest.fixture(scope="module")
 def db():
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     yield eng
     eng.dispose()
 

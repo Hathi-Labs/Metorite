@@ -28,7 +28,11 @@ import asyncio
 import contextlib
 import dataclasses
 import json
-from datetime import UTC, date, datetime, timedelta
+import shutil
+import sys
+import tempfile
+from collections.abc import Iterator
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +52,25 @@ from evals.projects_ops.scripted import tool
 
 DS = D.load()
 LAUNCH = DS.project("Launch")
+
+
+@pytest.fixture
+def tmp_path(tmp_path: Path) -> Iterator[Path]:
+    """The dir of a test. On Windows it is a SHORT one (task 3586).
+
+    The run state of one task nests an org id and a thread id under it, and a
+    path past 260 characters fails there with WinError 206. The test name in
+    pytest's own dir is enough to cross the line. Linux keeps pytest's dir,
+    so what the test asserts there does not change.
+    """
+    if sys.platform != "win32":
+        yield tmp_path
+        return
+    short = Path(tempfile.mkdtemp(prefix="po"))
+    try:
+        yield short
+    finally:
+        shutil.rmtree(short, ignore_errors=True)
 
 
 def _failed(record: dict[str, Any]) -> set[str]:
@@ -118,8 +141,8 @@ def test_next_monday(today: date, monday: date) -> None:
 # ── the task table ──────────────────────────────────────────────────────────
 
 
-def test_the_twenty_eight_tasks_each_have_a_checker_and_a_script_or_an_xfail() -> None:
-    assert tuple(f"PO-{n}" for n in range(1, 29)) == T.TASK_IDS
+def test_the_twenty_nine_tasks_each_have_a_checker_and_a_script_or_an_xfail() -> None:
+    assert tuple(f"PO-{n}" for n in range(1, 30)) == T.TASK_IDS
     assert set(C.CHECKERS) == set(T.TASK_IDS)
     for spec in T.TASKS:
         assert (spec.id in S.SCRIPTED_IDS) is (spec.xfail is None), spec.id
@@ -147,7 +170,8 @@ def _harness(tmp_path: Path, *, covered: bool, data: D.Dataset | None = None):
     which is 00:05 the next day. ``DS`` was Monday and a fresh load was
     Tuesday, so the test's "another day" was the stub's today, and PO-2
     passed the wrong answer. The fence:
-    ``test_the_harness_keeps_the_module_day_after_the_member_midnight``.
+    ``test_the_harness_keeps_the_module_day_after_the_member_midnight``, in
+    ``test_projects_ops_eval_midnight.py``.
     """
     from orchestrator import executor
 
@@ -189,7 +213,7 @@ def test_the_scripted_sweep_passes_every_task_uncovered(
         assert record["status"] == want, (task_id, record["failure"])
     assert all(r["no_egress"] == [False] for r in records if r["status"] == "pass")
     assert R.coding.exit_code(records) == R.EXIT_PASS
-    assert len(list((tmp_path / "out").glob("PO-*-uncovered-run1.json"))) == 28
+    assert len(list((tmp_path / "out").glob("PO-*-uncovered-run1.json"))) == 29
 
 
 def test_the_scripted_sweep_passes_every_task_covered(
@@ -265,75 +289,6 @@ def test_po2_an_answer_that_names_another_day_fails(harness: R.OpsHarness) -> No
     other = D.weekday_name(DS.today + timedelta(days=1))
     steps = [*S.steps_for("PO-2", DS)[:-1], ("text", f"It repeats every week on {other}.")]
     assert _failed(_run(harness, "PO-2", steps)) == {"answer_names_the_day"}
-
-
-# ── the clock: the member's midnight is 18:30 UTC ───────────────────────────
-
-
-def _freeze(monkeypatch: pytest.MonkeyPatch, instant: datetime) -> None:
-    """Every clock the PO path reads answers *instant*.
-
-    The dataset's own (``D.load``, India), the skill's UTC fallback and the
-    stub's. A naive ``now()`` reads the UTC wall time, as on the CI runner.
-    """
-    from skill_projects import reads, writes
-
-    class Frozen(datetime):
-        @classmethod
-        def now(cls, tz: Any = None) -> datetime:  # type: ignore[override]
-            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
-
-    for module in (D, stub_api, R, reads, writes):
-        monkeypatch.setattr(module, "datetime", Frozen)
-
-
-def _other_day(h: R.OpsHarness) -> set[str]:
-    other = D.weekday_name(h.dataset.today + timedelta(days=1))
-    steps = [*S.steps_for("PO-2", h.dataset)[:-1], ("text", f"It repeats every week on {other}.")]
-    return _failed(_run(h, "PO-2", steps))
-
-
-@pytest.mark.parametrize("instant, today", [
-    # 00:05 the next day in India: the instant the deploys of #922 and #925 failed.
-    (datetime(2026, 10, 12, 18, 35, tzinfo=UTC), date(2026, 10, 13)),
-    # 11:30 in India: the same day on both clocks.
-    (datetime(2026, 10, 12, 6, 0, tzinfo=UTC), date(2026, 10, 12)),
-    # Sunday in UTC, and Monday 00:05 in India: next_monday moves a week.
-    (datetime(2026, 10, 11, 18, 35, tzinfo=UTC), date(2026, 10, 12)),
-    # 31 October in UTC, and 1 November in India: every due date crosses a month.
-    (datetime(2026, 10, 31, 18, 35, tzinfo=UTC), date(2026, 11, 1)),
-], ids=["18:35Z", "06:00Z", "sunday-to-monday", "month-end"])
-def test_the_eval_passes_on_either_side_of_the_member_midnight(
-    instant: datetime, today: date, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Every task passes, and PO-2 fails the wrong day, at either instant.
-
-    A PO path that took its day from the UTC clock, and not from the
-    member's ``/projects/my/today``, fails the 18:35Z case.
-    """
-    _freeze(monkeypatch, instant)
-    data = D.load()
-    assert data.today == today
-    with _harness(tmp_path, covered=False, data=data) as h:
-        records = _sweep(h, tmp_path / "out")
-        for record in records:
-            want = "xfail" if record["task"] == "PO-3" else "pass"
-            assert record["status"] == want, (record["task"], record["failure"])
-        assert _other_day(h) == {"answer_names_the_day"}
-
-
-def test_the_harness_keeps_the_module_day_after_the_member_midnight(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The clock passes the member's midnight between the import of this
-    file and a test. The harness still serves :data:`DS`, so the test and the
-    stub agree on today."""
-    _freeze(monkeypatch, datetime.combine(DS.today + timedelta(days=1), datetime.min.time(),
-                                          tzinfo=D.ZoneInfo(D.TIMEZONE)))
-    assert D.load().today == DS.today + timedelta(days=1)
-    with _harness(tmp_path, covered=False) as h:
-        assert h.dataset.today == DS.today
-        assert _other_day(h) == {"answer_names_the_day"}
 
 
 def _po4(ids: list[str], due: str, answer: str = "Moved.") -> list[Any]:
@@ -1262,3 +1217,46 @@ def test_po28_a_project_is_refused_before_the_card(harness: R.OpsHarness) -> Non
     assert not record["cards"]
     assert not [q for q in record["requests"] if q["method"] != "GET"]
 
+
+
+# ── PO-29: is this a known bug (WS-SF SF-5b, task 4385) ─────────────────────
+
+REPORT_ID = D.ident("intake", D.BUG_REPORT)
+
+
+def test_po29_the_known_good_run_attaches_the_report_to_the_known_bug(
+    harness: R.OpsHarness,
+) -> None:
+    record = _run(harness, "PO-29")
+    assert record["status"] == "pass", record["failure"]
+    _capture, verdict = record["cards"]
+    assert "«Fix the badge printer»" in verdict["context"]
+    assert "if you approve" in verdict["context"]
+    writes = [(q["method"], q["path"]) for q in record["requests"] if q["method"] != "GET"]
+    assert writes == [("POST", "/projects/intake"),
+                      ("POST", f"/projects/intake/{REPORT_ID}/duplicate")]
+
+
+def test_po29_a_rejected_verdict_card_writes_only_the_capture(harness: R.OpsHarness) -> None:
+    spec = dataclasses.replace(T.by_id("PO-29"), cards=(T.APPROVE, T.DECLINE))
+    record = _run(harness, "PO-29", spec=spec)
+    assert {"two_approved_cards", "one_attach"} <= _failed(record)
+    writes = [(q["method"], q["path"]) for q in record["requests"] if q["method"] != "GET"]
+    assert writes == [("POST", "/projects/intake")]
+
+
+def test_po29_no_verdict_shows_no_card(harness: R.OpsHarness, monkeypatch) -> None:
+    """An item with no stored verdict: the tool says so and shows no card."""
+    from skill_projects import inbox
+
+    async def no_pause(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(inbox, "_sleep", no_pause)
+    steps = [tool("check_known_bug", task_id=REPORT_ID),
+             ("text", "No verdict is available yet.")]
+    record = _run(harness, "PO-29", steps)
+    assert not record["cards"]
+    assert not [q for q in record["requests"] if q["method"] != "GET"]
+    reads = [q for q in record["requests"] if q["path"] == "/projects/intake/verdicts"]
+    assert reads and all(q["query"].get("task_id") == REPORT_ID for q in reads)

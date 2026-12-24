@@ -8,19 +8,43 @@
 
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
+import Checkbox from "@/components/ui/Checkbox";
+import Input from "@/components/ui/Input";
+import SelectButton from "@/components/ui/SelectButton";
 import { useMemo, useState } from "react";
+import { useModeRead } from "@/app/crm/lib/useCrmMode";
+import { formsOn } from "@/app/crm/lib/forms/formsFlag";
+import {
+  CRM_FORM_SUBMITTED,
+  CRM_LEAD_CREATED,
+  crmEventHelp,
+  crmEventOptions,
+  crmRecordEventsOffered,
+  STUDIO_EVENT_TYPES,
+  STUDIO_OPS,
+  addEvent,
+  eventIndexes,
+  eventSourceOptions,
+  filterOf,
+  isCrm,
+  isWhatsapp,
+  WHATSAPP_CHANNEL_MESSAGE,
+  isStudio,
+  IDLE_DEFAULT,
+  IDLE_MAX,
+  idleTimeout,
+  setIdleTimeout,
+  patchAt,
+  removeAt,
+  setEventType,
+  setFilterKey,
+  setSource,
+  sourceOf,
+} from "../lib/eventTriggers";
 import type { TriggerSpec } from "../lib/types";
 
 const inputCls =
   "w-full rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring";
-
-/**
- * The event sources the picker OFFERS. A stored workflow may name one that is
- * not here — `clickup` on any workflow saved before D52 retired it — and that
- * value must still be rendered rather than silently dropped; see the retired
- * option below the list.
- */
-const KNOWN_EVENT_SOURCES = ["zoho", "gmail", "custom"];
 
 /** Suggestions only — the field accepts any IANA zone the server can resolve. */
 const COMMON_TIMEZONES = [
@@ -42,6 +66,11 @@ export default function TriggerPanel({
   published,
   onChange,
   onClose,
+  error,
+  phone = false,
+  crmForms,
+  whatsappEvents = false,
+  crmEvents = false,
 }: {
   triggers: TriggerSpec[];
   /** Absolute gateway URL from the server; "" when the origin is unset. */
@@ -50,6 +79,31 @@ export default function TriggerPanel({
   published: boolean;
   onChange: (next: TriggerSpec[]) => void;
   onClose: () => void;
+  /** The message of a refused save, shown in full. */
+  error?: string | null;
+  /**
+   * E7e: the phone layout of the editor. Its toolbar has two rows, so the
+   * panel opens below them. A desktop keeps its class, byte for byte.
+   */
+  phone?: boolean;
+  /**
+   * CRM-FORMS S3b: true when the org takes CRM web forms. Left out, the panel
+   * reads `forms` of `GET /crm/mode` through the one CRM mode read. A failed
+   * read, such as the 404 of an org with no CRM, reads as false.
+   */
+  crmForms?: boolean;
+  /**
+   * WB-46a follow-up (task 5515): true when the catalog serves the topic
+   * `whatsapp` / `channel.message`, which only an org on
+   * `WHATSAPP_CHANNEL_EVENTS_ORGS` gets. Left out, the source is not offered.
+   */
+  whatsappEvents?: boolean;
+  /**
+   * CRX 4b: true when the catalog serves the five CRM record events, which
+   * only an org on `CORE_EVENTS_ORGS` gets. A Mirror org never gets them, so
+   * the panel also reads the mode. A stored row always shows.
+   */
+  crmEvents?: boolean;
 }) {
   const webhook = useMemo(
     () => triggers.find((t) => t.kind === "webhook"),
@@ -59,10 +113,14 @@ export default function TriggerPanel({
     () => triggers.find((t) => t.kind === "schedule"),
     [triggers],
   );
-  const event = useMemo(
-    () => triggers.find((t) => t.kind === "event"),
-    [triggers],
-  );
+  const eventRows = useMemo(() => eventIndexes(triggers), [triggers]);
+  const modeRead = useModeRead(crmForms === undefined);
+  const formsOnNow = crmForms ?? formsOn(modeRead.body);
+  // CRX 4b: the five record events show only when the catalog has them and
+  // the org is not a Mirror org. A failed read, as the 404 of an org with no
+  // CRM, hides the source unless the forms flag shows it.
+  const recordEvents = crmRecordEventsOffered(crmEvents, modeRead.body?.mode);
+  const crmOffered = formsOnNow || recordEvents;
   const [copied, setCopied] = useState(false);
 
   // The gateway names its own public URL (PUBLIC_API_BASE_URL). We do NOT
@@ -73,7 +131,7 @@ export default function TriggerPanel({
   const hookUrl = gatewayHookUrl ?? "";
   const hookOriginMissing = !hookUrl && Boolean(hookPath);
 
-  const upsert = (kind: "webhook" | "schedule" | "event", patch: Partial<TriggerSpec>) => {
+  const upsert = (kind: "webhook" | "schedule", patch: Partial<TriggerSpec>) => {
     const rest = triggers.filter((t) => t.kind !== kind);
     const current = triggers.find((t) => t.kind === kind) ?? {
       kind,
@@ -87,7 +145,7 @@ export default function TriggerPanel({
     onChange(triggers.filter((t) => t.kind !== kind));
 
   return (
-    <div className="absolute right-3 top-12 z-20 w-80 rounded-xl border border-border bg-popover shadow-lg">
+    <div className={`absolute right-3 ${phone ? "top-28" : "top-12"} z-20 w-80 rounded-xl border border-border bg-popover shadow-lg max-h-[80vh] overflow-y-auto`}>
       <div className="flex items-center justify-between px-3 py-2 border-b border-border">
         <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
           <Icon name="Zap" className="w-3.5 h-3.5 text-cat-12" />
@@ -243,82 +301,204 @@ export default function TriggerPanel({
 
         <div>
           <div className="flex items-center justify-between">
-            <span className="font-medium text-foreground">Platform event</span>
-            <input
-              type="checkbox"
-              checked={Boolean(event?.enabled)}
-              onChange={(e) =>
-                e.target.checked
-                  ? upsert("event", {
-                      enabled: true,
-                      config: { source: String(event?.config.source ?? "zoho") },
-                    })
-                  : remove("event")
-              }
-            />
+            <span className="font-medium text-foreground">Events</span>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => onChange(addEvent(triggers))}
+            >
+              <Icon name="Plus" className="w-3.5 h-3.5" />
+              Add event
+            </Button>
           </div>
-          {event?.enabled && (
-            <div className="mt-1.5 space-y-1">
-              <div className="flex gap-1.5">
-                <select
-                  value={String(event.config.source ?? "zoho")}
-                  onChange={(e) =>
-                    upsert("event", {
-                      config: { ...event.config, source: e.target.value },
-                    })
-                  }
-                  className={inputCls}
-                >
-                  <option value="zoho">zoho</option>
-                  <option value="gmail">gmail</option>
-                  <option value="custom">custom</option>
-                  {/* A stored source no longer on the list — `clickup` after
-                      D52 — must still RENDER. A <select> whose value matches no
-                      option shows BLANK, so an existing workflow looked
-                      unconfigured, and the first save silently rewrote its
-                      trigger to whichever option the browser had selected.
-                      Shown, named as retired, and `disabled` so it cannot be
-                      chosen again: the row keeps telling the truth about what
-                      it is bound to until somebody deliberately re-points it. */}
-                  {!KNOWN_EVENT_SOURCES.includes(
-                    String(event.config.source ?? "zoho"),
-                  ) && (
-                    <option
-                      value={String(event.config.source ?? "")}
-                      disabled
-                    >
-                      (retired) {String(event.config.source ?? "")}
-                    </option>
-                  )}
-                </select>
-                <input
-                  placeholder="event type (blank = all)"
-                  value={String(event.config.event_type ?? "")}
-                  onChange={(e) =>
-                    upsert("event", {
-                      config: { ...event.config, event_type: e.target.value },
-                    })
-                  }
-                  className={inputCls}
-                />
-              </div>
-              <p className="text-[10px] text-muted-foreground">
-                Fires on provider events (e.g. Zoho{" "}
-                <code className="bg-secondary px-1 rounded">Contacts.edit</code>)
-                and on signed posts to{" "}
-                <code className="bg-secondary px-1 rounded">
-                  /agent/webhook/&#123;source&#125;
-                </code>
-                . The event payload arrives as <code>{"{{trigger.*}}"}</code>.
-              </p>
-              {!published && (
-                <p className="text-[10px] text-warning">
-                  Fires only once the workflow is published.
-                </p>
-              )}
-            </div>
+          {eventRows.length === 0 && (
+            <p className="text-[10px] text-muted-foreground mt-0.5">
+              No event starts this workflow. Add one to start it on a
+              provider event or a Studio record change.
+            </p>
           )}
+          {eventRows.map((index, n) => {
+            const row = triggers[index];
+            const source = sourceOf(row);
+            const studio = isStudio(row);
+            const crm = isCrm(row);
+            const whatsapp = isWhatsapp(row);
+            const filter = filterOf(row);
+            return (
+              <div
+                key={row.id ?? `event-${index}`}
+                data-testid="event-trigger"
+                className="mt-1.5 space-y-1 rounded-lg border border-border p-2"
+              >
+                <div className="flex items-center gap-1.5">
+                  <Checkbox
+                    checked={Boolean(row.enabled)}
+                    onChange={(e) =>
+                      onChange(patchAt(triggers, index, { enabled: e.target.checked }))
+                    }
+                    aria-label={`Event ${n + 1} is on`}
+                  />
+                  <span className="text-[10px] text-muted-foreground">
+                    Event {n + 1}
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    radius="keep"
+                    layout=""
+                    onClick={() => onChange(removeAt(triggers, index))}
+                    className="ml-auto rounded-md"
+                    aria-label={`Remove event ${n + 1}`}
+                  >
+                    <Icon name="X" className="w-3.5 h-3.5" />
+                  </Button>
+                </div>
+                {/* A stored source no longer on the list — `clickup` after D52 —
+                    must still RENDER. Without its own option the control shows
+                    BLANK, so an existing workflow looked unconfigured, and the
+                    first save silently rewrote its trigger. It is named as
+                    retired until somebody re-points it. */}
+                <SelectButton
+                  label="Event source"
+                  value={source}
+                  defaultValue="zoho"
+                  options={eventSourceOptions(source, crmOffered, whatsappEvents)}
+                  onChange={(v) =>
+                    onChange(
+                      setSource(triggers, index, v, formsOnNow || !recordEvents ? CRM_FORM_SUBMITTED : CRM_LEAD_CREATED),
+                    )
+                  }
+                />
+                {whatsapp ? (
+                  <>
+                    <p className="text-[10px] text-muted-foreground">
+                      Starts the workflow when a WhatsApp message reaches a
+                      number of this org (<code>{WHATSAPP_CHANNEL_MESSAGE}</code>).
+                      The message arrives as <code>{"{{trigger.*}}"}</code>.
+                    </p>
+                    <Input
+                      inputSize="sm"
+                      type="number"
+                      min={1}
+                      max={IDLE_MAX}
+                      step={1}
+                      placeholder={`${IDLE_DEFAULT} minutes`}
+                      aria-label="Minutes to wait for the next message"
+                      value={idleTimeout(row)}
+                      onChange={(e) =>
+                        onChange(setIdleTimeout(triggers, index, e.target.value))
+                      }
+                    />
+                    <p className="text-[10px] text-muted-foreground">
+                      How many minutes the run waits for the next message
+                      before it ends. Blank means {IDLE_DEFAULT} minutes.
+                    </p>
+                  </>
+                ) : crm ? (
+                  (() => {
+                    const type = String(row.config.event_type || CRM_FORM_SUBMITTED);
+                    const help = crmEventHelp(type);
+                    return (
+                      <>
+                        <SelectButton
+                          label="CRM event"
+                          widthClass="w-[11rem]"
+                          value={type}
+                          defaultValue={CRM_FORM_SUBMITTED}
+                          options={crmEventOptions(formsOnNow, type, recordEvents)}
+                          onChange={(v) => onChange(setEventType(triggers, index, v))}
+                        />
+                        <p className="text-[10px] text-muted-foreground">
+                          {help.text} It passes{" "}
+                          {help.vars.map((v, i) => (
+                            <span key={v}>
+                              {i > 0 ? (i === help.vars.length - 1 ? " and " : ", ") : ""}
+                              <code>{`{{trigger.${v}}}`}</code>
+                            </span>
+                          ))}
+                          . A rush of events can skip runs, and the run list says so.
+                        </p>
+                      </>
+                    );
+                  })()
+                ) : studio ? (
+                  <>
+                    <SelectButton
+                      label="Studio event"
+                      value={String(row.config.event_type ?? "")}
+                      defaultValue=""
+                      options={[{ value: "", label: "Any record event" }, ...STUDIO_EVENT_TYPES]}
+                      onChange={(v) => onChange(setEventType(triggers, index, v))}
+                    />
+                    <Input
+                      inputSize="sm"
+                      placeholder="App (blank = any app)"
+                      aria-label="Studio app"
+                      value={filter.package_id}
+                      onChange={(e) =>
+                        onChange(setFilterKey(triggers, index, "package_id", e.target.value))
+                      }
+                    />
+                    <Input
+                      inputSize="sm"
+                      placeholder="Object (blank = any object)"
+                      aria-label="Studio object"
+                      value={filter.object}
+                      onChange={(e) =>
+                        onChange(setFilterKey(triggers, index, "object", e.target.value))
+                      }
+                    />
+                    <SelectButton
+                      label="Studio operation"
+                      value={filter.op}
+                      defaultValue=""
+                      options={[{ value: "", label: "Any operation" }, ...STUDIO_OPS]}
+                      onChange={(v) => onChange(setFilterKey(triggers, index, "op", v))}
+                    />
+                    <p className="text-[10px] text-muted-foreground">
+                      Starts the workflow when a Studio record changes. Only
+                      the author of this workflow can add or change a Studio
+                      trigger. The record arrives as{" "}
+                      <code>{"{{trigger.*}}"}</code>.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <Input
+                      inputSize="sm"
+                      placeholder="event type (blank = all)"
+                      aria-label="Event type"
+                      value={String(row.config.event_type ?? "")}
+                      onChange={(e) =>
+                        onChange(setEventType(triggers, index, e.target.value))
+                      }
+                    />
+                    <p className="text-[10px] text-muted-foreground">
+                      Fires on provider events (e.g. Zoho{" "}
+                      <code className="bg-secondary px-1 rounded">Contacts.edit</code>)
+                      and on signed posts to{" "}
+                      <code className="bg-secondary px-1 rounded">
+                        /agent/webhook/&#123;source&#125;
+                      </code>
+                      . The event payload arrives as <code>{"{{trigger.*}}"}</code>.
+                    </p>
+                  </>
+                )}
+                {!published && row.enabled && (
+                  <p className="text-[10px] text-warning">
+                    Fires only once the workflow is published.
+                  </p>
+                )}
+              </div>
+            );
+          })}
         </div>
+
+        {error && (
+          <p role="alert" className="text-[10px] text-destructive">
+            {error}
+          </p>
+        )}
 
         <p className="text-[10px] text-muted-foreground border-t border-border pt-2">
           Trigger changes save with the workflow.

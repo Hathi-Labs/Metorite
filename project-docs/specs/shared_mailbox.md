@@ -1,7 +1,7 @@
 # Shared mailbox — one company address that several members work from
 
 **Status: ACTIVE (2026-10-23). The owner answered §1 on 2026-10-23. SM-1 and SM-2 are
-BUILT on the branch `ws65-sm1-sm2`, not merged.** Verified against the code of `origin/main`
+MERGED (PR #1264, migration 296, dark).** Verified against the code of `origin/main`
 at `f72fafb92` on 2026-10-23.
 
 **Origin:** owner decision, 2026-10-23: "Spec a shared mailbox". The example is
@@ -136,6 +136,9 @@ The text of each question stays below, as the record of the choice.
 - **A Google Group as a collaborative inbox.** Google has no API for it.
 - **A change to D-EM-17 for private mailboxes.** A private mailbox stays private. This spec
   adds a second kind of mailbox. It does not change the first kind.
+
+**Used by CH-TEAM.** An org may name a shared mailbox as Mira's address (CH-TEAM-5).
+`whatsapp_assistant_channel.md` §19 owns that use, and this spec adds nothing for it.
 
 ---
 

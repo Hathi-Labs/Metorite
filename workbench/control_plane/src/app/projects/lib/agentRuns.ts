@@ -24,10 +24,22 @@
  * the run's member answers it, through the archive approval route. The rules
  * of that card are at the end of this file.
  *
+ * **Images on a question (CIV-14b, `external_agent_access.md` §12.9).** An
+ * agent puts up to 4 images of the task on a question or a line. The server
+ * keeps each one in `content.attachments`, and `activityImages` turns them
+ * into rows that `AgentImageStrip` draws from the cookie serve route.
+ *
  * Fence: `agentRuns.test.ts`.
  */
 
 import type { ElicitationAnswers, ElicitationQuestion } from "@/lib/elicitationAnswer";
+
+import type { AttachmentRow } from "./api";
+import { attachmentImageUrl } from "./inlineUploads";
+import { previewKind } from "./preview";
+import type { TaskHeldBy } from "./agentHolder";
+import type { RunRole } from "./agentMap";
+import type { HostSource } from "./agentPlace";
 
 
 /* ── The wire types ──────────────────────────────────────────────────────── */
@@ -36,6 +48,7 @@ import type { ElicitationAnswers, ElicitationQuestion } from "@/lib/elicitationA
 export type AgentState =
   | "queued"
   | "working"
+  | "waiting"
   | "awaiting"
   | "answered"
   | "stopping"
@@ -45,6 +58,7 @@ export type AgentState =
 export const AGENT_STATE_VALUES: readonly AgentState[] = [
   "queued",
   "working",
+  "waiting",
   "awaiting",
   "answered",
   "stopping",
@@ -90,7 +104,9 @@ export type AgentActivityType =
   | "action"
   | "response"
   | "elicitation"
-  | "error";
+  | "error"
+  /** Task 5284. A person took a question that named nobody (`content.for`). */
+  | "addressed";
 
 export type AgentSignal = "continue" | "stop" | "select";
 
@@ -100,6 +116,8 @@ export interface AgentOption {
   label: string;
   description?: string | null;
   recommended?: boolean;
+  /** SW-43b. A costly choice: the card asks "Are you sure?" before it sends it. */
+  confirm?: boolean;
 }
 
 export interface AgentActivity {
@@ -120,6 +138,19 @@ export interface AgentActivity {
     withdrawn?: { at?: string | null; by?: string | null } | null;
     /** SW-43. On the marker prompt of a withdraw: the id of the answer it took back. */
     withdraws?: string | null;
+    /** SW-24. On a `response`: the note of an agent that stops. */
+    handoff?: {
+      done?: string | null;
+      left?: string | null;
+      evidence?: string | null;
+      next?: string | null;
+    } | null;
+    /** CIV-14b. The images of the task that the agent put on this activity. */
+    attachments?: AgentImage[] | null;
+    /** AP-16. A question: the person it is for. An `addressed` row: the person who took it. */
+    for?: string | null;
+    /** Task 5284. An `addressed` row: the id of the question that a person took. */
+    question?: string | null;
   };
   /**
    * The server's own facts. EA-6g: an archive request carries `request`.
@@ -138,6 +169,24 @@ export interface AgentActivity {
   /** The elicitation that a prompt answers. The server sets it. */
   in_reply_to?: string | null;
   created_at?: string | null;
+  /**
+   * SW-121e2. Only on `open_elicitation` of a run, and only with
+   * `AGENT_ANSWER_ADDRESSEE_ORGS` on: nobody can answer the question.
+   */
+  addressee_gone?: boolean;
+}
+
+/**
+ * CIV-14b. One image of an activity, as the server stores it: a file of the
+ * run's task that is a PNG, JPEG, GIF or WebP image. It holds no address.
+ */
+export interface AgentImage {
+  attachment_id: string;
+  name: string;
+  mime: string;
+  size: number;
+  /** The cookie serve route, which the gateway adds at each read. */
+  url?: string | null;
 }
 
 export interface AgentRun {
@@ -155,16 +204,48 @@ export interface AgentRun {
   client_name?: string | null;
   /** EA-13d. The host that the gateway verified, "claude.ai". Never self-declared. */
   client_host?: string | null;
-  /** EA-14a. The display name of the run's member, for "Held by <name>". */
+  /**
+   * WS-MCP SW-7b. The name that the agent gave its session, such as
+   * "backend-worker-3". Display data only: the agent chose it, and it grants
+   * nothing. `withAgentLabel` puts it beside the client name.
+   */
+  agent_label?: string | null;
+  /**
+   * WS-MCP SW-104 and SW-106. The machine, its kind and the model that the
+   * agent reported for its session, or that its box token proved. Display
+   * data only: the agent chose the text, and it grants nothing. `null` or
+   * absent reads "Not reported" (`agentPlaceLine` of `agentCardLook.ts`).
+   */
+  agent_host?: string | null;
+  agent_host_kind?: string | null;
+  agent_model?: string | null;
+  /**
+   * Task 3887. `checked` when the run's own connection is a box token of the
+   * organization, `reported` when the agent named the machine, else null. The
+   * one rule of the map read. Display data only: it grants nothing.
+   */
+  host_source?: HostSource | null;
+  /** SW-59a. The role that the session declared, or null. Display data only. */
+  role?: RunRole | null;
+  /** EA-14a. The display name of the run's member, for the holder line ("for <name>"). */
   member_name?: string | null;
   /**
    * EA-14a. True when an OPEN run has had no activity for longer than the
    * lease, so the next claim may take the task over. The gateway decides it.
    */
   lease_expired?: boolean;
+  /**
+   * SW-4. True when an OPEN run no longer keeps its task: its lease ended, or
+   * its connection is revoked or expired. The same answer as `held_by.stale`.
+   * A gateway before SW-4 does not send it, so `runHolderFree` falls back to
+   * `lease_expired`.
+   */
+  holder_free?: boolean;
   status: AgentRunStatus;
   /** The derived state (`AGENT_RUN_STATE_SQL`). A closed run reads its status. */
   state?: AgentRunState | null;
+  /** When the run row was made. A queued run has it before `started_at`. */
+  created_at?: string | null;
   started_at?: string | null;
   ended_at?: string | null;
   external_link?: string | null;
@@ -180,6 +261,331 @@ export interface AgentRun {
    * take it back. The key is there only while the gateway flag is on.
    */
   answer?: { id: string; seq: number; changeable: boolean } | null;
+  /**
+   * EA-18b. May the reader answer the open question? The server's answer, from
+   * `may_answer_run` (D-EA-14), on the one-run read. The key is there only
+   * while `AGENT_QUESTIONS_ORGS` holds the org. Absent means the old rule, so
+   * every member who sees the task may answer, and the panel reads it as true.
+   */
+  can_answer?: boolean;
+  /**
+   * Task 1045a (`agent_coordination.md` §3.2). The wait of a run that reads
+   * `waiting`, else null. A gateway before 1045a does not send it.
+   */
+  waiting?: AgentWaiting | null;
+  /**
+   * Task 1045c. The open strand of the run (`stranded` of the runs wire,
+   * SW-10a), else null. The sweep nudged the member and no word came since.
+   */
+  stranded?: AgentStranded | null;
+  /**
+   * LIMIT-1c (§3.12.20). The run waits on the Claude limit of its machine.
+   * The key is there only while the gateway flag holds the organization. Read
+   * it through `pausedLimitOf`.
+   */
+  paused_limit?: PausedLimit | null;
+  /** FLEET-4: the future reset of a subscription limit, an ISO time, or null. */
+  paused_resets_at?: string | null;
+  /**
+   * SW-64b (task 5620). The steers and pauses that the agent did not read in
+   * 10 minutes. The key is there only while `AGENT_NOTICES_ORGS` holds the
+   * organization. Read it through `steerNotRead`.
+   */
+  steer_unread?: SteerUnread | null;
+  /**
+   * SW-32 (task 1049). The checklist that the agent keeps on its run, or
+   * null. Each `set_run_plan` call replaces the whole list. The text of a
+   * step is the agent's own: draw it as text and nothing else.
+   */
+  plan?: AgentPlanStep[] | null;
+  /**
+   * FORGE-STEER (task 6527). How to reach the live session. The key is there
+   * only for the run's own member, while `FORGE_STEER_ORGS` holds the
+   * organization. Read it through `reachOf`.
+   */
+  reach?: unknown;
+  /** FORGE-STEER. That member's newest message to the run, with its state. */
+  steers?: unknown;
+  /** The connection that the run was asked on. Display data only. */
+  connection_id?: string | null;
+  /** The box that the run runs on, from the server's record. Display data only. */
+  box?: string | null;
+  /**
+   * FORGE-W5. The files and links that were added to the task while the run
+   * lived. Only the read of ONE run carries it (`GET /agent-runs/{id}`).
+   */
+  results?: AgentResults | null;
+}
+
+/** One file result: the descriptor of `attachments.py`. */
+export interface AgentResultFile {
+  attachment_id: string;
+  kind: "image" | "file";
+  name: string;
+  mime: string;
+  size: number;
+  added_by?: string | null;
+  created_at?: string | null;
+  url: string;
+}
+
+/** One link result: a row of `pm_task_refs`, with the facts of the GitHub App. */
+export interface AgentResultLink {
+  id: string;
+  kind: string;
+  provider: string;
+  ref: string;
+  repo: string | null;
+  number: number | null;
+  url: string | null;
+  title: string | null;
+  state: string | null;
+  checks_state: string | null;
+  merged_at?: string | null;
+  created_at?: string | null;
+}
+
+export interface AgentResults {
+  files: AgentResultFile[];
+  links: AgentResultLink[];
+}
+
+/** The four statuses of a plan step (`agent_runs.PLAN_STATUSES`). */
+export type AgentPlanStatus = "pending" | "inProgress" | "completed" | "canceled";
+
+export interface AgentPlanStep {
+  content: string;
+  status: AgentPlanStatus;
+}
+
+/**
+ * SW-32. What a task row says about a plan: the closed steps (`completed` and
+ * `canceled`), all steps, and the step in progress. `agent_plan` of the row.
+ */
+export interface AgentPlanSummary {
+  done: number;
+  total: number;
+  step: string | null;
+}
+
+/** "3 of 7", or null for no plan. A plan of no step reads as no plan. */
+export function planProgressText(plan?: Pick<AgentPlanSummary, "done" | "total"> | null): string | null {
+  if (!plan || !Number.isInteger(plan.total) || plan.total < 1) return null;
+  const done = Math.min(Math.max(Math.trunc(plan.done) || 0, 0), plan.total);
+  return `${done} of ${plan.total}`;
+}
+
+/** The summary of a plan that the run wire carries, as the gateway makes it. */
+export function planSummary(plan?: AgentPlanStep[] | null): AgentPlanSummary | null {
+  if (!plan || plan.length === 0) return null;
+  const current = plan.find((s) => s.status === "inProgress");
+  return {
+    done: plan.filter((s) => s.status === "completed" || s.status === "canceled").length,
+    total: plan.length,
+    step: current?.content.trim() || null,
+  };
+}
+
+/** `stranded` of the runs wire (`_stranded_out` in the gateway). */
+export interface AgentStranded {
+  reason?: string | null;
+  nudged_at?: string | null;
+  recovered_at?: string | null;
+  /** Seconds since the last activity, when the gateway measured it. */
+  idle_s?: number | null;
+  /**
+   * Client only. The time of the last word, in ms since the epoch.
+   * `stampStrands` sets it once, when the reply arrives.
+   */
+  last_word_ms?: number | null;
+}
+
+/** The facts of a strand that a task row or the panel draws. */
+export type AgentStrandFacts = Pick<AgentStranded, "nudged_at" | "idle_s" | "last_word_ms">;
+
+/** The keys that carry a strand: the runs wire, and the task row (1045d). */
+const STRAND_KEYS: ReadonlySet<string> = new Set(["stranded", "agent_stranded"]);
+
+/**
+ * Task 1045c. `idle_s` is true only at the moment of the read. So fix the time
+ * of the last word when the reply arrives: `arrivedMs` minus `idle_s`. This
+ * walks a reply and writes `last_word_ms` on each strand, in place. The one
+ * request seam (`call` in `api.ts`) runs it, so a cached row keeps its time.
+ */
+export function stampStrands(body: unknown, arrivedMs: number): void {
+  if (Array.isArray(body)) {
+    for (const item of body) stampStrands(item, arrivedMs);
+    return;
+  }
+  if (!body || typeof body !== "object") return;
+  for (const [key, value] of Object.entries(body)) {
+    if (STRAND_KEYS.has(key) && value && typeof value === "object") {
+      const strand = value as AgentStranded;
+      if (typeof strand.idle_s === "number" && Number.isFinite(strand.idle_s)) {
+        strand.last_word_ms = arrivedMs - strand.idle_s * 1000;
+      }
+    } else {
+      stampStrands(value, arrivedMs);
+    }
+  }
+}
+
+/**
+ * Task 1045c. "No word since 14:31" for a stranded run. The time is the last
+ * word (`last_word_ms`, from `stampStrands`), else the time of the nudge. It
+ * never reads the clock, so the line does not move as the row ages. Local
+ * time, HH:MM. Null for no strand.
+ */
+export function strandedLine(
+  stranded: AgentStrandFacts | null | undefined,
+): string | null {
+  if (!stranded) return null;
+  let at: number | null = null;
+  if (typeof stranded.last_word_ms === "number" && Number.isFinite(stranded.last_word_ms)) {
+    at = stranded.last_word_ms;
+  } else if (stranded.nudged_at) {
+    const t = Date.parse(stranded.nudged_at);
+    at = Number.isNaN(t) ? null : t;
+  }
+  if (at === null) return "No word for a while";
+  const d = new Date(at);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `No word since ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
+ * What a `waiting` run waits on (the CHECK of the gateway migration). Each is
+ * work that is not the agent's own. While its own sub-agents work, the run is
+ * working (owner, 2026-11-07). `agent` is another (external) agent.
+ */
+export type AgentWaitingOn = "ci" | "review" | "deploy" | "member" | "agent";
+
+/** The wait of a run (task 1045a): what, until when, and the agent's note. */
+export interface AgentWaiting {
+  on: AgentWaitingOn;
+  /** ISO time when the wait ends. */
+  until?: string | null;
+  note?: string | null;
+}
+
+/* ── The Claude limit of a machine (LIMIT-1c) ────────────────────────────── */
+
+/**
+ * LIMIT-1c (task 4704, `agent_coordination.md` §3.12.20). Why a run waits on
+ * the Claude capacity of its machine: `paused_limit` of the runs wire and of a
+ * map session node. The server sends the key only while
+ * `AGENT_LIMIT_ALERTS_ORGS` holds the organization. Display data only.
+ */
+export type PausedLimit = "usage_limit" | "credits_out" | "signed_out";
+
+/** The words of a paused run that waits on a limit, the same on every surface. */
+export const PAUSED_LIMIT_TEXT = "Paused: limit";
+/** FLEET-3 (task 5083). The words of a paused run that waits on a sign-in. */
+export const PAUSED_SIGN_IN_TEXT = "Paused: needs a sign-in";
+
+const PAUSED_LIMIT_TITLES: Readonly<Record<PausedLimit, string>> = {
+  usage_limit: "The Claude subscription of this machine reached its limit.",
+  credits_out: "The API credits of this machine ran out.",
+  signed_out: "A sign-in of this machine is gone. A person must sign in again.",
+};
+
+/** The checked word of the wire. A missing key, `null` and any other value read `null`. */
+export function pausedLimitOf(value: unknown): PausedLimit | null {
+  return value === "usage_limit" || value === "credits_out" || value === "signed_out" ? value : null;
+}
+
+/** FLEET-3. The words of the chip for each word: a sign-in, or a limit. */
+export function pausedLimitText(limit: PausedLimit): string {
+  return limit === "signed_out" ? PAUSED_SIGN_IN_TEXT : PAUSED_LIMIT_TEXT;
+}
+
+/**
+ * The run after a fresh detail. A fresh run with no `paused_limit` key drops
+ * the held one, so an old chip does not stay.
+ */
+export function mergeRun(held: AgentRun, fresh: AgentRun): AgentRun {
+  const next = { ...held, ...fresh };
+  if (!("paused_limit" in fresh)) delete next.paused_limit;
+  if (!("paused_resets_at" in fresh)) delete next.paused_resets_at;
+  // SW-64b: a fresh run with no `steer_unread` key drops the held line too.
+  if (!("steer_unread" in fresh)) delete next.steer_unread;
+  // FORGE-STEER: the same for the two keys of a flag that can go off.
+  if (!("reach" in fresh)) delete next.reach;
+  if (!("steers" in fresh)) delete next.steers;
+  return next;
+}
+
+/** The tip of the chip: which of the three kinds holds the run. */
+export function pausedLimitTitle(limit: PausedLimit): string {
+  return PAUSED_LIMIT_TITLES[limit];
+}
+
+/* ── Steer not read (SW-64b) ─────────────────────────────────────────────── */
+
+/**
+ * SW-64b (task 5620, `agent_coordination.md` §5.11). `steer_unread` of the
+ * runs wire and of a map session node: how many steers and pauses of a person
+ * the agent did not read in 10 minutes, and the oldest time. It holds no body
+ * and no sender. Display data only.
+ */
+export interface SteerUnread {
+  count: number;
+  oldest_at: string | null;
+}
+
+/** The words of the line, the same on the run panel and the session card. */
+export const STEER_NOT_READ_TEXT = "Steer not read";
+/** The tip of the session card chip, which holds no count. */
+export const STEER_NOT_READ_TITLE = "The agent did not read a steer in 10 minutes.";
+
+/** The checked value of the wire. A missing key, `null` and a bad shape read `null`. */
+export function steerUnreadOf(value: unknown): SteerUnread | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  const count = row.count;
+  if (typeof count !== "number" || !Number.isInteger(count) || count < 0) return null;
+  const at = typeof row.oldest_at === "string" && row.oldest_at ? row.oldest_at : null;
+  return { count, oldest_at: at };
+}
+
+/** True when the line shows: a count above 0. A count of 0 or no key hides it. */
+export function steerNotRead(value: unknown): boolean {
+  return (steerUnreadOf(value)?.count ?? 0) > 0;
+}
+
+/** The tip of the line. It says how many, and never what the steer said. */
+export function steerNotReadTitle(value: unknown): string {
+  const count = steerUnreadOf(value)?.count ?? 0;
+  const what = count === 1 ? "1 steer" : `${count} steers`;
+  return `The agent did not read ${what} in 10 minutes.`;
+}
+
+/** The words for each `on`, for "waiting on CI". */
+export const WAITING_ON_LABELS: Readonly<Record<AgentWaitingOn, string>> = {
+  ci: "CI",
+  review: "a review",
+  deploy: "a deploy",
+  member: "a person",
+  agent: "another agent",
+};
+
+/**
+ * "waiting on CI · about 25 min", from the wait of a run. The minutes round
+ * up, so a wait of 30 seconds still reads "about 1 min". With no wait, or an
+ * `on` the client does not know, it reads "waiting".
+ */
+export function waitingText(
+  waiting?: Pick<AgentWaiting, "on" | "until"> | null,
+  nowMs: number = Date.now(),
+): string {
+  const label = waiting && Object.prototype.hasOwnProperty.call(WAITING_ON_LABELS, waiting.on)
+    ? WAITING_ON_LABELS[waiting.on]
+    : null;
+  if (!label) return "waiting";
+  const until = Date.parse(waiting?.until ?? "");
+  if (Number.isNaN(until)) return `waiting on ${label}`;
+  const minutes = Math.max(1, Math.ceil((until - nowMs) / 60_000));
+  return `waiting on ${label} · about ${minutes} min`;
 }
 
 /** What `GET /projects/agent-runs/{run_id}` gives, after `normalizeRunDetail`. */
@@ -207,6 +613,8 @@ export interface AgentStartBody {
   connection_id: string;
   body: string;
   idempotency_key: string;
+  /** FORGE-9c: start a NEW run, and answer 409 when the member has an open one. */
+  new_run?: true;
 }
 
 /** The answer of a start. `created` is false when an open run answered. */
@@ -234,9 +642,14 @@ export function normalizeRunDetail(raw: unknown): AgentRunDetail {
 
 /** The runs list, in either `{rows}` or bare-array form. */
 export function agentRunRows<T>(raw: unknown): T[] {
+  return agentRunRowsOrNull<T>(raw) ?? [];
+}
+
+/** The same, and `null` for an answer that holds no list at all. */
+export function agentRunRowsOrNull<T>(raw: unknown): T[] | null {
   if (Array.isArray(raw)) return raw as T[];
   const rows = (raw as { rows?: unknown } | null)?.rows;
-  return Array.isArray(rows) ? (rows as T[]) : [];
+  return Array.isArray(rows) ? (rows as T[]) : null;
 }
 
 /** A fresh idempotency key for one write. */
@@ -266,13 +679,33 @@ export const CLIENT_LABELS: Readonly<Record<string, string>> = {
   "claude.ai": "Claude",
 };
 
+/** WS-55 EA-19b (spec §10.9). The start of a box stamp. */
+export const BOX_STAMP_PREFIX = "mcp:box:";
+
+/** True for a box stamp, `mcp:box:<slug>-<8 hex>` (EA-19b). */
+export function isBoxStamp(via?: string | null): boolean {
+  return (via ?? "").trim().toLowerCase().startsWith(BOX_STAMP_PREFIX);
+}
+
 /**
  * The name of a client stamp. A known stamp reads its label. Else the label
  * of its host, else the host itself, so `mcp:evil.example:claude-code` reads
- * "evil.example". An empty value reads "Agent".
+ * "evil.example". An empty value reads "Agent". EA-19b: a box stamp
+ * `mcp:box:<slug>-<8 hex>` reads "Box <slug>", and `mcp:box:<8 hex>` reads
+ * "Box". BOX-ON-3: a slug that holds `mbt-` and 8 more characters reads
+ * "Box". The rule of `agent_oauth.client_label`.
  */
 export function clientName(via?: string | null): string {
   const raw = (via ?? "").trim().toLowerCase();
+  if (raw.startsWith(BOX_STAMP_PREFIX)) {
+    const tail = raw.slice(BOX_STAMP_PREFIX.length);
+    // BOX-ON-3: a stamp made from a name that held a box token reads "Box".
+    // `mbt_` folds to `mbt-` in a slug. The rule of `agent_oauth._BOX_SLUG_TOKEN`.
+    const named = /^(.+)-[0-9a-f]{8}$/.exec(tail);
+    if (/mbt-[a-z0-9-]{8}/.test(named ? named[1] : tail)) return "Box";
+    if (named) return `Box ${named[1]}`;
+    return !tail || /^[0-9a-f]{8}$/.test(tail) ? "Box" : `Box ${tail}`;
+  }
   const body = raw.startsWith("mcp:") ? raw.slice(4) : raw;
   // An own key only: `mcp:constructor` must not read a property of Object.
   const label = (key: string) =>
@@ -281,6 +714,35 @@ export function clientName(via?: string | null): string {
   // no slug to an IPv6 host, so the whole body is the host.
   const host = (body.match(/:/g) ?? []).length > 1 ? body : body.split(":")[0];
   return label(body) ?? label(host) ?? (host || "Agent");
+}
+
+/** WS-MCP SW-7b. The most characters of a session label, as the gateway caps it. */
+export const AGENT_LABEL_MAX = 40;
+
+/**
+ * WS-MCP SW-7b (`agent_coordination.md` §3.7 item 2). The label of an agent
+ * session, cleaned again here: no control or format character, one space for
+ * each run of white space, and at most `AGENT_LABEL_MAX` characters. Null
+ * when nothing is left. The gateway cleans it first, by the same rules.
+ */
+export function agentLabelText(label?: string | null): string | null {
+  if (typeof label !== "string") return null;
+  const text = label
+    .replace(/[\p{Cc}\p{Cf}]/gu, (ch) => (/\s/.test(ch) ? " " : ""))
+    .replace(/\s+/g, " ")
+    .trim();
+  const shown = Array.from(text).slice(0, AGENT_LABEL_MAX).join("").trim();
+  return shown || null;
+}
+
+/**
+ * WS-MCP SW-7b. The client name with the label of the session beside it:
+ * "Claude Code (backend-worker-3)". The curated client name always comes
+ * first, so a label never takes its place. With no label, the client name.
+ */
+export function withAgentLabel(client: string, label?: string | null): string {
+  const shown = agentLabelText(label);
+  return shown ? `${client} (${shown})` : client;
 }
 
 /* ── The honest timeline (EA-13b) ─────────────────────────────────────────── */
@@ -386,6 +848,8 @@ export function firstName(
 export interface AgentPillFacts {
   /** `mcp:<slug>` of the run, when the caller knows it. */
   clientVia?: string | null;
+  /** SW-7b. The label of the run's agent session. The card line shows it. */
+  agentLabel?: string | null;
   /** The run's member, when the caller knows it. */
   memberEmail?: string | null;
   /** The newest thought, for the tooltip of "working". */
@@ -401,8 +865,58 @@ export interface AgentPillFacts {
    * else. Without it, the pill reads as it did before EA-13d.
    */
   viewerEmail?: string | null;
+  /**
+   * SW-121e3. The server says nobody can answer the open question
+   * (`open_elicitation.addressee_gone`). An `awaiting` pill then reads
+   * `ASK_AGAIN_TEXT`, neither "Needs you" nor "Waiting for <name>".
+   */
+  gone?: boolean;
   labels?: ReadonlyMap<string, string>;
+  /** Task 1045a. The wait of a `waiting` run: `agent_waiting` of the row. */
+  waiting?: Pick<AgentWaiting, "on" | "until"> | null;
+  /** Task 1045c. `agent_stranded` of the row: the open strand of the run. */
+  stranded?: AgentStrandFacts | null;
+  /** SW-32. The plan of the run, as `agent_plan` of the row. */
+  plan?: AgentPlanSummary | null;
+  /** The clock for the minutes of a wait. Tests pass it. */
+  nowMs?: number;
 }
+
+/**
+ * SW-121e3. True when the run of the task *taskId* waits on a question that
+ * nobody can answer: the server's key `open_elicitation.addressee_gone`, on a
+ * run that is still open. The task panel holds this fact in its own state, not
+ * in the task row, so a save of the row cannot drop it. False for no run, a run
+ * of another task, an ended or answered run, and a live question.
+ */
+export function runIsGone(
+  run: Pick<AgentRun, "task_id" | "status" | "open_elicitation"> | null | undefined,
+  taskId: string,
+): boolean {
+  if (!run || run.task_id !== taskId) return false;
+  if (run.status !== "awaiting" && run.status !== "in_progress") return false;
+  return run.open_elicitation?.addressee_gone === true;
+}
+
+/**
+ * SW-121e3. The body of the reporting effect of `useRunGone`. It reports
+ * (*taskId*, true) when *gone*, and gives back the cleanup that reports
+ * (*taskId*, false). *callback* is read when it reports, so the newest
+ * callback answers. Nothing reports for a run that is not gone.
+ */
+export function goneReport(
+  callback: () => ((taskId: string, gone: boolean) => void) | undefined,
+  taskId: string,
+  gone: boolean,
+): (() => void) | undefined {
+  if (!gone) return undefined;
+  callback()?.(taskId, true);
+  return () => callback()?.(taskId, false);
+}
+
+/** SW-121e3. The pill of a question that nobody can answer. The agent must ask again. */
+export const ASK_AGAIN_TEXT = "Ask again";
+export const ASK_AGAIN_TITLE = "Nobody can answer this question. The agent must ask again.";
 
 export interface AgentPillText {
   text: string;
@@ -428,6 +942,37 @@ export function agentPillText(
   return note ? { ...answer, title: note } : answer;
 }
 
+/* ── Ready (FORGE-W8, `metorite_forge.md` §11.6a) ───────────────────────── */
+
+/** The word of a task whose agent session ended and that the viewer did not open since. */
+export const READY_TEXT = "Ready";
+export const READY_TITLE = "The agent finished. Open the task to see the results.";
+
+/** A count from the server, as a whole number that is not below zero. */
+function countOf(n: unknown): number {
+  return typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+/** "1 link" or "2 links". Zero gives an empty string. */
+function counted(n: number, one: string, many: string): string {
+  return n === 0 ? "" : `${n} ${n === 1 ? one : many}`;
+}
+
+/**
+ * The words of the Ready chip. A link is a row of Related that the session
+ * added: a pull request, a web address or a task link (`agent_results.py`).
+ * The server counts them together, so the chip says "link". A zero count is
+ * left out, and with no result the chip says "Ready" alone.
+ */
+export function agentReadyText(counts: { files?: unknown; links?: unknown }): AgentPillText {
+  const parts = [
+    counted(countOf(counts.links), "link", "links"),
+    counted(countOf(counts.files), "file", "files"),
+  ].filter(Boolean);
+  const text = parts.length ? `${READY_TEXT} · ${parts.join(", ")}` : READY_TEXT;
+  return { text, title: READY_TITLE };
+}
+
 /** Whether *viewer* is the member of the run (case-insensitive). */
 function isViewer(member?: string | null, viewer?: string | null): boolean {
   const who = (viewer ?? "").trim().toLowerCase();
@@ -442,6 +987,7 @@ function pillText(
 ): AgentPillText {
   switch (state) {
     case "awaiting":
+      if (facts.gone === true) return { text: ASK_AGAIN_TEXT, title: ASK_AGAIN_TITLE };
       if (isViewer(facts.memberEmail, facts.viewerEmail)) {
         // EA3-50: the question is the viewer's to answer.
         return {
@@ -463,10 +1009,16 @@ function pillText(
         text: `${client} working`,
         title: facts.thought?.trim() || `${client} works on this task`,
       };
+    case "waiting":
+      // Task 1045a: the agent said that it waits, so the run is not idle.
+      return {
+        text: `${client} waiting`,
+        title: `${client} ${waitingText(facts.waiting, facts.nowMs)}`,
+      };
     case "queued":
       return {
         text: `Queued for ${client}`,
-        title: `${client} starts this run at its next session`,
+        title: `${client} starts this session at its next start`,
       };
     case "stale":
       return {
@@ -481,7 +1033,7 @@ function pillText(
     case "failed":
       return {
         text: "Agent failed",
-        title: `The run of ${client} failed`,
+        title: `The session of ${client} failed`,
       };
   }
 }
@@ -535,16 +1087,86 @@ export function lastSeq(activities: readonly AgentActivity[]): number | undefine
 
 /** The newest `thought` or `action`, as one line. */
 export function newestEphemeral(activities: readonly AgentActivity[]): string | null {
+  const a = newestEphemeralActivity(activities);
+  if (!a) return null;
+  if (a.type === "action" && a.content.action?.trim()) return `Running ${a.content.action.trim()}`;
+  return a.content.body?.trim() || null;
+}
+
+/**
+ * The activity of the run panel's line: the newest thought with text, or the
+ * newest action with a name or text. `newestEphemeral` reads its words, and
+ * CIV-14b draws its images beside them.
+ */
+export function newestEphemeralActivity(
+  activities: readonly AgentActivity[],
+): AgentActivity | null {
   for (let i = activities.length - 1; i >= 0; i -= 1) {
     const a = activities[i];
-    if (a.type === "thought" && a.content.body?.trim()) return a.content.body.trim();
+    if (a.type === "thought" && a.content.body?.trim()) return a;
     if (a.type === "action") {
-      const name = a.content.action?.trim();
-      if (name) return `Running ${name}`;
-      if (a.content.body?.trim()) return a.content.body.trim();
+      // SW-32: a plan write is a heartbeat, not a line to read.
+      if (a.content.action?.trim() === "set_run_plan") continue;
+      if (a.content.action?.trim() || a.content.body?.trim()) return a;
     }
   }
   return null;
+}
+
+/* ── Images on a question (CIV-14b, §12.9) ───────────────────────────────── */
+
+/** The most images that one activity carries (`agent_oauth.ACTIVITY_IMAGES_MAX`). */
+export const AGENT_IMAGES_MAX = 4;
+
+const ID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The served path of a file: a path of this origin (one `/`, never `//`) that
+ * ends in `/attachments/<id>/<name>`, with no query, fragment or backslash.
+ */
+const SERVED_PATH = /^\/(?!\/)[^?#\\]*\/attachments\/([0-9a-f-]{36})\/[^/?#\\]*$/i;
+
+/**
+ * The URL of one image: the cookie serve route that the gateway gives
+ * (`attachments.served_url`, `GET /projects/attachments/{id}/{name}` through
+ * the BFF proxy), so the member's session decides who reads it. It must be a
+ * path of this origin that names the same id, or the image does not draw.
+ * `attachmentImageUrl` then writes a name segment that needs no escape. Every
+ * `/api/projects/` path of the Projects UI sits in the client
+ * (`test_projects_ui_actions.py`), so the answer is the one source.
+ */
+export function agentImageUrl(image: AgentImage): string | null {
+  const served = typeof image.url === "string" ? SERVED_PATH.exec(image.url) : null;
+  if (!served || served[1].toLowerCase() !== image.attachment_id.toLowerCase()) return null;
+  return attachmentImageUrl(image.url as string, image.name.trim() || "image");
+}
+
+/**
+ * The images of an activity, as rows of the one attachment viewer. Each row
+ * needs an id in the shape of an id and a type that the app shows as an
+ * image. SVG never is one (`preview.ts`). At most `AGENT_IMAGES_MAX`, in the
+ * order the agent sent them. The card never reads the bytes path of the MCP.
+ */
+export function activityImages(
+  activity: Pick<AgentActivity, "content"> | null | undefined,
+): AttachmentRow[] {
+  const raw = activity?.content?.attachments;
+  if (!Array.isArray(raw)) return [];
+  const out: AttachmentRow[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const id = typeof item.attachment_id === "string" ? item.attachment_id : "";
+    const mime = typeof item.mime === "string" ? item.mime : "";
+    if (!ID_SHAPE.test(id) || previewKind(mime) !== "image") continue;
+    if (out.some((row) => row.attachment_id === id)) continue;
+    const name = typeof item.name === "string" ? item.name : "";
+    const size = typeof item.size === "number" && Number.isFinite(item.size) ? item.size : 0;
+    const url = agentImageUrl({ attachment_id: id, name, mime, size, url: item.url });
+    if (!url) continue;
+    out.push({ attachment_id: id, kind: "image", name: name || "image", mime, size, url });
+    if (out.length === AGENT_IMAGES_MAX) break;
+  }
+  return out;
 }
 
 /** The newest elicitation of the run, from the activities or the run row. */
@@ -617,6 +1239,54 @@ export function cardQuestion(elicitation: AgentActivity): ElicitationQuestion {
       recommended: Boolean(o.recommended),
     })),
   };
+}
+
+/** SW-43b. The words of the second step, before a costly option goes out. */
+export const ARE_YOU_SURE = "Are you sure?";
+
+function pickedOf(answers: ElicitationAnswers): { selected?: string[]; freeform?: string } {
+  return answers.Question ?? Object.values(answers)[0] ?? {};
+}
+
+/**
+ * SW-43b. The labels of the picked options that carry `confirm: true`. The
+ * panel asks "Are you sure?" while this list is not empty, and sends nothing.
+ */
+export function confirmLabels(
+  elicitation: AgentActivity,
+  answers: ElicitationAnswers,
+): string[] {
+  const options = elicitation.signal_metadata?.options ?? [];
+  return (pickedOf(answers).selected ?? []).filter((label) =>
+    options.some((o) => o.label === label && o.confirm === true),
+  );
+}
+
+/** SW-43b. The body of a replace: the answer to swap, the new options and a fresh key. */
+export interface ReplaceBody {
+  answer_id: string;
+  selected?: string[];
+  body?: string;
+  idempotency_key: string;
+}
+
+export function replacePayload(
+  answerId: string,
+  elicitation: AgentActivity,
+  answers: ElicitationAnswers,
+  idempotencyKey: string = newIdempotencyKey(),
+): ReplaceBody | null {
+  const prompt = answerPayload(elicitation, answers, idempotencyKey);
+  if (!prompt.selected?.length && !prompt.body) return null;
+  const out: ReplaceBody = { answer_id: answerId, idempotency_key: idempotencyKey };
+  if (prompt.selected?.length) out.selected = prompt.selected;
+  if (prompt.body) out.body = prompt.body;
+  return out;
+}
+
+/** SW-43b. True when any option of the question needs the "Are you sure?" step. */
+export function hasConfirmOption(elicitation: AgentActivity | null | undefined): boolean {
+  return (elicitation?.signal_metadata?.options ?? []).some((o) => o.confirm === true);
 }
 
 /**
@@ -706,7 +1376,7 @@ export function writeFailure(
 ): { text: string; reload: boolean } {
   const why = message?.trim() ?? "";
   if (status === 409) {
-    return { text: why || "This run changed. It now shows the newest state.", reload: true };
+    return { text: why || "This session changed. It now shows the newest state.", reload: true };
   }
   return { text: `${failure}${why ? ` ${why}` : ""} Try again.`, reload: false };
 }
@@ -746,6 +1416,10 @@ export interface AgentRowFacts {
   agent_state?: AgentState | null;
   agent_client_via?: string | null;
   agent_member_email?: string | null;
+  /** SW-7b. The label of the run's agent session, display data only. */
+  agent_label?: string | null;
+  /** SW-5. Who holds the task, from the gateway's `held_by`. Null for a free task. */
+  held_by?: TaskHeldBy | null;
   assignees?: string[];
 }
 
@@ -783,11 +1457,15 @@ export const WAITING_ON_ME_HINT = "No agent waits for your answer on a task in t
  * label comes from the map and never from the client.
  */
 export function runIdentity(
-  run: Pick<AgentRun, "client_via" | "client_name" | "client_host">,
+  run: Pick<AgentRun, "client_via" | "client_name" | "client_host" | "agent_label">,
 ): string {
   const name = run.client_name?.trim() || clientName(run.client_via);
+  // SW-7b: the label of the session sits beside the client name.
+  const shown = withAgentLabel(name, run.agent_label);
+  // EA-19b: the pill of a box reads the label only. Its host is `box`.
+  if (isBoxStamp(run.client_via)) return shown;
   const host = run.client_host?.trim() || hostOfStamp(run.client_via);
-  return host && host.toLowerCase() !== name.toLowerCase() ? `${name} \u00b7 ${host}` : name;
+  return host && host.toLowerCase() !== name.toLowerCase() ? `${shown} \u00b7 ${host}` : shown;
 }
 
 /** The host part of a stamp, `mcp:claude.ai:claude-code` -> `claude.ai`. */
@@ -858,8 +1536,43 @@ export function stripVisible(summary?: AgentSummary | null): boolean {
   return Boolean(summary) && AGENT_STRIP.some((item) => (summary?.[item.field] ?? 0) > 0);
 }
 
+/**
+ * SW-5: the two hold filters of the board. They ride the same `agent_focus`
+ * parameter, so the server takes one of them, or one strip focus, at a time.
+ * `held`: an AI session holds the task now. `free`: none does, and the
+ * server reads the `unheld` rule of the lease (`filters.unheld_clause`).
+ */
+export type HoldFocus = "held" | "free";
+
+export const HOLD_FILTERS: readonly { focus: HoldFocus; label: string; icon: string; title: string }[] = [
+  {
+    focus: "held",
+    label: "Held by an agent",
+    icon: "Bot",
+    title: "Tasks that an AI session holds now",
+  },
+  {
+    focus: "free",
+    label: "Free",
+    icon: "CircleDashed",
+    title: "Tasks that no AI session holds. An agent may claim them.",
+  },
+];
+
+/** The one focus the page and the server take: a strip focus or a hold filter. */
+export type AnyAgentFocus = AgentFocus | HoldFocus;
+
+export function isHoldFocus(focus: AnyAgentFocus | null | undefined): focus is HoldFocus {
+  return focus === "held" || focus === "free";
+}
+
+/** Does an AI session hold the task now? A held task whose lease ended is free. */
+export function isHeldByAgent(task: AgentRowFacts): boolean {
+  return Boolean(task.held_by) && task.held_by?.stale !== true;
+}
+
 /** The states that read as "working" on the strip and on the filter. */
-const WORKING_AGENT_STATES: readonly string[] = ["working", "answered", "stale"];
+const WORKING_AGENT_STATES: readonly string[] = ["working", "answered", "stale", "waiting"];
 
 /** The row facts that the oversight filters read. */
 export interface AgentOversightFacts extends AgentRowFacts {
@@ -886,11 +1599,15 @@ export function isAgentWork(task: AgentOversightFacts): boolean {
  */
 export function matchesAgentFocus(
   task: AgentOversightFacts,
-  focus: AgentFocus,
+  focus: AnyAgentFocus,
   me: string,
   nowMs: number = Date.now(),
 ): boolean {
   switch (focus) {
+    case "held":
+      return isHeldByAgent(task);
+    case "free":
+      return !isHeldByAgent(task);
     case "waiting":
       return isWaitingOnMe(task, me);
     case "queued":
@@ -911,12 +1628,19 @@ export const AGENT_LANES: readonly { key: string; label: string }[] = [
   { key: "awaiting", label: "Needs you" },
   { key: "answered", label: "Answered" },
   { key: "working", label: "Working" },
+  { key: "waiting", label: "Waiting" },
   { key: "queued", label: "Queued" },
   { key: "stale", label: "Idle" },
   { key: "stopping", label: "Stopping" },
   { key: "failed", label: "Failed" },
   { key: "none", label: "No agent" },
 ];
+
+/**
+ * AMR-4: the word of an ended state that the Agents view draws. It is not a
+ * lane of `AGENT_LANES`, so the "Agent work" board gets no new column.
+ */
+export const AGENT_ENDED_WORDS: Record<string, string> = { completed: "Done" };
 
 /** The lane key of a task row: its state, or `none`. An unknown state is `none`. */
 export function agentLaneKey(state?: string | null): string {
@@ -1003,32 +1727,112 @@ export const RELEASE_COPY = {
 
 /** The confirm text. It names the client, and says what stays. */
 export function releaseBody(clientLabel: string): string {
-  return `${clientLabel} gives this task up. The task keeps its status and its assignees. Another AI session can then claim it.`;
+  return `${clientLabel} gives this task up. The assignees stay. The task moves back to To Do, or to In progress while a pull request is open. Another agent can then take it.`;
 }
 
 /**
- * "Held by Priya via Claude Code", the one line of the card. *labels* maps an
- * address to a display name, as the pill does. The run's own `member_name`
- * comes next, then the address.
+ * The time of "since". The clock time for a hold of today, else the day and
+ * the month. *timeZone* is for a test. The page leaves it out, so the member
+ * reads their own clock. A stamp that does not parse gives null.
  */
-export function heldByLine(
-  run: Pick<AgentRun, "member_email" | "member_name" | "client_via" | "client_name" | "client_host">,
+export function sinceText(
+  iso: string | null | undefined,
+  nowMs: number = Date.now(),
+  timeZone?: string,
+): string | null {
+  const at = Date.parse(iso ?? "");
+  if (Number.isNaN(at)) return null;
+  const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone });
+  if (day.format(at) !== day.format(nowMs)) return day.format(at);
+  return new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone,
+  }).format(at);
+}
+
+/**
+ * SW-5. The ONE holder line of a held task: "Worked by <client> for <member>
+ * since <time>". The task card and the run panel both draw it (task 3913), so
+ * one fact has one wording. *labels* maps an address to a display name, as
+ * the pill does. The gateway's own `member_name` comes next, then the address.
+ * A hold with no start time drops "since". *agentLabel* is the SW-7b session
+ * label, beside the client: "Worked by Claude Code (backend-worker-3) for ...".
+ */
+export function holderLine(
+  held: TaskHeldBy,
   labels?: ReadonlyMap<string, string>,
+  nowMs: number = Date.now(),
+  timeZone?: string,
+  agentLabel?: string | null,
 ): string {
   const who =
-    labels?.get(run.member_email.trim().toLowerCase()) ||
-    run.member_name?.trim() ||
-    run.member_email;
-  const client = run.client_name?.trim() || clientName(run.client_via);
-  return `Held by ${who} via ${client}`;
+    labels?.get(held.member.trim().toLowerCase()) || held.member_name?.trim() || held.member;
+  const client = held.client_name?.trim() || clientName(held.client_via);
+  const since = sinceText(held.since, nowMs, timeZone);
+  return `Worked by ${withAgentLabel(client, agentLabel)} for ${who}${since ? ` since ${since}` : ""}`;
+}
+
+/**
+ * The holder line of the run panel: `holderLine` for an open run. "since" is
+ * the run's `started_at`, the same stamp as the card's `held_by.since`
+ * (`held_by_of` reads `COALESCE(started_at, created_at)` of that run).
+ */
+export function heldByLine(
+  run: Pick<
+    AgentRun,
+    | "member_email"
+    | "member_name"
+    | "client_via"
+    | "client_name"
+    | "client_host"
+    | "agent_label"
+    | "started_at"
+    | "created_at"
+  >,
+  labels?: ReadonlyMap<string, string>,
+  nowMs: number = Date.now(),
+  timeZone?: string,
+): string {
+  return holderLine(
+    {
+      member: run.member_email,
+      member_name: run.member_name,
+      client_via: run.client_via,
+      client_name: run.client_name,
+      // The card's `held_by.since` is COALESCE(started_at, created_at) of the
+      // same run (`held_by_of`), so a queued run with no start reads the same.
+      since: run.started_at ?? run.created_at ?? null,
+    },
+    labels,
+    nowMs,
+    timeZone,
+    run.agent_label,
+  );
 }
 
 /** The word beside the line when the lease ended. */
 export const STALE_HOLD_TEXT = "stale";
 
+/** SW-4. Whether the next claim can take the task: the server's holder-free answer. */
+export function runHolderFree(run: Pick<AgentRun, "holder_free" | "lease_expired">): boolean {
+  return run.holder_free ?? run.lease_expired ?? false;
+}
+
+/**
+ * H-409 item 2 (task 748). The permission that lets a person release the
+ * run of another member. It is the slug of the gateway's
+ * `agent_runs.RELEASE_ADMIN_PERMISSION`, and a Python fence holds the two
+ * equal. Ending a run is a write, so `admin:members:read` does not give it
+ * (owner, Q5 of `agent_coordination.md` §8).
+ */
+export const RELEASE_ADMIN_PERMISSION = "admin:members:manage";
+
 /**
  * May the caller release this run? The run's member, an assignee of the
- * task, or an admin, as the gateway checks. The server decides in the end.
+ * task, or a holder of `RELEASE_ADMIN_PERMISSION` (`isAdmin`), as the
+ * gateway checks. The server decides in the end.
  */
 export function canReleaseRun(
   run: Pick<AgentRun, "member_email" | "status">,
@@ -1089,6 +1893,10 @@ export function archiveWaitingText(
  * line, or nothing. Only the run's member sees either, because no other
  * member may withdraw. The held line shows only when a reply box shows too,
  * since it says "Reply below".
+ *
+ * SW-120: the live answer may be the answer of the person that the question
+ * named (AP-16 ``for``). It is not the member's answer, so the member sees
+ * neither the button nor "has your answer".
  */
 export function withdrawShown(
   run: AgentRun,
@@ -1097,6 +1905,9 @@ export function withdrawShown(
   canReply: boolean,
 ): boolean {
   if (!answer || !run.answer || !isMember) return false;
+  const by = answer.actor?.trim().toLowerCase();
+  const member = run.member_email?.trim().toLowerCase();
+  if (by && member && by !== member) return false;
   return run.answer.changeable || canReply;
 }
 

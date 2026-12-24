@@ -33,9 +33,20 @@ export interface Email {
    */
   htmlRemote?: boolean;
   bodyTruncated: boolean;
+  /** Why this mail has no body, in words of the gateway (task 6066). The pane
+   *  shows it in place of the body. It is never mail text, so no reply quotes it. */
+  bodyNotice?: string;
+  /** With `bodyNotice`: a later try can read the text, so the button stays. */
+  bodyRetry?: boolean;
   snippet: string;
   hasAttachments: boolean;
   attachments?: Attachment[];
+  /**
+   * "failed" when the gateway could not get the files of this mail from the
+   * provider (an expired token, a rate limit). An empty list with "ok" or no
+   * value is a mail with inline pictures only. Never guess it from the list.
+   */
+  attachmentsStatus?: "ok" | "failed";
   isRead: boolean;
   isStarred: boolean;
   isFlagged: boolean;
@@ -46,7 +57,8 @@ export interface Email {
   /** Outlook categories / Gmail user labels with optional colors. */
   categories: string[];
   folder: string;
-  receivedAt: string; // ISO 8601
+  /** ISO 8601, or null when the provider sent no date (DIG-3). The list shows "No date". */
+  receivedAt: string | null;
   syncedAt: string;
   /** When set and in the future, the conversation is snoozed out of the inbox
    *  until this time (ISO 8601). Null/absent for normal mail. */
@@ -55,6 +67,9 @@ export interface Email {
   rank?: number;
   /** Search-only: highlighted snippet (<mark>…</mark>) showing why it matched. */
   highlight?: string;
+  /** Search-only (MIQ-5a): true when the hit does not match all the words of
+   *  the query, and only its meaning found it. The list row says "Related". */
+  related?: boolean;
   /**
    * "Also in" (WS-17 EM-T8g-3, D-EM-22): the id of each other mailbox of the
    * member that holds a copy of this mail. The list and search send it. The
@@ -64,6 +79,14 @@ export interface Email {
    * none, so an IMAP mailbox pairs with nothing. Empty when no copy is known.
    */
   alsoIn?: string[];
+}
+
+/** `rules_job` of `GET /email/accounts` (EM-S11). */
+export interface RulesJob {
+  /** `downloading` fetches the older mail. `processing` does the work. */
+  phase: "downloading" | "processing";
+  processed: number;
+  total: number;
 }
 
 export interface EmailAccount {
@@ -105,6 +128,14 @@ export interface EmailAccount {
    * from a gateway that predates the flag, and absent means "do not wait".
    */
   initialSyncDone?: boolean;
+  /**
+   * The run of the rules over older mail that is in flight on this mailbox
+   * (EM-S11, D-EM-73). Absent with no run, for a test run, and from a gateway
+   * before EM-S11.
+   */
+  rulesJob?: RulesJob | null;
+  /** `sweep_job` (EM-S11b): the sweep of the Email Cleaner in flight. */
+  sweepJob?: RulesJob | null;
   // ── Guided onboarding (EM-T6, spec §10.4.7) ──
   // Each field is optional. A gateway before EM-T6a or EM-T6b sends none of
   // them, and the UI then keeps the behaviour it had before (EM-T6d).
@@ -644,6 +675,8 @@ export interface ExecutedRule {
   conditions?: RuleConditions | null;
   /** Matched rule's full action specs (label/to/subject…), for the popover. */
   rule_actions?: RuleAction[];
+  /** The server says the mail was moved or deleted before the rule ran. */
+  mail_gone?: boolean;
 }
 
 /** One event in a single message's audit timeline (GET /messages/{id}/timeline).
@@ -659,6 +692,8 @@ export interface MessageTimelineEvent {
   /** rule/skipped: */
   rule_id?: string | null;
   rule_name?: string | null;
+  /** The server says the mail was moved or deleted before the rule ran. */
+  mail_gone?: boolean;
   /** APPLIED | SKIPPED | FAILED | UNDONE | REJECTED … */
   status?: string;
   automated?: boolean;
@@ -694,6 +729,16 @@ export interface RunMessageResult {
   unavailable?: boolean;
 }
 
+/** What a mail is, for its signature (WS-17 SG-5): the kinds of `signature.py`
+ *  and of `email_messages.draft_kind`. */
+export type MailKind = "new" | "reply" | "forward";
+
+/** One link or image that the server's signature clean removed. */
+export interface SignatureRemoved {
+  kind: "link" | "image";
+  value: string;
+}
+
 export interface AssistantSettings {
   account_id: string;
   about: string;
@@ -703,7 +748,26 @@ export interface AssistantSettings {
    *  recognises it (a client-side re-derivation could drift by whitespace and
    *  get double-signed). */
   signature_text?: string;
+  /** The text of the signature of a reply and of a forward (WS-17 SG-5b). ""
+   *  means that the member chose none. An older gateway sends neither. */
+  signature_text_reply?: string;
+  signature_text_forward?: string;
+  /** Each form that a stored draft of this mailbox can hold, in any reply
+   *  mode. An older gateway does not send it. */
+  signature_texts_held?: string[];
+  /** What the server's clean took out of the signature at this save (WS-17
+   *  SG-1, D-EM-70): each link or image whose address is not https, mailto
+   *  or tel. Empty on a GET. */
+  signature_removed?: SignatureRemoved[];
+  /** False when this server has no https address to host a signature image,
+   *  so the editor turns its upload button off (§23.3.9). */
+  signature_image_upload?: boolean;
   auto_run: boolean;
+  /** Read-only: true when the member chose Auto-run (task 2267). The server
+   *  reads a stored choice stamp or a stored `auto_run: true` (task 2305). A
+   *  row that a save of another field wrote is no choice. False: no stored
+   *  choice. The PUT ignores it. Absent on an older server. */
+  auto_run_chosen?: boolean;
   cold_email_blocker: ColdBlockerMode;
   // No model or tier field: our code picks the tier of each email AI task
   // (D-EM-7, D-EM-61). The server answers none, and a fence keeps them out
@@ -752,6 +816,14 @@ export interface AssistantSettings {
    *  Returned by GET/PUT for display; never sent back to change it. */
   own_domain?: string;
 }
+
+/**
+ * The body of a settings save (task 2305). `auto_run_choice` is the
+ * write-only marker of the member's own Auto-run act. With it, the PUT stamps
+ * the choice. Only `autoRunChoiceBody` (`lib/assistantSettings.ts`) sets it,
+ * and no answer carries it.
+ */
+export type AssistantSettingsSave = AssistantSettings & { auto_run_choice?: true };
 
 export type DraftConfidence = "ALL_EMAILS" | "STANDARD" | "HIGH_CONFIDENCE";
 

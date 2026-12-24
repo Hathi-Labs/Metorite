@@ -475,7 +475,8 @@ async def test_the_mailbox_redis_keys_go_and_no_other(gmail, monkeypatch):
 
 def test_the_namespaces_are_the_writers_own():
     assert teardown._mailbox_namespaces() == (
-        "email-brief", "email-status-backoff", "email-blank-rule", "email-llm")
+        "email-brief", "email-status-backoff", "email-blank-rule", "email-llm",
+        "email-inline-files")
 
 
 async def test_a_redis_failure_still_answers_204(gmail, monkeypatch):
@@ -918,6 +919,10 @@ _KNOWN_MAILBOX_DELETES = {
         "detached purge rows, and the door tears down after it (PR-G7c)",
     ("scripts/demo_seed/seed_demo.py", "DELETE FROM email_accounts"):
         "a demo seed on a dev box, which removes its own seeded mailbox",
+    ("scripts/demo_seed/aroh_mfg/email.py", "DELETE FROM email_accounts"):
+        "the Kaveri demo seed (AROH-DEMO S2) on the test stack. Its reset "
+        "removes only its own mailbox. The mailbox never syncs, so it holds "
+        "no provider link, no memory and no embedding to tear down",
 }
 
 
@@ -969,12 +974,20 @@ class _DoorResult:
     def fetchall(self) -> list[Any]:
         return self._rows
 
+    def all(self) -> list[Any]:
+        """STU-B6c-1: the purge reads the installs that run as the member."""
+        return self._rows
+
     def fetchone(self) -> Any:
         return self._rows[0] if self._rows else None
 
     def first(self) -> Any:
         """WS-53 CRM-Q33: the CRM half of the purge reads its cursor row."""
         return self.fetchone()
+
+    def mappings(self) -> _DoorResult:
+        """ACC-1: the purge reads the integration access rules. No row, no rule."""
+        return self
 
     def scalar(self) -> Any:
         return self._scalar
@@ -995,6 +1008,10 @@ class _DoorDB:
         self.events.append(("sql", sql.split(" ")[0], sql[:60]))
         if "r.slug = 'owner'" in sql:
             return _DoorResult(scalar=self.owners)
+        # STU-B6c-1: the clear of `run_as` takes the org lock of
+        # `package_install` first. It reads the bound org at read committed.
+        if sql.startswith("SELECT CAST(CAST(NULLIF(current_setting('app.tenant_id'"):
+            return _DoorResult(rows=[(DOOR_ORG, "read committed")])
         # WS-61 KC-1a: the purge lists the connection registry for the
         # member's Knowledge sources. This door holds none.
         if "FROM integration_connections" in sql:

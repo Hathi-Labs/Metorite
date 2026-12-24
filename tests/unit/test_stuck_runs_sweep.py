@@ -69,3 +69,13 @@ def test_stopping_run_counts_and_bad_timestamp_does_not_abort():
     good = _run("waits on the owner", status="stopping")
     assert len(sweep.find_stuck([bad, good], NOW)) == 1
     assert sweep.find_stuck([{"id": "r", "status": "in_progress", "latest_line": None}], NOW) == []
+
+
+def test_a_run_with_waiting_set_is_not_flagged():
+    """SW-124, FM 13. A run that set ``waiting`` waits correctly. The sweep
+    reads the structure, not the thought, and leaves it alone."""
+    waits = _run("waiting on the owner for the merge approval")
+    waits["waiting"] = {"on": "member", "until": "2026-11-05T18:00:00+00:00", "note": None}
+    assert sweep.find_stuck([waits], NOW) == []
+    # The control: the same line with no waiting is flagged.
+    assert [s["run_id"] for s in sweep.find_stuck([_run("waiting on the owner for the merge approval")], NOW)] == ["r1"]

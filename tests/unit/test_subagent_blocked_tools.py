@@ -62,6 +62,7 @@ MEMORY_WRITES = [
 SENDS = [
     "send_email", "forward_email", "unsubscribe_sender", "send_draft", "schedule_send",
     "create_lead", "update_deal_status", "log_activity", "convert_lead",
+    "crm_update_record", "crm_update_task",
 ]
 AUTOMATION = [
     "run_workflow", "create_rule", "update_rule", "create_rules_from_prompt",
@@ -79,6 +80,12 @@ DRAW_A_CARD = [
     "show_view",
     # STU-G2: the Studio plan card waits on one confirmation card
     "studio_plan",
+    # WF-6a (task 5905): the open Forms tab of the CRM shows a new web form
+    "crm_create_form",
+    # STU-MAPS MAPS-1b-i (task 6256): the map card of the chat
+    "show_map",
+    # STU-MAPS MAPS-2 slice B (task 6297): the route card of the chat
+    "map_route",
 ]
 SPECIALISTS = [
     "apis_config", "app_builder", "crm_assistant", "email_assistant",
@@ -291,7 +298,7 @@ def test_the_tables_match_production() -> None:
     assert set(DRAW_A_CARD) | {"emit_generative_ui"} == set(sc.DISPLAY_TOOLS)
     assert set(DELEGATION[:5]) == set(eg.DELEGATION_TOOLS)
     assert len(DELEGATION) == 12
-    assert len(MEMORY_WRITES) == 11 and len(SENDS) == 9 and len(AUTOMATION) == 11
+    assert len(MEMORY_WRITES) == 11 and len(SENDS) == 11 and len(AUTOMATION) == 11
     assert len(ASK_THE_MEMBER) == 5
 
 

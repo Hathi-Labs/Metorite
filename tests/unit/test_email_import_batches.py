@@ -67,6 +67,7 @@ from acb_common.db import bind_tenant, clear_tenant, release_tenant
 # ``openai``, which it imports, subclasses that class at import.
 from acb_llm import key_store as _key_store
 from email_ingestion.providers.base import (
+    BaseEmailProvider,
     EmailAddress,
     EmailFolder,
     EmailMessage,
@@ -108,6 +109,12 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 
 _FMT = "%Y-%m-%dT%H:%M:%SZ"
 _ORG = "11111111-2222-3333-4444-555555555555"
+
+
+async def _no_auth_wait(*_a, **_k):
+    """No sign-in wait (task 4211), so the loop syncs at once and reads no
+    database."""
+    return None
 
 
 @pytest.fixture(autouse=True)
@@ -690,20 +697,22 @@ def test_the_import_cap_is_far_above_the_deep_sweep() -> None:
 
 
 async def test_the_default_import_sorts_cuts_and_drops_mail_newer_than_until() -> None:
-    """IMAP uses the default of ``BaseEmailProvider`` (item 1). Gmail has its
-    own import since EM-G5a (``test_gmail_import.py``)."""
+    """The default of ``BaseEmailProvider`` (item 1). Gmail has its own import
+    since EM-G5a (``test_gmail_import.py``), and IMAP since task 5225
+    (``test_email_imap_import.py``)."""
     def _m(pid, at):
         return EmailMessage(provider_message_id=pid, thread_id=None,
                             folder="inbox", received_at=at)
 
     until = T0 - timedelta(hours=1)
-    assert "import_batches" not in vars(IMAPProvider)
+    assert "import_batches" in vars(IMAPProvider)
     p = IMAPProvider({"host": "imap.example.org", "username": "u", "password": "p"})
     p.sync_messages = AsyncMock(return_value=SyncResult(messages=[  # type: ignore[method-assign]
         _m("b", T0 - timedelta(hours=3)), _m("new", T0), _m("none", None),
         _m("a", until), _m("c", (T0 - timedelta(hours=2)).replace(tzinfo=None)),
     ]))
-    batches = await _collect(p.import_batches(since=FLOOR, until=until, size=2))
+    batches = await _collect(
+        BaseEmailProvider.import_batches(p, since=FLOOR, until=until, size=2))
     assert [[m.provider_message_id for m in b] for b in batches] == [
         ["a", "c"], ["b", "none"]]
     assert p.sync_messages.await_args.kwargs == {"deep": True, "since": FLOOR}
@@ -780,7 +789,9 @@ def _msg(pid: str, at: datetime | None) -> EmailMessage:
     return EmailMessage(provider_message_id=pid, thread_id=f"t-{pid}",
                         folder="inbox", subject=f"s {pid}", body_text="body",
                         from_address=EmailAddress(name="S", email="s@x.test"),
-                        received_at=at)
+                        received_at=at,
+                        # The rows here are Outlook, which reports its labels.
+                        categories_authoritative=True)
 
 
 class _Batches:
@@ -953,7 +964,7 @@ async def test_no_import_batch_reaches_the_reconcile_or_the_label_learner(
         reconciled.append([m.provider_message_id for m in sync_result.messages])
         return 0
 
-    async def _learn(hook, account_id, changes):
+    async def _learn(hook, account_id, changes, _started_at):
         learned.append([m.provider_message_id for m, _ in changes])
 
     async def _hook(*_a, **_k):
@@ -1518,6 +1529,7 @@ async def test_a_short_catch_up_backs_the_loop_off(monkeypatch) -> None:
     monkeypatch.setattr(sched, "_sync_account", _sync)
     monkeypatch.setattr(sched, "run_hook", _hook)
     monkeypatch.setattr(sched, "_get_account_sync_interval", _interval)
+    monkeypatch.setattr(sched, "_auth_wait_left", _no_auth_wait)
     monkeypatch.setattr(sched.asyncio, "sleep", _sleep)
     with pytest.raises(asyncio.CancelledError):
         await sched._account_sync_loop("acc-1", 300, organization_id=_ORG)

@@ -382,18 +382,24 @@ async def test_no_card_for_a_source_of_org_b(conns, app_engine) -> None:  # noqa
 
 
 async def test_the_org_predicate_holds_with_row_level_security_off(conns, app_engine) -> None:  # noqa: F811
-    """The query keeps its own org predicate. A session that bypasses RLS (the
-    owner role of the box) must still read one org only."""
+    """The query keeps its own org predicate. A session that RLS does not filter
+    (the owner role of the box) must still read one org only.
+
+    Non-vacuity asks what the session SEES, not what its role is called. A
+    superuser or BYPASSRLS login sees org B while bound to org A. So does the
+    Cloud SQL login, through the R8 owner-parity policy (task 5058), where no
+    role may hold BYPASSRLS (task 5229)."""
     from gateway.routes.knowledge import my_day
 
     from tests.unit._tenant_ladder import tenant_engine_scope
 
-    with conns.admin_engine.connect() as c:
-        bypass = c.execute(text(
-            "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user")).scalar()
-    assert bypass, "the admin role does not bypass RLS, so this test would prove nothing"
     theirs = _source(conns, conns.org_b, CONNECTOR, "needs_reconnect")
     mine = _source(conns, conns.org_a, CONNECTOR, "needs_reconnect")
+    with conns.admin_engine.begin() as c:
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": conns.org_a})
+        unfiltered = c.execute(text(
+            "SELECT count(*) FROM kb_sources WHERE id = CAST(:s AS uuid)"), {"s": theirs}).scalar()
+    assert unfiltered == 1, "RLS filters the admin session, so this test would prove nothing"
     ana = _principal(CONNECTOR, conns.org_a)
     from acb_common.db import bind_tenant, clear_tenant, release_tenant
 

@@ -1,9 +1,14 @@
 """Publish authority (spec workflows_app.md Q3, migration 133).
 
-Drafting and Test runs need only ``feature:workflows``; making a workflow LIVE
-— publish, rollback, disable — needs ``workflows:publish``. These tests pin
-the route gates declaratively (no Postgres, no HTTP client) plus the resolved
+Drafting and Test runs never need ``workflows:publish``; making a workflow
+LIVE — publish, rollback, disable, enable — needs it. These tests pin the
+route gates declaratively (no Postgres, no HTTP client) plus the resolved
 `capabilities` outcome the browser uses to grey out the button.
+
+STU-J1-3 adds ``feature:studio`` to the writes and to a test run of the draft,
+where ``WORKFLOW_STUDIO_GATE_ORGS`` holds the org. That gate and the class of
+each route are pinned in ``test_workflows_author_gate.py``. This file pins
+the publish verb only.
 """
 
 from __future__ import annotations
@@ -18,14 +23,22 @@ from gateway.routes.workflows.publish import PUBLISH_PERMISSION
 LIVE_ROUTES = {
     "/workflows/{workflow_id}/publish",
     "/workflows/{workflow_id}/versions/{version}/rollback",
+    # STB-6c: arming one trigger makes it live (owner decision, 2026-11-13).
+    "/workflows/{workflow_id}/triggers/{kind}/state",
+}
+
+#: The stop routes. Since STU-J3c-2 they check the right in the body, because
+#: the owner of the workflow may stop it too, with the org on
+#: ``WORKFLOW_STOP_ORGS``. With the org off the flag the body check still asks
+#: for ``workflows:publish`` (``test_workflows_author_gate.py``).
+STOP_ROUTES = {
     "/workflows/{workflow_id}/disable",
-    # Re-enable arms the triggers again — same authority as publish, and the
-    # escape hatch out of the R2 auto-disable policy.
     "/workflows/{workflow_id}/enable",
 }
 
-#: Authoring routes that must stay open to any member holding the feature —
-#: a draft fires no triggers and its writes are still broker-held.
+#: Authoring routes that must never need the publish verb — a draft fires no
+#: triggers and its writes are still broker-held. (STU-J1-3 gates the writes
+#: on `feature:studio` instead, behind its flag: test_workflows_author_gate.py.)
 DRAFTING_ROUTES = {
     "/workflows/{workflow_id}/validate",
     "/workflows/{workflow_id}/run",
@@ -74,13 +87,29 @@ def test_live_routes_all_require_publish_authority() -> None:
         assert PUBLISH_PERMISSION in _required_permissions(routes[path]), path
 
 
+def test_stop_routes_check_the_right_in_the_body() -> None:
+    """The stop routes carry the router gate only, and each handler calls the
+    body check. Mutation: drop ``_stop_gate`` from a handler -> red."""
+    import inspect
+
+    from gateway.routes.workflows import publish
+
+    routes = _routes_by_path()
+    for path in STOP_ROUTES:
+        assert path in routes, f"{path} is no longer registered"
+        assert _required_permissions(routes[path]) == {"feature:workflows"}, path
+    for fn in (publish.disable_workflow, publish.enable_workflow):
+        src = inspect.getsource(fn)
+        assert "_stop_gate(user)" in src and "_check_stop_right(user, row)" in src, fn.__name__
+
+
 def test_publish_route_gate_rejects_a_member_without_the_permission() -> None:
     """The gate's own decision, exercised through the resolved access set."""
     drafter = build_access(["feature:workflows"], roles=["member"])
     publisher = build_access(["feature:workflows", PUBLISH_PERMISSION], roles=["manager"])
     owner = build_access(["*"], roles=["owner"])
 
-    assert drafter.can_use_feature("workflows")  # can still build + test
+    assert drafter.can_use_feature("workflows")  # reads, and builds where J1-3 is off
     assert not drafter.has(PUBLISH_PERMISSION)
     assert publisher.has(PUBLISH_PERMISSION)
     assert owner.has(PUBLISH_PERMISSION)  # "*" covers it — no literal grant

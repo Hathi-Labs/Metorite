@@ -125,6 +125,8 @@ beforeEach(() => {
   vi.stubEnv(ANON_KEY_FLAG, "");
   // CP-12k ships dark too. Every case above describes one door at a time.
   vi.stubEnv(PASSPHRASE_FALLBACK_FLAG, "");
+  // AROH-5 ships dark too. Unset is the Supabase link.
+  vi.stubEnv("OPERATOR_TOKEN_SOURCE", "");
 });
 
 describe("flag ON, Supabase not configured", () => {
@@ -440,5 +442,57 @@ describe("the passphrase fallback", () => {
     const body = text(await render());
     expect(body).toContain("admits everybody");
     expect(body).toContain("OPERATOR_PASSPHRASE_FALLBACK");
+  });
+});
+
+// ── AROH-5 (task 4242): the Google token source ─────────────────────────────
+//
+// With `OPERATOR_TOKEN_SOURCE=google` the button opens this server's start
+// route, and no Supabase link is built. Unset, the page is unchanged: the
+// Supabase cases above run with the variable unset.
+describe("token source google (AROH-5)", () => {
+  beforeEach(() => {
+    vi.stubEnv(IDENTITY_FLAG, "1");
+    vi.stubEnv(SIGNIN_PROVIDER_FLAG, "google");
+    vi.stubEnv("OPERATOR_TOKEN_SOURCE", "google");
+    vi.stubEnv("OPERATOR_CONSOLE_ORIGIN", ORIGIN);
+    vi.stubEnv("OPERATOR_GOOGLE_CLIENT_ID", "client.apps.googleusercontent.com");
+    vi.stubEnv("OPERATOR_GOOGLE_CLIENT_SECRET", "test-secret");
+  });
+
+  it("links the button to the start route, not to Supabase", async () => {
+    vi.stubEnv("OPERATOR_SUPABASE_URL", SUPABASE);
+    const page = await render();
+    expect(text(page)).toContain("Sign in with Google");
+    expect(hrefs(page)).toContain("/api/operator/google/start");
+    expect(hrefs(page).join(" ")).not.toContain("/auth/v1/authorize");
+  });
+
+  it("never puts the client secret on the page", async () => {
+    const page = await render();
+    expect(JSON.stringify(hrefs(page))).not.toContain("test-secret");
+    expect(text(page)).not.toContain("test-secret");
+  });
+
+  it("names the Google settings when the client is missing", async () => {
+    vi.stubEnv("OPERATOR_GOOGLE_CLIENT_SECRET", "");
+    const page = await render();
+    expect(hrefs(page)).not.toContain("/api/operator/google/start");
+    expect(text(page)).toContain("OPERATOR_GOOGLE_CLIENT_SECRET");
+  });
+
+  it("offers no button on an unknown token source", async () => {
+    vi.stubEnv("OPERATOR_TOKEN_SOURCE", "auth0");
+    vi.stubEnv("OPERATOR_SUPABASE_URL", SUPABASE);
+    const page = await render();
+    expect(hrefs(page).join(" ")).not.toContain("/api/operator/google/start");
+    expect(hrefs(page).join(" ")).not.toContain("/auth/v1/authorize");
+  });
+
+  it("keeps the Supabase link when the source is unset", async () => {
+    vi.stubEnv("OPERATOR_TOKEN_SOURCE", "");
+    vi.stubEnv("OPERATOR_SUPABASE_URL", SUPABASE);
+    const page = await render();
+    expect(hrefs(page).join(" ")).toContain("/auth/v1/authorize");
   });
 });

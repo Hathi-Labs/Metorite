@@ -11,14 +11,18 @@
  * `askAgent.test.ts` runs each rule in the node-env vitest.
  */
 
-import { agentClaim, agentHost, type AgentConnection } from "@/app/integrations/lib/agents";
+import { CLOUD_PLACE_ANCHOR, type AgentConnection } from "@/app/integrations/lib/agents";
 
 import type { AgentRun, AgentStartBody, AgentStartResult } from "./agentRuns";
 import { isOpenRun, newIdempotencyKey } from "./agentRuns";
+import { offeredPlaces } from "./agentPlaces";
 import { ProjectsApiError } from "./api";
 
 /** Where a member connects an agent: the Integrations "AI agents" view (EA-4b). */
 export const CONNECT_AGENT_HREF = "/integrations?view=agents";
+
+/** Where a member adds a place: the "Claude cloud" block of that view (CLD-3b). */
+export const ADD_PLACE_HREF = `${CONNECT_AGENT_HREF}#${CLOUD_PLACE_ANCHOR}`;
 
 /** The scope an agent needs to pick a run up. A read-only agent cannot move it. */
 export const RUN_WRITE_SCOPE = "projects:write";
@@ -51,6 +55,9 @@ export const ASK_COPY = {
   connect: "Connect an agent",
   listFailed: "Could not load your agents. Close this and try again.",
   sentOne: "Request sent.",
+  /** FORGE-9a: the short dialog turned into this one at the press of Start. */
+  maybeArrived: "Your last request may have arrived. Close this and look at the task.",
+  maybeWorking: "Nothing is sent yet. An agent may already work on this task. Write what to tell it.",
   done: "Done",
 } as const;
 
@@ -70,6 +77,10 @@ export function bulkDescription(count: number): string {
 export interface AskTarget {
   id: string;
   title?: string | null;
+  /** Its number, for the prompt of a hand-off to claude.ai (CLD-3b). */
+  number?: number | null;
+  /** Its project, for the last machine of the member there (FORGE-9a). */
+  projectId?: string | null;
 }
 
 /** The result of one task of a bulk ask, for its own row. */
@@ -125,30 +136,13 @@ export function outcomeLine(outcomes: readonly AskOutcome[]): string {
 /**
  * The connections a member can ask: live rows that may write to Projects.
  * A connection with `projects:read` only can find the run, but it can never
- * move it out of `queued`, so it is not offered.
+ * move it out of `queued`, so it is not offered. FORGE-W3: the rows come in
+ * the server's order, and a row with `place.offer` false stays out.
  */
 export function askableConnections(
   rows: readonly AgentConnection[] | null | undefined,
 ): AgentConnection[] {
-  return (rows ?? []).filter((row) => (row.scopes ?? []).includes(RUN_WRITE_SCOPE));
-}
-
-/**
- * The label of one connection in the picker: the verified host, then the
- * name the agent gives itself as a claim. Two connections of one client
- * differ by their dates, so the label adds the day it was connected.
- */
-export function connectionLabel(
-  row: AgentConnection,
-  all: readonly AgentConnection[] = [row],
-): string {
-  const host = agentHost(row);
-  const name = (row.client_name || "").trim();
-  const base = agentClaim(row) && name ? `${name} (${host})` : host;
-  const twins = all.filter((other) => agentHost(other) === host).length;
-  if (twins < 2) return base;
-  const day = (row.created_at || "").slice(0, 10);
-  return day ? `${base}, connected ${day}` : base;
+  return offeredPlaces((rows ?? []).filter((row) => (row.scopes ?? []).includes(RUN_WRITE_SCOPE)));
 }
 
 /** The instruction as the gateway gets it, or null when it is empty. */

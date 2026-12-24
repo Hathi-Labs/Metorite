@@ -181,7 +181,7 @@ async def _remove(org: str, email: str) -> None:
 
     async with tenant_session(org) as session:
         member = await get_member(session, org, email)
-        await remove_member_rows(session, org, member)
+        await remove_member_rows(session, org, member, actor_email="admin@example.test")
 
 
 # ── The purge ──────────────────────────────────────────────────────────────
@@ -265,7 +265,7 @@ async def test_p5_the_operator_door_purge_deletes_the_row(db, monkeypatch) -> No
     async def _counts(*_a: Any, **_kw: Any) -> TeardownCounts:
         return TeardownCounts()
 
-    monkeypatch.setattr(operator, "_require_operator_token", lambda _t: None)
+    monkeypatch.setattr(operator, "_require_operator_token", lambda *_a: None)
     monkeypatch.setattr(offboard, "organization_id_for_slug", _org)
     monkeypatch.setattr(operator, "purge_identity_shadow", _none)
     monkeypatch.setattr(operator, "invalidate_for", lambda *_e: None)

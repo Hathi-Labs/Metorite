@@ -102,6 +102,12 @@ class Comment(BaseModel):
     body_md: str
 
 
+#: The product name that a :class:`Loss` text holds. The importer may not
+#: import the brand (D80), so :func:`plan.build_plan` takes the name of this
+#: process and puts it in place of this word (AROH-3d, task 4272).
+LOSS_PRODUCT = "Metorite"
+
+
 class Loss(BaseModel):
     """A whole field the source file never carries."""
 

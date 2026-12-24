@@ -57,6 +57,7 @@ from acb_skills.reply_card import (
 )
 from fastapi import BackgroundTasks, Depends, HTTPException
 from gateway.routes.email.automation.drafting import (
+    FORMATTING_TEXT_ONLY,
     DraftReplyRequest,
     _store_ai_draft,
     _upsert_reply_draft,
@@ -73,11 +74,14 @@ from gateway.routes.email.core import (
     router,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
+from gateway.routes.email.markdown_mail import draft_text, mail_text
 from gateway.routes.email.quoting import strip_for_reading
+from gateway.routes.email.signature import resolve_signature
 from gateway.routes.email.transport.send import (
     SendEmailRequest,
     _as_uuid,
     send_email,
+    thread_head,
 )
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
@@ -87,13 +91,13 @@ EXCERPT_CHARS = 600
 
 #: The mail a reply card answers: a mail of a mailbox of the caller. The
 #: owner join keeps a mail of another member out, as ``_reply_target`` does.
+#: The signature of the reply comes from the resolver (``_load_mail``, WS-17
+#: SG-2), never from a subselect here.
 REPLY_ROW_SQL = (
     "SELECT em.id::text AS id, em.account_id::text AS account_id, "
     "em.provider_message_id, em.thread_id, em.subject, em.from_address, "
     "em.to_addresses, em.cc_addresses, em.received_at, em.snippet, em.body_text, "
-    "em.folder, em.internet_message_id, ea.provider, "
-    "(SELECT s.signature FROM email_assistant_settings s "
-    " WHERE s.account_id = em.account_id) AS signature "
+    "em.folder, em.internet_message_id, ea.provider "
     "FROM email_messages em JOIN email_accounts ea ON ea.id = em.account_id "
     "WHERE em.id = CAST(:mid AS uuid) AND ea.user_id = :uid"
 )
@@ -105,8 +109,9 @@ REPLY_CARD_NOT_FOUND = "Message not found"
 MAX_ADDED = 20
 #: The Redis namespace of the record of a reply card's added people.
 REPLY_RECORD_NAMESPACE = "reply-card"
-#: The record lives a little longer than the card waits (``held_card``).
-REPLY_RECORD_TTL_S = 3700
+#: Task 5642: the record lives as long as the card's ask row
+#: (``card_sent.card_record_ttl_s``), so a Send of a parked card finds it. It
+#: lived 3700 seconds before, a little longer than a live card waits.
 
 #: The notice of a card where the member was only on Bcc (item 11). A Reply
 #: all would show the other people that the member got the mail.
@@ -129,6 +134,9 @@ DRAFT_STATE_UNREAD = "The state of this draft could not be read. Try again in a 
 #: The 503 when the record of a card cannot be read at the act (fix round 1).
 RECORD_UNREAD = ("The record of this card could not be read, so nothing was sent or "
                  "saved. Ask for the reply again.")
+#: Task 5642: the 409 of a late Send whose card record is gone. It claims no
+#: send, and it names one next step.
+CARD_EXPIRED = "This card expired, so nothing was sent. Ask the assistant to draft it again."
 #: The classes that a Bcc of a held chat may have (§21.15, the rule of 21.10
 #: open question 5): a person that the member knows. A held chat refuses a
 #: Bcc to any other address, and no tick can allow it.
@@ -220,6 +228,8 @@ class ReplyCardRequest(BaseModel):
     #: With no ``draft``: the member's steer for the drafter ("say yes to
     #: Friday"). The card still shows the result in full.
     instruction: str = Field(default="", max_length=2000)
+    #: TC-3a: False writes no memory of the draft (``DraftReplyRequest``).
+    remember: bool = True
     #: The Reply all choice that the card opens with. The draft in Drafts
     #: takes the recipients of that choice. The server still derives them.
     #: ``None`` lets the server choose (§22.6): Reply all when anyone besides
@@ -243,6 +253,15 @@ class ReplyCardRequest(BaseModel):
     #: ``org`` or ``sent``, and the record keeps the flag for the Bcc that
     #: the member types on the card (``/reply-card/bcc``).
     held: bool = False
+    #: The chat thread that shows the card (HRD-8b-3). The tool sets it from the
+    #: run, in a run that draws the edit card. With the thread, the record of the
+    #: card can be revised through a chat message (``redraft.revise_new_mail_card``).
+    card_thread_id: str = Field(default="", max_length=200)
+    #: HRD-10d-3 (task 3824): True asks for ``thread_head``, the local id of
+    #: the newest message of the thread that is not a draft, read before the
+    #: drafter. Only ``compose_reply`` with ``CHAT_CARD_PRECONDITION_ORGS`` on
+    #: asks, and it sends the id back as ``expect_thread`` of the act.
+    thread_head: bool = False
 
 
 class ReplyCardBccRequest(BaseModel):
@@ -284,6 +303,11 @@ class ReplyCardActRequest(BaseModel):
     card_request_id: str
     card_thread_id: str
     answer: str
+    #: HRD-10d-3 (task 3824): the ``thread_head`` of the card. A Send passes
+    #: it to ``POST /email/send``, which reads the thread again and refuses a
+    #: newer message with 409 ``thread_changed``. A Save does not read it,
+    #: because it sends nothing. With no value the act is as before.
+    expect_thread: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 def _address(item: Any) -> str:
@@ -406,7 +430,7 @@ async def _read_reply_to(db: Any, owner: str, row: Any) -> list[str]:
 class _Mail:
     """The parts of the original mail that a reply card needs."""
 
-    def __init__(self, row: Any, me: Any, reply_to: list[str]) -> None:
+    def __init__(self, row: Any, me: Any, reply_to: list[str], signature: str = "") -> None:
         frm = row.from_address if isinstance(row.from_address, dict) else (
             json.loads(row.from_address or "{}") if isinstance(row.from_address, str) else {})
         self.account_id = str(row.account_id)
@@ -426,7 +450,8 @@ class _Mail:
         body = strip_for_reading(row.body_text or "") or row.snippet or ""
         self.excerpt = " ".join(body.split())[:EXCERPT_CHARS]
         self.provider = str(getattr(row, "provider", "") or "")
-        self.signature = str(getattr(row, "signature", "") or "")
+        # The signature of a reply from the mailbox, from the resolver.
+        self.signature = signature or ""
         self.folder = str(getattr(row, "folder", "") or "").lower()
 
     def was_received(self) -> bool:
@@ -474,8 +499,11 @@ async def _load_mail(message_id: str, owner: str) -> _Mail:
     async with _tenant_session() as db:
         row = await _reply_row(db, message_id, owner)
         me = await resolve_self(db, str(row.account_id))
+        # WS-17 SG-2 (D-EM-66): the signature of a reply. While reply_mode is
+        # `full`, the default, it is the bytes of before.
+        signature = await resolve_signature(db, str(row.account_id), "reply")
         reply_to = await _read_reply_to(db, owner, row)
-    return _Mail(row, me, reply_to)
+    return _Mail(row, me, reply_to, signature)
 
 
 async def reply_recipients(
@@ -533,6 +561,8 @@ async def reply_card(
     write is best effort: a failure leaves the card as it was."""
     owner = user.email or "anonymous"
     mail = await _load_mail(req.message_id, owner)
+    # HRD-10d-3: the head of the thread BEFORE the drafter reads it.
+    head = await _card_thread_head(mail, owner) if req.thread_head else {}
     reply_to, reply_cc = mail.recipients(False)
     all_to, all_cc = mail.recipients(True)
     if not reply_to:
@@ -549,7 +579,8 @@ async def reply_card(
     if not agreed.strip():
         drafted = await draft_reply_smart(
             DraftReplyRequest(account_id=mail.account_id, message_id=req.message_id,
-                              create_draft=False, instruction=req.instruction),
+                              create_draft=False, instruction=req.instruction,
+                              remember=req.remember),
             user,
         )
     # Review of #1191, P1: no hidden character and no long blank run reaches
@@ -612,9 +643,20 @@ async def reply_card(
     # Item 10 (task 1526): a card with a text will write a draft, so its record
     # says ``draft_pending`` in this same write. The act refuses a card whose
     # draft id never reached the record.
+    # HRD-8b-3: with the edit card on, the record names the chat thread, and the
+    # card TAKES a link that fits it (a reply card draws no "Draft N", so it would
+    # only leave the link waiting for an unrelated card).
+    from acb_skills.reply_card import edit_card_on
+    from gateway.routes.email.automation.redraft import link_fields
+
+    org = str(getattr(user, "organization_id", None) or "")
+    thread = req.card_thread_id.strip() if org and edit_card_on(org) else ""
+    link = (await link_fields(user, thread, all_to, cc=[*all_cc, *added], bcc=bcc_people,
+                              act="reply") if thread else {})
     card_id = await _write_reply_record(
         user, str(_as_uuid(req.message_id)), added, bcc=bcc_people, held=req.held,
-        draft_pending=bool(body.strip()))
+        draft_pending=bool(body.strip()), thread=thread, to=all_to,
+        cc=[*all_cc, *added], link=link, thread_head=head.get("thread_head", ""))
     # With no record, the card writes no draft (task 1526, fix round 1): the
     # act could not check that the draft left Drafts, and a send from the
     # Email app plus a Send on the card would mail each person twice.
@@ -734,6 +776,7 @@ async def reply_card(
         # A draft of the member stays in Drafts, beside the card's draft.
         "kept_draft": kept_draft,
         **unsaved,
+        **head,
     }
     if classes is not None:
         out["classes"] = classes
@@ -835,6 +878,42 @@ async def _recent_reply(mail: Any) -> dict[str, str]:
     except Exception as exc:
         _log.warning("email.reply_card_recent_failed", error=type(exc).__name__)
         return {}
+
+
+async def _card_thread_head(mail: _Mail, owner: str) -> dict[str, str]:
+    """``{"thread_head": <local id>}`` of the card (HRD-10d-3), "" for a mail
+    with no thread. A fault escapes and fails the card, so a card that asked
+    for the head never sends with no check."""
+    async with _tenant_session() as db:
+        row = await thread_head(db, owner, mail.account_id, mail.thread_id)
+    return {"thread_head": row.id if row is not None else ""}
+
+
+@router.get("/thread-head")
+async def thread_head_route(
+    message_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, str]:
+    """HRD-10d-3 (task 3824): the local id of the newest message of the thread
+    of one mail of the member, that is not a draft (``send.thread_head``).
+    ``send_email`` reads it for a reply before its card, and only with
+    ``CHAT_CARD_PRECONDITION_ORGS`` on. A read: it writes nothing and calls
+    no provider. A mail that is not the member's is a 404."""
+    mid = _as_uuid(message_id)
+    if mid is None:
+        raise HTTPException(status_code=404, detail=REPLY_CARD_NOT_FOUND)
+    owner = user.email or "anonymous"
+    async with _tenant_session() as db:
+        row = (await db.execute(text(
+            "SELECT em.account_id::text AS account_id, em.thread_id FROM email_messages em"
+            " JOIN email_accounts ea ON ea.id = em.account_id"
+            " WHERE em.id = CAST(:id AS uuid) AND "
+            + mailbox_predicate("ea", uid="uid", level="read")),
+            {"id": mid, "uid": owner})).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail=REPLY_CARD_NOT_FOUND)
+        head = await thread_head(db, owner, row.account_id, row.thread_id)
+    return {"message_id": head.id if head is not None else ""}
 
 
 # ── A reply that already left (owner report, 2026-11-03, task 1526) ─────────
@@ -1137,6 +1216,9 @@ def _reply_record_key(card_id: str) -> Any:
 async def _write_reply_record(
     user: UserContext, message_id: str, added: list[str], *,
     bcc: Sequence[str] = (), held: bool = False, draft_pending: bool = False,
+    thread: str = "", to: Sequence[str] = (), cc: Sequence[str] = (),
+    link: dict[str, Any] | None = None,
+    thread_head: str = "",
 ) -> str:
     """Record the added people of one card under a card id that this server
     mints. Returns the id, or "" on a fault. With "" the card adds nobody
@@ -1145,11 +1227,18 @@ async def _write_reply_record(
     and ``made_at``, the time the server made the card (2026-11-03). The act
     refuses when the mailbox sent a reply in the thread after that time.
     ``draft_pending`` (item 10) says that the card will write a draft. Only
-    :func:`_note_card_draft` clears it, and the act refuses while it is set."""
+    :func:`_note_card_draft` clears it, and the act refuses while it is set.
+
+    HRD-8b-3: with a chat ``thread`` the record also holds ``kind``, the thread,
+    and the To and Cc of the card (all of the mail's people and the added ones),
+    so a chat message that closes the card can spend it and link the next card
+    (``redraft``). *link* is the link that this card took (``revises``, ``draft``,
+    ``changed``). The act reads none of these keys."""
     import uuid
 
     from acb_common.tenant_redis import organization_scope
     from gateway.routes.email.automation import held_card as hc
+    from gateway.routes.email.automation.card_sent import card_record_ttl_s
 
     org = str(getattr(user, "organization_id", None) or "")
     if not org:
@@ -1158,11 +1247,18 @@ async def _write_reply_record(
     rec = {"owner": (user.email or "").strip().lower(), "message_id": message_id,
            "added": list(added), "bcc": list(bcc), "held": bool(held),
            "made_at": time.time(), "draft_pending": bool(draft_pending)}
+    if thread:
+        rec.update({"kind": "reply", "thread": thread,
+                    "to": [str(a) for a in to], "cc": [str(a) for a in cc], **(link or {})})
+    if thread_head:
+        # HRD-10d-3: the head of the thread that the card showed. Only a card
+        # that asked for it holds it, so the record of before is unchanged.
+        rec["thread_head"] = thread_head
     try:
         with organization_scope(org):
             done = await hc._tenant_redis().set(
                 _reply_record_key(card_id), json.dumps(rec), nx=True,
-                ex=REPLY_RECORD_TTL_S)
+                ex=card_record_ttl_s())
     except Exception as exc:  # the class only
         _log.warning("email.reply_card_record_write_failed", error=type(exc).__name__)
         return ""
@@ -1216,10 +1312,15 @@ class _CardRecord(NamedTuple):
     made_at: float | None = None
     #: The card meant to write a draft, and no id reached the record (item 10).
     draft_pending: bool = False
+    #: The held flag of the record, or None when no record was read. Only a
+    #: record that says False sends HTML (task 3605).
+    held: bool | None = None
+    #: HRD-10d-3: the head of the thread that the card showed, or "".
+    thread_head: str = ""
 
 
 async def _take_reply_record(
-    user: UserContext, card_id: str, message_id: str,
+    user: UserContext, card_id: str, message_id: str, *, strict: bool = False,
 ) -> _CardRecord:
     """The record of the card *card_id*, read once (``GETDEL``): the added
     people, the Bcc, the draft that the card wrote and the time it was made.
@@ -1228,10 +1329,12 @@ async def _take_reply_record(
     or another mail all give an empty record. The act then takes only the
     people of the mail, no Bcc, and checks nothing. A card whose record
     write failed wrote no draft (``reply_card``). An EXPIRED record is not
-    that case: the card can hold a draft, and the act checks nothing, as for
-    a card from before this release. The record lives ``REPLY_RECORD_TTL_S``
-    (3700 s) and a card waits 3600 s, so only a late answer, for example to
-    a parked card, meets an expired record (item 11, §18.9.1).
+    that case: the card can hold a draft. Since task 5642 the record lives
+    as long as the card's ask row (``card_sent.card_record_ttl_s``).
+
+    *strict* (task 5642): the late Send of a parked card (``late_card``)
+    needs the record. With no record of this member and this mail, it
+    answers 409 ``card_expired``, and the act sends and saves nothing.
 
     A Redis fault answers 503, so the act sends and saves nothing (task 1526,
     fix round 1): the record that it could not read can name a draft."""
@@ -1241,6 +1344,8 @@ async def _take_reply_record(
     none = _CardRecord([], [])
     org = str(getattr(user, "organization_id", None) or "")
     if not org or not card_id:
+        if strict:
+            raise HTTPException(status_code=409, detail=CARD_EXPIRED)
         return none
     try:
         with organization_scope(org):
@@ -1251,6 +1356,9 @@ async def _take_reply_record(
         raise HTTPException(status_code=503, detail=RECORD_UNREAD) from exc
     rec = _record_of(raw, user, message_id)
     if rec is None:
+        if strict:
+            _log.warning("email.reply_card_answer_refused", reason="card_expired")
+            raise HTTPException(status_code=409, detail=CARD_EXPIRED)
         return none
     made = rec.get("made_at")
     return _CardRecord(
@@ -1259,6 +1367,8 @@ async def _take_reply_record(
         str(_as_uuid(str(rec.get("draft_id") or "")) or ""),
         float(made) if isinstance(made, (int, float)) and not isinstance(made, bool) else None,
         rec.get("draft_pending") is True,
+        rec.get("held") is not False,
+        str(rec.get("thread_head") or "")[:64],
     )
 
 
@@ -1380,15 +1490,9 @@ async def reply_card_act(
     """Send the member's reply, or save it to Drafts, exactly as confirmed.
 
     The answer must be on record for THIS card and THIS member
-    (``reply_card.take_reply_answer``), and it is taken once. The To and Cc
-    are derived again here, and they must equal the lists the card showed.
-    A reply that already left answers 409 (:func:`_reply_left`). Each
-    refusal sends and saves nothing."""
-    from acb_skills.reply_card import (
-        parse_reply_answer,
-        reply_body_refusal,
-        take_reply_answer,
-    )
+    (``reply_card.take_reply_answer``), and it is taken once. Then
+    :func:`act_reply_card` does the one act of the card."""
+    from acb_skills.reply_card import take_reply_answer
 
     owner = (user.email or "").strip().lower()
     org = getattr(user, "organization_id", None)
@@ -1399,6 +1503,27 @@ async def reply_card_act(
             status_code=409,
             detail="This reply was not confirmed on its card, so nothing was sent or saved.",
         )
+    return await act_reply_card(req, background, user)
+
+
+async def act_reply_card(
+    req: ReplyCardActRequest, background: BackgroundTasks, user: UserContext,
+    *, strict: bool = False, progress: dict[str, bool] | None = None,
+) -> dict[str, Any]:
+    """The one act of a reply card, after the answer is proved.
+
+    The route proves the answer with the record that respond-input wrote.
+    The late Send of a parked card (task 5642, ``late_card``) proves it with
+    the claim of the card's ask row, and passes *strict*: a card with no
+    record then answers 409 ``CARD_EXPIRED``, never a send that checks
+    nothing. The To and Cc are derived again here, and they must equal the
+    lists the card showed. A reply that already left answers 409
+    (:func:`_reply_left`). Each refusal sends and saves nothing.
+    ``progress["sending"]`` becomes True just before the send or the save."""
+    from acb_skills.reply_card import parse_reply_answer, reply_body_refusal
+    from gateway.routes.email.automation import card_sent
+
+    owner = (user.email or "").strip().lower()
     choice = parse_reply_answer(req.answer)
     if choice is None:
         raise HTTPException(status_code=422, detail="The card answer is not a reply.")
@@ -1423,7 +1548,8 @@ async def reply_card_act(
     # pick from it. The added people come from the server's record of THIS
     # card, read once, never from a request field.
     derived_to, derived_cc = mail.recipients(True)
-    card = await _take_reply_record(user, req.card_request_id, req.message_id)
+    card = await _take_reply_record(user, req.card_request_id, req.message_id,
+                                    strict=strict)
     added, derived_bcc = card.added, card.bcc
     derived_cc = _unique([*derived_cc, *added], {a.lower() for a in derived_to})
     # §21.15: the Bcc comes from the record of THIS card too. A Bcc that is
@@ -1453,11 +1579,23 @@ async def reply_card_act(
         _log.warning("email.reply_card_answer_refused", reason=reason)
         raise HTTPException(status_code=409, detail={"reason": reason, "message": words})
     subject = _reply_subject(mail.subject)
+    if progress is not None:
+        progress["sending"] = True
     if choice.action == "send":
+        # Task 3605: the text of the card is Markdown. Only a card whose record
+        # says that the chat is not held sends HTML. A held chat, and a card
+        # with no record, send the text part alone.
+        html_ok = card.held is False
         res = await send_email(
             SendEmailRequest(
                 account_id=mail.account_id, to=to, cc=cc or None, bcc=bcc or None,
-                subject=subject, body_text=body, reply_to_message_id=req.message_id,
+                subject=subject, body_text=body if html_ok else mail_text(body),
+                body_markdown=html_ok, reply_to_message_id=req.message_id,
+                # HRD-10d-3: the record of THIS card wins. A request that
+                # leaves the field out cannot skip the check, and a request
+                # cannot name another head. Only a card with no head in its
+                # record takes the field of the request.
+                expect_thread=card.thread_head or req.expect_thread,
             ),
             background, user,
         )
@@ -1469,16 +1607,25 @@ async def reply_card_act(
                   refused=len(refused),
                   left_out=len(derived_to) + len(derived_cc) + len(derived_bcc)
                   - len(to) - len(cc) - len(bcc))
+        # Task 5642: the mark of the send, so a second press says when it went.
+        at = await card_sent.settle(user, req.card_request_id, card_sent.SENT,
+                                    provider_id=str((res or {}).get("id") or ""))
         return {"ok": True, "action": "send",
                 "to": [a for a in to if a.lower() not in refused],
                 "cc": [a for a in cc if a.lower() not in refused], "mailbox": mail.mailbox,
                 "id": (res or {}).get("id"), **({"bcc": took} if took else {}),
+                **({"sent_at": at} if at else {}),
                 **({"refused": sorted(refused)} if refused else {})}
     draft_id = await _save_draft(mail, user.email or owner, to, cc, subject, body,
                                  **({"bcc": bcc} if derived_bcc else {}))
     _log.info("email.reply_card_saved", reply_all=choice.reply_all)
+    at = await card_sent.settle(user, req.card_request_id, card_sent.SAVED)
+    # Task 3605: a draft holds text only (``_write_draft``), and the answer
+    # says when the Markdown formatting of the text did not go into it.
+    lost = {"formatting": FORMATTING_TEXT_ONLY} if draft_text(body)[1] else {}
     return {"ok": True, "action": "save", "to": to, "cc": cc, "mailbox": mail.mailbox,
-            "draft_id": draft_id, **({"bcc": bcc} if bcc else {})}
+            "draft_id": draft_id, **({"bcc": bcc} if bcc else {}),
+            **({"saved_at": at} if at else {}), **lost}
 
 
 async def _chat_record(mail: _Mail) -> list[str] | None:
@@ -1510,7 +1657,13 @@ async def _write_draft(
 
     ``progress["provider"]`` becomes True when the provider write returned
     (task 1526, item 11). A fault after that point leaves a provider draft
-    that the rolled-back local row does not name."""
+    that the rolled-back local row does not name.
+
+    Task 3605: the text of a card is Markdown, and a draft holds text only.
+    So the provider draft and the record of ``chat_wrote`` both get the text
+    part of ``markdown_mail.mail_bodies``, the same string. A plain text
+    does not change."""
+    body = draft_text(body)[0]
     async with _tenant_session() as db:
         async with provider_session(db, owner, account_id=mail.account_id) as sess:
             wrote = await _upsert_reply_draft(

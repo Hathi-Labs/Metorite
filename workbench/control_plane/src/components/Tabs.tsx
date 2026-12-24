@@ -22,6 +22,29 @@ import Link from "next/link";
 import React from "react";
 import Icon from "@/components/Icon";
 
+/**
+ * The tab counts. They are dimmed to 60% (underline) and 50% (segmented),
+ * which put them at 3.70 : 1 in Aroh light. Under the design refresh
+ * (`html[data-refresh]`) they keep the tab's own ink, 4.5 : 1 or more
+ * (THEME-1m, task 5451). Flag off: unchanged. A CSS variant, not
+ * `DESIGN_REFRESH`: this file is in the Studio screen kit, whose runtime has
+ * no `process` (`frameRuntime.test.ts`).
+ */
+export const UNDERLINE_COUNT_CLASS = "ml-1 text-[10px] tabular-nums opacity-60 [html[data-refresh]_&]:opacity-100";
+export const SEGMENTED_COUNT_CLASS = "ml-1 opacity-50 [html[data-refresh]_&]:opacity-100";
+
+/** The capsule track of the segmented bar. The compositional Tabs of the studio kit draws the same one. */
+export const SEGMENT_TRACK = "flex items-center gap-0.5 p-0.5 rounded-lg bg-secondary/50 glass:rounded-full glass:bg-secondary glass:p-0.5";
+
+/** One segment of the segmented bar, active or at rest. */
+export function segmentClass(active: boolean): string {
+  return `flex items-center gap-1.5 px-4 py-1.5 rounded-md text-xs font-medium tech-transition whitespace-nowrap glass:h-6 glass:rounded-full glass:px-3 glass:py-0 glass:text-footnote glass:pointer-coarse:h-9 ${
+    active
+      ? "bg-card text-foreground shadow-sm glass:bg-segment glass:shadow-md"
+      : "text-muted-foreground hover:text-foreground"
+  }`;
+}
+
 export interface TabDef {
   id: string;
   label: string;
@@ -31,6 +54,8 @@ export interface TabDef {
    * theme — see DESIGN_SYSTEM.md.
    */
   icon?: string;
+  /** Colour classes for the icon, e.g. an app's hue. */
+  iconClass?: string;
   /** Optional badge count shown next to label */
   count?: number;
   /** Optional tooltip / aria-description */
@@ -56,6 +81,11 @@ export interface TabDef {
    * before. The attribute is a literal because fence F1 refuses an expression.
    */
   guideAnchor?: boolean;
+  /**
+   * The tab shows but does not open (button tabs). It carries `aria-disabled`,
+   * and a click does nothing. Pair it with a visible hint.
+   */
+  disabled?: boolean;
 }
 
 export interface TabsProps {
@@ -82,6 +112,15 @@ export interface TabsProps {
    * there, and inventing a second tab bar to escape it would be worse.
    */
   chrome?: "page" | "inline";
+  /**
+   * The id of the panel these tabs control. When set, the underline variant
+   * follows the ARIA tabs pattern: each tab gets `aria-controls`, only the
+   * selected tab is in the tab order, and the arrow keys, Home and End move
+   * the selection. Without it, the bar draws as before.
+   */
+  panelId?: string;
+  /** Underline variant: less padding and gap, for a bar with many tabs. */
+  dense?: boolean;
 }
 
 /**
@@ -95,30 +134,54 @@ export default function Tabs({
   variant = "segmented",
   className = "",
   chrome = "page",
+  panelId,
+  dense = false,
 }: TabsProps) {
   const CONTAINER =
     chrome === "inline"
       ? ""
       : "px-4 sm:px-6 pt-3 border-b border-border";
   if (variant === "underline") {
+    // Arrow keys, Home and End move the selection (panelId only).
+    const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (!panelId) return;
+      const i = tabs.findIndex((t) => t.id === activeTab);
+      const last = tabs.length - 1;
+      const to =
+        e.key === "ArrowRight" ? (i + 1) % tabs.length
+        : e.key === "ArrowLeft" ? (i - 1 + tabs.length) % tabs.length
+        : e.key === "Home" ? 0
+        : e.key === "End" ? last
+        : -1;
+      if (to < 0 || tabs.length === 0) return;
+      e.preventDefault();
+      onTabChange(tabs[to].id);
+      const bar = e.currentTarget;
+      requestAnimationFrame(() => {
+        const el = bar.querySelectorAll<HTMLElement>('[role="tab"]')[to];
+        // Focus without a scroll: the owner of the bar scrolls the tab into view.
+        el?.focus({ preventScroll: true });
+      });
+    };
     return (
       <div
-        className={`flex items-center gap-1 pb-0 shrink-0 overflow-x-auto scrollbar-hide ${CONTAINER} ${className}`}
+        className={`flex items-center ${dense ? "gap-0" : "gap-1"} pb-0 shrink-0 overflow-x-auto scrollbar-hide ${CONTAINER} ${className}`}
         role="tablist"
+        onKeyDown={onKeyDown}
       >
         {tabs.map((t) => {
           const active = activeTab === t.id;
-          const cls = `flex items-center gap-1.5 px-3 py-2 text-sm font-medium rounded-t-lg border-b-2 tech-transition whitespace-nowrap ${
+          const cls = `flex items-center gap-1.5 ${dense ? "px-2" : "px-3"} py-2 text-sm font-medium rounded-t-lg border-b-2 tech-transition whitespace-nowrap ${
             active
               ? "border-primary text-foreground bg-primary/5"
               : "border-transparent text-muted-foreground hover:text-foreground hover:bg-secondary/50"
           }`;
           const inner = (
             <>
-              {t.icon && <Icon name={t.icon} className="w-3.5 h-3.5" />}
+              {t.icon && <Icon name={t.icon} className={`w-3.5 h-3.5 ${t.iconClass ?? ""}`} />}
               {t.label}
               {t.count !== undefined && (
-                <span className="ml-1 text-[10px] opacity-60">{t.count}</span>
+                <span className={UNDERLINE_COUNT_CLASS}>{t.count}</span>
               )}
             </>
           );
@@ -153,8 +216,12 @@ export default function Tabs({
             <button
               key={t.id}
               role="tab"
+              id={panelId ? `${panelId}-tab-${t.id}` : undefined}
               aria-selected={active}
-              onClick={() => onTabChange(t.id)}
+              aria-controls={panelId}
+              tabIndex={panelId ? (active ? 0 : -1) : undefined}
+              aria-disabled={t.disabled ? true : undefined}
+              onClick={() => (t.disabled ? undefined : onTabChange(t.id))}
               title={t.note}
               className={cls}
             >
@@ -176,7 +243,7 @@ export default function Tabs({
       <div
         // Glass (D143, GL-2): Aroh's TabBar, a capsule track holding capsule segments.
         // GL-6: the track is 28 px, the toolbar size. Each segment is 24 px.
-        className="flex items-center gap-0.5 p-0.5 rounded-lg bg-secondary/50 glass:rounded-full glass:bg-secondary glass:p-0.5"
+        className={SEGMENT_TRACK}
         role="tablist"
       >
         {tabs.map((t) => {
@@ -186,18 +253,15 @@ export default function Tabs({
               key={t.id}
               role="tab"
               aria-selected={active}
-              onClick={() => onTabChange(t.id)}
+              aria-disabled={t.disabled ? true : undefined}
+              onClick={() => (t.disabled ? undefined : onTabChange(t.id))}
               title={t.note}
-              className={`flex items-center gap-1.5 px-4 py-1.5 rounded-md text-xs font-medium tech-transition whitespace-nowrap glass:h-6 glass:rounded-full glass:px-3 glass:py-0 glass:text-footnote glass:pointer-coarse:h-9 ${
-                active
-                  ? "bg-card text-foreground shadow-sm glass:bg-segment glass:shadow-md"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
+              className={t.disabled ? `${segmentClass(false)} opacity-50` : segmentClass(active)}
             >
               {t.icon && <Icon name={t.icon} className="w-3.5 h-3.5" />}
               {t.label}
               {t.count !== undefined && (
-                <span className="ml-1 opacity-50">{t.count}</span>
+                <span className={SEGMENTED_COUNT_CLASS}>{t.count}</span>
               )}
             </button>
           );

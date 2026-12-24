@@ -39,7 +39,7 @@
         ],
         "icon": "Plug",
         "app": "/integrations",
-        "href": "/integrations",
+        "href": "/integrations?view=connections",
         "meaning": "review the connections the company has made and their health",
         "feature": "integrations",
         "bar_feature": "integrations",
@@ -82,6 +82,20 @@
     "always_allowed": [
       {
         "href": "/integrations"
+      }
+    ],
+    "anchors": [
+      {
+        "id": "add",
+        "label": "Add button",
+        "route": "/integrations",
+        "does": "Opens the Add menu. The menu holds Connect Tally and Connect Business Central."
+      },
+      {
+        "id": "onprem",
+        "label": "On-prem rail entry",
+        "route": "/integrations",
+        "does": "Opens the office computers of the company, with Connect for Tally and Business Central."
       }
     ]
   }

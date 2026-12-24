@@ -64,8 +64,6 @@ export default defineConfig({
       // this list only ever grows — that is the failure mode to watch.
       name: "ci",
       testIgnore: [
-        // 10 of 10 failing. Nothing in this file passes.
-        "**/project-state.spec.ts",
         // 9 of 10 failing — a shared primitive, so worth the most attention.
         "**/modal.spec.ts",
         // 6 of 9 failing. `getByText("Memory (2)")` finds nothing: the chat
@@ -77,8 +75,6 @@ export default defineConfig({
         "**/email-search.spec.ts",
         // 1 of 1 failing.
         "**/email.spec.ts",
-        // 1 of 8 failing.
-        "**/project-rename.spec.ts",
       ],
       use: {
         ...devices["Desktop Chrome"],
@@ -179,6 +175,9 @@ export default defineConfig({
     // gives no speed. It cost 5.7 GB of disk and a background compaction
     // that ran beside the tests (measured 2026-10-20, 67 tests). It also ran
     // out of disk and failed with a Turbopack FATAL error on a full disk.
-    env: { GATEWAY_RETRY_DEADLINE_MS: "0", E2E_NO_TURBOPACK_CACHE: "1" },
+    //
+    // NEXT_PUBLIC_TEAM_CHATS_SHARE: `team-chats.spec.ts` tests the share sheet
+    // of Android, which is dark in a build (TC-L7).
+    env: { GATEWAY_RETRY_DEADLINE_MS: "0", E2E_NO_TURBOPACK_CACHE: "1", NEXT_PUBLIC_TEAM_CHATS_SHARE: "1" },
   },
 });

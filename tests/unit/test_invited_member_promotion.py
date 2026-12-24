@@ -21,15 +21,16 @@ seeds UNIQUE rows and deletes them in ``finally``.
 """
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
 from sqlalchemy import create_engine, text
 
-from tests.unit._tenant_ladder import apply_ladder, tenant_engine_scope
+from tests.unit._projects_clone import clone_url, module_clone
+from tests.unit._tenant_ladder import tenant_engine_scope
 
-_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "")
+_URL = clone_url("invited_promo")
+_invited_promo_clone = module_clone("invited_promo")
 
 pytestmark = pytest.mark.skipif(
     not _URL,
@@ -43,8 +44,6 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture(scope="module")
 def eng():
     engine = create_engine(_URL, future=True)
-    with engine.begin() as conn:
-        apply_ladder(conn)
     yield engine
     engine.dispose()
 
@@ -77,8 +76,9 @@ def _seed(conn, *, slug: str, email: str, om_status: str, au_status: str):
         {"o": org, "u": uid, "st": om_status},
     )
     conn.execute(
-        text("INSERT INTO app_user (email, status) VALUES (:e, :st)"),
-        {"e": email, "st": au_status},
+        text("INSERT INTO app_user (email, status, organization_id) "
+             "VALUES (:e, :st, CAST(:o AS uuid))"),
+        {"e": email, "st": au_status, "o": org},
     )
     return org, uid
 
@@ -197,6 +197,40 @@ class TestThePromotion:
             await promote_invited_member(email="not-an-address")
 
 
+class TestTheFirstSignInReadsFresh:
+    """OB-0d (task 1350): a cached refusal must not outlive the promotion."""
+
+    async def test_a_cached_refusal_is_dropped_by_the_promotion(self, eng):
+        """An earlier resolve cached the person as refused. After the promotion,
+        the cache holds no entry for them, so the first /auth/me reads the
+        database. Shown red by removing ``invalidate(email)`` from
+        ``promote_invited_member``."""
+        import time
+
+        from acb_auth import access
+        from acb_auth.access import promote_invited_member
+
+        email = f"fresh-{uuid.uuid4().hex[:8]}@x.example"
+        slug = f"fresh-{uuid.uuid4().hex[:8]}"
+        with eng.begin() as conn:
+            org, _ = _seed(conn, slug=slug, email=email,
+                           om_status="invited", au_status="invited")
+        key = email.lower()
+        other = f"other-{uuid.uuid4().hex[:8]}@x.example"
+        try:
+            access._cache[key] = (time.monotonic() + 60, object())
+            access._cache[other] = (time.monotonic() + 60, object())
+            async with tenant_engine_scope(_URL):
+                await promote_invited_member(email=email)
+            assert key not in access._cache, "the stale refusal must be dropped"
+            assert other in access._cache, "only this member's entry goes"
+        finally:
+            access._cache.pop(key, None)
+            access._cache.pop(other, None)
+            with eng.begin() as conn:
+                _cleanup(conn, email=email, org=org)
+
+
 class TestTheSeamIsStructural:
     def test_the_app_user_write_runs_only_inside_tenant_session(self):
         """``app_user`` is RLS-FORCED in production, so the authoritative UPDATE
@@ -233,3 +267,21 @@ class TestTheSeamIsStructural:
         admit_branch = src.index("if decision.admit:")
         call = src.index("promote_invited_member(")
         assert admit_branch < call, "the promotion must sit under decision.admit"
+
+    def test_the_landing_promotes_only_after_the_console_admits(self):
+        """SGN-1: the landing is the second caller of the one promotion. It
+        returns on a refusal before it, and it reads the status after it."""
+        import inspect
+
+        from acb_auth import landing
+
+        src = inspect.getsource(landing.resolve_landing)
+        refuse = src.index("if not decision.admit:")
+        call = src.index("await _made_active(")
+        assert refuse < src.index("return _refused(decision.code", refuse) < call
+        assert "promote_invited_member(" not in src
+
+        step = inspect.getsource(landing._made_active)
+        promote = step.index("await promote_invited_member(")
+        again = step.index("await read_person_row(")
+        assert promote < again < step.index("await gate_opens(", again)

@@ -729,7 +729,8 @@ async def test_only_a_normal_cycle_sends_a_delta_request(
     _set_mode(monkeypatch, "shadow")
     imported: list[bool] = []
 
-    async def _import(org, account_id, provider, row, *, floor, progress):
+    async def _import(org, account_id, provider, row, *, floor, progress,
+                      history=False):
         imported.append(progress)
         return 0, None, False, None
 

@@ -24,6 +24,10 @@ stream_relay = pytest.importorskip(
 )
 
 
+#: Task 4348 slice 2b-2a: the org that each run-key call of this file names.
+_KEY_ORG = "0b2a0b2a-0000-4000-8000-00000000b2a1"
+
+
 class _FakeRedis:
     """Minimal async stand-in for the keys the relay touches."""
 
@@ -68,34 +72,34 @@ def fake_redis(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_mark_active_records_the_actor(fake_redis) -> None:
-    await stream_relay.mark_active("t1", actor="vijay@fracktal.in")
-    assert await stream_relay.get_run_actor("t1") == "vijay@fracktal.in"
-    assert await stream_relay.is_active("t1") is True
+    await stream_relay.mark_active("t1", actor="vijay@fracktal.in", organization_id=_KEY_ORG)
+    assert await stream_relay.get_run_actor("t1", organization_id=_KEY_ORG) == "vijay@fracktal.in"
+    assert await stream_relay.is_active("t1", organization_id=_KEY_ORG) is True
 
 
 @pytest.mark.asyncio
 async def test_mark_active_without_an_actor_records_none(fake_redis) -> None:
-    await stream_relay.mark_active("t1")
-    assert await stream_relay.get_run_actor("t1") is None
+    await stream_relay.mark_active("t1", organization_id=_KEY_ORG)
+    assert await stream_relay.get_run_actor("t1", organization_id=_KEY_ORG) is None
 
 
 @pytest.mark.asyncio
 async def test_an_actorless_run_does_not_inherit_the_previous_actor(fake_redis) -> None:
     """Otherwise an anonymous or internal run would look like it belongs to
     whoever ran last, and a third party could be refused on their behalf."""
-    await stream_relay.mark_active("t1", actor="vijay@fracktal.in")
-    await stream_relay.mark_active("t1", actor=None)
-    assert await stream_relay.get_run_actor("t1") is None
+    await stream_relay.mark_active("t1", actor="vijay@fracktal.in", organization_id=_KEY_ORG)
+    await stream_relay.mark_active("t1", actor=None, organization_id=_KEY_ORG)
+    assert await stream_relay.get_run_actor("t1", organization_id=_KEY_ORG) is None
 
 
 @pytest.mark.asyncio
 async def test_finishing_a_run_clears_its_actor(fake_redis) -> None:
     """A finished run has no owner — the next caller must not be refused
     against a stale one."""
-    await stream_relay.mark_active("t1", actor="vijay@fracktal.in")
-    await stream_relay.mark_inactive("t1")
-    assert await stream_relay.get_run_actor("t1") is None
-    assert await stream_relay.is_active("t1") is False
+    await stream_relay.mark_active("t1", actor="vijay@fracktal.in", organization_id=_KEY_ORG)
+    await stream_relay.mark_inactive("t1", organization_id=_KEY_ORG)
+    assert await stream_relay.get_run_actor("t1", organization_id=_KEY_ORG) is None
+    assert await stream_relay.is_active("t1", organization_id=_KEY_ORG) is False
 
 
 @pytest.mark.asyncio
@@ -104,15 +108,15 @@ async def test_get_run_actor_fails_open_when_redis_is_down(monkeypatch) -> None:
         raise RuntimeError("redis down")
 
     monkeypatch.setattr(stream_relay, "_get_client", _boom)
-    assert await stream_relay.get_run_actor("t1") is None
+    assert await stream_relay.get_run_actor("t1", organization_id=_KEY_ORG) is None
 
 
 @pytest.mark.asyncio
 async def test_actor_is_isolated_per_thread(fake_redis) -> None:
-    await stream_relay.mark_active("t1", actor="vijay@fracktal.in")
-    await stream_relay.mark_active("t2", actor="sanjay@fracktal.in")
-    assert await stream_relay.get_run_actor("t1") == "vijay@fracktal.in"
-    assert await stream_relay.get_run_actor("t2") == "sanjay@fracktal.in"
+    await stream_relay.mark_active("t1", actor="vijay@fracktal.in", organization_id=_KEY_ORG)
+    await stream_relay.mark_active("t2", actor="sanjay@fracktal.in", organization_id=_KEY_ORG)
+    assert await stream_relay.get_run_actor("t1", organization_id=_KEY_ORG) == "vijay@fracktal.in"
+    assert await stream_relay.get_run_actor("t2", organization_id=_KEY_ORG) == "sanjay@fracktal.in"
 
 
 @pytest.mark.asyncio
@@ -120,9 +124,14 @@ async def test_reset_wipes_the_event_log(fake_redis) -> None:
     """The behaviour the guard exists to protect: reset=True DELETES the
     previous run's transcript. Asserting it here so the destructiveness stays
     visible if anyone re-reads this in isolation."""
-    fake_redis.store[stream_relay._stream_key("t1")] = "previous events"
-    await stream_relay.mark_active("t1", reset=True, actor="sanjay@fracktal.in")
-    assert stream_relay._stream_key("t1") not in fake_redis.store
+    # Slice 2b-2b (task 4923): the stream of the run's org.
+    key = f"cc:{_KEY_ORG}:stream:t1"
+    fake_redis.store[key] = "previous events"
+    fake_redis.store["cc:other-org:stream:t1"] = "another org's events"
+    await stream_relay.mark_active("t1", reset=True, actor="sanjay@fracktal.in", organization_id=_KEY_ORG)
+    assert key not in fake_redis.store
+    assert fake_redis.store["cc:other-org:stream:t1"] == "another org's events", (
+        "a reset of one org wiped the stream of another org")
 
 
 # ---------------------------------------------------------------------------
@@ -143,7 +152,7 @@ async def _would_refuse(thread_id: str, actor: str) -> bool:
     from fastapi import HTTPException
 
     try:
-        await routes_agent._refuse_if_another_run_is_active(thread_id, actor)
+        await routes_agent._refuse_if_another_run_is_active(thread_id, actor, organization_id=_KEY_ORG)
     except HTTPException as exc:
         assert exc.status_code == 409
         assert exc.detail["error"] == "run_in_progress"
@@ -155,14 +164,14 @@ async def _would_refuse(thread_id: str, actor: str) -> bool:
 @pytest.mark.asyncio
 async def test_a_different_person_is_refused(fake_redis) -> None:
     """The bug: Sanjay's message would cancel Vijay's run and erase it."""
-    await stream_relay.mark_active("t1", actor="vijay@fracktal.in")
+    await stream_relay.mark_active("t1", actor="vijay@fracktal.in", organization_id=_KEY_ORG)
     assert await _would_refuse("t1", "sanjay@fracktal.in") is True
 
 
 @pytest.mark.asyncio
 async def test_the_same_person_may_supersede_their_own_run(fake_redis) -> None:
     """Steer, retry and Quick action all land here — none may break."""
-    await stream_relay.mark_active("t1", actor="vijay@fracktal.in")
+    await stream_relay.mark_active("t1", actor="vijay@fracktal.in", organization_id=_KEY_ORG)
     assert await _would_refuse("t1", "vijay@fracktal.in") is False
 
 
@@ -173,8 +182,8 @@ async def test_an_idle_thread_is_never_refused(fake_redis) -> None:
 
 @pytest.mark.asyncio
 async def test_a_finished_run_is_never_refused(fake_redis) -> None:
-    await stream_relay.mark_active("t1", actor="vijay@fracktal.in")
-    await stream_relay.mark_inactive("t1")
+    await stream_relay.mark_active("t1", actor="vijay@fracktal.in", organization_id=_KEY_ORG)
+    await stream_relay.mark_inactive("t1", organization_id=_KEY_ORG)
     assert await _would_refuse("t1", "sanjay@fracktal.in") is False
 
 
@@ -183,7 +192,7 @@ async def test_an_unattributable_run_fails_open(fake_redis) -> None:
     """A legacy run started before actors were recorded must not block a
     legitimate retry — a false refusal blocks real work, a false allow only
     restores today's behaviour."""
-    await stream_relay.mark_active("t1")  # active, no actor
+    await stream_relay.mark_active("t1", organization_id=_KEY_ORG)  # active, no actor
     assert await _would_refuse("t1", "sanjay@fracktal.in") is False
 
 
@@ -191,7 +200,7 @@ async def test_an_unattributable_run_fails_open(fake_redis) -> None:
 async def test_an_anonymous_caller_is_never_refused(fake_redis) -> None:
     """Internal/cron callers carry no email; refusing them would break
     server-to-server runs."""
-    await stream_relay.mark_active("t1", actor="vijay@fracktal.in")
+    await stream_relay.mark_active("t1", actor="vijay@fracktal.in", organization_id=_KEY_ORG)
     assert await _would_refuse("t1", "") is False
 
 
@@ -201,10 +210,11 @@ async def test_the_refusal_names_the_holder(fake_redis) -> None:
     end instead of "Vijay is running — steer, or wait"."""
     from fastapi import HTTPException
 
-    await stream_relay.mark_active("t1", actor="vijay@fracktal.in")
+    await stream_relay.mark_active("t1", actor="vijay@fracktal.in", organization_id=_KEY_ORG)
     with pytest.raises(HTTPException) as caught:
         await routes_agent._refuse_if_another_run_is_active(
             "t1", "sanjay@fracktal.in",
+            organization_id=_KEY_ORG,
         )
     assert caught.value.detail["holder"] == "vijay@fracktal.in"
     assert "vijay@fracktal.in" in caught.value.detail["message"]
@@ -213,9 +223,10 @@ async def test_the_refusal_names_the_holder(fake_redis) -> None:
 @pytest.mark.asyncio
 async def test_a_check_failure_fails_open(monkeypatch, fake_redis) -> None:
     """A broken Redis must not stop people working."""
-    await stream_relay.mark_active("t1", actor="vijay@fracktal.in")
+    await stream_relay.mark_active("t1", actor="vijay@fracktal.in", organization_id=_KEY_ORG)
 
-    async def _boom(_tid):
+    async def _boom(_tid, *, organization_id):
+        assert organization_id == _KEY_ORG, organization_id  # B9 (slice 2b-2b)
         raise RuntimeError("redis down")
 
     monkeypatch.setattr(stream_relay, "is_active", _boom)

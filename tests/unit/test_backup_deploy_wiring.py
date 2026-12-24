@@ -128,9 +128,8 @@ def test_no_timer_is_carved_out_of_the_enable_loop() -> None:
     a box ends up with a backup service and no schedule.
 
     ⚠️ Scoped to the timer loop on purpose. `vps_apply.sh` legitimately
-    disables `acb-whatsapp-bridge` when `WHATSAPP_BRIDGE_ENABLED` is not 1.
-    That is a feature flag turning a SERVICE off. It is not a timer unwired
-    from its own enable loop.
+    disables `acb-whatsapp-bridge`, a SERVICE that the repo no longer ships
+    (FO-70d). It is not a timer unwired from its own enable loop.
     """
     text = _APPLY.read_text(encoding="utf-8")
     loop = text[text.index('for timer in "$APP_DIR"'):]
@@ -318,6 +317,63 @@ def test_restore_db_sends_256mb_to_pg_restore_in_both_modes() -> None:
             assert restores[0].startswith(
                 "pg_restore PGOPTIONS=[-c maintenance_work_mem=256MB] -U acb -d "
             ), f"{head}: {restores[0]}"
+
+
+def test_a_live_restore_says_to_switch_the_file_sweep_off_first() -> None:
+    """STU-FILE slice 5 (R7). The sweep of Studio files deletes each stored file
+    that the database does not name, and an older database names fewer. So the
+    REAL restore_db.sh prints the rule on the live path, before it changes a
+    thing and again at its end, in both modes. It says so louder when the switch
+    is on. The two paths that touch nothing live print nothing. Mutation: take
+    the first `warn_file_sweep` call out, or move it below the restore."""
+    import subprocess
+
+    old = '[ "$rc" = 0 ] || cat "$W/out.txt" >> "$CALLS"'
+    assert old in _RESTORE_STUBS
+    stubs = _RESTORE_STUBS.replace(old, 'cat "$W/out.txt" >> "$CALLS"')
+    stubs = stubs.replace("printf 'POSTGRES_USER=acb\\n'",
+                          "printf 'POSTGRES_USER=acb\\nSTUDIO_FILE_SWEEP_ENABLED=true\\n'")
+    assert "STUDIO_FILE_SWEEP_ENABLED=true" in stubs
+    run = subprocess.run(["bash"], input=stubs.encode(), capture_output=True, timeout=60,
+                         cwd=_ROOT, env=_hermetic_env())
+    out = run.stdout.decode(errors="replace")
+    assert run.returncode == 0, run.stderr.decode(errors="replace")[:600]
+    blocks = dict((head.strip(), body) for head, _, body in
+                  (part.partition("\n") for part in out.split("== ")[1:]))
+    assert len(blocks) == 6, out
+    rule = "==> SWITCH THE SWEEP OF STUDIO FILES OFF FIRST: STUDIO_FILE_SWEEP_ENABLED=false"
+    for head, body in blocks.items():
+        if "--force" not in head:
+            assert "STUDIO_FILE_SWEEP_ENABLED" not in body, f"{head}: {body}"
+            continue
+        assert body.count(rule) == 2, f"{head}: {body}"
+        assert body.count("IT IS ON IN") == 2, f"{head}: {body}"
+        assert body.index(rule) < body.index("==> Safety dump") < body.index(
+            "==> Restoring into 'acb' (clean)"), f"{head}: {body}"
+        assert body.rindex(rule) > body.index("==> Restarting gateway"), f"{head}: {body}"
+
+
+def test_the_restore_runbook_holds_the_rule_of_the_file_sweep() -> None:
+    """The script points at section 3b, so the section stays and names the switch,
+    the numbers of the sweep, the truth about the copy and the order of a repair.
+    Mutation: change MAX_ORPHANS with no change of the runbook, or put the
+    object before its row."""
+    from gateway.studio import files_sweep
+
+    text = (_ROOT / "project-docs/specs/backup_and_restore.md").read_text(encoding="utf-8")
+    start = text.index("## 3b. ")
+    section = " ".join(text[start:text.index("## 4. ", start)].split())
+    for words in ("STUDIO_FILE_SWEEP_ENABLED=false", "restore_db.sh", "point-in-time",
+                  "There is no copy of the bucket today",
+                  f"More than {files_sweep.MAX_ORPHANS} such objects", "more than a tenth of its files",
+                  f"waits {files_sweep.KEPT_AGE.days} days", "`studio.files_sweep.kept`",
+                  files_sweep.NO_APP, f"\'{files_sweep.OP_DELETE}\'", f"\'{files_sweep.OP_KEEP}\'",
+                  f"\'{files_sweep.OP_CLEAR}\'"):
+        assert words in section, words
+    assert files_sweep.MAX_ORPHAN_SHARE == 0.10
+    assert section.index("Bring the ROW back first") < section.index("Then copy the object back")
+    assert "backup_and_restore.md section 3b" in files_sweep.KEPT_TEXT
+    assert "section 3b" in _RESTORE_DB.read_text(encoding="utf-8")
 
 
 def test_no_deploy_script_redirects_into_shared_tmp() -> None:
@@ -1378,8 +1434,7 @@ def test_only_the_nightly_unit_passes_offbox() -> None:
 def test_only_the_backup_unit_loads_the_offbox_key_file() -> None:
     """🔴 P1. The bucket key is PROJECT-WIDE. It lives in a root-only file
     that only acb-backup.service loads. acb-gateway (User=acb, with an
-    in-process Copilot CLI that inherits its env) and the WhatsApp bridge
-    must never load it."""
+    in-process Copilot CLI that inherits its env) must never load it."""
     key_file = "/etc/acb/backup-offbox.env"
     backup = (_UNITS_DIR / "acb-backup.service").read_text(encoding="utf-8")
     assert f"EnvironmentFile=-{key_file}" in backup
@@ -1391,9 +1446,8 @@ def test_only_the_backup_unit_loads_the_offbox_key_file() -> None:
             if ln.startswith("EnvironmentFile=") and "backup-offbox" in ln
         ]
         assert loaded == [], f"{unit.name} loads the off-box key file: {loaded}"
-    for name in ("acb-gateway.service", "acb-whatsapp-bridge.service"):
-        text = (_UNITS_DIR / name).read_text(encoding="utf-8")
-        assert "backup-offbox" not in text, f"{name} names the off-box key file"
+    gateway = (_UNITS_DIR / "acb-gateway.service").read_text(encoding="utf-8")
+    assert "backup-offbox" not in gateway, "acb-gateway.service names the off-box key file"
 
 
 @pytest.mark.parametrize(

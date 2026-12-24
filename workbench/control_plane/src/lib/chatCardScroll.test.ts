@@ -22,11 +22,19 @@ const CARD_FILES = [
   "components/RollupCard.tsx",
   "components/ToolCardShell.tsx",
   "components/genUITemplates.tsx",
+  "components/genui/DataGrid.tsx",
+  "components/genui/templateFrame.tsx",
   "components/MessageBubble.tsx",
   "components/email/EmailToolCards.tsx",
   "components/projects/ProjectToolCards.tsx",
   "components/tasks/TaskToolCards.tsx",
   "components/crm/CrmEvidence.tsx",
+  // STU-F5a: the live records card of a Studio read.
+  "components/studio/StudioRecordsCard.tsx",
+  // STU-F6a: the skill offer of a finished turn.
+  "components/studio/SkillOfferCard.tsx",
+  // STU-MAPS MAPS-1b-i: the map card of show_map.
+  "components/maps/MapToolCard.tsx",
 ];
 
 /** A class string that caps a height and scrolls inside it. */
@@ -43,6 +51,14 @@ describe("C3: a chat card holds no scroll box", () => {
     });
   }
 
+  it("the map card scrolls with the thread: a wheel never zooms its map (MAPS-1b-i fix round 1)", () => {
+    // The card asks MapView for cooperative gestures, and MapView gives them to MapLibre. A full
+    // pane, such as the CRM map, keeps the wheel. `e2e/chat-map-card.spec.ts` holds it in a browser.
+    expect(src("components/maps/MapToolCard.tsx")).toMatch(/<MapView[\s\S]*?\bcooperative\b[\s\S]*?\/>/);
+    expect(src("components/ui/MapView.tsx")).toMatch(/cooperativeGestures: latest\.current\.cooperative/);
+    expect(src("app/crm/components/MapLayout.tsx")).not.toMatch(/\bcooperative\b/);
+  });
+
   it("ShowMore cuts with a fade and opens in place, never with a scroll box", () => {
     const s = src("components/ui/ShowMore.tsx");
     expect(s).not.toMatch(/overflow-(y-)?auto/);
@@ -52,10 +68,10 @@ describe("C3: a chat card holds no scroll box", () => {
 
 describe("C1: the composer form draws no card", () => {
   const chat = src("components/AgentChat.tsx");
-  const form = chat.slice(chat.indexOf("<form onSubmit={handleSubmit}"));
+  const form = chat.slice(chat.indexOf("onSubmit={handleSubmit}"));
 
   it("no waiting card and no draft pins above the box", () => {
-    expect(form).not.toContain("renderHitlCards()");
+    expect(form).not.toContain("renderCardsAt(");
     expect(form).not.toMatch(/<(Pinned\w*|Draft\w*Card|ConfirmationCard|ElicitationCard|ConfirmationQueue)\b/);
   });
 

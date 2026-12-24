@@ -77,7 +77,12 @@ from tests.unit.test_email_automation_tenancy import (
     _seed_message,
     _seed_settings,
 )
-from tests.unit.test_email_decide_questions import _RULES, EMAIL, FakeDecide
+from tests.unit.test_email_decide_questions import (
+    _RULES,
+    EMAIL,
+    FakeDecide,
+    confirm_pin,
+)
 from tests.unit.test_email_scheduler_tenancy import _assert_non_priv, _seed_account
 
 # ``promoted`` and ``app_engine`` are used by name for fixture injection, so
@@ -173,8 +178,12 @@ async def test_on_is_accepted_for_each_email_feature(monkeypatch, tenant, featur
     assert _records(caps, "decide.mode_refused") == []
     # WS-53 CRM-Q26: `crm.note_labels` has no old path, so `on` is legal for
     # it too. Task 1338: so is `my_day.day_plan`, whose old path is the LLM call.
+    # DEC-1: so is `projects.align`, which has no old path either.
+    # SEM-13b: so is `connection.map_model`, the profiler of a connection.
     assert (frozenset(df.FEATURES) | frozenset(df.CRM_FEATURES)
-            | frozenset(df.DAY_PLAN_FEATURES)) == df.ON_FEATURES
+            | frozenset(df.DAY_PLAN_FEATURES)
+            | frozenset(df.PROJECTS_FEATURES)
+            | frozenset(df.CONNECTION_FEATURES)) == df.ON_FEATURES
 
 
 async def test_the_orchestrator_value_turns_all_four_on(monkeypatch, tenant) -> None:
@@ -1100,7 +1109,7 @@ async def _cold(blocker: str = "LABEL"):
 
 
 async def _pin(db: Any = None):
-    return await lrn._ai_confirms_sender_pattern(
+    return await confirm_pin(
         db if db is not None else _site_db(), ACC, SENDER, PIN_RULE, message_id=MID)
 
 

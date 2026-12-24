@@ -207,17 +207,21 @@ async def _seed(p: Any, org: str, tag: str, *, url: str = "https://mcp.example.c
 
 async def _call(
     p: Any, user: Any, method: str, path: str, body: dict | None = None,
+    *, router_module: Any = None,
 ) -> Any:
     """One request through the real router, as *user*.
 
     The override binds the tenant from the user, which is what
     ``_with_resolved_access`` does for a real request. The tenant never comes
-    from the request.
+    from the request. *router_module* names another router (CSY-7 calls the
+    ``PATCH /integrations/mcp/{name}`` of ``gateway.routes.integrations``).
     """
     from acb_auth import get_current_user
     from acb_common.db import bind_tenant, clear_tenant, release_tenant
     from fastapi import FastAPI
-    from gateway.routes import integrations_connections as mod
+    from gateway.routes import integrations_connections as default_mod
+
+    mod = router_module or default_mod
 
     async def _caller() -> Any:
         bind_tenant(user.organization_id)
@@ -278,8 +282,24 @@ async def test_the_rows_carry_the_contract_fields_and_sort(ns, app_engine) -> No
     keys = {"id", "kind", "provider", "label", "owning_app", "scope", "owner", "status",
             "last_sync_at", "last_error", "setup_href", "can_disconnect", "detail",
             # IN-8c (D98): the admin an OAuth MCP row acts as, and the offer.
-            "acts_as", "can_connect"}
+            "acts_as", "can_connect",
+            # INT-WALK-2: the last Test of an MCP row, null on every other row,
+            # and the flag of the console, false on every other row.
+            "last_test", "test_state",
+            # WS-STU I9b-2: the id and the consent of an org row of the registry.
+            "connection_id", "consent_id",
+            # CSY-12: the health of an MCP row, null with MCP_SERVER_HEALTH_ORGS off.
+            "health",
+            # FLOW-1 (§3.11.3): the state of an api: row. None on each other row.
+            "attention", "reasons", "missing",
+            # LCJ-1b (task 5826): the first fresh poll of a paired link row.
+            "link_first_poll_at",
+            # LCJ-5 (task 5879): the state of a link row that needs an admin.
+            "link_attention"}
     assert all(set(r) == keys for r in rows)
+    assert all(r["health"] is None for r in rows)
+    assert all(r["attention"] is None and r["reasons"] == [] for r in rows
+               if not r["provider"].startswith("api:"))
     assert [(r["owning_app"], r["label"].lower()) for r in rows] == sorted(
         (r["owning_app"], r["label"].lower()) for r in rows)
     by_id = {r["id"]: r for r in rows}
@@ -288,21 +308,34 @@ async def test_the_rows_carry_the_contract_fields_and_sort(ns, app_engine) -> No
         "oauth", "crm", "org", "connected")
     assert zoho["owner"] == "admin-a@in1-r8.test" and zoho["setup_href"] == "/crm"
     assert zoho["detail"] == {"location": "in", "scopes": "1"} and zoho["can_disconnect"]
+    # WS-STU I9b-2: an org row of the registry carries its id and its consent.
+    assert zoho["connection_id"] == str(a.zoho_id)
+    assert len(str(uuid.UUID(zoho["consent_id"]))) == 36
     mail = by_id[f"mailbox:{a.mailbox_id}"]
     assert (mail["kind"], mail["provider"], mail["scope"], mail["owner"]) == (
         "mailbox", "outlook", "member", a.member)
     assert (mail["status"], mail["last_error"], mail["setup_href"]) == (
         "needs_reconnect", "auth_failed", "/email")
     assert mail["label"] == a.mailbox and not mail["can_disconnect"]
+    assert mail["connection_id"] is None and mail["consent_id"] is None
     wa = by_id[f"whatsapp:{a.wa_id}"]
-    assert (wa["kind"], wa["status"], wa["label"], wa["setup_href"]) == (
-        "whatsapp", "connected", "Shop a", "/whatsapp")
+    # D241.18 (QW-4): the number is of another member, so the admin gets no
+    # link. No row sends a member into the WhatsApp app.
+    assert (wa["kind"], wa["status"], wa["label"], wa["owner"], wa["setup_href"]) == (
+        "whatsapp", "connected", "Shop a", a.member, None)
+    assert not wa["can_disconnect"]
+    # The owner of the number gets the API keys view, which disconnects it. The
+    # link names the WhatsApp tile, so the view opens it.
+    mine = await _call(ns, _user(a.member, ns.org_a), "GET", "/integrations/connections")
+    own = {r["id"]: r for r in mine.json()["connections"]}[f"whatsapp:{a.wa_id}"]
+    assert own["setup_href"] == "/integrations?view=keys&service=whatsapp"
     mcp = by_id[f"mcp:{a.mcp}"]
     # H-300: a server moved from mcp_servers keeps its behaviour, so the
     # switch reads "false". MCP-C2: so does the read-only key.
     assert mcp["detail"] == {
         "name": a.mcp, "transport": "http-sse", "agent_scope": "*", "host": "mcp.example.com",
         "always_confirm": "false", "read_only_key": "false"}
+    assert mcp["connection_id"] and uuid.UUID(mcp["consent_id"])     # I9b-2
     key = by_id["key:apollo"]
     assert (key["kind"], key["status"], key["scope"]) == ("api_key", "configured", "org")
 
@@ -439,11 +472,18 @@ async def test_a_member_connection_is_409_and_nothing_changes(ns, app_engine, au
     _assert_non_priv(app_engine)
     a = await _seed(ns, ns.org_a, "a")
     user = _user(ADMIN_A, ns.org_a)
-    for conn_id, href in ((f"mailbox:{a.mailbox_id}", "/email"),
-                          (f"whatsapp:{a.wa_id}", "/whatsapp")):
-        res = await _call(ns, user, "POST", f"/integrations/connections/{conn_id}/disconnect")
+    owner = _user(a.member, ns.org_a)
+    # D241.18 (QW-4): only the owner of a number gets a link, to the API keys view.
+    for caller, conn_id, href in (
+        (user, f"mailbox:{a.mailbox_id}", "/email"),
+        (user, f"whatsapp:{a.wa_id}", None),
+        (owner, f"whatsapp:{a.wa_id}", "/integrations?view=keys&service=whatsapp"),
+    ):
+        res = await _call(ns, caller, "POST", f"/integrations/connections/{conn_id}/disconnect")
         assert res.status_code == 409, res.text
         assert res.json()["detail"] == {"code": "member_connection", "setup_href": href}
+    assert _count(ns, "SELECT count(*) FROM wa_accounts WHERE id = CAST(:i AS uuid)",
+                  i=a.wa_id) == 1
     assert _count(ns, "SELECT count(*) FROM email_accounts WHERE id = CAST(:i AS uuid)",
                   i=a.mailbox_id) == 1
     assert audit == []
@@ -512,16 +552,35 @@ async def test_the_mcp_test_sends_the_stored_header(ns, app_engine, monkeypatch)
     a = await _seed(ns, ns.org_a, "a")
     monkeypatch.setattr(outbound_guard, "_resolve", lambda host, port: ["93.184.216.34"])
     monkeypatch.setattr(outbound_guard, "_is_local_address", lambda _a: False)
-    net = _Net().install(monkeypatch)
+    sent: list[httpx.Request] = []
+
+    # Task 4625: the Test is an MCP handshake, so the fake speaks MCP.
+    def _speaks_mcp(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.method != "POST":
+            return httpx.Response(405)
+        msg = json.loads(request.content)
+        if "id" not in msg:
+            return httpx.Response(202)
+        result: dict = {"tools": [{"name": "one", "inputSchema": {"type": "object"}}]}
+        if msg["method"] == "initialize":
+            result = {"protocolVersion": msg["params"]["protocolVersion"],
+                      "capabilities": {"tools": {}}, "serverInfo": {"name": "f", "version": "1"}}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": msg["id"], "result": result})
+
+    monkeypatch.setattr(outbound_guard, "_mcp_inner_transport",
+                        lambda: httpx.MockTransport(_speaks_mcp))
     res = await _call(ns, _user(ADMIN_A, ns.org_a), "POST", f"/integrations/mcp/{a.mcp}/test")
-    assert (res.status_code, res.json()) == (200, {"ok": True, "tools": None, "error": None})
-    (sent,) = net.requests
-    assert sent.headers["authorization"] == f"{S_HEADER}-a", "the STORED header must be sent"
+    assert (res.status_code, res.json()) == (200, {"ok": True, "tools": 1, "error": None})
+    posts = [r for r in sent if r.method == "POST"]
+    assert posts and all(r.headers["authorization"] == f"{S_HEADER}-a" for r in posts), (
+        "the STORED header must be sent")
     assert S_HEADER not in res.text
     # Org B's server is not reachable by name from org A.
     b = await _seed(ns, ns.org_b, "b")
+    before = len(sent)
     other = await _call(ns, _user(ADMIN_A, ns.org_a), "POST", f"/integrations/mcp/{b.mcp}/test")
-    assert other.status_code == 404 and len(net.requests) == 1
+    assert other.status_code == 404 and len(sent) == before
 
 
 @pytest.mark.parametrize("url", [
@@ -583,3 +642,304 @@ async def test_a_locked_key_is_409_with_a_reason_and_stays(ns, app_engine, monke
     detail = res.json()["detail"]
     assert detail["code"] == "key_locked" and detail["message"].endswith(".")
     assert _count(ns, "SELECT count(*) FROM provider_keys WHERE provider = 'github:token'") == 1
+
+
+# -- CSY-7: the description of an MCP server, edited in place --------------------
+
+
+def _meta_description(p: Any, org: str, name: str) -> Any:
+    with p.admin_engine.connect() as c:
+        row = c.execute(text(
+            "SELECT provider_meta FROM integration_connections "
+            "WHERE organization_id = CAST(:o AS uuid) AND provider = :p"),
+            {"o": org, "p": f"mcp:{name}"}).first()
+    return None if row is None else (row[0] or {}).get("description")
+
+
+async def _patch_mcp(p: Any, user: Any, name: str, body: dict) -> Any:
+    from gateway.routes import integrations as integrations_routes
+
+    return await _call(p, user, "PATCH", f"/integrations/mcp/{name}", body,
+                       router_module=integrations_routes)
+
+
+async def test_an_admin_edit_of_the_description_persists_in_provider_meta(ns, app_engine, audit) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    a = await _seed(ns, ns.org_a, "a")
+    res = await _patch_mcp(ns, _user(ADMIN_A, ns.org_a), a.mcp,
+                           {"description": "  Orders and invoices of the shop.  "})
+    assert res.status_code == 200, res.text
+    assert res.json()["description"] == "Orders and invoices of the shop."
+    assert _meta_description(ns, ns.org_a, a.mcp) == "Orders and invoices of the shop."
+    # The list shows it, and a body of the description alone leaves the switches.
+    rows = (await _call(ns, _user(ADMIN_A, ns.org_a), "GET",
+                        "/integrations/connections")).json()["connections"]
+    (row,) = [r for r in rows if r["id"] == f"mcp:{a.mcp}"]
+    assert row["detail"]["description"] == "Orders and invoices of the shop."
+    assert [e.action for e in audit] == ["integration.mcp.description"]
+    assert "Orders" not in json.dumps(audit[0].payload)
+
+
+async def test_org_b_cannot_change_the_description_of_org_a(ns, app_engine) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    a = await _seed(ns, ns.org_a, "a")
+    await _seed(ns, ns.org_b, "b")
+    await _patch_mcp(ns, _user(ADMIN_A, ns.org_a), a.mcp, {"description": "Mine."})
+    res = await _patch_mcp(ns, _user(ADMIN_B, ns.org_b), a.mcp, {"description": "Stolen."})
+    assert res.status_code == 404, res.text
+    assert _meta_description(ns, ns.org_a, a.mcp) == "Mine."
+    assert _meta_description(ns, ns.org_b, a.mcp) is None
+
+
+async def test_a_member_without_manage_gets_403_and_nothing_changes(ns, app_engine) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    a = await _seed(ns, ns.org_a, "a")
+    await _patch_mcp(ns, _user(ADMIN_A, ns.org_a), a.mcp, {"description": "Before."})
+    reader = _user("reader-a@in1-r8.test", ns.org_a, ["feature:integrations", "admin:members:read"])
+    res = await _patch_mcp(ns, reader, a.mcp, {"description": "After."})
+    assert res.status_code == 403, res.text
+    assert _meta_description(ns, ns.org_a, a.mcp) == "Before."
+
+
+# -- CSY-8: the use counts of an MCP server, for the panel -------------------------
+
+
+@pytest.fixture
+def use_redis(monkeypatch):
+    """A fake Redis under the tenant wrapper. The database half is real."""
+    from acb_common import mcp_use
+    from acb_common.tenant_redis import TenantRedis
+
+    from tests.unit.test_mcp_use_counter import FakeRedis
+
+    fake = FakeRedis()
+    monkeypatch.setattr(mcp_use, "_client", lambda: TenantRedis(fake))
+    return fake
+
+
+async def _use(p: Any, user: Any, name: str) -> Any:
+    from gateway.routes import integrations as integrations_routes
+
+    return await _call(p, user, "GET", f"/integrations/mcp/{name}/use",
+                       router_module=integrations_routes)
+
+
+async def test_an_admin_reads_the_seven_days_of_a_server_of_the_org(ns, app_engine, use_redis) -> None:  # noqa: F811
+    from acb_common import mcp_use
+
+    _assert_non_priv(app_engine)
+    a = await _seed(ns, ns.org_a, "a")
+    await mcp_use.count_call(ns.org_a, a.mcp)
+    await mcp_use.count_call(ns.org_a, a.mcp)
+    await mcp_use.count_left_out(ns.org_a, a.mcp, "mail")
+    res = await _use(ns, _user(ADMIN_A, ns.org_a), a.mcp)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["available"] is True and len(body["days"]) == 7
+    assert body["calls_7d"] == 2 and body["left_out_7d"]["mail"] == 1
+    assert body["days"][-1]["calls"] == 2 and body["last_call_at"]
+
+
+async def test_org_b_gets_404_for_a_server_of_org_a_and_reads_no_count(ns, app_engine, use_redis) -> None:  # noqa: F811
+    from acb_common import mcp_use
+
+    _assert_non_priv(app_engine)
+    a = await _seed(ns, ns.org_a, "a")
+    await _seed(ns, ns.org_b, "b")
+    await mcp_use.count_call(ns.org_a, a.mcp)
+    res = await _use(ns, _user(ADMIN_B, ns.org_b), a.mcp)
+    assert res.status_code == 404, res.text
+    assert not [k for op, k in use_redis.log if op == "mget" and ns.org_b in k], "no read for a 404"
+
+
+async def test_the_use_read_is_403_without_manage_on_the_real_database(ns, app_engine, use_redis) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    a = await _seed(ns, ns.org_a, "a")
+    reader = _user("reader-a@in1-r8.test", ns.org_a, ["feature:integrations", "admin:members:read"])
+    res = await _use(ns, reader, a.mcp)
+    assert res.status_code == 403, res.text
+    assert use_redis.log == []
+
+
+async def test_a_redis_fault_gives_zeros_and_not_available_with_200(ns, app_engine, use_redis) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    a = await _seed(ns, ns.org_a, "a")
+    use_redis.fail.add("mget")
+    res = await _use(ns, _user(ADMIN_A, ns.org_a), a.mcp)
+    assert res.status_code == 200, res.text
+    assert res.json()["available"] is False and res.json()["calls_7d"] == 0
+
+
+# -- CSY-9: what the chat reads about an MCP server, for the panel ------------------
+
+
+async def _brief(p: Any, user: Any, name: str) -> Any:
+    from gateway.routes import integrations as integrations_routes
+
+    return await _call(p, user, "GET", f"/integrations/mcp/{name}/brief",
+                       router_module=integrations_routes)
+
+
+@pytest.fixture
+def tools_redis(monkeypatch):
+    """A fake Redis under the tenant wrapper, for the tool-list cache of ``mcp_tools``."""
+    from acb_common.tenant_redis import TenantRedis
+    from gateway.connections import mcp_tools
+
+    from tests.unit.test_mcp_use_counter import FakeRedis
+
+    fake = FakeRedis()
+    monkeypatch.setattr(mcp_tools, "_redis", lambda: TenantRedis(fake))
+    return fake
+
+
+async def _cache_tools(p: Any, fake: Any, org: str, name: str, tools: list[dict]) -> None:
+    """Put a ``tools/list`` of the server of NOW in the cache, as a refresh does."""
+    from acb_common.tenant_redis import TenantRedis, organization_scope
+    from gateway.connections import mcp as mcp_registry
+    from gateway.connections import mcp_tools
+
+    async with tenant_engine_scope(_app_dsn(p)):
+        (server,) = [s for s in await mcp_registry.list_servers(org) if s.name == name]
+    value = json.dumps({"v": mcp_tools.CACHE_VERSION, "tools": tools, "truncated": False,
+                        "fetched_at": mcp_tools._now(), "identity": mcp_tools._identity(server)})
+    with organization_scope(org):
+        await TenantRedis(fake).set(mcp_tools._key("tools", name), value)
+    fake.log.clear()
+
+
+async def test_the_brief_is_the_chat_builder_with_the_cached_tool_names(ns, app_engine, tools_redis) -> None:  # noqa: F811
+    from acb_skills import server_brief
+
+    _assert_non_priv(app_engine)
+    a = await _seed(ns, ns.org_a, "a")
+    await _patch_mcp(ns, _user(ADMIN_A, ns.org_a), a.mcp, {"description": "Orders of the shop."})
+    await _cache_tools(ns, tools_redis, ns.org_a, a.mcp, [
+        {"name": "search_orders", "annotations": {"readOnlyHint": True}},
+        {"name": "delete_order", "annotations": {"destructiveHint": True}},
+        {"name": "update_order", "annotations": {"destructiveHint": False}},
+    ])
+    res = await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["brief"] == server_brief.server_brief(
+        "Tools a", a.mcp, "Orders of the shop.", ["search_orders", "delete_order", "update_order"])
+    assert body["in_chat"] is True and body["tools_listed"] is True
+    assert body["instructions_shown"] is False
+    assert body["destructive_tools"] == ["delete_order"]
+    assert S_HEADER not in res.text and "mcp.example.com" not in res.text
+
+
+async def test_the_brief_of_a_server_with_no_cached_list_has_no_tool_line(ns, app_engine, tools_redis) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    a = await _seed(ns, ns.org_a, "a")
+    res = await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["tools_listed"] is False and body["destructive_tools"] == []
+    assert body["brief"].startswith(f"- Tools a ({a.mcp})") and "Tools (named" not in body["brief"]
+
+
+async def test_org_b_gets_404_for_the_brief_of_a_server_of_org_a(ns, app_engine, tools_redis) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    a = await _seed(ns, ns.org_a, "a")
+    await _seed(ns, ns.org_b, "b")
+    await _cache_tools(ns, tools_redis, ns.org_a, a.mcp, [{"name": "delete_order",
+                                                           "annotations": {"destructiveHint": True}}])
+    res = await _brief(ns, _user(ADMIN_B, ns.org_b), a.mcp)
+    assert res.status_code == 404, res.text
+    assert "delete_order" not in res.text
+    assert tools_redis.log == [], "no cache read for a 404"
+
+
+async def test_the_brief_read_is_403_without_manage(ns, app_engine, tools_redis) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    a = await _seed(ns, ns.org_a, "a")
+    reader = _user("reader-a@in1-r8.test", ns.org_a, ["feature:integrations", "admin:members:read"])
+    res = await _brief(ns, reader, a.mcp)
+    assert res.status_code == 403, res.text
+    assert tools_redis.log == []
+
+
+async def test_a_cache_fault_gives_the_brief_with_no_tools_and_200(ns, app_engine, tools_redis) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    a = await _seed(ns, ns.org_a, "a")
+    tools_redis.fail.add("mget")
+    res = await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)
+    assert res.status_code == 200, res.text
+    assert res.json()["tools_listed"] is False and res.json()["brief"]
+
+
+def _model_body() -> dict:
+    return {
+        "v": 1,
+        "code": {"entities": [{"key": "Sales", "label": "Sales vouchers", "records": 12}]},
+        "ai": {},
+        "admin": {"instructions": [{"text": "Revenue is billed, not draft."}]},
+    }
+
+
+async def _approve_model(p: Any, org: str, name: str, *, untrusted: bool = False) -> dict:
+    """Save and approve a model of the MCP row *name*, through the one seam."""
+    from acb_common.db import tenant_session
+    from gateway.connections import mcp as mcp_registry
+    from gateway.connections import semantic_model as sm
+
+    body = _model_body()
+    async with tenant_engine_scope(_app_dsn(p)):
+        (server,) = [s for s in await mcp_registry.list_servers(org) if s.name == name]
+        async with tenant_session(org) as db:
+            version = await sm.save_draft(db, server.connection_id, body, "0123456789abcdef" * 4,
+                                          untrusted)
+        async with tenant_session(org) as db:
+            await sm.approve(db, server.connection_id, version, "admin")
+    return body
+
+
+async def test_the_brief_holds_the_approved_model_summary_as_the_chat_does(ns, app_engine, tools_redis, monkeypatch) -> None:  # noqa: F811
+    from acb_common import get_settings
+    from acb_skills import server_brief
+
+    _assert_non_priv(app_engine)
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "*", raising=False)
+    a = await _seed(ns, ns.org_a, "a")
+    await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)  # moves the old row into the registry
+    body = await _approve_model(ns, ns.org_a, a.mcp)
+    res = await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)
+    assert res.status_code == 200, res.text
+    out = res.json()
+    assert out["model_shown"] is True
+    assert out["brief"] == server_brief.server_brief("Tools a", a.mcp, "", [], None, body)
+    assert "Revenue is billed, not draft." in out["brief"] and "Sales vouchers" in out["brief"]
+    # Org B sees none of it.
+    await _seed(ns, ns.org_b, "b")
+    assert (await _brief(ns, _user(ADMIN_B, ns.org_b), a.mcp)).status_code == 404
+
+
+async def test_the_brief_holds_no_model_summary_with_the_model_flag_off(ns, app_engine, tools_redis, monkeypatch) -> None:  # noqa: F811
+    from acb_common import get_settings
+
+    _assert_non_priv(app_engine)
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "*", raising=False)
+    a = await _seed(ns, ns.org_a, "a")
+    await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)
+    await _approve_model(ns, ns.org_a, a.mcp)
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "", raising=False)
+    out = (await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)).json()
+    assert out["model_shown"] is False and "Revenue" not in out["brief"]
+
+
+async def test_the_brief_holds_no_summary_of_a_model_of_untrusted_origin(ns, app_engine, tools_redis, monkeypatch) -> None:  # noqa: F811
+    """The chat leaves out a model of untrusted origin (``_mcp_models``), so the panel does too."""
+    from acb_common import get_settings
+
+    _assert_non_priv(app_engine)
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "*", raising=False)
+    a = await _seed(ns, ns.org_a, "a")
+    await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)
+    await _approve_model(ns, ns.org_a, a.mcp, untrusted=True)
+    res = await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)
+    assert res.status_code == 200, res.text
+    out = res.json()
+    assert out["model_shown"] is False
+    assert "Revenue" not in out["brief"] and "Sales vouchers" not in out["brief"]

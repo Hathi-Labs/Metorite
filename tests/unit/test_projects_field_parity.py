@@ -46,6 +46,7 @@ from tests.unit._projects_agent_fakes import (
     approve,
     fake_gateway,
     form_stub,
+    open_agent_chat,
 )
 
 Route = tuple[str, str]
@@ -282,6 +283,7 @@ _BASE: dict[str, dict[str, Any]] = {
     # WS-57 TR-3: a URL on the task.
     "add_task_ref": {"task_id": UUID, "url": "https://github.com/acme/widgets/pull/12"},
     "analytics_finished": {},
+    "get_plan": {"root_task_id": UUID},
     "analytics_load": {},
     "analytics_outlook": {},
     "analytics_stuck": {},
@@ -299,8 +301,25 @@ _BASE: dict[str, dict[str, Any]] = {
     # WS-ALN ALN-4: a pin is of one project. The page id is the witness.
     "project_authorities": {"project_id": UUID},
     "pin_authority": {"project_id": UUID},
+    # WS-39 LP-1a: the updates of one project. The page and the cursor are the
+    # witnesses of the read. The post sends the health and the text.
+    "list_project_updates": {"project_id": UUID},
+    "post_project_update": {"project_id": UUID, "health": "at_risk",
+                            "body": "The vendor slipped a week."},
+    # WS-39 SP-5a: the cycles. The date, the name and the goal are the witnesses of a plan.
+    "create_cycle": {"project_id": UUID, "name": "Sprint 8", "starts_on": "2026-11-30",
+                     "ends_on": "2026-12-11"},
+    "plan_cycle": {"cycle_id": tw.PLANNED_CYCLE},
+    "start_cycle": {"cycle_id": tw.PLANNED_CYCLE},
+    "close_cycle": {"cycle_id": tw.ACTIVE_CYCLE},
     # WS-ALN ALN-2a: a decision of the member. The answer key is the witness.
     "answer_decision": {"decision_id": tw.DECISION_ID},
+    # WS-AP AP-10a: a person ask on the task of the write fence. The addressee
+    # and the question are the witnesses of their own fields.
+    "ask_person": {"task_id": tw.LIVE, "addressee": "priya@x.io",
+                   "question": "Is the drawing final?"},
+    # The withdraw with no ask_id reads the asks of the task first.
+    "withdraw_ask": {"task_id": tw.LIVE},
     # WS-64 OP-6d: the report is the one of the write fence.
     "add_report_recipient": {"report_id": UUID},
     "set_report_schedule": {"report_id": UUID},
@@ -325,6 +344,14 @@ _BASE: dict[str, dict[str, Any]] = {
     "export_tasks": {},
     "find_conflicts": {},
     "find_tasks": {"query": "extruder"},
+    # WS-SF SF-2: a text search. The task_id witness is a call of its own (_CALL).
+    "find_similar_tasks": {"text": "Pump leaks at plant 7"},
+    # WS-SF SF-5b: the verdict read of one item, and the card of its verdict.
+    "triage_verdict": {"task_id": UUID},
+    "check_known_bug": {"task_id": UUID},
+    # WS-AGA AGA-11: the agents at work, and the runs of one agent.
+    "agents_list": {},
+    "agent_recent_runs": {"agent_key": "external:mcp:abc"},
     "fit_for_task": {"title": "Weld the frame"},
     "intake_queue": {},
     "link_tasks": {"task_id": UUID, "other_task_id": OTHER},
@@ -361,13 +388,53 @@ _BASE: dict[str, dict[str, Any]] = {
     "update_type": {"project_id": UUID, "type_name": "bug", "name": "Defect"},
     # WS-66 RM-3: the member's reminders. The fake saves the zone UTC.
     "list_reminders": {},
+    # WS-55 EA-18d: the member answers an agent question (the fake holds one open run).
+    "answer_agent_question": {"run_id": UUID, "answer": "Use the staging box"},
+    # FORGE-W4: the member starts an agent on a task that no agent holds.
+    "start_agent": {"instruction": "Find the cause", "task": tw.FREE_TASK_ID},
+    "agent_places": {},
+    "agent_sessions": {},
+    # SW-121c: the member names one admin of the fake org, with an end date.
+    "add_answer_stand_in": {"stand_in": "Ravi", "until": "2099-12-31"},
     "set_reminder": {"title": "Call the bank", "at": "2099-10-31 09:00"},
     "update_reminder": {"reminder_id": tw.REMINDER, "title": "Fix the extruder today"},
     "resolve_reminder": {"reminder_id": tw.REMINDER},
     "reschedule_reminder": {"reminder_id": tw.REMINDER, "at": "2099-11-02 08:00"},
+    # WS-39 TPL-1a: the fake org holds one template, `UUID`.
+    "save_as_template": {"project_id": UUID, "name": "Office move"},
+    "create_project_from_template": {"template_id": UUID, "parent_id": UUID},
+    # SF-7a: the fake project `UUID` has no repository, so the tool links.
+    "set_project_github_repo": {"project_id": UUID},
+    # SW-43c: the fake run of `UUID` holds the member's live answer. A witness
+    # names the argument that picks the route: `withdraw`, `option` or `answer`.
+    "change_agent_answer": {"task_id": UUID},
+    # SW-18c: the fake task `tw.REVIEWED` waits for review. A request for
+    # changes sends each field: `decision`, `comment` and `If-Match`.
+    "approve_agent_work": {"task_id": tw.REVIEWED, "decision": "request_changes",
+                           "comment": "Add the tests"},
 }
 _SAMPLE: dict[str, Any] = {
+    # SF-7a: a repository of the installation, as owner/name.
+    "repository": "acme/widgets",
+    # WS-SF SF-2: the text of a report, for `find_similar_tasks`.
+    "text": "Pump leaks at plant 7",
+    # FORGE-W4: the words that `start_agent` sends to the agent.
+    "instruction": "Fix the extruder",
+    # WS-55 EA-18d: the arguments of `agent_questions`.
+    "scope": "everyone",
+    "sort": "newest",
     "all_unread": True,
+    # SW-43c: an option of the fake question (tw.QUESTION), and the withdraw.
+    "option": "Not now",
+    "withdraw": True,
+    # WS-39 SP-5a: the witnesses of the cycle fields.
+    "add_task_ids": UUID,
+    "carry_over": "backlog",
+    "ends_on": "2026-12-11",
+    "goal": "Ship the nozzle",
+    "starts_on": "2026-11-30",
+    # WS-39 LP-1a: the cursor of the updates is the id of an update.
+    "before": OTHER,
     "page_id": UUID,
     "include_removed": True,
     "answer_key": "yes",
@@ -474,6 +541,8 @@ _SAMPLE: dict[str, Any] = {
     "waiting_on": "Priya",
     "waiting_since": "2026-10-05",
     "expected_by": "2026-10-09",
+    # WS-MDC CC-2: today's focus.
+    "todays_focus": "yes",
     "filters": '{"overdue": true}',
     "personal": '{"disposition": "someday", "context": "@home"}',
     # WS-66 RM-3: a reminder's time, kind, estimate, answer and list state.
@@ -483,15 +552,34 @@ _SAMPLE: dict[str, Any] = {
     "estimate_minutes": 30,
     "answer": "drop",
     "state": "done",
+    # WS-39 TPL-1a: the day that a template's offsets count from.
+    "start_date": "2026-12-01",
 }
 #: A row key's sample, where the argument of the same name takes another form.
 _ROW_SAMPLE: dict[str, Any] = {"name": "Spike", "is_epic": "yes"}
 #: The whole call, where the base call takes another branch of the tool.
 _CALL: dict[tuple[str, str, str], dict[str, Any]] = {
-    # D-OP-10 (OP-7): the card sends the ids that the member ticked.
+    # WS-AP AP-9d: the words of a reply to a person ask go as the reason.
+    ("POST", "/projects/decisions/{decision_id}/answer", "reason"): {
+        "decision_id": tw.REPLY_ASK_ID, "answer_key": "reply",
+        "reply": "Yes, the drawing is final.",
+    },
+    # WS-AP AP-10a: the choices and the due date of a person ask.
+    ("POST", "/projects/tasks/{task_id}/asks", "choices"): {
+        "task_id": tw.LIVE, "addressee": "priya@x.io", "question": "Which one?",
+        "choices": [{"key": "a", "label": "A"}, {"key": "b", "label": "B"}],
+    },
+    ("POST", "/projects/tasks/{task_id}/asks", "due_at"): {
+        "task_id": tw.LIVE, "addressee": "priya@x.io", "question": "Is it final?",
+        "due_at": "2030-01-01T10:00:00+00:00",
+    },
+    # WS-SF SF-2: a search by a task names no text.
+    ("GET", "/projects/search/similar", "task_id"): {"task_id": UUID},
+    # D-OP-10 (OP-7): the card sends the ids that the member ticked. One of
+    # the three offered: since ARC-2b a full set sends the flag instead.
     ("DELETE", "/projects/tasks/{task_id}", "delete_subtask_ids"): {
         "task_id": tw.LIVE,
-        "subtasks_to_delete": "all",
+        "subtasks_to_delete": tw.SUB_B,
     },
     # The same tool, a tree above the 200-id cap: "all" sends the flag.
     ("DELETE", "/projects/tasks/{task_id}", "delete_all_subtasks"): {
@@ -605,6 +693,11 @@ _CALL: dict[tuple[str, str, str], dict[str, Any]] = {
         "anchor": "completed",
     },
     ("POST", "/projects/notifications/read", "all"): {"all_unread": True},
+    # SP-8a: three checks, the least that a contract takes.
+    ("PUT", "/projects/tasks/{task_id}/epic-contract", "epic_contract"): {
+        "task_id": UUID,
+        "acceptance": "The page renders\nThe R8 suite passes\nThe owner approves",
+    },
     ("GET", "/projects/candidates", "title"): {"title": "Weld the frame"},
     ("GET", "/projects/tasks/{task_id}/timeline", "kind"): {"task_id": UUID, "kind": "comments"},
     ("POST", "/projects/nodes", "kind"): {"name": "Q4 launch", "kind": "folder"},
@@ -620,6 +713,11 @@ _CALL: dict[tuple[str, str, str], dict[str, Any]] = {
         "project_id": UUID,
         "view_id": tw.VIEW_ID,
         "filters": '{"overdue": true}',
+    },
+    # WS-64 PJM-2: a role needs an organization with project members, and
+    # `_responder` gives that answer for the project OTHER.
+    ("POST", "/projects/nodes/{project_id}/grants", "role"): {
+        "project_id": OTHER, "subject": "priya@x.io", "role": "admin",
     },
     # WS-46 P7 (G16): the overlay goes on its own, with no status.
     ("POST", "/projects/tasks/bulk", "personal"): {
@@ -680,6 +778,8 @@ def _responder(call: dict) -> Any:
         }
     if call["path"] == "/projects/reports/preview":
         return {"name": "Team pulse", "sections": {}}
+    if call["path"] == f"/projects/nodes/{OTHER}/grants" and call["method"] == "GET":
+        return {"rows": [], "admins": []}
     return tw.responder(call)
 
 
@@ -710,6 +810,11 @@ def _carries(call: dict, name: str, where: str) -> bool:
 @pytest.fixture(autouse=True)
 def _a_chat_upload(monkeypatch) -> None:
     tw.stub_chat_upload(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _the_own_chat(monkeypatch) -> None:
+    open_agent_chat(monkeypatch)
 
 
 @pytest.fixture
@@ -773,8 +878,10 @@ def _built_slices() -> set[str]:
 def test_the_spec_tables_parse() -> None:
     """A spec edit that breaks the parse would pass every check below."""
     # 23 since WS-55 EA-12a added G23, the agent-run routes (EA12-9). 24
-    # since WS-66 RM-1 added G24, the reminder routes.
-    assert len(_spec_gaps()) == 24
+    # since WS-66 RM-1 added G24, the reminder routes. 25 since WS-AP AP-8a
+    # added G25, the person ask. 26 since WS-39 SP-1 added G26, the cycles.
+    # 27 since WS-39 WM-5 added G27, the Goal fields.
+    assert len(_spec_gaps()) == 27
     assert {"P1", "P2", "P3"} <= _built_slices()
 
 

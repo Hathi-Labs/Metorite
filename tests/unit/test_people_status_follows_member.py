@@ -19,16 +19,16 @@ the order the files run in would decide what this file tests.
 
 from __future__ import annotations
 
-import os
 import uuid
 from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, text
 
-from tests.unit._tenant_ladder import apply_ladder
+from tests.unit._projects_clone import clone_url, module_clone
 
-_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+_URL = clone_url("people_status")
+_people_status_clone = module_clone("people_status")
 
 pytestmark = pytest.mark.skipif(
     not _URL,
@@ -51,8 +51,6 @@ def _apply(engine) -> None:
 @pytest.fixture(scope="module")
 def eng():
     engine = create_engine(_URL, future=True)
-    with engine.begin() as conn:
-        apply_ladder(conn)
     _apply(engine)
     yield engine
     engine.dispose()

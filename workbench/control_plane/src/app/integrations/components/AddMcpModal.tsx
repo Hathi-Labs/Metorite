@@ -8,6 +8,11 @@
  * form closes, and nothing in the console draws it again. A refusal from the
  * server's URL guard (a private address, a non-https URL) shows as the server
  * wrote it.
+ *
+ * WS-STU I8a: Studio's Connect in place opens the form with the server name
+ * of the draft filled in (`initialName`). The member types the address and
+ * any key here, in this form only. The page then sends the browser back to
+ * Studio (`backToStudio` says so in the form).
  */
 
 import { useId, useState } from "react";
@@ -18,17 +23,29 @@ import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 
 import * as api from "../lib/api";
+import { useGrantRefusal } from "../lib/grantRefusal";
 import {
   ALWAYS_CONFIRM_HELP,
   ALWAYS_CONFIRM_LABEL,
+  DESCRIPTION_HINT,
   EMPTY_MCP_FORM,
   mcpBody,
   mcpFormReady,
+  prefilledMcpForm,
   READ_ONLY_KEY_HELP,
   READ_ONLY_KEY_LABEL,
   tickFormSwitch,
   type McpForm,
 } from "../lib/connections";
+import {
+  NAMES_UNKNOWN,
+  addServerBlocked,
+  headerPairError,
+  replacedServer,
+  replaceWarning,
+  withTakenName,
+} from "../lib/honest";
+import { productName } from "@/lib/brand";
 
 interface SwitchFieldProps {
   checked: boolean;
@@ -96,7 +113,28 @@ export function ReadOnlyKeyField(props: SwitchFieldProps) {
   return <SwitchField label={READ_ONLY_KEY_LABEL} help={READ_ONLY_KEY_HELP} {...props} />;
 }
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+/** The warning and the tick before an add replaces a server of the same name. */
+export function ReplaceServerNotice({
+  name,
+  agreed,
+  onAgree,
+}: {
+  name: string;
+  agreed: boolean;
+  onAgree: (next: boolean) => void;
+}) {
+  return (
+    <div role="alert" className="flex flex-col gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground">
+      <p>{replaceWarning(name)}</p>
+      <label className="flex items-center gap-2">
+        <Checkbox checked={agreed} onChange={(e) => onAgree(e.target.checked)} />
+        <span>Replace the server {name}</span>
+      </label>
+    </div>
+  );
+}
+
+export function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
     <label className="flex flex-col gap-1">
       <span className="text-xs text-muted-foreground">{label}</span>
@@ -125,7 +163,7 @@ export function McpFormFields({
           <Input value={form.label} onChange={set("label")} placeholder="Brave Search" />
         </Field>
       </div>
-      <Field label="Description (optional)">
+      <Field label="Description (optional)" hint={DESCRIPTION_HINT}>
         <Input value={form.description} onChange={set("description")} placeholder="What the server offers" />
       </Field>
       <Field label="URL" hint="Use an https address. Private and local addresses are refused.">
@@ -150,9 +188,6 @@ export function McpFormFields({
           />
         </Field>
       </div>
-      <Field label="Agent scope" hint="Agent names, separated by commas. Use * for all agents.">
-        <Input value={form.agentScope} onChange={set("agentScope")} />
-      </Field>
       {/* A tick of one switch clears the other (MCP-C2). */}
       <AlwaysConfirmField
         checked={form.alwaysConfirm}
@@ -169,24 +204,51 @@ export function McpFormFields({
 export default function AddMcpModal({
   onClose,
   onAdded,
+  initialName,
+  backToStudio = false,
+  existingNames = [],
 }: {
   onClose: () => void;
   onAdded: () => void;
+  /** I8a: the server name that Studio's draft names. A name off the gateway's rule is dropped. */
+  initialName?: string;
+  /** I8a: the add returns the browser to Studio, so the form says so. */
+  backToStudio?: boolean;
+  /**
+   * The MCP server names the org has. A name from this list replaces that
+   * server. Null while the list is not read, and then no add goes out.
+   */
+  existingNames?: readonly string[] | null;
 }) {
-  const [form, setForm] = useState<McpForm>(EMPTY_MCP_FORM);
+  const [form, setForm] = useState<McpForm>(() => prefilledMcpForm(initialName ?? ""));
+  const grantRefusal = useGrantRefusal();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Task 4624: the member ticks this before an add may replace a server.
+  const [replaceAgreed, setReplaceAgreed] = useState<string | null>(null);
+  // Task 5186: a name that the gateway said is taken, though the list did not hold it.
+  const [taken, setTaken] = useState<string | null>(null);
+  const names = withTakenName(existingNames, taken);
+  const replaces = replacedServer(form.name, names ?? []);
+  const headerError = headerPairError(form.headerName, form.headerValue);
 
   async function save() {
     setSaving(true);
     setError(null);
     try {
-      await api.addMcp(mcpBody(form));
+      // Only a replace that the member confirmed may replace. Every other add is create-only.
+      const replacing = replaces !== null && replaceAgreed === replaces;
+      if ((await api.addMcpServer(mcpBody(form), { replacing })) === "taken") {
+        // The list was stale. The form now shows the replace ask, and nothing was written.
+        setTaken(form.name.trim());
+        return;
+      }
       // The header value leaves memory with the form.
       setForm(EMPTY_MCP_FORM);
       onAdded();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The request failed.");
+      // Task 5189: a grant that changed reads the access again, and says so.
+      setError(grantRefusal(err) ?? (err instanceof Error ? err.message : "The request failed."));
     } finally {
       setSaving(false);
     }
@@ -197,12 +259,34 @@ export default function AddMcpModal({
       open
       onClose={onClose}
       title="Add an MCP server"
-      description="Agents can use its tools after you add it."
+      description="The assistant can use its tools after you add it."
       size="md"
       closeLabel="Close"
     >
       <div className="flex flex-col gap-4 p-4">
         <McpFormFields form={form} onChange={setForm} />
+        {headerError ? (
+          <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            {headerError}
+          </p>
+        ) : null}
+        {existingNames === null ? (
+          <p role="status" className="text-xs text-muted-foreground">
+            {NAMES_UNKNOWN}
+          </p>
+        ) : null}
+        {replaces ? (
+          <ReplaceServerNotice
+            name={replaces}
+            agreed={replaceAgreed === replaces}
+            onAgree={(next) => setReplaceAgreed(next ? replaces : null)}
+          />
+        ) : null}
+        {backToStudio ? (
+          <p role="note" className="text-xs text-muted-foreground">
+            After you add the server, {productName()} takes you back to your app in Studio.
+          </p>
+        ) : null}
         {error ? (
           <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
             {error}
@@ -212,8 +296,23 @@ export default function AddMcpModal({
           <Button variant="ghost" size="sm" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" size="sm" loading={saving} disabled={!mcpFormReady(form)} onClick={save}>
-            Add server
+          <Button
+            variant="primary"
+            size="sm"
+            loading={saving}
+            disabled={
+              !mcpFormReady(form) ||
+              addServerBlocked({
+                headerName: form.headerName,
+                headerValue: form.headerValue,
+                name: form.name,
+                existing: names,
+                agreed: replaceAgreed,
+              })
+            }
+            onClick={save}
+          >
+            {replaces ? "Replace server" : "Add server"}
           </Button>
         </div>
       </div>

@@ -54,6 +54,7 @@ from gateway.room_stream import (
     touch_presence,
 )
 from gateway.rooms import ROOM_ROLES, resolve_room_access
+from gateway.team_chat_mark import refuse_share
 from pydantic import BaseModel
 
 _log = get_logger("gateway.rooms.api")
@@ -141,6 +142,11 @@ def _load_room_state(
             {"sid": session_id},
         ).first()
 
+        # `org_group` has row level security since migration 776. A role that
+        # bypasses RLS reads every company, so the join names the
+        # organization. A slug is unique only inside one organization, so
+        # without it a group of another company gives the name, or a second
+        # row. Fence: test_org_group_reads_name_the_org.py.
         parts = s.execute(
             text(
                 "SELECT p.subject, p.role, p.added_by, p.added_at, "
@@ -150,10 +156,11 @@ def _load_room_state(
                 "FROM chat_session_participant p "
                 "LEFT JOIN app_user u ON u.email = p.subject "
                 "LEFT JOIN org_group g ON ('group:' || g.slug) = p.subject "
+                "                     AND g.organization_id = CAST(:org AS uuid) "
                 "WHERE p.session_id = :sid "
                 "ORDER BY p.added_at"
             ),
-            {"sid": session_id},
+            {"sid": session_id, "org": organization_id},
         ).fetchall()
 
         agents = s.execute(
@@ -291,7 +298,7 @@ async def get_room(
 
     state, presence = await asyncio.gather(
         asyncio.to_thread(_load_room_state, session_id, user.organization_id),
-        read_presence(session_id),
+        read_presence(session_id, organization_id=user.organization_id),
     )
     cap = await _capability_cap(session_id, access.members)
     row = state["session"]
@@ -340,6 +347,9 @@ def _add_participant(
     from sqlalchemy import text
 
     with tenant_session(organization_id) as s:
+        # TC-3a (D-TCH-8): a chat that read a team chat is never shared. First,
+        # because it takes the lock that puts this share and that mark in order.
+        refuse_share(s, session_id)
         # S14 round 3: the creator owns a room with no participant row only
         # through the fallback in resolve_room_access, and the first row ends
         # that fallback. So the first add writes the creator's owner row
@@ -438,7 +448,7 @@ async def add_participant(
     await publish_room_event(session_id, {
         "type": "PARTICIPANT_JOINED",
         "subject": subject, "role": req.role, "addedBy": email,
-    })
+    }, organization_id=user.organization_id)
 
     fresh = await asyncio.to_thread(
         resolve_room_access, session_id, email,
@@ -455,6 +465,9 @@ def _set_visibility(
     from sqlalchemy import text
 
     with tenant_session(organization_id) as s:
+        # TC-3a (D-TCH-8): the same lock and the same refusal as the add.
+        if visibility != "private":
+            refuse_share(s, session_id)
         s.execute(
             text("UPDATE chat_session SET visibility = :v, updated_at = now() WHERE id = :sid"),
             {"sid": session_id, "v": visibility},
@@ -494,7 +507,7 @@ async def patch_participant(
     await publish_room_event(session_id, {
         "type": "PARTICIPANT_ROLE_CHANGED",
         "subject": subject, "role": req.role, "changedBy": email,
-    })
+    }, organization_id=user.organization_id)
     return {"ok": True}
 
 
@@ -570,7 +583,7 @@ async def remove_participant(
     await publish_room_event(session_id, {
         "type": "PARTICIPANT_LEFT",
         "subject": subject, "removedBy": email, "self": leaving,
-    })
+    }, organization_id=user.organization_id)
     return {"ok": True, "left": leaving}
 
 
@@ -654,7 +667,7 @@ async def patch_room(
     )
     await publish_room_event(session_id, {
         "type": "ROOM_SETTINGS_CHANGED", "changedBy": email, "settings": updates,
-    })
+    }, organization_id=user.organization_id)
     return {"ok": True, "changed": sorted(updates)}
 
 
@@ -667,6 +680,10 @@ def _update_room(
     # Column names come from the closed vocabularies above, never from input.
     sets = ", ".join(f"{col} = :{col}" for col in updates)
     with tenant_session(organization_id) as s:
+        # TC-3a (D-TCH-8): a change that opens the chat to more people. The
+        # floor, the history and a change back to `private` open nothing.
+        if updates.get("visibility", "private") != "private":
+            refuse_share(s, session_id)
         s.execute(
             text(f"UPDATE chat_session SET {sets}, updated_at = now() WHERE id = :sid"),
             {"sid": session_id, **updates},
@@ -719,7 +736,7 @@ async def add_room_agent(
     await publish_room_event(session_id, {
         "type": "AGENT_ADDED", "agentName": agent_name,
         "role": req.role, "addedBy": email,
-    })
+    }, organization_id=user.organization_id)
     return {"ok": True, "agentName": agent_name, "role": req.role}
 
 
@@ -782,7 +799,7 @@ async def remove_room_agent(
         raise HTTPException(status_code=404, detail="That agent is not in this room")
     await publish_room_event(session_id, {
         "type": "AGENT_REMOVED", "agentName": agent_name, "removedBy": email,
-    })
+    }, organization_id=user.organization_id)
     return {"ok": True}
 
 
@@ -840,8 +857,12 @@ async def heartbeat(
     if not access.is_shared:
         return {"ok": True, "presence": []}
 
-    await touch_presence(session_id, email, state=req.state)
-    return {"ok": True, "presence": await read_presence(session_id)}
+    await touch_presence(
+        session_id, email, state=req.state, organization_id=user.organization_id,
+    )
+    return {"ok": True, "presence": await read_presence(
+        session_id, organization_id=user.organization_id,
+    )}
 
 
 @router.get("/sessions/{session_id}/room-stream", summary="Live room events (SSE)")
@@ -865,15 +886,22 @@ async def room_stream(
     )
     if not access.can_read:
         _refuse_unreadable(access)
+    # Task 570: the org of the session, taken here, before the stream
+    # starts. The generator runs after the request scope ends.
+    org = user.organization_id
 
     async def _gen():
         try:
-            for evt in await replay_room_events(session_id, since_id=since):
+            for evt in await replay_room_events(
+                session_id, since_id=since, organization_id=org,
+            ):
                 yield f"data: {json.dumps(evt, default=str)}\n\n"
             yield 'data: {"type":"ROOM_REPLAY_DONE"}\n\n'
 
             last_beat = 0.0
-            async for evt in subscribe_room_events(session_id, since_id="$"):
+            async for evt in subscribe_room_events(
+                session_id, since_id="$", organization_id=org,
+            ):
                 if await request.is_disconnected():
                     break
                 if evt.get("type") == "ROOM_PING":
@@ -885,7 +913,7 @@ async def room_stream(
                 now = time.time()
                 if now - last_beat > 15:
                     last_beat = now
-                    await touch_presence(session_id, email)
+                    await touch_presence(session_id, email, organization_id=org)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -934,15 +962,20 @@ def _directory(q: str, organization_id: str | None) -> dict[str, Any]:
             ),
             {"q": like},
         ).fetchall()
+        # `org_group` has row level security since migration 776. A role that
+        # bypasses RLS reads every company, so the statement names the
+        # organization. The brackets keep the OR inside it. A NULL matches no
+        # group. Fence: test_org_group_reads_name_the_org.py.
         groups = s.execute(
             text(
                 "SELECT g.slug, g.display_name, "
                 "       (SELECT count(*) FROM org_group_member m WHERE m.group_id = g.id) AS n "
                 "FROM org_group g "
-                "WHERE lower(g.slug) LIKE :q OR lower(g.display_name) LIKE :q "
+                "WHERE g.organization_id = CAST(:org AS uuid) "
+                "  AND (lower(g.slug) LIKE :q OR lower(g.display_name) LIKE :q) "
                 "ORDER BY g.display_name LIMIT 50"
             ),
-            {"q": like},
+            {"q": like, "org": organization_id},
         ).fetchall()
 
     return {

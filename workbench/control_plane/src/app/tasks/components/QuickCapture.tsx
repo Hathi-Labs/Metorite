@@ -1,5 +1,6 @@
 "use client";
 
+import { useCloseOnBarTap } from "@/lib/phoneBarTap";
 import Button from "@/components/ui/Button";
 import AppIcon, { themedIcon, type ThemedIcon } from "@/components/Icon";
 import { useEffect, useRef, useState } from "react";
@@ -63,6 +64,8 @@ function QuickCapturePanel() {
   // the box opens; the member edits them before anything is filed.
   const [value, setValue] = useState(() => useTaskStore.getState().quickCaptureSeed ?? "");
   const seedFromAI = useState(() => useTaskStore.getState().quickCaptureSeedFromAI)[0];
+  // My Day's Shift+Enter opens the box on the AI split of its words (CC-1).
+  const openOnReview = useState(() => useTaskStore.getState().quickCaptureReview)[0];
   const [added, setAdded] = useState(0);
   const [pendingAtts, setPendingAtts] = useState<TaskAttachment[]>([]);
   // Optional capture-time date: a "remind" (RX-6: a REAL reminder at a date and
@@ -97,6 +100,9 @@ function QuickCapturePanel() {
     setPhase("write");
     setSplitFromSingle(false);
   };
+
+  // A tap on a tab of the phone's bar closes it, and the tab then acts.
+  useCloseOnBarTap(close);
 
   // Escape closes.
   useEffect(() => {
@@ -243,6 +249,15 @@ function QuickCapturePanel() {
       .catch(() => { /* keep the line split — atomizer is an upgrade */ })
       .finally(() => setAtomizing(false));
   };
+  // Opened for the AI split: go to its review at once. The instant line split
+  // shows first, and the atomizer upgrades it, as for a sweep.
+  const reviewOpened = useRef(false);
+  useEffect(() => {
+    if (!openOnReview || reviewOpened.current) return;
+    reviewOpened.current = true;
+    goToReview();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on mount
+  }, []);
   const reviewCount = reviewItems.filter((l) => l.include && l.title.trim()).length;
   const commitReview = () => {
     const clean = reviewItems
@@ -324,7 +339,7 @@ function QuickCapturePanel() {
                 className={[
                   "tech-transition inline-flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium",
                   value.trim() && !verifying
-                    ? "bg-primary text-primary-foreground hover:opacity-90"
+                    ? "bg-primary text-primary-foreground hover:bg-primary-hover"
                     : "cursor-not-allowed bg-secondary text-muted-foreground",
                 ].join(" ")}
               >
@@ -410,7 +425,7 @@ function QuickCapturePanel() {
                 className={[
                   "tech-transition inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium",
                   lineCount
-                    ? "bg-primary text-primary-foreground hover:opacity-90"
+                    ? "bg-primary text-primary-foreground hover:bg-primary-hover"
                     : "cursor-not-allowed bg-secondary text-muted-foreground",
                 ].join(" ")}
               >
@@ -528,7 +543,7 @@ function QuickCapturePanel() {
                 className={[
                   "tech-transition inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium",
                   reviewCount
-                    ? "bg-primary text-primary-foreground hover:opacity-90"
+                    ? "bg-primary text-primary-foreground hover:bg-primary-hover"
                     : "cursor-not-allowed bg-secondary text-muted-foreground",
                 ].join(" ")}
               >

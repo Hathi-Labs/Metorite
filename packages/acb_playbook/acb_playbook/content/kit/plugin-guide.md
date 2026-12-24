@@ -1,12 +1,14 @@
 ---
 slug: kit/plugin-guide
-version: 1
+version: 2
 title: Kit: the plugin guide
 summary: How to install the Metorite plugin for your coding tool.
 audience: admin
 ---
 
 # Kit: the plugin guide
+
+**Not yet available.** No Metorite plugin exists today. Use the kit download instead. This page describes the planned plugin.
 
 The Metorite plugin adds the connection, the session hooks, a set of commands and two starter agents to your coding tool.
 

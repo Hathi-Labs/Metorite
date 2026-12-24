@@ -45,8 +45,8 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { AppTopBar } from "@/components/AppTopBar";
 import { useAccess } from "@/components/AccessProvider";
 import { useMobileDrawer } from "@/components/AppShell";
+import { usePhoneBar, useSheetTab } from "@/lib/shell/phoneBarEvent";
 import { EmptyState } from "@/components/EmptyState";
-import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { SkeletonRows } from "@/components/ui/Skeleton";
@@ -124,6 +124,7 @@ import {
   type SpacesRead,
 } from "./lib/phase";
 import { SEARCH_INPUT_ID } from "./lib/search";
+import { productName } from "@/lib/brand";
 
 /** The spaces read. A 404 or a 403 is a state the page explains, not an error. */
 async function readSpaces(): Promise<SpacesRead> {
@@ -137,7 +138,12 @@ async function readSpaces(): Promise<SpacesRead> {
 }
 
 /** The bar and the body of a state with no rail: loading, off, no feature. */
+const NO_RAIL_TABS = ["knowledge-rail", "knowledge-search", "knowledge-new-page"];
+
 function Frame({ children }: { children: ReactNode }) {
+  // No rail is mounted in these states, so nothing answers the three tabs of
+  // the phone bar. The bar hides them rather than draw a dead tap (MOB-12).
+  usePhoneBar({ hide: NO_RAIL_TABS });
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       <AppTopBar title="Knowledge" />
@@ -231,7 +237,8 @@ function KnowledgeReady({ realSpaces, children }: { realSpaces: Space[]; childre
   const searchParams = useSearchParams();
   const router = useRouter();
   const { isMobile } = useViewMode();
-  const { open: openDrawer, close: closeDrawer } = useMobileDrawer();
+  const { open: openDrawer, close: closeDrawer, isOpen: drawerOpen, shows: drawerShows } = useMobileDrawer();
+  const [sheetTab, markSheetTab] = useSheetTab(drawerOpen, drawerShows);
   const rail = useRailFold();
 
   const [focus, setFocus] = useState<PageFocus | null>(null);
@@ -281,7 +288,7 @@ function KnowledgeReady({ realSpaces, children }: { realSpaces: Space[]; childre
     if (connectedParam === "google_drive") {
       toast.show({
         key: "kb-source-return",
-        title: "Google Drive connected. Metorite is reading your folders.",
+        title: `Google Drive connected. ${productName()} is reading your folders.`,
       });
     } else {
       toast.show({
@@ -411,54 +418,66 @@ function KnowledgeReady({ realSpaces, children }: { realSpaces: Space[]; childre
     onAddEntity: canAdd ? (type: CreatableType) => requestLeave(() => openAddEntity(type)) : undefined,
   };
 
-  const title = isMobile ? (
-    <button
-      type="button"
-      onClick={() =>
-        openDrawer(
-          <nav aria-label="Knowledge spaces" className="p-2">
-            <KnowledgeRail
-              {...railProps}
-              onNavigate={(href) => {
-                closeDrawer();
-                go(href);
-              }}
-              onNewSubPage={(parent) => {
-                closeDrawer();
-                newSubPage(parent);
-              }}
-              onArchive={(page) => {
-                closeDrawer();
-                setArchiving(page);
-              }}
-              onNewSpace={
-                railProps.onNewSpace
-                  ? () => {
-                      closeDrawer();
-                      railProps.onNewSpace?.();
-                    }
-                  : undefined
-              }
-              onAddEntity={
-                railProps.onAddEntity
-                  ? (type) => {
-                      closeDrawer();
-                      railProps.onAddEntity?.(type);
-                    }
-                  : undefined
-              }
-            />
-          </nav>,
-        )
-      }
-      className="inline-flex max-w-full items-center gap-1 align-middle tech-transition hover:opacity-80"
-    >
-      <span className="truncate">Knowledge</span>
-      <Icon name="ChevronDown" size={14} className="shrink-0 text-muted-foreground" />
-    </button>
-  ) : (
-    "Knowledge"
-  );
+  // The spaces rail in the drawer: the title button opens it on a phone, and
+  // so does the bar's Spaces tab (MOB-12).
+  const openRail = () => {
+    markSheetTab("knowledge-rail");
+    openDrawer(
+      <nav aria-label="Knowledge spaces" className="p-2">
+        <KnowledgeRail
+          {...railProps}
+          onNavigate={(href) => {
+            closeDrawer();
+            go(href);
+          }}
+          onNewSubPage={(parent) => {
+            closeDrawer();
+            newSubPage(parent);
+          }}
+          onArchive={(page) => {
+            closeDrawer();
+            setArchiving(page);
+          }}
+          onNewSpace={
+            railProps.onNewSpace
+              ? () => {
+                  closeDrawer();
+                  railProps.onNewSpace?.();
+                }
+              : undefined
+          }
+          onAddEntity={
+            railProps.onAddEntity
+              ? (type) => {
+                  closeDrawer();
+                  railProps.onAddEntity?.(type);
+                }
+              : undefined
+          }
+        />
+      </nav>,
+    );
+  };
+
+  // The phone bar: Spaces and New page answer here. Search is a link.
+  usePhoneBar({ active: sheetTab });
+  const railRef = useRef(openRail);
+  railRef.current = openRail;
+  const newPageRef = useRef(() => {});
+  newPageRef.current = () => requestLeave(() => openNewPage({ spaceId: selectedSpaceId }));
+  useEffect(() => {
+    const h = (e: Event) => {
+      const tab = (e as CustomEvent<string>).detail;
+      if (tab === "knowledge-rail") railRef.current();
+      else if (tab === "knowledge-new-page") newPageRef.current();
+    };
+    window.addEventListener("cc-mobile-nav", h);
+    return () => window.removeEventListener("cc-mobile-nav", h);
+  }, []);
+
+  // Plain text. On a phone the Spaces tab opens the rail, so a title that
+  // opened it too would repeat a tab (navigation_shell.md §9.2 rule 5, MOB-12).
+  const title = "Knowledge";
 
   return (
     <KnowledgeContext.Provider value={context}>
@@ -473,7 +492,7 @@ function KnowledgeReady({ realSpaces, children }: { realSpaces: Space[]; childre
           rail={{ open: rail.open, onToggle: rail.toggle, noun: "the spaces" }}
           title={title}
           subtitle={selectedSpace?.name}
-          actions={
+          actions={isMobile ? undefined : (
             <Button
               variant="primary"
               size="sm"
@@ -481,10 +500,10 @@ function KnowledgeReady({ realSpaces, children }: { realSpaces: Space[]; childre
               aria-label="New page"
               onClick={() => requestLeave(() => openNewPage({ spaceId: selectedSpaceId }))}
             >
-              {isMobile ? null : "New page"}
+              New page
             </Button>
-          }
-          tools={
+          )}
+          tools={isMobile ? undefined : (
             <Button
               variant="ghost"
               size="sm"
@@ -493,9 +512,9 @@ function KnowledgeReady({ realSpaces, children }: { realSpaces: Space[]; childre
               title="Search Knowledge"
               onClick={() => go(KNOWLEDGE_SEARCH)}
             >
-              {isMobile ? null : "Search"}
+              Search
             </Button>
-          }
+          )}
         />
         <div className="flex min-h-0 flex-1 overflow-hidden">
           {!isMobile && rail.open ? (

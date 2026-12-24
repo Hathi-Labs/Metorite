@@ -114,30 +114,23 @@ GATED_ROUTERS: dict[str, set[str]] = {
     # module → route templates deliberately exempt from the feature gate.
     "gateway.routes.whatsapp": {
         "/whatsapp/webhook",
-        "/whatsapp/bridge/ingest",
-        "/whatsapp/bridge/reclassify",
-        "/whatsapp/bridge/labels",
-        "/whatsapp/bridge/avatars",
-        "/whatsapp/bridge/paired",
-        # The bridge posts freshly-fetched profile-picture URLs (W17). Same
-        # X-Bridge-Secret scheme as its siblings; gating it would silently
-        # stop avatar sync, not restrict any member.
-        # The bridge reports voice-call state transitions. Same secret scheme;
-        # it arrives from the Go service with no user session, so gating it
-        # would drop call events rather than restrict anyone.
-        "/whatsapp/bridge/call-event",
     },
     "gateway.routes.email": {
         # The OAuth callback left this set in EM-T1a: it runs behind the
         # session now (email_app_master_plan.md §10.4.1, risk R-4).
         "/email/webhook/microsoft",
+        # WS-17 SG-1 (D-EM-68): a mail reader fetches a signature logo with
+        # no session. The 256-bit token is the capability, read under
+        # tenant_session(org) and RLS. It is in main.PUBLIC_ROUTES too.
+        "/email/signature-image/{org}/{token}.{ext}",
     },
     "gateway.routes.notes": {
         "/notes/meetings/{meeting_id}/live/segment",
         "/notes/stt/bot-live-token",
-        # The meeting-bot worker polls this to decide whether to keep paying for
-        # streaming ASR. Same bot-token auth as the two above — it runs in its
-        # own container and has no user session.
+        # Task 4126: the meeting-bot worker polls this to decide whether to
+        # keep paying for streaming ASR. Same bot-token auth as the two above.
+        # The route binds the tenant of the meeting through the SECURITY
+        # DEFINER `notes_meeting_org`, and the router exempts it too.
         "/notes/meetings/{meeting_id}/live/wanted",
     },
     "gateway.routes.tasks": set(),
@@ -203,6 +196,20 @@ GATED_ROUTERS: dict[str, set[str]] = {
     # No exemption: the callback runs behind the member session through the
     # BFF. The webhook is a separate router in PUBLIC_ROUTES.
     "gateway.routes.github.connect": set(),
+    # API-2 — the connect flow of an API template (Zoho Books). Gated on
+    # `feature:integrations` after the `API_CONNECTIONS_ORGS` 404, and each
+    # route also needs `integrations:manage`. No exemption: the callback runs
+    # behind the member session through the CRM BFF callback.
+    "gateway.routes.integrations_api_connect": set(),
+    # MIR-1b — the three routes of the Salesforce mirror. Gated on
+    # `feature:integrations` after the two flag 404s, and each route also
+    # needs `integrations:manage`. No exemption.
+    "gateway.routes.integrations_salesforce_mirror": set(),
+    # WS-LNK LNK-2 — the approve form of a local connector. Gated on
+    # `feature:integrations` after the `LINK_CONNECTOR_ORGS` 404, and each
+    # route also needs `integrations:manage`. No exemption: the program's two
+    # public routes live on the agent edge, not here.
+    "gateway.routes.integrations_connectors": set(),
     "gateway.routes.workflows": {
         "/workflows/hooks/{hook_token}",
     },
@@ -321,6 +328,16 @@ DELEGATED_ROUTERS: dict[str, dict[str, str]] = {
             "reads no input but `If-None-Match`, and the flag "
             "`PACKAGE_HOST_ORGS` answers 404 first."
         ),
+        "/shell/layout": (
+            "PKG-17a. The org default of the shell layout is a UI default and "
+            "grants nothing. `GET` is open to every signed-in member, who reads "
+            "only their own org's document (the tenant is the bound session "
+            "under FORCE RLS, never a request value). `PUT` needs "
+            "`admin:settings:manage`. Both answer 404 first for an org outside "
+            "`PACKAGE_HOST_ORGS` "
+            "(`test_shell_layout.py::test_flag_off_is_404_before_403`, "
+            "`test_a_non_admin_put_is_403`, `test_shell_layout_r8.py`)."
+        ),
         "/shell/search": (
             "NS-4a. Each provider in `PROVIDERS` checks "
             "`user.has_permission('feature:<app>')` before it calls the app's own "
@@ -371,6 +388,15 @@ DELEGATED_ROUTERS: dict[str, dict[str, str]] = {
             "and no member from the request "
             "(`test_feed_measure_r8.py::TestTheTenancyBoundary`)."
         ),
+        "/shell/setup": (
+            "OB-1a. It needs no feature, as `/shell/feed/prefs` needs none. Each "
+            "step of `setup_status.REGISTRY` carries its own permission and "
+            "feature, and the route passes the session's own checks, so a "
+            "member never sees a step of an app they lack. It reads rows of the "
+            "caller only, in the bound tenant, and a signed agent gets 404. The "
+            "route takes no member and no org from the request "
+            "(`test_setup_status_r8.py`, `test_setup_status_source.py`)."
+        ),
         "/shell/waiting": (
             "WS-AP AP-1a. `WAITING_ORGS` answers 404 first, and a signed agent "
             "gets 404. Each provider in `waiting.PROVIDERS` checks the features "
@@ -396,6 +422,19 @@ DELEGATED_ROUTERS: dict[str, dict[str, str]] = {
             "source also applies the kill switch and the access rule. The route "
             "takes no member and no org from the request "
             "(`test_company_search_sources.py::TestTheRouteTakesNoTenant`)."
+        ),
+    },
+    "gateway.retrieval.names": {
+        "/search/names": (
+            "WS-FIND FIND-5. `FIND_ORGS` answers 404 first. The route asks only "
+            "a source that `Source.reaches` the member: `feature:<app>` and the "
+            "app's switch. The CRM source also applies the access rule, and a "
+            "refusal gives no row (`test_resolve_name_tool.py`). The route takes "
+            "no member and no org from the request "
+            "(`test_resolve_name_tool.py::TestTheRouteTakesNoTenant`). FIND-6b: "
+            "a member row comes through People, so it needs `feature:people`. The "
+            "saved names are the session member's own, read only with the "
+            "assistant profile on for the org (`sources.aliases_reach`)."
         ),
     },
 }
@@ -513,11 +552,11 @@ def _wired_exemptions(module: str) -> set[str]:
     return set(next(iter(found)))
 
 
-#: Routers this fence covers. Only email so far: run over every router on
-#: 2026-10-02, it also found ``gateway.routes.notes`` declaring
-#: ``/notes/meetings/{meeting_id}/live/wanted`` exempt while its router does
-#: not exempt it. That is a notes finding for the board, not fixed here.
-_WIRED_CHECKED = ("gateway.routes.email",)
+#: Routers this fence covers. A run over every router on 2026-10-02 found
+#: ``gateway.routes.notes`` declaring ``/notes/meetings/{meeting_id}/live/wanted``
+#: exempt while its router did not exempt it. Task 4126 wired the exemption,
+#: so notes is checked too.
+_WIRED_CHECKED = ("gateway.routes.email", "gateway.routes.notes")
 
 
 @pytest.mark.parametrize("module", _WIRED_CHECKED)

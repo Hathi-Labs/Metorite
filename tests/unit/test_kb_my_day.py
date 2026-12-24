@@ -322,7 +322,14 @@ class TestTheCards:
 
         # 26 after KB-9b slice 2, and 29 since WS-66 RM-2 added the three
         # reminder kinds (§5.9 item 10.6: a ticket that adds a kind raises the cap).
-        assert prefs.MAX_KINDS == 30 == len(prefs.feed_kinds())
+        # 32 since AO-2 added `provider_alert`, 33 since WS-STU I8b-1b added
+        # `connection_ask`, 34 since IDLE-6d added `idle_work`, and 35 since STU-E9c-1
+        # added `timer_soon`. 36 since WS-STU I10a-2b added `connection_broken`,
+        # and 37 since CRM-FORMS S8 added `form_record`.
+        # 38 since LCJ-5 added `connection_attention`, 39 since PW-1 added
+        # `followup_offer`, 40 since CRM-M7 added `deals_waiting`, 41
+        # since CSY-12 added `server_down`, and 42 since ORG-USAGE-4a added `usage_week`.
+        assert prefs.MAX_KINDS == 42 == len(prefs.feed_kinds())
 
 
 # ── The bump after the commit (A6) ──────────────────────────────────────────

@@ -193,6 +193,11 @@ export interface RailRowProps {
    * empty, so its icon lines up with its siblings that can open.
    */
   tree?: boolean;
+  /**
+   * Give the chevron its own column on a hover device too, so it shows at
+   * rest. A row with no children keeps the column empty, so icons line up.
+   */
+  chevronColumn?: boolean;
   /** The marker before the label: an icon, a dot, a state mark. */
   icon?: React.ReactNode;
   /** What the trailing zone shows at rest, such as a count. Muted. */
@@ -255,6 +260,7 @@ export function RailRow({
   guides = false,
   expand,
   tree = false,
+  chevronColumn = false,
   icon,
   meta,
   metaTone = "muted",
@@ -283,8 +289,8 @@ export function RailRow({
   const toggle = expand && !editor ? expand : null;
   // The phone gives the chevron a column of its own and keeps the icon. The
   // in-slot swap is for a device that can hover.
-  const ownColumn = isMobile && (tree || Boolean(toggle));
-  const swap = Boolean(toggle) && !isMobile;
+  const ownColumn = (isMobile || chevronColumn) && (tree || Boolean(toggle));
+  const swap = Boolean(toggle) && !isMobile && !chevronColumn;
   // The kind of pointer that last pressed in this row, and when. Taken on
   // the ROW, in the capture phase: a tap's pointerdown lands on the icon,
   // before the hover that switches the chevron on, so the toggle never sees
@@ -324,7 +330,9 @@ export function RailRow({
       className={
         swap
           ? "rail-row-chevron absolute -left-0.5 top-1/2 z-10 h-5 w-5 -translate-y-1/2 rounded"
-          : "h-8 w-6 rounded"
+          : isMobile
+            ? "h-8 w-6 rounded"
+            : "h-5 w-4 rounded"
       }
     />
   ) : null;
@@ -354,7 +362,13 @@ export function RailRow({
       ))}
       {ownColumn ? (
         // The phone's chevron column, as the tree drew it before the swap.
-        <span className="-ml-1 mr-1 flex w-6 shrink-0 items-center justify-center">
+        <span
+          className={
+            isMobile
+              ? "-ml-1 mr-1 flex w-6 shrink-0 items-center justify-center"
+              : "-ml-1 flex w-4 shrink-0 items-center justify-center"
+          }
+        >
           {toggleButton}
         </span>
       ) : swap ? (

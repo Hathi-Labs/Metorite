@@ -1,0 +1,40 @@
+{
+  "_provenance": {
+    "source": "repo",
+    "ref": "tests/unit/test_email_imap_trash.py:194 ; tests/unit/test_email_imap_import.py:167"
+  },
+  "fetch": [
+    {
+      "literal": {
+        "head": "1 (UID 41 FLAGS (\\Seen) INTERNALDATE \"02-Nov-2026 09:15:00 +0000\" BODY[] {152}",
+        "lines": [
+          "From: Ravi Kumar <ravi@example.org>",
+          "To: Asha Rao <asha@example.com>",
+          "Subject: Gate pass",
+          "Message-ID: <imap-0041@mail.example.test>",
+          "",
+          "Invented text 41."
+        ]
+      }
+    },
+    {
+      "bytes": ")"
+    },
+    {
+      "literal": {
+        "head": "2 (UID 42 FLAGS (\\Flagged) INTERNALDATE \"03-Nov-2026 10:00:00 +0530\" BODY[] {154}",
+        "lines": [
+          "From: Ravi Kumar <ravi@example.org>",
+          "To: Asha Rao <asha@example.com>",
+          "Subject: Stock count",
+          "Message-ID: <imap-0042@mail.example.test>",
+          "",
+          "Invented text 42."
+        ]
+      }
+    },
+    {
+      "bytes": ")"
+    }
+  ]
+}

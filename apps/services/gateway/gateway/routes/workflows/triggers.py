@@ -20,87 +20,502 @@ from __future__ import annotations
 
 from typing import Any
 
-# H4: event consumer, not a request handler — `dispatch_event` fires from the
-# webhook receivers' sink fan-out with no member session, so there is no bound
-# tenant to inherit and inheriting an ambient one is exactly what H4 forbids.
-# Stays on the unbound `get_db()` until H4 threads an explicit tenant through
-# the event payload (`tenant_session(org_id)` derived from the workflow row's
-# organization).
-from gateway.routes.workflows.core import _get_db, _log, parse_jsonb
+# H4 and H-328 part (c): the org of an event is the tenant that the EMITTER
+# bound. `dispatch_event` reads `current_tenant()` ONCE at entry. Two kinds of
+# emitter bind it, so the org is a trusted fact:
+#
+# * A member request (`projects/core.py` emit, `studio/preview.py`
+#   `emit_record_event`) binds the org of the session.
+# * WB-46a: the WhatsApp hand-over consumer (`routes/whatsapp/org_handover.py`,
+#   rule 5a) binds each org of `WHATSAPP_BOTS_ORGS` from the org list, as a
+#   job binds from its own record. It never takes the org from the message.
+#   It calls the door with no session open, and with the source `whatsapp`.
+#
+# The other emitters (`routes/agent.py` `receive_webhook`, the Zoho and Gmail
+# receivers and `ingestion/consumer.py`) bind no tenant, so they start
+# nothing, as before. With no tenant, or with an org that is not on
+# `WORKFLOW_UNATTENDED_ORGS`, the door logs one line and starts nothing.
+# ⚠️ Never take the org from the payload: it is request input (R5, R11). Never
+# loop over each org: an event of org A would then start B's workflow.
+from acb_common.db import current_tenant
+from gateway.core_events import CRM_SOURCE
+from gateway.routes.workflows import conversation, unattended
+from gateway.routes.workflows.catalog import CHANNEL_SOURCE
+from gateway.routes.workflows.core import _log, _tenant_session, parse_jsonb, studio_write_on
 from gateway.routes.workflows.service import (
+    ConversationBusy,
+    DuplicateDelivery,
     RunRejected,
+    _change_link,
+    _member_blind_write_nodes,
+    _model_nodes,
+    _record_link,
     load_version_serialized,
     start_run,
 )
 from sqlalchemy import text
 
+#: The keys of the ``filter`` of a Studio trigger (STU-E3). The payload of
+#: ``studio.record.*`` holds ids and names, never a field value. ``timer``
+#: names the rule of a timer trigger (STU-E9a), with ``op`` = :data:`BREACH_OP`.
+RECORD_FILTER_KEYS = ("package_id", "object", "op", "timer")
 
-def event_trigger_matches(config: dict[str, Any], source: str, event_type: str) -> bool:
-    """Pure matcher: source must equal; empty event_type matches all."""
+#: The keys of the ``filter`` of a Studio form trigger (STU-E3-2a, source
+#: ``studio.form``). The payload of ``studio.form.submitted`` holds ids and
+#: names only. A form filter takes no ``op`` and no ``timer``.
+FORM_FILTER_KEYS = ("package_id", "view")
+
+#: The op of a timer trigger (STU-E9a). No record write emits it, and
+#: :func:`event_trigger_matches` never matches it. Only
+#: ``scheduler.scan_due_timers`` reads such a trigger.
+BREACH_OP = "breach"
+#: The event type of the run that a breach starts (STU-E9a).
+BREACH_EVENT_TYPE = "studio.record.breached"
+#: The server half of a timer trigger's config (STU-E9a): the print of the
+#: timer (``objects_store.timer_print``) at the arm time. Only the scan writes
+#: it. ``crud.update_workflow`` carries it across a save, as it carries
+#: ``last_fired_at``, and drops a value that the body sends.
+TIMER_ARM_KEY = "timer_arm"
+
+
+def is_breach_trigger(config: dict[str, Any]) -> bool:
+    """True for the config of a timer trigger (STU-E9a): its filter names the op
+    ``breach`` or a ``timer``. Pure."""
+    flt = config.get("filter")
+    return isinstance(flt, dict) and (flt.get("op") == BREACH_OP or "timer" in flt)
+
+
+def event_trigger_matches(
+    config: dict[str, Any],
+    source: str,
+    event_type: str,
+    payload: dict[str, Any] | None = None,
+) -> bool:
+    """Pure matcher: source must equal; empty event_type matches all (a `crm` source: the form event only).
+
+    An optional ``filter`` (STU-E3) narrows a trigger to one package, one
+    object or one op. It fails closed: a key that the payload does not hold,
+    or holds with another value, is no match. A trigger of the source
+    ``studio.form`` (STU-E3-2a) takes only the keys of
+    :data:`FORM_FILTER_KEYS`, ``package_id`` and ``view``.
+
+    A timer trigger (STU-E9a) never matches, whatever the payload holds. A
+    record write never starts it. Only the timer scan does.
+    """
+    if is_breach_trigger(config):
+        return False
     if str(config.get("source") or "").strip() != source:
         return False
     wanted = str(config.get("event_type") or "").strip()
-    return not wanted or wanted == event_type
+    if not wanted and source == CRM_SOURCE:
+        # CRX 4b: a stored `crm` row with no type was the form event before the
+        # five record events came. It stays that, and never hears the five.
+        wanted = "crm.form.submitted"
+    if wanted and wanted != event_type:
+        return False
+    flt = config.get("filter")
+    if not flt:
+        return True
+    if not isinstance(flt, dict):
+        return False
+    from gateway.studio.preview import FORM_EVENT_SOURCE
+
+    data = payload or {}
+    keys = FORM_FILTER_KEYS if source == FORM_EVENT_SOURCE else RECORD_FILTER_KEYS
+    return all(
+        k in keys and str(data.get(k) or "") == str(v) and str(v) != ""
+        for k, v in flt.items()
+    )
 
 
-async def dispatch_event(
-    source: str, event_type: str, payload: dict[str, Any]
-) -> list[dict[str, str]]:
-    """Start a run for every published workflow bound to this event.
+async def _author_may_hear(
+    db: Any, row: Any, source: str, payload: dict[str, Any], org: str,
+    studio_held: dict[str, bool],
+) -> bool:
+    """True when the event may start the workflow of *row* (STU-E3 fix).
 
-    Best-effort and never raises — event delivery must not break the webhook
-    receivers that call it. Returns ``[{workflow_id, run_id}, …]``.
+    Only a Studio event is checked: a record event, and a form event
+    (STU-E3-2a, source ``studio.form``). Its payload names a package, and
+    the run shows the actor and the ids of the payload to every member who
+    reads runs. So the workflow starts only when its AUTHOR
+    (``workflows.owner_email``, the person the run is attributed to) can READ
+    that package, by the one Studio read rule (``studio.access``). It runs in
+    the org-bound session of the door, before the version loads. The access of
+    the author (*studio_held*) is asked BEFORE that session opens, so this
+    call opens no second session. A missing entry is a refusal. It fails
+    closed: no package id, an unknown package or a read error is a refusal. The
+    log line names the workflow and holds no payload content. Other sources
+    are unchanged.
     """
-    started: list[dict[str, str]] = []
+    from gateway.studio.access import member_reads_package
+    from gateway.studio.preview import STUDIO_EVENT_SOURCES
+
+    if source not in STUDIO_EVENT_SOURCES:
+        return True
+    who = str(row.owner_email or "").strip().lower()
+    if await member_reads_package(
+        db, member=who, package_id=payload.get("package_id"),
+        organization_id=org, studio_held=bool(studio_held.get(who, False)),
+    ):
+        return True
+    _log.warning("workflows.event_run_refused_package_access", workflow_id=str(row.workflow_id))
+    return False
+
+
+def _checked_link(link: tuple[Any, ...] | None) -> tuple[str, str, int | None] | None:
+    """*link* in the form of ``service.start_run``: the package, the record
+    and the history row of the write, or None when it is not two UUIDs and a
+    change id or None (STU-D22c-1). A link of two items has no change id. A
+    bad link logs one line and starts the run with no link, so one bad value
+    never stops the other runs."""
+    if link is None:
+        return None
     try:
-        db = await _get_db()
-        try:
-            rows = (
-                await db.execute(
-                    text(
-                        """SELECT t.config, w.id AS workflow_id, w.name,
-                                  w.latest_version, w.variables
+        if len(link) not in (2, 3):
+            raise ValueError("a link holds two or three items")
+        pkg, rec = _record_link(link[0], link[1])
+        return pkg, rec, _change_link(rec, link[2] if len(link) == 3 else None)  # type: ignore[return-value]
+    except ValueError:
+        _log.warning("workflows.event_record_link_dropped")
+        return None
+
+
+async def _event_match(
+    db: Any, row: Any, org: str, source: str = "",
+) -> tuple[Any, dict[str, Any], Any] | None:
+    """``(row, version, facts of the pause)`` of one candidate whose author may
+    hear the event, read in the session *db* of the door, or None.
+
+    A workflow with no version starts nothing. A task node writes
+    ``pm_tasks`` with no member check, and an event names no member to check,
+    so the door refuses it. WS-STU I10b: the facts of the pause come from the
+    same session (``publish.pause_facts``).
+
+    WB-46a (``whatsapp_bots.md`` §14.3 WB-46 decision 7): for the source
+    ``whatsapp`` the door also refuses a version with an agent node. A
+    contact outside the org starts that run, and no member pays for it. The
+    door logs the refusal with the workflow id only, and starts no run."""
+    from gateway.routes.workflows import publish  # late: publish imports service
+
+    serialized = await load_version_serialized(
+        db, str(row.workflow_id), int(row.latest_version)
+    )
+    if serialized is None:
+        return None
+    if _member_blind_write_nodes(serialized):
+        _log.warning(
+            "workflows.event_run_refused_task_node",
+            workflow_id=str(row.workflow_id),
+        )
+        return None
+    if source == CHANNEL_SOURCE and _model_nodes(serialized):
+        _log.warning(
+            "workflows.event_run_refused_model_node",
+            workflow_id=str(row.workflow_id),
+        )
+        return None
+    facts = await publish.pause_facts(db, org, str(row.workflow_id), int(row.latest_version))
+    return row, serialized, facts
+
+
+async def _event_paused(org: str, workflow_id: str, facts: Any) -> bool:
+    """True when the workflow is paused, or its check could not run (WS-STU
+    I10b, decision 7). A paused workflow starts nothing and writes no row. A
+    fault skips it and logs the class only. It never raises."""
+    from gateway.routes.workflows import publish  # late: publish imports service
+
+    try:
+        paused = await publish.trigger_pause(org, facts)
+    except publish.PauseUnchecked as exc:
+        _log.warning("workflows.event_pause_check_failed", workflow_id=workflow_id,
+                     error=str(exc))
+        return True
+    if paused is None:
+        return False
+    _log.info("workflows.trigger_paused", workflow_id=workflow_id)
+    return True
+
+
+#: CRX 4b loop guard (task 6060). The engine had no guard for a run that makes
+#: the event that starts it again. An ``http.request`` step may post to a public
+#: form of the same org, and that makes a lead. So one workflow starts at most
+#: ``CRM_EVENT_RUNS_PER_WINDOW`` runs from the five CRM record events in one
+#: window, and ``CRM_EVENT_RUNS_PER_DAY`` in a day (a slow loop of one run each
+#: few seconds never fills the window). ``crm.form.submitted`` is not capped: its
+#: door has its own limit. The next event is skipped, and ONE ``cancelled`` row
+#: for each window says why (``record_skipped_run``, ``started_by`` is
+#: ``scheduler``, so the row does not count here). The count reads
+#: ``workflow_runs``, so it holds across workers.
+CRM_EVENT_RUNS_PER_WINDOW = 20
+CRM_EVENT_WINDOW_SECONDS = 60
+CRM_EVENT_RUNS_PER_DAY = 500
+CRM_CAPPED_TYPES = (
+    "crm.lead.created", "crm.deal.created", "crm.deal.stage_changed",
+    "crm.deal.won", "crm.deal.lost",
+)
+STORM_WINDOW_REASON = (
+    "Skipped: this workflow started too many runs from CRM events in one minute. "
+    "A step of the workflow may make the event that starts it."
+)
+STORM_DAY_REASON = (
+    "Skipped: this workflow started too many runs from CRM events today. "
+    "A step of the workflow may make the event that starts it."
+)
+#: BRAIN-5a (task 6686). The same two limits for the three Studio record events,
+#: only for an org on ``WORKFLOW_STUDIO_WRITE_ORGS``. A workflow that may write
+#: to a Studio app can make the record change that starts it. The CRM events and
+#: the record events of one workflow keep two counts, so the CRM count does not
+#: change. ``studio.record.breached`` never comes here (``scan_due_timers``), and
+#: ``studio.form.submitted`` needs a member who sends one form.
+RECORD_CAPPED_TYPES = (
+    "studio.record.created", "studio.record.updated", "studio.record.deleted",
+)
+RECORD_WINDOW_REASON = (
+    "Skipped: this workflow started too many runs from record changes in one minute. "
+    "A step of the workflow may make the change that starts it."
+)
+RECORD_DAY_REASON = (
+    "Skipped: this workflow started too many runs from record changes today. "
+    "A step of the workflow may make the change that starts it."
+)
+RUSH_REASON = "Skipped: a rush of events. A workflow runs at most two runs at once."
+
+_EVENT_STORM_SQL = """SELECT count(*) FILTER (
+                                 WHERE started_at > now() - make_interval(secs => :secs)) AS recent,
+                              count(*) AS daily
+                         FROM workflow_runs
+                        WHERE workflow_id = CAST(:wid AS uuid)
+                          AND organization_id = CAST(:org AS uuid)
+                          AND trigger_kind = 'event' AND started_by = :by
+                          AND trigger_payload->>'event_type' = ANY(:types)
+                          AND started_at > now() - interval '1 day'"""
+
+_SKIP_SEEN_SQL = """SELECT count(*) FROM workflow_runs
+                     WHERE workflow_id = CAST(:wid AS uuid) AND status = 'cancelled'
+                       AND error = :err
+                       AND started_at > now() - make_interval(secs => :secs)"""
+
+
+async def _crm_event_storm(org: str, workflow_id: str, source: str,
+                           event_type: str = "") -> str:
+    """The reason to skip this event, or ``""`` to run it. The five CRM record
+    events are capped, and so are the three Studio record events for an org on
+    ``WORKFLOW_STUDIO_WRITE_ORGS`` (BRAIN-5a). Each other event sends no query.
+    A fault in the count skips (fail closed). Never raises."""
+    from gateway.studio.preview import RECORD_EVENT_SOURCE
+
+    if source == CRM_SOURCE and event_type in CRM_CAPPED_TYPES:
+        types, window_reason, day_reason = (
+            CRM_CAPPED_TYPES, STORM_WINDOW_REASON, STORM_DAY_REASON)
+    elif (source == RECORD_EVENT_SOURCE and event_type in RECORD_CAPPED_TYPES
+            and studio_write_on(org)):
+        types, window_reason, day_reason = (
+            RECORD_CAPPED_TYPES, RECORD_WINDOW_REASON, RECORD_DAY_REASON)
+    else:
+        return ""
+    try:
+        async with _tenant_session(org) as db:
+            row = (await db.execute(text(_EVENT_STORM_SQL), {
+                "wid": workflow_id, "org": org, "by": f"event:{source}",
+                "secs": CRM_EVENT_WINDOW_SECONDS, "types": list(types)})).first()
+        recent, daily = int(row.recent or 0), int(row.daily or 0)
+    except Exception as exc:
+        _log.warning("workflows.crm_event_storm_check_failed", workflow_id=workflow_id,
+                     error=type(exc).__name__)
+        return "Skipped: the event count could not be read."
+    if recent >= CRM_EVENT_RUNS_PER_WINDOW:
+        return window_reason
+    if daily >= CRM_EVENT_RUNS_PER_DAY:
+        return day_reason
+    return ""
+
+
+async def _record_skip(org: str, row: Any, source: str, event_type: str, reason: str) -> None:
+    """Write ONE ``cancelled`` row for a skipped event in each window, so the
+    run history says why a run is missing. Best effort, never raises."""
+    from gateway.routes.workflows.service import record_skipped_run
+
+    window = 3600 if reason in (STORM_DAY_REASON, RECORD_DAY_REASON) else CRM_EVENT_WINDOW_SECONDS
+    try:
+        async with _tenant_session(org) as db:
+            seen = (await db.execute(text(_SKIP_SEEN_SQL), {
+                "wid": str(row.workflow_id), "err": reason, "secs": window})).scalar() or 0
+        if int(seen):
+            return
+        await record_skipped_run(
+            workflow_id=str(row.workflow_id), workflow_name=row.name,
+            version=int(row.latest_version), trigger_kind="event",
+            trigger_payload={"source": source, "event_type": event_type},
+            reason=reason, organization_id=org)
+    except Exception as exc:
+        _log.warning("workflows.event_skip_record_failed", workflow_id=str(row.workflow_id),
+                     error=type(exc).__name__)
+
+
+_EVENT_WORKFLOWS_SQL = """SELECT t.config, w.id AS workflow_id, w.name,
+                                  w.owner_email, w.latest_version, w.variables
                              FROM workflow_triggers t
                              JOIN workflows w ON w.id = t.workflow_id
                             WHERE t.kind = 'event' AND t.enabled
                               AND w.status = 'published'
                               AND w.latest_version IS NOT NULL"""
+
+
+def _candidates(
+    rows: Any, source: str, event_type: str, payload: dict[str, Any],
+) -> list[Any]:
+    """The rows whose trigger matches the event, one for each workflow. One
+    event starts one run of a workflow, even when two of its triggers match
+    (STU-E3). Pure."""
+    candidates: list[Any] = []
+    listed: set[str] = set()
+    for row in rows:
+        config = parse_jsonb(row.config, {}) or {}
+        if not event_trigger_matches(config, source, event_type, payload):
+            continue
+        if str(row.workflow_id) in listed:
+            continue
+        listed.add(str(row.workflow_id))
+        candidates.append(row)
+    return candidates
+
+
+async def has_event_workflow(
+    db: Any, source: str, event_type: str, payload: dict[str, Any] | None = None,
+) -> bool:
+    """True when the org that *db* is bound to has at least one published
+    workflow with an enabled event trigger that matches the event (WB-46a,
+    the fourth fact of rule 5a). It reads in the caller's bound session, and
+    RLS keeps the read in that org. It uses the matcher of the door
+    (:func:`event_trigger_matches`), so the two never differ."""
+    rows = (await db.execute(text(_EVENT_WORKFLOWS_SQL))).fetchall()
+    return any(
+        event_trigger_matches(parse_jsonb(r.config, {}) or {}, source, event_type, payload)
+        for r in rows
+    )
+
+
+async def dispatch_event(
+    source: str, event_type: str, payload: dict[str, Any], *,
+    delivery_key: str | None = None,
+) -> list[dict[str, str]]:
+    """Start a run for every published workflow of the bound org that is bound
+    to this event.
+
+    Best-effort and never raises — event delivery must not break the webhook
+    receivers that call it. Returns ``[{workflow_id, run_id}, …]``.
+
+    WB-46a: *delivery_key* goes to ``start_run`` for each match. A second
+    call with the same key starts no second run of a workflow:
+    ``start_run`` raises :class:`DuplicateDelivery`, and the door catches it
+    for each match. Such a match is in the result with the id of the first
+    run and ``duplicate`` ``"true"``, so the caller counts it as a start. One
+    duplicate never stops the other matches. ``None``, the default, keeps the
+    door as it was.
+
+    STU-D22c-1: a run of a Studio record event names its record. The link
+    comes only from ``preview.take_record_link``, which the door's emit set,
+    and only for the source ``studio``. ⚠️ Never read a link from *payload*: a
+    signed webhook (``routes/agent.py``) can send the source ``studio`` with
+    any payload. The take clears the value before a run starts, so the task of
+    a run copies no link.
+    """
+    from gateway.studio.access import members_holding_studio
+    from gateway.studio.preview import (
+        RECORD_EVENT_SOURCE,
+        STUDIO_EVENT_SOURCES,
+        take_record_link,
+    )
+
+    taken = take_record_link()  # always taken, so no run task copies it
+    link = _checked_link(taken) if source == RECORD_EVENT_SOURCE else None
+    started: list[dict[str, str]] = []
+    org = current_tenant()
+    if not org or not unattended.org_allowed(org):
+        _log.info(
+            "workflows.event_skipped_no_listed_org",
+            source=source,
+            event_type=event_type,
+            bound=bool(org),
+        )
+        return started
+    try:
+        matches: list[tuple[Any, dict[str, Any], Any]] = []
+        # One short session reads the candidate rows and closes. It never
+        # holds a second connection (STU-E3 pool fix).
+        async with _tenant_session(org) as db:
+            rows = (await db.execute(text(_EVENT_WORKFLOWS_SQL))).fetchall()
+        candidates = _candidates(rows, source, event_type, payload)
+        # The access of each DISTINCT author, asked once and outside any
+        # session: the resolver opens a session of its own.
+        studio_held: dict[str, bool] = {}
+        if source in STUDIO_EVENT_SOURCES and candidates:
+            studio_held = await members_holding_studio(
+                (r.owner_email for r in candidates), org
+            )
+        if candidates:
+            async with _tenant_session(org) as db:
+                for row in candidates:
+                    if not await _author_may_hear(db, row, source, payload, org, studio_held):
+                        continue
+                    match = await _event_match(db, row, org, source)
+                    if match is not None:
+                        matches.append(match)
+        # The session is closed before `start_run`: the run opens its own.
+        for row, serialized, facts in matches:
+            if await _event_paused(org, str(row.workflow_id), facts):
+                continue
+            reason = await _crm_event_storm(org, str(row.workflow_id), source, event_type)
+            if reason:
+                await _record_skip(org, row, source, event_type, reason)
+                continue
+            try:
+                run_id = await start_run(
+                    workflow_id=str(row.workflow_id),
+                    workflow_name=row.name,
+                    version=int(row.latest_version),
+                    serialized=serialized,
+                    trigger_kind="event",
+                    trigger_payload={
+                        "source": source,
+                        "event_type": event_type,
+                        **payload,
+                    },
+                    variables=parse_jsonb(row.variables, {}),
+                    started_by=f"event:{source}",
+                    organization_id=org,
+                    package_id=None if link is None else link[0],
+                    record_id=None if link is None else link[1],
+                    change_id=None if link is None else link[2],
+                    delivery_key=delivery_key,
+                    # WB-46b-1: the WhatsApp consumer passes this source. A
+                    # signed agent event can name it too, and it then needs
+                    # the UUIDs of a real chat (`for_start`).
+                    conversation=(
+                        conversation.for_start(
+                            serialized, str(row.workflow_id), payload,
+                            parse_jsonb(row.config, {}),
+                        ) if source == CHANNEL_SOURCE else None
                     ),
                 )
-            ).fetchall()
-            for row in rows:
-                config = parse_jsonb(row.config, {}) or {}
-                if not event_trigger_matches(config, source, event_type):
-                    continue
-                serialized = await load_version_serialized(
-                    db, str(row.workflow_id), int(row.latest_version)
+                started.append({"workflow_id": str(row.workflow_id), "run_id": run_id})
+            except DuplicateDelivery as dup:
+                # A replay of the same delivery: the first run stands.
+                _log.info("workflows.event_run_duplicate", workflow_id=str(row.workflow_id))
+                started.append({"workflow_id": str(row.workflow_id), "run_id": dup.run_id,
+                                "duplicate": "true"})
+            except ConversationBusy as busy:
+                # A run of this chat is live. This is no start and no fault, so
+                # the history gets no skipped run. The caller decides.
+                _log.info("workflows.event_conversation_busy",
+                          workflow_id=str(row.workflow_id), run_id=busy.run_id)
+            except RunRejected as exc:
+                _log.warning(
+                    "workflows.event_run_rejected",
+                    workflow_id=str(row.workflow_id),
+                    error=str(exc),
                 )
-                if serialized is None:
-                    continue
-                try:
-                    run_id = await start_run(
-                        workflow_id=str(row.workflow_id),
-                        workflow_name=row.name,
-                        version=int(row.latest_version),
-                        serialized=serialized,
-                        trigger_kind="event",
-                        trigger_payload={
-                            "source": source,
-                            "event_type": event_type,
-                            **payload,
-                        },
-                        variables=parse_jsonb(row.variables, {}),
-                        started_by=f"event:{source}",
-                    )
-                    started.append({"workflow_id": str(row.workflow_id), "run_id": run_id})
-                except RunRejected as exc:
-                    _log.warning(
-                        "workflows.event_run_rejected",
-                        workflow_id=str(row.workflow_id),
-                        error=str(exc),
-                    )
-        finally:
-            await db.close()
+                await _record_skip(org, row, source, event_type, RUSH_REASON)
     except Exception as exc:
         _log.warning(
             "workflows.event_dispatch_failed",

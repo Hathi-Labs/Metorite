@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * What to tell a member when an app's API call failed and the server said
  * nothing useful.
@@ -52,7 +54,7 @@ export function describeFailure(status: number, body?: string): string {
   // (the gateway's `db_busy` answer). Both cases want the same advice, and
   // neither may promise that nothing was saved.
   if (status === 502 || status === 503 || status === 504) {
-    return "Metorite is busy or updating. Wait a moment and try again.";
+    return `${productName()} is busy or updating. Wait a moment and try again.`;
   }
   if (status >= 500) {
     // "Nothing was saved" is the question a person asks after a failed write,

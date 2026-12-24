@@ -216,6 +216,58 @@ def test_remove_tree_follows_no_link_inside_the_tree(tmp_path: Path, opener_path
     assert so.remove_tree(root, "run-data") is False
 
 
+# ── make_tree_writable follows no link (task 5354, verifier R7 gap) ─────────
+
+
+def _locked_outside(tmp_path: Path) -> Path:
+    """A dir outside the root with mode 0o500, and a sub dir with 0o500."""
+    outside = tmp_path / "locked"
+    (outside / "pkg").mkdir(parents=True)
+    os.chmod(outside / "pkg", 0o500)
+    os.chmod(outside, 0o500)
+    return outside
+
+
+def _modes(outside: Path) -> tuple[int, int]:
+    return (os.lstat(outside).st_mode & 0o777, os.lstat(outside / "pkg").st_mode & 0o777)
+
+
+@pytest.mark.skipif(not POSIX_FD, reason="the mode bits are POSIX")
+@pytest.mark.parametrize("where", ["inside", "middle", "self"])
+def test_make_tree_writable_follows_no_link(tmp_path: Path, opener_path: str, where: str) -> None:
+    """Task 5354. A link inside the tree is skipped, a link in the middle of
+    *rel* refuses, and *rel* that is itself a link is left as it is. Each
+    outside dir keeps mode 0o500. The real dirs of the tree get owner rwx.
+
+    Mutation: stat with ``follow_symlinks=True`` and open with no
+    ``O_NOFOLLOW`` -> the inside and self cases are red."""
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = _locked_outside(tmp_path)
+    try:
+        if where == "inside":
+            pkg = root / "pkg"
+            (pkg / "sub").mkdir(parents=True)
+            os.symlink(outside, pkg / "escape", target_is_directory=True)
+            os.chmod(pkg / "sub", 0o555)
+            os.chmod(pkg, 0o555)
+            so.make_tree_writable(root, "pkg")
+            assert os.lstat(pkg).st_mode & 0o700 == 0o700
+            assert os.lstat(pkg / "sub").st_mode & 0o700 == 0o700
+        elif where == "middle":
+            os.symlink(outside, root / "mid", target_is_directory=True)
+            with pytest.raises(so.UnsafePath):
+                so.make_tree_writable(root, "mid/pkg")
+        else:
+            os.symlink(outside, root / "pkg", target_is_directory=True)
+            so.make_tree_writable(root, "pkg")
+            assert (root / "pkg").is_symlink()
+        assert _modes(outside) == (0o500, 0o500), "a link was followed"
+    finally:
+        os.chmod(outside, 0o700)
+        os.chmod(outside / "pkg", 0o700)
+
+
 # ── a FIFO never blocks a host thread (review P1, fix round 1) ───────────────
 
 

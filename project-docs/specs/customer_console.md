@@ -1,8 +1,15 @@
 # Customer Console — the subscription, seat and AI-metering engine (WS-31)
 
+> **Dated 2026-11-11, Aroh (D143 and D204.11).** Aroh is not a separate app. Task 2611 removes the Aroh seat kind from the Console. Read the Aroh text in this spec (lines 37 to 40 and 1994 to 2100) as history.
+
 *(Authored 2026-08-12 as the "Platform Control Plane"; renamed **Customer
 Console** by **D41**, 2026-08-18 — file was `platform_control_plane.md`. The
 path/env/package mapping is in D41.1.)*
+
+🆕 **"Make owner" (task 6438, AROH-OPS) is BUILT on branch `aroh-make-owner`
+(2026-12-22).** An operator makes a member of an Aroh company an owner, on the
+Console and in the app. The gateway act is opt-in. The block after the task
+6348 block is the contract.
 
 🆕 **CP-13 MINTED 2026-09-23 (D75): the `decide` task.** TypeSafe's Jev serves
 fast typed decisions through a new `POST /v1/decide` door. The Operator Console
@@ -11,6 +18,11 @@ main. CP-13d is the `decide` tool for every MAF agent. The facade and the tool
 are dark behind `DECIDE_ENABLED`.
 CP-13h, Jev through the AI/ML API reseller, is BUILT on branch `cp13-aimlapi`
 (2026-09-24). CP-13e to CP-13g are SPEC ONLY. **§6A.14** is the contract.
+
+🆕 **§6A.17d, the tier window read, is BUILT on branch
+`ctx1-tier-window-5883` (task 5883, 2026-12-10).** `POST /v1/tiers/windows`
+tells a box the live chat chain of each tier and the least window over it. It
+has no flag, and it bills nothing. **§6A.17d** is the contract.
 
 🆕 **CP-EMB, the embedding door, is BUILT on branch `console-embed-door`
 (2026-10-17).** `POST /v1/embeddings` serves `tier-embed` on the AI/ML API
@@ -189,6 +201,14 @@ capture-after-terminal `payment_event` rows), the nightly seat/subscription
 drift job, invoice rendering. **OWNER-GATE go-live:** deploy the app, wire a
 hostname/Caddy route, set the operator token in its env, stand up the staff
 Entra app.
+
+◐ **Updated 2026-12-15, task 6336 (built on branch
+`aroh-signup-6336-mt-ef2fc8be`, not merged): two changes to CP-2c and
+§6(k).** A refused sign-up now leaves no tenant org, and a Console 409 answers
+`SlugTaken`. The sign-in resolve no longer inserts a membership. It writes only
+for an `active` or `invited` member, and it repairs a missing shadow row only
+for an `app_user` of that org. The dated notes at CP-2c done-when 5 and at
+§6(k) give the detail.
 
 **CP-2c (the self-serve signup flow — the form over CP-2a's API) MINTED
 2026-08-19 (D46, owner directive); CP-2d (passwordless email OTP via Resend)
@@ -993,6 +1013,31 @@ this spec does not decide them.
 logs it. Under this spec the Router returns **400** for a non-tier model id. Silent
 coercion was correct for a personal application where the operator was the user; it
 is wrong for a platform, where it hides a misconfigured agent behind a bill.
+
+**A schema has a size budget (task 4367, BUILT).** The Router counts the JSON
+size of each tool schema and each response schema, with each `$ref` resolved.
+The cap is 1,000,000 bytes for one request. Above the cap, `POST
+/v1/chat/completions` answers 400 after the gates and before any provider
+call. The 400 names the rule and the cap, and quotes nothing from the request.
+It writes no usage row, and it gives the credit hold back.
+
+The count runs once, on a worker thread, and never on the event loop. It reads
+the schema as Bedrock sees it and as Gemini sees it after its passes. A count
+that fails refuses the request.
+
+The count is a prediction, and the bound is the guarantee. `main` replaces
+each litellm resolver of a `$ref` at each binding with a bounded copy. These
+are `unpack_defs` and OCI's `resolve_oci_schema_refs`. Each
+expansion runs with a byte budget and is measured, and past the cap no body
+is sent. `packages/acb_schema_budget` holds both, and
+`tests/unit/test_router_schema_budget.py` is the fence.
+
+**The tenant side gets the bound too (task 4949, BUILT).** The gateway `/v1`
+door and the direct arms of `acb_llm` call litellm with no Console in the
+process. So the count and the bound moved, unchanged, into
+`packages/acb_schema_budget`, a package with no dependency. The Console and
+`acb_llm` both depend on it. `acb_llm` installs the bound when it loads.
+Fence: `tests/unit/test_schema_budget_tenant_bound.py`.
 
 ### 4.3 Identity and attribution
 
@@ -1870,6 +1915,8 @@ workbench can reach a cross-org read.
 > `OPERATOR_CONSOLE_DEFAULT_DEPLOYMENT_LABEL` on the box · provision a REAL
 > customer through the finished UI.
 
+**CP-8 · Take a public form down (task 5900, 2026-12-11).** The fourth gateway act of the operator console, and it needs ADMIN. `crm_conversational.md` CRM-M10 "The takedown" owns it.
+
 **CP-8 · Rename an organization (owner request, 2026-10-27).**
 
 **Status: BUILT 2026-10-27 on branch `org-rename`, not merged.** The two
@@ -1996,6 +2043,11 @@ cd workbench/operator_console && npx tsc --noEmit && npx vitest run src/lib/tena
 **Status: BUILT 2026-10-30 on branch `mt-7d3489fd-aroh-seats`, not merged.**
 Nobody applied migration 038 to a real database or minted a real key.
 
+**Dated 2026-12-19 (Aroh, task 6395, Ishaan).** BUILT on branch
+`aroh-fix-live-6395a`, dark. With `CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED`
+on, resolve on an app box promotes an invited member (D50.3). It acts for a
+single org only, and it takes no seat. The flag is off by default.
+
 **Owner call, 2026-10-30.** The operator gives an organization the Aroh app
 with N seats, for example 2 Aroh users beside its Metorite users. A member of
 that organization signs in to Aroh with Metorite and gets a seat at once. There
@@ -2019,7 +2071,8 @@ credits, so the operator gives no separate credits.
 **The doors on the Aroh box.** The box the key belongs to decides the path,
 never a header. `customer_console/apps.py` holds the rules.
 - `POST /registry/resolve` reads `org_app`, not `org_placement`. It writes
-  nothing: no Core seat, no app seat, no promotion of an invited member. A
+  nothing: no Core seat, no app seat, no promotion of an invited member. The
+  one exception is the flag of task 6395 above. A
   `removed` or `suspended` membership is invisible, because the Aroh box has no
   tenant plane to refuse that person.
 - `POST /registry/seats` with `plan_slug: "aroh"` takes the member's seat. A
@@ -2112,6 +2165,8 @@ these operator doors call it.
 **The mint CLI.** `python -m customer_console.deployment_keys` mints a key for
 any box (`mint`) and adds capabilities to a live key (`grant`). The runbook
 `deploy/hostinger/CUSTOMER_CONSOLE.md` step 4 uses it.
+Its third command, `register`, writes the row of a box and mints nothing (task
+6003). Each Aroh release runs it, because "New customer" needs the row.
 
 **Gate.** Building and testing all of it is AGENT-SAFE. Applying migration 038,
 minting a real key, growing a real key and turning Aroh on for a real
@@ -3325,9 +3380,10 @@ recorded so the next reader does not discover them in a billing incident:
    arms of resolve** through the single `_allocate_core_seat` path that takes
    it, fenced by
    `test_two_concurrent_first_resolves_cannot_oversubscribe_the_cap`.
-   `POST /billing/seats` remains unserialised; closing it is one call and one
+   ~~`POST /billing/seats` remains unserialised; closing it is one call and one
    ticket, and `seats.py`'s `oversubscribed` docstring names the gap rather than
-   claiming a guarantee the tree does not have.
+   claiming a guarantee the tree does not have.~~ **Closed 2026-12-16 (task
+   6348).** `POST /billing/seats` takes `lock_seat_capacity` before the count.
 
 The 2026-08-18 audit found **three undecided questions** blocking dispatch, and
 the **second** audit that day — of the deployment half alone, after the Console
@@ -3587,6 +3643,11 @@ features" are struck from clause 7's deployment side.
    `tests/unit/test_db_engine_seam.py` — the failure mode is a *new* import,
    which no runtime assertion sees until the container is built.
    Fence: `test_no_tenant_module_imports_customer_console`.
+
+   *Edge note (task 4949, 2026-12-04).* Both sides use the schema budget of
+   §4.2, so it lives in `packages/acb_schema_budget` and not in the Console.
+   The gateway reaches it through `acb_llm`, and no tenant module imports
+   `customer_console` for it. The two fences above still pass unchanged.
 
 Both are **ratchets** in the established style of `test_db_engine_seam.py`, so
 they pass on day one — that is the point, and it is not evidence they work.
@@ -4290,6 +4351,18 @@ split the tenant in half.
   `test_a_move_to_an_unprovisioned_org_clears_the_OLD_admission`. Fence:
   `test_a_resolve_for_an_unprovisioned_org_signs_in_and_writes_nothing`, asserting
   the sign-in succeeds, the projection is untouched, and the warning fired once.
+- ⚠️ **Changed 2026-12-15 (task 6336, Fault 2): the slug is a join key, not a
+  grant.** The membership half is now an UPDATE of an `active` or `invited`
+  row. The resolve itself never inserts one. When the org holds an `active` or
+  `invited` `app_user` row for the email but no shadow row, it calls
+  `access.repair_shadow_membership`. That function mirrors the row through the
+  one seam, `mirror_identity_membership`. The column default of `org_membership.status` is
+  `'active'`, and with `IDENTITY_CUTOVER` on an active row is tenant access. So
+  the old INSERT made a Console answer into a tenant membership. For a person
+  who is not a member of the org, the write is SKIPPED, earlier admissions are
+  forgotten, and `console_resolve.not_a_member` is logged. Fence:
+  `test_deployment_resolve_cache.py::TestAResolveNeverMakesAMembership`, with
+  `test_a_real_app_user_with_no_shadow_row_is_repaired_and_binds`.
 - ⚠️ **Creating the local `organization` row is out of scope, by name.**
   It belongs to **provisioning** — CP-2a's lifecycle/`provisioning_run` path and
   **WS-29 `saas_multitenancy.md` §11 MT-1j slice 3** *(the referent this bullet
@@ -5165,6 +5238,15 @@ overrule any numbered item)*:
    planes; a permanent-refusal attempt (either cause) refuses with nothing
    written on EITHER plane.
 
+   ⚠️ **Changed 2026-12-15 (task 6336, Fault 2).** A fresh tenant slug CAN
+   meet a permanent Console refusal. A Console org of another tenant can hold
+   the same slug, and the Console then answers 409. The client raises
+   `ConsoleProvisionSlugTaken`, and the route answers `SlugTaken`. After
+   EVERY step-2 refusal, the route removes the tenant org that step 1 made
+   (`_undo_tenant_org`), and the founder resubmits. Fences:
+   `test_signup_provision_route.py::TestTheTenantPlaneConverges` and
+   `test_signup_reconciler.py::TestSignupConsoleFailureLeavesMarkerNull`.
+
    ⚠️ **Adjudicated 2026-08-19 (D46.6, after slice 4's NO-GO
    audit): the provision route has TWO arms, and each ticket owns exactly
    one.** MT-1j slice 4 ships the **operator arm** — the operator names the
@@ -5958,6 +6040,8 @@ forty signs up for ten, and an operator raises the count at activation. D19.3's
 hard cap is a different rule, and governs assignment beyond what the customer
 bought.
 
+**Task 6341 (2026-12-16): Aroh sets three gateway settings.** They are `SIGNUP_MAX_TEAM_SIZE=250`, `SIGNUP_DEFAULT_CORE_SEATS=25` and `SIGNUP_STATE_OPTIONAL=true`, with the one-field form `NEXT_PUBLIC_SIGNUP_ONE_FIELD=1`. Metorite keeps the defaults: ten, one, and a required state (D123.3, D33.4a).
+
 **Migration 198 — `organization.signup_core_seats`.** This is not cosmetic. CP-2c
 now asks the founder for a team size, and step 0a's `AlreadyMember` blocks every
 resubmit once step 1 has committed. So **the CP-2e reconciler is the only repair
@@ -6574,6 +6658,66 @@ The rule as built:
   acting admin inherits. It logs `member_remove_console_owner_transferred`.
 - Fence: `TestTheLastOwnerIsHandedOn` (R8). Its tests also prove that the
   heir can open `/registry/seats/overview`.
+
+**BUILT on branch `aroh-seat-6348` (2026-12-16, task 6348): "Assign seat" makes the person a member on
+Aroh, and the operator door has an act list.** Ishaan seated a person on an
+Aroh company on 2026-12-15. The Console wrote the seat, and the person still
+saw the no-company screen. A seat is not a membership.
+
+- The gateway door `POST /internal/operator/organizations/{slug}/members` is
+  the fifth act. It takes the two tokens of the purge. The org comes from
+  the path slug. The body holds only `email` and `display_name`, and other
+  fields get 422.
+- The door writes through `provision_member`, with the `member` role and the
+  `active` status. An `active` member gets `already_member` and no write. A
+  `removed` or `suspended` member gets 409 and no write.
+- The operator BFF `POST /api/operator/seats` does three steps on the Aroh
+  brand for the Core plan. First the Console seat, then the gateway door,
+  then `POST /registry/members`. On Metorite, and for another plan, it writes
+  the seat only.
+- The BFF gives a seat back only after a clear 4xx from the door, and only
+  when the Console said `allocated`. After a 5xx or no answer, it tries one
+  more time, and then the seat stays.
+- `GATEWAY_OPERATOR_ACTS` names the acts that one box allows. Unset allows
+  every act, so Metorite does not change. The Aroh template leaves out
+  `purge`, and the door then answers 403 for it.
+- `POST /billing/seats` now takes `lock_seat_capacity` before the count. It
+  answers `seat: "allocated"` or `seat: "already_held"`, and a repeat writes
+  no audit row.
+- Fences: `test_operator_member_add.py` (R8),
+  `test_customer_console_operator_seat_6348.py` (R8),
+  `seats/route.test.ts` and `lib/seatAssign.test.ts`.
+
+**BUILT on branch `aroh-make-owner` (2026-12-22, task 6438, AROH-OPS): "Make
+owner" on People & seats.** An operator makes one member of an Aroh company an
+owner, on the Console and in the app. The act adds an owner. It never demotes
+or removes anybody.
+
+- The Console door `POST /registry/members/make-owner` takes `{org_slug,
+  member_email}`, and other fields get 422. It is operator only, at EDITOR
+  with no window. It takes `lock_org_owners` first, then calls
+  `store.make_owner`. A person who is not an active or invited member gets
+  409. A repeat answers `changed: false` and writes no audit row. A change
+  writes one `member.make_owner` row that names the operator.
+- The gateway door `POST /internal/operator/organizations/{slug}/members/
+  {email}/make-owner` is the sixth act, `member_make_owner`. It adds `owner`
+  to the roles the member holds, through `resolve_assignable_roles` and
+  `set_roles`. An unknown address is 404, and a removed or suspended member
+  is 409.
+- The act is OPT-IN. An unset `GATEWAY_OPERATOR_ACTS` keeps it off, so
+  Metorite does not change. A box must name `member_make_owner` in the list.
+- The gateway door has a check mode, `?check=true`. It has the same gate and
+  the same member rules, and it writes no role and no audit entry.
+- The operator BFF `POST /api/operator/members/make-owner` runs on the Aroh
+  brand only. It checks EDITOR, then asks the gateway check. A refusal of
+  the check stops the act, and neither plane changes. Then it writes the
+  Console, then the app, and the roster names both results.
+- When the app write fails after the Console write, the answer carries
+  `split: true`. The roster keeps the button on that row until a press
+  succeeds.
+- Fences: `test_customer_console_member_write.py` `TestTheMakeOwnerDoor` (R8),
+  `test_operator_make_owner.py` (R8), `members/make-owner/route.test.ts` and
+  `lib/makeOwner.test.ts`.
 
 **CP-2d · Passwordless email OTP via Resend — MINTED + SLICE 1 BUILT 2026-08-22,
 SLICE 2 BUILT 2026-08-23, SLICE 2 REPAIRED (review rounds 1 and 2) 2026-08-23
@@ -8138,6 +8282,8 @@ and D56 is what turns it into design.
 | `client.py` `_TIER_ALIAS_MAP` (`:86`) | — | **REFACTOR to a cache**, exactly as D32.7 and CP-5 already specify: the Router publishes tier capabilities, this becomes a cache of that, not truth |
 | `context.py` · `guardrails.py` · `prompt_cache.py` · `message_compress.py` · `tool_output.py` | — | **UNTOUCHED** — request-shaping, not model administration |
 
+🆕 **2026-11-22 (task 625):** task 625 removed `configure_litellm` from `key_store.py`. Each direct call takes its key per call (D58.2), so no stored key is a process global now. With BYOK off, each call sends the platform key. With BYOK on, the bound organization's stored key wins. The env file never holds an organization's key. §6 (f) stays open for the `/v1` door (task 569).
+
 #### (d) The tenant database
 
 | Object | Today | Disposition |
@@ -8670,6 +8816,13 @@ customer to shape it, and guessing produces the wrong ceiling.
 
 ### 6A.10a The transcribe endpoint (H-46) — BUILT, 2026-08-31
 
+**Caller and Sarvam (2026-11-08).** The chat's voice input (`projects_ai_chat.md`
+§31 VOX-1, task 2261) is the first tenant caller of this door. VOX-2 (task 2262)
+adds a native Sarvam call beside the litellm path, because litellm 1.103.0 has
+no Sarvam transcription. §31 owns both slices.
+
+**Vendor body cap (task 2452).** The two native STT handlers read a vendor reply through `vendor_body.post_capped`. It stops at 1 MB. It asks for `Accept-Encoding: identity` and refuses a compressed reply unread, because a compressed body has no safe size. Each refusal is a retryable upstream error, so the chain moves on. The native decide handlers do not use this cap yet.
+
 ✅ **BUILT on 2026-08-31, on branch `ws-31-h46-transcribe`.** The route is
 `main.py::audio_transcriptions`, and all ten clauses below hold.
 `tests/unit/test_customer_console_tasks.py` carries the seven fences.
@@ -8876,6 +9029,123 @@ eval "$(bash scripts/dev_db.sh --export)"
 uv run pytest tests/unit/test_customer_console_tasks.py \
   tests/unit/test_customer_console_catalog.py -q
 ```
+
+#### VOX-2 · Sarvam, and the minutes of a WAV clip — BUILT 2026-11-08
+
+✅ **Built on branch `mt-4d2d1c72-vox2`** (task 2262). `projects_ai_chat.md`
+§31 VOX-2 owns the slice. This block records how the build changes the ten
+clauses above. Each other clause holds as written.
+
+1. **Clause 3, the quantity.** The door measures a WAV clip before any
+   provider call. It bills that length for every provider, a litellm step too.
+   - `customer_console/wav.py` walks the RIFF chunks with `struct`. It ignores
+     the declared `data` size, because that field can lie.
+   - It counts `(bytes after the data header) // block_align` frames. A size
+     of 0, `0xFFFFFFFF`, or a small or large number all bill the bytes present.
+   - A chunk after `data`, such as a trailing `LIST`, counts as audio by a few
+     bytes. The door bills the bytes it sends.
+   - A `fmt ` chunk with a zero block align, or a sample rate outside
+     1 000 to 384 000 Hz, is not a measurable WAV.
+   - The vendor figure never sets the quantity of a measurable WAV clip. A
+     litellm step bills the measured length too, whatever `verbose_json`
+     reports.
+   - A clip that is not a measurable WAV keeps the old rule: the
+     `verbose_json` duration, else zero with the log line
+     `router.unmeasured_quantity`.
+2. **Clause 6, the dispatch.** `native_sarvam` is in `KNOWN_INVOCATIONS` and
+   `SERVING_INVOCATIONS`, and it serves `transcribe` only.
+   - `customer_console/stt_sarvam.py` holds the handler.
+   - A native step gets a `TranscribePayload`: the clip, its name and the
+     key. A litellm step gets the same kwargs as before.
+3. **The prefix ties the verb.** A `sarvam/` model on `transcribe` takes
+   `native_sarvam` only, because litellm has no Sarvam transcription.
+   - The declare route refuses another verb with a 400.
+   - The mode is the last part of the id, as in `sarvam/saaras:v3/translit`.
+     The route refuses a mode that is not `translit`, `codemix`,
+     `transcribe` or `translate`. An id with no mode gets `translit`.
+4. **A new refusal, 415.** The Sarvam handler takes PCM WAV only.
+   - For any other clip, the door drops each Sarvam step from the chain.
+   - When no step is left, the door answers 415 before any provider call.
+   - The 415 writes no usage row, as the 413 writes none. Clause 10's three
+     walls do not change.
+5. **The 30-second limit.** Sarvam's REST call takes 30 seconds of audio at
+   most, and it answers 422 above that. A 422 does not fail over. So the
+   handler cuts a longer clip into parts of 29 seconds and joins the text.
+6. **The 600-second wall.** A measured WAV clip above 600 seconds answers 413
+   "audio above 600 seconds is refused", for every provider. The 413 comes
+   before any provider call and writes no usage row. One request makes at
+   most 21 Sarvam calls.
+7. **Failover.** A Sarvam 5xx, 429 or 403 falls to the next step, as a
+   litellm step does. A 200 with no transcript is terminal, because the
+   vendor has charged for it.
+8. **The accepted leak.** A failure on part N of M fails over the whole step.
+   Sarvam has charged for parts 1 to N-1, and the door never bills them. The
+   next step transcribes the whole clip and bills it once. The loss is bounded
+   at 20 parts for each request, by the 600-second wall. The handler logs
+   `stt_sarvam.partial_failure` with `parts_served` and `parts_total`.
+
+#### VOX-6 · AssemblyAI, beside Sarvam — BUILT 2026-11-08
+
+`native_assemblyai` is the second native verb for `transcribe`. It copies the
+`native_sarvam` pattern, and the clauses above apply to it with these changes.
+
+1. **The dispatch.** `native_assemblyai` is in `KNOWN_INVOCATIONS` and
+   `SERVING_INVOCATIONS`, and it serves `transcribe` only.
+   - `customer_console/stt_assemblyai.py` holds the handler.
+   - The credential provider is `assemblyai`.
+2. **The prefix ties the verb.** An `assemblyai/` model on `transcribe` takes
+   `native_assemblyai` only, because litellm cannot call the Sync API.
+3. **The id carries the languages.** The id is `assemblyai/universal-3-5-pro`
+   or `assemblyai/universal-3-5-pro/hi,en`.
+   - The declare route refuses an unknown model, an unknown code, a repeated
+     code and an empty part with a 400.
+   - The vendor takes 32 codes, listed in `stt_assemblyai.LANGUAGES`.
+   - An id with no codes sends no `config` part.
+4. **One request for each clip.** The Sync API takes 20 minutes, and the door
+   caps a WAV clip at 600 seconds. So the handler never cuts a clip.
+5. **The bill.** The door bills the seconds it measures from the WAV bytes.
+   The vendor field `audio_duration_ms` never sets a quantity.
+6. **The 415.** The handler takes PCM WAV only, so the door answers 415 for
+   any other clip when no step is left. The vendor takes more formats, but the
+   bill needs the measure.
+7. **Failover.** The handler passes the vendor status to the chain.
+   - A 5xx, a 504, a 429 and a network error fall to the next step.
+   - A 400 and a 413 stop the walk.
+   - A 401 says the key is bad. The walk strikes the vendor and takes the
+     next step (`router.CREDENTIAL_STATUSES`), as it does for a Sarvam 403.
+   - A 200 with no `text` is terminal.
+8. **The key stays private.** The handler sends the key in `Authorization`.
+   It logs the status only, and never the key, the audio or an error body.
+
+**The vendor facts for VOX-6.** We read them on 2026-11-08 at
+`https://www.assemblyai.com/docs/api-reference/sync-api/transcribe.md`.
+The endpoint is `POST https://sync.assemblyai.com/v1/transcribe`. The
+headers are `Authorization` and `X-AAI-Model: universal-3-5-pro`. The
+multipart parts are `audio` and `config`. The 200 body holds `text`, `words`, `confidence`,
+`audio_duration_ms`, `session_id` and `request_time_ms`. The handler uses the
+global host only.
+
+| Rule | Fence |
+|---|---|
+| The request carries the URL, both headers, the `audio` part, and a `config` part only when the id names languages | `test_customer_console_stt_assemblyai.py::TestTheRequestShape` |
+| The declare route refuses an unknown language | `test_customer_console_stt_assemblyai.py::TestTheIdSplit` |
+| A WAV clip bills the measured minutes, and the door writes one `transcribe` row | `test_customer_console_stt_assemblyai.py::TestAssemblyAIOnTheTranscribeDoor` (R8) |
+| A 5xx or 504 fails over, and a 400 does not | `test_customer_console_stt_assemblyai.py::TestTheFailures` |
+| The key never reaches a log line or an error | `test_customer_console_stt_assemblyai.py::TestTheKeyStaysOutOfEveryRecord` |
+
+**The vendor facts**, read on 2026-11-08 at
+`https://docs.sarvam.ai/api-reference-docs/speech-to-text/transcribe`:
+`POST https://api.sarvam.ai/speech-to-text`, the header
+`api-subscription-key`, and the multipart fields `file`, `model` and `mode`.
+The 200 body holds `transcript` and no duration.
+
+| Rule | Fence |
+|---|---|
+| A WAV clip bills the measured minutes, on a Sarvam step and on a litellm step | `test_customer_console_tasks.py::TestSarvamOnTheTranscribeDoor`, `::TestALitellmStepBillsTheMeasuredWav` (R8) |
+| The Sarvam request carries the header, the vendor model and the mode | `test_customer_console_stt_sarvam.py::TestTheRequestShape`, and the R8 class above |
+| A clip that is not WAV on a Sarvam-only chain answers 415 and writes no row | `test_customer_console_tasks.py::TestSarvamOnTheTranscribeDoor` (R8) |
+| A Sarvam 5xx fails over to the next step | `test_customer_console_tasks.py::TestSarvamOnTheTranscribeDoor` (R8), `test_customer_console_stt_sarvam.py::TestTheFailures` |
+| A `sarvam/` transcribe model takes `native_sarvam` only | `test_customer_console_stt_sarvam.py::TestTheNativeVerbForSpeech` |
 
 ### 6A.10b The handler seam (H-47) — BUILT 2026-09-23 by CP-13a
 
@@ -9150,6 +9420,14 @@ slice.** This section scopes them in, and that clause now cites this one.
      both halves. *(Recorded 2026-08-31, in the same change that built it.)*
    - **No tenant caller.** Nothing in the tenant plane posts to either route
      in this slice.
+
+     📌 **Amended 2026-12-09 (STU-LOGO, task 5588).** The Studio logo is the one
+     tenant caller of the image route (`console_resolve.py` and
+     `acb_llm/routed.py`). It runs behind `STUDIO_ORGS` and `STUDIO_LOGO_ORGS`,
+     and the default is off. The console meters each image through its image
+     price, as for each other caller. The flip of `STUDIO_LOGO_ORGS` belongs to
+     the owner, because it spends credits. The speak route still has no tenant
+     caller. `TestTheEndpointHasNoTenantCaller` names the two files.
    - **No `tier_binding` seed.** Clause 4 holds the reason.
    - **No native handler.** Clause 9 holds the reason.
 
@@ -9878,11 +10156,87 @@ nothing.
 **Verification:** `uv run pytest tests/unit/test_customer_console_credit_price.py`
 against a real Postgres (R8).
 
-### 6A.14 The `decide` task — System One decisions through the Router (CP-13, D75) — CP-13a BUILT 2026-09-23 · CP-13b BUILT 2026-09-23 · CP-13c BUILT 2026-09-24 · CP-13d BUILT 2026-09-24 · CP-13h BUILT 2026-09-24 · CP-13e to CP-13g SPEC ONLY
+### 6A.14 The `decide` task — System One decisions through the Router (CP-13, D75) — CP-13a BUILT 2026-09-23 · CP-13b BUILT 2026-09-23 · CP-13c BUILT 2026-09-24 · CP-13d BUILT 2026-09-24 · CP-13h BUILT 2026-09-24 · `native_gemini` BUILT dark 2026-12-15 (task 6347) · `native_gemini_decisions` BUILT dark 2026-12-16 (task 6360) · CP-13e to CP-13g SPEC ONLY
 
 ✅ **CP-13h is BUILT, on branch `cp13-aimlapi`.** TypeSafe paused signups, so
 `native_aimlapi` reaches the same Jev through the AI/ML API reseller. The
 subsection "CP-13h" below holds the facts, the design and the fences.
+
+✅ **`native_gemini` is BUILT and dark (task 6347, 2026-12-15).** It is the
+second `decide` vendor, beside Jev, and Aroh and Metorite share it. The
+handler sends one Gemini `generateContent` call for each question, with the
+key in `x-goog-api-key`. It asks for one `text/x.enum` label at temperature 0,
+with logprobs. It answers in the Jev shape. Its probability is the model's raw
+logprob of the first token, and it is not calibrated. With no logprobs, the
+label gets 1.0 and `handlers.gemini_uncalibrated` logs it. A failure after one
+paid answer is terminal, so a failover never pays twice. That error carries
+the paid usage, and the door writes one `usage_event` row for it through
+`_record_completion`. So the spend cap sees every paid token. Only a 2xx
+counts as paid. The handler refuses a label set that the enum cannot hold
+before any call: no label, a blank label, or two labels that are the same
+after the trim. Nothing binds it. An eval against Jev must pass before an
+operator binds `tier-decide` to a `gemini/` model. The fences are
+`tests/unit/test_customer_console_decide_gemini.py` and `TestGeminiEndToEnd`
+in `tests/unit/test_customer_console_decide.py`.
+
+Verification for `native_gemini`. Start the database first, as for CP-13a.
+
+```bash
+uv run pytest tests/unit/test_customer_console_decide.py \
+  tests/unit/test_customer_console_decide_gemini.py \
+  tests/unit/test_operator_console_vendor_slugs.py \
+  tests/unit/test_operator_console_invocations.py \
+  tests/unit/test_provider_registry.py -q -rs
+cd workbench/operator_console && npx tsc --noEmit \
+  && npx vitest run src/lib/invocation.test.ts src/lib/vocabulary.test.ts
+```
+
+✅ **`native_gemini_decisions` is BUILT and dark (task 6360, 2026-12-16).**
+It calls the Gemini Decisions API (`POST /v1beta/decisions`). On Aroh's
+`tier-decide` it is planned first, and Jev is the backup (Ishaan,
+2026-12-16). `native_gemini` refuses a `gemini-decision-*` id. The operator binds
+`gemini/gemini-decision-2` or `gemini/gemini-decision-1`. The handler sends
+ONE call for every question, with the key in `x-goog-api-key`. The meter
+reads `usage.total_input_tokens`, and the output is 0.
+
+The request sends the shared input once. Each question goes under a
+positional key (`q0`, `q1`), so a caller id never travels. A boolean goes as
+`noul`, with `true_description` and `false_description`. A choice sends the
+caller's own option keys. A score sends an ordered array of levels. The
+answers come back in the Jev shape through `_answer`, and a score keeps the
+Jev meaning.
+
+The handler refuses a request that the vendor cannot hold before any call,
+and the refusal is not terminal. These are the cases: no question or more
+than 1000, and fewer than 2 or more than 255 options. An option key that is
+empty or longer than 128 characters is refused too. So are a blank score
+level, an empty input, and a model id that is not `gemini-decision-*`.
+
+A 429 or a 5xx carries its status, so the walk can fail over. A 400 safety
+block is terminal, and its reason names the code from a closed list. The
+vendor message never travels. A paid 2xx that the handler cannot read is
+terminal, and the door meters its paid tokens through `_record_paid_failure`.
+
+The prefix `gemini` now names two `decide` verbs, so
+`handlers.native_verb_for("gemini", "decide")` ties to neither. The declared
+verb stands, and each handler's `model_refusal` judges the model id. Nothing
+binds it and nothing prices it. An eval against Jev must pass before an
+operator binds it. The fences are
+`tests/unit/test_customer_console_decide_gemini_decisions.py` and
+`TestGeminiDecisionsEndToEnd` in `tests/unit/test_customer_console_decide.py`.
+
+Verification for `native_gemini_decisions`. Start the database first, as
+for CP-13a.
+
+```bash
+uv run pytest tests/unit/test_customer_console_decide.py \
+  tests/unit/test_customer_console_decide_gemini.py \
+  tests/unit/test_customer_console_decide_gemini_decisions.py \
+  tests/unit/test_operator_console_invocations.py \
+  tests/unit/test_provider_registry.py -q -rs
+cd workbench/operator_console && npx tsc --noEmit \
+  && npx vitest run src/lib/invocation.test.ts src/lib/vocabulary.test.ts
+```
 
 ✅ **CP-13a is BUILT and on main.** Migration `033` seeds
 the task and the hidden tier. `handlers.py` holds the handler table, and
@@ -10076,6 +10430,11 @@ organization key only.
   the serve capability names the box. The Console derives the organization
   from `X-CC-Member` through `deployment_visible_orgs`. On that arm
   `X-CC-Member` is **required**, and the caller makes no tenant claim (R11).
+- **A deleted organization is not a second choice** (task 6641). Each door that
+  uses `auth._caller_for_member` drops it before the count. When one live
+  organization is left, that one pays. Two that can sign in answer 409. A
+  member who is `removed` or `suspended` in the one that is left gets 403.
+  Fence: `tests/unit/test_router_deployment_arm.py`.
 - **The organization arm still works**, for a box with one tenant.
 - `X-CC-Agent`, `X-CC-Module` and `X-CC-Run` work as they do on chat.
 
@@ -10172,6 +10531,10 @@ facts the table did not state:
   `native_*`. `POST /catalog/capabilities` answers 400 and names the rule.
   Without it, `(model, decide, acompletion)` would answer 502 on the first
   customer call.
+  📌 **VOX-2 changed the first half on 2026-11-08.** From that date, each
+  `native_*` verb serves the ONE task of its handler. `native_sarvam` and `native_assemblyai` serve `transcribe`, and a
+  System One verb still serves `decide` only. `decide` still takes a native
+  verb only (`catalog.NATIVE_ONLY_TASKS`). §6A.10a holds the transcribe half.
 - **A 200 that the handler cannot read STOPS the chain.** The vendor has
   already charged for it, so a second step would pay a second vendor for the
   same request. The handler raises `NativeProviderError` with
@@ -10314,12 +10677,54 @@ The streaming default in `src/lib/feed.ts:247` is an inline expression,
 - **The verb list on the page is a mirror.** `src/lib/invocation.ts` copies
   three constants from `catalog.py`. `test_operator_console_invocations.py`
   fails when the copies differ.
+  📌 VOX-2 (2026-11-08) added two more copies: `NATIVE_ONLY_TASKS`, and
+  `NATIVE_TASK_OF`, the task of each native verb. The same test reads both.
+  `/providers` gained a minimal `sarvam` card, and VOX-4 owns its full text.
+  📌 VOX-6 (2026-11-08) added `native_assemblyai` to the three mirrors and
+  to the `assemblyai` card. `test_operator_console_vendor_slugs.py` lets that
+  slug stay native while litellm lists it, because litellm cannot call it.
 - **The declare form follows the pairing rule.** `src/lib/invocation.ts`
   mirrors `check_invocation_for_task`, so `/models` offers only
   `native_typesafe` for `decide`, and never offers it for another job.
 - **The TypeSafe guide sits in a new "Decisions" section on `/providers`.**
 - `METERING_EXEMPTION` and `_CAPABILITY_GATED_ROUTES` did not change. The
   route reaches no credit write, and a deployment key meets 401 on it.
+
+**VOX-4 (2026-11-08): two more tries, by the same rule.** Spec:
+`projects_ai_chat.md` §31.5.
+
+- **The routes are `POST /catalog/transcribe/try` and `POST /catalog/vision/try`.**
+  Both take a multipart `file`. The vision route also takes a `question` of up
+  to 500 characters. Neither takes a tier. They try `tier-stt` on task
+  `transcribe` and `tier-vision` on task `vision`.
+- **The metering rule is the one above.** The platform key only, a call
+  through `router.call_chain`, and no `usage_event` row. One `control_audit`
+  row for each call that reached the vendor, with the action
+  `catalog.transcribe_try` or `catalog.vision_try`. The outcome is `served`,
+  `upstream_failed` or `unreadable`. `_audit_try` writes it, and it never raises.
+- **The speech route uses the door's helpers.** `_transcribe_attempts` picks the
+  steps. `_transcribe_kwargs` builds the call. `wav.py` measures a WAV clip
+  from its bytes, so a WAV clip answers the length that the Console measured.
+  A try takes 10 MB and 60 seconds. A try takes WAV only, and a clip that is
+  not WAV gets a 415 before the chain resolves.
+- **The vision route sends one chat call with one image part.** The door serves
+  `vision` with the chat verb. The route reads the format from the first
+  bytes (`image_sniff.py`) and decodes no pixel. It takes 4 MB. The system text
+  is the text of `analyze_image` in VOX-3.
+- **A vendor failure shows the vendor's words.** The door never echoes them.
+  A try does, because the operator needs them to fix a key. The Console removes
+  every credential it read and any text shaped like a key, and it cuts the text
+  to 300 characters. The status still goes through `_upstream_refusal`.
+  Since task 2428, `_try_provider_text` removes the key plain, URL-encoded,
+  form-encoded and JSON-escaped. It also removes a base64 run that holds the
+  key at any offset, as in a Basic header. A letters-only key under 8
+  characters stays where a letter touches both of its ends, so "tabcdef" stays
+  readable. The scrub does not find a double encoding, lowercase hex, or base64
+  of an encoded key. It also misses base64 broken across lines, and a short
+  key that a vendor joins to letters on both ends.
+- **The `MATRIX` rows are `admin`, with no elevation window.** `_PROBES` in
+  `test_operator_roles.py` and `NOT_COMMERCIAL` in `test_customer_console_catalog.py`
+  gained both routes. The suite is `test_customer_console_try_voice.py`.
 
 #### CP-13c · The tenant client
 
@@ -11130,6 +11535,494 @@ gets no embeddings, and the premium features of a zero-credit org are decided
 later. The door keeps the shared prelude. A page saved during the refusal
 keeps NULL vectors until its next edit.
 
+### 6A.17 Sampling values per step — BUILT (task 2450)
+
+The Router runs litellm with no `drop_params`. A step whose model refuses a sampling value would answer 400 for the whole request.
+
+- Measured on 2026-11-08, litellm 1.103.0: `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` and `claude-opus-4-8` refuse `temperature=0.2`. The error reads "Only temperature=1 is supported."
+- `claude-sonnet-4-6` and `claude-haiku-4-5` take the value.
+- Metorite sends `temperature=0.2` by default, so Claude 5.5 failed on every chat tier and on `tier-vision`.
+- `reasoning.sampling_params_for(kwargs, model)` drops `temperature`, `top_p` and `top_k` for a refusing step. It keeps `temperature` when the value is 1.
+- For an Anthropic model, it asks litellm's own rule, `AnthropicModelInfo._supports_sampling_params`. For any provider, it also honours `supports_sampling_params: false` in `litellm.model_cost`.
+- A model that litellm cannot place keeps its values. The function never sets `drop_params`.
+- The last wall is a version rule. A Claude id at version 5 or later, or a Fable or Mythos id, takes no sampling value. It covers a Claude id that is newer than the litellm map, for example `claude-sonnet-5-6`. Claude 5 and later accept only `temperature=1`, so the drop is always safe for them.
+- The chat `_kwargs_for` calls it for each step, beside `reasoning_params_for` (task 1128). A chain with Claude 5.5 first and Gemini second gives each step its own body. The stream path and the image path use the same `_kwargs_for`.
+- A drop writes one INFO line, `router.sampling_params_dropped`, with the model and the dropped names. It never logs message content.
+- The line fires once per pair of model and dropped names in each process, so a busy chat writes no line per call. A set of at most 256 pairs holds the memory.
+- A test fails when litellm renames `_supports_sampling_params`, because the import guard would hide the rename.
+- Fences: `test_customer_console_sampling_params.py` and `test_customer_console_router.py::TestSamplingPerStep` (R8).
+
+### 6A.17a A billing refusal reads as a 402 — BUILT (task 3681, AO-1)
+
+The 402 rule of 2026-09-29 says an empty vendor account falls over to the next
+vendor. On 2026-11-17 the Anthropic account ran empty. Anthropic answered
+HTTP 400, not 402, so the walk stopped and the DeepSeek steps never ran.
+
+- `router.effective_status(exc, vendor)` gives the status that the walk reads.
+  It gives 402 for a 400, 403 or 429 whose message holds a phrase that
+  `BILLING_PHRASES` lists for THAT vendor. Any other error keeps its status.
+- The phrases are whole vendor sentences, scoped by vendor. Anthropic has "credit
+  balance is too low" and "you have reached your specified api usage limits".
+  OpenAI has "exceeded your current quota". Gemini sends that sentence on a
+  per-minute 429, so it never lifts there. No bare word such as "billing"
+  appears, because a vendor 400 can quote the request back.
+- `walk_chain` calls the function in one place. `on_refusal` gets 402, so
+  `provider_balance` shows the vendor `out` with cause `payment`.
+- A vendor with no balance probe (Anthropic, OpenAI) clears a 402 or a 401 when
+  a call it served is newer than the refusal. A vendor with a probe keeps the
+  probe rule.
+- Native handlers send fixed text and are never lifted. Their own status holds.
+- The refusal log line adds the hint `billing` when the status is 402. The
+  message is matched and never logged, stored or returned.
+
+### 6A.17b An empty vendor account tells the operator's admins — BUILT, dark (task 3683, AO-2)
+
+On 2026-11-17 the Anthropic account ran empty, and nobody knew for more than
+2 hours. AO-1 shows the vendor `out`, but only on a panel that nobody watched.
+The owner chose the channel on 2026-11-18: a Metorite notification, the bell
+and a phone push.
+
+**The direction.** The Console judges, and the gateway tells. The gateway
+reads the Console through the one Console client, because every arrow between
+the planes runs from the box to the Console (`placed_orgs` says why). The
+Console calls no box.
+
+- **The door.** `POST /registry/providers/health` takes the deployment key
+  with the `serve` capability. A box that holds `serve` sends its chat through
+  the Router, so it may ask if the Router's vendors serve. No new capability.
+  The operator arm gets 400.
+- **The answer.** One row for each live platform credential, with four keys:
+  `provider`, `label`, `signal` and `days_left`. The label is the display name
+  of `provider_registry`. `provider_balance.alert_signal` gives the signal.
+  No reason, no probe error and no balance cross, so no vendor text reaches the
+  box.
+- **The signals.** `out` and `low` are the statuses of the same name.
+  `serving` is `ok`, or `unknown` with a served call newer than the last
+  refusal. A vendor with no probe never reads `ok`. `clear` is `unknown` with
+  no such call. `other` is `refusing`, `rate_limited` or `probe_failed`.
+- **The client.** `console_resolve.provider_health_on_console` keeps only the
+  four keys, in a closed shape. It drops a row with an unknown signal.
+- **The job.** `gateway/provider_alerts.py` adds a seed hook to the job queue.
+  For each org that `PROVIDER_ALERT_ORGS` lists, the detached job
+  `provider_alerts.check` reads the door once in each 15-minute bucket.
+- **When it sends.** A change into `out` or `low` sends that alert. `serving`
+  after `out` or `low` sends one "serves again". `clear` and `other` send
+  nothing and keep the alert.
+- **Once an hour.** Before a send, the job claims
+  `key("provider_alerts", "slot", <vendor>, <state>)` with `SET NX EX 3600`.
+  A failed claim sends nothing and keeps the old state, so the alert goes when
+  the hour ends, if the state still holds.
+- **A restart.** The last alert sent for each vendor stays in the tenant Redis
+  of the org, `key("provider_alerts", "sent")`, with no TTL. A new process
+  reads it and finds no change.
+- **A vendor that leaves the answer.** When the Console stops listing a vendor
+  (its credential was revoked), the next pass drops it from the stored state
+  and sends nothing. Its bell row goes. An empty answer drops every vendor.
+- **Who hears it.** The active members of the listed org who pass the shell's
+  admin test (`admin:members:read`). The `owner`, `admin` and `manager` roles
+  hold it. The member list is `kb_access.resolve.load_members` in
+  `tenant_session(org)`. Each grant comes from `resolve_access_in_org` in
+  strict mode. The org comes from the flag and the job worker, never from
+  request input. `OPERATOR_ORG_ID` is not read: the flag is the one config.
+- **A read fault.** The job reads the admins before it claims a slot or
+  writes a state. A fault there stops the pass, and the next bucket tries
+  again. A Redis fault after a slot claim can delay that alert by an hour.
+  The worker gives each job one try (`max_attempts=1`), because the job sends.
+- **The bell.** The needs source `providers` (`routes/shell/needs.py`, kind
+  `provider_alert`) reads the stored state. It shows each vendor that is `out`
+  or `low`, and each "serves again" for 24 hours. The row links to the
+  provider page of the Operator Console. It writes no table.
+- **The push.** `push.sender.send_to_member`, one tag for each vendor, when
+  `WEB_PUSH_ENABLED` is on and the keys are set. The push opens the app,
+  because the sender takes an app path only.
+- **The words.** "Anthropic is out of credit." with "The chat now uses the
+  next model in the chain. Top up the Anthropic account." Then "DeepSeek
+  credit is low: about 2.5 days left." A recovery from `out` says "Anthropic
+  serves again." A recovery from `low` says "DeepSeek has credit again.",
+  because a vendor that was low never stopped serving.
+
+**The flag.** `PROVIDER_ALERT_ORGS` lists the org ids whose admins hear the
+alert. Empty is the default, and it sends nothing. The reader refuses `*`, and
+`env_guard.PLATFORM_ENV_PREFIXES` names `PROVIDER_ALERT_`, so a tenant cannot set
+it. A SIGHUP
+reload applies a change. To turn it on, the box needs `JOB_QUEUE` on, and its
+deployment key needs `serve`.
+
+**Fences.** `test_provider_alerts.py` and `test_provider_balance.py`.
+`test_console_dependency_boundary.py` admits the one new client.
+
+### 6A.17c The sandbox meter doors — SBX-7a BUILT, dark (task 3806). Not used in the mode `included` (task 5511, 2026-12-06)
+
+`agent_sandbox.md` §12.9 owns the design of SBX-7. This section owns the two
+Console routes. Sandbox time is AI work, so it meters through the one usage
+ledger. The gateway cannot use `POST /usage/record`, because that door takes
+the Internal token of the Router only.
+
+- **The key.** Both doors take a deployment key with the capability
+  `sandbox_meter` (`auth.SANDBOX_METER_CAPABILITY`), through
+  `deployment_or_operator`. It goes on a key of its own. A key without it is
+  403. An org key and the Internal token are 401. The operator arm is 403.
+- **The org.** The member and the proof are the headers `X-CC-Member` and
+  `X-CC-Member-Proven`, as on the Router door. `auth._caller_for_member`
+  derives the org at the admit, the same helper as the Router door. The
+  record reads the org from the hold. The body never names an org: an extra
+  field is 422.
+- **`POST /sandbox/steps/admit`.** The body is `kind` (`build`, `run` or
+  `compute`), an optional `run_id` and `budget_s` (1 to 3,600). The door
+  reads the card `(tier-sandbox, sandbox)`. With no card in effect, an
+  `unpriced` card or a unit that is not `seconds`, it answers 409
+  `sandbox_unpriced` and writes nothing. Then it runs `_spend_refusal`, also
+  with `CUSTOMER_CONSOLE_SPEND_GATE` off. Then it holds the price of
+  `budget_s` plus 60 seconds. It answers `request_id`
+  (`sbx-<kind>-<uuid4>`), `organization_id`, `organization_slug` and
+  `hold_credits`.
+- **`POST /sandbox/steps/record`.** The body is `request_id`, `kind`,
+  `seconds` (0 to 3,660) and `outcome`. It has no `run_id`. The door prices
+  the step with `credits.sandbox_step_credits`: `floor_charge(seconds x
+  rate)`. The bill is never more than the hold of the same `request_id`.
+  `store.record_usage` writes the row (task `sandbox`, unit `seconds`), the
+  draw and the release in one transaction. A replay draws nothing and
+  answers the first figure (`store.usage_billed`).
+- **The step row decides the record.** The admit writes one `sandbox_step`
+  row (migration 039) with the org, the box, the member and the run. The
+  record reads them with `store.sandbox_step`, and applies no lifecycle or
+  seat gate again. The key must hold `sandbox_meter`, and the member must be
+  proven. With no row, a key of another box or another member, the record
+  answers 409 `sandbox_no_admit` and writes nothing.
+- **The hold lives as long as the step.** The sweeper frees a sandbox hold
+  only after `SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS` (6,060 s). When the
+  sweeper freed it first, the record bills no more than the balance, under
+  the lock of the org row. The record releases the hold before it draws, so
+  a sweep in between cannot go unseen.
+- **The refusals.** A 402 or a 403 of the cap writes one refusal row through
+  `_raise_spend_refusal`. A 409 writes only the log line.
+- **The log lines** are `sandbox.meter.admit`, `sandbox.meter.record` and
+  `sandbox.meter.refused`. They hold the org, the kind, the seconds, the
+  outcome and the reason, and never a secret. The fields are in the text, as
+  `key=value`. The refusal is WARNING, so it reaches the journal. The admit
+  and the record are INFO, and plain uvicorn shows no Console INFO line.
+- **The migration.** Console migration 039 seeds the task and the hidden
+  tier, and no rate row. It creates the table `sandbox_step`. The price is the owner's act (SBX-G6).
+
+**Dark by construction.** No key holds `sandbox_meter` until the owner mints
+one (O-b, §8 gate 7). **Fences.** `test_customer_console_sandbox_meter.py`
+(R8), `test_customer_console_sql.py::TestTheSandboxTask` (R8) and
+`test_customer_console_resolve.py`.
+
+**Not used in the mode `included` (task 5511, 2026-12-06).** The owner said on
+2026-12-06: "sandbox is part of everyones subscription. only the AI usage is
+mirrored". So the gateway setting `sandbox_meter_mode` has a third value,
+`included`. In that mode the gateway calls neither door, the sandbox card
+`(tier-sandbox, sandbox)` is not read, and no `sandbox_step` row is written.
+The doors and the card stay as they are, for the mode `on`.
+`agent_sandbox.md` §12.9 decision 9 owns the rule.
+
+### 6A.17d The tier window read — BUILT, no flag (task 5883, 2026-12-10)
+
+**Why.** The Router picks the model of a tier from its own chain. The box
+budgets each prompt, so it must know the window of the tier. Before this door
+the box read a stale tier map of its own (`acb_llm.client._TIER_MODEL`).
+Measured on production, 2026-12-10: the Router served `tier-balanced` from
+Claude Sonnet 5.5 with a 1,000,000-token window, and the box budgeted it at
+131,072 tokens. The owner asked for the full window of the served model.
+
+**The door.** `POST /v1/tiers/windows`, with an empty body. It answers
+`{"task": "chat", "tiers": {<tier>: {"models", "context_window",
+"max_output", "partial", "unprofiled"}}}`.
+
+- `router.tier_windows` reads the live chain of each chat tier through
+  `router.resolve_chain`, so the newest set, the tombstone and a future date
+  apply as they apply when the Router serves.
+- `context_window` is the LEAST `model_profile.context_window` over the whole
+  chain, because a failover step can serve the call. `max_output` follows the
+  same rule.
+- A step with no profile window is left out of the minimum, the tier says
+  `partial: true`, and `unprofiled` names the model. The box then takes
+  litellm's window for that model, or 128,000 tokens, into the minimum. It
+  logs `model_limits.router_tier_partial` once for each model.
+- A tier with no known window is left out. The box never puts an empty table
+  over a good one.
+
+**The credential.** The credential that the box presents to the Router: an
+organization key with `can_use_ai`, or a deployment key with `serve`
+(`auth.router_reader`). It takes no member, because the answer names no
+organization. The door refuses an operator token. The route reads only. It writes no
+usage row and no refusal row.
+
+**The reader.** `acb_llm.model_limits` is the one reader on the box, through
+`routed.router_tier_windows`. The gateway reads the door once at the start,
+with a timeout of 3 seconds, and then a daemon thread reads it every 5
+minutes, or every 30 seconds until the first good read. A failed read keeps
+the last good table. Before the first good read,
+the old path answers and `model_limits.router_tiers_cold` logs once. With
+routing on, `get_limits` answers a tier with the source `router`, and an
+`ACB_LIMITS__<ALIAS>__*` override still wins.
+
+**Fences.** `tests/unit/test_router_tier_windows_r8.py` (R8) holds the chain
+minimum, the live set, the tombstone and the door's credential.
+`tests/unit/test_router_tier_limits.py` holds the box side.
+
+### 6A.18 Model setup in one step (MS) — MS-1 BUILT, MS-2 BUILT, MS-3 AND MS-4 SPEC ONLY (2026-11-09, Metorite epic task 2458)
+
+**Gate: AGENT-SAFE to build.** MS-1 and MS-2 are HIGH tier, because they write credentials and tier chains. The owner approved the preview and all six owner calls on 2026-11-09. The Opus review ran on 2026-11-09 (owner call 6). Its verdict was "GO after spec edits", and this text holds those edits.
+
+**Slice tasks:** MS-1 is task 2481, MS-2 is task 2482, MS-3 is task 2483 and MS-4 is task 2484. MS-5 stays closed (owner call 4).
+
+**Status, 2026-11-09:** MS-1 merged as `43f5659d5` (task 2481). MS-2 is built on branch `mt-3d9687ea-ms2` (task 2482), and it waits for review and merge. MS-3 and MS-4 are spec only. "MS-1 as built" and "MS-2 as built" below the slice table list what each build changed in this text.
+
+#### The problem, with the production facts
+
+The owner said on 2026-11-08 that model setup is confusing. The owner had to learn the provider prefix, the verb and the model grammar. The console accepted every wrong value. Read through the operator API at 23:00 UTC on 2026-11-08:
+
+- The Sarvam key sits under `sarvam.ai`. The Router finds a key by the exact prefix of the model id (`router.py` `provider = :provider`, and the speech door splits the id at the first `/`). The prefix of `sarvam.ai/saaras:v4` is `sarvam.ai`, so this key matches that id. The Router never applies an alias.
+- The owner declared `sarvam.ai/saaras:v4` with `acompletion`. That is a chat verb on a speech model, and this is the fault. The id has no mode, and the Sarvam handler needs `sarvam/saaras:v4/translit`. The prefix of that id is `sarvam`, so it needs a key under `sarvam`, and none exists.
+- `assemblyai/nano` and `assemblyai/best` are async v2 models on `atranscription`. The door cannot call them. `MAX_CHAIN_ATTEMPTS` is 3, so the whole `tier-stt` chain of 3 steps cannot serve a request.
+- The only working path was set by an agent. `tier-vision` points at `anthropic/claude-haiku-4-5`.
+
+Four facts cause this. Each is a gap in the Console, not an owner error:
+
+1. Two spellings name one provider, and nothing joins them.
+2. Declare checks the shape of the verb, not whether the pair is callable for that job.
+3. Nothing lists the models a provider offers, so the owner types ids from memory.
+4. Nothing proves the setup works until a customer call fails.
+
+#### The design, in five rules
+
+1. **One registry, in the Console.** The new file is `customer_console/provider_registry.py`. It holds, for each provider, the id, the aliases, the key page URL and the key check. It also holds the curated models. The operator console reads it through `GET /catalog/providers`. No second TypeScript copy exists. `providerGuides.ts` folds into it in MS-4.
+2. **Connect is one call.** The operator gives a provider and a key. The Console does the rest.
+3. **Set up is one call.** The operator picks models, and the Console declares, tries and binds them. It binds only a model that passed its Try.
+4. **Health is a list.** Every entry that cannot work shows with a reason and a fix.
+5. **The words on screen are jobs.** The screen says "Speech to text", "Image understanding" and "Chat". It never says a verb, a prefix or a model grammar. The raw forms stay under "Advanced".
+
+⚠️ **Every key goes through the Console.** No tenant service and no script takes a provider key directly. The Console writes the credential through the existing path (`POST /providers/credentials`, Fernet at rest, insert only). The new routes call the same store function. They add no second write path (R5, one DB seam).
+
+#### The jobs
+
+| Job (on screen) | `task` | Verbs it may take |
+|---|---|---|
+| Chat | `chat` | `acompletion` |
+| Image understanding | `vision` (tier `tier-vision`) | `acompletion` |
+| Speech to text | `transcribe` | `atranscription`, `native_sarvam`, `native_assemblyai` |
+| Speech out | `speak` | `aspeech` |
+| Image creation | `image` | `aimage_generation` |
+| Embeddings | `embed` | `aembedding` |
+| Decisions | `decide` | `native_typesafe`, `native_aimlapi` |
+
+The registry stores the job and the verb for each model. The operator never chooses a verb in the new flow.
+
+⚠️ **Image understanding is the task `vision`, not `chat`.** Migration 016 maps `tier-vision` to `vision`, and the image door serves that task. A chat tier reads an image only when `model_profile.reads_images` is true. MS does not write `model_profile`.
+
+#### The registry schema
+
+```python
+@dataclass(frozen=True)
+class RegistryModel:
+    id: str            # the exact Console id, for example "sarvam/saaras:v4/translit"
+    label: str         # "Saaras v4, Roman script"
+    job: str           # a task slug, or "vision"
+    invocation: str    # a member of KNOWN_INVOCATIONS
+    streams: bool
+    languages: tuple[str, ...]
+    price_hint: str    # "about INR 0.49 per minute", from the vendor feed when it has the model
+    recommended_for: tuple[str, ...]   # jobs this model is the default for
+    retires: date | None
+    verified: bool     # False for a (K) item the build could not confirm. Never shown as a badge
+
+@dataclass(frozen=True)
+class RegistryProvider:
+    id: str                       # the litellm provider id, or a native vendor id
+    label: str
+    aliases: tuple[str, ...]
+    key_url: str
+    key_check: KeyCheck           # a list-models call, or one cheap call
+    models: tuple[RegistryModel, ...]
+```
+
+**Alias rule.** `normalise(provider)` lowercases the text, strips spaces, and looks it up in the alias table. `sarvam.ai` becomes `sarvam`. `assembly.ai` becomes `assemblyai`. `google` becomes `gemini`. `claude` becomes `anthropic`. An unknown value passes through unchanged, so the "Something else" card still works. Fence: a test checks that every registry id is a litellm provider or a native vendor, and that no alias collides.
+
+⚠️ **An alias applies only in the Console's own write paths:** the connect id, the H2 fix and H6. The Router never applies an alias, and MS does not change that. A model id and its key must carry the same exact provider string. So an alias can never make the key of one provider serve the model of another.
+
+#### The first providers and models
+
+(K) means the item comes from model knowledge, not from a fetched document. The build must verify each (K) item with the live list, and must drop an item it cannot confirm where a list exists. For a provider with no list, the item stays and the screen says so once (see the status rules). Source: the research file of 2026-11-08 (task 2458 comments).
+
+| Provider | Job: model id (verb) | Note |
+|---|---|---|
+| `sarvam` | Speech to text: `sarvam/saaras:v4/translit` (`native_sarvam`), recommended. Also `sarvam/saaras:v4/codemix` and `sarvam/saaras:v3/translit` | About INR 0.49 per minute. No list call, so the key check is one tiny request |
+| `sarvam` | Chat: `sarvam/sarvam-105b` (`acompletion`) (K) | litellm `openai_like`, base `https://api.sarvam.ai/v1`. ⚠️ Connect stores no `api_base` for Sarvam. The speech handler adds `/speech-to-text` to the host, so a stored `/v1` base breaks speech |
+| `sarvam` | Speech out: `bulbul:v4-flash`, `bulbul:v3` | No handler. Shown as "coming" until MS-5 |
+| `assemblyai` | Speech to text: `assemblyai/universal-3-5-pro/en` (`native_assemblyai`), recommended. Also `assemblyai/universal-3-5-pro/hi,en`, which writes Hindi in Devanagari script | Key check: `GET /v2/transcript?limit=1` (K). Async models are not offered |
+| `anthropic` | Chat and Image understanding: `anthropic/claude-haiku-5-5` (cheap, recommended), `claude-sonnet-5-5`, `claude-opus-5-5` (`acompletion`) | $0.10 and $0.50, $2 and $10, $4 and $20 per million tokens. List call `GET /v1/models` (K) |
+| `gemini` | Chat and Image understanding: `gemini/gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview` (K) | `gemini-2.5-*` ids retire on 2026-12-01 |
+| `gemini` | Image creation: `gemini/gemini-3.1-flash-image` (K). Embeddings: `gemini/gemini-embedding-2` (K). Speech out: `gemini/gemini-3.8-flash-tts` (K) | |
+| `openai` | Speech to text: `openai/gpt-4o-transcribe`, `openai/whisper-1` (K). Speech out: `openai/tts-1` (K). Chat ids: verify with the live list | |
+| `groq` | Speech to text: `groq/whisper-large-v3-turbo` (K), about $0.04 per hour. Chat: `groq/openai/gpt-oss-120b` (K) | The id has two slashes. The registry removes the need to type it |
+| `deepseek` | Chat: `deepseek/deepseek-flash`, `deepseek/deepseek-v4-pro` (K) | No stable vision model |
+| `elevenlabs` | Speech to text: `elevenlabs/scribe_v2` (K). Speech out: `eleven_flash_v2_5` (K) | Speech out needs a voice id. Not offered until the voice setting exists |
+| `deepgram` | Speech to text: `deepgram/nova-3` (K) | Aura speech out is not offered. Key check: `GET /v1/projects`, because `GET /v1/models` answers with no key |
+| `mistral`, `openrouter` | Chat (K) | `openrouter/<vendor>/<model>` |
+
+A Claude 5 model takes only `temperature=1`. Section 6A.17 handles it in the Router. The registry needs no note for it.
+
+#### API shapes
+
+All routes are staff-gated. The write routes need the same `admin` role and elevation as `POST /providers/credentials`.
+
+**`GET /catalog/providers`** returns the registry. Per provider, it adds `connected: bool` and the label of the live credential.
+
+**`POST /catalog/providers/{id}/connect`** takes `{ "secret": "...", "label": "...", "org_slug": null }`.
+
+1. It normalises `id`. An id that is not in the registry after `normalise` returns 400 and names the closest registry id. The "Something else" card uses the raw install path (`POST /providers/credentials`), which takes any id.
+2. It runs the key check live, with a 10 second limit. A bad key returns 400 with the vendor's words. The Console stores nothing. The vendor's words go through `_try_provider_text` first, so no part of the key comes back.
+3. It stores the credential through the existing write path.
+4. It returns `{ provider, rotated, models: [...] }`. Each model carries `job`, `label`, `price_hint`, `recommended_for` and `status`.
+
+⚠️ **Connect takes no `api_base`.** The key-check host comes from the registry only, so no operator input steers the check to another host.
+
+⚠️ **A connect with `org_slug` stores a key for that one org, and ends at the Key step.** Tier chains are platform-wide (`tier_binding` has no org column), and every Try reads platform keys only. So adopt, `connected`, the fix rule and H8 count platform rows only (`organization_id IS NULL`).
+
+`status` is `known` for a curated model, shown as "Known to Metorite". When a list exists, the live list must show the model, or the status is `gone` and the model stays hidden. A live list proves that a model exists. It does not prove that the verb can call it (AssemblyAI showed this). Only a passed Try proves that. A live model that the registry does not know comes back as `{ id, status: "unknown" }`, shown as "Not in Metorite's list yet". The operator can adopt it only through "Advanced". No status says "not checked".
+
+A provider with no list call has `no_list: true` in its registry entry. Sarvam and AssemblyAI are two. The response carries it, and the Models step says once under its title: "Sarvam publishes no model list. Metorite checks the key with one short test call."
+
+The response never holds the key. The audit row records the provider and the label only, as `provider.credential.install` does.
+
+**`POST /catalog/providers/{id}/adopt`** takes `{ "models": [{ "id": "...", "tiers": ["tier-stt"] }], "dry_run": false }`. For each picked model:
+
+1. It declares the capability with the registry's verb and `streams`. It calls `check_invocation_for_task` and `check_model_for_invocation`, so the same checks bind.
+2. **It tries the new model alone, before any bind,** with the platform key. The Try does not walk the chain. When the new model fails, no old step answers in its place, so a pass proves the new model. The Try of Speech to text sends a WAV of 3 seconds, and the Try of Image understanding sends one image. Both are built in code ("MS-2 as built"). Chat uses a one-line prompt.
+3. **It binds only a model whose Try passed.** For each tier named, it writes the whole chain in one insert at one `effective_from`. The new model goes first. The old steps stay after it. A model whose Try failed stays declared and unbound, and the result says why.
+4. It returns `{ declared, bound, tries: [{ job, model, ok, said, error }] }`. `model` is the model that answered. `said` holds the first 80 characters of the answer. `error` holds the vendor's words.
+
+Why the Try comes first: a 400 or a 404 is terminal in the Router. A bad first step with one of those statuses stops the walk, so the whole tier fails for every org.
+
+**The Try helpers.** The existing tries walk the chain (`main.py` `_try_chain`). MS-2 adds a separate single-model Try (`main.py` `_try_one`), and the VOX-4 tries still walk the chain. Chat, image creation, embeddings and speech out have no Try today. MS-2 adds one for each job it offers, by the CP-13b rule: the platform key, an audit row, and no `usage_event` row. A job with no Try is not offered in the connect flow.
+
+**The window.** `MAX_CHAIN_ATTEMPTS` is 3. The doors count the 3 tries after they drop the steps that have no key, no capability, or a WAV-only verb on a non-WAV clip. The chat door and the vision door drop a step for a missing key only, because they call `acompletion` with or without a capability row. When a prepend pushes a working step to position 4 or below in that count, the result says so by name.
+
+**One writer at a time.** Adopt, a fix and Undo each read a chain and then write it. Each one takes `pg_advisory_xact_lock` on `(tier, task)` first, so two writes to one chain cannot lose one.
+
+**Undo.** Undo writes the chain from before the adopt back as a new row (section 6A.5, insert only). It writes only when the newest chain row still carries the `effective_from` that the adopt wrote. When a later write moved the chain, Undo returns 409 and changes nothing. A declare is an upsert of the `(model, task)` row (`main.py` declare route), so Undo restores a chain, never a verb. `dry_run` returns what the call would write and runs no write.
+
+**`GET /catalog/health`** returns `{ entries, chains }`. Each entry holds `kind`, `rules`, `tier`, `task`, `job`, `rank`, `model`, `model_label`, `invocation`, `reason`, `fix` and `help`. `fix` is `null` or `{ action, model, invocation, label, same_as }`, and `action` is `replace` or `remove`. Each `chains` line is one chain with an entry (rule H5). It holds the entry count, `window_blocked`, the banner text and the H5 fix.
+
+**`POST /catalog/health/fix`** takes `{ entries: [{ tier, task, model }] }`. Each entry must name `model`. A `model` of `null` selects the H5 chain fix, and only when that line has a fix. It writes each fix as a new declare and a new chain row. The Console judges each chain again under its lock, and it never takes a fix from the request. A stale entry answers 409. An entry with no fix answers 400.
+
+#### Health rules
+
+Each rule maps to one reason in plain words and, where the registry knows it, one fix.
+
+| Rule | Reason shown | Fix |
+|---|---|---|
+| H1. The verb does not fit the job, by the jobs table above (`vision` included) | "This model needs a different call type for Speech to text" | The registry verb for the model |
+| H2. The provider id is neither a native vendor nor a litellm provider | "No key or handler matches 'sarvam.ai'" | The alias target, for example `sarvam` |
+| H3. `native_verb_for(prefix, task)` (`handlers.py`) names a native verb, and the declared verb differs | "This model needs Metorite's own handler" | That native verb. `sarvam/sarvam-105b` on `chat` gets no H3, because no native verb serves chat |
+| H4. A model id lacks its mode, or fails `native_model_refusal` | "Saaras needs a mode" | The registry default, for example `/translit` |
+| H5. The first 3 steps of a chain cannot serve the job, counted as the doors count them (see "The window") | "3 entries on Speech to text cannot work" | Drop the dead steps, and move the first working step to the front. A second entry with the same fix shows as "Remove: same as the fix above" |
+| H6. A credential sits under an alias | "The key is saved as 'sarvam.ai'" | When a live platform key already sits under `sarvam`, revoke the alias row only. Otherwise run the key check on the old secret, then copy the secret and its org scope to a new row under `sarvam`, write the audit row, and revoke the alias row. The fix never revokes a fresh key |
+| H7. A model has a `retires` date within 30 days, or past | "This model retires on 2026-12-01" | The registry successor |
+| H8. A bound model has no live credential | "No key for 'groq'" | Open "Connect a provider" |
+
+**A fix names a connected provider only.** The registry may offer a fix only when a live platform key (`organization_id IS NULL`) sits under the EXACT provider string of the fixed model id. The Router matches that string exactly, so an alias does not count here. In the production state of 2026-11-08 the platform keys are `anthropic`, `assemblyai`, `deepseek`, `sarvam.ai` and `aimlapi`. So `assemblyai/best` never gets a Groq fix. If no connected provider has a fix, the entry shows "Connect a provider to fix this" (H8). Two entries that map to the same fix count as one fix. The second shows "Remove: same as the fix above", and its button removes the entry.
+
+**The Sarvam case.** The fix of `sarvam.ai/saaras:v4` is `sarvam/saaras:v4/translit`. Its prefix is `sarvam`, and no key sits under `sarvam`. So the entry shows the H6 reason, "The key is saved as 'sarvam.ai'", and holds its model fix until the key sits under `sarvam`. MS-1 shows this reason. MS-2 adds the H6 fix button. Until then the operator can connect Sarvam again.
+
+**The order of fixes.** Each fix gives a model id and a verb. The fixes compose in this order: H2 (the provider), then H4 (the id and its mode), then H1 and H3 (the verb). So `sarvam.ai/saaras:v4` on `acompletion` becomes `sarvam/saaras:v4/translit` on `native_sarvam` in one fix. `assemblyai/nano` fails `native_model_refusal`, so H4 gives the registry default `assemblyai/universal-3-5-pro/en`, and H3 then gives `native_assemblyai`. When the chain already has the fixed model, the entry is a remove: "Remove: the chain already has this model". A fix never writes a second copy of a model.
+
+This section absorbs the guards of task 2457. H1 to H4 also run at declare time and bind time. The Console refuses a bad pair, and the 400 body carries the reason and the fix. Today it refuses the shape only.
+
+⚠️ **A chain write is a new row, never an update** (section 6A.5). A declare is an upsert of the `(model, task)` row. A fix writes a new model id where it can, so the old declare stays as it was. "Fix all" runs in one transaction for each tier, so a half-fixed chain never serves. Today the declare route and the bind route each open their own transaction. MS-1 moves each write into a function that takes one connection, and the routes call those functions.
+
+#### The UI flow
+
+The operator console is a staff tool and keeps its own look (D35.4). It reuses the tokens in `globals.css`.
+
+1. **Providers page.** A "Connect a provider" button opens a four-step panel. The steps are Pick, Key, Models and Set up.
+2. **Pick.** One card for each registry provider. Each card shows the label and the jobs it offers. A search box takes an alias.
+3. **Key.** One field and one link, "Get a key at the provider page". After the operator presses Check, the panel shows "Key works" or the vendor's words.
+4. **Models.** A list grouped by job. The recommended model is on. Each row shows the plain name large (for example "Sarvam Saaras v4 · Hinglish in Roman script"), the id small and grey under it, the price hint and the status chip. Each job has a switch named for its tier, for example "Use for Speech to text".
+
+   **Connecting never replaces a working model by default.** The switch is on only when that job has no working model today. It is also on when the new model is the registry default for the job and the current chain has no working step. Otherwise it is off, and a note says what serves the job now, for example "Chat already works with DeepSeek". In the demo state, Sarvam turns on Speech to text and leaves Chat off. `adopt` applies the same rule when a caller sends no `tiers` for a model.
+5. **Set up.** A summary, then the button. The result shows one line for each job, with a tick or a cross and the provider's words.
+6. **Tiers page.** A health banner shows the count, for example "3 entries on Speech to text cannot work". It lists each entry with its plain name large, the id small under it, and the plain reason. "Fix" repairs one entry. "Fix all" repairs the list.
+7. **Advanced.** The raw declare form and the raw bind form move under "Advanced". They keep working and keep their checks.
+
+The preview file is `workbench/control_plane/ux-shots/ms-connect/index.html`. It is not in git.
+
+#### Slices
+
+| Slice | Content | Tier | Done when | Fence (R7) |
+|---|---|---|---|---|
+| **MS-1** (task 2481) | `provider_registry.py`, the alias table, `GET /catalog/providers`, `GET /catalog/health`, `POST /catalog/health/fix`, rules H1 to H5 and H8, the H6 reason (no button), the fix order, the exact-key rule, the per-tier lock, and the declare and bind writes moved into functions that take one connection | HIGH | The production state of 2026-11-08 gives three Speech to text entries. `assemblyai/nano` gets the fix `assemblyai/universal-3-5-pro/en` on `native_assemblyai`. `assemblyai/best` shows "Remove: same as the fix above". `sarvam.ai/saaras:v4` shows the H6 reason and no model fix. `anthropic/claude-haiku-4-5` on `tier-vision` gives no entry | `test_provider_registry.py` (ids, aliases and verbs against `KNOWN_INVOCATIONS`) and `test_catalog_health_r8.py` (R8, real database) |
+| **MS-2** (task 2482) | `connect` and `adopt`, the live key check, the single-model Try before the bind, the new Try helpers, Undo with its 409, rules H6 (the button) and H7, the declare-time and bind-time guards | HIGH | A fake key returns 400 and stores nothing. On the dev stack with a mocked vendor, adopt declares, tries and then binds. A failed Try binds nothing. Undo restores the old chain, and returns 409 after a later write. A connect with `org_slug` binds nothing | `test_catalog_connect_adopt_r8.py` (R8). A fence asserts that no response, log line or audit row holds the key |
+| **MS-3** (task 2483) | Operator console UI: the connect panel, the health banner, "Advanced" | STANDARD | The owner approved the preview on 2026-11-09. The owner runs Flow 1 on the dev stack | `vitest` for the flow state machine. A fence that no string on the page holds `acompletion`, `atranscription` or `native_` outside "Advanced" |
+| **MS-4** (task 2484) | Fold `providerGuides.ts` into the registry. The page reads `GET /catalog/providers` | LOW | `providerGuides.ts` is gone. `test_operator_console_vendor_slugs.py` reads the registry | The same slug test, pointed at the registry |
+| **MS-5** (closed, owner call 4) | A Sarvam speech-out handler, `native_sarvam_tts`, for `bulbul` | HIGH | Only if the owner wants speech out. A Try plays 2 seconds of Hindi audio | `test_handlers_sarvam_tts.py` |
+
+#### MS-1 as built (2026-11-09, task 2481)
+
+The build is on branch `mt-312becee-ms1`. Its fences are `tests/unit/test_provider_registry.py` and `tests/unit/test_catalog_health_r8.py` (R8). Both are in the must-run lists of `pr-check.yml` and `deploy.yml`, and the first is a safety fence in `tests/fences.json`. The build changed this text in these places:
+
+- **H4.** An id with no mode works by itself, because the Sarvam handler adds `translit`. So it makes no entry alone. A fix still writes the registry id that names the mode. Only a provider with a default mode gets this step, so an AssemblyAI id with no languages keeps its meaning.
+- **H2.** `sarvam` is not in `litellm.provider_list`. litellm loads it from its OpenAI-like `providers.json`. The registry reads both lists, then the native vendors.
+- **H5 is a chain line, not a step entry.** The done-when asks for three Speech to text entries, so H5 adds no fourth one. It gives the banner text and, when a working step sits past the window, the chain of working steps.
+- **The reason an entry shows.** It is the first rule in the fix order, then H8. When the exact-key rule blocks a fix, the entry shows H6 if a platform key sits under an alias, and H8 if not.
+- **A fix writes the working steps first.** A 400 is terminal in the Router, so a dead first step stops the walk. The dead steps that the operator did not pick stay after the working ones. The H5 chain fix drops them.
+- **A fix never writes a chain in which no step works.** It answers 400, "No entry on this job can work. Connect a provider first.", and it writes nothing.
+- **`model` is a required field of a fix entry.** `model: null` names the H5 chain line, and it is legal only when that line has a fix. An entry with no fix answers 400.
+- **The chain lock.** A bind, an unbind and a fix take `pg_advisory_xact_lock` on `(tier, task)`. A fix waits 5 seconds for it, then answers 409. A deadlock (40P01) and a serialization failure (40001) answer 409 too. A chain and a tombstone take their date from `clock_timestamp()` after the lock. An unbind and a fix read the chain at `statement_timestamp()`. With `now()`, a writer that waited would date its write before the chain it waited for. The first MS-1 build left `now()` in the unbind, and the verifier proved that a bind queued ahead of it stayed on the air. A source fence now refuses `now()` in any `INSERT INTO tier_binding` in `main.py`.
+- **The AssemblyAI default is `assemblyai/universal-3-5-pro/en`, not `hi,en`.** Owner call 1 named `hi,en`. On production on 2026-11-09, at about 07:02 UTC, `/catalog/transcribe/try` sent an 8 second English clip. `hi,en` answered in Devanagari script. `/en`, and the id with no languages, answered in clean English in about 1.2 seconds. Production `tier-stt` is now `[assemblyai/universal-3-5-pro/en]`. The change follows that evidence. `hi,en` stays in the registry, with a label that says it writes Hindi in Devanagari script.
+- **The alias rule has a fence.** `test_provider_registry.py::test_the_router_never_applies_an_alias` fails when `router.py` imports the registry or calls `normalise`.
+- **The registry.** Mistral and OpenRouter carry no model, because this section names no model id for them. The live list at connect time (MS-2) adds them. Speech-out items with no handler are not in the registry.
+- **No flag.** The VOX-4 tries shipped with a matrix row and no flag. MS-1 does the same: two VIEWER reads, and a fix with the bind's gate (ADMIN and a window).
+
+**Deferred to MS-2** (MS-2 built each item but the last. "MS-2 as built" says how):
+
+- The H6 button, H7, and the declare-time and bind-time guards.
+- A credential entry for a key under an alias that no chain uses.
+- ⚠️ **A fix can move BYOK customers to a platform key.** Health counts platform keys only. So a step that only a customer's own key (BYOK) serves is a dead step to it. A fix that drops or moves that step sends those customers to a platform key. MS-2 must show that before the write.
+- `providerGuides.ts` still tells the operator to declare `hi,en` for AssemblyAI. MS-4 folds that file into the registry, which holds `/en`.
+
+#### MS-2 as built (2026-11-09, task 2482)
+
+The build is on branch `mt-3d9687ea-ms2`. Its fence is `tests/unit/test_catalog_connect_adopt_r8.py` (R8), in `r8.must_run` of `tests/fences.json`, which both workflows read (CIV-33c-2). The build changed this text in these places:
+
+- **The routes.** Connect is `POST /catalog/providers/{id}/connect`, and adopt is `POST /catalog/providers/{id}/adopt`. Undo is `POST /catalog/adopt/undo`. The H6 button is `POST /catalog/health/fix-key`. Each one is ADMIN with a window in the matrix. No flag gates them, as MS-1 shipped.
+- **One credential writer.** `main._store_credential` rotates and inserts a key. `POST /providers/credentials` and connect call it. The H6 fix does not call it, because it revokes the live row of the same provider first.
+- **The key check.** `customer_console/key_check.py` sends the key to the registry URL only, follows no redirect, and stops after 10 seconds. Each `KeyCheck` now names how the key travels (`auth`), the fixed headers, the method and the place of the model ids in a list. The Anthropic and Gemini list URLs ask for the whole list. A list that cannot be read gives no statuses, so the curated models stay `known`.
+- **A key that is not ASCII.** An HTTP header cannot carry it, so the key check refuses it before it sends a request. Connect and the H6 fix then answer 400 with fixed words, and they store nothing. Before this guard, httpx raised an error that connect did not catch, and connect answered 500.
+- **A key with a control character** (PR 2818 review, P3b). The key check refuses NUL, each other character below 0x20, and DEL (0x7f), with fixed words. No request goes out. These characters pass the whitespace rule of `provider_keys.check_secret`.
+- **No key check uses a public URL** (PR 2818 review, P1). The first build checked a Deepgram key at `GET /v1/models`. That list answers 200 for any key, so connect stored a bad key and revoked the live one. Deepgram now checks at `GET /v1/projects`, a `call` check, as OpenRouter does. `provider_registry.PUBLIC_URLS` names the known open URLs, and `test_provider_registry.py` refuses a key check that uses one. The set holds the known cases only. The other `verified=False` checks are not proven to need a key. The Sarvam check is a paid speech call with the key header, so it cannot pass with no key.
+- **The Try media are built in code, not recorded.** `customer_console/try_media.py` builds a 3 second WAV of soft tones and a red square on a white PNG. The build could not record or synthesise speech. A readable answer proves the key, the id, the verb and the handler, and a transcript can be empty. The Sarvam key check sends the same clip.
+- **The Try is a separate helper.** `main._try_one` calls one model through `router.call_chain`, with the platform key. It writes one audit row (`catalog.chat_try`, `catalog.vision_try` or `catalog.transcribe_try`, with `via: adopt`) and no `usage_event` row. The VOX-4 try routes still walk the chain. `provider_registry.TRY_JOBS` holds Chat, Image understanding and Speech to text. Image creation, embeddings and speech out have no Try, so adopt refuses them.
+- **The Try shows its cost** (owner call 3, PR 2818 review, P2a). A chat Try and a vision Try record `input_tokens`, `output_tokens` and `vendor_cost_usd` on their audit row, as `try_vision` does. The cost is the vendor's own figure, or the profile prices. Each Try in the adopt answer carries `usage` and `vendor_cost_usd`. The answer adds `tries_cost_usd`, the sum of the known costs, and `tries_unpriced`, the count of served Tries with no known cost. An unknown cost is null and never zero. A Speech to text Try records its `seconds`, as the VOX-4 Try does, and its cost stays null. The dry run calls no vendor, so each Try shows the registry `price_hint` in its place.
+- **At most 6 Tries in one adopt** (`main._ADOPT_TRIES_MAX`). Each Try is a paid call. Six covers every Try job of every provider today (Anthropic has three models for Chat and Image understanding). A larger pick answers 400 before any declare, and the dry run answers the same 400.
+- **Connect answers more than the spec named.** Each model carries `offered` and `why_not`. A curated model that a live list does not show comes back with `status: gone` and `offered: false`, and the screen hides it. `jobs` holds the default switch of each job, and `note` holds the sentence of a provider with no list. A retiring model is never in the list.
+- **The adopt body.** Each pick names a registry model, and `tiers` names the tiers to bind. The task of a tier comes from `tier_catalog`. With no `tiers`, a job gets its tier only when it has one registered tier and no working step in the window. Chat has four tiers, so it gets no default. The answer names each skipped job with the reason, and `undo` names each chain it wrote. A model that a live list no longer shows fails its Try, so adopt binds nothing for it.
+- **Undo.** The newest set, staged sets included, must carry the date that the adopt wrote, or Undo answers 409. All the named chains change, or none. A chain that had no set before the adopt gets a tombstone.
+- **Undo reverts an adopt only** (PR 2818 review, P3a). The date alone names any chain write. So the adopt's `catalog.binding` audit row now carries the `effective_from` it wrote. Undo looks for that row (`store.adopt_wrote_chain`, `via: adopt`). A bind, a fix or an earlier Undo at that date answers 409 with fixed words. They start "The newest change to tier-stt is not an adopt". Other chain writes keep their audit row as it was.
+- **The guards.** `catalog_health.pair_refusal` runs H1 to H4 on one pair. The declare runs it after its own checks, and before the database opens, for a job that the jobs table knows (task 2511). Adopt, connect, Undo and the key fix refuse a bad body before the database opens too. A chain write runs it on the steps that the write ADDS. A step that is on the air already stays. So the operator can still reorder a chain with an old dead step, and the health list names that step. The 400 detail is one sentence with the reason and the fix, because the operator console reads `detail` as text. H8 never refuses, because a key can come after the declare.
+- **A task with no jobs-table row is not judged** (PR 2818 review, P2b). `video` and `music` have no row in `JOB_VERBS`, so H1 refused every verb for them. `pair_refusal` now returns no refusal for such a task. The declare, the bind and the chain write call it, so all three accept those tasks again. ⚠️ The health list (`_verb_rules`, MS-1) still gives H1 for a step on such a task. That is open, and this slice does not change it.
+- **H6.** `GET /catalog/health` adds `keys`: one entry for each live platform key under an alias, whether a chain uses it or not. An alias that litellm or a handler can call is never moved. A step entry with the H6 reason now says "Move the key to 'sarvam' to fix this".
+- **H7.** The registry gives each model a `successor`. The three Gemini 2.5 ids are in the registry as (K) items that retire on 2026-12-01. A retiring step still works, so the window counts it, and a fix keeps it as a working step. When every entry of a chain is H7, the banner says "1 entry on Chat retires soon".
+- **BYOK before the write.** An H8 entry carries `byok_orgs`, the count of organizations with their own live key under that exact prefix, and `byok_note`. A chain line carries `byok`. The fix answer and its audit row carry `byok`, the steps the fix moved those customers off.
+- **The partial echo.** `_try_provider_text` now removes a masked key (`sk-proj-****abcd`) and any run of text that shares 8 or more characters with a key.
+- **The two P3 notes of the MS-1 verifier.** A fix answer and its audit row no longer name a model as removed when the chain keeps it. `test_catalog_health_r8.py` now holds an R8 test of the read side of the unbind race.
+- **The older suites.** Their made-up vendors (`test/`, `vendor/`, `e2e<run>/`) fail H2 now. `tests/unit/_customer_console_ladder.py::callable_test_vendors` lets one suite name them as callable for one test.
+
+**Left for MS-3:** the connect panel, the health banner, the H6 button and the BYOK note on screen, and "Advanced". The panel must hide a model with `status: gone`.
+
+#### Owner calls
+
+**ANSWERED 2026-11-09 on task 2458:** the owner approved all six recommendations. So the defaults are as in call 1, adopt prepends, the Try runs with its cost shown, MS-5 stays closed, and "Fix all" needs elevation. Call 6 ran on 2026-11-09, because Opus was available again.
+
+1. **Defaults by job.** The spec proposes Speech to text `sarvam/saaras:v4/translit`, with `assemblyai/universal-3-5-pro/hi,en` second and `groq/whisper-large-v3-turbo` third. Chat and Image understanding use `anthropic/claude-haiku-5-5`. Is that the order the owner wants? *(MS-1, 2026-11-09: the second default is now `assemblyai/universal-3-5-pro/en`, from production evidence. "MS-1 as built" records it.)*
+2. **Adopt prepends or replaces.** The spec proposes prepend, with the old steps kept behind. "Replace the chain" is a checkbox. The owner may want replace as the default.
+3. **Do the Try calls cost money?** Each adopt spends a few cents. The spec proposes to run them and show the cost before the button. The owner may want an off switch.
+4. **Is Sarvam speech out wanted (MS-5)?** If not, the slice stays closed.
+5. **Does "Fix all" need an elevation window?** The spec proposes yes, as bind does today.
+6. **Opus review.** Run an Opus review of this section after 2026-11-12, before MS-1 starts.
+
 ## 6B. CP-11 in detail — credits, keys, and the hop that makes them real
 
 **Written 2026-08-26 on owner directive:** *"The next main task is assigning AI credits and
@@ -11259,6 +12152,18 @@ survives (BYOK, flag-off, Console-unreachable), and `configure_litellm`'s proces
 injection is untouched. What changes is narrower and worth having: **the path we serve
 production traffic on stops being the one that cannot name its tenant.** Recorded here so
 the two statements are not read as contradicting each other.
+
+🆕 **2026-11-22 (task 625):** task 625 removed `configure_litellm`, and the local path
+takes its key per call (D58.2). With BYOK off, that key is the platform key. With BYOK
+on, it is the bound organization's stored key. §6 (f) stays open, because the `/v1` door
+still binds no tenant (task 569).
+
+🆕 **2026-11-30 (task 4382, H-43b):** the first-boot seed is gone. It copied the
+operator's env keys into the store of the sole organization. With BYOK on, that copy
+won over a rotated platform key. The Models page also showed a key that the
+organization never brought. `provider_key` keeps a miss for
+60 s per `(org, provider)`. Fences: `tests/unit/test_llm_call_credentials.py` and
+`tests/unit/test_provider_key_r8.py`.
 
 ### 6B.7 Failure semantics — decided now (D57.7)
 

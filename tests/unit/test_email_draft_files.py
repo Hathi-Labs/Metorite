@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from gateway.routes.email.automation import draft_files as df
@@ -47,7 +48,7 @@ def _files(monkeypatch, rows: list[Any], texts: dict[str, Any] | None = None,
     async def list_files(db, mid):
         return rows
 
-    async def read_text(aid, user):
+    async def read_text(aid, user, **_kw):
         read.append(aid)
         if aid in slow:
             await asyncio.sleep(5)
@@ -68,7 +69,7 @@ def _files(monkeypatch, rows: list[Any], texts: dict[str, Any] | None = None,
 
 async def test_a_pdf_reaches_the_drafter(monkeypatch) -> None:
     _files(monkeypatch, [_row("spec.pdf", "application/pdf", aid="a1")],
-           {"a1": SimpleNamespace(text="Payload 3 kg. Reach 600 mm." * 1000,
+           {"a1": SimpleNamespace(text="Payload 3 kg. Reach 600 mm." * 3000,
                                   kind="pdf", truncated=False)})
     got = await df.load_draft_files(object(), "m1", USER, vision=False)
     [(name, text, cut)] = got.texts
@@ -85,6 +86,20 @@ async def test_an_image_is_not_read_with_the_switch_off(monkeypatch) -> None:
     assert got.images == [] and got.unread == [("cell.jpg", df.UNREAD_IMAGE)]
     [note] = got.notices()
     assert "cell.jpg (an image)" in note and "logo.png" not in note
+
+
+@pytest.mark.parametrize("vision", [False, True])
+async def test_pictures_before_a_pdf_never_hide_it(monkeypatch, vision) -> None:
+    """Task 6040: an IMAP mail lists its pasted pictures. They once used up
+    ``MAX_FILES``, and the PDF after them was "not read"."""
+    pictures = [_row(f"image{n:03}.png", "image/png", aid=f"p{n}")
+                for n in range(df.MAX_FILES + 3)]
+    _files(monkeypatch, [*pictures, _row("quote.pdf", "application/pdf", aid="q")],
+           {"q": SimpleNamespace(text="the price", kind="pdf", truncated=False)})
+    got = await df.load_draft_files(object(), "m1", USER, vision=vision)
+    assert [name for name, _t, _c in got.texts] == ["quote.pdf"]
+    assert len(got.images) == (df.MAX_IMAGES if vision else 0)
+    assert {why for _n, why in got.unread} == {df.UNREAD_IMAGE}
 
 
 async def test_an_image_goes_to_the_model_with_the_switch_on(monkeypatch) -> None:
@@ -263,8 +278,10 @@ async def test_draft_with_ai_reads_the_files_of_a_new_reply(monkeypatch, body, r
 
 
 async def test_a_streamed_draft_sends_no_image(monkeypatch) -> None:
-    """The composer streams with no Router hop, so no model is chosen for an
-    image (review round 1, P1-c). The image is named as not read."""
+    """The composer streams, and the streamed call sends no ``vision`` task.
+    So the Router does not pick a model that reads an image (review round 1,
+    P1-c). Neither task 3541 nor task 3542 added one. The drafter names the
+    image as not read."""
     seen: list[dict[str, Any]] = []
 
     async def fake(*, model, messages, on_delta=None, **kw):
@@ -328,7 +345,7 @@ async def test_a_saved_reply_draft_keeps_every_to(monkeypatch) -> None:
 
     monkeypatch.setattr(dr, "_tenant_session", session)
     monkeypatch.setattr(dr, "_assert_account_owner", nothing)
-    monkeypatch.setattr(dr, "_account_signature", nothing)
+    monkeypatch.setattr(dr, "_account_forms", AsyncMock(return_value=dr._NO_FORMS))
     monkeypatch.setattr(dr, "provider_session", provider_session)
     monkeypatch.setattr(dr, "_reply_to_list", two)
     monkeypatch.setattr(dr, "_upsert_local_draft", upsert)
@@ -420,3 +437,91 @@ async def test_the_rule_path_hands_the_files_to_the_drafter(monkeypatch) -> None
         user_email="dana@fracktal.test", account_id="",
     )
     assert got and got[0]["_files"] is files
+
+
+async def test_a_file_reads_on_past_one_page(monkeypatch) -> None:
+    """Task 5890: a page is 48,000 characters and a file may take 60,000.
+    ``_read_text`` reads the next page. Mutation: read one page only."""
+    import gateway.routes.email.transport.attachments as at
+
+    calls: list[int] = []
+
+    async def fake(aid, user, ocr=False, offset=0):
+        calls.append(offset)
+        body = "a" * 100_000
+        part = body[offset:offset + 48_000]
+        nxt = offset + 48_000 if offset + 48_000 < len(body) else None
+        return SimpleNamespace(text=part, kind="txt", truncated=nxt is not None,
+                               next_offset=nxt)
+
+    monkeypatch.setattr(at, "attachment_text", fake)
+    got = await df._read_text("a1", USER)
+    assert calls == [0, 48_000]
+    assert len(got.text) == 96_000 and got.truncated is True
+
+
+async def test_a_rule_draft_keeps_the_old_file_caps(monkeypatch) -> None:
+    """Cost guard: a rule draft (an outside sender sets the size) reads
+    10,000 characters a file and 30,000 in all. Mutation: pass no caps."""
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.email.automation import actions
+
+    seen: list[Any] = []
+
+    async def load(db, mid, user, **kw):
+        seen.append(kw)
+        return df.DraftFiles()
+
+    monkeypatch.setattr(df, "load_draft_files", load)
+    token = bind_tenant("00000000-0000-4000-8000-0000000000b2")
+    try:
+        await actions._rule_draft_files(object(), "m1", "dana@fracktal.test")
+    finally:
+        release_tenant(token)
+    assert (seen[0]["max_file_chars"], seen[0]["max_total_chars"]) == (10_000, 30_000)
+
+
+async def test_the_file_caps_cut_each_file_and_the_total(monkeypatch) -> None:
+    _files(monkeypatch, [_row("a.pdf", "application/pdf", aid="a1"),
+                         _row("b.pdf", "application/pdf", aid="b1"),
+                         _row("c.pdf", "application/pdf", aid="c1"),
+                         _row("d.pdf", "application/pdf", aid="d1")],
+           {k: SimpleNamespace(text="x" * 20_000, kind="pdf", truncated=False)
+            for k in ("a1", "b1", "c1", "d1")})
+    got = await df.load_draft_files(object(), "m1", USER, vision=False,
+                                    max_file_chars=10_000, max_total_chars=30_000)
+    assert [len(t) for _n, t, _c in got.texts] == [10_000, 10_000, 10_000]
+    assert [w for _n, w in got.unread] == [df.UNREAD_LIMIT]
+
+
+async def test_the_rule_draft_thread_cap_is_the_old_one(monkeypatch) -> None:
+    from gateway.routes.email.automation import drafting
+
+    assert drafting._RULE_THREAD_MAX_CHARS == 60_000
+    thread = "\n\n---\n\n".join(f"From: P{k:02d}\n" + "m" * 5000 for k in range(1, 41))
+    tail = drafting._thread_tail(thread, drafting._RULE_THREAD_MAX_CHARS)
+    assert len(tail) <= 60_000 and "From: P40" in tail
+    assert len(drafting._thread_tail(thread)) == len(thread)
+
+
+async def test_a_later_page_that_fails_keeps_the_pages_read(monkeypatch) -> None:
+    """Task 5890: page 2 raises, so the file reads in part, never as unread.
+    Mutation: let the error out of ``_read_text``."""
+    import gateway.routes.email.transport.attachments as at
+
+    async def fake(aid, user, ocr=False, offset=0):
+        if offset:
+            raise RuntimeError("redis down")
+        return SimpleNamespace(text="a" * 48_000, kind="txt", truncated=True,
+                               next_offset=48_000)
+
+    monkeypatch.setattr(at, "attachment_text", fake)
+    got = await df._read_text("a1", USER)
+    assert len(got.text) == 48_000 and got.truncated is True
+
+    async def list_files(db, mid):
+        return [_row("a.txt", "text/plain", aid="a1")]
+
+    monkeypatch.setattr(df, "_list_files", list_files)
+    out = await df.load_draft_files(object(), "m1", USER, vision=False)
+    assert out.texts and out.texts[0][2] is True and out.unread == []

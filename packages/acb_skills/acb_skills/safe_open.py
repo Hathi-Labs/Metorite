@@ -40,7 +40,7 @@ import errno
 import os
 import shutil
 import stat as _stat
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from pathlib import Path
 from typing import BinaryIO
 
@@ -49,12 +49,17 @@ __all__ = [
     "ensure_dir",
     "is_file",
     "list_dir",
+    "make_tree_writable",
     "open_read",
     "publish_bytes",
     "publish_stream",
     "read_bytes",
+    "remove_empty_tree",
+    "remove_links",
+    "remove_nested_git",
     "remove_tree",
     "replace_bytes",
+    "replace_stream",
     "split_rel",
     "stat_file",
     "unlink",
@@ -427,6 +432,38 @@ def replace_bytes(root: Path, rel: str, data: bytes) -> None:
     write leaves the old file as it was. The rename replaces a link at the
     target, and never follows it. The temp file is removed on any failure.
     """
+
+    def fill(tmp_rel: str) -> None:
+        write_bytes(root, tmp_rel, data, exclusive=True, make_parents=False)
+
+    _replace_via_temp(root, rel, fill)
+
+
+def replace_stream(root: Path, rel: str, write: Callable[[BinaryIO], object]) -> None:
+    """:func:`replace_bytes`, with the bytes from *write* and never all in memory.
+
+    *write* fills the temp file through a binary file, in chunks. An error
+    from *write* propagates, and the old file stays as it was. The sandbox
+    broker writes each file of a remote copy with it (SBX-15).
+    """
+
+    def fill(tmp_rel: str) -> None:
+        parts = split_rel(tmp_rel)
+        fd = _open_for_write(root, parts, exclusive=True, make_parents=False)
+        with os.fdopen(fd, "wb") as fh:
+            write(fh)
+            fh.flush()
+
+    _replace_via_temp(root, rel, fill)
+
+
+def _replace_via_temp(root: Path, rel: str, fill: Callable[[str], None]) -> None:
+    """The one rename of :func:`replace_bytes` and :func:`replace_stream`.
+
+    *fill* makes the temp file at the relative name it gets, with an
+    exclusive create. Then the temp file goes over ``root/rel`` through the
+    dir descriptor. The temp file is removed on any failure.
+    """
     import secrets
 
     parts = split_rel(rel)
@@ -435,7 +472,7 @@ def replace_bytes(root: Path, rel: str, data: bytes) -> None:
     tmp_name = f".{parts[-1]}.tmp-{secrets.token_hex(8)}"
     tmp_rel = "/".join([*parts[:-1], tmp_name])
     try:
-        write_bytes(root, tmp_rel, data, exclusive=True, make_parents=False)
+        fill(tmp_rel)
         if _FD_WALK:
             with _dir_fd(root, parts[:-1]) as fd:
                 os.replace(tmp_name, parts[-1], src_dir_fd=fd, dst_dir_fd=fd)
@@ -652,6 +689,84 @@ def walk_files(
     return found
 
 
+def _owner_rwx(parent_fd: int, name: str) -> None:
+    """Give the owner ``rwx`` on the dir *name* in *parent_fd*, following no link.
+
+    An ``O_PATH`` descriptor names the dir itself, so a swap to a link
+    between the check and the change cannot move the change elsewhere.
+    """
+    flags = _O_NOFOLLOW | _O_DIRECTORY | _O_CLOEXEC | getattr(os, "O_PATH", 0)
+    fd = os.open(name, flags, dir_fd=parent_fd)
+    try:
+        st = os.fstat(fd)
+        if not _stat.S_ISDIR(st.st_mode):
+            raise UnsafePath("The path is not a directory.")
+        mode = _stat.S_IMODE(st.st_mode) | _stat.S_IRWXU
+        if hasattr(os, "O_PATH"):
+            os.chmod(f"/proc/self/fd/{fd}", mode)
+        else:
+            os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
+
+
+def make_tree_writable(root: Path, rel: str, *, max_dirs: int = 4096) -> None:
+    """Give the owner ``rwx`` on the dir ``root/rel`` and on each dir below it.
+
+    No link is followed. A tree with more than *max_dirs* dirs raises
+    :class:`UnsafePath`. Task 5354: a smoke command can ``chmod 555`` the
+    package dir, and the restore after it must still remove and replace.
+    A path that is absent or not a dir is left as it is.
+    """
+    parts = split_rel(rel)
+    if not parts:
+        raise UnsafePath("The root itself is never changed.")
+    seen = [0]
+    if not _FD_WALK:
+        try:
+            base = _windows_dir(root, parts, create=False)
+        except FileNotFoundError:
+            return
+        for dirpath, dirnames, _files in os.walk(base, followlinks=False):
+            here = Path(dirpath)
+            seen[0] += 1
+            if seen[0] > max_dirs:
+                raise UnsafePath(f"The tree holds more than {max_dirs} dirs.")
+            os.chmod(here, _stat.S_IMODE(os.lstat(here).st_mode) | _stat.S_IRWXU)
+            dirnames[:] = [d for d in dirnames
+                           if not ((here / d).is_symlink() or (here / d).is_junction())]
+        return
+
+    def fix(parent_fd: int, name: str) -> None:
+        try:
+            st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if not _stat.S_ISDIR(st.st_mode):
+            return
+        seen[0] += 1
+        if seen[0] > max_dirs:
+            raise UnsafePath(f"The tree holds more than {max_dirs} dirs.")
+        _owner_rwx(parent_fd, name)
+        try:
+            fd = os.open(name, _DIR_FLAGS, dir_fd=parent_fd)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise UnsafePath("The path has a symbolic link in it.") from exc
+            raise
+        try:
+            for child in os.listdir(fd):
+                fix(fd, child)
+        finally:
+            os.close(fd)
+
+    try:
+        with _dir_fd(root, parts[:-1]) as parent_fd:
+            fix(parent_fd, parts[-1])
+    except FileNotFoundError:
+        return
+
+
 def remove_tree(root: Path, rel: str) -> bool:
     """Remove ``root/rel`` and all below it, following no link. ``False`` when absent.
 
@@ -690,3 +805,165 @@ def remove_tree(root: Path, rel: str) -> bool:
             return True
     except FileNotFoundError:
         return False
+
+
+def remove_empty_tree(root: Path, rel: str) -> bool:
+    """Remove the links and the empty dirs at and below ``root/rel``.
+
+    Unlike :func:`remove_tree` it never removes a file: a dir that holds one
+    stays, with its parents. So a file that a run writes at this moment is
+    safe. No link is followed. True when ``root/rel`` is gone. The chat delete
+    of AM-10 calls it after it removed the files whose bytes it kept.
+    """
+    parts = split_rel(rel)
+    if not parts:
+        raise UnsafePath("The root itself is never removed.")
+    if not _FD_WALK:
+        try:
+            parent = _windows_dir(root, parts[:-1], create=False)
+        except FileNotFoundError:
+            return True
+        _prune_path(parent / parts[-1])
+        return not os.path.lexists(parent / parts[-1])
+    try:
+        with _dir_fd(root, parts[:-1]) as parent_fd:
+            return _prune_at(parent_fd, parts[-1])
+    except FileNotFoundError:
+        return True
+
+
+def _prune_at(parent_fd: int, name: str) -> bool:
+    """:func:`remove_empty_tree` of *name* in *parent_fd*. True when it is gone."""
+    try:
+        st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return True
+    if _stat.S_ISLNK(st.st_mode):
+        os.unlink(name, dir_fd=parent_fd)
+        return True
+    if not _stat.S_ISDIR(st.st_mode):
+        return False
+    fd = os.open(name, _DIR_FLAGS, dir_fd=parent_fd)
+    try:
+        for child in os.listdir(fd):
+            _prune_at(fd, child)
+    finally:
+        os.close(fd)
+    try:
+        os.rmdir(name, dir_fd=parent_fd)
+    except OSError as exc:
+        if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
+            return False  # a file is in it, so the dir stays
+        raise
+    return True
+
+
+def _prune_path(target: Path) -> None:
+    """:func:`_prune_at` for a box with no ``dir_fd`` (a Windows dev box)."""
+    if target.is_symlink() or target.is_junction():
+        target.unlink()
+        return
+    if not target.is_dir():
+        return
+    for child in list(target.iterdir()):
+        _prune_path(child)
+    with contextlib.suppress(OSError):
+        target.rmdir()
+
+
+def remove_links(root: Path, *, skip: Collection[str] = (".git",)) -> list[str]:
+    """Remove each symbolic link below *root*, and follow none. Returns their paths.
+
+    WS-43h (review P0). After each command of an ``app_builder`` container,
+    so a link that a command made never stays in the app dir for a host
+    reader that follows links (the host T2 build, git). A top-level name in
+    *skip* is not walked: the container cannot write the ``.git`` cover.
+    Paths are relative to *root*, with ``/``.
+    """
+    removed: list[str] = []
+    if not _FD_WALK:
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            here = Path(dirpath)
+            if here == root:
+                dirnames[:] = [d for d in dirnames if d not in skip]
+            kept: list[str] = []
+            for name in [*dirnames, *filenames]:
+                entry = here / name
+                if not (entry.is_symlink() or entry.is_junction()):
+                    if name in dirnames:
+                        kept.append(name)
+                    continue
+                try:
+                    entry.unlink()
+                except (IsADirectoryError, PermissionError):
+                    os.rmdir(entry)
+                removed.append(entry.relative_to(root).as_posix())
+            dirnames[:] = kept
+        return removed
+    with _dir_fd(root, []) as root_fd:
+        for dirpath, dirnames, filenames, dir_fd in os.fwalk(
+            ".", dir_fd=root_fd, follow_symlinks=False,
+        ):
+            if dirpath == ".":
+                dirnames[:] = [d for d in dirnames if d not in skip]
+            rel_dir = dirpath[2:] if dirpath.startswith("./") else ""
+            kept = []
+            for name in [*dirnames, *filenames]:
+                try:
+                    st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                except OSError:
+                    continue
+                if not _stat.S_ISLNK(st.st_mode):
+                    if name in dirnames:
+                        kept.append(name)
+                    continue
+                os.unlink(name, dir_fd=dir_fd)
+                removed.append("/".join(p for p in (rel_dir, name) if p))
+            dirnames[:] = kept
+    return removed
+
+
+def remove_nested_git(root: Path) -> list[str]:
+    """Remove each ``.git`` entry below the top of *root*, and follow no link.
+
+    WS-43h (review round 2, P0). A command in an ``app_builder`` container
+    can run ``git init sub`` and put a filter in ``sub/.git/config``. Host git
+    in the app dir would then run that filter on the host. The top ``.git``
+    is the host's own repo, under a read-only cover, and stays. Returns the
+    paths removed, relative to *root*, with ``/``.
+    """
+    removed: list[str] = []
+    if not _FD_WALK:
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            here = Path(dirpath)
+            if here == root:
+                dirnames[:] = [d for d in dirnames if d != ".git"]
+                filenames = [f for f in filenames if f != ".git"]
+            for name in [n for n in (*dirnames, *filenames) if n == ".git"]:
+                entry = here / name
+                if entry.is_dir() and not (entry.is_symlink() or entry.is_junction()):
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+                removed.append(entry.relative_to(root).as_posix())
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+        return removed
+    with _dir_fd(root, []) as root_fd:
+        for dirpath, dirnames, filenames, dir_fd in os.fwalk(
+            ".", dir_fd=root_fd, follow_symlinks=False,
+        ):
+            top = dirpath == "."
+            rel_dir = dirpath[2:] if dirpath.startswith("./") else ""
+            names = [n for n in (*dirnames, *filenames) if n == ".git"]
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+            if top:
+                continue
+            for name in names:
+                st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                if _stat.S_ISDIR(st.st_mode):
+                    shutil.rmtree(name, dir_fd=dir_fd)
+                else:
+                    os.unlink(name, dir_fd=dir_fd)
+                removed.append("/".join(p for p in (rel_dir, name) if p))
+    return removed
+

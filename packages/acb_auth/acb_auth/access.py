@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Iterable
 from contextvars import ContextVar
+from dataclasses import dataclass
 
 from acb_common import db_busy, get_logger
 
@@ -31,6 +33,7 @@ from acb_common import db_busy, get_logger
 from acb_common.db import current_tenant, tenant_session
 from acb_common.db import get_session_factory as _get_session_factory
 
+from acb_auth.integration_access import narrow as _narrow_by_rules
 from acb_auth.permissions import (
     LEGACY_ROLE_MAP,
     EffectiveAccess,
@@ -80,6 +83,33 @@ _identity_read_failed: ContextVar[bool] = ContextVar(
 _role_read_failed: ContextVar[bool] = ContextVar(
     "acb_auth_role_read_failed", default=False,
 )
+
+
+#: The address whose identity read, in THIS request, worked and named no
+#: organization (task 6025). A sibling of ``_identity_read_failed``. It holds
+#: the address, so a read of another person's identity can never stand for the
+#: caller's. Absent, nothing may say "you are not a member": a route that lost
+#: the tenant of a REAL member on the way looks the same from outside.
+_identity_no_org: ContextVar[str | None] = ContextVar(
+    "acb_auth_identity_no_org", default=None,
+)
+
+
+def note_identity(email: str | None, organization_id: str | None) -> None:
+    """Record what the identity read of the CALLER found.
+
+    Only ``deps._resolve_and_bind`` calls it, right after the read.
+    """
+    known = not organization_id and not _identity_read_failed.get()
+    key = (email or "").strip().lower()
+    _identity_no_org.set(key if known and key else None)
+
+
+def identity_has_no_org(email: str | None) -> bool:
+    """True when this request read the identity of *email*, the read worked,
+    and it named no organization. It is a fact, and never a guess."""
+    key = (email or "").strip().lower()
+    return bool(key) and _identity_no_org.get() == key
 
 
 def role_read_failed() -> bool:
@@ -317,6 +347,109 @@ _ACCESS_SQL = """
      WHERE lower(u.email) = :email
      LIMIT 1
 """
+
+
+#: ACC-1 (``integrations_console.md`` §3.9.2): the integration rules of one org
+#: and the group slugs of one member in it.
+#:
+#: ⚠️ **A separate statement, never a part of** :data:`_ACCESS_SQL`. A failure
+#: there removes all access, and its "does not exist" text latches
+#: ``_tables_missing`` until a restart. This read runs after the access row is
+#: in hand, inside a savepoint, and its failure narrows integrations only
+#: (:func:`read_integration_rules`).
+#:
+#: ``organization`` carries no row security. ``org_group`` has it since
+#: migration 776, but a role that bypasses RLS reads every company. So the
+#: statement names the org on both (R5). The org is the org of the member's ``app_user``
+#: row, or the org of the run, never a request field. ``org_group_member``
+#: has the row policy of ``user_role``, so this group read agrees with the
+#: role read of :data:`_ACCESS_SQL`.
+_INTEGRATION_RULES_SQL = """
+    SELECT o.settings -> 'integration_access'    AS rules,
+           COALESCE(
+               (SELECT array_agg(DISTINCT g.slug)
+                  FROM org_group_member gm
+                  JOIN org_group g ON g.id = gm.group_id
+                 WHERE gm.user_id = CAST(:uid AS uuid)
+                   AND g.organization_id = o.id),
+               ARRAY[]::text[]
+           )                                    AS groups
+      FROM organization o
+     WHERE o.id = CAST(:org AS uuid)
+"""
+
+
+class IntegrationRules:
+    """What :func:`read_integration_rules` found: the raw rules, the member's
+    group slugs, and whether the read failed."""
+
+    __slots__ = ("failed", "groups", "raw")
+
+    def __init__(self, raw: object = None, groups: tuple[str, ...] = (),
+                 failed: bool = False) -> None:
+        self.raw = raw
+        self.groups = groups
+        self.failed = failed
+
+
+async def read_integration_rules(
+    session: object, org_id: object, user_id: object,
+) -> IntegrationRules:
+    """Read :data:`_INTEGRATION_RULES_SQL` on *session*. Never raises.
+
+    The read runs in a savepoint (``begin_nested``), so a failed statement
+    leaves the caller's transaction usable (H-249). A failure of any kind
+    gives ``failed=True``, and the caller refuses integrations only. A blank
+    org or member gives no rule: a member row with no org has no org to hold
+    a rule.
+    """
+    try:
+        org = str(org_id or "").strip()
+        uid = str(user_id or "").strip()
+        if not org or not uid:
+            return IntegrationRules()
+        from sqlalchemy import text
+
+        async with session.begin_nested():  # type: ignore[attr-defined]
+            row = (
+                await session.execute(  # type: ignore[attr-defined]
+                    text(_INTEGRATION_RULES_SQL), {"org": org, "uid": uid},
+                )
+            ).mappings().first()
+        if row is None:
+            return IntegrationRules()
+        groups = tuple(str(g) for g in (row["groups"] or ()) if g)
+        return IntegrationRules(row["rules"], groups)
+    except Exception as exc:  # a fault narrows, it never escapes
+        _log.warning("access.integration_rules_read_failed", error=type(exc).__name__)
+        return IntegrationRules(failed=True)
+
+
+async def _rules_for_row(session: object, row: object, org_id: object = None) -> IntegrationRules:
+    """The rules for one access row, or none for a member who is not active.
+
+    Never raises. *org_id* names the org when the caller holds it (the org of
+    a run). Else the org is the org of the member's row. A missing row
+    (``None``) gives no rule and reads nothing.
+    """
+    if row is None:
+        return IntegrationRules()
+    try:
+        if row["status"] != "active":  # type: ignore[index]
+            return IntegrationRules()
+        org = org_id or row["organization_id"]  # type: ignore[index]
+        uid = row["user_id"]  # type: ignore[index]
+    except Exception as exc:
+        _log.warning("access.integration_rules_row_unreadable", error=type(exc).__name__)
+        return IntegrationRules(failed=True)
+    return await read_integration_rules(session, org, uid)
+
+
+def _apply_rules(access: EffectiveAccess, email: str, rules: IntegrationRules) -> EffectiveAccess:
+    """The access after the integration rules (``integration_access.narrow``)."""
+    return _narrow_by_rules(
+        access, rules.raw, email=email, groups=rules.groups, read_failed=rules.failed,
+    ).access
 
 
 #: One row per address, bumped on every repeat knock. ``status`` is deliberately
@@ -913,10 +1046,91 @@ async def mirror_membership_status(
 # `m.status = 'active'` (`_IDENTITY_LEG_SQL`) — both fail closed on 'invited',
 # which is correct for every OTHER status and wrong only for the person the org
 # explicitly invited and whose sign-in the Console just ADMITTED. So the
-# promotion fires at exactly ONE site — sign-in completion, `routes/signin.py`
-# after `decision.admit` — mirroring where the registry does it, and NEVER on the
+# promotion fires only at sign-in completion, `POST /signin/resolve`, after
+# `decision.admit`: in the route itself, or in `acb_auth.landing` when
+# `SIGNIN_LANDING_ENABLED` is on (SGN-1). One request takes one of the two. It mirrors where the registry does it, and NEVER on the
 # per-request access path (the same farmable-surface argument that keeps the
 # resolve itself off `_with_resolved_access`).
+
+#: The status of this email's ``app_user`` row in ONE org, when it is
+#: ``active`` or ``invited``. Run inside ``tenant_session(org)``: ``app_user``
+#: is RLS-FORCED, and the org is also a predicate, so the bind never widens it.
+_APP_USER_STATUS_IN_ORG_SQL = """
+    SELECT status
+      FROM app_user
+     WHERE lower(email) = lower(:email)
+       AND organization_id = CAST(:org AS uuid)
+       AND status IN ('active', 'invited')
+     LIMIT 1
+"""
+
+
+async def repair_shadow_membership(
+    *, email: str, org_id: str, display_name: str = "",
+) -> bool:
+    """Mirror a missing shadow membership for a real ``app_user`` of *org_id*.
+
+    Task 6336, the verifier's P1. Every ``app_user`` writer makes the shadow row
+    only through :func:`mirror_identity_membership`, which is best-effort. When
+    it failed, the sign-in resolve used to repair the row with its own INSERT.
+    That INSERT also made a membership for a person who is NOT a member
+    (Fault 2), so the resolve now asks here first. This function mirrors ONLY
+    when the org holds an ``active`` or ``invited`` ``app_user`` row for the
+    email, with that row's status, through the one mirror seam. A person of
+    another tenant has no such row, so nothing is written for them.
+
+    True when it called the mirror. Never raises: a failed read answers False,
+    and the caller then writes nothing.
+    """
+    email = (email or "").strip()
+    if not email or not org_id:
+        return False
+    try:
+        from sqlalchemy import text  # noqa: PLC0415
+
+        async with tenant_session(org_id) as session:
+            status = (
+                await session.execute(
+                    text(_APP_USER_STATUS_IN_ORG_SQL),
+                    {"email": email, "org": org_id},
+                )
+            ).scalar_one_or_none()
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("shadow_repair_read_failed", error=str(exc)[:200])
+        return False
+    if status is None:
+        return False
+    await mirror_identity_membership(
+        email=email, display_name=display_name, org_id=org_id, status=str(status),
+    )
+    return True
+
+
+#: Is this person an ``active`` or ``invited`` member of this tenant org?
+#: Task 6336 (Fault 2). ``console_resolve._record_answer`` writes its
+#: projection only for a "yes", and touches the row with the UPDATE below.
+OWN_MEMBERSHIP_SQL = """
+    SELECT ui.id::text AS uid
+      FROM user_identity ui
+      JOIN org_membership m ON m.user_id = ui.id
+     WHERE lower(ui.email) = :email
+       AND m.organization_id = CAST(:org AS UUID)
+       AND m.status IN ('active', 'invited')
+     LIMIT 1
+"""
+
+#: `resolved_at` moves and NOTHING else is rewritten — clause 8. An UPDATE of
+#: the row that exists, never an INSERT (task 6336, Fault 2). The column
+#: default of `org_membership.status` is `'active'` (159_control_plane.sql),
+#: and with IDENTITY_CUTOVER on, an active row IS tenant access. So an INSERT
+#: in the resolve made a Console answer into a tenant grant.
+TOUCH_OWN_MEMBERSHIP_SQL = """
+    UPDATE org_membership
+       SET resolved_at = now()
+     WHERE organization_id = CAST(:org AS UUID)
+       AND user_id = CAST(:uid AS UUID)
+       AND status IN ('active', 'invited')
+"""
 
 #: The orgs this address is INVITED to, read UNBOUND from the RLS-EXEMPT shadow
 #: (`user_identity ⋈ org_membership` — the identity-plane tables, readable
@@ -1002,6 +1216,139 @@ async def promote_invited_member(*, email: str) -> None:
         _log.warning(
             "invited_member_promotion_failed", email=email, error=str(exc)[:200],
         )
+    finally:
+        # OB-0d (task 1350): an earlier resolve in this process may have cached
+        # the person as invited or refused (60 s). Drop the entry AFTER the
+        # commit, in every outcome, so the first /auth/me reads the new status.
+        # A failed promotion leaves them invited, and the next read says so.
+        invalidate(email)
+
+
+# ── The person row of an address, for the landing (SGN-1, task 6614) ─────────
+
+
+@dataclass(frozen=True)
+class PersonRow:
+    """The one ``app_user`` row of an address: the org and the status."""
+
+    org_id: str
+    status: str
+
+
+class PersonReadFailed(RuntimeError):
+    """The person row could not be read. It never means "no row"."""
+
+
+#: The orgs that MAY hold this address, read UNBOUND from the RLS-EXEMPT shadow.
+#: Every status, because the landing must see a paused or a removed person. The
+#: shadow status is not the answer: :data:`_PERSON_STATUS_SQL` reads that.
+_PERSON_ORGS_SQL = """
+    SELECT m.organization_id::text AS org_id
+      FROM user_identity ui
+      JOIN org_membership m ON m.user_id = ui.id
+     WHERE lower(ui.email) = lower(:email)
+     ORDER BY m.organization_id
+"""
+
+#: The status of the address in ONE org, any status. ``app_user`` is RLS-FORCED,
+#: so this runs inside ``tenant_session(org)``. The org is a predicate too.
+_PERSON_STATUS_SQL = """
+    SELECT status
+      FROM app_user
+     WHERE lower(email) = lower(:email)
+       AND organization_id = CAST(:org AS uuid)
+     LIMIT 1
+"""
+
+
+async def read_person_row(email: str) -> PersonRow | None:
+    """The person row of *email*, in any status, or None when none is found.
+
+    ``signin_and_joining.md`` §4.1, the tenant step of the landing.
+
+    ⚠️ **An unbound read of ``app_user`` returns zero rows under FORCE RLS**, so
+    it would read each member as "nobody". This finds the org first, from the
+    RLS-EXEMPT shadow, and then confirms the status inside
+    ``tenant_session(org)``. A shadow row whose org holds no ``app_user`` row (a
+    purge orphan) is not a person row.
+
+    ⚠️ **The shadow is best effort, so its absence is not proof.** When it names
+    no org, this also asks :func:`resolve_identity`, the read that the gate of
+    each request uses. So the landing never says "nobody" about a person whom
+    that gate would let in.
+
+    Raises:
+        PersonReadFailed: a read failed, or two orgs hold the address. A
+            caller must refuse. It must never read this as "no row".
+    """
+    email = (email or "").strip()
+    if not email or "@" not in email:
+        raise PersonReadFailed("no address")
+    try:
+        from sqlalchemy import text
+
+        factory = _get_session_factory()
+        async with factory() as session:
+            orgs = [
+                str(o) for o in (
+                    await session.execute(text(_PERSON_ORGS_SQL), {"email": email})
+                ).scalars().all()
+            ]
+        found = await _person_rows_in(email, orgs)
+        if not found:
+            _, gate_org = await resolve_identity(email)
+            if identity_read_failed():
+                raise PersonReadFailed("the identity read failed")
+            if gate_org and gate_org not in orgs:
+                found = await _person_rows_in(email, [gate_org])
+    except PersonReadFailed:
+        raise
+    except Exception as exc:
+        raise PersonReadFailed(str(exc)[:200]) from exc
+    if len(found) > 1:
+        # `app_user_email_lower_key` forbids this until rung 5 (PLN-26). Then a
+        # chooser picks the company, and this function never does.
+        raise PersonReadFailed("two organizations hold this address")
+    return found[0] if found else None
+
+
+async def gate_opens(email: str, org_id: str) -> bool:
+    """Would the gate of each request put *email* in *org_id*?
+
+    With ``IDENTITY_CUTOVER`` on, that gate reads the ``org_membership`` shadow
+    and not ``app_user``. One failed mirror then leaves an active member with an
+    ``invited`` shadow, and the landing would open a company that each request
+    refuses. So the landing asks here before it says "open".
+
+    Raises:
+        PersonReadFailed: the read failed. A caller must refuse.
+    """
+    try:
+        if identity_cutover_enabled():
+            _, gate_org = await resolve_identity(email)
+            if identity_read_failed():
+                raise PersonReadFailed("the identity read failed")
+            return gate_org == org_id
+        return await is_active_member(email, org_id, strict=True)
+    except IdentityUnavailable as exc:
+        raise PersonReadFailed(str(exc)[:200]) from exc
+
+
+async def _person_rows_in(email: str, orgs: list[str]) -> list[PersonRow]:
+    """The ``app_user`` row of *email* in each of *orgs*, one bind for each org."""
+    from sqlalchemy import text
+
+    found: list[PersonRow] = []
+    for org_id in orgs:
+        async with tenant_session(org_id) as session:
+            status = (
+                await session.execute(
+                    text(_PERSON_STATUS_SQL), {"email": email, "org": org_id},
+                )
+            ).scalar_one_or_none()
+        if status is not None:
+            found.append(PersonRow(org_id=org_id, status=str(status)))
+    return found
 
 
 # ── Identity shadow: PURGE closure (WS-29 H6 orphan-closure, D48) — DARK ──────
@@ -1166,6 +1513,11 @@ async def resolve_access(
             row = (
                 await session.execute(text(_ACCESS_SQL), {"email": key})
             ).mappings().first()
+            # ACC-1: the integration rules, as their own statement in a
+            # savepoint. `_rules_for_row` never raises, so a fault here can
+            # never reach the `except` below (no lockout, no latch). A
+            # missing row gives no rule and reads nothing.
+            rules = await _rules_for_row(session, row)
     except Exception as exc:  # noqa: BLE001
         # A pool or connect TIMEOUT is not "no access". It raises, and the
         # auth dependency answers 503 (2026-10-07, see IdentityUnavailable).
@@ -1231,8 +1583,11 @@ async def resolve_access(
         roles=row["roles"] or [],
         is_active=row["status"] == "active",
     )
+    # ACC-1: a rule only narrows. A failed read refuses integrations, and that
+    # answer is not cached, so the next request reads again.
+    access = _apply_rules(access, key, rules)
 
-    if use_cache:
+    if use_cache and not rules.failed:
         _cache_put(key, access)
     return access
 
@@ -1392,10 +1747,268 @@ async def resolve_identity(email: str | None) -> tuple[str | None, str | None]:
     return row["id"], row["org"]
 
 
+# ── H-232b — the (email, org) reads of a run gate (task 1712) ───────────────
+#
+# :func:`resolve_identity` answers "which ONE org is this person in". With
+# ``IDENTITY_CUTOVER`` on, a person with two active memberships has no answer,
+# and PLN-Q5 (2026-11-02) allows that person. So a gate that already knows the
+# run's org asks the narrower question: "is this person an active member of
+# THIS org". Fence: ``tests/unit/test_member_of_org_read.py`` (R8) and
+# ``tests/unit/test_root_agent_first_party.py``.
+#
+# Both reads open ``tenant_session(org)``, bound to the org they ask about.
+# The statements name the org as a predicate too, so the bind can never widen
+# a read. It only keeps the ``app_user`` reads working under phase-4 RLS, and
+# it adds no unbound factory open (``test_db_engine_seam.py``).
+
+#: Flag ON. The RLS-EXEMPT tables of :data:`_IDENTITY_LEG_SQL`, with the org as
+#: a predicate.
+_MEMBER_OF_ORG_IDENTITY_SQL = """
+    SELECT 1
+      FROM user_identity ui
+      JOIN org_membership m ON m.user_id = ui.id
+     WHERE lower(ui.email) = :email
+       AND m.organization_id = CAST(:org AS uuid)
+       AND m.status = 'active'
+     LIMIT 1
+"""
+
+#: Flag OFF. The ``app_user`` row that the flag-OFF :func:`resolve_identity`
+#: reads, with the org as a predicate. ``app_user`` is unique on
+#: ``lower(email)`` (migration 162), so this is "the person's one org is
+#: :org". The status test matches ``resolve_access``'s ``is_active``.
+_MEMBER_OF_ORG_APP_USER_SQL = """
+    SELECT 1
+      FROM app_user
+     WHERE lower(email) = :email
+       AND organization_id = CAST(:org AS uuid)
+       AND status = 'active'
+     LIMIT 1
+"""
+
+#: The role read of :data:`_ACCESS_SQL`, limited to the ``app_user`` row of
+#: ONE org. The roles of a person are the roles of their ``app_user`` row, and
+#: that row is in one org only. So the access "in org X" is that row's access
+#: when the row is in X, and no access when it is not.
+_ACCESS_IN_ORG_SQL = _ACCESS_SQL.replace(
+    "WHERE lower(u.email) = :email",
+    "WHERE lower(u.email) = :email\n       AND u.organization_id = CAST(:org AS uuid)",
+)
+if _ACCESS_IN_ORG_SQL == _ACCESS_SQL:  # pragma: no cover - import-time guard
+    raise RuntimeError("_ACCESS_IN_ORG_SQL: the org predicate did not apply")
+
+
+async def is_active_member(
+    email: str | None, org_id: str | None, *, strict: bool = False,
+) -> bool:
+    """True only when the read worked and *email* is an active member of *org_id*.
+
+    The gate of a run already holds the run's org (bound server-side, never
+    from the request), so it asks about that one org. A person with an active
+    membership in two orgs passes for each of the two (PLN-Q5).
+
+    * ``IDENTITY_CUTOVER`` **ON**: reads :data:`_MEMBER_OF_ORG_IDENTITY_SQL`,
+      the RLS-EXEMPT ``user_identity ⋈ org_membership``. An invited, suspended
+      or removed membership answers False.
+    * ``IDENTITY_CUTOVER`` **OFF**: reads :data:`_MEMBER_OF_ORG_APP_USER_SQL`,
+      the same ``app_user`` table as the flag-OFF :func:`resolve_identity`,
+      with the org and the active status as predicates. The read runs on
+      ``tenant_session(org_id)`` (see below), not on an unbound session.
+      ``app_user`` holds one org per person, so the answer is that of H-232's
+      org compare.
+
+    Both run on ``tenant_session(org_id)``. The GUC changes nothing for the
+    RLS-EXEMPT tables. For ``app_user`` it keeps the read working under
+    phase-4 RLS, where H-232's unbound read found no row.
+
+    **Fails CLOSED.** A blank email or org, an org that is not a UUID, a
+    missing table and any read error answer False. A pool or connect timeout
+    raises :class:`IdentityUnavailable`, as in the neighbouring reads, and the
+    caller refuses. It never sets :func:`identity_read_failed`, because only
+    the sign-in path reads that flag.
+
+    With *strict* (WS-STU I10b-1), a read error raises
+    :class:`IdentityUnavailable` too, so the caller can tell a fault from a
+    true no. Only the pause check of a live trigger
+    (``routes/workflows/publish.trigger_pause``) passes it. The default stays
+    as above.
+    """
+    if not email or not org_id:
+        return False
+    key = email.lower().strip()
+    sql = (
+        _MEMBER_OF_ORG_IDENTITY_SQL if identity_cutover_enabled()
+        else _MEMBER_OF_ORG_APP_USER_SQL
+    )
+    try:
+        from sqlalchemy import text
+
+        org = str(org_id).strip()
+        async with tenant_session(org) as session:
+            row = (
+                await session.execute(text(sql), {"email": key, "org": org})
+            ).first()
+    except Exception as exc:
+        _raise_if_pool_timeout(exc, "member_of_org")
+        _log.warning("auth.member_of_org_failed", error=str(exc)[:200])
+        if strict:
+            raise IdentityUnavailable("member_of_org") from exc
+        return False
+    return row is not None
+
+
+async def resolve_access_in_org(
+    email: str | None, org_id: str | None, *, strict: bool = False,
+) -> EffectiveAccess:
+    """The access of *email* in *org_id*, or no access. Never cached.
+
+    :func:`resolve_access` reads the roles of the person's ``app_user`` row by
+    email alone, so it answers with the roles of the person's OWN org, which
+    need not be the run's org. This read is the same statement with the org as
+    a predicate (:data:`_ACCESS_IN_ORG_SQL`). The row is in one org only, so a
+    person whose row is in another org has no access here.
+
+    The session is ``tenant_session(org_id)``, the one GUC seam, in both flag
+    states, because ``app_user`` is FORCE-RLS'd after H3. The org predicate
+    is in the statement too, so before phase 4 the answer is the same.
+
+    **Fails CLOSED.** It never falls back to the legacy role map. A blank email
+    or org, no row, a missing table and a read error give
+    ``EffectiveAccess(is_active=False)``. A pool or connect timeout raises
+    :class:`IdentityUnavailable`.
+
+    With *strict* (STU-E9a), a read error raises :class:`IdentityUnavailable`
+    too, so the caller can tell a fault from a true no. Only the Studio timer
+    scan passes it. It disarms a timer on a true no, and keeps the arm on a
+    fault. The default stays as above.
+    """
+    refused = EffectiveAccess(is_active=False)
+    if not email or not org_id:
+        return refused
+    key = email.lower().strip()
+    org = str(org_id).strip()
+    rules = IntegrationRules()
+    try:
+        from sqlalchemy import text
+
+        async with tenant_session(org) as session:
+            row = (
+                await session.execute(
+                    text(_ACCESS_IN_ORG_SQL), {"email": key, "org": org},
+                )
+            ).mappings().first()
+            # ACC-1: the rules of THIS org, in a savepoint. Never raises.
+            if row is not None:
+                rules = await _rules_for_row(session, row, org)
+    except Exception as exc:
+        _raise_if_pool_timeout(exc, "access_in_org")
+        _log.warning("auth.access_in_org_failed", error=str(exc)[:200])
+        if strict:
+            raise IdentityUnavailable("access_in_org") from exc
+        return refused
+    if row is None:
+        return refused
+    overrides: list[tuple[str, str]] = []
+    for entry in row["overrides"] or []:
+        perm, _, effect = str(entry).rpartition("=")
+        if perm and effect in ("allow", "deny"):
+            overrides.append((perm, effect))
+    return _apply_rules(build_access(
+        row["role_permissions"] or [],
+        overrides,
+        roles=row["roles"] or [],
+        is_active=row["status"] == "active",
+    ), key, rules)
+
+
+#: The most members of one :func:`members_with_feature` read: one page of names.
+MAX_MEMBERS_AT_ONCE = 50
+
+
+def _access_of_members_sql() -> str:
+    """:data:`_ACCESS_SQL` for many addresses of the BOUND org, with the address
+    in each row. The org is the GUC of the session and never a parameter, so no
+    caller can name another org. An unbound session finds no row."""
+    out = _ACCESS_SQL
+    for old, new in (
+        ("SELECT u.id::text ", "SELECT lower(u.email) AS email,\n           u.id::text "),
+        ("WHERE lower(u.email) = :email\n     LIMIT 1",
+         "WHERE lower(u.email) = ANY(CAST(:emails AS text[]))\n"
+         "       AND u.organization_id ="
+         " CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"),
+    ):
+        if out.count(old) != 1:
+            raise RuntimeError(f"_ACCESS_SQL changed shape. It must hold {old!r} once.")
+        out = out.replace(old, new)
+    return out
+
+
+_ACCESS_OF_MEMBERS_SQL = _access_of_members_sql()
+
+
+async def members_with_feature(
+    session: object, emails: Iterable[str], slug: str,
+) -> frozenset[str]:
+    """Which of *emails* may open the feature *slug* in the org of *session*.
+
+    The batch form of ``resolve_access_in_org(..).can_use_feature(slug)``, for a
+    caller that holds a ``tenant_session(org)`` and must not open one for each
+    member (WS-STU SHARE-3a-1). One read of :data:`_ACCESS_OF_MEMBERS_SQL`, and
+    :func:`build_access` is the only matcher. The answer holds folded addresses.
+    A person with no row in the bound org, or who is not active, is not in it.
+
+    It answers for a FEATURE only. It does not read the integration rules of
+    the org (:func:`_rules_for_row`), which narrow ``integrations:`` alone.
+
+    ⚠️ It is a statement of its own. Under READ COMMITTED it can see a role
+    that is newer than an earlier read of the caller. It is never cached, and
+    it is for a screen that names people. It is no gate for a request.
+
+    An error reaches the caller, because the transaction is then broken too. It
+    never becomes "no access", which would be a false statement about a person.
+    More than :data:`MAX_MEMBERS_AT_ONCE` addresses raise ``ValueError``."""
+    wanted = sorted({e.strip().lower() for e in emails} - {""})
+    if len(wanted) > MAX_MEMBERS_AT_ONCE:
+        raise ValueError(f"at most {MAX_MEMBERS_AT_ONCE} members in one read")
+    if not wanted:
+        return frozenset()
+    from sqlalchemy import text
+
+    rows = (
+        await session.execute(  # type: ignore[attr-defined]
+            text(_ACCESS_OF_MEMBERS_SQL), {"emails": wanted},
+        )
+    ).mappings().all()
+    found = set()
+    for row in rows:
+        split = [str(entry).rpartition("=") for entry in row["overrides"] or []]
+        access = build_access(
+            row["role_permissions"] or [],
+            [(perm, effect) for perm, _, effect in split
+             if perm and effect in ("allow", "deny")],
+            roles=row["roles"] or [],
+            is_active=row["status"] == "active",
+        )
+        if access.can_use_feature(slug):
+            found.add(str(row["email"]))
+    return frozenset(found)
+
+
+#: The id of the organization with a given slug. ``organization`` carries no
+#: RLS policy (it is the tenant registry itself), so this read needs no bind.
+#: It finds the tenant that :data:`_ORG_OWNER_SQL` must then be bound to.
+_ORG_ID_BY_SLUG_SQL = """
+    SELECT o.id::text AS id FROM organization o WHERE o.slug = :slug LIMIT 1
+"""
+
 #: The address that holds ``owner`` in the organization with a given slug. Joins
 #: user_role → org_role('owner') → app_user, scoped to the org by slug. One row
 #: is returned because an org has one owner in practice; ``LIMIT 1`` makes the
 #: read total even if a historical co-owner exists.
+#:
+#: ⚠️ ``user_role`` and ``app_user`` are FORCE-RLS'd (``generated/04_policies.sql``).
+#: This statement must run on a session BOUND to the org (``tenant_session(org)``);
+#: unbound it returns no row for every org (task 4174).
 _ORG_OWNER_SQL = """
     SELECT au.email AS email
       FROM organization o
@@ -1430,8 +2043,20 @@ async def org_owner_of(slug: str | None) -> str | None:
     try:
         from sqlalchemy import text
 
+        # Step 1, unbound: the slug → the org id. ``organization`` has no policy.
         factory = _get_session_factory()
         async with factory() as session:
+            org_id = (
+                await session.execute(text(_ORG_ID_BY_SLUG_SQL), {"slug": slug})
+            ).scalar()
+        if org_id is None:
+            return None
+        # Step 2, BOUND to that org (task 4174). ``user_role`` and ``app_user``
+        # are FORCE-RLS'd, so an unbound read saw no owner for ANY org, and
+        # ``reconcile_console_mirror`` skipped every tenant-born org as "no
+        # owner". The ONE GUC seam (``tenant_session`` → SET LOCAL, R5); the
+        # org comes from the registry row above, never from request input.
+        async with tenant_session(str(org_id)) as session:
             row = (
                 await session.execute(text(_ORG_OWNER_SQL), {"slug": slug})
             ).mappings().first()
@@ -1633,16 +2258,20 @@ async def resolve_session_access(
         # read through the ONE GUC seam `tenant_session()` (`SET LOCAL
         # app.tenant_id`, reused not forked — R5), exactly as `resolve_access`'s
         # role leg does. Flag OFF, or ON with nothing bound, stays the raw
-        # unbound session: byte-identical to today. The two BACKGROUND callers —
-        # `executor._integration_authorizer` and `chat_fold._run_authority` —
-        # run with no request context, so `current_tenant()` is None and they
-        # take that same unbound branch: never `TenantUnbound` (the bind branch
-        # is entered only when a tenant is actually bound), fail-closed under
-        # phase-4 RLS (0 rows → the fold degrades to actor-only) until H4 threads
-        # an explicit tenant through those service paths (§H6 pre-flip checklist).
-        if identity_cutover_enabled() and current_tenant() is not None:
+        # unbound session: byte-identical to today.
+        #
+        # Task 6061a: the background callers bind too. `chat_fold._run_authority`
+        # binds the run's own org. The run paths of the executor bind the org
+        # that their caller passes. So flag ON with nothing bound is a defect of
+        # the caller. The read then sees no row and the fold is actor-only,
+        # which OPENS a shared room. A solo run looks the same from here, so
+        # this only warns, and the answer does not change.
+        cutover = identity_cutover_enabled()
+        if cutover and current_tenant() is not None:
             session_cm = tenant_session()
         else:
+            if cutover:
+                _log.warning("session_access_unbound", session=session_id)
             session_cm = _get_session_factory()()
         async with session_cm as session:
             subjects = [

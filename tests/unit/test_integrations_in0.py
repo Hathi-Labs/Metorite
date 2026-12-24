@@ -444,7 +444,6 @@ class TestTheRetiredAndFailedPaths:
                 raise AssertionError("the retired callback made a token request")
 
         monkeypatch.setattr(oauth_routes.httpx, "AsyncClient", _NoNetwork)
-        monkeypatch.setattr(oauth_routes, "_verify_state", lambda *_: True)
         before = _snapshot(env_file)
         page = await oauth_routes.oauth_callback(
             service="zoho-crm", code="a-real-code", state="s", error="",
@@ -517,9 +516,13 @@ def test_the_walk_sees_every_writer() -> None:
         ("DELETE", "/integrations/github"),
         ("GET", "/integrations/oauth/{service}/authorize"),
         ("POST", "/integrations/oauth/{service}/refresh"),
+        # SEM-16a (task 3746): the three writes of the model panel.
+        ("POST", "/integrations/mcp/{name}/model/{version}/part"),
+        ("POST", "/integrations/mcp/{name}/model/{version}/approve"),
+        ("POST", "/integrations/mcp/{name}/model/read-again"),
     ]:
         assert expected in paths, expected
-    assert len(WRITERS) == 18, WRITERS
+    assert len(WRITERS) == 21, WRITERS
 
 
 def _client(permissions: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, list[str]]:
@@ -544,6 +547,7 @@ def _client(permissions: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[Te
         raise outbound_guard.OutboundRefused("x", "test")
 
     monkeypatch.setattr(integrations, "_db_query", _db)
+    monkeypatch.setattr(integrations, "_custom_api_sql", _db)
     monkeypatch.setattr(integrations.httpx, "AsyncClient", _NoNetwork)
     monkeypatch.setattr(oauth_routes.httpx, "AsyncClient", _NoNetwork)
     monkeypatch.setattr(outbound_guard, "request", _no_guard)

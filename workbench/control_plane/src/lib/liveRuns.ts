@@ -51,6 +51,20 @@ export type LiveRun = {
    */
   runId?: string;
   /**
+   * RESUME-3b: on a parked row, the id of the run that parked on its card.
+   * A late Approve of case A goes on under that id, so the open chat reads
+   * the run that the list names next as the same run (`lib/runStatus.ts`).
+   * Only a gateway with both resume flags on for the org sends it.
+   */
+  parkedRunId?: string;
+  /**
+   * RESUME-3d: on the row of a live continuation run (a late Approve), its
+   * reply row. A tab that did not get the 200 replays the run into that row
+   * (`lib/runStatus.ts`). Only a gateway with both resume flags on for the
+   * org sends it.
+   */
+  messageId?: string;
+  /**
    * The run's latest step, such as "Search tasks" (WS-51 S3). Plain text that
    * the server caps at 60 characters. The panel draws it as text, never HTML.
    */
@@ -97,6 +111,12 @@ let _generation = 0;
 let _stepWanters = 0;
 /** When a poll last failed or came back partial, epoch ms. 0 is never. */
 let _degradedAt = 0;
+/**
+ * The last poll was refused (401 or 403), so the loop stopped (task 6025): no
+ * wait changes that answer. The next ask starts it again: a chat that opens,
+ * a tab that comes back, or another member. Fence: `liveRuns.test.ts`.
+ */
+let _refused = false;
 
 /**
  * The poll's address. The step costs the server a stream read per run, so the
@@ -141,7 +161,7 @@ function _publish(runs: readonly LiveRun[]): void {
   // Same contents → same reference, so a subscriber that puts the list in a
   // dependency array does not loop (React #185, see useActiveSessions).
   const key = runs
-    .map((r) => `${r.threadId}:${r.agentName}:${r.title ?? ""}:${r.state ?? "running"}:${r.live === false ? "parked" : ""}:${r.runId ?? ""}:${r.startedAt ?? ""}:${r.lastStep ?? ""}`)
+    .map((r) => `${r.threadId}:${r.agentName}:${r.title ?? ""}:${r.state ?? "running"}:${r.live === false ? "parked" : ""}:${r.runId ?? ""}:${r.startedAt ?? ""}:${r.lastStep ?? ""}:${r.parkedRunId ?? ""}:${r.messageId ?? ""}`)
     .sort()
     .join("\n");
   if (key === _key) return;
@@ -168,6 +188,7 @@ async function _poll(): Promise<void> {
     // run ended".
     const partial = Boolean(res.headers?.get?.(RUNS_PARTIAL_HEADER));
     if (!res.ok || partial) _degradedAt = Date.now();
+    _refused = res.status === 401 || res.status === 403;
     if (res.ok && !partial && generation === _generation) {
       const data = (await res.json()) as unknown;
       // Checked again after the body: the member may change while it reads.
@@ -184,6 +205,8 @@ async function _poll(): Promise<void> {
               askKind: typeof d.askKind === "string" ? d.askKind : null,
               ...(typeof d.live === "boolean" ? { live: d.live } : {}),
               ...(typeof d.runId === "string" && d.runId ? { runId: d.runId } : {}),
+              ...(typeof d.parkedRunId === "string" && d.parkedRunId ? { parkedRunId: d.parkedRunId } : {}),
+              ...(typeof d.messageId === "string" && d.messageId ? { messageId: d.messageId } : {}),
               lastStep: _step(d.lastStep),
             })),
         );
@@ -196,7 +219,11 @@ async function _poll(): Promise<void> {
   } finally {
     _inflight = false;
     if (complete) _pollListeners.forEach((l) => l(startedAt));
-    if (_again) {
+    if (_refused) {
+      _again = false;
+      if (_timer) clearTimeout(_timer);
+      _timer = null;
+    } else if (_again) {
       // One more poll, but never back to back: a slow server under load
       // must not meet a chain of polls (CI hang of #1171).
       _again = false;
@@ -240,7 +267,7 @@ export function subscribeLiveRuns(listener: () => void): () => void {
       // Back to a visible tab: poll now, not up to 30 s from now.
       _onVisibility = () => {
         if (!_hidden()) void _poll();
-        else _schedule(HIDDEN_MS);
+        else if (!_refused) _schedule(HIDDEN_MS);
       };
       document.addEventListener("visibilitychange", _onVisibility);
     }
@@ -262,6 +289,10 @@ export function subscribeLiveRuns(listener: () => void): () => void {
 // A new member on this browser starts with no runs, not the last member's.
 onClear(() => {
   _generation += 1;
+  if (_refused) {
+    _refused = false;
+    void _poll();
+  }
   if (_runs === EMPTY) return;
   _key = "";
   _runs = EMPTY;
@@ -308,6 +339,7 @@ export function _resetLiveRunsForTests(): void {
   _key = "";
   _stepWanters = 0;
   _degradedAt = 0;
+  _refused = false;
   if (_onVisibility && typeof document !== "undefined") {
     document.removeEventListener("visibilitychange", _onVisibility);
   }

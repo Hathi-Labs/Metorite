@@ -1,0 +1,19 @@
+{
+  "version": "1.0.0",
+  "publisher": "aroh",
+  "icon": "MapPin",
+  "category": "Field work",
+  "description": "Log each site visit, with its site and date.",
+  "support": "https://aroh.example/support",
+  "data_statement": "The app keeps visit rows in your organization only.",
+  "licence": "MIT",
+  "kit": {
+    "min": "1",
+    "max": "1"
+  },
+  "changelog": "First release.",
+  "deprecated": [],
+  "locked": [
+    "object:visit"
+  ]
+}

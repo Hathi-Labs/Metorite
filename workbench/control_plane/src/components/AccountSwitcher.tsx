@@ -21,6 +21,14 @@
  *
  * `useAccounts()` reads `/api/accounts`. While the flag is off it answers
  * `enabled: false`, and the callers keep the footer they had.
+ *
+ * **The push column** (PUSH-ASK, task 4960). In `AccountFoot`'s menu, each
+ * account shows whether this browser gets its pushes, with "Turn on" beside
+ * one that does not (`useAccountPush`, `lib/accountPush.ts`). The state has
+ * its own full-width line, and the line keeps its space while the read runs.
+ * A blocked browser gets one line of steps (`BLOCKED_STEP`). It draws only
+ * while `PUSH_INTERRUPTS_ORGS` holds that account's org. The phone drawer and
+ * the classic frame do not show it.
  */
 
 import Link from "next/link";
@@ -28,11 +36,14 @@ import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import Icon from "@/components/Icon";
+import PushCopyAddress from "@/components/PushCopyAddress";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import ThemeToggle, { ThemeToggleMenuItem } from "@/components/ThemeToggle";
 import { useAccess } from "@/components/AccessProvider";
-import { MetoriteMark } from "@/components/MetoriteMark";
+import { ProductMark } from "@/components/ProductMark";
+import { productName } from "@/lib/brand";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { BrandMark, useOrgBranding } from "@/components/OrgBrandLockup";
 import { categoricalAccent } from "@/lib/categorical";
 import { useDismiss } from "@/hooks/useDismiss";
@@ -47,10 +58,21 @@ import {
   type Accounts,
   type OtherAccount,
 } from "@/lib/accountSwitch";
+import {
+  fetchPushReach,
+  pushRowOf,
+  reachFor,
+  turnOnFor,
+  type PushReach,
+  type PushRow,
+} from "@/lib/accountPush";
+import { fetchPublicKey, permissionState, pushSupport, thisDeviceEndpoint, type PushSupport } from "@/lib/push";
 import type { NavSection } from "@/lib/nav";
 import { TOUR_HREF, useGuideAllowed } from "@/lib/shell/guide";
 import { TAKE_TOUR_ITEM, accountMenu, type AccountLink, type AccountMenuItem } from "@/lib/shell/shellNav";
 import { CHANGE_LAYOUT } from "@/lib/shell/shellPrefs";
+import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
+import { useMyUsageEnabled } from "@/lib/useMyUsage";
 import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
 
 /**
@@ -117,6 +139,163 @@ export function useSwitchAccount(onChanged: () => void, onCover?: (cover: Cover 
   return { switching, error, pick };
 }
 
+/** What one row draws. `loading` keeps the line's space while the read runs. */
+export type PushViewRow = PushRow | "loading";
+
+/** The next step for a browser that blocks notifications. */
+export const BLOCKED_STEP = "Open your browser's site settings for this page. Allow Notifications, then reload the page.";
+
+/**
+ * What a row draws. `reach` is undefined before the first read answers, and
+ * null after a read that failed. `expected` says that the server holds
+ * `interrupts` for the active account, so a column will draw. Without it
+ * nothing is kept, and a flag that is off moves nothing.
+ */
+export function pushViewRow(
+  reach: PushReach[] | null | undefined,
+  expected: boolean,
+  email: string,
+  support: PushSupport,
+  permission: NotificationPermission | "unsupported",
+): PushViewRow {
+  if (reach !== undefined) return pushRowOf(reachFor(reach, email), support, permission);
+  if (!expected || support !== "supported" || permission === "unsupported") return "hidden";
+  // A refused permission is known with no read.
+  return permission === "denied" ? "blocked" : "loading";
+}
+
+/**
+ * The push column of the foot menu, as `AccountFootMenu` draws it
+ * (PUSH-ASK). `rowOf` names what a row shows (`pushRowOf`). `busy` is the
+ * address whose Turn on runs now.
+ */
+export interface AccountPushView {
+  rowOf: (email: string) => PushViewRow;
+  busy: string | null;
+  error: string | null;
+  turnOn: (email: string, slot: number | null) => void;
+  /** An address in `error` that the member copies. */
+  errorCopy?: string | null;
+}
+
+/** The words of each row state that draws. */
+export const PUSH_ROW_TEXT: Record<Exclude<PushRow, "hidden">, string> = {
+  on: "Notifications on this browser",
+  off: "No notifications on this browser",
+  blocked: "Notifications blocked in this browser",
+};
+
+/**
+ * The push reach of every account, read each time the menu opens. Turn on
+ * calls `turnOnFor` FIRST in the tap, so the browser may still ask. After a
+ * good Turn on, the menu reads the reach again.
+ */
+export function useAccountPush(open: boolean, enabled: boolean): AccountPushView {
+  const [reach, setReach] = useState<PushReach[] | null | undefined>(undefined);
+  // Asked before the menu opens, so the first open can keep the space.
+  const [expected, setExpected] = useState(false);
+  useEffect(() => {
+    if (!enabled || pushSupport() !== "supported") return;
+    let alive = true;
+    void fetchPublicKey().then((key) => {
+      if (alive) setExpected(key.kind === "key" && key.interrupts);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [enabled]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [errorCopy, setErrorCopy] = useState<string | null>(null);
+  // Bumped after a good Turn on, so the effect reads the reach again.
+  const [round, setRound] = useState(0);
+  useEffect(() => {
+    // A browser that cannot take push draws no column and makes no request.
+    // With the flag off (`expected` is false) the menu makes no push request.
+    if (!open || !expected || pushSupport() !== "supported") return;
+    let alive = true;
+    void (async () => {
+      const endpoint = await thisDeviceEndpoint().catch(() => null);
+      const fresh = await fetchPushReach(endpoint);
+      if (alive) setReach(fresh);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [open, expected, round]);
+  const turnOn = (email: string, slot: number | null) => {
+    // FIRST: the tap must still count when the browser asks.
+    const run = turnOnFor(slot);
+    setBusy(email);
+    setError(null);
+    setErrorCopy(null);
+    void run.then(
+      (res) => {
+        setBusy(null);
+        if (res.ok) setRound((n) => n + 1);
+        else if (res.reason !== "dismissed") {
+          setError(res.message);
+          setErrorCopy(res.copy ?? null);
+        }
+      },
+      () => {
+        setBusy(null);
+        setError(`${productName()} could not turn on notifications. Reload the page, then turn them on again.`);
+      },
+    );
+  };
+  return {
+    rowOf: (email) => pushViewRow(reach, expected, email, pushSupport(), permissionState()),
+    busy,
+    error,
+    errorCopy,
+    turnOn,
+  };
+}
+
+/**
+ * The Turn on button of one account's push row. `slot` is null for the
+ * active account. It holds no hook, so a test calls it as a function, and
+ * `data-account-turn-on` names the slot that a tap saves for.
+ */
+export function PushTurnOn({ email, slot, push }: { email: string; slot: number | null; push: AccountPushView }) {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="secondary"
+      loading={push.busy === email}
+      onClick={() => push.turnOn(email, slot)}
+      aria-label={`Turn on notifications for ${email} on this browser`}
+      data-account-turn-on={slot === null ? "active" : String(slot)}
+      className="shrink-0"
+    >
+      Turn on
+    </Button>
+  );
+}
+
+/**
+ * One account's push line: the state, and Turn on when it is off. It has the
+ * full width of the menu, so the words never cut. Each state, `loading` too,
+ * has the same least height, so the rows do not move when the read answers.
+ */
+function PushLine({ email, slot, push, className }: { email: string; slot: number | null; push?: AccountPushView; className: string }) {
+  const row = push?.rowOf(email) ?? "hidden";
+  if (!push || row === "hidden") return null;
+  return (
+    <div data-account-push={row} className={`flex min-h-9 items-center gap-2 text-[11px] text-muted-foreground ${className}`}>
+      {row !== "loading" && (
+        <>
+          <Icon name={row === "on" ? "BellRing" : "BellOff"} size={11} className="shrink-0" />
+          <span className="min-w-0 flex-1">{PUSH_ROW_TEXT[row]}</span>
+          {row === "off" && <PushTurnOn email={email} slot={slot} push={push} />}
+        </>
+      )}
+    </div>
+  );
+}
+
 /** What the cover says: a switch to an email, or a sentence of its own. */
 type Cover = { email: string | null; message?: string };
 
@@ -125,7 +304,15 @@ function initial(name: string | null | undefined, email: string): string {
 }
 
 /** A round initial, in the account's own stable hue, as Gmail does. */
-function Avatar({ email, name, size = "md" }: { email: string; name?: string | null; size?: "xs" | "sm" | "md" | "lg" }) {
+function Avatar({
+  email,
+  name,
+  size = "md",
+}: {
+  email: string;
+  name?: string | null;
+  size?: "xs" | "sm" | "md" | "lg";
+}) {
   const box =
     size === "lg"
       ? "h-10 w-10 text-base"
@@ -138,6 +325,7 @@ function Avatar({ email, name, size = "md" }: { email: string; name?: string | n
     <span
       aria-hidden
       className={`flex shrink-0 items-center justify-center rounded-full border font-semibold ${box} ${categoricalAccent(email).chip}`}
+      {...(DESIGN_REFRESH ? { "data-account-avatar": "" } : {})}
     >
       {initial(name, email)}
     </span>
@@ -478,7 +666,8 @@ export function footBox(rect: { left: number; top: number }, innerHeight: number
  * the trigger. Fences: `shellAccount.test.ts` and `e2e/shell-account.spec.ts`.
  *
  * The classic frame (shell bar off) keeps `SidebarAccountFooter`. The phone
- * has no sidebar, so this never shows there.
+ * has no sidebar, so this never shows there. An Aroh build draws this same
+ * foot (AROH-11b, task 6220).
  */
 export function AccountFoot({
   collapsed,
@@ -501,6 +690,10 @@ export function AccountFoot({
   // WS-63 PZ-25: the "Assistant settings" row, only with the profile on for this org.
   // Read here, where the foot always mounts, so the row is known at open.
   const assistant = useAssistantProfileEnabled();
+  // WS-MCP SW-31b: the "Agents" row, only while AGENT_GUIDANCE_ORGS holds the org.
+  const agents = useAgentGuidanceEnabled();
+  // ORG-USAGE-3a: the "Your usage" row, only on a 200 of the own read.
+  const usage = useMyUsageEnabled();
   // WS-OB GD-5a: "Take the tour", only while GUIDE_ORGS holds the org.
   const tour = useGuideAllowed();
   const router = useRouter();
@@ -510,6 +703,8 @@ export function AccountFoot({
   const accounts = withSessionFallback(switcher, fallback);
   const orgName = access.organization?.display_name?.trim() || access.organization?.slug?.trim() || "";
   const [open, setOpen] = useState(false);
+  // PUSH-ASK: the push column, read each time the menu opens.
+  const push = useAccountPush(open, accounts.enabled);
   // Where the menu sits: its BOTTOM edge just above the button, its left
   // edge on the button's. ⚠️ Not AnchoredPanel, which places a flipped panel
   // by its top edge from its MAXIMUM height. A short menu then floated about
@@ -563,6 +758,23 @@ export function AccountFoot({
     setOpen((o) => !o);
   };
 
+  const menu = (
+    <AccountFootMenu
+      accounts={accounts}
+      orgName={orgName}
+      sections={sections}
+      layout={layout}
+      assistant={assistant}
+      agents={agents}
+      usage={usage}
+      tour={tour}
+      go={router.push}
+      onChanged={() => void reload(true)}
+      onCover={setCover}
+      onDone={close}
+      push={push}
+    />
+  );
   return (
     <div data-account-foot="" className={block}>
       <div ref={rootRef} className={collapsed ? "flex flex-col" : ""}>
@@ -619,18 +831,7 @@ export function AccountFoot({
             style={{ left: box.left, bottom: box.bottom, maxHeight: box.maxHeight }}
             className="fixed z-[60] w-80 max-w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain rounded-md border border-border bg-card shadow-md"
           >
-            <AccountFootMenu
-              accounts={accounts}
-              orgName={orgName}
-              sections={sections}
-              layout={layout}
-              assistant={assistant}
-              tour={tour}
-              go={router.push}
-              onChanged={() => void reload(true)}
-              onCover={setCover}
-              onDone={close}
-            />
+            {menu}
           </div>
         )}
         {cover && <SwitchingCover email={cover.email} message={cover.message} />}
@@ -676,17 +877,26 @@ export function AccountFootMenu({
   onDone,
   pages = true,
   assistant = false,
+  agents = false,
+  usage = false,
   tour = false,
   go,
+  push,
 }: {
   accounts: Accounts;
   orgName: string;
+  /** The push column (PUSH-ASK). `AccountFoot` passes `useAccountPush`. Absent, no column. */
+  push?: AccountPushView;
   sections: readonly NavSection[];
   layout: boolean;
   /** False drops You and Settings, for a member with no organization. */
   pages?: boolean;
   /** True adds the "Assistant settings" row to Settings (PZ-25, PZ-28). `AccountFoot` reads it. */
   assistant?: boolean;
+  /** True adds the "Agents" row to Settings (SW-31b). `AccountFoot` reads it. */
+  agents?: boolean;
+  /** True adds the "Your usage" row to You (ORG-USAGE-3a). `AccountFoot` reads the own read. */
+  usage?: boolean;
   /** True adds "Take the tour" to Settings (WS-OB GD-5a). `AccountFoot` reads the guide's switch. */
   tour?: boolean;
   /**
@@ -711,6 +921,9 @@ export function AccountFootMenu({
   if (!active) return null;
   const others = accounts.enabled ? accounts.others.filter((o) => o.email.toLowerCase() !== active.email.toLowerCase()) : [];
   const done = () => onDone?.();
+  // PUSH-ASK: one line of steps when the browser blocks notifications. The
+  // permission is the browser's, so one line serves every account.
+  const blocked = !!push && [active, ...others].some((a) => push.rowOf(a.email) === "blocked");
 
   // The cover stays up while the page leaves, so this tab cannot act as
   // either account in between. Each good path ends in a navigation, so the
@@ -728,7 +941,7 @@ export function AccountFootMenu({
     }
   };
 
-  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, tour });
+  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, usage, tour });
 
   const row = (item: AccountMenuItem) => {
     switch (item.kind) {
@@ -736,22 +949,25 @@ export function AccountFootMenu({
         // The account that is loaded now. The check and `aria-current` say
         // so, for the eye and for a screen reader.
         return (
-          <div data-current-account="" aria-current="true" className="flex items-center gap-3 px-4 pb-3 pt-4">
-            <Avatar email={active.email} name={active.name} size="lg" />
-            <div className="min-w-0 flex-1">
-              <div className="truncate font-medium text-foreground">{active.name ?? active.email}</div>
-              {active.name && <div className="truncate text-xs text-muted-foreground">{active.email}</div>}
-              {orgName && (
-                <div className="mt-0.5 flex items-center gap-1 truncate text-xs text-muted-foreground">
-                  <Icon name="Building2" size={11} className="shrink-0" />
-                  {orgName}
-                </div>
-              )}
+          <div data-current-account="" aria-current="true" className="px-4 pb-3 pt-4">
+            <div className="flex items-center gap-3">
+              <Avatar email={active.email} name={active.name} size="lg" />
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-medium text-foreground">{active.name ?? active.email}</div>
+                {active.name && <div className="truncate text-xs text-muted-foreground">{active.email}</div>}
+                {orgName && (
+                  <div className="mt-0.5 flex items-center gap-1 truncate text-xs text-muted-foreground">
+                    <Icon name="Building2" size={11} className="shrink-0" />
+                    {orgName}
+                  </div>
+                )}
+              </div>
+              <span className="flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary">
+                <Icon name="Check" size={13} />
+                Signed in
+              </span>
             </div>
-            <span className="flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary">
-              <Icon name="Check" size={13} />
-              Signed in
-            </span>
+            <PushLine email={active.email} slot={null} push={push} className="mt-2" />
           </div>
         );
       case "others":
@@ -762,36 +978,40 @@ export function AccountFootMenu({
             </div>
             <div role="list" aria-label="Other accounts">
               {others.map((o) => (
-                <div key={o.slot} role="listitem" className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => void pick(o)}
-                    className="flex min-w-0 flex-1 items-center gap-3 rounded-md px-3 py-2 text-left hover:bg-secondary tech-transition"
-                  >
-                    <Avatar email={o.email} name={o.name} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] text-foreground">{o.name ?? o.email}</span>
-                      {(o.organization || o.name) && (
-                        <span className="block truncate text-[11px] text-muted-foreground">
-                          {[o.organization, o.name ? o.email : null].filter(Boolean).join(" · ")}
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    icon="X"
-                    aria-label={`Remove ${o.email} from this browser`}
-                    title="Remove from this browser"
-                    onClick={async () => {
-                      await removeAccount(o.slot);
-                      onChanged();
-                    }}
-                    // Always shown. A hover-only control never appears on
-                    // touch (`revealOnHover.test.ts`).
-                    className="mr-1 text-muted-foreground"
-                  />
+                <div key={o.slot} role="listitem">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => void pick(o)}
+                      className="flex min-w-0 flex-1 items-center gap-3 rounded-md px-3 py-2 text-left hover:bg-secondary tech-transition"
+                    >
+                      <Avatar email={o.email} name={o.name} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] text-foreground">{o.name ?? o.email}</span>
+                        {(o.organization || o.name) && (
+                          <span className="block truncate text-[11px] text-muted-foreground">
+                            {[o.organization, o.name ? o.email : null].filter(Boolean).join(" · ")}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      icon="X"
+                      aria-label={`Remove ${o.email} from this browser`}
+                      title="Remove from this browser"
+                      onClick={async () => {
+                        await removeAccount(o.slot);
+                        onChanged();
+                      }}
+                      // Always shown. A hover-only control never appears on
+                      // touch (`revealOnHover.test.ts`).
+                      className="mr-1 text-muted-foreground"
+                    />
+                  </div>
+                  {/* Under the text column: the avatar is 2rem, the gap 0.75rem. */}
+                  <PushLine email={o.email} slot={o.slot} push={push} className="mb-1 pl-14 pr-3" />
                 </div>
               ))}
             </div>
@@ -849,11 +1069,12 @@ export function AccountFootMenu({
         // Our signature (owner, 2026-10-14), the way Notion, Slack and Linear
         // sign their app menus. It is text, not a control: no button, no link,
         // no hover fill and no focus stop. The comet is decorative, so a
-        // screen reader reads "Metorite" once, from the word.
+        // screen reader reads "Metorite" once, from the word. AROH-3: the mark
+        // and the word are this build's brand (`ProductMark`, `productName`).
         return (
           <div data-account-brand="" className="flex items-center gap-2 px-3 py-1.5 text-[11px] text-muted-foreground">
-            <MetoriteMark size={14} />
-            <span>Metorite</span>
+            <ProductMark size={14} />
+            <span>{productName()}</span>
           </div>
         );
     }
@@ -879,6 +1100,14 @@ export function AccountFootMenu({
           ))}
           {/* A switch that failed says so under the accounts. */}
           {g.id === "accounts" && error && <p className="px-3 pb-2 pt-1 text-xs text-destructive">{error}</p>}
+          {/* A Turn on that failed says so under the current account. */}
+          {g.id === "current" && blocked && <p data-account-push-help="" className="px-4 pb-3 text-xs text-muted-foreground">{BLOCKED_STEP}</p>}
+          {g.id === "current" && push?.error && <p role="alert" className="px-4 pb-3 text-xs text-destructive">{push.error}</p>}
+          {g.id === "current" && push?.error && push.errorCopy && (
+            <div className="px-4 pb-3">
+              <PushCopyAddress value={push.errorCopy} />
+            </div>
+          )}
         </div>
       ))}
       {/* Only a test render, with no `AccountFoot` above, draws it here. */}
@@ -889,7 +1118,8 @@ export function AccountFootMenu({
 
 /**
  * The account acts for a member with NO organization (review of 2026-10-14,
- * P1). `AccessGate` shows them in its org-less card, on every frame.
+ * P1). `onboarding/NoMembership.tsx` shows them after "Sign in with another
+ * address", when this browser holds another account (task 6025).
  *
  * The sidebar does not mount for an org-less member (`Sidebar.tsx`, the
  * `canPoll` gate), so the foot cannot carry them. Before 2026-10-14 the bar's

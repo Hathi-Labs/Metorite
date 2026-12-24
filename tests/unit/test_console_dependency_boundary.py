@@ -296,10 +296,19 @@ _THE_LIFESPAN_CALLER = "apps/services/gateway/gateway/main.py"
 #: Routing them is what closes that, and routing means reaching the one Console
 #: client this fence guards.
 #:
-#: ⚠️ **It calls ``chat_completion_on_console`` and nothing else.** That hop
-#: allocates no seat and names no person, which is the property this list's own
-#: message already records for ``v1_compat``. ``resolve_for_signin`` — the seat
-#: allocator this fence exists for — is not reachable from it.
+#: ⚠️ **It calls the chat hop and no other door.** That is
+#: ``chat_completion_on_console`` and, since task 3542, its streamed twin
+#: ``stream_completion_on_console``, the same hop that ``v1_compat`` streams
+#: through. It also reads ``router_is_wired`` and the two error classes of
+#: the hop (``ConsoleRouterUnavailable``, ``ConsoleRouterVerdict``), and,
+#: since task 5883, ``router_tier_windows_on_console``: a read of the window
+#: of each tier, with no member and no bill. Neither
+#: hop allocates a seat or names a person, which is the property this list's
+#: own message already records for ``v1_compat``. ``resolve_for_signin``, the
+#: seat allocator this fence exists for, is not reachable from it.
+#:
+#: Advisory (R7). No ``_ALLOWED_NAMES`` set pins the names that ``routed.py``
+#: reads from ``console_resolve``, so no test fails when that list grows.
 _THE_IN_PRODUCT_AI_CALLER = "packages/acb_llm/acb_llm/routed.py"
 #: ⚠️ **The EIGHTH entry — ``acb_llm/decide.py``, WS-31 CP-13c, 2026-09-24 —
 #: and the argument for it, because the paragraph above is this list's own
@@ -402,6 +411,127 @@ _THE_EMBED_CALLER = "apps/services/gateway/gateway/kb_index/embed.py"
 #: the org from placement and membership. The entry is NARROWED by
 #: ``test_the_rename_mirror_touches_only_the_rename_client`` below.
 _THE_RENAME_CALLER = "apps/services/gateway/gateway/routes/admin/organization.py"
+#: ⚠️ **The THIRTEENTH entry — the chat's voice input, VOX-1, 2026-11-08 —
+#: and the argument, because this list's own rule is that a new entry states
+#: one.**
+#:
+#: ``POST /chat/transcribe`` sends one spoken clip to the Console's metered
+#: transcribe door (``customer_console.md`` §6A.10a) and answers the text. It
+#: calls ``transcribe_on_console`` and **allocates no seat**. The door serves
+#: a transcript and nothing else, and it never touches ``resolve_for_signin``.
+#:
+#: **Why it had to be added.** The door had no tenant caller (§6A.10a clause
+#: 7), and ``projects_ai_chat.md`` §31 VOX-1 is that caller. A direct litellm
+#: call from the gateway would bill nothing (§31.3 item 5).
+#:
+#: 📌 It is a **session-email-only** route: the member is ``user.email`` from
+#: the authenticated context (R11), and it is proven only by the run context
+#: that the session bound. The entry is NARROWED by
+#: ``test_the_voice_route_touches_only_the_transcribe_client`` below.
+_THE_TRANSCRIBE_CALLER = "apps/services/gateway/gateway/routes/chat_transcribe.py"
+#: ⚠️ **The FOURTEENTH entry — the headless turn's meter, AUTO-8b-2d,
+#: 2026-11-13 — and the argument, because this list's own rule is that a new
+#: entry states one.**
+#:
+#: ``gateway/jobs/headless_turn.py`` reads the credits of the run of each
+#: round through ``run_spend_on_console`` (``proactive_agent.md`` §4.4). It
+#: is a READ of one sum, it **allocates no seat**, and it never touches
+#: ``resolve_for_signin``.
+#:
+#: **Why it had to be added.** The turn may make a model call only when a
+#: reader of its cost exists. The per-run spend lives in the Console's
+#: ``usage_event``, and ``console_resolve`` is the ONE Console client, so a
+#: second client in the job would be the defect this list exists to stop.
+#:
+#: 📌 It is not a route, so no request reaches it. The member is the payer of
+#: the goal, read from the goal row and bound VERIFIED by
+#: ``job_member_scope``, never a payload value (R11). The entry is NARROWED
+#: by ``test_the_headless_meter_touches_only_the_run_spend_client`` below.
+_THE_RUN_SPEND_CALLER = "apps/services/gateway/gateway/jobs/headless_turn.py"
+#: ⚠️ **The FIFTEENTH entry — the AI vendor alert, AO-2, 2026-11-18 — and the
+#: argument.**
+#:
+#: ``gateway/provider_alerts.py`` reads one alert word per vendor through
+#: ``provider_health_on_console`` (``customer_console.md`` §6A.17b). It is a
+#: READ with an empty body, it **allocates no seat**, and it never touches
+#: ``resolve_for_signin``.
+#:
+#: **Why it had to be added.** The Console judges each vendor, and the box
+#: owns the members, the bell and the push. Every arrow runs from the box to
+#: the Console, so the box asks, through the ONE Console client.
+#:
+#: 📌 It is not a route, so no request reaches it. The org comes from
+#: ``PROVIDER_ALERT_ORGS`` and the job worker, never from a payload (R5). The
+#: entry is NARROWED by ``test_the_vendor_alert_touches_only_its_read`` below.
+_THE_PROVIDER_ALERT_CALLER = "apps/services/gateway/gateway/provider_alerts.py"
+#: ⚠️ **The SIXTEENTH entry — the sandbox meter, SBX-7b, 2026-12-04 — and the
+#: argument.**
+#:
+#: ``acb_skills/sandbox_meter.py`` admits and records each sandbox step at the
+#: two SBX-7a doors (``agent_sandbox.md`` §12.9, ``customer_console.md``
+#: §6A.17c). It **allocates no seat** and never touches ``resolve_for_signin``.
+#: It presents its own ``sandbox_meter`` key, never the Router key.
+#:
+#: **Why it had to be added.** The spend gate is in the Console, and
+#: ``console_resolve`` is the ONE Console client. A second client in the
+#: meter would be the defect this list exists to stop.
+#:
+#: 📌 It is not a route. The member is the PROVEN member of the run binding,
+#: and the org is compared by slug with the bound org (R5). The entry is
+#: NARROWED by ``test_the_sandbox_meter_touches_only_its_doors`` below.
+_THE_SANDBOX_METER_CALLER = "packages/acb_skills/acb_skills/sandbox_meter.py"
+#: ⚠️ **The SEVENTEENTH entry — the usage report, ORG-USAGE-1, 2026-12-13 —
+#: and the argument.**
+#:
+#: ``GET /admin/usage/members`` (``routes/admin/usage.py``,
+#: ``launch_surface.md`` §12) reads the credits of each member for 7 India
+#: days through ``billing_read_on_console("usage_members", window=…)``. The
+#: member's own read, ``GET /auth/me/usage`` (ORG-USAGE-3a), reads only the
+#: caller's credits for the same days through
+#: ``billing_read_on_console("usage_activity", scope="self", window=…)``.
+#: Each is a READ, **allocates no seat**, and never touches
+#: ``resolve_for_signin``.
+#:
+#: **Why it had to be added.** The credits live in the Console's
+#: ``usage_event``, and ``console_resolve`` is the ONE Console client. The
+#: report joins them to the counts of the tenant plane in one answer, so the
+#: admin route asks the Console itself, the way the billing proxy does.
+#:
+#: 📌 Both are **session-email-only** routes. The actor is ``admin.email`` or
+#: ``user.email`` from the authenticated context (R11), and the Console
+#: derives the org from placement and membership. The entry is NARROWED by
+#: ``test_the_usage_report_touches_only_the_billing_read`` below.
+_THE_USAGE_REPORT_CALLER = "apps/services/gateway/gateway/routes/admin/usage.py"
+#: ⚠️ **The EIGHTEENTH entry — the voice notes of a WhatsApp group, TC-8b,
+#: task 6464, 2026-12-22 — and the argument.**
+#:
+#: ``gateway/routes/team_chats/voice.py`` sends the audio of ONE voice note to the
+#: Console's metered transcribe door and stores the text (``team_chats.md``
+#: §7.11). It **allocates no seat** and never touches ``resolve_for_signin``.
+#:
+#: **Why it had to be added.** The org pays for the call, and the Console is
+#: the one meter. A direct call of a speech vendor would bill nothing.
+#:
+#: 📌 The member is the payer of the group, read from the import or the link
+#: row (``team_channels/payer.py``), never from the signed body (R11). The
+#: entry is NARROWED by ``test_the_group_voice_notes_touch_only_the_transcribe_client``.
+_THE_GROUP_VOICE_CALLER = "apps/services/gateway/gateway/routes/team_chats/voice.py"
+#: ⚠️ **The NINETEENTH entry — the landing decision, SGN-1, task 6614,
+#: 2026-12-23 — and the argument.**
+#:
+#: ``acb_auth/landing.py`` reaches ``resolve_for_signin``, so it CAN allocate a
+#: seat. It is the same call site as ``routes/signin.py``: that route is its one
+#: caller (``test_the_landing_has_one_caller``), at the completion of a sign-in.
+#: It refuses an address with no proof before it asks, and it does not ask for a
+#: paused or a removed person.
+#:
+#: **Why it had to be added.** The decision reads the person row first and asks
+#: the Console second (``signin_and_joining.md`` §4.1). That order is a rule of
+#: ``acb_auth``, and not of a route.
+#:
+#: 📌 The address is the authenticated context's (R11). The entry is NARROWED by
+#: ``test_the_landing_touches_only_the_resolve``.
+_THE_LANDING_CALLER = "packages/acb_auth/acb_auth/landing.py"
 _ALLOWED_CALLERS = (
     _THE_IN_PRODUCT_AI_CALLER,
     _THE_ONE_CALLER,
@@ -415,18 +545,53 @@ _ALLOWED_CALLERS = (
     _THE_BILLING_CALLER,
     _THE_EMBED_CALLER,
     _THE_RENAME_CALLER,
+    _THE_TRANSCRIBE_CALLER,
+    _THE_RUN_SPEND_CALLER,
+    _THE_PROVIDER_ALERT_CALLER,
+    _THE_SANDBOX_METER_CALLER,
+    _THE_USAGE_REPORT_CALLER,
+    _THE_GROUP_VOICE_CALLER,
+    _THE_LANDING_CALLER,
 )
+
+#: The ONLY names ``jobs/headless_turn.py`` may read from ``console_resolve``:
+#: the run spend client and its outage type (AUTO-8b-2d).
+_RUN_SPEND_ALLOWED_NAMES = frozenset({"run_spend_on_console", "ConsoleBillingUnavailable"})
+
+#: The ONLY names ``provider_alerts.py`` may read from ``console_resolve``: the
+#: vendor alert read and its outage type (AO-2).
+_PROVIDER_ALERT_ALLOWED_NAMES = frozenset(
+    {"provider_health_on_console", "ConsoleProviderHealthUnavailable"}
+)
+
+#: The ONLY names ``acb_skills/sandbox_meter.py`` may read from
+#: ``console_resolve``: the two sandbox doors, the wiring question of the
+#: sandbox key and their outage type (SBX-7b).
+_SANDBOX_METER_ALLOWED_NAMES = frozenset({
+    "sandbox_admit_on_console", "sandbox_record_on_console",
+    "sandbox_meter_credential", "ConsoleSandboxUnavailable",
+})
 
 #: The ONLY names ``routes/admin/organization.py`` may read from
 #: ``console_resolve``: the rename client and the wiring question. The mirror
 #: asks ``is_wired`` first, so an unwired box makes no call and logs nothing.
 _RENAME_ALLOWED_NAMES = frozenset({"rename_org_on_console", "is_wired"})
 
+#: The ONLY names ``routes/admin/usage.py`` may read from ``console_resolve``:
+#: the billing read, its outage type and the wiring question (ORG-USAGE-1).
+_USAGE_REPORT_ALLOWED_NAMES = frozenset(
+    {"billing_read_on_console", "ConsoleBillingUnavailable", "is_wired"}
+)
+
 #: The ONLY names ``acb_llm/decide.py`` may read from ``console_resolve``.
 _DECIDE_ALLOWED_NAMES = frozenset({"decide_on_console", "ConsoleRouterUnavailable"})
 
 #: The ONLY name ``kb_index/embed.py`` may read from ``console_resolve``.
 _EMBED_ALLOWED_NAMES = frozenset({"embeddings_on_console"})
+
+#: The ONLY names ``routes/chat_transcribe.py`` may read from
+#: ``console_resolve``: the transcribe client and its outage type.
+_TRANSCRIBE_ALLOWED_NAMES = frozenset({"transcribe_on_console", "ConsoleRouterUnavailable"})
 
 #: The ONLY names ``routes/billing.py`` may read from ``console_resolve``: the
 #: billing READ client, the three CHECKOUT clients (H-152's second half), their
@@ -540,6 +705,94 @@ def test_the_embed_door_touches_only_the_embed_client() -> None:
     )
 
 
+def test_the_voice_route_touches_only_the_transcribe_client() -> None:
+    """``routes/chat_transcribe.py`` is on the list for TWO names (VOX-1).
+
+    The list admits the FILE. This admits only the transcribe client and its
+    outage type, so a later edit cannot reach a seat write or the resolve.
+    """
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_TRANSCRIBE_CALLER))
+    assert used or imported, "the voice route no longer reaches console_resolve"
+    assert (used | imported) <= _TRANSCRIBE_ALLOWED_NAMES, (
+        f"routes/chat_transcribe.py reads "
+        f"{sorted((used | imported) - _TRANSCRIBE_ALLOWED_NAMES)} from "
+        f"console_resolve, beyond {sorted(_TRANSCRIBE_ALLOWED_NAMES)}"
+    )
+
+
+def test_the_group_voice_notes_touch_only_the_transcribe_client() -> None:
+    """``routes/team_chats/voice.py`` is on the list for TWO names (TC-8b): the
+    transcribe client and the wiring question that it asks before it wants any
+    audio."""
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_GROUP_VOICE_CALLER))
+    assert (used | imported) == {"transcribe_on_console", "router_is_wired"}
+
+
+def test_the_landing_touches_only_the_resolve() -> None:
+    """``acb_auth/landing.py`` is on the list for THREE names (SGN-1)."""
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_LANDING_CALLER))
+    assert (used | imported) == {"CONSOLE_UNAVAILABLE", "is_wired", "resolve_for_signin"}
+
+
+def test_the_landing_has_one_caller() -> None:
+    """``resolve_landing`` may allocate a seat, so only the completion of a
+    sign-in may call it (SGN-1). Every other file of the scan stays off it."""
+    callers = sorted(
+        str(p.relative_to(_REPO)).replace("\\", "/")
+        for p in _python_files()
+        if "resolve_landing" in p.read_text(encoding="utf-8")
+    )
+    assert callers == sorted([_THE_ONE_CALLER, _THE_LANDING_CALLER])
+
+
+def test_the_headless_meter_touches_only_the_run_spend_client() -> None:
+    """``jobs/headless_turn.py`` is on the list for TWO names (AUTO-8b-2d).
+
+    The list admits the FILE. This admits only the run spend read and its
+    outage type, so a later edit cannot reach a seat write or the resolve
+    from the job worker.
+    """
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_RUN_SPEND_CALLER))
+    assert used or imported, "the headless meter no longer reaches console_resolve"
+    assert (used | imported) <= _RUN_SPEND_ALLOWED_NAMES, (
+        f"jobs/headless_turn.py reads "
+        f"{sorted((used | imported) - _RUN_SPEND_ALLOWED_NAMES)} from "
+        f"console_resolve, beyond {sorted(_RUN_SPEND_ALLOWED_NAMES)}"
+    )
+
+
+def test_the_vendor_alert_touches_only_its_read() -> None:
+    """``provider_alerts.py`` is on the list for TWO names (AO-2).
+
+    The list admits the FILE. This admits only the vendor alert read and its
+    outage type, so a later edit cannot reach a seat write or the resolve
+    from the job worker.
+    """
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_PROVIDER_ALERT_CALLER))
+    assert used or imported, "the vendor alert no longer reaches console_resolve"
+    assert (used | imported) <= _PROVIDER_ALERT_ALLOWED_NAMES, (
+        f"provider_alerts.py reads "
+        f"{sorted((used | imported) - _PROVIDER_ALERT_ALLOWED_NAMES)} from "
+        f"console_resolve, beyond {sorted(_PROVIDER_ALERT_ALLOWED_NAMES)}"
+    )
+
+
+def test_the_sandbox_meter_touches_only_its_doors() -> None:
+    """``acb_skills/sandbox_meter.py`` is on the list for FOUR names (SBX-7b).
+
+    The list admits the FILE. This admits only the two sandbox doors, the
+    wiring question of the sandbox key and their outage type, so a later
+    edit cannot reach a seat write, the resolve or the Router.
+    """
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_SANDBOX_METER_CALLER))
+    assert used or imported, "the sandbox meter no longer reaches console_resolve"
+    assert (used | imported) <= _SANDBOX_METER_ALLOWED_NAMES, (
+        f"sandbox_meter.py reads "
+        f"{sorted((used | imported) - _SANDBOX_METER_ALLOWED_NAMES)} from "
+        f"console_resolve, beyond {sorted(_SANDBOX_METER_ALLOWED_NAMES)}"
+    )
+
+
 def test_the_billing_proxy_touches_only_the_billing_read_client() -> None:
     """``routes/billing.py`` is on the list for SEVEN names, and this pins them.
 
@@ -568,6 +821,22 @@ def test_the_rename_mirror_touches_only_the_rename_client() -> None:
         f"routes/admin/organization.py reads "
         f"{sorted((used | imported) - _RENAME_ALLOWED_NAMES)} from "
         "console_resolve. It may read only the rename client and is_wired."
+    )
+
+
+def test_the_usage_report_touches_only_the_billing_read() -> None:
+    """``routes/admin/usage.py`` is on the list for THREE names (ORG-USAGE-1).
+
+    The list admits the FILE. This admits only the billing read, its outage
+    type and the wiring question, so a later edit cannot call
+    ``resolve_for_signin`` or a seat write from the usage report.
+    """
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_USAGE_REPORT_CALLER))
+    assert used or imported, "the usage report no longer reaches console_resolve"
+    assert (used | imported) <= _USAGE_REPORT_ALLOWED_NAMES, (
+        f"routes/admin/usage.py reads "
+        f"{sorted((used | imported) - _USAGE_REPORT_ALLOWED_NAMES)} from "
+        f"console_resolve, beyond {sorted(_USAGE_REPORT_ALLOWED_NAMES)}"
     )
 
 

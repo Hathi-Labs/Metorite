@@ -20,32 +20,107 @@
  * the address of its mailbox in an `sr-only` span, so the announcement names
  * the mailbox.
  *
+ * HIST-3 (task 5264, §14.4.5b): the run of older mail draws a row of the
+ * same shape, "Importing older mail", with its count and Stop. When the run
+ * ends, an end row says how: done, stopped, or the storage limit. It links
+ * to the storage settings of the mailbox, and the member dismisses it.
+ *
+ * EM-S11 (D-EM-73, §14.4.6b): a run of the rules over older mail draws a row
+ * of the same shape, "Sorting with your rules", with its count. When the run
+ * ends, a line says how, and the member closes it. A line of a run that is
+ * done links to the History of AI settings.
+ *
  * ⚠️ `bg-card`, not a `bg-primary/5` tint. In light mode the empty track of
  * the bar (`bg-muted`) vanishes on that tint (visual review, 2026-10-02).
  */
 
 import Icon from "@/components/Icon";
+import Button from "@/components/ui/Button";
 import ProgressBar from "@/components/ui/ProgressBar";
-import { SYNC_BANNER_LABEL, SYNC_BANNER_REGION, type SyncBannerRow } from "../lib/onboarding";
+import {
+  HISTORY_END_LINES,
+  HISTORY_STOP,
+  HISTORY_STORAGE_LINK,
+  type HistoryEndKind,
+} from "../lib/mailHistory";
+import {
+  SORT_PROGRESS_LABEL,
+  SYNC_BANNER_LABEL,
+  SYNC_BANNER_REGION,
+  type SyncBannerRow,
+} from "../lib/onboarding";
+import { endRun, SORT_HISTORY_LINK, sortEndHasHistory, sortEndLine, sortEndTone, type SortEnd } from "../lib/sortRun";
 import type { EmailAccount } from "../lib/types";
 import { MailboxChip } from "./MailboxChip";
 
 type Mailbox = Pick<EmailAccount, "id" | "emailAddress" | "colorSlot" | "displayLabel">;
 
-export function SyncBanner<A extends Mailbox>({ rows }: { rows: ReadonlyArray<SyncBannerRow<A>> }) {
-  if (rows.length === 0) return null;
+/** The icon of each end of a run of older mail. */
+const END_ICONS: Record<HistoryEndKind, string> = {
+  done: "CheckCircle2",
+  stopped: "CircleStop",
+  limit: "AlertTriangle",
+};
+
+/** The icon and the tone of each end of a run of the rules (EM-S11). */
+const SORT_END_LOOK: Record<ReturnType<typeof sortEndTone>, { icon: string; tone: string }> = {
+  success: { icon: "CheckCircle2", tone: "text-success" },
+  warning: { icon: "AlertTriangle", tone: "text-warning" },
+  failed: { icon: "AlertTriangle", tone: "text-warning" },
+  stopped: { icon: "CircleStop", tone: "text-muted-foreground" },
+};
+
+/** The close button of each kind, so two lines of one mailbox differ. */
+const SORT_DISMISS = { rules: "Dismiss the sorting line", sweep: "Dismiss the cleaning line" } as const;
+
+export function SyncBanner<A extends Mailbox>({
+  rows,
+  onStop,
+  stopping,
+  ends = [],
+  onStorage,
+  onDismissEnd,
+  sortEnds = [],
+  onSortHistory,
+  onDismissSortEnd,
+  signInStepFor,
+}: {
+  rows: ReadonlyArray<SyncBannerRow<A>>;
+  /** Stop of a run of older mail (HIST-3). Absent draws no Stop. */
+  onStop?: (account: A) => void;
+  /** The ids whose Stop is in flight. */
+  stopping?: ReadonlySet<string>;
+  /** The runs of older mail that ended since the page opened (HIST-3). */
+  ends?: ReadonlyArray<{ account: A; kind: HistoryEndKind }>;
+  /** Opens the storage settings of a mailbox. */
+  onStorage?: (account: A) => void;
+  onDismissEnd?: (account: A) => void;
+  /** The runs of the rules that ended while the page watched (EM-S11). */
+  sortEnds?: ReadonlyArray<{ account: A; end: SortEnd }>;
+  /** Opens the History of AI settings for a mailbox. */
+  onSortHistory?: (account: A, end: SortEnd) => void;
+  onDismissSortEnd?: (account: A, end: SortEnd) => void;
+  /** The step after a refused sign-in of a mailbox (`sortSignInStep`). */
+  signInStepFor?: (account: A, end: SortEnd) => string;
+}) {
+  if (rows.length === 0 && ends.length === 0 && sortEnds.length === 0) return null;
   return (
     <section
       aria-label={SYNC_BANNER_REGION}
       className="flex flex-col gap-1.5 border-b border-border bg-card px-3 py-2 flex-shrink-0"
     >
-      {rows.map(({ account, line, percent, detail }) => (
+      {rows.map(({ account, phase, line, percent, detail }) => (
         <div
           key={account.id}
           data-sync-row={account.id}
           className="flex flex-wrap items-center gap-x-3 gap-y-1"
         >
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {/* A row with Stop takes a whole line on a phone, so its words do
+              not truncate beside the count and the button (HIST-3). A sweep
+              row has a count and no bar, so it does the same (EM-S11b). */}
+          <div
+            className={`flex min-w-0 flex-1 items-center gap-1.5 ${(phase === "history" && onStop) || phase === "cleaning" ? "basis-full sm:basis-auto" : ""}`}
+          >
             <Icon name="RefreshCw" size={12} className="flex-shrink-0 animate-spin text-primary" aria-hidden />
             <MailboxChip account={account} />
             {/* The address is in the live text, hidden from the eye, so a
@@ -61,9 +136,108 @@ export function SyncBanner<A extends Mailbox>({ rows }: { rows: ReadonlyArray<Sy
             detail !== "" && <p className="text-[11px] text-muted-foreground">{detail}</p>
           ) : (
             <div className="w-full sm:w-64">
-              <ProgressBar percent={percent} label={`${SYNC_BANNER_LABEL}, ${account.emailAddress}`} detail={detail} />
+              <ProgressBar
+                percent={percent}
+                label={`${phase === "sorting" ? SORT_PROGRESS_LABEL : SYNC_BANNER_LABEL}, ${account.emailAddress}`}
+                detail={detail}
+              />
             </div>
           )}
+          {phase === "history" && onStop ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="CircleStop"
+              loading={stopping?.has(account.id) ?? false}
+              onClick={() => onStop(account)}
+              aria-label={`${HISTORY_STOP}, ${account.emailAddress}`}
+            >
+              {HISTORY_STOP}
+            </Button>
+          ) : null}
+        </div>
+      ))}
+      {ends.map(({ account, kind }) => (
+        <div
+          key={`end-${account.id}`}
+          data-history-end={kind}
+          className="flex flex-wrap items-center gap-x-3 gap-y-1"
+        >
+          <div className="flex min-w-0 flex-1 basis-full items-center gap-1.5 sm:basis-auto">
+            <Icon
+              name={END_ICONS[kind]}
+              size={12}
+              className={`flex-shrink-0 ${kind === "limit" ? "text-warning" : kind === "done" ? "text-success" : "text-muted-foreground"}`}
+              aria-hidden
+            />
+            <MailboxChip account={account} />
+            <p role="status" className="truncate text-xs font-medium text-foreground">
+              <span className="sr-only">{account.emailAddress}: </span>
+              {HISTORY_END_LINES[kind]}
+            </p>
+          </div>
+          {onStorage ? (
+            <Button variant="text" size="sm" onClick={() => onStorage(account)}>
+              {HISTORY_STORAGE_LINK}
+            </Button>
+          ) : null}
+          {onDismissEnd ? (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              icon="X"
+              aria-label={`Dismiss, ${account.emailAddress}`}
+              onClick={() => onDismissEnd(account)}
+            />
+          ) : null}
+        </div>
+      ))}
+      {sortEnds.map(({ account, end }) => (
+        <div
+          key={`sort-end-${account.id}-${endRun(end)}`}
+          data-sort-end={end.kind}
+          className="flex flex-wrap items-center gap-x-3 gap-y-1"
+        >
+          {/* The line is a sentence or two, so it wraps and never cuts. On a
+              phone only the line with the link takes the whole width, so each
+              other line keeps its close button beside it. From `sm` the line
+              takes its own width, so the link stays beside the sentence. */}
+          <div
+            className={`flex min-w-0 items-start gap-1.5 ${sortEndHasHistory(end) ? "basis-full sm:basis-auto" : "flex-1 basis-0 sm:flex-initial sm:basis-auto"}`}
+          >
+            {/* The icon and the chip sit on the first line of the sentence:
+                each box is as tall as one line of `text-xs`. */}
+            <span className="flex h-4 flex-shrink-0 items-center">
+              <Icon
+                name={SORT_END_LOOK[sortEndTone(end)].icon}
+                size={12}
+                className={SORT_END_LOOK[sortEndTone(end)].tone}
+                aria-hidden
+              />
+            </span>
+            <span className="flex h-4 flex-shrink-0 items-center">
+              <MailboxChip account={account} />
+            </span>
+            <p role="status" className="min-w-0 text-xs font-medium text-foreground">
+              <span className="sr-only">{account.emailAddress}: </span>
+              {sortEndLine(end, { signInStep: signInStepFor?.(account, end) })}
+            </p>
+          </div>
+          {sortEndHasHistory(end) && onSortHistory ? (
+            <Button variant="text" size="none" className="text-xs underline" onClick={() => onSortHistory(account, end)}>
+              {SORT_HISTORY_LINK}
+            </Button>
+          ) : null}
+          {onDismissSortEnd ? (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              icon="X"
+              className="ml-auto"
+              aria-label={`${SORT_DISMISS[endRun(end)]}, ${account.emailAddress}`}
+              onClick={() => onDismissSortEnd(account, end)}
+            />
+          ) : null}
         </div>
       ))}
     </section>

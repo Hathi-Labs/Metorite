@@ -4,12 +4,14 @@ WS-17 EM-T14a. Spec: ``project-docs/specs/email_app_master_plan.md`` §13.3,
 §13.4, §13.5 items 6 and 9, and §13.9.1. Decisions D-EM-39, D-EM-41, D-EM-42
 and D-EM-44.
 
-This module holds three things, and nothing calls them yet. EM-T14b-2 adds the
-job that calls :func:`write_facts`. It ships dark.
+This module holds four things. The job of EM-T14b-2
+(``insights_job.py``) calls :func:`write_facts`. It ships dark.
 
 * :func:`insights_enabled` — the ONE reader of ``EMAIL_INSIGHTS`` and
   ``EMAIL_INSIGHTS_ORGS``. The organization comes from ``current_tenant()``,
   never from request input (R11).
+* :func:`opt_in_sql` — the ONE text of the opt-in of a mailbox (D-EM-76,
+  owner 2026-12-08). Insights is ON unless the member chose OFF.
 * :data:`FACT_FIELDS` — the closed list of fact types of §13.4, with the fields
   of each type. The write path refuses any other type, so a new type needs no
   migration. A later slice imports this list. It never keeps a copy.
@@ -24,7 +26,10 @@ job that calls :func:`write_facts`. It ships dark.
 0. cleans every fact, before any SQL runs. So no value can raise after the
    DELETE of step 2 (review round 1).
 1. checks that the message is in the mailbox, that the file is in the message,
-   and that the opt-in of the mailbox still holds. A miss writes nothing.
+   and that the opt-in of the mailbox still holds (:func:`opt_in_sql`). A
+   miss writes nothing.
+   Then it upserts the facts with a ``ref`` (step 3), and it looks for the row
+   that each other fact with an amount joins (below).
 2. deletes the facts of that message and source with an OLDER version of the
    same extractor. A fact whose key the new write carries again stays, so the
    upsert keeps its ``state``.
@@ -34,8 +39,42 @@ job that calls :func:`write_facts`. It ships dark.
    other fields. A conflict from another source changes nothing.
 4. sets ``email_messages.insights_at``.
 
-⚠️ The caller must not catch an error of :func:`write_facts` and then commit
-the same session (H-249). A failed statement aborts the transaction.
+**Ordered again, or sent again (WS-MIQ MIQ-9e, D-EM-77, ``mail_intelligence.md``
+§6.2).** This rule is for a fact with an amount and no ``ref``. An equal fact
+joins the stored group when the two mails are one mail, are in one thread, or
+are at most :data:`SENT_AGAIN_DAYS` days apart. Else it is a new group, with
+its own key. A group is one row, and a fact that joins leaves no trace. So the
+gap is the one to the mail of the STORED row, and the window never slides.
+
+A fact with a ``ref`` always stays. It takes each equal fact that has none, from
+another source of its mail or from another mail of its thread
+(:func:`_number_takes`), at each confidence. So a PDF with a number, its body
+and each later chase count once. Both write orders use this one test, so a
+second read never brings a removed row back into the same thread.
+
+**A number that comes again (MIQ-9j).** A PO that somebody sends again in a new
+thread keeps its row in the FIRST mail. So the lookup of the body finds no
+number in its own mail or thread. Two steps close this, only while the row of
+the number is in ANOTHER mail (:data:`_HOLDS`). A number with its row in this
+mail follows :func:`_number_takes` alone:
+
+* The number came first. The caller passes ``numbers``, the numbered facts that
+  the other sources of the mail have WRITTEN. An equal fact with no ``ref``
+  gets no row. It counts in ``kept``.
+* The number comes later. It removes the equal, open facts with no ``ref`` of
+  the other sources of its mail.
+
+A payment or a credit of another mail never holds (:data:`MONEY_MOVED`).
+
+⚠️ Never let a clearer fact take the place of one with a ``ref``. The number is
+the only proof that two equal orders are two (review of 68e06341f6).
+
+**All the sources of one mail share one transaction (MIQ-9l).** The job calls
+:func:`lock_mailbox` FIRST, and then :func:`write_facts` for each source.
+
+⚠️ A caller that catches an error of :func:`write_facts` and then commits the
+session puts each call in ``core._savepoint`` (H-249). A failed statement
+aborts the transaction, or the savepoint.
 
 It writes ``organization_id`` from ``current_tenant()``. FORCE row level
 security then refuses a row of another organization (WITH CHECK).
@@ -49,8 +88,9 @@ import hashlib
 import re
 import unicodedata
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from typing import Any
@@ -59,6 +99,7 @@ from acb_common import get_settings
 from gateway.db import TenantUnbound, current_tenant
 from gateway.routes.email.automation.identity import _domain_of
 from gateway.routes.email.core import _log
+from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS
 from sqlalchemy import text
 
 __all__ = [
@@ -68,11 +109,15 @@ __all__ = [
     "DOMAINS",
     "DOMAIN_OF",
     "FACT_FIELDS",
+    "SENT_AGAIN_DAYS",
     "Fact",
+    "Money",
     "WriteResult",
     "clean_text",
     "dedupe_key",
     "insights_enabled",
+    "lock_mailbox",
+    "opt_in_sql",
     "write_facts",
 ]
 
@@ -122,6 +167,11 @@ CAPS: MappingProxyType[str, int] = MappingProxyType({
     "title": 120, "counterpart": 120, "ref": 64, "quote": 200,
 })
 
+#: The most days between the mail of a stored fact and an equal fact with no
+#: ``ref`` that still count as sent again (D-EM-77). Exactly this gap is one
+#: fact. ``query_insights`` says the number in its answer.
+SENT_AGAIN_DAYS = 21
+
 #: The two values of ``direction``.
 DIRECTIONS = frozenset({"payable", "receivable"})
 # ⚠️ Both patterns go through ``fullmatch``, never ``match``. A Python ``$``
@@ -159,18 +209,29 @@ class Fact:
     due_on: date | None = None
 
 
+#: The type, the amount and the currency of a fact with an amount. Two facts of
+#: ONE mail are equal when these are equal, because they have one sender. The
+#: values are the ones of :func:`_clean`.
+Money = tuple[str, Decimal, str | None]
+
+
 @dataclass(frozen=True)
 class WriteResult:
     """What one :func:`write_facts` call did. ``written`` counts the rows that
-    it inserted or refined. ``kept`` counts the facts whose key a row of
-    ANOTHER source holds, which stays as it was. ``refused`` names the check
-    that stopped the write, and is None when the write ran."""
+    it inserted or refined. ``kept`` counts the facts with no row of their own:
+    a row of ANOTHER source holds them, and it stays as it was. ``refused``
+    names the check that stopped the write, and is None when the write ran.
+
+    ``numbers`` names the facts with a number and an amount that a row of
+    another mail holds now. ⚠️ Give them to the next write of the mail only AFTER
+    the savepoint of this one ended well. Else a failed write loses the order."""
 
     written: int = 0
     deleted: int = 0
     dropped: int = 0
     refused: str | None = None
     kept: int = 0
+    numbers: frozenset[Money] = frozenset()
 
 
 def _parse_orgs(raw: str) -> frozenset[str]:
@@ -192,6 +253,24 @@ def insights_enabled() -> bool:
         return False
     orgs = _parse_orgs(getattr(settings, "email_insights_orgs", "") or "")
     return ALL_ORGS in orgs or str(org) in orgs
+
+
+def opt_in_sql(alias: str = "s") -> str:
+    """The SQL test that Insights is ON for the mailbox of the settings row
+    ``alias`` (D-EM-76, owner 2026-12-08, amends D-EM-39 and D-EM-44).
+
+    Insights is ON by default. Only a member who chose OFF on purpose keeps
+    it off: a row with a stamp in ``insights_chosen_at`` AND
+    ``insights_enabled = false``. A missing row, which a LEFT JOIN reads as
+    NULLs, is ON. A row with no stamp is ON, because a save of another field
+    writes ``insights_enabled = false`` from the column default (migration
+    657). Each reader of the opt-in uses this text, so no two readers can
+    disagree. Fence: ``tests/unit/test_email_insights_job.py``.
+    """
+    if not alias.isidentifier():
+        raise ValueError("opt_in_sql takes a plain table alias")
+    return (f"({alias}.insights_chosen_at IS NULL "
+            f"OR {alias}.insights_enabled IS NOT FALSE)")
 
 
 #: The categories that ``clean_text`` removes: control, format, a lone
@@ -278,6 +357,8 @@ def dedupe_key(row: dict[str, Any], *, message_id: str,
     * With no ``ref`` and an amount, the sender part is the FULL address. Two
       people at one free mail domain who each send an invoice of the same
       amount stay two cards (orchestrator decision, 2026-10-07).
+      This is the BASE key. :func:`write_facts` takes the key of the group
+      that the fact joins, or adds :func:`_group_suffix` (MIQ-9e).
     * With no ``ref`` and no amount, the key is ``type|message id|quote
       hash``, so a reply that quotes an invoice again gives no second card.
 
@@ -294,6 +375,21 @@ def dedupe_key(row: dict[str, Any], *, message_id: str,
     )).lower()
 
 
+def _group_suffix(internet_message_id: str | None, received_at: datetime | None,
+                  message_id: str) -> str:
+    """The end of the key of a NEW group (MIQ-9e), from the mail that opens it.
+
+    ⚠️ Never the id of our row while the mail has a Message-ID. Two mailboxes
+    that hold one mail must make ONE key, because the fold of All inboxes reads
+    the key. An id of the row counts the money twice."""
+    own = "".join((internet_message_id or "").split())
+    if own:
+        return hashlib.sha256(own.encode("utf-8", "replace")).hexdigest()[:16]
+    if received_at is not None:
+        return received_at.astimezone(UTC).date().isoformat()
+    return message_id
+
+
 def _uuid_or_none(value: Any) -> str | None:
     try:
         return str(uuid.UUID(str(value)))
@@ -302,7 +398,8 @@ def _uuid_or_none(value: Any) -> str | None:
 
 
 _MESSAGE_SQL = text(
-    "SELECT lower(m.from_address->>'email') AS sender "
+    "SELECT lower(m.from_address->>'email') AS sender, "
+    "m.internet_message_id, m.received_at "
     "FROM email_messages m "
     "WHERE m.id = CAST(:mid AS uuid) AND m.account_id = CAST(:aid AS uuid)")
 
@@ -310,22 +407,148 @@ _FILE_SQL = text(
     "SELECT 1 FROM email_attachments "
     "WHERE id = CAST(:att AS uuid) AND message_id = CAST(:mid AS uuid)")
 
+# D-EM-76: no settings row reads ON, so the read always gives one row.
 _OPT_IN_SQL = text(
-    "SELECT insights_enabled FROM email_assistant_settings "
-    "WHERE account_id = CAST(:aid AS uuid)")
+    f"SELECT {opt_in_sql('s')} AS insights_enabled "
+    "FROM (SELECT CAST(:aid AS uuid) AS aid) a "
+    "LEFT JOIN email_assistant_settings s ON s.account_id = a.aid")
+
+# One writer of a mailbox at a time, from the lookup to the commit (MIQ-9e).
+# Else two mails of one group each see no group, and each one makes a row.
+_MAILBOX_LOCK_SQL = text(
+    "SELECT pg_advisory_xact_lock(hashtextextended("
+    "'email_insights:' || CAST(:aid AS text), 0))")
+
+#: True for a row with a LOWER version of this extractor. The CASE keeps the
+#: cast away from a version that does not match: Postgres gives no order to
+#: the parts of an AND.
+_OLDER = (
+    "(split_part({t}.extractor_version, '-', 1) = :family "
+    "AND CASE WHEN {t}.extractor_version ~ '^[a-z]+-[0-9]{{1,6}}$' "
+    "THEN split_part({t}.extractor_version, '-', 2)::int < :num ELSE false END)")
+
+
+def _same_sender(a: str, b: str) -> str:
+    """The sender rule between a fact with a ``ref`` and one with none: the
+    same address, or the same domain, as in the key of a fact with a ``ref``.
+    At a free mail host only the address counts: two people there are two. An
+    address with no host proves no company."""
+    host = "substring({} from '@([^@]*)$')"
+    x, y = host.format(a), host.format(b)
+    return (f"({a} IS NOT DISTINCT FROM {b} OR COALESCE({x} = {y} AND {x} <> '' "
+            f"AND NOT ({x} = ANY(CAST(:free AS text[]))), false))")
+
+
+def _number_takes(mail: str, source: str, sender: str, thread: str) -> str:
+    """True when the row ``g``, of the mail ``gm``, has a ``ref`` and takes an
+    equal fact with none. The arguments are the SQL of that other fact.
+
+    * Of the same mail: only another source. One source that gives both gives
+      two facts. A ``g`` of an older version does not count, because its own
+      source can still take it away.
+    * Of another mail: only the same real thread, and :func:`_same_sender`. An
+      empty thread id is no thread."""
+    return (
+        f"(g.ref IS NOT NULL AND CASE WHEN g.message_id = {mail} "
+        f"THEN g.attachment_id IS DISTINCT FROM {source} "
+        f"AND NOT {_OLDER.format(t='g')} "
+        f"ELSE NULLIF(gm.thread_id, '') = NULLIF({thread}, '') "
+        f"AND {_same_sender('g.counterpart_email', sender)} END)")
+
+
+# The stored row that a fact with no ``ref`` joins (MIQ-9e, D-EM-77). The
+# lowest rank wins:
+#   0  its own row that the member marked. A new version must not drop a mark.
+#   1  a row with a ref that takes it (_number_takes)
+#   2  this thread, and this mail is in it with a gap of 0
+#   3  at most ``:window`` seconds apart
+#   4  one of the two mails has no date
+# No rank is no match, so the fact starts a group. ``gm`` is the mail of the
+# STORED row. A fact that joined before left no mail to compare with.
+_GROUP_SQL = text(
+    "SELECT g.dedupe_key, k.rank FROM email_insights g "
+    "JOIN email_messages gm ON gm.id = g.message_id "
+    "JOIN email_messages own ON own.id = CAST(:mid AS uuid) "
+    "CROSS JOIN LATERAL (SELECT "
+    "abs(EXTRACT(EPOCH FROM (gm.received_at - own.received_at))) AS gap) d "
+    "CROSS JOIN LATERAL (SELECT CASE "
+    f"WHEN {_number_takes('own.id', 'CAST(:att AS uuid)', 'CAST(:sender AS text)', 'own.thread_id')} "
+    "THEN 1 "
+    "WHEN g.ref IS NOT NULL OR "
+    "g.counterpart_email IS DISTINCT FROM CAST(:sender AS text) THEN NULL "
+    "WHEN g.message_id = own.id AND g.state <> 'open' "
+    "AND g.attachment_id IS NOT DISTINCT FROM CAST(:att AS uuid) THEN 0 "
+    "WHEN COALESCE(NULLIF(gm.thread_id, ''), gm.id::text) "
+    "   = COALESCE(NULLIF(own.thread_id, ''), own.id::text) THEN 2 "
+    "WHEN d.gap <= :window THEN 3 "
+    "WHEN d.gap IS NULL THEN 4 END AS rank) k "
+    "WHERE g.account_id = CAST(:aid AS uuid) AND g.fact_type = :fact_type "
+    "AND g.amount = CAST(:amount AS numeric) "
+    "AND g.currency IS NOT DISTINCT FROM CAST(:currency AS char(3)) "
+    "AND k.rank IS NOT NULL "
+    "ORDER BY k.rank, d.gap NULLS LAST, g.created_at, g.id LIMIT 1")
+
+# The other write order: the facts with no ``ref`` came first. The STORED row
+# of the key takes their place, also when this write kept it. So this removes
+# only a fact that would join that row again. A row that the member marked
+# stays.
+_DROP_UNNUMBERED_SQL = text(
+    "DELETE FROM email_insights p "
+    "USING email_messages pm, email_insights g, email_messages gm "
+    "WHERE g.account_id = CAST(:aid AS uuid) AND g.dedupe_key = :key "
+    "AND gm.id = g.message_id AND pm.id = p.message_id "
+    "AND p.account_id = g.account_id AND p.ref IS NULL AND p.state = 'open' "
+    "AND p.fact_type = g.fact_type AND p.amount = g.amount "
+    "AND p.currency IS NOT DISTINCT FROM g.currency "
+    f"AND {_number_takes('p.message_id', 'p.attachment_id', 'p.counterpart_email', 'pm.thread_id')}")
+
+#: The types that tell of money that moved. The number of such a mail can be the
+#: number of the INVOICE and not its own, so three equal parts of INV-9 are one
+#: key. Each mail is its own payment or refund, and the text of each later part
+#: is its only trace. Every other type names one document or one debt.
+MONEY_MOVED: tuple[str, ...] = ("payment_confirmation", "credit_note")
+
+#: True when the stored row ``g`` of a number of this mail holds the order from
+#: another mail (MIQ-9j). Then no other source of this mail needs a row for it.
+#: Three rows do not:
+#:
+#: * A row of THIS mail. :func:`_number_takes` knows its source and its version.
+#:   So one source that gives an order with and without a number keeps both, also
+#:   when another source repeats the number.
+#: * A row of ANOTHER person at a free mail host. The key of a number holds the
+#:   domain only, so PO-1 of two customers there is one key.
+#: * A type of :data:`MONEY_MOVED` of ANOTHER mail.
+_HOLDS = ("(g.message_id <> CAST(:mid AS uuid) "
+          f"AND {_same_sender('g.counterpart_email', 'CAST(:sender AS text)')} "
+          f"AND g.fact_type <> ALL(CAST(ARRAY[{', '.join(map(repr, MONEY_MOVED))}] AS text[])))")
+
+_HELD_SQL = text(
+    "SELECT g.dedupe_key FROM email_insights g "
+    "WHERE g.account_id = CAST(:aid AS uuid) "
+    f"AND g.dedupe_key = ANY(CAST(:keys AS text[])) AND {_HOLDS}")
+
+# The number of THIS write takes the equal facts with none of the other sources
+# of its mail (MIQ-9j). Its own row is in another mail. A row that the member
+# marked stays. The ``dedupe_key`` of the number is not read here, so
+# the caller asks _HELD_SQL first.
+_DROP_IN_MAIL_SQL = text(
+    "DELETE FROM email_insights p "
+    "WHERE p.account_id = CAST(:aid AS uuid) "
+    "AND p.message_id = CAST(:mid AS uuid) "
+    "AND p.attachment_id IS DISTINCT FROM CAST(:att AS uuid) "
+    "AND p.ref IS NULL AND p.state = 'open' "
+    "AND p.fact_type = :fact_type AND p.amount = CAST(:amount AS numeric) "
+    "AND p.currency IS NOT DISTINCT FROM CAST(:currency AS char(3))")
 
 # Same extractor, LOWER number, same message and source, and a key that this
-# write does not carry again. The CASE keeps the cast away from a version that
-# does not match: Postgres gives no order to the parts of an AND.
+# write does not carry again.
 _DELETE_OLDER_SQL = text(
-    "DELETE FROM email_insights "
-    "WHERE account_id = CAST(:aid AS uuid) "
-    "AND message_id = CAST(:mid AS uuid) "
-    "AND attachment_id IS NOT DISTINCT FROM CAST(:att AS uuid) "
-    "AND split_part(extractor_version, '-', 1) = :family "
-    "AND (CASE WHEN extractor_version ~ '^[a-z]+-[0-9]{1,6}$' "
-    "     THEN split_part(extractor_version, '-', 2)::int END) < :num "
-    "AND NOT (dedupe_key = ANY(CAST(:keys AS text[])))")
+    "DELETE FROM email_insights g "
+    "WHERE g.account_id = CAST(:aid AS uuid) "
+    "AND g.message_id = CAST(:mid AS uuid) "
+    "AND g.attachment_id IS NOT DISTINCT FROM CAST(:att AS uuid) "
+    f"AND {_OLDER.format(t='g')} "
+    "AND NOT (g.dedupe_key = ANY(CAST(:keys AS text[])))")
 
 # On a conflict the first row keeps its source (message_id, attachment_id),
 # its quote, its counterpart_email and the member's state. The WHERE of the
@@ -360,9 +583,65 @@ _MARK_READ_SQL = text(
     "WHERE id = CAST(:mid AS uuid) AND account_id = CAST(:aid AS uuid)")
 
 
+async def lock_mailbox(db: Any, account_id: str) -> None:
+    """Take the one writer lock of the mailbox, up to the end of the transaction.
+
+    ⚠️ Call it BEFORE each other lock of the transaction (MIQ-9l). A write takes
+    the row of its mail and the keys of its facts, also with no amount. A second
+    writer that holds this lock can wait for one of them. The two then stop each
+    other."""
+    await db.execute(_MAILBOX_LOCK_SQL, {"aid": _uuid_or_none(account_id)})
+
+
 def _refuse(reason: str, **ids: Any) -> WriteResult:
     _log.warning("email.insights.write_refused", reason=reason, **ids)
     return WriteResult(refused=reason)
+
+
+def _money(row: dict[str, Any]) -> Money:
+    return row["fact_type"], row["amount"], row["currency"]
+
+
+async def _take_unnumbered(
+    db: Any, numbered: list[dict[str, Any]], joins: dict[str, Any],
+) -> tuple[int, frozenset[Money]]:
+    """Remove each stored fact with no ``ref`` that a fact in *numbered*
+    takes. The count of the removed rows, and the numbers that a row of another
+    mail holds."""
+    paid = [row for row in numbered if row["amount"] is not None]
+    if not paid:
+        return 0, frozenset()
+    held = {r.dedupe_key for r in (await db.execute(_HELD_SQL, {
+        **joins, "keys": [row["dedupe_key"] for row in paid]})).fetchall()}
+    gone = 0
+    for row in paid:
+        gone += (await db.execute(_DROP_UNNUMBERED_SQL, {
+            **joins, "key": row["dedupe_key"]})).rowcount or 0
+        if row["dedupe_key"] in held:
+            gone += (await db.execute(_DROP_IN_MAIL_SQL, {
+                **joins, **{k: row[k] for k in ("fact_type", "amount", "currency")},
+            })).rowcount or 0
+    return gone, frozenset(_money(row) for row in paid if row["dedupe_key"] in held)
+
+
+async def _joined_key(
+    db: Any, row: dict[str, Any], joins: dict[str, Any], msg: Any,
+    numbers: Collection[Money],
+) -> str | None:
+    """The key of the stored row that *row* joins, or the key of a new group.
+    None: a number of another source of the mail holds the order (MIQ-9j), so
+    *row* gets no row. A marked row of this source goes first (rank 0)."""
+    group = (await db.execute(_GROUP_SQL, {
+        **{k: row[k] for k in ("fact_type", "amount", "currency")}, **joins,
+        "window": SENT_AGAIN_DAYS * 86400})).fetchone()
+    if group is not None and group.rank == 0:
+        return str(group.dedupe_key)
+    if _money(row) in numbers:
+        return None
+    if group is not None:
+        return str(group.dedupe_key)
+    return str(row["dedupe_key"]) + "|" + _group_suffix(
+        msg.internet_message_id, msg.received_at, joins["mid"])
 
 
 async def write_facts(
@@ -372,6 +651,8 @@ async def write_facts(
     attachment_id: str | None,
     version: str,
     facts: list[Fact],
+    *,
+    numbers: Collection[Money] = (),
 ) -> WriteResult:
     """Write the checked ``facts`` of one source of one message.
 
@@ -379,8 +660,13 @@ async def write_facts(
     version, for example ``fin-1``. ``db`` is a session of
     ``_tenant_session()``. The caller commits it.
 
+    ``numbers`` is the union of ``WriteResult.numbers`` of the OTHER sources of
+    this message whose writes did not fail (MIQ-9j). Never put a number of
+    this source in it: one source that gives an order with and without a number
+    gives two.
+
     A message that is not in the mailbox, a file that is not in the message,
-    or a mailbox whose opt-in is off writes nothing, and ``refused`` names
+    or a mailbox whose member chose OFF writes nothing, and ``refused`` names
     the check. A fact that the write path refuses counts in ``dropped``.
 
     Raises:
@@ -434,29 +720,49 @@ async def write_facts(
     for row in rows:
         row["dedupe_key"] = dedupe_key(
             row, message_id=mid, counterpart_email=counterpart_email)
+    joins = {"aid": aid, "mid": mid, "att": att, "family": family, "num": num,
+             "sender": counterpart_email, "free": sorted(CONSUMER_DOMAINS)}
+
+    async def upsert(some: list[dict[str, Any]]) -> int:
+        """One statement for each fact, so two facts with one key in one call
+        meet the conflict arm and the first one stays. A conflict with a row
+        of another source writes nothing, and counts in ``kept``."""
+        hits = 0
+        for row in some:
+            hits += (await db.execute(_UPSERT_SQL, {
+                **row, "org": str(org), "aid": aid, "mid": mid, "att": att,
+                "counterpart_email": counterpart_email, "version": version,
+            })).fetchone() is not None
+        return hits
+
+    # Ordered again, or sent again (MIQ-9e). The facts with a number go first,
+    # because each of them can take a stored fact with none.
+    numbered = [r for r in rows if r["ref"] is not None]
+    plain = [r for r in rows if r["ref"] is None]
+    if any(r["amount"] is not None for r in rows):
+        # The job holds it already (MIQ-9l). This serves each other caller.
+        await lock_mailbox(db, aid)
+    written = await upsert(numbered)
+    deleted, held = await _take_unnumbered(db, numbered, joins)
+    # ⚠️ The lookup runs BEFORE the DELETE. A new version then finds its own
+    # row, and the mark of the member stays.
+    for row in plain:
+        if row["amount"] is not None:
+            row["dedupe_key"] = await _joined_key(db, row, joins, msg, numbers)
+    plain = [r for r in plain if r["dedupe_key"] is not None]
 
     # 2. The older facts of this message and source.
-    deleted = (await db.execute(_DELETE_OLDER_SQL, {
-        "aid": aid, "mid": mid, "att": att, "family": family, "num": num,
-        "keys": [r["dedupe_key"] for r in rows],
+    deleted += (await db.execute(_DELETE_OLDER_SQL, {
+        **joins, "keys": [r["dedupe_key"] for r in (*numbered, *plain)],
     })).rowcount or 0
 
-    # 3. One statement for each fact, so two facts with one key in one call
-    #    meet the conflict arm and the first one stays. A conflict with a row
-    #    of another source writes nothing, and counts in ``kept``.
-    written = 0
-    for row in rows:
-        hit = (await db.execute(_UPSERT_SQL, {
-            **row, "org": str(org), "aid": aid, "mid": mid, "att": att,
-            "counterpart_email": counterpart_email, "version": version,
-        })).fetchone()
-        written += 1 if hit is not None else 0
+    # 3. The facts with no number.
+    written += await upsert(plain)
     kept = len(rows) - written
 
     # 4. The job read this message.
     await db.execute(_MARK_READ_SQL, {"mid": mid, "aid": aid})
 
-    _log.info("email.insights.write", written=written, kept=kept,
-              deleted=deleted, dropped=dropped, extractor_version=version, **ids)
+    # No log line here. The caller writes it after the commit (MIQ-9l).
     return WriteResult(written=written, deleted=deleted, dropped=dropped,
-                       kept=kept)
+                       kept=kept, numbers=held)

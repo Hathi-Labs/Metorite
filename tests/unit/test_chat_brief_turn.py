@@ -197,6 +197,8 @@ class TestTheStoredRun:
         assert chat_brief.brief_event(got) == chat_brief.brief_event(parts)
 
     def test_the_rest_survives_the_store(self):
+        """The parse of a run stored before BR-4f: its template lead counted every
+        brief item, so ``rest`` reads from the lead. A run stored now has no rest."""
         cards = [{**card(f"tasks:{i}", "overdue", title=f"Task {i}", score=60 - i,
                          facts={"days_late": 1}), "href": f"/tasks?task={i}"}
                  for i in range(9)]

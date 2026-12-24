@@ -31,8 +31,13 @@ describe("the type scale", () => {
   });
 
   it("no template file uses an inline px font size", () => {
-    const files = readdirSync(COMPONENTS).filter((f) => TEMPLATE_FILE.test(f));
+    // `genui/` holds the grid and the template frame (task 4883).
+    const files = [
+      ...readdirSync(COMPONENTS).filter((f) => TEMPLATE_FILE.test(f)),
+      ...readdirSync(join(COMPONENTS, "genui")).filter((f) => f.endsWith(".tsx")).map((f) => `genui/${f}`),
+    ];
     expect(files).toContain("genUITemplates.tsx");
+    expect(files).toContain("genui/DataGrid.tsx");
     const hits: string[] = [];
     for (const f of files) {
       readFileSync(join(COMPONENTS, f), "utf8")

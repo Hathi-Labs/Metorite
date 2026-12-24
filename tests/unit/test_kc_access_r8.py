@@ -464,7 +464,7 @@ def test_a5_the_table_forces_rls_and_the_unbound_session_reads_nothing(
             "SELECT relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) AS owner "
             "FROM pg_class WHERE relname = 'kb_node_access'")).one()
         [policy] = c.execute(text(
-            "SELECT qual, with_check FROM pg_policies WHERE tablename = 'kb_node_access'"
+            "SELECT qual, with_check FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'kb_node_access'"
         )).fetchall()
     assert row.relrowsecurity and row.relforcerowsecurity and row.owner != _APP_ROLE
     assert "app.tenant_id" in policy.qual and "app.tenant_id" in policy.with_check
@@ -818,7 +818,7 @@ def _shape(c: Any) -> dict[str, Any]:
             "WHERE tablename = 'kb_node_access'"))),
         "policies": sorted(tuple(r) for r in c.execute(text(
             "SELECT tablename, policyname, qual, with_check FROM pg_policies "
-            "WHERE tablename = 'kb_node_access'"))),
+            "WHERE policyname <> 'r8_owner_parity' AND tablename = 'kb_node_access'"))),
         "checks": sorted(tuple(r) for r in c.execute(text(
             "SELECT conname, pg_get_constraintdef(oid), convalidated FROM pg_constraint "
             "WHERE conrelid = ANY(ARRAY['kb_node_access'::regclass, "

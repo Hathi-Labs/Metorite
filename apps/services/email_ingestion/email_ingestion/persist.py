@@ -22,13 +22,18 @@ DOWN into here (see ``core._upsert_message``).
 from __future__ import annotations
 
 import json
+import logging
+import re
 from typing import Any
 from uuid import uuid4
 
+from acb_common.pg_text import storable
 from sqlalchemy import text
 
-from email_ingestion import html_tier
+from email_ingestion import html_tier, imap_threads
 from email_ingestion.body_backfill import _html_to_text
+
+logger = logging.getLogger(__name__)
 
 # Bound the stored body. Mirrors the gateway read-path caps
 # (``core.MAX_BODY_*_BYTES``): a provider that lists headers-only re-sends an
@@ -69,7 +74,7 @@ _INSERT = """INSERT INTO email_messages
      cc_addresses, bcc_addresses, subject,
      body_text, body_html, snippet,
      has_attachments, is_read, is_starred, is_flagged,
-     unsubscribe_link, received_at, synced_at)
+     unsubscribe_link, received_at, synced_at, invite_tries, thread_refs)
    VALUES
     (:id, :account_id, :provider_id, :internet_message_id, :thread_id,
      :folder, :labels, :categories, :importance,
@@ -77,7 +82,8 @@ _INSERT = """INSERT INTO email_messages
      :cc_addrs, :bcc_addrs, :subject,
      :body_text, :body_html, :snippet,
      :has_attachments, :is_read, :is_starred, :is_flagged,
-     :unsubscribe_link, :received_at, now())
+     :unsubscribe_link, :received_at, now(), :invite_tries,
+     CAST(:thread_refs AS text[]))
 """
 
 # On re-sync, refresh every column from the provider EXCEPT keep an already-stored
@@ -102,9 +108,23 @@ _INSERT = """INSERT INTO email_messages
 _SYNCED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("internet_message_id",
      "COALESCE(EXCLUDED.internet_message_id, email_messages.internet_message_id)"),
-    ("thread_id", "EXCLUDED.thread_id"),
+    # Task 5648 (§25, D-EM-76): under EMAIL_IMAP_THREADING_ORGS a stored IMAP
+    # row keeps its thread. Only the late-parent pull and the re-thread job
+    # move it, so a re-sync never splits a joined thread. A row that task
+    # 6029 emptied for another mail at its UID has no Message-ID any more, so
+    # the new mail takes its own thread and never the thread of the old mail.
+    ("thread_id", "CASE WHEN :keep_thread "
+                  "AND email_messages.internet_message_id IS NOT NULL "
+                  "THEN COALESCE(email_messages.thread_id, EXCLUDED.thread_id) "
+                  "ELSE EXCLUDED.thread_id END"),
+    ("thread_refs", "COALESCE(EXCLUDED.thread_refs, email_messages.thread_refs)"),
     ("folder", "EXCLUDED.folder"),
-    ("labels", "EXCLUDED.labels"),
+    # Task 6640: the label set of the PROVIDER, from the same honest read as
+    # ``categories``. Metorite never writes it, and the label learner compares
+    # each new read with it (``scheduler._judge_label_moves``).
+    ("labels", "CASE WHEN :categories_authoritative "
+               "THEN EXCLUDED.labels "
+               "ELSE email_messages.labels END"),
     ("categories", "CASE WHEN :categories_authoritative "
                    "THEN EXCLUDED.categories "
                    "ELSE email_messages.categories END"),
@@ -124,13 +144,27 @@ _SYNCED_COLUMNS: tuple[tuple[str, str], ...] = (
                   "email_messages.body_text) END"),
     ("body_html", "COALESCE(NULLIF(EXCLUDED.body_html, ''), email_messages.body_html)"),
     ("snippet", "COALESCE(NULLIF(EXCLUDED.snippet, ''), email_messages.snippet)"),
-    ("has_attachments", "EXCLUDED.has_attachments"),
+    # Task 6040: a list of Graph gives ``hasAttachments`` false for a mail whose
+    # only file is an inline PDF. So a stored file keeps the flag. A draft can
+    # lose a file, so its flag follows the provider. The look at the files runs
+    # only when the flag would go from true to false.
+    ("has_attachments",
+     "CASE WHEN email_messages.has_attachments AND NOT EXCLUDED.has_attachments "
+     "AND LOWER(EXCLUDED.folder) NOT IN ('drafts', 'draft') "
+     "THEN EXISTS (SELECT 1 FROM email_attachments f"
+     " WHERE f.message_id = email_messages.id) "
+     "ELSE EXCLUDED.has_attachments END"),
     ("is_read", "EXCLUDED.is_read"),
     ("is_starred", "EXCLUDED.is_starred"),
     ("is_flagged", "EXCLUDED.is_flagged"),
     ("unsubscribe_link",
      "COALESCE(EXCLUDED.unsubscribe_link, email_messages.unsubscribe_link)"),
-    ("received_at", "EXCLUDED.received_at"),
+    # DIG-4a (task 5378): a NULL never replaces a stored date, and an
+    # estimate (``received_at_estimated``) never replaces one either. A date
+    # that the provider gave still replaces it, as before.
+    ("received_at", "CASE WHEN :received_at_estimated "
+                    "THEN COALESCE(email_messages.received_at, EXCLUDED.received_at) "
+                    "ELSE COALESCE(EXCLUDED.received_at, email_messages.received_at) END"),
 )
 
 # 🔴 **The "changed?" guard. Measured on production, 2026-10-07.** Without it
@@ -168,6 +202,65 @@ _ON_CONFLICT_UPDATE = "".join((
     ")\n",
 ))
 
+# ── A provider id that names another mail now (task 6029) ───────────────────
+# An IMAP server that builds a folder again gives the UIDs to other mails. The
+# upsert keeps what a re-sync left empty, so the row of the UID then held the
+# NEW mail's subject with the OLD mail's HTML, and a forward sent it out.
+#
+# So a row with another Message-ID is emptied first. The upsert after it, in
+# the same transaction, then writes the new mail and keeps nothing. Only a mail
+# with ``provider_id_reusable`` comes here, so Gmail and Outlook never do.
+#
+# `draft_kind` goes too (SG-5b): it says what the old draft was. The sync never
+# writes it otherwise, so it is not in `_SYNCED_COLUMNS` or in the INSERT.
+#
+# ⚠️ `rules_processed_at` stays. Without it, the rules run again on each mail
+# of the rebuilt folder, and a rule can send mail out. Fence: the R8 tests of
+# tests/unit/test_email_row_of_another_mail_r8.py.
+
+#: Only two ids of this form say that two mails differ. Python cuts an odd id.
+_USABLE_MESSAGE_ID = re.compile(r"<[^<>]+>")
+
+_EMPTY_OTHER_MAIL = """UPDATE email_messages
+   SET internet_message_id = NULL, body_text = NULL, body_html = NULL,
+       snippet = NULL, unsubscribe_link = NULL, received_at = NULL,
+       categories = '{}', snoozed_until = NULL, invite_tries = NULL,
+       insights_at = NULL, insights_tries = 0, insights_busy_since = NULL,
+       draft_kind = NULL
+ WHERE account_id = :account_id AND provider_message_id = :provider_id
+   AND internet_message_id ~ '<[^<>]+>' AND internet_message_id <> :imid
+ RETURNING id"""
+
+#: What the old mail left on the id of the row. The approve and the undo of a
+#: rule run act on the PROVIDER id that the run holds, which names the new mail
+#: now. So the run keeps neither id, and one that waits for an answer is closed.
+_DROP_OTHER_MAIL = (
+    *(f"DELETE FROM {table} WHERE message_id = :id"
+      for table in ("email_insights", "email_attachments", "email_embeddings")),
+    "UPDATE email_executed_rules SET message_id = NULL, provider_message_id = NULL,"
+    " status = CASE WHEN status = 'PENDING' THEN 'SKIPPED' ELSE status END"
+    " WHERE message_id = :id",
+)
+
+
+async def _empty_row_of_another_mail(db: Any, account_id: str, msg: Any) -> None:
+    """Empty the stored row of *msg*'s provider id when it holds another mail."""
+    imid = strip_nul(getattr(msg, "internet_message_id", None) or "")
+    if not _USABLE_MESSAGE_ID.search(imid):
+        return
+    res = await db.execute(text(_EMPTY_OTHER_MAIL), {
+        "account_id": account_id, "provider_id": strip_nul(msg.provider_message_id),
+        "imid": imid})
+    try:
+        ids = [row.id for row in res.fetchall()]
+    except Exception:  # a test fake with no rows API
+        ids = []
+    for row_id in ids:
+        logger.info("email.row_of_another_mail account=%s", account_id)
+        for sql in _DROP_OTHER_MAIL:
+            await db.execute(text(sql), {"id": row_id})
+
+
 # Insert-only: never touch an existing row (inbound SMTP/webhook — the message is
 # authoritative on first arrival and later reconciled by the sync paths).
 _ON_CONFLICT_NOTHING = (
@@ -180,14 +273,100 @@ _ON_CONFLICT_NOTHING = (
 # each mailbox (2026-10-28, about 92,000 sweep reads in nine days).
 _RETURNING = "\n   RETURNING id"
 
-_ATTACHMENT_INSERT = """INSERT INTO email_attachments
-       (message_id, filename, mime_type, size_bytes, provider_attachment_id)
-     VALUES (
-       (SELECT id FROM email_messages
-        WHERE account_id = :account_id AND provider_message_id = :provider_id),
-       :filename, :mime_type, :size_bytes, :provider_attachment_id
-     )
-     ON CONFLICT (message_id, provider_attachment_id) DO NOTHING"""
+#: Task 5779. The one write of an attachment row, for the sync path and the
+#: two hydrate paths of the gateway. ``{message_id}`` is the SQL that gives
+#: the id of the mail: a bind, or the look-up by provider id.
+#:
+#: The key is the PART of the mail (``provider_part_id``), never the Gmail
+#: ``attachmentId``: Gmail gives a new one on each fetch, so the key of
+#: migration 88 never matched, and each re-fetch added a copy.
+#:
+#: 1. ``hit`` finds the row of this part: a row with this part id, else a
+#:    legacy row (NULL part id, from before migration 660) with this handle,
+#:    or with this file name and size. ⚠️ An inline file never takes a legacy
+#:    row by its name and size (task 6040): that row is an attachment of the
+#:    same name and size, and a stored id would then serve other bytes. A file
+#:    with no part id at all still does. Else each fetch of it adds a row,
+#:    because Gmail gives a new handle each time.
+#: 2. ``upd`` writes the part id and the newest handle on that row. It skips
+#:    the write when another row of the mail holds the handle, so the 88
+#:    index never refuses the statement.
+#: 3. The INSERT runs only when no row was found. The bare ``ON CONFLICT DO
+#:    NOTHING`` takes a race on either unique index (88 or 660).
+_ATTACHMENT_UPSERT_TEMPLATE = """WITH m AS (SELECT {message_id} AS id),
+hit AS (
+  SELECT x.id
+    FROM email_attachments x, m
+   WHERE x.message_id = m.id
+     AND (x.provider_part_id = CAST(:provider_part_id AS text)
+          OR (x.provider_part_id IS NULL
+              AND (x.provider_attachment_id = CAST(:provider_attachment_id AS text)
+                   OR ((NOT CAST(:inline AS boolean)
+                        OR CAST(:provider_part_id AS text) IS NULL)
+                       AND x.filename = CAST(:filename AS text)
+                       AND x.size_bytes IS NOT DISTINCT FROM
+                           CAST(:size_bytes AS bigint)))))
+   ORDER BY (x.provider_part_id IS NULL),
+            (x.provider_attachment_id IS DISTINCT FROM
+             CAST(:provider_attachment_id AS text)),
+            x.created_at ASC NULLS LAST, x.id
+   LIMIT 1
+),
+upd AS (
+  UPDATE email_attachments ea
+     SET provider_part_id = COALESCE(CAST(:provider_part_id AS text),
+                                     ea.provider_part_id),
+         provider_attachment_id = CAST(:provider_attachment_id AS text)
+    FROM hit, m
+   WHERE ea.id = hit.id
+     AND (ea.provider_part_id IS NULL
+          OR ea.provider_part_id = CAST(:provider_part_id AS text))
+     -- No dead row when nothing changes (an IMAP or Outlook re-fetch).
+     AND (ea.provider_part_id IS DISTINCT FROM
+              COALESCE(CAST(:provider_part_id AS text), ea.provider_part_id)
+          OR ea.provider_attachment_id IS DISTINCT FROM
+              CAST(:provider_attachment_id AS text))
+     AND NOT EXISTS (
+           SELECT 1 FROM email_attachments y
+            WHERE y.message_id = m.id
+              AND y.provider_attachment_id = CAST(:provider_attachment_id AS text)
+              AND y.id <> ea.id)
+  RETURNING ea.id
+)
+INSERT INTO email_attachments
+       (message_id, filename, mime_type, size_bytes, provider_attachment_id,
+        provider_part_id)
+SELECT m.id, CAST(:filename AS text), CAST(:mime_type AS text),
+       CAST(:size_bytes AS bigint), CAST(:provider_attachment_id AS text),
+       CAST(:provider_part_id AS text)
+  FROM m
+ WHERE m.id IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM hit)
+ON CONFLICT DO NOTHING"""
+
+#: The sync path: the mail is found by its provider id.
+_ATTACHMENT_INSERT = _ATTACHMENT_UPSERT_TEMPLATE.format(
+    message_id="(SELECT id FROM email_messages"
+               " WHERE account_id = :account_id"
+               " AND provider_message_id = :provider_id)")
+
+#: The hydrate paths of the gateway: the id of the mail is known.
+ATTACHMENT_UPSERT_BY_ID = _ATTACHMENT_UPSERT_TEMPLATE.format(
+    message_id="CAST(:message_id AS uuid)")
+
+
+def attachment_params(att: Any) -> dict[str, Any]:
+    """The binds of one attachment for :data:`ATTACHMENT_UPSERT_BY_ID` and the
+    sync insert. NUL bytes go, because Postgres refuses them in text."""
+    part = getattr(att, "provider_part_id", None)
+    return {
+        "filename": strip_nul(att.filename),
+        "mime_type": strip_nul(att.mime_type),
+        "size_bytes": att.size_bytes,
+        "provider_attachment_id": strip_nul(att.provider_attachment_id),
+        "provider_part_id": strip_nul(part) if part is not None else None,
+        "inline": bool(getattr(att, "inline", False)),
+    }
 
 
 # Renamed conversation-status labels, canonicalised AT INGEST. On a
@@ -233,19 +412,47 @@ def _bodies(msg: Any) -> tuple[str | None, str | None, bool]:
     return body_text, body_html, derived
 
 
-def _message_params(account_id: str, msg: Any) -> dict[str, Any]:
+def strip_nul(value: Any) -> Any:
+    """*value* with each character that Postgres refuses removed.
+
+    Task 5395 removed NUL (``\\x00``). Task 5528 removes each lone surrogate
+    too, because asyncpg cannot encode one and ``jsonb`` refuses its escape.
+    One old mail that held such a character failed a whole download. The
+    rule is ``acb_common.pg_text.storable``, with the empty replacement, so
+    this module keeps no second copy of it. It walks strings, lists, tuples
+    and dicts (keys too), and returns every other value as it is. The persist
+    seam applies it to each bound field of a mail, so no provider cleans its
+    own text, and a batch writes with no savepoint for each mail."""
+    return storable(value, replacement="")
+
+
+def _message_params(
+    account_id: str, msg: Any, *, mark_invite: bool = False,
+) -> dict[str, Any]:
     """Bind params for one message row. Attribute access is duck-typed so both the
     provider :class:`EmailMessage` dataclass and the gateway's message model work;
     ``getattr`` guards the fields older/inbound messages may omit."""
     body_text, body_html, text_derived = _bodies(msg)
-    return {
+    params = {
         # Bound for the insert-only path too, as `categories_authoritative` is.
         "body_text_derived": text_derived,
+        # DIG-4a: bound for the insert-only path too, as the flag above is.
+        "received_at_estimated": bool(getattr(msg, "received_at_estimated", False)),
+        # CE-16b: 0 marks a new row whose invite waits. The INSERT is the only
+        # writer, so a history replay never marks a mail again.
+        "invite_tries": 0 if mark_invite and getattr(msg, "has_invite_part", False)
+        else None,
         "id": str(uuid4()),
         "account_id": account_id,
-        "provider_id": msg.provider_message_id,
+        "provider_id": strip_nul(msg.provider_message_id),
         "internet_message_id": getattr(msg, "internet_message_id", None),
         "thread_id": msg.thread_id,
+        # Task 5648: bound for the insert-only path too. ``upsert_message``
+        # sets the IMAP thread and ``keep_thread`` under the flag.
+        "thread_refs": (list(strip_nul(msg.thread_refs))
+                        if getattr(msg, "thread_refs", None) is not None
+                        else None),
+        "keep_thread": False,
         "folder": msg.folder or "INBOX",
         "labels": msg.labels,
         "categories": _canon_categories(getattr(msg, "categories", [])),
@@ -255,19 +462,19 @@ def _message_params(account_id: str, msg: Any) -> dict[str, Any]:
             getattr(msg, "categories_authoritative", False)
         ),
         "importance": getattr(msg, "importance", "normal") or "normal",
-        "from_addr": json.dumps({
+        # The four address fields hold objects here. They are cleaned of NUL
+        # and turned into JSON text below (task 5395), because the JSON text
+        # of a NUL is the escape ``\u0000``, which jsonb refuses.
+        "from_addr": {
             "name": msg.from_address.name if msg.from_address else "",
             "email": msg.from_address.email if msg.from_address else "",
-        }),
-        "to_addrs": json.dumps(
-            [{"name": a.name, "email": a.email} for a in msg.to_addresses]
-        ),
-        "cc_addrs": json.dumps(
-            [{"name": a.name, "email": a.email} for a in msg.cc_addresses]
-        ),
-        "bcc_addrs": json.dumps(
-            [{"name": a.name, "email": a.email} for a in msg.bcc_addresses]
-        ),
+        },
+        "to_addrs": [{"name": a.name, "email": a.email}
+                     for a in msg.to_addresses],
+        "cc_addrs": [{"name": a.name, "email": a.email}
+                     for a in msg.cc_addresses],
+        "bcc_addrs": [{"name": a.name, "email": a.email}
+                      for a in msg.bcc_addresses],
         "subject": msg.subject,
         "body_text": body_text,
         "body_html": body_html,
@@ -279,20 +486,69 @@ def _message_params(account_id: str, msg: Any) -> dict[str, Any]:
         "unsubscribe_link": getattr(msg, "unsubscribe_link", None),
         "received_at": msg.received_at,
     }
+    params = strip_nul(params)
+    for key in ("from_addr", "to_addrs", "cc_addrs", "bcc_addrs"):
+        params[key] = json.dumps(params[key])
+    return params
+
+
+#: The subject that each parser gives a mail with no subject (Gmail, Outlook,
+#: IMAP and the inbound receiver).
+NO_SUBJECT = "(no subject)"
+
+#: The class key of a refused message. It is also a class of §24.2.
+EMPTY_SHELL = "empty_shell"
+
+
+def refusal_class(msg: Any) -> str | None:
+    """The class key when :func:`upsert_message` refuses *msg*, else None.
+
+    DIG-1 (task 5252, ``email_app_master_plan.md`` §24.4). A message is an
+    empty shell when ALL of these are true: ``received_at`` is None, the
+    ``internet_message_id`` is empty, the sender address is empty, the
+    subject is empty or ``(no subject)``, ``body_text``, ``body_html`` and
+    ``snippet`` are each empty, no recipient (To, Cc or Bcc) has an
+    address, and the message has no attachment (``attachments`` and
+    ``has_attachments``). One field with a value keeps the message, so a
+    real draft passes. The rule reads no provider and no id
+    form. It is pure: it reads only the attributes of *msg*."""
+    if getattr(msg, "received_at", None) is not None:
+        return None
+    if getattr(msg, "internet_message_id", None):
+        return None
+    sender = getattr(msg, "from_address", None)
+    if sender is not None and getattr(sender, "email", None):
+        return None
+    if getattr(msg, "subject", None) not in (None, "", NO_SUBJECT):
+        return None
+    for field in ("body_text", "body_html", "snippet"):
+        if getattr(msg, field, None):
+            return None
+    for field in ("to_addresses", "cc_addresses", "bcc_addresses"):
+        if any(getattr(a, "email", None)
+               for a in (getattr(msg, field, None) or [])):
+            return None
+    if getattr(msg, "attachments", None) or getattr(msg, "has_attachments", False):
+        return None
+    return EMPTY_SHELL
 
 
 async def upsert_message(
     db: Any, account_id: str, msg: Any, *, on_conflict: str = "update",
-    reclaim: bool = False,
+    reclaim: bool = False, mark_invite: bool = False,
 ) -> bool:
     """Insert or update one normalized provider message + its attachment metadata.
 
     Returns True when it inserted or updated the message row, and False when
     the row was already current (the guard skipped it) or ``DO NOTHING`` hit.
+    It also returns False, and runs no SQL, for an empty shell
+    (:func:`refusal_class`, DIG-1). A refusal never raises.
 
     The single ingest write path shared by manual sync, the background scheduler,
     the history backfill and the inbound handler.
 
+    * ``mark_invite`` marks a NEW row that holds a calendar invite
+      (CE-16b, ``mail_invites``). Only the sync passes it.
     * ``on_conflict="update"`` (default) refreshes an existing row, preserving a
       non-empty stored body / snippet / unsubscribe link.
     * ``on_conflict="nothing"`` inserts brand-new mail only and never touches an
@@ -325,6 +581,19 @@ async def upsert_message(
     # first, and the row would swap its id at each sync (GM-2). Known limit
     # EM-G1-f1: on Outlook, the Sent copy and the Inbox copy of a mail that a
     # member sends to their own address hold one Message-ID, so this folds them.
+    if getattr(msg, "update_only", False):
+        return await _update_known_state(db, account_id, msg)
+
+    # DIG-1 (task 5252, §24.4): an empty shell adds no row, for each
+    # provider. It comes after the stub branch, so an Outlook stub keeps its
+    # state write. It comes before the reclaim, so a refused shell never
+    # re-keys a row and never writes an attachment.
+    refused = refusal_class(msg)
+    if refused is not None:
+        logger.info("email.upsert_refused account=%s class=%s",
+                    account_id, refused)
+        return False
+
     imid = getattr(msg, "internet_message_id", None)
     if reclaim and on_conflict == "update" and imid:
         await db.execute(text(
@@ -338,26 +607,77 @@ async def upsert_message(
             "  AND (SELECT COUNT(*) FROM email_messages c "
             "        WHERE c.account_id = :aid "
             "          AND c.internet_message_id = :imid) = 1"),
-            {"new_pmid": msg.provider_message_id, "aid": account_id,
-             "imid": imid})
+            {"new_pmid": strip_nul(msg.provider_message_id), "aid": account_id,
+             "imid": strip_nul(imid)})
 
+    if on_conflict == "update" and getattr(msg, "provider_id_reusable", False) is True:
+        await _empty_row_of_another_mail(db, account_id, msg)
+
+    params = _message_params(account_id, msg, mark_invite=mark_invite)
+    # Task 5648 (§25, D-EM-76): the thread of an IMAP mail is the root of its
+    # conversation. Only the IMAP parse sets ``thread_refs``.
+    own = None
+    threaded = params["thread_refs"] is not None and imap_threads.imap_threading_on()
+    if threaded:
+        # Review P2 (2026-12-17): the cleaned id, so a NUL never reaches
+        # a thread key (tasks 5395 and 5528).
+        own = imap_threads.own_ref(params["internet_message_id"])
+        params["thread_id"] = await imap_threads.key_for(
+            db, account_id, own, params["thread_refs"], params["thread_id"])
+        params["keep_thread"] = True
     conflict = _ON_CONFLICT_UPDATE if on_conflict == "update" else _ON_CONFLICT_NOTHING
-    res = await db.execute(text(_INSERT + conflict + _RETURNING),
-                           _message_params(account_id, msg))
+    res = await db.execute(text(_INSERT + conflict + _RETURNING), params)
     written = _returned_a_row(res)
+    if threaded and written:
+        await imap_threads.pull_late_replies(
+            db, account_id, params["provider_id"], own)
     for att in msg.attachments:
         await db.execute(
             text(_ATTACHMENT_INSERT),
             {
                 "account_id": account_id,
-                "provider_id": msg.provider_message_id,
-                "filename": att.filename,
-                "mime_type": att.mime_type,
-                "size_bytes": att.size_bytes,
-                "provider_attachment_id": att.provider_attachment_id,
+                "provider_id": strip_nul(msg.provider_message_id),
+                **attachment_params(att),
             },
         )
     return written
+
+
+#: Task 5248. The one write of an ``update_only`` item: it changes the state
+#: fields that the item carries on a stored row, and it never inserts. A NULL
+#: bind keeps the stored value. The guard skips a row that is current.
+_UPDATE_KNOWN_STATE = """UPDATE email_messages
+   SET is_read = COALESCE(CAST(:is_read AS boolean), is_read),
+       is_flagged = COALESCE(CAST(:is_flagged AS boolean), is_flagged),
+       updated_at = now()
+ WHERE account_id = :account_id AND provider_message_id = :provider_id
+   AND (is_read, is_flagged) IS DISTINCT FROM
+       (COALESCE(CAST(:is_read AS boolean), is_read),
+        COALESCE(CAST(:is_flagged AS boolean), is_flagged))
+ RETURNING id"""
+
+
+async def _update_known_state(db: Any, account_id: str, msg: Any) -> bool:
+    """Write an ``update_only`` item (task 5248). True when a row changed.
+
+    The Outlook parse marks an item with no ``receivedDateTime`` and no
+    ``internetMessageId``, or with an id in the EWS alphabet. Such an item
+    once became an empty row with no date, which sorted first in the list.
+    Now it adds no row. When it carries ``isRead`` or ``flag``, it updates
+    a row that is already stored under its id, and nothing else. The log
+    line holds the account and the reason, and no value of the mail."""
+    state = dict(getattr(msg, "known_state", None) or {})
+    logger.info("email.upsert_insert_refused account=%s state_fields=%d",
+                account_id, len(state))
+    if not state:
+        return False
+    res = await db.execute(text(_UPDATE_KNOWN_STATE), {
+        "account_id": account_id,
+        "provider_id": strip_nul(msg.provider_message_id),
+        "is_read": state.get("is_read"),
+        "is_flagged": state.get("is_flagged"),
+    })
+    return _returned_a_row(res)
 
 
 def _returned_a_row(res: Any) -> bool:

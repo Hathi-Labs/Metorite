@@ -69,16 +69,18 @@ describe("the chat wiring", () => {
 
 describe("no card pins above the composer (owner report, 2026-10-23)", () => {
   const chat = readFileSync(join(__dirname, "..", "components/AgentChat.tsx"), "utf-8");
-  const form = chat.slice(chat.indexOf("<form onSubmit={handleSubmit}"));
+  const form = chat.slice(chat.indexOf("onSubmit={handleSubmit}"));
 
   it("the waiting cards draw in the thread, after its last message", () => {
-    expect(chat).toContain("{msg.id === hitlAnchorId && renderHitlCards()}");
-    expect(chat).toContain("visibleMessages[visibleMessages.length - 1].id");
+    // Task 5535: a waiting card draws after the newest message, and an
+    // answered one keeps its place (`lib/cardSlots.ts`).
+    expect(chat).toContain("{renderCardsAt(msg.id)}");
+    expect(chat).toContain("const lastShownId = newestShown(shownIds);");
     expect(chat).not.toContain("data-pinned-ask");
   });
 
   it("the composer form draws no card", () => {
-    expect(form).not.toContain("renderHitlCards()");
+    expect(form).not.toContain("renderCardsAt(");
     expect(form).not.toMatch(/Draft(Result)?Card|ConfirmationCard|ElicitationCard/);
   });
 });

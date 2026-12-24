@@ -52,6 +52,10 @@ _ROWS = [
 _RID = "c" * 32
 
 
+#: Task 4348 slice 2b-2a: the org that each run-key call of this file names.
+_KEY_ORG = "0b2a0b2a-0000-4000-8000-00000000b2a1"
+
+
 def _card(**extra):
     return {
         "title": _QUESTION, "detail": "", "context": "", "request_id": _RID,
@@ -382,7 +386,7 @@ def test_a_durable_row_gives_the_display_from_its_payload():
         "thread_id": "t-p", "state": "parked", "kind": "confirmation",
         "question": _QUESTION, "payload": _card(), "request_id": _RID,
     }
-    sent = asyncio.run(card_answer_from_ask("t-p", row, 'APPROVE {"rows": ["row-2"]}'))
+    sent = asyncio.run(card_answer_from_ask("t-p", row, 'APPROVE {"rows": ["row-2"]}', organization_id=_KEY_ORG))
     assert sent is not None
     assert "row-2: Fix the extruder" in sent.message
     assert sent.display["rows"] == ["Fix the extruder"]

@@ -6,6 +6,9 @@ import AppIcon, { themedIcon } from "@/components/Icon";
 import { useState } from "react";
 import { useEmailStore, isRealFolder, foldersInScope, checkedRows } from "../lib/emailStore";
 import { LabelMenu } from "./LabelMenu";
+import { useMarkDone } from "./useMarkDone";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { msgsLabel } from "../lib/relatedHits";
 
 /**
  * EmailToolbar — the single action bar that spans the email-list + viewer
@@ -31,6 +34,7 @@ export function EmailToolbar() {
 
   const selectedEmail = emails.find((e) => e.id === selectedEmailId) ?? null;
   const captureEmailToTasks = useEmailStore((s) => s.captureEmailToTasks);
+  const { enabled: canMarkDone, markDone } = useMarkDone();
   const [showMove, setShowMove] = useState(false);
   const [showLabel, setShowLabel] = useState(false);
   const [showMore, setShowMore] = useState(false);
@@ -47,11 +51,26 @@ export function EmailToolbar() {
   const checkedCount = checkedRows({ emails, selectedIds }).length;
   if (checkedCount > 0) {
     return (
-      <div className="flex items-center gap-1 px-3 py-2.5 border-b border-border flex-shrink-0 bg-primary/10 overflow-x-auto scrollbar-hide">
+      <div className="flex items-center gap-1 px-3 py-2.5 border-b border-border flex-shrink-0 bg-primary/10 overflow-x-auto scrollbar-hide" {...(DESIGN_REFRESH ? { "data-rf-mail-toolbar": "selection" } : {})}>
         <span className="text-xs font-medium text-foreground px-1">
           {checkedCount} selected
         </span>
         <div className="flex-1" />
+        {canMarkDone && (
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="Check"
+            className="flex-shrink-0"
+            onClick={() => {
+              const ids = checkedRows({ emails, selectedIds });
+              void markDone(emails.filter((e) => ids.includes(e.id)));
+              clearEmailSelection();
+            }}
+          >
+            Mark done
+          </Button>
+        )}
         <TBtn icon={themedIcon("MailOpen")} label="Mark read" onClick={() => bulkUpdateSelected({ isRead: true })} />
         <TBtn icon={themedIcon("Mail")} label="Mark unread" onClick={() => bulkUpdateSelected({ isRead: false })} />
         <TBtn icon={themedIcon("Flag")} label="Flag" onClick={() => bulkUpdateSelected({ isFlagged: true })} />
@@ -63,7 +82,7 @@ export function EmailToolbar() {
   }
 
   return (
-    <div className="flex items-center gap-1 px-3 py-2.5 border-b border-border flex-shrink-0 bg-card overflow-x-auto scrollbar-hide">
+    <div className="flex items-center gap-1 px-3 py-2.5 border-b border-border flex-shrink-0 bg-card overflow-x-auto scrollbar-hide" {...(DESIGN_REFRESH ? { "data-rf-mail-toolbar": "actions" } : {})}>
       {/* Compose — always available */}
       <Button size="none" radius="keep" layout="flex items-center" title="New Email" onClick={() => openCompose()} className="gap-1.5 px-3 py-2 rounded-md flex-shrink-0">
         <AppIcon name="Pencil" size={15} />
@@ -79,6 +98,18 @@ export function EmailToolbar() {
           <TBtn icon={themedIcon("ReplyAll")} label="Reply All" onClick={() => setViewerCommand("reply-all")} />
           <TBtn icon={themedIcon("Reply")} label="Reply" onClick={() => setViewerCommand("reply")} />
           <TBtn icon={themedIcon("Forward")} label="Forward" onClick={() => setViewerCommand("forward")} />
+          {canMarkDone && selectedEmail.threadId && (
+            <Button
+              variant="ghost"
+              size="sm"
+              icon="Check"
+              title="Mark done (d)"
+              className="flex-shrink-0"
+              onClick={() => void markDone([selectedEmail])}
+            >
+              Done
+            </Button>
+          )}
 
           <TBtn
             icon={themedIcon("ListChecks")}
@@ -186,8 +217,8 @@ export function EmailToolbar() {
         <>
           <div className="flex-1" />
           <span className="text-[11px] text-muted-foreground pr-1 whitespace-nowrap flex-shrink-0">
-            {emails.length}
-            {emailsTotal > emails.length ? ` of ${emailsTotal}` : ""} msgs
+            {/* MIQ-5a: `emailsTotal` counts keyword hits only (relatedHits.ts). */}
+            {msgsLabel(emails, emailsTotal)}
           </span>
         </>
       )}

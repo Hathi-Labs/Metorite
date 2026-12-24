@@ -21,12 +21,12 @@ import { useEffect, useState } from "react";
 import { AppTopBar } from "@/components/AppTopBar";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { useMobileDrawer } from "@/components/AppShell";
+import { usePhoneBar, useSheetTab } from "@/lib/shell/phoneBarEvent";
 
 type Tab = { href: string; label: string; icon: ThemedIcon; exact?: boolean };
 
 const TABS: Tab[] = [
   { href: "/whatsapp", label: "Inbox", icon: themedIcon("Inbox"), exact: true },
-  { href: "/whatsapp/calls", label: "Calls", icon: themedIcon("Phone") },
   { href: "/whatsapp/insights", label: "Pulse", icon: themedIcon("Activity") },
   { href: "/whatsapp/settings/categories", label: "Categories", icon: themedIcon("Tags") },
   { href: "/whatsapp/settings/replies", label: "Replies", icon: themedIcon("MessageSquareText") },
@@ -76,7 +76,7 @@ function SectionNavDrawer({
         <Link
           href="/whatsapp/connect"
           onClick={onNavigate}
-          className="flex items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-2.5 text-sm font-semibold text-primary-foreground hover:opacity-90"
+          className="flex items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-2.5 text-sm font-semibold text-primary-foreground hover:bg-primary-hover"
         >
           <AppIcon name="Plus" className="h-4 w-4 shrink-0" />
           Connect a number
@@ -89,7 +89,10 @@ function SectionNavDrawer({
 export default function WhatsAppLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { isMobile } = useViewMode();
-  const { open: openDrawer, close: closeDrawer } = useMobileDrawer();
+  const { open: openDrawer, close: closeDrawer, isOpen: drawerOpen, shows: drawerShows } = useMobileDrawer();
+  // Sections shows selected in the bar while its sheet is open (MOB-12).
+  const [sheetTab, markSheetTab] = useSheetTab(drawerOpen, drawerShows);
+  usePhoneBar({ active: sheetTab });
   const isActive = (t: Tab) => isTabActive(t, pathname);
   // The sections rail, shown until the member hides it from the bar.
   const [railOpen, setRailOpen] = useState(true);
@@ -101,13 +104,14 @@ export default function WhatsAppLayout({ children }: { children: React.ReactNode
   useEffect(() => {
     const handler = (e: Event) => {
       if ((e as CustomEvent<string>).detail !== "wa-sections") return;
+      markSheetTab("wa-sections");
       openDrawer(
         <SectionNavDrawer pathname={pathname} onNavigate={closeDrawer} />
       );
     };
     window.addEventListener("cc-mobile-nav", handler);
     return () => window.removeEventListener("cc-mobile-nav", handler);
-  }, [openDrawer, closeDrawer, pathname]);
+  }, [openDrawer, closeDrawer, markSheetTab, pathname]);
 
   // ── Mobile: no in-page chrome; the section nav lives in the bottom drawer ─
   if (isMobile) {
@@ -158,7 +162,7 @@ export default function WhatsAppLayout({ children }: { children: React.ReactNode
           <Link
             href="/whatsapp/connect"
             title="Connect a number"
-            className="flex items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-[12px] font-semibold text-primary-foreground hover:opacity-90"
+            className="flex items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-[12px] font-semibold text-primary-foreground hover:bg-primary-hover"
           >
             <AppIcon name="Plus" className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden md:inline">Connect</span>

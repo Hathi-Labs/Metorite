@@ -26,14 +26,19 @@
  * order of `orderLanes`, the function the board calls. A move saves at once
  * through the order route. Edit opens one `Modal` for the rest.
  *
+ * **One way to save** (CRM-U17b-2b, crm_platform.md §20.21). Each control that
+ * saves on change runs through `useAction` and shows a `SaveMark`: the stage
+ * order, "Column order", the lost reason order, each Hidden box and a rename.
+ * The writes and their Undo are in `../lib/saveUndo.ts`.
+ *
  * Gated on `feature:crm` like the rest of the app (D-CRM-3 — the sales team
  * manages its own pipeline). The one control that needs more is the Zoho pull,
  * which is floored on `admin:access:manage` server-side; hiding it here is the
  * courtesy half.
  *
  * Native mode with several pipelines (CRM-Q2) shows one read-only section for
- * each. The stage routes for a second pipeline are not in this build. Mirror
- * mode takes any count of pipelines, with a picker over the list.
+ * each, or `PipelineStages` (CRM-M3c) behind `CRM_STAGE_EDIT_ORGS`. Mirror mode takes any count of pipelines,
+ * with a picker over the list.
  *
  * **Mirror mode** (WS-53 CRM-C3, crm_platform.md §20.6 item 14). Zoho owns the
  * stages, and an admin edits the Metorite overlay: the order, the win chance,
@@ -55,7 +60,9 @@ import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 import SelectButton, { type SelectOption } from "@/components/ui/SelectButton";
 import Tabs, { type TabDef } from "@/components/Tabs";
-import { useEffect, useId, useState } from "react";
+import { useAction } from "@/lib/useAction";
+import SaveMark from "@/components/ui/SaveMark";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   orderLanes,
   REQUIREABLE_FIELD_LABELS,
@@ -63,31 +70,52 @@ import {
   stageAccent,
   stageIcon,
 } from "../lib/board";
+import * as api from "../lib/api";
 import { TRY_AGAIN } from "../lib/api";
 import { colorOptions } from "../lib/colorOptions";
+import { defaultDealName, defaultFeedOption, defaultFeedWords, type PipelineKind } from "../lib/newPipeline";
 import { orderedPipelines, placesOf, showPicker } from "../lib/pipelines";
 import {
+  hideSave,
+  reasonDraftKey,
+  reasonDrop,
+  renameSave,
+  rowMark,
+  stageOrderView,
+  stageSave,
+  writeBusy,
+  type MovedOrder,
+  type WrittenReason,
+} from "../lib/pipelineSaves";
+import { feedSpec } from "../lib/saveUndo";
+import {
   CLAMPED_PROBABILITY,
-  changedFields,
   draftOf,
   orderAfterMove,
   overlayPatch,
+  planStatusEdit,
   reorder,
   STATUS_TYPE_LABELS,
+  toggleRequirement,
   validateLostReasonDraft,
   validateOverlayProbability,
   validateStatusDraft,
   vocabularyShows,
-  type PositionPatch,
   type VocabularyState,
 } from "../lib/settings";
 import type { SettingsSectionId } from "../lib/settingsSections";
+import type { FieldDef } from "../lib/fields";
+import { needOptions, orderedNeeds, type NeedOption } from "../lib/stageRules";
 import { useCrmStore } from "../lib/store";
+import { useFieldDefs, useStageRulesFlag } from "../lib/useCrmMode";
 import ConvertMappingCard from "./ConvertMappingCard";
 import FieldMapCard from "./FieldMapCard";
+import MarkLine from "./MarkLine";
+import NewPipelineDialog from "./NewPipelineDialog";
 import FieldsCard from "./FieldsCard";
 import RecordNamesCard from "./RecordNamesCard";
 import { Card, NameList, PipelineSections, STATE_ROW, VocabularyNotice } from "./SettingsCards";
+import StageTidyCard from "./StageTidyCard";
 import SuggestionsCard from "./Suggestions";
 import SyncHealthCard from "./SyncHealthCard";
 import type {
@@ -97,6 +125,7 @@ import type {
   StatusKind,
   StatusType,
 } from "../lib/types";
+import { productName } from "@/lib/brand";
 
 /**
  * The draft of one row, kept in the CRM store under `key` (CRM-C1 review).
@@ -166,7 +195,7 @@ function MoveButtons({
 }
 
 /** Why a won or a lost stage has a fixed win chance (D-CRM-10). */
-function pinnedReason(type: StatusType): string | undefined {
+export function pinnedReason(type: StatusType): string | undefined {
   const pinned = CLAMPED_PROBABILITY[type];
   if (pinned === undefined) return undefined;
   return `A ${STATUS_TYPE_LABELS[type].toLowerCase()} stage always forecasts ${pinned}%. The type decides this.`;
@@ -193,18 +222,23 @@ export default function PipelineSettings({
   onRemoveStatus,
   onSaveLostReason,
   onRemoveLostReason,
-  onReorderLostReasons,
   setup,
   access,
   pipelines = null,
+  leadPipelines = null,
   pipelineId = null,
   showAdminCards = false,
   readOnly = false,
   studioAdmin = false,
+  pipelineCreate = false,
+  stageEditor,
   section,
   questions,
   rules,
+  memberScope = null,
 }: {
+  /** The member and the organization, for the "Not now" of the setup check. */
+  memberScope?: string | null;
   /**
    * The settings section on screen (CRM-C1). Only its cards draw. With no
    * value, every card draws. The page decides which sections the caller and
@@ -229,11 +263,29 @@ export default function PipelineSettings({
    * lead-conversion mapping. The page gives the same value to the sections.
    */
   studioAdmin?: boolean;
+  /**
+   * WS-CRM CRM-M3a: the caller is an admin, the CRM is Native, and
+   * `CRM_PIPELINES_ORGS` holds the org (`pipeline_create` of `GET /crm/mode`).
+   * Then the Deal stages card shows "New pipeline". The route checks again.
+   */
+  pipelineCreate?: boolean;
+  /**
+   * CRM-M3c: the stage editor of each pipeline, for a Native CRM with two or
+   * more. The page passes it only on `CRM_STAGE_EDIT_ORGS` and for an admin.
+   * It takes the "New pipeline" button for its header.
+   */
+  stageEditor?: (action: React.ReactNode) => React.ReactNode;
   /** The Setup hub (it holds the connection, CRM-X0) and the Access card of an admin, in this order. */
   setup?: React.ReactNode;
   access?: React.ReactNode;
   /** The deal pipelines (CRM-Q2). `null` while the gateway has no such route. */
   pipelines?: DealPipeline[] | null;
+  /**
+   * WS-CRM CRM-M4a: the lead pipelines (`GET /crm/pipelines?kind=lead`). With
+   * one or more, the Native Lead statuses card lists them to read, beside the
+   * default lead list.
+   */
+  leadPipelines?: DealPipeline[] | null;
   /** The pipeline the Deals board shows (CRM-U11). The stage list opens on it. */
   pipelineId?: string | null;
   /** The Fields and Sync health cards are for an admin. */
@@ -259,11 +311,39 @@ export default function PipelineSettings({
     body: Record<string, unknown>
   ) => Promise<boolean>;
   onRemoveLostReason: (reasonId: string) => Promise<boolean>;
-  onReorderLostReasons: (patches: PositionPatch[]) => Promise<void>;
 }) {
   const several = showPicker(pipelines);
-  const orderStatuses = useCrmStore((state) => state.orderStatuses);
-  const resetStatusOrder = useCrmStore((state) => state.resetStatusOrder);
+  // In the store, so the dialog stays open when the page mounts its phone tree.
+  const newPipelineOpen = useCrmStore((state) => state.newPipeline.open);
+  const newPipelineKind: PipelineKind = useCrmStore((state) => state.newPipeline.kind) ?? "deal";
+  const setNewPipeline = useCrmStore((state) => state.setNewPipeline);
+  const createPipeline = useCrmStore((state) => state.createPipeline);
+  // One dialog makes both kinds (CRM-M4a). A button of the other kind starts
+  // a fresh draft, so a deal draft never becomes a lead pipeline.
+  const openNew = (kind: PipelineKind) =>
+    setNewPipeline(kind === newPipelineKind ? { open: true, kind } : { open: true, kind, draft: null });
+  // CRM-M3a: "New pipeline", on the Native Deal stages card, for an admin.
+  const newPipeline =
+    pipelineCreate && !readOnly ? (
+      <Button
+        variant="secondary"
+        size="sm"
+        icon="Plus"
+        data-guide="crm.new-pipeline"
+        disabled={saving}
+        onClick={() => openNew("deal")}
+      >
+        New pipeline
+      </Button>
+    ) : undefined;
+  // CRM-M4a: the same, on the Native Lead statuses card. It opens the dialog
+  // in lead mode.
+  const newLeadPipeline = newPipeline ? (
+    <Button variant="secondary" size="sm" icon="Plus" disabled={saving} onClick={() => openNew("lead")}>
+      New pipeline
+    </Button>
+  ) : undefined;
+  const leadSections = leadPipelines && leadPipelines.length > 0 ? leadPipelines : null;
   const addStage = useCrmStore((state) => state.addStageBeforeClosed);
   /** Does the section on screen hold this card? With no section, each does. */
   const show = (id: SettingsSectionId) => !section || section === id;
@@ -297,8 +377,6 @@ export default function PipelineSettings({
                 pipelineId={pipelineId}
                 saving={saving}
                 onSave={onSaveStatus}
-                onOrder={orderStatuses}
-                onResetOrder={resetStatusOrder}
               />
             )}
           {show("lead-statuses") &&
@@ -311,15 +389,13 @@ export default function PipelineSettings({
                 statuses={leadStatuses}
                 saving={saving}
                 onSave={onSaveStatus}
-                onOrder={orderStatuses}
-                onResetOrder={resetStatusOrder}
               />
             )}
           {show("lost-reasons") &&
             held(
               "Lost reasons",
               lostReasons.length,
-              <MirrorReasonGrid reasons={lostReasons} saving={saving} onSave={onSaveLostReason} />
+              <MirrorReasonGrid reasons={lostReasons} saving={saving} />
             )}
         </>
       ) : readOnly ? (
@@ -353,15 +429,28 @@ export default function PipelineSettings({
         </>
       ) : (
         <>
+          {showAdminCards && (show("stages") || show("lead-statuses")) && (
+            // CRM tidy 3a: proposals for an admin. It writes nothing by itself.
+            <StageTidyCard
+              dealStatuses={dealStatuses}
+              leadStatuses={leadStatuses}
+              kinds={section === "stages" ? ["deal"] : section === "lead-statuses" ? ["lead"] : ["deal", "lead"]}
+              scope={memberScope ?? null}
+              saving={saving}
+            />
+          )}
           {show("stages") &&
             held(
               "Deal stages",
               dealStatuses.length,
-              several ? (
+              several && stageEditor && showAdminCards ? (
+                stageEditor(newPipeline)
+              ) : several ? (
                 <PipelineSections
                   pipelines={pipelines}
                   fallback={dealStatuses}
-                  note="Stage editing for several pipelines is not available yet."
+                  note={SEVERAL_PIPELINES_NOTE}
+                  action={newPipeline}
                 />
               ) : (
                 <StageList
@@ -371,27 +460,62 @@ export default function PipelineSettings({
                   pipelines={pipelines}
                   saving={saving}
                   onSave={onSaveStatus}
-                  onOrder={orderStatuses}
                   onRemove={onRemoveStatus}
                   onAdd={addStage}
+                  action={newPipeline}
                 />
               )
             )}
+          {newPipeline && (
+            <NewPipelineDialog
+              open={newPipelineOpen}
+              kind={newPipelineKind}
+              pipelines={newPipelineKind === "lead" ? leadPipelines : pipelines}
+              dealPipelines={pipelines}
+              saving={saving}
+              onClose={() => setNewPipeline({ open: false, draft: null })}
+              onCreate={async (body) => {
+                const refused = await createPipeline(body);
+                if (refused === null) setNewPipeline({ open: false, draft: null });
+                return refused;
+              }}
+            />
+          )}
 
           {show("lead-statuses") &&
             held(
               "Lead statuses",
               leadStatuses.length,
-              <StageList
-                kind="lead"
-                mode="native"
-                statuses={leadStatuses}
-                saving={saving}
-                onSave={onSaveStatus}
-                onOrder={orderStatuses}
-                onRemove={onRemoveStatus}
-                onAdd={addStage}
-              />
+              leadSections ? (
+                // CRM-M4a: with a lead pipeline, the default list counts as the
+                // first one, as the default deal pipeline does. The card reads
+                // only until the status editor of each pipeline.
+                <PipelineSections
+                  title="Lead statuses"
+                  pipelines={[defaultLeadList(leadStatuses), ...leadSections]}
+                  fallback={leadStatuses}
+                  note={LEAD_PIPELINES_NOTE}
+                  action={newLeadPipeline}
+                  lineOf={(p) => feedsLine(p, pipelines)}
+                  controlOf={(p) =>
+                    newPipeline && pipelines && p.id !== DEFAULT_LEAD_LIST_ID ? (
+                      <FeedPicker pipeline={p} dealPipelines={pipelines} saving={saving} onPick={api.setPipelineFeed} />
+                    ) : null
+                  }
+                  emptyLine={vocabularyState === "loading" ? "Loading statuses…" : "No statuses yet."}
+                />
+              ) : (
+                <StageList
+                  kind="lead"
+                  mode="native"
+                  statuses={leadStatuses}
+                  saving={saving}
+                  onSave={onSaveStatus}
+                  onRemove={onRemoveStatus}
+                  onAdd={addStage}
+                  action={newLeadPipeline}
+                />
+              )
             )}
 
           {show("lost-reasons") &&
@@ -403,7 +527,6 @@ export default function PipelineSettings({
                 saving={saving}
                 onSave={onSaveLostReason}
                 onRemove={onRemoveLostReason}
-                onReorder={onReorderLostReasons}
               />
             )}
         </>
@@ -440,7 +563,7 @@ const LIST_WORDS: Record<
   deal: {
     title: "Deal stages",
     line: "These are the columns of your Deals board, left to right. Drag a stage, or use its arrows, to move its column.",
-    zoho: "Zoho owns the stage names. Your order, colours and win chances stay in Metorite. Nothing here changes Zoho.",
+    zoho: `Zoho owns the stage names. Your order, colours and win chances stay in ${productName()}. Nothing here changes Zoho.`,
     add: "Add stage",
     empty: {
       mirror: "No stages from Zoho yet. The next sync brings them.",
@@ -450,7 +573,7 @@ const LIST_WORDS: Record<
   lead: {
     title: "Lead statuses",
     line: "These are the columns of your Leads board, left to right. Drag a status, or use its arrows, to move its column.",
-    zoho: "Zoho owns the status names. Your order, colours and win chances stay in Metorite. Nothing here changes Zoho.",
+    zoho: `Zoho owns the status names. Your order, colours and win chances stay in ${productName()}. Nothing here changes Zoho.`,
     add: "Add status",
     empty: {
       mirror: "No statuses from Zoho yet. The next sync brings them.",
@@ -458,6 +581,104 @@ const LIST_WORDS: Record<
     },
   },
 };
+
+/**
+ * The Native Deal stages card with two or more pipelines (CRM-M3a). It reads
+ * only while `CRM_STAGE_EDIT_ORGS` is off (CRM-M3c), so it says what is
+ * coming. The words hold for any count of pipelines.
+ */
+export const SEVERAL_PIPELINES_NOTE =
+  "Each pipeline lists its stages here to read. Stage editing for each pipeline comes in a " +
+  "later release. Until then, the stages stay as they are.";
+
+/**
+ * The Native Lead statuses card with a lead pipeline (CRM-M4a). It reads only
+ * until the status editor of each lead pipeline, a later slice.
+ */
+export const LEAD_PIPELINES_NOTE =
+  "The default list holds each lead with no pipeline, and every lead status. Each lead " +
+  "pipeline lists its statuses here to read. Status editing for each pipeline comes in a " +
+  "later release. Until then, the statuses stay as they are.";
+
+/** The id of the default lead list on the read-only card. It is no pipeline. */
+export const DEFAULT_LEAD_LIST_ID = "default-lead-list";
+
+/**
+ * The default lead list as one more section: each lead status in lane order.
+ * A lead with no pipeline sits on it, so it comes first.
+ */
+export function defaultLeadList(statuses: readonly Status[]): DealPipeline {
+  return {
+    id: DEFAULT_LEAD_LIST_ID,
+    name: "Default list",
+    is_default: false,
+    position: Number.MIN_SAFE_INTEGER,
+    kind: "lead",
+    stages: statuses.map((s) => ({ id: s.id, name: s.name, position: s.position, type: s.type })),
+  };
+}
+
+/** Where the deals of one lead pipeline go, in words. None for the default list. */
+export function feedsLine(
+  pipeline: DealPipeline,
+  dealPipelines: readonly DealPipeline[] | null | undefined,
+): string | null {
+  if (pipeline.id === DEFAULT_LEAD_LIST_ID) return null;
+  const fed = pipeline.feeds_pipeline_id
+    ? dealPipelines?.find((p) => p.id === pipeline.feeds_pipeline_id)?.name
+    : null;
+  return `Feeds deals into ${fed ?? defaultFeedWords(defaultDealName(dealPipelines))}.`;
+}
+
+/**
+ * CRM-M4b: what one lead pipeline feeds, for an admin of a Native CRM on the
+ * flag. A pick saves at once. A refusal shows in the banner of the page, and
+ * the picker keeps the stored feed.
+ */
+export function FeedPicker({
+  pipeline,
+  dealPipelines,
+  saving,
+  onPick,
+}: {
+  pipeline: DealPipeline;
+  dealPipelines: readonly DealPipeline[];
+  saving: boolean;
+  onPick: (id: string, feeds: string | null) => unknown;
+}) {
+  const action = useAction();
+  const known = dealPipelines.some((p) => p.id === pipeline.feeds_pipeline_id);
+  const value = known ? (pipeline.feeds_pipeline_id ?? "") : "";
+  return (
+    <div className="px-4 pt-1.5">
+      <SelectButton
+        label={`${pipeline.name}: feeds deals into`}
+        prefix="Feeds deals into:"
+        value={value}
+        options={[
+          defaultFeedOption(defaultDealName(dealPipelines)),
+          ...orderedPipelines(dealPipelines).map((p) => ({ value: p.id, label: p.name })),
+        ]}
+        defaultValue=""
+        disabled={writeBusy(saving, action.phase)}
+        onChange={(next) => {
+          if (next === value) return;
+          void action.run(
+            feedSpec({
+              put: onPick,
+              id: pipeline.id,
+              name: pipeline.name,
+              before: value || null,
+              after: next || null,
+            }),
+          );
+        }}
+        widthClass="w-full sm:w-96"
+      />
+      <SaveMark action={action} />
+    </div>
+  );
+}
 
 /** The two choices of "Column order" (Mirror mode). */
 const ORDER_TABS: TabDef[] = [
@@ -479,10 +700,13 @@ const laneOf = (status: Status) => ({ status, pipeline_position: null });
  * The list orders the stages with `orderLanes`, the function the board calls,
  * with the places of the pipeline on screen. So a move here shows the same
  * order on the board. A move saves at once, every id of the kind, through the
- * order route. On a failure the row goes back and the page shows the error.
+ * order route. The `SaveMark` under the list shows the result and offers
+ * Undo. On a failure the row goes back and the mark shows the reason. One mark
+ * serves the list, so it stays when a row moves.
  *
- * Mirror mode serves any count of pipelines. Native mode serves one pipeline
- * or none, and `PipelineSections` keeps the read-only list for more.
+ * Mirror mode serves any count of pipelines. Native mode edits the one
+ * pipeline on screen, and `PipelineSections` lists the stages of each pipeline
+ * to read when there are two or more.
  */
 export function StageList({
   kind,
@@ -492,13 +716,14 @@ export function StageList({
   pipelineId = null,
   saving,
   onSave,
-  onOrder,
-  onResetOrder,
   onRemove,
   onAdd,
+  action,
 }: {
   kind: StatusKind;
   mode: "mirror" | "native";
+  /** One control at the right end of the header ("New pipeline", CRM-M3a). */
+  action?: React.ReactNode;
   /** Every row of the kind, hidden and gone ones included. */
   statuses: Status[];
   /** `GET /crm/pipelines`, or null with no such route. */
@@ -511,10 +736,6 @@ export function StageList({
     statusId: string | null,
     body: Record<string, unknown>
   ) => Promise<boolean>;
-  /** Every id of the kind, in the new order. */
-  onOrder: (kind: StatusKind, ids: string[]) => Promise<boolean>;
-  /** Mirror mode: "Same as Zoho" clears the saved order. */
-  onResetOrder?: (kind: StatusKind) => Promise<boolean>;
   /** Native mode: Delete in the Edit dialog. */
   onRemove?: (kind: StatusKind, statusId: string) => Promise<boolean>;
   /** Native mode: "Add stage". The id of the new stage, or null. */
@@ -523,8 +744,8 @@ export function StageList({
   const words = LIST_WORDS[kind];
   const mirror = mode === "mirror";
   const [served, setServed] = useState<Status[]>(statuses);
-  // The full order after a move, until the re-read brings the server's.
-  const [moved, setMoved] = useState<string[] | null>(null);
+  // The order that the list wrote, until the re-read brings the server's.
+  const [moved, setMoved] = useState<MovedOrder>(null);
   const [dragging, setDragging] = useState<number | null>(null);
   const [picked, setPicked] = useState<string | null>(pipelineId);
   const [editing, setEditing] = useState<string | null>(null);
@@ -554,7 +775,12 @@ export function StageList({
     kind === "deal" && pipelines && pipelines.length > 0
       ? new Set(pipelines.flatMap((p) => p.stages.map((stage) => stage.id)))
       : null;
-  const fullIds = moved ?? orderLanes(statuses.map(laneOf), mode, places).map((l) => l.status.id);
+  const { fullIds, stored, saved } = stageOrderView({
+    mode,
+    moved,
+    adminOrder: statuses.some((status) => status.admin_order),
+    servedIds: orderLanes(statuses.map(laneOf), mode, places).map((l) => l.status.id),
+  });
   const byId = new Map(statuses.map((status) => [status.id, status]));
   // With two pipelines the list is a part: the stages of the pipeline on
   // screen, and the stages that no pipeline lists.
@@ -564,12 +790,12 @@ export function StageList({
       (status): status is Status =>
         !!status && (!several || places.has(status.id) || !listed?.has(status.id))
     );
-  const saved = statuses.some((status) => status.admin_order);
-  const custom = saved || moved !== null;
+  const order = useAction();
+  // One write at a time. The controls are off, so no click is lost unseen.
+  const busy = writeBusy(saving, order.phase);
 
-  async function saveOrder(ids: string[]) {
-    setMoved(ids);
-    if (!(await onOrder(kind, ids))) setMoved(null);
+  async function saveOrder(ids: string[] | null) {
+    await order.run(stageSave({ kind, mode, stored, ids, moved, setMoved }));
   }
 
   async function move(from: number, to: number) {
@@ -579,21 +805,21 @@ export function StageList({
 
   async function drop(to: number) {
     // A drop while a save runs would send a second order call (verifier F1).
-    if (dragging === null || saving) return;
+    if (dragging === null || busy) return;
     const from = dragging;
     setDragging(null);
     await move(from, to);
   }
 
   function chooseOrder(choice: string) {
-    if (saving) return;
+    if (busy) return;
     if (choice === "zoho") {
       // With no saved order the list is the Zoho order already.
       if (saved) setConfirmingReset(true);
       return;
     }
     // "Custom" keeps the order on screen as the saved order.
-    if (!custom) void saveOrder(fullIds);
+    if (!saved) void saveOrder(fullIds);
   }
 
   const close = () => {
@@ -605,21 +831,26 @@ export function StageList({
   return (
     <section className="rounded-xl border border-border bg-card/40" aria-label={words.title}>
       <header className="space-y-3 border-b border-border px-4 py-3">
-        <div>
-          <h2 className="text-sm font-semibold text-foreground">{words.title}</h2>
-          <p className="mt-0.5 text-xs text-muted-foreground">{words.line}</p>
+        <div className="flex items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm font-semibold text-foreground">{words.title}</h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">{words.line}</p>
+          </div>
+          {action && <div className="shrink-0">{action}</div>}
         </div>
         {mirror && (
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-medium text-foreground">Column order</span>
-              <Tabs
-                tabs={ORDER_TABS}
-                activeTab={custom ? "custom" : "zoho"}
-                onTabChange={chooseOrder}
-                variant="segmented"
-                chrome="inline"
-              />
+              <fieldset disabled={busy} className="min-w-0 disabled:opacity-60">
+                <Tabs
+                  tabs={ORDER_TABS}
+                  activeTab={saved ? "custom" : "zoho"}
+                  onTabChange={chooseOrder}
+                  variant="segmented"
+                  chrome="inline"
+                />
+              </fieldset>
             </div>
             <p className="text-xs text-muted-foreground">{words.zoho}</p>
           </div>
@@ -652,7 +883,7 @@ export function StageList({
               status={status}
               index={index}
               count={shown.length}
-              saving={saving}
+              saving={busy}
               notInPipeline={mirror && listed !== null && !places.has(status.id)}
               onMove={(to) => void move(index, to)}
               onDragStart={(e) => {
@@ -682,16 +913,17 @@ export function StageList({
           </Button>
         </div>
       )}
+      <MarkLine action={order} at="list" />
       <ConfirmDialog
         open={confirmingReset}
         title="Use the Zoho order again?"
         body="Your custom order will be lost."
         confirmLabel="Use the Zoho order"
-        busy={saving}
+        busy={busy}
         onCancel={() => setConfirmingReset(false)}
         onConfirm={async () => {
           setConfirmingReset(false);
-          await onResetOrder?.(kind);
+          await saveOrder(null);
         }}
       />
       <ConfirmDialog
@@ -747,7 +979,7 @@ export function StageList({
 }
 
 /** One row: one line. No input, Save, Cancel or Reset sits on a row. */
-function StageRow({
+export function StageRow({
   mode,
   status,
   index,
@@ -856,6 +1088,12 @@ function StageEditModal({
   const status = editing && editing !== NEW ? (statuses.find((s) => s.id === editing) ?? null) : null;
   const adding = editing === NEW && mode === "native";
   const open = adding || status !== null;
+  // CRX 9d (task 6150): the Needs picker, on `CRM_STAGE_RULES_ORGS`. The fields
+  // that the company made are read only while the dialog is open.
+  const rulesOn = useStageRulesFlag(mode === "native");
+  const { defs, loading, refresh, refreshing } = useFieldDefs(
+    rulesOn && open ? (kind === "deal" ? "deals" : "leads") : null,
+  );
   return (
     <Modal
       open={open}
@@ -882,6 +1120,7 @@ function StageEditModal({
           status={status}
           saving={saving}
           refused={refused}
+          rules={rulesOn ? { defs, loading, retry: refresh, retrying: refreshing } : undefined}
           onSave={(body) => (status ? onSave(status.id, body) : Promise.resolve(false))}
           onAdd={onAdd}
           onRemove={() => status && onAskRemove(status.id)}
@@ -897,7 +1136,7 @@ export const DELETE_STAGE_BODY =
   "The stage leaves the settings and the board. You cannot delete it while a record is still in it.";
 
 /** One field of the Edit dialog: a label, the control, and a help line. */
-function Field({
+export function Field({
   label,
   htmlFor,
   help,
@@ -914,7 +1153,7 @@ function Field({
         {label}
       </label>
       {children}
-      {help && <p className="text-[11px] text-muted-foreground">{help}</p>}
+      {help && <p className="text-xs text-muted-foreground">{help}</p>}
     </div>
   );
 }
@@ -935,7 +1174,7 @@ function ShowOnBoardField({
         <Checkbox size="sm" checked={hidden} onChange={(e) => onChange(e.target.checked)} />
         Hide on the board
       </label>
-      <p className="pl-5 text-[11px] text-muted-foreground">
+      <p className="pl-5 text-xs text-muted-foreground">
         {kind === "deal"
           ? "A hidden stage still shows while it holds a deal."
           : "A hidden status still shows while it holds a lead."}
@@ -945,7 +1184,7 @@ function ShowOnBoardField({
 }
 
 /** "Warn when a deal stays more than N days" (WS-26h). Empty: never warn. */
-function DwellField({
+export function DwellField({
   id,
   days,
   onChange,
@@ -971,7 +1210,7 @@ function DwellField({
         />
         days
       </label>
-      <p className="text-[11px] text-muted-foreground">Leave it empty to never warn.</p>
+      <p className="text-xs text-muted-foreground">Leave it empty to never warn.</p>
     </div>
   );
 }
@@ -998,12 +1237,9 @@ function RequiredFieldsField({
                 size="sm"
                 checked={on}
                 // Rebuilt from the allowlist, so the stored order is always
-                // the allowlist's, whatever the order of the clicks.
-                onChange={() =>
-                  onChange(
-                    REQUIREABLE_FIELDS.filter((name) => (name === field ? !on : value.includes(name)))
-                  )
-                }
+                // the allowlist's, whatever the order of the clicks. A held
+                // name that no box shows stays (CRX 9d, `toggleRequirement`).
+                onChange={() => onChange(toggleRequirement(value, field))}
               />
               {REQUIREABLE_FIELD_LABELS[field]}
             </label>
@@ -1014,8 +1250,90 @@ function RequiredFieldsField({
   );
 }
 
+/**
+ * "Needs" (CRX 9d, task 6150): the fields a record must carry to enter this
+ * stage, on `CRM_STAGE_RULES_ORGS`. The fixed fields of the kind come first,
+ * then the fields that the company made. A field that the stage holds and that
+ * is retired shows last, ticked, so an admin can clear it. The stored order is
+ * the order of the list, whatever the order of the clicks.
+ */
+export function NeedsField({
+  kind,
+  options,
+  value,
+  onChange,
+  fields = "ready",
+  onRetry,
+  retrying = false,
+}: {
+  kind: StatusKind;
+  options: NeedOption[];
+  value: string[];
+  onChange: (fields: string[]) => void;
+  /**
+   * The read of the fields that the company made. Until it answers, the
+   * picker offers the fixed fields only, calls no field "retired", and keeps
+   * each stored rule as it is (`orderedNeeds`).
+   */
+  fields?: "ready" | "loading" | "failed";
+  onRetry?: () => void;
+  /** The read runs again after "Try again". The button waits, and says so. */
+  retrying?: boolean;
+}) {
+  const fixed = options.filter((option) => !option.own && !option.gone);
+  const own = options.filter((option) => option.own || option.gone);
+  const box = (option: NeedOption) => {
+    const on = value.includes(option.key);
+    return (
+      <label key={option.key} className="flex items-center gap-1.5 text-xs text-foreground">
+        <Checkbox
+          size="sm"
+          checked={on}
+          onChange={() =>
+            onChange(orderedNeeds(options, on ? value.filter((k) => k !== option.key) : [...value, option.key]))
+          }
+        />
+        {option.label}
+        {option.gone && <span className="text-muted-foreground">(retired)</span>}
+      </label>
+    );
+  };
+  return (
+    <fieldset className="space-y-2">
+      <legend className="text-xs font-medium text-foreground">Needs</legend>
+      <p className="text-xs text-muted-foreground">
+        {kind === "deal"
+          ? "A deal must have these before it can enter this stage."
+          : "A lead must have these before it can enter this status."}
+      </p>
+      <div className="flex flex-wrap gap-x-4 gap-y-1">{fixed.map(box)}</div>
+      {fields === "loading" && (
+        <p role="status" className="text-xs text-muted-foreground">
+          Loading the fields your company added…
+        </p>
+      )}
+      {fields === "failed" && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+          The fields your company added did not load. Each rule on them stays as it is.
+          {onRetry && (
+            <Button type="button" size="sm" variant="secondary" loading={retrying} onClick={onRetry}>
+              {retrying ? "Loading…" : "Try again"}
+            </Button>
+          )}
+        </div>
+      )}
+      {fields === "ready" && own.length > 0 && (
+        <div className="space-y-1">
+          <p className="text-xs text-muted-foreground">Fields your company added</p>
+          <div className="flex flex-wrap gap-x-4 gap-y-1">{own.map(box)}</div>
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
 /** The error of the dialog: the client rule, or the refusal of the server. */
-function FormError({ text }: { text: string | null }) {
+export function FormError({ text }: { text: string | null }) {
   if (!text) return null;
   return (
     <p role="alert" className="px-4 pb-2 text-xs text-destructive">
@@ -1025,7 +1343,7 @@ function FormError({ text }: { text: string | null }) {
 }
 
 /** One line of help for each stage type (CRM-U11 item 6). */
-const TYPE_HELP: Record<StatusKind, Record<StatusType, string>> = {
+export const TYPE_HELP: Record<StatusKind, Record<StatusType, string>> = {
   deal: {
     open: "Work in progress. Its deals count in the forecast.",
     ongoing: "Work in progress, as Open.",
@@ -1046,7 +1364,7 @@ const TYPE_HELP: Record<StatusKind, Record<StatusType, string>> = {
  * The type choices: Open, On hold, Won and Lost. "In progress" shows only for
  * a stage that has it already, so an old stage keeps its type.
  */
-function typeOptions(kind: StatusKind, current: StatusType): SelectOption[] {
+export function typeOptions(kind: StatusKind, current: StatusType): SelectOption[] {
   const types: StatusType[] = ["open", "on_hold", "won", "lost"];
   if (current === "ongoing") types.splice(1, 0, "ongoing");
   return types.map((type) => ({
@@ -1070,8 +1388,11 @@ const NEW_STAGE: Status = {
   hidden: false,
 };
 
-/** The create body of "Add stage": the name, the type, and what was set. */
-function newStageBody(kind: StatusKind, draft: Status): Record<string, unknown> {
+/**
+ * The create body of "Add stage": the name, the type, and what was set. With
+ * `rules` (CRX 9d), a lead status sends its needs too.
+ */
+function newStageBody(kind: StatusKind, draft: Status, rules = false): Record<string, unknown> {
   const body: Record<string, unknown> = {
     name: draft.name.trim(),
     type: draft.type,
@@ -1083,6 +1404,8 @@ function newStageBody(kind: StatusKind, draft: Status): Record<string, unknown> 
   if (kind === "deal") {
     if ((draft.required_fields ?? []).length > 0) body.required_fields = draft.required_fields;
     if (draft.max_dwell_days != null) body.max_dwell_days = draft.max_dwell_days;
+  } else if (rules && (draft.required_fields ?? []).length > 0) {
+    body.required_fields = draft.required_fields;
   }
   return body;
 }
@@ -1101,6 +1424,7 @@ export function NativeStageForm({
   onAdd,
   onRemove,
   onCancel,
+  rules,
 }: {
   kind: StatusKind;
   /** Null for "Add stage". */
@@ -1108,6 +1432,12 @@ export function NativeStageForm({
   saving: boolean;
   /** The dialog opens on a refusal (a refused delete). */
   refused?: boolean;
+  /**
+   * CRX 9d: on `CRM_STAGE_RULES_ORGS`, the Needs picker replaces the box list of
+   * the deal fields, for a deal stage and a lead status. `defs` are the fields
+   * that the company made, or null while they load. Absent: the form of before.
+   */
+  rules?: { defs: FieldDef[] | null; loading?: boolean; retry?: () => void; retrying?: boolean };
   onSave: (body: Record<string, unknown>) => Promise<boolean>;
   onAdd: (body: Record<string, unknown>) => Promise<boolean>;
   /** Delete. The list confirms it, outside this dialog (CRM-U17a). */
@@ -1122,34 +1452,44 @@ export function NativeStageForm({
   const storeError = useCrmStore((state) => state.error);
   const id = useId();
   const pinned = CLAMPED_PROBABILITY[draft.type];
+  // CRX 9d: what the Needs picker offers, with each name the stage holds now.
+  const options = rules ? needOptions(kind, rules.defs, status?.required_fields ?? []) : null;
+  // The read of the company fields: answered, in flight, or failed (null after the read).
+  const fieldsState: "ready" | "loading" | "failed" | null = !rules
+    ? null
+    : rules.defs !== null
+      ? "ready"
+      : rules.loading
+        ? "loading"
+        : "failed";
 
   async function save() {
-    const message = validateStatusDraft(
-      {
-        name: draft.name,
-        type: draft.type,
-        probability: pinned ?? draft.probability,
-        color: draft.color,
-        required_fields: draft.required_fields,
-        max_dwell_days: draft.max_dwell_days,
-      },
-      kind
-    );
-    setInvalid(message);
+    const needs = options ? options.map((option) => option.key) : undefined;
     setFailed(false);
-    if (message) return;
     if (!status) {
-      if (await onAdd(newStageBody(kind, draft))) clearDraft();
+      const message = validateStatusDraft(
+        {
+          name: draft.name,
+          type: draft.type,
+          probability: pinned ?? draft.probability,
+          color: draft.color,
+          required_fields: draft.required_fields,
+          max_dwell_days: draft.max_dwell_days,
+        },
+        kind,
+        needs
+      );
+      setInvalid(message);
+      if (message) return;
+      if (await onAdd(newStageBody(kind, draft, Boolean(options)))) clearDraft();
       else setFailed(true);
       return;
     }
-    // Only what moved. `type` and `probability` are judged TOGETHER by the
-    // server's clamp, so an unchanged one is never sent with a changed one.
-    const patch = changedFields(
-      status as unknown as Record<string, unknown>,
-      draft as unknown as Record<string, unknown>
-    );
-    if (typeof patch.name === "string") patch.name = patch.name.trim();
+    // CRX 9d: each rule that the stage holds passes, so a rename keeps them all.
+    const plan = planStatusEdit(kind, status, draft, needs);
+    setInvalid("invalid" in plan ? plan.invalid : null);
+    if ("invalid" in plan) return;
+    const { patch } = plan;
     if (Object.keys(patch).length === 0) {
       onCancel();
       return;
@@ -1244,11 +1584,24 @@ export function NativeStageForm({
               days={draft.max_dwell_days}
               onChange={(days) => setDraft({ ...draft, max_dwell_days: days })}
             />
-            <RequiredFieldsField
-              value={draft.required_fields ?? []}
-              onChange={(fields) => setDraft({ ...draft, required_fields: fields })}
-            />
+            {!options && (
+              <RequiredFieldsField
+                value={draft.required_fields ?? []}
+                onChange={(fields) => setDraft({ ...draft, required_fields: fields })}
+              />
+            )}
           </>
+        )}
+        {options && (
+          <NeedsField
+            kind={kind}
+            options={options}
+            value={draft.required_fields ?? []}
+            onChange={(fields) => setDraft({ ...draft, required_fields: fields })}
+            fields={fieldsState ?? "ready"}
+            onRetry={rules?.retry}
+            retrying={rules?.retrying ?? false}
+          />
         )}
       </div>
       <FormError text={invalid ?? (failed ? (storeError ?? TRY_AGAIN) : null)} />
@@ -1461,11 +1814,9 @@ function HideBox({
 export function MirrorReasonGrid({
   reasons,
   saving,
-  onSave,
 }: {
   reasons: LostReason[];
   saving: boolean;
-  onSave: (reasonId: string | null, body: Record<string, unknown>) => Promise<boolean>;
 }) {
   return (
     <Card
@@ -1479,23 +1830,48 @@ export function MirrorReasonGrid({
           {[...reasons]
             .sort((a, b) => a.position - b.position)
             .map((reason) => (
-              <li
-                key={reason.id}
-                className="flex items-center gap-2 border-b border-border/60 px-4 py-2 last:border-b-0"
-              >
-                <span className="min-w-32 flex-1 truncate text-sm text-foreground">
-                  {reason.label}
-                </span>
-                <HideBox
-                  checked={Boolean(reason.hidden)}
-                  disabled={saving}
-                  onChange={(hidden) => void onSave(reason.id, { hidden })}
-                />
-              </li>
+              <MirrorReasonRow key={reason.id} reason={reason} saving={saving} />
             ))}
         </ul>
       )}
     </Card>
+  );
+}
+
+/**
+ * One lost reason row: what it wrote over the served row, and its one mark. A
+ * re-read brings a new row and ends the override.
+ */
+function useReasonSave(reason: LostReason, saving: boolean) {
+  const action = useAction();
+  const [served, setServed] = useState(reason);
+  const [written, setWritten] = useState<WrittenReason>({});
+  if (served !== reason) {
+    setServed(reason);
+    setWritten({});
+  }
+  const current: LostReason = { ...reason, ...written };
+  return {
+    action,
+    current,
+    written,
+    setWritten,
+    busy: writeBusy(saving, action.phase),
+    checked: Boolean(current.hidden),
+    hide: (hidden: boolean) => void action.run(hideSave({ current, hidden, written, setWritten })),
+  };
+}
+
+function MirrorReasonRow({ reason, saving }: { reason: LostReason; saving: boolean }) {
+  const { action, busy, checked, hide } = useReasonSave(reason, saving);
+  return (
+    <li className="border-b border-border/60 last:border-b-0">
+      <div className="flex items-center gap-2 px-4 py-2">
+        <span className="min-w-32 flex-1 truncate text-sm text-foreground">{reason.label}</span>
+        <HideBox checked={checked} disabled={busy} onChange={hide} />
+      </div>
+      <MarkLine action={action} at="row" />
+    </li>
   );
 }
 
@@ -1506,7 +1882,6 @@ function ReasonGrid({
   saving,
   onSave,
   onRemove,
-  onReorder,
 }: {
   reasons: LostReason[];
   saving: boolean;
@@ -1515,25 +1890,25 @@ function ReasonGrid({
     body: Record<string, unknown>
   ) => Promise<boolean>;
   onRemove: (reasonId: string) => Promise<boolean>;
-  onReorder: (patches: PositionPatch[]) => Promise<void>;
 }) {
-  const [rows, setRows] = useState<LostReason[]>(reasons);
+  // The order after a drag, until the re-read brings the server's.
+  const [moved, setMoved] = useState<LostReason[] | null>(null);
+  const rows = moved ?? reasons;
+  const order = useAction();
+  const busy = writeBusy(saving, order.phase);
   const [served, setServed] = useState<LostReason[]>(reasons);
   const [dragging, setDragging] = useState<number | null>(null);
   const [newLabel, setNewLabel] = useSettingsDraft("new-reason", "");
   const [error, setError] = useState<string | null>(null);
   if (served !== reasons) {
     setServed(reasons);
-    setRows(reasons);
+    setMoved(null);
   }
 
   async function drop(to: number) {
-    if (dragging === null) return;
-    const plan = reorder(rows, dragging, to);
+    const spec = reasonDrop({ rows, moved, from: dragging, to, busy, setMoved });
     setDragging(null);
-    if (plan.patches.length === 0) return;
-    setRows(plan.items);
-    await onReorder(plan.patches);
+    if (spec) await order.run(spec);
   }
 
   async function add() {
@@ -1585,15 +1960,13 @@ function ReasonGrid({
           >
             <ReasonRow
               reason={reason}
-              saving={saving}
+              saving={busy}
               onDragStart={(e) => {
                 e.dataTransfer.setData("text/plain", reason.id);
                 e.dataTransfer.effectAllowed = "move";
                 setDragging(index);
               }}
               onDragEnd={() => setDragging(null)}
-              onSave={(label) => onSave(reason.id, { label })}
-              onHide={(hidden) => onSave(reason.id, { hidden })}
               onRemove={() => onRemove(reason.id)}
             />
           </li>
@@ -1604,6 +1977,7 @@ function ReasonGrid({
           </li>
         )}
       </ul>
+      <MarkLine action={order} at="list" />
     </section>
   );
 }
@@ -1613,89 +1987,97 @@ function ReasonRow({
   saving,
   onDragStart,
   onDragEnd,
-  onSave,
-  onHide,
   onRemove,
 }: {
   reason: LostReason;
   saving: boolean;
   onDragStart: (e: React.DragEvent<HTMLElement>) => void;
   onDragEnd: () => void;
-  onSave: (label: string) => Promise<boolean>;
-  onHide: (hidden: boolean) => Promise<boolean>;
   onRemove: () => Promise<boolean>;
 }) {
   // In the store, as in `StatusRow`, so a section change keeps it (CRM-C1).
   const [refused, setRefused] = useState(false);
-  const [label, setLabel, clearDraft] = useSettingsDraft(`reason:${reason.id}`, reason.label, refused);
+  // One mark for the row: the rename and the Hidden box.
+  const { action, current, written, setWritten, busy, checked, hide } = useReasonSave(reason, saving);
+  const [label, setLabel] = useSettingsDraft(reasonDraftKey(reason.id), current.label, refused);
   const [invalid, setInvalid] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
-  const storeError = useCrmStore((state) => state.error);
-  const reasonText = invalid ?? (refused ? (storeError ?? TRY_AGAIN) : null);
+  // Which act the mark shows.
+  const [renamed, setRenamed] = useState(false);
 
   async function save() {
     const message = validateLostReasonDraft(label);
     setInvalid(message);
     setRefused(false);
-    if (message) return;
-    if (await onSave(label.trim())) clearDraft();
-    else setRefused(true);
+    if (message || busy) return;
+    setRenamed(true);
+    const result = await action.run(renameSave({ current, next: label.trim(), written, setWritten }));
+    // The typed text stays, also when the re-read brings another name.
+    if (result.status === "failed") setRefused(true);
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-2 px-4 py-2">
-      <span
-        draggable
-        onDragStart={onDragStart}
-        onDragEnd={onDragEnd}
-        className="cursor-grab text-muted-foreground hover:text-foreground"
-        title="Drag to reorder"
-      >
-        <Icon name="GripVertical" className="w-4 h-4" />
-      </span>
-      <Input
-        inputSize="sm"
-        value={label}
-        onChange={(e) => setLabel(e.target.value)}
-        className="min-w-32 flex-1"
-      />
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        icon="Check"
-        aria-label="Save"
-        disabled={label === reason.label || saving}
-        onClick={() => void save()}
-      />
-      <HideBox
-        checked={Boolean(reason.hidden)}
-        disabled={saving}
-        onChange={(hidden) => void onHide(hidden)}
-      />
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        icon="Trash2"
-        aria-label="Delete"
-        disabled={saving}
-        onClick={() => setConfirming(true)}
-      />
-      {reasonText && (
-        <p role="alert" className="w-full text-xs text-destructive">
-          {reasonText}
-        </p>
-      )}
-      <DeleteReasonDialog
-        open={confirming}
-        reason={reason}
-        saving={saving}
-        onCancel={() => setConfirming(false)}
-        onConfirm={async () => {
-          setConfirming(false);
-          await onRemove();
-        }}
-      />
-    </div>
+    <>
+      <div className="flex flex-wrap items-center gap-2 px-4 py-2">
+        <span
+          draggable={!saving}
+          onDragStart={onDragStart}
+          onDragEnd={onDragEnd}
+          className="cursor-grab text-muted-foreground hover:text-foreground"
+          title="Drag to reorder"
+        >
+          <Icon name="GripVertical" className="w-4 h-4" />
+        </span>
+        <Input
+          inputSize="sm"
+          value={label}
+          readOnly={busy}
+          aria-label={`Name of ${current.label}`}
+          onChange={(e) => setLabel(e.target.value)}
+          className="min-w-32 flex-1"
+        />
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          icon="Check"
+          aria-label="Save"
+          disabled={label === current.label || busy}
+          onClick={() => void save()}
+        />
+        <HideBox
+          checked={checked}
+          disabled={busy}
+          onChange={(hidden) => {
+            setRenamed(false);
+            hide(hidden);
+          }}
+        />
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          icon="Trash2"
+          aria-label="Delete"
+          disabled={busy}
+          onClick={() => setConfirming(true)}
+        />
+        {invalid && (
+          <p role="alert" className="w-full text-xs text-destructive">
+            {invalid}
+          </p>
+        )}
+        <DeleteReasonDialog
+          open={confirming}
+          reason={reason}
+          saving={saving}
+          onCancel={() => setConfirming(false)}
+          onConfirm={async () => {
+            setConfirming(false);
+            await onRemove();
+          }}
+        />
+      </div>
+      <MarkLine action={rowMark(action, renamed, () => void save())} at="row" />
+    </>
   );
 }
 

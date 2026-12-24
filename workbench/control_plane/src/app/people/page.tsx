@@ -26,6 +26,7 @@ import { Avatar } from "./components/Avatar";
 import { PersonEditor } from "./components/PersonEditor";
 import { PersonPanel } from "./components/PersonPanel";
 import { type PersonDetail, type PersonRow, peopleApi } from "./lib/api";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { DEFAULT_STATUS } from "./lib/form";
 import {
   groupByDepartment,
@@ -117,7 +118,7 @@ export default function PeoplePage() {
   const groups = useMemo(() => groupByDepartment(rows), [rows]);
 
   return (
-    <div className="flex h-full min-h-0">
+    <div className="flex h-full min-h-0" {...(DESIGN_REFRESH ? { "data-design-refresh": "people" } : {})}>
       <main className="flex min-w-0 flex-1 flex-col">
         <header className="border-b border-border p-3">
           {/* `flex-wrap`: three controls plus the title squeeze the header
@@ -240,7 +241,7 @@ export default function PeoplePage() {
             )
           ) : null}
           {groups.map((group) => (
-            <section key={group.department} className="mb-4">
+            <section key={group.department} className="mb-4" {...(DESIGN_REFRESH ? { "data-rf-group": "" } : {})}>
               <h2 className="mb-1 px-1 text-xs font-medium text-foreground">
                 {group.department}{" "}
                 <span className="text-muted-foreground">({group.people.length})</span>
@@ -257,6 +258,7 @@ export default function PeoplePage() {
                     key={p.id}
                     href={`/people/${p.id}`}
                     className="flex w-full items-center gap-2 border-b border-border px-1 py-2 text-left last:border-0 hover:bg-muted"
+                    {...(DESIGN_REFRESH ? { "data-rf-row": openId === p.id ? "selected" : "" } : {})}
                   >
                     <Avatar name={p.name} avatar={p.avatar} />
                     <span className="min-w-0 flex-1">

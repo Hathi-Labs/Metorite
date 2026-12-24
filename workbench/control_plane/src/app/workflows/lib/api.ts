@@ -102,11 +102,6 @@ export async function rollbackWorkflow(
   );
 }
 
-export async function deleteWorkflow(id: string): Promise<void> {
-  const res = await fetch(`${BASE}/${id}`, { method: "DELETE" });
-  if (!res.ok && res.status !== 204) throw new ApiError(`${res.status}`, res.status);
-}
-
 export async function validateWorkflow(
   id: string,
 ): Promise<{ ok: boolean; issues: GraphIssue[] }> {

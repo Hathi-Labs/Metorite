@@ -25,6 +25,10 @@
  *    text node, never inner HTML and never Markdown.
  * 3. **Text that other people wrote** is a value too, under the same mark.
  *
+ * STU-FILE Q3 (slice 9, task 5777): a Studio write that attaches a file. The title says "Attach 1 file (PNG,
+ * 2.1 MB)" in server words only. The name of each file is a value: one row under the mark, with the label of
+ * its field (`card.files`). The card never shows a file id.
+ *
  * A new card ignores a click for `ARM_MS`, as the approval card of the chat
  * does, so the second click of a double click never decides a card that the
  * member did not see.
@@ -40,17 +44,21 @@ import Badge, { type BadgeTone } from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import { CARD_FRAME_CLASS } from "@/components/ui/Collapsible";
 import {
-  AGENT_TEXT_MARK,
+  ASKER_ICON,
   REQUEST_HINT,
   REQUEST_TITLE,
   askLine,
+  askerMark,
   canDecide,
   expiryText,
   payloadRows,
+  REFUSED_FILE_LINE,
+  refusedFiles,
   stateWords,
   type AppRequest,
   type AppRequestDecision,
   type AppRequestState,
+  type RequestAsker,
 } from "@/lib/appRequest";
 
 const STATE_TONE: Record<AppRequestState, BadgeTone> = {
@@ -58,6 +66,7 @@ const STATE_TONE: Record<AppRequestState, BadgeTone> = {
   approved: "success",
   declined: "neutral",
   done: "success",
+  refused: "warning",
   expired: "neutral",
 };
 
@@ -69,6 +78,23 @@ export interface AppRequestCardProps {
   busy?: AppRequestDecision | null;
   /** Why the last decision did not land. Approve and Decline try again. */
   error?: string | null;
+  /**
+   * One line beside the state of a decided request, such as what became of
+   * the answer that the chat card sends (STU-B2c-2c). Server text never
+   * goes here.
+   */
+  note?: string | null;
+  /**
+   * One control beside the state of a decided request (STU-B2c-2c fix round
+   * 1): "Tell the assistant" on an approval that never ran. The caller owns
+   * its guard.
+   */
+  act?: { label: string; icon: string; onClick: () => void } | null;
+  /**
+   * Who asks (STU-L1d D3). `app` gives the app's words, the Studio app icon and the app mark.
+   * Only the cell of a screen passes it. Each other host keeps the default, `agent`.
+   */
+  asker?: RequestAsker;
   /** The clock of the expiry, for a test. */
   now?: number;
 }
@@ -79,11 +105,17 @@ export function AppRequestCardView({
   onDecide,
   busy = null,
   error = null,
+  note = null,
+  act = null,
+  asker = "agent",
   now = Date.now(),
   armed,
 }: AppRequestCardProps & { armed: boolean }) {
   const open = canDecide(request, now);
-  const rows = payloadRows(request.call);
+  // A Studio card hides the stamp of its record (`if_match`): the spend checks it, and a member cannot act on it.
+  const rows = payloadRows(request.call, request.card.files, { version: request.source !== "studio" });
+  // STU-FILE Q3 (verifier P2-B): a change that names a file of no upload of the member will be refused.
+  const refused = refusedFiles(request);
   const hard = request.class === "C";
   const decide = (decision: AppRequestDecision) => {
     if (armed && !busy) onDecide(decision);
@@ -101,7 +133,7 @@ export function AppRequestCardView({
             <p className="break-words text-xs font-medium leading-relaxed text-foreground">
               {request.card.title || request.op}
             </p>
-            <p className="mt-0.5 break-words text-[11px] text-muted-foreground">{askLine(request)}</p>
+            <p className="mt-0.5 break-words text-[11px] text-muted-foreground">{askLine(request, asker)}</p>
             {request.card.class_line && (
               <p
                 className={`mt-0.5 flex items-start gap-1 break-words text-[11px] ${hard ? "text-warning" : "text-muted-foreground"}`}
@@ -115,8 +147,8 @@ export function AppRequestCardView({
 
           <div data-app-request-payload="">
             <p className="mb-1 flex items-center gap-1 text-[11px] text-muted-foreground">
-              <Icon name="Bot" size={12} className="shrink-0" />
-              {AGENT_TEXT_MARK}
+              <Icon name={ASKER_ICON[asker] ?? ASKER_ICON.agent} size={12} className="shrink-0" />
+              {askerMark(asker)}
             </p>
             <dl className="space-y-1 rounded-md border border-border bg-background/60 px-2.5 py-2">
               {rows.length === 0 && <div className="text-xs text-muted-foreground">The change holds no values.</div>}
@@ -124,16 +156,38 @@ export function AppRequestCardView({
                 <div key={row.key} className="flex gap-3 text-xs" data-app-request-field={row.key}>
                   <dt className="w-24 shrink-0 pt-px text-muted-foreground">{row.label}</dt>
                   <dd className="min-w-0 flex-1 whitespace-pre-wrap break-words text-foreground">
-                    <CardFieldValue value={row.value} fenced={false} />
+                    {row.items ? (
+                      <ul className="space-y-0.5" data-app-request-files="">
+                        {row.items.map((item, i) => (
+                          <li key={i} className="flex min-w-0 gap-1.5">
+                            <span aria-hidden="true" className="text-muted-foreground">•</span>
+                            <span className="min-w-0 break-words">
+                              {item.words ? <span className="text-muted-foreground" data-app-request-words="">{item.words}</span> : null}
+                              {item.words && item.name ? " " : null}
+                              {item.name ? <CardFieldValue value={item.name} fenced={false} /> : null}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <CardFieldValue value={row.value} fenced={false} />
+                    )}
                   </dd>
                 </div>
               ))}
             </dl>
           </div>
 
+          {open && refused ? (
+            <p role="status" className="flex items-start gap-1 break-words text-[11px] text-warning" data-app-request-refused="">
+              <Icon name="AlertTriangle" size={12} className="mt-px shrink-0" />
+              {REFUSED_FILE_LINE}
+            </p>
+          ) : null}
           {open ? (
             <div className="flex flex-wrap items-center gap-2">
               <Button
+                variant={refused ? "secondary" : undefined}
                 size="sm"
                 icon="Check"
                 loading={busy === "approve"}
@@ -170,6 +224,17 @@ export function AppRequestCardView({
               <Badge tone={Object.hasOwn(STATE_TONE, request.state) ? STATE_TONE[request.state] : "neutral"} size="xs">
                 {request.state === "awaiting" ? stateWords("expired") : stateWords(request.state)}
               </Badge>
+              {act && (
+                <Button variant="secondary" size="sm" icon={act.icon} aria-disabled={!armed || undefined}
+                  onClick={() => { if (armed) act.onClick(); }} data-app-request-act="">
+                  {act.label}
+                </Button>
+              )}
+              {note && (
+                <span role="status" className="min-w-0 break-words text-[10px] text-muted-foreground" data-app-request-note="">
+                  {note}
+                </span>
+              )}
             </div>
           )}
         </RollupBody>

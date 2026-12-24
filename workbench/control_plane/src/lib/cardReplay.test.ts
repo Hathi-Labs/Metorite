@@ -10,14 +10,20 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  approvalsMoved,
   clearCardLog,
   getCardLog,
   noteCardAnswered,
   noteCardEvent,
   noteRunMoved,
 } from "@/lib/chatStore";
-import { CARD_ANSWERED, planCardRedraw, type CardLogEntry } from "./cardReplay";
-import { cardsToSettle, type PendingAsk } from "./pendingAsks";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import {
+  CARD_ANSWERED, QUESTION_MOVED, knownCardIds, missingWaitingCards, planCardRedraw,
+  statusWaitsWithNoCard, type CardLogEntry,
+} from "./cardReplay";
+import { cardsToRestore, cardsToSettle, type PendingAsk } from "./pendingAsks";
 
 const ask = (id: string): CardLogEntry => ({ name: "user_input_requested", value: { request_id: id, question: "Which?" } });
 const quest = (id: string): CardLogEntry => ({ name: "elicitation_requested", value: { request_id: id, questions: [] } });
@@ -117,5 +123,146 @@ describe("the server's pending asks are the last word", () => {
   });
   it("no list (the server did not answer) settles nothing", () => {
     expect(cardsToSettle(null, new Set(["q1"]))).toEqual([]);
+  });
+});
+
+// ── Task 5535 item 7: the status waits, and no card shows ─────────────────
+
+describe("a waiting status with no card draws the card (task 5535 item 7)", () => {
+  const q = (id: string): CardLogEntry => ({
+    name: "elicitation_requested",
+    value: { request_id: id, questions: [{ header: "Who?", question: "Who gets it?" }] },
+  });
+  const live = (id: string): PendingAsk => ({
+    requestId: id, kind: "user_input", event: "user_input_requested",
+    payload: { request_id: id, question: "Forward to whom?" }, askedAt: null, answerBy: "run",
+  });
+
+  it("knows when the status and the chat disagree", () => {
+    expect(statusWaitsWithNoCard("waiting_for_you", false)).toBe(true);
+    expect(statusWaitsWithNoCard("parked", false)).toBe(true);
+    expect(statusWaitsWithNoCard("waiting_for_you", true)).toBe(false);
+    expect(statusWaitsWithNoCard("working", false)).toBe(false);
+  });
+
+  it("draws the waiting card of the log that the chat does not show", () => {
+    const log = [q("r1")];
+    const out = missingWaitingCards(log, knownCardIds(log, []));
+    expect(out).toEqual([{ name: "elicitation_requested", value: log[0].value, requestId: "r1" }]);
+  });
+
+  it("never draws again a card that shows, or that the member answered here", () => {
+    const answered: CardLogEntry = { name: CARD_ANSWERED, value: { request_id: "r2", answer: "Kiran" } };
+    const log = [q("r1"), q("r2"), answered];
+    expect(missingWaitingCards(log, knownCardIds(log, ["r1"]))).toEqual([]);
+  });
+
+  it("with no card event at all, the server's live ask draws the card", () => {
+    // The live stream missed the event, so the log is empty.
+    expect(missingWaitingCards([], knownCardIds([], []))).toEqual([]);
+    // A live ask is drawn only on this path; the reload path keeps new_run only.
+    expect(cardsToRestore([live("r3")], new Set())).toEqual([]);
+    expect(cardsToRestore([live("r3")], new Set(), true))
+      .toEqual([{ name: "user_input_requested", value: { request_id: "r3", question: "Forward to whom?" } }]);
+    expect(cardsToRestore([live("r3")], new Set(["r3"]), true)).toEqual([]);
+  });
+
+  it("AgentChat draws them when the status waits and no card waits", () => {
+    const chat = readFileSync(fileURLToPath(new URL("../components/AgentChat.tsx", import.meta.url)), "utf8");
+    expect(chat).toContain("const noCardShows = statusWaitsWithNoCard(run.phase, cardWaits);");
+    expect(chat).toContain("for (const c of missingWaitingCards(log, new Set([...known, ...settledRef.current]))) {");
+    expect(chat).toContain("cardsToRestore(asks ?? [], known, true)");
+  });
+});
+
+describe("planCardRedraw: question_resolved (ASK-1)", () => {
+  const resolved = (id: string, answer: string): CardLogEntry => ({
+    name: "question_resolved", value: { request_id: id, answer },
+  });
+
+  it("a question that the server closed never redraws as waiting", () => {
+    for (const answer of ["ANSWERED", "DECLINED", "CLOSED_BY_MESSAGE"]) {
+      expect(planCardRedraw([quest("q1"), resolved("q1", answer)])[0].waiting).toBe(false);
+      expect(planCardRedraw([ask("q2"), resolved("q2", answer)])[0].waiting).toBe(false);
+    }
+  });
+
+  it("a timeout leaves the question as it was, and an approval card ignores the event", () => {
+    expect(planCardRedraw([quest("q1"), resolved("q1", "TIMEOUT")])[0].waiting).toBe(true);
+    expect(planCardRedraw([confirm("c1"), resolved("c1", "CLOSED_BY_MESSAGE")])[0].waiting).toBe(true);
+  });
+});
+
+describe("a question that the run moved past (ASK-1b, owner report 2026-12-10)", () => {
+  it("the log gives each moved question once, and only on model output", () => {
+    const t = "t-moved-ids";
+    clearCardLog(t);
+    noteCardEvent(t, "elicitation_requested", { request_id: "ce0af8", questions: [] });
+    noteCardEvent(t, "confirmation_requested", { request_id: "c6cb5e", title: "Send?" });
+    expect(noteRunMoved(t, "progress")).toEqual([]);
+    expect(noteRunMoved(t, "delta")).toEqual(["ce0af8"]);
+    // A second turn of output moves nothing new: the card settles once.
+    expect(noteRunMoved(t, "delta")).toEqual([]);
+    expect(noteRunMoved(t, "message_start")).toEqual([]);
+    clearCardLog(t);
+  });
+
+  it("the stream loops send the signal, and AgentChat folds through the one fold", () => {
+    const hook = readFileSync(fileURLToPath(new URL("../hooks/useAgentChat.ts", import.meta.url)), "utf8");
+    expect(hook.match(/name: QUESTION_MOVED, value: \{ request_ids: moved \}/g)?.length).toBe(2);
+    const chat = readFileSync(fileURLToPath(new URL("../components/AgentChat.tsx", import.meta.url)), "utf8");
+    expect(chat).toContain("name === QUESTION_MOVED");
+    expect(chat).toContain("fetchSettledAsks(threadId, moved)");
+    // One fold for both events, and it keeps the card's place (task 5535).
+    expect(chat.match(/foldQuestion\(/g)?.length).toBe(2);
+    expect(chat).toContain("const foldQuestion = (");
+    expect(chat).toContain("place: ReturnType<typeof answeredPlace> = answeredPlace()");
+    expect(QUESTION_MOVED).toBe("question_moved");
+  });
+});
+
+describe("an approval card that was answered never comes back as waiting (ASK-1b, card c6cb5e)", () => {
+  const hook = () => readFileSync(fileURLToPath(new URL("../hooks/useAgentChat.ts", import.meta.url)), "utf8");
+  const chat = () => readFileSync(fileURLToPath(new URL("../components/AgentChat.tsx", import.meta.url)), "utf8");
+
+  it("a replay gives each approval it wrote past once, and the card still reads as waiting", () => {
+    const t = "t-approval-moved";
+    clearCardLog(t);
+    noteCardEvent(t, "confirmation_requested", { request_id: "c6cb5e", title: "Build it?" });
+    expect(approvalsMoved(t, "tool_start")).toEqual([]);
+    expect(approvalsMoved(t, "delta")).toEqual(["c6cb5e"]);
+    expect(approvalsMoved(t, "delta")).toEqual([]);
+    // The stream proves nothing: only the server's list closes the card.
+    expect(planCardRedraw(getCardLog(t))[0].waiting).toBe(true);
+    clearCardLog(t);
+  });
+
+  it("an approval that the stream closed, or that this tab answered, is not asked about", () => {
+    const t = "t-approval-closed";
+    clearCardLog(t);
+    noteCardEvent(t, "confirmation_requested", { request_id: "c1", title: "Build it?" });
+    noteCardEvent(t, "confirmation_resolved", { request_id: "c1", answer: "APPROVE" });
+    noteCardEvent(t, "confirmation_requested", { request_id: "c2", title: "Build it?" });
+    noteCardAnswered(t, "c2", "APPROVE");
+    expect(approvalsMoved(t, "delta")).toEqual([]);
+    clearCardLog(t);
+  });
+
+  it("only the replay loop sends the signal, so a live card is never asked about for it", () => {
+    expect(hook().match(/approvalsMoved\(threadId/g)?.length).toBe(1);
+    expect(hook().match(/name: APPROVAL_MOVED/g)?.length).toBe(1);
+  });
+
+  it("the one way out asks the server for proof, and it sends no answer (typed words never approve)", () => {
+    const src = chat();
+    const body = src.slice(src.indexOf("const settleCards = "), src.indexOf("// Subscribe to agent events"));
+    expect(body).toContain("fetchSettledAsks(threadId, ids)");
+    // Never by absence from the list, and never remembered as resolved.
+    expect(body).not.toContain("fetchPendingAsksOrNull");
+    expect(body).toContain('dispatchConfirmation({ type: "settled", requestId: id })');
+    expect(body).not.toContain('"resolved"');
+    expect(body).not.toMatch(/postRespondInput|submitText|answerConfirmation|APPROVE/);
+    // A card that the server proved never draws again from the log, so it never flickers.
+    expect(src).toContain("new Set([...known, ...settledRef.current])");
   });
 });

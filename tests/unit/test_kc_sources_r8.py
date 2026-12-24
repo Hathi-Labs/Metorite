@@ -45,7 +45,9 @@ pytest.importorskip("sqlalchemy")
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from tests.unit import _definer_lookups as definer_mig
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.r8_roles import replay_as_owners, session_is_superuser
 from tests.unit.test_email_purge_wiring import recorder  # noqa: F401
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _APP_ROLE,
@@ -72,6 +74,20 @@ pytestmark = _DB_GATE
 _MIGRATIONS = Path(__file__).resolve().parents[2] / "infra" / "postgres"
 NIL = "00000000-0000-0000-0000-000000000000"
 _FORBIDDEN_KEYS = {"text", "content", "body", "body_md"}
+
+#: AROH-1i 2c-f (task 5227). Migration 550 gives both grant functions to
+#: acb_definer. On Cloud SQL the admin holds that role with INHERIT FALSE, so
+#: it is not their owner. The app role has no CREATE on the schema either.
+#: So only a superuser may move them or replace them, as 550's own rules say.
+#: Advisory (R7): CI runs as a superuser, so only the aroh-sql-test run
+#: (``scripts/aroh/sql_test.sh r8``) shows the skip.
+_DEFINER_OWNS = ("the grant functions belong to acb_definer (migration 550), which the "
+                 "admin holds with INHERIT FALSE, so only a superuser may move or replace them")
+
+
+def _admin_is_superuser(admin: Any) -> bool:
+    with admin.connect() as c:
+        return session_is_superuser(c)
 
 
 def _sources_migration() -> Path:
@@ -559,6 +575,8 @@ def test_the_grant_functions_answer_true_false_and_null(kc, app_engine) -> None:
 
 def test_a_blind_owner_answers_null_for_both(kc, app_engine) -> None:  # noqa: F811
     """Owned by a role that cannot bypass RLS, each function answers NULL."""
+    if not _admin_is_superuser(kc.admin_engine):
+        pytest.skip(_DEFINER_OWNS)
     _assert_non_priv(app_engine)
     _grant_both_to_app_role(kc.admin_engine)
     address = f"blind-{uuid.uuid4().hex[:6]}@kc1a-g.test"
@@ -702,14 +720,59 @@ async def test_a_purge_of_a_drive_only_member_revokes_its_grant_once(
 # ── The migration replays ───────────────────────────────────────────────────
 
 def test_the_migration_replays(kc) -> None:
-    from tests.unit._tenant_ladder import _exec_file
-
-    with kc.admin_engine.begin() as c:
-        _exec_file(c, str(_sources_migration()))
-    with kc.admin_engine.begin() as c:
-        _exec_file(c, str(_sources_migration()))
+    # acb_definer owns the two grant lookups (550). A login that does not
+    # inherit it replaces them as that owner (AROH-1i 2c-e).
+    for _ in range(2):
+        with kc.admin_engine.begin() as c:
+            replay_as_owners(c, _sources_migration().read_text(encoding="utf-8"))
+    # The old file put its old guard back on a lookup that acb_definer owns.
+    # The ladder runs 550 after it, so the replay does too (AROH-1c).
+    definer_mig.reapply(kc.admin_engine)
     with kc.admin_engine.connect() as c:
         policies = c.execute(text(
-            "SELECT count(*) FROM pg_policies WHERE tablename IN "
+            "SELECT count(*) FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename IN "
             "('kb_sources', 'kb_source_nodes')")).scalar()
     assert policies == 2
+
+
+def test_a_live_calendar_connection_holds_the_google_grant_too(kc, app_engine) -> None:  # noqa: F811
+    """Migration 425 (WS-CAL CE-10a): the Gmail and the Drive disconnect must
+    see a live ``google_calendar`` row of the same account as a holder."""
+    _assert_non_priv(app_engine)
+    migration = _MIGRATIONS / "425_calendar_grant_shared.sql"
+    with kc.admin_engine.begin() as c:
+        sql = migration.read_text(encoding="utf-8")
+        replay_as_owners(c, sql)
+        replay_as_owners(c, sql)  # it replays
+    # The old file put its old guard back on a lookup that acb_definer owns.
+    # The ladder runs 550 after it, so the replay does too (AROH-1c).
+    definer_mig.reapply(kc.admin_engine)
+    _grant_both_to_app_role(kc.admin_engine)
+    address = f"cal-{uuid.uuid4().hex[:6]}@kc1a-g.test"
+    gmail_a = _seed_gmail(kc.admin_engine, kc.org_a, address)
+    drive_b = _seed_drive(kc.admin_engine, kc.org_b, address)
+    gmail, drive = "email_gmail_grant_shared", "kb_google_drive_grant_shared"
+    # Before a calendar row: the Gmail row is the only holder of its kind.
+    assert _ask(app_engine, kc.org_b, gmail, address, gmail_a) is True  # Drive holds it
+    with kc.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM email_accounts WHERE id = CAST(:i AS uuid)"), {"i": gmail_a})
+        c.execute(text("DELETE FROM integration_connections WHERE id = CAST(:i AS uuid)"),
+                  {"i": drive_b})
+    assert _ask(app_engine, kc.org_b, gmail, address, NIL) is False
+    with kc.admin_engine.begin() as c:
+        cal = str(c.execute(text(
+            "INSERT INTO integration_connections (organization_id, provider, owning_app, "
+            "scope_kind, member_email, status, provider_meta, credentials_encrypted) "
+            "VALUES (CAST(:o AS uuid), 'google_calendar', 'calendar', 'member', :m, "
+            "'connected', CAST(:meta AS jsonb), 'cal-blob') RETURNING id"),
+            {"o": kc.org_a, "m": f"m-{uuid.uuid4().hex[:6]}@kc1a.test",
+             "meta": f'{{"account_email": "{address}"}}'}).scalar())
+    # A Gmail or Drive disconnect now sees the calendar row, in any tenant.
+    assert _ask(app_engine, kc.org_b, gmail, address, NIL) is True
+    assert _ask(app_engine, kc.org_b, drive, address, NIL) is True
+    # The calendar row itself is excluded from its own answer.
+    assert _ask(app_engine, kc.org_b, drive, address, cal) is False
+    with kc.admin_engine.begin() as c:
+        c.execute(text("UPDATE integration_connections SET status = 'disconnected' "
+                       "WHERE id = CAST(:i AS uuid)"), {"i": cal})
+    assert _ask(app_engine, kc.org_b, gmail, address, NIL) is False

@@ -271,6 +271,8 @@ def test_stored_parts_are_the_claims_in_order_and_the_template_title() -> None:
 
 
 def test_stored_parts_count_the_rest_from_the_template_lead() -> None:
+    """The parse of a run stored before BR-4f: its lead counted every brief item.
+    A run stored now counts the line claims, so its ``rest`` is 0."""
     run = _run(lead="Your day, Tue 10 Mar. 9 things need you.")
     claims = [_claim(i, f"line {i}") for i in range(plan.BRIEF_LINES)]
     got = chat_brief.stored_parts(run, claims)
@@ -334,7 +336,7 @@ async def test_a_failed_stored_read_logs_and_answers_none(monkeypatch, where) ->
 
     monkeypatch.setattr(gdb, "tenant_session", lambda *a, **kw: _Session())
     monkeypatch.setattr(my_day_loop, "_read_day", boom if where == "read_day" else read_day)
-    monkeypatch.setattr(planner, "_org_zone", boom if where == "org_zone" else org_zone)
+    monkeypatch.setattr(planner, "org_zone", boom if where == "org_zone" else org_zone)
     monkeypatch.setattr(store, "read_latest_run", boom)
     logged: list[tuple[str, dict]] = []
     monkeypatch.setattr(chat_brief._log, "warning",

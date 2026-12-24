@@ -857,11 +857,8 @@ def estimate(requests: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]]) ->
 def split(questions: Mapping[str, Any], state: dict[str, Any],
           ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     """The requests of one entity: at most ``QUESTION_LIMIT`` (16) questions
-    share one state (§18.9.4 rule 1)."""
-    keys = list(questions)
-    size = df.QUESTION_LIMIT
-    return [(state, {k: questions[k] for k in keys[i:i + size]})
-            for i in range(0, len(keys), size)]
+    share one state (§18.9.4 rule 1). DEC-1: the cut is ``df.chunk_requests``."""
+    return df.chunk_requests(state, questions)
 
 
 # ── The result ───────────────────────────────────────────────────────────────
@@ -2331,22 +2328,26 @@ def _utc_date(now: datetime | None = None) -> str:
     return (now or datetime.now(UTC)).astimezone(UTC).date().isoformat()
 
 
-def _requests_key(utc_date: str) -> Any:
+def _requests_key(utc_date: str, namespace: str = NAMESPACE) -> Any:
     from acb_common.tenant_redis import key
 
-    return key(NAMESPACE, "requests", utc_date)
+    return key(namespace, "requests", utc_date)
 
 
 async def reserve_requests(org: str, utc_date: str, count: int,
-                           cap: int = DAILY_REQUESTS) -> bool:
+                           cap: int = DAILY_REQUESTS, *, namespace: str = NAMESPACE) -> bool:
     """Count *count* requests against the org's day, BEFORE they go out. A
     request that fails is billed, so it counts. At the cap it gives the count
-    back and answers False."""
+    back and answers False.
+
+    *namespace* names the day counter. The default is the CRM counter, so
+    each CRM key stays the same. The profiler of a connection counts on its
+    own key (WS-SEM SEM-13b, ``semantic_model.md`` §10.7)."""
     from acb_common.tenant_redis import get_tenant_redis, organization_scope
 
     with organization_scope(org):
         redis = get_tenant_redis()
-        k = _requests_key(utc_date)
+        k = _requests_key(utc_date, namespace)
         used = int(await redis.incr(k, count))
         await redis.expire(k, REQUESTS_TTL_S)
         if used > cap:
@@ -2403,11 +2404,16 @@ class _Payer:
     counter, and ``decide_features.ask``."""
 
     def __init__(self, org: str, member: str | None, utc_date: str,
-                 should_stop: Callable[[], bool]) -> None:
+                 should_stop: Callable[[], bool], *, namespace: str = NAMESPACE,
+                 cap: int = DAILY_REQUESTS) -> None:
         self.org = org
         self.member = member
         self.utc_date = utc_date
         self.should_stop = should_stop
+        #: The day counter and its cap. A caller that is no mapping run counts
+        #: on its own key, so it takes nothing from the pipeline.
+        self.namespace = namespace
+        self.cap = cap
         self.checked = False
 
     async def __call__(self, feature: str,
@@ -2425,7 +2431,8 @@ class _Payer:
             if await note_labels._member_left(self.org, self.member) is not None:
                 raise Stop("member_left")
             self.checked = True
-        if not await reserve_requests(self.org, self.utc_date, len(requests)):
+        if not await reserve_requests(self.org, self.utc_date, len(requests), self.cap,
+                                      namespace=self.namespace):
             raise Stop("daily_cap")
         built = requests[0] if len(requests) == 1 else list(requests)
         questions = sum(len(q) for _s, q in requests)

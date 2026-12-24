@@ -1,0 +1,45 @@
+{
+  "field-visits": {
+    "1.0.0": {
+      "manifest_hash": "c9e12679e00b62103c96f948f2b017fd883c7272dcf862092da3c0b9240e1bd5",
+      "components": [
+        "action:close_visit",
+        "action:find",
+        "action:visit_aggregate",
+        "action:visit_create",
+        "action:visit_delete",
+        "action:visit_get",
+        "action:visit_update",
+        "field:visit.customer",
+        "field:visit.engineer",
+        "field:visit.photos",
+        "field:visit.site",
+        "field:visit.status",
+        "field:visit.when",
+        "nav",
+        "object:visit",
+        "page:all",
+        "page:board",
+        "page:dashboard",
+        "page:mine",
+        "page:open",
+        "skill",
+        "top:id",
+        "top:name",
+        "top:purpose",
+        "top:shell",
+        "top:studio",
+        "top:team",
+        "view:board",
+        "view:by_status",
+        "view:check_in",
+        "view:list",
+        "view:mine",
+        "view:open",
+        "view:open_total",
+        "view:visit_page"
+      ],
+      "deprecated": []
+    }
+  }
+}

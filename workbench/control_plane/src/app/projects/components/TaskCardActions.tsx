@@ -313,6 +313,9 @@ function QuickButton({
         // The toggle reads as ON at a glance rather than by its colour alone
         // — colour is the cue some people do not get.
         strokeWidth={item.active ? 3 : 2}
+        // The filled pack has no stroke, so the weight carries the same cue.
+        // A filled CheckSquare reads as ticked, so it stays Bold while it is off.
+        weight={item.active ? "fill" : item.icon === "CheckSquare" ? "bold" : undefined}
       />
     </Button>
   );

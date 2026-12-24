@@ -1,0 +1,89 @@
+-- ============================================================================
+-- 667_email_messages_drop_fts_gin.sql — FS-4 (Metorite task 5831): drop the
+-- two GIN expression indexes of email search that no read can use.
+--
+-- ⚠️ The number was taken at BUILD time (R1), and it is re-checked at merge
+--    (`bash scripts/premerge.sh`). On 2026-12-09 origin/main held up to 665,
+--    and open PR 4139 held 666. `tests/unit/test_email_messages_no_expression_gin.py`
+--    finds this file by NAME (`*_email_messages_drop_fts_gin.sql`), never by
+--    number.
+--
+-- What: two DROP INDEX statements.
+--
+--   idx_email_messages_fts        (migration 17, subject + snippet + sender)
+--   idx_email_messages_fts_body   (migration 72, subject + body_text + sender)
+--
+-- Why: production `pg_stat_user_indexes` on 2026-12-09 read 194 MB and one
+-- scan (2026-10-28) for `idx_email_messages_fts_body`, and 32 MB and no scan
+-- for `idx_email_messages_fts`. Each new mail pays to update both indexes,
+-- and both take cache.
+--
+-- No read can use them:
+--
+--   * The search reads `COALESCE(em.fts, <the expression>)` since migration
+--     314 (WS-KG KG-3a, 2026-10-29). Postgres uses an expression index only
+--     when the query holds the same expression. `COALESCE(...)` is not the
+--     indexed expression, so no role, not even a superuser, gets an index
+--     condition from these two indexes.
+--   * Under FORCE ROW LEVEL SECURITY the app role gets no index condition
+--     from `to_tsvector`, `||`, `->>` or `@@`, because they are not LEAKPROOF
+--     (`docs/rls_and_indexes.md`).
+--   * No code reads the snippet expression of migration 17. The reads before
+--     migration 72 (2026-07-16) used `body_text` too.
+--   * No code reads the bare expression of migration 72 since 314. The match
+--     and the rank read `_FTS_MATCH` in `search.py`, and `messages.py`
+--     imports it. The backfill writes the expression, and it finds its rows
+--     by `em.fts IS NULL`, not by the index.
+--   * No code in the repo opens a BYPASSRLS or superuser path to search
+--     mail, and such a role gets no index from `COALESCE(...)` either.
+--     `deploy/gcp/db_init.sh` refuses an app role with SUPERUSER or
+--     BYPASSRLS.
+--
+-- Migrations 17 and 72 stay as they are. A fresh ladder builds both indexes,
+-- and this file then drops them. Do not edit 17 or 72: a changed checksum
+-- makes the runner apply the file again, and it would build the index again.
+-- The fence `tests/unit/test_email_messages_no_expression_gin.py` refuses a
+-- new GIN index on `email_messages` that carries no `-- rls-index-ok:` note.
+--
+-- ── R6, expand/contract ─────────────────────────────────────────────────────
+--
+-- CONTRACT. The readers moved to the stored column in the release of
+-- 2026-10-29 (migration 314), so this drop comes in a later release. The
+-- running gateway does not name either index, and it does not need them. No
+-- new table, so nothing for R5 to key. `email_messages` keeps its FORCE RLS
+-- policy.
+--
+-- ── The lock ────────────────────────────────────────────────────────────────
+--
+-- DROP INDEX CONCURRENTLY takes a SHARE UPDATE EXCLUSIVE lock on
+-- `email_messages`. That lock does not block a SELECT, an INSERT, an UPDATE
+-- or a DELETE, so a mail sync and the Email app go on. It blocks VACUUM,
+-- ANALYZE, CREATE INDEX CONCURRENTLY and most ALTER TABLE on the table. The
+-- statement then waits for each transaction that holds a lock on
+-- `email_messages` to end. Only at the end does it take an ACCESS EXCLUSIVE
+-- lock, and that lock is on the index, not on the table.
+--
+-- The runner (`scripts/apply_migrations.sh`) pipes this file to psql with no
+-- single transaction, so this file has NO BEGIN, as 433, 635 and 639.
+-- CONCURRENTLY cannot run inside a transaction block. One statement drops
+-- one index, because CONCURRENTLY takes one name only.
+--
+-- The wait obeys lock_timeout. The runner sets it to 5s, so a long email sync
+-- transaction could fail the release. Raise it to 10 minutes for these two
+-- statements, as 433 and 635 do. It stays finite, so an idle-in-transaction
+-- session cannot stall a release forever.
+--
+-- A failed DROP INDEX CONCURRENTLY can leave the index INVALID. A second run
+-- of the same statement drops it, so the file is idempotent with no DO block.
+--
+-- Depends on: 17 (`idx_email_messages_fts`), 72 (`idx_email_messages_fts_body`),
+--             314 (`email_messages.fts`, the column that the search reads).
+-- ============================================================================
+
+SET lock_timeout = '10min';
+
+DROP INDEX CONCURRENTLY IF EXISTS idx_email_messages_fts_body;
+
+DROP INDEX CONCURRENTLY IF EXISTS idx_email_messages_fts;
+
+RESET lock_timeout;

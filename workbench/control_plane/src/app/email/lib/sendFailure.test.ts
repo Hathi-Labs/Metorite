@@ -98,6 +98,37 @@ describe("email-send-failure-reopens", () => {
     expect(s.composeDefaults?.to).toBe("a@x.test, b@x.test");
     expect(s.composeDefaults?.sendError).toBeUndefined();
   });
+
+  it("Undo keeps the words under a quote mark, and the signature, in the text", async () => {
+    // The split at the first `>` line folded them into the quote, so the
+    // composer added a second signature (WS-17 SG-5b part 2).
+    const text = "Hi.\n> Ok to ship?\nYes.\n\nRavi Kumar";
+    const quote = "On Mon, Lee wrote:\n> Hi.\n> Ok to ship?";
+    await useEmailStore.getState().sendEmail({ ...message, bodyText: `${text}\n\n${quote}` });
+    useEmailStore.getState().undoSend();
+    expect(useEmailStore.getState().composeDefaults).toMatchObject({ replyToBody: text, quote });
+  });
+});
+
+describe("the kind of a mail that comes back (WS-17 SG-5c)", () => {
+  it.each([
+    [{}, "new"],
+    [{ replyToMessageId: "pm-1" }, "reply"],
+    [{ kind: "forward" as const }, "forward"],
+  ])("%o opens, and goes to Drafts, as %s", async (over, kind) => {
+    await useEmailStore.getState().sendEmail({ ...message, ...over });
+    useEmailStore.getState().undoSend();
+    expect(useEmailStore.getState().composeDefaults?.kind).toBe(kind);
+
+    // The copy in Drafts carries no reply id, so it names the kind.
+    api.sendEmail.mockRejectedValue(new Error("down"));
+    api.saveDraft.mockResolvedValue({ id: "draft-1", hasAttachments: false });
+    await useEmailStore.getState().sendEmail({ ...message, ...over });
+    useEmailStore.setState({ composeOpen: true });
+    await vi.runAllTimersAsync();
+    expect(api.saveDraft).toHaveBeenCalledWith(expect.objectContaining({ kind }));
+    expect(api.saveDraft.mock.calls[0][0]).not.toHaveProperty("replyToMessageId");
+  });
 });
 
 describe("email-send-failure-busy-composer", () => {

@@ -6,7 +6,7 @@
  * Owning spec: `project-docs/specs/launch_surface.md` §6.2 · LS-6 · LS-8.
  * Also: org_access_control.md §6 · colleague_onboarding.md §6 (Requests).
  *
- * Five tabs, one surface:
+ * Six tabs, one surface:
  *
  *   • **Members** — the roster. Invite, suspend, change roles, drill into one
  *     person's access (the per-person editor at `/settings/members/[email]` is
@@ -16,6 +16,10 @@
  *   • **Branding** — the company's own mark inside the product.
  *   • **Email**    — the Microsoft 365 pre-approval link, and how many members
  *     connected a mailbox (`email_app_master_plan.md` §10.4.3, EM-T3d).
+ *   • **Usage**    — the counts of each member for the last 7 days
+ *     (`launch_surface.md` §12, ORG-USAGE-1). It draws only for a holder of
+ *     `admin:audit:read`, and only on a 200 answer of its read, so an org that
+ *     `MEMBER_USAGE_ORGS` does not hold sees no tab.
  *
  * This was `/settings/members`, which now redirects here. The owner asked for
  * "Members & Roles, Seat assignments become tabs in Organisation"; ONE tab strip
@@ -40,11 +44,14 @@
 
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import FilterPills from "@/components/FilterPills";
 import Tabs from "@/components/Tabs";
 import { useAccess } from "@/components/AccessProvider";
+import { useViewMode } from "@/components/ViewModeProvider";
+import { usePhoneBar } from "@/lib/shell/phoneBarEvent";
 import { ShellJob } from "@/lib/shell/doJob";
 import { rowActions } from "./lib/selfGuard";
 import { purgeConfirmed } from "./lib/confirmPurge";
@@ -66,19 +73,12 @@ import {
 } from "./lib/sealPreview";
 import BrandingTab from "./BrandingTab";
 import EmailTab from "./EmailTab";
-import {
-  afterInvite,
-  describe as describeInvite,
-  fromInviteFailure,
-  memberExists,
-  shouldStayOpen,
-  type InviteOutcome,
-} from "./lib/inviteSeat";
-import {
-  assignBody,
-  interpretSeatAction,
-} from "@/app/settings/billing/lib/manage";
 import SeatsTab from "./SeatsTab";
+import UsageTab from "./UsageTab";
+import { orgTabFromSearch } from "./lib/orgTab";
+import { USAGE_CAPABILITY } from "./lib/usageTable";
+import { useUsageReport } from "./lib/useUsageReport";
+import { hasCapability } from "@/lib/access";
 import type {
   AccessRequest,
   Member,
@@ -86,6 +86,7 @@ import type {
   Role,
 } from "@/app/settings/members/types";
 import { AppTopBar } from "@/components/AppTopBar";
+import InviteForm from "@/components/InviteForm";
 
 const STATUS_STYLES: Record<Member["status"], string> = {
   active: "text-success",
@@ -124,6 +125,8 @@ const PURGE_LABELS: Record<string, string> = {
   role_grants: "role grant",
   permission_overrides: "permission override",
   group_memberships: "team membership",
+  // TC-2a: a team chat that an admin named the member for. The chat stays.
+  team_chat_readers: "team chat read right",
   room_participations: "room membership",
   app_grants: "app grant",
   app_tool_grants: "remembered tool approval",
@@ -131,22 +134,43 @@ const PURGE_LABELS: Record<string, string> = {
   scheduled_sends: "scheduled send",
   // WS-65: the member's own grants on a shared mailbox. The mailbox stays.
   mailbox_grants: "shared mailbox grant",
+  // WS-64 PJM-6: the member's own access to a company project. The project stays.
+  project_grants: "project access right",
   mailbox_member_prefs: "shared mailbox setting",
   email_accounts: "connected mailbox",
   whatsapp_accounts: "connected WhatsApp number",
   task_accounts: "connected task workspace",
+  // WS-CO CO-11: the member's own row on a chat, the pin today.
+  chat_member_rows: "personal chat setting",
   private_chat_sessions: "private chat session",
   sign_in_requests: "sign-in request",
   // WS-53 CRM-Q33: the member's own business rules of the CRM.
   crm_member_rules: "own CRM business rule",
   // WS-CRM CRM-M1: a Change history row that only the member reads.
   crm_private_changes: "private CRM change record",
+  // Task 1570 (D175.5): a CRM saved view that only the member reads.
+  crm_private_views: "private CRM saved view",
   // WS-61 KB-2f: the member's starred Knowledge pages.
   knowledge_favorites: "starred Knowledge page",
   // WS-66 RM-1: the member's private reminders, with their ledger.
   reminders: "private reminder",
   // WS-BRIEF BR-4: a brief or close-out of the member, with its claims.
   brief_runs: "daily brief",
+  // WS-MDC CC-5a: the member's focus sessions, with their minutes.
+  focus_sessions: "focus session",
+  // SW-77a: the last health report of a box that the member connected.
+  box_health: "machine health report",
+  // CLD-3a: a cloud place that the member added, such as Claude cloud.
+  cloud_places: "cloud place",
+  member_actions: "act record",
+  // Each label is a singular noun that takes a plain "s". The fence
+  // `test_every_purge_count_has_a_label` holds the gateway's keys to this map.
+  goal_records: "personal goal",
+  calendar_entries: "calendar event",
+  calendar_attendances: "event attendance",
+  private_app_installs: "private app install",
+  shared_app_installs: "shared app install",
+  shared_private_app_installs: "privately shared app install",
   // WS-STU F1: the member's own AI Studio skills, with their versions.
   studio_skills: "AI Studio skill",
   // WS-63 PZ-9: the member's settings row, with the assistant profile.
@@ -164,6 +188,30 @@ const PURGE_LABELS: Record<string, string> = {
   knowledge_proposals: "proposed Knowledge edit",
   // WS-55 SW-10a: a nudge or a recovery record of the member's agent run, kept.
   agent_run_strands: "stranded agent run record",
+  // FORGE-3: a start order of an agent that the member gave, kept.
+  agent_run_starts: "agent start order",
+  // FORGE-W8: a mark that the member saw an ended agent run, kept.
+  agent_run_seen: "seen agent run mark",
+  // WS-39 SP-1: the member's review minutes in a started cycle's capacity snapshot, kept.
+  cycle_capacity: "cycle capacity record",
+  // The keys that came to the purge before its fence held them to this map.
+  chat_card_rows: "approved chat card record",
+  chat_join_rows: "chat join record",
+  failure_event_rows: "tool failure record",
+  studio_skill_runs: "AI Studio skill run",
+  studio_private_views: "private AI Studio saved view",
+  // WS-STU C23c: the member's favourite codes of a code list.
+  studio_code_favourites: "favourite code",
+  connection_asks: "connection request",
+  chat_topics: "private chat topic",
+  chat_pending_asks: "chat card question",
+  studio_shared_views: "shared AI Studio saved view",
+  studio_shared_skills: "shared AI Studio skill",
+  crm_member_targets: "CRM target",
+  // SBX-1a, SBX-4b1 and SBX-2: the member's tool gaps, tool runs and sandbox tokens.
+  tool_gaps: "tool gap",
+  user_tool_runs: "tool run",
+  sandbox_capabilities: "sandbox run token",
 };
 
 function purgeLabel(key: string, n: number): string {
@@ -240,8 +288,55 @@ export default function OrganizationAdmin() {
    */
   const [notice, setNotice] = useState("");
   const [tab, setTab] = useState("members");
+  // PAR-1: a link may name the tab (`?tab=seats`). The tab is read after the first
+  // paint, so the server and the client draw the same first tab, and it is read again
+  // each time the query changes: the chat moves a page that is already open with
+  // `router.push`, which keeps this component mounted.
+  const search = useSearchParams()?.toString() ?? "";
+  useEffect(() => {
+    const named = orgTabFromSearch(search);
+    if (named) setTab(named);
+  }, [search]);
   const [filter, setFilter] = useState("all");
   const [inviting, setInviting] = useState(false);
+  // ORG-USAGE-1: for a holder of `admin:audit:read` only, the page asks the
+  // check of the report, and draws the Usage tab only on its 200 (§12.7). The
+  // report itself reads only when the tab opens. A link to `?tab=usage` waits
+  // on the check, and falls back to Members when no tab draws.
+  const canReadUsage = hasCapability(access, USAGE_CAPABILITY);
+  // ORG-USAGE-4b: `?start=&end=` names the range that the tab reads.
+  const usage = useUsageReport(canReadUsage, tab === "usage", search);
+  const shownTab =
+    tab === "usage" && !usage.shown ? (usage.pending ? "usage" : "members") : tab;
+  // The phone bar (MOB-12) holds Members, Requests and Invite. The page keeps
+  // the other tabs in its strip, and the top Invite tool leaves. Invite hides
+  // where the page hides it: above the branding, seats, email and usage tabs.
+  const { isMobile } = useViewMode();
+  const rosterTab = !(
+    shownTab === "branding" ||
+    shownTab === "seats" ||
+    shownTab === "email" ||
+    shownTab === "usage"
+  );
+  // A member who is not an admin sees the admin-only card, so no tab shows.
+  const notAdmin = !access.is_admin && !loading;
+  usePhoneBar({
+    active: shownTab === "members" ? "org-members" : shownTab === "requests" ? "org-requests" : null,
+    hide: notAdmin
+      ? ["org-members", "org-requests", "org-invite"]
+      : rosterTab ? [] : ["org-invite"],
+    counts: { "org-requests": queueError ? 0 : requests.length },
+  });
+  useEffect(() => {
+    const h = (e: Event) => {
+      const t = (e as CustomEvent<string>).detail;
+      if (t === "org-members") setTab("members");
+      else if (t === "org-requests") setTab("requests");
+      else if (t === "org-invite") setInviting(true);
+    };
+    window.addEventListener("cc-mobile-nav", h);
+    return () => window.removeEventListener("cc-mobile-nav", h);
+  }, []);
   /**
    * The person an off-boarding is being confirmed for. Removal drops every
    * role assignment and is not a toggle — Activate does not undo it — so it
@@ -497,7 +592,7 @@ export default function OrganizationAdmin() {
              no sense above the branding form, and an Invite button that is
              always there is one an admin eventually clicks on the wrong
              screen. */
-          tab === "branding" || tab === "seats" || tab === "email" ? null : (
+          !rosterTab ? null : (
             <>
               <Button
                 variant="ghost"
@@ -519,9 +614,25 @@ export default function OrganizationAdmin() {
               >
                 Roles
               </Link>
-              <Button size="sm" icon="Plus" onClick={() => setInviting(true)}>
-                Invite
-              </Button>
+              {/* SW-31b: the written rules for agents (Settings → Agents). */}
+              <Link
+                href="/settings/agents"
+                className="rounded-lg border border-border px-2.5 py-1 text-xs text-muted-foreground tech-transition hover:border-primary/30 hover:text-foreground"
+              >
+                Agents
+              </Link>
+              {/* PKG-17c-2: the org default of the Home layout. */}
+              <Link
+                href="/settings/layout"
+                className="rounded-lg border border-border px-2.5 py-1 text-xs text-muted-foreground tech-transition hover:border-primary/30 hover:text-foreground"
+              >
+                Home layout
+              </Link>
+              {!isMobile && (
+                <Button size="sm" icon="Plus" onClick={() => setInviting(true)}>
+                  Invite
+                </Button>
+              )}
             </>
           )
         }
@@ -529,7 +640,7 @@ export default function OrganizationAdmin() {
 
       <Tabs
         variant="underline"
-        activeTab={tab}
+        activeTab={shownTab}
         onTabChange={setTab}
         tabs={[
           {
@@ -567,10 +678,21 @@ export default function OrganizationAdmin() {
             icon: "Mail",
             note: "Approve Microsoft 365 for all members, and see how many connected a mailbox",
           },
-        ]}
+          // ORG-USAGE-1: only on a 200 answer of the usage check (§12.7).
+          ...(usage.shown
+            ? [
+                {
+                  id: "usage",
+                  label: "Usage",
+                  icon: "Activity",
+                  note: "The counts of each member for the last 7 days",
+                },
+              ]
+            : []),
+        ].filter((t) => !(isMobile && (t.id === "members" || t.id === "requests")))}
       />
 
-      {tab === "members" && (
+      {shownTab === "members" && (
         <div className="border-b border-border px-4 py-2.5 sm:px-6">
           <FilterPills
             items={[
@@ -618,12 +740,26 @@ export default function OrganizationAdmin() {
       )}
 
       <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
-        {tab === "branding" ? (
+        {shownTab === "branding" ? (
           <BrandingTab />
-        ) : tab === "email" ? (
+        ) : shownTab === "email" ? (
           // Its own reads, so it does not wait on the roster below.
           <EmailTab />
-        ) : tab === "seats" ? (
+        ) : shownTab === "usage" ? (
+          // Its own read, so it does not wait on the roster below.
+          <UsageTab
+            // A read of a link drops the dates that the admin typed.
+            key={usage.linkRead}
+            report={usage.report}
+            loading={usage.loading}
+            error={usage.error}
+            onRefresh={usage.refresh}
+            range={usage.range}
+            rangeError={usage.rangeError}
+            onRange={usage.setRange}
+            serverToday={usage.serverToday}
+          />
+        ) : shownTab === "seats" ? (
           // The seat tab reads the ROSTER (`members`) this page already loaded,
           // so the two tabs cannot show different people, and refetches it after
           // a write via `load` — an assign that changed nothing visible would be
@@ -633,7 +769,7 @@ export default function OrganizationAdmin() {
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <Icon name="Loader2" size={14} className="animate-spin" /> Loading members…
           </div>
-        ) : tab === "requests" ? (
+        ) : shownTab === "requests" ? (
           <RequestsTab
             requests={requests}
             roles={roles}
@@ -1261,19 +1397,8 @@ function RequestRow({
 }
 
 /**
- * Invite a member — and, by default, seat them (D49 · `launch_surface.md` §6.3).
- *
- * "Assign a seat now" is ticked by default because seating a colleague as you
- * invite them is the normal onboarding order, and the alternative default makes
- * every invite a two-step job an admin has to remember the second half of.
- *
- * ⚠️ **The invite is never rolled back by a failed assign.** Two systems, two
- * transactions, no way to span them — and a member who exists without a seat is
- * precisely the *Unassigned* state the Seats tab is built to fix. Unwinding a
- * membership because billing was briefly unreachable would throw away the
- * durable half of the work to tidy the transient half. `lib/inviteSeat.ts` owns
- * the four outcomes and the sentence for each; this component only drives the
- * two requests.
+ * Invite a member (`launch_surface.md` §6.3). The dialog is the frame. The form
+ * is the shared `InviteForm`, which the Get started card draws as well (OB-1c).
  */
 function InviteDialog({
   roles,
@@ -1284,81 +1409,6 @@ function InviteDialog({
   onClose: () => void;
   onDone: () => Promise<void>;
 }) {
-  const [email, setEmail] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [role, setRole] = useState("member");
-  const [seatToo, setSeatToo] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [outcome, setOutcome] = useState<InviteOutcome | null>(null);
-
-  const assignable = roles.filter((r) => r.slug !== "agent_service");
-
-  const submit = async () => {
-    setBusy(true);
-    setOutcome(null);
-    const target = email.trim();
-    try {
-      // WS-30 SC-2c (D50): `/api/admin/members/invite` SHADOWS the catch-all
-      // for this one path — it forwards the identical gateway call and, on a
-      // deployment configured for it, sends ONE notification email, reporting
-      // the channel back as `email_channel` ("disabled" | "sent" | "failed").
-      // A refusal is relayed verbatim, so the failure arm below is unchanged.
-      const res = await fetch("/api/admin/members/invite", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: target,
-          display_name: displayName.trim(),
-          roles: [role],
-        }),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        setOutcome(fromInviteFailure(body.detail ?? "Invite failed."));
-        return;
-      }
-      const inviteBody = (await res.json().catch(() => ({}))) as {
-        email_channel?: "disabled" | "sent" | "failed";
-      };
-      const emailChannel = inviteBody.email_channel ?? "disabled";
-
-      // The member now EXISTS. Everything below can fail without changing that.
-      let seat = null;
-      if (seatToo) {
-        try {
-          // `core` is the one sellable plan under D49; the Seats tab reads the
-          // slug from the seat grid that `/api/org/seats` returns (CP-2h slice
-          // 1 — it read the org-key `GET /me/seats` until 2026-08-24) for the
-          // same reason, and both would follow a second plan if one returned.
-          const r = await fetch("/api/billing/seats/assign", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(assignBody(target, "core")),
-          });
-          seat = interpretSeatAction(r.status, await r.json().catch(() => null));
-        } catch {
-          seat = {
-            kind: "error" as const,
-            message: "Could not reach seat management.",
-          };
-        }
-      }
-
-      const result = afterInvite(seat, emailChannel);
-      setOutcome(result);
-      // Refresh the roster whatever happened, so the new member appears even
-      // when the seat half did not land.
-      if (memberExists(result)) await onDone();
-      if (!shouldStayOpen(result)) onClose();
-    } catch (e) {
-      setOutcome(
-        fromInviteFailure(e instanceof Error ? e.message : "Invite failed."),
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />
@@ -1369,8 +1419,8 @@ function InviteDialog({
               <Icon name="UserPlus" size={15} /> Invite a member
             </h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              Sign-in is Microsoft SSO — this provisions their access, it does
-              not send an email.
+              They get an email with a button that opens the sign-in page. They
+              sign in with the same address you enter here.
             </p>
           </div>
           <button
@@ -1381,89 +1431,7 @@ function InviteDialog({
             <Icon name="X" size={15} />
           </button>
         </div>
-
-        <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
-          Work email
-        </label>
-        <input
-          autoFocus
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          placeholder="person@fracktal.in"
-          className="mb-3 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary/50"
-        />
-
-        <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
-          Display name (optional)
-        </label>
-        <input
-          value={displayName}
-          onChange={(e) => setDisplayName(e.target.value)}
-          className="mb-3 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary/50"
-        />
-
-        <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
-          Role
-        </label>
-        <select
-          value={role}
-          onChange={(e) => setRole(e.target.value)}
-          className="mb-2 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary/50"
-        >
-          {assignable.map((r) => (
-            <option key={r.slug} value={r.slug}>
-              {r.display_name}
-            </option>
-          ))}
-        </select>
-        <p className="mb-4 text-[11px] text-muted-foreground">
-          {assignable.find((r) => r.slug === role)?.description ?? ""}
-        </p>
-
-        <label className="mb-4 flex items-start gap-2 text-xs text-muted-foreground">
-          <input
-            type="checkbox"
-            checked={seatToo}
-            onChange={(e) => setSeatToo(e.target.checked)}
-            className="mt-0.5 accent-primary"
-          />
-          <span>
-            <span className="font-medium text-foreground">
-              Assign a seat now
-            </span>
-            <br />
-            Uses one paid seat. Without it they join as{" "}
-            <em>unassigned</em> and can be seated later from Seat assignments.
-          </span>
-        </label>
-
-        {/* One message slot, three meanings — the copy names which
-            (`lib/inviteSeat.ts`). A member that EXISTS is never reported in a
-            way that reads as a failed invite, or an admin re-sends it. */}
-        {outcome && (
-          <p
-            className={`mb-3 rounded-lg border px-3 py-2 text-xs ${
-              memberExists(outcome)
-                ? "border-warning/30 bg-warning/10 text-warning"
-                : "border-destructive/30 bg-destructive/10 text-destructive"
-            }`}
-          >
-            {describeInvite(outcome, displayName.trim() || email.trim())}
-          </p>
-        )}
-
-        <div className="flex justify-end gap-2">
-          <button
-            onClick={onClose}
-            className="rounded-lg border border-border px-4 py-2 text-sm text-muted-foreground tech-transition hover:text-foreground"
-          >
-            Cancel
-          </button>
-          <Button size="none" layout="flex items-center" onClick={() => void submit()} disabled={busy || !email.includes("@")} className="gap-1.5 px-4 py-2 text-sm">
-            {busy && <Icon name="Loader2" size={14} className="animate-spin" />}
-            Invite
-          </Button>
-        </div>
+        <InviteForm roles={roles} onSent={onDone} onClose={onClose} />
       </div>
     </div>
   );

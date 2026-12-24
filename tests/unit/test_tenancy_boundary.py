@@ -138,6 +138,9 @@ EXPECTED_SCOPED = {
     "crm_source_profiles",
     "crm_pipelines",
     "crm_pipeline_stages",
+    # WS-CRM CRM-M4a (2026-11-08): migration 386, the lead statuses of each
+    # lead pipeline.
+    "crm_lead_pipeline_stages",
     # WS-53 CRM-Q8 (2026-10-12): the saved views of the lists and boards.
     "crm_views",
     # WS-53 CRM-Q6a (2026-10-12): the generic record store of the mirror.
@@ -155,11 +158,80 @@ EXPECTED_SCOPED = {
     # WS-55 SW-10a (2026-10-25): the strands of agent runs (the fingerprint
     # of a nudge, and the recovery record).
     "pm_agent_run_strands",
+    # SW-27a (2026-11-22, task 861): the named number sequences of a project
+    # and the reservations that hand each number out once.
+    "pm_project_sequences", "pm_sequence_reservations",
     # WS-STU C1 (2026-11-01): migration 323 puts `apps.organization_id` on
     # the numbered ladder, because an object's foreign key names
     # `apps (organization_id, id)`. Production has the column already. The
     # migration 324 (WS-PKG PKG-4, 321 at build) holds the same block.
     "apps",
+    # H-201d (2026-11-07, task 1719): migration 354 puts
+    # `agent_avatars.organization_id` on the numbered ladder, because the
+    # per-tenant unique index needs it, as 223 did for `email_accounts`.
+    "agent_avatars",
+    # WS-39 SP-1 (2026-11-08): the cycle store, keyed at CREATE time.
+    "pm_cycles", "pm_cycle_tasks", "pm_cycle_committed", "pm_cycle_capacity",
+    # WS-39 LP-1a (2026-11-08): the updates of a project, keyed at CREATE time.
+    "pm_project_updates",
+    # WS-39 TPL-1a (2026-11-08): the template store, keyed at CREATE time.
+    "pm_templates", "pm_template_applies",
+    # WS-STU D13b (2026-11-14): migration 523 (442 at build), the bytes of a file of a
+    # record of a Studio app, keyed at CREATE time, FORCE RLS.
+    "studio_record_files",
+    # Task 3844 (2026-11-22): migration 487 puts `organization_id` on the
+    # numbered ladder for `copilot_config` and `notes_glossary`, because the
+    # per-org unique keys need it, as 354 did for `agent_avatars`.
+    "copilot_config", "notes_glossary",
+    # INT-FIX-1 (2026-11-30, task 4623): migration 563 puts `organization_id`
+    # on the numbered ladder for `custom_api_definitions`, because the
+    # per-org unique key of a custom API needs it.
+    "custom_api_definitions",
+    # H-312b (2026-11-22, task 1646): migration 515 puts `organization_id` on
+    # the numbered ladder for three member tables of the task routes, so each
+    # statement there can name the bound org.
+    "calendar_day_state", "calendar_rollover_log", "task_accounts",
+    # WS-MCP SW-72 (2026-11-29, task 4251): migration 538, the release record,
+    # keyed at CREATE time, FORCE RLS.
+    "pm_release_events",
+    # WS-SF SF-7 (task 4314): migration 560, the GitHub issues of a repo,
+    # keyed at CREATE time, FORCE RLS.
+    "pm_github_repos", "pm_github_issues",
+    # WS-SF SF-8a (2026-11-30, task 4315): migration 557, the write-back
+    # ledger of GitHub issues, keyed at CREATE time, FORCE RLS.
+    "pm_github_writeback",
+    # WS-MCP SW-108b-1 (2026-11-30, task 4152): migration 559, the dispatch
+    # record of an orchestrator, keyed at CREATE time, FORCE RLS.
+    "pm_agent_dispatches",
+    # H-444 gap 1 (2026-12-01, task 4693): migration 575, the ledger of the
+    # cap on dispatched agent runs, keyed at CREATE time, FORCE RLS.
+    "pm_agent_dispatch_runs",
+    # API-8a S3b (2026-12-02, task 4833): migration 591, the API templates
+    # that an org approved, keyed at CREATE time, FORCE RLS.
+    "api_org_templates",
+    # WS-STU C23b-1 (2026-12-04, task 3348): migration 616, the code lists of
+    # an org and their codes, keyed at CREATE time, FORCE RLS.
+    "studio_code_lists", "studio_codes",
+    # WS-STU C23c (2026-12-04, task 3349): migration 619, the favourite codes
+    # of each member for a code list, keyed at CREATE time, FORCE RLS.
+    "studio_code_favourites",
+    # WS-DATA DATA-2a (2026-12-06, task 5408): migration 646, the dataset
+    # store, keyed at CREATE time, FORCE RLS. A row of a set keys its set by
+    # `(organization_id, data_set_id)`.
+    "data_sets",
+    "data_set_rows",
+    # WS-MCP SW-121a (2026-12-06, task 5037): migration 653, the stand-in
+    # record of an addressed agent question, keyed at CREATE time, FORCE RLS.
+    "pm_answer_stand_ins",
+    # WS-MCP SW-64 (2026-12-08, task 5462): migration 655, the notices to a
+    # running agent, keyed at CREATE time, FORCE RLS.
+    "pm_agent_run_notices",
+    # FORGE-3 (2026-12-10, task 5956): migration 705, the start orders of
+    # Metorite Forge, keyed at CREATE time, FORCE RLS.
+    "pm_agent_run_starts",
+    # FORGE-W8 (2026-12-12, task 6065): migration 763, the marks of a member
+    # who saw an ended agent run, keyed at CREATE time, FORCE RLS.
+    "pm_agent_run_seen",
 }
 
 #: ⚠️ FROZEN at 113 — it was 114 until 2026-09-21, when `people`
@@ -182,23 +254,29 @@ BASELINE_UNSCOPED = {
 # action_*
     "action_item",
 # agent_*
-    "agent_avatars", "agent_blob", "agent_file_history", "agent_run",
+    # ⚠️ `agent_avatars` LEFT this list on 2026-11-07. Migration 354 (H-201d)
+    # put `organization_id` on the numbered ladder for the per-tenant key.
+    "agent_blob", "agent_file_history", "agent_run",
     "agent_skill_setting",
 # app_*
     "app_audit", "app_data", "app_files", "app_grants", "app_pins",
-    "app_tool_grants", "app_versions",
+    "app_tool_grants",
 # audit_*
     "audit_event",
 # chat_*
     "chat_message", "chat_session", "chat_session_agent",
     "chat_session_participant",
 # copilot_*
-    "copilot_config", "copilot_event",
+    # ⚠️ `copilot_config` LEFT this list on 2026-11-22. Migration 487 (task
+    # 3844) put `organization_id` on the numbered ladder for the per-org key.
+    "copilot_event",
 # crm_*
 #   — all 13 left this baseline in WS-53 CRM-T1 (migration 241). They are
 #     asserted as scoped by `EXPECTED_SCOPED` above.
 # custom_*
-    "custom_api_definitions",
+    # ⚠️ `custom_api_definitions` LEFT this list on 2026-11-30. Migration 563
+    # (INT-FIX-1, task 4623) put `organization_id` on the numbered ladder for
+    # the per-org unique key of a custom API.
 # customer_*
     "customer",
 # deal_*
@@ -217,7 +295,10 @@ BASELINE_UNSCOPED = {
     "email_rule_patterns", "email_rules", "email_senders", "email_sync_log",
     "email_thread_status", "email_voice_profiles",
 # gtd_*
-    "attachments", "calendar_day_state",
+    "attachments",
+    # ⚠️ `calendar_day_state`, `calendar_rollover_log` and `task_accounts`
+    # LEFT this list on 2026-11-22. Migration 515 (H-312b) put
+    # `organization_id` on the numbered ladder for the three tables.
     # ⚠️ `people` LEFT this list on 2026-09-21. Migration 209 put
     # `organization_id` on the NUMBERED ladder for that one table, because
     # H-125 needed a per-tenant unique index and could not wait for the
@@ -229,7 +310,7 @@ BASELINE_UNSCOPED = {
     # ⚠️ `user_settings` LEFT this list on 2026-10-10. Migration 239 (H-256)
     # put `organization_id` on the numbered ladder and keyed the table on
     # `(organization_id, user_id)`.
-    "my_tasks_reviews", "calendar_rollover_log",
+    "my_tasks_reviews",
 # live_*
     "live_session",
 # meeting_*
@@ -237,7 +318,8 @@ BASELINE_UNSCOPED = {
 # message_*
     "message",
 # notes_*
-    "notes_glossary",
+    # ⚠️ `notes_glossary` LEFT this list on 2026-11-22. Migration 487 (task
+    # 3844) put `organization_id` on the numbered ladder for the per-org key.
 # org_*
     "org_group_member", "org_role_permission",
 # pending_*
@@ -253,7 +335,7 @@ BASELINE_UNSCOPED = {
 # summary_*
     "summary_run",
 # task_*
-    "task", "task_accounts",
+    "task",
 # transcript_*
     "transcript_segment",
 # user_*
@@ -472,6 +554,19 @@ def test_the_frozen_count_matches_the_baseline() -> None:
     Putting it here as well was the first attempt, and
     `test_every_table_lands_in_exactly_one_bucket` rejected it — correctly.
     """
+    # 85 since 2026-12-04: `app_versions` left with migration 620 (WS-STU
+    # I9b-2). It adds the cascading tenant key where a fresh ladder lacks it,
+    # the target of the version key of `studio_org_account_approvals`.
+    # 86 since 2026-11-30: `custom_api_definitions` left with migration 563
+    # (INT-FIX-1, the per-org key of a custom API).
+    # 87 since 2026-11-23: `calendar_day_state`, `calendar_rollover_log` and
+    # `task_accounts` left with migration 515 (H-312b, the task routes name
+    # the bound org).
+    # 90 since 2026-11-22: `copilot_config` and `notes_glossary` left with
+    # migration 487 (task 3844, the per-org keys of the notes settings and the
+    # glossary).
+    # 92 since 2026-11-07: `agent_avatars` left with migration 354 (H-201d,
+    # the per-tenant key of an avatar override).
     # 93 since 2026-11-01: `apps` left with migrations 324 (WS-PKG PKG-4) and
     # 323 (WS-STU C1), the target of the composite foreign keys of
     # `package_install` and `studio_objects`.
@@ -481,4 +576,4 @@ def test_the_frozen_count_matches_the_baseline() -> None:
     # one settings row for each organization of a member).
     # 105 since 2026-10-09: `org_settings` left with migration 234 (the logo
     # and the default look, keyed per organization).
-    assert len(BASELINE_UNSCOPED) == 93
+    assert len(BASELINE_UNSCOPED) == 85

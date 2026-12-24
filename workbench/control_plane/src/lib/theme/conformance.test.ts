@@ -59,6 +59,14 @@
  *    `app/layout.tsx`, the wrapper's own portal + viewport, and that the wired
  *    `/projects` call sites still go through `useToast`. All of that is one
  *    rule — *the primitive layer is real where it claims to be* — not a ninth.
+ * 9. **One map engine, imported in one file.** CRX §18 rule 5 and STU-MAPS 11c
+ *    (task 6242): `components/ui/MapView.tsx` is the one file that imports
+ *    `maplibre-gl`, its types and its CSS included. The rule reads each script
+ *    file under `src/` (.js and .mjs too), and each form of an import. A CRM layout, the chat card
+ *    and the screen kit draw a map through that part, so the map keeps one
+ *    look, one credit line and one transport to our own host. The vendor build
+ *    of a screen frame (MAPS-1a) reads `node_modules` from a script, outside
+ *    `src/`, so this rule does not see it.
  *
  * ## Ratchet, not a wall
  *
@@ -220,11 +228,26 @@ const COLOR_EXCEPTIONS: Record<string, string> = {
     "WEATHER_INK — depictions, not chrome (see the constant's own note)",
   "app/settings/appearance/page.tsx":
     "the theme picker: accent presets and swatches, i.e. colour as this page's DATA",
+  "app/crm/components/forms/LookCard.tsx":
+    "the colour picker of a customer's public form: the value that the browser's " +
+    "picker needs when the member picked none. It paints nothing of ours",
   "app/whatsapp/connect/page.tsx": "Meta brand blue on a 'Connect with Facebook' button",
   "components/MetoriteMark.tsx":
     "the Metorite comet's own fill, black or white, copied once from " +
     "brand/metorite-logo.svg and its -dark twin. A brand mark keeps its colours " +
     "under every accent, or it stops being the mark",
+  "components/ArohMark.tsx":
+    "the Aroh mark's own fill, the Forest to Sky gradient or white, copied once " +
+    "from brand/aroh-logo.svg and its -dark twin. A brand mark keeps its colours " +
+    "under every accent, or it stops being the mark",
+  "components/ArohLockup.tsx":
+    "the Aroh lockup's own fills, white or the Forest to Sky gradient with the ink " +
+    "word, copied once from brand/aroh-lockup.svg and its -dark twin. A brand mark " +
+    "keeps its colours under every accent, or it stops being the mark",
+  "components/ProviderLogo.tsx":
+    "the Google 'G' and the Microsoft four squares on the sign-in buttons, in the " +
+    "colours that each provider's own button rules require. A brand mark keeps its " +
+    "colours under every accent, or it stops being the mark",
   "app/manifest.ts":
     "the web manifest's splash and frame colours: the browser reads this JSON " +
     "outside the page, where no CSS token exists, so it can only take a literal",
@@ -303,9 +326,16 @@ describe("icons are a theme choice", () => {
    */
   const ICON_SOURCES = ["lib/icons.tsx"];
 
-  it("nothing imports lucide-react except the icon layer itself", () => {
+  /**
+   * An import of an icon library: `lucide-react`, or the Phosphor pack of an
+   * Aroh build (AROH-10h, task 6080), by any path into the package.
+   * `lib/iconPack.test.ts` holds the rest of the pack rule.
+   */
+  const ICON_LIBRARY = /from ["'](?:lucide-react|@phosphor-icons\/[^"']*)["']/;
+
+  it("nothing imports an icon library except the icon layer itself", () => {
     const offenders = sourceFiles().filter(
-      (f) => !ICON_SOURCES.includes(f) && /from ["']lucide-react["']/.test(read(f)),
+      (f) => !ICON_SOURCES.includes(f) && ICON_LIBRARY.test(read(f)),
     );
     expect(
       offenders,
@@ -451,11 +481,10 @@ describe("no raw Tailwind palette colours", () => {
     "app/email/components/automation/ai-settings/VoiceProfileDialog.tsx": 2,
     "app/email/components/automation/ai-settings/actionFormat.tsx": 50,
     "app/email/components/automation/ai-settings/common.tsx": 6,
-    "app/email/components/automation/ai-settings/fixDialog.tsx": 6,
+    "app/email/components/automation/ai-settings/fixDialog.tsx": 2,
     // 73 since WS-17 EM-G7: both OAuth chips left the banner (O-GM-5, and
     // review round 1: the banner gives no setup link).
     "app/integrations/components/ApiKeysView.tsx": 43,
-    "app/integrations/components/SkillsView.tsx": 6,
     "app/notes/components/BotIdentitySection.tsx": 4,
     "app/notes/components/LiveDock.tsx": 2,
     "app/observability/page.tsx": 26,
@@ -738,7 +767,6 @@ describe("checkboxes go through the Checkbox primitive", () => {
     "app/agents/page.tsx": 1,
     "app/build/apps/[slug]/edit/page.tsx": 1,
     "app/build/apps/[slug]/page.tsx": 1,
-    "app/calendar/components/CalendarSettings.tsx": 2,
     "app/email/components/automation/BulkUnsubscribeView.tsx": 3,
     "app/email/components/automation/ai-settings/RulesTab.tsx": 2,
     "app/email/components/automation/ai-settings/SettingsTab.tsx": 1,
@@ -746,8 +774,7 @@ describe("checkboxes go through the Checkbox primitive", () => {
     "app/email/components/automation/ai-settings/fixDialog.tsx": 3,
     "app/notes/components/NotesSettingsModal.tsx": 2,
     "app/settings/groups/page.tsx": 1,
-    "app/settings/organization/OrganizationAdmin.tsx": 1,
-    "app/workflows/components/TriggerPanel.tsx": 3,
+    "app/workflows/components/TriggerPanel.tsx": 2,
   };
 
   const boxes = (rel: string) =>
@@ -886,15 +913,14 @@ describe("selects and file pickers go through the primitives", () => {
     // a redirect with no markup at all. RE-KEYED, not lowered: the debt is the
     // same two selects in the same JSX, and dropping the entry would let the
     // next edit add a third without CI noticing.
-    "app/settings/organization/OrganizationAdmin.tsx": 2,
+    "app/settings/organization/OrganizationAdmin.tsx": 1,
     "app/tasks/components/EngageView.tsx": 2,
     "app/tasks/components/TaskSettingsModal.tsx": 1,
-    "app/calendar/components/CalendarSettings.tsx": 3,
     "app/calendar/components/PlanDayPanel.tsx": 1,
-    "app/whatsapp/calls/page.tsx": 1,
     "app/whatsapp/settings/categories/page.tsx": 1,
-    "app/workflows/components/NodeInspector.tsx": 6,
-    "app/workflows/components/TriggerPanel.tsx": 1,
+    "app/workflows/components/NodeInspector.tsx": 5, // WFC-2 took the agent select
+    // OB-1c (task 1343): the invite role select moved here from OrganizationAdmin.tsx. Net debt does not grow.
+    "components/InviteForm.tsx": 1,
     "components/genUITemplates.tsx": 1,
     "components/room/ShareSheet.tsx": 1,
     // Added 2026-09-20, when SELECT_TAG widened to catch `<Select>`. These
@@ -905,7 +931,15 @@ describe("selects and file pickers go through the primitives", () => {
     "app/people/components/ProfilePanels.tsx": 1,
     "app/people/components/SkillsPanel.tsx": 2,
     "app/settings/billing/page.tsx": 1,
-    "app/signup/SignUpForm.tsx": 1,
+    // The registered-state select, once in each arm of the form. Task 6341
+    // (Ishaan, 2026-12-16) keeps main's form for the default brand, verbatim,
+    // and the Aroh form has the same select for a build without its one-field
+    // flag. Aroh ships with the flag, so a member never sees the second one.
+    "app/signup/SignUpForm.tsx": 2,
+    // STU-LAND (task 5554). Not a bare <select>: the studio kit's own compositional `Select`
+    // (`lib/studio/kit/select.tsx`), which draws `SelectButton` of the app. The regex cannot tell
+    // the two apart, so the one use in the kit's record panel is pinned here.
+    "lib/studio/kit/record.tsx": 1,
   };
 
   const selects = (rel: string) =>
@@ -1171,7 +1205,8 @@ describe("the headless substrate is wrapped, not imported", () => {
   const CONVERTED = [
     // 2026-09-28 — WS-41 I-4, the ClickUp file import wizard.
     "app/projects/components/ImportDialog.tsx",
-    "app/projects/components/ShortcutsSheet.tsx",
+    // CRM-X9 moved the Projects `?` sheet here, for every app.
+    "components/ShortcutsSheet.tsx",
     "app/projects/components/SearchPalette.tsx",
     // WS-42 (D81): the Projects managers draw their dialog through ONE frame,
     // so the frame is what imports Modal. `projectsSettings.test.ts` holds
@@ -1346,6 +1381,78 @@ describe("the headless substrate is wrapped, not imported", () => {
         "behind it uses `toast.promise(…)`, which mutates one toast through " +
         "loading → success | error; `show()` is for a fact with no promise.",
     ).toEqual([]);
+  });
+});
+
+// ── Rule 9: one map engine, imported in one file ───────────────────────────
+
+describe("the map engine is imported by the map part alone", () => {
+  /**
+   * `maplibre-gl` and every subpath (`maplibre-gl/dist/maplibre-gl.css`), in the `from` form, the
+   * side-effect form, the type form, the `import()` form with any quote (a backtick too) and the
+   * `require()` form, with a space or with none (`from"maplibre-gl"`). ⚠️ No `g` flag, for the
+   * reason that rule 8 gives. ⚠️ A name in a variable (`import(name)`) holds no literal, so no
+   * scan of the source can see it. That case is review only.
+   */
+  const Q = "[\"'`]";
+  const SPEC = `maplibre-gl(?:/[^"'\`]*)?${Q}`;
+  const ENGINE = new RegExp(
+    `\\bfrom\\s*${Q}${SPEC}|\\bimport\\s*${Q}${SPEC}|\\bimport\\(\\s*${Q}${SPEC}|\\brequire\\(\\s*${Q}${SPEC}`,
+  );
+  const MAP_PART = "components/ui/MapView.tsx";
+
+  /** Every script file under `src/`: .ts, .tsx, .js, .jsx, .mjs and .cjs, tests left out. */
+  function scriptFiles(): string[] {
+    const out: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (/\.(?:[mc]?[jt]sx?)$/.test(entry) && !/\.test\.[mc]?[jt]sx?$/.test(entry)) {
+          out.push(relative(SRC, full).split(sep).join("/"));
+        }
+      }
+    };
+    walk(SRC);
+    return out.sort();
+  }
+
+  it("no file other than components/ui/MapView.tsx imports maplibre-gl", () => {
+    const offenders = scriptFiles().filter((f) => f !== MAP_PART && ENGINE.test(strip(read(f))));
+    expect(
+      offenders,
+      "Draw a map with `components/ui/MapView.tsx`, and never import MapLibre " +
+        "beside it (CRX §18 rule 5). A second importer is a second map: its own " +
+        "colours, its own credit line, its own fetch to another host. If the " +
+        "part lacks a prop that you need, add the prop to MapView.",
+    ).toEqual([]);
+  });
+
+  it("the rule reads .js and .mjs files too", () => {
+    const files = scriptFiles();
+    expect(files.some((f) => f.endsWith(".mjs")), "no .mjs file found: the scan broke").toBe(true);
+    expect(files).toContain(MAP_PART);
+    expect(files.filter((f) => f.endsWith(".test.ts"))).toEqual([]);
+  });
+
+  it("the map part does import it, and each form of an import is caught", () => {
+    expect(ENGINE.test(strip(read(MAP_PART))), "MapView.tsx no longer imports maplibre-gl").toBe(true);
+    for (const line of [
+      'import type { Map } from "maplibre-gl";',
+      "import * as ml from 'maplibre-gl';",
+      'import "maplibre-gl/dist/maplibre-gl.css";',
+      'const ml = await import("maplibre-gl");',
+      "const ml = await import(`maplibre-gl`);",
+      "const css = import( `maplibre-gl/dist/maplibre-gl.css` );",
+      'const ml = require("maplibre-gl");',
+      'export { Map } from "maplibre-gl";',
+      'import{Map}from"maplibre-gl";',
+      'import"maplibre-gl/dist/maplibre-gl.css";',
+    ]) {
+      expect(ENGINE.test(line), line).toBe(true);
+    }
+    expect(ENGINE.test('import x from "maplibre-gl-extra";')).toBe(false);
+    expect(ENGINE.test("const name = `maplibre-gl`;")).toBe(false);
   });
 });
 

@@ -55,6 +55,7 @@ import {
   type SwitchState,
 } from "../lib/cutoverSwitch";
 import { invalidateCrmMode } from "../lib/useCrmMode";
+import { productName } from "@/lib/brand";
 
 function Counts({ preview }: { preview: CutoverPreview }) {
   const reordered = preview.pipelines_in_another_order ?? 0;
@@ -76,7 +77,7 @@ function Counts({ preview }: { preview: CutoverPreview }) {
         {preview.unmatched_owner_names > 0 && (
           <li>
             {formatNumber(preview.unmatched_owner_names)} Zoho owner
-            {preview.unmatched_owner_names === 1 ? "" : "s"} with no Metorite member. Their
+            {preview.unmatched_owner_names === 1 ? "" : "s"} with no {productName()} member. Their
             records keep the name and stay without an owner.
           </li>
         )}
@@ -86,7 +87,7 @@ function Counts({ preview }: { preview: CutoverPreview }) {
         {reordered > 0 && (
           <li>
             {formatNumber(reordered)} pipeline{reordered === 1 ? " lists" : "s list"} stages in
-            another order. Metorite uses one order.
+            another order. {productName()} uses one order.
           </li>
         )}
       </ul>

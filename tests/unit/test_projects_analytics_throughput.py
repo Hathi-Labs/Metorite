@@ -39,7 +39,6 @@ right:
 """
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
@@ -48,9 +47,10 @@ pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import create_engine, text
 
-from tests.unit._tenant_ladder import apply_ladder
+from tests.unit._projects_clone import clone_url, module_clone
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+_TENANT_URL = clone_url("analytics_throughput")
+_projects_clone = module_clone("analytics_throughput")
 
 #: ⚠️ The skip lives on the ``db`` fixture, not on the module (WS-27bm S10).
 #: The scope pins at the end of this file are hermetic, and a module-wide
@@ -82,8 +82,6 @@ def db():
     if not _TENANT_URL:
         pytest.skip(_NO_DB)
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     yield eng
     eng.dispose()
 

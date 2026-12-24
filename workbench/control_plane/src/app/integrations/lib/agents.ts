@@ -11,16 +11,41 @@
 //     GET    /api/integrations/agent-connections      every one of the org
 //     DELETE /api/integrations/agent-connections/<id> revoke any of them
 //
+// CLD-3b adds two for the member's Claude cloud place, at the end of the file.
+//
 // The two org routes need `feature:integrations` and `integrations:manage`.
 // The gateway checks that. The page only hides what the member cannot use.
 
 import { SCOPE_COPY } from "@/app/connect/authorize/consent";
+import { claudeServerName, mcpServerName, mcpUrl, productName } from "@/lib/brand";
+import { aProduct } from "@/lib/brandArticle";
 
 /** The one address of the MCP server (spec §5.5). */
-export const MCP_URL = "https://mcp.metorite.com/mcp";
+// AROH-3e (task 4808): the address comes from the brand's MCP host. A brand
+// with no MCP host gets a placeholder. A member of one brand must never
+// connect an agent to the server of another brand.
+export const MCP_URL = mcpUrl() || "https://<your-mcp-address>/mcp";
 
-/** The Claude Code command, word for word (spec §17.1). */
-export const CLAUDE_CODE_COMMAND = `claude mcp add --transport http metorite ${MCP_URL}`;
+/** The server name in the config of a client: the brand key ("metorite"). */
+export const MCP_SERVER_NAME = mcpServerName();
+
+/** The sentence under the command (task 5120). `.mcp.json` holds no token. */
+export const CLAUDE_CODE_NOTE =
+  "The command writes .mcp.json in your repo. It holds only the server name and address, and no token, so it is safe to commit.";
+
+/** The optional step for a member who connected another organization before. */
+export const CLAUDE_CODE_OPTIONAL =
+  "Optional: if you already connected another organization, turn its server off for this project in /mcp.";
+
+/**
+ * The Claude Code command, word for word (spec §17.1, task 5120). `--scope
+ * project` writes `.mcp.json` in the repo. `org` is the slug of the member's
+ * organization (`access.organization.slug`). The server name is
+ * `<brand>-<org>`.
+ */
+export function claudeCodeCommand(org?: string | null): string {
+  return `claude mcp add --scope project --transport http ${claudeServerName(org)} ${MCP_URL}`;
+}
 
 /** The cache keys of the two lists. `invalidate(AGENTS_KEY_PREFIX)` wakes both. */
 export const AGENTS_KEY_PREFIX = "agents:";
@@ -35,6 +60,8 @@ export interface ClientStep {
   text: string;
   /** A command the member copies. */
   code?: string;
+  /** One sentence under the command. */
+  note?: string;
 }
 
 export interface AgentClient {
@@ -46,47 +73,53 @@ export interface AgentClient {
 }
 
 /** The client tabs of the connect card. §17.1 of the spec is the table of record. */
-export const AGENT_CLIENTS: AgentClient[] = [
-  {
-    id: "claude-code",
-    label: "Claude Code",
-    state: "tested",
-    stateLabel: "Tested with 2.1.296",
-    steps: [
-      { text: "In a terminal, run this command:", code: CLAUDE_CODE_COMMAND },
-      { text: "In Claude Code, run /mcp, choose metorite, then Authenticate." },
-      { text: "Your browser opens a Metorite page. Check what the agent asks for, then approve." },
-    ],
-  },
-  {
-    id: "claude-ai",
-    label: "claude.ai / Claude Desktop",
-    state: "untested",
-    stateLabel: "Not tested yet",
-    steps: [
-      { text: "Open Settings, then Connectors, then Add custom connector." },
-      { text: "Paste the address above." },
-      { text: "Approve on the Metorite page that opens." },
-    ],
-  },
-  {
-    id: "vscode",
-    label: "VS Code",
-    state: "untested",
-    stateLabel: "Not tested yet",
-    steps: [
-      { text: "Add an HTTP MCP server with the address above." },
-      { text: "VS Code may ask for a sign-in method that Metorite does not offer yet." },
-    ],
-  },
-  {
-    id: "cursor",
-    label: "Cursor",
-    state: "unsupported",
-    stateLabel: "Not supported yet",
-    steps: [{ text: "Cursor cannot connect to Metorite yet." }],
-  },
-];
+export function agentClients(org?: string | null): AgentClient[] {
+  return [
+    {
+      id: "claude-code",
+      label: "Claude Code",
+      state: "tested",
+      stateLabel: "Tested with 2.1.296",
+      steps: [
+        { text: "In a terminal, run this command:", code: claudeCodeCommand(org), note: CLAUDE_CODE_NOTE },
+        { text: `In Claude Code, run /mcp, choose ${claudeServerName(org)}, then Authenticate.` },
+        { text: `Your browser opens ${aProduct()} page. Check what the agent asks for, then approve.` },
+        { text: CLAUDE_CODE_OPTIONAL },
+      ],
+    },
+    {
+      id: "claude-ai",
+      label: "claude.ai / Claude Desktop",
+      state: "untested",
+      stateLabel: "Not tested yet",
+      steps: [
+        { text: "Open Settings, then Connectors, then Add custom connector." },
+        { text: "Paste the address above." },
+        { text: `Approve on the ${productName()} page that opens.` },
+      ],
+    },
+    {
+      id: "vscode",
+      label: "VS Code",
+      state: "untested",
+      stateLabel: "Not tested yet",
+      steps: [
+        { text: "Add an HTTP MCP server with the address above." },
+        { text: `VS Code may ask for a sign-in method that ${productName()} does not offer yet.` },
+      ],
+    },
+    {
+      id: "cursor",
+      label: "Cursor",
+      state: "unsupported",
+      stateLabel: "Not supported yet",
+      steps: [{ text: `Cursor cannot connect to ${productName()} yet.` }],
+    },
+  ];
+}
+
+/** The client tabs with no org. The ids and the states do not depend on the org. */
+export const AGENT_CLIENTS: AgentClient[] = agentClients();
 
 /** What an agent can do and cannot do, as the card says it. */
 export const AGENT_CAN = [
@@ -113,17 +146,51 @@ export interface AgentConnection {
   client_origin: string;
   scopes: string[];
   pinned_projects: string[];
+  /** The left-out list of D-EA-12. Absent on a gateway from before EA-17a. */
+  left_out_projects?: string[];
   include_personal: boolean;
+  /** What the agent asked for at the connect. `null` before EA-17a (EA-17c-2). */
+  requested_scopes?: string[] | null;
+  /** The scopes that Change access may turn on (EA-17c-1, D-EA-13). */
+  ceiling_scopes?: string[];
   created_at: string;
   last_used_at: string | null;
   expires_at: string;
+  /** `box` for a box token (EA-19d). Absent or `oauth` for an OAuth connection. */
+  credential?: "oauth" | "box" | string;
+  /** The address of the newest box call. Box only. */
+  last_seen_addr?: string | null;
+  /** When that address changed. The new-address mark reads it. Box only. */
+  addr_changed_at?: string | null;
+  /** FORGE-W3 (spec §11.4): where this sign-in starts a run. Absent on an old gateway. */
+  place?: AgentPlace | null;
+}
+
+/** The place of one connection, as the server names it. A screen prints it and makes no name of its own. */
+export interface AgentPlace {
+  name: string;
+  detail: string | null;
+  starts: "now" | "when_open" | "offline" | string;
+  starts_text: string;
+  offer: boolean;
+  order: number;
+  /** CLD-1: sent only while the org has the grouped picker (§19.1). */
+  group?: "computers" | "machines" | "cloud" | string;
+  kind?: string;
+  state?: string;
+  price?: string | null;
 }
 
 /**
  * The headline: the VERIFIED host the client document came from, as the
  * consent page names it (spec §10.5). The scheme goes, a port stays.
  */
-export function agentHost(row: Pick<AgentConnection, "client_origin">): string {
+export function agentHost(
+  row: Pick<AgentConnection, "client_origin"> & Partial<Pick<AgentConnection, "credential" | "client_name">>,
+): string {
+  // A box has no client document and no host. Its name is the box name that
+  // the member chose (EA-19d), so the row is headed by it.
+  if (row.credential === "box" && row.client_name?.trim()) return row.client_name.trim();
   const origin = (row.client_origin || "").trim();
   const host = origin.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/\/+$/, "");
   return host || "Unknown agent";
@@ -134,7 +201,10 @@ export function agentHost(row: Pick<AgentConnection, "client_origin">): string {
  * when it says nothing the host does not already say: approve stores the
  * host as the name when the document gives none.
  */
-export function agentClaim(row: Pick<AgentConnection, "client_name" | "client_origin">): string | null {
+export function agentClaim(
+  row: Pick<AgentConnection, "client_name" | "client_origin"> & Partial<Pick<AgentConnection, "credential">>,
+): string | null {
+  if (row.credential === "box") return null;
   const name = (row.client_name || "").trim();
   if (!name) return null;
   const host = agentHost(row);
@@ -195,17 +265,73 @@ export class AgentsError extends Error {
   }
 }
 
-async function readList(res: Response): Promise<AgentConnection[] | null> {
+/**
+ * The member's list: the rows, whether Change access is on (EA-17c-2), and
+ * whether one press starts an agent (FORGE-9a). An older gateway sends
+ * neither, and that reads as off.
+ */
+export interface MyAgents {
+  connections: AgentConnection[];
+  changeAccess: boolean;
+  quickStart: boolean;
+  /**
+   * CLD-3b. The cloud places of the member. Absent while the server sends no
+   * `cloud_places` key (`FORGE_PLACES_ORGS` is off), and then no screen shows a
+   * cloud place. The server sends `[]` also when its own read failed, so an
+   * empty list never proves that the member has none.
+   */
+  cloudPlaces?: CloudPlaceRow[];
+}
+
+/** One cloud place, as the server names it (`metorite_forge.md` §19.1). It is no connection. */
+export interface CloudPlaceRow {
+  cloud_place_id: string;
+  name: string;
+  detail: string | null;
+  kind: string;
+  starts_text: string;
+}
+
+/** The rows of the `cloud_places` key, or `undefined` when the key is absent. */
+export function cloudPlaceRows(value: unknown): CloudPlaceRow[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter(
+    (row): row is CloudPlaceRow =>
+      typeof row?.cloud_place_id === "string" && typeof row?.name === "string" && typeof row?.kind === "string",
+  );
+}
+
+async function readBody(res: Response): Promise<MyAgents | null> {
   // 404: the agent flag is off for this deployment. Not an error to show.
   if (res.status === 404) return null;
   if (!res.ok) throw new AgentsError(`The list did not load (${res.status}).`, res.status);
-  const body = (await res.json().catch(() => ({}))) as { connections?: AgentConnection[] };
-  return Array.isArray(body.connections) ? body.connections : [];
+  const body = (await res.json().catch(() => ({}))) as {
+    connections?: AgentConnection[];
+    change_access?: unknown;
+    quick_start?: unknown;
+    cloud_places?: unknown;
+  };
+  const cloudPlaces = cloudPlaceRows(body.cloud_places);
+  return {
+    connections: Array.isArray(body.connections) ? body.connections : [],
+    changeAccess: body.change_access === true,
+    quickStart: body.quick_start === true,
+    ...(cloudPlaces ? { cloudPlaces } : {}),
+  };
+}
+
+async function readList(res: Response): Promise<AgentConnection[] | null> {
+  return (await readBody(res))?.connections ?? null;
+}
+
+/** The member's own agents and the Change access flag. `null` when agent connections are off. */
+export async function listMyAgents(): Promise<MyAgents | null> {
+  return readBody(await fetch("/api/agent-access/connections", { cache: "no-store" }));
 }
 
 /** The member's own agents. `null` when agent connections are off. */
 export async function listMine(): Promise<AgentConnection[] | null> {
-  return readList(await fetch("/api/agent-access/connections", { cache: "no-store" }));
+  return (await listMyAgents())?.connections ?? null;
 }
 
 /** Every agent connection of the org. Needs `integrations:manage`. */
@@ -288,4 +414,47 @@ export async function saveAgentAccess(on: boolean): Promise<AgentAccess> {
     body: JSON.stringify({ delete_enabled: on }),
   });
   return readAccess(res, "The setting was not saved");
+}
+
+// ── The Claude cloud place (CLD-3b, `metorite_forge.md` §19.3) ────────────
+//
+//     POST   /api/agent-access/cloud-places        add it, body {kind}
+//     DELETE /api/agent-access/cloud-places/<id>   remove it
+//
+// The record holds no secret. It only makes "Claude cloud" a choice of the
+// place picker. Adding it twice gives the same record, so a press after a list
+// that did not load is safe.
+
+/** The one kind that a screen can add today. */
+export const CLAUDE_CLOUD = "claude_cloud";
+
+/** The words of the block. */
+export const CLOUD_PLACE_COPY = {
+  title: "Claude cloud",
+  body: "Start a task in a session on claude.ai. It uses your own Claude plan, and you press send there.",
+  setup: "First, connect your Claude account one time:",
+  add: "Add Claude cloud",
+  added: "Added. You can pick it when you start an agent on a task.",
+  remove: "Remove",
+  addFailed: "Claude cloud was not added. Try again.",
+  removeFailed: "Claude cloud was not removed. Try again.",
+} as const;
+
+/** The hash of the block, for the "Add a place" link of the picker. */
+export const CLOUD_PLACE_ANCHOR = "claude-cloud";
+
+/** Add the Claude cloud place of the member. */
+export async function addCloudPlace(): Promise<void> {
+  const res = await fetch("/api/agent-access/cloud-places", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind: CLAUDE_CLOUD }),
+  });
+  if (!res.ok) throw new AgentsError(CLOUD_PLACE_COPY.addFailed, res.status);
+}
+
+/** Remove a cloud place. A 404 means that it is gone already, so it counts as removed. */
+export async function removeCloudPlace(id: string): Promise<void> {
+  const res = await fetch(`/api/agent-access/cloud-places/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!res.ok && res.status !== 404) throw new AgentsError(CLOUD_PLACE_COPY.removeFailed, res.status);
 }

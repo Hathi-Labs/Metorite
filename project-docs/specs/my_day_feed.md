@@ -54,9 +54,14 @@ shared rows of all eleven MD-3 kinds, so MD-3d to MD-3f add only their
 providers and reads.
 
 **MD-3d is BUILT, 2026-10-15** (the mail kinds, no migration). The source
-`email_followups` is gated, and `MY_DAY_PROVIDERS` is empty in production.
-So the answer is the same as before, byte for byte, and so is the email
-digest.
+`email_followups` is gated, and `MY_DAY_PROVIDERS` is empty on Metorite
+production. So the answer there is the same as before, byte for byte, and so
+is the email digest. **Aroh** lists `email_followups` from 2026-12-21 (task
+6420, Ishaan), in `deploy/gcp/env/app.env.template`. **An exception to the
+rule of §5.9 item 7:** that rule measures before the flip, but a gated
+provider runs only when the list names it. So the Aroh p95 comes from the run
+lines after the release, and task 6420 records it. An empty list rolls the
+flip back. The task acceptance of Ishaan sets this order.
 
 **MD-3e is BUILT, 2026-10-15** (the CRM kinds, no migration).
 `MY_DAY_PROVIDERS` gates the source `crm`, and that list is empty in
@@ -65,6 +70,21 @@ production. So the answer is the same as before, byte for byte.
 **MD-3f is BUILT, 2026-10-15** (people and chat, no migration).
 `MY_DAY_PROVIDERS` gates the sources `people` and `chat`, and the list is
 empty in production. So the answer is the same as before, byte for byte.
+
+**PK-1 is BUILT, 2026-11-09** (the task panel on My Day, §11.5, D213, task
+2469, no migration). It is dark behind `NEXT_PUBLIC_MY_DAY_PEEK`, default
+OFF. PK-2 (email) and PK-3 (reminders) are not built.
+
+**MD-9 part 1 is BUILT, 2026-11-16** (LOOP-4a, task 3444, no migration). The
+feed reads the kind mutes (§6.6) and the affinity of each kind (§7). It is
+dark behind `MY_DAY_LEARN_ORGS`, default empty, so the answer keeps its
+bytes. The reach loop and the briefs read the same feed, so a mute reaches
+them too. `proactive_loop.md` §7.2 holds the pins.
+
+**MD-9, "Why am I seeing this", is BUILT, 2026-11-26** (LOOP-4b, task 4006,
+no migration). Each card of a listed org holds `why_seen`, and the card menu
+shows it in a box. It is dark behind the same flag. The rest of MD-9 is not
+built. That includes the judged group and weight in words.
 
 The rest of this file is not built. The open AGENT-SAFE tickets are MD-4,
 MD-6b, MD-6c (the build only), MD-7, MD-8, MD-9 and MD-12.
@@ -383,7 +403,10 @@ sets the group. A ticket that adds a kind adds its row in the same PR.
 | `deal_close_passed` | Needs you |
 | `colleague_out` | For your information |
 | `agent_asks` | Needs you |
+| `agent_questions` | Needs you |
+| `idle_work` | Needs you |
 | `digest_ready` | For your information (WS-53 CRM-Q28) |
+| `usage_week` | For your information (ORG-USAGE-4a) |
 | `crm_open_questions` | Needs you while a money question is open, else For your information (WS-53 CRM-Q32, specified 2026-10-17) |
 
 MD-3c added the last eleven rows (§5.9 item 3). Fence:
@@ -399,6 +422,13 @@ and the sidebar counts.
 - **The needs view keeps its five kinds**: overdue, approval, due_today,
   notification and needs_reply (`KIND_ORDER`, `needs.py:159`). Its shape,
   order and caps do not change. Nothing in the bell changes.
+  ⚠️ **Correction, 2026-12-21 (APR-1, task 6424).** `KIND_ORDER` now holds
+  15 kinds (`needs.py:206`). The text "five kinds" and the anchor
+  `needs.py:159` are old.
+- **The approval mark (AROH-APR, `email_app_master_plan.md` §26).** With
+  `EMAIL_APPROVAL_ASK_ORGS` on, the email provider reads a marked thread
+  first. The shape, the order and the caps of the needs view stay. Only the
+  choice of the 15 rows changes (APR-3, task 6426).
 - **A new kind joins the needs view only by an amendment** of
   `navigation_shell.md` §7.2. The ticket that adds the kind names the
   amendment, and adds the kind to `KIND_ORDER`, to `NeedsKind` and to
@@ -524,7 +554,7 @@ catalogue in the PR that promotes Notes (H-21). Its link is
 
 | Kind | Signal | Why line | Body | Acts | AI | Phase |
 |---|---|---|---|---|---|---|
-| `needs_reply` | Today's provider | Template: "Asked yesterday at 4:12 PM." | The last message, 3 lines | Open thread, Snooze | None | MD-1 |
+| `needs_reply` | Today's provider | Template: "Asked yesterday at 4:12 PM." For a thread with the approval mark (`email_app_master_plan.md` §26, APR-3): "Asks for your approval. Asked yesterday at 4:12 PM." | The last message, 3 lines | Open thread, Snooze | None | MD-1 |
 | `reply_drafted` | `needs_reply` and a draft in `email_ai_drafts` (card B) | Template, plus the promise when the email app holds one for the thread | The full draft and its attachments. For a thread of 6 messages or more, the gist above it | "Review and send" (B), "Edit draft" | The draft is the email app's. The gist is a text composition (MD-6c) | MD-4 |
 | `promise_due` | A promise I made in sent mail falls due (card B's "You said you would send it by Friday") | Template from the promise | — | Done (A), Open thread | **None in My Day.** The email app's own detector found the promise and filed it as a task (`capture_email.py:1007`, `:1176`). The provider reads the open ones through `digest.promise_tasks`, which reads only a commitment task (§5.9 rule 10.1) | MD-3d, built |
 | `no_answer` | A mail I sent has waited longer than the mailbox's follow-up wait, 3 business days by default, and less than 30 days | Template | — | "Follow up" (opens the thread), Snooze | None. It reads the email app's AWAITING threads through `digest.awaiting_threads` | MD-3d, built |
@@ -563,6 +593,8 @@ nothing (`navigation_shell.md` §4.5, "No second arithmetic").
 | `colleague_out` | A person I have a block with today is absent | Template | Open the day | None | MD-3, **only for a member who passes `can_read_hr_fields`** (`routes/tasks/core.py:75`). The provider calls the People app's own gated read. A plain member gets no row, and a negative test proves it. BUILT in MD-3f, source `people` (§5.9 item 14) |
 | `agent_done` | A chat run that I started finished while I was away | Template from the run | Open chat | None | MD-3. It reads WS-51's run state |
 | `agent_asks` | A run waits for my answer (`chat_pending_ask`) | Template | Open chat | None | MD-3. Feed only, until a §7.2 amendment. BUILT in MD-3f, source `chat` (§5.9 item 14) |
+| `agent_questions` | An agent question waits on me: I created the task, I am an assignee, or my agent asked (`GET /projects/agent-questions?scope=mine`) | Template: the project path, the oldest question, its options and how many more wait | Answer (opens the list in Projects) | None | WS-55 EA-18c. One card, source `agent_questions`, dark behind `AGENT_QUESTIONS_ORGS`. BUILT 2026-11-11, not merged (task 1808). Dark behind `AGENT_QUESTIONS_ORGS` and `MY_DAY_PROVIDERS`. A member with no open question sees no card |
+| `idle_work` | The machines that I may see hold idle work: M, the sum of `would` over S1 to S7 and UNKNOWN in the rows that are not offline (`GET /agent-machines`, `agent_coordination.md` §3.12.21) | Template: how many machines hold how many items | Open the Agents map | None. The card shows no text of a box | IDLE-6d (task 4498). One card, source `idle_work`. BUILT 2026-12-02. Dark behind `AGENT_BOX_HEALTH_ORGS` and `MY_DAY_PROVIDERS`. With no count, no card |
 | `whatsapp_waiting` | A WhatsApp thread waits for me | Template | Open thread | None | MD-9 |
 
 ### 5.7 The cards about the day itself
@@ -742,6 +774,8 @@ needs kind still starts above it.
 | `notification` | 48 |
 | `needs_reply` | 44 |
 | `agent_asks` | 43 |
+| `agent_questions` | 43 (WS-55 EA-18c, ties with `decision`) |
+| `idle_work` | 42 (IDLE-6d, below `agent_questions`, ties with `promise_due`) |
 | `promise_due` | 42 |
 | `crm_followup_due` | 41 |
 | `block_overlap` | 40 |
@@ -752,11 +786,13 @@ needs kind still starts above it.
 | `no_answer` | 35 |
 | `deal_close_passed` | 34 |
 | `deal_quiet` | 33 |
+| `deals_waiting` | 34 (CRM-M7 item 3, task 6194) |
 | `day_overbooked` | 32 |
 | `stale_next` | 30 |
 | `no_plan_yet` | 28 |
 | `colleague_out` | 26 |
 | `digest_ready` | 24, added by WS-53 CRM-Q28 |
+| `usage_week` | 23, added by ORG-USAGE-4a (`launch_surface.md` §12.8) |
 | `crm_open_questions` | 22, added by WS-53 CRM-Q32 (specified 2026-10-17) |
 
 The examples of §4.5 stay true. An overdue task that falls on my absence is
@@ -779,7 +815,10 @@ These rows join the table of §4.3 and `feed_rank.group`.
 | `deal_close_passed` | Needs you |
 | `colleague_out` | For your information |
 | `agent_asks` | Needs you |
+| `agent_questions` | Needs you |
+| `idle_work` | Needs you |
 | `digest_ready` | For your information (WS-53 CRM-Q28) |
+| `usage_week` | For your information (ORG-USAGE-4a) |
 | `crm_open_questions` | Needs you while a money question is open, else For your information (WS-53 CRM-Q32, specified 2026-10-17) |
 
 #### 4. The state facts
@@ -803,8 +842,11 @@ note is a change of the task. The fence covers every kind of `BASE`
 | `deal_quiet` | `waiting_since`, set to `status_changed_at` |
 | `deal_close_passed` | `due_at`, the close date at 00:00 in the zone of the member |
 | `agent_asks` | `waiting_since`, the newest `asked_at` on the thread |
+| `agent_questions` | `waiting_since`, the NEWEST `asked_at` of the whole "mine" list, so a new question brings a dismissed card back |
+| `idle_work` | None. The id is the UTC date of the newest report, so a dismiss holds for that day (IDLE-6d) |
 | `colleague_out` | None. The id is the day, so a dismiss holds for that day |
 | `digest_ready` | None. The id is the week, so a dismiss holds for that week (WS-53 CRM-Q28) |
+| `usage_week` | None. The id is the Monday of last week, so a dismiss holds for that week (ORG-USAGE-4a) |
 | `crm_open_questions` | None. The id is the UTC date of `new_at`, so a dismiss holds for that day (WS-53 CRM-Q32) |
 
 Two names are not allowed:
@@ -835,9 +877,13 @@ Two names are not allowed:
 | `no_answer` | No answer yet |
 | `crm_followup_due` | Follow-up due |
 | `deal_quiet` | Quiet deal |
+| `deals_waiting` | Deals waiting |
 | `deal_close_passed` | Close date passed |
 | `colleague_out` | Colleague away |
 | `agent_asks` | Waiting for your answer |
+| `agent_questions` | Waiting for your answer |
+| `idle_work` | Idle work |
+| `usage_week` | Weekly usage (ORG-USAGE-4a) |
 
 #### 7. The budget, and the rule for the flip
 
@@ -993,6 +1039,8 @@ slice gives these facts and no others:
 | `deal_close_passed` | `due_at` |
 | `colleague_out` | `out`, a list of names, and `task`, a title |
 | `agent_asks` | `waiting_since` |
+| `agent_questions` | `waiting_since` |
+| `idle_work` | `total` (M) and `machines` |
 
 ⚠️ **No task kind of MD-3c carries a state fact, also not `due_at`.** A
 notification card has no `due_at`. A task kind that carried one would change
@@ -1401,7 +1449,7 @@ score = base(kind) + urgency + weight + affinity − fatigue
 |---|---|---|
 | `base(kind)` | Code | A fixed number for each kind, in one table in `gateway/routes/shell/feed_rank.py`. Needs kinds start above information kinds |
 | `urgency` | Code | Grows as `urgent_at` comes near: +40 inside 2 h, +60 when passed. Overdue adds 2 for each day late, to 20 at most. A model never does date arithmetic |
-| `weight` | **`decide`**, `my_day.weight` (§10.3) | The level from 0 to 4, times 6. With no answer, or an answer under its gate, the old path sets it: the task's priority from the D78 matrix, +15 for a CRM customer, +10 for a promise |
+| `weight` | **`decide`**, `my_day.weight` (§10.3) | The level from 0 to 4, times 6. With no answer, or an answer under its gate, the old path sets it: the task's priority from the D78 matrix, +15 for a CRM customer, +10 for a promise. +6 for a thread with the approval mark (APR-3, `email_app_master_plan.md` §26.4). That term sits beside the promise term, outside `feed_decide.old_level` |
 | `affinity` | Code | From the member's own acts on this kind over 30 days: `(acted − not_useful) / shown × 20`, between −20 and +20. It is computed once each day, at day start |
 | `fatigue` | Code | −8 for each visit with no act, to −24 at most |
 
@@ -1426,8 +1474,8 @@ Four rules sit on top of the score:
 
 **Fence (MD-1, MD-6a).** `tests/unit/test_feed_rank.py` holds the table, each
 term, the four rules, and a fixed seed whose order may change only with the
-table. It also holds rule 2: a `drop` answer for an overdue task leaves the
-card in Later.
+table. Rule 2 has its fence in `tests/unit/test_feed_decide.py` (TestRuleTwo): a
+`drop` answer for an overdue task leaves the card in Later.
 
 ---
 
@@ -2151,6 +2199,83 @@ test above runs in code after the answer.
 - An act never calls a route that its owning app does not own.
 - A `decide` answer never turns an `open` act into another way.
 
+### 11.5 The panel — a task opens on My Day (PK-1, D213)
+
+**Decided by the owner, 2026-11-09 (D213).** The owner wrote that a task
+card "opens up the projects app itself". Then the owner must go "back to My
+Day to look at the rest of my day". So the context of a row now opens on My
+Day. This amends D101 point 2 for each link to a task. The act test of §11.2
+does not change.
+
+**Built: PK-1, 2026-11-09** (task 2469), dark behind
+`NEXT_PUBLIC_MY_DAY_PEEK`, default OFF. PK-2 (email, task 2470) and PK-3
+(reminders, task 2471) add their kinds later.
+
+**What opens in place.** A plain click on a link to a task opens the panel,
+and the path stays `/`. A task link is `/projects?task=<id>`,
+`/tasks?task=<id>` or `/tasks?item=<id>`, with no other key.
+
+- This holds for a row's title and for an act that is a link, for example
+  "Move to tomorrow" (`needs.py`, `task_href`). An act with its own button,
+  such as Done or a snooze, still runs in place.
+- It holds in each card of My Day: the feed, the Do first band, Needs you,
+  Next actions and the brief. A link with any other key still opens its app.
+- A `#123` pill in the panel's title, description or comments opens that
+  task in the panel too.
+- The rows of "AI waiting on you" are chat threads (`chatLink()`). They open
+  the assistant on My Day already, so they are not rows of the panel. An
+  agent's question about a task comes as a task row, and that row opens the
+  panel.
+
+**What the panel is.**
+
+- It draws the shared task card of Projects (`TaskPanel` and `TaskBody`),
+  and never a second task view. `useTaskById` is the one loader of a card
+  that starts from an id, and My Tasks reads through it too.
+- Its frame is the record card (`CardPanel`, D181, `one_record_card.md`
+  §3.1). The card docks at the right of My Day while the page keeps 36 rem
+  beside it. A narrower page gets the same card over the page. On a phone it
+  fills the screen above the phone bar. The member's stored stop and the
+  expand toggle are the ones of Projects.
+- While the card docks beside the page, My Day draws its cards in one
+  column. Over the page, the page keeps its grid.
+- A tap on a phone bar tab closes it. The Ask tab keeps it, because the
+  assistant opens above a task card (D172.4).
+- ✕, Escape and the browser's Back close it. The URL holds it as
+  `?peek=task:<id>`, so a reload opens it again. On open the keyboard goes
+  into the card. On close it goes back to the row.
+- The open row wears the selected tint of the house, and its link carries
+  `aria-current`.
+- After a close, My Day reads its rows again when the panel changed the
+  task. So the row shows the new status or the new comment. The reads drop
+  their cache keys, so a read that was in flight cannot answer.
+
+**What still opens the app.** D101 point 3 stays: the member can always open
+the app. The panel's header has "Open in Projects". Ctrl-click, Cmd-click and
+a middle click on a row open Projects in a new tab.
+
+**Known limits.**
+
+- A tap on a phone bar tab closes the card in place, with no step back. So
+  the history keeps the entries of the card, and Back can open it again.
+- A reload of an address with `?peek=` at a wide window draws three grid
+  columns first. When the card docks, the grid changes to one column.
+- Escape works from the card and from the page. With the focus on the shell
+  around the page, Escape is the shell's (`cardEscape`).
+- The feed cache of the gateway (`MY_DAY_CACHE`) moves on each `pm.*`
+  event. A re-read that arrives before that event can show the old row
+  until the next read.
+
+**The seam.** `lib/shell/myDayPeek.ts` holds the rules, as a registry of
+kinds. A later kind adds one row there and one branch in
+`MyDayPeekPanel.tsx`. `useMyDayPeek.tsx` binds the rules to the page.
+
+**Fences.** `src/lib/shell/myDayPeek.test.ts` holds the link rule, the click
+rule, the URL, the flag and the seams. `src/components/CardPanel.test.ts`
+holds the page minimum. `src/app/projects/lib/useTaskById.test.ts` holds the
+loader. `e2e/myday-peek.spec.ts` holds the open, the close, the pill, the
+stop at 1024 and the phone sheet in a browser.
+
 ---
 
 ## 12. Deep links
@@ -2305,6 +2430,9 @@ and is off by default (`packages/acb_memory`).
 
 `GET /shell/feed?limit=` gives 40 cards by default, and 80 at most.
 
+**LOOP-4b adds one card field.** `why_seen` is a list of sentences, only for an
+org in `MY_DAY_LEARN_ORGS`. `proactive_loop.md` §7.2 holds its rules.
+
 ```json
 {
   "cards": [
@@ -2434,7 +2562,8 @@ this spec disagree, this spec wins.
 
 1. **"Why am I seeing this".** The card menu shows the score terms in words:
    "Due in 2 hours. You act on most overdue cards." It builds trust, and it
-   is the first thing a member asks of a chief of staff.
+   is the first thing a member asks of a chief of staff. LOOP-4b uses the
+   sentences of `proactive_loop.md` §7.2, and it shows no score.
 2. **Ask about this card.** One menu row opens the assistant dock with the
    card as context. The dock owns the talk (`navigation_shell.md` §7.1).
 3. **Teach My Day.** "Not useful" and its one line are the training. No
@@ -4053,6 +4182,26 @@ Fence: `feedActs.test.ts` (§11.4).
 Affinity, mutes, "Why am I seeing this", `metric_moved`, `lead_replied`,
 `whatsapp_waiting`. "Why am I seeing this" names the judged group and weight
 in words, for example "Judged high: it moves the Q3 launch".
+
+**The learning of MD-9, proposed 2026-11-16.** `proactive_loop.md` §7 and its
+slices LOOP-4a, LOOP-4b and LOOP-5 specify the learned `affinity`, the mutes and the class
+that the learner lowers. This spec stays the owner of the feed parts.
+
+**LOOP-4a is BUILT, 2026-11-16, dark.** `state.learn_allowed` reads
+`MY_DAY_LEARN_ORGS`. For a listed org, the state join drops a muted kind
+before the order, and a needs card goes to Later at worst. The join adds the
+affinity of the main kind. `feed_decide._habits` is the one count read.
+
+**LOOP-4b is BUILT, 2026-11-26, dark** (task 4006). It is "Why am I seeing
+this", and `proactive_loop.md` §7.2 holds its pins W1 to W5. The words about
+the judged group and weight above are not built, because the judged path
+changes no live card (pin W5).
+
+The affinity of a needs card never goes below 0 in the score, so the
+per-app cut cannot drop it. The reach loop, the briefs and the chat brief read
+the same learned join. So a kind that the member mutes leaves them too. A
+muted needs card in Later is no interrupt, and it is in no brief. LOOP-5 owns
+the rest of the effect on reach (`proactive_loop.md` §7.3).
 
 ### MD-10 · Nudges outside the app — OWNER-GATE
 

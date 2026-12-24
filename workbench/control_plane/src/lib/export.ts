@@ -21,6 +21,12 @@
  */
 
 /**
+ * The two formats of a list export (task 4139). The gateway serves the same
+ * filter at `….csv` and `….xlsx`, with the same columns, cap and refusal.
+ */
+export type ExportFormat = "xlsx" | "csv";
+
+/**
  * The filename the SERVER chose, off `Content-Disposition`.
  *
  * Read back rather than composed here so there is one of it. A client-side

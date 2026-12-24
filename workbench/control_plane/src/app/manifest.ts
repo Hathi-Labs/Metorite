@@ -1,4 +1,6 @@
 import type { MetadataRoute } from "next";
+import { brand } from "@/lib/brand";
+import { SHARE_PATH, shareTargetOn } from "@/lib/sharedFile";
 
 /**
  * The web manifest, served at `/manifest.webmanifest`. It names the app and
@@ -12,9 +14,10 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     // A stable identity: the install survives a later change of `start_url`.
     id: "/",
-    name: "Metorite",
-    short_name: "Metorite",
-    description: "Metorite, the AI company operating system.",
+    // AROH-3: the names come from the brand (`lib/brand.ts`).
+    name: brand().product_name,
+    short_name: brand().product_name,
+    description: brand().description,
     start_url: "/",
     scope: "/",
     display: "standalone",
@@ -28,5 +31,19 @@ export default function manifest(): MetadataRoute.Manifest {
       { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
       { src: "/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
     ],
+    // TC-L7 (`team_chats.md` §7.14): the app takes the chat file of WhatsApp
+    // from the Android share sheet. Dark: a build flag.
+    ...(shareTargetOn()
+      ? {
+          share_target: {
+            action: SHARE_PATH,
+            method: "POST" as const,
+            enctype: "multipart/form-data" as const,
+            params: {
+              files: [{ name: "file", accept: ["text/plain", ".txt", "application/zip", ".zip"] }],
+            },
+          },
+        }
+      : {}),
   };
 }

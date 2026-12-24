@@ -1,0 +1,34 @@
+<!--
+  The owner's capture of 2026-12-08: an installed Studio app opens on its
+  install card. Rebuilt as static HTML from the capture, so the UX lint can run
+  on it. The four strings the owner named are verbatim. The lint MUST fail on
+  this page (U1, U2, U3, U4, U8). The fixed page is install-card-fixed.html.
+-->
+<main>
+  <header><h1>Support tickets</h1></header>
+  <section class="card">
+    <h2>Installed app</h2>
+    <p>Version 1.2.0 · installed by you@example.com</p>
+    <dl>
+      <div><dt>Lifetime</dt><dd>Active since 2026-12-01</dd></div>
+      <div><dt>Objects</dt><dd>ticket ops: aggregate, get, history, list</dd></div>
+      <div><dt>Surface</dt><dd>Kind browser</dd></div>
+      <div><dt>Actions</dt><dd>Action sets: 10</dd></div>
+      <div><dt>Buttons</dt><dd>Open ticket, ticket_reply</dd></div>
+    </dl>
+    <dl>
+      <div><dt>Hooks</dt><dd>None</dd></div>
+      <div><dt>Schedules</dt><dd>None yet</dd></div>
+      <div><dt>Agents</dt><dd>None</dd></div>
+    </dl>
+    <button class="cc-control cc-button" data-variant="secondary">Uninstall</button>
+  </section>
+  <section>
+    <h2>Open tickets</h2>
+    <ul>
+      <li>Printer on floor 2 does not start</li>
+      <li>VPN drops every hour</li>
+    </ul>
+    <button class="cc-control cc-button" data-variant="primary">New ticket</button>
+  </section>
+</main>

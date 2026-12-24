@@ -166,10 +166,66 @@ describe("the BFF MCP OAuth start", () => {
     expect(await res.json()).toEqual({ detail: "unreachable" });
   });
 
-  it("never logs, and never reads the request body", () => {
+  it("never logs, and reads the body only as text, for the three client keys", () => {
     const source = readFileSync(new URL("./route.ts", import.meta.url), "utf8");
     const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
     expect(code).not.toMatch(/console\.|logger|\blog\(/);
-    expect(code).not.toMatch(/req\.(json|text|formData|body|nextUrl)/);
+    expect(code).not.toMatch(/req\.(json|formData|body|nextUrl)/);
+    expect(code.match(/req\.text\(/g)).toHaveLength(1);
+  });
+
+  // ── IN-8e (§3.6.12, row O19): the company's own client ────────────────
+
+  const SECRET = "SENTINEL-bff-client-secret";
+
+  it("passes on only client_id, client_secret and token_host", async () => {
+    stubGateway(answer(200, { url: CONSENT }));
+    const res = await start("salesforce", {
+      body: JSON.stringify({
+        client_id: "3MVG9key",
+        client_secret: SECRET,
+        token_host: "login.salesforce.com",
+        organization_id: "org-b",
+        member: "eve@x.test",
+        redirect: "https://evil.example",
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+      client_id: "3MVG9key",
+      client_secret: SECRET,
+      token_host: "login.salesforce.com",
+    });
+    expect((calls[0].init?.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
+    expect(await res.text()).not.toContain(SECRET);
+  });
+
+  it("passes a value of the wrong type on, so the gateway refuses it", async () => {
+    stubGateway(answer(400, { detail: "bad_client" }));
+    const res = await start("salesforce", { body: JSON.stringify({ client_id: 5 }) });
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ client_id: 5 });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ detail: "bad_client" });
+  });
+
+  it("refuses a body that is not a JSON object, or too long, before any call", async () => {
+    for (const body of ["not json", "[1]", "null", '"text"', `{"client_id": "a"${" ".repeat(4100)}}`]) {
+      stubGateway(answer(200, { url: CONSENT }));
+      const res = await start("salesforce", { body });
+      expect(res.status, body.slice(0, 20)).toBe(400);
+      expect(await res.json()).toEqual({ detail: "bad_client" });
+      expect(calls).toHaveLength(0);
+    }
+  });
+
+  it("refuses a client from another site, before any call", async () => {
+    stubGateway(answer(200, { url: CONSENT }));
+    const body = JSON.stringify({ client_id: "k", client_secret: SECRET, token_host: "h" });
+    for (const site of ["cross-site", "same-site", null]) {
+      const res = await start("salesforce", { site, body });
+      expect(res.status, String(site)).toBe(403);
+      expect(calls).toHaveLength(0);
+    }
   });
 });

@@ -39,6 +39,8 @@ pytest.importorskip("sqlalchemy")
 from fastapi import HTTPException
 from gateway.routes.projects import reports as rep
 
+from tests.unit._projects_clone import module_clone
+
 # The R5a fixtures: one organization, two teams, a lead, and a real engine.
 from tests.unit.test_projects_report_scope_r5 import (  # noqa: F401
     _ladder,
@@ -50,6 +52,11 @@ from tests.unit.test_projects_report_scope_r5 import (  # noqa: F401
     seeded,
     wired,
 )
+
+# The R8 fixtures of test_projects_report_scope_r5 (imported above) connect to the clone named
+# "rep_scope_r5". That module makes it only while its own tests run, so this
+# module makes the same clone too (AROH-1i 2d-3, task 5147).
+_rep_scope_r5_clone = module_clone("rep_scope_r5")
 
 _T2 = "my_day"
 _T6 = "one_on_one"

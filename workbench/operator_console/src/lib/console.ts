@@ -133,6 +133,39 @@ export async function callConsole(
   return { status: res.status, body: await res.text() };
 }
 
+// A multipart call: the body is a `FormData`, and `fetch` writes the
+// `Content-Type` with its boundary. The JSON content type is therefore
+// removed, and the rest of the headers are the ones `callConsole` sends.
+// ⚠️ The same credential rule as `callConsole`: the caller's session replaces
+// the shared token, and nothing here puts either in a response.
+export type FormFetchLike = (
+  url: string,
+  init: { method: string; headers: Record<string, string>; body: FormData },
+) => Promise<FetchResponse>;
+
+export async function callConsoleForm(
+  path: string,
+  form: FormData,
+  deps: { env?: ConsoleEnv; fetchImpl?: FetchLike; authToken?: string } = {},
+): Promise<ConsoleResult> {
+  const env = deps.env ?? readConsoleEnv();
+  const headers = deps.authToken
+    ? sessionHeaders(env, deps.authToken)
+    : operatorHeaders(env);
+  delete headers["Content-Type"];
+  // `FetchLike` carries a string body for every JSON call. A multipart call
+  // sends the same shape of request with a `FormData`, so the type is widened
+  // here and nowhere else.
+  const fetchImpl = (deps.fetchImpl ??
+    (globalThis.fetch as unknown)) as unknown as FormFetchLike;
+  const res = await fetchImpl(`${env.url}${path}`, {
+    method: "POST",
+    headers,
+    body: form,
+  });
+  return { status: res.status, body: await res.text() };
+}
+
 // ── The operator API surface the console consumes ───────────────────────────
 //
 // Reuse the Console routes that already exist and are PROVEN LIVE — never a
@@ -264,6 +297,21 @@ export const purgeOrgRegistry = (body: unknown, d?: Deps) =>
 export const removeRegistryMember = (body: unknown, d?: Deps) =>
   callConsole("/registry/members/remove", { method: "POST", body }, d ?? {});
 
+// The registry half of adding one member (task 6348). Body {org_slug,
+// member_email}, the operator arm of the CP-2f door. The Console writes an
+// `invited` membership, so its roster shows the person. It writes no seat
+// and no role. A repeat answers {created: false}, so a retry is safe. The BFF
+// calls it only AFTER the seat and the tenant plane answered 200.
+export const addRegistryMember = (body: unknown, d?: Deps) =>
+  callConsole("/registry/members", { method: "POST", body }, d ?? {});
+
+// The registry half of making an owner (task 6438). Body {org_slug,
+// member_email}. The Console sets the person's registry role to `owner` and
+// demotes nobody. A repeat answers {changed: false}, so a retry is safe. The
+// BFF calls it FIRST, and calls the tenant door only after a 200.
+export const makeRegistryOwner = (body: unknown, d?: Deps) =>
+  callConsole("/registry/members/make-owner", { method: "POST", body }, d ?? {});
+
 // The registry half of renaming an organization (CP-8, 2026-10-27). Body
 // {org_slug, name}. The Console writes `organization.name`, the only name it
 // stores, and never the slug. A repeat with the same name writes the same
@@ -271,6 +319,13 @@ export const removeRegistryMember = (body: unknown, d?: Deps) =>
 // answered 200.
 export const renameRegistryOrg = (body: unknown, d?: Deps) =>
   callConsole("/registry/orgs/rename", { method: "POST", body }, d ?? {});
+
+// One step of taking a public form down (task 5900). Body {org_slug, form_id,
+// form, reason, step}. It writes one audit row, with the person and the reason,
+// and nothing else. The BFF calls it with `asked` BEFORE the tenant act, and
+// then with what came of it.
+export const recordFormTakedown = (body: unknown, d?: Deps) =>
+  callConsole("/orgs/forms/takedown", { method: "POST", body }, d ?? {});
 
 // Provision a new organization (create-only): the Console POST /orgs/provision
 // under the `Operator` scheme creates the org + its owner + Core seats, PLACES
@@ -442,6 +497,15 @@ export const setModelProfile = (body: unknown, d?: Deps) =>
 // key on one vendor call, writes one audit row, and writes no usage row.
 export const tryDecision = (body: unknown, d?: Deps) =>
   callConsole("/catalog/decide/try", { method: "POST", body }, d ?? {});
+
+// "Try speech to text" and "Try image analysis" (VOX-4, §31.5). Admin, no
+// window, the same rule as "Try a decision": the PLATFORM key, one audit row,
+// no usage row. The body is multipart: a `file`, and for vision a `question`.
+export const tryTranscription = (form: FormData, d?: Deps) =>
+  callConsoleForm("/catalog/transcribe/try", form, d ?? {});
+
+export const tryVision = (form: FormData, d?: Deps) =>
+  callConsoleForm("/catalog/vision/try", form, d ?? {});
 
 // Pull the vendor feed (migration 014) — litellm's price map — into
 // `vendor_price_feed` NOW. Reference data only: nothing billing reads moves.

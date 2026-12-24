@@ -24,7 +24,10 @@ import pytest
 from fastapi import HTTPException
 from gateway.routes.workflows import publish, service
 
-USER = SimpleNamespace(email="ops@fracktal.works")
+#: A publisher with no org. Since STU-J3c-2 the disable and enable routes
+#: check the right in the body, so the caller carries it.
+USER = SimpleNamespace(email="ops@fracktal.works", organization_id=None,
+                       has_permission=lambda p: p == "workflows:publish")
 
 
 class _ScriptedDb:
@@ -284,7 +287,7 @@ def test_a_finished_run_reports_its_trigger_kind_to_the_policy(monkeypatch) -> N
     monkeypatch.setattr(service, "evaluate_automation_health", fake_health)
     # Three args since H-328: the run binds its workflow id and its org into
     # the node seams.
-    monkeypatch.setattr(service, "build_node_services", lambda actor, wid, org: None)
+    monkeypatch.setattr(service, "build_node_services", lambda actor, wid, org, **_kw: None)
     monkeypatch.setattr(service, "publish_workflow_activity", lambda *a, **k: None)
 
     asyncio.run(

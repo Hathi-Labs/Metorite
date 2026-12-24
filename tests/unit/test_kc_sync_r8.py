@@ -1386,7 +1386,7 @@ def test_both_new_tables_force_rls(kc, app_engine) -> None:  # noqa: F811
             "WHERE relname IN ('kb_sync_cursors', 'kb_sync_runs')")).fetchall()
         policies = c.execute(text(
             "SELECT tablename, qual, with_check FROM pg_policies "
-            "WHERE tablename IN ('kb_sync_cursors', 'kb_sync_runs')")).fetchall()
+            "WHERE policyname <> 'r8_owner_parity' AND tablename IN ('kb_sync_cursors', 'kb_sync_runs')")).fetchall()
     assert {r.relname for r in rows} == {"kb_sync_cursors", "kb_sync_runs"}
     assert all(r.relrowsecurity and r.relforcerowsecurity for r in rows), rows
     assert all(r.owner != _APP_ROLE for r in rows)
@@ -1417,7 +1417,7 @@ def _shape(c: Any) -> dict[str, Any]:
             "WHERE tablename = ANY(:t)"), {"t": list(tables)})),
         "policies": sorted(tuple(r) for r in c.execute(text(
             "SELECT tablename, policyname, qual, with_check FROM pg_policies "
-            "WHERE tablename = ANY(:t)"), {"t": list(tables)})),
+            "WHERE policyname <> 'r8_owner_parity' AND tablename = ANY(:t)"), {"t": list(tables)})),
         "checks": sorted(tuple(r) for r in c.execute(text(
             "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
             "WHERE conrelid = ANY(ARRAY['kb_sync_cursors'::regclass, "

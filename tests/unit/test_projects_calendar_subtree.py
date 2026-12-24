@@ -18,7 +18,6 @@ Two halves:
 
 from __future__ import annotations
 
-import os
 import uuid
 from typing import Any
 
@@ -79,7 +78,10 @@ async def test_my_calendar_is_unchanged(monkeypatch) -> None:
 
 # ── 2. R8 — the subtree clause on a real Postgres ───────────────────────────
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+from tests.unit._projects_clone import clone_url, module_clone  # noqa: E402
+
+_TENANT_URL = clone_url("calendar_subtree")
+_projects_clone = module_clone("calendar_subtree")
 _r8 = pytest.mark.skipif(
     not _TENANT_URL,
     reason="TENANT_LADDER_DATABASE_URL unset — R8 requires a REAL Postgres.",
@@ -93,11 +95,8 @@ def db():
         pytest.skip("TENANT_LADDER_DATABASE_URL unset")
     from sqlalchemy import create_engine
 
-    from tests.unit._tenant_ladder import apply_ladder
 
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     yield eng
     eng.dispose()
 

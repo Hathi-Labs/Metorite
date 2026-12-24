@@ -40,8 +40,9 @@
  * a case the rule genuinely could not decide. Guessing there is silent and
  * permanent, and the whole point of asking is to not guess.
  *
- * **It will not offer itself without the permission.** `may_edit` carries
- * `projects:settings:write`. Without it the control renders as a sentence
+ * **It will not offer itself without the right.** `may_switch` is the server's
+ * answer for a switch of the set of this project (WS-64 PJM-2), and `may_edit` is
+ * its answer for the lanes. Without the right the control renders as a sentence
  * naming what this project uses and who to ask — an act you cannot perform
  * should not look like one you have not tried.
  */
@@ -240,9 +241,11 @@ export function StatusSetControl({
     </div>
   );
 
-  // Read-only, and it says which permission and who grants it. An admin can
-  // act on that sentence; "you cannot do this" cannot be acted on at all.
-  if (!info.may_edit) {
+  // Read-only, and it says who to ask. A person can act on that sentence.
+  // "You cannot do this" cannot be acted on at all.
+  // PJM-2: a member of this project may switch its set, also when the lanes
+  // belong to a space above. An older or a dark server sends no `may_switch`.
+  if (!(info.may_switch ?? info.may_edit)) {
     return (
       <div className="flex flex-col gap-1.5 border-b border-border px-3 py-2.5">
         {scope}
@@ -567,7 +570,7 @@ function Choice({
       onClick={onPick}
       className={`flex items-center gap-2 text-xs ${
         disabled && !on
-          ? "cursor-not-allowed text-muted-foreground/50"
+          ? "cursor-not-allowed text-muted-foreground"
           : "text-foreground"
       }`}
     >

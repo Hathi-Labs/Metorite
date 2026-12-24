@@ -115,3 +115,83 @@ describe("filterInputValue", () => {
     expect(filterInputValue({ base: "abc", text: "abcd" }, "")).toBe("");
   });
 });
+
+describe("the page key (STU-AF1)", () => {
+  it("round-trips the page id with a tab and a pick", () => {
+    const state = { selected: "t-9", filters: {}, tab: "board", page: "visit" };
+    expect(encodePageState(state)).toContain("page=visit");
+    expect(decodePageState(encodePageState(state))).toEqual(state);
+  });
+
+  it("keeps no page key when none is set", () => {
+    expect(encodePageState({ selected: null, filters: {}, tab: null })).toBe("");
+    expect(decodePageState("tab=a").page).toBeUndefined();
+  });
+
+  it("keeps an unknown page id, because the page model falls back to the first page", () => {
+    expect(decodePageState("page=nope-1").page).toBe("nope-1");
+  });
+
+  it("drops a hostile page id, and never throws", () => {
+    for (const bad of ["BAD ID", "../x", "<script>", "a".repeat(80), "__proto__x y"]) {
+      expect(decodePageState(new URLSearchParams({ page: bad })).page).toBeUndefined();
+    }
+  });
+});
+
+/** STU-D23a: `floor` is a key of the viewer and no part of the page state. */
+describe("the floor view key (STU-D23a)", () => {
+  it("is ignored on decode, and the state is the one without it", () => {
+    const query = "pkg=p1&page=visit&rec=r1&ro=visit&tab=board";
+    expect(decodePageState(`${query}&floor=1`)).toEqual(decodePageState(query));
+  });
+
+  it("is never a filter, and never written back by encode", () => {
+    const s = decodePageState("floor=1&f.status=open");
+    expect(Object.keys(s.filters)).toEqual(["status"]);
+    expect(encodePageState(s)).not.toContain("floor");
+  });
+});
+
+/** STU-LY-7c: the tile that opened a list. Mutation: keep `tile` with no `tpage`. "stand or fall together" turns red. */
+describe("the tile keys", () => {
+  it("round-trip the tile, its page and the period", () => {
+    const s = decodePageState("page=list&tile=open&tpage=home&tperiod=30d");
+    expect(s).toMatchObject({ page: "list", tile: "open", tpage: "home", tperiod: "30d" });
+    expect(decodePageState(encodePageState(s))).toEqual(s);
+  });
+  it("stand or fall together, and a period needs a tile", () => {
+    expect(decodePageState("tile=open").tile).toBeUndefined();
+    expect(decodePageState("tpage=home").tpage).toBeUndefined();
+    expect(decodePageState("tperiod=7d").tperiod).toBeUndefined();
+  });
+  it("drop a hostile id and a period that is not one of the three", () => {
+    expect(decodePageState(`tile=${"a".repeat(49)}&tpage=home`).tile).toBeUndefined();
+    expect(decodePageState("tile=__proto__&tpage=home").tile).toBeUndefined();
+    expect(decodePageState("tile=open&tpage=Home%00").tile).toBeUndefined();
+    expect(decodePageState("tile=open&tpage=home&tperiod=365d")).toMatchObject({ tile: "open", tpage: "home" });
+    expect(decodePageState("tile=open&tpage=home&tperiod=365d").tperiod).toBeUndefined();
+  });
+  it("carry no condition: an f. key with the same name is a chip of the bar, not the tile", () => {
+    const s = decodePageState("tile=open&tpage=home&f.tile=x");
+    expect(s.filters).toEqual({ tile: "x" });
+    expect(s.tile).toBe("open");
+  });
+});
+
+/** STU-LY-7c-2: the group of a chart tile. Mutation: keep `bucket` with no tile. "needs a tile" turns red. */
+describe("the bucket key", () => {
+  it("round-trips with a tile", () => {
+    const s = decodePageState("page=list&tile=byst&tpage=home&bucket=v.won");
+    expect(s).toMatchObject({ tile: "byst", tpage: "home", bucket: "v.won" });
+    expect(decodePageState(encodePageState(s))).toEqual(s);
+    expect(decodePageState("tile=byst&tpage=home&bucket=e").bucket).toBe("e");
+  });
+  it("needs a tile, and drops a value that is not `e` or `v.` and at most 200 characters", () => {
+    expect(decodePageState("bucket=v.won").bucket).toBeUndefined();
+    for (const b of ["x", "v.", "ee", `v.${"a".repeat(201)}`, "v.a%07b"]) {
+      expect(decodePageState(`tile=byst&tpage=home&bucket=${b}`).bucket).toBeUndefined();
+    }
+    expect(decodePageState(`tile=byst&tpage=home&bucket=v.${"a".repeat(200)}`).bucket).toHaveLength(202);
+  });
+});

@@ -64,7 +64,11 @@ SESSION = "chat-oa7c-1"
 BOX = "acc-oa7c-1"
 ALL = frozenset({"email", "email-setup"})
 #: What ``packs_on`` gives with the flag at ``*`` (OA-8a added ``crm-records``).
-EVERY = frozenset(sf.pack_slugs())
+#: FORGE-W4: less the hidden pack, for ``AGENT_CHAT_START_ORGS`` is empty here.
+#: TC-3b: less the pack of the team chats, for ``TEAM_CHATS_ORGS`` is empty here.
+#: MAPS-1b-i: less the pack of the map card, for ``MAPS_ORGS`` is empty here.
+EVERY = frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK, tp.TEAM_CHATS_PACK, tp.MAPS_PACK,
+                                      tp.WA_GROUPS_PACK}
 EMAIL_TOOLS = frozenset(sf.SKILL_FAMILIES["email"]["tools"]) - {"narrow_and_read"}
 SETUP_TOOLS = frozenset(sf.SKILL_FAMILIES["email-setup"]["tools"])
 CONFIG = json.loads((REPO / "apps/agents/agent-orchestrator/config.json")
@@ -857,7 +861,7 @@ async def test_only_the_members_own_web_chat_of_the_orchestrator_reads_packs(
     if why == "eligible":
         assert task is not None
         turn, allowed = await task
-        assert turn.stored and turn.turn == 1 and allowed == EVERY
+        assert turn.stored and turn.turn == 1 and allowed == EVERY - {"crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices"}
         assert _pack_calls(store), "the eligible run read the state"
     else:
         assert task is None
@@ -880,10 +884,40 @@ def _callers_of(name: str) -> set[str]:
 
 def test_only_the_stream_run_starts_and_applies_packs() -> None:
     """The WhatsApp path (D115) and every batch run go through ``run_agent``,
-    and a delegated run through ``_run_sub_agent_streaming``. Mutation: call
-    the read or the apply on another path → red."""
-    assert _callers_of("_start_pack_turn") == {"run_agent_stream"}
-    assert _callers_of("_apply_pack_turn") == {"run_agent_stream"}
+    and a delegated run through ``_run_sub_agent_streaming``. G2 (task 3494):
+    the batch run reaches the read and the apply only through
+    ``_apply_batch_packs``, with ``whatsapp=True`` and ``read_only=True``
+    (``test_chat_packs_batch.py``). Mutation: call the read or the apply on
+    another path, or drop either keyword → red."""
+    assert _callers_of("_start_pack_turn") == {"run_agent_stream", "_apply_batch_packs"}
+    assert _callers_of("_apply_pack_turn") == {"run_agent_stream", "_apply_batch_packs"}
+    tree = ast.parse((REPO / "apps/services/orchestrator/orchestrator/executor.py")
+                     .read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(tree)
+              if isinstance(n, ast.AsyncFunctionDef) and n.name == "_apply_batch_packs")
+    keys = {(node.func.id, kw.arg, ast.unparse(kw.value)) for node in ast.walk(fn)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            for kw in node.keywords}
+    assert ("_start_pack_turn", "whatsapp", "True") in keys
+    assert ("_apply_pack_turn", "read_only", "True") in keys
+
+
+def test_the_read_only_pack_apply_offers_no_loader() -> None:
+    """G2 (task 3494): the read-only branch of ``_apply_pack_turn`` calls
+    ``_apply_tool_packs`` with ``read_only=True`` and ``offer_loader=False``.
+    Mutation: pass ``offer_loader=True`` there -> red."""
+    tree = ast.parse((REPO / "apps/services/orchestrator/orchestrator/executor.py")
+                     .read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(tree)
+              if isinstance(n, ast.AsyncFunctionDef) and n.name == "_apply_pack_turn")
+    seen = []
+    for node in ast.walk(fn):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "_apply_tool_packs"):
+            kw = {k.arg: ast.unparse(k.value) for k in node.keywords}
+            if kw.get("read_only") == "True":
+                seen.append(kw.get("offer_loader"))
+    assert seen == ["False"], seen
 
 
 def _main_try_of_run_agent_stream() -> ast.Try:
@@ -1200,7 +1234,8 @@ def test_the_surface_adds_the_core_pack_and_nothing_else() -> None:
     turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), "", True, surface="email")
     assert tp.choose(turn, allowed=ALL, base_tools=40).slugs == ("email",)
     # OA-8b: the Projects core pack serves three apps over one task store.
-    assert tp.surfaces() == {"email", "crm", "projects", "tasks", "calendar", "studio"}
+    # WF-6a (task 5905): the Forms tab of the CRM is a surface of its own.
+    assert tp.surfaces() == {"email", "crm", "crm-forms", "projects", "tasks", "calendar", "studio"}
     assert tp.PACKS["email-setup"].surface == ""
 
 
@@ -1323,7 +1358,7 @@ async def test_the_surface_changes_no_guard_of_the_pack_read(
         if why == "eligible":
             assert task is not None
             turn, allowed = await task
-            assert turn.surface == "email" and allowed == EVERY
+            assert turn.surface == "email" and allowed == EVERY - {"crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices"}
         else:
             assert task is None
             assert _pack_calls(store) == []
@@ -1349,7 +1384,11 @@ def test_the_gateway_pops_the_surface_and_binds_it_with_the_typed_words() -> Non
     red."""
     text = GATEWAY_ROUTE.read_text(encoding="utf-8")
     assert '_surface = req.payload.pop("surface", None)' in text
-    assert "with member_typed(_typed, sent=_sent_text), surface_scope(_surface):" in text
+    # ``click=`` (STU-LATE-YES) says whether a card click alone started the run.
+    assert (
+        "with member_typed(_typed, sent=_sent_text, click=_click), surface_scope(_surface):"
+        in text
+    )
     assert text.count("_surface") == 2, "popped once and bound once"
     assert "payload.get(\"surface\")" not in text and "payload[\"surface\"]" not in text
 
@@ -1514,9 +1553,48 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
     email pack leaves first -> red."""
     # OA-8b: the four Projects packs follow it, so the order ends with them.
     # STU-G1: the studio pack is last of all.
-    assert list(tp.PACKS)[-9:] == [
-        "crm-records", "projects", "projects-plan", "projects-structure", "projects-bulk",
-        "projects-reminders", "projects-reports", "projects-authority", "studio"]
+    # CAL-1a: calendar-day sits after the Projects packs and before studio.
+    # WS-39 SP-5a: projects-cycles follows the authority pack.
+    # AP-10a: projects-waiting follows the cycles pack.
+    # STB-6b: studio-workflows, the small pack of the workflow writes, follows studio.
+    # WS-67 TS-1b: studio-more, the other 13 Studio tools, sits between them.
+    # STU-J2b-3a: studio-approvals sits between studio-more and studio-workflows.
+    # WS-STU J2d: studio-share, the one share tool, is last.
+    # TOF-3a F12c: studio-repair, the two repair tools, sits before it.
+    # PAR-5 (task 3108): the dark settings pack sits before the Studio packs.
+    # PAR-2a: org-admin, the dark member pack, comes after the Studio packs.
+    # P-5b-1 (task 3114): people, the dark pack of the same owner, comes next.
+    # P-1b (task 3922): mail-tasks sits after calendar-day and before studio.
+    # CAL-6a (task 1680): calendar-day-state sits after mail-tasks.
+    # P-1c (task 3923): calendar-connections, the dark pack of that owner, comes next.
+    # Task 3963: notes, the dark pack of that owner, comes next.
+    # PAR-9 (task 3950): studio-apps, the six Custom Apps tools, comes before studio-share.
+    # PAR-11 part a (task 4012): chat-threads, the dark chat list pack, comes next.
+    # PAR-11c (task 4014): chat-files, the dark pack of that owner, comes next.
+    # Task 3970: agent-registry, the dark pack of that owner, is last of all.
+    # AP-10a (task 4371): projects-waiting, the two ask tools, follows projects-cycles.
+    # STU-AF10b-3 (task 3292): studio-views, the one view tool, sits before studio-share.
+    # PAR-5 (task 3108): settings, the dark pack of settings-keeper, sits before studio.
+    # WS-STU G16a (task 4787): studio-code, the two code tools, sits before studio-share.
+    # WS-STU LOOK-4c-1 (task 5074): studio-look, the look check, sits after studio-code.
+    # WF-6a (task 5905): crm-forms, the other pack of the CRM assistant, sits after crm-records.
+    # STU-LOGO (task 5588): studio-logo, the app logo, sits after studio-look.
+    # BRAIN-4a (task 6662): studio-history, the saved versions, sits after studio-logo.
+    # FORGE-W4: projects-agents, the coding agents, follows projects-waiting.
+    # TC-3b (task 6037): team-chats, the group chats of the company, sits after notes.
+    # STU-MAPS MAPS-1b-i (task 6256): maps, the map card, comes next.
+    # TC-WA-3b (task 6231): whatsapp-groups is last of all.
+    assert list(tp.PACKS)[-43:] == [
+        "crm-records", "crm-forms", "projects", "projects-plan", "projects-structure", "projects-bulk",
+        "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
+        "projects-waiting", "projects-agents", "calendar-day", "mail-tasks", "calendar-day-state",
+        "settings", "studio",
+        "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
+        "studio-views", "studio-code", "studio-look", "studio-logo", "studio-art",
+        "studio-history", "studio-share",
+        "org-admin", "people", "calendar-connections", "notes", "team-chats", "chat-threads",
+        "chat-files", "agent-registry", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices",
+        "maps", "whatsapp-groups"]  # CRX-1b, CRX 4f, MAPS-1b-i, TC-WA-3b: the dark packs are last
     assert list(tp.PACKS).index("crm-records") > list(tp.PACKS).index("email-setup")
     # Email 31 and CRM 9 beside a base of 75 is over 110: the CRM pack leaves,
     # and the email pack stays.
@@ -1575,6 +1653,14 @@ def test_the_crm_persona_swaps_nothing_and_adds_the_rules() -> None:
     text = tp.persona_for(persona, [("crm-records", False)], _bullets())
     assert text.startswith(persona.rstrip("\n") + "\n\n")
     assert "CRM TOOLS." in text and "No CRM agent exists to hand a task to." in text
+    # WF-6a (task 5905): no rules of a CRM pack send work to the CRM assistant.
+    # Where the loader reaches the other pack, the rules name that load.
+    assert "to the CRM assistant" not in text and "load_skill_tools" not in text
+    for slug, other in (("crm-records", "crm-forms"), ("crm-forms", "crm-records")):
+        via = tp.persona_for(persona, [(slug, False)], _bullets(), via_loader=(CRM,))
+        assert "No CRM agent exists to hand a task to." in via, slug
+        assert f"call load_skill_tools with the pack {other}." in via
+        assert "to the CRM assistant" not in via
     assert _agents_mod().EMAIL_DELEGATION_BULLETS in text, "the email text is not touched"
     assert text.count("CRM TOOLS.") == 1
 
@@ -1598,13 +1684,40 @@ def test_the_crm_pack_refusal_and_surface() -> None:
     found = tp.PACKS["crm-records"]
     assert found.owner == CRM and found.surface == "crm"
     assert "No CRM agent exists" in found.delegation_refusal
-    assert tp.owner_packs(CRM) == ("crm-records",)
+    assert tp.owner_packs(CRM) == ("crm-records", "crm-forms")
     turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), "", True, surface="crm")
     choice = tp.choose(turn, allowed=EVERY, base_tools=55)
     assert choice.slugs == ("crm-records",)
     run = tp.PackRun.of(turn, choice, [("crm-records", False)])
     assert run.refusal(CRM) == found.delegation_refusal
     assert run.refusal("projects-assistant") is None
+
+
+@pytest.mark.parametrize("via", [(), (CRM,)])
+@pytest.mark.parametrize("held", [
+    ("crm-records",), ("crm-forms",), ("crm-records", "crm-forms"),
+    ("email", "crm-records"), ("crm-records", "projects"), ("email", "crm-records", "projects"),
+])
+def test_one_crm_pack_closes_the_hand_off_whatever_else_is_held(
+    held: tuple[str, ...], via: tuple[str, ...],
+) -> None:
+    """WF-6a (task 5905): the CRM assistant owns two packs since then, and it
+    holds the tools of both. So a hand-off from a run that holds one of them can
+    repeat a write. Mutation: empty ``CLOSES_WITH_ONE_PACK`` -> the hand-off opens
+    when the other pack is out -> red."""
+    turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), "", True, surface="crm")
+    pairs = [(slug, False) for slug in held]
+    run = tp.PackRun.of(turn, tp.Choice(held, {}, {}), pairs, via_loader=via)
+    text = tp.PACKS["crm-records"].delegation_refusal
+    assert run.refusal(CRM) == text
+    # A load that failed opens no hand-off, and its answer names none.
+    run.via_failed.add(CRM)
+    run.write_refusal(CRM, "log_activity")
+    assert run.refusal(CRM) == text
+    for slug in {"crm-records", "crm-forms"} - set(held):
+        for answer in (tp._past_cap(tp.PACKS[slug], run), tp._no_path(tp.PACKS[slug], run),
+                       tp._past_budget(tp.PACKS[slug], run)):
+            assert CRM not in answer and "call_agent" not in answer, answer
 
 
 def test_the_crm_rules_carry_the_specialist_rules_and_no_email_line() -> None:
@@ -1629,6 +1742,9 @@ async def test_a_crm_turn_holds_the_crm_pack_and_no_crm_assistant_tool(
         return "live"
 
     monkeypatch.setattr("acb_skills.crm_tools.crm_mode", crm_mode)
+    # CRM-M3a: an org on CRM_PIPELINES_ORGS, so the pack keeps each of its
+    # tools. The flag drop has its own fence (test_crm_pipelines_native.py).
+    monkeypatch.setattr(ti, "_crm_pipelines_open", lambda: True)
     assert "crm_assistant" in _names(orchestrator), "non-vacuity"
     with _tenant():
         applied = await _apply(orchestrator, "Show me my deals in the CRM", allowed=EVERY)
@@ -1825,7 +1941,8 @@ def test_a_missing_persona_bullet_raises_unless_the_owner_has_none_by_design(
     raise -> red. Mutation: drop ``crm-assistant`` from the set -> the first
     case raises -> red."""
     # OA-8b: the Projects assistant joins it. No bullet joins PACK_DELEGATION_BULLETS.
-    assert {CRM, "studio-builder"} == tp.NO_PERSONA_BULLETS
+    # PAR-2a: the owner of org-admin has no persona text either.
+    assert {CRM, "studio-builder", "settings-keeper", "org-admin"} == tp.NO_PERSONA_BULLETS
     assert set(_bullets()) == {EA, "projects-assistant"}
     persona = _agents_mod()._orchestrator_instructions(False)
     text = tp.persona_for(persona, [("crm-records", False)], _bullets())
@@ -1846,3 +1963,26 @@ def _held_card_writes_on(monkeypatch) -> None:
     from acb_common import get_settings
 
     monkeypatch.setattr(get_settings(), "held_card_writes_orgs", "*")
+
+
+@pytest.mark.parametrize("words", [
+    "Change the amount of the Acme deal in the CRM to 50000",
+    "Mark my CRM follow-up task with Acme as done",
+])
+async def test_a_crm_edit_turn_loads_the_record_edit_and_the_task_change(
+    words: str, store, orchestrator,
+) -> None:
+    """WS-CRM CRM-M2b (crm_conversational.md §8). A CRM turn loads
+    ``crm-records``, and the run then holds both new tools. The base does not
+    hold them: it is at the 110-tool cap. Mutation: drop a tool from the family
+    -> the run lacks it -> red."""
+    for name in ("crm_update_record", "crm_update_task"):
+        assert name not in CONFIG["tool_scope"]
+        assert name not in _names(orchestrator), "the base must not hold it"
+    with _tenant():
+        applied = await _apply(orchestrator, words, allowed=CRM_ONLY)
+    assert applied is not None and applied.record.slugs == ("crm-records",), applied
+    held = set(_names(orchestrator))
+    assert {"crm_update_record", "crm_update_task"} <= held
+    assert "crm_update_record" in tp.PACKS["crm-records"].rules
+    assert "crm_update_task" in tp.PACKS["crm-records"].rules

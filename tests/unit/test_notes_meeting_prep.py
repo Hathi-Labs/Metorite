@@ -8,6 +8,7 @@ runs, and whether a prepared meeting keeps its identity when capture begins.
 from __future__ import annotations
 
 import pathlib
+from datetime import UTC, datetime
 
 from gateway.routes.notes.core import CreateMeetingRequest, PatchMeetingRequest
 from gateway.routes.notes.settings import copilot_should_run
@@ -57,7 +58,9 @@ def test_copilot_flag_survives_being_set_false() -> None:
 
 def test_a_meeting_can_be_created_already_scheduled() -> None:
     body = CreateMeetingRequest(scheduled_at="2026-08-01T10:00:00Z")
-    assert body.scheduled_at == "2026-08-01T10:00:00Z"
+    # Task 4677: a datetime, not the text. asyncpg refuses a str for the
+    # TIMESTAMPTZ bind, so the text answered 500 (test_notes_scheduled_at_r8.py).
+    assert body.scheduled_at == datetime(2026, 8, 1, 10, 0, tzinfo=UTC)
     # Still optional — "record right now" creates one with no planned time.
     assert CreateMeetingRequest().scheduled_at is None
 

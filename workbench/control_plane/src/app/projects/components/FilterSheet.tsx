@@ -18,8 +18,10 @@
 import Button from "@/components/ui/Button";
 import SelectButton, { OFF_DEFAULT } from "@/components/ui/SelectButton";
 
+import { HOLD_FILTERS, type HoldFocus } from "../lib/agentRuns";
 import type { TagRow } from "../lib/api";
 import { filtersButtonLabel } from "../lib/compactChrome";
+import { ISSUES_FILTER_LABEL, ISSUES_FILTER_TITLE } from "../lib/githubRepo";
 import { type Filters, UNSET, labelWith } from "../lib/grouping";
 import { byUsage, chipClass } from "../lib/tags";
 import { AT_DEFAULT, CATEGORIES } from "./FilterBar";
@@ -35,8 +37,22 @@ export interface FilterSheetProps {
   archivedCount?: number | null;
   waitingOnMe?: boolean;
   onWaitingOnMe?: (next: boolean) => void;
+  /** SP-2a — the Epic filter, as in `FilterBar`. */
+  epic?: string;
+  epics?: readonly { value: string; label: string }[];
+  onEpic?: (next: string) => void;
   agentWork?: boolean;
   onAgentWork?: (next: boolean) => void;
+  /** SW-5: "Held by an agent" and "Free". See `FilterBar`. */
+  holdFocus?: HoldFocus | null;
+  onHoldFocus?: (next: HoldFocus | null) => void;
+  /**
+   * SF-7a (task 4380) — the Issues filter: the tasks that came from the GitHub
+   * repository that links to this project. Page state, never a saved-view key.
+   * Absent without a link, and off the list and the board.
+   */
+  fromIssues?: boolean;
+  onFromIssues?: (next: boolean) => void;
   /** How many tasks the filters now match, for "Show N tasks". */
   resultCount: number | null;
   /** How many filters are on, for the button and for Clear. */
@@ -55,8 +71,15 @@ export function FilterSheetBody({
   archivedCount,
   waitingOnMe = false,
   onWaitingOnMe,
+  epic = "",
+  epics = [],
+  onEpic,
   agentWork = false,
   onAgentWork,
+  holdFocus = null,
+  onHoldFocus,
+  fromIssues = false,
+  onFromIssues,
   resultCount,
   activeCount,
   onClearAll,
@@ -106,6 +129,16 @@ export function FilterSheetBody({
             : []),
         ]}
       />
+      {onEpic && epics.length ? (
+        <SelectButton
+          label="Epic"
+          widthClass="w-full"
+          className={epic ? OFF_DEFAULT : AT_DEFAULT}
+          value={epic}
+          onChange={onEpic}
+          options={[{ value: "", label: "Any epic" }, ...epics]}
+        />
+      ) : null}
 
       <div className="flex flex-wrap gap-2" role="group" aria-label="Quick filters">
         <Button
@@ -137,6 +170,19 @@ export function FilterSheetBody({
             Waiting on me
           </Button>
         ) : null}
+        {onFromIssues ? (
+          <Button
+            variant={fromIssues ? "primary" : "secondary"}
+            size="sm"
+            icon="CircleDot"
+            aria-pressed={fromIssues}
+            title={ISSUES_FILTER_TITLE}
+            data-issues-filter=""
+            onClick={() => onFromIssues(!fromIssues)}
+          >
+            {ISSUES_FILTER_LABEL}
+          </Button>
+        ) : null}
         {onAgentWork ? (
           <Button
             variant={agentWork ? "primary" : "secondary"}
@@ -149,6 +195,22 @@ export function FilterSheetBody({
             Agent work
           </Button>
         ) : null}
+        {onHoldFocus
+          ? HOLD_FILTERS.map((item) => (
+              <Button
+                key={item.focus}
+                variant={holdFocus === item.focus ? "primary" : "secondary"}
+                size="sm"
+                icon={item.icon}
+                aria-pressed={holdFocus === item.focus}
+                title={item.title}
+                data-hold-filter={item.focus}
+                onClick={() => onHoldFocus(holdFocus === item.focus ? null : item.focus)}
+              >
+                {item.label}
+              </Button>
+            ))
+          : null}
         <Button
           variant={filters.archived ? "primary" : "secondary"}
           size="sm"
@@ -168,7 +230,7 @@ export function FilterSheetBody({
         >
           Archived
           {typeof archivedCount === "number" && archivedCount > 0 ? (
-            <span className="ml-1 opacity-70">{archivedCount}</span>
+            <span className={filters.archived ? "ml-1" : "ml-1 opacity-70"}>{archivedCount}</span>
           ) : null}
         </Button>
       </div>

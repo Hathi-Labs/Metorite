@@ -25,6 +25,14 @@ Three members of ONE organization:
 Each source the member holds must read ``ok``. A provider that FAILED also
 gives no card, so an empty answer alone would pass on a broken build.
 
+LOOP-4a: a mute that the member saves changes the next answer, with the
+learned path on, and the needs view stays the same
+(``TestAMuteChangesTheFeedAndNotTheBell``).
+
+ORG-USAGE-4a: the weekly usage card of an admin runs its real report SQL
+through the route, and a manager or an org off the flag gets no card
+(``TestTheUsageCardOnARealDatabase``).
+
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
 """
 
@@ -32,7 +40,8 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -75,8 +84,11 @@ def _one_instant(monkeypatch):
 
 #: The sources of a member with Projects, Email and the Calendar pane.
 #: WS-66 RM-2b: `reminders` is a needs source, absent while the flag is off.
-SOURCES = {"tasks": "ok", "projects": "ok", "email": "ok", "reminders": "absent",
-           "approvals": "absent", "calendar": "ok"}
+SOURCES = {"tasks": "ok", "projects": "ok", "email": "ok", "reminders": "absent", "studio": "absent",
+           "studio_timers": "absent", "crm_forms": "absent", "providers": "absent",
+           "approvals": "absent", "calendar": "ok",
+           "integrations": "absent", "studio_connections": "absent", "mcp_health": "absent",
+           "whatsapp_numbers": "absent"}
 
 
 def _member(email: str) -> UserContext:
@@ -254,4 +266,199 @@ class TestTheFeedOnARealDatabase:
         async with _as_member(promoted, promoted.org_b):
             alone = await shell.shell_needs(limit=shell.DEFAULT_LIMIT, user=_member(ME))
         assert answer["needs"] == alone
-        assert set(alone["sources"]) == {"tasks", "projects", "email", "reminders", "approvals"}
+        assert set(alone["sources"]) == {"tasks", "projects", "email", "studio", "reminders",
+                                      "studio_timers", "crm_forms", "approvals", "providers",
+                                      "integrations", "studio_connections", "mcp_health",
+                                      "whatsapp_numbers"}
+
+
+def _in_org(email: str, org: str) -> UserContext:
+    """A member whose session names the org, as the gateway's session does."""
+    return UserContext(
+        email=email, role=UserRole.EMPLOYEE, organization_id=org,
+        access=EffectiveAccess(role_granted=frozenset(
+            {"feature:projects", "feature:email", "feature:tasks"})),
+    )
+
+
+class TestAMuteChangesTheFeedAndNotTheBell:
+    """WS-58 LOOP-4a done-when (``proactive_loop.md`` §7.2 P3 to P5, §10). The
+    member saves a mute through ``PUT /shell/feed/prefs``, with its real SQL.
+    The next feed read, with ``MY_DAY_LEARN_ORGS`` naming the org, reads the
+    mute and the counts through their real SQL as the app role. A kind that
+    is not a needs kind leaves the feed. A muted needs kind goes to Later.
+    The needs view does not change by one item.
+
+    Mutations, each killed here: a join that ignores the stored mutes, a
+    muted needs card that leaves, and a mute that reaches the needs view."""
+
+    @pytest.fixture
+    def learning(self, promoted, seeded, monkeypatch):  # noqa: F811
+        from acb_common import tenant_redis
+        from acb_common.settings import get_settings
+        from acb_common.tenant_redis import TenantRedis
+        from gateway.routes.shell import state
+
+        from tests.unit.test_feed_decide import FakeRedis
+
+        p = promoted
+        monkeypatch.setattr(tenant_redis, "get_tenant_redis",
+                            lambda **_: TenantRedis(FakeRedis()))
+        monkeypatch.setattr(get_settings(), "my_day_learn_orgs", p.org_b)
+        monkeypatch.setattr(state, "LEARN_TIMEOUT_S", 30.0)  # room for a cold database
+        yield
+        with p.admin_engine.begin() as c:
+            c.execute(text(
+                "UPDATE user_settings SET my_day_prefs = NULL WHERE user_id IN (:a, :b) "
+                "AND organization_id = CAST(:o AS uuid)"), {"a": ME, "b": OTHER, "o": p.org_b})
+
+    @staticmethod
+    async def _mute(p, user: UserContext, kinds: list[str]) -> dict:
+        from gateway.routes.shell import prefs
+
+        async with _as_member(p, p.org_b):
+            return await prefs.put_feed_prefs(body={"key": "mutes", "value": kinds},
+                                              user=user)
+
+    async def test_a_muted_kind_leaves_the_feed_and_the_bell_stays(
+            self, promoted, seeded, monkeypatch, learning):  # noqa: F811
+        p = promoted
+        user = _in_org(OTHER, p.org_b)
+        day_id = f"calendar:{_today(seeded)}"
+        before = await _feed(p, monkeypatch, user)
+        assert "failed" not in before["sources"].values()
+        assert _card(before, day_id)["kind"] == "day_overbooked"  # non-vacuity
+        assert await self._mute(p, user, ["day_overbooked"]) == {"mutes": ["day_overbooked"]}
+        after = await _feed(p, monkeypatch, user)
+        assert after["sources"] == before["sources"]
+        assert day_id not in [c["signal_id"] for c in after["cards"]]
+        assert [c["signal_id"] for c in after["cards"]] == [
+            c["signal_id"] for c in before["cards"] if c["signal_id"] != day_id]
+        assert after["needs"] == before["needs"]
+
+    async def test_a_muted_needs_kind_goes_to_later_and_the_bell_stays(
+            self, promoted, seeded, monkeypatch, learning):  # noqa: F811
+        p = promoted
+        user = _in_org(ME, p.org_b)
+        late = f"tasks:{seeded['late']}"
+        before = await _feed(p, monkeypatch, user)
+        assert "failed" not in before["sources"].values()
+        assert _card(before, late)["group"] != "later"  # non-vacuity
+        await self._mute(p, user, ["overdue"])
+        after = await _feed(p, monkeypatch, user)
+        assert after["sources"] == before["sources"]
+        assert _card(after, late)["group"] == "later"
+        assert sorted(c["signal_id"] for c in after["cards"]) == sorted(
+            c["signal_id"] for c in before["cards"])
+        assert after["needs"] == before["needs"]
+        assert late in [i["id"] for i in after["needs"]["items"]]
+
+
+class TestTheUsageCardOnARealDatabase:
+    """ORG-USAGE-4a (``launch_surface.md`` §12.8, done-when (a), (b) and (c)).
+
+    The whole route runs as the app role, with RLS forced. The provider reads
+    the report through ``usage.company_report``, so ``_report`` runs its real
+    SQL on the seeded org. Only the Console hop is a stub, because the Console
+    is another plane with its own R8 suites. The member holds Chat and the
+    admin grants only, so ``org_usage`` is the one source that runs.
+
+    The clock is the feed's one clock, set to the Monday after ``NOW``, at
+    10:00 in India. ME asks one question in the week before it, so the card
+    counts ME as a member who used the app. Mutations: drop the
+    ``permission`` of the row, and the manager case fails. Read the rows of
+    the report into the title, and the name case fails."""
+
+    @staticmethod
+    def _monday() -> datetime:
+        india = ZoneInfo("Asia/Kolkata")
+        today = NOW.astimezone(india).date()
+        monday = today + timedelta(days=(7 - today.isoweekday()) % 7 + 1)
+        return datetime(monday.year, monday.month, monday.day, 10, tzinfo=india)
+
+    @pytest.fixture
+    def usage_world(self, promoted, seeded, monkeypatch):  # noqa: F811
+        from acb_common.settings import get_settings
+        from gateway.routes.admin import usage
+
+        p = promoted
+        monday = self._monday()
+        sid = f"usage-card-{TAG}"
+        with p.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO chat_session (id, user_id, organization_id) "
+                "VALUES (:i, :u, CAST(:o AS uuid))"), {"i": sid, "u": ME, "o": p.org_b})
+            at = monday - timedelta(days=3)
+            c.execute(text(
+                "INSERT INTO chat_message (id, session_id, role, content, timestamp_ms, "
+                "created_at, author_email, author_kind, member_typed, organization_id) "
+                "VALUES (:i, :s, 'user', 'never shown', :ts, :at, :a, 'human', true, "
+                "CAST(:o AS uuid))"),
+                {"i": uuid.uuid4().hex, "s": sid, "ts": int(at.timestamp() * 1000),
+                 "at": at, "a": ME, "o": p.org_b})
+        calls: list[tuple] = []
+
+        async def console(door, *, actor_email, scope=None, window=None):
+            calls.append((door, actor_email, window))
+            return 200, {"rows": [{"member": ME, "credits": "1.5"}], "windowDays": 7}
+
+        monkeypatch.setattr(usage, "billing_read_on_console", console)
+        monkeypatch.setattr(usage, "is_wired", lambda: True)
+        monkeypatch.setattr(get_settings(), "member_usage_orgs", p.org_b, raising=False)
+        monkeypatch.setattr(get_settings(), "my_day_providers", "org_usage")
+        monkeypatch.setattr(shell, "_now", lambda: monday)
+        yield SimpleNamespace(monday=monday, calls=calls)
+        with p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM chat_session WHERE id = :i"), {"i": sid})
+
+    @staticmethod
+    def _holder(org: str, *grants: str) -> UserContext:
+        return UserContext(email=ME, role=UserRole.EMPLOYEE, organization_id=org,
+                           access=EffectiveAccess(role_granted=frozenset(
+                               {"feature:chat", *grants})))
+
+    async def test_an_admin_gets_the_card_of_last_week(self, promoted, usage_world, monkeypatch):  # noqa: F811
+        import time as clock
+
+        p = promoted
+        user = self._holder(p.org_b, shell.ADMIN_PERMISSION, "admin:audit:read")
+        began = clock.perf_counter()
+        answer = await _feed(p, monkeypatch, user)
+        elapsed = clock.perf_counter() - began
+        assert answer["sources"]["org_usage"] == "ok", answer["sources"]
+        # The member holds no other app, so each other source reads absent.
+        assert {k for k, v in answer["sources"].items() if v != "absent"} == {"org_usage"}
+        start = (usage_world.monday.date() - timedelta(days=7)).isoformat()
+        end = (usage_world.monday.date() - timedelta(days=1)).isoformat()
+        card = _card(answer, f"org:usage:{start}")
+        assert card["kind"] == "usage_week" and card["app"] == "organization"
+        assert card["href"] == f"/settings/organization?tab=usage&start={start}&end={end}"
+        facts = card["facts"]
+        assert facts["start"] == start and facts["end"] == end
+        assert facts["used"] >= 1 and facts["members"] >= 3 and facts["questions"] >= 1
+        assert facts["credits"] == "1.5000" and facts["rupees"] == "15.0000"
+        # (b): the seeded people are named by their email, and none reaches the card.
+        blob = json.dumps(card, default=str).lower()
+        for email in (ME, OTHER, PLANLESS):
+            assert email.lower() not in blob and email.split("@")[0].lower() not in blob
+        assert usage_world.calls == [("usage_members", ME, (date.fromisoformat(start),
+                                                            date.fromisoformat(end)))]
+        # The feed budget of a provider is 2.0 seconds (§5.8 item 3).
+        print(f"\norg_usage feed read: {elapsed * 1000:.0f} ms")
+
+    async def test_a_manager_gets_no_card_and_no_read(self, promoted, usage_world, monkeypatch):  # noqa: F811
+        p = promoted
+        answer = await _feed(p, monkeypatch, self._holder(p.org_b, shell.ADMIN_PERMISSION))
+        assert answer["sources"]["org_usage"] == "absent"
+        assert not [c for c in answer["cards"] if c["kind"] == "usage_week"]
+        assert usage_world.calls == []
+
+    async def test_an_org_off_the_flag_gets_no_card(self, promoted, usage_world, monkeypatch):  # noqa: F811
+        from acb_common.settings import get_settings
+
+        p = promoted
+        monkeypatch.setattr(get_settings(), "member_usage_orgs", p.org_a, raising=False)
+        user = self._holder(p.org_b, shell.ADMIN_PERMISSION, "admin:audit:read")
+        answer = await _feed(p, monkeypatch, user)
+        assert answer["sources"]["org_usage"] == "absent"
+        assert usage_world.calls == []

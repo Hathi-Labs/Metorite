@@ -2,14 +2,17 @@ import {
   Email, EmailAccount,
   AnalyticsOverview, SenderStat, NewsletterStatus, UnsubscribeResult,
   AutomationRule, RuleTestResult, ExecutedRule, AssistantSettings,
+  AssistantSettingsSave,
   RecentTestResult, ColdSender, KnowledgeEntry,
   LearnedPattern, RunMessageResult, LearnedRulePattern, LabelInfo,
   RuleGuidance, MessageTimeline,
   VoiceProfile, VoiceProfilePreview, VoiceProfileBuildStatus,
   ContactCard, SenderStatus, RuleCopyResult,
   OlderMailPreview, RemoveOlderResult,
+  MailKind,
 } from "./types";
 import {
+  isImportMonths,
   mapMailAppInfo,
   mapProviderAvailability,
   type ConnectProviderId,
@@ -17,7 +20,11 @@ import {
   type ProviderAvailability,
 } from "./connect";
 import type { ForwardBody } from "./forward";
+import { HISTORY_PROBE_BODY, historyProbeOn, type ImportEstimate } from "./mailHistory";
+import type { PreviousState } from "./markDone";
 import { announceDraftLeft } from "@/lib/draftLeftEvent";
+import { announceRulesChanged } from "./rulesChanged";
+import { detailText } from "@/lib/apiError";
 
 /** The answer of `POST /email/forward`. */
 export interface ForwardResult {
@@ -32,6 +39,25 @@ export interface ForwardResult {
 // through the Next BFF at /api/**, which is the only path that carries the
 // caller's identity to the gateway. A browser-side gateway URL only ever
 // produced unauthenticated requests.
+
+/**
+ * The words of a failed call whose answer holds no readable detail.
+ *
+ * A draft save and a send say what failed. Each other call keeps
+ * "Gateway error N", which `forward.ts`, `connect.ts` and `storage.ts` read as
+ * "no detail". A 5xx of a send can come after the mail left, so it says so.
+ */
+function noDetailText(path: string, method: string, status: number): string {
+  if (path === "/email/drafts" && method === "PUT") {
+    return `Couldn't save the draft (status ${status})`;
+  }
+  if (path === "/email/send" || path === "/email/drafts/send") {
+    return status >= 500
+      ? `Couldn't confirm the send (status ${status}). Check Sent before you send again`
+      : `Couldn't send the email (status ${status})`;
+  }
+  return `Gateway error ${status}`;
+}
 
 async function gatewayFetch<T>(
   path: string,
@@ -51,14 +77,18 @@ async function gatewayFetch<T>(
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    const err = new Error(body.detail || `Gateway error ${res.status}`) as Error & {
+    // A 422 detail is a list and a 409 or 412 detail can be an object, so the
+    // message comes from `detailText`, never from the value itself.
+    const err = new Error(
+      detailText(body.detail) || noDetailText(path, init?.method ?? "GET", res.status),
+    ) as Error & {
       status?: number;
       retryAfter?: number;
       detail?: unknown;
     };
     err.status = res.status;
-    // The raw detail. An object detail, such as the 409 of a Gmail send
-    // (EM-G3a-f7, `isHtmlUnavailable`), reads "[object Object]" as a message.
+    // The raw detail. `isHtmlUnavailable` (EM-G3a-f7) and `historyProbeOn`
+    // read it, and the message above holds only the words.
     err.detail = body.detail;
     // The seconds of `Retry-After`, when the answer sends a number. The
     // prefetch of the pane waits that long after a 503 (WS-17 EM-S2).
@@ -114,6 +144,9 @@ function mapAccount(raw: Record<string, unknown>): EmailAccount {
     importPhase: optionalString(raw.import_phase),
     importCount: optionalCount(raw.import_count),
     importEstimate: optionalCount(raw.import_estimate),
+    // EM-S11. Absent with no run in flight.
+    rulesJob: mapRulesJob(raw.rules_job),
+    sweepJob: mapRulesJob(raw.sweep_job),
     // EM-T6c. Null before the first meter run. A limit the gateway does not
     // send stays absent, and then Email draws no storage UI (EM-T6e).
     storedBytes: optionalCount(raw.stored_bytes),
@@ -124,6 +157,17 @@ function mapAccount(raw: Record<string, unknown>): EmailAccount {
     // EM-T8g-1. Only an explicit false keeps the mailbox separate. A gateway
     // before EM-T8g-1 sends no field, and each mailbox stays in All inboxes.
     inAllInboxes: raw.in_all_inboxes !== false,
+  };
+}
+
+/** The run in flight of a mailbox (EM-S11), or undefined. */
+function mapRulesJob(v: unknown): EmailAccount["rulesJob"] {
+  if (!v || typeof v !== "object") return undefined;
+  const job = v as Record<string, unknown>;
+  return {
+    phase: job.phase === "downloading" ? "downloading" : "processing",
+    processed: optionalCount(job.processed) ?? 0,
+    total: optionalCount(job.total) ?? 0,
   };
 }
 
@@ -146,7 +190,7 @@ function optionalCount(v: unknown): number | null | undefined {
 }
 
 /** Map a backend Email message (snake_case) to frontend Email (camelCase). */
-function mapEmail(raw: Record<string, unknown>): Email {
+export function mapEmail(raw: Record<string, unknown>): Email {
   const fromRaw = (raw.from_address ?? raw.from ?? {}) as Record<string, unknown>;
   return {
     id: String(raw.id ?? ""),
@@ -174,6 +218,8 @@ function mapEmail(raw: Record<string, unknown>): Email {
     // before EM-S1, sends false or nothing, and the pane behaves as before.
     htmlRemote: raw.html_remote === true,
     bodyTruncated: Boolean(raw.body_truncated ?? raw.bodyTruncated ?? false),
+    bodyNotice: raw.body_notice ? String(raw.body_notice) : undefined,
+    bodyRetry: raw.body_retry === true,
     snippet: String(raw.snippet ?? ""),
     hasAttachments: Boolean(raw.has_attachments ?? raw.hasAttachments ?? false),
     attachments: ((raw.attachments as Array<Record<string, unknown>>) ?? []).map(
@@ -185,6 +231,7 @@ function mapEmail(raw: Record<string, unknown>): Email {
         downloadUrl: (a.download_url as string) ?? (a.downloadUrl as string) ?? undefined,
       })
     ),
+    attachmentsStatus: raw.attachments_status === "failed" ? "failed" : "ok",
     isRead: Boolean(raw.is_read ?? raw.isRead ?? false),
     isStarred: Boolean(raw.is_starred ?? raw.isStarred ?? false),
     isFlagged: Boolean(raw.is_flagged ?? raw.isFlagged ?? false),
@@ -200,12 +247,17 @@ function mapEmail(raw: Record<string, unknown>): Email {
           (l) => !/^[A-Z_]+$/.test(l)
         ),
     folder: String(raw.folder ?? "INBOX"),
-    receivedAt: raw.received_at ? String(raw.received_at) : new Date().toISOString(),
+    // DIG-3 (task 5254): no date stays null, never "now" (incident 5248).
+    receivedAt: raw.received_at ? String(raw.received_at) : null,
     syncedAt: raw.synced_at ? String(raw.synced_at) : new Date().toISOString(),
     snoozedUntil: raw.snoozed_until != null ? String(raw.snoozed_until) : null,
     // Present only on /email/search results.
     rank: raw.rank != null ? Number(raw.rank) : undefined,
     highlight: raw.highlight != null ? String(raw.highlight) : undefined,
+    // MIQ-5a: only EMAIL_SEARCH_MEANING_ORGS sends it.
+    // No key when the server sends none: the store spreads this over a list
+    // row, and `related: undefined` would erase the row's `related: true`.
+    ...(raw.related === true ? { related: true } : {}),
     // EM-T8g-3. A gateway before EM-T8g-3 sends no field, and the row then
     // names no other mailbox.
     alsoIn: idList(raw.also_in),
@@ -528,6 +580,8 @@ export interface CreateEmailAccountParams {
   emailAddress: string;
   label?: string;
   credentials: Record<string, unknown>;
+  /** The import range, 0 to 6 months (D-EM-10, task 5225). */
+  importMonths?: number;
 }
 
 export async function createEmailAccount(
@@ -539,6 +593,7 @@ export async function createEmailAccount(
     label: params.label ?? "",
     credentials: params.credentials,
   };
+  if (isImportMonths(params.importMonths)) body.import_months = params.importMonths;
   const raw = await gatewayFetch<Record<string, unknown>>(
     "/email/accounts",
     { method: "POST", body: JSON.stringify(body) }
@@ -617,7 +672,10 @@ export async function getSentFrom(emails: string[]): Promise<Record<string, stri
 
 export async function updateEmailAccount(
   id: string,
-  updates: Partial<Pick<EmailAccount, "label" | "syncEnabled" | "onboardingDone" | "colorSlot" | "inAllInboxes">>
+  updates: Partial<Pick<EmailAccount, "label" | "syncEnabled" | "onboardingDone" | "colorSlot" | "inAllInboxes">> & {
+    /** IMAP only, 1 to 6: import older mail. It goes alone (task 5225). */
+    importMonths?: number;
+  }
 ): Promise<EmailAccount> {
   // Map camelCase → snake_case for the backend PATCH
   const body: Record<string, unknown> = {};
@@ -632,6 +690,7 @@ export async function updateEmailAccount(
   // EM-T8g-2: false keeps the mailbox separate, and true puts it back in All
   // inboxes (D-EM-28). The gateway takes a strict boolean.
   if (updates.inAllInboxes !== undefined) body.in_all_inboxes = updates.inAllInboxes;
+  if (updates.importMonths !== undefined) body.import_months = updates.importMonths;
   const raw = await gatewayFetch<Record<string, unknown>>(
     `/email/accounts/${id}`,
     { method: "PATCH", body: JSON.stringify(body) }
@@ -700,6 +759,80 @@ export async function removeOlderMail(accountId: string, before: string): Promis
     removed: requiredCount(raw, "removed"),
     storedBytes: optionalCount(raw?.stored_bytes) ?? null,
     storageLimitBytes: requiredCount(raw, "storage_limit_bytes"),
+  };
+}
+
+// ── The mail history of a mailbox (HIST-3, task 5264, spec §14.4.5b) ──────
+
+/**
+ * True when the extend act is on for this mailbox and this member. It sends
+ * `HISTORY_PROBE_BODY` (`{}`) to the extend route. That body names no start,
+ * so the route never writes: it answers 404 while `EMAIL_HISTORY_EXTEND` is
+ * off or for a mailbox that the member does not manage, else 422 with
+ * `ONE_START_DETAIL`. `historyProbeOn` reads the answer. A failure reads as
+ * off, so a dark feature stays dark.
+ */
+export async function probeMailHistory(accountId: string): Promise<boolean> {
+  try {
+    await gatewayFetch<unknown>(
+      `/email/accounts/${encodeURIComponent(accountId)}/import/extend`,
+      { method: "POST", body: JSON.stringify(HISTORY_PROBE_BODY) },
+    );
+  } catch (e) {
+    const err = e as { status?: number; detail?: unknown };
+    return historyProbeOn(err.status, err.detail);
+  }
+  return false;
+}
+
+/** Extend the window of a mailbox to an earlier start (HIST-2). A refusal
+ *  throws with the `detail` of the route as its message. */
+export async function extendMailHistory(
+  accountId: string,
+  body: { months: number } | { since: string },
+): Promise<void> {
+  await gatewayFetch<unknown>(
+    `/email/accounts/${encodeURIComponent(accountId)}/import/extend`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
+}
+
+/** Stop the run of older mail of a mailbox (HIST-2, end 2). */
+export async function stopMailHistory(accountId: string): Promise<void> {
+  await gatewayFetch<unknown>(
+    `/email/accounts/${encodeURIComponent(accountId)}/import/stop`,
+    { method: "POST" },
+  );
+}
+
+/**
+ * The estimate of each window (HIST-1, EM-S7), with `since` as the custom
+ * choice. Null when the route answers 404, because its flag is off. Each
+ * other failure throws. `signal` ends the request at the client timeout.
+ */
+export async function fetchImportEstimate(
+  accountId: string,
+  since: string,
+  signal?: AbortSignal,
+): Promise<ImportEstimate | null> {
+  let raw: Record<string, unknown>;
+  try {
+    raw = await gatewayFetch<Record<string, unknown>>(
+      `/email/accounts/${encodeURIComponent(accountId)}/import/estimate?since=${encodeURIComponent(since)}`,
+      { signal },
+    );
+  } catch (e) {
+    if ((e as { status?: number }).status === 404) return null;
+    throw e;
+  }
+  const choices = Array.isArray(raw?.choices) ? (raw.choices as Array<Record<string, unknown>>) : [];
+  return {
+    maxDays: optionalCount(raw?.max_days) ?? 180,
+    choices: choices.map((c) => ({
+      months: typeof c.months === "number" ? c.months : null,
+      since: String(c.since ?? ""),
+      messages: optionalCount(c.messages) ?? null,
+    })),
   };
 }
 
@@ -796,6 +929,10 @@ export interface MessageFacets {
   uncategorized: number;
   /** Lowercased rule label → count. */
   labels: Record<string, number>;
+  /** The mail of the marked Needs Reply threads of the view (APR-4). The
+   *  server sends it only for an org of EMAIL_APPROVAL_ASK_ORGS. A top-level
+   *  key, never a key of `labels`, so no rule label can take it. */
+  approval_mark?: number;
 }
 
 export async function getMessageFacets(
@@ -853,6 +990,8 @@ export interface SearchEmailsParams {
   receivedBefore?: string;
   /** Provider importance: "high" | "normal" | "low". */
   importance?: string;
+  /** `is:approval` pill: only the mail of marked Needs Reply threads. */
+  approval?: boolean;
   /** Ask for semantic (vector) re-ranking. The server honours it only when
    *  semantic search is enabled + embeddings exist; otherwise it returns pure
    *  lexical results and `hybrid: false`. */
@@ -867,6 +1006,11 @@ export interface SearchEmailsParams {
 export interface SearchEmailsResult extends ListEmailsResponse {
   /** True when the server actually applied semantic re-ranking. */
   hybrid: boolean;
+  /** True when no mail held every word, so the server searched for ANY word. */
+  broadened: boolean;
+  /** MIQ-5a: the rows of page 1 that only their meaning found. `total` does
+   *  not count them. 0 when the server added none. */
+  relatedCount: number;
 }
 
 /** Ranked search over the user's email — the query surface behind the search bar.
@@ -897,6 +1041,7 @@ export async function searchEmails(
   if (params.receivedAfter) sp.set("received_after", params.receivedAfter);
   if (params.receivedBefore) sp.set("received_before", params.receivedBefore);
   if (params.importance) sp.set("importance", params.importance);
+  if (params.approval) sp.set("approval", "true");
   if (params.hybrid) sp.set("hybrid", "true");
   if (params.light) sp.set("light", "true");
   if (params.page) sp.set("page", String(params.page));
@@ -908,6 +1053,8 @@ export async function searchEmails(
     page: number;
     page_size: number;
     hybrid?: boolean;
+    broadened?: boolean;
+    related_count?: number;
   }>(`/email/search?${sp.toString()}`);
 
   return {
@@ -916,6 +1063,8 @@ export async function searchEmails(
     page: raw.page ?? 1,
     pageSize: raw.page_size ?? 50,
     hybrid: Boolean(raw.hybrid),
+    broadened: Boolean(raw.broadened),
+    relatedCount: Number(raw.related_count ?? 0),
   };
 }
 
@@ -1121,9 +1270,25 @@ export interface SendEmailParams {
   bodyText: string;
   bodyHtml?: string;
   replyToMessageId?: string;
+  /** What the mail is, for its signature (WS-17 SG-5c). Absent, the gateway
+   *  reads a mail with `replyToMessageId` as a reply, and any other as new. */
+  kind?: MailKind;
   attachments?: SendAttachment[];
   /** Workspace artifacts to attach (resolved to bytes server-side). */
   artifacts?: ArtifactAttachmentRef[];
+}
+
+/**
+ * The ONE mapper of a picked file to the wire shape of the gateway model
+ * `SendAttachment`. `sendEmail` and `saveDraft` both use it. Task 4965: the
+ * draft save sent the names of this app, so each file answered 422.
+ */
+function toWireAttachment(a: SendAttachment) {
+  return {
+    filename: a.filename,
+    mime_type: a.mimeType || "application/octet-stream",
+    content_b64: a.contentB64,
+  };
 }
 
 export async function sendEmail(params: SendEmailParams): Promise<{ id: string }> {
@@ -1138,12 +1303,9 @@ export async function sendEmail(params: SendEmailParams): Promise<{ id: string }
   if (params.bcc) body.bcc = params.bcc;
   if (params.bodyHtml) body.body_html = params.bodyHtml;
   if (params.replyToMessageId) body.reply_to_message_id = params.replyToMessageId;
+  if (params.kind) body.kind = params.kind;
   if (params.attachments?.length) {
-    body.attachments = params.attachments.map((a) => ({
-      filename: a.filename,
-      mime_type: a.mimeType,
-      content_b64: a.contentB64,
-    }));
+    body.attachments = params.attachments.map(toWireAttachment);
   }
   if (params.artifacts?.length) {
     body.artifacts = params.artifacts.map((a) => ({
@@ -1168,7 +1330,8 @@ export function fileToSendAttachment(file: File): Promise<SendAttachment> {
       resolve({
         filename: file.name,
         mimeType: file.type || "application/octet-stream",
-        contentB64: comma >= 0 ? result.slice(comma + 1) : result,
+        // An empty file can read as "data:" with no comma: it has no bytes.
+        contentB64: comma >= 0 ? result.slice(comma + 1) : "",
       });
     };
     reader.onerror = () => reject(reader.error);
@@ -1228,6 +1391,9 @@ export interface SaveDraftParams {
   bcc?: string[];
   subject?: string;
   body?: string;
+  /** What the draft is, for its signature (WS-17 SG-5c). Absent, the gateway
+   *  reads it from the reply target, and else from the row of the draft. */
+  kind?: MailKind;
   /** Files to attach to the draft (base64 uploads + workspace artifact refs).
    *  Pass only on the explicit pre-send save; the debounced auto-save omits them
    *  so the provider adds each attachment exactly once. */
@@ -1270,11 +1436,13 @@ export async function saveDraft(params: SaveDraftParams): Promise<DraftSaveResul
       bcc: params.bcc ?? [],
       subject: params.subject ?? "",
       body: params.body ?? "",
-      attachments: params.attachments ?? [],
+      attachments: (params.attachments ?? []).map(toWireAttachment),
       artifacts: params.artifacts ?? [],
       // Only a Gmail save that keeps the HTML sends the key, so each other
       // save sends the body of main (D-G3a-f7-5).
       ...(params.keepHtml ? { keep_html: true } : {}),
+      // Each save that names no kind sends the body of before, too.
+      ...(params.kind ? { kind: params.kind } : {}),
     }),
   });
   // `mapEmail` drops a field that it does not know, so `html` is read here.
@@ -1540,24 +1708,29 @@ export async function listRules(accountId: string): Promise<AutomationRule[]> {
 }
 
 export async function createRule(rule: AutomationRule): Promise<AutomationRule> {
-  return gatewayFetch<AutomationRule>("/email/rules", {
+  const created = await gatewayFetch<AutomationRule>("/email/rules", {
     method: "POST",
     body: JSON.stringify(rule),
   });
+  announceRulesChanged();
+  return created;
 }
 
 export async function updateRule(
   id: string,
   rule: AutomationRule
 ): Promise<AutomationRule> {
-  return gatewayFetch<AutomationRule>(`/email/rules/${id}`, {
+  const updated = await gatewayFetch<AutomationRule>(`/email/rules/${id}`, {
     method: "PATCH",
     body: JSON.stringify(rule),
   });
+  announceRulesChanged();
+  return updated;
 }
 
 export async function deleteRule(id: string): Promise<void> {
   await gatewayFetch(`/email/rules/${id}`, { method: "DELETE" });
+  announceRulesChanged();
 }
 
 /** Everything ELSE that acts on the mailbox, for the Rules screen's
@@ -1619,7 +1792,7 @@ export async function uploadEmailArtifacts(
   );
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || body.detail || `Upload failed ${res.status}`);
+    throw new Error(body.error || detailText(body.detail) || `Upload failed ${res.status}`);
   }
   const data = (await res.json()) as { path: string; name: string }[];
   return data.map((d) => ({ path: d.path, name: d.name }));
@@ -1631,19 +1804,24 @@ export async function generateRules(
   accountId: string,
   prompt: string,
 ): Promise<{ created: AutomationRule[]; error?: string }> {
-  return gatewayFetch("/email/rules/generate", {
+  const res = await gatewayFetch<{ created: AutomationRule[]; error?: string }>("/email/rules/generate", {
     method: "POST",
     body: JSON.stringify({ account_id: accountId, prompt }),
   });
+  // The route saves the rules it makes (task 2451).
+  announceRulesChanged();
+  return res;
 }
 
 export async function installPresetRules(
   accountId: string
 ): Promise<{ installed: string[]; total_presets: number }> {
-  return gatewayFetch(
+  const res = await gatewayFetch<{ installed: string[]; total_presets: number }>(
     `/email/rules/install-presets?account_id=${encodeURIComponent(accountId)}`,
     { method: "POST" }
   );
+  announceRulesChanged();
+  return res;
 }
 
 /**
@@ -1666,6 +1844,7 @@ export async function copyRules(
       ...(skipNames.length > 0 ? { skip_names: skipNames.slice(0, 200) } : {}),
     }),
   });
+  announceRulesChanged();
   return mapRuleCopyResult(raw ?? {});
 }
 
@@ -1699,10 +1878,12 @@ function mapRuleCopyResult(raw: Record<string, unknown>): RuleCopyResult {
 export async function resetRules(
   accountId: string
 ): Promise<{ installed: string[]; total_presets: number; reset: boolean }> {
-  return gatewayFetch(
+  const res = await gatewayFetch<{ installed: string[]; total_presets: number; reset: boolean }>(
     `/email/rules/reset?account_id=${encodeURIComponent(accountId)}`,
     { method: "POST" }
   );
+  announceRulesChanged();
+  return res;
 }
 
 export async function undoExecution(
@@ -1739,10 +1920,25 @@ export async function submitRuleFeedback(params: {
   sender?: string;
   /** Set when the correction was a conversation-status fix (thread status set
    *  directly, since learned patterns are overridden for those rules). */
-  status_correction?: { ok: boolean; status?: string; label?: string } | null;
+  status_correction?: {
+    ok: boolean;
+    status?: string;
+    label?: string;
+    /** Only sent as `false`: the status was saved, and the thread still has
+     *  its old label. */
+    label_changed?: boolean;
+    /** Why, when the gateway knows it: the provider refused the sign-in, or
+     *  other work held the messages of the thread. */
+    label_problem?: "sign_in" | "busy";
+    /** Only sent as `true`, with `busy`: the gateway sets the label later. */
+    label_later?: boolean;
+  } | null;
   /** The label surgery done on the corrected message itself (H6): the wrong
    *  rules' labels stripped, and the corrected rule's label applied. */
   label_correction?: { removed: string[]; added: string[] } | null;
+  /** Only sent as `false`: the thread status was saved, and the rest of the
+   *  correction was not (the explanation, the patterns, the labels). */
+  lesson_saved?: boolean;
 }> {
   return gatewayFetch("/email/rules/feedback", {
     method: "POST",
@@ -1954,6 +2150,10 @@ export type ProcessPastStatus = {
   started_at?: string | null;
   finished_at?: string | null;
   error?: string | null;
+  /** A plain sentence for a member, with an `error` status (EM-S11). */
+  error_cause?: string | null;
+  /** The code of that cause: `sign_in`, `download`, `busy` or `unknown`. */
+  error_code?: string | null;
 };
 
 /** Poll the live progress of the background "Process past emails" job. */
@@ -1997,10 +2197,14 @@ export async function testRules(params: {
 
 export async function getRulesHistory(
   accountId?: string,
-  limit = 100
+  limit = 100,
+  /** EM-S11b: the start time of a run, as the gateway gave it. The list then
+   *  holds the rows written from that time, newest act first. */
+  since?: string | null
 ): Promise<ExecutedRule[]> {
   const sp = new URLSearchParams({ limit: String(limit) });
   if (accountId) sp.set("account_id", accountId);
+  if (since) sp.set("since", since);
   const res = await gatewayFetch<{ history: ExecutedRule[] }>(
     `/email/rules/history?${sp}`
   );
@@ -2014,17 +2218,32 @@ export async function getRulesHistory(
 export async function resolveThread(
   accountId: string,
   threadId: string,
-  opts: { done?: boolean; dismiss?: boolean } = {}
-): Promise<void> {
-  await gatewayFetch(`/email/reply-zero/resolve`, {
+  opts: { done?: boolean; dismiss?: boolean; restore?: PreviousState } = {}
+): Promise<{ previous: PreviousState | null }> {
+  const res = await gatewayFetch<{
+    previous?: { status: PreviousState["status"]; follow_up: boolean } | null;
+  }>(`/email/reply-zero/resolve`, {
     method: "POST",
     body: JSON.stringify({
       account_id: accountId,
       thread_id: threadId,
       done: opts.done ?? true,
       dismiss: opts.dismiss ?? false,
+      // A move back after Mark done (§6.6). The gateway names the labels.
+      ...(opts.restore
+        ? { restore: { status: opts.restore.status, follow_up: opts.restore.followUp } }
+        : {}),
     }),
   });
+  // `previous` comes only from a Mark done with the flag on.
+  const was = res?.previous;
+  return { previous: was ? { status: was.status, followUp: was.follow_up } : null };
+}
+
+/** Whether this organization has "Mark done" (§6.6). */
+export async function getMarkDoneEnabled(): Promise<boolean> {
+  const res = await gatewayFetch<{ enabled?: boolean }>("/email/reply-zero/mark-done");
+  return res?.enabled === true;
 }
 
 /** Snooze (or, with until=null, un-snooze) a conversation. Applies to the whole
@@ -2120,13 +2339,53 @@ export async function getAssistantSettings(
   );
 }
 
+/** The settings PUT. Only the member's own Auto-run act sends the marker
+ *  `auto_run_choice` (task 2305, `autoRunChoiceBody`). */
 export async function saveAssistantSettings(
-  settings: AssistantSettings
+  settings: AssistantSettingsSave
 ): Promise<AssistantSettings> {
   return gatewayFetch<AssistantSettings>("/email/assistant/settings", {
     method: "PUT",
     body: JSON.stringify(settings),
   });
+}
+
+/** The answer of `POST /email/signature/images` (WS-17 SG-1). `url` is the
+ *  public https address of the hosted image, and it never changes. */
+export interface SignatureImage {
+  id: string;
+  url: string;
+  kind: "logo" | "photo";
+  content_type: string;
+  width: number;
+  height: number;
+  dark_share: number;
+  clear_share: number;
+}
+
+/** Upload one signature image for a mailbox. The server re-encodes it and
+ *  hosts it, so the signature carries an https address and never a `data:`
+ *  URI (D-EM-67). A refusal throws the server's sentence. The body is
+ *  multipart, so this sets no Content-Type: `fetch` adds the boundary. */
+export async function uploadSignatureImage(
+  accountId: string,
+  file: File,
+  kind: "logo" | "photo" = "logo",
+): Promise<SignatureImage> {
+  const form = new FormData();
+  form.append("account_id", accountId);
+  form.append("kind", kind);
+  form.append("file", file);
+  const res = await fetch("/api/email/signature/images", {
+    method: "POST",
+    body: form,
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail = typeof body.detail === "string" ? body.detail : "";
+    throw new Error(detail || body.error || `The upload failed (${res.status}).`);
+  }
+  return body as SignatureImage;
 }
 
 /** One "always copy" rule of a mailbox (§21.16): a domain or an address,
@@ -2401,6 +2660,9 @@ export async function getCleanupStatus(
     /** History stamped rules-processed so it never reaches the model-driven
      *  rule run. This is what keeps a big backfill from costing anything. */
     held_back?: number;
+    /** EM-S11b: the plain cause of a failed run, and its code. */
+    error_cause?: string | null;
+    error_code?: string | null;
   }
 > {
   return gatewayFetch(
@@ -2523,7 +2785,10 @@ export interface ComposeAssistArgs {
   accountId: string;
   body?: string;
   instruction?: string;
-  mode?: "new" | "reply" | "forward";
+  mode?: MailKind;
+  /** The signature of the result (WS-17 SG-5c). It is not `mode`: a reply from
+   *  another mailbox is a reply to the drafter, and new mail to the server. */
+  kind?: MailKind;
   messageId?: string;
   to?: string[];
   /** A forward: the people who are copied. A reply and a new mail send none. */
@@ -2542,6 +2807,7 @@ export function composeAssistBody(args: ComposeAssistArgs): string {
     body: args.body ?? "",
     instruction: args.instruction ?? "",
     mode: args.mode ?? "new",
+    kind: args.kind,
     message_id: args.messageId,
     to: args.to,
     cc: args.cc,

@@ -1,0 +1,9 @@
+[Unit]
+Description=Write the Metorite box health line each minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

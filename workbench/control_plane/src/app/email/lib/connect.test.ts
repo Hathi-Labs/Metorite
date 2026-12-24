@@ -116,8 +116,15 @@ const CALLBACK_PAGE = codeOnly(read("oauth/callback/page.tsx"));
 
 describe("no path in app/email reaches Integrations (done-when 1)", () => {
   it("no file under app/email names /integrations", () => {
+    // IN-9c: an import of the shared result card is code reuse, not a path
+    // for the member. Only the import lines are skipped, so a link still fails.
     const offenders = walk(EMAIL_APP).filter((f) =>
-      /\/integrations\b/.test(readFileSync(f, { encoding: "utf-8" })),
+      /\/integrations\b/.test(
+        readFileSync(f, { encoding: "utf-8" })
+          .split("\n")
+          .filter((l) => !/^\s*import\b.*\bfrom\s+"[^"]*\/integrations\/(components|lib)\//.test(l))
+          .join("\n"),
+      ),
     );
     expect(offenders).toEqual([]);
   });
@@ -313,7 +320,8 @@ describe("first sync shows progress (done-when 5)", () => {
 
   it("the page polls while pending, ticks on visibility, and stops on unmount", () => {
     expect(PAGE).toContain("const firstSyncPending = shouldPollFirstSync(accounts);");
-    expect(PAGE).toMatch(/if \(!firstSyncPending\) return;/);
+    // HIST-3 (task 5264): a run of older mail polls the same way.
+    expect(PAGE).toMatch(/if \(!firstSyncPending && !historyPending && !sortingPending\) return;/);
     expect(PAGE).toMatch(/firstSyncTick\(\{[\s\S]*?hidden: \(\) => cancelled \|\| document\.hidden/);
     expect(PAGE).toContain("setInterval(tick, FIRST_SYNC_POLL_MS)");
     expect(PAGE).toContain('document.addEventListener("visibilitychange", onVisible)');
@@ -323,7 +331,9 @@ describe("first sync shows progress (done-when 5)", () => {
     // The banner follows the same rule as the poll, so an errored account shows
     // no row. Since EM-S9 the sync banner draws one row for each import
     // (`syncBanners`), and FirstSyncBanner is gone.
-    expect(PAGE).toContain("const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null);");
+    expect(PAGE).toContain(
+      "const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null, { rulesStep: rulesStepFor });",
+    );
     expect(PAGE).not.toMatch(/FirstSyncBanner/);
     expect(
       syncBanners([{ id: "a", initialSyncDone: false, syncStatus: "error", importPhase: "importing" }], null),
@@ -570,14 +580,15 @@ describe("no flash of the empty state on a hard load (fix round 1, P2)", () => {
 });
 
 describe("the mobile bottom bar over the empty state (fix round 1, P2)", () => {
-  it("the page announces the empty state, and AppShell hides the email tabs", () => {
-    expect(PAGE).toContain('new CustomEvent("cc-email-empty", { detail: noAccounts })');
-    expect(PAGE).toContain('new CustomEvent("cc-email-empty", { detail: false })');
+  it("the page reports the empty state in the one phone-bar event, and the shell hides those tabs", () => {
+    // MOB-12: `cc-email-empty` is gone. The page hides its four tabs in `cc-phone-bar`.
+    expect(PAGE).toContain("hide: noAccounts ?");
+    expect(PAGE).not.toContain("cc-email-empty");
     const shell = codeOnly(
       readFileSync(join(EMAIL_APP, "..", "..", "components", "AppShell.tsx"), { encoding: "utf-8" }),
     );
-    expect(shell).toContain('window.addEventListener("cc-email-empty", h)');
-    expect(shell).toContain("{isEmailPage && !emailEmpty && (");
+    expect(shell).toContain("hide: report?.hide");
+    expect(shell).not.toContain("cc-email-empty");
   });
 });
 
@@ -669,7 +680,7 @@ describe("the range step (EM-T6d item 2)", () => {
     expect(src).toContain("onClick={() => p.available && setStep({ provider: p.id, months: storedImportMonths() })}");
     expect(src).toMatch(/if \(step\) \{\s*return \(\s*<ImportRangeStep/);
     expect(src).toMatch(
-      /onContinue=\{\(\) => \{\s*rememberImportMonths\(step\.months\);\s*onConnect\(step\.provider, step\.months\);\s*\}\}/,
+      /onContinue=\{\(\) => \{\s*rememberImportMonths\(step\.months\);\s*if \(step\.provider === "imap"\) setImapMonths\(step\.months\);\s*else onConnect\(step\.provider, step\.months\);\s*\}\}/,
     );
     expect(src).toMatch(/onBack=\{\(\) => \{\s*backFrom\.current = step\.provider;\s*setStep\(null\);\s*\}\}/);
     // The list click no longer starts the sign-in itself.
@@ -908,8 +919,8 @@ describe("the handlers of the range step (fix round 1, P3)", () => {
 
   it("Continue calls onContinue, and Back calls onBack", () => {
     const blocks = buttonBlocks();
-    const cont = blocks.filter((b) => b.includes("IMPORT_RANGE_COPY.continueTo(provider)"));
-    const back = blocks.filter((b) => b.includes("IMPORT_RANGE_COPY.back"));
+    const cont = blocks.filter((b) => b.includes("{copy.next}"));
+    const back = blocks.filter((b) => b.includes("{copy.back}"));
     expect(cont).toHaveLength(1);
     expect(back).toHaveLength(1);
     expect(cont[0]).toMatch(/\bonClick=\{onContinue\}/);

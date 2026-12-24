@@ -37,6 +37,14 @@ seconds (``handled.handled_run``). The answer gains ``handled``, what the
 apps closed for the member today, and ``handled_ok``, the claim flag. Neither
 is a card or a group, and neither counts against ``limit``.
 
+**Why am I seeing this** (MD-9, LOOP-4b, ``proactive_loop.md`` §7.2 W1 to
+W5). For an org in ``MY_DAY_LEARN_ORGS``, ``feed_answer`` adds ``why_seen`` to
+each card of its answer, after the order and the cut. It is a list of
+sentences that code writes (``feed_why.explain``). A failed state read or a
+failed learned read gives no key, and an org off the list keeps its bytes.
+``feed_cards`` adds no key, so the reach loop and the briefs see none. Fence:
+``tests/unit/test_feed_why.py`` and ``test_my_day_state.py``.
+
 **The read cache** (MD-5a, §8.4) wraps the run: ``shell_feed`` asks
 ``cache.serve``, and only a miss calls ``feed_answer``. ``feed_answer`` hands
 back the answer with its time edges, so the cache knows when the clock changes
@@ -90,7 +98,8 @@ import logging
 import math
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -98,7 +107,7 @@ from zoneinfo import ZoneInfo
 from acb_auth import UserContext, get_current_user
 from acb_common.priority import task_cell
 from fastapi import Depends, HTTPException, Request, Response
-from gateway.routes.shell import cache, feed_rank, handled, needs, state
+from gateway.routes.shell import cache, feed_rank, feed_why, handled, needs, state
 from gateway.routes.shell.needs import (
     PER_APP,
     Found,
@@ -490,11 +499,13 @@ async def _my_days_away(user: UserContext, today: date) -> set[date]:
     return days
 
 
-def _followup_order(signal: Signal) -> tuple[int, float, str]:
-    """By ``BASE``, then by age: the oldest time first (§5.9 item 11)."""
+def _followup_order(signal: Signal) -> tuple[int, int, float, str]:
+    """By ``BASE``, then a card with a draft first (PW-1), then by age: the
+    oldest time first (§5.9 item 11). So the cap of the source never cuts a
+    drafted ``no_answer`` card for one with no draft."""
     at = _instant(signal.at)
-    return (-feed_rank.base(signal.kind), at.timestamp() if at is not None else float("inf"),
-            signal.signal_id)
+    return (-feed_rank.base(signal.kind), 0 if signal.facts.get("draft") else 1,
+            at.timestamp() if at is not None else float("inf"), signal.signal_id)
 
 
 async def _tasks_followups(user: UserContext) -> Found:
@@ -553,8 +564,9 @@ register(Provider("tasks_followups", ("projects",), _tasks_followups, TASK_FOLLO
 # (§5.9 item 7). A failed mailbox costs only its own rows, as in the needs
 # provider `_email`.
 
-#: The kinds of the source (§5.9 item 12).
-MAIL_FOLLOWUP_KINDS = frozenset({"promise_due", "no_answer"})
+#: The kinds of the source (§5.9 item 12). PW-1 (``proactive_agent.md``
+#: §13.6) adds ``followup_offer``: the one offer "Draft follow-ups for me".
+MAIL_FOLLOWUP_KINDS = frozenset({"promise_due", "no_answer", "followup_offer"})
 #: A promise is due within this many days, or past due: the horizon of the
 #: emailed digest (``digest._generate_digest``).
 PROMISE_HORIZON_DAYS = 3
@@ -581,24 +593,62 @@ def _promise_signal(row: dict[str, Any], account_id: str) -> Signal:
 
 
 def _no_answer_signal(thread: dict[str, Any], account_id: str) -> Signal | None:
-    """``no_answer``, from one row of ``digest.awaiting_threads``. It keys on
+    """``no_answer``, from one row of ``digest.followup_threads``. It keys on
     the thread, as a needs-reply row does. A thread with no last message has
-    nothing to open, so it gives no signal."""
+    nothing to open, so it gives no signal.
+
+    PW-1 (``proactive_agent.md`` §13.6): a thread with a draft carries the
+    draft in ``facts["draft"]``, read only, and its one act is "Review and
+    send". That act is a LINK to the draft in the email app. The email app's
+    own Send sends it, so nothing goes out without the member's tap. The card
+    holds no act that sends. Fence: ``test_feed_mail_kinds.py``
+    (``TestTheDraftedFollowUp``)."""
     message_id = thread.get("message_id")
     if not message_id:
         return None
     subject = str(thread.get("subject") or "").strip() or "(no subject)"
     href = needs._email_href(str(message_id), account_id)
     sent = _iso(thread.get("last_message_at"))
+    facts: dict[str, Any] = {"who": str(thread.get("who") or "").strip() or None,
+                             "waiting_since": sent, "account": account_id,
+                             "message_id": str(message_id)}
+    act = link("follow-up", "Follow up", href)
+    if thread.get("draft_id") and thread.get("draft_text"):
+        draft_href = needs._email_href(str(thread["draft_id"]), account_id)
+        facts.update(draft=str(thread["draft_text"]), draft_id=str(thread["draft_id"]))
+        act = link("review-send", "Review and send", draft_href)
     return Signal(
         signal_id=f"email:{account_id}:{thread['thread_id']}", app="email",
         kind="no_answer",
         entity={"type": "thread", "id": str(thread["thread_id"]), "label": subject},
-        title=subject,
-        facts={"who": str(thread.get("who") or "").strip() or None,
-               "waiting_since": sent, "account": account_id,
-               "message_id": str(message_id)},
-        href=href, acts=(link("follow-up", "Follow up", href),), at=sent,
+        title=subject, facts=facts, href=href, acts=(act,), at=sent,
+    )
+
+
+#: The act of the offer (PW-1). The client runs it through the email app's
+#: own settings read and write, ``PUT /email/assistant/settings``. The offer
+#: reaches the OWNER of a private mailbox only (``digest.followup_threads``).
+#: The grant check of that route (``_assert_account_owner``) still decides
+#: the write. ``act_ref`` is the mailbox.
+FOLLOW_UP_OFFER_ACT = "follow_up_drafts"
+
+
+def _followup_offer_signal(account_id: str, offer: dict[str, Any]) -> Signal:
+    """``followup_offer``: the one offer "Draft follow-ups for me", for a
+    mailbox with drafts off (PW-1, ``proactive_agent.md`` §13.6). It keys on
+    the mailbox, so a mailbox gets one offer card. Its facts hold no state
+    fact, so a dismiss holds for good (``state.state_fp``). The why line
+    states the cost before the tap (``_offer_line``)."""
+    return Signal(
+        signal_id=f"email:{account_id}:followup-offer", app="email",
+        kind="followup_offer",
+        entity={"type": "mailbox", "id": account_id, "label": "Follow-up drafts"},
+        title="Let Mira draft your follow-ups",
+        facts={"account": account_id, "waiting": int(offer.get("waiting") or 0),
+               "wait_days": int(offer.get("wait_days") or 0)},
+        href="/email",
+        acts=(needs.tap("follow-up-drafts", "Draft follow-ups for me",
+                        FOLLOW_UP_OFFER_ACT, account_id),),
     )
 
 
@@ -616,15 +666,19 @@ async def _email_followups(user: UserContext) -> Found:
     # 12). Without it, the provider makes no promise read at all.
     promises = user.has_permission("feature:projects")
 
-    async def _mailbox(account_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        threads = await digest.awaiting_threads(user, account_id, size, after=after)
+    async def _mailbox(account_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        view = await digest.followup_threads(user, account_id, size, after=after)
         rows: list[dict[str, Any]] = []
         if promises:
             rows = await digest.promise_tasks(
                 user, account_id, horizon_days=PROMISE_HORIZON_DAYS, limit=size, now=now)
-        return threads, rows
+        return view, rows
 
     signals: list[Signal] = []
+    # PW-1: one offer at most, for the first mailbox that may get one, in
+    # the order of the mailbox list. So a member sees one unprompted offer
+    # at a time from this source (D-PZ-13, the gap is in `_offer_line`).
+    offer: Signal | None = None
     asked = failed = 0
     full = False
     for mailbox in await feed_mailboxes(user):
@@ -633,8 +687,8 @@ async def _email_followups(user: UserContext) -> Found:
         account_id = str(mailbox["id"])
         try:
             # One bound for the mailbox, both reads in it (§5.9 item 12).
-            threads, rows = await asyncio.wait_for(_mailbox(account_id),
-                                                   needs.MAILBOX_TIMEOUT_S)
+            view, rows = await asyncio.wait_for(_mailbox(account_id),
+                                                needs.MAILBOX_TIMEOUT_S)
         except HTTPException as exc:
             if exc.status_code == 404:
                 # The owner check names the bound tenant. Read past RLS, the
@@ -655,15 +709,20 @@ async def _email_followups(user: UserContext) -> Found:
                            type(exc).__name__)
             continue
         asked += 1
+        threads = list(view.get("threads") or [])
         full = full or len(threads) >= size or len(rows) >= size
         signals += [s for s in (_no_answer_signal(t, account_id) for t in threads) if s]
         signals += [_promise_signal(r, account_id) for r in rows if r.get("due_at")]
+        if offer is None and view.get("offer"):
+            offer = _followup_offer_signal(account_id, view["offer"])
     if asked and failed == asked:
         # Every mailbox failed: the source failed, never an empty `ok`.
         raise RuntimeError("every mailbox failed")
     signals.sort(key=_followup_order)
-    return Found([], 0, capped=full or failed > 0 or len(signals) > PER_APP,
-                 signals=lambda: signals[:PER_APP])
+    # The offer leads, so the cap of the source never cuts it.
+    found = ([offer] if offer else []) + signals
+    return Found([], 0, capped=full or failed > 0 or len(found) > PER_APP,
+                 signals=lambda: found[:PER_APP])
 
 
 # The gate (§5.9 item 12): the mail reads need `feature:email`, and the
@@ -698,8 +757,12 @@ register(Provider("email_followups", ("email",), _email_followups, MAIL_FOLLOWUP
 #: admin. It keys on `crm:questions:<UTC date of new_at>`, so one day gives
 #: one card, and its one act opens CRM settings at Open questions. Only an
 #: org on `CRM_QUESTIONS_ORGS` reads it (`aggregate.my_day_rows`).
+#: CRM-M7 item 3 (task 6194) adds `deals_waiting`: ONE row for
+#: Needs you, "N deals wait too long", when two or more of my open deals are
+#: past the limit of their stage. Its one act opens the oldest of them,
+#: through `sources.crm_href`, the one builder of a CRM link.
 CRM_KINDS = frozenset({"crm_followup_due", "deal_quiet", "deal_close_passed",
-                       "digest_ready", "crm_open_questions"})
+                       "digest_ready", "crm_open_questions", "deals_waiting"})
 #: The record word of a signal id → the kind of ``sources.CRM_KINDS``.
 _CRM_RECORDS = {"deal": "deal", "lead": "lead", "contact": "contact",
                 "organization": "company"}
@@ -763,6 +826,34 @@ def _quiet_deal_signal(row: dict[str, Any], now: datetime) -> Signal:
         facts={"stage": row.get("stage"), "stage_days": days,
                "stage_limit": row.get("limit_days"), "waiting_since": _iso(since)},
         act=("log-call", "Log a call"), at=since)
+
+
+def _waiting_deals_signal(rows: list[dict[str, Any]], today: date, now: datetime,
+                          *, more: bool) -> Signal:
+    """``deals_waiting``: my open deals past their stage limit, as one row
+    (CRM-M7 item 3). ``rows`` is the read of ``deal_quiet``. The deal longest in
+    its stage is the one to open. The id holds my
+    local day, so a dismiss holds for this day only. ``more`` says that the
+    read hit its cap, so the count is a floor. The facts are a count and
+    the oldest deal, never a note of the deal."""
+    from gateway.retrieval.sources import crm_href
+
+    first = min(rows, key=lambda r: _instant(r.get("status_changed_at"))
+                or datetime.max.replace(tzinfo=UTC))
+    href = crm_href("deal", str(first["id"]))
+    n = len(rows)
+    title = f"{n}{'+' if more else ''} deals wait too long"
+    since = _instant(first.get("status_changed_at"))
+    return Signal(
+        signal_id=f"crm:waiting:{today.isoformat()}", app="crm", kind="deals_waiting",
+        entity={"type": "deals", "id": today.isoformat(), "label": title}, title=title,
+        facts={"count": n, "more": more, "oldest": first.get("name"),
+               "stage": first.get("stage"),
+               "stage_days": 0 if since is None else max(
+                   0, math.ceil((now - since).total_seconds() / 86400))},
+        href=href, acts=(link("open-deal", "Open the oldest deal", href),),
+        at=_iso(since),
+    )
 
 
 def _close_passed_signal(row: dict[str, Any], tz: ZoneInfo) -> Signal:
@@ -862,6 +953,8 @@ async def _crm(user: UserContext) -> Found:
     signals: list[Signal] = [_followup_signal(r, tz) for r in due]
     signals += [_quiet_deal_signal(r, now) for r in quiet]
     signals += [_close_passed_signal(r, tz) for r in passed]
+    if len(quiet) >= 2:
+        signals.append(_waiting_deals_signal(quiet, today, now, more=len(quiet) >= size))
     if rows.get("digest"):
         signals.append(_digest_signal(rows["digest"]))
     if rows.get("questions"):
@@ -1013,6 +1106,243 @@ async def _chat(user: UserContext) -> Found:
 register(Provider("people", ("people", "tasks", "projects"), _people, PEOPLE_KINDS,
                   needs=False, gated=True, permission="admin:members:read"))
 register(Provider("chat", ("chat",), _chat, CHAT_KINDS, needs=False, gated=True))
+
+
+# ── Questions for me (WS-55 EA-18c, external_agent_access.md §12.8, feed only) ─
+#
+# `agent_questions`: the agent questions that wait on the member, as ONE card.
+# The source reads `agent_questions.read_mine`, which runs `read_questions` and
+# keeps the rows that carry a `why` (the "For me" scope). It writes no SQL.
+# The oldest 3 questions go on the card, and `total` is the count of the list,
+# so the card, the Projects sidebar badge and the Approvals tab say one number.
+#
+# Gated like the other feed-only sources (MD-3b): it runs only while
+# `MY_DAY_PROVIDERS` lists `agent_questions`, so the answer of the feed does not
+# change by one byte before the flip. The flag `AGENT_QUESTIONS_ORGS` gates it
+# inside too (`SourceAbsent`), as the route answers 404. Turn on both to show
+# the card. Its one act opens the list in Projects, where an answer runs the
+# same write as the list (D100, D101). The session is the Projects app's own:
+# `agent_questions.read_mine`. This file opens none.
+#
+# Fence: `tests/unit/test_feed_agent_questions.py` and its `_r8` twin.
+
+QUESTION_KINDS = frozenset({"agent_questions"})
+#: The questions on the card, oldest first.
+QUESTIONS_SHOWN = 3
+#: The longest question, and the longest option label, on the card.
+QUESTION_CLIP = 140
+OPTION_CLIP = 40
+OPTIONS_SHOWN = 4
+#: The link of the card: the Questions section of Projects (``?app=questions``).
+QUESTIONS_HREF = "/projects?app=questions"
+
+
+def _clip(value: Any, size: int) -> str:
+    text = " ".join(str(value or "").split())
+    return text if len(text) <= size else text[: size - 1].rstrip() + "\u2026"
+
+
+def _question_fact(row: dict[str, Any]) -> dict[str, Any]:
+    """The facts of one question on the card, from a row of the list."""
+    q = row.get("question") or {}
+    path = " \u203a ".join(str(s.get("name") or "") for s in row.get("project_path") or []
+                           if s.get("name"))
+    return {
+        "activity_id": row["activity_id"], "task_id": row["task_id"],
+        "path": path or str(row.get("task_title") or ""),
+        "question": _clip(q.get("body"), QUESTION_CLIP),
+        "options": [_clip(o.get("label"), OPTION_CLIP) for o in (q.get("options") or [])
+                    if isinstance(o, dict) and o.get("label")][:OPTIONS_SHOWN],
+        "agent": row.get("agent_name"),
+    }
+
+
+def _agent_questions_signal(rows: list[dict[str, Any]], total: int,
+                            newest: Any = None) -> Signal:
+    """The one card of the member's questions: the 3 oldest *rows* of the list,
+    *total*, the whole "mine" count, and *newest*, the time of the newest
+    question of the whole list. ``waiting_since`` is that NEWEST time, as the
+    state fingerprint hashes it, so a new question brings a dismissed card back
+    (the rule of ``agent_asks``)."""
+    shown = [_question_fact(r) for r in rows]
+    title = ("An agent question waits for you" if total == 1
+             else f"{total} agent questions wait for you")
+    asked = _iso(rows[0].get("asked_at"))
+    since = _iso(newest) if newest else asked
+    return Signal(
+        signal_id="questions:mine", app="projects", kind="agent_questions",
+        entity={"type": "questions", "id": "mine", "label": title}, title=title,
+        facts={"total": total, "questions": shown, "waiting_since": since,
+               "request_ids": [q["activity_id"] for q in shown]},
+        href=QUESTIONS_HREF, acts=(link("answer", "Answer", QUESTIONS_HREF),),
+        at=asked,
+    )
+
+
+async def _agent_questions(user: UserContext) -> Found:
+    from gateway.routes.projects import agent_questions as aq
+    from gateway.routes.projects.filters import agent_questions_allowed
+
+    if not agent_questions_allowed(getattr(user, "organization_id", None)):
+        raise needs.SourceAbsent("AGENT_QUESTIONS_ORGS does not hold the org")
+    # The Projects app's own read: its session, its tenant and its visibility.
+    rows, total_mine, newest = await aq.read_mine(user, QUESTIONS_SHOWN)
+    signals = [_agent_questions_signal(rows, total_mine, newest)] if rows else []
+    return Found([], total_mine, capped=False, signals=lambda: signals)
+
+
+register(Provider("agent_questions", ("projects",), _agent_questions, QUESTION_KINDS,
+                  needs=False, gated=True, app="projects"))
+
+
+# ── Idle work (IDLE-6d, agent_coordination.md §3.12.21, feed only, gated) ────
+#
+# `idle_work`: the work that the machines would do when idle, as ONE card. The
+# source reads the machine record through its one read,
+# `box_health.list_agent_machines` (SW-77b), and sums it with
+# `box_health.idle_would`: M is the sum of `would` over S1 to S7 and UNKNOWN,
+# in the rows that are not offline. It writes no SQL, and this file names no
+# table. The read decides who sees which counts: a member sees the boxes of
+# the member's own connections, and a holder of `data:org:read` sees every box
+# of the organization. So `hash_permission` keeps that grant in the cache key.
+#
+# Gated like the other feed-only sources (MD-3b): it runs only while
+# `MY_DAY_PROVIDERS` lists `idle_work`, so the answer of the feed does not
+# change by one byte before the flip. `AGENT_BOX_HEALTH_ORGS` gates it inside
+# too (`SourceAbsent`), as the read answers 404. No count, no card: M = 0 gives
+# no signal, so the card never says "0". Its one act opens the Agents map in
+# Projects. The item detail stays in the report on each box.
+#
+# Fence: `tests/unit/test_feed_idle_work.py` and its `_r8` twin.
+
+IDLE_WORK_KINDS = frozenset({"idle_work"})
+#: The link of the card: Projects, where the Agents map draws.
+IDLE_WORK_HREF = "/projects"
+
+
+def _idle_work_signal(total: int, machines: int, reported_at: Any) -> Signal:
+    """The one card of the idle work: *total* is M, *machines* the count of the
+    machines that hold some of it, and *reported_at* the newest report among
+    them. The signal id is the UTC date of that report, so a dismiss holds for
+    that day, and the count of each minute does not bring the card back."""
+    at = _instant(reported_at)
+    day = at.astimezone(ZoneInfo("UTC")).date().isoformat() if at is not None else "undated"
+    title = f"Idle work ({total})"
+    return Signal(
+        signal_id=f"machines:idle:{day}", app="projects", kind="idle_work",
+        entity={"type": "machines", "id": day, "label": title}, title=title,
+        facts={"total": total, "machines": machines, "reported_at": _iso(at)},
+        href=IDLE_WORK_HREF,
+        acts=(link("open-agents-map", "Open the Agents map", IDLE_WORK_HREF),),
+        at=_iso(at),
+    )
+
+
+async def _idle_work(user: UserContext) -> Found:
+    from acb_auth import agent_oauth
+    from gateway.routes import box_health
+
+    if not agent_oauth.box_health_allowed(getattr(user, "organization_id", None)):
+        raise needs.SourceAbsent("AGENT_BOX_HEALTH_ORGS does not hold the org")
+    # The one read of the machine record: its session, its tenant and its rule.
+    answer = await box_health.list_agent_machines(user=user)
+    machines = list(answer.get("machines") or [])
+    total, held = box_health.idle_would(machines)
+    newest = max((m["reported_at"] for m in machines
+                  if not m.get("offline") and m.get("reported_at")), default=None)
+    signals = [_idle_work_signal(total, held, newest)] if total > 0 else []
+    return Found([], total, capped=bool(answer.get("truncated")), signals=lambda: signals)
+
+
+register(Provider("idle_work", ("projects",), _idle_work, IDLE_WORK_KINDS,
+                  needs=False, gated=True, app="projects",
+                  hash_permission="data:org:read"))
+
+
+# ── The weekly usage card (ORG-USAGE-4a, launch_surface.md §12.8, feed only) ─
+#
+# `usage_week`: the totals of the organization for last week, as ONE card,
+# for a holder of `admin:audit:read`. The card shows only on a Monday in India
+# time (`usage.REPORT_TZ`), and it covers Monday to Sunday of the week before.
+# The source reads the report of the Usage tab through its one read,
+# `usage.company_report`, which calls `_report`. It writes no SQL, and it reads
+# ONLY `report["company"]`: the members, the members who used the app, the
+# questions and the credits. So no name, email or row of a member reaches the
+# title, the facts, the entity or the why line (§12.5).
+#
+# Gated like the other feed-only sources (MD-3b): it runs only while
+# `MY_DAY_PROVIDERS` lists `org_usage`, so the answer of the feed does not
+# change by one byte before the flip. `MEMBER_USAGE_ORGS` gates it inside too
+# (`SourceAbsent`), as the report answers 404. `permission` and `admin` give
+# the gates of the report route: a manager holds the admin floor and not the
+# audit read, so the source reads `absent` for a manager. The clock is the
+# feed's one clock (`needs._now`).
+#
+# Fence: `tests/unit/test_org_usage_card.py`, and `test_shell_feed.py` and its
+# `_r8` twin.
+
+USAGE_WEEK_KINDS = frozenset({"usage_week"})
+#: The longest wait of the card on the Console hop (fix round 1). The door
+#: waits 5.0 s, past the feed's 2.0 s for a provider. Past this limit the
+#: card shows no credit total, and the source still reads ok.
+USAGE_CONSOLE_LIMIT_S = 1.0
+#: The Usage tab of Organisation. The card adds the week as `start` and `end`.
+USAGE_TAB_HREF = "/settings/organization?tab=usage"
+
+
+def _usage_href(start: date, end: date) -> str:
+    return f"{USAGE_TAB_HREF}&start={start.isoformat()}&end={end.isoformat()}"
+
+
+def _usage_week_signal(company: dict[str, Any], start: date, end: date,
+                       tz: ZoneInfo) -> Signal:
+    """The one card of last week: *company* is the company line of the report,
+    and *start* to *end* is Monday to Sunday. The signal id is the Monday, so
+    a dismiss holds for that week. The card expires at 00:00 on Tuesday."""
+    from gateway.routes.admin import usage
+
+    members, used = int(company.get("members") or 0), int(company.get("used") or 0)
+    credits = company.get("credits")
+    # The exact value, credits x 10, with no cut. Only the why line rounds,
+    # as the tab does (``usage.usage_rupees_text``).
+    rupees = None if credits is None else str(Decimal(str(credits)) * usage.RUPEES_PER_CREDIT)
+    noun = "member" if members == 1 else "members"
+    title = f"{used} of {members} {noun} used the app last week"
+    href = _usage_href(start, end)
+    monday = datetime.combine(end + timedelta(days=1), time.min, tzinfo=tz)
+    return Signal(
+        signal_id=f"org:usage:{start.isoformat()}", app="organization", kind="usage_week",
+        entity={"type": "usage_week", "id": start.isoformat(), "label": title}, title=title,
+        facts={"start": start.isoformat(), "end": end.isoformat(), "members": members,
+               "used": used, "questions": int(company.get("questions") or 0),
+               "credits": None if credits is None else str(credits), "rupees": rupees},
+        href=href, acts=(link("open-usage", "Open Usage", href),),
+        at=_iso(monday), expires_at=_iso(monday + timedelta(days=1)),
+    )
+
+
+async def _org_usage(user: UserContext) -> Found:
+    from gateway.routes.admin import usage
+    from gateway.routes.admin._common import member_usage_allowed
+
+    if not member_usage_allowed(getattr(user, "organization_id", None)):
+        raise needs.SourceAbsent("MEMBER_USAGE_ORGS does not hold the org")
+    tz = ZoneInfo(usage.REPORT_TZ)
+    today = needs._now().astimezone(tz).date()  # the feed's one clock (needs._now)
+    if today.isoweekday() != 1:
+        # Only a Monday in India gives the card. The source still reads ok.
+        return Found([], 0, capped=False, signals=lambda: [])
+    start, end = today - timedelta(days=7), today - timedelta(days=1)
+    # The one read of the report: its session, its tenant and its Console hop.
+    report = await usage.company_report(user, start, end,
+                                        console_limit_s=USAGE_CONSOLE_LIMIT_S)
+    signals = [_usage_week_signal(report["company"], start, end, tz)]
+    return Found([], 1, capped=False, signals=lambda: signals)
+
+
+register(Provider("org_usage", ("chat",), _org_usage, USAGE_WEEK_KINDS,
+                  needs=False, gated=True, admin=True, permission="admin:audit:read",
+                  app="organization"))
 
 
 # ── Knowledge (WS-61 KB-9a and KB-9b, knowledge_base.md §9, feed only, gated) ─
@@ -1209,7 +1539,8 @@ def _names(titles: list[str]) -> str:
 _NOTE_WORDS = {"assigned": "gave you this task", "mention": "mentioned you on this task",
                "comment": "commented on this task", "nudge": "nudged you about this task",
                "agent_question": "asked you a question on this task",
-               "decision": "asked you to decide on this task"}
+               "decision": "asked you to decide on this task",
+               "agent_review": "asked you to review its work on this task"}
 
 
 def _note_clause(facts: dict[str, Any], tz: ZoneInfo, today: date) -> tuple[str, str]:
@@ -1219,6 +1550,24 @@ def _note_clause(facts: dict[str, Any], tz: ZoneInfo, today: date) -> tuple[str,
     who = facts.get("who") or "Somebody"
     return (f"notification_{kind}" if kind in _NOTE_WORDS else "notification",
             f"{who} {words}{' ' + when if when else ''}.")
+
+
+def _reply_line(facts: dict[str, Any], at: Any, tz: ZoneInfo,
+                today: date) -> tuple[str, str]:
+    """The why line of a ``needs_reply`` card. APR-3
+    (``email_app_master_plan.md`` §26.4 item 3): a thread with the approval
+    mark says so first, with the key ``approval_asked``. Only a read with the
+    flag on gives the fact ``approval_ask``, so with the flag off the line is
+    the one of before."""
+    marked = facts.get("approval_ask") is True
+    if _instant(at) is None:
+        if marked:
+            return "approval_asked", "Asks for your approval."
+        return "waiting", "It waits for your reply."
+    asked = f"Asked {_when(at, tz, today)} at {_clock(at, tz)}."
+    if marked:
+        return "approval_asked", f"Asks for your approval. {asked}"
+    return "asked", asked
 
 
 def why(kind: str, facts: dict[str, Any], at: Any, now: datetime, tz: ZoneInfo,
@@ -1240,10 +1589,13 @@ def why(kind: str, facts: dict[str, Any], at: Any, now: datetime, tz: ZoneInfo,
         when = _when(at, tz, today)
         return "proposed", f"Proposed by {facts.get('proposer') or 'an agent'}" + (
             f" {when}." if when else ".")
-    if kind == "needs_reply":
+    if kind == "timer_soon":
+        # STU-E9c-1: the row's `at` is the end of the timer, read by the DB clock.
         if _instant(at) is None:
-            return "waiting", "It waits for your reply."
-        return "asked", f"Asked {_when(at, tz, today)} at {_clock(at, tz)}."
+            return "timer_soon", "Its timer ends soon."
+        return "timer_ends", f"Its timer ends {_when(at, tz, today)} at {_clock(at, tz)}."
+    if kind == "needs_reply":
+        return _reply_line(facts, at, tz, today)
     if kind == "block_soon":
         return "starts_in", (f"Starts in {_duration(facts.get('minutes'))}, "
                              f"at {_clock(facts.get('block_start'), tz)}.")
@@ -1305,6 +1657,18 @@ def _digest_line(facts: dict[str, Any]) -> str:
             "is ready in Reports.")
 
 
+def _waiting_line(facts: dict[str, Any]) -> str:
+    """The why line of ``deals_waiting`` (CRM-M7 item 3): a code template
+    over a count, the oldest deal and its days. It shows no note."""
+    n = facts.get("count")
+    n = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+    days = _days(facts.get("stage_days"))
+    stage = facts.get("stage") or "its stage"
+    oldest = facts.get("oldest") or "The oldest deal"
+    return (f"{n} of your open deals passed the limit of their stage. "
+            f"{oldest} has been in {stage} for {days}. Set a next step to clear it.")
+
+
 def _questions_line(facts: dict[str, Any]) -> str:
     """The why line of ``crm_open_questions`` (CRM-Q32-4). A code template
     over a count: it shows no question and no model text. CRM-Q32-8: it
@@ -1351,6 +1715,76 @@ def _source_line(facts: dict[str, Any]) -> str:
     return "The last three syncs failed."
 
 
+def _provider_line(_facts: dict[str, Any]) -> str:
+    """The why line of ``provider_alert`` (AO-2). The source gives no feed
+    signal today, so no card uses it. A fixed sentence: never a word that a
+    vendor wrote."""
+    return "An AI vendor account needs a look. Open the provider page."
+
+
+def _ask_line(_facts: dict[str, Any]) -> str:
+    """The why line of ``connection_ask`` (WS-STU I8b-1b). The source gives no
+    feed signal today, so no card uses it. A fixed sentence: it names no
+    member, because an ask holds no member text (``ai_studio.md`` §8.2)."""
+    return "A member asked an admin to connect this. Open the connect page."
+
+
+def _broken_line(_facts: dict[str, Any]) -> str:
+    """The why line of ``connection_broken`` (WS-STU I10a-2b). The source gives
+    no feed signal today, so no card uses it. A fixed sentence: it names no
+    member and no app."""
+    return "An app needs this connection, and it stopped working. Open the connect page."
+
+
+def _attention_line(_facts: dict[str, Any]) -> str:
+    """The why line of ``connection_attention`` (LCJ-5). The source gives no
+    feed signal today, so no card uses it. A fixed sentence: it names no
+    member and no computer."""
+    return "A connection of your company needs an admin. Open it to connect it again."
+
+
+def _server_down_line(_facts: dict[str, Any]) -> str:
+    """The why line of ``server_down`` (CSY-12). The source gives no feed
+    signal today, so no card uses it. A fixed sentence: it names no member."""
+    return "An MCP server stopped answering the chat. Open it and run Test."
+
+
+def _idle_work_line(facts: dict[str, Any]) -> str:
+    """The why line of ``idle_work`` (IDLE-6d). A code template over two
+    counts: never a word that a box wrote."""
+    total, machines = int(facts.get("total") or 0), int(facts.get("machines") or 0)
+    items = "1 item" if total == 1 else f"{total} items"
+    boxes = "1 machine holds" if machines == 1 else f"{machines} machines hold"
+    return f"{boxes} {items} of idle work. The report on each machine lists them."
+
+
+def _usage_week_line(facts: dict[str, Any]) -> str:
+    """The why line of ``usage_week`` (ORG-USAGE-4a). A code template over two
+    totals of the company and the week: it names no member. The credits come
+    first, so a line cut at 390 px still shows them (fix round 2). The numbers
+    are those of the Usage tab (``usage.usage_credits_text``)."""
+    from gateway.routes.admin import usage
+
+    try:
+        start = date.fromisoformat(str(facts.get("start")))
+        end = date.fromisoformat(str(facts.get("end")))
+        week = (f"{start.day} to {end.day} {end.strftime('%b')}" if start.month == end.month
+                else f"{start.day} {start.strftime('%b')} to {end.day} {end.strftime('%b')}")
+    except ValueError:
+        week = "last week"
+    q = facts.get("questions")
+    q = q if isinstance(q, int) and not isinstance(q, bool) and q > 0 else 0
+    asked = "1 question" if q == 1 else f"{q} questions"
+    try:
+        credits = Decimal(str(facts["credits"])) if facts.get("credits") is not None else None
+    except ArithmeticError:
+        credits = None
+    if credits is None or not credits.is_finite():
+        return f"{asked} \u00b7 {week}. No credit total from billing."
+    return (f"{usage.usage_credits_text(credits)} credits "
+            f"({usage.usage_rupees_text(credits)}) \u00b7 {asked} \u00b7 {week}.")
+
+
 def _review_line(facts: dict[str, Any], tz: ZoneInfo, today: date) -> str:
     """The why line of ``doc_needs_review`` (KB-9b). It names the review date
     and nothing else: no person."""
@@ -1371,12 +1805,36 @@ def _shared_line(facts: dict[str, Any]) -> str:
 _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
     "digest_ready": ("digest_ready", lambda f, _tz, _today: _digest_line(f)),
     "crm_open_questions": ("open_questions", lambda f, _tz, _today: _questions_line(f)),
+    # CRM-M7 item 3: the one row "N deals wait too long".
+    "deals_waiting": ("deals_waiting", lambda f, _tz, _today: _waiting_line(f)),
     "kb_gap": ("gap", lambda f, _tz, _today: _gap_line(f)),
+    # WS-55 EA-18c: the agent questions that wait on the member.
+    "agent_questions": ("agent_questions", lambda f, _tz, _today: _questions_card_line(f)),
     # KB-9b: the two page cards.
     "doc_needs_review": ("review_due", _review_line),
     "doc_shared_with_me": ("shared", lambda f, _tz, _today: _shared_line(f)),
     # KB-9b slice 2: a source that the member connected stopped syncing.
     "source_sync_failed": ("source_failed", lambda f, _tz, _today: _source_line(f)),
+    # AO-2: the AI vendor alert of the operator's admins.
+    "provider_alert": ("provider_alert", lambda f, _tz, _today: _provider_line(f)),
+    # WS-STU I8b-1b: a member asks an admin to connect a provider.
+    "connection_ask": ("connection_ask", lambda f, _tz, _today: _ask_line(f)),
+    # WS-STU I10a-2b: an org connection that an app needs broke.
+    "connection_broken": ("connection_broken", lambda f, _tz, _today: _broken_line(f)),
+    # LCJ-5: a connection of the org that needs an admin.
+    "connection_attention": ("connection_attention",
+                             lambda f, _tz, _today: _attention_line(f)),
+    # CSY-12: an MCP server that stopped answering the chat.
+    "server_down": ("server_down", lambda f, _tz, _today: _server_down_line(f)),
+    # IDLE-6d: the idle work of the machines that the member may see.
+    "idle_work": ("idle_work", lambda f, _tz, _today: _idle_work_line(f)),
+    # ORG-USAGE-4a: the totals of the company for last week, for an admin.
+    "usage_week": ("usage_week", lambda f, _tz, _today: _usage_week_line(f)),
+    # CRM-FORMS S8: a record that holds an open form task of the member. The
+    # source gives no feed signal today, so no card uses it. A fixed
+    # sentence: never a word that a visitor wrote.
+    "form_record": ("form_record",
+                    lambda _f, _tz, _today: "A person sent a web form. A task waits for you."),
 }
 
 
@@ -1405,10 +1863,8 @@ def _md3_why(kind: str, facts: dict[str, Any], tz: ZoneInfo,
     if kind == "promise_due":
         return "promised", (f"You promised this by mail. It is due "
                             f"{_when(facts.get('due_at'), tz, today)}.")
-    if kind == "no_answer":
-        return "no_answer", (f"You wrote {_when(facts.get('waiting_since'), tz, today)}. "
-                             f"{facts.get('who') or 'They'} "
-                             f"{'has' if facts.get('who') else 'have'} not answered.")
+    if kind in ("no_answer", "followup_offer"):
+        return _mail_followup_why(kind, facts, tz, today)
     if kind == "crm_followup_due":
         return "followup_due", _followup_line(facts, tz, today)
     if kind == "deal_quiet":
@@ -1431,6 +1887,60 @@ def _md3_why(kind: str, facts: dict[str, Any], tz: ZoneInfo,
         return "asks", (f"Asked {_when(at, tz, today)} at {_clock(at, tz)}. "
                         "The run waits for your answer.")
     raise KeyError(kind)
+
+
+def _mail_followup_why(kind: str, facts: dict[str, Any], tz: ZoneInfo,
+                       today: date) -> tuple[str, str]:
+    """``no_answer`` and PW-1's ``followup_offer``. A thread with a draft
+    says so, and the draft shows under the line, read only."""
+    if kind == "followup_offer":
+        return "followup_offer", _offer_line(facts)
+    line = (f"You wrote {_when(facts.get('waiting_since'), tz, today)}. "
+            f"{facts.get('who') or 'They'} "
+            f"{'has' if facts.get('who') else 'have'} not answered.")
+    if facts.get("draft"):
+        return "no_answer_draft", f"{line} A follow-up draft is ready."
+    return "no_answer", line
+
+
+def _offer_line(facts: dict[str, Any]) -> str:
+    """The why line of ``followup_offer`` (PW-1, ``proactive_agent.md``
+    §13.6 and §12). It states the cost BEFORE the tap: how many drafts the
+    first scans write, and that each draft uses the member's AI credits.
+
+    ⚠️ It gives no credit figure. No per-draft price exists in this tree:
+    the rate card is Console data, and a draft costs what its model call
+    costs. The count of drafts is the cost that code knows. Advisory (R7)
+    until a priced rate card gives a figure.
+
+    ⚠️ D-PZ-13 (one unprompted offer a day) has no shared budget in code.
+    The provider gives one offer at most for each member, and a mailbox
+    gets one offer card. A dismiss holds, because the card has no state
+    fact. Advisory (R7) until a shared budget exists."""
+    n = max(0, int(facts.get("waiting") or 0))
+    days = max(1, int(facts.get("wait_days") or 1))
+    mails = "1 mail that you sent waits" if n == 1 else f"{n} mails that you sent wait"
+    drafts = "1 draft" if n == 1 else f"{n} drafts"
+    return (f"{mails} for an answer. Mira can draft a follow-up after "
+            f"{_days(days).replace('day', 'business day')}, and you send it. "
+            f"That is about {drafts} now, and each draft uses your AI credits.")
+
+
+def _questions_card_line(facts: dict[str, Any]) -> str:
+    """The why line of ``agent_questions`` (WS-55 EA-18c): the project path,
+    the oldest question and its options, and how many more wait. The question
+    is the agent's own words, clipped. The card draws no other model text."""
+    shown = facts.get("questions") or []
+    if not shown:
+        return "An agent waits for your answer."
+    first = shown[0]
+    line = f"{first['path']}: {first['question']}" if first.get("question") else str(first["path"])
+    if first.get("options"):
+        line += " Options: " + ", ".join(first["options"]) + "."
+    more = int(facts.get("total") or len(shown)) - 1
+    if more > 0:
+        line += f" {more} more {'question waits' if more == 1 else 'questions wait'}."
+    return line
 
 
 def _decision_line(facts: dict[str, Any], tz: ZoneInfo, today: date, *,
@@ -1791,10 +2301,31 @@ async def feed_cards(user: UserContext, now: datetime | None = None, *,
 async def feed_answer(user: UserContext, size: int) -> cache.Computed:
     """One run of the providers: the answer, and what the read cache needs
     to keep it (its time edges, and whether item 18 lets it be stored)."""
-    fr = await feed_cards(user, read=True)
+    # PZ-57: the member's own concerns, read beside the providers. With the
+    # flag off for the org, no task starts and no session opens.
+    watch = asyncio.create_task(state.concern_read(user)) if state.concerns_on(user) else None
+    try:
+        fr = await feed_cards(user, read=True)
+    except BaseException:
+        if watch is not None:
+            watch.cancel()
+        raise
     joined, closed, now, tz = fr.joined, fr.closed, fr.now, fr.tz
     assert closed is not None  # read=True runs the Handled reads
     cards = feed_rank.order(fr.cards, size)
+    # A concern moves a card up inside its group, after the cut, so the set
+    # of cards is the set of `order` (§20.1 item 3).
+    concern_ok = True
+    if watch is not None:
+        found, concern_ok = await watch
+        cards = feed_rank.by_concern(cards, found)
+    # LOOP-4b (W1, W2): only the cards of this answer take `why_seen`, each in
+    # a new dict, so no card of `fr.cards` changes. Only when the org learns
+    # and both reads were sound. So an org off the list keeps its bytes (P5).
+    taught = joined.taught
+    if joined.ok and taught is not None and taught.ok:
+        cards = [{**c, "why_seen": feed_why.explain(c, taught, joined.acted, now)}
+                 for c in cards]
     counts = {g: sum(1 for c in cards if c["group"] == g) for g in feed_rank.GROUPS}
     body = {
         "cards": cards,
@@ -1823,4 +2354,8 @@ async def feed_answer(user: UserContext, size: int) -> cache.Computed:
               if e is not None]
     if joined.snooze_edge is not None:
         edges.append(joined.snooze_edge)
-    return cache.Computed(body, tuple(edges), cache.storable(body, state_ok=joined.ok and fr.band_ok))
+    # LOOP-4a: a fault of the learned path sets `cacheable` False and leaves
+    # `ok` True, so the answer is served and not stored.
+    # PZ-57 review P2: a failed concern read is served, never stored.
+    kept = joined.ok and joined.cacheable and fr.band_ok and concern_ok
+    return cache.Computed(body, tuple(edges), cache.storable(body, state_ok=kept))

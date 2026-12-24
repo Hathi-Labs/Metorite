@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * Organisation branding — the rules, the wording, and the lockup decision.
  *
@@ -73,8 +75,8 @@ const ACCEPTED_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/
 /** What the upload panel tells an admin before they open the picker. */
 export const LOGO_RULES: readonly string[] = [
   "PNG, JPEG, WebP, GIF or SVG, any size",
-  "Metorite trims the empty edges and sizes it for you, and you can adjust the crop",
-  "The logo for a light background is required. For dark mode, Metorite makes a version, or you upload your own",
+  `${productName()} trims the empty edges and sizes it for you, and you can adjust the crop`,
+  `The logo for a light background is required. For dark mode, ${productName()} makes a version, or you upload your own`,
 ];
 
 export function formatBytes(bytes: number): string {
@@ -131,7 +133,7 @@ export function lockup(
     // OWN NAME under our mark, not a generic product caption. The generic
     // caption survives only where no org exists yet (signed-out, org-less).
     const caption = orgName.trim() || fallbackCaption;
-    return { kind: "default", title: "Metorite", caption };
+    return { kind: "default", title: productName(), caption };
   }
   const hasDarkImage = branding?.darkStyle === "white" || branding?.darkStyle === "own";
   const dark = hasDarkImage && branding?.logoDark?.dataUri ? branding.logoDark : null;
@@ -184,6 +186,21 @@ const BRANDING_CACHE_KEY = "cc-org-branding-v1";
  */
 export function isRenderableLogoUri(uri: unknown): uri is string {
   return typeof uri === "string" && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(uri);
+}
+
+/**
+ * The browser's local storage, or `undefined` when there is none. H-206.
+ * Reading `window.localStorage` itself throws a SecurityError when the browser
+ * blocks site data (a private window, a policy). That throw happened outside
+ * the try/catch of the two helpers below, so the sidebar failed. This getter
+ * catches it, and the helpers already accept `undefined`.
+ */
+export function safeLocalStorage(): Storage | undefined {
+  try {
+    return typeof window === "undefined" ? undefined : window.localStorage;
+  } catch {
+    return undefined;
+  }
 }
 
 export function readCachedBranding(store: Pick<Storage, "getItem"> | undefined): OrgBranding | null {

@@ -38,6 +38,15 @@ import { fileURLToPath } from "node:url";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+//
+// A fifth later edit by hand (CRM-UX-2, 2026-11-30). The deals Owner header is
+// a sort button now, as the gateway sorts deals by owner. Only the Owner
+// header of `list.html` changed.
+//
+// A sixth later edit (CRM-X9, task 4601, 2026-12-01). The list has a row
+// cursor and the `?` sheet. The mock opens the sheet, as it opens each
+// `useState(false)`. `C4B_GOLDEN_OUT` made `list.html` again from this tree.
+// The flag changes none of it.
 
 import { clearAll, put } from "@/lib/dataCache";
 import type { FieldDef } from "../lib/fields";
@@ -194,8 +203,13 @@ if (OUT) {
         expect(golden.length).toBeGreaterThan(200);
         // Compared without glass-look classes (D143): they apply only under
         // <html data-look="glass">, so the classic markup must equal the golden.
-        expect(classicMarkup(draw(surface, OFF), { collapseSpaces: true })).toBe(classicMarkup(golden, { collapseSpaces: true }));
-        expect(classicMarkup(draw(surface, null), { collapseSpaces: true })).toBe(classicMarkup(golden, { collapseSpaces: true }));
+        // Task 5593 added `data-variant` to the shared Button for the UX lint.
+        // It is a mark and no look, so the compare drops it.
+        // GD-10b-2 adds `data-guide`, the guide's anchor: also a mark and no look.
+        const bare = (html: string) =>
+          classicMarkup(html.replace(/ data-(?:variant|guide)="[^"]*"/g, ""), { collapseSpaces: true });
+        expect(bare(draw(surface, OFF))).toBe(bare(golden));
+        expect(bare(draw(surface, null))).toBe(bare(golden));
       });
     }
 

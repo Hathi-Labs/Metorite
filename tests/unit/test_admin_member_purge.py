@@ -40,7 +40,7 @@ import pytest
 from acb_auth import UserContext, UserRole, build_access
 from fastapi import HTTPException
 
-from tests.unit._admin_fakes import _FakeDB, bind_admin_db
+from tests.unit._admin_fakes import ORG, _FakeDB, bind_admin_db
 
 ADMIN_PERMISSIONS = [
     "admin:members:read",
@@ -106,6 +106,9 @@ def db(monkeypatch: pytest.MonkeyPatch) -> _FakeDB:
     fake.seed_rows("user_permission_override", {"user_id": "u-priya"})
     fake.seed_rows("org_group_member", {"user_id": "u-priya"},
                    {"user_id": "u-priya"})
+    # TC-2a: an admin named Priya and Ravi for one team chat.
+    fake.seed_rows("team_channel_readers", {"user_id": "u-priya"},
+                   {"user_id": "u-ravi"})
     # Her own grant on the app of her unshared private install. It is not a
     # share, so the install still goes (WS-PKG PKG-4).
     fake.seed_rows("app_grants",
@@ -141,6 +144,8 @@ def db(monkeypatch: pytest.MonkeyPatch) -> _FakeDB:
     fake.seed_rows("user_settings", {"user_id": PRIYA})
     # ── her two private reminders (WS-66 RM-1) ──
     fake.seed_rows("reminders", {"member_email": PRIYA}, {"member_email": PRIYA})
+    # ── her three focus sessions (WS-MDC CC-5a) ──
+    fake.seed_rows("focus_sessions", *({"member_email": PRIYA} for _ in range(3)))
     # ── her two calendar entries, and her seat on a colleague's event (CE-4) ──
     fake.seed_rows("calendar_entries", {"id": "entry-p1", "owner_email": PRIYA},
                    {"id": "entry-p2", "owner_email": PRIYA})
@@ -148,8 +153,13 @@ def db(monkeypatch: pytest.MonkeyPatch) -> _FakeDB:
     # out a seat on her own entry, which the cascade of her entries deletes.
     fake.seed_rows("calendar_entry_attendees",
                    {"member_email": PRIYA, "entry_id": "entry-colleague"})
-    # ── her one private AI Studio skill (WS-STU F1) ──
-    fake.seed_rows("studio_skills", {"owner_email": PRIYA})
+    # ── her AI Studio skills (WS-STU F1 and J2d): a private one, one with
+    #    only a pending ask, and one that the org shares. Only the shared one
+    #    stays. ──
+    fake.seed_rows("studio_skills", {"owner_email": PRIYA},
+                   {"owner_email": PRIYA, "visibility": "private",
+                    "share_state": "pending", "share_version": 1},
+                   {"owner_email": PRIYA, "visibility": "org", "shared_version": 1})
     # ── her app installs (WS-PKG PKG-4): a private one that nobody else
     #    sees, a private one of the app she shared with Ravi, and two that
     #    she made for the org and for a group. Only the first one goes. ──
@@ -164,8 +174,23 @@ def db(monkeypatch: pytest.MonkeyPatch) -> _FakeDB:
         {"app_id": "app-mine", "scope_kind": "group", "scope_subject": "group:ops",
          "installed_by": PRIYA},
     )
+    # ── her Claude cloud place (CLD-3a), and the one of Ravi ──
+    fake.seed_rows("agent_cloud_places", {"member_email": PRIYA}, {"member_email": RAVI})
     # ── her one private goal record (WS-WEB WEB-10) ──
     fake.seed_rows("goal_records", {"member_email": PRIYA})
+    # ── her saved views of a Studio app (WS-STU AF-10a): two private views and
+    #    one shared view. Only the private ones go. ──
+    fake.seed_rows("studio_saved_views",
+                   {"owner_email": PRIYA, "shared": False},
+                   {"owner_email": PRIYA, "shared": False},
+                   {"owner_email": PRIYA, "shared": True})
+    # ── her CRM saved views (task 1570, D175.5): two private views and one
+    #    shared view, and a private view of Ravi. Only her private ones go. ──
+    fake.seed_rows("crm_views",
+                   {"owner_email": PRIYA, "shared": False},
+                   {"owner_email": PRIYA, "shared": False},
+                   {"owner_email": PRIYA, "shared": True},
+                   {"owner_email": RAVI, "shared": False})
     return fake
 
 
@@ -350,6 +375,10 @@ async def test_the_identity_and_every_grant_and_credential_are_gone(
     assert "u-priya" not in db.user_roles
     assert db.rows["user_permission_override"] == []
     assert db.rows["org_group_member"] == []
+    # TC-2a: she reads no team chat any more, and Ravi still reads his.
+    assert db.rows["team_channel_readers"] == [{"user_id": "u-ravi"}]
+    # The imports of the team chats name her no more.
+    assert [who for _s, who in db.importer_clears] == [PRIYA]
     # Her grants are gone. Ravi's grant on the app she shared is his own.
     assert db.rows["app_grants"] == [RAVI_GRANT]
     assert db.rows["chat_session_participant"] == []
@@ -490,12 +519,15 @@ async def test_the_response_says_what_happened_table_by_table(
     assert out.email == PRIYA
     # Every step reports, so a step that stopped running is a 0 rather than a
     # missing key nobody notices.
-    assert set(out.deleted) == {r.key for r in _PURGE_DELETES}
+    # PJM-6: the grants on company projects end through ``authority.end_person_roles``.
+    assert set(out.deleted) == {r.key for r in _PURGE_DELETES} | {"project_grants"}
     assert set(out.kept) == {r.key for r in _PURGE_KEEPS}
     assert out.deleted == {
         "role_grants": 1,
         "permission_overrides": 1,
         "group_memberships": 2,
+        # TC-2a: her one named read of a team chat. The chat stays.
+        "team_chat_readers": 1,
         "room_participations": 1,
         "app_grants": 1,
         "app_tool_grants": 1,
@@ -503,23 +535,54 @@ async def test_the_response_says_what_happened_table_by_table(
         "scheduled_sends": 0,
         "mailbox_grants": 0,
         "mailbox_member_prefs": 0,
+        "project_grants": 0,
         "email_accounts": 1,
         "whatsapp_accounts": 1,
         "task_accounts": 1,
+        # WS-CO CO-11: the fake holds no chat pin of the member.
+        "chat_member_rows": 0,
+        # WS-CO CO-17: the fake holds no approved-card row of the member.
+        "chat_card_rows": 0,
+        # WS-CO CO-4: the fake holds no shadow row of the member.
+        "chat_join_rows": 0,
+        # WS-TOF TOF-2b: the fake holds no tool failure row of the member.
+        "failure_event_rows": 0,
+        # SBX-2: the fake holds no run capability of the member.
+        "sandbox_capabilities": 0,
+        # SBX-1a: the fake holds no tool gap of the member.
+        "tool_gaps": 0,
+        # SBX-4b1: the fake holds no tool run row of the member.
+        "user_tool_runs": 0,
         "private_chat_sessions": 2,
         "sign_in_requests": 1,
         # WS-53 CRM-Q33: the fake holds no CRM rule of the member.
         "crm_member_rules": 0,
         # WS-CRM CRM-M1: the fake holds no private Change history row.
         "crm_private_changes": 0,
+        # Task 1570 (D175.5): her two private CRM saved views. Her shared
+        # view and the view of Ravi stay.
+        "crm_private_views": 2,
         # WS-61 KB-2f: the fake holds no star of the member.
         "knowledge_favorites": 0,
         # WS-66 RM-1: her two private reminders. The ledger goes by cascade.
         "reminders": 2,
+        # WS-MDC CC-5a: her three focus sessions. The task stays.
+        "focus_sessions": 3,
+        # SW-77a: the fake holds no machine health report of the member.
+        "box_health": 0,
+        # CLD-3a: her one Claude cloud place. The place of Ravi stays.
+        "cloud_places": 1,
         # WS-BRIEF BR-4: the fake holds no brief of the member.
         "brief_runs": 0,
-        # WS-STU F1: her one private skill. The versions go by cascade.
-        "studio_skills": 1,
+        # WS-TOF TOF-3a (F12a): the fake holds no skill run of the member.
+        "studio_skill_runs": 0,
+        # WS-STU F1 and J2d: her private skill and the skill with only a
+        # pending ask. The versions go by cascade.
+        "studio_skills": 2,
+        # WS-STU AF-10a: her two private saved views.
+        "studio_private_views": 2,
+        # WS-STU C23c: the fake holds no favourite code of the member.
+        "studio_code_favourites": 0,
         # WS-PKG PKG-4: her one private install that nobody else sees. The
         # claims go by cascade.
         "private_app_installs": 1,
@@ -533,6 +596,14 @@ async def test_the_response_says_what_happened_table_by_table(
         # and her seat on the event of a colleague.
         "calendar_entries": 2,
         "calendar_attendances": 1,
+        # WS-STU I8b-1a: the fake holds no ask of the member.
+        "connection_asks": 0,
+        # WS-CO CO-2a: the fake holds no private topic of the member.
+        "chat_topics": 0,
+        # Task 3435: the fake holds no chat card that asked the member.
+        "chat_pending_asks": 0,
+        # WS-PZ MM-1: the fake holds no act of the member.
+        "member_actions": 0,
         "member_record": 1,
     }
     assert out.kept == {
@@ -547,10 +618,22 @@ async def test_the_response_says_what_happened_table_by_table(
         "knowledge_proposals": 0,
         # WS-55 SW-10a: the fake holds no strand of her agent runs. They stay.
         "agent_run_strands": 0,
+        # FORGE-3: the fake holds no start order of hers. They stay.
+        "agent_run_starts": 0,
+        # FORGE-W8: the fake holds no seen mark of hers. They stay.
+        "agent_run_seen": 0,
+        # WS-39 SP-1: the fake holds no cycle capacity row of hers. It stays.
+        "cycle_capacity": 0,
         # WS-PKG PKG-4: the org install and the group install she made.
         "shared_app_installs": 2,
         # WS-PKG PKG-4: her private install of the app she shared with Ravi.
         "shared_private_app_installs": 1,
+        # WS-STU AF-10a: her one shared saved view stays with her address (D63).
+        "studio_shared_views": 1,
+        # WS-STU J2d: her one skill that the org shares stays with the org.
+        "studio_shared_skills": 1,
+        # CRX 9c: the fake holds no target of hers. A target stays with the plan.
+        "crm_member_targets": 0,
     }
 
 
@@ -602,6 +685,8 @@ def test_no_audit_table_appears_on_the_delete_side_at_all() -> None:
         f"the purge deletes audit history: "
         f"{sorted(deleted_tables & AUDIT_TABLES)}"
     )
+    # STU-MCP S3a: the backup of the data of an app belongs to the org (D63).
+    assert not any(t.startswith(("studio_data_backup", "studio_backup_", "studio_migration_")) for t in deleted_tables)
     kept_tables = {r.table for r in _PURGE_KEEPS}
     assert {"app_audit", "audit_event"} <= kept_tables, (
         "the two audit tables are not even reported as kept, so an admin "
@@ -610,11 +695,15 @@ def test_no_audit_table_appears_on_the_delete_side_at_all() -> None:
     # And no table is on both sides except the two that are legitimately
     # split, by a column the schema forces on us, each asserted below.
     # `chat_session` splits on `visibility`, and `package_install` (WS-PKG
-    # PKG-4) on `scope_kind` and on a grant to another person. (The retired
-    # task store was split too, until migration 217 dropped it.)
-    assert not (deleted_tables & kept_tables) - {"chat_session", "package_install"}, (
-        "a table is both deleted and kept; only chat_session (by visibility) "
-        "and package_install (by scope_kind and grants) are legitimately split"
+    # PKG-4) on `scope_kind` and on a grant to another person, and
+    # `studio_saved_views` (WS-STU AF-10a) on `shared`, and `studio_skills`
+    # (WS-STU J2d) on the share term of the store. (The retired task store was
+    # split too, until migration 217 dropped it.)
+    split = {"chat_session", "package_install", "studio_saved_views", "studio_skills"}
+    assert not (deleted_tables & kept_tables) - split, (
+        "a table is both deleted and kept; only chat_session (by visibility), "
+        "package_install (by scope_kind and grants), studio_saved_views "
+        "(by shared) and studio_skills (by the share term) are legitimately split"
     )
 
 
@@ -742,6 +831,26 @@ def test_the_reminders_of_this_org_go_and_their_ledger_by_cascade() -> None:
     assert "reminder_events" not in {r.table for r in _PURGE_DELETES}
 
 
+def test_the_focus_sessions_of_this_org_go() -> None:
+    """WS-MDC CC-5a (D-MD-5): the purge deletes the member's focus sessions.
+
+    Only the member reads their own minutes. The clause names the member and
+    the bound org, because the same address may hold sessions in another org.
+    The task of a session stays: a purge deletes no `pm_tasks` row (D63).
+    ``test_focus_session_rls_r8.py`` runs this clause on a real Postgres.
+    Mutation: drop the entry, and the count dict above and
+    ``test_every_table_with_a_person_column_is_on_a_list`` fail.
+    """
+    from gateway.routes.admin.members import _PURGE_DELETES
+    from gateway.routes.tasks.settings import _BOUND_ORG
+
+    [rows] = [r for r in _PURGE_DELETES if r.table == "focus_sessions"]
+    assert rows.key == "focus_sessions"
+    assert rows.where == f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"
+    keys = [r.key for r in _PURGE_DELETES]
+    assert keys.index("focus_sessions") < keys.index("member_record")
+
+
 def test_the_briefs_of_this_org_go_and_their_claims_by_cascade() -> None:
     """WS-BRIEF BR-4: the purge deletes the member's briefs and close-outs.
 
@@ -817,40 +926,102 @@ def test_the_calendar_entries_of_this_org_go_before_any_connection() -> None:
 
 
 def test_the_skills_of_this_org_go_and_their_versions_by_cascade() -> None:
-    """WS-STU F1: the purge deletes the member's AI Studio skills.
+    """WS-STU F1 and J2d: the purge deletes the member's AI Studio skills
+    that the org does not share, and keeps the ones that it shares.
 
-    In F1 a skill is private, and only its owner reads it, so a purge leaves
-    none behind. The clause names the owner and the bound org, because the
-    same address may hold skills in another org. ``studio_skill_versions``
-    is not a row of the list: its foreign key cascades from
-    ``studio_skills``, and the schema must keep it so.
+    Only the owner reads a skill that the org does not share, so a purge
+    leaves none behind. A skill that the org shares stays with the org (the
+    orchestrator's decision of 2026-11-19, ``ai_studio_rows/J2d.md``). The
+    two clauses split on the one share term of the store, so no skill is on
+    both sides or on none. Each names the owner and the bound org, because
+    the same address may hold skills in another org.
+    ``studio_skill_versions`` is not a row of the list: its foreign key
+    cascades from ``studio_skills``, and the schema must keep it so.
 
     ⚠️ Mutation-checked: dropping the entry fails here and in the count dict
-    above, and ``test_studio_skills_r8.py`` fails on the real database.
+    above. Dropping the ``NOT`` fails here, in the count dict, and in
+    ``test_studio_skill_share_chat_r8.py`` on the real database.
     """
-    from gateway.routes.admin.members import _PURGE_DELETES
+    from gateway.routes.admin.members import _PURGE_DELETES, _PURGE_KEEPS
     from gateway.routes.tasks.settings import _BOUND_ORG
+    from gateway.studio.skills_store import SHARED_WITH_ORG
 
     from tests.unit._schema_cascade import cascade_closure
 
     [rows] = [r for r in _PURGE_DELETES if r.table == "studio_skills"]
-    assert rows.key == "studio_skills"
-    assert rows.where == f"lower(owner_email) = :email AND organization_id = {_BOUND_ORG}"
+    [kept] = [r for r in _PURGE_KEEPS if r.table == "studio_skills"]
+    tail = f"lower(owner_email) = :email AND organization_id = {_BOUND_ORG}"
+    assert SHARED_WITH_ORG == "(visibility = 'org' AND shared_version IS NOT NULL)"
+    assert (rows.key, rows.where) == ("studio_skills", f"NOT {SHARED_WITH_ORG} AND {tail}")
+    assert (kept.key, kept.where) == ("studio_shared_skills", f"{SHARED_WITH_ORG} AND {tail}")
     keys = [r.key for r in _PURGE_DELETES]
     assert keys.index("studio_skills") < keys.index("member_record")
     assert "studio_skill_versions" in cascade_closure("studio_skills")
     assert "studio_skill_versions" not in {r.table for r in _PURGE_DELETES}
 
 
+def test_the_skill_runs_of_this_org_go_before_her_skills() -> None:
+    """WS-TOF TOF-3a (F12a, ``ai_studio_rows/F12.md``): the purge deletes the
+    runs of a skill that the member made in this org, on ``created_by``.
+
+    A run row is the member's own record of a turn, a test or a repair. The
+    clause names the member and the bound org, because the same address may
+    hold runs in another org. The entry runs before ``studio_skills``, whose
+    cascade takes the runs of a deleted skill, so the count holds each row.
+
+    Mutation: drop the entry, and this and the count dict above fail. Drop
+    the org predicate, and this fails, and so does
+    ``test_studio_skill_runs_r8.py`` as the superuser.
+    """
+    from gateway.routes.admin.members import _PURGE_DELETES
+    from gateway.routes.tasks.settings import _BOUND_ORG
+
+    from tests.unit._schema_cascade import cascade_closure
+
+    [rows] = [r for r in _PURGE_DELETES if r.table == "studio_skill_runs"]
+    assert rows.key == "studio_skill_runs"
+    assert rows.where == f"lower(created_by) = :email AND organization_id = {_BOUND_ORG}"
+    keys = [r.key for r in _PURGE_DELETES]
+    assert keys.index("studio_skill_runs") < keys.index("studio_skills")
+    assert keys.index("studio_skill_runs") < keys.index("member_record")
+    assert "studio_skill_runs" in cascade_closure("studio_skills")
+
+
+def test_the_private_saved_views_go_and_the_shared_ones_stay() -> None:
+    """WS-STU AF-10a: only the owner reads a private saved view, so a purge
+    deletes it. A shared view is read by each member of the app, so it stays
+    with the address (D63). The two clauses split the member's views of this
+    org on ``shared`` alone, so no view is on both sides or on none.
+
+    ⚠️ Mutation-checked: dropping ``NOT`` from the delete clause fails here
+    and in the count dict above, and ``test_studio_saved_views_r8.py`` fails
+    on the real database.
+    """
+    from gateway.routes.admin.members import _PURGE_DELETES, _PURGE_KEEPS
+    from gateway.routes.tasks.settings import _BOUND_ORG
+
+    [gone] = [r for r in _PURGE_DELETES if r.table == "studio_saved_views"]
+    [kept] = [r for r in _PURGE_KEEPS if r.table == "studio_saved_views"]
+    tail = f"lower(owner_email) = :email AND organization_id = {_BOUND_ORG}"
+    assert (gone.key, gone.where) == ("studio_private_views", f"NOT shared AND {tail}")
+    assert (kept.key, kept.where) == ("studio_shared_views", f"shared AND {tail}")
+    keys = [r.key for r in _PURGE_DELETES]
+    assert keys.index("studio_private_views") < keys.index("member_record")
+
+
 _STUDIO_OBJECT_TABLES = frozenset({
-    "studio_objects", "studio_object_fields", "studio_records", "studio_record_hot"})
+    "studio_objects", "studio_object_fields", "studio_records", "studio_record_hot",
+    "studio_record_changes"})
 
 
 def test_the_records_of_studio_objects_stay() -> None:
     """WS-STU C1: a Studio record is company data, as a `pm_tasks` row is (D63).
 
     The purge deletes no row of the four object tables, by a clause or by a
-    cascade. An email in a person field of a record stays too. The package,
+    cascade. An email in a person field of a record stays too. The change
+    history of C4a-1 (`studio_record_changes`) stays the same way. Its
+    `actor` is an address, as `studio_records.updated_by` and
+    `app_audit.user_email` are, and no code changes a history row. The package,
     an `apps` row, stays on the KEEP side, because its foreign key cascades
     to the objects and their records. A change to this rule is a decision,
     so it must change this test on purpose.
@@ -867,6 +1038,18 @@ def test_the_records_of_studio_objects_stay() -> None:
     assert "apps" in {r.table for r in _PURGE_KEEPS}
     assert "apps" not in {r.table for r in _PURGE_DELETES}
     assert cascade_closure("apps") >= _STUDIO_OBJECT_TABLES
+
+
+def test_the_gauge_of_studio_records_stays() -> None:
+    """WS-STU C10a: ``studio_org_usage`` counts the records of the org. The
+    records stay at a member purge, so the gauge stays too. It holds no
+    address, and its one foreign key names ``organization``.
+    """
+    from gateway.routes.admin.members import _PURGE_DELETES, _PURGE_KEEPS
+
+    named = {r.table for r in (*_PURGE_DELETES, *_PURGE_KEEPS)}
+    assert "studio_org_usage" not in named
+    assert "studio_org_usage" not in _blast_radius()
 
 
 def test_the_goals_of_this_org_go_and_no_other() -> None:
@@ -893,12 +1076,152 @@ def test_the_goals_of_this_org_go_and_no_other() -> None:
     assert cascade_closure("goal_records") == set()
 
 
+def test_the_connection_asks_of_this_org_go_and_no_other() -> None:
+    """WS-STU I8b-1a (``ai_studio.md`` §8.2): the purge deletes the member's
+    asks of an admin for a connection. The clause names the kind, the member
+    and the bound org, so a ``broken`` row and the asks of the same address in
+    another org stay. No table hangs off ``integration_attention``."""
+    from gateway.routes.admin.members import _PURGE_DELETES
+    from gateway.routes.tasks.settings import _BOUND_ORG
+
+    from tests.unit._schema_cascade import cascade_closure
+
+    [rows] = [r for r in _PURGE_DELETES if r.table == "integration_attention"]
+    assert rows.key == "connection_asks"
+    assert rows.where == (
+        f"kind = 'ask' AND lower(member_email) = :email AND organization_id = {_BOUND_ORG}")
+    keys = [r.key for r in _PURGE_DELETES]
+    assert keys.index("connection_asks") < keys.index("member_record")
+    assert cascade_closure("integration_attention") == set()
+
+
+def test_the_private_topics_of_this_org_go_and_the_company_topics_stay() -> None:
+    """WS-CO CO-2a (``chat_organization.md`` §6, D163.2): the purge deletes the
+    member's private topics. The clause names the scope, the member and the
+    bound org. So a company topic, which names no owner, and the topics of the
+    same address in another org stay. No table hangs off ``chat_topic``.
+
+    ⚠️ Mutation-checked: dropping the entry fails here and in the count dict
+    above, and ``test_chat_topic_r8.py`` fails on the real database.
+    """
+    from gateway.routes.admin.members import _PURGE_DELETES, _PURGE_KEEPS
+    from gateway.routes.tasks.settings import _BOUND_ORG
+
+    from tests.unit._schema_cascade import cascade_closure
+
+    [rows] = [r for r in _PURGE_DELETES if r.table == "chat_topic"]
+    assert rows.key == "chat_topics"
+    assert rows.where == (
+        f"scope = 'member' AND lower(owner_email) = :email AND organization_id = {_BOUND_ORG}")
+    keys = [r.key for r in _PURGE_DELETES]
+    assert keys.index("chat_topics") < keys.index("member_record")
+    assert "chat_topic" not in {r.table for r in _PURGE_KEEPS}
+    assert cascade_closure("chat_topic") == set()
+
+
+def test_the_acts_of_the_member_in_this_org_go_and_no_other() -> None:
+    """WS-PZ MM-1 (``personalization.md`` §19.4): the purge deletes the
+    member's act record in the bound org. The clause names the bound org beside
+    RLS, so the same address in another org keeps its rows. No table hangs off
+    ``member_action``."""
+    from gateway.routes.admin.members import _PURGE_DELETES
+    from gateway.routes.tasks.settings import _BOUND_ORG
+
+    from tests.unit._schema_cascade import cascade_closure
+
+    [rows] = [r for r in _PURGE_DELETES if r.table == "member_action"]
+    assert rows.key == "member_actions"
+    assert rows.where == f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"
+    keys = [r.key for r in _PURGE_DELETES]
+    assert keys.index("member_actions") < keys.index("member_record")
+    assert cascade_closure("member_action") == set()
+
+
+def test_the_chat_cards_that_asked_the_member_in_this_org_go_and_no_other() -> None:
+    """Task 3435 (``chat_run_continuity.md`` §4.12.4 item 1): the purge
+    deletes the ``chat_pending_ask`` rows that asked the member. A row holds
+    the card, the answer and the arguments of a stored call, and only the
+    member who was asked may answer it. The clause names the member and the
+    bound org, so the rows of the same address in another org stay. The
+    table has no key to ``chat_session``, so the delete of the private chats
+    takes none of them, and no table hangs off it.
+
+    ⚠️ Mutation-checked: dropping the org term fails here, and
+    ``test_pending_ask_prune_r8.py`` fails on the real database."""
+    from gateway.routes.admin.members import _PURGE_DELETES, _PURGE_KEEPS
+    from gateway.routes.tasks.settings import _BOUND_ORG
+
+    from tests.unit._schema_cascade import cascade_closure
+
+    [rows] = [r for r in _PURGE_DELETES if r.table == "chat_pending_ask"]
+    assert rows.key == "chat_pending_asks"
+    assert rows.where == f"lower(actor_email) = :email AND organization_id = {_BOUND_ORG}"
+    keys = [r.key for r in _PURGE_DELETES]
+    assert keys.index("chat_pending_asks") < keys.index("member_record")
+    assert "chat_pending_ask" not in {r.table for r in _PURGE_KEEPS}
+    assert cascade_closure("chat_pending_ask") == set()
+
+
+def test_the_chat_rows_of_this_org_go_before_her_private_chats() -> None:
+    """WS-CO CO-11 (``chat_organization.md`` §18): the purge deletes the
+    member's own rows of ``chat_session_member``, her pins. The clause names
+    the member and the bound org, so the rows of the same address in another
+    org stay. It runs before ``private_chat_sessions``: that cascade takes
+    only the rows on her private chats, and her pin on a kept room would
+    stay. No table hangs off ``chat_session_member``.
+
+    ⚠️ Mutation-checked: dropping the entry fails here and in the count dict
+    above, and ``test_chat_pin_r8.py`` fails on the real database.
+    """
+    from gateway.routes.admin.members import _PURGE_DELETES, _PURGE_KEEPS
+    from gateway.routes.tasks.settings import _BOUND_ORG
+
+    from tests.unit._schema_cascade import cascade_children, cascade_closure
+
+    [rows] = [r for r in _PURGE_DELETES if r.table == "chat_session_member"]
+    assert rows.key == "chat_member_rows"
+    assert rows.where == f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"
+    keys = [r.key for r in _PURGE_DELETES]
+    assert keys.index("chat_member_rows") < keys.index("private_chat_sessions")
+    assert keys.index("chat_member_rows") < keys.index("member_record")
+    assert "chat_session_member" not in {r.table for r in _PURGE_KEEPS}
+    assert "chat_session_member" in cascade_children("chat_session")
+    assert cascade_closure("chat_session_member") == set()
+
+
+def test_the_shadow_join_rows_of_this_org_go_before_her_private_chats() -> None:
+    """WS-CO CO-4 (``chat_organization.md`` §7 and §10): the purge deletes the
+    member's own rows of ``chat_join_log``. The clause names the member and
+    the bound org, so the rows of the same address in another org stay. It
+    runs before ``private_chat_sessions``, whose cascade takes only the rows
+    of her private chats. No table hangs off ``chat_join_log``.
+
+    Mutation-checked: dropping the entry fails here and in the count dict
+    above, and ``test_chat_join_shadow_r8.py`` fails on the real database.
+    """
+    from gateway.routes.admin.members import _PURGE_DELETES, _PURGE_KEEPS
+    from gateway.routes.tasks.settings import _BOUND_ORG
+
+    from tests.unit._schema_cascade import cascade_children, cascade_closure
+
+    [rows] = [r for r in _PURGE_DELETES if r.table == "chat_join_log"]
+    assert rows.key == "chat_join_rows"
+    assert rows.where == f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"
+    keys = [r.key for r in _PURGE_DELETES]
+    assert keys.index("chat_join_rows") < keys.index("private_chat_sessions")
+    assert keys.index("chat_join_rows") < keys.index("member_record")
+    assert "chat_join_log" not in {r.table for r in _PURGE_KEEPS}
+    assert "chat_join_log" in cascade_children("chat_session")
+    assert cascade_closure("chat_join_log") == set()
+
+
 def test_the_member_s_private_change_history_goes() -> None:
     """WS-CRM CRM-M1: the Change history rows private to the member go.
 
     A row private to the member holds the text of a private view or an own
     rule, which only the member reads, so the row goes too. The purge
-    deletes the own rules, and not the saved views. The clause keys on
+    deletes the own rules and the private saved views too (task 1570, the
+    test below). The clause keys on
     ``private_to``, not on the actor, because an admin may change a
     member's rule and that row is still the member's. The org's rows stay
     with the address, as ``app_audit`` does, and are not on the keep side.
@@ -916,6 +1239,35 @@ def test_the_member_s_private_change_history_goes() -> None:
     assert "crm_change_log" not in {r.table for r in _PURGE_KEEPS}
     keys = [r.key for r in _PURGE_DELETES]
     assert keys.index("crm_private_changes") < keys.index("member_record")
+
+
+def test_the_private_crm_views_of_this_org_go_and_the_shared_ones_stay() -> None:
+    """Task 1570 (D175.5, the owner's decision of 2026-11-04): the purge
+    deletes the member's private CRM saved views. Only the owner reads a
+    private view. A shared view stays with the address, and it is not
+    counted as kept, as the org's rows of ``crm_change_log`` are not.
+
+    The clause names ``NOT shared``, the member and the bound org. So a
+    shared view and the views of the same address in another org stay. No
+    table hangs off ``crm_views``, so the count misses no cascade.
+
+    ⚠️ Mutation-checked (2026-11-21): removing the entry fails here and in
+    the count dict above, and so does dropping ``NOT``. The purge tests (R8)
+    in ``test_crm_change_history.py`` hold the four cases on a real database.
+    """
+    from gateway.routes.admin.members import _PURGE_DELETES, _PURGE_KEEPS
+    from gateway.routes.tasks.settings import _BOUND_ORG
+
+    from tests.unit._schema_cascade import cascade_closure
+
+    [gone] = [r for r in _PURGE_DELETES if r.table == "crm_views"]
+    assert gone.key == "crm_private_views"
+    assert gone.where == (
+        f"NOT shared AND lower(owner_email) = :email AND organization_id = {_BOUND_ORG}")
+    assert "crm_views" not in {r.table for r in _PURGE_KEEPS}
+    keys = [r.key for r in _PURGE_DELETES]
+    assert keys.index("crm_private_views") < keys.index("member_record")
+    assert cascade_closure("crm_views") == set()
 
 
 def test_the_two_halves_of_chat_session_partition_it() -> None:
@@ -1197,6 +1549,20 @@ def test_no_keep_clause_survives_a_cascade_on_the_delete_side() -> None:
         )
 
 
+#: TC-5a (``team_chats.md`` §6.2). The marks of a member on what happened in a
+#: team chat. No count, no audit row and no list may say that an insight
+#: exists, and the purge shows the count of each table on its lists. So the
+#: marks are on no list, and they go with the ``app_user`` row in the same
+#: transaction. The R8 proof is ``test_team_chats_insights_r8.py``.
+_PURGED_WITH_NO_COUNT = frozenset({"team_channel_insight_marks"})
+
+
+def test_a_table_that_is_purged_with_no_count_goes_with_the_member() -> None:
+    from tests.unit._schema_cascade import cascade_closure
+
+    assert cascade_closure("app_user") >= _PURGED_WITH_NO_COUNT
+
+
 def test_every_person_keyed_cascade_child_is_reported_on_one_side_or_other(
 ) -> None:
     """The rule that forces `gtd_projects` onto the list at all.
@@ -1226,7 +1592,7 @@ def test_every_person_keyed_cascade_child_is_reported_on_one_side_or_other(
 
     from tests.unit._schema_cascade import columns_of
 
-    listed = {r.table for r in (*_PURGE_DELETES, *_PURGE_KEEPS)}
+    listed = {r.table for r in (*_PURGE_DELETES, *_PURGE_KEEPS)} | _PURGED_WITH_NO_COUNT
     person_columns = {"user_id", "owner_email", "user_email"}
 
     unreported = sorted(
@@ -1247,6 +1613,7 @@ def test_every_person_keyed_cascade_child_is_reported_on_one_side_or_other(
 _PURGED_THROUGH_THE_REGISTRY = {
     "integration_connections": "sources.purge_member_sources (store.delete)",
     "kb_sources": "the cascade of that delete (migration 300)",
+    "calendar_task_links": "the cascade of that delete (migration 426, CE-13)",
 }
 
 
@@ -1273,7 +1640,7 @@ def test_a_member_keyed_table_under_the_registry_cannot_be_forgotten() -> None:
     from tests.unit._schema_cascade import cascade_closure, columns_of
 
     registry = "integration_" + "connections"
-    person_columns = {"user_id", "owner_email", "user_email", "member_email"}
+    person_columns = {"user_id", "owner_email", "user_email", "member_email", "run_as"}
     keyed = {t for t in {registry, *cascade_closure(registry)}
              if columns_of(t) & person_columns}
     assert keyed == set(_PURGED_THROUGH_THE_REGISTRY), (
@@ -1282,6 +1649,200 @@ def test_a_member_keyed_table_under_the_registry_cannot_be_forgotten() -> None:
     assert "purge_member_sources(" in inspect.getsource(members.purge_knowledge_member)
     assert "purge_knowledge_member(" in inspect.getsource(members.purge_member_rows)
     assert "store.delete(" in inspect.getsource(sources.purge_member_sources)
+
+
+#: The person columns of the schema-wide rule below.
+#: WS-STU B6b adds ``run_as``: the member that a run with no viewer runs as.
+_PERSON_COLUMNS = frozenset({"member_email", "user_email", "owner_email", "user_id",
+                             "run_as"})
+
+#: WS-DATA DATA-2a. The person-keyed tables whose one writer module runs the
+#: purge, and the function of that module. A table here may be named in its
+#: writer only, so ``_PURGE_DELETES`` cannot name it. ``purge_member_rows``
+#: calls the function in its transaction.
+_PURGED_THROUGH_A_STORE = {
+    "data_sets": "datasets_store.purge_member(db, org_id, addr)",
+}
+
+
+def test_a_store_purge_is_called_by_the_purge_body() -> None:
+    """Each entry of ``_PURGED_THROUGH_A_STORE`` is a call in
+    ``purge_member_rows``. The R8 case of ``test_datasets_r8.py`` proves the
+    rows go. Mutation: drop the call, and this test names the table."""
+    from gateway.routes.admin import members
+
+    body = inspect.getsource(members.purge_member_rows)
+    missing = sorted(t for t, call in _PURGED_THROUGH_A_STORE.items() if call not in body)
+    assert not missing, f"purge_member_rows does not purge: {missing}"
+
+#: The person-keyed tables that were on neither list when the rule below went
+#: schema-wide (WS-MDC CC-5a review F3, 2026-11-07). Each one is a finding: this
+#: change does not decide its purge rule (task 1993). A table leaves the set when
+#: its slice puts it on a list. The set may only shrink, and a new table never
+#: joins it: the test pins the size and the highest migration that may create a
+#: member of the set. 2026-11-23: `crm_views` left the set, because task 1570
+#: put it on `_PURGE_DELETES` (`crm_private_views`). 33 became 32.
+_PERSON_TABLES_FROZEN_AT_MIGRATION = 348
+_PERSON_TABLES_FROZEN_COUNT = 32
+_PERSON_TABLES_NOT_YET_SORTED = frozenset({
+    "agent_connection", "app_pins", "artifact_member", "artifacts", "attachments",
+    "calendar_day_state", "calendar_rollover_log", "copilot_config",
+    "crm_companies", "crm_contacts", "crm_deals", "crm_leads",
+    "crm_module_records", "email_detached_purges",
+    "email_mailbox_purges", "kb_pages", "kb_spaces", "live_session",
+    "my_day_card_state", "my_day_judgments", "my_tasks_horizons",
+    "my_tasks_reviews", "notes_glossary", "org_membership", "pm_agent_runs",
+    "pm_task_personal", "reach_outbox", "reach_requests", "reach_signal_log",
+    "whatsapp_bot_messages", "whatsapp_member_links", "whatsapp_pending_acts",
+})
+
+
+def test_every_table_with_a_person_column_is_on_a_list() -> None:
+    """Each table of the schema with one of the four person columns of
+    ``_PERSON_COLUMNS`` is on the delete list, the keep list or the registry
+    list, or in the frozen set above. A table that keys a person by another
+    column (``email``, ``subject``, ``assignee``) is not checked here.
+
+    The rule above reads only the cascade of the purge, so a new member-keyed
+    table that hangs off nothing was invisible to it. ``focus_sessions`` (WS-MDC
+    CC-5a) was that shape. The schema is the numbered migrations, as
+    ``_schema_cascade`` reads them, because ``schema.generated.sql`` is stale.
+
+    ⚠️ Mutation-checked: drop the ``focus_sessions`` row of ``_PURGE_DELETES``,
+    and this test names the table.
+    """
+    from gateway.routes.admin.members import _PURGE_DELETES, _PURGE_KEEPS
+
+    from tests.unit._schema_cascade import columns_of, tables
+
+    keyed = {t for t in tables() if columns_of(t) & _PERSON_COLUMNS}
+    sorted_out = {r.table for r in (*_PURGE_DELETES, *_PURGE_KEEPS)} | set(
+        _PURGED_THROUGH_THE_REGISTRY) | set(_PURGED_THROUGH_A_STORE) | _PURGED_WITH_NO_COUNT
+    unsorted = sorted(keyed - sorted_out - _PERSON_TABLES_NOT_YET_SORTED)
+    assert not unsorted, (
+        f"these tables carry a person column and are on no list: {unsorted}. "
+        "Put each on _PURGE_DELETES or _PURGE_KEEPS of members.py, with its reason.")
+    left = sorted(_PERSON_TABLES_NOT_YET_SORTED & sorted_out)
+    assert not left, f"these are on a list now. Take them out of the frozen set: {left}"
+    gone = sorted(_PERSON_TABLES_NOT_YET_SORTED - keyed)
+    assert not gone, f"these hold no person column now. Take them out of the frozen set: {gone}"
+
+    # Shrink only (CC-5a re-review P2). The set never grows, and a table that a
+    # later migration creates can never hide in it.
+    assert len(_PERSON_TABLES_NOT_YET_SORTED) <= _PERSON_TABLES_FROZEN_COUNT, (
+        "the frozen set grew. Put the new table on _PURGE_DELETES or _PURGE_KEEPS.")
+    from tests.unit._schema_cascade import MIGRATIONS
+
+    born: dict[str, int] = {}
+    for path in sorted(MIGRATIONS.glob("[0-9]*.sql")):
+        number = int(re.match(r"\d+", path.name).group())
+        sql = path.read_text(encoding="utf-8")
+        for name in re.findall(
+                r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?\"?(\w+)\"?",
+                sql, re.I):
+            born.setdefault(name.lower(), number)
+    late = sorted(t for t in _PERSON_TABLES_NOT_YET_SORTED
+                  if born.get(t, 10**6) > _PERSON_TABLES_FROZEN_AT_MIGRATION)
+    assert not late, (
+        f"these are created after migration {_PERSON_TABLES_FROZEN_AT_MIGRATION}, "
+        f"so they cannot join the frozen set: {late}. Put each on a purge list.")
+
+
+#: WS-STU B6b. The tables with a ``run_as`` column, and the function of the
+#: purge that clears it. A purge keeps the row, because other people use the
+#: install, and clears the column in place.
+_RUN_AS_CLEARED_IN_PLACE = {
+    "package_install": "purge_package_run_as (store.clear_run_as_of, store._take_out)",
+}
+
+
+def test_every_run_as_column_is_cleared_by_the_purge() -> None:
+    """A ``run_as`` column names the member that a run with no viewer runs as
+    (B6a). The schema-wide rule above sees the table on a list, but a keep
+    list keeps the address too. So each table with the column must be in
+    ``_RUN_AS_CLEARED_IN_PLACE``, and the purge body must reach the clear.
+
+    ⚠️ Mutation-checked (B6b): drop the call of ``purge_package_run_as`` from
+    ``purge_member_rows``, and this test and the R8 purge cases of
+    ``test_studio_run_as_r8.py`` go red."""
+    from gateway.package_host import store
+    from gateway.routes.admin import members
+
+    from tests.unit._schema_cascade import columns_of, tables
+
+    # SHARE-1d: ``role_map`` is JSON, so no rule on a person column sees its
+    # addresses. The same update clears it.
+    for column in ("run_as", "role_map"):
+        assert {t for t in tables() if column in columns_of(t)} == set(_RUN_AS_CLEARED_IN_PLACE)
+    body = inspect.getsource(members.purge_member_rows)
+    assert "purge_package_run_as(db, addr, actor_email)" in body
+    # The order of the locks: the scrub first, then invariant 1, then the clear.
+    assert (body.index("await scrub_member_rules(")
+            < body.index("await assert_owner_survives(")
+            < body.index("await purge_package_run_as("))
+    assert "clear_run_as_of(" in inspect.getsource(members.purge_package_run_as)
+    assert "record_app_audit_in(" in inspect.getsource(members.purge_package_run_as)
+    assert "leaver=True, purged_by=by" in inspect.getsource(store.clear_run_as_of)
+    assert inspect.getsource(store._take_out).count("await db.execute(text(_TAKE_OUT_SQL)") == 1
+    for column in ("run_as", "run_as_consented_at", "run_as_declined_at"):
+        assert f"{column} = CASE WHEN CAST(:" in store._TAKE_OUT_SQL
+    assert "SET role_map = CAST(:map AS jsonb)" in store._TAKE_OUT_SQL
+    # STU-B6c-2: the consent of the member is a column of the same row. The
+    # clear of set_run_as sets it NULL, so a purge never keeps a consent.
+    assert "run_as_consented_at" in columns_of("package_install")
+    assert ("run_as_consented_at = CASE WHEN CAST(:consented AS boolean) THEN now() "
+            "ELSE NULL END") in store._SET_RUN_AS_SQL
+    assert "member is not None and member == by" in inspect.getsource(store.set_run_as)
+    # STU-B6c-3b: the refusal is a column of the same row too. Each change of
+    # set_run_as clears it, so a purge never keeps a refusal.
+    assert "run_as_declined_at = NULL" in store._SET_RUN_AS_SQL
+
+
+async def test_the_purge_reads_the_run_as_installs_after_invariant_1(db: _FakeDB) -> None:
+    """The purge asks for the installs that run as the leaver, with her address
+    in lower case, after the owner check. The fake holds no such install, so
+    no clear runs here: the R8 cases prove the clear.
+
+    STU-B6c-1: the org lock of ``package_install`` comes before that read,
+    also with no install to clear."""
+    from gateway.routes.admin.members import purge_member
+
+    _second_owner(db)
+    await purge_member("Priya@Fracktal.in", admin=OWNER)
+    assert [who for _s, who in db.run_as_reads] == [PRIYA]
+    assert db.install_locks == [f"package_install:{ORG}"]
+    owner_check = next(i for i, s in enumerate(db.statements) if "r.slug = 'owner'" in s)
+    lock = next(i for i, s in enumerate(db.statements) if "pg_advisory_xact_lock" in s)
+    read = next(i for i, s in enumerate(db.statements) if "run_as = :subject" in s)
+    assert owner_check < lock < read
+
+
+async def test_a_refused_purge_never_reads_the_run_as_installs(db: _FakeDB) -> None:
+    from gateway.routes.admin.members import purge_member
+
+    with pytest.raises(HTTPException) as exc:
+        await purge_member("owner@fracktal.in", admin=ADMIN)
+    assert exc.value.status_code == 409
+    assert db.run_as_reads == []
+
+
+@pytest.mark.parametrize(("actor", "want"), [
+    ("Owner@Fracktal.in", "owner@fracktal.in"), ("operator", "system:operator"),
+    (None, "system:purge"), ("", "system:purge")])
+def test_the_stamp_of_a_purge_clear_is_the_admin_or_a_system_actor(actor: Any,
+                                                                   want: str) -> None:
+    """The operator door passes ``operator``, which is no member. The store
+    takes the ``system:`` form for a clear, and refuses it for a set."""
+    from gateway.package_host import store
+    from gateway.routes import operator
+    from gateway.routes.admin.members import run_as_purger
+
+    assert run_as_purger(actor) == want
+    assert store._run_as_setter(want, clear=True) == want
+    assert run_as_purger(operator._OPERATOR_ACTOR) == "system:operator"
+    if want.startswith("system:"):
+        with pytest.raises(store.ScopeRefused):
+            store._run_as_setter(want, clear=False)
 
 
 def test_the_cascade_map_is_the_one_the_schema_declares() -> None:
@@ -1675,6 +2236,25 @@ def test_delete_permanently_is_not_offered_on_the_viewers_own_row() -> None:
     assert "fetch(" not in row
 
 
+def test_every_purge_count_has_a_label() -> None:
+    """The confirm copy names each count with ``PURGE_LABELS``. A key with no
+    label falls back to the raw key plus "s", so a new table read "3 focus
+    sessionss" and "2 calendar entriess" (CC-5a, 2026-11-07). Every key that
+    the purge counts, on the delete side and the keep side, needs a label.
+    """
+    from gateway.routes.admin import members
+
+    page = _page()
+    block = page.split("const PURGE_LABELS", 1)[1].split("\n};", 1)[0]
+    labels = set(re.findall(r"^\s+([a-z_]+):", block, re.M))
+    keys = [rows.key for rows in (*members._PURGE_DELETES, *members._PURGE_KEEPS)]
+    missing = [key for key in keys if key not in labels]
+    assert not missing, (
+        f"purge counts with no label in PURGE_LABELS: {missing}. Add a "
+        "singular noun that takes a plain 's'."
+    )
+
+
 def test_the_confirmation_names_what_goes_and_what_stays() -> None:
     """A confirmation that says "are you sure?" is not informed consent for an
     irreversible act. It must name both halves — including that the audit
@@ -1885,3 +2465,80 @@ def test_the_console_mirror_swallows_both_failure_kinds() -> None:
     ]
     caught = {h.type.id for h in handlers if isinstance(h.type, ast.Name)}
     assert {"ConsoleMemberWriteUnavailable", "Exception"} <= caught, caught
+
+
+def test_the_tool_failure_rows_of_the_member_go_with_the_member() -> None:
+    """WS-TOF TOF-2b: ``failure_events.member_email`` is a person's address, so the
+    purge deletes those rows in the bound org. Mutation: drop the entry and this
+    fails, and so does ``test_every_table_keyed_by_a_member_email_is_in_the_purge``."""
+    from gateway.routes.admin.members import _PURGE_DELETES, _PURGE_KEEPS
+    from gateway.routes.tasks.settings import _BOUND_ORG
+
+    [rows] = [r for r in _PURGE_DELETES if r.table == "failure_events"]
+    assert rows.key == "failure_event_rows"
+    assert rows.where == f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"
+    assert "failure_events" not in {r.table for r in _PURGE_KEEPS}
+    assert not {"failure_fingerprints", "failure_daily", "failure_config"} & {
+        r.table for r in _PURGE_DELETES}
+
+
+def test_the_run_capabilities_of_the_member_go_in_the_bound_org_only() -> None:
+    """SBX-2 (``agent_sandbox.md`` §12.2): a ``sandbox_capabilities`` row
+    holds the member's address. The table is RLS-exempt, so the clause names
+    the bound org itself. Without it, the purge of a member in org A would
+    delete her capabilities in org B too.
+
+    Mutation: drop the org clause, and this test fails. Drop the entry, and
+    this test, the count dict above and
+    ``test_every_table_keyed_by_a_member_email_is_in_the_purge`` fail."""
+    from gateway.routes.admin.members import _PURGE_DELETES, _PURGE_KEEPS
+    from gateway.routes.tasks.settings import _BOUND_ORG
+
+    [rows] = [r for r in _PURGE_DELETES if r.table == "sandbox_capabilities"]
+    assert rows.key == "sandbox_capabilities"
+    assert rows.where == f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"
+    assert "sandbox_capabilities" not in {r.table for r in _PURGE_KEEPS}
+
+
+def test_the_tool_gaps_of_the_member_go_before_her_chats() -> None:
+    """SBX-1a (``agent_sandbox.md`` §7.4): the need of a ``tool_gaps`` row is
+    text about the member's work, so the purge deletes her rows in the bound
+    org. The entry runs before ``private_chat_sessions``, whose cascade takes
+    the rows of her private chats, so the count holds each row.
+
+    Mutation: drop the entry, and this and the count dict above fail, and so
+    does ``test_every_table_keyed_by_a_member_email_is_in_the_purge``."""
+    from gateway.routes.admin.members import _PURGE_DELETES, _PURGE_KEEPS
+    from gateway.routes.tasks.settings import _BOUND_ORG
+
+    from tests.unit._schema_cascade import cascade_closure
+
+    [rows] = [r for r in _PURGE_DELETES if r.table == "tool_gaps"]
+    assert rows.key == "tool_gaps"
+    assert rows.where == f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"
+    assert "tool_gaps" not in {r.table for r in _PURGE_KEEPS}
+    keys = [r.key for r in _PURGE_DELETES]
+    assert keys.index("tool_gaps") < keys.index("private_chat_sessions")
+    assert "tool_gaps" in cascade_closure("chat_session")
+
+
+def test_the_tool_run_rows_of_the_member_go_in_the_bound_org_only() -> None:
+    """SBX-4b1 (``agent_sandbox.md`` §7.3, §12.4 decision 10): a
+    ``user_tool_runs`` row holds the address of the member. A Delete of a
+    chat sets its ``thread_id`` to NULL and keeps it, so no chat cascade takes
+    it. The purge deletes each row of hers in the bound org.
+    ``test_user_tool_registry.py::test_the_member_purge_deletes_run_rows``
+    runs this entry on a real database.
+
+    Mutation: drop the entry, and this and the count dict above fail, and so
+    does ``test_every_table_keyed_by_a_member_email_is_in_the_purge``."""
+    from gateway.routes.admin.members import _PURGE_DELETES, _PURGE_KEEPS
+    from gateway.routes.tasks.settings import _BOUND_ORG
+
+    from tests.unit._schema_cascade import cascade_closure
+
+    [rows] = [r for r in _PURGE_DELETES if r.table == "user_tool_runs"]
+    assert rows.key == "user_tool_runs"
+    assert rows.where == f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"
+    assert "user_tool_runs" not in {r.table for r in _PURGE_KEEPS}
+    assert "user_tool_runs" not in cascade_closure("chat_session")

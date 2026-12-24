@@ -94,6 +94,29 @@ The cases that the spec names with no M number, each red under its own mutation:
   ``test_a_reply_to_a_finished_run_stays_open_with_its_question_open``.
 * ``R``: the rule also binds a typed request.
   ``test_the_typed_archive_rule_does_not_change``.
+
+SW-121e (task 5041, ``agent_coordination.md`` §5.13.8, Q24d). With
+``AGENT_ANSWER_ADDRESSEE_ORGS`` on, an addressed question lists for the people
+whom ``answer_right`` names, and ``can_answer`` follows the same rule.
+``TestTheNarrowedList`` holds it. ``R`` ``answer_right_sql``:
+
+* M23. Keep the creator, assignee and member arms on an addressed question.
+  ``test_with_both_flags_on_the_list_follows_answer_right``.
+* M24. Drop the stand-in arm. The same test (``why`` ``stand_in``).
+* M25. ``Q`` ``question_row``: the role test still gives ``can_answer`` on an
+  addressed question. The same test (the Everyone row of the owner).
+* M26. The stand-in arm ignores ``AGENT_ANSWER_STAND_INS_ORGS``.
+  ``test_with_the_addressee_flag_only_no_stand_in_is_listed``.
+* M27. The stand-in arm ignores ``giver_only``.
+  ``test_a_giver_only_question_is_not_listed_for_a_stand_in``.
+
+Task 3911 (the asker and the addressee of a row), on a committed tree:
+
+* M21. ``Q`` ``question_row``: ``run_member`` reads the address, not the name.
+  ``test_everyone_names_the_member_of_the_run_and_the_addressee`` and
+  ``test_a_row_carries_names_and_no_address``.
+* M22. ``people.core.names_of`` runs on the admin engine, so RLS does not
+  bind it. ``test_a_name_of_another_org_never_comes_back``.
 """
 
 from __future__ import annotations
@@ -168,8 +191,8 @@ FORBIDDEN_EVERYONE = (
 )
 ROW_KEYS = {
     "run_id", "activity_id", "task_id", "task_number", "task_title", "agent_name",
-    "client_via", "asked_at", "run_started_at", "project_path", "question",
-    "can_answer", "why",
+    "agent_label", "client_via", "asked_at", "run_started_at", "project_path", "question",
+    "can_answer", "why", "run_member", "addressee",
 }
 
 
@@ -225,6 +248,59 @@ class TestTheShape:
         assert not filters.agent_questions_allowed(None), "no org never opens it"
 
 
+class TestThePeopleOfARow:
+    """Task 3911. The row names the member that the run acts for, and the member
+    that the question names in ``for``. Names only, never an address."""
+
+    @staticmethod
+    def _row(*, content: dict, me: str = "c@x.test", names: dict | None = None,
+             member: str = "B@x.test") -> dict:
+        run = SimpleNamespace(
+            run_id="r", task_id="t", task_number=1, task_title="T", client_via=VIA,
+            agent_label="lane-x", run_started_at=None, why=None, may_answer=False,
+            member_email=member)
+        question = SimpleNamespace(
+            id="q", created_at=None, content=content, signal_metadata={},
+            content_metadata=None)
+        return agent_questions.question_row(run, question, [], review=True, me=me,
+                                            names=names)
+
+    def test_the_row_names_the_run_member_and_the_addressee(self) -> None:
+        row = self._row(content={"body": "Merge?", "for": "a@x.test"},
+                        names={"a@x.test": "Asha", "b@x.test": "Bina"})
+        assert row["run_member"] == {"name": "Bina", "is_you": False}
+        assert row["addressee"] == {"name": "Asha", "is_you": False}
+
+    def test_the_reader_is_you(self) -> None:
+        row = self._row(content={"for": "A@X.test"}, me="a@x.test",
+                        names={"a@x.test": "Asha"}, member="A@x.test")
+        assert row["addressee"] == {"name": "Asha", "is_you": True}
+        assert row["run_member"] == {"name": "Asha", "is_you": True}
+
+    def test_no_for_gives_no_addressee_and_a_missing_name_reads_none(self) -> None:
+        row = self._row(content={"body": "Merge?"}, names={})
+        assert row["addressee"] is None
+        assert row["run_member"] == {"name": None, "is_you": False}
+        row = self._row(content={"for": "a@x.test"}, names={})
+        assert row["addressee"] == {"name": None, "is_you": False}
+
+    def test_a_row_carries_no_address_of_a_person(self) -> None:
+        row = self._row(content={"body": "Merge?", "for": "a@x.test"}, names={})
+        assert "a@x.test" not in repr(row) and "b@x.test" not in repr(row.values())
+
+    def test_the_names_read_the_one_name_query(self) -> None:
+        """``people.core.names_of`` is the one query of a name. The list and its
+        60 s badge count read no name: only the page rows do."""
+        listed = agent_questions.questions_sql(
+            "TRUE", core.Visibility(unrestricted=True, email="x", groups=(),
+                                    organization_id="o"))
+        assert "display_name" not in listed and "FROM people" not in listed
+        rows = inspect.getsource(agent_questions.question_rows)
+        assert "from gateway.routes.people.core import names_of" in rows
+        source = inspect.getsource(agent_questions)
+        assert "FROM app_user" not in source and "def names_of" not in source
+
+
 class TestTheOneText:
 
     def test_the_list_and_the_route_read_one_text(self) -> None:
@@ -235,9 +311,14 @@ class TestTheOneText:
         assert agent_runs.person_may_answer_sql("r") in listed
         assert agent_runs.answer_reason_sql("r") in listed
         assert agent_runs.question_reason_sql("r") in listed
-        source = inspect.getsource(agent_runs.may_answer_run)
-        assert "person_may_answer_sql('r')" in source
-        assert "holds_answer_role(user)" in source
+        # SW-121 (task 4825): the route reads `answer_right`, and with the
+        # flag off its core reads the text of `person_may_answer_sql`, the
+        # reason of `answer_reason_sql`, then the role test.
+        assert "answer_right(" in inspect.getsource(agent_runs.may_answer_run)
+        assert agent_runs.person_may_answer_sql("r") == (
+            f"({agent_runs.answer_reason_sql('r')} IS NOT NULL)")
+        assert "answer_reason_sql('r')" in inspect.getsource(agent_runs._answer_right_of)
+        assert "holds_answer_role(user)" in inspect.getsource(agent_runs.answer_right)
         assert "person_may_answer_sql" in inspect.getsource(filters.agent_focus_clause)
 
     def test_the_list_names_the_status_for_the_partial_index(self) -> None:
@@ -300,7 +381,9 @@ class TestTheOneText:
             on = filters.agent_focus_clause("waiting")
         finally:
             release_tenant(scope)
-        assert agent_runs.person_may_answer_sql("s", me=filters.AGENT_FOCUS_ME) in on
+        # AP-16: the pill row names its run ``run_id``.
+        assert agent_runs.person_may_answer_sql(
+            "s", me=filters.AGENT_FOCUS_ME, run_id="s.run_id") in on
         assert ":me" not in on
 
     def test_a_connection_does_not_carry_its_members_role(self) -> None:
@@ -423,10 +506,10 @@ def _flag_off(monkeypatch: Any) -> None:
 
 
 async def _ask(w: Any, call: Any, task: str | None = None, *, agent: Any = None,
-               question: str = "Which database?") -> tuple[str, str]:
+               question: str = "Which database?", **start: Any) -> tuple[str, str]:
     """A run and an open question, from the real routes: ``(run id, question id)``."""
     who = agent or w.agent
-    run = await _start(w, call, user=who, task=task or w.task)
+    run = await _start(w, call, user=who, task=task or w.task, **start)
     asked = await _act(call, who, run["id"], **_select(question))
     assert asked.status_code == 201, asked.text
     assert asked.json()["run"]["status"] == "awaiting"
@@ -513,6 +596,7 @@ class TestTheRead:
             assert isinstance(row["task_number"], int)
             assert row["why"] == "created" and row["can_answer"] is True
             assert row["client_via"] == VIA and row["agent_name"] == "Claude Code"
+            assert row["agent_label"] is None  # the run sent no label
             assert row["asked_at"] and row["run_started_at"]
             assert row["project_path"] == [
                 {"id": w.mid["id"], "name": "Application"},
@@ -539,6 +623,15 @@ class TestTheRead:
             assert why == {w.task_both: "created", w.task_held: "created"}
             why = {r["task_id"]: r["why"] for r in await _rows(call, w.member)}
             assert why == {w.task_both: "my_agent", w.task_held: "assigned"}
+
+    async def test_a_row_names_the_lane_of_its_run(self, w):
+        """Task 4071. Box lanes share one client, so the row carries the label."""
+        async with _session(w.p) as call:
+            run, _question = await _ask(w, call, agent_label="lane-devx")
+            [row] = await _rows(call, w.creator)
+            assert row["run_id"] == run
+            assert row["agent_label"] == "lane-devx"
+            assert row["agent_name"] == "Claude Code"
 
     async def test_an_answer_takes_the_row_off_the_list(self, w):
         async with _session(w.p) as call:
@@ -614,6 +707,8 @@ class TestTheRead:
             [row] = got.json()["rows"]
             assert row["why"] == "my_agent" and row["can_answer"] is True
             assert [o["id"] for o in row["question"]["options"]] == ["approve", "decline"]
+            # EA-18b: a typed request carries its expiry, and a free question does not.
+            assert row["question"]["expires_at"]
             for reader in (w.creator, w.assignee, w.owner, w.admin, w.manager, w.viewer):
                 got = await _list(call, reader)
                 assert got.json()["rows"] == [], reader.email
@@ -622,6 +717,12 @@ class TestTheRead:
                 got = await _list(call, reader, scope="everyone")
                 assert got.json()["rows"] == [], reader.email
                 assert got.json()["counts"]["everyone"] == 0, reader.email
+
+    async def test_a_free_question_carries_no_expiry(self, w):
+        async with _session(w.p) as call:
+            await _ask(w, call)
+            [row] = await _rows(call, w.creator)
+            assert "expires_at" not in row["question"]
 
     async def test_a_question_on_a_closed_task_does_not_show(self, w):
         """It is a ``dangling`` row of Needs attention, and the sweep closes it."""
@@ -748,6 +849,92 @@ class TestWhoSeesWhat:
         async with _session(w.p) as call:
             await _ask(w, call, w.task_secret)
             assert await _rows(call, lost) == []
+
+
+async def _ask_of(w: Any, call: Any, named: str) -> str:
+    """A run of :data:`MEMBER` that asks :data:`ASSIGNEE`-style *named* in ``for``."""
+    run = await _start(w, call, user=w.agent, task=w.task)
+    asked = await _act(call, w.agent, run["id"], **{**_select("Merge it?"), "for": named})
+    assert asked.status_code == 201, asked.text
+    return run["id"]
+
+
+def _display(w: Any, email: str, name: str) -> None:
+    """The directory name (``people.name``), as ``people.core.names_of`` reads it."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE people SET name = :n WHERE lower(email) = lower(:e)"),
+                  {"n": name, "e": email})
+
+
+@_DB_GATE
+class TestThePeopleOfARowR8:
+    """Task 3911. A question asked of A (:data:`ASSIGNEE`) by a run of B
+    (:data:`MEMBER`), read by C (:data:`ADMIN`) in "Everyone"."""
+
+    async def test_everyone_names_the_member_of_the_run_and_the_addressee(self, w):
+        _display(w, MEMBER, "Bina Member")
+        _display(w, ASSIGNEE, "Asha Assignee")
+        try:
+            async with _session(w.p) as call:
+                run = await _ask_of(w, call, ASSIGNEE)
+                [row] = await _rows(call, w.admin, scope="everyone")
+                assert row["run_id"] == run
+                assert row["run_member"] == {"name": "Bina Member", "is_you": False}
+                assert row["addressee"] == {"name": "Asha Assignee", "is_you": False}
+                [row] = await _rows(call, w.assignee)
+                assert row["why"] == "asked_you"
+                assert row["addressee"] == {"name": "Asha Assignee", "is_you": True}
+                [row] = await _rows(call, w.member)
+                assert row["run_member"] == {"name": "Bina Member", "is_you": True}
+                assert row["addressee"]["is_you"] is False
+        finally:
+            _display(w, MEMBER, MEMBER)
+            _display(w, ASSIGNEE, ASSIGNEE)
+
+    async def test_a_row_carries_names_and_no_address(self, w):
+        _display(w, MEMBER, "Bina Member")
+        _display(w, ASSIGNEE, "Asha Assignee")
+        try:
+            async with _session(w.p) as call:
+                await _ask_of(w, call, ASSIGNEE)
+                got = await _list(call, w.admin, scope="everyone")
+                assert MEMBER not in got.text and ASSIGNEE not in got.text
+        finally:
+            _display(w, MEMBER, MEMBER)
+            _display(w, ASSIGNEE, ASSIGNEE)
+
+    async def test_a_question_with_no_for_has_no_addressee(self, w):
+        async with _session(w.p) as call:
+            await _ask(w, call)
+            [row] = await _rows(call, w.admin, scope="everyone")
+            assert row["addressee"] is None
+            # The trigger of migration 206 copies the display name (the address) to `people`.
+            assert row["run_member"] == {"name": MEMBER, "is_you": False}
+
+    async def test_a_name_of_another_org_never_comes_back(self, w):
+        _display(w, B_MEMBER, "Bo Other")
+        try:
+            async with _session(w.p) as call:
+                run_a = await _ask_of(w, call, ASSIGNEE)
+                await _ask(w, call, w.task_b, agent=w.agent_b)
+                got = await _list(call, w.admin, scope="everyone")
+                assert [r["run_id"] for r in got.json()["rows"]] == [run_a]
+                assert "Bo Other" not in got.text
+                # The name read itself, in the tenant session of org A: FORCE
+                # RLS on `people` hides the member of org B.
+                scope = bind_tenant(w.org)
+                try:
+                    from gateway.routes.people.core import names_of
+
+                    async with core._tenant_session() as db:
+                        names = await names_of(db, {B_MEMBER, ASSIGNEE})
+                finally:
+                    release_tenant(scope)
+                assert names == {ASSIGNEE: ASSIGNEE}
+                [row_b] = await _rows(call, w.b_admin, scope="everyone")
+                assert row_b["run_member"] == {"name": "Bo Other", "is_you": False}
+        finally:
+            _display(w, B_MEMBER, B_MEMBER)
 
 
 @_DB_GATE
@@ -1305,6 +1492,29 @@ class TestTheFocus:
 
 
 @_DB_GATE
+class TestTheRunWireCanAnswer:
+    """EA-18b. ``GET /agent-runs/{id}`` says if the reader may answer, from the
+    one rule of the write route, so the run panel never offers a refused button."""
+
+    async def test_can_answer_follows_the_write_rule_for_each_reader(self, w):
+        async with _session(w.p) as call:
+            run, _ = await _ask(w, call)
+            for reader in (w.creator, w.assignee, w.member, w.owner, w.admin, w.manager):
+                got = await call(reader, "GET", f"/projects/agent-runs/{run}")
+                assert got.json()["run"]["can_answer"] is True, reader.email
+            got = await call(w.viewer, "GET", f"/projects/agent-runs/{run}")
+            assert got.status_code == 200, got.text
+            assert got.json()["run"]["can_answer"] is False
+
+    async def test_with_the_flag_off_the_key_is_absent(self, w, monkeypatch):
+        _flag_off(monkeypatch)
+        async with _session(w.p) as call:
+            run, _ = await _ask(w, call)
+            got = await call(w.viewer, "GET", f"/projects/agent-runs/{run}")
+            assert "can_answer" not in got.json()["run"]
+
+
+@_DB_GATE
 class TestTheFlags:
 
     async def test_a7_with_the_flag_off_the_route_answers_404(self, w, monkeypatch):
@@ -1387,3 +1597,239 @@ class TestTheFlags:
             # The gates hold with the runs flag off too.
             assert (await _list(call, w.viewer, scope="everyone")).status_code == 403
             assert (await _list(call, w.creator, project=w.space["id"])).status_code == 404
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# R8: the My Day card (EA-18c). The real provider, on the real tables.
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+async def _card_signals(user: Any) -> tuple[Any, list[Any]]:
+    """The real ``agent_questions`` provider for *user*: its ``Found`` and
+    signals. It opens the Projects app's own session, so the tenant is bound
+    here as the middleware binds it."""
+    from gateway.routes.shell import needs
+
+    scope = bind_tenant(user.organization_id)
+    try:
+        found = await needs.REGISTRY["agent_questions"].run(user)
+        return found, found.signals()
+    finally:
+        release_tenant(scope)
+
+
+@_DB_GATE
+class TestTheMyDayCard:
+
+    async def test_the_card_counts_what_the_list_counts_and_shows_the_3_oldest(self, w):
+        async with _session(w.p) as call:
+            runs = []
+            for task in (w.task, w.task_other, w.task_third, w.task_held):
+                runs.append(await _ask(w, call, task=task))
+            listed = (await _list(call, w.creator)).json()
+            found, [signal] = await _card_signals(w.creator)
+            # One number in all three doors: the list's own `counts.mine`.
+            assert listed["counts"]["mine"] == 4
+            assert found.total == signal.facts["total"] == 4
+            # The 3 oldest, in the list's own order.
+            oldest = [r["activity_id"] for r in listed["rows"][:3]]
+            assert [q["activity_id"] for q in signal.facts["questions"]] == oldest
+            assert signal.title == "4 agent questions wait for you"
+            assert signal.facts["questions"][0]["path"]  # the project path, or the task title
+            assert signal.facts["questions"][0]["options"]
+
+    async def test_a_member_with_no_open_question_sees_no_card(self, w):
+        async with _session(w.p) as call:
+            await _ask(w, call)
+            # The viewer created nothing, holds no task and is not the run's member.
+            found, signals = await _card_signals(w.viewer)
+            assert found.total == 0 and signals == []
+
+    async def test_a_reader_of_another_org_sees_no_card(self, w):
+        async with _session(w.p) as call:
+            await _ask(w, call)
+            found, signals = await _card_signals(w.b_member)
+            assert found.total == 0 and signals == []
+
+    async def test_an_answered_question_leaves_the_card(self, w):
+        async with _session(w.p) as call:
+            run, _ = await _ask(w, call)
+            _, signals = await _card_signals(w.creator)
+            assert len(signals) == 1
+            done = await _act(call, w.creator, run, type="prompt", selected=["pg"],
+                              idempotency_key=_key())
+            assert done.status_code == 201, done.text
+            found, signals = await _card_signals(w.creator)
+            assert found.total == 0 and signals == []
+
+    async def test_with_the_flag_off_the_source_reads_absent(self, w, monkeypatch):
+        from gateway.routes.shell import needs
+
+        async with _session(w.p) as call:
+            await _ask(w, call)
+            _flag_off(monkeypatch)
+            with pytest.raises(needs.SourceAbsent):
+                await _card_signals(w.creator)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SW-121e: the narrowed list (Q24d)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _rule_flags(monkeypatch: Any, *, addressee: bool, stand_ins: bool) -> None:
+    """The two flags of §5.13.8. The fixture keeps ``AGENT_QUESTIONS_ORGS`` at
+    ``*``, so they act."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "agent_answer_addressee_orgs", "*" if addressee else "")
+    monkeypatch.setattr(settings, "agent_answer_stand_ins_orgs", "*" if stand_ins else "")
+
+
+def _stand_in(w: Any, giver: str, stand_in: str) -> None:
+    """One active record, and no other. The role of the stand-in comes from
+    the session of the reader (``holds_stand_in_role``)."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_answer_stand_ins"))
+        c.execute(text(
+            "INSERT INTO pm_answer_stand_ins (organization_id, giver, stand_in)"
+            " VALUES (CAST(:o AS uuid), :g, :s)"), {"o": w.org, "g": giver, "s": stand_in})
+
+
+@pytest.fixture
+def narrowed(w):
+    """The world of this file, with a clean stand-in table before and after."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_answer_stand_ins"))
+    yield w
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_answer_stand_ins"))
+
+
+_READERS = ("assignee", "admin", "owner", "member", "creator")
+
+
+async def _lists(w: Any, call: Any) -> tuple[dict[str, Any], dict[str, int], dict[str, Any]]:
+    """For each reader: For me as ``(run, why, can_answer)``, the Waiting on me
+    count of the leaf, and the Everyone rows of a role holder as
+    ``(run, can_answer)``."""
+    mine, counts, everyone = {}, {}, {}
+    for name in _READERS:
+        reader = getattr(w, name)
+        mine[name] = [(r["run_id"], r["why"], r["can_answer"]) for r in await _rows(call, reader)]
+        counts[name] = await _waiting_count(call, reader, w, project=w.leaf["id"])
+        if agent_runs.holds_answer_role(reader):
+            everyone[name] = [(r["run_id"], r["can_answer"])
+                              for r in await _rows(call, reader, scope="everyone")]
+    return mine, counts, everyone
+
+
+@_DB_GATE
+class TestTheNarrowedList:
+    """SW-121e. The question names :data:`ASSIGNEE` in ``for``. :data:`ADMIN`
+    is the stand-in of the assignee. :data:`OWNER` holds a role and no record.
+    The run's member and the creator are in the answer set of D-EA-14."""
+
+    async def test_with_both_flags_on_the_list_follows_answer_right(self, narrowed, monkeypatch):
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=True)
+        _stand_in(w, ASSIGNEE, ADMIN)
+        async with _session(w.p) as call:
+            run = await _ask_of(w, call, ASSIGNEE)
+            mine, counts, everyone = await _lists(w, call)
+        assert mine["assignee"] == [(run, "asked_you", True)]
+        assert mine["admin"] == [(run, "stand_in", True)]
+        assert mine["owner"] == mine["member"] == mine["creator"] == []
+        assert counts == {"assignee": 1, "admin": 1, "owner": 0, "member": 0, "creator": 0}
+        # The Everyone tab still lists it. The role gives no can_answer here.
+        assert everyone["owner"] == [(run, False)]
+        assert everyone["admin"] == [(run, True)]
+
+    async def test_with_the_addressee_flag_only_no_stand_in_is_listed(self, narrowed, monkeypatch):
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=False)
+        _stand_in(w, ASSIGNEE, ADMIN)
+        async with _session(w.p) as call:
+            run = await _ask_of(w, call, ASSIGNEE)
+            mine, counts, everyone = await _lists(w, call)
+        assert mine["assignee"] == [(run, "asked_you", True)]
+        assert mine["admin"] == []
+        assert counts["admin"] == 0 and counts["member"] == 0
+        assert everyone["admin"] == [(run, False)]
+
+    async def test_a_giver_only_question_is_not_listed_for_a_stand_in(self, narrowed, monkeypatch):
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=True)
+        _stand_in(w, ASSIGNEE, ADMIN)
+        async with _session(w.p) as call:
+            run = await _start(w, call, user=w.agent, task=w.task)
+            asked = await _act(call, w.agent, run["id"], **{
+                **_select("Flip the flag?"), "for": ASSIGNEE, "giver_only": "flag_flip"})
+            assert asked.status_code == 201, asked.text
+            mine, counts, everyone = await _lists(w, call)
+        assert mine["assignee"] == [(run["id"], "asked_you", True)]
+        assert mine["admin"] == [] and counts["admin"] == 0
+        assert everyone["admin"] == [(run["id"], False)]
+
+    async def test_a_stand_in_who_is_the_runs_member_has_no_row_and_no_right(
+            self, narrowed, monkeypatch):
+        """Q24h. The record names the run's member, who holds the stand-in
+        role. The member gets no For me row, no Waiting on me count and no
+        ``can_answer``. The addressee keeps the row."""
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=True)
+        _stand_in(w, ASSIGNEE, MEMBER)
+        member_admin = _person(MEMBER, w.org, roles=("admin",))
+        async with _session(w.p) as call:
+            run = await _ask_of(w, call, ASSIGNEE)
+            mine = await _rows(call, member_admin)
+            count = await _waiting_count(call, member_admin, w, project=w.leaf["id"])
+            everyone = [(r["run_id"], r["can_answer"])
+                        for r in await _rows(call, member_admin, scope="everyone")]
+            addressee = await _rows(call, w.assignee)
+        assert mine == []
+        assert count == 0
+        assert everyone == [(run, False)]
+        assert [r["run_id"] for r in addressee] == [run]
+
+    @pytest.mark.parametrize("state", ["expired", "revoked"])
+    async def test_an_expired_or_revoked_record_gives_no_row(
+            self, narrowed, monkeypatch, state):
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=True, stand_ins=True)
+        _stand_in(w, ASSIGNEE, ADMIN)
+        with w.p.admin_engine.begin() as c:
+            if state == "expired":
+                # A record is kept as written, so the past comes in at INSERT.
+                c.execute(text("DELETE FROM pm_answer_stand_ins"))
+                c.execute(text(
+                    "INSERT INTO pm_answer_stand_ins"
+                    " (organization_id, giver, stand_in, created_at, expires_at)"
+                    " VALUES (CAST(:o AS uuid), :g, :s,"
+                    " now() - interval '2 hours', now() - interval '1 hour')"),
+                    {"o": w.org, "g": ASSIGNEE, "s": ADMIN})
+            else:
+                c.execute(text(
+                    "UPDATE pm_answer_stand_ins SET revoked_at = now(), revoked_by = :g"),
+                    {"g": ASSIGNEE})
+        async with _session(w.p) as call:
+            run = await _ask_of(w, call, ASSIGNEE)
+            mine, counts, everyone = await _lists(w, call)
+        assert mine["assignee"] == [(run, "asked_you", True)]
+        assert mine["admin"] == [] and counts["admin"] == 0
+        assert everyone["admin"] == [(run, False)]
+
+    async def test_with_the_flag_off_the_list_is_as_on_main(self, narrowed, monkeypatch):
+        """The record exists and gives nothing. The member and the creator
+        keep the row, and the role gives ``can_answer`` on Everyone."""
+        w = narrowed
+        _rule_flags(monkeypatch, addressee=False, stand_ins=False)
+        _stand_in(w, ASSIGNEE, ADMIN)
+        async with _session(w.p) as call:
+            run = await _ask_of(w, call, ASSIGNEE)
+            mine, counts, everyone = await _lists(w, call)
+        assert mine["assignee"] == [(run, "asked_you", True)]
+        assert mine["member"] == [(run, "my_agent", True)]
+        assert mine["creator"] == [(run, "created", True)]
+        assert mine["admin"] == mine["owner"] == []
+        assert counts == {"assignee": 1, "admin": 0, "owner": 0, "member": 1, "creator": 1}
+        assert everyone["owner"] == [(run, True)] and everyone["admin"] == [(run, True)]

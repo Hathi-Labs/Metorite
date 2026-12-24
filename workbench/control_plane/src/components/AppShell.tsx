@@ -11,6 +11,12 @@
  *
  * Layout decisions come from useViewMode(); component-level tweaks elsewhere can
  * rely on plain Tailwind responsive prefixes (kept in sync via the viewport meta).
+ *
+ * ⚠️ The page never mounts again when the layout changes (task 4807). The two
+ * layouts are two frames, but the page renders through ONE portal at ONE place
+ * in the React tree. A frame only lends its `<main>` to the portal's host.
+ * Before, a turn of a tablet mounted the page again, and a box token that
+ * shows once was lost. Fence: `e2e/shell-breakpoint-keeps-page.spec.ts`.
  */
 
 import Button from "@/components/ui/Button";
@@ -28,6 +34,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
+import { pageHostRef } from "@/lib/shell/pageHost";
 import { useSession } from "next-auth/react";
 import { useChatScope, useChatSignOutClear } from "@/hooks/useChatSessions";
 import Sidebar, { NeedsCount } from "@/components/Sidebar";
@@ -40,6 +48,7 @@ import { isChromeless, visibleSections } from "@/lib/nav";
 import AccessGate from "@/components/AccessGate";
 import AccountStateBanner from "@/components/AccountStateBanner";
 import WelcomeDialog from "@/components/WelcomeDialog";
+import { ModeQuestion } from "@/components/onboarding/ModeQuestion";
 import { useAccess } from "@/components/AccessProvider";
 import { ThemeToggleMenuItem } from "@/components/ThemeToggle";
 import { DrawerAccountFoot, DrawerAccountHeader } from "@/components/AccountSwitcher";
@@ -48,18 +57,22 @@ import { ShellFrame } from "@/lib/shell/ShellBar";
 import { OPEN_COMMAND_BAR, shellBarOn } from "@/lib/shell/registry";
 import { ActivityControl, ActivityHost } from "@/lib/shell/ActivityControl";
 import { shellDockOn } from "@/lib/shell/dockFlag";
+import { useInstallNav } from "@/lib/shell/packageManifest";
 import { ShellBell, ShellBellHost } from "@/lib/shell/ShellBell";
 import { AgentPill, RunSignalsHost } from "@/lib/shell/RunSignals";
 import { shellChatOn } from "@/lib/shell/chatFlag";
 import { AssistantWorkArea } from "@/lib/shell/ChatBar";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { usePinOpenCount } from "@/lib/shell/usePinOpenCount";
 import { ChatNudge, useChatFirstLanding } from "@/lib/shell/ChatNudge";
-import { openAssistant } from "@/lib/shell/assistant";
+import { closeAssistant, openAssistant, useAssistant } from "@/lib/shell/assistant";
 // D99: the one assistant, loaded on demand, so a shell with the flag off
 // never carries the chat in its bundle.
 const AssistantDock = dynamic(() => import("@/lib/shell/AssistantDock"), { ssr: false });
 // WS-OB GD-4: the guide runner's one host. It is a shell part, so no app mounts it.
 const GuideHost = dynamic(() => import("@/lib/shell/GuideHost"), { ssr: false });
 import AppLauncher from "@/lib/shell/AppLauncher";
+import { listenForAppStore } from "@/lib/shell/appStoreFlag";
 import { GUIDE_MENU_EVENT } from "@/lib/shell/guide";
 import {
   ADD_APPS_HINT,
@@ -72,12 +85,13 @@ import {
   shellSidebar,
 } from "@/lib/shell/shellNav";
 import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
+import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
+import { useMyUsageEnabled } from "@/lib/useMyUsage";
 import { rowMeta, rowName } from "@/lib/shell/navNeeds";
 import { useNavNeeds } from "@/lib/shell/useNavNeeds";
-import { shouldPollWorkspace } from "@/lib/access";
+import { canUseFeature, hasCapability, isOrgless, shouldPollWorkspace } from "@/lib/access";
 import { useSaveZone } from "@/lib/shell/saveZone";
 import { useShellPending, useShellPrefs } from "@/lib/shell/shellPrefs";
-import OrgBrandLockup from "@/components/OrgBrandLockup";
 import { SidebarFoldProvider } from "@/components/SidebarFold";
 // The task manager's Focus Mode session (room + minimizable timer dock). Lives
 // in the SHELL so the running timer stays visible across every app in the
@@ -88,29 +102,40 @@ import { SubtaskPromptHost } from "@/app/tasks/components/SubtaskPromptHost";
 // in-progress meeting recording follows the user across every app (spec §5.2).
 import { LiveDock } from "@/app/notes/components/LiveDock";
 import { navDetail, type PhoneNav } from "@/app/crm/lib/phoneNav";
-import { myWorkEnabled } from "@/app/projects/lib/myWorkFlag";
-import { projectsPhoneTabs } from "@/app/projects/lib/phoneTabs";
+import { sendBarTap } from "@/lib/phoneBarTap";
+import { hrefSelected, phoneBarFor, resolvePhoneTabs } from "@/lib/shell/phoneBar";
+import { PHONE_BAR_EVENT, currentPhoneBarReport, type PhoneBarReport } from "@/lib/shell/phoneBarEvent";
 import { RecordingDock } from "@/app/notes/components/RecordingDock";
 import { LAYER_CLASS } from "@/lib/layers";
+import { productName } from "@/lib/brand";
 // ---------------------------------------------------------------------------
 // Mobile drawer context — lets child pages inject content into the hamburger
 // drawer without AppShell needing to know about sessions or filters.
 // ---------------------------------------------------------------------------
 
+/** What the open drawer shows: the shell's Menu, or a page's own sheet. */
+type DrawerKind = "menu" | "sheet";
+
 type MobileDrawerCtx = {
   /** True when the drawer is currently open. */
   isOpen: boolean;
+  /** What the open drawer shows. A page's `open(content)` is a `sheet`. */
+  shows: DrawerKind;
   /** Open the drawer with the given React content. */
-  open: (content: ReactNode) => void;
+  open: (content: ReactNode, kind?: DrawerKind) => void;
   /** Close the drawer. */
   close: () => void;
 };
 
-const MobileDrawerCtx = createContext<MobileDrawerCtx>({
+/** The drawer of a desktop: there is none, so open and close do nothing. */
+const NO_DRAWER: MobileDrawerCtx = {
   isOpen: false,
+  shows: "sheet",
   open: () => {},
   close: () => {},
-});
+};
+
+const MobileDrawerCtx = createContext<MobileDrawerCtx>(NO_DRAWER);
 
 export function useMobileDrawer(): MobileDrawerCtx {
   return useContext(MobileDrawerCtx);
@@ -128,6 +153,22 @@ export function useMobileDrawer(): MobileDrawerCtx {
 const FULL_MAIN =
   "min-h-0 min-w-0 flex-1 overflow-auto glass:mt-2 glass:mr-2 glass:mb-2 glass:rounded-2xl glass:bg-card glass:shadow-card";
 
+/**
+ * The host of the page (task 4807). The shell makes it once, and the page
+ * renders into it through a portal. Each frame's `<main>` takes it in its ref,
+ * so the host moves to the new `<main>` and React keeps the page as it is.
+ * `display: contents` gives the host no box of its own, so the page lays out
+ * in `<main>` as it did before. The server never draws the page here: the
+ * shell holds the door until access resolves, and that happens in the browser.
+ */
+function makePageHost(): HTMLDivElement | null {
+  if (typeof document === "undefined") return null;
+  const host = document.createElement("div");
+  host.setAttribute("data-shell-page", "");
+  host.style.display = "contents";
+  return host;
+}
+
 // ---------------------------------------------------------------------------
 // AppShell
 // ---------------------------------------------------------------------------
@@ -136,6 +177,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const { isMobile, isNarrow, forceDesktop, toggleView } = useViewMode();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerContent, setDrawerContent] = useState<ReactNode>(null);
+  const [drawerKind, setDrawerKind] = useState<DrawerKind>("sheet");
   const pathname = usePathname();
   const { access, loading: accessLoading } = useAccess();
 
@@ -159,6 +201,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   // section in the same tab. An unknown org (the access read has not
   // answered) changes nothing, so the first load does not empty it twice.
   const cacheOrg = access.organization?.id ?? null;
+  // PKG-19a-2: one pane open for each route change, behind its own flag.
+  usePinOpenCount(pathname, signedInAs);
   useEffect(() => {
     bindIdentity(signedInAs, cacheOrg);
   }, [signedInAs, cacheOrg]);
@@ -192,15 +236,24 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   useChatFirstLanding(isMobile);
 
   // The shell nav flag, read once as the Sidebar reads it: the dev override
-  // must not flip mid-session, and the two must agree on the frame.
+  // must not flip mid-session, and the two must agree on the frame. An Aroh
+  // build reads the same flag and takes the same frame (AROH-11b, task 6220).
   const [navOn] = useState(() => shellNavOn());
   // NS-6: the one bell, behind its own flag. Read once, as above.
   const [dockOn] = useState(() => shellDockOn());
-  // D99: the chat bar and the one assistant, behind their own flag.
+  // D99: the chat bar and the one assistant, behind their own flag. An Aroh
+  // build carries the same assistant (AROH-10j, task 6216, `aroh_look.md` §8.1).
   const [chatOn] = useState(() => shellChatOn());
 
-  const openDrawer = useCallback((content: ReactNode) => {
+  // Task 4807: the one host of the page, and the ref that puts it in a frame's `<main>`.
+  const [pageHost] = useState(makePageHost);
+  // Task 5566: the ref parks the host before React removes the old `<main>`, and the moves keep a custom screen
+  // running over a switch of layout (`lib/shell/pageHost.ts`).
+  const holdPage = useMemo(() => pageHostRef(pageHost), [pageHost]);
+
+  const openDrawer = useCallback((content: ReactNode, kind: DrawerKind = "sheet") => {
     setDrawerContent(content);
+    setDrawerKind(kind);
     setDrawerOpen(true);
   }, []);
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
@@ -250,6 +303,87 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
+  // ── No organization: one page, and no app around it (task 6025) ──────────
+  // `AccessGate` draws that page, and it keeps the org-aware link. Before, only
+  // the page went. The command bar, the assistant, the phone's Ask tab and the
+  // polls stayed, so such a person could chat, and each run was refused: 269
+  // runs in 15 minutes (production, 2026-12-10).
+  // Fence: `src/components/onboarding/noMembership.test.tsx`.
+  if (isOrgless(access)) {
+    return (
+      <main className="h-dvh overflow-auto bg-background">
+        <AccessGate>{children}</AccessGate>
+      </main>
+    );
+  }
+
+  // ── The page, at one place in the tree (task 4807) ───────────────────────
+  // CP-2j: the banner sits INSIDE the scrolling column, above the page, so it
+  // scrolls away rather than eating vertical space on every screen. It
+  // renders nothing for an `active` org, the common case.
+  const pageBody = (
+    <>
+      <AccountStateBanner />
+      <AccessGate>{children}</AccessGate>
+    </>
+  );
+  // With no host (no document), the page draws in `<main>` itself.
+  const page = pageHost ? createPortal(pageBody, pageHost, "page") : null;
+  const inMain = page ? null : pageBody;
+  // ── The chrome hosts, at one place in the tree (task 5205) ────────────────
+  // Each one holds state that a resize must not lose: a running focus timer
+  // (`FocusSession`), a live recording (`RecordingDock`, `LiveDock`), an open
+  // dialog (`ModeQuestion`, `WelcomeDialog`) and the guide's step
+  // (`GuideHost`). They draw as fixed layers or in a portal, so they need no
+  // frame to sit in. Both layouts get this one list, and it comes BEFORE the
+  // chrome, so a drawer and the "Mobile view" pill still paint over a dock of
+  // the same layer, as they did. One order changed on purpose: the page sits in
+  // the chrome, so a page overlay of the same layer (a modal scrim at z-60, 70
+  // or 80) now paints over a dock or the focus room, where it painted under
+  // them before. The scrim then dims the dock behind it. The phone's one difference is a prop:
+  // `GuideHost` takes `phone`. The docks place themselves with responsive
+  // classes and `--phone-bar-h`. Before, each frame mounted its own copy, and
+  // a turn of a tablet stopped the timer and dropped the recording. Fences:
+  // `src/components/appShellHosts.test.ts` and
+  // `e2e/shell-hosts-keep-state.spec.ts`.
+  const hosts = (
+    <>
+      <GuideHost phone={isMobile} />
+      {/* THEME-1: "Light or dark?" at an invited member's first sign-in. */}
+      <ModeQuestion />
+      <WelcomeDialog />
+      {/* Focus Mode session: full-screen room, or, minimized, a compact timer
+          strip that extends the bottom bar upward on a phone. */}
+      <FocusSession />
+      {/* D-PM-38 (S5) — the store's subtask question. Global, like the
+          store: Focus Mode and the Calendar complete tasks too. */}
+      <SubtaskPromptHost />
+      {/* Live recording dock — on a phone it sits above the bottom nav (and
+          above the Focus pill when both are up), so the menu bar never clips it. */}
+      <RecordingDock />
+      {/* Server-side "live now" presence (bot calls / other devices). */}
+      <LiveDock />
+    </>
+  );
+  // Both layouts return this one wrapper, so React matches the two trees down
+  // to `page`, and only the chrome changes. The fold has no rail on a phone,
+  // so it is off there. The drawer is a phone's only, so a desktop gets none.
+  const shell = (chrome: ReactNode) => (
+    <SidebarFoldProvider placement="rail" off={isMobile}>
+      <MobileDrawerCtx.Provider
+        value={
+          isMobile
+            ? { isOpen: drawerOpen, shows: drawerKind, open: openDrawer, close: closeDrawer }
+            : NO_DRAWER
+        }
+      >
+        {hosts}
+        {chrome}
+        {page}
+      </MobileDrawerCtx.Provider>
+    </SidebarFoldProvider>
+  );
+
   // ── Desktop layout ───────────────────────────────────────────────────────
   if (!isMobile) {
     // Three frames (`desktopFrame`, fenced in `shellNav.test.ts`). `full` is
@@ -267,10 +401,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     // "Full-height sidebar"). The shell bar sits over the page column only.
     // It replaces the full-width bar of 2026-10-09, whose fold control sat
     // outside the sidebar.
-    return (
-      <SidebarFoldProvider placement="rail">
+    return shell(
       <div data-app-shell="" className="relative flex h-dvh overflow-clip glass:bg-grouped">
-        <GuideHost />
         {frame === "full" ? (
           <>
             <Sidebar />
@@ -283,15 +415,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                       both shell flags. */}
                   {chatOn ? (
                     <AssistantWorkArea assistant={<AssistantDock />}>
-                      <main className={FULL_MAIN}>
-                        <AccountStateBanner />
-                        <AccessGate>{children}</AccessGate>
+                      <main ref={holdPage} className={FULL_MAIN}>
+                        {inMain}
                       </main>
                     </AssistantWorkArea>
                   ) : (
-                    <main className={FULL_MAIN}>
-                      <AccountStateBanner />
-                      <AccessGate>{children}</AccessGate>
+                    <main ref={holdPage} className={FULL_MAIN}>
+                      {inMain}
                     </main>
                   )}
                 </div>
@@ -301,10 +431,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         ) : (
           <Sidebar />
         )}
-        {/* CP-2j: the banner sits INSIDE the scrolling column, above the page,
-            so it scrolls away rather than eating vertical space on every
-            screen. It renders nothing for an `active` org, which is the
-            overwhelmingly common case. */}
         {/* NS-1: with the shell bar on, one constant row across the top
             holds the command bar. Each app draws its own title bar under it
             (`AppTopBar`, owner 2026-10-10). Off, the page column is exactly
@@ -312,19 +438,16 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {frame === "column" ? (
           <div className="flex min-w-0 flex-1 flex-col">
             <ShellFrame>
-              <main className="min-h-0 min-w-0 flex-1 overflow-auto">
-                <AccountStateBanner />
-                <AccessGate>{children}</AccessGate>
+              <main ref={holdPage} className="min-h-0 min-w-0 flex-1 overflow-auto">
+                {inMain}
               </main>
             </ShellFrame>
           </div>
         ) : frame === "classic" ? (
-          <main className="flex-1 min-w-0 overflow-auto">
-            <AccountStateBanner />
-            <AccessGate>{children}</AccessGate>
+          <main ref={holdPage} className="flex-1 min-w-0 overflow-auto">
+            {inMain}
           </main>
         ) : null}
-        <WelcomeDialog />
         {/* WS-51 S3: the one activity panel, in every frame. Under the shell
             bar's right end when the bar is on. Near the top, beside the
             sidebar head that holds the control, when it is off. */}
@@ -335,12 +458,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {/* WS-51 S5: unread marks, the finished toast, and the hidden tab's
             title and favicon. It draws nothing. */}
         <RunSignalsHost />
-        <FocusSession />
-        {/* D-PM-38 (S5) — the store's subtask question. Global, like the
-            store: Focus Mode and the Calendar complete tasks too. */}
-        <SubtaskPromptHost />
-        <RecordingDock />
-        <LiveDock />
 
         {/* Floating "Mobile view" pill — only when desktop is forced on a phone. */}
         {isNarrow && forceDesktop && (
@@ -352,16 +469,14 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             Mobile view
           </button>
         )}
-      </div>
-      </SidebarFoldProvider>
+      </div>,
     );
   }
 
   // ── Mobile layout ────────────────────────────────────────────────────────
-  return (
-    <MobileDrawerCtx.Provider
-      value={{ isOpen: drawerOpen, open: openDrawer, close: closeDrawer }}
-    >
+  return shell(
+    <>
+      <PhoneNavFlag />
       {/* No top app bar on mobile — every screen is reachable from the bottom
           nav, so pages get the full viewport. pt-safe on the shell keeps
           content out of the notch/status bar. */}
@@ -372,19 +487,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {shellBarOn() ? (
           // The same command bar, and its keys, with no row on the phone.
           <ShellFrame bar={false}>
-            <main className="flex-1 min-h-0 overflow-y-auto pb-nav">
-              <AccountStateBanner />
-              <AccessGate>{children}</AccessGate>
+            <main ref={holdPage} className="flex-1 min-h-0 overflow-y-auto pb-nav">
+              {inMain}
             </main>
           </ShellFrame>
         ) : (
-          <main className="flex-1 min-h-0 overflow-y-auto pb-nav">
-            <AccountStateBanner />
-            <AccessGate>{children}</AccessGate>
+          <main ref={holdPage} className="flex-1 min-h-0 overflow-y-auto pb-nav">
+            {inMain}
           </main>
         )}
-        <GuideHost phone />
-        <WelcomeDialog />
         {/* WS-51 S3: the one activity panel, as a bottom sheet. The Menu
             drawer holds the control, with the shell bar flag on or off. */}
         <ActivityHost placement="sheet" />
@@ -397,27 +508,28 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             badge carries the pill's count. */}
         {chatOn ? null : <AgentPill />}
 
-        {/* Bottom navigation bar — fixed at viewport bottom, never scrolls. pb-safe lifts it above the iOS home indicator */}
-        <div className={`fixed bottom-0 inset-x-0 ${LAYER_CLASS.bottomNav} border-t border-border bg-card/90 backdrop-blur pb-safe glass:border-t-0 glass:glass-chrome glass:rounded-t-2xl`}>
+        {/* Bottom navigation bar — fixed at viewport bottom, never scrolls.
+            MOB-9: it is `--phone-bar-h` tall (3.5rem plus its foot), and it paints above every
+            overlay (`LAYER_CLASS.bottomNav`). `globals.css` ends each full-height fixed layer at
+            its top edge while `data-phone-nav` is on <html>.
+            The foot (`--phone-bar-foot`) is the home-indicator inset and never less than 0.75rem,
+            so the labels keep clear of a rounded iPhone corner (owner, 2026-11-07).
+            The top edge is SQUARE and keeps its hairline, in the glass look too: a sheet ends on
+            that edge, and round corners with no line left two gaps where the sheet seemed to run
+            on behind the bar (owner, 2026-11-07, on the Calendar Schedule sheet). Fence:
+            `layers.test.ts`. */}
+        <div data-phone-nav-bar="" className={`fixed bottom-0 inset-x-0 box-border h-[var(--phone-bar-h)] ${LAYER_CLASS.bottomNav} border-t border-border bg-card/90 backdrop-blur pb-[var(--phone-bar-foot)] glass:glass-chrome`}>
           {/* CF-2: one nudge above the Ask tab, for a member who never wrote
               to the assistant. Behind the chat-first flag. */}
           {chatOn ? <ChatNudge placement="tab" /> : null}
           <MobileBottomNavInner pathname={pathname} toggleView={toggleView} />
         </div>
 
-        {/* Focus Mode session: full-screen room, or — minimized — a compact
-            timer strip that extends the bottom bar upward. */}
-        <FocusSession />
-        <SubtaskPromptHost />
-        {/* Live recording dock — sits above the bottom nav (and above the Focus
-            pill when both are up), so the menu bar never clips it. */}
-        <RecordingDock />
-        {/* Server-side "live now" presence (bot calls / other devices). */}
-        <LiveDock />
-        {/* D99: the one assistant, as a full-screen sheet over the nav. */}
+        {/* D99: the one assistant, as a full-height sheet that ends at the nav's top edge (MOB-9). */}
         {chatOn ? <AssistantDock phone /> : null}
 
-        {/* Unified drawer (slide-up panel for bottom-nav tab content) */}
+        {/* Unified drawer (slide-up panel for bottom-nav tab content). It ends at the bar's top
+            edge (MOB-9), so every tab stays in reach. */}
         {drawerOpen && (
           <div className="fixed inset-0 z-[70]">
             <div
@@ -429,7 +541,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 Glass keeps the reason: the sheet takes the menu material, the
                 near-opaque one (95%) that is made to read over anything, so
                 no word of the page shows through it (D143, GL-3). */}
-            <aside className="absolute inset-x-0 bottom-0 flex max-h-[85%] flex-col rounded-t-2xl border-t border-border bg-card shadow-2xl chat-fade-in glass:border-t-0 glass:glass-menu-flat">
+            <aside
+              data-drawer="sheet"
+              className="absolute inset-x-0 bottom-0 flex max-h-[85%] flex-col rounded-t-2xl border-t border-border bg-card shadow-2xl chat-fade-in glass:border-t-0 glass:glass-menu-flat"
+            >
               {/* Drag handle */}
               <div className="flex justify-center pt-2 pb-1">
                 <div className="w-10 h-1 rounded-full bg-muted-foreground/30" />
@@ -441,7 +556,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         )}
       </div>
-    </MobileDrawerCtx.Provider>
+    </>,
   );
 }
 
@@ -461,7 +576,19 @@ function MobileBottomNavInner({
   pathname: string | null;
   toggleView: () => void;
 }) {
-  const { isOpen, open, close } = useMobileDrawer();
+  const { isOpen, shows, open, close } = useMobileDrawer();
+  const menuOpen = isOpen && shows === "menu";
+  // MOB-9: the assistant's sheet is open when it is open and not the strip.
+  const assistantSt = useAssistant();
+  const sheetOpen = assistantSt.open && assistantSt.mode !== "peek";
+  // The tab whose tap opened the sheet that shows now, for the second tap.
+  // `pendingTab` holds a tab for a moment after its tap. The drawer that
+  // opens in that moment is that tab's.
+  const openedBy = useRef<string | null>(null);
+  const pendingTab = useRef<string | null>(null);
+  useEffect(() => {
+    openedBy.current = isOpen ? pendingTab.current : null;
+  }, [isOpen]);
   // Same access filter as the desktop Sidebar — the two navs must agree, or a
   // pane hidden on desktop reappears in the phone drawer. Same unresolved rule
   // too: `null` yields nothing and the skeleton below holds the space.
@@ -470,10 +597,15 @@ function MobileBottomNavInner({
     accessLoading ? null : access.features,
     access.is_admin,
   );
-  // The shell nav (NS-2): the drawer takes the sidebar's shape (§9).
+  // The shell nav (NS-2): the drawer takes the sidebar's shape (§9). An Aroh
+  // build draws this same drawer (AROH-11b, task 6220).
   const [shellNav] = useState(() => shellNavOn());
+  const navOn = shellNav;
   // WS-63 PZ-25: the "Assistant settings" account row, only with the profile on for this org.
   const assistant = useAssistantProfileEnabled();
+  const agents = useAgentGuidanceEnabled();
+  // ORG-USAGE-3a: "Your usage", only on a 200 of the own read.
+  const usage = useMyUsageEnabled();
   // "Home", or "My Day" with that flag on (NS-3). Read once, as above.
   // ⚠️ Read in `useState`, as `shellNavOn` is: with the dev-only
   // `localStorage` override the server and the browser can disagree, and
@@ -483,19 +615,32 @@ function MobileBottomNavInner({
   const [home] = useState(() => homePane());
   // NS-6: the one bell sits beside the activity control here, as on the bar.
   const [dockOn] = useState(() => shellDockOn());
-  // D99: the chat bar replaces each app's own assistant tab.
+  // D99: the chat bar replaces each app's own assistant tab. An Aroh build
+  // carries it too (AROH-10j, task 6216).
   const [chatOn] = useState(() => shellChatOn());
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [launcherHint, setLauncherHint] = useState<string | undefined>(undefined);
+  // STORE-1: the phone half of the store's open request (the Sidebar holds the desktop half).
+  const [launcherAt, setLauncherAt] = useState<string | undefined>(undefined);
+  useEffect(() => listenForAppStore((section) => {
+    close();
+    setLauncherHint(undefined);
+    setLauncherAt(section);
+    setLauncherOpen(true);
+  }), [close]);
   // The member's stars (owner, 2026-10-11), the same model as the desktop
   // sidebar: each category lists only the apps they starred.
   const shell = useShellPrefs();
-  const drawerSections = shellNav
-    ? shellSidebar(navSections, shell.loading ? undefined : shell.layout)
-    : navSections;
+  // PKG-8a: the panes of the installs join "Apps" here too, through the hook that
+  // the desktop sidebar calls, so the phone shows the same installs.
+  const drawerSections = useInstallNav(
+    shellNav ? shellSidebar(navSections, shell.loading ? undefined : shell.layout) : navSections,
+    access.features,
+    navOn ? { held: navSections, layout: shell.loading ? undefined : shell.layout } : undefined,
+  );
   // The skeleton holds the place while the first layout read is out, as on
   // the desktop sidebar (`useShellPending`).
-  const shellPending = useShellPending(shellNav && shell.loading);
+  const shellPending = useShellPending(navOn && shell.loading);
   const navWaiting = accessLoading || shellPending;
   // The run badge (WS-51 S1), from the one shared poller. Each drawer link
   // shows its app's count. The bottom bar shows the total on every page: on
@@ -572,6 +717,7 @@ function MobileBottomNavInner({
             <Link
               href={home.href}
               onClick={close}
+              {...(DESIGN_REFRESH && isActive(pathname, home.href) ? { "data-drawer-row": "active" } : {})}
               className={`rounded-lg glass:rounded-row px-3 py-2.5 tech-transition flex items-center gap-2.5 ${
                 isActive(pathname, home.href)
                   ? "bg-primary/10 text-primary"
@@ -609,6 +755,7 @@ function MobileBottomNavInner({
                     href={p.href}
                     onClick={close}
                     aria-label={rowName(p.label, appNeeds[p.href], b?.label, floor)}
+                    {...(DESIGN_REFRESH && active ? { "data-drawer-row": "active" } : {})}
                     className={`rounded-lg glass:rounded-row px-3 py-2.5 tech-transition flex items-center gap-2.5 ${
                       active
                         ? "bg-primary/10 text-primary"
@@ -678,7 +825,7 @@ function MobileBottomNavInner({
       {/* The rare acts, after the apps: the member's pages, the settings and
           sign-out, in one list (owner review, 2026-10-09). */}
       <div className="mt-auto border-t border-border px-2 py-3">
-        <DrawerAccountFoot you={shellNav ? accountLinks(navSections, { assistant }) : undefined} onNavigate={close}>
+        <DrawerAccountFoot you={shellNav ? accountLinks(navSections, { assistant, agents, usage }) : undefined} onNavigate={close}>
           <ThemeToggleMenuItem onClick={close} />
           <Button variant="ghost" size="none" layout="flex items-center" onClick={() => { toggleView(); close(); }} className="w-full gap-3 px-3 py-2.5 text-sm">
             <AppIcon name="Monitor" size={16} className="shrink-0" />
@@ -689,60 +836,48 @@ function MobileBottomNavInner({
     </>
   );
 
-  const isChatPage = pathname?.startsWith("/chat") ?? false;
   const tabBadge = runBadge(activeCount, needsTotal, unreadTotal);
-  const isEmailPage = pathname?.startsWith("/email") ?? false;
-  const isTasksPage = pathname?.startsWith("/tasks") ?? false;
-  // Notes actions live on the library page; the meeting/session sub-pages have
-  // their own in-view controls, so scope the context tabs to the list.
-  const isNotesPage = pathname === "/notes";
-  // WhatsApp: "Sections" (the app sub-nav) applies across every /whatsapp page;
-  // "Triage" (the stream filter) is inbox-only. Both open bottom drawers.
-  const isWhatsAppPage = pathname?.startsWith("/whatsapp") ?? false;
-  const isWhatsAppInbox = pathname === "/whatsapp";
-  // App Workshop editor: chat and the preview/code/tests pane are full-screen
-  // alternatives on mobile (desktop shows both side by side) — the page owns
-  // the "workshop-*" cc-mobile-nav detail values.
-  const isAppWorkshopEditPage =
-    (pathname?.startsWith("/build/apps/") && pathname?.endsWith("/edit")) ?? false;
-  // Projects: three things the desktop layout owns have no home on a phone —
-  // the project tree (a 240px rail), the five view modes (a toolbar row) and
-  // ⌘K search (a keyboard). Each becomes a tab here; the page turns the first
-  // two into drawer sheets and the third into its own overlay. Notifications
-  // stay in the page's own title row: the bell is self-anchored and has no
-  // external open control, so a tab could not raise it.
-  const isProjectsPage = pathname?.startsWith("/projects") ?? false;
-  const projectsTabs = projectsPhoneTabs(myWorkEnabled());
-  // CRM (CRM-U10): the page names the lists of the bar and the one on screen,
-  // because it knows the mode, the source's labels and the rows Zoho turned
-  // off. It emits `cc-crm-nav`, and `null` when it unmounts.
-  const isCrmPage = pathname?.startsWith("/crm") ?? false;
+  // The bar of this app (MOB-12): the registry names the tabs by the path
+  // (`lib/shell/phoneBar.ts`), and the page tells the shell, in ONE event,
+  // which tab is selected, which tabs to hide and which counts to draw.
+  const bar = phoneBarFor(pathname);
+  const [report, setReport] = useState<PhoneBarReport | null>(null);
+  useEffect(() => {
+    /* eslint-disable react-hooks/set-state-in-effect -- a page that painted first left its report in the store */
+    setReport(currentPhoneBarReport());
+    /* eslint-enable react-hooks/set-state-in-effect */
+    const h = (e: Event) => setReport((e as CustomEvent<PhoneBarReport | null>).detail ?? null);
+    window.addEventListener(PHONE_BAR_EVENT, h);
+    return () => window.removeEventListener(PHONE_BAR_EVENT, h);
+  }, []);
+  // The member's access gates a tab. While access resolves, a gated tab waits,
+  // so the bar does not draw a tab and then take it back.
+  const barTabs = resolvePhoneTabs(bar, pathname ?? "", {
+    ask: chatOn,
+    hide: report?.hide,
+    allowed: (t) =>
+      (!t.feature || (!accessLoading && canUseFeature(access, t.feature))) &&
+      (!t.capability || (!accessLoading && hasCapability(access, t.capability))),
+  });
+  const barDefault = bar && "tabs" in bar.entry ? bar.entry.defaultActive : undefined;
+  // A page may name the assistant tab (the Studio IDE says "Mira"), while it draws tabs of its own.
+  const askLabel = (barTabs.length ? bar?.askLabel : undefined) ?? "Ask";
+  // The accessible name holds the visible word, so a voice command finds the tab.
+  const askName = askLabel === "Ask" ? productName() : askLabel;
+  const selectedTab = report?.active ?? barDefault ?? null;
+  // On a page with a Chats tab, that tab carries the run badge. Elsewhere the
+  // Menu tab does (when the Ask tab is absent).
+  const chatsTab = barTabs.some((t) => t.runBadge);
+  // CRM (CRM-U10): the one dynamic bar. The page names the lists of the bar
+  // and the one on screen, because it knows the mode, the source's labels and
+  // the rows Zoho turned off. It emits `cc-crm-nav`, and `null` when it
+  // unmounts.
+  const hasDynamicBar = !!bar && "dynamic" in bar.entry;
   const [crmNav, setCrmNav] = useState<PhoneNav | null>(null);
   useEffect(() => {
     const h = (e: Event) => setCrmNav((e as CustomEvent<PhoneNav | null>).detail ?? null);
     window.addEventListener("cc-crm-nav", h);
     return () => window.removeEventListener("cc-crm-nav", h);
-  }, []);
-
-  // Tasks: the bottom bar reflects which My Tasks section you're in. The page emits
-  // `cc-tasks-section` whenever the active view changes.
-  const [tasksSection, setTasksSection] = useState("inbox");
-  useEffect(() => {
-    const h = (e: Event) =>
-      setTasksSection((e as CustomEvent<string>).detail || "inbox");
-    window.addEventListener("cc-tasks-section", h);
-    return () => window.removeEventListener("cc-tasks-section", h);
-  }, []);
-
-  // Email: with no mailbox the page shows only "Connect your email", so the
-  // Inbox / Automation / AI Chat tabs would open empty sheets. The page emits
-  // `cc-email-empty` (true while the empty state shows, false otherwise and on
-  // unmount), and the tabs hide while it is true (WS-17 EM-T3b).
-  const [emailEmpty, setEmailEmpty] = useState(false);
-  useEffect(() => {
-    const h = (e: Event) => setEmailEmpty((e as CustomEvent<boolean>).detail === true);
-    window.addEventListener("cc-email-empty", h);
-    return () => window.removeEventListener("cc-email-empty", h);
   }, []);
 
   // WS-OB GD-4: the guide opens and closes the Menu drawer, which holds the
@@ -752,112 +887,107 @@ function MobileBottomNavInner({
   menuRef.current = menuContent;
   useEffect(() => {
     const h = (e: Event) => {
-      if ((e as CustomEvent<string>).detail === "open") open(menuRef.current);
+      if ((e as CustomEvent<string>).detail === "open") open(menuRef.current, "menu");
       else close();
     };
     window.addEventListener(GUIDE_MENU_EVENT, h);
     return () => window.removeEventListener(GUIDE_MENU_EVENT, h);
   }, [open, close]);
 
+  // The drawer holds a SNAPSHOT: `open` keeps the node of the tap. So the open
+  // Menu takes the new content when the list it draws changes (task 3587). A
+  // tap while the first layout read was out caught the skeleton, and the
+  // drawer kept it until it closed. The key holds only strings and booleans,
+  // so a re-inject cannot loop through the drawer's context.
+  // Fences: `e2e/shell-presets.spec.ts`, "a tap before the layout read
+  // answers", and `appShellMenuLive.test.ts`.
+  const menuShape = `${navWaiting}|${drawerKey}|${assistant}|${agents}|${usage}`;
+  useEffect(() => {
+    if (menuOpen) open(menuRef.current, "menu");
+  }, [menuShape, menuOpen, open]);
+
+  // MOB-9 (task 2002): a tap on a bar tab first closes what is open, then
+  // does its job. The assistant's sheet always closes. The drawer closes too,
+  // and the event goes one tick later, so the page sees the closed drawer
+  // before it answers. The exception is a second tap on the tab that opened
+  // the sheet that shows: that tap closes it and sends nothing.
   const dispatchNav = (detail: string) => {
-    window.dispatchEvent(new CustomEvent("cc-mobile-nav", { detail }));
+    // Every overlay that is not the drawer or the assistant gives way first.
+    sendBarTap(detail);
+    if (sheetOpen) closeAssistant();
+    if (isOpen && shows === "sheet" && openedBy.current === detail) {
+      close();
+      return;
+    }
+    pendingTab.current = detail;
+    window.setTimeout(() => {
+      if (pendingTab.current === detail) pendingTab.current = null;
+    }, 600);
+    const send = () => window.dispatchEvent(new CustomEvent("cc-mobile-nav", { detail }));
+    if (isOpen) {
+      close();
+      window.setTimeout(send, 0);
+    } else {
+      send();
+    }
+  };
+
+  // A link tab: the same first step as a tab with an event, then the route.
+  const goLink = (id: string) => {
+    sendBarTap(id);
+    pendingTab.current = null;
+    if (sheetOpen) closeAssistant();
+    if (isOpen) close();
   };
 
   return (
     <>
-    <nav className="flex items-stretch justify-around gap-0.5 py-1 px-1">
+    <nav className="flex h-full items-stretch justify-around gap-0.5 px-2 py-1">
         <button
-          onClick={() => { open(menuContent); }}
-          className={`relative flex flex-1 min-w-0 flex-col items-center gap-0.5 px-1 py-1 rounded-lg transition-colors ${
-            isOpen ? "text-primary" : "text-muted-foreground hover:text-foreground"
-          }`}
+          onClick={() => {
+            // A second tap on Menu closes it. A page's sheet gives way to the Menu.
+            sendBarTap("menu");
+            pendingTab.current = null;
+            if (sheetOpen) closeAssistant();
+            if (menuOpen) close();
+            else open(menuContent, "menu");
+          }}
+          aria-pressed={menuOpen}
+          className={`relative ${BAR_TAB}`}
         >
-          <span className="relative">
-            <AppIcon name="Menu" size={20} />
-            {!isChatPage && !chatOn && tabBadge && (
+          <BarIcon look={menuOpen ? "selected" : "idle"}>
+            <AppIcon name="Menu" size={20} strokeWidth={menuOpen ? 2.4 : 2} />
+            {!chatsTab && !chatOn && tabBadge && (
               <NavBadge count={tabBadge.count} tone={tabBadge.tone} label={tabBadge.label} placement="tab" />
             )}
-          </span>
-          <span className="text-[10px] font-medium leading-none">Menu</span>
+          </BarIcon>
+          <span className={`pb-0.5 text-[10px] leading-none ${BAR_LABEL[menuOpen ? "selected" : "idle"]}`}>Menu</span>
         </button>
-        {isEmailPage && !emailEmpty && (
-          <>
-            <Button variant="text" size="none" layout="flex items-center" onClick={() => dispatchNav("email-accounts")} className="flex-1 min-w-0 flex-col gap-0.5 px-1 py-1">
-              <AppIcon name="Mail" size={20} />
-              <span className="text-[10px] font-medium leading-none">Inbox</span>
-            </Button>
-            <Button variant="text" size="none" layout="flex items-center" onClick={() => dispatchNav("email-automation")} className="flex-1 min-w-0 flex-col gap-0.5 px-1 py-1">
-              <AppIcon name="Zap" size={20} />
-              <span className="text-[10px] font-medium leading-none">Automation</span>
-            </Button>
-            {!chatOn && (
-              <Button variant="text" size="none" layout="flex items-center" onClick={() => dispatchNav("email-ai")} className="flex-1 min-w-0 flex-col gap-0.5 px-1 py-1">
-                <AppIcon name="MessageCircle" size={20} />
-                <span className="text-[10px] font-medium leading-none">AI Chat</span>
-              </Button>
-            )}
-          </>
-        )}
-        {isChatPage && (
-          <>
-            <Button variant="text" size="none" layout="flex items-center" onClick={() => dispatchNav("chats")} className="relative flex-1 min-w-0 flex-col gap-0.5 px-1 py-1">
-              <span className="relative">
-                <AppIcon name="MessageCircle" size={20} />
-                {tabBadge && (
-                  <NavBadge count={tabBadge.count} tone={tabBadge.tone} label={tabBadge.label} placement="tab" />
-                )}
-              </span>
-              <span className="text-[10px] font-medium leading-none">Chats</span>
-            </Button>
-            <Button variant="text" size="none" layout="flex items-center" onClick={() => dispatchNav("files")} className="flex-1 min-w-0 flex-col gap-0.5 px-1 py-1">
-              <AppIcon name="FolderOpen" size={20} />
-              <span className="text-[10px] font-medium leading-none">Files</span>
-            </Button>
-          </>
-        )}
-        {isTasksPage && (
-          <>
+        {barTabs.map((tab) => {
+          // Menu and Ask each draw their own pill while open. A place tab gives
+          // its pill up then, so two pills never show (MOB-12).
+          const selected =
+            tab.kind === "place" &&
+            !menuOpen &&
+            !sheetOpen &&
+            (hrefSelected(tab, pathname) || selectedTab === tab.id);
+          const count = report?.counts?.[tab.id] ?? 0;
+          return (
             <TaskTab
-              active={tasksSection === "inbox"}
-              onClick={() => dispatchNav("tasks-inbox")}
-              icon={themedIcon("Inbox")}
-              label="Inbox"
+              key={tab.id}
+              href={tab.href}
+              active={selected}
+              onClick={tab.href ? () => goLink(tab.id) : () => dispatchNav(tab.event ?? tab.id)}
+              icon={themedIcon(tab.icon)}
+              label={tab.label}
+              accent={tab.accent}
+              badge={count > 0 && tab.countLabel ? count : null}
+              badgeLabel={tab.countLabel ? `${count} ${tab.countLabel}` : undefined}
+              runBadge={tab.runBadge ? tabBadge : null}
             />
-            <TaskTab
-              active={tasksSection !== "inbox"}
-              onClick={() => dispatchNav("tasks-lists")}
-              icon={themedIcon("ListChecks")}
-              label="Lists"
-            />
-            <TaskTab
-              onClick={() => dispatchNav("tasks-capture")}
-              icon={themedIcon("Plus")}
-              label="Capture"
-              accent
-            />
-            {!chatOn && (
-              <TaskTab
-                onClick={() => dispatchNav("tasks-assistant")}
-                icon={themedIcon("Sparkles")}
-                label="Assistant"
-              />
-            )}
-          </>
-        )}
-        {isProjectsPage && (
-          <>
-            {projectsTabs.map((tab) => (
-              <TaskTab
-                key={tab.event}
-                onClick={() => dispatchNav(tab.event)}
-                icon={themedIcon(tab.icon)}
-                label={tab.label}
-                accent={tab.accent}
-              />
-            ))}
-          </>
-        )}
-        {isCrmPage && crmNav && (
+          );
+        })}
+        {hasDynamicBar && crmNav && (
           <>
             {crmNav.tabs.map((tab) => (
               <TaskTab
@@ -877,70 +1007,6 @@ function MobileBottomNavInner({
             />
           </>
         )}
-        {isNotesPage && (
-          <>
-            <TaskTab
-              onClick={() => dispatchNav("notes-record")}
-              icon={themedIcon("Mic")}
-              label="Record"
-              accent
-            />
-            <TaskTab
-              onClick={() => dispatchNav("notes-join")}
-              icon={themedIcon("Video")}
-              label="Join call"
-            />
-            <TaskTab
-              onClick={() => dispatchNav("notes-upload")}
-              icon={themedIcon("Upload")}
-              label="Upload"
-            />
-            <TaskTab
-              onClick={() => dispatchNav("notes-glossary")}
-              icon={themedIcon("BookMarked")}
-              label="Glossary"
-            />
-          </>
-        )}
-        {isWhatsAppInbox && (
-          <TaskTab
-            onClick={() => dispatchNav("wa-triage")}
-            icon={themedIcon("Filter")}
-            label="Triage"
-          />
-        )}
-        {isWhatsAppPage && (
-          <TaskTab
-            onClick={() => dispatchNav("wa-sections")}
-            icon={themedIcon("LayoutGrid")}
-            label="Sections"
-          />
-        )}
-        {isAppWorkshopEditPage && (
-          <>
-            <TaskTab
-              onClick={() => dispatchNav("workshop-chat")}
-              icon={themedIcon("Sparkles")}
-              label="Chat"
-              accent
-            />
-            <TaskTab
-              onClick={() => dispatchNav("workshop-preview")}
-              icon={themedIcon("Play")}
-              label="Preview"
-            />
-            <TaskTab
-              onClick={() => dispatchNav("workshop-code")}
-              icon={themedIcon("FileCode")}
-              label="Code"
-            />
-            <TaskTab
-              onClick={() => dispatchNav("workshop-tests")}
-              icon={themedIcon("FlaskConical")}
-              label="Tests"
-            />
-          </>
-        )}
         {/* D99 on the phone: the one assistant is a tab of its own, at the
             right end of every page's bar, so the thumb learns one place.
             It opens the assistant as a full-screen sheet with the keyboard
@@ -952,72 +1018,158 @@ function MobileBottomNavInner({
           <button
             type="button"
             onClick={() => {
+              // A second tap on Ask closes the sheet (MOB-9).
+              sendBarTap("ask");
+              pendingTab.current = null;
+              if (sheetOpen) {
+                closeAssistant();
+                return;
+              }
               close();
               openAssistant({ mode: "full" });
             }}
-            aria-label={tabBadge ? `Ask Metorite, ${tabBadge.label}` : "Ask Metorite"}
+            aria-label={tabBadge ? `Ask ${askName}, ${tabBadge.label}` : `Ask ${askName}`}
+            aria-pressed={sheetOpen}
             data-ask-tab=""
             data-guide="home.ask"
-            className="relative flex flex-1 min-w-0 flex-col items-center gap-0.5 rounded-lg px-1 py-1 text-primary transition-colors"
+            className={`relative ${BAR_TAB}`}
           >
-            <span className="relative">
-              <AppIcon name="Sparkles" size={20} strokeWidth={2.4} />
+            {/* Ask keeps the brand's sparkle in the primary colour, idle or
+                open, so the thumb finds it. Its pill shows while it is open. */}
+            <BarIcon look={sheetOpen ? "selected" : "idle"}>
+              <AppIcon name="Sparkles" size={20} strokeWidth={2.4} className="text-primary" />
               {tabBadge && (
                 <NavBadge count={tabBadge.count} tone={tabBadge.tone} label={tabBadge.label} placement="tab" />
               )}
-            </span>
-            <span className="text-[10px] font-medium leading-none">Ask</span>
+            </BarIcon>
+            <span className={`pb-0.5 text-[10px] leading-none ${BAR_LABEL[sheetOpen ? "selected" : "idle"]}`}>{askLabel}</span>
           </button>
         )}
     </nav>
     {shellNav && (
       <AppLauncher
         open={launcherOpen}
-        onClose={() => setLauncherOpen(false)}
+        onClose={() => {
+          setLauncherOpen(false);
+          setLauncherAt(undefined);
+        }}
         sections={navSections}
         pathname={pathname}
         hint={launcherHint}
+          startAt={launcherAt}
       />
     )}
     </>
   );
 }
 
+/**
+ * MOB-9: the phone layout is on screen. `data-phone-nav` on <html> turns on
+ * the rule in `globals.css` that ends every full-height fixed layer at the
+ * bar's top edge. It goes with the layout: the member who switches to the
+ * desktop view, or a route with no chrome, gets no attribute.
+ */
+function PhoneNavFlag() {
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute("data-phone-nav", "");
+    return () => root.removeAttribute("data-phone-nav");
+  }, []);
+  return null;
+}
+
+/**
+ * The one look of a bar tab (MOB-12, owner 2026-11-07: the bar must make it
+ * "as obvious as possible" how to use the app).
+ *
+ * - `selected`: a place that shows now. Its icon sits in a tinted pill.
+ * - `accent`: the app's one "new". Its icon sits in a filled circle.
+ * - `idle`: every other tab, bare and muted.
+ *
+ * Before this, a selected place, the accent and Ask all drew in the same
+ * blue, so on Studio and Organisation three tabs looked chosen at once.
+ * Menu and Ask take the same wells. Fence: `phoneBar.test.ts`.
+ */
+type BarLook = "idle" | "selected" | "accent";
+
+const BAR_TAB =
+  "flex flex-1 min-w-0 flex-col items-center gap-0.5 rounded-lg px-1 py-1 text-muted-foreground transition-colors hover:text-foreground";
+
+const BAR_LABEL: Record<BarLook, string> = {
+  idle: "font-medium",
+  selected: "font-semibold text-foreground",
+  accent: "font-medium text-foreground",
+};
+
+function BarIcon({ look, children }: { look: BarLook; children: ReactNode }) {
+  return (
+    <span
+      data-bar-look={look}
+      className={`flex h-7 w-12 items-center justify-center rounded-full transition-colors ${
+        look === "selected" ? "bg-primary/15 text-primary" : ""
+      }`}
+    >
+      {look === "accent" ? (
+        <span className="relative flex h-7 w-7 items-center justify-center rounded-full bg-primary text-primary-foreground">
+          {children}
+        </span>
+      ) : (
+        <span className="relative flex items-center justify-center">{children}</span>
+      )}
+    </span>
+  );
+}
+
 function TaskTab({
   active,
   onClick,
+  href,
   icon: Icon,
   label,
   accent,
   badge,
+  badgeLabel,
+  runBadge: run,
 }: {
   active?: boolean;
   onClick: () => void;
+  /** A route: the tab is a link, and `onClick` is its first step. */
+  href?: string;
   icon: ThemedIcon;
   label: string;
   accent?: boolean;
   /** A count that waits for the member, drawn on the icon. */
   badge?: number | null;
+  /** The words of that count, for a screen reader. */
+  badgeLabel?: string;
+  /** The run badge (`runBadge`): the Chats tab carries it. */
+  runBadge?: ReturnType<typeof runBadge>;
 }) {
-  return (
-    <button
-      onClick={onClick}
-      aria-current={active ? "page" : undefined}
-      className={`flex flex-1 min-w-0 flex-col items-center gap-0.5 rounded-lg px-1 py-1 transition-colors ${
-        accent
-          ? "text-primary"
-          : active
-            ? "text-primary"
-            : "text-muted-foreground hover:text-foreground"
-      }`}
-    >
-      <span className="relative">
-        <Icon size={20} strokeWidth={active || accent ? 2.4 : 2} />
+  const look: BarLook = accent ? "accent" : active ? "selected" : "idle";
+  const inner = (
+    <>
+      <BarIcon look={look}>
+        <Icon size={look === "accent" ? 16 : 20} strokeWidth={look === "idle" ? 2 : 2.4} />
         {badge ? (
-          <NavBadge count={badge} tone="info" label={`${badge} waiting`} placement="tab" />
+          <NavBadge count={badge} tone="info" label={badgeLabel ?? `${badge} waiting`} placement="tab" />
+        ) : run ? (
+          <NavBadge count={run.count} tone={run.tone} label={run.label} placement="tab" />
         ) : null}
-      </span>
-      <span className="text-[10px] font-medium leading-none">{label}</span>
+      </BarIcon>
+      <span className={`w-full truncate pb-0.5 text-center text-[10px] leading-none ${BAR_LABEL[look]}`}>{label}</span>
+    </>
+  );
+  const cls = BAR_TAB;
+  if (href) {
+    return (
+      <Link href={href} onClick={onClick} aria-current={active ? "page" : undefined} className={cls}>
+        {inner}
+      </Link>
+    );
+  }
+  return (
+    <button onClick={onClick} aria-current={active ? "page" : undefined} className={cls}>
+      {inner}
     </button>
   );
 }

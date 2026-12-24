@@ -32,14 +32,15 @@ Run (a PRIVATE ladder database, one R8 suite at a time, because the
   ``test_r8_a_closed_gate_writes_no_row`` and the gate cases go red.
 * M4. ``trigger.enqueue_check``: drop the compare with *before*.
   ``test_r8_an_edit_with_the_same_text_enqueues_none`` goes red.
-* M5. ``tasks.create_task``: move the enqueue after the session.
-  ``test_the_seam_create_and_patch_enqueue_inside_the_tenant_session`` and
-  ``test_r8_a_rolled_back_write_leaves_no_job`` go red.
+* M5. ``tasks.create_task``: move the call of ``create_task_in`` after the
+  session. ``test_the_seam_create_enqueues_on_the_session_of_its_caller`` and
+  ``test_r8_a_rolled_back_write_leaves_no_job`` go red. WS-39 TPL-1a moved
+  the body of the create into ``create_task_in``, the one creator.
 * M6. ``tasks.patch_task``: pass ``known_team=True``.
   ``test_r8_a_personal_task_is_never_enqueued`` goes red.
 * M7. ``tasks.move_task_in``: enqueue on each move.
   ``test_r8_a_move_between_two_team_projects_enqueues_none`` goes red.
-* M8. ``tasks.create_task``: drop the test of ``personal_owner``.
+* M8. ``tasks.create_task_in``: drop the test of ``personal_owner``.
   ``test_r8_a_personal_task_is_never_enqueued`` goes red.
 * M9. ``check.py``: drop ``register_jobs()``.
   ``test_the_stub_registers_at_import`` goes red.
@@ -295,6 +296,10 @@ def _calls(node: ast.AST, name: str) -> list[ast.Call]:
 
 
 def _inside_tenant_session(function: ast.AST, call: ast.Call) -> bool:
+    return _inside_with(function, call, "_tenant_session")
+
+
+def _inside_with(function: ast.AST, call: ast.Call, session: str) -> bool:
     parents = {
         child: parent for parent in ast.walk(function)
         for child in ast.iter_child_nodes(parent)}
@@ -302,14 +307,14 @@ def _inside_tenant_session(function: ast.AST, call: ast.Call) -> bool:
     while node is not None:
         if isinstance(node, ast.AsyncWith) and any(
                 isinstance(item.context_expr, ast.Call)
-                and getattr(item.context_expr.func, "id", "") == "_tenant_session"
+                and getattr(item.context_expr.func, "id", "") == session
                 for item in node.items):
             return True
         node = parents.get(node)
     return False
 
 
-@pytest.mark.parametrize("handler", ["create_task", "patch_task"])
+@pytest.mark.parametrize("handler", ["patch_task"])
 def test_the_seam_create_and_patch_enqueue_inside_the_tenant_session(handler: str) -> None:
     """The write and its job share one transaction (§5 item 1). An enqueue
     after the commit could lose the job in a crash."""
@@ -318,6 +323,19 @@ def test_the_seam_create_and_patch_enqueue_inside_the_tenant_session(handler: st
     assert len(calls) == 1, f"{handler} must enqueue once"
     assert _inside_tenant_session(function, calls[0]), (
         f"{handler}: the enqueue must sit inside its `_tenant_session` block")
+
+
+def test_the_seam_create_enqueues_on_the_session_of_its_caller() -> None:
+    """WS-39 TPL-1a. The create is ``create_task_in``, the one creator. It
+    enqueues once, on the session that it was given, and the route calls it
+    inside its ``_tenant_session`` block."""
+    tree = _tree(_ROUTES / "tasks.py")
+    calls = _calls(_function(tree, "create_task_in"), "enqueue_check")
+    assert len(calls) == 1
+    assert getattr(calls[0].args[0], "id", "") == "db"
+    route = _function(tree, "create_task")
+    creates = _calls(route, "create_task_in")
+    assert len(creates) == 1 and _inside_tenant_session(route, creates[0])
 
 
 def test_the_seam_move_enqueues_on_the_session_of_its_caller() -> None:
@@ -348,16 +366,47 @@ def test_the_seam_has_no_hook_on_the_row_helpers(function: str) -> None:
 
 @pytest.mark.parametrize("module", [
     "personal.py", "recurrence.py", "import_writer.py",
-    "activities.py", "automation.py", "merge.py",
+    "activities.py", "automation.py", "merge.py", "templates.py",
 ])
 def test_the_seam_skips_the_creators_that_the_spec_leaves_out(module: str) -> None:
     assert "enqueue_check" not in (_ROUTES / module).read_text(encoding="utf-8")
 
 
 def test_the_seam_intake_enqueues_inside_the_tenant_session() -> None:
-    function = _function(_tree(_ROUTES / "intake.py"), "capture_intake")
-    calls = _calls(function, "enqueue_check")
-    assert len(calls) == 1 and _inside_tenant_session(function, calls[0])
+    """SF-7 moved the writes into ``capture_task_in``. The core enqueues once,
+    on the caller's session, and EACH caller holds a tenant session."""
+    tree = _tree(_ROUTES / "intake.py")
+    core_fn = _function(tree, "capture_task_in")
+    calls = _calls(core_fn, "enqueue_check")
+    assert len(calls) == 1 and getattr(calls[0].args[0], "id", "") == "db"
+    assert not _calls(core_fn, "_tenant_session"), "the core opens no session"
+    route = _function(tree, "capture_intake")
+    captures = _calls(route, "capture_task_in")
+    assert len(captures) == 1 and _inside_tenant_session(route, captures[0])
+    assert getattr(captures[0].args[0], "id", "") == "db"
+    assert not _calls(route, "enqueue_check"), "one enqueue, in the core"
+
+
+def test_the_seam_each_github_capture_runs_in_a_tenant_session() -> None:
+    """The second caller of the core is ``github_issues``. It opens no session
+    of its own on that path: the webhook and the reconcile pass theirs, and
+    each one is a ``tenant_session``."""
+    tree = _tree(_GATEWAY / "github_issues.py")
+    callers = {
+        node.name for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and _calls(node, "capture_task_in")}
+    assert callers == {"_create"}
+    capture = _calls(_function(tree, "_create"), "capture_task_in")
+    assert len(capture) == 1 and getattr(capture[0].args[0], "id", "") == "db"
+    for name in ("apply_issue", "_create", "_update"):
+        assert not _calls(_function(tree, name), "tenant_session"), name
+    reconcile = _function(tree, "_reconcile_repo")
+    apply = _calls(reconcile, "apply_issue")
+    assert len(apply) == 1 and _inside_with(reconcile, apply[0], "tenant_session")
+    webhook = _tree(_ROUTES.parent / "github" / "webhook.py")
+    work = _function(webhook, "_work")
+    handled = _calls(work, "_handle")
+    assert len(handled) == 1 and _inside_with(work, handled[0], "tenant_session")
 
 
 def test_the_trigger_opens_no_session_and_names_no_org_in_the_job() -> None:
@@ -616,10 +665,10 @@ class TestTheTriggerOnARealDatabase:
 
         title = f"Rolled back {uuid.uuid4().hex}"
 
-        def no_reply(*args: Any, **kwargs: Any) -> None:
+        async def no_reply(*args: Any, **kwargs: Any) -> None:
             raise RuntimeError("after the enqueue")
 
-        monkeypatch.setattr(tasks, "row_to_dict", no_reply)
+        monkeypatch.setattr(tasks, "task_row", no_reply)
         with pytest.raises(RuntimeError):
             _call(p, w.a, "POST", "/projects/tasks", {
                 "title": title, "project_id": w.team_a["id"]})

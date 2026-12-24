@@ -49,3 +49,14 @@ jinja2
 # The data toolkit (WS-43y1a, maf_coding_engine.md §7.10): the SQL engine of
 # sandbox/data_engine.py. Nothing outside that file imports it.
 duckdb
+
+# The third set (2026-12-08, task 5546): codes, 3D files, symbolic math,
+# interactive charts and small models. qrcode writes a PNG with pillow, which
+# is above. plotly writes HTML only: kaleido stays out.
+segno
+qrcode
+python-barcode
+trimesh
+sympy
+plotly
+scikit-learn

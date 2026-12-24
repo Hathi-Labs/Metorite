@@ -46,16 +46,20 @@ import {
   unfoldTrailingAnswer,
   groupReasoningBlocks,
 } from "@/lib/chatStream";
+import { stepNarrationOn, stripStepLines } from "@/lib/stepNarration";
 import { assistantCheckpointRow, checkpointAgent, checkpointIsEmpty } from "@/lib/assistantCheckpoint";
 import { isDefaultAgent } from "@/lib/chatMemorySave";
 import { wholeToolArgs } from "@/lib/toolArgs";
-import { takeHandoff } from "@/lib/chatStream";
+import { QUIET_STEP_EVENT, quietStepOf, RUN_PHASE_EVENT, takeHandoff } from "@/lib/chatStream";
 import { codeForGatewayRefusal, codeForStatus } from "@/lib/runErrors";
+import { SAVED_FAILURE_CODES, failedMarker } from "@/lib/chatRunFailed";
 import { githubSetupNote, splitSetupVars, UNREACHABLE_NOTE } from "@/lib/setupTokens";
 import { cleanSurface, surfaceField } from "@/lib/shell/surface";
 import { typedField } from "@/lib/typedMark";
 import { bindToRun } from "@/lib/runBinding";
+import { runResumedFrameOf } from "@/lib/chatResume";
 import { MAX_CARD_DRAFTS } from "@/lib/redraftCard";
+import { unsafeGatewayPath } from "@/lib/gatewayPath";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -123,6 +127,19 @@ interface ChatRequest {
    *  record of the card, and keeps it only for a steer. It never reaches the
    *  model as an instruction, and no act reads it. */
   cardDraft?: unknown;
+  /** ASK-1 (task 5887): the picks of a waiting question card that the member
+   *  made before writing, on a steer (`lib/typedAnswer.ts` `cardPicksOf`).
+   *  The gateway keeps them only from the run's own member. */
+  cardPicks?: unknown;
+}
+
+/** ASK-1: the card picks of a steer, cut to the shape the gateway reads. */
+function cardPicksField(raw: unknown): { request_id: string; answer: string } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const rid = typeof r.request_id === "string" ? r.request_id : "";
+  const answer = typeof r.answer === "string" ? r.answer.slice(0, 4000) : "";
+  return /^[0-9a-f]{32}$/.test(rid) && answer.trim() ? { request_id: rid, answer } : null;
 }
 
 const LITELLM_BASE_URL =
@@ -167,9 +184,11 @@ async function persistAssistantMessage(
     // lives in lib/assistantCheckpoint.ts.
     const payload = [assistantCheckpointRow(checkpoint)];
     // Write directly to the gateway's chat message store so messages survive
-    // even if the Next.js process restarts mid-stream.
+    // even if the Next.js process restarts mid-stream. The thread id comes
+    // from the body, so it is encoded: a `?` or `/` in it must not move the
+    // write to another route (H-280).
     await gatewayFetch(
-      `${GATEWAY_URL}/chat/sessions/${threadId}/messages`,
+      `${GATEWAY_URL}/chat/sessions/${encodeURIComponent(threadId)}/messages`,
       {
         method: "POST",
         headers: await gatewayHeaders({ "Content-Type": "application/json" }),
@@ -408,7 +427,14 @@ async function translateAndPersistStream(
           progressLines.push(name);
           if (progressLines.length > 20) progressLines.shift();
           enqueue({ type: "progress", name });
-          out = { type: "tool_start", id: ev.toolCallId, name, args: {} };
+          // CSY-10: the server's own stamp of an MCP tool (name and label, never
+          // an argument), passed on as it came.
+          const mcp = ev.mcp as { server?: unknown; label?: unknown } | undefined;
+          out = {
+            type: "tool_start", id: ev.toolCallId, name, args: {},
+            ...(mcp && typeof mcp.server === "string" && typeof mcp.label === "string"
+              ? { mcp: { server: mcp.server, label: mcp.label } } : {}),
+          };
         } else if (t === "TOOL_CALL_ARGS") {
           const id = String(ev.toolCallId ?? "");
           toolArgs[id] = (toolArgs[id] ?? "") + String(ev.delta ?? "");
@@ -469,6 +495,19 @@ async function translateAndPersistStream(
           out = { type: "state", snapshot: ev.snapshot ?? {} };
         } else if (t === "STATE_DELTA") {
           out = { type: "state_delta", delta: ev.delta ?? [] };
+        } else if (t === "CUSTOM" && ev.name === RUN_PHASE_EVENT) {
+          // CS-3b: the server's phase of the run (`acb_skills.run_phase`).
+          // It is forwarded as a custom event, and never saved: it does not
+          // join `customEvents`. The client draws a fixed word for a known
+          // name and ignores any other (`phaseWordOf`).
+          out = { type: "custom", name: RUN_PHASE_EVENT, value: ev.value ?? null };
+        } else if (t === "CUSTOM" && ev.name === QUIET_STEP_EVENT) {
+          // SBX-21c: a quiet step (`acb_skills.progress_notice.quiet_step`).
+          // Only the boolean `on` passes, so no server string reaches the
+          // page. It is never saved: it does not join `customEvents`. A value
+          // with no boolean `on` is dropped.
+          const on = quietStepOf(ev.value);
+          if (on !== null) out = { type: "custom", name: QUIET_STEP_EVENT, value: { on } };
         } else if (t === "CUSTOM") {
           const cev = { name: String(ev.name ?? ""), value: ev.value ?? null };
           // A dispatched browser action (H-164) is a side effect, not part
@@ -476,7 +515,9 @@ async function translateAndPersistStream(
           // The count of segments now, 0 before the first text, so the
           // saved card keeps its place in the turn (`genUiFlow`,
           // lib/chatPlacement.ts). The live hook stamps it the same way.
-          if (cev.name !== "frontend_tool") {
+          // HRD-6: the line of a slow tool (`progress`) shows only while the
+          // tool runs. The saved message never holds it (`chat_fold.py`).
+          if (cev.name !== "frontend_tool" && cev.name !== "progress") {
             customEvents.push({ ...cev, segmentCutoff: segments.length });
           }
           out = { type: "custom", name: cev.name, value: cev.value };
@@ -539,18 +580,41 @@ async function translateAndPersistStream(
                 }
               }
               assistantContent = joined;
+              // Task 5843: a run with the step-line label keeps its marked
+              // step lines in `segments` only. The flat content holds the
+              // answer. The twin is `chat_fold.py`.
+              if (stepNarrationOn(customEvents)) assistantContent = stripStepLines(assistantContent);
             }
           }
           out = { type: "done", run_id: ev.runId || ev.run_id };
+          // RESUME-3a: a park ends the run, and its card still waits. The
+          // chat then shows no "Done" (§4.12.4 item 5). Every other frame is
+          // as before.
+          if (ev.parked === true) out.parked = true;
+          // RESUME-2d: the gateway kept the run from this reader (D-RES-10).
+          // The chat does not attach to that run again (`attach_withheld`).
+          if (ev.withheld === true) out.withheld = true;
         } else if (t === "RUN_ERROR") {
           // The server names the failure (`acb_llm.run_errors`). Pass its
           // code and ref through, and never derive one from the text here.
+          // AO-3b: a failure whose card must survive a reload leaves its
+          // marker on the saved reply (`lib/chatRunFailed.ts`).
+          if (typeof ev.code === "string" && SAVED_FAILURE_CODES.has(ev.code)) {
+            customEvents.push(failedMarker(ev.code, typeof ev.ref === "string" ? ev.ref : null, segments.length));
+          }
           out = {
             type: "error",
             content: String(ev.message ?? "Agent run error"),
             ...(typeof ev.code === "string" ? { code: ev.code } : {}),
             ...(typeof ev.ref === "string" ? { ref: ev.ref } : {}),
           };
+        } else if (t === "RUN_STARTED") {
+          // RESUME-3b: a second start of THIS run, marked `resumed` (case A
+          // of RESUME-2b), says that the run goes on after its park. The
+          // binding above accepted it, so its run id is this reader's. The
+          // chat then keeps the reply open past an earlier `done`. A plain
+          // start sends no frame, as before.
+          out = runResumedFrameOf(ev);
         }
 
         // Forward the Redis stream ID so the frontend can track the last
@@ -708,12 +772,22 @@ export async function POST(req: NextRequest): Promise<Response> {
   const cardDraft = Array.isArray(body.cardDraft)
     ? (body.cardDraft.length > 0 ? body.cardDraft.slice(0, MAX_CARD_DRAFTS) : null)
     : body.cardDraft && typeof body.cardDraft === "object" ? body.cardDraft : null;
+  // ASK-1: one object with a request id and the picks text, or nothing.
+  const cardPicks = cardPicksField(body.cardPicks);
   // A steer follow-up has no words of its own: the gateway's ENGAGE seam
   // makes the stored steers its message. It runs on the gateway path only.
   const followUp = steerFollowUp === true && mode === "copilot" && !!threadId;
   if (!agentName || (!message && !followUp)) {
     return new Response(
       `data: ${JSON.stringify({ type: "error", content: "agentName and message are required" })}\n\n`,
+      { status: 400, headers: sseHeaders() }
+    );
+  }
+  // The thread id goes into gateway paths. A `?`, `#` or `/` in it would
+  // move the call to another route, so the path guard refuses it (H-280).
+  if (threadId && (typeof threadId !== "string" || unsafeGatewayPath([threadId]) !== null)) {
+    return new Response(
+      `data: ${JSON.stringify({ type: "error", content: "Invalid threadId" })}\n\n`,
       { status: 400, headers: sseHeaders() }
     );
   }
@@ -881,6 +955,8 @@ export async function POST(req: NextRequest): Promise<Response> {
             // §18.11: the gateway pops it before the executor, and keeps it
             // only for a steer, after its own checks.
             ...(cardDraft ? { card_draft: cardDraft } : {}),
+            // ASK-1: the gateway pops it, and only a steer carries it.
+            ...(cardPicks ? { card_picks: cardPicks } : {}),
             // WS-63 D-PZ-37: the typed mark, as the chat sent it. Only `true`
             // passes, and the gateway pops it before the executor.
             ...typedField(typed),
@@ -917,10 +993,19 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
     if (!streamRes.ok || !streamRes.body) {
       const text = await streamRes.text().catch(() => `status ${streamRes.status}`);
+      // The gateway's Retry-After and its refusal marker go to the chat
+      // (task 5635). Only a 503 with the marker is a room check that could
+      // not answer. Any other 503 stays an app update.
+      const retryAfter = streamRes.headers.get("retry-after");
+      const marker = streamRes.headers.get("x-refusal");
       // The body names the run cap (WS-51 D-3), which a bare 429 cannot.
       return new Response(
         `data: ${JSON.stringify({ type: "error", content: text, code: codeForGatewayRefusal(streamRes.status, text) })}\n\n`,
-        { status: streamRes.status, headers: sseHeaders() }
+        { status: streamRes.status, headers: {
+          ...sseHeaders(),
+          ...(retryAfter ? { "Retry-After": retryAfter } : {}),
+          ...(marker ? { "X-Refusal": marker } : {}),
+        } }
       );
     }
     // Translate AG-UI → frontend SSE, persisting to Postgres so messages
@@ -967,7 +1052,7 @@ export async function POST(req: NextRequest): Promise<Response> {
 
         if (!gatewayRes.ok) {
           const text = await gatewayRes.text().catch(() => `status ${gatewayRes.status}`);
-          controller.enqueue(sseEvent({ type: "error", content: `Gateway error: ${text}`, code: codeForStatus(gatewayRes.status) }));
+          controller.enqueue(sseEvent({ type: "error", content: `Gateway error: ${text}`, code: codeForGatewayRefusal(gatewayRes.status, text) }));
           controller.close();
           return;
         }

@@ -4,6 +4,10 @@
  * The range of the first import, the step before the sign-in (WS-17 EM-T6d
  * item 2, D-EM-10).
  *
+ * Task 5225: IMAP draws it before its connect form, and "Import older mail"
+ * draws it in a dialog for a connected IMAP mailbox. Each caller gives its
+ * words. There is one range control, so do not add a second one.
+ *
  * `ConnectChoices` draws it in place of the provider list, so the empty state
  * and the add-account dialog show the same step. It holds no state. The
  * caller owns the chosen range, and "Continue" starts the sign-in.
@@ -28,8 +32,10 @@ import Button from "@/components/ui/Button";
 import {
   CONNECT_PROVIDERS,
   IMPORT_RANGE_CHOICES,
-  IMPORT_RANGE_COPY,
-  type ConnectProviderId,
+  rangeStepCopy,
+  type ImportRangeChoice,
+  type RangeStepCopy,
+  type RangeStepProvider,
 } from "../lib/connect";
 
 export function ImportRangeStep({
@@ -38,12 +44,19 @@ export function ImportRangeStep({
   onChange,
   onBack,
   onContinue,
+  copy = rangeStepCopy(provider),
+  choices = IMPORT_RANGE_CHOICES,
+  busy = false,
 }: {
-  provider: ConnectProviderId;
+  provider: RangeStepProvider;
   months: number;
   onChange: (months: number) => void;
   onBack: () => void;
   onContinue: () => void;
+  copy?: RangeStepCopy;
+  choices?: readonly ImportRangeChoice[];
+  /** The caller saves the range now. */
+  busy?: boolean;
 }) {
   const p = CONNECT_PROVIDERS.find((c) => c.id === provider);
   const titleId = useId();
@@ -58,19 +71,19 @@ export function ImportRangeStep({
     <section aria-labelledby={titleId} className="flex flex-col gap-3">
       <div className="flex items-start gap-3">
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
-          <Icon name={p?.icon ?? "Mail"} size={18} />
+          <Icon name={p?.icon ?? (provider === "imap" ? "Server" : "Mail")} size={18} />
         </span>
         <div className="min-w-0 flex-1">
           <h3 id={titleId} className="text-sm font-medium text-foreground">
-            {IMPORT_RANGE_COPY.title}
+            {copy.title}
           </h3>
-          <p className="mt-0.5 text-xs text-muted-foreground">{IMPORT_RANGE_COPY.body}</p>
+          <p className="mt-0.5 text-xs text-muted-foreground">{copy.body}</p>
         </div>
       </div>
 
       {/* "Only new mail" takes the first row, then two rows of three. */}
       <div ref={groupRef} role="radiogroup" aria-labelledby={titleId} className="grid grid-cols-3 gap-1.5">
-        {IMPORT_RANGE_CHOICES.map((c) => (
+        {choices.map((c) => (
           <Button
             key={c.months}
             variant="secondary"
@@ -87,11 +100,11 @@ export function ImportRangeStep({
       </div>
 
       <div className="flex items-center justify-between gap-2 pt-1">
-        <Button variant="ghost" size="sm" icon="ArrowLeft" onClick={onBack}>
-          {IMPORT_RANGE_COPY.back}
+        <Button variant="ghost" size="sm" icon={copy.backIcon ?? undefined} onClick={onBack} disabled={busy}>
+          {copy.back}
         </Button>
-        <Button variant="primary" size="sm" onClick={onContinue}>
-          {IMPORT_RANGE_COPY.continueTo(provider)}
+        <Button variant="primary" size="sm" onClick={onContinue} loading={busy}>
+          {copy.next}
         </Button>
       </div>
     </section>

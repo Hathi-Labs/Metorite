@@ -702,6 +702,9 @@ a fourth spelling of the same wall within a month.
 | `insufficient_credits` | 402 | `credits.py:401`, inside `decide_spend`. Copied word for word |
 | `run_ceiling_exceeded` | 403 | `main.py:1020`, inside `_spend_refusal`. Copied word for word |
 | `tier_unknown` | 400 | `resolve_chain` raises `TierUnknown` and `main.py:4702` catches it. This section mints the slug |
+| `build_cap_exceeded` | 403 | `_spend_refusal`, the third check, after the run ceiling. `040_usage_build.sql` widens the CHECK. STU-J3b-2a (`ai_studio_rows/J3b.md` decision 6) mints the slug |
+
+**2026-12-02, STU-J3b-2a.** The vocabulary now holds four slugs. The build cap added `build_cap_exceeded`. `main._REFUSAL_REASONS` and the CHECK name the same four. A later migration that widens the CHECK must keep all four.
 
 ⚠️ **The 2026-08-30 draft of this table said `main.py:4571` RAISES
 `TierUnknown`, and that was one line out in the wrong direction.** The raise is
@@ -1551,6 +1554,13 @@ answered WITH is a response-shape decision and not a failover one. **No
 decision records the alternative.** A later slice may prefer a 502 for an
 exhausted streamed chain, and it would edit the fence at
 `test_customer_console_router.py:764`.
+
+**AO-3 (task 3682, 2026-11-17) replaces clause 5.** An exhausted streamed
+chain now answers HTTP 503 with `{"detail": {"reason": "unavailable"}}`
+(`main._stream_unavailable`). The 200 with a lone `[DONE]` read as an empty
+answer, and on 2026-11-17 the member saw an empty reply. Clause 4 still
+holds: no usage row and no refusal row. The same test is the fence.
+`chat_failure_modes.md` §4.8a holds the whole change.
 
 ⚠️ **`_REFUSAL_REASONS` (`main.py:4861`) stays CLOSED.** An exhausted chain
 writes no refusal row and mints no new reason slug. The three reasons in §8.1

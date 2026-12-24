@@ -26,6 +26,7 @@ import {
   type ImapForm,
   type SmtpSecurity,
 } from "../lib/imapConnect";
+import { productName } from "@/lib/brand";
 
 function Row({ label, htmlFor, children }: { label: string; htmlFor: string; children: React.ReactNode }) {
   return (
@@ -39,9 +40,12 @@ function Row({ label, htmlFor, children }: { label: string; htmlFor: string; chi
 }
 
 export function ImapConnectForm({
+  importMonths,
   onBack,
   onDone,
 }: {
+  /** The import range of the step before, 0 to 6 months (task 5225). */
+  importMonths: number;
   onBack: () => void;
   /** Called once the mailbox is connected and selected. */
   onDone?: () => void;
@@ -70,6 +74,7 @@ export function ImapConnectForm({
         emailAddress: form.emailAddress.trim(),
         label: form.label.trim(),
         credentials: imapCredentials(form),
+        importMonths,
       });
       // Clear every secret at once. The mailbox is saved on the gateway.
       setForm((f) => ({ ...f, imapPassword: "", smtpPassword: "" }));
@@ -78,7 +83,7 @@ export function ImapConnectForm({
       onDone?.();
     } catch (err) {
       setError(
-        (err as Error).message || "Metorite could not connect this mailbox. Check the details and try again.",
+        (err as Error).message || `${productName()} could not connect this mailbox. Check the details and try again.`,
       );
     } finally {
       setBusy(false);
@@ -90,7 +95,7 @@ export function ImapConnectForm({
       <div>
         <h3 className="text-sm font-semibold text-foreground">Connect with IMAP and SMTP</h3>
         <p className="text-xs text-muted-foreground">
-          Use this for a mailbox that is not on Microsoft 365 or Google. Metorite stores the password
+          Use this for a mailbox that is not on Microsoft 365 or Google. {productName()} stores the password
           encrypted.
         </p>
       </div>

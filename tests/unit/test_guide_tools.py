@@ -79,7 +79,20 @@ def run(monkeypatch: pytest.MonkeyPatch) -> _Queue:
 
     monkeypatch.setattr(iap, "member_features", _features)
     monkeypatch.setattr(gt, "member_is_admin", _admin)
+    _crm_mode(monkeypatch, "native")
     return queue
+
+
+def _crm_mode(monkeypatch: pytest.MonkeyPatch, mode: str | None) -> None:
+    """The CRM mode that ``org_facts`` reads. ``None`` makes the read fail."""
+    from acb_skills import crm_tools
+
+    async def _mode() -> str | None:
+        if mode is None:
+            raise RuntimeError("the mode read failed")
+        return mode
+
+    monkeypatch.setattr(crm_tools, "crm_mode", _mode)
 
 
 def _find(question: str) -> dict[str, Any]:
@@ -202,12 +215,47 @@ def test_find_hides_a_guide_that_opens_a_preview_pane(
     assert _find("do the thing")["guides"] == []
 
 
+# ── a guide that needs a Native CRM (GD-10b-2) ──────────────────────────────
+
+def test_a_native_only_guide_is_hidden_from_a_mirror_crm(
+    run: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert [g["id"] for g in _find("how do I add a deal")["guides"]] == ["crm.add-deal"]
+    _crm_mode(monkeypatch, "mirror")
+    assert _find("how do I add a deal")["guides"] == []
+    assert _show("crm.add-deal") == {"error": "the member may not run that guide"}
+    assert _guide_events(run) == []
+
+
+def test_a_failed_mode_read_hides_a_native_only_guide(
+    run: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _crm_mode(monkeypatch, None)
+    assert _find("how do I add a deal")["guides"] == []
+
+
+def test_may_run_needs_the_fact_and_a_guide_with_no_needs_ignores_it() -> None:
+    needy = _fixture_guide(needs=("crm_native",))
+    assert not gt.may_run(needy, HELD, False)
+    assert gt.may_run(needy, HELD, False, frozenset({"crm_native"}))
+    assert gt.may_run(_fixture_guide(), HELD, False)
+
+
+def test_the_shipped_crm_guides_that_change_records_need_a_native_crm() -> None:
+    by_id = {g.id: g for g in gt.all_guides()}
+    for gid in ("crm.add-deal", "crm.add-lead", "crm.convert-lead", "crm.add-pipeline",
+                "crm.edit-stages", "crm.make-web-form", "crm.import-leads", "crm.bulk-edit"):
+        assert by_id[gid].needs == ("crm_native",), gid
+    # Import and the row ticks show only to a CRM admin (crm/page.tsx).
+    assert by_id["crm.import-leads"].admin_only and by_id["crm.bulk-edit"].admin_only
+
+
 # ── the ranking, on the real catalog ────────────────────────────────────────
 
 def _runnable() -> tuple[Guide, ...]:
     """Every guide that a member who holds each live pane may run."""
     held = frozenset(p.feature for p in iap.PANES if p.feature)
-    return tuple(g for g in gt.all_guides() if gt.may_run(g, held, False))
+    return tuple(g for g in gt.all_guides() if gt.may_run(g, held, False, frozenset({"crm_native"})))
 
 
 def test_add_a_task_finds_no_guide(run: _Queue) -> None:
@@ -491,7 +539,7 @@ def test_a_show_in_app_refused_after_the_mark_gives_it_back(cold: _Queue) -> Non
 
 # ── the admin right ─────────────────────────────────────────────────────────
 
-def test_the_admin_check_is_the_executors(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_admin_page_right_is_the_sidebars(monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("agent_framework", reason="MAF not installed")
     import acb_auth
     from orchestrator import executor
@@ -505,15 +553,20 @@ def test_the_admin_check_is_the_executors(monkeypatch: pytest.MonkeyPatch) -> No
         def has(self, permission: str) -> bool:
             return permission == self.held
 
-    holds: dict[str, str] = {"p": executor._FIRST_PARTY_ADMIN_PERMISSION}
+    holds: dict[str, str] = {"p": "admin:members:read"}
 
     async def _resolve(_member: str) -> _Access:
         return _Access(holds["p"])
 
     monkeypatch.setattr(executor, "_verified_run_member", lambda: "admin@example.com")
     monkeypatch.setattr(acb_auth, "resolve_access", _resolve)
+    # PAR-1c: the page right is the right of the sidebar and the page.
+    assert gt.ADMIN_PAGE_PERMISSION == "admin:members:read"
     assert asyncio.run(gt.member_is_admin()) is True
-    holds["p"] = "admin:members:read"
+    # The write right alone is not the page right, and no other right is.
+    holds["p"] = executor._FIRST_PARTY_ADMIN_PERMISSION
+    assert asyncio.run(gt.member_is_admin()) is False
+    holds["p"] = "feature:people"
     assert asyncio.run(gt.member_is_admin()) is False
 
 
@@ -569,3 +622,58 @@ def test_find_guide_stays_on_whatsapp_and_show_guide_does_not() -> None:
 
     assert "show_guide" in whatsapp_ui.WITHHELD_TOOLS
     assert "find_guide" not in whatsapp_ui.WITHHELD_TOOLS
+
+
+# ── LCJ-1d: the Connect Tally guide ships dark behind CONNECT_GUIDE_ORGS ─────
+
+TALLY = "integrations.connect-tally"
+
+
+@pytest.fixture
+def admin_run(run: _Queue, monkeypatch: pytest.MonkeyPatch) -> _Queue:
+    async def _admin() -> bool:
+        return True
+
+    monkeypatch.setattr(gt, "member_is_admin", _admin)
+    return run
+
+
+def _tally_ids() -> list[str]:
+    return [g["id"] for g in _find("how do I connect Tally")["guides"]]
+
+
+@pytest.mark.parametrize("value", ["", "other-org"])
+def test_the_tally_guide_is_hidden_when_the_flag_lacks_the_org(
+    admin_run: _Queue, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "connect_guide_orgs", value, raising=False)
+    assert TALLY not in _tally_ids()
+    assert _show(TALLY) == {"error": "the member may not run that guide"}
+    assert admin_run.events == []
+
+
+@pytest.mark.parametrize("value", [ORG, "*"])
+def test_the_tally_guide_shows_when_the_flag_holds_the_org(
+    admin_run: _Queue, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "connect_guide_orgs", value, raising=False)
+    monkeypatch.setattr(get_settings(), "link_connector_orgs", "*", raising=False)
+    assert TALLY in _tally_ids()
+    assert _show(TALLY)["started"] == TALLY
+
+
+@pytest.mark.parametrize("link", ["", "other-org"])
+def test_the_tally_guide_needs_the_link_connector_flag_too(
+    admin_run: _Queue, monkeypatch: pytest.MonkeyPatch, link: str
+) -> None:
+    """The Add menu shows "Connect Tally" only when both flags hold the org."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "connect_guide_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "link_connector_orgs", link, raising=False)
+    assert TALLY not in _tally_ids()
+    assert _show(TALLY) == {"error": "the member may not run that guide"}

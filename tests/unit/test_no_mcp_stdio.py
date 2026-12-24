@@ -28,6 +28,7 @@ from acb_auth import UserContext, UserRole
 from acb_common.db import bind_tenant, clear_tenant, release_tenant
 from fastapi import HTTPException
 from gateway.routes import integrations
+from orchestrator import _tool_injection
 from orchestrator._tool_injection import _inject_mcp_servers
 
 from tests.unit._maf_mcp_fakes import (
@@ -43,6 +44,19 @@ REPO = Path(__file__).resolve().parents[2]
 ORG = "cccccccc-0000-0000-0000-00000000000c"
 USER = UserContext(email="admin@example.test", role=UserRole.EXECUTIVE, organization_id=ORG)
 _SKIP_DIRS = {".venv", "node_modules", "__pycache__", ".git"}
+
+
+@pytest.fixture(autouse=True)
+def _fresh_loggers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the injection module a fresh logger proxy for each test.
+
+    A module ``_log`` that an earlier test of the batch used can keep the
+    processor list of an older configure call, and ``capture_logs`` edits the
+    CURRENT list. Then the line never reaches the capture, and the test reads
+    ``[]`` (task 6040). The idiom of test_mcp_tool_autoload.py (task 4925).
+    """
+    monkeypatch.setattr(_tool_injection, "_log",
+                        structlog.get_logger("orchestrator.tool_injection"))
 
 
 def _stdio_calls(source: str) -> list[int]:

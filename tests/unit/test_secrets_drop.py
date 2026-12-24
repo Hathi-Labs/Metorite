@@ -263,7 +263,7 @@ def _merge_manifest(restart: list[str] | None = None, health: bool = True) -> di
     # These tests prove the restart loop over TWO units (order, per-unit checks,
     # the rollback). The real app-env restarts the gateway only since
     # 2026-10-10, so the two-unit list is set here, not read from the manifest.
-    e["restart"] = ["acb-gateway", "acb-whatsapp-bridge"]
+    e["restart"] = ["acb-gateway", "acb-workbench"]
     if restart is not None:
         e["restart"] = restart
         e["health"] = {u: v for u, v in e.get("health", {}).items() if u in restart}
@@ -425,10 +425,10 @@ def test_the_manifest_ships_the_entries() -> None:
 
     app = _entry(m, "app-env")
     assert (app["kind"], app["remote_path"], app["owner"]) == ("env-merge", "/opt/acb/app/.env", "acb")
-    # acb-gateway loads the app env file (deploy/hostinger/*.service). The
-    # whatsmeow bridge loads it too, but it is retired and disabled since
-    # 2026-10-08, and restarting a disabled unit STARTS it: on 2026-10-10 a push
-    # started it, it crash-looped (203/EXEC), and the push rolled back.
+    # acb-gateway loads the app env file (deploy/hostinger/*.service). Name no
+    # disabled unit here, because a restart STARTS it: on 2026-10-10 a push
+    # started the retired WhatsApp bridge, it crash-looped (203/EXEC), and the
+    # push rolled back.
     assert app["restart"] == ["acb-gateway"]
     assert app["health"] == {"acb-gateway": "http://127.0.0.1:8080/health"}
     # The list is a reviewed allowlist, one key at a time. WS-47 WAC-0
@@ -439,11 +439,16 @@ def test_the_manifest_ships_the_entries() -> None:
     # (2026-10-19) added GITHUB_TOKEN, the gateway's token for repo agents and
     # skill clones, because the box value had become invalid. WS-66 PN-1
     # (2026-10-25) added the web push key pair, its contact and its switch.
+    # WS-MCP SW-72 (2026-11-29) added the HMAC key and the org of POST /releases.
+    # STU-MAPS MAPS-2 D2 (2026-12-13, task 6250) added the key of hosted
+    # openrouteservice, the road route of a screen. Mutation: drop it from the
+    # manifest, and this list turns red. Without it, a push of the key is refused.
     assert app["allowed_keys"] == [
         "WHATSAPP_ASSISTANT_ACCESS_TOKEN", "CRM_ZOHO_CLIENT_ID", "CRM_ZOHO_CLIENT_SECRET",
         "GMAIL_OAUTH_CLIENT_ID", "GMAIL_OAUTH_CLIENT_SECRET", "EMAIL_GMAIL_CONNECT",
         "GITHUB_TOKEN", "VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT",
-        "WEB_PUSH_ENABLED",
+        "WEB_PUSH_ENABLED", "RELEASE_RECORD_SECRET", "RELEASE_RECORD_ORG",
+        "MAPS_ORS_API_KEY",
     ], (
         "app-env holds only reviewed keys, so it cannot be used by accident"
     )
@@ -459,6 +464,9 @@ def test_the_manifest_ships_the_entries() -> None:
         "VAPID_PRIVATE_KEY": ["non_empty"],
         "VAPID_SUBJECT": ["non_empty"],
         "WEB_PUSH_ENABLED": ["non_empty"],
+        "RELEASE_RECORD_SECRET": ["non_empty"],
+        "RELEASE_RECORD_ORG": ["non_empty"],
+        "MAPS_ORS_API_KEY": ["non_empty"],
     }
     # A BACKUP_ line in the app env is an ERROR of the backup (H-123, BH-6a),
     # and the gateway's Copilot CLI inherits that env (H-270).
@@ -1094,15 +1102,15 @@ def test_the_restart_runs_only_when_the_manifest_sets_one() -> None:
     assert res["rc"] == 0, res["err"]
     sysd = _cmd_lines(res["calls"], "systemctl")
     assert [ln for ln in sysd if " restart " in ln] == [
-        "systemctl restart acb-gateway", "systemctl restart acb-whatsapp-bridge",
+        "systemctl restart acb-gateway", "systemctl restart acb-workbench",
     ]
-    for unit in ("acb-gateway", "acb-whatsapp-bridge"):
+    for unit in ("acb-gateway", "acb-workbench"):
         assert f"systemctl is-active --quiet {unit}" in sysd
         assert f"systemctl show -p NRestarts --value {unit}" in sysd
     curls = _cmd_lines(res["calls"], "curl")
     assert curls and all(ln.endswith("http://127.0.0.1:8080/health") for ln in curls)
     assert "restart: acb-gateway is healthy, and http://127.0.0.1:8080/health answers 200" in res["out"]
-    assert "restart: acb-whatsapp-bridge is healthy" in res["out"]
+    assert "restart: acb-workbench is healthy" in res["out"]
 
     res = _run(_MERGE_SETUP + "SD push app-env --yes\n", manifest=_merge_manifest(restart=[]))
     assert res["rc"] == 0, res["err"]
@@ -1120,8 +1128,8 @@ def test_the_restart_runs_only_when_the_manifest_sets_one() -> None:
         # It grows only after the health check: the second read catches it.
         ("STUB_NRESTARTS_UNIT=acb-gateway STUB_NRESTARTS_FROM=3", "acb-gateway restarted by itself", False),
         # A unit with no health URL: only the first NRestarts read can see it.
-        ("STUB_NRESTARTS_UNIT=acb-whatsapp-bridge STUB_NRESTARTS_FROM=2",
-         "acb-whatsapp-bridge restarted by itself", False),
+        ("STUB_NRESTARTS_UNIT=acb-workbench STUB_NRESTARTS_FROM=2",
+         "acb-workbench restarted by itself", False),
         ("STUB_HEALTH_CODE=503", "acb-gateway did not answer 200 at http://127.0.0.1:8080/health", False),
     ],
 )

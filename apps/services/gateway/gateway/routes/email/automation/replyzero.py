@@ -10,11 +10,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common import member_actions
 from email_ingestion.llm_cap import LLMBudgetExhausted, automation_job
 from email_ingestion.post_sync import status_skips_rule_match, triage_once_per_cycle
 from fastapi import BackgroundTasks, Depends, Query
 from gateway import decide_features
+from gateway.routes.email import act_features
 from gateway.routes.email.account_ref import resolve_account_filter
+from gateway.routes.email.automation import approval_ask, mark_done, stale_labels
 from gateway.routes.email.automation.assistant import _load_assistant_about
 from gateway.routes.email.automation.identity import (
     SELF_ADDRESSES_SQL,
@@ -25,6 +28,12 @@ from gateway.routes.email.automation.identity import (
     sender_scope,
 )
 from gateway.routes.email.automation.jobs import JobTracker
+from gateway.routes.email.automation.label_settle import (
+    Mailbox,
+    once_more,
+    settle_thread,
+    status_stamp,
+)
 from gateway.routes.email.core import (
     CLEANUP_CATEGORIES,
     _assert_account_owner,
@@ -72,7 +81,10 @@ _NO_NEWER_MAIL_SQL = """NOT EXISTS (
 async def _upsert_thread_status(
     db: Any, account_id: str, thread_id: str, status: str,
     msg_id: Any, msg_at: Any, reason: str, *, preserve_done: bool = False,
-    guard: bool = False, seen_at: Any = None,
+    guard: bool = False, seen_at: Any = None, keep_held: bool = False,
+    member_guard: bool = False, member_seen: Any = None,
+    member_wins: bool = False, approval: Any = approval_ask.NO_MARK,
+    memory: stale_labels.Memory = stale_labels.Memory(),
 ) -> bool:
     """Write a thread's Reply Zero status. Returns True when it wrote the row.
 
@@ -90,43 +102,99 @@ async def _upsert_thread_status(
     between a separate check and the write. A newer message
     (:data:`_NO_NEWER_MAIL_SQL`) voids the write: no row is written, and
     this returns False. Without ``guard`` the statement is the old one,
-    and it always writes."""
+    and it always writes.
+
+    Task 3995: an automated write (``preserve_done``, ``guard`` or
+    ``keep_held``) keeps a HELD row, one that the member marked done by hand
+    (``mark_done.upsert_expressions``). ``keep_held`` changes nothing else
+    in the statement.
+
+    ``member_guard`` is for the label learner (§6.6, fix round 5, F2).
+    ``member_seen`` is the ``classified_at`` of the row that the learner
+    read, or None for no row. With the flag on, the statement then writes no
+    row that a member wrote after that read
+    (``mark_done.member_wrote_since_sql``), and this returns False. With the
+    flag off the statement is the old one.
+
+    ``member_wins`` (EM-T4a-3 PR 3) is the same test for the reply job of
+    ``_mark_thread_replied``, with the flag on and off. That job holds no
+    session across its model call, so a write of the member can land there.
+
+    ``approval`` (APR-2, §26.3) is the approval mark of a status write:
+    True, False or None. Only ``approval_ask.write_mark`` gives it, and that
+    step reads ``EMAIL_APPROVAL_ASK_ORGS``, so this reads no flag. With an
+    ``approval`` the statement writes ``approval_ask``, None as NULL. An
+    automated write keeps the mark of a HELD row
+    (``mark_done.keep_held_expression``). With no ``approval`` the
+    statement and its parameters are the old ones. This is the ONE writer
+    of the column.
+
+    ``memory`` (task 6501) is for the Fix of the member: the labels that it
+    replaces (``stale_labels.before_act``), in this one statement. It is empty
+    with ``EMAIL_STALE_LABEL_ORGS`` off, and the statement is the old one."""
+    automated = preserve_done or guard or keep_held
+    marked = approval is not approval_ask.NO_MARK
+    mark_col = ", approval_ask" if marked else ""
+    mark_val = ", CAST(:appr AS boolean)" if marked else ""
+    mark_set = ""
+    if marked:
+        mark_expr = mark_done.keep_held_expression(
+            automated, "approval_ask", "EXCLUDED.approval_ask")
+        mark_set = f"\n             approval_ask = {mark_expr},"
+    member_guard = member_wins or (member_guard and mark_done.mark_done_on())
     status_expr = "EXCLUDED.status"
     if preserve_done:
         status_expr = (
             "CASE WHEN email_thread_status.status = 'DONE' "
             "AND EXCLUDED.status <> 'NEEDS_REPLY' THEN 'DONE' "
             "ELSE EXCLUDED.status END")
+    # Re-arm the follow-up reminder whenever the thread changes hands.
+    reminder_expr = """CASE
+               WHEN email_thread_status.status IS DISTINCT FROM EXCLUDED.status
+                 OR email_thread_status.last_message_id IS DISTINCT FROM EXCLUDED.last_message_id
+               THEN NULL ELSE email_thread_status.follow_up_reminded_at END"""
+    status_expr, at_expr, reason_expr, classified_expr, reminder_expr = (
+        mark_done.upsert_expressions(automated, status_expr, reminder_expr))
+    # Task 6501: a Done that this write keeps, with a label push still open.
+    carry = stale_labels.carry_sql(classified_expr) if preserve_done else ""
+    if preserve_done or guard:
+        # The label learner (``keep_held``) stores "Fix correction" itself.
+        reason = mark_done.automated_reason(reason)
     params = {"aid": account_id, "tid": thread_id, "st": status, "mid": msg_id,
-              "mat": msg_at, "reason": reason}
+              "mat": msg_at, "reason": reason, **memory.params}
+    if marked:
+        params["appr"] = approval
     if guard:
         # The uuid and timestamp values carry a cast, so each one has an
         # explicit type. `:aid` also appears in the guard, with the same cast.
         rows = ("SELECT CAST(:aid AS uuid), :tid, :st, CAST(:mid AS uuid),\n"
-                "                  CAST(:mat AS timestamptz), :reason, now()\n"
+                f"                  CAST(:mat AS timestamptz), :reason, now(){mark_val}{memory.vals}\n"
                 f"            WHERE {_NO_NEWER_MAIL_SQL}")
         returning = "\n           RETURNING 1"
         params["seen"] = seen_at
     else:
-        rows = "VALUES (:aid, :tid, :st, :mid, :mat, :reason, now())"
+        rows = f"VALUES (:aid, :tid, :st, :mid, :mat, :reason, now(){mark_val}{memory.vals})"
         returning = ""
+    where = ""
+    if member_guard:
+        where = (f"\n           WHERE NOT "
+                 f"{mark_done.member_wrote_since_sql('email_thread_status')}")
+        returning = "\n           RETURNING 1"
+        params["member_seen"] = member_seen
     result = await db.execute(text(
         f"""INSERT INTO email_thread_status
              (account_id, thread_id, status, last_message_id, last_message_at,
-              reason, classified_at)
+              reason, classified_at{mark_col}{memory.cols})
            {rows}
            ON CONFLICT (account_id, thread_id) DO UPDATE SET
              status = {status_expr},
              last_message_id = EXCLUDED.last_message_id,
-             last_message_at = EXCLUDED.last_message_at,
-             reason = EXCLUDED.reason, classified_at = now(),
+             last_message_at = {at_expr},
+             reason = {reason_expr}, classified_at = {classified_expr},{mark_set}
              -- Re-arm the follow-up reminder whenever the thread changes hands.
-             follow_up_reminded_at = CASE
-               WHEN email_thread_status.status IS DISTINCT FROM EXCLUDED.status
-                 OR email_thread_status.last_message_id IS DISTINCT FROM EXCLUDED.last_message_id
-               THEN NULL ELSE email_thread_status.follow_up_reminded_at END{returning}"""
+             follow_up_reminded_at = {reminder_expr}{memory.sets}{carry}{where}{returning}"""
     ), params)
-    if not guard:
+    if not (guard or member_guard):
         return True
     return result.fetchone() is not None
 
@@ -379,10 +447,31 @@ async def project_reply_status_from_matches(
     (e.g. "Reply") when a conversation rule matched — so the caller can
     reconcile the mutually-exclusive thread labels — else None. Best-effort;
     caller commits. Only call for inbound mail (sends → ``_mark_thread_replied``)."""
+    plan = await _projection_of(db, account_id, message_row, matches)
+    if plan is None:
+        return None
+    await _write_projection(db, account_id, message_row, plan)
+    return plan[2]
+
+
+async def _projection_of(
+    db: Any, account_id: str, message_row: Any, matches: list[dict[str, Any]],
+) -> tuple[str, str, str | None, dict[str, Any]] | None:
+    """The READ half of :func:`project_reply_status_from_matches`: the
+    ``(status, reason, label, mark)`` that the projection writes, or None for
+    a row with no thread. It writes nothing.
+
+    ``mark`` (APR-2) is the keyword of the approval mark for the writer
+    (``approval_ask.write_mark``). With the flag off it is ``{}``. With the
+    flag on it is the mark of the chosen match when the decided status
+    holds one (only the determined match of the resolver can). Every other
+    projection gets the mark None, so the writer writes NULL: a plain rule
+    match, the fallback of ``_resolve_on`` and a self-only thread (APR-2
+    fix round 3)."""
     thread_id = getattr(message_row, "thread_id", None)
     if not thread_id:
         return None
-    chosen, reason = "", ""
+    chosen, reason, mark = "", "", {}
     for m in matches or []:
         key = _match_conversation_key(m)
         if not key:
@@ -390,22 +479,68 @@ async def project_reply_status_from_matches(
         if not chosen or (_CONVERSATION_PRIORITY.index(key)
                           < _CONVERSATION_PRIORITY.index(chosen)):
             chosen, reason = key, (m.get("reason") or "")
+            mark = approval_ask.match_carry(m)
     status = _CONVERSATION_RULE_STATUS.get(chosen, "FYI")
     # D-EM-27: an open status needs a participant outside the member's own
     # mailboxes. Without one, the thread is FYI, and the FYI label replaces
     # the open label that the matched rule put on (review round 1).
     if status in ("NEEDS_REPLY", "AWAITING") and await _thread_is_self_only(
             db, account_id, thread_id):
-        chosen, status, reason = "FYI", "FYI", SELF_ONLY_REASON
+        chosen, status, reason, mark = "FYI", "FYI", SELF_ONLY_REASON, {}
+    return (status, reason or "Auto-classified",
+            _THREAD_STATUS_MAP[chosen][1] if chosen else None,
+            approval_ask.write_mark(mark))
+
+
+async def _write_projection(
+    db: Any, account_id: str, message_row: Any,
+    plan: tuple[str, str, str | None, dict[str, Any]],
+) -> None:
+    """The WRITE half of :func:`project_reply_status_from_matches`."""
+    status, reason, _label, mark = plan
     # preserve_done: this is an AUTOMATED inbound re-projection — never let a
     # trailing FYI/notification silently re-open a thread the user marked DONE
     # (only a genuine NEEDS_REPLY re-opens it). A non-empty reason keeps the row
     # from looking like an un-determined blank so the backfill doesn't re-chew it.
     await _upsert_thread_status(
-        db, account_id, thread_id, status, message_row.id,
+        db, account_id, message_row.thread_id, status, message_row.id,
         getattr(message_row, "received_at", None),
-        reason or "Auto-classified", preserve_done=True)
-    return _THREAD_STATUS_MAP[chosen][1] if chosen else None
+        reason, preserve_done=True, **mark)
+
+
+async def project_and_reconcile(
+    db: Any, provider: Any, account_id: str, message_row: Any,
+    matches: list[dict[str, Any]], *, labels: bool,
+) -> str | None:
+    """The projection of the status, then the reconcile of the labels when
+    *labels* is true and a conversation rule matched. Returns the label.
+
+    With the flag off this is the order of before. Task 3995, with
+    ``EMAIL_MARK_DONE_ORGS`` on (§6.6 "The locks"): the reconcile, with its
+    provider calls, runs FIRST, and the status row is the LAST write. So the
+    block holds the status row across no I/O and waits for no row after it,
+    and a Mark done waits at most for the commit. The reconcile asks the hold
+    as before, and an automated write keeps a held row, so the result is the
+    same.
+    """
+    if not mark_done.mark_done_on():
+        keep_label = await project_reply_status_from_matches(
+            db, account_id, message_row, matches)
+        if keep_label and labels:
+            await _reconcile_thread_labels(
+                db, provider, account_id, message_row.thread_id, keep_label)
+        return keep_label
+    plan = await _projection_of(db, account_id, message_row, matches)
+    if plan is None:
+        return None
+    if plan[2] and labels:
+        await _reconcile_thread_labels(
+            db, provider, account_id, message_row.thread_id, plan[2])
+        # The hold may have begun during the provider calls of the reconcile.
+        await mark_done.recheck_after_io(
+            db, provider, account_id, [message_row.thread_id])
+    await _write_projection(db, account_id, message_row, plan)
+    return plan[2]
 
 
 # The thread-status judgment is hard to do well on a weak model (it's a
@@ -552,6 +687,33 @@ _STATUS_GUIDANCE = (
     "- A message where `owner_cc_only` is true, with no direct ask, needs no reply.",
 )
 
+# ── The approval mark (APR-2, §26.2) ───────────────────────────────────────
+#
+# With `EMAIL_APPROVAL_ASK_ORGS` on, the ONE status request also asks
+# `approval`, a boolean. The status guidance gets one more clause, and the
+# state gets `mailbox_owner.name`. With the flag off none of this is sent.
+
+#: The clause that the status guidance gets with the mark (§26.2 item 4).
+_APPROVAL_STATUS_CLAUSE = (
+    "- A Cc message that names the owner and asks for an approval is a direct ask.")
+_APPROVAL_QUESTION = ("Does the thread in `thread` ask the mailbox owner to "
+                      "approve, sanction or sign off a thing?")
+_APPROVAL_GUIDANCE = (
+    "- Weigh the newest message that is not from the owner's side.",
+    "- A message where `owner_cc_only` is true counts when it names the owner "
+    "(`mailbox_owner.name`) and asks the owner for an approval.",
+    "- A notice that an approval already happened is not an ask.",
+    "- A request for information, a meeting or a reply, with no approval in "
+    "it, is not an approval ask.",
+)
+_APPROVAL_CRITERIA = {
+    "true": ("The mail asks the owner to approve, sanction or sign off a "
+             "thing, such as a payment, an order to buy, a quote, leave or a "
+             "document."),
+    "false": ("Any other ask, a notice that an approval already happened, or "
+              "no ask."),
+}
+
 #: The criteria copy the old rubric (`_llm_determine_thread_status`, the
 #: CRITERIA block and the FYI clause), one clause for each key. They say
 #: "the owner" where the old prompt said "the user", to match the state, and
@@ -639,28 +801,49 @@ def _status_state(
 def _status_question(
     messages: list[dict[str, Any]] | None, user_email: str, about: str,
     *, user_sent_last: bool, corrections: str = "",
+    approval: approval_ask.Ask | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
     """The ``decide`` request for the thread status (EM-T5b-1), for `shadow` and `on`.
 
     FYI is an option only when ``last_message_side`` is ``other_party``,
     which is when the owner's side did NOT send last, as in the old call.
     Returns None (skip) when the caller has no structured messages.
+
+    APR-2 (§26.2): with ``approval`` (``approval_ask.read_ask``, so the flag
+    lists the org and the mode is ``on``), the SAME request also asks the
+    boolean ``approval``. The status guidance gets
+    :data:`_APPROVAL_STATUS_CLAUSE`, and the state gets
+    ``mailbox_owner.name``. With None, or :data:`approval_ask.CLEAR` (the
+    owner's side sent last), the request is the old one.
     """
     if not messages:
         return None
-    from acb_llm import ChoiceQuestion  # `shadow` and `on` only
+    from acb_llm import BooleanQuestion, ChoiceQuestion  # `shadow` and `on` only
 
     state = _status_state(messages, user_email, about, user_sent_last=user_sent_last)
     criteria = dict(_STATUS_CRITERIA)
     if state["last_message_side"] == "other_party":
         criteria["FYI"] = _STATUS_FYI
-    return state, {
+    guidance = _STATUS_GUIDANCE
+    asks = isinstance(approval, approval_ask.ApprovalAsk)
+    if asks:
+        guidance = (*_STATUS_GUIDANCE, _APPROVAL_STATUS_CLAUSE)
+        state["mailbox_owner"]["name"] = decide_features.clip_fact(
+            approval.owner_name, approval_ask.NAME_CLIP)
+    questions: dict[str, Any] = {
         "status": ChoiceQuestion(
             instructions=decide_features.instructions(
-                _STATUS_QUESTION, _STATUS_GUIDANCE,
+                _STATUS_QUESTION, guidance,
                 _status_correction_notes(corrections)),
             criteria={k: decide_features.clip(v) for k, v in criteria.items()},
         )}
+    if asks:
+        questions["approval"] = BooleanQuestion(
+            instructions=decide_features.instructions(
+                _APPROVAL_QUESTION, _APPROVAL_GUIDANCE),
+            criteria=_APPROVAL_CRITERIA,
+        )
+    return state, questions
 
 
 def _status_keys(user_sent_last: bool) -> tuple[str, ...]:
@@ -676,8 +859,26 @@ def _status_keys(user_sent_last: bool) -> tuple[str, ...]:
 _STATUS_MOVE_THRESHOLD = 0.7
 
 
+def _read_approval(decision: Any) -> tuple[bool | None, float | None]:
+    """The approval mark of a ``decide`` answer (APR-2, §26.2 items 6 and 7).
+
+    True at :data:`_STATUS_MOVE_THRESHOLD` (0.7) or more, False under it.
+
+    A missing ``approval`` answer, or a boolean answer with no probability,
+    never reaches this function: the parse of ``acb_llm.decide._decision``
+    refuses it, and the WHOLE decision is void, as for each question
+    (§26.2 item 7). A ``decision`` with no ``approval`` raises here too, so
+    ``decide_features.ask`` reads it as no decision. The None path catches
+    only a parsed probability that is out of 0 to 1, or NaN."""
+    probability = float(decision["approval"].probability)
+    if not 0.0 <= probability <= 1.0:  # NaN fails this test too
+        return None, None
+    return probability >= _STATUS_MOVE_THRESHOLD, probability
+
+
 def _read_status(
     decision: Any, user_sent_last: bool, move_keys: frozenset[str] = frozenset(),
+    *, approval: approval_ask.Ask | None = None,
 ) -> tuple[tuple[str, bool], dict[str, Any]]:
     """The thread status that a ``decide`` answer gives, in ``on``.
 
@@ -688,6 +889,12 @@ def _read_status(
     An answer that is not one of our option keys raises, and
     ``decide_features.ask`` then logs ``unreadable`` and gives no decision.
     The log fields are our own key and numbers only.
+
+    APR-2: with ``approval`` (the request asked the mark), the status is an
+    :class:`approval_ask.Verdict` with the mark of :func:`_read_approval`,
+    and the log gets ``approval`` and ``p_approval``. With
+    :data:`approval_ask.CLEAR` it is a Verdict with the mark None, and no
+    answer of the mark is read. With None it is the old plain tuple.
     """
     answer = decision["status"]
     keys = _status_keys(user_sent_last)
@@ -699,7 +906,7 @@ def _read_status(
         answer.choice, answer.confidence or 0.0))
     moves = answer.choice in move_keys
     reaches_bar = not moves or probability >= _STATUS_MOVE_THRESHOLD
-    return (answer.choice, reaches_bar), {
+    fields: dict[str, Any] = {
         "answer": answer.choice,
         "confidence": answer.confidence,
         "margin": decide_features.top_margin(answer.probabilities),
@@ -708,6 +915,15 @@ def _read_status(
         "moves": moves,
         "move_bar_met": reaches_bar,
     }
+    if approval is None:
+        return (answer.choice, reaches_bar), fields
+    if approval is approval_ask.CLEAR:
+        fields["approval"] = None
+        return approval_ask.Verdict(answer.choice, reaches_bar, None), fields
+    mark, p_mark = _read_approval(decision)
+    fields["approval"] = mark
+    fields["p_approval"] = None if p_mark is None else round(p_mark, 4)
+    return approval_ask.Verdict(answer.choice, reaches_bar, mark), fields
 
 
 async def _decide_thread_status(
@@ -715,6 +931,7 @@ async def _decide_thread_status(
     *, user_sent_last: bool, corrections: str,
     account_id: str | None, message_id: str | None, member: str | None,
     move_keys: frozenset[str] = frozenset(),
+    approval: approval_ask.Ask | None = None,
 ) -> tuple[str, bool]:
     """The thread status in ``on``: the ``decide`` answer decides.
 
@@ -727,6 +944,10 @@ async def _decide_thread_status(
     :data:`_STATUS_MOVE_THRESHOLD` (fix round 3). Only the resolver passes
     ``move_keys``. With none the value is always True, so a decided status
     is confident and never gets the ``· auto`` tag (item 7).
+
+    APR-2: with ``approval`` (``approval_ask.read_ask``), the one request
+    also asks the mark, and the verdict is an :class:`approval_ask.Verdict`.
+    With None, the request is the old one.
     """
     # Lazy: the engine imports this module.
     from gateway.routes.email.automation.engine import DecisionUnavailable
@@ -735,8 +956,10 @@ async def _decide_thread_status(
         "email.thread_status", account_id=account_id, message_id=message_id,
         build=lambda: _status_question(
             thread_messages, user_email, about,
-            user_sent_last=user_sent_last, corrections=corrections),
-        read=lambda decision: _read_status(decision, user_sent_last, move_keys),
+            user_sent_last=user_sent_last, corrections=corrections,
+            approval=approval),
+        read=lambda decision: _read_status(
+            decision, user_sent_last, move_keys, approval=approval),
         member=member,
     )
     if verdict is None:
@@ -752,6 +975,7 @@ async def _llm_determine_thread_status(
     message_id: str | None = None,
     member: str | None = None,
     move_keys: frozenset[str] = frozenset(),
+    approval: approval_ask.Ask | None = None,
 ) -> tuple[str, bool]:
     """Determine an email thread's status from the user's perspective — a faithful
     port of inbox-zero's aiDetermineThreadStatus.
@@ -774,13 +998,18 @@ async def _llm_determine_thread_status(
     ``engine.DecisionUnavailable``. ``member`` is the mailbox owner, for a
     deployment Router key. ``move_keys`` (``on`` only) names the statuses
     whose conversation rule moves mail. In ``on`` the second value is then
-    False for such a status under the move bar (fix round 3)."""
+    False for such a status under the move bar (fix round 3).
+
+    APR-2: ``approval`` is ``approval_ask.read_ask`` of the read step. It
+    reaches ``on`` only. ``off`` and ``shadow`` ask no mark (§26.1). A
+    caller passes it only when it is not None, so with the flag off each
+    call keeps its old arguments."""
     if decide_features.mode_for("email.thread_status") == "on":
         return await _decide_thread_status(
             thread_messages, user_email, about,
             user_sent_last=user_sent_last, corrections=corrections,
             account_id=account_id, message_id=message_id, member=member,
-            move_keys=move_keys)
+            move_keys=move_keys, **approval_ask.carry(approval))
 
     async def _old() -> tuple[str, bool]:
         fallback = "AWAITING_REPLY" if user_sent_last else "FYI"
@@ -1245,6 +1474,11 @@ async def _determine_status_of(
 
     A thread whose participants are all mailboxes of the member is FYI, with
     no model call (D-EM-27, :func:`_thread_is_self_only`).
+
+    APR-2: ``approval_ask.read_ask`` decides whether the ask also asks the
+    approval mark. With the flag off it reads nothing and adds no argument.
+    When the owner's side sent last it gives ``CLEAR``, as in
+    :func:`read_thread_status`, so both paths agree.
     """
     # Lazy: the engine imports this module.
     from gateway.routes.email.automation.engine import _decide_member
@@ -1274,16 +1508,27 @@ async def _determine_status_of(
         thread_messages=getattr(ctx, "messages", None),
         message_id=str(row_id) if row_id is not None else None,
         member=await _decide_member(db, account_id, "email.thread_status"),
-        move_keys=move_keys)
+        move_keys=move_keys,
+        **approval_ask.carry(await approval_ask.read_ask(
+            db, account_id, our_side_last=ctx.our_side_last)))
 
 
 async def _determined_matches(
     db: Any, provider: Any, account_id: str, thread_id: str,
     status: str, target: dict[str, Any], matches: list[dict[str, Any]],
+    approval: Any = approval_ask.NO_MARK,
 ) -> list[dict[str, Any]]:
-    """The determined rule as the ONE live match, and the rest suppressed."""
+    """The determined rule as the ONE live match, and the rest suppressed.
+
+    ``approval`` (APR-2) is the mark of the verdict
+    (``approval_ask.carry``). When the verdict asked the mark, the
+    determined match holds it under ``approval_ask.MATCH_KEY``, and
+    :func:`_projection_of` takes it to the writer. With no mark the match is
+    the old one."""
     determined = {"rule": target, "reason": f"Thread status: {status}",
                   "source": "thread_status", "is_primary": True}
+    if approval is not approval_ask.NO_MARK:
+        determined[approval_ask.MATCH_KEY] = approval
     # The losing matches ride along FLAGGED, not live. The runner logs them
     # as SKIPPED so History answers "why wasn't this filed as a Receipt?",
     # but their actions never run — running them is what moved one bubble
@@ -1346,6 +1591,9 @@ async def status_before_match(
     if not thread_id:
         return StatusFirst(rules={})
     try:
+        # Task 3995: a held thread needs no status, so no model is asked.
+        if await mark_done.thread_is_held(db, account_id, thread_id):
+            return StatusFirst(rules={})
         rules = await _enabled_conversation_rules(db, account_id)
         if not rules:
             return StatusFirst(rules={})
@@ -1520,7 +1768,8 @@ async def _resolve_on(
                       status=status)
             return matches
         return await _determined_matches(
-            db, provider, account_id, thread_id, status, target, matches)
+            db, provider, account_id, thread_id, status, target, matches,
+            **approval_ask.carry(verdict))
     except DecisionUnavailable:
         raise
     except Exception as exc:  # degrade to the per-message pick
@@ -1577,6 +1826,11 @@ async def resolve_conversation_status_matches(
     from gateway.routes.email.automation.engine import DecisionUnavailable
 
     matches = matches or []
+    # Task 3995: a held thread keeps its Done. No rule of it runs, and no model
+    # is asked. A new inbound message ends the hold before this runs.
+    if await mark_done.thread_is_held(
+            db, account_id, getattr(message_row, "thread_id", None)):
+        return mark_done.hold_matches(matches)
     if decide_features.mode_for("email.thread_status") == "on":
         return await _resolve_on(
             db, account_id, message_row, matches, provider=provider, first=first,
@@ -1660,6 +1914,8 @@ async def _reconcile_thread_labels(
     apply is simply skipped. Stated explicitly because callers without a
     provider used to rely on ``None.set_labels`` raising into the best-effort
     handler, which works by accident and reads like a bug."""
+    # Task 3995: a thread that the member marked done by hand wears "Done" only.
+    keep_label = await mark_done.held_label(db, account_id, thread_id, keep_label)
     rows = (await db.execute(text(
         """SELECT id, provider_message_id, categories, folder
            FROM email_messages
@@ -1707,6 +1963,12 @@ async def _reconcile_thread_labels(
     # reader looks at); fall back to the latest message if all are outbound.
     inbound = [r for r in rows if (r.folder or "").lower() != "sent"]
     target = inbound[-1] if inbound else rows[-1]
+    if mark_done.mark_done_on():
+        # Task 3995 (D3): a draft is no inbound mail. A nudge draft is often
+        # the newest row, and the list does not show a label on it.
+        kept = [r for r in rows if (r.folder or "").lower() != "drafts"]
+        received = [r for r in kept if (r.folder or "").lower() != "sent"]
+        target = (received or kept or rows)[-1]
     if keep_label in list(target.categories or []):
         return
     # Mirror first (see above), then best-effort provider apply — so a thread
@@ -1870,6 +2132,13 @@ class StatusRead:
     ⚠️ The read of a self-only thread from ``read_job_status`` holds
     ``ctx=None``. Only ``ask_job_status`` takes it, and that step returns FYI
     before it reads ``ctx``. ``write_thread_status`` needs a context.
+
+    APR-2: ``approval`` is ``approval_ask.read_ask`` of the read step. It is
+    None while the flag is off or the mode is not ``on``, and then the ask
+    is the old one. When the owner's side sent last it is
+    ``approval_ask.CLEAR``: the request asks no mark, and the writer clears
+    the column. ``write_thread_status`` forces AWAITING then, but the job path
+    (``_resolve_on``) can write NEEDS_REPLY, so an old mark must not stay.
     """
 
     account_id: str
@@ -1884,6 +2153,7 @@ class StatusRead:
     member: str | None = None
     message_id: str | None = None
     move_keys: frozenset[str] = frozenset()
+    approval: approval_ask.Ask | None = None
 
     @property
     def seen_at(self) -> Any:
@@ -1930,7 +2200,12 @@ async def read_thread_status(
     return StatusRead(
         **facts, self_only=False,
         corrections=await _status_corrections_block(db, account_id),
-        member=await _decide_member(db, account_id, "email.thread_status"))
+        member=await _decide_member(db, account_id, "email.thread_status"),
+        # APR-2 fix round 2: when the owner's side sent last, ask no mark and
+        # read no name, but CLEAR the column. The job path can still write
+        # NEEDS_REPLY on a REPLY answer, and an old TRUE must not stay.
+        approval=await approval_ask.read_ask(
+            db, account_id, our_side_last=ctx.our_side_last))
 
 
 async def ask_thread_status(read: StatusRead) -> tuple[str, bool] | None:
@@ -1957,13 +2232,14 @@ async def ask_thread_status(read: StatusRead) -> tuple[str, bool] | None:
             account_id=read.account_id,
             thread_messages=getattr(ctx, "messages", None),
             message_id=str(last_id) if last_id is not None else None,
-            member=read.member, move_keys=read.move_keys)
+            member=read.member, move_keys=read.move_keys,
+            **approval_ask.carry(read.approval))
     except DecisionUnavailable:
         return None
 
 
 async def write_thread_status(
-    db: Any, read: StatusRead, verdict: tuple[str, bool] | None,
+    db: Any, read: StatusRead, verdict: tuple[str, bool] | None, **member: Any,
 ) -> tuple[str, str] | None:
     """The WRITE step of the thread status (WS-17 EM-T4a-2). It takes ``db``
     and opens no block. After an ask, the caller opens a NEW short block.
@@ -1974,7 +2250,17 @@ async def write_thread_status(
     (``_upsert_thread_status(guard=True)``). Returns ``(rz_status, label)``
     when the row was written. Returns None when a newer message voided the
     write: the row stays as it was, the caller reconciles no labels, and the
-    next cycle decides the thread again."""
+    next cycle decides the thread again.
+
+    ``member`` holds ``member_wins`` and ``member_seen`` of
+    :func:`_upsert_thread_status`. Only ``_mark_thread_replied`` gives them. A
+    later write of the member then voids the write too.
+
+    APR-2: a verdict that asked the approval mark (an
+    :class:`approval_ask.Verdict`) takes its mark to the writer. With the
+    flag on, a plain verdict and a self-only thread write the mark None, so
+    the column is NULL (``approval_ask.write_mark``). With the flag off they
+    write no mark, as before."""
     ctx = read.ctx
     if read.self_only:
         # D-EM-27: mail between the member's own mailboxes is never open. It
@@ -2007,7 +2293,9 @@ async def write_thread_status(
         db, read.account_id, read.thread_id, rz_status, ctx.last_message_id,
         ctx.last_message_at, reason,
         preserve_done=(read.trigger in ("inbound", "backfill")),
-        guard=True, seen_at=read.seen_at)
+        guard=True, seen_at=read.seen_at, **member,
+        **approval_ask.write_mark(
+            {} if read.self_only else approval_ask.carry(verdict)))
     if not written:
         _log.info("email.thread_status_write_voided",
                   account_id=read.account_id, thread_id=read.thread_id)
@@ -2140,6 +2428,9 @@ async def read_job_status(
     row_id = getattr(message_row, "id", None)
     message_id = str(row_id) if row_id is not None else None
     try:
+        # Task 3995: a held thread needs no status, so no model is asked.
+        if await mark_done.thread_is_held(db, account_id, message_row.thread_id):
+            return None
         # D-EM-27 first, as in `_determine_status_of`: FYI, with no ask.
         if await _thread_is_self_only(db, account_id, message_row.thread_id):
             return StatusRead(
@@ -2216,9 +2507,12 @@ async def _mark_thread_replied(
     - Block W is a new short block. It writes the status through the guard
       (:func:`write_thread_status`). A newer stored inbound message voids
       the write, and the job then ends: it reconciles no labels.
-    - The provider authenticates with no session open. Block B reconciles
-      the labels and persists rotated credentials. EM-T4a-3 owns the
-      ``set_labels`` I/O of Block B.
+      EM-T4a-3 PR 3: a write of the member that is newer than the start of
+      Block A voids it too, with ``EMAIL_MARK_DONE_ORGS`` on and off.
+    - The provider authenticates with no session open, and a rotated token is
+      stored at once. Block B sets the local labels. Then ``set_labels`` runs
+      with no session open, and a short block looks again
+      (``label_settle.settle_thread``).
 
     The steps after Block A take the account, the member and the self
     addresses from the read, and never read them again.
@@ -2238,7 +2532,10 @@ async def _mark_thread_replied(
     try:
         read: StatusRead | None = None
         result: tuple[str, str] | None = None
+        written_at: Any = None
         async with _tenant_session() as db:
+            # The first read, so each later write of the member counts.
+            member_seen = await status_stamp(db, account_id, thread_id)
             # Thread-status classification only decides whether a thread needs
             # a reply — the knowledge base is drafting facts, pure noise +
             # token cost in this prompt. Drop it (3.5).
@@ -2258,7 +2555,9 @@ async def _mark_thread_replied(
                 about=about, acc_email=acc_email,
                 pending_reply=(sent_body, sent_subject or "") if sent_body else None)
             if read is not None and read.self_only:
-                result = await write_thread_status(db, read, None)
+                result = await write_thread_status(
+                    db, read, None, member_wins=True, member_seen=member_seen)
+                written_at = await status_stamp(db, account_id, thread_id)
         if read is None:
             return
         if not read.self_only:
@@ -2266,11 +2565,18 @@ async def _mark_thread_replied(
             verdict = await ask_thread_status(read)
             if verdict is None:
                 return UNDECIDED  # D-EM-8: no row, and the labels stay
-            async with _tenant_session() as db:
-                result = await write_thread_status(db, read, verdict)
+
+            async def _write() -> tuple[tuple[str, str] | None, Any]:
+                async with _tenant_session() as db:
+                    wrote = await write_thread_status(
+                        db, read, verdict, member_wins=True,
+                        member_seen=member_seen)
+                    return wrote, await status_stamp(db, account_id, thread_id)
+
+            result, written_at = await once_more(_write)
         if result is None:
             return
-        _rz_status, new_cat = result
+        rz_status, new_cat = result
 
         # Reconcile the thread to a SINGLE conversation label (mutually
         # exclusive, inbox-zero parity): clear any stale Reply / Awaiting / FYI /
@@ -2281,20 +2587,19 @@ async def _mark_thread_replied(
         from acb_llm.key_store import get_key_store  # noqa: PLC0415
         store = get_key_store()
         creds = json.loads(store.decrypt(acc.credentials_encrypted))
-        provider = _instantiate_provider(acc.provider, creds)
-        if not await provider.authenticate():
+        mailbox = Mailbox(
+            account_id, _instantiate_provider(acc.provider, creds), store)
+        if not await mailbox.sign_in():
             return
-        async with _tenant_session() as db:
-            await _reconcile_thread_labels(
-                db, provider, account_id, thread_id, new_cat)
-            if provider.credentials_dirty():
-                await _persist_rotated_creds(db, store, account_id, provider)
+        await settle_thread(mailbox, thread_id, status=rz_status,
+                            label=new_cat, written_at=written_at)
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.mark_thread_replied_failed", error=str(exc)[:160])
 
 
 async def _reconcile_labels_bg(
     account_id: str, thread_id: str, keep_label: str | None,
+    written_at: Any = None,
 ) -> None:
     """Background: instantiate the provider and collapse a thread's Reply Zero
     labels to ``keep_label`` (None clears all conversation + Follow-up labels).
@@ -2305,13 +2610,17 @@ async def _reconcile_labels_bg(
     Best-effort.
 
     EM-T4a-0 (``email_app_master_plan.md`` §10.4.6): the resolve route starts
-    this as a BackgroundTask, and the task-close hop of
-    ``routes/tasks/email_link.py`` awaits it inside its own request. Both run
-    inside the tenant scope of a request, so this opens one
-    ``_tenant_session()`` block with that ambient tenant, and the seam commits
-    it. With no tenant bound the block raises ``TenantUnbound``, and the
-    handler below logs it. The provider calls stay inside the block, as they
-    did before, and EM-T4a-4 owns that I/O."""
+    this as a BackgroundTask, inside the tenant scope of its request. So this
+    opens one ``_tenant_session()`` block with that ambient tenant, and the
+    seam commits it. ⚠️ Never await it inside an open transaction. The close of
+    a task did that until task 6520, and the two connections could wait for
+    10 minutes. It now uses :func:`settle_closed_task`. With no tenant bound
+    the block raises ``TenantUnbound``, and the handler below logs it. The
+    provider calls stay inside the block, as they did before, and EM-T4a-4
+    owns that I/O.
+
+    *written_at* is the stamp of the act (``stale_labels.before_act``). With
+    it, a whole push is stored on that act after the block (task 6501)."""
     if not thread_id:
         return
     try:
@@ -2328,17 +2637,22 @@ async def _reconcile_labels_bg(
             provider = _instantiate_provider(acc.provider, creds)
             if not await provider.authenticate():
                 return
+            watched = stale_labels.WatchedProvider(provider)
             await _reconcile_thread_labels(
-                db, provider, account_id, thread_id, keep_label)
+                db, watched, account_id, thread_id, keep_label)
             if provider.credentials_dirty():
                 await _persist_rotated_creds(db, store, account_id, provider)
+        await stale_labels.mark_pushed(
+            account_id, thread_id, written_at, watched.report.gone())
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.reconcile_labels_bg_failed",
                      account_id=account_id, error=str(exc)[:160])
 
 
 async def apply_thread_status_correction(
-    account_id: str, thread_id: str, status_key: str,
+    account_id: str, thread_id: str, status_key: str, *,
+    automated: bool = False, seen: dict[str, Any] | None = None,
+    background: BackgroundTasks | None = None,
 ) -> dict[str, Any]:
     """Force a thread's Reply Zero status to a user-corrected value (the Fix flow).
 
@@ -2349,12 +2663,38 @@ async def apply_thread_status_correction(
     (legacy TO_REPLY / ACTIONED still accepted).
     Best-effort; returns ``{ok, status, label}``.
 
-    EM-T1b-2 (``email_app_master_plan.md`` §10.4.2): three ``_tenant_session()``
+    EM-T1b-2 (``email_app_master_plan.md`` §10.4.2): ``_tenant_session()``
     blocks with the ambient tenant, and no ``commit()``. The Fix route calls
-    this inside its request, and the label learner calls it after its own
-    block closes, inside the sync loop's binding. Block A writes the status.
-    Block B reads the account. The provider authenticates with no session
-    open. Block C swaps the labels and persists rotated credentials.
+    this inside its request with no session open, and the label learner calls
+    it after its own block closes, inside the sync loop's binding. Block A
+    writes the status. Block B reads the account.
+
+    EM-T4a-3 PR 3: the sign-in and each ``set_labels`` run with no session
+    open (:func:`_swap_labels`). After block A the answer is ``ok: True``,
+    also when the labels fail: the status is saved, and ``ok: False`` would
+    tell the member that it is not. ``label_changed: False`` then says that the
+    label of the thread is still the old one. The key is absent when the label
+    step ran. ``label_problem`` names the cause when it is known: ``sign_in``
+    when the provider refused the sign-in, and ``busy`` when another writer held
+    the messages. The Fix of the member takes the short waits for such a writer
+    (``label_settle._MEMBER_FIRST_DELAYS``), and the learner takes the long ones.
+
+    Task 3995: ``automated`` is for the label learner of the sync, a write
+    that no member asked for. Its block A keeps a held row, and when the row
+    is held after the write, nothing else runs and the answer is
+    ``{ok: False, held: True}``. It asks the hold again after the provider
+    I/O and puts "Done" back (``mark_done.recheck_in_own_block``). The
+    Fix of the member leaves it False, so the Fix still ends the hold.
+
+    Fix round 5 (F2): ``seen`` is the map of ``mark_done.owned_and_seen``,
+    which the learner read before its loop. With it, block A writes no row
+    that a member wrote after that read, and the answer is
+    ``{ok: False, member: True}``. The Fix of the member passes no map.
+
+    Task 6488: ``background`` is for the Fix route. When the label step ends as
+    ``busy``, this queues :func:`settle_busy_fix`, and the answer adds
+    ``label_later: True``. The stamp of the write goes to that step only,
+    because the answer of this function is the JSON of the route.
     """
     rz_status, label = _THREAD_STATUS_MAP.get(
         _canon_status_key(status_key), ("", ""))
@@ -2367,33 +2707,155 @@ async def apply_thread_status_correction(
                 "WHERE account_id = :aid AND thread_id = :tid "
                 "ORDER BY received_at DESC NULLS LAST LIMIT 1"
             ), {"aid": account_id, "tid": thread_id})).fetchone()
-            await _upsert_thread_status(
+            memory = stale_labels.Memory() if automated else (
+                await stale_labels.before_act(
+                    db, account_id, thread_id, rz_status))
+            wrote = await _upsert_thread_status(
                 db, account_id, thread_id, rz_status,
                 latest.id if latest else None,
-                latest.received_at if latest else None, "Fix correction")
-        # Best-effort: swap the provider/local labels to the corrected status.
-        async with _tenant_session() as db:
-            acc = (await db.execute(text(
-                "SELECT provider, credentials_encrypted FROM email_accounts "
-                "WHERE id = :id"
-            ), {"id": account_id})).fetchone()
-        if acc:
-            from acb_llm.key_store import get_key_store  # noqa: PLC0415
-            store = get_key_store()
-            creds = json.loads(store.decrypt(acc.credentials_encrypted))
-            provider = _instantiate_provider(acc.provider, creds)
-            if await provider.authenticate():
-                async with _tenant_session() as db:
-                    await _reconcile_thread_labels(
-                        db, provider, account_id, thread_id, label)
-                    if provider.credentials_dirty():
-                        await _persist_rotated_creds(
-                            db, store, account_id, provider)
-        return {"ok": True, "status": rz_status, "label": label}
-    except Exception as exc:  # noqa: BLE001
+                latest.received_at if latest else None, "Fix correction",
+                keep_held=automated, member_guard=seen is not None,
+                member_seen=(seen or {}).get(thread_id),
+                memory=memory)
+            if not wrote:
+                return {"ok": False, "member": True}
+            # The upsert holds the row lock, so this read stays true until
+            # the block commits. No read with the flag off.
+            held = automated and await mark_done.thread_is_held(
+                db, account_id, thread_id)
+            written_at = await status_stamp(db, account_id, thread_id)
+    except Exception as exc:
         _log.warning("email.apply_status_correction_failed",
                      account_id=account_id, error=str(exc)[:160])
         return {"ok": False}
+    if held:
+        return {"ok": False, "held": True}
+    # Best-effort: swap the provider/local labels to the corrected status.
+    changed, problem = False, None
+    try:
+        acc = await _account_row(account_id)
+        if acc:
+            problem = await _swap_labels(
+                account_id, thread_id, acc, status=rz_status, label=label,
+                written_at=written_at, automated=automated,
+                act_at=memory.written_at)
+            changed = problem is None
+    except Exception as exc:
+        _log.warning("email.apply_status_labels_failed",
+                     account_id=account_id, error=str(exc)[:160])
+    later = problem == "busy" and background is not None and not automated
+    if later:
+        background.add_task(settle_busy_fix, account_id, thread_id,
+                            rz_status, label, written_at,
+                            **({} if memory.written_at is None
+                               else {"act_at": memory.written_at}))
+    return {"ok": True, "status": rz_status, "label": label,
+            **({} if changed else {"label_changed": False}),
+            **({"label_problem": problem} if problem else {}),
+            **({"label_later": True} if later else {})}
+
+
+async def settle_busy_fix(
+    account_id: str, thread_id: str, status: str, label: str, written_at: Any,
+    act_at: Any = None,
+) -> None:
+    """Background, after the answer of a Fix whose label step ended as
+    ``busy``: the label of the corrected status, here and at the provider
+    (task 6488).
+
+    *written_at* is the stamp of the write of THAT Fix. ⚠️ Never read a new
+    one: a newer status must win over this step. A fault writes
+    ``email.fix_labels_skipped`` or ``email.fix_labels_failed``. *act_at* is
+    the stamp of ``stale_labels.before_act``, so this push ends that act."""
+    await _settle_labels_later(
+        account_id, thread_id, status=status, label=label,
+        written_at=written_at, act="fix", act_at=act_at)
+
+
+async def settle_closed_task(
+    account_id: str, thread_id: str, written_at: Any, act_at: Any = None,
+) -> None:
+    """Background, after the tick of a task that came from an email: the label
+    "Done" on its thread, here and at the provider (task 6520).
+
+    The status is committed by then (``email_link.propagate_task_done_to_thread``),
+    and *written_at* is its stamp. So a rules job that waited for the status row
+    goes on, and a newer status wins over this step. A fault writes
+    ``email.closed_task_labels_skipped`` or ``..._failed``. *act_at* is the
+    stamp of ``stale_labels.before_act``."""
+    await _settle_labels_later(
+        account_id, thread_id, status="DONE", label="Done",
+        written_at=written_at, act="closed_task", act_at=act_at)
+
+
+async def _settle_labels_later(
+    account_id: str, thread_id: str, *, status: str, label: str,
+    written_at: Any, act: str, act_at: Any = None,
+) -> None:
+    """The one body of the label steps that run after an answer. No member
+    waits for it, so it takes the long waits for a busy row. It never raises,
+    because the act is done. It reads the ambient tenant of the request, and it
+    reads the mailbox again, so it signs in with the newest token. *act* names
+    the log events."""
+    try:
+        acc = await once_more(lambda: _account_row(account_id))
+        if acc is None:
+            return
+        problem = await _swap_labels(
+            account_id, thread_id, acc, status=status, label=label,
+            written_at=written_at, automated=False, member_waits=False,
+            act_at=act_at)
+        if problem:
+            _log.warning(f"email.{act}_labels_skipped",
+                         account_id=account_id, problem=problem)
+    except Exception as exc:
+        _log.warning(f"email.{act}_labels_failed",
+                     account_id=account_id, error=str(exc)[:160])
+
+
+async def _account_row(account_id: str) -> Any:
+    """The provider and the credentials of the mailbox, in a block of its own."""
+    async with _tenant_session() as db:
+        return (await db.execute(text(
+            "SELECT provider, credentials_encrypted FROM email_accounts "
+            "WHERE id = :id"
+        ), {"id": account_id})).fetchone()
+
+
+async def _swap_labels(
+    account_id: str, thread_id: str, acc: Any, *, status: str, label: str,
+    written_at: Any, automated: bool, member_waits: bool | None = None,
+    act_at: Any = None,
+) -> str | None:
+    """The labels of a status correction, and of a closed task. It opens no
+    block across I/O. *member_waits* defaults to "not automated". When
+    the provider refuses the sign-in, no label changes, as before. Returns None
+    when the step ran, or why it could not: ``sign_in`` or ``busy``. A provider
+    that did not answer the sign-in raises, and that names no cause.
+
+    The act of a member then stores that its push is whole, when no message
+    refused a label (task 6501). *act_at* is the stamp of
+    ``stale_labels.before_act``, and None stores nothing. The learner is no act."""
+    from acb_llm.key_store import get_key_store
+
+    store = get_key_store()
+    creds = json.loads(store.decrypt(acc.credentials_encrypted))
+    mailbox = Mailbox(
+        account_id, _instantiate_provider(acc.provider, creds), store)
+    if not await mailbox.sign_in():
+        return "sign_in"
+    changed = await settle_thread(
+        mailbox, thread_id, status=status, label=label, written_at=written_at,
+        member_waits=not automated if member_waits is None else member_waits)
+    if automated:
+        # A click during the provider I/O ends Done.
+        await mark_done.recheck_in_own_block(
+            mailbox.provider, account_id, [thread_id])
+        await mailbox.keep()
+    elif changed:
+        await stale_labels.mark_pushed(
+            account_id, thread_id, act_at, mailbox.push.gone())
+    return None if changed else "busy"
 
 
 # How many newly-detected outbound replies (sent threads) get the full AI status
@@ -2583,6 +3045,43 @@ async def _write_filed_fyi(account_id: str, filed_rows: list[Any]) -> None:
                      error=str(exc)[:200])
 
 
+def _backfill_candidates_sql() -> str:
+    """The threads that the Reply Zero backfill selects. Binds ``:aid``.
+
+    🔴 The new-mail floor (owner decision (d), EM-T5b-2 fix rounds 2 and 3):
+    an INBOX or a SENT gap thread is selected only when its latest message
+    arrived at or after the oldest enabled rule, and is not history (WS-17
+    HIST-2, D-EM-74, the one predicate ``import_window.history_sql``). The
+    filed rows keep no floor: they get a fixed FYI, with no model call and
+    no provider write. Fence: ``tests/unit/test_email_history_extend_r8.py``
+    (``test_reply_zero_skips_history``)."""
+    from email_ingestion.import_window import history_sql
+    from gateway.routes.email.automation.rules import NEW_MAIL_FLOOR_SQL
+    return (f"""WITH latest AS (
+                     SELECT DISTINCT ON (thread_id) thread_id, id, subject,
+                            from_address, to_addresses, cc_addresses, body_text,
+                            snippet, folder, received_at, account_id, created_at
+                     FROM email_messages
+                     WHERE account_id = :aid AND thread_id IS NOT NULL
+                     ORDER BY thread_id, received_at DESC
+                   )
+                   SELECT l.* FROM latest l
+                     LEFT JOIN email_thread_status s
+                            ON s.account_id = :aid AND s.thread_id = l.thread_id
+                    WHERE {_NEEDS_STATUS_SQL}
+                      AND (LOWER(COALESCE(l.folder, '')) NOT IN ('inbox', 'sent')
+                           OR (l.received_at >= {NEW_MAIL_FLOOR_SQL}
+                               AND NOT {history_sql("l")}))
+                    -- Inbox first. Those are the threads that might still need a
+                    -- reply, so they must not queue behind a filed backlog that is
+                    -- both larger and already dealt with — ordering by date alone
+                    -- put 2,622 archived threads ahead of the 273 live ones.
+                    ORDER BY CASE LOWER(COALESCE(l.folder, ''))
+                               WHEN 'inbox' THEN 0 WHEN 'sent' THEN 1 ELSE 2 END,
+                             l.received_at DESC
+                    LIMIT 200""")
+
+
 # EM-T4b review round 1, finding C: every caller is a background path. The
 # Reply Zero list starts it as a BackgroundTask on a cold mailbox, outside any
 # job scope, so the function opens the scope itself.
@@ -2678,30 +3177,9 @@ async def _maybe_classify_threads(
             # enabled rule the floor is NULL, so neither kind is selected.
             # The filed rows keep no floor: they get a fixed FYI, with no
             # model call and no provider write.
-            from gateway.routes.email.automation.rules import NEW_MAIL_FLOOR_SQL
-            rows = (await db.execute(text(
-                f"""WITH latest AS (
-                     SELECT DISTINCT ON (thread_id) thread_id, id, subject,
-                            from_address, to_addresses, cc_addresses, body_text,
-                            snippet, folder, received_at
-                     FROM email_messages
-                     WHERE account_id = :aid AND thread_id IS NOT NULL
-                     ORDER BY thread_id, received_at DESC
-                   )
-                   SELECT l.* FROM latest l
-                     LEFT JOIN email_thread_status s
-                            ON s.account_id = :aid AND s.thread_id = l.thread_id
-                    WHERE {_NEEDS_STATUS_SQL}
-                      AND (LOWER(COALESCE(l.folder, '')) NOT IN ('inbox', 'sent')
-                           OR l.received_at >= {NEW_MAIL_FLOOR_SQL})
-                    -- Inbox first. Those are the threads that might still need a
-                    -- reply, so they must not queue behind a filed backlog that is
-                    -- both larger and already dealt with — ordering by date alone
-                    -- put 2,622 archived threads ahead of the 273 live ones.
-                    ORDER BY CASE LOWER(COALESCE(l.folder, ''))
-                               WHEN 'inbox' THEN 0 WHEN 'sent' THEN 1 ELSE 2 END,
-                             l.received_at DESC
-                    LIMIT 200"""
+            # WS-17 HIST-2 (D-EM-74): a thread whose latest message is
+            # history is not selected either (`_backfill_candidates_sql`).
+            rows = (await db.execute(text(_backfill_candidates_sql()
             ), {"aid": account_id})).fetchall()
             if not rows:
                 return
@@ -2823,8 +3301,6 @@ async def _maybe_classify_threads(
                     matches = await resolve_classification(
                         db, account_id, r, plan, asked, provider=provider,
                         status=status)
-                    keep_label = await project_reply_status_from_matches(
-                        db, account_id, r, matches)
                     # Collapse the thread to that ONE conversation label. This
                     # backfill wrote the status row but never reconciled the
                     # labels, so earlier messages kept whatever they were
@@ -2835,10 +3311,12 @@ async def _maybe_classify_threads(
                     # disagree.
                     # EM-G11c2: with Auto-run OFF, the status row is the
                     # only write. No label changes, local or upstream.
-                    if keep_label and writes \
-                            and not conversation_match_proposes(matches):
-                        await _reconcile_thread_labels(
-                            db, provider, account_id, r.thread_id, keep_label)
+                    # Task 3995: with the flag on, the status row is the last
+                    # write (``project_and_reconcile``).
+                    await project_and_reconcile(
+                        db, provider, account_id, r, matches,
+                        labels=bool(writes)
+                        and not conversation_match_proposes(matches))
             except LLMUnavailable as exc:
                 # Classifier down for this one — skip it (this backfill writes
                 # no watermark, so the gap query re-selects it next cycle)
@@ -2987,6 +3465,9 @@ class ThreadResolveRequest(BaseModel):
     # Files the thread as FYI (not awaiting anything, nothing claimed finished)
     # and does NOT close tasks captured from it. Overrides ``done``.
     dismiss: bool = False
+    # "Move back" after Mark done (task 3995): with ``done=false``, the state
+    # to restore. Ignored with the flag off.
+    restore: mark_done.ThreadRestore | None = None
 
 
 @router.post("/reply-zero/resolve")
@@ -3006,27 +3487,42 @@ async def resolve_thread(
     has ``thread_id``, the answer is 404 and nothing is written. That covers
     the done, the reopen and the dismiss branches. The chat tool
     ``mark_thread_done`` has no mail id, so this check is what makes a wrong
-    mailbox from the model fail closed."""
+    mailbox from the model fail closed.
+
+    Task 3995, with ``EMAIL_MARK_DONE_ORGS`` on: Done writes a HELD status and
+    returns ``previous``, ``restore`` moves the thread back, and a reopen is a
+    write of the member (``mark_done.resolve_marked``). With the flag off
+    ``restore`` is ignored."""
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
         await _assert_thread_in_mailbox(db, req.account_id, req.thread_id)
+        if mark_done.mark_done_on() and not req.dismiss:
+            return await mark_done.resolve_marked(
+                db, background, account_id=req.account_id,
+                thread_id=req.thread_id, done=req.done, restore=req.restore,
+                user_email=user.email or "anonymous")
         keep_label = "Done"
         if req.dismiss:
             # A dead loop the user will never answer: file it as FYI. DONE
             # would lie (nothing was completed — and it would close captured
             # tasks); leaving it NEEDS_REPLY keeps a zombie in the ledger.
             keep_label = "FYI"
+            memory = await stale_labels.before_act(
+                db, req.account_id, req.thread_id, "FYI")
             await db.execute(text(
                 "UPDATE email_thread_status SET status = 'FYI', "
-                "reason = 'Dismissed by the user', classified_at = now() "
+                "reason = 'Dismissed by the user', classified_at = now()"
+                f"{memory.sets} "
                 "WHERE account_id = :aid AND thread_id = :tid"
-            ), {"aid": req.account_id, "tid": req.thread_id})
+            ), {"aid": req.account_id, "tid": req.thread_id, **memory.params})
         elif req.done:
+            memory = await stale_labels.before_act(
+                db, req.account_id, req.thread_id, "DONE")
             res = await db.execute(text(
                 "UPDATE email_thread_status SET status = 'DONE', "
-                "classified_at = now() "
+                f"classified_at = now(){memory.sets} "
                 "WHERE account_id = :aid AND thread_id = :tid"
-            ), {"aid": req.account_id, "tid": req.thread_id})
+            ), {"aid": req.account_id, "tid": req.thread_id, **memory.params})
             if res.rowcount == 0:
                 # Heuristic mode (no stored status yet) — create one as DONE.
                 lm = (await db.execute(text(
@@ -3036,11 +3532,11 @@ async def resolve_thread(
                 ), {"aid": req.account_id, "tid": req.thread_id})).fetchone()
                 await db.execute(text(
                     "INSERT INTO email_thread_status (account_id, thread_id, "
-                    "status, last_message_id, last_message_at, reason) "
-                    "VALUES (:aid, :tid, 'DONE', :lmid, :lmat, 'Marked done') "
+                    f"status, last_message_id, last_message_at, reason{memory.cols}) "
+                    f"VALUES (:aid, :tid, 'DONE', :lmid, :lmat, 'Marked done'{memory.vals}) "
                     "ON CONFLICT (account_id, thread_id) "
-                    "DO UPDATE SET status = 'DONE', classified_at = now()"
-                ), {"aid": req.account_id, "tid": req.thread_id,
+                    f"DO UPDATE SET status = 'DONE', classified_at = now(){memory.sets}"
+                ), {"aid": req.account_id, "tid": req.thread_id, **memory.params,
                     "lmid": lm.id if lm else None,
                     "lmat": lm.received_at if lm else None})
             # Marking the thread Done closes any OPEN task captured from it (the
@@ -3052,6 +3548,15 @@ async def resolve_thread(
                 await propagate_thread_done_to_tasks(
                     db, user.email or "anonymous", req.account_id,
                     req.thread_id)
+            # WS-PZ MM-1: the member marked the thread done. One row in the act
+            # record, with no text. Dark behind MEMBER_ACTIONS_ORGS, and it never
+            # fails the act (acb_common.member_actions.record_act).
+            await member_actions.record_act(
+                db, org=member_actions.org_of(user), member=user.email or "",
+                app="email", act="mark_done", via="app", item_kind="thread",
+                item_id=req.thread_id, mailbox_id=req.account_id,
+                features=await act_features.of_thread(
+                    db, member_actions.org_of(user), req.account_id, req.thread_id))
         else:
             # Reopen: re-derive from the latest message's folder. Resolve the
             # latest message directly (don't rely on last_message_id, which may
@@ -3065,14 +3570,19 @@ async def resolve_thread(
                 lm and (lm.folder or "").lower() == "sent") else "NEEDS_REPLY"
             keep_label = (
                 "Awaiting Reply" if new_status == "AWAITING" else "Needs Reply")
+            memory = await stale_labels.before_act(
+                db, req.account_id, req.thread_id, new_status)
             await db.execute(text(
-                "UPDATE email_thread_status SET status = :st, classified_at = now() "
+                "UPDATE email_thread_status SET status = :st, "
+                f"classified_at = now(){memory.sets} "
                 "WHERE account_id = :aid AND thread_id = :tid"
-            ), {"st": new_status, "aid": req.account_id, "tid": req.thread_id})
+            ), {"st": new_status, "aid": req.account_id, "tid": req.thread_id,
+                **memory.params})
         # Collapse the provider/local labels to match the new status (clears the
         # stale Reply / Awaiting / Follow-up that the status update alone left).
         background.add_task(
-            _reconcile_labels_bg, req.account_id, req.thread_id, keep_label)
+            _reconcile_labels_bg, req.account_id, req.thread_id, keep_label,
+            memory.written_at)
         return {"ok": True, "thread_id": req.thread_id, "done": req.done}
 
 
@@ -3126,12 +3636,18 @@ async def reclassify_reply_zero_status(
     return {k: v for k, v in job.items() if k != "token"}
 
 
+#: CAPS-3 (task 5430): the most rows of one /reply-zero page. It was 200.
+REPLY_ZERO_MAX_LIMIT = 2000
+
+
 @router.get("/reply-zero")
 async def reply_zero(
     background: BackgroundTasks,
     account_id: str = Query(...),
     type: str = Query("needs_reply"),  # needs_reply | awaiting | done
-    limit: int = Query(50, ge=1, le=200),
+    limit: int = Query(50, ge=1, le=REPLY_ZERO_MAX_LIMIT),
+    # CAPS-3: the page starts here. Zero keeps the old answer.
+    offset: int = Query(0, ge=0),
     user: UserContext = Depends(get_current_user),
 ):
     """Threads in a Reply Zero bucket, read straight from the stored,
@@ -3144,6 +3660,8 @@ async def reply_zero(
     classified yet we kick off a one-off background backfill so the next poll is
     populated; an existing draft for the thread is surfaced (``draft_id``) so the
     UI offers "View draft" instead of drafting a second reply."""
+    # A direct call that leaves offset out holds the Query default (an object).
+    offset = offset if isinstance(offset, int) else 0
     async with _tenant_session() as db:
         account_id = await resolve_account_filter(
             db, account_id, user.email or "anonymous", required=True)
@@ -3179,8 +3697,8 @@ async def reply_zero(
                -- The thread id breaks a tie, so a bigger LIMIT begins with
                -- the smaller one and the chat's next page repeats nothing.
                ORDER BY ts.last_message_at DESC NULLS LAST, ts.thread_id DESC
-               LIMIT :limit"""
-        ), {"aid": account_id, "st": want, "limit": limit})).fetchall()
+               LIMIT :limit OFFSET :offset"""
+        ), {"aid": account_id, "st": want, "limit": limit, "offset": offset})).fetchall()
 
         # Cold start: nothing classified yet → schedule a one-off backfill so the
         # next poll fills in, instead of the old whole-inbox fallback.

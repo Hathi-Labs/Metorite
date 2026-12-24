@@ -66,6 +66,7 @@ import {
   completionPercent,
 } from "../lib/progressWheel";
 import { nodeKind } from "../lib/tree";
+import { ProjectUpdateLine } from "./ProjectUpdateLine";
 import { CATEGORY_LABEL, STATUS_CATEGORIES } from "@/lib/statusCategory";
 
 /** The order lanes read in: the one lifecycle order of `lib/statusCategory.ts`. */
@@ -93,7 +94,7 @@ function orderedCategories(counts: Record<string, number>) {
  * `statusAccent` — the same vocabulary the board draws — so a lane is the
  * same colour in both places (AGENTS.md rule 5).
  */
-function MixBar({ counts, total }: { counts: Record<string, number>; total: number }) {
+export function MixBar({ counts, total }: { counts: Record<string, number>; total: number }) {
   if (total === 0) {
     return (
       <div className="h-1.5 w-full rounded-full bg-muted" aria-hidden="true" />
@@ -270,6 +271,11 @@ function ChildRow({
         <span className="shrink-0 text-xs text-muted-foreground">
           {child.tasks} {child.tasks === 1 ? "task" : "tasks"}
         </span>
+        {/* The row opens that child: the chevron says so (task 5923). */}
+        <Icon
+          name="ChevronRight"
+          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+        />
       </div>
       <MixBar counts={child.by_category} total={child.tasks} />
     </button>
@@ -480,6 +486,14 @@ export default function NodeDashboard({
         ) : null}
       </div>
 
+      {/* WS-39 LP-1a: the newest update of a project, from the same read as
+          the roll-up (`summary.latest_update`), so nothing moves when it
+          arrives. No key (the flag is off) and null (no update) draw nothing
+          and keep no space. */}
+      {(level === "project" || level === "subproject") && summary.latest_update ? (
+        <ProjectUpdateLine update={summary.latest_update} />
+      ) : null}
+
       {/* ⚠️ SIX tiles, and six is why the orphan is gone. Five divided by
           neither 2 nor 3, so the last tile used to sit alone on its own row
           at phone and tablet width — an orphan, which reads as a tile that
@@ -544,6 +558,22 @@ export default function NodeDashboard({
         <div className="md:col-span-3">
           {rows.length > 0 ? (
             <div className="space-y-1.5">
+              {/* The next step, named: what this node holds, and how many. */}
+              {children.length > 0 && level !== "mine" ? (
+                <h3
+                  data-testid="node-children-heading"
+                  className="px-1 pb-0.5 text-xs font-medium text-muted-foreground"
+                >
+                  {level === "portfolio"
+                    ? "Spaces"
+                    : level === "project" || level === "subproject"
+                      ? "Subprojects"
+                      : personal
+                        ? "Folders and projects"
+                        : "Projects"}{" "}
+                  ({children.length})
+                </h3>
+              ) : null}
               {rows.map((row) =>
                 row.kind === "own" ? (
                   <OwnRow key="__own" row={row} level={level} />

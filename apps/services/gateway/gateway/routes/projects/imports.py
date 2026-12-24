@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user, require_permission
+from acb_common.brand import product_name
 from fastapi import Depends, File, Form, HTTPException, UploadFile
 from gateway.routes.projects import import_discard
 from gateway.routes.projects.core import (
@@ -51,6 +52,7 @@ from gateway.routes.projects.core import (
     require_organization,
     resolve_visibility,
     router,
+    transient_as_409,
 )
 from gateway.routes.projects.importer import clickup
 from gateway.routes.projects.importer.bundle import ImportBundle
@@ -496,6 +498,7 @@ async def apply_import_run(
 
 
 @router.post("/import/runs/{run_id}/discard", dependencies=_GATES)
+@transient_as_409
 async def discard_import_run(
     run_id: str,
     user: UserContext = Depends(get_current_user),
@@ -757,6 +760,8 @@ async def _facts(
         "reserved_statuses": reserved,
         # A lane a member renamed since the earlier run, old name → name now.
         "renamed_statuses": renamed,
+        # AROH-3d (task 4272): the product name in the text of each loss.
+        "product": product_name(),
     }
 
 

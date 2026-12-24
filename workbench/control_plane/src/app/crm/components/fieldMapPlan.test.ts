@@ -565,7 +565,6 @@ describe("who sees the card (item 8)", () => {
         onRemoveStatus: async () => true,
         onSaveLostReason: async () => true,
         onRemoveLostReason: async () => true,
-        onReorderLostReasons: async () => undefined,
         ...over,
       }),
     );

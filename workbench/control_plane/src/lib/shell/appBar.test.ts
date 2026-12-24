@@ -115,7 +115,6 @@ const APP_BAR_HOME: Record<string, string> = {
   // pane that owns the route (`appBarPane`): "My Profile" here.
   "/people/me": "app/people/layout.tsx",
   "/email": "app/email/page.tsx",
-  "/whatsapp": "app/whatsapp/layout.tsx",
   // Live since 2026-10-13 (D99, NS-6 slice 6c).
   "/artifacts": "app/artifacts/page.tsx",
   "/projects": "app/projects/page.tsx",
@@ -131,6 +130,10 @@ const APP_BAR_HOME: Record<string, string> = {
   // Live since 2026-10-18 (WS-61 KB-12). It was in `PREVIEW_BAR_HOME` before.
   // The layout draws the bar over every Knowledge route.
   "/knowledge": "app/knowledge/layout.tsx",
+  // Live since 2026-12-11 (TC-L1, task 6161). It was a `preview` pane from TC-4.
+  "/team-chats": "app/team-chats/components/TeamChats.tsx",
+  // Live since 2026-12-12 (MAP-2, task 5811). It was a `preview` pane.
+  "/company-map": "app/company-map/components/CompanyMap.tsx",
   // Live since 2026-11-05 (D179, STU-BETA). It was in `PREVIEW_BAR_HOME` before.
   "/studio": "app/studio/page.tsx",
 };
@@ -146,6 +149,8 @@ const PREVIEW_BAR_HOME: Record<string, string> = {
   // routes, and still draws its bar until the OP-4 retire.
   "/tasks": "app/tasks/page.tsx",
   // AI Studio A1 went live (D179), and its row moved to `APP_BAR_HOME`.
+  // My WhatsApp left the nav on 2026-11-30 (D241.14, QW-4). Its pages route.
+  "/whatsapp": "app/whatsapp/layout.tsx",
 };
 
 /** My Day at `/`, behind `NEXT_PUBLIC_MY_DAY`. Not a nav pane, so apart. */
@@ -162,6 +167,10 @@ const SUB_PAGE_HOME: Record<string, string> = {
   "/settings/roles": "app/settings/roles/page.tsx",
   "/settings/billing": "app/settings/billing/page.tsx",
   "/settings/members/[email]": "app/settings/members/[email]/page.tsx",
+  // SW-31b: Settings → Agents opens from the Organisation bar, as Teams does.
+  "/settings/agents": "app/settings/agents/page.tsx",
+  // PKG-17c-2: Settings, Home layout opens from the Organisation bar.
+  "/settings/layout": "app/settings/layout/page.tsx",
 };
 
 /** The route's page, its layout, and the layout of every route above it. */

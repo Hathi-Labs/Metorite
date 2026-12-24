@@ -15,9 +15,13 @@ import Link from "next/link";
 import { useMemo } from "react";
 
 import { projectsKey } from "@/app/projects/lib/api";
+import { useStartFocus } from "@/app/tasks/lib/focusStart";
 import { lensFetchScheduled } from "@/app/tasks/lib/lens";
 import type { MyTask } from "@/app/tasks/lib/types";
 import { fmtClock } from "@/app/tasks/lib/utils";
+import Icon from "@/components/Icon";
+import Button from "@/components/ui/Button";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { CardError, HomeCard } from "@/lib/shell/HomeCard";
 import { blockState, todayWindow } from "@/lib/shell/myDay";
@@ -49,13 +53,17 @@ export default function TodayCard({
   today,
   now,
   className = "",
+  headingLevel,
 }: {
   today: CachedResource<MyTask[]>;
   /** The page's clock, by the minute. A render reads no clock itself. */
   now: Date | null;
   className?: string;
+  /** The level of the card title (`HomeCard`). 2 by default. */
+  headingLevel?: 2 | 3;
 }) {
   const plan = { href: "/calendar", label: "Plan my day" };
+  const start = useStartFocus();
   const nowMs = now?.getTime() ?? 0;
   let body: React.ReactNode;
   if (today.data === undefined) {
@@ -66,7 +74,20 @@ export default function TodayCard({
     );
   } else if (today.data.length === 0) {
     body = (
+      DESIGN_REFRESH ? (
+        // The design refresh (AROH-8 stage 8b): an icon and one short line.
+        <div className="rf-empty" data-today-empty="">
+          <span className="rf-empty-icon" aria-hidden="true">
+            <Icon name="CalendarCheck" size={22} />
+          </span>
+          <p className="text-sm text-muted-foreground">Meetings and focus time show here. Your calendar is clear today.</p>
+          <Button href="/calendar" variant="secondary" size="sm">
+            Plan your day
+          </Button>
+        </div>
+      ) : (
       <p className="px-2 py-4 text-sm text-muted-foreground">Nothing on your calendar today.</p>
+      )
     );
   } else {
     const shown = today.data.slice(0, TODAY_SHOWN);
@@ -77,19 +98,30 @@ export default function TodayCard({
           // A block already over draws muted, so the eye goes to what is left.
           const over = now !== null && blockState(task.scheduledStart, task.scheduledEnd, nowMs) === "past";
           return (
-            <li key={task.id}>
+            <li key={task.id} className="flex items-center gap-1">
               {/* The time sits over the title, not beside it. Today is a
                   narrow rail from `xl`, and a column of times there left the
                   titles three words long. */}
               <Link
                 href="/calendar"
-                className="flex min-h-11 flex-col justify-center rounded-lg px-2 py-1.5 hover:bg-secondary/60 tech-transition"
+                className="flex min-h-11 min-w-0 flex-1 flex-col justify-center rounded-lg px-2 py-1.5 hover:bg-secondary/60 tech-transition"
               >
                 <span className="text-xs tabular-nums text-muted-foreground">{timeRange(task)}</span>
                 <span className={`truncate text-sm ${over ? "text-muted-foreground" : "text-foreground"}`}>
                   {task.title}
                 </span>
               </Link>
+              {task.disposition === "DONE" ? null : (
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  icon="Play"
+                  aria-label={`Start focus: ${task.title}`}
+                  title="Start focus"
+                  data-testid="today-start-focus"
+                  onClick={() => void start(task.id, { minimized: true })}
+                />
+              )}
             </li>
           );
         })}
@@ -104,7 +136,7 @@ export default function TodayCard({
     );
   }
   return (
-    <HomeCard title="Today" icon="CalendarDays" source="Calendar" link={plan} testId="today" className={className}>
+    <HomeCard title="Today" icon="CalendarDays" source="Calendar" link={plan} testId="today" className={className} headingLevel={headingLevel}>
       {body}
     </HomeCard>
   );

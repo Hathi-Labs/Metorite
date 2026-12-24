@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import os
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any
@@ -36,7 +35,10 @@ pytest.importorskip("sqlalchemy")
 from gateway.routes.projects import reports as rep
 from sqlalchemy import text
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+from tests.unit._projects_clone import clone_url, module_clone
+
+_TENANT_URL = clone_url("rep_schedule")
+_rep_schedule_clone = module_clone("rep_schedule")
 _needs_db = pytest.mark.skipif(
     not _TENANT_URL,
     reason=(
@@ -72,17 +74,10 @@ def _async_url() -> str:
 
 @pytest.fixture(scope="module")
 def _ladder():
-    """Apply the tenant ladder ONCE for this module, never once per test."""
+    """Skip without a database. The clone is built by ``module_clone``."""
     if not _TENANT_URL:
         pytest.skip("TENANT_LADDER_DATABASE_URL unset")
-    from sqlalchemy import create_engine
-
-    from tests.unit._tenant_ladder import apply_ladder
-
-    eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
-    eng.dispose()
+    # The tenant schema comes from the H3 template clone (``module_clone``).
 
 
 @pytest.fixture
@@ -122,10 +117,10 @@ def _add_recipient(report: dict[str, Any], email: str) -> None:
             c.execute(
                 text(
                     "INSERT INTO pm_report_recipients (report_id, recipient,"
-                    " created_by) VALUES (CAST(:r AS uuid), :e,"
-                    " 'sched@example.test')"
+                    " created_by, organization_id) VALUES (CAST(:r AS uuid), :e,"
+                    " 'sched@example.test', CAST(:o AS uuid))"
                 ),
-                {"r": report["id"], "e": email},
+                {"r": report["id"], "e": email, "o": report["org"]},
             )
     finally:
         eng.dispose()
@@ -272,7 +267,9 @@ def member(_ladder):
     eng = create_engine(_TENANT_URL, future=True)
     with eng.begin() as c:
         c.execute(
-            text("INSERT INTO app_user (email) VALUES (:e)"), {"e": email},
+            text("INSERT INTO app_user (email, organization_id) VALUES (:e, "
+                 "(SELECT id FROM organization ORDER BY created_at LIMIT 1))"),
+            {"e": email},
         )
     yield email
     with eng.begin() as c:

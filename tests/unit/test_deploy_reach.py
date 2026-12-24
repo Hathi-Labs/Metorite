@@ -73,6 +73,14 @@ def jobs(raw: str) -> dict:
     return yaml.safe_load(raw)["jobs"]
 
 
+def _own_tmp(step: str, repo: Path) -> str:
+    """The step with a /tmp of its own. On a shared box another user can own
+    /tmp/smoke.log, and two runs at the same time would share it."""
+    tmp = repo / "tmp"
+    tmp.mkdir(exist_ok=True)
+    return step.replace("/tmp/", f"{tmp.as_posix()}/")
+
+
 def _deploy_step(jobs: dict) -> str:
     return next(s for s in jobs["deploy"]["steps"] if s.get("id") == "deploy")["run"]
 
@@ -189,7 +197,8 @@ class TestThePullPathFallback:
 
     def test_the_fallback_runs_on_a_fresh_runner(self, jobs: dict) -> None:
         job = jobs["pull-delivery"]
-        assert job["needs"] == "deploy"
+        # CIV-30: `release-commit` names the commit that the deploy shipped.
+        assert job["needs"] == ["deploy", "release-commit"]
         cond = " ".join(job["if"].split())
         assert "needs.deploy.outputs.reach == 'unreachable'" in cond
         assert "needs.deploy.result == 'success'" in cond
@@ -204,7 +213,7 @@ class TestThePullPathFallback:
 
     def test_the_fallback_goes_red_unless_proved(self, jobs: dict) -> None:
         run = jobs["pull-delivery"]["steps"][1]["run"]
-        assert 'await_pull_delivery "$GITHUB_SHA" || rc=$?' in run
+        assert 'await_pull_delivery "$RELEASE_SHA" || rc=$?' in run
         green = run[run.index("0)"):run.index("3)")]
         assert "exit 0" in green and "::warning" in green
         rest = run[run.index("3)"):]
@@ -362,7 +371,7 @@ def box(tmp_path: Path):
         e.update(
             PATH=f"{binr}{os.pathsep}{e.get('PATH', '')}",
             FAKE=fake.as_posix(), HOME=home.as_posix(),
-            GITHUB_SHA=shas["want"], GITHUB_OUTPUT=out.as_posix(),
+            GITHUB_SHA=shas["want"], RELEASE_SHA=shas["want"], GITHUB_OUTPUT=out.as_posix(),
             GITHUB_STEP_SUMMARY=(tmp_path / "summary").as_posix(),
             GATEWAY_URL="https://gw.test", WORKBENCH_URL="https://wb.test",
             SSH_HOST="10.0.0.1", SSH_USER="acb", SSH_PORT="22", SSH_KEY="k",
@@ -400,7 +409,7 @@ def _lib(box, script: str, **env: str) -> subprocess.CompletedProcess:
 
 def _step(box, jobs: dict, **env: str) -> subprocess.CompletedProcess:
     step = box.repo / "step.sh"
-    step.write_text(_deploy_step(jobs), encoding="utf-8", newline="\n")
+    step.write_text(_own_tmp(_deploy_step(jobs), box.repo), encoding="utf-8", newline="\n")
     return subprocess.run(
         ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", str(step.name)],
         cwd=box.repo, env=box.env(**env), capture_output=True, text=True,
@@ -586,7 +595,8 @@ class TestAwaitPullDeliveryBehaviour:
 
 def _pull_step(box, jobs: dict, **env: str) -> subprocess.CompletedProcess:
     step = box.repo / "pull_step.sh"
-    step.write_text(jobs["pull-delivery"]["steps"][1]["run"], encoding="utf-8", newline="\n")
+    step.write_text(_own_tmp(jobs["pull-delivery"]["steps"][1]["run"], box.repo),
+                    encoding="utf-8", newline="\n")
     return subprocess.run(
         ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", step.name],
         cwd=box.repo, env=box.env(SSH_HOST="127.0.0.1", SSH_PORT="1", **env),

@@ -4,11 +4,13 @@ undo endpoints, and the background run + process-past jobs."""
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
-from typing import Any
+from datetime import UTC, datetime, timezone
+from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user
+from email_ingestion.import_window import history_sql
 from email_ingestion.llm_cap import automation_job
+from email_ingestion.providers.base import ProviderSignInUnchecked
 from fastapi import BackgroundTasks, Depends, HTTPException, Query
 from gateway.routes.email.account_ref import resolve_account_filter
 
@@ -16,6 +18,7 @@ from gateway.routes.email.account_ref import resolve_account_filter
 # senders, rules) and the tests address these through the runner seam, and the
 # apply loop below calls them via this module's namespace — so a test patching
 # ``runner.apply_label`` still intercepts every caller.
+from gateway.routes.email.automation import mark_done
 from gateway.routes.email.automation.actions import (  # noqa: F401
     _apply_rule_actions,
     _email_looks_sensitive,
@@ -25,6 +28,7 @@ from gateway.routes.email.automation.actions import (  # noqa: F401
     apply_label,
     correct_applied_labels,
     mirror_label,
+    mirror_removal,
     push_label,
     remove_label,
 )
@@ -48,14 +52,12 @@ from gateway.routes.email.automation.identity import (
 )
 from gateway.routes.email.automation.jobs import JobTracker
 from gateway.routes.email.automation.learning import (
-    _ai_confirms_sender_pattern,
+    SenderPin,
     _is_auto_learnable_rule,
-    _sender_consistent_for_rule,
-    _sender_is_a_correspondent,
+    learn_sender_pin,
 )
 from gateway.routes.email.automation.rules import (
     NEW_MAIL_FLOOR_SQL,
-    _upsert_rule_pattern,
     proposes_only,
 )
 from gateway.routes.email.automation.senders import _maybe_block_cold
@@ -73,8 +75,32 @@ from gateway.routes.email.core import (
     router,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
+from gateway.routes.email.provider_errors import MESSAGE_GONE_DETAIL
+from gateway.routes.email.signature import SignatureForms
 from pydantic import BaseModel
 from sqlalchemy import text
+
+
+def is_mail_gone_skip(status: str | None, action_errors: Any) -> bool:
+    """True for a SKIPPED run whose mail was moved or deleted before the rule ran.
+
+    The server decides, so the UI never guesses it. Every error of the run must
+    be the "message is gone" detail. A suppressed or no-match skip carries no
+    such error, and a mixed run is a real failure.
+    """
+    if status != "SKIPPED":
+        return False
+    if isinstance(action_errors, str):
+        try:
+            action_errors = json.loads(action_errors or "[]")
+        except ValueError:
+            return False
+    if not isinstance(action_errors, list) or not action_errors:
+        return False
+    return all(
+        isinstance(e, dict) and e.get("error") == MESSAGE_GONE_DETAIL
+        for e in action_errors
+    )
 
 
 async def _account_self_email(db: Any, account_id: str) -> str:
@@ -251,6 +277,7 @@ async def rules_history(
     account_id: str | None = Query(None),
     limit: int = Query(100, ge=1, le=500),
     include_deleted: bool = Query(False),
+    since: Annotated[datetime | None, Query()] = None,
     user: UserContext = Depends(get_current_user),
 ):
     """Executed-rule audit log for the user's accounts.
@@ -258,7 +285,13 @@ async def rules_history(
     By default, entries whose underlying message was deleted upstream (moved to
     TRASH by delta reconciliation — e.g. an AI draft the user discarded) are
     hidden, so History reflects the live mailbox. Pass ``include_deleted=true``
-    to see the full immutable log."""
+    to see the full immutable log.
+
+    ``since`` (EM-S11b) is the start time of a run. The route then returns the
+    rows that were written from that time, newest ACT first. Without it the
+    order is that of the mail, so the rows of a sweep of old mail fall under
+    the limit. ``idx_email_executed_rules_account`` serves the filter and the
+    sort for one mailbox."""
     async with _tenant_session() as db:
         account_id = await resolve_account_filter(
             db, account_id, user.email or "anonymous")
@@ -274,6 +307,14 @@ async def rules_history(
             # never synced; drop only those we know were trashed/deleted.
             scope += (" AND (em.id IS NULL OR "
                       "lower(coalesce(em.folder, '')) NOT IN ('trash', 'deleted'))")
+        # Newest mail first. With ``since``, newest act first.
+        order = "COALESCE(em.received_at, er.created_at) DESC, er.id DESC"
+        if since is not None:
+            params["since"] = since if since.tzinfo else since.replace(tzinfo=UTC)
+            scope += " AND er.created_at >= :since"
+            if account_id:
+                scope += " AND er.account_id = CAST(:aid AS uuid)"
+            order = "er.created_at DESC, er.id DESC"
         rows = (await db.execute(text(
             f"""SELECT er.id, er.rule_id, er.rule_name, er.subject, er.from_address,
                        er.status, er.automated, er.actions_taken, er.reason,
@@ -288,7 +329,7 @@ async def rules_history(
                 LEFT JOIN email_ai_drafts d
                   ON d.account_id = er.account_id AND d.thread_id = em.thread_id
                 WHERE {scope}
-                ORDER BY COALESCE(em.received_at, er.created_at) DESC, er.id DESC
+                ORDER BY {order}
                 LIMIT :limit"""
         ), params)).fetchall()
 
@@ -329,6 +370,8 @@ async def rules_history(
                      r.action_errors if isinstance(r.action_errors, list)
                      else json.loads(r.action_errors or "[]")
                  ) if getattr(r, "action_errors", None) is not None else [],
+                 "mail_gone": is_mail_gone_skip(
+                     r.status, getattr(r, "action_errors", None)),
                  "created_at": r.created_at.isoformat() if r.created_at else None,
                  "received_at": r.received_at.isoformat()
                  if getattr(r, "received_at", None) else None,
@@ -417,6 +460,7 @@ async def message_timeline(
                 "actions": actions,
                 "action_errors": errors,
                 "match_source": r.match_source,
+                "mail_gone": is_mail_gone_skip(r.status, r.action_errors),
                 "reason": r.reason,
             })
         # Oldest-first overall: the received anchor may post-date an execution row
@@ -437,6 +481,25 @@ async def message_timeline(
 # a bulk repair is exactly the kind of outward-facing surprise the user cannot
 # undo. If a reply was genuinely wanted, it can be drafted from the message.
 # NOTIFY_ME too: a WhatsApp message about a mail of weeks ago is noise (RE-5).
+GONE_RUN_REASON = "The mail was moved or deleted before the rule ran."
+
+
+def run_status(
+    actions_taken: list[Any], action_errors: list[dict[str, str]],
+) -> tuple[str, str | None]:
+    """The status of a rule run, and a reason when the run has its own.
+
+    No action taken and every error "message gone": SKIPPED. The mail left
+    before the rule ran, so the rule did not fail. No action taken with any
+    other error: FAILED. Anything else, including partial success: APPLIED.
+    """
+    if action_errors and not actions_taken:
+        if all(e.get("error") == MESSAGE_GONE_DETAIL for e in action_errors):
+            return "SKIPPED", GONE_RUN_REASON
+        return "FAILED", None
+    return "APPLIED", None
+
+
 _RETRY_SKIPPED_ACTIONS = frozenset({"REPLY", "DRAFT_EMAIL", "FORWARD",
                                     "SEND_EMAIL", "CALL_WEBHOOK", "NOTIFY_ME"})
 
@@ -493,7 +556,7 @@ async def retry_failed_executions(
             db, account_id, owner)
         if not await provider.authenticate():
             raise HTTPException(status_code=502, detail="Provider auth failed")
-        about, signature = await _load_assistant_about(db, account_id)
+        about, forms = await _load_assistant_about(db, account_id)
 
         # One lookup per distinct rule rather than per row: a batch repair is
         # usually a handful of rules across many messages.
@@ -509,7 +572,14 @@ async def retry_failed_executions(
         repaired = 0
         still_failing = 0
         skipped: set[str] = set()
+        # Task 3995 (D5): a repair replays a rule, and no rule runs in a held
+        # conversation. Its row says why. No read with the flag off.
+        held = await mark_done.held_threads(
+            db, account_id, [r.thread_id for r in rows if r.thread_id])
         for r in rows:
+            if r.thread_id in held:
+                await _skip_held_execution(db, str(r.id))
+                continue
             actions = [a for a in actions_by_rule.get(str(r.rule_id), [])
                        if a.get("type") not in _RETRY_SKIPPED_ACTIONS]
             skipped.update(
@@ -524,22 +594,28 @@ async def retry_failed_executions(
             errors: list[dict[str, str]] = []
             taken = await _apply_rule_actions(
                 db, provider, str(r.message_id), r.provider_message_id,
-                actions, email, about, signature, owner,
+                actions, email, about, forms, owner,
                 account_id=account_id, errors_out=errors,
                 rule_id=str(r.rule_id),
             )
-            status = "FAILED" if (errors and not taken) else "APPLIED"
+            status, gone_reason = run_status(taken, errors)
             if status == "APPLIED":
                 repaired += 1
-            else:
+            elif status == "FAILED":
                 still_failing += 1
+            # A SKIPPED row (mail gone) is neither repaired nor failing.
             await db.execute(text(
                 "UPDATE email_executed_rules SET status = :st, "
-                "actions_taken = :acts, action_errors = CAST(:aerr AS JSONB) "
+                "actions_taken = :acts, action_errors = CAST(:aerr AS JSONB), "
+                "reason = COALESCE(:reason, reason) "
                 "WHERE id = :eid"
             ), {"eid": str(r.id), "st": status, "acts": json.dumps(taken),
-                "aerr": json.dumps(errors)})
+                "aerr": json.dumps(errors), "reason": gone_reason})
 
+        # The hold may have begun during the provider I/O above.
+        await mark_done.recheck_after_io(
+            db, provider, account_id,
+            [r.thread_id for r in rows if r.thread_id not in held])
         await _persist_rotated_creds(db, store, account_id, provider)
         _log.info("email.retry_failed_done", account_id=account_id,
                   considered=len(rows), repaired=repaired,
@@ -547,6 +623,15 @@ async def retry_failed_executions(
         return {"considered": len(rows), "repaired": repaired,
                 "still_failing": still_failing,
                 "skipped_actions": sorted(skipped)}
+
+
+async def _skip_held_execution(db: Any, exec_id: str) -> None:
+    """A rule run that the hold stops (task 3995): SKIPPED, with the reason of
+    the hold, so History says why it did not run."""
+    await db.execute(text(
+        "UPDATE email_executed_rules SET status = 'SKIPPED', reason = :reason "
+        "WHERE id = :eid"
+    ), {"eid": exec_id, "reason": mark_done.HELD_SKIP_REASON})
 
 
 class RetryFailedRequest(BaseModel):
@@ -610,6 +695,12 @@ async def approve_execution(
             raise HTTPException(status_code=400, detail="Not pending")
         if not row.rule_id:
             raise HTTPException(status_code=400, detail="Rule no longer exists")
+        # Task 3995 (D5): a proposal of a held conversation does not run. The
+        # member marked the conversation done after the rule proposed it.
+        if await mark_done.thread_is_held(db, str(row.account_id), row.thread_id):
+            await _skip_held_execution(db, exec_id)
+            return {"ok": True, "status": "SKIPPED", "actions": [],
+                    "reason": mark_done.HELD_SKIP_REASON}
 
         act_rows = (await db.execute(text(
             """SELECT type, label, subject, content, to_address, cc_address,
@@ -624,18 +715,21 @@ async def approve_execution(
         if not await provider.authenticate():
             raise HTTPException(status_code=502, detail="Provider auth failed")
 
-        about, signature = await _load_assistant_about(db, str(row.account_id))
+        about, forms = await _load_assistant_about(db, str(row.account_id))
         email = {"subject": row.subject or "", "from": _sender_email(row.from_address),
                  "body": row.body_text or "", "thread_id": row.thread_id or ""}
         taken = await _apply_rule_actions(
             db, provider, str(row.message_id), row.provider_message_id,
-            actions, email, about, signature, row.user_id,
+            actions, email, about, forms, row.user_id,
             account_id=str(row.account_id), rule_id=str(row.rule_id),
         )
         await db.execute(text(
             "UPDATE email_executed_rules SET status='APPLIED', actions_taken=:acts "
             "WHERE id=:eid"
         ), {"eid": exec_id, "acts": json.dumps(taken)})
+        # The hold may have begun during the provider I/O above.
+        await mark_done.recheck_after_io(
+            db, provider, str(row.account_id), [row.thread_id])
         if row.message_id:
             await _stamp_processed_watermark(
                 db, row.message_id, provider=provider)
@@ -723,6 +817,11 @@ async def undo_execution(
                         f"removed label(s): {', '.join(labels)}")
                 except Exception:  # noqa: BLE001
                     pass
+                else:
+                    # Outside the ``try``: a database error must not hide in
+                    # it. A refused push keeps the label here too (task 6640).
+                    if row.message_id:
+                        await mirror_removal(db, str(row.message_id), labels)
         await db.execute(text(
             "UPDATE email_executed_rules SET status='UNDONE' WHERE id=:eid"
         ), {"eid": exec_id})
@@ -804,7 +903,43 @@ def _past_job_start(
         started_at=_now_iso(),
         finished_at=None if running else _now_iso(),
         error=None,
+        error_cause=None,
+        error_code=None,
     )
+
+
+#: The causes of a failed run, as a member reads them (EM-S11). The sync
+#: banner draws "Sorting stopped: <cause>." ``error`` keeps the raw text for
+#: the logs and for AI settings. A cause holds no exception text and no address.
+PAST_CAUSE_UNKNOWN = "something went wrong while it ran"
+PAST_CAUSE_DOWNLOAD = "the older mail could not be downloaded from your mailbox"
+PAST_CAUSE_BUSY = "another sync of this mailbox was still running"
+PAST_CAUSE_SIGN_IN = "your mailbox sign-in failed"
+
+#: The code of each cause (``error_code``). The app picks the next step from
+#: the code, never from the sentence.
+PAST_CAUSE_CODES = {
+    PAST_CAUSE_UNKNOWN: "unknown",
+    PAST_CAUSE_DOWNLOAD: "download",
+    PAST_CAUSE_BUSY: "busy",
+    PAST_CAUSE_SIGN_IN: "sign_in",
+}
+
+
+def rules_job_of(account_id: str, owner: str) -> dict[str, Any] | None:
+    """The run that applies rules to *account_id* now, for ``GET /accounts``.
+
+    EM-S11 (D-EM-73, §14.4.6b). ``None`` with no run in flight, for a dry run,
+    and for a run of another member (the owner check of
+    :func:`process_past_status`). It reads memory only, so the list of
+    mailboxes gets no new query.
+    """
+    job = _PAST_JOBS.get(account_id)
+    if (not job or job.get("owner") != owner
+            or job.get("status") != "running" or job.get("dry_run")):
+        return None
+    return {"phase": job.get("phase"), "processed": job.get("processed", 0),
+            "total": job.get("total", 0)}
 
 
 def _past_job_begin_processing(
@@ -844,13 +979,16 @@ def _past_job_tick(
 
 def _past_job_finish(
     account_id: str, *, token: int | None = None, error: str | None = None,
-    drafts_skipped: int = 0,
+    drafts_skipped: int = 0, cause: str | None = None,
 ) -> None:
     job = _PAST_JOBS.guarded(account_id, token)
     if not job:
         return  # gone, or a newer run replaced this one — leave it running
     job["status"] = "error" if error else "done"
     job["error"] = error
+    cause = (cause or PAST_CAUSE_UNKNOWN) if error else None
+    job["error_cause"] = cause
+    job["error_code"] = PAST_CAUSE_CODES[cause] if cause else None
     # Report suppressed drafting, so a run that deliberately skipped it doesn't
     # read as one where the rules simply ran in full.
     job["drafts_skipped"] = drafts_skipped
@@ -1214,7 +1352,7 @@ async def run_rules_on_message(
         if not await provider.authenticate():
             raise HTTPException(status_code=502, detail="Provider auth failed")
 
-        about, signature = await _load_assistant_about(db, req.account_id)
+        about, forms = await _load_assistant_about(db, req.account_id)
         # Multi-rule execution (inbox-zero parity): apply EVERY matching rule.
         mr_row = (await db.execute(text(
             "SELECT multi_rule_execution FROM email_assistant_settings "
@@ -1241,9 +1379,9 @@ async def run_rules_on_message(
                     "actions": [], "unavailable": True}
         # An apply (never a dry-run) with a guaranteed fallback match, so
         # log_no_match is off — this path always has something to apply.
-        await _apply_matches(
+        pin = await _apply_matches(
             db, provider, row, frm, email, matches,
-            apply=True, dry_run=False, about=about, signature=signature,
+            apply=True, dry_run=False, about=about, forms=forms,
             account_user=acc.user_id, account_id=req.account_id,
             log_no_match=False,
         )
@@ -1257,25 +1395,33 @@ async def run_rules_on_message(
             "SELECT categories, folder FROM email_messages WHERE id = :id"
         ), {"id": str(row.id)})).fetchone()
         primary = matches[0]
-        return {
-            "matched": True, "applied": True,
+        # Task 3995: in a held conversation no rule ran, and the answer says so.
+        held = primary.get("suppressed") == mark_done.HELD_SUPPRESSION
+        answer = {
+            "matched": True, "applied": not held,
             "rule": {"id": primary["rule"]["id"], "name": primary["rule"]["name"]},
-            "reason": primary["reason"],
+            "reason": mark_done.HELD_SKIP_REASON if held else primary["reason"],
             "actions": primary["rule"]["actions"],
             "applied_rules": [m["rule"]["name"] for m in matches],
             "categories": list(fresh.categories or []) if fresh else [],
             "folder": fresh.folder if fresh else None,
         }
+    # After the commit, with no session open (EM-T4a-3 item 8). Never raises.
+    await learn_sender_pin(pin)
+    return answer
 
 
 async def _apply_and_log_match(
     db: Any, provider: Any, r: Any, frm: dict[str, Any], email: dict[str, str],
-    match: dict[str, Any], apply: bool, about: str, signature: str,
+    match: dict[str, Any], apply: bool, about: str, forms: SignatureForms,
     account_user: str, account_id: str, *, sole_match: bool = True,
-) -> None:
+) -> SenderPin | None:
     """Apply one matched rule's actions (or compute a dry-run preview) and log an
     email_executed_rules row. Shared by the auto-run and process-past jobs so
-    multi-rule execution behaves identically in both."""
+    multi-rule execution behaves identically in both.
+
+    Returns the sender pin that this match may teach, or None. The caller gives
+    it to ``learn_sender_pin`` after its block commits (EM-T4a-3 item 8)."""
     rule = match["rule"]
     if match.get("suppressed"):
         # Single thread classification: this rule DID match the message in
@@ -1295,10 +1441,14 @@ async def _apply_and_log_match(
             "rname": rule.get("name"), "mid": str(r.id),
             "pmid": r.provider_message_id, "tid": r.thread_id,
             "subj": r.subject or "", "frm": frm.get("email", ""),
-            "reason": ("Suppressed: part of a conversation — the thread's "
-                       "status is the classification.")})
-        return
+            "reason": (mark_done.HELD_SKIP_REASON
+                       if match["suppressed"] == mark_done.HELD_SUPPRESSION
+                       else "Suppressed: part of a conversation — the thread's "
+                            "status is the classification.")})
+        return None
+    pin: SenderPin | None = None
     action_errors: list[dict[str, str]] = []
+    gone_reason: str | None = None
     pmid = r.provider_message_id
     # 🔴 WS-17 EM-G11c2 (§12.3.13.7, G5): a rule with `automated=false`
     # proposes and never applies on its own. It logs a PENDING row, with
@@ -1322,7 +1472,7 @@ async def _apply_and_log_match(
         ), {"id": str(r.id)})).scalar() or pmid
         actions_taken = await _apply_rule_actions(
             db, provider, str(r.id), pmid,
-            rule["actions"], email, about, signature, account_user,
+            rule["actions"], email, about, forms, account_user,
             account_id=account_id, errors_out=action_errors,
             rule_id=str(rule.get("id") or ""),
         )
@@ -1332,12 +1482,12 @@ async def _apply_and_log_match(
         # assistant and let a rule that never touched the mailbox teach a
         # permanent sender pattern. Partial success stays APPLIED — the errors
         # ride along in action_errors.
-        status = "FAILED" if (action_errors and not actions_taken) else "APPLIED"
+        status, gone_reason = run_status(actions_taken, action_errors)
         # inbox-zero parity: when the AI (not a static/learned-pattern rule)
         # picks a rule, cache the sender→rule as a learned FROM pattern so future
         # mail from that sender short-circuits the LLM. Consistency-gated like
         # inbox-zero's analyze-sender-pattern: only learn once the sender has
-        # CONSISTENTLY matched this one rule (≥3 incl. now), so a single early
+        # CONSISTENTLY matched this one rule, so a single early
         # misclassification can't entrench itself. Best-effort.
         #
         # NEVER auto-learn a sender→rule pattern for the conversation-status rules
@@ -1350,9 +1500,9 @@ async def _apply_and_log_match(
         # `sole_match` is the multi-rule guard. With multi_rule_execution on
         # (it is, on the live account) one message legitimately matches several
         # rules, and _apply_and_log_match is called once per match IN A LOOP —
-        # so the first rule's consistency check reads a log that does not yet
+        # so the first rule's consistency check read a log that did not yet
         # contain its own siblings, and the "no other rule ever matched this
-        # sender" invariant is unenforceable. Live result: Info@yourstory.com
+        # sender" invariant was unenforceable. Live result: Info@yourstory.com
         # was pinned to Marketing although every one of its messages matches
         # Marketing + Newsletter or Marketing + Cold Email, and the pattern then
         # short-circuits the classifier down to the single pinned rule.
@@ -1365,27 +1515,17 @@ async def _apply_and_log_match(
         # message Outlook had already re-keyed were three votes for pinning that
         # sender forever, off a mailbox that was never touched.
         #
-        # Order matters: the cheap local checks gate the one that costs a model
-        # call, so the verdict is only ever asked about a sender that has
-        # already earned it.
+        # EM-T4a-3 item 8: these checks need no database. The rest of the gate,
+        # with its model call, runs after this block commits, with no session
+        # open (`learning.learn_sender_pin`).
         if (status == "APPLIED"
                 and sole_match and match.get("source") == "ai" and sender
                 and rule.get("id")
                 and not _is_conversation_status_rule(rule)
-                and _is_auto_learnable_rule(rule)
-                and not await _sender_is_a_correspondent(db, account_id, sender)
-                and await _sender_consistent_for_rule(
-                    db, account_id, sender, str(rule["id"]))
-                and await _ai_confirms_sender_pattern(
-                    db, account_id, sender, rule, message_id=str(r.id))):
-            try:
-                await _upsert_rule_pattern(
-                    db, account_id, str(rule["id"]), sender, False, "AI",
-                    "Auto-learned from a consistent AI match history", str(r.id),
-                    getattr(r, "thread_id", None), pattern_type="FROM")
-            except Exception as e:  # noqa: BLE001 — never fail a rule run on this
-                _log.warning("email.auto_learn_pattern_failed",
-                             account_id=account_id, error=str(e)[:160])
+                and _is_auto_learnable_rule(rule)):
+            pin = SenderPin(
+                account_id=account_id, sender=sender, rule=rule,
+                message_id=str(r.id), thread_id=getattr(r, "thread_id", None))
     else:
         actions_taken = [a["type"] for a in rule["actions"]]
         # A dry-run preview, or the proposal of a manual rule (G5).
@@ -1404,16 +1544,18 @@ async def _apply_and_log_match(
         # they differ, the row was re-keyed mid-run and the log should say so.
         "mid": str(r.id), "pmid": pmid, "tid": r.thread_id,
         "subj": r.subject or "", "frm": frm.get("email", ""), "status": status,
-        "acts": json.dumps(actions_taken), "reason": match["reason"],
+        "acts": json.dumps(actions_taken),
+        "reason": gone_reason or match["reason"],
         "msrc": match.get("source"), "aerr": json.dumps(action_errors)})
+    return pin
 
 
 async def _apply_matches(
     db: Any, provider: Any, r: Any, frm: dict[str, Any], email: dict[str, str],
     matches: list[dict[str, Any]], *, apply: bool, dry_run: bool,
-    about: str, signature: str, account_user: str, account_id: str,
+    about: str, forms: SignatureForms, account_user: str, account_id: str,
     log_no_match: bool = True, cold_blocker: str | None = None,
-) -> None:
+) -> SenderPin | None:
     """Apply already-classified ``matches`` and log to ``email_executed_rules``
     — the match→apply tail shared by the live runner (``_run_rules_job``), the
     single-message re-run (``run_rules_on_message``), and process-past.
@@ -1428,17 +1570,35 @@ async def _apply_matches(
     Reply Zero status BETWEEN the apply and the stamp, so the watermark must stay
     last (a message is "processed" only once everything that reads it has run).
     Call ``_stamp_processed_watermark`` at the call site after that work.
+
+    Returns the sender pin that the match may teach, or None. Give it to
+    ``learn_sender_pin`` AFTER the block commits, never inside it (EM-T4a-3
+    item 8). Only a sole match teaches, so there is one pin at most.
+
+    Task 3995: in a thread that the member marked done by hand, each match is
+    suppressed and the cold blocker does not run. This is the one choke point of
+    the three apply paths, and Process past reaches it with no resolver.
+    The hold may begin during the provider I/O of an apply (D6), so the apply
+    asks again after it and puts "Done" back (``mark_done.recheck_after_io``).
     """
+    held = await mark_done.thread_is_held(db, account_id, r.thread_id)
+    if held:
+        matches = mark_done.hold_matches(matches)
+        cold_blocker = None
+    pin: SenderPin | None = None
     if matches:
         for match in matches:
-            await _apply_and_log_match(
+            pin = await _apply_and_log_match(
                 db, provider, r, frm, email, match, apply,
-                about, signature, account_user, account_id,
+                about, forms, account_user, account_id,
                 sole_match=len(matches) == 1,
             )
-        return
+        if apply and not dry_run and not held:
+            await mark_done.recheck_after_io(
+                db, provider, account_id, [r.thread_id])
+        return pin
     if dry_run or not log_no_match:
-        return
+        return None
     # No rule matched — log a SKIPPED row so History shows a "No match found"
     # entry, then (live runs only) let the cold-email blocker look.
     await db.execute(text(
@@ -1456,6 +1616,7 @@ async def _apply_matches(
             db, provider, account_id, str(r.id),
             r.provider_message_id, email, cold_blocker,
         )
+    return None
 
 
 async def _stamp_processed_watermark(
@@ -1510,9 +1671,8 @@ async def _project_thread_status_for_backfill(
     thread's block, so a failed thread rolls back only its own writes.
     """
     from gateway.routes.email.automation.replyzero import (  # noqa: PLC0415
-        _reconcile_thread_labels,
         conversation_match_proposes,
-        project_reply_status_from_matches,
+        project_and_reconcile,
     )
     tids = list(latest_by_thread)
     # Threads with mail newer than what this run saw — skip them.
@@ -1535,12 +1695,11 @@ async def _project_thread_status_for_backfill(
             continue
         try:
             async with _tenant_session() as db:
-                keep_label = await project_reply_status_from_matches(
-                    db, account_id, row, matches)
-                # EM-G11c2 (G5): a manual conversation rule proposes.
-                if keep_label and not conversation_match_proposes(matches):
-                    await _reconcile_thread_labels(
-                        db, provider, account_id, tid, keep_label)
+                # EM-G11c2 (G5): a manual conversation rule proposes. Task
+                # 3995: with the flag on, the status row is the last write.
+                await project_and_reconcile(
+                    db, provider, account_id, row, matches,
+                    labels=not conversation_match_proposes(matches))
         except Exception as exc:  # noqa: BLE001 — one thread must not abort the rest
             _log.warning("email.past_project_status_failed",
                          account_id=account_id, thread_id=tid,
@@ -1548,7 +1707,7 @@ async def _project_thread_status_for_backfill(
 
 
 async def _download_past_range(
-    account_id: str, start: datetime | None,
+    account_id: str, start: datetime | None, job_token: int | None = None,
 ) -> str | None:
     """The deep download before a Process past run. Returns why it failed.
 
@@ -1574,7 +1733,28 @@ async def _download_past_range(
     if failure:
         _log.warning("email.process_past_sync_failed",
                      account_id=account_id, error=failure)
+    # Task 5395: a mail that the database refused is skipped, and the run
+    # goes on. The polled progress row says how many.
+    skipped = res.get("mails_skipped") if isinstance(res, dict) else None
+    if isinstance(skipped, int) and not isinstance(skipped, bool) and skipped:
+        job = _PAST_JOBS.guarded(account_id, job_token)
+        if job:
+            job["mails_skipped"] = skipped
     return failure
+
+
+def _download_cause(failure: str) -> str:
+    """The member sentence for a failed download (``download_failure``).
+
+    A refused sign-in comes back from the sync as a failed download. The one
+    classifier of a sign-in failure reads it, as the reconnect banner does.
+    """
+    from email_ingestion.auth_failure import is_auth_failure
+    from email_ingestion.scheduler import DOWNLOAD_BUSY_ERROR
+
+    if failure == DOWNLOAD_BUSY_ERROR:
+        return PAST_CAUSE_BUSY
+    return PAST_CAUSE_SIGN_IN if is_auth_failure(failure) else PAST_CAUSE_DOWNLOAD
 
 
 @automation_job  # EM-T4b: the cap and the daily budget bind its model calls
@@ -1611,9 +1791,10 @@ async def _process_past_emails_job(
     # range query below is simply empty and the feature no-ops ("No emails found
     # in that range."). A deep sync from the `start` floor backfills it; the apply
     # itself stays bounded to [start, end] via _date_range_clause.
-    failure = await _download_past_range(account_id, start)
+    failure = await _download_past_range(account_id, start, job_token)
     if failure:
-        _past_job_finish(account_id, token=job_token, error=failure)
+        _past_job_finish(account_id, token=job_token, error=failure,
+                         cause=_download_cause(failure))
         return
     # The ``finally`` below reads these two. A 401 in the apply loop refreshes
     # the token (EM-T4c), and the new tokens live in the provider only.
@@ -1661,7 +1842,7 @@ async def _process_past_emails_job(
                 _past_job_finish(account_id, token=job_token)
                 return
 
-            about, signature = await _load_assistant_about(db, account_id)
+            about, forms = await _load_assistant_about(db, account_id)
             owner_row = (await db.execute(text(
                 "SELECT user_id, email_address FROM email_accounts WHERE id = :aid"
             ), {"aid": account_id})).fetchone()
@@ -1692,7 +1873,13 @@ async def _process_past_emails_job(
             creds = json.loads(store.decrypt(acc.credentials_encrypted))
             provider = _instantiate_provider(acc.provider, creds)
             if not await provider.authenticate():
-                provider = None
+                # No sign-in, so nothing can be applied. Stop before the first
+                # model call: no History row, no thread status, no stamp. The
+                # run ends as an error, never as "done" (EM-S11).
+                _past_job_finish(account_id, token=job_token,
+                                 error="Provider sign-in failed.",
+                                 cause=PAST_CAUSE_SIGN_IN)
+                return
 
         # How many messages had a drafting action suppressed — surfaced on the
         # job tracker so the UI can say what was skipped rather than let the run
@@ -1741,14 +1928,17 @@ async def _process_past_emails_job(
                 if matches:
                     matches, skipped_now = _backfill_matches(matches, draft_replies)
                     drafts_skipped += skipped_now
-                await _apply_matches(
+                pin = await _apply_matches(
                     db, provider, r, frm, email, matches,
                     apply=apply, dry_run=dry_run, about=about,
-                    signature=signature, account_user=account_user,
+                    forms=forms, account_user=account_user,
                     account_id=account_id,
                 )
                 await _stamp_processed_watermark(
                     db, r.id, provider=provider, dry_run=dry_run)
+            # After the commit, and before the next row reads the patterns
+            # (EM-T4a-3 item 8). Never raises.
+            await learn_sender_pin(pin)
             # Remember the NEWEST in-range message per thread and what it
             # matched. Rows are oldest-first (deliberately, so learning builds
             # chronologically), so the last write per thread is its newest.
@@ -1795,6 +1985,59 @@ def _classify_unavailable(account_id: str, r: Any, exc: Exception) -> None:
                  error=str(exc)[:160])
 
 
+
+async def _project_and_stamp(
+    db: Any, provider: Any, account_id: str, r: Any,
+    matches: list[dict[str, Any]], *, dry_run: bool, projected_threads: set[str],
+) -> None:
+    """The tail of Block W of :func:`_run_rules_job`: the Reply Zero
+    projection of the thread, then the watermark stamp."""
+    # Task 3995 (§6.6 "The locks"): with the flag on, the
+    # status row is the last write of the block, so the stamp
+    # goes first. One commit holds both, so the order inside
+    # the block changes nothing that a reader sees.
+    status_last = mark_done.mark_done_on()
+    if status_last:
+        await _stamp_processed_watermark(
+            db, r.id, provider=provider, dry_run=dry_run)
+    # Reply Zero: project this thread's status from the matched
+    # rule (latest message per thread only). Read-only of the
+    # mailbox — runs even when the provider failed to
+    # authenticate.
+    if not dry_run and r.thread_id \
+            and r.thread_id not in projected_threads:
+        projected_threads.add(r.thread_id)
+        # The savepoint keeps a failed projection from aborting
+        # the row block, so the watermark stamp below still
+        # lands.
+        try:
+            from gateway.routes.email.automation.replyzero import (  # noqa: PLC0415
+                conversation_match_proposes,
+                project_and_reconcile,
+            )
+            async with _savepoint(db):
+                # Collapse the thread to that one conversation
+                # label, clearing any stale Reply / Awaiting /
+                # FYI / Follow-up left on earlier messages
+                # (inbox-zero mutually-exclusive labels).
+                # EM-G11c2 (G5): a manual conversation rule
+                # proposes, so its label waits too.
+                await project_and_reconcile(
+                    db, provider, account_id, r, matches,
+                    labels=provider is not None
+                    and not conversation_match_proposes(matches))
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("email.project_reply_status_failed",
+                         account_id=account_id,
+                         error=str(exc)[:160])
+    # Stamp the watermark LAST — after Reply Zero projection —
+    # and only when the run could actually act (guarded inside
+    # the helper).
+    if not status_last:
+        await _stamp_processed_watermark(
+            db, r.id, provider=provider, dry_run=dry_run)
+
+
 async def _rules_job_provider(acc: Any) -> tuple[Any, Any]:
     """The provider and the key store of the rules job, or ``(None, None)``
     with no account row. The provider authenticates here, with no session
@@ -1808,7 +2051,11 @@ async def _rules_job_provider(acc: Any) -> tuple[Any, Any]:
     store = get_key_store()
     creds = json.loads(store.decrypt(acc.credentials_encrypted))
     provider = _instantiate_provider(acc.provider, creds)
-    if not await provider.authenticate():
+    try:
+        authed = await provider.authenticate()
+    except ProviderSignInUnchecked:  # task 4211: no answer, as before
+        authed = False
+    if not authed:
         provider = None
     return provider, store
 
@@ -1822,8 +2069,13 @@ _SCHEDULER = "scheduler"
 #: which the member starts. With no enabled rule, the bound is NULL and the
 #: run selects nothing (the hook already returns early then). The manual run
 #: and Process past keep no bound.
+#:
+#: WS-17 HIST-2 (D-EM-74): it skips history too, through the one predicate
+#: ``import_window.history_sql``. The floor is not enough, because a rule can
+#: be older than ``history_before``.
 _NEW_MAIL_ONLY = f"""
-       AND em.received_at >= {NEW_MAIL_FLOOR_SQL}"""
+       AND em.received_at >= {NEW_MAIL_FLOOR_SQL}
+       AND NOT {history_sql("em")}"""
 
 
 @automation_job  # EM-T4b: the cap and the daily budget bind its model calls
@@ -1866,7 +2118,7 @@ async def _run_rules_job(
             if not rows:
                 return
 
-            about, signature = await _load_assistant_about(db, account_id)
+            about, forms = await _load_assistant_about(db, account_id)
             owner_row = (await db.execute(text(
                 "SELECT user_id, email_address FROM email_accounts WHERE id = :aid"
             ), {"aid": account_id})).fetchone()
@@ -1975,53 +2227,19 @@ async def _run_rules_job(
                     # A skip has no per-message match, so it logs no "No
                     # rule matched" line and never runs the cold blocker
                     # (D2, also when `_determined_matches` raised).
-                    await _apply_matches(
+                    pin = await _apply_matches(
                         db, provider, r, frm, email, matches,
                         apply=apply, dry_run=dry_run, about=about,
-                        signature=signature, account_user=account_user,
+                        forms=forms, account_user=account_user,
                         account_id=account_id, cold_blocker=cold_blocker,
                         log_no_match=not skipped,
                     )
-                    # Reply Zero: project this thread's status from the matched
-                    # rule (latest message per thread only). Read-only of the
-                    # mailbox — runs even when the provider failed to
-                    # authenticate.
-                    if not dry_run and r.thread_id \
-                            and r.thread_id not in projected_threads:
-                        projected_threads.add(r.thread_id)
-                        # The savepoint keeps a failed projection from aborting
-                        # the row block, so the watermark stamp below still
-                        # lands.
-                        try:
-                            from gateway.routes.email.automation.replyzero import (  # noqa: PLC0415
-                                _reconcile_thread_labels,
-                                conversation_match_proposes,
-                                project_reply_status_from_matches,
-                            )
-                            async with _savepoint(db):
-                                keep_label = await project_reply_status_from_matches(
-                                    db, account_id, r, matches)
-                                # Collapse the thread to that one conversation
-                                # label, clearing any stale Reply / Awaiting /
-                                # FYI / Follow-up left on earlier messages
-                                # (inbox-zero mutually-exclusive labels).
-                                # EM-G11c2 (G5): a manual conversation rule
-                                # proposes, so its label waits too.
-                                if keep_label and provider is not None \
-                                        and not conversation_match_proposes(
-                                            matches):
-                                    await _reconcile_thread_labels(
-                                        db, provider, account_id, r.thread_id,
-                                        keep_label)
-                        except Exception as exc:  # noqa: BLE001
-                            _log.warning("email.project_reply_status_failed",
-                                         account_id=account_id,
-                                         error=str(exc)[:160])
-                    # Stamp the watermark LAST — after Reply Zero projection —
-                    # and only when the run could actually act (guarded inside
-                    # the helper).
-                    await _stamp_processed_watermark(
-                        db, r.id, provider=provider, dry_run=dry_run)
+                    await _project_and_stamp(
+                        db, provider, account_id, r, matches,
+                        dry_run=dry_run, projected_threads=projected_threads)
+                # After Block W commits, and before the next row reads the
+                # patterns (EM-T4a-3 item 8). Never raises.
+                await learn_sender_pin(pin)
             except LLMUnavailable as exc:
                 # From Block R, from the ask, or from the resolver at the head
                 # of Block W, before any write. The block rolls back, so the

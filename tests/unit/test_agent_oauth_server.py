@@ -81,6 +81,7 @@ from sqlalchemy.engine import make_url
 
 from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database  # noqa: E402
 from tests.unit._tenant_ladder import apply_ladder, tenant_engine_scope
+from tests.unit.r8_roles import alter_role
 
 _ROOT = Path(__file__).resolve().parents[2]
 _LADDER = _ROOT / "infra" / "postgres"
@@ -363,6 +364,8 @@ class TestTheMetadataDocuments:
         assert doc["code_challenge_methods_supported"] == ["S256"]
         assert doc["client_id_metadata_document_supported"] is True
         assert doc["authorization_response_iss_parameter_supported"] is True
+        # STU-ONE-5: studio:write shows only while STUDIO_FOLDER_ORGS names an
+        # org, and the test settings leave it empty.
         assert doc["scopes_supported"] == [
             "projects:read", "projects:write", "context:read", "offline_access"]
         assert doc["grant_types_supported"] == ["authorization_code", "refresh_token"]
@@ -382,7 +385,8 @@ class TestTheMetadataDocuments:
         doc = r.json()
         assert doc["resource"] == RESOURCE
         assert doc["authorization_servers"] == [ISSUER]
-        assert doc["scopes_supported"] == ["projects:read", "projects:write", "context:read"]
+        assert doc["scopes_supported"] == [
+            "projects:read", "projects:write", "context:read"]
         assert "offline_access" not in doc["scopes_supported"]
 
     def test_the_addresses_are_settings_with_the_spec_defaults(self):
@@ -412,6 +416,7 @@ class TestTheFlag:
          ("GET", "/.well-known/oauth-protected-resource/mcp"),
          ("POST", "/oauth/token"),
          ("POST", "/oauth/revoke"),
+         ("POST", "/foreman/sync"),
          # Fix round 1: a wrong method, OPTIONS and HEAD must not leak a 405
          # with an Allow header, and an unknown path is 404 too.
          ("GET", "/oauth/token"),
@@ -544,6 +549,70 @@ class TestTheOrgAllowlist:
         _orgs(monkeypatch, bad)
         assert agent_oauth.allowed_orgs() == frozenset()
         assert not agent_oauth.org_allowed(_ORG_Z)
+
+
+class TestTheRefreshReuseGrace:
+    """MCP-G17f (task 4032): the one reader of the grace window and its cap.
+
+    The R8 cases of the window are ``TestTheGraceWindow`` in
+    ``test_agent_connection_tokens.py``.
+    """
+
+    def test_the_setting_defaults_to_off(self):
+        from acb_common.settings import Settings
+
+        assert Settings.model_fields["agent_refresh_reuse_grace_s"].default == 0
+        assert agent_oauth.REFRESH_REUSE_GRACE_MAX_S == 60
+
+    @pytest.mark.parametrize(("raw", "want"), [
+        (0, 0), (-5, 0), (1, 1), (30, 30), (60, 60), (61, 60),
+        (300, 60), (10_000, 60), (True, 0), ("30", 0), (None, 0), (2.5, 0),
+    ])
+    def test_the_reader_clamps_to_the_cap(self, monkeypatch, raw, want):
+        monkeypatch.setattr(get_settings(), "agent_refresh_reuse_grace_s", raw)
+        assert agent_oauth.refresh_reuse_grace_s() == want
+
+    def test_the_env_key_sets_it(self, monkeypatch):
+        from acb_common.settings import Settings
+
+        monkeypatch.setenv("AGENT_REFRESH_REUSE_GRACE_S", "45")
+        assert Settings().agent_refresh_reuse_grace_s == 45
+
+    @pytest.mark.parametrize("raw", [0, -1, True, None])
+    async def test_a_window_of_zero_runs_no_sql(self, monkeypatch, raw):
+        """F1 (R7). With the window off, ``_in_grace`` must not ask the
+        database. ``used_at > now() - 0`` can be true for a rotation that
+        started before the winner spent the token, so a query at 0 would
+        give a pair where rule 5 says revoke. A fake session fails on any
+        ``execute``. Mutation: delete the ``grace_s <= 0`` guard, and this
+        goes red."""
+        monkeypatch.setattr(get_settings(), "agent_refresh_reuse_grace_s", raw)
+
+        class _NoSql:
+            async def execute(self, *_a, **_k):
+                raise AssertionError("_in_grace ran SQL with the window off")
+
+        found = await agent_tokens._in_grace(_NoSql(), "h" * 64, CLIENT, None)
+        assert found is None
+
+    async def test_a_window_above_zero_asks_with_the_capped_value(
+            self, monkeypatch):
+        """The twin: the fake sees one query, with the capped window."""
+        monkeypatch.setattr(get_settings(), "agent_refresh_reuse_grace_s", 999)
+        seen: list[dict] = []
+
+        class _Result:
+            def one_or_none(self):
+                return None
+
+        class _Recorder:
+            async def execute(self, _stmt, params):
+                seen.append(params)
+                return _Result()
+
+        assert await agent_tokens._in_grace(_Recorder(), "h" * 64, CLIENT, None) \
+            is None
+        assert [p["grace_s"] for p in seen] == [60.0]
 
 
 class TestTheConsentRoutesCheckTheList:
@@ -955,6 +1024,28 @@ class TestTheLoopbackRedirectThroughTheRoute:
         assert view["redirect_uri"] == uri
         assert view["deny_redirect_to"].startswith(uri + "?")
 
+    async def test_a_dark_opt_in_scope_is_dropped_from_a_request(self, web, monkeypatch):
+        """STU-MCP S1 (``ai_studio.md`` §6.9). A client may name a scope that no
+        metadata shows. While the flag names no org, no grant holds it, so a
+        flip never opens a publish to an older connection."""
+        from acb_common import get_settings
+
+        async def scopes() -> list[str]:
+            r = await _gw(
+                _gateway_app(str(uuid.uuid4())), "/agent-access/authorize/check",
+                _authorize(client_id=CLAUDE_CODE, redirect_uri=CLAUDE_REDIRECT,
+                           scope="projects:read studio:write studio:release"))
+            assert r.status_code == 200, r.text
+            return r.json()["scopes"]
+
+        monkeypatch.setattr(get_settings(), "studio_folder_orgs", "")
+        monkeypatch.setattr(get_settings(), "studio_mcp_publish_orgs", "")
+        assert await scopes() == ["projects:read"]
+        monkeypatch.setattr(get_settings(), "studio_folder_orgs", "*")
+        assert await scopes() == ["projects:read", "studio:write"]
+        monkeypatch.setattr(get_settings(), "studio_mcp_publish_orgs", "*")
+        assert await scopes() == ["projects:read", "studio:write", "studio:release"]
+
     @pytest.mark.parametrize("uri", [
         "http://localhost:05555/callback",
         "http://LOCALHOST:5555/callback", "http://localhost:5555/callback?x=1",
@@ -1299,15 +1390,29 @@ class TestTheStructuralFences:
         """The real guard behind the heuristic scan: a tool call gets the
         parsed arguments and a :class:`Context` of the caller and the key, and
         never the request object. SW-7 adds the session key, a string that
-        ``mcp.py`` verified from ``Mcp-Session-Id``, still no request."""
+        ``mcp.py`` verified from ``Mcp-Session-Id``, still no request.
+        MCP-G28a adds the batch key, a string that only the edge can mint
+        (``gateway_client.new_batch_key``). MCP-G28b leaves no tool that
+        mints it. No request and no tool input sets it. EA-3c-5 adds ``handles``, a bool
+        that ``mcp.py`` sets from the revision and two flags, still no
+        request. Task 2474 adds ``tools_changed``, a bool that ``mcp.py``
+        sets from the fingerprint of a verified ``Mcp-Session-Id`` and a
+        flag, still no request."""
         import dataclasses
         import inspect
 
         from agent_edge import tools
 
         fields = {f.name: f.type for f in dataclasses.fields(tools.Context)}
-        assert list(fields) == ["caller", "key", "session"]
+        assert list(fields) == ["caller", "key", "session", "batch", "handles",
+                                "tools_changed"]
         assert fields["session"] in ("str | None", str | None)
+        assert fields["batch"] in ("str | None", str | None)
+        assert fields["handles"] in ("bool", bool)
+        assert tools.Context.__dataclass_fields__["batch"].default is None
+        assert tools.Context.__dataclass_fields__["handles"].default is False
+        assert fields["tools_changed"] in ("bool", bool)
+        assert tools.Context.__dataclass_fields__["tools_changed"].default is False
         assert list(inspect.signature(tools.call).parameters) == [
             "tool", "ctx", "arguments"]
         assert list(inspect.signature(tools.Tool).parameters).count("request") == 0
@@ -1405,6 +1510,8 @@ class TestTheStructuralFences:
         # EA-4b added the member's own list and revoke (spec §15 EA-4b).
         # MCP-P1a added the two list routes of the app door (spec §19.4).
         # MCP-P1b-1 added the four routes of an app request (spec §19.5).
+        # EA-19c added the four box-token routes (spec §10.9).
+        # CLD-3a added the two cloud-place routes (metorite_forge.md §19.5).
         assert set(routes) == {"/agent-access/authorize/check",
                                "/agent-access/authorize/approve",
                                "/agent-access/connections",
@@ -1414,7 +1521,13 @@ class TestTheStructuralFences:
                                "/agent-access/apps/{app}/requests",
                                "/agent-access/requests",
                                "/agent-access/requests/{request_id}",
-                               "/agent-access/requests/{request_id}/decision"}, (
+                               "/agent-access/requests/{request_id}/decision",
+                               "/agent-access/box-tokens/check",
+                               "/agent-access/box-tokens",
+                               "/agent-access/box-tokens/{connection_id}/rotate",
+                               "/agent-access/box-tokens/revoke-all",
+                               "/agent-access/cloud-places",
+                               "/agent-access/cloud-places/{place_id}"}, (
             "the router did not mount — main.py swallows an import error")
         for path, route in routes.items():
             assert _is_guarded(route), path
@@ -1456,9 +1569,8 @@ def promoted():
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
             f"rolname='{_APP_ROLE}') THEN CREATE ROLE {_APP_ROLE} LOGIN; "
             f"END IF; END $$;"))
-        c.execute(text(
-            f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "

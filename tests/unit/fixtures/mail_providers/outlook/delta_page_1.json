@@ -1,0 +1,90 @@
+{
+  "_provenance": {
+    "source": "doc",
+    "ref": "https://learn.microsoft.com/en-us/graph/delta-query-messages ; https://learn.microsoft.com/en-us/graph/api/message-move?view=graph-rest-1.0"
+  },
+  "response": {
+    "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#Collection(message)",
+    "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$skiptoken=fixture-skip-1",
+    "value": [
+      {
+        "@odata.type": "#microsoft.graph.message",
+        "@odata.etag": "W/\"fixture-etag-3\"",
+        "id": "AAMkAGZpeHR1cmU-msg_0003AAA=",
+        "internetMessageId": "<outlook-0003@mail.example.com>",
+        "subject": "Rota for next week",
+        "from": {
+          "emailAddress": {
+            "name": "Meera Nair",
+            "address": "meera@example.org"
+          }
+        },
+        "toRecipients": [
+          {
+            "emailAddress": {
+              "name": "Asha Rao",
+              "address": "asha@example.com"
+            }
+          }
+        ],
+        "ccRecipients": [],
+        "bccRecipients": [],
+        "receivedDateTime": "2026-11-03T09:15:00Z",
+        "isRead": false,
+        "isDraft": false,
+        "hasAttachments": false,
+        "flag": {
+          "flagStatus": "notFlagged"
+        },
+        "bodyPreview": "Invented preview 3.",
+        "categories": [],
+        "parentFolderId": "AAMkAGZpeHR1cmU-folder_inboxAAA=",
+        "conversationId": "AAQkAGZpeHR1cmU-conv_0003=",
+        "importance": "normal",
+        "body": {
+          "contentType": "html",
+          "content": "<html><body>Invented body 3.</body></html>"
+        }
+      },
+      {
+        "@odata.type": "#microsoft.graph.message",
+        "@odata.etag": "W/\"fixture-etag-4\"",
+        "id": "AAMkAGZpeHR1cmU-msg_0004AAA=",
+        "internetMessageId": "<outlook-0004@mail.example.com>",
+        "subject": "Minutes of the review",
+        "from": {
+          "emailAddress": {
+            "name": "Meera Nair",
+            "address": "meera@example.org"
+          }
+        },
+        "toRecipients": [
+          {
+            "emailAddress": {
+              "name": "Asha Rao",
+              "address": "asha@example.com"
+            }
+          }
+        ],
+        "ccRecipients": [],
+        "bccRecipients": [],
+        "receivedDateTime": "2026-11-04T09:15:00Z",
+        "isRead": false,
+        "isDraft": false,
+        "hasAttachments": false,
+        "flag": {
+          "flagStatus": "notFlagged"
+        },
+        "bodyPreview": "Invented preview 4.",
+        "categories": [],
+        "parentFolderId": "AAMkAGZpeHR1cmU-folder_inboxAAA=",
+        "conversationId": "AAQkAGZpeHR1cmU-conv_0004=",
+        "importance": "normal",
+        "body": {
+          "contentType": "html",
+          "content": "<html><body>Invented body 4.</body></html>"
+        }
+      }
+    ]
+  }
+}

@@ -47,6 +47,15 @@ describe("newerDraft: the one rule of the gateway and the pane", () => {
     expect(newerDraft({ id: "a", receivedAt: "2026-10-22T11:00:00Z" }, a)).toBe(true);
   });
 
+  it("breaks a tie of two undated drafts by the id (DIG-3)", () => {
+    const a = { id: "b", receivedAt: null };
+    const b = { id: "a", receivedAt: null };
+    expect(newerDraft(a, b)).toBe(true);
+    expect(newerDraft(b, a)).toBe(false);
+    // A dated draft is always newer than an undated one.
+    expect(newerDraft({ id: "a", receivedAt: "2026-10-22T10:00:00Z" }, a)).toBe(true);
+  });
+
   it("matches the ORDER BY of _THREAD_DRAFT_SQL in drafting.py", () => {
     const py = readFileSync(
       join(__dirname, "../../../../../../apps/services/gateway/gateway/routes/email/automation/drafting.py"),

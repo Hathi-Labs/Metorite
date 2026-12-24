@@ -33,6 +33,8 @@ function targetIn(root: HTMLElement | null, target: string): HTMLElement | null 
 /** In view: half of it shows, or enough of it to act on. */
 const SEEN_RATIO = 0.5;
 const SEEN_PX = 120;
+/** How long the bar waits for its element to mount before it shows anyway. */
+export const MOUNT_WAIT_MS = 400;
 
 export default function AskPin({
   ask,
@@ -51,6 +53,8 @@ export default function AskPin({
   const target = ask?.target ?? null;
   // What the observer last said, and about which element. A report about
   // another target says nothing about this one.
+  // Bumped when the element that the bar points at mounts late.
+  const [mounts, setMounts] = useState(0);
   const [seen, setSeen] = useState<{ target: string | null; inView: boolean | null }>({
     target,
     inView: initialInView,
@@ -60,10 +64,27 @@ export default function AskPin({
     if (!target) return;
     const root = threadRef.current;
     const el = targetIn(root, target);
-    // Nothing to watch: the bar shows, as the only way to the element.
-    if (!el || typeof IntersectionObserver === "undefined") {
+    if (typeof IntersectionObserver === "undefined") {
       const raf = requestAnimationFrame(() => setSeen({ target, inView: false }));
       return () => cancelAnimationFrame(raf);
+    }
+    // ASK-2 (task 5888, owner 2026-12-10): the bar showed under a card in
+    // full view. The card mounted AFTER this effect ran, and the bar had
+    // decided "nothing to watch" for good. Now it watches for the element to
+    // mount, and shows only when it is still missing after a short wait.
+    if (!el) {
+      if (!root) {
+        const raf = requestAnimationFrame(() => setSeen({ target, inView: false }));
+        return () => cancelAnimationFrame(raf);
+      }
+      const mo = new MutationObserver(() => {
+        if (targetIn(root, target)) setMounts((n) => n + 1);
+      });
+      mo.observe(root, { childList: true, subtree: true });
+      const timer = setTimeout(() => {
+        if (!targetIn(root, target)) setSeen({ target, inView: false });
+      }, MOUNT_WAIT_MS);
+      return () => { mo.disconnect(); clearTimeout(timer); };
     }
     const io = new IntersectionObserver(
       (entries) => {
@@ -78,7 +99,7 @@ export default function AskPin({
     io.observe(el);
     return () => io.disconnect();
     // `ask.title` changes when the queue moves on: the element may be new.
-  }, [target, ask?.title, ask?.count, threadRef]);
+  }, [target, ask?.title, ask?.count, threadRef, mounts]);
 
   // Not known yet for this target: wait for the observer.
   const inView = seen.target === target ? seen.inView : null;

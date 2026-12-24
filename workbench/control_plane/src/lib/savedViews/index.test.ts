@@ -25,6 +25,8 @@ describe("chipList", () => {
     const one: SavedView[] = [{ id: "a", name: "A", shared: false, mine: true, position: 0 }];
     expect(chipList("All deals", one, "gone")[0].active).toBe(true);
     expect(chipList("All deals", [], null).length).toBe(1);
+    // A list with a filter that no chip shows (a Studio tile, STU-LY-7c): no chip is active.
+    expect(chipList("All deals", one, null, null, false)[0].active).toBe(false);
   });
 });
 

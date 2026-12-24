@@ -1,0 +1,83 @@
+{
+  "studio": 1,
+  "id": "purchasing",
+  "name": "Purchase requests",
+  "purpose": "Ask to buy, compare vendor quotes side by side, and approve with a PO number.",
+  "team": "operations",
+  "objects": [
+    {
+      "name": "request",
+      "label": "Purchase request",
+      "fields": [
+        {"key": "number", "type": "text", "label": "Request number", "required": true, "hot": true},
+        {"key": "title", "type": "text", "label": "What to buy", "required": true},
+        {"key": "team", "type": "text", "label": "Team"},
+        {"key": "requested_by", "type": "text", "label": "Requested by"},
+        {"key": "requester_email", "type": "email", "label": "Requester email"},
+        {"key": "needed_by", "type": "date", "label": "Needed by"},
+        {"key": "reason", "type": "longText", "label": "Why it is needed"},
+        {"key": "status", "type": "select", "label": "Status", "options": ["draft", "submitted", "approved", "rejected", "received"]},
+        {"key": "submitted_on", "type": "date", "label": "Sent for approval on"},
+        {"key": "estimate", "type": "money", "label": "Estimate"},
+        {"key": "lowest_quote", "type": "money", "label": "Lowest quote"},
+        {"key": "quote_count", "type": "number", "label": "Quotes"},
+        {"key": "vendor", "type": "text", "label": "Chosen vendor"},
+        {"key": "amount", "type": "money", "label": "Approved amount"},
+        {"key": "po_number", "type": "text", "label": "PO number"},
+        {"key": "decided_by", "type": "text", "label": "Decided by"},
+        {"key": "decided_on", "type": "date", "label": "Decided on"},
+        {"key": "rejection_reason", "type": "longText", "label": "Why it was rejected"},
+        {"key": "received_on", "type": "date", "label": "Received on"},
+        {"key": "items", "type": "relation", "label": "Items", "to": "request_item", "lines": "request"},
+        {"key": "quotes", "type": "relation", "label": "Vendor quotes", "to": "vendor_quote", "lines": "request"}
+      ]
+    },
+    {
+      "name": "request_item",
+      "label": "Item",
+      "fields": [
+        {"key": "request", "type": "relation", "label": "Purchase request", "to": "request", "hot": true},
+        {"key": "item", "type": "text", "label": "Item", "required": true},
+        {"key": "detail", "type": "text", "label": "Detail"},
+        {"key": "quantity", "type": "number", "label": "Quantity"},
+        {"key": "unit", "type": "text", "label": "Unit"},
+        {"key": "unit_price", "type": "money", "label": "Estimated price each"},
+        {"key": "position", "type": "number", "label": "Order"},
+        {"key": "removed", "type": "checkbox", "label": "Removed from the request"}
+      ]
+    },
+    {
+      "name": "vendor_quote",
+      "label": "Vendor quote",
+      "fields": [
+        {"key": "request", "type": "relation", "label": "Purchase request", "to": "request", "hot": true},
+        {"key": "vendor", "type": "text", "label": "Vendor", "required": true},
+        {"key": "contact", "type": "text", "label": "Contact"},
+        {"key": "total", "type": "money", "label": "Total with GST"},
+        {"key": "delivery_days", "type": "number", "label": "Delivery in days"},
+        {"key": "payment_terms", "type": "text", "label": "Payment terms"},
+        {"key": "valid_until", "type": "date", "label": "Price valid until"},
+        {"key": "note", "type": "text", "label": "Note"},
+        {"key": "chosen", "type": "checkbox", "label": "Chosen at approval"},
+        {"key": "position", "type": "number", "label": "Order"},
+        {"key": "removed", "type": "checkbox", "label": "Removed from the request"}
+      ]
+    }
+  ],
+  "actions": [
+    {"id": "find_requests", "uses": "object:request.list"},
+    {"id": "request_get", "uses": "object:request.get"},
+    {"id": "request_create", "uses": "object:request.create"},
+    {"id": "request_update", "uses": "object:request.update"},
+    {"id": "find_items", "uses": "object:request_item.list"},
+    {"id": "find_quotes", "uses": "object:vendor_quote.list"}
+  ],
+  "views": [
+    {"id": "main", "block": "code", "screen": "purchases"}
+  ],
+  "skill": {
+    "description": "Use for purchase requests: find a request, see its status and PO number, start a new request.",
+    "instructions": "Ask what to buy, how many, and the date it is needed. Never approve or reject a request for the member, and never give a PO number.",
+    "actions": ["object:request.create"]
+  }
+}

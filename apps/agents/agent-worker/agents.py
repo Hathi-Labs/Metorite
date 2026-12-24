@@ -23,10 +23,15 @@ them on the parent frame with the one guarded builder, read tools only, and
 mints a run key for this child. They are the worker's own tools, and the pair
 names them too (``subagent_contract.child_allowed``).
 
-A child makes at most 4 model calls: ``max_iterations`` of 3 rounds, then the
-one final call that MAF makes with the tools off. The wall clock of the job is
-``subagent_contract.JOB_TIMEOUT_S``, and the spawn tool enforces it. The tool loop
-has the shorter ``CHILD_LOOP_BUDGET_S``, so the final call runs before that clock.
+A child makes at most ``Job.rounds`` model calls: ``max_iterations`` of one
+less, then the one final call that MAF makes with the tools off. The tool loop
+has the budget ``Job.loop_budget_s``. A spawn job takes
+``subagent_contract.MAX_CHILD_ROUNDS`` (15) and ``CHILD_LOOP_BUDGET_S`` (870 s).
+The spawn tool enforces the wall clock ``subagent_contract.JOB_TIMEOUT_S``, and
+the loop budget is shorter, so the final call runs before that clock. The
+headless AUTO round binds 4 calls and 90 s (``headless_turn.run_worker``),
+because its turn has a clock of 120 s. With no job bound, the agent takes the
+spawn values.
 
 Exports:
     build_agents() -> list[Agent]
@@ -39,12 +44,13 @@ from pathlib import Path
 from typing import Any
 
 from acb_common import get_settings
+from acb_common.brand import branded
 
 _INSTRUCTIONS_FILE = Path(__file__).parent / "instructions.md"
-INSTRUCTIONS = _INSTRUCTIONS_FILE.read_text(encoding="utf-8") if _INSTRUCTIONS_FILE.exists() else (
-    "You are a Metorite sub-agent. Do the one job you are given, only read, and "
+INSTRUCTIONS = branded(_INSTRUCTIONS_FILE.read_text(encoding="utf-8")) if _INSTRUCTIONS_FILE.exists() else (
+    branded("You are a Metorite sub-agent. Do the one job you are given, only read, and "
     'end with one JSON object {"items": [{"value": ..., "kind": "quoted" | '
-    '"inferred", "source": ...}]}.'
+    '"inferred", "source": ...}]}.')
 )
 
 #: The name the registry, the run allowlist and the usage ledger know.
@@ -76,6 +82,24 @@ def _llm_provider() -> dict[str, Any]:
     return {"type": "openai", "base_url": f"{base_url}/v1", "api_key": api_key}
 
 
+def _fixed_headers() -> dict[str, str]:
+    """The fixed headers of the worker's client.
+
+    AUTO-8b-2c (``proactive_agent.md`` §4.4): while
+    ``acb_common.run_attribution_scope`` is bound (a headless turn), the
+    client sends no fixed ``X-CC-Agent``. The request hook then stamps the
+    agent that the executor bound, ``auto.headless``, because a fixed header
+    always wins over the stamp. The executor builds the worker for each run,
+    on the frame of that run, so the scope of one run never reaches another.
+    """
+    from acb_common import run_attribution
+
+    headers = {"X-CC-Source": "chat"}
+    if run_attribution() is None:
+        headers["X-CC-Agent"] = AGENT_NAME
+    return headers
+
+
 def build_agent() -> Any:
     """Construct the worker as a NATIVE MAF agent for the job on this frame.
 
@@ -92,6 +116,10 @@ def build_agent() -> Any:
     # built them on the parent frame, read tools only, with this child's key.
     pack_tools = list(job.pack_tools) if job is not None else []
     allowed = sc.child_allowed(job)
+    # CAPS-2: the round cap and the loop budget of THIS job. The headless
+    # round binds smaller ones than a spawn job.
+    rounds = job.rounds if job is not None else sc.MAX_CHILD_ROUNDS
+    loop_budget_s = job.loop_budget_s if job is not None else sc.CHILD_LOOP_BUDGET_S
 
     prov = _llm_provider()
     client = OpenAIChatCompletionClient(
@@ -99,12 +127,13 @@ def build_agent() -> Any:
         async_client=attributed_openai(
             base_url=prov["base_url"],
             api_key=prov["api_key"],
-            default_headers={"X-CC-Agent": AGENT_NAME, "X-CC-Source": "chat"},
+            default_headers=_fixed_headers(),
         ),
-        # 3 rounds, then MAF's one final call with the tools off: 4 calls.
+        # rounds - 1 tool rounds, then MAF's one final call with the tools
+        # off: rounds calls in all.
         function_invocation_configuration={
-            "max_iterations": sc.MAX_CHILD_ROUNDS - 1,
-            "max_duration_seconds": sc.CHILD_LOOP_BUDGET_S,
+            "max_iterations": rounds - 1,
+            "max_duration_seconds": loop_budget_s,
         },
     )
     return Agent(

@@ -53,6 +53,8 @@ import hashlib
 import os
 from pathlib import Path
 
+from acb_common.brand import branded
+
 from acb_skills.addendum import rendered_parts
 from acb_skills.skill_families import SKILL_FAMILIES, injected_families
 
@@ -151,7 +153,7 @@ def family_bodies(
 # ---------------------------------------------------------------------------
 
 _HEADER = (
-    "\n---\n"
+    branded("\n---\n"
     "## Metorite Platform Tools (injected at runtime)\n"
     "Your platform tool families are indexed below. This prompt carries only "
     "the index — each family's FULL usage guidance (argument shapes, "
@@ -159,13 +161,13 @@ _HEADER = (
     "workspace. Before the first time you use a family's tools in this "
     "session, read its guide with the call shown; it is cheap, it is the "
     "authoritative spec, and guessing an argument shape without it wastes a "
-    "turn."
+    "turn.")
 )
 
 _COMPACT_HEADER = (
-    "\n---\n"
+    branded("\n---\n"
     "## Metorite Platform Tools\n"
-    "Index only — read a family's guide before first using its tools."
+    "Index only — read a family's guide before first using its tools.")
 )
 
 

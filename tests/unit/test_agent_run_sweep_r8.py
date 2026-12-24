@@ -88,6 +88,39 @@ The last round (2026-10-25):
   ``test_s11_a_late_summary_after_the_sweep_closed_the_run_is_kept``.
 * W30. ``R`` ``_closed_task_runs_sql``: the lease measured on
   ``last_agent_activity_at``. ``test_s10_a_fresh_answer_on_a_closed_task_keeps_the_run``.
+* W31. ``S`` ``run_org``: no skip of a paused run (LIMIT-1b, §3.12.20 rule 8).
+  ``test_a_paused_run_gets_no_nudge_while_the_flag_holds_the_org``.
+* W32. ``S`` ``paused_limit_sql``: the skip has no young rule, or the start
+  of a limit reads the ``since`` of the box alone.
+  ``test_the_skip_holds_only_while_the_limit_is_young``.
+* W33. ``S`` ``_stranded_sql``: the skip hides an ``answer_unread`` miss too.
+  ``test_an_unread_answer_of_a_paused_run_still_gets_its_strand``.
+
+SW-62, the digest of a backlog (task 5789). ``M`` is the migration
+``*_pm_agent_run_strands_digest.sql``:
+
+* D1. ``S`` ``split_new``: no threshold (every new strand goes to the
+  digest). ``test_split_new_keeps_five_or_fewer_on_the_old_path`` and
+  ``test_d3_five_new_strands_keep_the_nudge_of_each_run``.
+* D2. ``S`` ``run_org``: no digest step (each run gets its first miss).
+  ``test_d1_36_candidates_give_one_digest_and_no_nudge``.
+* D3. ``S`` ``_stranded_sql``: no ``NOT in_open_digest_sql``. Five runs
+  left in a digest then read as five new strands, and each gets a bell.
+  ``test_d4_runs_that_move_leave_and_the_digest_closes``. With six or more,
+  the write of the digest reads the rule again, so that write holds alone.
+* D4. ``S`` ``_digest_write_sql``: no ``stranded_clause`` (a working run is
+  counted). ``test_d1_36_candidates_give_one_digest_and_no_nudge`` reads the
+  write directly with a working run in the ids.
+* D5. ``S`` ``_DIGEST_PRUNE_SQL``: prune nothing (a digest never closes).
+  ``test_d4_runs_that_move_leave_and_the_digest_closes``.
+* D6. ``S`` ``_digest_write_sql``: ``DO NOTHING`` on the conflict (a second
+  write loses its runs). ``test_d5_two_writes_make_one_digest_with_each_run_once``.
+* D7. ``S`` ``run_org``: no lock of the org.
+  ``test_d6_a_held_lock_of_the_org_writes_nothing``.
+* D8. ``S`` ``_DIGEST_ROLL_UP_SQL``: no window (it rolls up at once).
+  ``test_d2_a_second_pass_writes_nothing_and_one_lease_later_rolls_up``.
+* D9. ``M``: 'digest' is not in the CHECK of ``reason``.
+  ``test_the_strand_kinds_are_the_last_check_of_the_ladder``.
 
 Two guards hold twice on purpose: the read of the open strand and the
 unique index (W6, W7), and ``_one_run`` and the guarded ``UPDATE`` (W8). The
@@ -98,10 +131,12 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 import pytest
@@ -305,6 +340,79 @@ class TestTheRules:
         assert "pm_agent_run_strands_open_recovery" in sql
         assert "DROP TABLE" not in sql and "RENAME" not in sql
 
+    def test_the_strand_kinds_are_the_last_check_of_the_ladder(self) -> None:
+        """SW-62. The last CHECK of ``reason`` in the ladder lists the three
+        kinds of ``filters.STRAND_KINDS``. The digest is not a reason of a
+        run, so the edge never sends it."""
+        sql = _digest_migration().read_text(encoding="utf-8")
+        assert "CHECK (reason IN ('agent_quiet', 'answer_unread', 'digest'))" in sql
+        assert filters.STRAND_KINDS == ("agent_quiet", "answer_unread", "digest")
+        assert filters.DIGEST_REASON not in filters.STRAND_REASONS
+        assert filters.DIGEST_REASON not in tools.STRANDED_NOTES
+        def number(p: Path) -> int:
+            head = p.name.split("_", 1)[0]
+            return int(head) if head.isdigit() else -1
+
+        mine = number(_digest_migration())
+        later = [p.name for p in _MIGRATIONS.glob("*.sql")
+                 if number(p) > mine
+                 and "pm_agent_run_strands_reason_check" in p.read_text(encoding="utf-8")]
+        assert later == []
+
+    def test_the_digest_migration_only_widens(self) -> None:
+        """R6. NOT VALID, then VALIDATE. No drop of a table or a column, no
+        rename, and no NOT NULL that a row of old code could miss."""
+        sql = _digest_migration().read_text(encoding="utf-8")
+        assert "NOT VALID" in sql
+        assert "VALIDATE CONSTRAINT pm_agent_run_strands_reason_check" in sql
+        assert "VALIDATE CONSTRAINT pm_agent_run_strands_digest_shape" in sql
+        for bad in ("DROP TABLE", "DROP COLUMN", "RENAME", "SET NOT NULL", "ADD COLUMN"):
+            assert bad not in sql, bad
+        assert ("CREATE UNIQUE INDEX IF NOT EXISTS pm_agent_run_strands_open_digest\n"
+                "    ON pm_agent_run_strands (organization_id)\n"
+                "    WHERE reason = 'digest' AND cleared_at IS NULL") in sql
+
+    def test_split_new_keeps_five_or_fewer_on_the_old_path(self) -> None:
+        """SW-62 item 1. More than five NEW strands go to the digest. Five or
+        fewer keep the first miss of each run, exactly as before. A row with
+        an open strand always keeps its own path."""
+        def rows(new: int, old: int) -> list[Any]:
+            return ([SimpleNamespace(id=f"n{i}", strand_id=None) for i in range(new)]
+                    + [SimpleNamespace(id=f"o{i}", strand_id=f"s{i}") for i in range(old)])
+
+        assert sweep.DIGEST_AFTER == 5
+        five = rows(5, 2)
+        assert sweep.split_new(five) == ([], five)
+        digest, rest = sweep.split_new(rows(6, 2))
+        assert [r.id for r in digest] == [f"n{i}" for i in range(6)]
+        assert [r.id for r in rest] == ["o0", "o1"]
+        assert sweep.split_new([]) == ([], [])
+
+    def test_the_sweep_and_the_list_read_the_one_digest_rule(self) -> None:
+        """SW-62. No second copy of the rule of a run in a digest."""
+        from gateway.routes.projects import needs_attention
+
+        held = filters.in_open_digest_sql("r")
+        assert held in sweep._stranded_sql()
+        assert held in sweep._digest_write_sql()
+        assert filters.stranded_clause() in sweep._digest_write_sql()
+        vis = SimpleNamespace(unrestricted=True, agent=None, params={})
+        assert held in needs_attention.quiet_blocking_sql("TRUE", vis, skip_paused=False)
+        fits = filters.digest_entry_fits_sql("e", "r")
+        assert fits in sweep._DIGEST_PRUNE_SQL
+        assert fits in needs_attention.digest_sql("TRUE", vis)
+        assert agent_runs.person_may_end_sql("r") in needs_attention.digest_sql("TRUE", vis)
+
+
+def _digest_migration() -> Path:
+    """The migration that widens ``pm_agent_run_strands`` for SW-62, by
+    content (R1)."""
+    found = [p for p in sorted(_MIGRATIONS.glob("*.sql"))
+             if "ADD CONSTRAINT pm_agent_run_strands_digest_shape"
+             in p.read_text(encoding="utf-8")]
+    assert len(found) == 1, [p.name for p in found]
+    return found[0]
+
 
 def _migration() -> Path:
     """The migration that creates ``pm_agent_run_strands``, by content (R1)."""
@@ -406,6 +514,8 @@ def w(world, monkeypatch):
     sweep._stopping.clear()
     with world.p.admin_engine.begin() as c:
         c.execute(text("DELETE FROM pm_agent_runs"))
+        # SW-62. A digest names no run, so no run delete cascades to it.
+        c.execute(text("DELETE FROM pm_agent_run_strands"))
         c.execute(text("DELETE FROM pm_notifications"))
         c.execute(text("DELETE FROM pm_activities WHERE created_by = :a"),
                   {"a": sweep.SWEEP_ACTOR})
@@ -1054,3 +1164,670 @@ class TestTheTenancy:
         assert result.orgs == 2 and result.nudged == 2 and result.failed == 0
         assert str(_strands(w, run_a)[0].organization_id) == w.a
         assert str(_strands(w, run_b)[0].organization_id) == w.b
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Task 1045b: a linked event is life for the sweep (agent_coordination.md)
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# R7, the mutations. Each one turns the test below red:
+#
+# * 1045b-W1. ``F`` ``strand_fits_sql``: compare with ``last_activity_at``
+#   again. ``needs_agent`` still lists the run after the event.
+# * 1045b-W2. ``S`` ``_CLEAR_SQL``: compare with ``last_activity_at`` again.
+#   The tick clears nothing.
+# * 1045b-W3. ``F`` ``lease_held_sql``: read ``last_activity_at`` again. The
+#   run is still stranded after the event.
+
+LINKED_SHA = "f" * 40
+
+
+async def _linked_event(w: Any, org: str | None = None) -> int:
+    async with (tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)),
+                sweep.tenant_session(org or w.a) as db):
+        return await agent_runs.signal_linked_runs(
+            db, org or w.a, match="head_sha", key=LINKED_SHA, event="ci_passed")
+
+
+def _link(w: Any, task: str, org: str | None = None) -> None:
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO pm_task_refs (organization_id, task_id, kind, provider, ref, url,"
+            " via, created_by, head_sha) VALUES (CAST(:o AS uuid), CAST(:t AS uuid),"
+            " 'pull_request', 'github', 'acme/widgets#31',"
+            " 'https://github.com/acme/widgets/pull/31', 'ui', :m, :sha)"),
+            {"o": org or w.a, "t": task, "m": ALICE, "sha": LINKED_SHA})
+
+
+@_DB_GATE
+class TestLinkedEvents:
+
+    async def test_1045b_a_linked_event_renews_the_lease_and_ends_the_strand(self, w):
+        """1045b done-when 3. A quiet run gets its first miss. A check event
+        on its linked pull request renews the lease: the strand stops fitting
+        at once, the stranded clause stops matching, and the next tick clears
+        the strand as ``new_activity`` and sends no bell."""
+        task = _fresh(w)
+        rid = _insert_run(w, task)
+        _link(w, task)
+        try:
+            first = await _sweep_org(w)
+            assert first.nudged == 1
+            [listed] = await _needs(w, w.alice)
+            assert listed["needs_agent"] == "stranded"
+            before = _run_row(w, rid)
+            assert await _linked_event(w) == 1
+            after = _run_row(w, rid)
+            assert after.last_activity_at == before.last_activity_at
+            assert after.last_signal_at is not None
+            # The derived rule stops at once, before any tick.
+            assert await _needs(w, w.alice) == []
+            assert await _stranded_rows(w) == []
+            cleared = await _sweep_org(w)
+            assert (cleared.cleared, cleared.nudged, cleared.recovered) == (1, 0, 0)
+            [old] = _strands(w, rid)
+            assert old.cleared_reason == "new_activity"
+            assert len(_nudges(w, task)) == 1
+            # The event of org B finds no run of org A.
+            assert await _linked_event(w, w.b) == 0
+        finally:
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM pm_task_refs WHERE task_id = CAST(:t AS uuid)"),
+                          {"t": task})
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# LIMIT-1b (agent_coordination.md §3.12.20 rule 8): a paused run gets no nudge
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+@_DB_GATE
+class TestTheLimitSkip:
+    """A run whose machine reported a Claude limit reads paused. The sweep
+    skips it, so it sends no ``agent_quiet`` bell, and the limit bell of
+    ``box_health`` is the one bell. Only while ``AGENT_LIMIT_ALERTS_ORGS``
+    holds the org. The sweep never writes a strand for it."""
+
+    def _paused_box(self, w: Any, rid: str, *, fresh: bool = True, since_h: float = -1,
+                    resets_h: float | None = None, seen_h: float | None = None) -> None:
+        """A fresh limit of the box of the run. Each ``*_h`` is hours from
+        now: ``since`` of the box, ``resets_at`` and the ``seen_at`` of the
+        server. ``None`` leaves the time out."""
+        def at(hours: float | None) -> str | None:
+            if hours is None:
+                return None
+            return (datetime.now(UTC) + timedelta(hours=hours)).isoformat()
+
+        item = {"kind": "subscription", "since": at(since_h), "resets_at": at(resets_h),
+                "account_masked": None, "lanes": ["Lane-1"]}
+        if seen_h is not None:
+            item["seen_at"] = at(seen_h)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_runs SET agent_host = 'VJ PC',"
+                           " agent_label = 'lane-1' WHERE id = CAST(:r AS uuid)"), {"r": rid})
+            c.execute(text("DELETE FROM agent_box_health"))
+            c.execute(text(
+                "INSERT INTO agent_box_health (organization_id, connection_id, member_email,"
+                " host_label, limits, limits_at) VALUES (CAST(:o AS uuid), CAST(:c AS uuid),"
+                " :m, 'vj pc', CAST(:l AS jsonb),"
+                " now() - make_interval(secs => :age))"),
+                {"o": w.a, "c": w.conn_alice, "m": ALICE, "age": 60 if fresh else 3600,
+                 "l": json.dumps([item])})
+
+    #: F1 (rule 8). ``(since_h, resets_h, seen_h, skipped)``: the sweep skips
+    #: a paused run only while its limit is young.
+    YOUNG_CASES: ClassVar[list[tuple[float, float | None, float | None, bool]]] = [
+        # No resets_at: young until since + 24 hours.
+        (-23, None, None, True),
+        (-25, None, None, False),
+        # resets_at: young until the later of resets_at + 2 hours and since + 24 hours.
+        (-30, -1, None, True),
+        (-30, -3, None, False),
+        (-2, -1.5, None, True),
+        # resets_at far ahead: never past since + 8 days.
+        (-24 * 7, 24 * 30, None, True),
+        (-24 * 9, 24 * 30, None, False),
+        # A future since never stretches the skip: the server time decides.
+        (24 * 30, None, -25, False),
+        (24 * 30, 24 * 30, -24 * 9, False),
+        (24 * 30, None, -1, True),
+        # A future since with no seen_at reads as now.
+        (24 * 30, None, None, True),
+    ]
+
+    @pytest.mark.parametrize(("since_h", "resets_h", "seen_h", "skipped"), YOUNG_CASES)
+    async def test_the_skip_holds_only_while_the_limit_is_young(
+            self, w, monkeypatch, since_h, resets_h, seen_h, skipped):
+        task = _fresh(w)
+        rid = _insert_run(w, task)
+        self._paused_box(w, rid, since_h=since_h, resets_h=resets_h, seen_h=seen_h)
+        monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", w.a)
+        try:
+            result = await _sweep_org(w)
+            assert result.nudged >= (0 if skipped else 1)
+            assert len(_nudges(w, task)) == (0 if skipped else 1)
+            # The display does not change: the run still reads paused.
+            with w.p.admin_engine.connect() as c:
+                word = c.execute(text(
+                    f"SELECT {limit_pause_sql()} FROM pm_agent_runs r"
+                    " WHERE r.id = CAST(:r AS uuid)"), {"r": rid}).scalar()
+            assert word == "usage_limit"
+        finally:
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM agent_box_health"))
+
+    async def test_a_paused_run_gets_no_nudge_while_the_flag_holds_the_org(
+            self, w, monkeypatch):
+        task = _fresh(w)
+        rid = _insert_run(w, task)
+        self._paused_box(w, rid)
+        monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", w.a)
+        try:
+            result = await _sweep_org(w)
+            assert result.nudged == 0 and _strands(w, rid) == [] and _nudges(w, task) == []
+            # A stale limit pauses nothing: the nudge goes again.
+            self._paused_box(w, rid, fresh=False)
+            assert (await _sweep_org(w)).nudged == 1
+        finally:
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM agent_box_health"))
+
+    async def test_an_unread_answer_of_a_paused_run_still_gets_its_strand(
+            self, w, monkeypatch):
+        """Review P2 b. Rule 8 names ``agent_quiet`` only. A paused run whose
+        newest activity is an answer that no agent read still gets its
+        ``answer_unread`` strand and its one bell."""
+        task = _fresh(w)
+        rid = _insert_run(w, task, answer_waits=True)
+        self._paused_box(w, rid)
+        monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", w.a)
+        try:
+            result = await _sweep_org(w)
+            assert result.nudged == 1
+            [strand] = _strands(w, rid)
+            assert strand.reason == "answer_unread"
+            [bell] = _nudges(w, task)
+            assert "did not read your answer" in bell.excerpt
+            # The run still reads paused, so the skip was in force.
+            with w.p.admin_engine.connect() as c:
+                word = c.execute(text(
+                    f"SELECT {limit_pause_sql()} FROM pm_agent_runs r"
+                    " WHERE r.id = CAST(:r AS uuid)"), {"r": rid}).scalar()
+            assert word == "usage_limit"
+        finally:
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM agent_box_health"))
+
+    async def test_the_flag_off_keeps_the_nudge(self, w, monkeypatch):
+        task = _fresh(w)
+        rid = _insert_run(w, task)
+        self._paused_box(w, rid)
+        monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", w.b)
+        try:
+            result = await _sweep_org(w)
+            assert result.nudged == 1 and len(_nudges(w, task)) == 1
+        finally:
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM agent_box_health"))
+
+    def test_the_skip_reads_the_one_match(self) -> None:
+        from gateway.routes.projects import limit_pause
+
+        assert limit_pause.paused_limit_sql("r", young=True) in sweep._stranded_sql(True)
+        assert limit_pause.YOUNG_SQL not in limit_pause.paused_limit_sql("r")
+        assert "agent_box_health" not in sweep._stranded_sql(False)
+
+
+def limit_pause_sql() -> str:
+    """The display word of the run ``r`` (LIMIT-1b), with no young rule."""
+    from gateway.routes.projects import limit_pause
+
+    return limit_pause.paused_limit_sql("r")
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# EOS-5 (task 5465, agent_coordination.md §3.3): an early nudge for a quiet
+# run that blocks open work
+# ═══════════════════════════════════════════════════════════════════════════
+
+QUIET_35 = 35 * 60
+
+
+class TestTheEarlyNudgeRules:
+    """Hermetic. The sweep reads the one text of the rule, and the rule
+    reads the texts that exist."""
+
+    def test_the_sweep_reads_the_one_rule(self) -> None:
+        assert filters.quiet_blocking_clause(skip_paused=False) in sweep._early_sql(False)
+        assert filters.quiet_blocking_clause(skip_paused=True) in sweep._early_sql(True)
+        assert "agent_box_health" not in sweep._early_sql(False)
+
+    def test_the_rule_joins_the_rules_that_exist(self) -> None:
+        rule = filters.quiet_blocking_clause(skip_paused=False)
+        assert filters.open_block_sql("bl", "ts") in rule
+        assert filters.holder_free_sql("r") in rule
+        assert filters.task_closed_sql("r") in rule
+        assert filters.AGENT_RUN_STATE_SQL in rule
+
+    def test_the_flag_defaults_off_and_reads_the_org(self, monkeypatch) -> None:
+        assert get_settings().agent_blocker_nudge_orgs == ""
+        org = str(uuid.uuid4())
+        assert not filters.blocker_nudge_allowed(org)
+        monkeypatch.setattr(get_settings(), "agent_blocker_nudge_orgs", f"x, {org.upper()}")
+        assert filters.blocker_nudge_allowed(org)
+        assert not filters.blocker_nudge_allowed(str(uuid.uuid4()))
+        monkeypatch.setattr(get_settings(), "agent_blocker_nudge_orgs", "*")
+        assert filters.blocker_nudge_allowed(org)
+        assert not filters.blocker_nudge_allowed(None)
+
+    def test_quiet_blocking_is_no_strand_reason(self) -> None:
+        """No migration: the CHECK of the strands keeps its two reasons."""
+        assert filters.QUIET_BLOCKING_REASON not in filters.STRAND_REASONS
+
+
+def _block(w: Any, blocker: str, blocked: str, kind: str = "blocks") -> None:
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO pm_task_links (organization_id, source_task_id, target_task_id,"
+            " link_type, created_by) VALUES (CAST(:o AS uuid), CAST(:s AS uuid),"
+            " CAST(:t AS uuid), :k, :e)"),
+            {"o": w.a, "s": blocker, "t": blocked, "k": kind, "e": ALICE})
+
+
+def _markers(w: Any, task: str) -> list[Any]:
+    return [r for r in _system_rows(w, task)
+            if (r.meta or {}).get(sweep.EARLY_NUDGE_META_KEY) is True]
+
+
+def _blocking_run(w: Any, *, idle_s: int = QUIET_35, **kw: Any) -> tuple[str, str, str]:
+    """A run quiet for *idle_s* seconds on a task that blocks one open task."""
+    task, blocked = _fresh(w), _fresh(w)
+    _block(w, task, blocked)
+    return task, blocked, _insert_run(w, task, idle_s=idle_s, **kw)
+
+
+async def _early_rows(w: Any, org: str | None = None) -> list[Any]:
+    async with (tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)),
+                sweep.tenant_session(org or w.a) as db):
+        return list((await db.execute(text(sweep._early_sql()), {
+            "n": 50, "closed": list(filters.CLOSED_CATEGORIES)})).fetchall())
+
+
+@pytest.fixture
+def nudge_on(w, monkeypatch):
+    monkeypatch.setattr(get_settings(), "agent_blocker_nudge_orgs", w.a)
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_task_links"))
+    return w
+
+
+@_DB_GATE
+class TestTheEarlyNudge:
+    """R8 with a moved clock. The mutations: E1 no ``EXISTS`` of an open
+    block, E2 no test of the closed blocked task, E3 no 30-minute bar, E4 no
+    ``stale`` state, E5 no ``NOT holder_free_sql``, E6 no paused skip, E7 no
+    advisory lock, E8 no marker check under the lock, E9 no flag check, E10
+    the marker on a new life clock is still found (equality dropped)."""
+
+    async def test_e1_a_quiet_run_that_blocks_an_open_task_gets_one_nudge(self, nudge_on):
+        w = nudge_on
+        task, _blocked, rid = _blocking_run(w)
+        before = _run_row(w, rid)
+        state = _task_state(w, task)
+        result = await _sweep_org(w)
+        assert (result.early, result.nudged, result.recovered) == (1, 0, 0)
+        [bell] = _nudges(w, task)
+        assert (bell.recipient, bell.kind, bell.actor) == (ALICE, "nudge", VIA)
+        assert "Claude Code sent nothing on this task for 35 minutes" in bell.excerpt
+        assert "blocks open work" in bell.excerpt
+        [marker] = _markers(w, task)
+        assert marker.meta["agent_run_id"] == rid
+        assert datetime.fromisoformat(marker.meta["seen_activity_at"]) == before.last_activity_at
+        # The marker renews nothing: both clocks of the run stay, so the
+        # lease and the life clock do not move (task 1045b).
+        after = _run_row(w, rid)
+        assert after.last_activity_at == before.last_activity_at
+        assert after.last_signal_at == before.last_signal_at
+        assert after.last_agent_activity_at == before.last_agent_activity_at
+        assert (after.status, after.ended_at) == ("in_progress", None)
+        # No strand, no run line, and the task as it was.
+        assert _strands(w, rid) == [] and _run_lines(w, rid) == []
+        assert _task_state(w, task) == state
+        # A second tick writes no second nudge.
+        again = await _sweep_org(w)
+        assert again.early == 0
+        assert len(_nudges(w, task)) == 1 and len(_markers(w, task)) == 1
+        assert await _early_rows(w) == []
+
+    async def test_e2_a_run_that_blocks_nothing_open_gets_none(self, nudge_on):
+        w = nudge_on
+        alone = _insert_run(w, _fresh(w), idle_s=QUIET_35)
+        done_task, done_blocked = _fresh(w), _fresh(w)
+        _block(w, done_task, done_blocked)
+        _close_task(w, done_blocked, "done")
+        done_run = _insert_run(w, done_task, idle_s=QUIET_35)
+        gone_task, gone_blocked = _fresh(w), _fresh(w)
+        _block(w, gone_task, gone_blocked)
+        _close_task(w, gone_blocked, "archived")
+        gone_run = _insert_run(w, gone_task, idle_s=QUIET_35)
+        rel_task = _fresh(w)
+        _block(w, rel_task, _fresh(w), kind="relates_to")
+        rel_run = _insert_run(w, rel_task, idle_s=QUIET_35)
+        _t, _b, young = _blocking_run(w, idle_s=20 * 60)
+        assert await _early_rows(w) == []
+        result = await _sweep_org(w)
+        assert (result.early, result.nudged) == (0, 0)
+        assert _count(w.p, "SELECT count(*) FROM pm_notifications") == 0
+        for rid in (alone, done_run, gone_run, rel_run, young):
+            assert _strands(w, rid) == []
+
+    async def test_e3_a_run_that_blocks_nothing_gets_no_bell_before_its_lease_ends(
+            self, nudge_on):
+        w = nudge_on
+        task = _fresh(w)
+        rid = _insert_run(w, task, idle_s=LEASE - 300)
+        assert (await _sweep_org(w)).early == 0
+        assert _nudges(w, task) == []
+        _age_run(w, rid, LEASE + 300)
+        assert (await _sweep_org(w)).nudged == 1  # the first miss, at the lease end
+
+    async def test_e4_a_waiting_an_awaiting_and_a_paused_run_get_none(
+            self, nudge_on, monkeypatch):
+        w = nudge_on
+        _t1, _b1, waiting = _blocking_run(w)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_runs SET waiting_on = 'ci',"
+                           " waiting_until = now() + interval '1 hour'"
+                           " WHERE id = CAST(:r AS uuid)"), {"r": waiting})
+        _t2, _b2, _awaiting = _blocking_run(w, status="awaiting")
+        _t3, _b3, paused = _blocking_run(w)
+        TestTheLimitSkip()._paused_box(w, paused)
+        monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", w.a)
+        try:
+            result = await _sweep_org(w)
+            assert result.early == 0
+            assert _count(w.p, "SELECT count(*) FROM pm_notifications") == 0
+            # The positive control: the limit flag off, the paused run nudges.
+            monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", "")
+            assert (await _sweep_org(w)).early == 1
+            assert len(_nudges(w, _t3)) == 1
+        finally:
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM agent_box_health"))
+
+    async def test_e5_new_activity_then_35_quiet_minutes_may_nudge_again(self, nudge_on):
+        w = nudge_on
+        task, _blocked, rid = _blocking_run(w)
+        assert (await _sweep_org(w)).early == 1
+        # An activity came 35 minutes ago, after the first nudge: a new life.
+        _age_run(w, rid, QUIET_35 - 60)
+        assert (await _sweep_org(w)).early == 1
+        assert len(_nudges(w, task)) == 2 and len(_markers(w, task)) == 2
+        assert (await _sweep_org(w)).early == 0
+
+    async def test_e6_the_first_miss_still_comes_at_the_lease_end(self, nudge_on):
+        """The early nudge writes no strand, so the first miss of SW-10a
+        comes at the end of the lease with its own bell. No early nudge
+        comes after the lease."""
+        w = nudge_on
+        task, _blocked, rid = _blocking_run(w)
+        assert (await _sweep_org(w)).early == 1
+        _age_run(w, rid, LEASE + 300)
+        late = await _sweep_org(w)
+        assert (late.nudged, late.early) == (1, 0)
+        [strand] = _strands(w, rid)
+        assert strand.reason == "agent_quiet" and strand.cleared_at is None
+        assert len(_nudges(w, task)) == 2
+        # A stranded run past the lease never gets an early nudge.
+        other_task, _ob, other = _blocking_run(w, idle_s=LEASE + 300)
+        result = await _sweep_org(w)
+        assert result.early == 0 and len(_markers(w, other_task)) == 0
+        assert _strands(w, other)[0].reason == "agent_quiet"
+
+    async def test_e7_two_processes_send_one_bell(self, nudge_on):
+        w = nudge_on
+        task, _blocked, _rid = _blocking_run(w)
+        [row] = await _early_rows(w)
+        sent = [await _in_session(w, sweep._early_nudge, row) for _ in range(2)]
+        assert sent == [True, False]
+        assert len(_nudges(w, task)) == 1 and len(_markers(w, task)) == 1
+
+    async def test_e7_a_held_lock_sends_nothing(self, nudge_on):
+        """A second process holds the lock of the run: this one sends no
+        bell and writes no marker."""
+        w = nudge_on
+        task, _blocked, rid = _blocking_run(w)
+        [row] = await _early_rows(w)
+        with w.p.admin_engine.connect() as c:
+            c.execute(text("BEGIN"))
+            c.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                      {"k": f"agent_blocker_nudge:{rid}"})
+            assert await _in_session(w, sweep._early_nudge, row) is False
+            c.execute(text("ROLLBACK"))
+        assert _nudges(w, task) == [] and _markers(w, task) == []
+        assert await _in_session(w, sweep._early_nudge, row) is True
+
+    async def test_e8_the_flag_off_changes_nothing(self, w):
+        task, _blocked, rid = _blocking_run(w)
+        result = await _sweep_org(w)
+        assert (result.early, result.nudged) == (0, 0)
+        assert _nudges(w, task) == [] and _markers(w, task) == []
+        assert _strands(w, rid) == []
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SW-62 items 1 to 3: the digest of a backlog (task 5789)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _digests(w: Any, org: str | None = None) -> list[Any]:
+    return _rows(w.p, "SELECT * FROM pm_agent_run_strands WHERE reason = 'digest'"
+                      " AND organization_id = CAST(:o AS uuid) ORDER BY nudged_at",
+                 o=org or w.a)
+
+
+def _org_strands(w: Any, org: str | None = None) -> list[Any]:
+    return _rows(w.p, "SELECT * FROM pm_agent_run_strands"
+                      " WHERE organization_id = CAST(:o AS uuid)", o=org or w.a)
+
+
+def _digest_runs(row: Any) -> list[str]:
+    return [e["run_id"] for e in row.evidence["runs"]]
+
+
+def _age_digest(w: Any, seconds: int) -> None:
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE pm_agent_run_strands SET nudged_at = nudged_at"
+                       " - make_interval(secs => :s) WHERE reason = 'digest'"), {"s": seconds})
+
+
+def _backlog(w: Any, n: int, org: str | None = None, member: str = ALICE) -> list[str]:
+    """*n* stranded runs of *member* in *org*, each on its own task."""
+    return [_insert_run(w, _fresh(w, org, member), org=org, member=member)
+            for _ in range(n)]
+
+
+@_DB_GATE
+class TestTheDigest:
+    """SW-62 items 1 to 3. The R8 cases of the done-when line."""
+
+    async def test_d1_36_candidates_give_one_digest_and_no_nudge(self, w):
+        runs = _backlog(w, 36)
+        # A working run and a run whose lease still holds: never counted.
+        working = _insert_run(w, _fresh(w), idle_s=10)
+        leased = _insert_run(w, _fresh(w), idle_s=600)
+        result = await _sweep_org(w)
+        assert (result.digested, result.nudged, result.recovered) == (36, 0, 0)
+        [digest] = _org_strands(w)
+        assert digest.reason == "digest" and digest.run_id is None
+        assert digest.task_id is None and digest.member_email is None
+        assert digest.recovered_at is None and digest.cleared_at is None
+        assert sorted(_digest_runs(digest)) == sorted(runs)
+        assert working not in _digest_runs(digest) and leased not in _digest_runs(digest)
+        assert {e["reason"] for e in digest.evidence["runs"]} == {"agent_quiet"}
+        assert _count(w.p, "SELECT count(*) FROM pm_notifications") == 0
+        assert all(_run_lines(w, r) == [] for r in runs)
+        assert _count(w.p, "SELECT count(*) FROM pm_activities WHERE created_by = :a",
+                      a=sweep.SWEEP_ACTOR) == 0
+        # The write reads each run again: a working run in the ids is never
+        # counted, even when the read before it named the run.
+        async with (tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)),
+                    sweep.tenant_session(w.a) as db):
+            added = await sweep._write_digest(db, [SimpleNamespace(id=working),
+                                                   SimpleNamespace(id=leased)])
+        assert added == 0
+        assert sorted(_digest_runs(_digests(w)[0])) == sorted(runs)
+
+    async def test_d2_a_second_pass_writes_nothing_and_one_lease_later_rolls_up(self, w):
+        runs = _backlog(w, 36)
+        await _sweep_org(w)
+        [before] = _digests(w)
+        second = await _sweep_org(w)
+        assert (second.digested, second.nudged, second.recovered, second.rolled_up) == (
+            0, 0, 0, 0)
+        [still] = _org_strands(w)
+        assert still.id == before.id and still.evidence == before.evidence
+        assert still.recovered_at is None
+        # One lease later: the digest rolls up, and no run gets a row.
+        _age_digest(w, LEASE + 60)
+        third = await _sweep_org(w)
+        assert (third.rolled_up, third.recovered, third.nudged, third.digested) == (1, 0, 0, 0)
+        [rolled] = _org_strands(w)
+        assert rolled.id == before.id and rolled.recovered_at is not None
+        assert sorted(_digest_runs(rolled)) == sorted(runs)
+        assert _count(w.p, "SELECT count(*) FROM pm_notifications") == 0
+        assert all(_run_lines(w, r) == [] for r in runs)
+        assert _count(w.p, "SELECT count(*) FROM pm_activities WHERE created_by = :a",
+                      a=sweep.SWEEP_ACTOR) == 0
+        fourth = await _sweep_org(w)
+        assert (fourth.rolled_up, fourth.recovered, fourth.nudged) == (0, 0, 0)
+        assert len(_org_strands(w)) == 1
+
+    async def test_d3_five_new_strands_keep_the_nudge_of_each_run(self, w):
+        """Five or fewer: today's path exactly. Six: one digest."""
+        five = _backlog(w, 5)
+        result = await _sweep_org(w)
+        assert (result.nudged, result.digested) == (5, 0)
+        assert _digests(w) == []
+        assert all(len(_strands(w, r)) == 1 for r in five)
+        assert _count(w.p, "SELECT count(*) FROM pm_notifications") == 5
+        # Six new strands now: the five above keep their own strands, and the
+        # six go to one digest with no bell.
+        six = _backlog(w, 6)
+        again = await _sweep_org(w)
+        assert (again.nudged, again.digested) == (0, 6)
+        [digest] = _digests(w)
+        assert sorted(_digest_runs(digest)) == sorted(six)
+        assert _count(w.p, "SELECT count(*) FROM pm_notifications") == 5
+
+    async def test_d4_runs_that_move_leave_and_the_digest_closes(self, w):
+        runs = _backlog(w, 7)
+        await _sweep_org(w)
+        [digest] = _digests(w)
+        # A session acts on one run, and one run ends.
+        _age_run(w, runs[0], 30)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_runs SET status = 'stopped', ended_at = now()"
+                           " WHERE id = CAST(:r AS uuid)"), {"r": runs[1]})
+        result = await _sweep_org(w)
+        assert result.digests_closed == 0 and result.nudged == 0
+        [pruned] = _digests(w)
+        assert pruned.id == digest.id
+        assert sorted(_digest_runs(pruned)) == sorted(runs[2:])
+        # Every other run comes back to life: the digest closes.
+        for rid in runs[2:]:
+            _age_run(w, rid, 30)
+        closed = await _sweep_org(w)
+        assert closed.digests_closed == 1
+        [done] = _digests(w)
+        assert done.cleared_at is not None and done.cleared_reason == "run_moved"
+        # The five runs go quiet again. Each counts once, as a new strand.
+        # Five is the old path, so each gets its own first miss.
+        for rid in runs[2:]:
+            _age_run(w, rid, 3 * 3600)
+        later = await _sweep_org(w)
+        assert (later.nudged, later.digested) == (5, 0)
+        assert len(_digests(w)) == 1
+        assert all(len(_strands(w, r)) == 1 for r in runs[2:])
+        # A later backlog opens a new digest, with only the new runs.
+        more = _backlog(w, 6)
+        await _sweep_org(w)
+        digests = _digests(w)
+        assert len(digests) == 2 and digests[1].cleared_at is None
+        assert sorted(_digest_runs(digests[1])) == sorted(more)
+
+    async def test_d5_two_writes_make_one_digest_with_each_run_once(self, w):
+        """Two processes, one digest. The index of one open digest for each
+        org is the arbiter: a second write adds only the runs that the
+        digest does not hold yet."""
+        _backlog(w, 36)
+        rows = await _stranded_rows(w)
+        assert len(rows) == 36
+        first = await _in_session(w, sweep._write_digest, rows[:20])
+        second = await _in_session(w, sweep._write_digest, rows)
+        third = await _in_session(w, sweep._write_digest, rows)
+        assert (first, second, third) == (20, 16, 0)
+        [digest] = _digests(w)
+        held = _digest_runs(digest)
+        assert len(held) == 36 and len(set(held)) == 36
+
+    async def test_d6_a_held_lock_of_the_org_writes_nothing(self, w):
+        _backlog(w, 7)
+        with w.p.admin_engine.connect() as c:
+            c.execute(text("BEGIN"))
+            c.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                      {"k": f"agent_run_strands:{w.a}"})
+            held = await _sweep_org(w)
+            c.execute(text("ROLLBACK"))
+        assert (held.digested, held.nudged) == (0, 0)
+        assert _org_strands(w) == []
+        free = await _sweep_org(w)
+        assert free.digested == 7 and len(_digests(w)) == 1
+
+    async def test_d7_each_org_gets_its_own_digest(self, w):
+        runs_a = _backlog(w, 6, w.a, ALICE)
+        runs_b = _backlog(w, 6, w.b, BOB)
+        result = await _sweep_org(w, w.a)
+        assert result.digested == 6
+        [digest_a] = _digests(w, w.a)
+        assert sorted(_digest_runs(digest_a)) == sorted(runs_a)
+        assert _org_strands(w, w.b) == []
+        await _sweep_org(w, w.b)
+        [digest_b] = _digests(w, w.b)
+        assert sorted(_digest_runs(digest_b)) == sorted(runs_b)
+        assert str(digest_b.organization_id) == w.b
+
+    async def test_d8_the_shape_check_holds_and_the_migration_runs_again(self, w):
+        """R6. The shape CHECK refuses a digest that names a run and a run
+        strand that names none. The migration runs again over old rows and
+        a digest, and VALIDATE passes."""
+        _backlog(w, 6)
+        task = _fresh(w)
+        rid = _insert_run(w, task)
+        await _sweep_org(w)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO pm_agent_run_strands (organization_id, run_id, task_id,"
+                " member_email, reason, seen_activity_at) VALUES (CAST(:o AS uuid),"
+                " CAST(:r AS uuid), CAST(:t AS uuid), :m, 'agent_quiet', now())"),
+                {"o": w.a, "r": rid, "t": task, "m": ALICE})
+        for bad in (
+            "INSERT INTO pm_agent_run_strands (organization_id, run_id, reason,"
+            " seen_activity_at, evidence) VALUES (CAST(:o AS uuid), CAST(:r AS uuid),"
+            " 'digest', now(), '{\"runs\": []}')",
+            "INSERT INTO pm_agent_run_strands (organization_id, reason, seen_activity_at)"
+            " VALUES (CAST(:o AS uuid), 'agent_quiet', now())",
+            "INSERT INTO pm_agent_run_strands (organization_id, reason, seen_activity_at)"
+            " VALUES (CAST(:o AS uuid), 'digest', now())",
+        ):
+            with pytest.raises(Exception, match="check"), w.p.admin_engine.begin() as c:
+                c.execute(text(bad), {"o": w.a, "r": rid})
+        sql = _digest_migration().read_text(encoding="utf-8")
+        # The raw driver with no parameters, so the `%` of a LIKE in the
+        # file is text and not a placeholder, as the migration runner reads it.
+        with w.p.admin_engine.connect() as c:
+            raw = c.connection.driver_connection
+            raw.autocommit = True
+            raw.execute(sql)
+        assert len(_digests(w)) == 1
+        assert len(_org_strands(w)) == 2

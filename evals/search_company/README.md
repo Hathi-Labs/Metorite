@@ -22,6 +22,8 @@ Metorite epic 783.
 | `seed.py` | The records as SQL for one org, and `purge`. It opens no connection |
 | `score.py` | Recall, percentiles, the empty-source report, the verdict and the text of the report. No I/O |
 | `run.py` | The runner: `--check`, `--fixture` and `--live` |
+| `fixtures/misses.json` | The misses set (WS-FIND FIND-1): 20 synthetic cases that search misses today. See "The misses set" |
+| `copied.py`, `fixtures/copied.json`, `fixtures/copied_baseline.json` | The questions for a copied source (SEM-VM). See "The copied-source set" |
 
 An agent invented each name. No row comes from a real person, company or mail.
 
@@ -42,7 +44,7 @@ An agent invented each name. No row comes from a real person, company or mail.
 
 | Mode | What it does | Needs |
 |---|---|---|
-| `--check` | Checks that the synthetic set is whole: 50 questions, 10 for each source, every gold key seeded. | Nothing. CI runs it in `skill-eval.yml` |
+| `--check` | Checks that the synthetic set is whole (50 questions, 10 for each source, every gold key seeded) and that the misses set is whole (20 cases). | Nothing. CI runs it in `skill-eval.yml` |
 | `--fixture` | Seeds a fresh org in `TENANT_LADDER_DATABASE_URL`, runs the 50 questions through the route in this process, prints the score, removes the rows. | A local ladder database (`scripts/dev_db.sh`) |
 | `--live URL --as EMAIL --set PATH` | Asks a running gateway over HTTP as the member EMAIL. | `GATEWAY_INTERNAL_TOKEN` in the environment, and the real set |
 
@@ -70,6 +72,60 @@ uv run python -m evals.search_company.run --check
 bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
 uv run python -m evals.search_company.run --fixture
 ```
+
+## The misses set (WS-FIND FIND-1)
+
+`fixtures/misses.json` holds 20 synthetic cases. Each keeps the shape of a real
+failure of `search_company` (`project-docs/specs/find_engine.md` §1). Each case
+names three things:
+
+- `kind`: `near_name`, `words_spread`, `related_only`, `converted_lead`,
+  `past_the_cut`, `past_chat` or `outside`.
+- `rung`: the lowest rung of `find_engine.md` §3.1 that finds it.
+- `slice`: the slice that should turn it green.
+
+`--fixture` seeds the misses into a second org, so they never crowd the 50
+questions. It then prints one more block, for example
+`misses: 0/20 found in the top 5 of one call`, with the score by kind and by rung.
+A case counts when its gold record is among the first 5 hits of the whole answer.
+
+- The misses score does not gate the run. It is the number that each slice moves.
+- Each slice of `find_engine.md` §9.2 prints the score before and after in its
+  pull request. A drop does not merge. `MISSES_BASELINE` in `score.py` holds the
+  floor, and `test_the_misses_score_does_not_drop` in the R8 suite reads it.
+  A slice raises the constant to the number that it reaches.
+- The end of rung 2 scores 18 of 20 or more. The two `outside` cases wait for FIND-10.
+- The cases `past_chat` and `outside` have no seed, because no table holds a
+  past chat or an outside app yet. They miss by construction. HRD-21 and FIND-10
+  add the seed.
+- The real misses of production stay off the repo, in `~/.metorite/evals/kg1/`.
+
+## The copied-source set (SEM-VM, task 4969)
+
+`fixtures/copied.json` holds 30 questions about a synthetic copy of one
+accounting connection (Books): 10 customers and 10 invoices. It serves two rows
+of `project-docs/specs/semantic_model.md` §15.7.
+
+| Kinds | Count | Row |
+|---|---|---|
+| `legal_name`, `short_name` | 20 | KG-V2: the Books questions. The proposed gate is recall@5 of 0.8 or more. SEM-V6 counts the customers that resolve |
+| `invoice_number`, `row_text` | 10 | SEM-V6, with the 20 above |
+
+**The baseline (2026-12-03) is zero by construction, not by a run.** No table
+holds a copy of a connection row. A Books node of the graph holds no name, and
+the `connections` source has no search. So no seed exists, and `--fixture` does
+not run this set. SEM-V6 and KG-V2 add the seed, and they score with
+`copied.score`. `--check` holds the set, the hash and the score of the baseline.
+
+**What a later slice must add.**
+- A customer holds a name only. The graph pass of KG-20 makes a node only from
+  a key that meets one of our records. So KG-V2 adds keys and records of ours,
+  and it records the new hash.
+- The cut is the rank among the `connections` hits only. The seed maps each
+  route id to its record key.
+- Read `name_recall_at_1` beside recall@5. Two customers share a first word, and
+  recall@5 alone cannot show that a search tells them apart.
+- No card time and no p95 has a baseline yet.
 
 ## The real set (customer data)
 
@@ -104,3 +160,18 @@ It changes no ranking, no decay and no digest. It edits nothing under
 `gateway/retrieval/`. A change to the score maths must keep
 `tests/unit/test_search_company_eval.py` green. That test fails on a mutation of
 `k`, of the percentile rank and of the source filter.
+
+## The mail measurement (WS-MIQ MIQ-1, task 5654)
+
+`mail_intel.py` holds a made-up mailbox and 40 questions for mail search. The
+owning text is `project-docs/specs/mail_intelligence.md` §7. A seed builds it, so
+one seed gives one set. It holds 400 mails, 120 files, 20 counterparts and
+six classes of question: meaning, file, count, follow-up, customer and zero.
+
+- `python -m evals.search_company.mail_intel` builds the set and checks it.
+- `tests/unit/test_mail_intel_eval.py` proves that the set loads and that the
+  scorer is deterministic. No database is needed.
+- `tests/unit/test_mail_intel_baseline_r8.py` seeds the set into a real database,
+  asks today's read the 40 questions, and prints the score. Use `-s`.
+
+A later slice runs the same seed and writes the change on its task (R-MIQ-1).

@@ -26,7 +26,6 @@ import asyncio
 import contextlib
 import importlib.util
 import json
-import os
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,6 +33,8 @@ from types import SimpleNamespace
 import pytest
 from acb_common import bind_run_context, get_run_context, run_context_scope
 from acb_llm.attribution import attribution_headers
+
+from tests.unit._projects_clone import clone_url, module_clone
 
 ROOT = Path(__file__).resolve().parents[2]
 SECRET = "test-session-secret"
@@ -295,6 +296,7 @@ def _load_runner():
     return mod
 
 
+@pytest.mark.usefixtures("no_copilot_cli_download")
 class TestTheMutationSandbox:
     """🔴 ``mutation_runner.py`` runs in a container with no ``acb_llm`` and
     called gateway ``/v1`` with only the LLM key.
@@ -362,11 +364,14 @@ class TestTheMutationSandbox:
         import copilot
 
         rpc_calls: list = []
+        created_evt: list = []  # holds the Event, built inside the running loop
 
         class _Rpc:
             async def request(self, method, params=None, **_kw):
                 rpc_calls.append((method, params or {}))
                 if method == "session.create":
+                    if created_evt:
+                        created_evt[0].set()
                     return {"sessionId": params["sessionId"]}
                 return {"messageId": "m-1"}
 
@@ -387,11 +392,12 @@ class TestTheMutationSandbox:
         runner = _load_runner()
 
         async def go():
+            created_evt.append(asyncio.Event())
             task = asyncio.ensure_future(runner.main())
-            for _ in range(200):
-                if any(m == "session.create" for m, _ in rpc_calls):
-                    break
-                await asyncio.sleep(0.01)
+            # Wait on wall time, not a loop count: a loaded runner stretched
+            # 200 x sleep(0.01) past its ~2 s budget (task 2472).
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(created_evt[0].wait(), timeout=30)
             task.cancel()
             with contextlib.suppress(BaseException):
                 await task
@@ -406,12 +412,13 @@ class TestTheMutationSandbox:
 # ── R8: the billing-member SQL on a real tenant schema ──────────────────────
 
 
-_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "")
+_URL = clone_url("bg_ai_member")
+_bg_ai_member_clone = module_clone("bg_ai_member")
 
 
 @pytest.mark.skipif(not _URL, reason="R8: set TENANT_LADDER_DATABASE_URL (scripts/dev_db.sh)")
 class TestTheBillingMemberSqlOnARealDatabase:
-    """The SQL in ``_SQL_WORKFLOW_BILLING_MEMBER``, against the real ladder.
+    """The SQL in ``_SQL_WORKFLOW_BILLING_MEMBER``, against a clone of the H3 template.
 
     Everything runs in one transaction that is rolled back, so the scratch
     tenant keeps no row.
@@ -419,18 +426,10 @@ class TestTheBillingMemberSqlOnARealDatabase:
 
     @pytest.fixture
     def conn(self):
-        from sqlalchemy import create_engine, text
+        from sqlalchemy import create_engine
         from sqlalchemy.pool import NullPool
 
-        from tests.unit._tenant_ladder import apply_ladder
-
         eng = create_engine(_URL, future=True, poolclass=NullPool)
-        # ⚠️ Build only an EMPTY database. `scripts/dev_db.sh` has already
-        # built the scratch tenant, and a second replay there dies with
-        # "tables can have at most 1600 columns" (measured 2026-09-28).
-        with eng.begin() as c:
-            if c.execute(text("SELECT to_regclass('public.workflows')")).scalar() is None:
-                apply_ladder(c)
         c = eng.connect()
         tx = c.begin()
         try:
@@ -454,6 +453,11 @@ class TestTheBillingMemberSqlOnARealDatabase:
     def _user(c, email: str, org: str | None, status: str = "active") -> None:
         from sqlalchemy import text
 
+        if org is None:
+            # The H3 template makes app_user.organization_id NOT NULL. The case
+            # under test is an owner with no organization, so lift the rule for
+            # this transaction only. The fixture rolls the ALTER back.
+            c.execute(text("ALTER TABLE app_user ALTER COLUMN organization_id DROP NOT NULL"))
         c.execute(
             text("INSERT INTO app_user (email, organization_id, status) "
                  "VALUES (:e, CAST(:o AS uuid), :s)"),
@@ -464,9 +468,19 @@ class TestTheBillingMemberSqlOnARealDatabase:
     def _workflow(c, owner: str) -> str:
         from sqlalchemy import text
 
+        # The template makes workflows.organization_id NOT NULL. The SQL under
+        # test reads the OWNER's organization, never the workflow's, so the
+        # workflow takes the owner's, or a fresh one when the owner has none.
+        org = c.execute(
+            text("SELECT organization_id FROM app_user WHERE lower(email) = lower(:o)"),
+            {"o": owner},
+        ).scalar()
+        if org is None:
+            org = TestTheBillingMemberSqlOnARealDatabase._org(c)
         return str(c.execute(
-            text("INSERT INTO workflows (name, owner_email) "
-                 "VALUES ('wf', :o) RETURNING id"), {"o": owner},
+            text("INSERT INTO workflows (name, owner_email, organization_id) "
+                 "VALUES ('wf', :o, CAST(:g AS uuid)) RETURNING id"),
+            {"o": owner, "g": str(org)},
         ).scalar_one())
 
     @staticmethod
@@ -826,11 +840,12 @@ _RUN_AGENT_WITHOUT_SESSION_USER: dict[tuple[str, str], tuple[int, str]] = {
      "_orchestrate_draft"): (
         1, "runs inside `as_mailbox_owner`; its `user_email` is that same "
            "owner, which `_run_member` keeps verified"),
-    ("apps/services/gateway/gateway/routes/projects/agent_dispatch.py",
-     "_run_and_record"): (
-        1, "an inline event sink. From PUT /tasks/{id}/assignees it inherits "
-           "the assigner's session member. From a workflow tool node it "
-           "inherits the member `_execute_run` binds for the whole run"),
+    ("apps/services/gateway/gateway/jobs/headless_turn.py", "run_worker"): (
+        1, "AUTO-8a: runs inside `job_member_scope` with the goal's payer, read "
+           "from `goal_records` and never from the payload; its `user_email` is "
+           "that same member, which `_run_member` keeps verified (H-152)"),
+    # H-240 (2026-11-07): `agent_dispatch._run_and_record` left this list. It
+    # passes the assigner that the gateway's emitter took from the session.
     ("apps/services/gateway/gateway/routes/agent.py", "_run"): (
         1, "OPEN (H-152): the HMAC-signed /agent/webhook has no owning member "
            "or organization; it runs memberless or on a signed body claim"),
@@ -900,15 +915,15 @@ class TestNoNewMemberlessCallSite:
     def test_no_OpenAI_client_is_built_outside_the_attribution_seam(self):
         """🔴 graphiti built a bare ``AsyncOpenAI`` against gateway ``/v1``,
         so every extraction reached the Router with no member. Only
-        ``attributed_openai`` may build one. ``main.py``'s embeddings client
-        calls the vendor directly and never meets the Router.
+        ``attributed_openai`` may build one. ``main.py`` left this set in
+        task 3553 (2449 S2): its ``/v1/embeddings`` route calls the Router
+        and builds no client.
 
         Mutation-checked 2026-09-28: restore the bare ``AsyncOpenAI`` in
         ``graphiti_client.py`` and this fails.
         """
         allowed = {
             "packages/acb_llm/acb_llm/attribution.py",
-            "apps/services/gateway/gateway/main.py",
         }
         offenders = [
             f"{path}:{line}"
@@ -1006,6 +1021,23 @@ def _as_owner(monkeypatch, owner="owner@acme.com"):
 _MSG = [{"role": "user", "content": "hello"}]
 
 
+def _rule_match_on(monkeypatch, request):
+    """DEC-1: ``ask`` reads the mode, so a direct call needs the feature on."""
+    from acb_common.settings import get_settings
+    from gateway import decide_features as df
+
+    def _clear():
+        get_settings.cache_clear()
+        df._parse_modes.cache_clear()
+        df._parse_orgs.cache_clear()
+
+    monkeypatch.setenv("DECIDE_FEATURE_MODES", "email.rule_match=on")
+    monkeypatch.setenv("DECIDE_FEATURE_ORGS", _ORG)
+    _clear()
+    # The cached Settings must not outlive the test with the feature on.
+    request.addfinalizer(_clear)
+
+
 def _boolean_request():
     from acb_llm import BooleanQuestion
 
@@ -1054,13 +1086,14 @@ class TestTheBackgroundCallNamesItsFeature:
         asyncio.run(_job("acc-1"))
         assert [c["agent"] for c in router.calls] == ["email.automation"]
 
-    def test_the_DECIDE_request_names_the_feature(self, monkeypatch, router, decide_spy):
+    def test_the_DECIDE_request_names_the_feature(self, monkeypatch, router, decide_spy, request):
         """``decide_features.ask`` sends the Router the same names."""
         from acb_common.db import bind_tenant, release_tenant
         from gateway import decide_features
         from gateway.routes.email import scheduler_hooks
 
         _as_owner(monkeypatch)
+        _rule_match_on(monkeypatch, request)
 
         @scheduler_hooks.as_mailbox_owner
         async def _job(_aid):
@@ -1114,13 +1147,15 @@ class TestTheBackgroundCallNamesItsFeature:
         assert decide_spy.calls and decide_spy.calls[0]["agent"] == "email.cold_check"
 
     def test_a_CHAT_agent_keeps_its_name_through_an_email_helper(
-        self, monkeypatch, router, decide_spy,
+        self, monkeypatch, router, decide_spy, request,
     ):
         """🔴 An executor run of ``email-assistant`` calls helpers that name a
         feature. Both the Router and ``decide`` still read ``email-assistant``."""
         from acb_common.db import bind_tenant, release_tenant
         from gateway import decide_features
         from gateway.routes.email.core import _llm_json
+
+        _rule_match_on(monkeypatch, request)
 
         async def go():
             bind_run_context(agent="email-assistant", app="email",

@@ -536,7 +536,7 @@ def test_the_table_forces_row_level_security_and_the_migration_replays(kb) -> No
             "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
             "WHERE oid = 'kb_gaps'::regclass")).first()
         policies = c.execute(text(
-            "SELECT count(*) FROM pg_policies WHERE tablename = 'kb_gaps'")).scalar()
+            "SELECT count(*) FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'kb_gaps'")).scalar()
         unique = c.execute(text(
             "SELECT count(*) FROM pg_constraint WHERE conname = 'kb_gaps_org_norm_key'")).scalar()
     assert tuple(forced) == (True, True)

@@ -89,7 +89,10 @@ describe("the review's findings stay fixed", () => {
     expect(pane).toContain("loadProject");
   });
   it("the sidebar row starts afresh, at the selected space", () => {
-    expect(page).toContain("onApp={chooseApp}");
+    // AH-6: `navApp` opens the row from the dashboard by its deep link, and
+    // calls `chooseApp` everywhere else.
+    expect(page).toContain("onApp={navApp}");
+    expect(page).toMatch(/const navApp = \(id: ProjectAppId\) => \{[\s\S]{0,200}?else chooseApp\(id\);/);
     expect(page).not.toContain("onApp={setApp}");
   });
 });

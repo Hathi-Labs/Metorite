@@ -22,12 +22,22 @@
 
 import { dropIndexFor } from "@/lib/boardDrop";
 
-import { type ProjectNode, moveRefusal, pathTo } from "./tree";
+import { type ProjectNode, isTrueRoot, moveRefusal, pathTo } from "./tree";
 
 /** Where a drag is hovering. */
 export type TreeDropTarget =
   | { kind: "onto"; nodeId: string }
   | { kind: "between"; parentId: string | null; index: number };
+
+/**
+ * A finished drag. `drawn` is the tree that the rail drew: `index` counts ITS
+ * rows, and it can hold fewer than the full tree (`inFullTree`).
+ */
+export type DropNode = (
+  movingId: string,
+  target: TreeDropTarget,
+  drawn: readonly ProjectNode[],
+) => void;
 
 export interface TreeDropPlan {
   parentId: string | null;
@@ -56,7 +66,9 @@ export const POSITION_SPAN = 65536;
  * with. So it takes no part in a top-level drag. (H-257)
  */
 export function hasHiddenParent(node: ProjectNode): boolean {
-  return Boolean(node.parent_project_id);
+  // Task 3852. `parent_hidden` marks it also when the gateway sends no parent
+  // id (slice 2). A parent id alone still marks it, on an old gateway.
+  return !isTrueRoot(node);
 }
 
 const HIDDEN_PARENT_REFUSAL =
@@ -71,6 +83,38 @@ export function siblingsOf(
   const path = pathTo(roots, parentId);
   const parent = path[path.length - 1];
   return [...(parent?.children ?? [])];
+}
+
+/**
+ * The drop of the DRAWN tree, said in the FULL tree (WS-64 PJM-3).
+ *
+ * The rail can hide siblings: the projects that I am not in, and the filed
+ * ones. An index over the drawn rows then points at another gap in the full
+ * list, and the shared order changes where nobody dropped. So the drop follows
+ * its drawn neighbour: it lands right after the row above it, or right before
+ * the row below it at the top. A drop beside itself stays where it is.
+ */
+export function inFullTree(
+  full: readonly ProjectNode[],
+  drawn: readonly ProjectNode[],
+  movingId: string,
+  target: TreeDropTarget,
+): TreeDropTarget {
+  if (target.kind === "onto") return target;
+  const rows = siblingsOf(drawn, target.parentId);
+  const all = siblingsOf(full, target.parentId);
+  const at = (id: string) => all.findIndex((n) => n.id === id);
+  const above = rows[target.index - 1];
+  const below = rows[target.index];
+  const beside = above?.id === movingId || below?.id === movingId;
+  const index = beside
+    ? at(movingId)
+    : above
+      ? at(above.id) + 1
+      : below
+        ? at(below.id)
+        : all.length;
+  return { ...target, index: index < 0 ? all.length : index };
 }
 
 function positionOf(node: ProjectNode): number | null {

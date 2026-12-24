@@ -31,7 +31,22 @@ so it has no reminder id and stays out of :data:`KINDS`. The title gives the
 counts and the body gives the first title. With the details hidden, the body
 is the org name: a count says nothing about a task.
 
-Fence: ``tests/unit/test_reach_push_message.py``.
+**The morning push of the groups** (TC-9d, ``team_chats.md`` §7.13.5).
+:func:`build_groups` makes the push of ``reach/groups_push.py``. It takes numbers
+and the org only. So it holds no text, no name and no group, and a hidden push
+is the same push.
+
+**An interrupt** (PUSH-ASK, task 4960, ``calendar_events_reminders.md``
+§10.5). :func:`build_interrupt` makes the push of one bell row of an interrupt
+kind: an agent question, a decision, an assignment or a mention. The title is
+the task title. The body is a fixed phrase of the bell kind and the org name.
+No comment text, no question text and no actor name is in the payload. With
+the details hidden, the title is :data:`HIDDEN_INTERRUPT_TITLE`. A tap opens
+the task (:func:`task_url`). It is no reminder, so it has no reminder id and
+stays out of :data:`KINDS`.
+
+Fence: ``tests/unit/test_reach_push_message.py`` and
+``tests/unit/test_interrupt_push.py``.
 """
 
 from __future__ import annotations
@@ -42,10 +57,12 @@ from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
+from acb_common.brand import branded
+
 from gateway.push.sender import PushMessage, Urgency
 
 #: The title when the member hides the details on the lock screen.
-HIDDEN_TITLE = "Metorite: a reminder"
+HIDDEN_TITLE = branded("Metorite: a reminder")
 
 #: The longest reminder title in a push title. A long title would fill the
 #: lock screen, and the device cuts it anyway.
@@ -72,19 +89,53 @@ DUE_SUMMARY = "due_summary"
 DUE_TTL_S = 4 * 3600
 #: A new summary replaces yesterday's on the device, so summaries do not stack.
 DUE_TAG = "due-summary"
+#: The kind of the morning push of the team chats (TC-9d).
+GROUPS_SUMMARY = "groups_summary"
+#: The two morning pushes. Each one waits for the reminders of its tick.
+SUMMARIES = frozenset({DUE_SUMMARY, GROUPS_SUMMARY})
 #: My Day is the home of the app.
 MY_DAY_URL = "/"
+
+
+#: The outbox kind of an interrupt push (PUSH-ASK). The CHECK of migration
+#: 266 already allows it, and the WhatsApp reads name ``channel =
+#: 'whatsapp'``, so a push row of this kind never counts in their budget.
+INTERRUPT = "interrupt"
+#: Seconds that an interrupt push stays useful. A question that waits longer
+#: is in the bell and in Needs you.
+INTERRUPT_TTL_S = 4 * 3600
+#: The title when the member hides the details on the lock screen.
+HIDDEN_INTERRUPT_TITLE = branded("Metorite: something needs you")
+#: The fixed phrase of each bell kind that sends an interrupt push. It names
+#: what happened and never quotes the task, the comment or the actor.
+INTERRUPT_WORDS: dict[str, str] = {
+    "agent_question": "An agent asked you a question",
+    "decision": "A decision waits on you",
+    "assigned": "You were assigned this task",
+    "mention": "You were mentioned on this task",
+}
 
 
 def ttl_of(kind: str) -> int:
     """The time to live of *kind*, in seconds. The send step of RE-9b skips a
     planned row older than this (``reach/push_channel.py``), so a late retry
     never sends a push that the push service would already drop."""
-    if kind == DUE_SUMMARY:
+    if kind in SUMMARIES:
         return DUE_TTL_S
+    if kind == INTERRUPT:
+        return INTERRUPT_TTL_S
     if kind not in _KINDS:
         raise KeyError(kind)
     return _KINDS[kind][1]
+
+
+def task_url(task_id: str, org_id: str | None) -> str:
+    """The tap target of an interrupt: the task, as the bell opens it. ``org=``
+    names its organization, because the tap can land while another account of
+    the browser is active (MT-1k, "Org-aware links"). With no *org_id*, the
+    link has no ``org``."""
+    url = f"/projects?task={quote(str(task_id), safe='')}"
+    return f"{url}&org={quote(str(org_id), safe='')}" if org_id else url
 
 
 def reminder_url(reminder_id: str) -> str:
@@ -129,7 +180,7 @@ def build(kind: str, reminder: Mapping[str, Any], org_name: str,
         raise KeyError(kind)
     urgency, ttl = _KINDS[kind]
     rid = str(reminder["id"])
-    org = (org_name or "").strip() or "Metorite"
+    org = (org_name or "").strip() or branded("Metorite")
     if hide_details:
         title = HIDDEN_TITLE
     else:
@@ -158,7 +209,7 @@ def build_due(*, due_today: int, overdue: int, first_title: str, org_name: str,
     more``. A tap opens My Day. With the details hidden, the body is the org
     name and no task title is in the payload."""
     if hide_details:
-        body = (org_name or "").strip() or "Metorite"
+        body = (org_name or "").strip() or branded("Metorite")
     else:
         body = " ".join(str(first_title or "").split()) or "A task"
         if len(body) > TITLE_CLIP:
@@ -169,3 +220,44 @@ def build_due(*, due_today: int, overdue: int, first_title: str, org_name: str,
     return PushMessage(title=due_title(due_today, overdue, capped=capped), body=body,
                        url=MY_DAY_URL, tag=DUE_TAG, urgency="normal", ttl=DUE_TTL_S,
                        renotify=True)
+
+
+def _counted(n: int, one: str) -> str:
+    return f"{n:,} {one}" if n == 1 else f"{n:,} {one}s"
+
+
+def build_groups(*, messages: int, groups: int, open_points: int, org_name: str,
+                 org_id: str) -> PushMessage:
+    """The morning push of the team chats: counts and the name of the member's
+    own org. A tap opens the Daily brief on the tab Yesterday, in that org. The
+    tag names the org, so the push of one org never replaces that of another."""
+    counts = f"{_counted(messages, 'message')} in {_counted(groups, 'group')}"
+    if open_points > 0:
+        counts = f"{counts}, {_counted(open_points, 'open point')}"
+    org = (org_name or "").strip() or branded("Metorite")
+    return PushMessage(
+        title="Your groups yesterday", body=f"{counts} · {org}",
+        url=f"/team-chats?brief=yesterday&org={quote(str(org_id), safe='')}",
+        tag=f"groups-summary-{org_id}", urgency="normal", ttl=DUE_TTL_S, renotify=True)
+
+
+def build_interrupt(bell_kind: str, *, notification_id: str, task_id: str,
+                    task_title: str, org_name: str, hide_details: bool,
+                    org_id: str | None) -> PushMessage:
+    """The push of one interrupt bell row (PUSH-ASK). The title is the task
+    title, and the body is the phrase of *bell_kind* and the org name. The tag
+    is the bell row, so two questions stay two notifications. With the details
+    hidden, no task text is in the payload."""
+    if bell_kind not in INTERRUPT_WORDS:
+        raise KeyError(bell_kind)
+    org = (org_name or "").strip() or branded("Metorite")
+    if hide_details:
+        title, body = HIDDEN_INTERRUPT_TITLE, org
+    else:
+        title = " ".join(str(task_title or "").split()) or "A task"
+        if len(title) > TITLE_CLIP:
+            title = title[: TITLE_CLIP - 1].rstrip() + "…"
+        body = f"{INTERRUPT_WORDS[bell_kind]} · {org}"
+    return PushMessage(title=title, body=body, url=task_url(task_id, org_id),
+                       tag=f"interrupt-{notification_id}", urgency="high",
+                       ttl=INTERRUPT_TTL_S, renotify=True)

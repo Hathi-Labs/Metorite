@@ -250,8 +250,10 @@ describe("the wiring (source fence)", () => {
     const mirror = src.indexOf("themeStorage.mirrorMode(");
     const bind = src.indexOf("reconcileAppearanceScope(email");
     // (round 2, P1 rule 2) Once for each identity: `setTheme` is not a dep.
+    // THEME-1: `joinedAt` is. It comes in the same `/auth/me` answer as the
+    // identity, and no other tab can change it.
     const deps = src.slice(bind).match(/\}, \[([^\]]*)\]\);/);
-    expect(deps?.[1]).toBe("loading, email, orgId, rehydrate");
+    expect(deps?.[1]).toBe("loading, email, orgId, joinedAt, rehydrate");
     // The storage listener is installed before the bind runs.
     expect(src.indexOf("watchAppearanceStorage()")).toBeGreaterThan(0);
     expect(src.indexOf("watchAppearanceStorage()")).toBeLessThan(bind);
@@ -388,7 +390,11 @@ describe("review round 2, P2: a sign-out leaves no address in a key name", () =>
     ls.setItem(`cc-accent:${SCOPE_A}`, "red");
     ls.setItem(`theme:${SCOPE_A}`, "light");
     ls.setItem(`cc-density-org:${SCOPE_B}`, "compact");
+    // The unsent mark of PKG-20 (review round 3, P1-a) goes with the keys.
+    ls.setItem(`cc-appearance-unsent:${SCOPE_A}`, "1762848000000");
+    ls.setItem(`cc-appearance-unsent:${SCOPE_B}`, "1762848000000");
     ls.setItem("cc-accent:c@three.test|org-3", "blue");
+    ls.setItem("cc-appearance-unsent:c@three.test|org-3", "1762848000000");
     ls.setItem("cc-appearance-last:c@three.test", "c@three.test|org-3");
   };
   const leftovers = () =>
@@ -400,6 +406,7 @@ describe("review round 2, P2: a sign-out leaves no address in a key name", () =>
     expect(leftovers()).toEqual([]);
     expect(ls.getItem(APPEARANCE_SCOPE_KEY)).toBeNull();
     expect(ls.getItem("cc-accent:c@three.test|org-3")).toBe("blue");
+    expect(ls.getItem("cc-appearance-unsent:c@three.test|org-3")).toBe("1762848000000");
     expect(ls.getItem("cc-appearance-last:c@three.test")).toBe("c@three.test|org-3");
     // This tab is signed out: it falls back to the bare keys.
     expect(tabAppearanceScope()).toBeNull();
@@ -417,6 +424,7 @@ describe("review round 2, P2: a sign-out leaves no address in a key name", () =>
     clearSignedOutAppearance();
     expect(leftovers().filter((k) => k.includes("a@one.test"))).toEqual([]);
     expect(ls.getItem(`cc-density-org:${SCOPE_B}`)).toBe("compact");
+    expect(ls.getItem(`cc-appearance-unsent:${SCOPE_B}`)).toBe("1762848000000");
   });
 });
 

@@ -1,0 +1,345 @@
+"""FORGE-W3 (task 5992): the place of each agent connection.
+
+Spec ``project-docs/specs/metorite_forge.md`` §11.4. The pure function reads no
+database and no clock, so each rule runs with an exact *now*. A second class
+holds the label of a session that a member starts.
+"""
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from acb_auth import EffectiveAccess, UserContext, UserRole
+from acb_common import get_settings
+from gateway import agent_places as ap
+from gateway.routes import agent_access
+from gateway.routes.projects import agent_runs, forge_checks
+
+NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+WRITE = ("projects:read", "projects:write")
+
+
+@dataclass
+class Row:
+    id: str
+    client_name: str = "Claude Code (claude.ai)"
+    credential: str = "oauth"
+    scopes: tuple[str, ...] = WRITE
+    created_at: datetime = field(default_factory=lambda: datetime(2026, 11, 21, 9, 0, tzinfo=UTC))
+    last_used_at: datetime | None = None
+
+
+def ago(**kw) -> datetime:
+    return NOW - timedelta(**kw)
+
+
+def box(i: str, name: str, used: datetime | None, **kw) -> Row:
+    return Row(i, client_name=name, credential="box", last_used_at=used, **kw)
+
+
+def places(rows, uses=None):
+    return ap.make_places(rows, uses or {}, NOW)
+
+
+def test_a_box_that_called_in_three_minutes_starts_now():
+    p = places([box("a", "metorite-home", ago(minutes=3)), box("b", "vj-pc", ago(minutes=3, seconds=1))])
+    assert (p["a"]["starts"], p["a"]["starts_text"]) == ("now", "Starts right away")
+    assert p["b"]["starts"] == "offline"
+    assert p["b"]["starts_text"] == "Not connected since 10 Dec"
+    assert p["a"]["name"] == "metorite-home" and p["a"]["detail"] == "Server"
+
+
+def test_the_stamp_of_a_box_lags_by_less_than_the_window():
+    """``_TOUCH_BOX_SQL`` stamps at most once a minute, so a live box shows a
+    stamp at most about a minute old. The window is three times that."""
+    assert timedelta(seconds=60) * 3 <= ap.NOW_WINDOW
+
+
+def test_a_box_that_never_called_is_not_offered_and_a_read_only_one_neither():
+    p = places([box("a", "new-box", None), box("b", "ro", ago(minutes=1), scopes=("projects:read",))])
+    assert p["a"]["offer"] is False and p["a"]["starts_text"] == "Not connected yet"
+    assert p["b"]["offer"] is False
+
+
+def test_an_editor_with_no_run_is_named_by_its_sign_in_date():
+    p = places([Row("e", last_used_at=ago(days=1))])["e"]
+    assert p["name"] == "Claude Code, signed in 21 Nov 2026"
+    assert p["starts"] == "when_open" and p["starts_text"] == "Waits until you open it"
+    assert p["detail"] == "Claude Code" and p["offer"] is True
+
+
+def test_an_editor_with_runs_on_one_machine_is_named_by_it():
+    uses = {"e": [ap.RunUse("Ingenuity", "computer", ago(days=2)),
+                  ap.RunUse("ingenuity", "computer", ago(days=1)),
+                  ap.RunUse(None, None, ago(days=1))]}
+    p = places([Row("e", last_used_at=ago(days=20))], uses)["e"]
+    assert p["name"] == "Claude Code on Ingenuity"
+    assert p["detail"] == "Computer, Claude Code"
+    assert p["offer"] is True, "a run counts as a use, not only the token refresh"
+
+
+def test_two_machines_fall_back_to_the_date():
+    uses = {"e": [ap.RunUse("A", None, ago(days=1)), ap.RunUse("B", None, ago(days=1))]}
+    assert places([Row("e", last_used_at=ago(days=1))], uses)["e"]["name"].endswith("signed in 21 Nov 2026")
+
+
+def test_an_editor_with_no_machine_is_hidden_when_another_row_is_offered():
+    rows = [Row("a", last_used_at=ago(days=1)), Row("b", last_used_at=ago(days=2)),
+            box("live", "metorite-home", ago(seconds=5))]
+    p = places(rows)
+    assert (p["a"]["offer"], p["b"]["offer"], p["live"]["offer"]) == (False, False, True)
+
+
+def test_an_editor_with_a_machine_stays_beside_a_box():
+    uses = {"a": [ap.RunUse("Ingenuity", "computer", ago(days=1))]}
+    p = places([Row("a", last_used_at=ago(days=1)), box("live", "h", ago(seconds=5))], uses)
+    assert p["a"]["offer"] is True
+
+
+def test_editors_with_no_machine_stay_when_nothing_else_is_offered():
+    p = places([Row("a", last_used_at=ago(days=1))])
+    assert p["a"]["offer"] is True
+
+
+def test_an_editor_idle_for_14_days_is_not_offered():
+    p = places([Row("e", last_used_at=ago(days=14, seconds=1)), Row("f", last_used_at=ago(days=14))])
+    assert p["e"]["offer"] is False and p["f"]["offer"] is True
+
+
+def test_a_sign_in_without_the_write_scope_is_not_offered():
+    assert places([Row("e", scopes=("projects:read",), last_used_at=ago(days=1))])["e"]["offer"] is False
+
+
+def test_the_older_of_two_rows_with_one_name_is_not_offered():
+    p = places([Row("old", last_used_at=ago(days=3)), Row("new", last_used_at=ago(days=1))])
+    assert (p["old"]["offer"], p["new"]["offer"]) == (False, True)
+
+
+def test_the_order_is_now_then_when_open_then_offline_newest_first():
+    rows = [
+        box("off1", "offline-old", ago(days=3)), box("off2", "offline-new", ago(hours=1)),
+        Row("ed", client_name="Cursor", last_used_at=ago(days=1)),
+        box("live", "live-box", ago(seconds=10)),
+    ]
+    p = places(rows, {"ed": [ap.RunUse("Mac", None, ago(days=1))]})
+    ranked = sorted((k for k in p if p[k]["offer"]), key=lambda k: p[k]["order"])
+    assert ranked == ["live", "ed", "off2", "off1"]
+
+
+def test_a_name_is_cut_to_60_at_a_word_and_has_no_control_character():
+    p = places([box("a", "metorite \x00home " + "word " * 30, ago(seconds=5))])["a"]
+    assert len(p["name"]) <= 60 and "\x00" not in p["name"] and not p["name"].endswith(" ")
+    long_host = {"e": [ap.RunUse("h" * 60, None, ago(days=1))]}
+    assert len(places([Row("e", last_used_at=ago(days=1))], long_host)["e"]["name"]) <= 60
+
+
+def test_the_clock_is_a_parameter():
+    row = [box("a", "b", datetime(2026, 1, 1, tzinfo=UTC))]
+    assert ap.make_places(row, {}, datetime(2026, 1, 1, 0, 2, tzinfo=UTC))["a"]["starts"] == "now"
+    assert ap.make_places(row, {}, datetime(2026, 1, 1, 0, 4, tzinfo=UTC))["a"]["starts"] == "offline"
+
+
+def test_the_uses_read_is_one_query_in_the_tenant_session():
+    sql = agent_runs._PLACE_USES_SQL
+    assert "ANY(CAST(:ids AS uuid[]))" in sql and "r.member_email = :me" in sql
+    assert "r.organization_id = " in sql and "r.created_at >= :since" in sql
+    assert "GROUP BY" in sql and "r.task_id IS NOT NULL" in sql
+
+
+class TestTheSessionNameIsWorkedOutOnTheRead:
+    def test_the_label_of_the_agent_comes_first(self):
+        assert ap.session_name("backend-3", 5990, "Fix it") == "backend-3"
+
+    def test_else_the_number_and_the_title(self):
+        assert ap.session_name(None, 5990, "Fix the invoice total") == "#5990 Fix the invoice total"
+
+    def test_it_is_cut_at_a_word_to_the_cap(self):
+        name = ap.session_name(None, 5990, "Fix the invoice total for every customer of the north")
+        assert name == "#5990 Fix the invoice total for every" and len(name) <= 40
+
+    def test_it_is_cleaned_and_a_long_word_is_cut_hard(self):
+        assert ap.session_name(" ", 7, "a\x00b\n\tc\u200b") == "#7 ab c"
+        assert len(ap.session_name(None, 1, "x" * 100)) == 40
+
+    def test_nothing_known_gives_none(self):
+        assert ap.session_name(None, None, "  ") is None
+
+    def test_a_start_by_a_member_stores_no_label(self):
+        """The claim gate reads ``agent_label`` as a key, so a start never stores a name."""
+        import inspect
+
+        src = inspect.getsource(agent_runs.start_agent_run)
+        assert "session_name" not in src and "task_session_label" not in src
+
+
+class TestTheGroups:
+    """CLD-1 (§19.1): the group, the kind and the state of each place."""
+
+    def rows(self):
+        return [
+            box("b1", "aroh-dev-1", ago(minutes=1)),
+            box("b2", "old-box", datetime(2026, 12, 8, 9, 0, tzinfo=UTC)),
+            Row("e1", last_used_at=ago(hours=1)),
+            Row("e2", last_used_at=ago(hours=2)),
+            Row("e3", last_used_at=ago(hours=3)),
+        ]
+
+    def uses(self):
+        return {
+            "e1": [ap.RunUse(host="Ingenuity", kind="computer", newest=ago(hours=1))],
+            "e2": [ap.RunUse(host="vps-7", kind="server", newest=ago(hours=2))],
+            "e3": [ap.RunUse(host="web", kind="cloud", newest=ago(hours=3))],
+        }
+
+    def grouped(self):
+        return ap.make_places(self.rows(), self.uses(), NOW, grouped=True)
+
+    def test_each_place_has_one_group_kind_and_state(self) -> None:
+        got = {k: (p["group"], p["kind"], p["state"]) for k, p in self.grouped().items()}
+        assert got == {
+            "b1": ("machines", "server", "ready"),
+            "b2": ("machines", "server", "asleep"),
+            "e1": ("computers", "computer", "waits"),
+            "e2": ("machines", "server", "waits"),
+            "e3": ("cloud", "claude_cloud", "waits"),
+        }
+
+    def test_a_kind_with_no_host_still_picks_the_group(self) -> None:
+        uses = {"e1": [ap.RunUse(host=None, kind="cloud", newest=ago(hours=1))]}
+        got = ap.make_places([Row("e1", last_used_at=ago(hours=1))], uses, NOW, grouped=True)
+        assert (got["e1"]["group"], got["e1"]["kind"]) == ("cloud", "claude_cloud")
+
+    def test_an_editor_with_no_claim_is_a_computer(self) -> None:
+        got = ap.make_places([Row("e1", last_used_at=ago(hours=1))], {}, NOW, grouped=True)
+        assert (got["e1"]["group"], got["e1"]["price"]) == ("computers", None)
+
+    def test_a_silent_box_reads_asleep(self) -> None:
+        assert self.grouped()["b2"]["starts_text"] == "Asleep since 8 Dec"
+
+    def test_off_the_place_is_as_before(self) -> None:
+        plain = places(self.rows(), self.uses())
+        assert plain["b2"]["starts_text"] == "Not connected since 8 Dec"
+        for place in plain.values():
+            assert set(place) == {"name", "detail", "starts", "starts_text", "offer", "order"}
+
+    def test_the_flag_reader_is_per_org_and_off_by_default(self, monkeypatch) -> None:
+        settings = get_settings()
+        monkeypatch.setattr(settings, "forge_places_orgs", "")
+        assert not forge_checks.places_allowed("org-a")
+        monkeypatch.setattr(settings, "forge_places_orgs", "org-a")
+        assert forge_checks.places_allowed("org-a")
+        assert not forge_checks.places_allowed("org-b")
+        assert not forge_checks.places_allowed(None)
+
+    def test_a_box_that_never_connected_reads_asleep(self) -> None:
+        got = ap.make_places([box("b9", "new-box", None)], {}, NOW, grouped=True)
+        assert (got["b9"]["state"], got["b9"]["starts_text"]) == ("asleep", "Asleep")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [False, True])
+class TestTheRoutes:
+    """CLD-1: the list and the change answer with the same place, per the flag."""
+
+    org = "11111111-1111-1111-1111-111111111111"
+
+    def stub(self, monkeypatch, on: bool) -> UserContext:
+        row = box("b1", "aroh-dev-1", ago(minutes=1))
+
+        async def rows(*a, **kw):
+            return [row]
+
+        async def changed(*a, **kw):
+            return SimpleNamespace(after=row, changed=False)
+
+        async def nothing(*a, **kw):
+            return None
+
+        def out(r, place=None):
+            return agent_access.AgentConnectionOut.model_construct(
+                id=r.id,
+                place=agent_access.AgentPlaceOut(**place) if place else None,
+            )
+
+        async def body(request):
+            return SimpleNamespace(
+                scopes=[], pinned_projects=[], left_out_projects=[], include_personal=False
+            )
+
+        monkeypatch.setattr(get_settings(), "forge_places_orgs", self.org if on else "")
+        monkeypatch.setattr(agent_access, "current_tenant", lambda: self.org)
+        monkeypatch.setattr(agent_access.agent_tokens, "list_connections", rows)
+        monkeypatch.setattr(agent_access.agent_tokens, "update_connection_grant", changed)
+        monkeypatch.setattr(agent_access, "audit_new_addresses", nothing)
+        monkeypatch.setattr(agent_access, "connection_out", out)
+        monkeypatch.setattr(agent_access, "_change_body", body)
+        return UserContext(
+            email="member@example.test",
+            role=UserRole.EMPLOYEE,
+            organization_id=self.org,
+            access=EffectiveAccess(is_active=True),
+        )
+
+    def check(self, place: dict, on: bool) -> None:
+        extra = {"group", "kind", "state", "price"}
+        assert extra <= set(place) if on else not extra & set(place)
+
+    async def test_the_list(self, monkeypatch, on: bool) -> None:
+        user = self.stub(monkeypatch, on)
+
+        class Body:
+            def __init__(self, connections, **kw):
+                self.connections = connections
+
+            def model_dump(self):
+                return {"connections": [{"place": c.place.model_dump()} for c in self.connections]}
+
+        monkeypatch.setattr(agent_access, "AgentConnectionsOut", Body)
+        answer = await agent_access.list_my_connections(user)
+        self.check(json.loads(answer.body)["connections"][0]["place"], on)
+
+    async def test_the_change(self, monkeypatch, on: bool) -> None:
+        user = self.stub(monkeypatch, on)
+        answer = await agent_access.change_my_connection(uuid.uuid4(), None, user)
+        place = json.loads(answer.body)["place"]
+        self.check(place, on)
+        assert place.get("group") == ("machines" if on else None)
+
+
+class TestTheCloudPlace:
+    """CLD-3a (§19.1): the row of a cloud place that has no connection."""
+
+    def test_the_claude_cloud_row(self) -> None:
+        assert ap.make_cloud_place("p-1", "claude_cloud") == {
+            "cloud_place_id": "p-1", "name": "Claude cloud",
+            "detail": "Your Claude plan, opens on claude.ai", "group": "cloud",
+            "kind": "claude_cloud", "state": "hand_off", "starts": "when_open",
+            "starts_text": "You press send", "price": None,
+        }
+
+    def test_a_kind_that_no_slice_draws_gives_no_row(self) -> None:
+        """CLD-6 draws a codespace. Until then a row of that kind is left out."""
+        assert ap.make_cloud_place("p-1", "codespace") is None
+
+    def test_its_group_is_the_one_of_a_cloud_claim(self) -> None:
+        row = ap.make_cloud_place("p-1", "claude_cloud")
+        assert (row["group"], row["kind"]) == ap._GROUPS["cloud"]
+
+
+def test_only_the_one_module_writes_the_cloud_place_table() -> None:
+    """CLD-3a. The member purge builds its DELETE from ``_PersonRows``, so no
+    statement text of it names the table. It sits here and not in the R8 suite,
+    because a test that lists Python files is a scanner (``affected_tests.py``)."""
+    write = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+agent_cloud_places\b", re.I)
+    root = Path(__file__).resolve().parents[2]
+    found = [p.name for base in ("apps", "packages") for p in (root / base).rglob("*.py")
+             if "node_modules" not in p.parts
+             and write.search(p.read_text(encoding="utf-8", errors="replace"))]
+    assert found == ["agent_cloud_places.py"]
+

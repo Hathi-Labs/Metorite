@@ -21,6 +21,7 @@
 // Pure and client-safe: the section's client component imports it.
 
 import type { VendorHealth, VendorHealthCause, VendorHealthStatus } from "./contract";
+import { identityLabel } from "./providers";
 import type { Tone } from "./tone";
 
 const STATUSES: readonly VendorHealthStatus[] = [
@@ -117,6 +118,8 @@ export function healthFromWire(body: unknown): VendorHealth[] {
         lastSuccessAt: str(r.last_success_at),
         refusals24h: num(r.refusals_24h),
         serverErrors24h: num(r.server_errors_24h),
+        // Only when the Console sent it, so every other row keeps its shape.
+        ...(r.machine_identity === true ? { machineIdentity: true } : {}),
       };
     });
 }
@@ -125,7 +128,10 @@ export function healthTone(status: VendorHealthStatus): Tone {
   return TONE[status] ?? "neutral";
 }
 
-export function healthLabel(status: VendorHealthStatus): string {
+export function healthLabel(status: VendorHealthStatus, machineIdentity = false): string {
+  // AROH-4c: a vendor that signs with the platform's identity has no key to
+  // reject. Its `refusing` is the identity's.
+  if (machineIdentity && status === "refusing") return "No identity token";
   return LABEL[status] ?? LABEL.unknown;
 }
 
@@ -194,7 +200,10 @@ export function healthAlert(rows: VendorHealth[]): HealthAlert | null {
   const failing = rows.filter((r) => r.status === "out" || r.status === "refusing");
   if (failing.length > 0) {
     const payment = failing.filter((r) => causeOf(r) === "payment");
-    const key = failing.filter((r) => causeOf(r) !== "payment");
+    // AROH-4c: a vendor that signs with the platform's identity has no key to
+    // reject. Its failure is the identity's, and the next step differs.
+    const identity = failing.filter((r) => causeOf(r) !== "payment" && r.machineIdentity);
+    const key = failing.filter((r) => causeOf(r) !== "payment" && !r.machineIdentity);
     const sentences: string[] = [];
     if (payment.length > 0) {
       const w = names(payment);
@@ -210,14 +219,25 @@ export function healthAlert(rows: VendorHealth[]): HealthAlert | null {
           "until the key is fixed.",
       );
     }
+    if (identity.length > 0) {
+      const list = joinNames(identity.map((r) => identityLabel(r.provider)));
+      sentences.push(
+        `${list} gets no token from the platform's Google identity, so every AI ` +
+          "call through it fails. Check the service account of the machine and " +
+          "its role roles/aiplatform.user.",
+      );
+    }
+    const kinds = [payment, key, identity].filter((g) => g.length > 0).length;
     return {
       tone: "danger",
       headline:
-        key.length === 0
-          ? "Out of credit — top up."
-          : payment.length === 0
-            ? "Key rejected."
-            : "AI is failing.",
+        kinds > 1
+          ? "AI is failing."
+          : payment.length > 0
+            ? "Out of credit — top up."
+            : key.length > 0
+              ? "Key rejected."
+              : "No Google identity token.",
       text: sentences.join(" "),
       providers: failing.map((r) => r.provider),
     };

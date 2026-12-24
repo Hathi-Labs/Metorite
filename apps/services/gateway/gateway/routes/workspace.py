@@ -198,11 +198,11 @@ async def _faultin_from_store(
     rel = rel_path.replace("\\", "/").lstrip("/")
     try:
         from acb_memory import get_file, is_stored_path
-        from acb_skills.agent_paths import is_tenant_instance, tenant_instance
+        from acb_skills.agent_paths import is_kept_rel, is_tenant_instance, tenant_instance
     except ImportError:
         return False
-    if not is_stored_path(rel):
-        return False
+    if not is_stored_path(rel) or is_kept_rel(rel):
+        return False  # AM-10: a kept file is the library's, and never a file on disk
     if _is_shared_clone(workspace):
         return False
     agent, instance = _blob_key_for_workspace(workspace)
@@ -995,13 +995,14 @@ def _is_other_thread_path(rel: str, own_slug: str | None) -> bool:
     """True when *rel* lies in the output or upload folder of a thread that is
     not *own_slug*.
 
-    ``None`` (no tenant dir) never matches. The rule is
+    ``None`` (no tenant dir) never matches, except the kept folder of deleted
+    chats (AM-10): no session of any dir reaches a kept file. The rule is
     ``agent_paths.is_other_thread_rel``, the one rule of every writer.
     """
-    if own_slug is None:
-        return False
-    from acb_skills.agent_paths import is_other_thread_rel
+    from acb_skills.agent_paths import is_kept_rel, is_other_thread_rel
 
+    if own_slug is None:
+        return is_kept_rel(rel)
     return is_other_thread_rel(rel, own_slug)
 
 
@@ -1016,6 +1017,88 @@ def _is_loose_path(rel: str, own_slug: str | None) -> bool:
     from acb_skills.agent_paths import is_loose_rel
 
     return is_loose_rel(rel)
+
+
+def _chat_path_parts(rel: str) -> tuple[list[str], str] | None:
+    """The parts of ``<inputs|outputs>/<thread slug>/<file>`` and the chat id
+    that the slug names, else ``None`` (task 3598).
+
+    The shape is the one rule of ``agent_paths.thread_file_parts``. Here a
+    blocked name and a path form that a case-blind disk folds give ``None``
+    too."""
+    from acb_skills.agent_paths import thread_file_parts
+
+    clean = str(rel or "").replace("\\", "/")
+    if _odd_name_form(clean) or _is_blocked_path(clean):
+        return None
+    return thread_file_parts(clean)
+
+
+def _chat_thread_file(
+    agent_name: str | None, rel: str, user_email: str | None,
+    organization_id: str | None,
+) -> tuple[Path, str] | None:
+    """``(tenant dir, path)`` of a file of a chat that the caller may write
+    to, in a shared agent's tenant dir. Else ``None`` (task 3598).
+
+    A shared agent writes the files of a chat to ``outputs/<thread slug>/``
+    and ``inputs/<thread slug>/`` of the tenant dir. ``make_document`` gives
+    that path. The tenant dir holds the chats of every member of the org, so
+    only the chat folder can say whose file it is. The rule:
+
+    * the path is ``<inputs|outputs>/<thread slug>/<file>``. A loose file, a
+      path with ``..`` or an absolute path, a blocked name and a path form that
+      a case-blind disk folds give ``None``;
+    * the slug names one chat. ``resolve_room_access`` must give the caller
+      ``can_send`` in it (an owner or a member). A viewer, a reader of an org
+      chat, a member who left and a chat with no row give ``None``. A failed
+      lookup answers 503;
+    * the tenant dir comes from *organization_id*, the caller's tenant from
+      the server-side identity, never from the request (R5);
+    * the file opens with no link at any depth (``acb_skills.safe_open``).
+
+    *agent_name* is the agent that the ref names, as in
+    ``artifact:<agent>:<path>``. No name, or a ``personal`` or ``team``
+    agent, gives ``None``. The one caller is ``send._resolve_artifact`` for an
+    ``artifact:`` ref (``metorite_files._artifact``), because only that ref
+    pins a digest. The call is sync and reads the database, so an async
+    caller runs it in a thread.
+    """
+    from acb_skills import safe_open
+    from acb_skills.agent_paths import is_valid_agent_name
+    from gateway.rooms import resolve_room_access
+
+    email = str(user_email or "").strip()
+    named = str(agent_name or "").strip()
+    if "@" not in email or not organization_id or not named:
+        return None
+    found = _chat_path_parts(rel)
+    if found is None:
+        return None
+    parts, session_id = found
+    own = parts[1]
+    agent = _chat_agent_name(named)
+    if not is_valid_agent_name(agent) or _agent_instance_for(agent, email):
+        return None
+    room = resolve_room_access(session_id, email, organization_id=organization_id)
+    if room.resolve_failed:
+        raise HTTPException(status_code=503, detail=room.denied("attach its files"))
+    if room.unknown_session or not room.can_send:
+        return None
+    ws = _tenant_agent_workspace(agent, organization_id)
+    if ws is None:
+        return None
+    rel_clean = "/".join(parts)
+    try:
+        real = _safe_resolve(ws, rel_clean).relative_to(ws.resolve()).as_posix()
+    except (HTTPException, OSError, ValueError):
+        return None
+    if (real.split("/")[:2] != parts[:2] or _is_other_thread_path(real, own)
+            or _is_loose_path(real, own)):
+        return None
+    if not safe_open.is_file(ws, rel_clean):
+        return None
+    return ws, rel_clean
 
 
 def _skill_top(rel: str, own_slug: str | None) -> str | None:
@@ -1155,7 +1238,10 @@ def _is_batch_row(row: dict) -> bool:
     ``<agent>:<run id>``, with the row's own agent and run id. No new chat can
     take an id with a colon (``chat.refuse_run_shaped_id``), so no chat can
     forge that form. ``acb_memory.blob_store._RUN_ROW`` is the same rule in
-    SQL, and the purge never deletes such a row.
+    SQL. A batch row at a path that the chat began goes with the purge. A
+    new batch run cannot add such a row. ``write_artifact._take_batch_name``
+    skips each name that ``_path_has_history`` finds written. So this touches
+    legacy rows only.
     """
     session, run = str(row.get("session_id") or ""), str(row.get("run_id") or "")
     if not run:
@@ -1267,9 +1353,14 @@ class ThreadPurgeFailed(RuntimeError):
 
 async def purge_thread_files(
     session_id: str, organization_id: str | None, *, best_effort: bool = False,
-    member: str | None = None,
+    member: str | None = None, db: Any = None,
 ) -> None:
     """Delete the files of a chat that its owner deletes (H-227, PR #616 review).
+
+    ⚠️ With the artifact registry on, the delete route KEEPS the files
+    (``gateway.chat_keep``, WS-60 AM-10) and does not call this. The doors of a
+    new chat still do, and a file of a member's library then survives
+    (``chat_keep.rescue``).
 
     A client chooses the id of a chat session (``POST /chat/sessions`` takes
     ``id`` from the body). So after a delete, any member who knows the id can
@@ -1287,11 +1378,15 @@ async def purge_thread_files(
     * ``inputs/<thread slug>/`` and ``outputs/<thread slug>/`` on disk, with
       the safe opener, and their rows in the blob store and its history;
     * each loose file that this chat began (:func:`_first_writer`), on disk
-      and in the store, so its ownership cannot move to another session.
-      ⚠️ Not when another session wrote its newest bytes (fix round 3). That
-      file and its other rows stay, and only this chat's rows go;
+      and in the store, with every row at its path, so its ownership cannot
+      move to another session. ⚠️ Also when another session wrote its newest
+      bytes (H-242 step 2, the decision of 2026-11-22). Such bytes can still
+      hold this chat's text, as a ``save_note`` append of main did. To keep the
+      file would hand that text to the next writer, so it goes;
     * every other history row of this chat under ``inputs/`` and ``outputs/``.
-      A row of a run with no chat stays (``blob_store._RUN_ROW``);
+      A batch row at a path that the chat began goes too (``blob_store._RUN_ROW``,
+      legacy rows only, because ``write_artifact._take_batch_name`` never takes
+      a name that has history);
     * the zips of ``package_artifacts`` in the chat's own working dir, also a
       personal or a team one (2026-10-11). A zip is never in the blob store,
       so ``session_paths`` cannot find it. It lies at
@@ -1300,13 +1395,17 @@ async def purge_thread_files(
       The delete route passes the member who deletes. A new chat has no row
       yet, so it has no such dir.
 
+    *db* is the open tenant session of ``chat.open_new_session`` (H-242 step
+    3). The reads and the deletes of the store then run in its transaction,
+    beside its lock and its new row, and take no second connection.
+
     The organization is the caller's, from the authenticated identity. A
     failure is logged as ``workspace.thread_purge_failed``.
     """
     if not session_id or not organization_id:
         return
     try:
-        await _purge_thread_files(session_id, organization_id, member=member)
+        await _purge_thread_files(session_id, organization_id, member=member, db=db)
     except Exception as exc:
         _log.warning(
             "workspace.thread_purge_failed", session_id=session_id[:12],
@@ -1342,18 +1441,15 @@ def _tenant_dirs(organization_id: str) -> list[Path]:
 
 async def _purge_thread_files(
     session_id: str, organization_id: str, *, member: str | None = None,
+    db: Any = None,
 ) -> None:
     """Read first, then change (fix round 2 of PR #616). Every read that can
     fail runs before the first removal, so a failure changes nothing. The
     disk goes before the store, so a retry still finds the rows it needs."""
-    from acb_memory import file_history, purge_files, session_paths
+    from acb_memory import artifacts as registry
+    from acb_memory import purge_files
     from acb_skills import safe_open
-    from acb_skills.agent_paths import (
-        THREAD_HEADS,
-        is_loose_rel,
-        tenant_instance,
-        thread_slug,
-    )
+    from acb_skills.agent_paths import THREAD_HEADS, tenant_instance, thread_slug
 
     key = tenant_instance(organization_id)
     try:
@@ -1361,33 +1457,22 @@ async def _purge_thread_files(
     except ValueError:
         slug = None  # an id that names no folder has no thread folders
     # 1. The reads. `session_paths` raises on a database error.
-    began: list[tuple[str, str]] = []
-    for agent, path in await session_paths(
-        session_id, instance=key, organization_id=organization_id,
-    ):
-        if not is_loose_rel(path):
-            continue
-        rows: list[dict] = []
-        for instance in (key, ""):
-            rows += await file_history(
-                agent, path, 1000, instance=instance, organization_id=organization_id,
-            )
-        if not rows:
-            # The chat wrote at this path, so its history cannot be empty: the
-            # read failed. Stop before anything goes.
-            raise ThreadPurgeFailed(f"no history read for {path[:120]}")
-        if _first_writer(rows) != session_id:
-            continue
-        newest = _last_write(rows)
-        if newest is not None and newest.get("session_id") != session_id:
-            # Fix round 3: another session wrote the bytes that lie there now
-            # (main let any session change a loose file). They are not this
-            # chat's to delete. Only this chat's rows go, in step 3.
-            continue
-        began.append((agent, path))
+    loose = await _began_loose(session_id, organization_id, key, db=db)
+    began = list(loose)
     dirs = {ws.parent.name: ws for ws in await asyncio.to_thread(_tenant_dirs, organization_id)}
     # The chat's own working dir, for its zips (a read, so it comes first).
     chat_dir = await _chat_dir(session_id, member, organization_id, slug)
+    if registry.enabled():
+        # AM-10: the delete of a chat keeps its files, and does not come here.
+        # So this is a new chat that takes an old id. A file that a run wrote
+        # after that chat was deleted can lie here, in the library of its
+        # owner. It leaves the new chat's reach, and it is not lost.
+        from gateway import chat_keep
+
+        await asyncio.to_thread(
+            chat_keep.rescue, session_id, organization_id,
+            loose=tuple(k for k, shas in loose.items() if shas is not None), db=db,
+        )
     # 2. The disk.
     if slug:
         for ws in dirs.values():
@@ -1407,12 +1492,58 @@ async def _purge_thread_files(
     gone = await purge_files(
         instance=key, organization_id=organization_id,
         prefixes=tuple(f"{head}/{slug}/" for head in THREAD_HEADS) if slug else (),
-        paths=tuple(began), session_id=session_id,
+        paths=tuple(began), session_id=session_id, db=db,
     )
     _log.info(
         "workspace.thread_purged", session_id=session_id[:12],
         dirs=len(dirs), loose=len(began), rows=gone,
     )
+
+
+async def _began_loose(
+    session_id: str, organization_id: str, key: str, *, db: Any = None,
+) -> dict[tuple[str, str], frozenset[str] | None]:
+    """The loose files that *session_id* began (:func:`_first_writer`).
+
+    ``{(agent, path): shas}``. *shas* are the bytes that this session wrote
+    there, when it also wrote the newest ones. It is ``None`` when another
+    session wrote the newest bytes (main let any session change a loose file).
+    The purge deletes both kinds (H-242 step 2): such bytes can hold this
+    chat's text, and a kept file would make that session the owner. The keep of
+    AM-10 keeps only the first kind, because the member who deletes may not
+    read another session's bytes (:func:`_session_wrote`).
+
+    It reads only, so a failure changes nothing. ``session_paths`` raises on a
+    database error, and an empty history raises :class:`ThreadPurgeFailed`.
+    """
+    from acb_memory import file_history, session_paths
+    from acb_skills.agent_paths import is_loose_rel
+
+    began: dict[tuple[str, str], frozenset[str] | None] = {}
+    for agent, path in await session_paths(
+        session_id, instance=key, organization_id=organization_id, db=db,
+    ):
+        if not is_loose_rel(path):
+            continue
+        rows: list[dict] = []
+        for instance in (key, ""):
+            rows += await file_history(
+                agent, path, 1000, instance=instance, organization_id=organization_id,
+                db=db,
+            )
+        if not rows:
+            # The chat wrote at this path, so its history cannot be empty: the
+            # read failed. Stop before anything goes.
+            raise ThreadPurgeFailed(f"no history read for {path[:120]}")
+        if _first_writer(rows) != session_id:
+            continue
+        newest = _last_write(rows)
+        mine = newest is not None and newest.get("session_id") == session_id
+        began[(agent, path)] = frozenset(
+            str(r.get("sha256") or "") for r in rows
+            if r.get("session_id") == session_id and r.get("action") != "delete"
+        ) if mine else None
+    return began
 
 
 async def _chat_dir(
@@ -1541,7 +1672,8 @@ async def _apply_write_rules(
     becomes its author, and the marker goes to the blob store too. The marker
     holds an opaque member id (``agent_paths.skill_author_id``), never the
     address (WS-43v). A sandboxed run loads, and runs the scripts of, only its
-    own member's skills.
+    own member's skills. A name that no member owns but that is taken answers
+    409, and a store that cannot check the name answers 503 (H-245 review).
     """
     from acb_skills.agent_paths import (
         SKILL_AUTHOR_MARKER,
@@ -1565,17 +1697,30 @@ async def _apply_write_rules(
         raise HTTPException(status_code=404, detail="File not found")
     if not claim or own is None:
         return
-    from acb_skills.agent_paths import SkillOwnedElsewhere
+    from acb_skills.agent_paths import SkillClaimRefusal, SkillOwnedElsewhere, tenant_instance
 
     try:
-        claimed = await asyncio.to_thread(claim_skill, workspace.resolve(), rel, user.email)
+        # ``own`` is set only in this tenant's own dir, told from its path, so
+        # the store key is ``o:<org>`` from the session, never the dir's
+        # ``.cc-instance`` marker (H-245 review, P3).
+        claimed = await asyncio.to_thread(
+            claim_skill, workspace.resolve(), rel, user.email,
+            organization_id=user.organization_id,
+            instance=tenant_instance(user.organization_id),
+        )
     except SkillNameRefused as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    except SkillOwnedElsewhere:
-        # Another member claimed the folder between the check and the claim.
-        raise HTTPException(
-            status_code=403, detail="That skill belongs to another member.",
-        ) from None
+    except SkillOwnedElsewhere as exc:
+        # H-245 review, P2: each reason has its own status and text.
+        # FOREIGN (403): another member's folder, or their claim won a race.
+        # IN_USE (409): no member owns the folder, but the name is taken, so
+        # another name works.
+        # STORE_UNREAD (503): the store did not answer. A retry can pass.
+        status = {
+            SkillClaimRefusal.IN_USE: 409,
+            SkillClaimRefusal.STORE_UNREAD: 503,
+        }.get(exc.reason, 403)
+        raise HTTPException(status_code=status, detail=exc.member_text) from None
     except ValueError:
         # No member id: no member, or no usable session secret. A skill folder
         # with no author would go to the next member who writes into it, with
@@ -1775,6 +1920,10 @@ async def get_workspace_tree(
         return WorkspaceTree(session_id=session_id, root="", files=[])
 
     files = await loop.run_in_executor(None, _walk_tree, workspace)
+    # H-245 step 4: a path form that GET refuses in every dir
+    # (``_odd_name_form``, such as an ``agent-data/Skills/`` head) is not
+    # listed either, so the tree never names a file that GET answers 404 for.
+    files = [f for f in files if not _odd_name_form(f.path)]
     # WS-43d (§16.3) and H-227: another thread's output and upload folders
     # are not listed, and a loose file only for the session that wrote it.
     own = _own_thread_slug(workspace, session_id, _user.organization_id)
@@ -1794,10 +1943,14 @@ async def get_workspace_tree(
 async def get_workspace_file(
     session_id: str,
     path: str = Query(..., description="Relative path within the workspace"),
-    format_: Literal["pdf"] | None = Query(
+    format_: Literal["pdf", "table", "slides", "text"] | None = Query(
         None,
         alias="format",
-        description="`pdf` converts a Markdown or HTML file and sends it as a download",
+        description=(
+            "`pdf` converts a Markdown or HTML file and sends it as a download. "
+            "`table` (FV-1) gives a workbook, a CSV or a TSV as JSON sheets. "
+            "`slides` (FV-2) gives a deck as JSON slides"
+        ),
     ),
     _user: UserContext = Depends(get_current_user),
 ) -> StreamingResponse | Response:
@@ -1869,6 +2022,9 @@ async def get_workspace_file(
             detail=f"File too large ({file_size} bytes). Maximum is {_MAX_FILE_BYTES} bytes.",
         )
 
+    if format_ in ("table", "slides", "text"):
+        return await _file_as_preview(workspace, rel, name, format_)
+
     mime, _ = mimetypes.guess_type(name)
     media_type = mime or "application/octet-stream"
 
@@ -1880,6 +2036,27 @@ async def get_workspace_file(
             "Content-Length": str(file_size),
         },
     )
+
+
+async def _file_as_preview(workspace: Path, rel: str, name: str, fmt: str) -> Response:
+    """A workbook, CSV, TSV (``table``, FV-1) or deck (``slides``, FV-2) of the workspace as JSON.
+
+    The caller ran the workspace, containment, size and loose-file checks of a
+    raw read first. The read is the safe opener, and the parse is the capped
+    reader (``gateway.table_preview``).
+    """
+    from acb_skills import safe_open
+    from gateway.table_preview import preview_response
+
+    try:
+        raw = await asyncio.to_thread(
+            safe_open.read_bytes, workspace, rel, limit=_MAX_FILE_BYTES,
+        )
+    except (safe_open.UnsafePath, OSError) as exc:
+        raise HTTPException(status_code=404, detail="File not found") from exc
+    if raw is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    return await preview_response(fmt, raw, Path(name).suffix)
 
 
 async def _file_as_pdf(
@@ -2088,24 +2265,29 @@ _MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB per file
 #: ``tests/unit/test_attachment_formats.py``.
 _ALLOWED_EXTENSIONS = {
     ".md", ".txt", ".pdf", ".docx", ".pptx", ".xlsx", ".csv", ".tsv",
-    ".odt", ".ods", ".odp", ".rtf",
+    ".odt", ".ods", ".odp", ".rtf", ".eml", ".doc", ".xls", ".ppt",
     ".json", ".yaml", ".yml", ".xml", ".html", ".htm", ".css", ".js", ".ts",
     ".py", ".sh", ".ps1", ".toml", ".ini", ".cfg",
     ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
+    ".tif", ".tiff", ".bmp", ".msg", ".ics", ".vcf", ".docm", ".xlsm", ".pptm",
     ".mp3", ".wav", ".mp4", ".webm",
     ".zip", ".tar", ".gz", ".bz2", ".7z",
     ".log", ".sql", ".db", ".sqlite",
 }
 
 
-def _refuse_legacy_office(ext: str) -> None:
+def _refuse_legacy_office(ext: str, data: bytes) -> None:
     """Refuse an older binary Office file at upload, with the sentence that
     says how to fix it. No reader takes it, so the member hears it at once,
-    and not after a chat turn (``attachment_text.LEGACY_OFFICE``)."""
-    from acb_skills.attachment_text import LEGACY_OFFICE, unsupported_sentence
+    and not after a chat turn. Many an export only has the name, and it is a
+    web page or rows of text, so the bytes decide (task 6040). Since the reader
+    takes a true old Office file, only a file of another binary kind is refused."""
+    from acb_skills.attachment_text import AttachmentRefused, check_legacy_office
 
-    if ext in LEGACY_OFFICE:
-        raise HTTPException(status_code=400, detail=unsupported_sentence(ext))
+    try:
+        check_legacy_office(data, ext)
+    except AttachmentRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 @router.post("/workspace/{session_id}/upload")
@@ -2165,7 +2347,6 @@ async def upload_files(
         # Validate filename
         safe_name = Path(f.filename or "untitled").name
         ext = Path(safe_name).suffix.lower()
-        _refuse_legacy_office(ext)
         if ext not in _ALLOWED_EXTENSIONS:
             raise HTTPException(
                 status_code=400,
@@ -2181,6 +2362,7 @@ async def upload_files(
                 detail=f"File '{safe_name}' too large "
                        f"({len(content)} bytes). Max is {_MAX_UPLOAD_BYTES}.",
             )
+        _refuse_legacy_office(ext, content)
 
         # Avoid overwrites: append (1), (2), etc. WS-43d (§7.5 rule B): the
         # name is taken and written in one exclusive create, with no link.
@@ -2279,6 +2461,7 @@ async def upload_artifact(
                 detail=f"File '{safe_name}' too large "
                        f"({len(content)} bytes). Max is {_MAX_UPLOAD_BYTES}.",
             )
+        _refuse_legacy_office(ext, content)
         # WS-43d (§7.5 rule B): one exclusive create, with no link followed.
         rel_path = await asyncio.to_thread(_safe_upload, workspace, cat, safe_name, content)
         stat = await asyncio.to_thread(_safe_stat, workspace, rel_path)
@@ -2927,12 +3110,17 @@ async def get_artifacts(
     return ArtifactListResponse(artifacts=all_artifacts)
 
 
-@router.get("/artifacts/file")
+@router.get("/artifacts/file", response_model=None)
 async def get_artifact_file(
     agent: str = Query(..., description="Agent name"),
     path: str = Query(..., description="Relative path within the workspace"),
+    format_: Literal["table", "slides", "text"] | None = Query(
+        None,
+        alias="format",
+        description="`table` (FV-1) gives a sheet as JSON. `slides` (FV-2) gives a deck as JSON",
+    ),
     _user: UserContext = Depends(get_current_user),
-) -> StreamingResponse:
+) -> StreamingResponse | Response:
     """Stream a single file from the caller's own workspace for *agent*.
 
     A shared agent, or an agent the caller has no workspace for, is 404
@@ -2973,6 +3161,8 @@ async def get_artifact_file(
         )
 
     name = rel.rsplit("/", 1)[-1]
+    if format_ in ("table", "slides", "text"):
+        return await _file_as_preview(workspace, rel, name, format_)
     mime, _ = mimetypes.guess_type(name)
     media_type = mime or "application/octet-stream"
 

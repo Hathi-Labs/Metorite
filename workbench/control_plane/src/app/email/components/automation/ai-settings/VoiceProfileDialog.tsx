@@ -31,7 +31,7 @@ const BTN_SECONDARY =
   "transition-colors disabled:opacity-50";
 const BTN_PRIMARY =
   "flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary " +
-  "text-primary-foreground text-xs font-medium hover:bg-primary/90 " +
+  "text-primary-foreground text-xs font-medium hover:bg-primary-hover " +
   "transition-colors disabled:opacity-50";
 
 /** YYYY-MM-DD for "months ago from today" (UTC-naive is fine for a picker). */

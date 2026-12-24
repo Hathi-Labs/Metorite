@@ -45,6 +45,33 @@
       "title": "ActionDef",
       "type": "object"
     },
+    "AssetRef": {
+      "additionalProperties": false,
+      "description": "One graphic of an app (WS-STU STU-ART, task 6523). The bytes live in `studio_app_assets`.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "icon",
+            "illustration",
+            "banner",
+            "cover"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "stamp": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Stamp",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stamp",
+        "kind"
+      ],
+      "title": "AssetRef",
+      "type": "object"
+    },
     "Card": {
       "additionalProperties": false,
       "properties": {
@@ -100,9 +127,112 @@
       "title": "CellDef",
       "type": "object"
     },
+    "ConnectionNeed": {
+      "additionalProperties": false,
+      "description": "STU-I9a. One connection that the app needs, with the account it uses.\n\n``as_`` (written ``as`` in the manifest) is ``org`` or ``member``. With\nnone, :func:`connection_as` gives the default of the connector list.\n``scopes`` are the scopes that the app asks for. They are a declaration\nonly: no credential is read from them.",
+      "properties": {
+        "as": {
+          "anyOf": [
+            {
+              "enum": [
+                "org",
+                "member"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "scopes": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scopes"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ConnectionNeed",
+      "type": "object"
+    },
     "FieldDef": {
       "additionalProperties": false,
       "properties": {
+        "conversions": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Conversions"
+        },
+        "critical": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Critical"
+        },
+        "fill": {
+          "anyOf": [
+            {
+              "enum": [
+                "author",
+                "created"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fill"
+        },
+        "format": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Format"
+        },
         "hot": {
           "default": false,
           "title": "Hot",
@@ -125,10 +255,231 @@
           "default": null,
           "title": "Label"
         },
+        "lines": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lines"
+        },
         "many": {
           "default": false,
           "title": "Many",
           "type": "boolean"
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min"
+        },
+        "normal": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Normal"
+        },
+        "options": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Options"
+        },
+        "pad": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pad"
+        },
+        "prefix": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prefix"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "reset": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reset"
+        },
+        "sensitivity": {
+          "anyOf": [
+            {
+              "enum": [
+                "normal",
+                "personal",
+                "restricted"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sensitivity"
+        },
+        "system": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "System"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "To"
+        },
+        "type": {
+          "enum": [
+            "text",
+            "longText",
+            "number",
+            "money",
+            "date",
+            "datetime",
+            "checkbox",
+            "select",
+            "multiSelect",
+            "person",
+            "relation",
+            "file",
+            "url",
+            "email",
+            "phone",
+            "geo",
+            "richText",
+            "rating",
+            "duration",
+            "quantity",
+            "percent",
+            "barcode",
+            "autonumber",
+            "coded"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "units": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Units"
+        }
+      },
+      "required": [
+        "key",
+        "type"
+      ],
+      "title": "FieldDef",
+      "type": "object"
+    },
+    "FormInputDef": {
+      "additionalProperties": false,
+      "description": "STU task 4848. One input that a form of a logic action declares itself.\n`studio_fields.validate_field_spec` checks it as a field, so a select needs\nits options and a relation names its target object.",
+      "properties": {
+        "key": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
         },
         "options": {
           "anyOf": [
@@ -172,29 +523,305 @@
             "datetime",
             "checkbox",
             "select",
-            "multiSelect",
-            "person",
             "relation",
-            "file",
             "url",
             "email",
-            "phone",
-            "geo"
+            "phone"
           ],
           "title": "Type",
           "type": "string"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FormWhen"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
         "key",
         "type"
       ],
-      "title": "FieldDef",
+      "title": "FormInputDef",
+      "type": "object"
+    },
+    "FormWhen": {
+      "additionalProperties": false,
+      "description": "STU task 4848. The input shows only when the select input ``field``\nholds one of ``values``. `_check_form_inputs` holds the rules.",
+      "properties": {
+        "field": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Field",
+          "type": "string"
+        },
+        "values": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "field",
+        "values"
+      ],
+      "title": "FormWhen",
+      "type": "object"
+    },
+    "HeaderCount": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "anyOf": [
+            {
+              "maxLength": 40,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "object": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Object",
+          "type": "string"
+        }
+      },
+      "required": [
+        "object"
+      ],
+      "title": "HeaderCount",
+      "type": "object"
+    },
+    "HeaderDef": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeaderCount"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "text": {
+          "maxLength": 160,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "HeaderDef",
+      "type": "object"
+    },
+    "LinesDef": {
+      "additionalProperties": false,
+      "description": "STU task 4848. The lines group of a form of a logic action: a list of\nrows with their own inputs. The body sends it as ``<key>: [{...}]``, at\nmost ``max`` rows.",
+      "properties": {
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/FormInputDef"
+          },
+          "maxItems": 12,
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        },
+        "key": {
+          "default": "lines",
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "max": {
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Max",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "fields",
+        "max"
+      ],
+      "title": "LinesDef",
+      "type": "object"
+    },
+    "NavRow": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Count"
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "enum": [
+                "Home",
+                "LayoutDashboard",
+                "LayoutGrid",
+                "List",
+                "ListChecks",
+                "Table",
+                "Kanban",
+                "Calendar",
+                "CalendarDays",
+                "Clock",
+                "Users",
+                "User",
+                "Briefcase",
+                "Handshake",
+                "Inbox",
+                "Mail",
+                "Phone",
+                "MessageCircle",
+                "FileText",
+                "Files",
+                "FolderOpen",
+                "Tag",
+                "Star",
+                "Flag",
+                "Bell",
+                "Bookmark",
+                "Wallet",
+                "Receipt",
+                "Package",
+                "Truck",
+                "MapPin",
+                "Wrench",
+                "Settings",
+                "ClipboardList",
+                "CheckSquare",
+                "Target",
+                "Trophy",
+                "Lightbulb",
+                "BookOpen",
+                "Layers",
+                "Activity",
+                "Sparkles"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Icon"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "page": {
+          "pattern": "^[a-z][a-z0-9_-]{0,47}$",
+          "title": "Page",
+          "type": "string"
+        }
+      },
+      "required": [
+        "page"
+      ],
+      "title": "NavRow",
+      "type": "object"
+    },
+    "NavSection": {
+      "additionalProperties": false,
+      "properties": {
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/NavRow"
+          },
+          "maxItems": 12,
+          "title": "Rows",
+          "type": "array"
+        },
+        "title": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "rows"
+      ],
+      "title": "NavSection",
       "type": "object"
     },
     "ObjectDef": {
       "additionalProperties": false,
       "properties": {
+        "access": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Access"
+        },
+        "append_only": {
+          "default": false,
+          "title": "Append Only",
+          "type": "boolean"
+        },
         "fields": {
           "items": {
             "$ref": "#/$defs/FieldDef"
@@ -220,6 +847,30 @@
           "title": "Name",
           "type": "string"
         },
+        "notes_of": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_]{0,47}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notes Of"
+        },
+        "record": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecordDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "rules": {
           "items": {
             "additionalProperties": true,
@@ -227,6 +878,28 @@
           },
           "title": "Rules",
           "type": "array"
+        },
+        "samples": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "maxItems": 8,
+          "title": "Samples",
+          "type": "array"
+        },
+        "writer": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_]{0,47}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Writer"
         }
       },
       "required": [
@@ -238,6 +911,14 @@
     "PageDef": {
       "additionalProperties": false,
       "properties": {
+        "bulk": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 3,
+          "title": "Bulk",
+          "type": "array"
+        },
         "cells": {
           "items": {
             "$ref": "#/$defs/CellDef"
@@ -253,10 +934,61 @@
           "title": "Cols",
           "type": "integer"
         },
+        "header": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeaderDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "id": {
           "pattern": "^[a-z][a-z0-9_-]{0,47}$",
           "title": "Id",
           "type": "string"
+        },
+        "layout": {
+          "anyOf": [
+            {
+              "enum": [
+                "table_workspace",
+                "list_detail",
+                "board",
+                "dashboard",
+                "work_queue",
+                "approval_queue",
+                "app_home"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Layout"
+        },
+        "regions": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "maxProperties": 7,
+          "title": "Regions",
+          "type": "object"
+        },
+        "sections": {
+          "items": {
+            "$ref": "#/$defs/SectionDef"
+          },
+          "maxItems": 6,
+          "title": "Sections",
+          "type": "array"
         },
         "side": {
           "anyOf": [
@@ -294,6 +1026,175 @@
         "id"
       ],
       "title": "PageDef",
+      "type": "object"
+    },
+    "RecordDef": {
+      "additionalProperties": false,
+      "properties": {
+        "tabs": {
+          "items": {
+            "enum": [
+              "details",
+              "lines",
+              "related",
+              "files"
+            ],
+            "type": "string"
+          },
+          "maxItems": 6,
+          "minItems": 1,
+          "title": "Tabs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tabs"
+      ],
+      "title": "RecordDef",
+      "type": "object"
+    },
+    "RowActionDef": {
+      "additionalProperties": false,
+      "description": "STU task 4849. A button on each row of a table view. It runs the declared\naction ``action`` with each arg bound to a field of the row.\n`_check_row_actions` holds the rules.",
+      "properties": {
+        "action": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Action",
+          "type": "string"
+        },
+        "args": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 8,
+          "title": "Args",
+          "type": "object"
+        },
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        },
+        "confirm_text": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confirm Text"
+        },
+        "fixed": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "maxProperties": 4,
+          "title": "Fixed",
+          "type": "object"
+        },
+        "label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Label",
+          "type": "string"
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject"
+        }
+      },
+      "required": [
+        "action",
+        "label"
+      ],
+      "title": "RowActionDef",
+      "type": "object"
+    },
+    "RuntimeDef": {
+      "additionalProperties": false,
+      "description": "Where member code runs (STU-B7a, ai_studio.md 19.3). Four kinds. It has no\n`hosts` key on purpose, so `_Strict` refuses one.",
+      "properties": {
+        "kind": {
+          "default": "none",
+          "enum": [
+            "none",
+            "browser",
+            "sandbox",
+            "packages"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "packages": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 20,
+          "title": "Packages",
+          "type": "object"
+        }
+      },
+      "title": "RuntimeDef",
+      "type": "object"
+    },
+    "SectionDef": {
+      "additionalProperties": false,
+      "properties": {
+        "cells": {
+          "items": {
+            "$ref": "#/$defs/CellDef"
+          },
+          "maxItems": 6,
+          "minItems": 1,
+          "title": "Cells",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9_-]{0,47}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 60,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "cells"
+      ],
+      "title": "SectionDef",
       "type": "object"
     },
     "Shell": {
@@ -515,6 +1416,31 @@
       "title": "Source",
       "type": "object"
     },
+    "StepDef": {
+      "additionalProperties": false,
+      "description": "STU-LY-5a. One step of a form view: a title and the fields that it asks for.\n`_check_form_steps` holds the rules.",
+      "properties": {
+        "fields": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        },
+        "title": {
+          "maxLength": 60,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "fields"
+      ],
+      "title": "StepDef",
+      "type": "object"
+    },
     "TabDef": {
       "additionalProperties": false,
       "properties": {
@@ -614,7 +1540,10 @@
             "processFlow",
             "checklist",
             "map",
-            "markdown"
+            "markdown",
+            "tree",
+            "recordPdf",
+            "code"
           ],
           "title": "Block",
           "type": "string"
@@ -636,6 +1565,31 @@
           },
           "title": "Columns",
           "type": "array"
+        },
+        "cover": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cover"
+        },
+        "emphasis": {
+          "anyOf": [
+            {
+              "const": "card",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Emphasis"
         },
         "end": {
           "anyOf": [
@@ -668,10 +1622,85 @@
           "default": null,
           "title": "Group By"
         },
+        "icon": {
+          "anyOf": [
+            {
+              "enum": [
+                "Home",
+                "LayoutDashboard",
+                "LayoutGrid",
+                "List",
+                "ListChecks",
+                "Table",
+                "Kanban",
+                "Calendar",
+                "CalendarDays",
+                "Clock",
+                "Users",
+                "User",
+                "Briefcase",
+                "Handshake",
+                "Inbox",
+                "Mail",
+                "Phone",
+                "MessageCircle",
+                "FileText",
+                "Files",
+                "FolderOpen",
+                "Tag",
+                "Star",
+                "Flag",
+                "Bell",
+                "Bookmark",
+                "Wallet",
+                "Receipt",
+                "Package",
+                "Truck",
+                "MapPin",
+                "Wrench",
+                "Settings",
+                "ClipboardList",
+                "CheckSquare",
+                "Target",
+                "Trophy",
+                "Lightbulb",
+                "BookOpen",
+                "Layers",
+                "Activity",
+                "Sparkles"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Icon"
+        },
         "id": {
           "pattern": "^[a-z][a-z0-9_-]{0,47}$",
           "title": "Id",
           "type": "string"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/FormInputDef"
+          },
+          "maxItems": 16,
+          "title": "Inputs",
+          "type": "array"
+        },
+        "lines": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinesDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "object": {
           "anyOf": [
@@ -684,6 +1713,27 @@
           ],
           "default": null,
           "title": "Object"
+        },
+        "row_actions": {
+          "items": {
+            "$ref": "#/$defs/RowActionDef"
+          },
+          "maxItems": 3,
+          "title": "Row Actions",
+          "type": "array"
+        },
+        "screen": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_-]{0,47}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Screen"
         },
         "sort": {
           "anyOf": [
@@ -720,6 +1770,23 @@
           "default": null,
           "title": "Start"
         },
+        "steps": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/StepDef"
+              },
+              "maxItems": 10,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Steps"
+        },
         "submit": {
           "anyOf": [
             {
@@ -731,6 +1798,20 @@
           ],
           "default": null,
           "title": "Submit"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1000000000000,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target"
         },
         "text": {
           "anyOf": [
@@ -812,9 +1893,34 @@
       "title": "Actions",
       "type": "array"
     },
+    "assets": {
+      "anyOf": [
+        {
+          "maxProperties": 40,
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{0,39}$": {
+              "$ref": "#/$defs/AssetRef"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Assets"
+    },
     "connections": {
       "items": {
-        "type": "string"
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "$ref": "#/$defs/ConnectionNeed"
+          }
+        ]
       },
       "title": "Connections",
       "type": "array"
@@ -857,6 +1963,19 @@
       "title": "Kind",
       "type": "string"
     },
+    "logo": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{12}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Logo"
+    },
     "name": {
       "anyOf": [
         {
@@ -868,6 +1987,14 @@
       ],
       "default": null,
       "title": "Name"
+    },
+    "nav": {
+      "items": {
+        "$ref": "#/$defs/NavSection"
+      },
+      "maxItems": 4,
+      "title": "Nav",
+      "type": "array"
     },
     "needs": {
       "items": {
@@ -911,6 +2038,24 @@
       ],
       "default": null,
       "title": "Purpose"
+    },
+    "roles": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Roles",
+      "type": "array"
+    },
+    "runtime": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RuntimeDef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "shell": {
       "anyOf": [

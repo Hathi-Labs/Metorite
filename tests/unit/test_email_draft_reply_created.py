@@ -45,7 +45,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, *, mirror: AsyncMock,
         "subject": "Quote", "body": "b", "thread_id": "t1",
         "from": "kim@contoso.test", "self": "jane@acme.test"}))
     monkeypatch.setattr(drafting_mod, "_load_assistant_about",
-                        AsyncMock(return_value=("", "")))
+                        AsyncMock(return_value=("", drafting_mod._NO_FORMS)))
     monkeypatch.setattr(drafting_mod, "_agent_draft_reply",
                         AsyncMock(return_value="Hi Kim"))
     monkeypatch.setattr(drafting_mod, "_store_ai_draft", AsyncMock())
@@ -65,6 +65,43 @@ async def _call() -> dict[str, Any]:
         drafting_mod.DraftReplyRequest(
             account_id="acc-1", message_id="m1", create_draft=True),
         SimpleNamespace(email="jane@acme.test"))
+
+
+class _CommitDb(_Db):
+    def __init__(self) -> None:
+        self.commits = 0
+
+    async def commit(self) -> None:
+        self.commits += 1
+
+
+def _like_tenant_session(db: _CommitDb):
+    """``tenant_session``'s shape: it commits on a clean exit and rolls back
+    on an exception (``acb_common/db.py``)."""
+    @asynccontextmanager
+    async def _session(*_a: Any, **_k: Any):
+        yield db
+        await db.commit()
+    return _session
+
+
+async def test_a_failed_model_commits_the_session_before_it_raises(monkeypatch) -> None:
+    """Task 3541, review P1. A failed model now raises from inside the route's
+    one session. The body fetch can rotate an Outlook refresh token in that
+    session, and Microsoft revokes the old token on use. So the session
+    commits before the error leaves, and the token survives."""
+    from fastapi import HTTPException
+
+    db = _CommitDb()
+    _wire(monkeypatch, mirror=AsyncMock(), create=AsyncMock())
+    monkeypatch.setattr(drafting_mod, "_tenant_session", _like_tenant_session(db))
+    monkeypatch.setattr(drafting_mod, "_agent_draft_reply", AsyncMock(
+        side_effect=HTTPException(503, drafting_mod.DRAFT_FAILED_COPY)))
+    with pytest.raises(HTTPException) as caught:
+        await _call()
+    assert caught.value.status_code == 503
+    assert caught.value.detail == drafting_mod.DRAFT_FAILED_COPY
+    assert db.commits == 1, "the session rolled back, so a rotated token is lost"
 
 
 async def test_a_failed_mirror_still_answers_created(monkeypatch) -> None:

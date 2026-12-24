@@ -36,6 +36,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import structlog
 
+from tests.unit.test_email_decide_questions import confirm_pin
+
 
 def _resp(content: Any) -> SimpleNamespace:
     return SimpleNamespace(
@@ -353,7 +355,8 @@ def _old_draft_db() -> AsyncMock:
     """A thread with an old rule draft that the member did not edit, so the
     real thread check trashes it. The order is the two reads, then the delete."""
     text = "Thanks, we are on it."
-    row = SimpleNamespace(id="d1", provider_message_id="old-draft", body_text=text)
+    row = SimpleNamespace(id="d1", provider_message_id="old-draft", body_text=text,
+                          internet_message_id=None)  # task 4100
     db = AsyncMock()
     reads = [
         MagicMock(fetchone=MagicMock(return_value=row)),
@@ -373,7 +376,7 @@ def _rule_draft_call(db: Any, provider: Any, errors: list[Any]) -> Any:
           "subject": "{{summarize the request}}"}],
         {"from": "x@y.com", "subject": "Quote", "body": "Send it.", "thread_id": "t1",
          "self": "me@y.com"},
-        "", "", "me@y.com", account_id="acc-1", errors_out=errors)
+        "", actions._NO_FORMS, "me@y.com", account_id="acc-1", errors_out=errors)
 
 
 async def test_a_failed_subject_fill_keeps_the_old_draft(monkeypatch) -> None:
@@ -458,7 +461,7 @@ def _ai_rule_call(actions: Any, db: Any, provider: Any, *, sender: str = "x@y.co
         db, provider, "m1", "pm-1", [{"type": "DRAFT_EMAIL"}],
         {"from": sender, "subject": "Quote", "body": "Send it.", "thread_id": "t1",
          "self": "me@y.com"},
-        "", "", "me@y.com", account_id="acc-1")
+        "", actions._NO_FORMS, "me@y.com", account_id="acc-1")
 
 
 async def test_a_no_draft_answer_keeps_the_old_draft(monkeypatch) -> None:
@@ -512,7 +515,8 @@ async def test_a_draft_edited_while_the_model_wrote_is_kept(monkeypatch) -> None
     order: list[str] = []
     actions = _ai_draft_patches(monkeypatch, answer="Hello Ravi", order=order)
     original = "Thanks, we are on it."
-    row = lambda body: SimpleNamespace(id="d1", provider_message_id="old", body_text=body)  # noqa: E731
+    row = lambda body: SimpleNamespace(id="d1", provider_message_id="old", body_text=body,  # noqa: E731
+                                       internet_message_id=None)  # task 4100
     orig = SimpleNamespace(draft_text=original)
     db = AsyncMock()
     db.execute.side_effect = [
@@ -600,7 +604,7 @@ async def test_the_sender_pin_prompt_says_json_and_names_its_job() -> None:
         SimpleNamespace(subject=f"s{i}", snippet="x") for i in range(4)]))
     llm = AsyncMock(return_value=({"always": False}, "", ""))
     with patch.object(lg, "_llm_json", llm):
-        await lg._ai_confirms_sender_pattern(
+        await confirm_pin(
             db, "acc-1", "n@x.test", {"name": "Newsletter", "instructions": "n"})
     args, kwargs = llm.await_args
     model, messages = args

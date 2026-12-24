@@ -41,6 +41,7 @@ from typing import Any
 
 import httpx
 import pytest
+from acb_common.assistant_profile import LANGUAGE_RULE_LINE
 
 from tests.unit._native_maf_harness import (
     REPO_ROOT,
@@ -75,6 +76,8 @@ _PERSONA = "PERSONA-OMEGA: you are the inbox persona for ops@x.io."
 #: ``integrations = {"gmail": ...}`` and no run model bound. Captured, never
 #: derived from the current code: a value derived from the code under test
 #: agrees with whatever that code now says.
+#: PZ-51: the language rule ends the per-turn context, before the history.
+_RULE = LANGUAGE_RULE_LINE + "\n"
 _INTEGRATIONS: dict[str, Any] = {"gmail": {"token": "x"}}
 _GOLDEN: dict[str, tuple[dict[str, Any], str]] = {
     "full": (
@@ -94,17 +97,20 @@ _GOLDEN: dict[str, tuple[dict[str, Any], str]] = {
         " <<<SETUP:service_name:ENV_VAR_NAME=value>>>\n"
         "## Memory from past conversations\nThe member prefers short answers.\n"
         "## Current context\nYou are the inbox persona. The open mailbox is ops@x.io.\n"
+        + _RULE +
         "Conversation history:\nUser: Process my inbox.\n"
         "Assistant: Apply itm-1 and itm-2?\n"
         "Apply itm-1 and itm-2",
     ),
     "no_history": (
         {"message": "hi", "memory_context": "Likes tea."},
-        "Connected integrations: gmail.\n## Memory from past conversations\nLikes tea.\nhi",
+        "Connected integrations: gmail.\n## Memory from past conversations\nLikes tea.\n"
+        + _RULE + "hi",
     ),
     "webhook": (
         {"event": "deal.updated", "deal_id": 7},
-        'Connected integrations: gmail.\nEvent payload: {"event": "deal.updated", "deal_id": 7}',
+        "Connected integrations: gmail.\n" + _RULE +
+        'Event payload: {"event": "deal.updated", "deal_id": 7}',
     ),
 }
 
@@ -675,10 +681,14 @@ class _FakeDb:
         chat = self.chats.get(tid)
         if chat is None:
             return store.LoadState(chat_exists=False)
+        # A row may carry a third item, True for a mid-run steer (task 2948). The store's
+        # own rule decides which steer rows the digests skip, so no copy of it lives here.
+        rows = [tuple(r[:2]) for r in chat["rows"]]
+        stored = self.stored.get((org, tid, agent))
         return store.LoadState(
             chat_exists=True, session_user=chat["owner"],
-            participants=list(chat["participants"]), rows=list(chat["rows"]),
-            stored=self.stored.get((org, tid, agent)),
+            participants=list(chat["participants"]), rows=rows, stored=stored,
+            digest_rows=store.rows_for_digest(chat["rows"], stored),
         )
 
     def write_row(
@@ -886,7 +896,11 @@ def test_the_compaction_is_the_one_that_15_9_6_names() -> None:
 
     src = inspect.getsource(store)
     assert "TokenBudgetComposedStrategy(" in src
-    assert src.index("ToolResultCompactionStrategy(") < src.index("SlidingWindowStrategy(")
+    # Task 3849: the tool result strategy is MAF's, with whole frames in a cut fold.
+    assert issubclass(store.FramedToolResultCompactionStrategy,
+                      agent_framework.ToolResultCompactionStrategy)
+    assert (src.index("FramedToolResultCompactionStrategy(keep_last_tool_call_groups")
+            < src.index("SlidingWindowStrategy(keep_last_groups"))
     names = {
         node.id if isinstance(node, ast.Name) else node.attr
         for node in ast.walk(ast.parse(src))
@@ -1032,7 +1046,8 @@ def test_the_byte_backstop_refuses_a_save(fake_db, store_log, monkeypatch) -> No
     from acb_common import get_settings
     from acb_common.settings import Settings
 
-    assert Settings.model_fields["maf_session_max_bytes"].default == 2 * 1024 * 1024
+    assert Settings.model_fields["maf_session_max_bytes"].default == 8 * 1024 * 1024
+    assert store.DEFAULT_MAX_BYTES == 8 * 1024 * 1024
     monkeypatch.setattr(get_settings(), "maf_session_max_bytes", 300)
     tid = "thread-f20-too-big"
     fake_db.chat(tid, rows=[("user", "hi")])
@@ -1042,6 +1057,160 @@ def test_the_byte_backstop_refuses_a_save(fake_db, store_log, monkeypatch) -> No
     assert fake_db.writes == []
     refused = store_log.named("native_session.save_refused")
     assert refused and refused[0]["limit"] == 300 and refused[0]["bytes"] > 300
+
+
+def _tool_group(n: int, result: str) -> list[Any]:
+    """One answered tool call, as a run appends it to its session."""
+    from agent_framework import Content
+
+    return [
+        agent_framework.Message(role="assistant", contents=[
+            Content.from_function_call(call_id=f"call_{n}", name="propose_items", arguments="{}"),
+        ]),
+        agent_framework.Message(role="tool", contents=[
+            Content.from_function_result(call_id=f"call_{n}", result=f"itm-{n} {result}"),
+        ]),
+    ]
+
+
+def _tool_heavy_turn(
+    fake_db, tid: str, groups: list[Any], before: list[Any] | None = None, answer: str = "hello",
+) -> Any:
+    """A fresh turn whose session holds *before*, then *groups*, then *answer*."""
+    fake_db.chat(tid, rows=[("user", "hi")])
+    turn = _begin(tid, "hi")
+    turn.session.state[store.HISTORY_SOURCE_ID] = {
+        "messages": [*(before or []), _message("user", "hi"), *groups,
+                     _message("assistant", answer)],
+    }
+    return turn
+
+
+def _three_megabytes() -> list[Any]:
+    """Ten tool groups: 3 MB of JSON, and about 250,000 tokens.
+
+    Each character is three bytes, so the bytes pass 2 MiB far below the
+    500,000-token budget. ASCII text at that budget stays near 2 MB."""
+    return [m for n in range(10) for m in _tool_group(n, "\u0915" * 100_000)]
+
+
+def test_a_tool_heavy_session_of_three_megabytes_saves_at_the_default_limit(
+    fake_db, store_log,
+) -> None:
+    """Task 5883: with a 500,000-token ceiling, 2 MiB refused this save."""
+    tid = "thread-5883-3mb"
+    turn = _tool_heavy_turn(fake_db, tid, _three_megabytes())
+
+    assert _finish(turn, 500_000) == "saved"
+
+    body = fake_db.writes[-1]["body"]
+    assert len(body.encode("utf-8")) > 3_000_000
+    assert not store_log.named("native_session.recompacted_for_size")
+    fake_db.chats[tid]["rows"] = [("user", "hi"), ("assistant", "hello"), ("user", "more")]
+    assert _begin(tid, "more").outcome == "hit"
+
+
+def test_a_session_above_the_byte_limit_compacts_again_and_saves(
+    fake_db, store_log, monkeypatch,
+) -> None:
+    """Task 5883, the review's P1. The save must not keep the OLD row: the
+    next load would be a ``digest_drop``, and the model loses each result."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "maf_session_max_bytes", 2 * 1024 * 1024)
+    tid = "thread-5883-recompact"
+    turn = _tool_heavy_turn(fake_db, tid, _three_megabytes())
+
+    assert _finish(turn, 500_000) == "saved"
+
+    assert len(fake_db.writes[-1]["body"].encode("utf-8")) <= 2 * 1024 * 1024
+    assert not store_log.named("native_session.save_refused")
+    (line,) = store_log.named("native_session.recompacted_for_size")
+    assert line["budget"] == 500_000 and line["budgets_tried"][0] == 250_000
+    assert line["fits"] is True
+    assert "\u0915" not in json.dumps(line, ensure_ascii=False)  # numbers, never text
+    fake_db.chats[tid]["rows"] = [("user", "hi"), ("assistant", "hello"), ("user", "more")]
+    assert _begin(tid, "more").outcome == "hit"
+
+
+def test_a_recompacted_save_keeps_the_folds(fake_db, store_log, monkeypatch) -> None:
+    """The second pass starts from the output of the first. The strategies
+    mark a folded message on the message itself, and the fold is only in the
+    list that they return. A pass over the session's own list would find the
+    tool groups excluded and no fold, so it would drop each tool result."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "maf_session_max_bytes", 410_000)
+    old_talk = [_message("user" if i % 2 == 0 else "assistant", f"t{i} " + "o" * 10_000)
+                for i in range(40)]
+    groups = [m for n in range(4) for m in _tool_group(n, "r" * 400_000)]
+    groups += _tool_group(9, "newest")
+    tid = "thread-5883-folds"
+    turn = _tool_heavy_turn(fake_db, tid, groups, before=old_talk)
+
+    assert _finish(turn, 400_000) == "saved"
+
+    (line,) = store_log.named("native_session.recompacted_for_size")
+    assert line["budgets_tried"] == [200_000, 100_000]
+    body = fake_db.writes[-1]["body"]
+    for n in range(4):
+        assert f"[Tool results: propose_items: itm-{n} " in body, f"fold {n} is gone"
+    assert "itm-9 newest" in body
+
+
+def test_a_session_that_cannot_fit_at_the_floor_is_still_refused(
+    fake_db, store_log, monkeypatch,
+) -> None:
+    """The newest answer always stays whole, so this one cannot shrink. Four
+    tries at most, never under 96,000 tokens, and then today's refusal."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "maf_session_max_bytes", 100_000)
+    tid = "thread-5883-refused"
+    turn = _tool_heavy_turn(fake_db, tid, [], answer="r" * 400_000)
+
+    assert _finish(turn, 500_000) == "too_large"
+
+    assert fake_db.writes == []
+    (line,) = store_log.named("native_session.recompacted_for_size")
+    assert line["budgets_tried"] == [250_000, 125_000, 96_000]
+    assert line["fits"] is False
+    assert store_log.named("native_session.save_refused")
+
+
+def test_a_budget_at_the_floor_makes_no_second_pass(fake_db, store_log, monkeypatch) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "maf_session_max_bytes", 100_000)
+    turn = _tool_heavy_turn(fake_db, "thread-5883-floor", [], answer="r" * 400_000)
+
+    assert _finish(turn, store.RECOMPACT_FLOOR_TOKENS) == "too_large"
+    assert not store_log.named("native_session.recompacted_for_size")
+
+
+def test_the_compaction_never_runs_on_the_event_loop(fake_db, monkeypatch) -> None:
+    """Task 5883: MAF folds N tool groups in about N squared time. The load
+    and the save compact on a worker thread, so a long chat of one member
+    never stops the gateway for the others."""
+    import threading
+
+    threads: list[int] = []
+    real = store.compact_history
+
+    async def _spy(messages: Any, budget: int) -> Any:
+        threads.append(threading.get_ident())
+        return await real(messages, budget)
+
+    monkeypatch.setattr(store, "compact_history", _spy)
+    tid = "thread-5883-off-loop"
+    turn = _tool_heavy_turn(fake_db, tid, _tool_group(0, "r"))
+
+    assert _finish(turn) == "saved"
+    fake_db.chats[tid]["rows"] = [("user", "hi"), ("assistant", "hello"), ("user", "more")]
+    assert _begin(tid, "more").outcome == "hit"
+
+    # `_finish` and `_begin` run their loop on this thread.
+    assert len(threads) == 2 and threading.get_ident() not in threads
 
 
 def test_a_foreign_key_failure_on_the_save_is_chat_gone(fake_db, store_log, monkeypatch) -> None:
@@ -1433,7 +1602,9 @@ def test_tier_2_reuses_the_loaded_session_and_saves_once(
 def test_tier_1_saves_only_a_run_that_finished() -> None:
     """The Tier 1 save sits in the branch that emits RUN_FINISHED: not on an
     idle timeout, and not after a loop trip. ``run_agent_stream`` has exactly
-    two saves, one per tier."""
+    two saves, one per tier. The one failed run that saves is the run that
+    used its credits (RUN-CEIL-1), through ``_answer_cap_end``. Its fence is
+    ``test_answer_cap.py``."""
     import ast
     import inspect
     import textwrap
@@ -1620,6 +1791,20 @@ def graph_as_app(_session_catalog, monkeypatch):
         eng.dispose()
 
 
+def _lend_create(conn, role: str) -> bool:
+    """Grant *role* CREATE on schema public when it lacks it, and say so
+    (task 5473). PG16 lets a login that is not a superuser give an object
+    only to a role with CREATE on its schema. The caller revokes it in the
+    same transaction, so a right the role already had stays."""
+    from sqlalchemy import text
+
+    if conn.execute(text("SELECT has_schema_privilege(:r, 'public', 'CREATE')"),
+                    {"r": role}).scalar():
+        return False
+    conn.execute(text(f'GRANT CREATE ON SCHEMA public TO "{role}"'))
+    return True
+
+
 def _admin(cat: Any, sql: str, **params: Any) -> list[Any]:
     from sqlalchemy import text
 
@@ -1695,7 +1880,8 @@ def test_r8_the_table_is_forced_scoped_and_keyed_to_the_chat(graph_as_app) -> No
                                "WHERE relname = 'maf_agent_session'")
     assert [tuple(r) for r in rel] == [(True, True)]
     pol = _admin(graph_as_app, "SELECT polname FROM pg_policy "
-                               "WHERE polrelid = 'maf_agent_session'::regclass")
+                               "WHERE polrelid = 'maf_agent_session'::regclass "
+                               "AND polname <> 'r8_owner_parity'")
     assert [r[0] for r in pol] == ["maf_agent_session_tenant_isolation"]
     fks = _admin(graph_as_app, """
         SELECT confrelid::regclass::text, confdeltype FROM pg_constraint
@@ -1787,52 +1973,62 @@ def test_r8_the_migration_alone_forces_and_scopes_the_table(
     tid = _tid()
     _chat(org_a, tid)
     _one_turn(org_a, tid, _PROPOSE, _ASK)
-    try:
-        with graph_as_app.admin_engine.begin() as c:
-            c.execute(text("DROP POLICY IF EXISTS maf_agent_session_tenant_isolation "
-                           "ON maf_agent_session"))
-            c.execute(text("ALTER TABLE maf_agent_session NO FORCE ROW LEVEL SECURITY"))
-            c.execute(text("ALTER TABLE maf_agent_session DISABLE ROW LEVEL SECURITY"))
-            with c.connection.dbapi_connection.cursor() as cur:
-                cur.execute(_migration_body())
-            c.execute(text(f"ALTER TABLE maf_agent_session OWNER TO {_APP_ROLE}"))
-        rel = _admin(graph_as_app, "SELECT relrowsecurity, relforcerowsecurity "
-                                   "FROM pg_class WHERE relname = 'maf_agent_session'")
-        assert [tuple(r) for r in rel] == [(True, True)]
-        with app_engine.connect() as c:
-            with c.begin():
-                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_b})
-                seen_b = c.execute(text("SELECT count(*) FROM maf_agent_session "
-                                        "WHERE thread_id = :t"), {"t": tid}).scalar_one()
-            with c.begin():
-                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_a})
-                seen_a = c.execute(text("SELECT count(*) FROM maf_agent_session "
-                                        "WHERE thread_id = :t"), {"t": tid}).scalar_one()
-            assert (seen_b, seen_a) == (0, 1)
-            with pytest.raises((DBAPIError, ProgrammingError)) as refused, c.begin():
-                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_b})
+    # Task 5473. Cloud SQL's `postgres` is not a superuser. PG16 lets it give
+    # the table to the app role only when it may SET ROLE to that role, and
+    # take it back only when it holds the privileges of that role. `member_of`
+    # grants both for the block, and nothing on CI (a superuser).
+    from tests.unit.r8_roles import member_of
+
+    with member_of(graph_as_app.admin_engine, _APP_ROLE):
+        try:
+            with graph_as_app.admin_engine.begin() as c:
+                c.execute(text("DROP POLICY IF EXISTS maf_agent_session_tenant_isolation "
+                               "ON maf_agent_session"))
+                c.execute(text("ALTER TABLE maf_agent_session NO FORCE ROW LEVEL SECURITY"))
+                c.execute(text("ALTER TABLE maf_agent_session DISABLE ROW LEVEL SECURITY"))
+                with c.connection.dbapi_connection.cursor() as cur:
+                    cur.execute(_migration_body())
+                lent = _lend_create(c, _APP_ROLE)
+                c.execute(text(f"ALTER TABLE maf_agent_session OWNER TO {_APP_ROLE}"))
+                if lent:
+                    c.execute(text(f'REVOKE CREATE ON SCHEMA public FROM "{_APP_ROLE}"'))
+            rel = _admin(graph_as_app, "SELECT relrowsecurity, relforcerowsecurity "
+                                       "FROM pg_class WHERE relname = 'maf_agent_session'")
+            assert [tuple(r) for r in rel] == [(True, True)]
+            with app_engine.connect() as c:
+                with c.begin():
+                    c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_b})
+                    seen_b = c.execute(text("SELECT count(*) FROM maf_agent_session "
+                                            "WHERE thread_id = :t"), {"t": tid}).scalar_one()
+                with c.begin():
+                    c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_a})
+                    seen_a = c.execute(text("SELECT count(*) FROM maf_agent_session "
+                                            "WHERE thread_id = :t"), {"t": tid}).scalar_one()
+                assert (seen_b, seen_a) == (0, 1)
+                with pytest.raises((DBAPIError, ProgrammingError)) as refused, c.begin():
+                    c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_b})
+                    c.execute(text(
+                        "INSERT INTO maf_agent_session (organization_id, thread_id, "
+                        "agent_name, session_json, transcript_digest, session_fingerprint) "
+                        "VALUES (CAST(:a AS uuid), :t, 'evil', '{}'::jsonb, :d, :d)"),
+                        {"a": org_a, "t": tid, "d": "0" * 64})
+                assert "row-level security" in str(refused.value).lower()
+        finally:
+            # A move of the owner moves the grants of the old owner too, so the app
+            # role gets its grant back when the table moves back.
+            with graph_as_app.admin_engine.begin() as c:
+                c.execute(text("ALTER TABLE maf_agent_session OWNER TO CURRENT_USER"))
+                c.execute(text("ALTER TABLE maf_agent_session ENABLE ROW LEVEL SECURITY"))
+                c.execute(text("ALTER TABLE maf_agent_session FORCE ROW LEVEL SECURITY"))
+                c.execute(text("DROP POLICY IF EXISTS maf_agent_session_tenant_isolation "
+                               "ON maf_agent_session"))
                 c.execute(text(
-                    "INSERT INTO maf_agent_session (organization_id, thread_id, "
-                    "agent_name, session_json, transcript_digest, session_fingerprint) "
-                    "VALUES (CAST(:a AS uuid), :t, 'evil', '{}'::jsonb, :d, :d)"),
-                    {"a": org_a, "t": tid, "d": "0" * 64})
-            assert "row-level security" in str(refused.value).lower()
-    finally:
-        # A move of the owner moves the grants of the old owner too, so the app
-        # role gets its grant back when the table moves back.
-        with graph_as_app.admin_engine.begin() as c:
-            c.execute(text("ALTER TABLE maf_agent_session OWNER TO CURRENT_USER"))
-            c.execute(text("ALTER TABLE maf_agent_session ENABLE ROW LEVEL SECURITY"))
-            c.execute(text("ALTER TABLE maf_agent_session FORCE ROW LEVEL SECURITY"))
-            c.execute(text("DROP POLICY IF EXISTS maf_agent_session_tenant_isolation "
-                           "ON maf_agent_session"))
-            c.execute(text(
-                "CREATE POLICY maf_agent_session_tenant_isolation ON maf_agent_session "
-                "USING (organization_id = current_setting('app.tenant_id', true)::uuid) "
-                "WITH CHECK (organization_id = "
-                "current_setting('app.tenant_id', true)::uuid)"))
-            c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON maf_agent_session "
-                           f"TO {_APP_ROLE}"))
+                    "CREATE POLICY maf_agent_session_tenant_isolation ON maf_agent_session "
+                    "USING (organization_id = current_setting('app.tenant_id', true)::uuid) "
+                    "WITH CHECK (organization_id = "
+                    "current_setting('app.tenant_id', true)::uuid)"))
+                c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON maf_agent_session "
+                               f"TO {_APP_ROLE}"))
 
 
 @_DB_GATE
@@ -2149,3 +2345,232 @@ def test_r8_the_probe_through_the_real_executor_and_the_real_fold(
     assert _MEMORY in model.bodies[2]["messages"][0]["content"]
     rows = _stored(graph_as_app, tid)
     assert len(rows) == 1 and _MEMORY not in json.dumps(rows[0][2])
+
+
+# ── 13. Task 2948: a mid-run steer never drops the session ──────────────────
+#
+# The gateway saves each steer as a user row with a ``steered`` mark, at the 202 and
+# before any run reads it. The digests skip such a row only while the stored session
+# holds that steer as a turn of its own (``steer.STEER_TURN_KEY``, task 2494). A steer
+# that no model call took counts, so the load drops and the run reads the text history.
+
+_STEER = "also check the archive folder"
+
+
+def _with_steers(messages: list[Any], *steers: str) -> list[Any]:
+    """*messages* after one tool boundary took each of *steers*.
+
+    The real ``steer.buffer_guidance`` and ``steer.SteerTurns`` make each turn, so the
+    mark, the ``[steer from ...]`` head and the frame of two or more are production's.
+    """
+    import uuid
+
+    from orchestrator import steer
+
+    thread = f"thread-2948-{uuid.uuid4().hex[:8]}"
+    for words in steers:
+        assert steer.buffer_guidance(thread, _OWNER, words)
+    return steer.SteerTurns(thread)._with_turns(list(messages))
+
+
+def _answer_with_steers(turn: Any, current: str, answer: str, *steers: str) -> None:
+    """What a run that took *steers* at a tool boundary appends to its session."""
+    messages = list(turn.session.state.get(store.HISTORY_SOURCE_ID, {}).get("messages", []))
+    messages = _with_steers([*messages, _message("user", current)], *steers)
+    turn.session.state[store.HISTORY_SOURCE_ID] = {
+        "messages": [*messages, _message("assistant", answer)],
+    }
+
+
+def _last_reason(store_log: _LogSpy) -> str | None:
+    return store_log.named("native_session.load")[-1]["reason"]
+
+
+def test_a_steered_run_hits_on_the_next_turn(fake_db, store_log) -> None:
+    """The run began on ``_PROPOSE``, and a tool boundary took the steer, so its session
+    holds the steer turn. The steer row (``steered`` mark) came while it ran. The save
+    digest never held that row, so the next load must not count it either."""
+    tid = "thread-f20-steer"
+    fake_db.chat(tid, rows=[("user", _PROPOSE)])
+    turn = _begin(tid, _PROPOSE)
+    _answer_with_steers(turn, _PROPOSE, _ASK, _STEER)
+    assert _finish(turn) == "saved"
+    fake_db.chats[tid]["rows"] = [("user", _PROPOSE), ("user", _STEER, True), ("assistant", _ASK),
+                                  ("user", "yes")]
+    # The browser shows the steer as a user turn of its own.
+    browser = [{"role": "user", "content": _PROPOSE}, {"role": "user", "content": _STEER},
+               {"role": "assistant", "content": _ASK}]
+    nxt = _begin(tid, "yes", browser=browser)
+    assert nxt.outcome == "hit", store_log.outcomes()
+
+
+def test_a_late_steer_that_no_model_call_took_drops_the_session(fake_db, store_log) -> None:
+    """Review of PR 2521. The member steers while the model writes its last answer. No
+    model call takes the steer, so the saved session does not hold it, and the run end
+    gives it back. The follow-up that takes it is stopped, so it saves no session, and
+    the gateway saves no user row for a follow-up. The next load must drop. A hit sends
+    no history, and the model would never read the steer that the member sees."""
+    tid = "thread-f20-steer-late"
+    fake_db.chat(tid, rows=[("user", _PROPOSE)])
+    turn = _begin(tid, _PROPOSE)
+    _answer(turn, _PROPOSE, _ASK)
+    assert _finish(turn) == "saved"
+    fake_db.chats[tid]["rows"] = [("user", _PROPOSE), ("assistant", _ASK), ("user", _STEER, True),
+                                  ("user", "yes")]
+    browser = [{"role": "user", "content": _PROPOSE}, {"role": "assistant", "content": _ASK},
+               {"role": "user", "content": _STEER}]
+    nxt = _begin(tid, "yes", browser=browser)
+    assert nxt.outcome == "digest_drop" and not nxt.loaded, store_log.outcomes()
+    assert _last_reason(store_log) == "transcript"
+
+
+def test_a_plain_turn_with_the_same_words_does_not_hold_a_late_steer(fake_db, store_log) -> None:
+    """Only a steer turn holds a steer. An earlier real turn with the same words does not."""
+    tid = "thread-f20-steer-plain"
+    fake_db.chat(tid, rows=[("user", _STEER)])
+    first = _begin(tid, _STEER)
+    _answer(first, _STEER, "Done.")
+    assert _finish(first) == "saved"
+    rows = [("user", _STEER), ("assistant", "Done."), ("user", _PROPOSE)]
+    fake_db.chats[tid]["rows"] = rows
+    second = _begin(tid, _PROPOSE)
+    assert second.outcome == "hit"
+    _answer(second, _PROPOSE, _ASK)
+    assert _finish(second) == "saved"
+    fake_db.chats[tid]["rows"] = [*rows, ("assistant", _ASK), ("user", _STEER, True), ("user", "yes")]
+    assert _begin(tid, "yes").outcome == "digest_drop"
+    assert _last_reason(store_log) == "transcript"
+
+
+def test_one_held_steer_turn_holds_one_steer_row(fake_db, store_log) -> None:
+    """The member sends the same words twice. A tool boundary took the first steer, and
+    the second came too late. One steer turn excuses one row, so the second row counts."""
+    tid = "thread-f20-steer-twice"
+    fake_db.chat(tid, rows=[("user", _PROPOSE)])
+    turn = _begin(tid, _PROPOSE)
+    _answer_with_steers(turn, _PROPOSE, _ASK, _STEER)
+    assert _finish(turn) == "saved"
+    fake_db.chats[tid]["rows"] = [("user", _PROPOSE), ("user", _STEER, True), ("assistant", _ASK),
+                                  ("user", _STEER, True), ("user", "yes")]
+    assert _begin(tid, "yes").outcome == "digest_drop"
+    assert _last_reason(store_log) == "transcript"
+
+
+def test_two_steers_that_one_boundary_took_both_hit(fake_db, store_log) -> None:
+    """Two steers in one run: the newest turn ends with ``steer.steers_frame`` (task 3130).
+    The frame is not the member's words, so both rows still match their turns."""
+    tid = "thread-f20-steer-frame"
+    second = "and skip the spam folder"
+    fake_db.chat(tid, rows=[("user", _PROPOSE)])
+    turn = _begin(tid, _PROPOSE)
+    _answer_with_steers(turn, _PROPOSE, _ASK, _STEER, second)
+    held = turn.session.state[store.HISTORY_SOURCE_ID]["messages"]
+    assert "new messages came in" in held[-2].text, "the newest steer turn holds the frame"
+    assert _finish(turn) == "saved"
+    fake_db.chats[tid]["rows"] = [("user", _PROPOSE), ("user", _STEER, True), ("user", second, True),
+                                  ("assistant", _ASK), ("user", "yes")]
+    assert _begin(tid, "yes").outcome == "hit", store_log.outcomes()
+
+
+def test_without_the_mark_the_same_rows_still_drop(fake_db, store_log) -> None:
+    """The mark is what makes it a hit: an ordinary user row in the middle changes the transcript."""
+    tid = "thread-f20-steer-unmarked"
+    fake_db.chat(tid, rows=[("user", _PROPOSE)])
+    turn = _begin(tid, _PROPOSE)
+    _answer_with_steers(turn, _PROPOSE, _ASK, _STEER)
+    assert _finish(turn) == "saved"
+    fake_db.chats[tid]["rows"] = [("user", _PROPOSE), ("user", _STEER), ("assistant", _ASK), ("user", "yes")]
+    assert _begin(tid, "yes").outcome == "digest_drop"
+
+
+def test_a_second_turn_after_a_steer_saves_a_digest_that_the_third_turn_matches(fake_db, store_log) -> None:
+    """The steer turn survives the restore, the compaction and the save of the second turn."""
+    tid = "thread-f20-steer-3"
+    fake_db.chat(tid, rows=[("user", _PROPOSE)])
+    turn = _begin(tid, _PROPOSE)
+    _answer_with_steers(turn, _PROPOSE, _ASK, _STEER)
+    assert _finish(turn) == "saved"
+    rows = [("user", _PROPOSE), ("user", _STEER, True), ("assistant", _ASK), ("user", "yes")]
+    fake_db.chats[tid]["rows"] = rows
+    turn2 = _begin(tid, "yes")
+    assert turn2.outcome == "hit"
+    _answer(turn2, "yes", "Applied.")
+    assert _finish(turn2) == "saved"
+    fake_db.chats[tid]["rows"] = [*rows, ("assistant", "Applied."), ("user", "thanks")]
+    assert _begin(tid, "thanks").outcome == "hit"
+
+
+def test_a_drop_after_a_held_steer_saves_a_digest_that_the_next_turn_matches(fake_db, store_log) -> None:
+    """A load that does not hit starts a fresh session, and the run reads the text history.
+    That session holds the steer only as a plain user turn, so the save digest counts
+    the steer row, as the next load will."""
+    tid = "thread-f20-steer-drop"
+    fake_db.chat(tid, rows=[("user", _PROPOSE)])
+    turn = _begin(tid, _PROPOSE)
+    _answer_with_steers(turn, _PROPOSE, _ASK, _STEER)
+    assert _finish(turn) == "saved"
+    rows = [("user", _PROPOSE), ("user", _STEER, True), ("assistant", _ASK), ("user", "yes")]
+    fake_db.chats[tid]["rows"] = rows
+    # The browser lost a turn, so this load drops for its own reason.
+    turn2 = _begin(tid, "yes", browser=[{"role": "user", "content": _PROPOSE}])
+    assert turn2.outcome == "digest_drop" and _last_reason(store_log) == "browser_dropped_turn"
+    turn2.session.state[store.HISTORY_SOURCE_ID] = {"messages": [
+        _message("user", _PROPOSE), _message("user", _STEER), _message("assistant", _ASK),
+        _message("user", "yes"), _message("assistant", "Applied."),
+    ]}
+    assert _finish(turn2) == "saved"
+    fake_db.chats[tid]["rows"] = [*rows, ("assistant", "Applied."), ("user", "thanks")]
+    assert _begin(tid, "thanks").outcome == "hit", store_log.outcomes()
+
+
+@_DB_GATE
+def test_r8_a_steered_run_then_hits_and_holds_the_steer_once(graph_as_app, store_log) -> None:
+    """Task 2948, R8: the real SQL reads the ``steered`` mark of a real row, written the way
+    the gateway writes it (``_write_prompt_row`` with a ``steered`` custom event)."""
+    import uuid
+
+    from gateway.routes.chat import MessageRecord, _upsert_messages
+
+    org, tid = graph_as_app.org_a, _tid()
+    _chat(org, tid)
+    _user_row(org, tid, _PROPOSE)
+    turn = _begin(tid, _PROPOSE, org=org)
+    # The member steers while the run works: the gateway saves the steer as a user row.
+    steer = MessageRecord(id=f"s-{uuid.uuid4().hex[:10]}", role="user", content=_STEER,
+                          timestamp=_tick(), custom_events=[{"name": "steered", "value": {}}])
+    assert _upsert_messages(tid, [steer], actor_email=_ALICE, organization_id=org) == []
+    # The run stores its own prompt, the steer turn and its answer in its session (task 2494).
+    _answer_with_steers(turn, _PROPOSE, _ASK, _STEER)
+    assert _finish(turn) == "saved"
+    _agent_row(org, tid, _ASK)
+    _user_row(org, tid, "yes")
+    browser = [{"role": "user", "content": _PROPOSE}, {"role": "user", "content": _STEER},
+               {"role": "assistant", "content": _ASK}]
+    nxt = _begin(tid, "yes", org=org, browser=browser)
+    assert nxt.loaded and store_log.outcomes()[-1] == "hit", store_log.outcomes()
+    texts = [m.text for m in nxt.session.state[store.HISTORY_SOURCE_ID]["messages"]]
+    assert sum(_STEER in t for t in texts) == 1
+    assert texts == [_PROPOSE, f"[steer from {_OWNER}] {_STEER}", _ASK]
+
+
+@_DB_GATE
+def test_r8_a_late_steer_drops_the_session(graph_as_app, store_log) -> None:
+    """Task 2948, R8: the same rows, but no model call took the steer, so the load drops."""
+    import uuid
+
+    from gateway.routes.chat import MessageRecord, _upsert_messages
+
+    org, tid = graph_as_app.org_a, _tid()
+    _chat(org, tid)
+    _user_row(org, tid, _PROPOSE)
+    turn = _begin(tid, _PROPOSE, org=org)
+    steer = MessageRecord(id=f"s-{uuid.uuid4().hex[:10]}", role="user", content=_STEER,
+                          timestamp=_tick(), custom_events=[{"name": "steered", "value": {}}])
+    assert _upsert_messages(tid, [steer], actor_email=_ALICE, organization_id=org) == []
+    _answer(turn, _PROPOSE, _ASK)
+    assert _finish(turn) == "saved"
+    _agent_row(org, tid, _ASK)
+    _user_row(org, tid, "yes")
+    nxt = _begin(tid, "yes", org=org)
+    assert not nxt.loaded and store_log.outcomes()[-1] == "digest_drop", store_log.outcomes()
+    assert _last_reason(store_log) == "transcript"

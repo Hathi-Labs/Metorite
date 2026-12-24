@@ -39,6 +39,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import branded
 from fastapi import HTTPException
 
 _log = get_logger("crm.text_asks")
@@ -64,7 +65,7 @@ PICK_MAX = 200
 
 #: The replies of a settle, in plain words.
 REPLY_MOVED = "That question changed, so nothing was saved. Ask me again for the latest figure."
-REPLY_FAILED = "That choice did not save. You can answer it in the Metorite web app."
+REPLY_FAILED = branded("That choice did not save. You can answer it in the Metorite web app.")
 
 
 def _key(member: str, channel: str) -> Any:
@@ -157,10 +158,11 @@ def question_text(q: Mapping[str, Any], options: Sequence[tuple[str, str]]) -> s
     return "\n".join(lines)
 
 
-def rule_text(body: str, scope: str) -> str:
-    """The text of the confirm of a held rule."""
+def rule_text(body: str, scope: str, about: str | None = None) -> str:
+    """The text of the confirm of a held rule. *about* names its field by
+    label (CRM-Q34-8)."""
     who = "everyone in your organization" if scope == "org" else "your own answers only"
-    return (f'Save this business rule? "{body}"\n'
+    return (f'Save this business rule{f" about the field {about}" if about else ""}? "{body}"\n'
             f"It applies to {who}. Reply YES to save it, or NO.")
 
 
@@ -279,7 +281,7 @@ async def offer(org: str, member: str, channel: str, ask: Mapping[str, Any]) -> 
             held = await pending_rule(org, member, ident)
             if held is None:
                 return None
-            text_, stored = rule_text(held["body"], held["scope"]), []
+            text_, stored = rule_text(held["body"], held["scope"], held.get("about")), []
         else:
             return None
         with organization_scope(org):

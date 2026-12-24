@@ -651,12 +651,17 @@ def test_the_migration_replays_with_no_change(ns) -> None:
     sql = _connections_migration().read_text(encoding="utf-8")
     with ns.admin_engine.begin() as c, c.connection.dbapi_connection.cursor() as cur:
         cur.execute(sql)
+        # 245 makes the one-row index again. 712 (CE-10i-2) dropped it, and
+        # this database is shared, so drop it here as the ladder does.
+        cur.execute("DROP INDEX integration_connections_one_live_idx")
     with ns.admin_engine.connect() as c:
         row = c.execute(text(
             "SELECT status, last_error FROM integration_connections "
             "WHERE organization_id = CAST(:o AS uuid)"), {"o": ns.org_a}).first()
         policies = c.execute(text(
-            "SELECT count(*) FROM pg_policies WHERE tablename = 'integration_connections'"),
+            # The tenant policy. 550 (AROH-1c) adds `<table>_definer_read` beside it.
+            "SELECT count(*) FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'integration_connections' "
+            "AND policyname NOT LIKE '%\\_definer\\_read'"),
         ).scalar()
         forced = c.execute(text(
             "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class "

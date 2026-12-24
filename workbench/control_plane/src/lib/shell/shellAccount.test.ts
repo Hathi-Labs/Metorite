@@ -53,7 +53,16 @@ vi.mock("next-auth/react", () => ({
   signOut: vi.fn(async () => undefined),
 }));
 
-import { AccountFoot, AccountFootMenu, OrglessAccounts, footBox } from "@/components/AccountSwitcher";
+import {
+  AccountFoot,
+  AccountFootMenu,
+  BLOCKED_STEP,
+  OrglessAccounts,
+  PushTurnOn,
+  footBox,
+  pushViewRow,
+  type AccountPushView,
+} from "@/components/AccountSwitcher";
 import { PANES, visibleSections } from "@/lib/nav";
 import type { Accounts } from "@/lib/accountSwitch";
 import { ShellBarRow } from "./ShellBar";
@@ -102,12 +111,15 @@ describe("the bar holds no account", () => {
     // nowhere else: not in the trigger, the classic foot or the phone.
     const src = SWITCHER();
     expect(src).not.toMatch(/BarSignature|data-shell-signature|MetoriteFoot|data-metorite|ourMarkLeads/);
-    expect(src.match(/<MetoriteMark\b/g) ?? []).toHaveLength(1);
-    expect(src).toMatch(/case "brand":\s*return \(\s*<div data-account-brand=""[^>]*>\s*<MetoriteMark size=\{14\} \/>\s*<span>Metorite<\/span>\s*<\/div>\s*\);/);
+    // AROH-3: the row draws the brand's mark and word (`ProductMark`,
+    // `productName()`). With the default brand they are the comet and
+    // "Metorite" (`src/lib/brand.test.ts`).
+    expect(src.match(/<(?:MetoriteMark|ProductMark)\b/g) ?? []).toHaveLength(1);
+    expect(src).toMatch(/case "brand":\s*return \(\s*<div data-account-brand=""[^>]*>\s*(?:\{\/\*[^*]*\*\/\}\s*)?<ProductMark size=\{14\} \/>\s*<span>\{productName\(\)\}<\/span>\s*<\/div>\s*\);/);
     // The trigger, the classic foot and the phone draw no comet.
     const foot = src.slice(src.indexOf("export function AccountFoot("), src.indexOf("export function AccountFootMenu"));
     const rest = src.slice(src.indexOf("export function OrglessAccounts"));
-    for (const part of [foot, rest, src.slice(0, src.indexOf("export function AccountFoot("))]) expect(part).not.toContain("MetoriteMark size");
+    for (const part of [foot, rest, src.slice(0, src.indexOf("export function AccountFoot("))]) for (const mark of ["MetoriteMark size", "ProductMark size"]) expect(part).not.toContain(mark);
     // The Metorite foot is gone, and its file with it.
     expect(existsSync(join(SRC, "components/MetoriteFoot.tsx"))).toBe(false);
   });
@@ -216,7 +228,8 @@ describe("the foot's menu: the accounts, You, Settings, then sign-out", () => {
 
   it("draws its rows from accountMenu alone", () => {
     const foot = footSource();
-    expect(foot).toMatch(/accountMenu\(sections, \{ layout, switcher: accounts\.enabled, others: others\.length, pages, assistant, tour \}\)/);
+    // ORG-USAGE-3a: `usage` adds "Your usage" to You, from the same list.
+    expect(foot).toMatch(/accountMenu\(sections, \{ layout, switcher: accounts\.enabled, others: others\.length, pages, assistant, agents, usage, tour \}\)/);
     // GD-5a: "Take the tour" is a row of the list (`TAKE_TOUR_ITEM`), never one drawn here.
     expect(foot).not.toMatch(/accountLinks|MY_ACCESS|"\/people\/me"|"\/settings\/appearance"|Change my layout|Take the tour/);
   });
@@ -329,10 +342,14 @@ describe("the menu never leaves the top of the window", () => {
 // Review of 2026-10-14, P1: no sidebar mounts for a member with no
 // organization, so the foot cannot carry the account acts there.
 describe("a member with no organization keeps the account acts", () => {
-  it("the org-less card draws OrglessAccounts", () => {
+  it("the org-less screen draws OrglessAccounts", () => {
     const gate = code(read("components/AccessGate.tsx"));
     const arm = gate.slice(gate.indexOf("if (isOrgless(access))"), gate.indexOf("if (canSeePath(access, pathname))"));
-    expect(arm).toMatch(/<OrglessAccounts \/>/);
+    expect(arm).toMatch(/<NoMembership\b/);
+    // Behind a press, because it names the other accounts of this browser (task 6025).
+    expect(code(read("components/onboarding/NoMembership.tsx"))).toMatch(/\{showHeld && <OrglessAccounts \/>\}/);
+    // Task 6341: the Aroh chooser wraps the list in a centred box, so the press guards a block.
+    expect(code(read("components/onboarding/NoMembership.tsx"))).toMatch(/\{showHeld && \(\s*<div[^}]*<OrglessAccounts \/>/);
   });
 
   it("draws the account and Sign out, and no page that needs an org", () => {
@@ -385,5 +402,118 @@ describe("the frames", () => {
     expect(shell).toMatch(/<DrawerAccountHeader onClose=\{close\} \/>/);
     expect(shell).toMatch(/<DrawerAccountFoot /);
     expect(shell).not.toMatch(/(?<!Drawer)AccountFoot\b/);
+  });
+});
+
+describe("the push column of the foot menu (PUSH-ASK, task 4960)", () => {
+  const ACTIVE = { email: "asha@example.com", name: "Asha Rao" };
+  const ACCOUNTS: Accounts = {
+    enabled: true,
+    active: ACTIVE,
+    others: [
+      { slot: 2, email: "asha@fracktal.in", name: "Asha R", organization: "Fracktal Works" },
+      { slot: 0, email: "ops@acme.com", name: null, organization: null },
+    ],
+  };
+  const view = (rows: Record<string, ReturnType<AccountPushView["rowOf"]>>, over: Partial<AccountPushView> = {}): AccountPushView => ({
+    rowOf: (email) => rows[email] ?? "hidden",
+    busy: null,
+    error: null,
+    turnOn: vi.fn(),
+    ...over,
+  });
+  const menu = (push?: AccountPushView) =>
+    renderToStaticMarkup(createElement(AccountFootMenu, { accounts: ACCOUNTS, orgName: "Acme", sections: SECTIONS, layout: true, onChanged: () => {}, push }));
+  const turnOns = (html: string) => [...html.matchAll(/data-account-turn-on="([^"]+)"/g)].map((m) => m[1]);
+
+  it("shows each account's state, with Turn on beside each account that does not get its pushes", () => {
+    const html = menu(view({ "asha@example.com": "on", "asha@fracktal.in": "off", "ops@acme.com": "blocked" }));
+    expect(text(html)).toContain("Notifications on this browser");
+    expect(text(html)).toContain("No notifications on this browser");
+    expect(text(html)).toContain("Notifications blocked in this browser");
+    // Turn on only beside the account that is off, and it saves for that account's slot.
+    expect(turnOns(html)).toEqual(["2"]);
+    expect(html).toContain('aria-label="Turn on notifications for asha@fracktal.in on this browser"');
+  });
+
+  it("the active account that is off saves as itself", () => {
+    const html = menu(view({ "asha@example.com": "off" }));
+    expect(turnOns(html)).toEqual(["active"]);
+    const head = html.slice(html.indexOf("data-current-account"), html.indexOf("Switch account"));
+    expect(head).toContain('data-account-push="off"');
+  });
+
+  it("an account that gets its pushes, or is blocked, has no Turn on", () => {
+    expect(turnOns(menu(view({ "asha@example.com": "on", "asha@fracktal.in": "on", "ops@acme.com": "blocked" })))).toEqual([]);
+  });
+
+  it("the flag off draws no column at all, and no push view draws none", () => {
+    for (const html of [menu(view({})), menu()]) {
+      expect(html).not.toContain("data-account-push");
+      expect(html).not.toContain("notifications");
+      expect(turnOns(html)).toEqual([]);
+    }
+  });
+
+  it("a failed Turn on says so", () => {
+    const html = menu(view({ "asha@example.com": "off" }, { error: "This browser blocks notifications." }));
+    expect(html).toMatch(/role="alert"[^>]*>This browser blocks notifications\.</);
+  });
+
+  it("a failed Turn on that names an address offers a Copy button (task 6379)", () => {
+    const rows = { "asha@example.com": "off" } as const;
+    const html = menu(view(rows, { error: "Open brave://settings/privacy.", errorCopy: "brave://settings/privacy" }));
+    expect(html).toContain("Copy address");
+    expect(menu(view(rows, { error: "No address here." }))).not.toContain("Copy address");
+  });
+
+  it("a tap calls turnOn with the account and its slot, and the busy row shows loading", () => {
+    const push = view({});
+    const slot = PushTurnOn({ email: "asha@fracktal.in", slot: 2, push }) as unknown as { props: { onClick: () => void } };
+    slot.props.onClick();
+    expect(push.turnOn).toHaveBeenCalledWith("asha@fracktal.in", 2);
+    const mine = PushTurnOn({ email: ACTIVE.email, slot: null, push }) as unknown as { props: { onClick: () => void } };
+    mine.props.onClick();
+    expect(push.turnOn).toHaveBeenLastCalledWith(ACTIVE.email, null);
+    const busy = renderToStaticMarkup(createElement(PushTurnOn, { email: "ops@acme.com", slot: 0, push: { ...push, busy: "ops@acme.com" } }));
+    const idle = renderToStaticMarkup(createElement(PushTurnOn, { email: "ops@acme.com", slot: 0, push }));
+    expect(busy).not.toBe(idle);
+  });
+
+  it("AccountFoot passes the push view to its menu", () => {
+    const src = footSource();
+    expect(src).toMatch(/const push = useAccountPush\(open, accounts\.enabled\);/);
+    // The one element that `AccountFoot` mounts, up to its own close.
+    const mount = /<AccountFootMenu\b[\s\S]*?\/>/.exec(src)?.[0] ?? "";
+    expect(mount).toContain("push={push}");
+  });
+
+  it("the state words never cut, and sit outside the switch button", () => {
+    const html = menu(view({ "asha@fracktal.in": "off" }));
+    const line = html.slice(html.indexOf('data-account-push="off"'));
+    expect(line.slice(0, line.indexOf("data-account-turn-on"))).not.toContain("truncate");
+    expect(html).not.toMatch(/<button(?:(?!<\/button>)[\s\S])*data-account-push=/);
+  });
+
+  it("a blocked browser gets one line of steps, and no other state does", () => {
+    const html = menu(view({ "asha@example.com": "blocked", "asha@fracktal.in": "blocked" }));
+    expect(html.split("data-account-push-help").length - 1).toBe(1);
+    expect(text(html)).toContain(BLOCKED_STEP.replace("'", "&#x27;"));
+    expect(menu(view({ "asha@example.com": "off", "asha@fracktal.in": "on" }))).not.toContain("data-account-push-help");
+  });
+
+  it("keeps the line's space while the read runs, only when a column is expected", () => {
+    const at = (expected: boolean, permission: NotificationPermission = "default") =>
+      pushViewRow(undefined, expected, ACTIVE.email, "supported", permission);
+    expect(at(true)).toBe("loading");
+    expect(at(true, "denied")).toBe("blocked");
+    expect(at(false)).toBe("hidden");
+    expect(pushViewRow(null, true, ACTIVE.email, "supported", "default")).toBe("hidden");
+    const loading = menu(view({ "asha@example.com": "loading" }));
+    const on = menu(view({ "asha@example.com": "on" }));
+    const classes = (html: string) => /data-account-push="[a-z]+" class="([^"]+)"/.exec(html)?.[1];
+    expect(classes(loading)).toContain("min-h-9");
+    expect(classes(loading)).toBe(classes(on));
+    expect(turnOns(loading)).toEqual([]);
   });
 });

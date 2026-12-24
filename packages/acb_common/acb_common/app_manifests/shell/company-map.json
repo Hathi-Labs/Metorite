@@ -1,0 +1,13 @@
+{
+  "studio": 1,
+  "kind": "system",
+  "id": "company-map",
+  "contributes": {
+    "nav": [
+      {
+        "href": "/company-map",
+        "feature": "crm"
+      }
+    ]
+  }
+}

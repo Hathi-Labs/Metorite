@@ -8,6 +8,7 @@ import {
   buildItems,
   contextPane,
   heldPanes,
+  offersJob,
   rank,
   readRecent,
   rememberRecent,
@@ -331,7 +332,7 @@ describe("every app the member holds, with nothing pinned", () => {
       .filter((i) => i.group === "go")
       .map((i) => i.href);
 
-  it("an admin who pinned nothing finds all twelve live panes, Admin and AI Studio too", () => {
+  it("an admin who pinned nothing finds all thirteen live panes, Admin and AI Studio too", () => {
     const sections = visibleSections([...LIVE_FEATURES, ...PREVIEW_FEATURES], true, false);
     // The sidebar's own input, with nothing starred and every app known: it
     // holds nothing to draw. The bar still lists the FULL held set below.
@@ -341,10 +342,13 @@ describe("every app the member holds, with nothing pinned", () => {
       "/calendar",
       "/people/me",
       "/email",
-      "/whatsapp",
       "/projects",
       "/crm",
       "/people",
+      // Team chats since 2026-12-11 (TC-L1, task 6161), gated on `chat`.
+      "/team-chats",
+      // Company map since 2026-12-12 (MAP-2, task 5811), gated on `crm`.
+      "/company-map",
       "/chat",
       // Studio since 2026-11-05 (D179), gated on `workflows` until J1-1.
       "/studio",
@@ -361,6 +365,7 @@ describe("every app the member holds, with nothing pinned", () => {
     expect(goHrefs(["tasks", "chat"], false)).toEqual([
       "/calendar",
       "/people/me",
+      "/team-chats",
       "/chat",
       "/settings/appearance",
       "/integrations",
@@ -374,7 +379,8 @@ describe("every app the member holds, with nothing pinned", () => {
     expect(top(admin, true, "appro")).toContain("/approvals");
     expect(top(admin, true, "orga")[0]).toBe("/settings/organization");
     expect(top(admin, true, "chat")).toContain("/chat");
-    expect(top(admin, true, "whats")).toContain("/whatsapp");
+    // D241.14 (QW-4): My WhatsApp is a preview pane, so no search finds it.
+    expect(top(admin, true, "whats")).not.toContain("/whatsapp");
     expect(top(admin, true, "cal")).toContain("/calendar");
   });
 
@@ -390,6 +396,18 @@ describe("every app the member holds, with nothing pinned", () => {
     const preview = new Set(PANES.filter((p) => p.launch === "preview").map((p) => p.href));
     const go = goHrefs([...LIVE_FEATURES, ...PREVIEW_FEATURES], true);
     expect(go.filter((h) => preview.has(h))).toEqual([]);
+  });
+
+  it("offers no coordinator job of a preview pane, even with the grant (D241.14, QW-4)", () => {
+    const bar = (preview: boolean) =>
+      buildItems(heldPanes(visibleSections(LIVE_FEATURES, true, preview)), false, LIVE_FEATURES);
+    expect(offersJob(bar(false), "compose")).toBe(true);
+    expect(offersJob(bar(false), "whatsapp-reply")).toBe(false);
+    // The preview flag restores the pane, and its job with it.
+    expect(offersJob(bar(true), "whatsapp-reply")).toBe(true);
+    // The coordinator's row goes through the same test.
+    const barSource = readFileSync(fileURLToPath(new URL("./CommandBar.tsx", import.meta.url)), "utf-8");
+    expect(barSource).toContain('coordinator?.kind === "job" && offersJob(items, coordinator.job)');
   });
 
   it("never links to a Center, even with the preview flag on (D49)", () => {

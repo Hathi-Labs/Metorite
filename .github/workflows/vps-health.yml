@@ -70,9 +70,20 @@ jobs:
               # -m 40, not 25 (H-60): Caddy holds a request to a down
               # upstream for 30 s (lb_try_duration) before its 502. A shorter
               # bound reads that as 000, UNREACHABLE, and points at the network.
-              code="$(curl -s -o /dev/null -m 40 -w '%{http_code}' "$url" 2>/dev/null || echo 000)"
-              # 2xx/3xx/4xx are all "alive" — a redirect to sign-in and a 401
-              # both prove the stack compiled and is serving.
+              #
+              # 🔴 ONE CODE, NEVER TWO (2026-10-03). This line used to end in
+              # `|| echo 000` INSIDE the `$(...)`. When the connect fails, curl
+              # prints `000` through -w AND exits non-zero. So the `echo` added
+              # a second `000`, and the code read `000000`. That matched no
+              # alarm arm and fell through to "OK (HTTP 000000)". Production
+              # HTTPS was down for hours that morning, and every hourly run
+              # said HEALTHY. Fence: tests/unit/test_vps_health_probe.py.
+              code="$(curl -s -o /dev/null -m 40 -w '%{http_code}' "$url" 2>/dev/null)" || true
+              [ -n "$code" ] || code=000
+              # An ALLOWLIST. Only 2xx/3xx/4xx are "alive" — a redirect to
+              # sign-in and a 401 both prove the stack compiled and is serving.
+              # Anything else retries: 000, a 5xx, or a value that is not one
+              # real status.
               #
               # 🔴 **A 5xx is NOT alive, and this line used to say it was.**
               # Measured 2026-09-01: the workbench answered HTTP 500 on EVERY
@@ -82,8 +93,7 @@ jobs:
               # response means the stack is serving", and a Next.js server with
               # no `.next` directory serves 500s perfectly.
               case "$code" in
-                000|5[0-9][0-9]) ;;
-                *) break ;;
+                [234][0-9][0-9]) break ;;
               esac
               echo "  $name attempt $attempt got HTTP ${code} — retrying in 20s"
               sleep 20
@@ -93,11 +103,14 @@ jobs:
             # deploy routinely served 500s for minutes, this would have paged
             # on every release. The two changes ship together and the fence
             # `test_deploy_next_build_swap.py` holds both ends.
+            #
+            # The same ALLOWLIST as the retry loop. OK is the one arm that a
+            # code must EARN. The catch-all is the outage arm, so a code that
+            # nobody foresaw reads as down and never as up (2026-10-03).
             case "$code" in
-              000)
-                HEALTHY=0
-                REPORT="${REPORT}- **${name}**: UNREACHABLE (no response after 3 attempts) — \`${url}\`"$'\n'
-                echo "::error::${name} unreachable at ${url}"
+              [234][0-9][0-9])
+                REPORT="${REPORT}- **${name}**: OK (HTTP ${code}) — \`${url}\`"$'\n'
+                echo "${name} OK (HTTP ${code})"
                 ;;
               5[0-9][0-9])
                 HEALTHY=0
@@ -105,8 +118,9 @@ jobs:
                 echo "::error::${name} answers HTTP ${code} at ${url} — up, but broken for every user"
                 ;;
               *)
-                REPORT="${REPORT}- **${name}**: OK (HTTP ${code}) — \`${url}\`"$'\n'
-                echo "${name} OK (HTTP ${code})"
+                HEALTHY=0
+                REPORT="${REPORT}- **${name}**: UNREACHABLE (no real status after 3 attempts, curl gave ${code}) — \`${url}\`"$'\n'
+                echo "::error::${name} unreachable at ${url} (curl gave ${code})"
                 ;;
             esac
           done
@@ -118,8 +132,8 @@ jobs:
             echo "REPORT_EOF"
           } >> "$GITHUB_OUTPUT"
 
-  # ⚠️ THE INVERSE OF THE PROBE ABOVE. There, any HTTP answer means alive.
-  # Here, an answer is the failure.
+  # ⚠️ THE INVERSE OF THE PROBE ABOVE. There, a 2xx, 3xx or 4xx answer means
+  # alive. Here, an answer is the failure.
   #
   # Deliberately its own job, and it does NOT touch the outage issue. A public
   # schema and an unreachable box are different failures with different fixes,
@@ -147,19 +161,23 @@ jobs:
           # watcher.
           FAILED=0
           for path in /openapi.json /docs /redoc; do
-            code="$(curl -s -o /dev/null -m 25 -w '%{http_code}' "${BASE}${path}" 2>/dev/null || echo 000)"
-            # A failed probe yields an empty or repeated code — "000000" is
-            # observed, and health-watchdog.sh carries the same note. So match
-            # a real 3-digit status rather than testing `!= 000`, and never
-            # print OK for a request that got no answer at all.
+            # One code, never two. `|| echo 000` inside the `$(...)` made a
+            # failed connect read `000000`. The same idiom made the `probe` job
+            # report a dead box as HEALTHY on 2026-10-03. See the note there.
+            code="$(curl -s -o /dev/null -m 25 -w '%{http_code}' "${BASE}${path}" 2>/dev/null)" || true
+            [ -n "$code" ] || code=000
+            # An ALLOWLIST again. Only a real 2xx/3xx/4xx proves the route
+            # answered. A 000, a 5xx or a value that is not one real status
+            # proves nothing, so it never prints OK. It is also not a failure
+            # HERE, because the `probe` job owns reachability.
             case "$code" in
               200)
                 echo "::error::${BASE}${path} answers 200 — production is running as ACB_ENV=dev"
                 FAILED=1 ;;
-              [1-5][0-9][0-9])
+              [234][0-9][0-9])
                 echo "OK      ${path} -> HTTP ${code}" ;;
               *)
-                echo "        ${path} -> no answer, see the probe job" ;;
+                echo "        ${path} -> HTTP ${code}, not confirmed closed, see the probe job" ;;
             esac
           done
 
@@ -217,26 +235,41 @@ jobs:
           # box that silently stopped converging looked identical to one that
           # had nothing to do.
           # ⚠️ WS-38, 2026-10-16: production serves `release`, NOT `main`.
-          # `release` moves once a day (deploy.yml, the schedule), so `main`
-          # runs up to a day ahead BY DESIGN. This job compared with main until
-          # then, and under the daily clock it would have failed every day at
-          # three hours past the first merge. It now asks two questions:
+          # `release` moves at three slots a day (deploy.yml, D194), so `main`
+          # runs hours ahead BY DESIGN. This job compared with main until
+          # then, and it would have failed each day. It asks two questions:
           #   1. Does the box serve `release`?  (delivery landed)
-          #   2. Did `release` move in the last 30 hours, when main had a
-          #      commit for it?  (the daily release ran)
+          #   2. Did the last closed slot ship what was ready for it?
           # Fence: tests/unit/test_daily_release.py.
           git fetch -q origin release main
           want="$(git rev-parse origin/release)"
+          # CIV-30b: a slot ships `green/main` (CIV-30), so a red main holds
+          # the release by design. No `green/main` (a fetch error) keeps the
+          # message of a release that did not run.
+          green=""
+          if git fetch -q origin +refs/heads/green/main:refs/remotes/origin/green/main 2>/dev/null; then
+            green="$(git rev-parse origin/green/main)"
+          fi
           got="$(curl -s -m 25 "${BASE}/version" 2>/dev/null \
                  | python3 -c 'import json,sys; print(json.load(sys.stdin).get("sha",""))' \
                  2>/dev/null || true)"
           now="$(date +%s)"
           rc=0
 
-          # ── 2. The daily release ran ──────────────────────────────────
+          # ── 2. The last closed slot shipped (CIV-21b, task 2219) ──────
           # The OLDEST commit on main that release does not hold. A squash
-          # merge's committer date is its merge time. Past 30 hours, one
-          # scheduled release (24 h apart) plus its worst case has passed.
+          # merge's committer date is its merge time. A slot closes here
+          # 2.5 h after its start: a release needs about 70 min to publish.
+          # A commit that was 6 h old at the slot, and still waits after the
+          # slot closed, means that the slot did not ship it: the slot shipped
+          # nothing, or a green/main that was hours old. A healthy slot can
+          # leave a commit up to 6 h old behind, because it ships green/main
+          # and a batch takes time.
+          # Measured on the 63 slots from 2026-12-02 to 12-22: this rule finds
+          # 9 slots, each shipped nothing, and it gives no false alarm. The
+          # old limit of 30 h was silent on the lost slot of 12-22 13:30.
+          # GitHub starts this "hourly" job only 3 or 4 times a day, so the
+          # rule must hold from one slot to the next, and not for one hour.
           # ⚠️ `tail`, never `head`: GitHub runs this under `bash -eo pipefail`.
           # `head -1` closes the pipe while `git log` still writes, git dies of
           # SIGPIPE (141), and the step ends red with no message. Measured
@@ -245,13 +278,32 @@ jobs:
           oldest="$(git log --format=%ct origin/release..origin/main | tail -n 1)"
           if [ -n "$oldest" ]; then
             lag=$(( (now - oldest) / 3600 ))
+            closed=$(( now - 9000 ))
+            day=$(( closed - closed % 86400 ))
+            slot=$(( day - 86400 + 77400 ))
+            # 05:30, 13:30 and 21:30 UTC, as seconds of the day.
+            for s in 19800 48600 77400; do
+              if [ $(( day + s )) -le "$closed" ]; then slot=$(( day + s )); fi
+            done
+            slot_at="$(date -u -d "@$slot" '+%Y-%m-%d %H:%M')"
             pending="$(git rev-list --count origin/release..origin/main)"
-            if [ "$lag" -ge 30 ] && [ "$RELEASE_HOLD" != "1" ]; then
-              echo "::error::release is ${pending} commit(s) behind main, and the oldest has waited ${lag}h. The daily release did not run."
-              echo "         Check: gh run list --workflow deploy.yml --event schedule"
+            if [ "$oldest" -le $(( slot - 21600 )) ] && [ "$RELEASE_HOLD" != "1" ]; then
+              if [ -n "$green" ] && [ "$green" = "$want" ]; then
+                # The slots ran and shipped green/main again. The cause is
+                # a red main: no batch passed after green/main.
+                red_since="$(git log --format=%H origin/green/main..origin/main | tail -n 1)"
+                echo "::error::release is ${pending} commit(s) behind main, and the oldest has waited ${lag}h. main has been red since ${red_since:0:12}. green/main holds the release."
+                echo "         Check: gh run list --workflow deploy.yml --event push --branch main"
+              else
+                echo "::error::release is ${pending} commit(s) behind main, and the oldest has waited ${lag}h. The ${slot_at} UTC release slot did not ship it."
+                echo "         Check: gh run list --workflow deploy.yml --event workflow_dispatch"
+                echo "         No run at the slot means that its timer did not start it (scripts/home_server/nightly_release.sh)."
+              fi
               rc=1
             else
-              echo "release is ${pending} commit(s) behind main, oldest ${lag}h${RELEASE_HOLD:+ (RELEASE_HOLD=$RELEASE_HOLD)}. Normal under the daily clock."
+              why="Normal: the ${slot_at} UTC slot left nothing old behind."
+              if [ "$RELEASE_HOLD" = "1" ]; then why="RELEASE_HOLD=1, so no slot ships and no alarm is raised."; fi
+              echo "release is ${pending} commit(s) behind main, oldest ${lag}h. ${why}"
             fi
           fi
 

@@ -37,3 +37,16 @@ def guide_allowed(organization_id: str | None) -> bool:
         return False
     listed = guide_orgs()
     return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def connect_guide_allowed(organization_id: object) -> bool:
+    """``CONNECT_GUIDE_ORGS`` holds the org, or ``*`` (LCJ-1, task 5677).
+
+    The ONE reader of the flag. The gateway and the orchestrator both call it.
+    Default off. The org comes from the session, never from the request (R5).
+    It reads the value on each call, so a SIGHUP reload applies a change."""
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "connect_guide_orgs", "") or ""))
+    return "*" in listed or org in listed

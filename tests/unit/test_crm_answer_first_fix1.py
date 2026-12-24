@@ -183,7 +183,8 @@ async def test_with_an_act_and_a_crm_ask_both_pending_yes_never_saves_a_rule(
     async def has_pending(req):
         return True
 
-    async def settle(req, message):
+    async def settle(req, message, *, forwarded):
+        assert forwarded is False
         voided.append(message)
         return None  # "yes" is no Confirm: the act closes, and the message runs
 
@@ -192,7 +193,7 @@ async def test_with_an_act_and_a_crm_ask_both_pending_yes_never_saves_a_rule(
         return "Saved for you."
 
     async def thread_turns(session_id, message_id):
-        return "yes", []
+        return "yes", [], False  # task 4715: the member typed it
 
     async def nothing(*args, **kwargs):
         return None
@@ -261,6 +262,7 @@ async def test_the_purge_reaches_the_crm_in_the_admin_route(db) -> None:
     out = await purge_member(PRIYA, admin=OWNER)
     assert any(s.startswith("UPDATE crm_business_rules SET created_by") for s in db.crm_purge)
     assert any("FOR UPDATE" in s and "crm_sync_cursors" in s for s in db.crm_purge)
+    assert any("SET pinned_by" in s for s in db.crm_purge)  # CRX 5e
     # The member's own rules are a counted row of the delete list.
     assert out.deleted["crm_member_rules"] == 0
 
@@ -306,6 +308,7 @@ async def test_the_purge_forgets_each_crm_key_of_the_member_and_no_other() -> No
 KNOWN_UNPURGED: dict[str, str] = {
     "agent_connection": "WS-55, before CRM-Q33",
     "artifact_member": "artifacts, before CRM-Q33",
+    "calendar_task_links": "CE-13: deleted by the cascade of the connection delete in the purge (426)",
     "integration_connections": "CRM-Z2, before CRM-Q33",
     "my_day_card_state": "WS-58, before CRM-Q33",
     "my_day_judgments": "WS-58, before CRM-Q33",
@@ -339,7 +342,12 @@ def test_every_table_keyed_by_a_member_email_is_in_the_purge() -> None:
 
     tables = _member_email_tables()
     assert "crm_business_rules" in tables and len(tables) >= 10, "the scan found too little"
+    from tests.unit.test_admin_member_purge import _PURGED_THROUGH_A_STORE
+
     purged = {r.table for r in (*members._PURGE_DELETES, *members._PURGE_KEEPS)}
+    # A table that only its store may write is purged by a call to that store.
+    # test_admin_member_purge proves each call is in purge_member_rows.
+    purged |= set(_PURGED_THROUGH_A_STORE)
     missing = sorted(tables - purged - set(KNOWN_UNPURGED))
     assert missing == [], (
         f"{missing} hold a member email and are not in the member purge "
@@ -370,5 +378,6 @@ def test_the_card_of_a_rule_shows_the_server_s_own_words() -> None:
     src = (REPO / "apps/services/gateway/gateway/routes/crm/questions.py").read_text(
         encoding="utf-8")
     body = src[src.index("async def _rule_label("):src.index("def _shown_question(")]
-    assert "confirm_question(held[\"body\"], held[\"scope\"])" in body
+    # CRM-Q34-8: the card also names the field of the rule, from the same hold.
+    assert "confirm_question(held[\"body\"], held[\"scope\"], held.get(\"about\"))" in body
     assert "!= shown" in body

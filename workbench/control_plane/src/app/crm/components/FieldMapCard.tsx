@@ -96,6 +96,7 @@ import type { EntitySlug } from "../lib/types";
 import { FIELD_ENTITIES } from "./FieldsCard";
 import { typeLabel } from "../lib/fieldStudio";
 import { Card } from "./SettingsCards";
+import { productName } from "@/lib/brand";
 
 const KEY_PREFIX = "crm:field-map:";
 
@@ -353,7 +354,7 @@ function FieldRow({
         {actions.includes("pick") && (
           <>
             <SelectButton
-              label="Metorite field"
+              label={`${productName()} field`}
               prompt="Pick a field"
               value={column}
               defaultValue=""

@@ -22,7 +22,6 @@ a pass. ``bash scripts/dev_db.sh`` brings the database up.
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
@@ -39,9 +38,11 @@ from gateway.routes.projects import analytics_capacity as route
 from gateway.routes.projects import due_day
 from sqlalchemy import text
 
+from tests.unit._projects_clone import clone_url, module_clone
 from tests.unit._sql_match import hits
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+_TENANT_URL = clone_url("analytics_capacity")
+_projects_clone = module_clone("analytics_capacity")
 _needs_db = pytest.mark.skipif(
     not _TENANT_URL,
     reason=(
@@ -384,11 +385,8 @@ def _ladder():
         pytest.skip("TENANT_LADDER_DATABASE_URL unset")
     from sqlalchemy import create_engine
 
-    from tests.unit._tenant_ladder import apply_ladder
 
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     eng.dispose()
 
 

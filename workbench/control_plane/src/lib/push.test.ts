@@ -35,6 +35,7 @@ import {
 } from "@/lib/accountSwitch";
 import {
   FORGET_TIMEOUT_MS,
+  BRAVE_PUSH_SETTINGS,
   base64UrlToBytes,
   currentSubscription,
   disablePush,
@@ -193,7 +194,7 @@ describe("no permission prompt without a tap", () => {
     await thisDeviceEndpoint();
     await loadPushView();
     pushView({
-      support: "supported", key: { kind: "key", key: KEY, prompt: false },
+      support: "supported", key: { kind: "key", key: KEY, prompt: false, interrupts: false },
       permission: "default", subscribed: false, registered: false,
     });
     await disablePush();
@@ -244,6 +245,22 @@ describe("no permission prompt without a tap", () => {
     const shared = fakeBrowser({ fetchImpl: refuse });
     expect((await enablePush(async () => true)).ok).toBe(false);
     expect(shared.unsubscribe).not.toHaveBeenCalled();
+  });
+
+  it("a save step of the switcher takes the body, and the default save sends nothing (PUSH-ASK)", async () => {
+    const b = fakeBrowser({ subscribed: true, permission: "granted" });
+    const save = vi.fn(async () => Response.json({ ok: true }));
+    expect(await enablePush(async () => true, save)).toEqual({ ok: true });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect((save.mock.calls[0] as unknown[])[0]).toMatchObject({ endpoint: ENDPOINT, keys: { p256dh: "p", auth: "a" } });
+    expect(b.fetch.mock.calls.find(([u]) => u === "/api/push/subscriptions")).toBeUndefined();
+  });
+
+  it("a save step that fails keeps a subscription another account needs (PUSH-ASK)", async () => {
+    const b = fakeBrowser();
+    const save = vi.fn(async () => Response.json({ detail: "x" }, { status: 409 }));
+    expect((await enablePush(async () => true, save)).ok).toBe(false);
+    expect(b.unsubscribe).not.toHaveBeenCalled();
   });
 
   it("a browser another account subscribed turns on for me with no second prompt", async () => {
@@ -361,12 +378,24 @@ describe("no permission prompt without a tap", () => {
       .map((f) => ({ rel: rel(f), text: code(fs.readFileSync(f, "utf8")) }))
       .filter((f) => f.rel !== "lib/push.ts");
     expect(offenders.filter((f) => /requestPermission\s*\(/.test(f.text)).map((f) => f.rel)).toEqual([]);
-    expect(offenders.filter((f) => /serviceWorker\s*\.\s*register\s*\(/.test(f.text)).map((f) => f.rel)).toEqual([]);
+    // TC-L7: `sharedFile.ts` registers the worker of the share sheet, for its own path. That
+    // worker takes no push (`sharedFile.test.ts`).
+    expect(offenders.filter((f) => /serviceWorker\s*\.\s*register\s*\(/.test(f.text)).map((f) => f.rel)).toEqual(["lib/sharedFile.ts"]);
     expect(offenders.filter((f) => /\benablePush\s*\(/.test(f.text)).map((f) => f.rel)).toEqual([
       "app/people/components/NotificationsSection.tsx",
       // OB-8: the chat sheet. Its Turn on tap calls it as the first thing it does.
       "components/PushPromptSheet.tsx",
+      // PUSH-ASK: the account switcher's Turn on, through `turnOnFor`.
+      "lib/accountPush.ts",
     ]);
+
+    // PUSH-ASK: `turnOnFor` is the only caller in the switcher, and the tap
+    // calls it before any await.
+    const switcher = code(read("components/AccountSwitcher.tsx"));
+    const turn = switcher.indexOf("const turnOn = (");
+    expect(turn).toBeGreaterThan(-1);
+    expect(switcher.slice(turn, switcher.indexOf("turnOnFor(", turn))).not.toMatch(/\bawait\b/);
+    expect([...switcher.matchAll(/\bturnOnFor\s*\(/g)]).toHaveLength(1);
 
     const sheet = code(read("components/PushPromptSheet.tsx"));
     const tap = sheet.indexOf("function onTurnOn(");
@@ -542,7 +571,7 @@ describe("iOS and the other browsers", () => {
   });
 
   it("the section draws the steps on iOS, a toggle elsewhere, and nothing when dark", () => {
-    const key = { kind: "key" as const, key: KEY, prompt: false };
+    const key = { kind: "key" as const, key: KEY, prompt: false, interrupts: false };
     const v = (over: Partial<Parameters<typeof pushView>[0]>) =>
       pushView({
         support: "supported", key, permission: "default",
@@ -830,6 +859,89 @@ describe("isPhone", () => {
 describe("fetchPublicKey carries prompt", () => {
   it.each([[true, true], [false, false], [undefined, false], ["yes", false]])("prompt %s reads %s", async (sent, want) => {
     fakeBrowser({ fetchImpl: async () => Response.json({ public_key: KEY, prompt: sent }) });
-    expect(await fetchPublicKey()).toEqual({ kind: "key", key: KEY, prompt: want });
+    expect(await fetchPublicKey()).toEqual({ kind: "key", key: KEY, prompt: want, interrupts: false });
+  });
+});
+
+describe("fetchPublicKey carries interrupts (PUSH-ASK)", () => {
+  it.each([[true, true], [false, false], [undefined, false], ["yes", false]])("interrupts %s reads %s", async (sent, want) => {
+    fakeBrowser({ fetchImpl: async () => Response.json({ public_key: KEY, interrupts: sent }) });
+    expect(await fetchPublicKey()).toEqual({ kind: "key", key: KEY, prompt: false, interrupts: want });
+  });
+});
+
+// ── Each failure names its cause (task 6379) ────────────────────────────────
+
+describe("a failed enable names the step that failed", () => {
+  const pushServiceError = () => new DOMException("Registration failed - push service error", "AbortError");
+  const failed = async () => {
+    const res = await enablePush(async () => false);
+    if (res.ok) throw new Error("expected a failure");
+    return res;
+  };
+  const asBrave = () => Object.assign(navigator, { brave: { isBrave: async () => true } });
+
+  it("Brave, subscribe rejects: the cause, the setting, and the address to copy", async () => {
+    const b = fakeBrowser();
+    asBrave();
+    b.subscribe.mockRejectedValueOnce(pushServiceError());
+    const res = await failed();
+    expect(res.message).toContain("Brave has push messaging turned off");
+    expect(res.message).toContain('"Use Google services for push messaging"');
+    expect(res.message).toContain("restart Brave");
+    expect(res.message).not.toContain("Try again");
+    expect(res.copy).toBe(BRAVE_PUSH_SETTINGS);
+    expect(res.copy).toBe("brave://settings/privacy");
+  });
+
+  it("another browser, subscribe rejects: the push service, and no address", async () => {
+    const b = fakeBrowser();
+    b.subscribe.mockRejectedValueOnce(pushServiceError());
+    const res = await failed();
+    expect(res.message).toContain("push service");
+    expect(res.message).not.toContain("Brave");
+    expect(res.message).not.toContain("Try again");
+    expect(res.copy).toBeUndefined();
+  });
+
+  it("the worker does not register: it says so, and subscribes nothing", async () => {
+    const b = fakeBrowser();
+    asBrave();
+    b.register.mockRejectedValueOnce(new DOMException("denied", "SecurityError"));
+    const res = await failed();
+    expect(res.message).toContain("background service");
+    expect(res.message).toContain("reload the page");
+    expect(res.copy).toBeUndefined();
+    expect(b.subscribe).not.toHaveBeenCalled();
+  });
+
+  it("the save throws: it says the server was not reached, and keeps the subscription", async () => {
+    const b = fakeBrowser({
+      fetchImpl: async (url) => {
+        if (url.endsWith("/public-key")) return Response.json({ public_key: KEY });
+        throw new TypeError("Failed to fetch");
+      },
+    });
+    asBrave();
+    const res = await failed();
+    expect(res.message).toContain("could not reach the server");
+    expect(res.message).toContain("Check your connection");
+    expect(res.copy).toBeUndefined();
+    expect(b.unsubscribe).not.toHaveBeenCalled();
+  });
+
+  it("the key read throws: it says the server was not reached, not that push is not set up", async () => {
+    const b = fakeBrowser({
+      fetchImpl: async () => {
+        throw new TypeError("Failed to fetch");
+      },
+    });
+    const res = await failed();
+    expect(res.message).toContain("could not reach the server");
+    expect(b.register).not.toHaveBeenCalled();
+  });
+
+  it("a test push that cannot reach the server says so", () => {
+    expect(testMessage(0, null).message).toContain("could not reach the server");
   });
 });

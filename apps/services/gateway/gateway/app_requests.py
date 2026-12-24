@@ -18,6 +18,8 @@ call.
   ``in_progress``. A decline closes it (``app_close``).
 * :func:`read_request` and :func:`list_open` read the stored request of the
   member, never the call of another member.
+* :func:`list_waiting` reads the live requests of ONE connection, with no
+  call and no card, for the ``waiting`` key of ``list_apps`` (MCP-P1b-2).
 
 **This module is the one writer of app runs.** ``routes/projects/agent_runs``
 stays the one writer of task runs, and this module reuses its status machine
@@ -44,6 +46,12 @@ forks none of them. :func:`_write_app_activity` is the app variant of
   because no sweeper closes a request that expired.
 * A request lives :data:`REQUEST_TTL`. Each read and each spend checks the
   expiry against the clock of the database.
+* A held sandbox row (STU-CE-4d-1) is one request with a ``held`` link: the
+  card id and the row id of ``gateway.sandbox_batch``. Its expiry is the
+  deadline of the batch, which the caller gives, and never later than
+  :data:`REQUEST_TTL`. All the rows of one card count as ONE unit of the
+  cap, and one card holds at most :data:`MAX_HELD_ROWS` rows. The link holds
+  two ids only. The org and the member still come from the caller (R5).
 
 Fences: ``tests/unit/test_app_requests_r8.py`` (R8) and
 ``test_every_pm_agent_runs_query_names_its_subject`` in the same file.
@@ -56,13 +64,15 @@ import json
 import math
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from acb_auth import agent_oauth
 from acb_auth import app_requests as store
 from acb_common import get_logger, get_settings
+from acb_common.brand import branded
 from acb_skills.untrusted import is_invisible
 from fastapi import HTTPException
 from sqlalchemy import text
@@ -100,6 +110,20 @@ OPEN_CAP = 20
 
 #: The most requests that one list returns.
 LIST_LIMIT = 50
+
+#: The most rows of one held card (STU-CE-4d-1). It is
+#: ``gateway.sandbox_batch.MAX_ROWS``. A test holds the two equal, because
+#: an import of that module here would make a cycle when CE-4d-2 lands.
+MAX_HELD_ROWS = 25
+
+#: The app, the source and the client stamp of a held sandbox row (CE-4d
+#: decision 4). The subject is the id of the package.
+HELD_SOURCE = "studio"
+HELD_APP = "studio"
+HELD_VIA = "studio:module"
+
+#: The two keys of the ``held`` link. Any other key is refused.
+HELD_KEYS: frozenset[str] = frozenset({"card_id", "row_id"})
 
 #: A key whose name holds one of these words never enters a request (D8 rule
 #: 4). The same words as ``agent_edge.tools.SECRET_WORDS``. A test holds the
@@ -140,6 +164,8 @@ CLASS_LINES: dict[str, str] = {
 PAYLOAD_TOO_LARGE = "payload_too_large"
 SECRET_IN_PAYLOAD = "secret_in_payload"
 TOO_MANY_REQUESTS = "too_many_requests"
+TOO_MANY_ROWS = "too_many_rows"
+HELD_ROW_TAKEN = "held_row_taken"
 CLASS_REFUSED = "class_refused"
 KEY_REUSED = "idempotency_key_reused"
 ALREADY_DECIDED = "already_decided"
@@ -150,6 +176,10 @@ _APP = re.compile(r"[a-z]{1,32}")
 _OP = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 _SUBJECT = re.compile(r"[A-Za-z0-9_.:-]{0,64}")
 _VIA = re.compile(r"(mcp|studio):[a-z0-9:_.-]{1,60}")
+#: The ids of ``gateway.sandbox_batch``: ``uuid4().hex`` for a card, and
+#: ``row-<index>`` for a row. A test holds them equal to that module.
+_HELD_CARD = re.compile(r"[0-9a-f]{32}")
+_HELD_ROW = re.compile(r"row-[0-9]{1,2}")
 _METHODS = ("POST", "PUT", "PATCH", "DELETE")
 
 
@@ -204,6 +234,11 @@ def _unshowable(value: Any) -> bool:
     * an integer past :data:`MAX_SAFE_INT` either way, which a browser
       parses to another number;
     * a number that is not finite (NaN, Infinity), which is no JSON;
+    * a float with an exponent in its JSON text, or a negative zero
+      (MCP-P1b-2 review P2). JSONB stores a number as ``numeric``, so
+      ``1e+16`` reads back as ``10000000000000000`` and ``-0.0`` as
+      ``0.0``. The body bytes then change, and each send of the approved
+      call gets ``approval_mismatch``;
     * a text, or a key, that holds U+0000, which JSONB refuses;
     * a text, or a key, that holds a character with no glyph (re-review
       P2): a bidi control, the tag block, U+200B, U+2060, U+FEFF, U+00AD
@@ -217,7 +252,8 @@ def _unshowable(value: Any) -> bool:
     if isinstance(value, int):
         return abs(value) > MAX_SAFE_INT
     if isinstance(value, float):
-        return not math.isfinite(value)
+        return (not math.isfinite(value) or "e" in repr(value)
+                or (value == 0 and math.copysign(1.0, value) < 0))
     if isinstance(value, str):
         return "\x00" in value or any(
             is_invisible(ch) and ch not in JOINERS for ch in value)
@@ -226,6 +262,45 @@ def _unshowable(value: Any) -> bool:
     if isinstance(value, (list, tuple)):
         return any(_unshowable(v) for v in value)
     return False
+
+
+#: STU-FILE Q3. The most file entries of one card.
+MAX_CARD_FILES = 200
+_CARD_FILE_FIELD = re.compile(r"[a-z][a-z0-9_]{0,47}", re.ASCII)
+#: STU-FILE Q3 (D8 rule 1). The change of one file on a card. ``add`` holds
+#: the name of the staged upload, and ``remove`` may hold the name of the file
+#: that the record holds. No entry holds an id.
+CARD_FILE_CHANGES = frozenset({"add", "keep", "remove", "unknown"})
+
+
+def _clean_files(files: Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]]:
+    """STU-FILE Q3. The files of a card as ``{"field", "change"}``, with the
+    ``name`` of an ``add``, and nothing else: no id. A file of a line of the
+    save (C13, review P2-2) also holds ``list``, the key of the lines field, and
+    ``line``, its place from 1. The caller reads them from the staged rows and
+    the record, so a bad shape is a fault of the server, never of the agent."""
+    out: list[dict[str, Any]] = []
+    for f in files or ():
+        field, change, name = f.get("field"), f.get("change"), f.get("name")
+        if (not isinstance(field, str) or not _CARD_FILE_FIELD.fullmatch(field)
+                or change not in CARD_FILE_CHANGES):
+            raise ValueError("a file of a card is a field key and a change")
+        if change == "add" and (not isinstance(name, str) or not 0 < len(name) <= 255):
+            raise ValueError("an added file of a card has a name")
+        if change in ("add", "remove") and isinstance(name, str) and 0 < len(name) <= 255:
+            entry: dict[str, Any] = {"field": field, "change": change, "name": name}
+        else:
+            entry = {"field": field, "change": change}
+        lines, place = f.get("list"), f.get("line")
+        if lines is not None or place is not None:
+            if (not isinstance(lines, str) or not _CARD_FILE_FIELD.fullmatch(lines)
+                    or isinstance(place, bool) or not isinstance(place, int) or place < 1):
+                raise ValueError("a file of a line names its list and its place")
+            entry |= {"list": lines, "line": place}
+        out.append(entry)
+    if len(out) > MAX_CARD_FILES:
+        raise ValueError(f"a card names at most {MAX_CARD_FILES} files")
+    return out
 
 
 def _clean_call(call: Mapping[str, Any]) -> dict[str, Any]:
@@ -267,7 +342,10 @@ _REQUEST_SELECT = (
     "       r.app, r.status, r.client_via, r.connection_id, r.member_email,"
     "       (CAST(e.content_metadata->'request'->>'expires_at' AS timestamptz)"
     "          > clock_timestamp()) AS live,"
-    "       d.decision, d.created_at AS decided_at"
+    "       d.decision, d.created_at AS decided_at,"
+    "       EXISTS (SELECT 1 FROM pm_agent_run_activities u"
+    "                WHERE u.run_id = e.run_id AND u.type = 'action'"
+    "                  AND u.content->>'action' = 'app_request_refused') AS unrun"
     "  FROM pm_agent_run_activities e"
     "  JOIN pm_agent_runs r ON r.id = e.run_id"
     "  LEFT JOIN LATERAL ("
@@ -284,11 +362,13 @@ _REQUEST_SELECT = (
 
 
 def _state(row: Any) -> str:
-    """``awaiting``, ``approved``, ``declined``, ``done`` or ``expired``."""
+    """``awaiting``, ``approved``, ``declined``, ``done``, ``refused`` or
+    ``expired``. ``refused`` (task 5937) is an approved request that closed
+    because its write was refused: nothing was saved, so it is never ``done``."""
     if row.decision == store.DECLINE:
         return "declined"
     if row.decision == store.APPROVE and row.status == "completed":
-        return "done"
+        return "refused" if getattr(row, "unrun", False) else "done"
     if not row.live:
         return "expired"
     return "approved" if row.decision == store.APPROVE else "awaiting"
@@ -368,6 +448,45 @@ async def list_open(db: Any, *, org: str, member: str) -> OpenList:
                     more=max(total - len(rows), 0))
 
 
+#: The live requests of ONE connection of the member that wait or are
+#: approved and not spent (MCP-P1b-2, ``list_apps.waiting``). The index
+#: ``pm_agent_runs_app_open_connection`` serves the status and the connection.
+_WAITING_SQL = (
+    f"{_REQUEST_SELECT}"
+    "   AND r.connection_id = CAST(:conn AS uuid)"
+    "   AND r.status IN ('awaiting', 'in_progress')"
+    "   AND CAST(e.content_metadata->'request'->>'expires_at' AS timestamptz)"
+    "       > clock_timestamp()"
+    " ORDER BY e.created_at DESC, e.id DESC LIMIT :limit"
+)
+
+
+async def list_waiting(db: Any, *, org: str, member: str,
+                       connection_id: str) -> list[dict[str, Any]]:
+    """The live requests of the connection *connection_id* of *member*,
+    newest first, at most :data:`OPEN_CAP` (MCP-P1b-2, §19.4).
+
+    Each row holds the app, the request id, the op, the state (``awaiting``
+    or ``approved``) and the expiry. It holds no call and no card, because
+    ``list_apps`` names the requests only. The org is the bound session's
+    and the member is ``user.email``. A request of another connection never
+    shows (AD-16).
+    """
+    conn = _uuid_or_none(connection_id)
+    if conn is None:
+        return []
+    rows = (await db.execute(text(_WAITING_SQL), {
+        "org": org, "me": _member(member), "conn": conn, "limit": OPEN_CAP,
+    })).fetchall()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        request = (from_jsonb(row.content_metadata) or {}).get("request") or {}
+        out.append({"app": row.app, "request_id": str(row.request_id),
+                    "op": request.get("op"), "state": _state(row),
+                    "expires_at": request.get("expires_at")})
+    return out
+
+
 # ── The one write of an activity on an app run ──────────────────────────────
 
 
@@ -385,9 +504,15 @@ async def _write_app_activity(
     request: dict[str, Any] | None = None,
     selected: str | None = None,
     in_reply_to: str | None = None,
+    own: str | None = None,
 ) -> Any:
     """Write one activity on a LOCKED app run, in the caller's transaction,
     and move the run by the status machine of ``agent_runs``.
+
+    Task 5053. *own* is the connection of the AGENT that opens the request,
+    and the move binds it (the live arm of task 5019). So a revoke that
+    commits after the insert moves no run, and the ask answers the 401 of
+    branch 0. A member's decision is a person's move, and passes ``None``.
 
     The app variant of ``agent_runs._write_activity``: no task comment, no
     bell and no cap of ephemeral rows. A prompt is a person's word, so a run
@@ -431,7 +556,7 @@ async def _write_app_activity(
     })).fetchone()
     if made is None:
         raise HTTPException(status_code=409, detail="Send the request again.")
-    await agent_runs._move_run(db, run, new_status, ts=ts, user=None, via=None)
+    await agent_runs._move_run(db, run, new_status, ts=ts, user=None, via=None, own=own)
     return made
 
 
@@ -452,8 +577,14 @@ def _uuid_or_none(value: object) -> str | None:
 #: The live requests under one cap: of one connection, or, for a Studio
 #: request, of one member and app with no connection (AD-13, D6). The expiry
 #: is part of the count, because no sweeper closes an expired run.
+#: STU-CE-4d-1: all the live rows of one held card count as ONE unit. A
+#: request with no ``held`` link counts by its own id, so its count is the
+#: count of rows, as before.
 _CAP_SQL = (
-    "SELECT count(*) FROM pm_agent_runs r"
+    "SELECT count(DISTINCT COALESCE("
+    "         'held:' || (e.content_metadata->'request'->'held'->>'card_id'),"
+    "         CAST(e.id AS text)))"
+    "  FROM pm_agent_runs r"
     "  JOIN pm_agent_run_activities e ON e.run_id = r.id AND e.type = 'elicitation'"
     " WHERE r.app IS NOT NULL AND r.organization_id = CAST(:org AS uuid)"
     "   AND r.member_email = :me"
@@ -462,6 +593,25 @@ _CAP_SQL = (
     "       > clock_timestamp()"
     "   AND ((CAST(:conn AS uuid) IS NOT NULL AND r.connection_id = CAST(:conn AS uuid))"
     "        OR (CAST(:conn AS uuid) IS NULL AND r.connection_id IS NULL AND r.app = :app))"
+)
+
+#: The rows of one held card of one member (STU-CE-4d-1): all of them, in
+#: any state, the live open ones, and the ones of one row id in any state. A held row expires inside
+#: :data:`REQUEST_TTL`, so the read looks back :data:`OPEN_WINDOW_SECONDS`
+#: only, on the index ``pm_agent_runs_app_member``.
+_HELD_CARD_SQL = (
+    "SELECT count(*) AS held_rows,"
+    "       count(*) FILTER (WHERE r.status IN ('awaiting', 'in_progress')"
+    "         AND CAST(e.content_metadata->'request'->>'expires_at' AS timestamptz)"
+    "             > clock_timestamp()) AS open_rows,"
+    "       count(*) FILTER (WHERE"
+    "         e.content_metadata->'request'->'held'->>'row_id' = :row) AS same_rows"
+    "  FROM pm_agent_runs r"
+    "  JOIN pm_agent_run_activities e ON e.run_id = r.id AND e.type = 'elicitation'"
+    " WHERE r.app IS NOT NULL AND r.organization_id = CAST(:org AS uuid)"
+    "   AND r.member_email = :me AND r.app = :app AND r.connection_id IS NULL"
+    "   AND r.created_at > now() - make_interval(secs => :window)"
+    "   AND e.content_metadata->'request'->'held'->>'card_id' = :card"
 )
 
 #: The first request of one idempotency key, by the hash of its binding.
@@ -474,12 +624,22 @@ _REPLAY_SQL = (
     " ORDER BY e.seq LIMIT 1"
 )
 
+#: Task 5005: the live arm of ``agent_runs.OWN_CONNECTION_LIVE_SQL``. ``:own``
+#: is the connection of an MCP request, so a revoke that commits after the
+#: check of :func:`open_request` still opens no run. A Studio request binds
+#: NULL, and the arm holds. The org arm names the org of the request, as
+#: each statement of this module does. A SELECT gives no column type to its
+#: binds, so each value has its own CAST.
 _INSERT_APP_RUN_SQL = (
     "INSERT INTO pm_agent_runs "
     "(task_id, app, member_email, connection_id, client_via, status, started_by, "
     " started_at, last_activity_at, last_agent_activity_at, idempotency_key) "
-    "VALUES (NULL, :app, :me, CAST(:cid AS uuid), :via, 'created', :via, "
-    "        :ts, :ts, :ts, :key) "
+    "SELECT CAST(NULL AS uuid), CAST(:app AS text), CAST(:me AS text), "
+    "       CAST(:cid AS uuid), CAST(:via AS text), 'created', CAST(:via AS text), "
+    "       CAST(:ts AS timestamptz), CAST(:ts AS timestamptz), "
+    "       CAST(:ts AS timestamptz), CAST(:key AS text) "
+    f"{agent_runs.OWN_CONNECTION_LIVE_SQL}"
+    "  AND own_conn.organization_id = CAST(:org AS uuid) "
     "ON CONFLICT DO NOTHING RETURNING id"
 )
 
@@ -564,6 +724,90 @@ async def _replay(db: Any, org: str, me: str, key_hash: str, *, app: str, op: st
                   expires_at=str(request.get("expires_at")), created=False)
 
 
+def _clean_held(
+    held: Mapping[str, Any] | None, *, source: str, app: str, subject: str, via: str,
+    expires_at: datetime | None,
+) -> dict[str, str] | None:
+    """The ``held`` link as the request stores it, or ``None`` (STU-CE-4d-1).
+
+    The link holds the card id and the row id of ``gateway.sandbox_batch``,
+    each in its exact shape, and no other key and no free text. A held row
+    is a Studio request of the module: source and app ``studio``, the stamp
+    ``studio:module``, the package id as its subject, and a deadline. The
+    server builds the link, so a bad one is a server error.
+    """
+    if held is None:
+        return None
+    if not isinstance(held, Mapping) or set(held) != HELD_KEYS:
+        raise ValueError("the held link holds a card id and a row id, and no other key")
+    card, row = held["card_id"], held["row_id"]
+    if not (isinstance(card, str) and _HELD_CARD.fullmatch(card)
+            and isinstance(row, str) and _HELD_ROW.fullmatch(row)):
+        raise ValueError("the held link has a bad card id or row id")
+    if (source, app, via) != (HELD_SOURCE, HELD_APP, HELD_VIA) or _uuid_or_none(subject) != subject:
+        raise ValueError("a held row is a Studio request of the module, on one package")
+    if expires_at is None:
+        raise ValueError("a held row expires at the deadline of its batch")
+    return {"card_id": card, "row_id": row}
+
+
+def _expiry(ts: datetime, expires_at: datetime | None) -> datetime:
+    """The expiry of a new request: *ts* plus :data:`REQUEST_TTL`, or the
+    caller's deadline (STU-CE-4d-1).
+
+    A deadline later than :data:`REQUEST_TTL` is refused, never clamped,
+    because only a server bug makes one. A deadline at *ts* or before it is
+    409 ``request_expired``, because the batch closed while the row opened.
+    *ts* is the clock of the database.
+    """
+    if expires_at is None:
+        return ts + REQUEST_TTL
+    if not isinstance(expires_at, datetime) or expires_at.utcoffset() is None:
+        raise ValueError("the deadline is a datetime with a time zone")
+    if expires_at > ts + REQUEST_TTL:
+        raise ValueError("the deadline is later than REQUEST_TTL")
+    if expires_at <= ts:
+        raise _refuse(409, REQUEST_EXPIRED,
+                      "The time to approve this change is over. Ask again.")
+    return expires_at.astimezone(ts.tzinfo)
+
+
+async def _check_cap(db: Any, *, org_id: str, me: str, conn: str | None, app: str,
+                     held: Mapping[str, str] | None) -> None:
+    """429 when a new request would pass the cap (AD-13, D6), under the lock
+    of :func:`_lock_scope`.
+
+    A request with no ``held`` link adds one unit. A held row adds no unit
+    when its card has a live open row already. A card that holds
+    :data:`MAX_HELD_ROWS` rows, in any state, takes no more (STU-CE-4d-1).
+
+    A held row whose card already has a request for its row id, in any
+    state, is 409 :data:`HELD_ROW_TAKEN`. The settle of CE-4d-2 maps each
+    request to one held row, so a second request could tick one write
+    twice. The advisory lock of :func:`_lock_scope` serialises the opens of
+    one member. So a second open reads after the first one commits.
+    """
+    live = int((await db.execute(text(_CAP_SQL),
+                                 {"org": org_id, "me": me, "conn": conn, "app": app}))
+               .scalar() or 0)
+    if held is not None:
+        card = (await db.execute(text(_HELD_CARD_SQL), {
+            "org": org_id, "me": me, "app": app, "card": held["card_id"],
+            "row": held["row_id"], "window": OPEN_WINDOW_SECONDS,
+        })).one()
+        if int(card.same_rows) > 0:
+            raise _refuse(409, HELD_ROW_TAKEN,
+                          "This row of the card already has a request. Send no second one.")
+        if int(card.held_rows) >= MAX_HELD_ROWS:
+            raise _refuse(429, TOO_MANY_ROWS,
+                          "This card holds the most rows that it can. Ask in a new run.")
+        if int(card.open_rows) > 0:
+            return
+    if live >= OPEN_CAP:
+        raise _refuse(429, TOO_MANY_REQUESTS,
+                      "Too many changes wait for the member. Wait for an answer first.")
+
+
 async def open_request(
     db: Any,
     *,
@@ -580,6 +824,10 @@ async def open_request(
     via: str,
     title: str = "",
     app_name: str = "",
+    expires_at: datetime | None = None,
+    held: Mapping[str, Any] | None = None,
+    files: Sequence[Mapping[str, Any]] | None = None,
+    class_line: str = "",
 ) -> Opened:
     """Open one app request that waits for *member*, in the caller's tenant
     transaction. Nothing runs.
@@ -589,6 +837,23 @@ async def open_request(
     exact call that the spend gives back. *connection_id* is set for
     ``mcp`` and ``None`` for ``studio``. *title* and *app_name* are the
     server's words for the card, from the manifest.
+
+    STU-CE-4d-1: *expires_at* is the deadline of a sandbox batch, and
+    *held* links the request to one row of a held card. A caller that
+    passes neither gets the request of before, with the expiry of
+    :data:`REQUEST_TTL` and one unit of the cap.
+
+    STU-FILE Q3 (slice 9, task 5777): *files* are the files of a Studio write,
+    one ``{"field", "change", "name"?, "list"?, "line"?}`` for each file
+    (``invoke._ask_files``).
+    They go in ``request.card.files``, only when there is one, so the card of
+    each other request stays the same. The card shows each name as a value
+    under the mark of the agent, and no id. The digest covers the call and the
+    binding only.
+
+    BRAIN-3: *class_line* takes the place of the line of :data:`CLASS_LINES`,
+    for a change that its class describes wrongly. It is a server constant,
+    never a text of the caller. The class of the request stays *cls*.
     """
     me = _member(member)
     org_id = _uuid_or_none(org)
@@ -601,6 +866,8 @@ async def open_request(
         raise ValueError("the app, the op or the subject has a bad shape")
     if not _VIA.fullmatch(via) or not via.startswith(f"{source}:"):
         raise ValueError("the stamp of the client does not match the source")
+    held_link = _clean_held(held, source=source, app=app, subject=subject, via=via,
+                            expires_at=expires_at)
     conn = _uuid_or_none(connection_id) if connection_id is not None else None
     if (source == "mcp") != (conn is not None):
         raise ValueError("an MCP request names its connection, and a Studio request none")
@@ -608,6 +875,7 @@ async def open_request(
     if str(bound or "") != org_id:
         raise ValueError("the org is not the org of the bound session")
 
+    card_files = _clean_files(files)
     stored = _clean_call(call)
     if _unshowable(stored):
         raise _refuse(422, BAD_ARGS,
@@ -617,7 +885,7 @@ async def open_request(
     if _holds_secret_key(stored["body"]) or any(
             any(word in k.lower() for word in SECRET_WORDS) for k, _ in stored["query"]):
         raise _refuse(422, SECRET_IN_PAYLOAD,
-                      "The change holds a key that names a secret. Metorite refuses it.")
+                      branded("The change holds a key that names a secret. Metorite refuses it."))
     if _call_bytes(stored) > MAX_CALL_BYTES:
         raise _refuse(413, PAYLOAD_TOO_LARGE,
                       "The change is too large for the card to show. Make it smaller.")
@@ -629,22 +897,24 @@ async def open_request(
 
     # One writer at a time under one cap, so the count and the replay hold.
     await _lock_scope(db, org_id, conn if conn is not None else f"{me}:{app}")
+    # Task 5005: a dead connection gets the 401 of branch 0, before a replay
+    # or the 429 of the cap. A Studio request has no connection, and passes.
+    await agent_runs._refuse_dead_connection(db, conn)
     replay = await _replay(db, org_id, me, key_hash, app=app, op=op, digest=digest)
     if replay is not None:
         return replay
-    live = int((await db.execute(text(_CAP_SQL),
-                                 {"org": org_id, "me": me, "conn": conn, "app": app}))
-               .scalar() or 0)
-    if live >= OPEN_CAP:
-        raise _refuse(429, TOO_MANY_REQUESTS,
-                      "Too many changes wait for the member. Wait for an answer first.")
+    await _check_cap(db, org_id=org_id, me=me, conn=conn, app=app, held=held_link)
 
     ts = await agent_runs._clock(db)
-    expires = (ts + REQUEST_TTL).isoformat()
+    expires = _expiry(ts, expires_at).isoformat()
     made = (await db.execute(text(_INSERT_APP_RUN_SQL), {
         "app": app, "me": me, "cid": conn, "via": via, "ts": ts, "key": key_hash,
+        "own": conn, "org": org_id,
     })).fetchone()
     if made is None:  # the key index decided a race that the lock missed
+        # Task 5005: or the connection died after the check, and the live
+        # arm wrote no row. That is the 401, not a replay.
+        await agent_runs._refuse_dead_connection(db, conn)
         replay = await _replay(db, org_id, me, key_hash, app=app, op=op, digest=digest)
         if replay is None:
             raise HTTPException(status_code=409, detail="Send the request again.")
@@ -664,14 +934,17 @@ async def open_request(
         "card": {
             "app_name": name,
             "title": title or op,
-            "class_line": CLASS_LINES[cls].format(app=name),
+            "class_line": class_line or CLASS_LINES[cls].format(app=name),
             "client": agent_oauth.client_label(via) if source == "mcp" else "Studio",
+            **({"files": card_files} if card_files else {}),
         },
         "expires_at": expires,
     }
+    if held_link is not None:
+        request["held"] = held_link
     asked = await _write_app_activity(
         db, run, kind="elicitation", event="app_ask", actor=me, via=via,
-        body=REQUEST_BODY, options=OPTIONS, request=request,
+        body=REQUEST_BODY, options=OPTIONS, request=request, own=conn,
     )
     _log.info("app_requests.opened", app=app, op=op, cls=cls, source=source,
               request_id=str(asked.id))
@@ -744,12 +1017,60 @@ async def decide(
                    state=_state(now), created=True)
 
 
+# ── Close an approved request that cannot run (task 5937) ───────────────────
+
+#: The ``action`` of the activity that records why an approved request closed.
+UNRUN_ACTION = "app_request_refused"
+
+
+async def close_unrun(db: Any, *, org: str, member: str, request_id: str, code: str) -> bool:
+    """Close an approved request whose write a rule refused, in the caller's
+    transaction (task 5937).
+
+    A refusal that a second try cannot change (422, 404, 409) must not leave
+    the request approved. An approved request is the open request of its
+    change, so each ask of the same change would draw it again with no
+    Approve. The close moves the run ``in_progress`` to ``completed`` with the
+    event of a decline, and records *code*. The next ask of the change finds
+    no open request and opens a new card. Only the request of *member* in
+    *org* closes, and only while it is approved and not spent. It returns
+    True when this call closed it.
+    """
+    me = _member(member)
+    rid = _uuid_or_none(request_id)
+    if rid is None or not me:
+        return False
+    found = (await db.execute(
+        text(f"{_REQUEST_SELECT} AND e.id = CAST(:rid AS uuid)"),
+        {"org": org, "me": me, "rid": rid})).fetchone()
+    if found is None:
+        return False
+    run = await agent_runs._lock_run(db, str(found.run_id), app=True)
+    if run.status != "in_progress":
+        return False
+    ts = await agent_runs._clock(db)
+    await agent_runs._move_run(db, run, agent_runs.transition(run.status, "app_close"),
+                               ts=ts, user=None, via=None)
+    await db.execute(text(store._SPEND_ACTIVITY_SQL), {
+        "run": str(found.run_id), "app": str(run.app),
+        "content": json.dumps({"body": None, "action": UNRUN_ACTION,
+                               "parameters": {"request_id": rid, "code": str(code)[:64]}},
+                              ensure_ascii=False),
+        "member": me, "via": str(run.client_via or "studio")})
+    return True
+
+
 __all__ = [
     "ASKING_CLASSES",
     "CLASS_LINES",
+    "HELD_APP",
+    "HELD_KEYS",
+    "HELD_SOURCE",
+    "HELD_VIA",
     "JOINERS",
     "LIST_LIMIT",
     "MAX_CALL_BYTES",
+    "MAX_HELD_ROWS",
     "MAX_SAFE_INT",
     "OPEN_CAP",
     "OPEN_WINDOW_SECONDS",
@@ -760,8 +1081,10 @@ __all__ = [
     "Decided",
     "OpenList",
     "Opened",
+    "close_unrun",
     "decide",
     "list_open",
+    "list_waiting",
     "open_request",
     "open_studio_request",
     "read_request",

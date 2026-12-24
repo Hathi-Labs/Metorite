@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * The consent page of an outside agent, as pure decisions (WS-55 EA-4a).
  *
@@ -133,15 +135,29 @@ export const READ_SCOPE = "projects:read";
 export const SCOPE_COPY: Record<string, { label: string; detail: string }> = {
   "projects:read": {
     label: "Read your projects and tasks",
-    detail: "Needed for everything below. Only what you can see in Metorite.",
+    detail: `Needed for everything below. Only what you can see in ${productName()}.`,
   },
   "projects:write": {
     label: "Change your projects and tasks",
     detail: "As you, where you may change them.",
   },
+  // STU-ONE-5 (ai_studio.md §6.5 rule 11): the three Studio folder tools.
+  // No other scope gives it, and it never publishes an app: `studio:release` does.
+  "studio:write": {
+    label: "Build your Studio apps",
+    detail: "Read and save the drafts of your Studio apps. This switch never publishes one.",
+  },
+  // STU-MCP S1 and S3a (ai_studio.md §6.9): `studio_publish` and `studio_export_data`.
+  // An older grant never gives it. The words name the data also while
+  // STUDIO_DATA_HANDOVER_ORGS is off, so no grant from before that flip hides it.
+  "studio:release": {
+    label: "Publish your Studio apps",
+    detail: "Make a draft the live version when you ask for it. People you share the app with get it at once. The agent can also read the records and files of your apps.",
+  },
   "context:read": {
     label: "Read company context",
-    detail: "The organization name, its branding and the memory you may read.",
+    // EA-5 (D-EA-6): the tool get_company_context returns these two and no more.
+    detail: "The organization name and its slug.",
   },
   [OFFLINE_ACCESS]: {
     label: "Stay connected",
@@ -164,9 +180,15 @@ export function scopeRows(scopes: readonly string[]): ScopeRow[] {
   });
 }
 
-/** The scopes a new screen starts with: every requested scope. */
+/**
+ * The scopes that start OFF on a new screen, even when the agent asked for
+ * them. STU-ONE-5 and STU-MCP S1: the member turns each Studio switch on by hand.
+ */
+export const OPT_IN_SCOPES: readonly string[] = ["studio:write", "studio:release"];
+
+/** The scopes a new screen starts with: every requested scope but the opt-in ones. */
 export function initialChoice(view: CheckView): Set<string> {
-  return new Set(view.scopes.filter((s) => s !== OFFLINE_ACCESS));
+  return new Set(view.scopes.filter((s) => s !== OFFLINE_ACCESS && !OPT_IN_SCOPES.includes(s)));
 }
 
 /**
@@ -184,6 +206,13 @@ export function canApprove(view: CheckView, chosen: ReadonlySet<string>): boolea
 }
 
 /**
+ * STU-MCP S1: a publish names a draft that the agent read, so "Publish your
+ * Studio apps" needs "Build your Studio apps". A turn-off of the second one
+ * turns the first one off.
+ */
+export const SCOPE_NEEDS: Readonly<Record<string, string>> = { "studio:release": "studio:write" };
+
+/**
  * Turn one scope on or off.
  *
  * "Read your projects and tasks" is needed for everything below it, so turning
@@ -196,11 +225,43 @@ export function toggleScope(view: CheckView, chosen: ReadonlySet<string>, scope:
   if (next.has(scope)) {
     next.delete(scope);
     if (scope === READ_SCOPE) next.clear();
+    for (const [s, need] of Object.entries(SCOPE_NEEDS)) if (need === scope) next.delete(s);
     return next;
   }
   next.add(scope);
+  if (view.scopes.includes(SCOPE_NEEDS[scope])) next.add(SCOPE_NEEDS[scope]);
   if (view.scopes.includes(READ_SCOPE)) next.add(READ_SCOPE);
   return next;
+}
+
+/**
+ * A read scope (SW-34b): `projects:read`, `context:read` or `<app>:read`.
+ * The same rule as `agent_oauth.READ_SCOPES` on the server.
+ */
+export function isReadScope(scope: string): boolean {
+  return scope.endsWith(":read");
+}
+
+/**
+ * True when the "Read only" choice can change something: the agent asked for
+ * a read scope and for a scope that is not a read scope.
+ */
+export function offersReadOnly(view: CheckView): boolean {
+  const asked = view.scopes.filter((s) => s !== OFFLINE_ACCESS);
+  return asked.some(isReadScope) && asked.some((s) => !isReadScope(s));
+}
+
+/**
+ * The "Read only" choice (SW-34b): each read scope that the agent asked for,
+ * and no other. `grantedScopes` adds `offline_access` when it was asked for.
+ */
+export function readOnlyChoice(view: CheckView): Set<string> {
+  return new Set(view.scopes.filter((s) => s !== OFFLINE_ACCESS && isReadScope(s)));
+}
+
+/** True when the choice holds one scope or more, and each is a read scope. */
+export function isReadOnly(chosen: ReadonlySet<string>): boolean {
+  return chosen.size > 0 && [...chosen].every(isReadScope);
 }
 
 export interface Choice {
@@ -254,7 +315,7 @@ export function refusalFor(status: number, body: unknown): Refusal {
   }
   if (status === 400) {
     return {
-      message: `Metorite refused the agent's request. ${description ?? ""}`.trim(),
+      message: `${productName()} refused the agent's request. ${description ?? ""}`.trim(),
       redirectTo,
     };
   }
@@ -267,15 +328,15 @@ export function refusalFor(status: number, body: unknown): Refusal {
     return { message: "Only an active member of an organization can approve an agent.", redirectTo: null };
   }
   if (status === 404) {
-    return { message: "Outside agents cannot connect to Metorite yet.", redirectTo: null };
+    return { message: `Outside agents cannot connect to ${productName()} yet.`, redirectTo: null };
   }
   if (status === 422) {
     return { message: "The agent's request is not valid. Start again from the agent.", redirectTo: null };
   }
   if (status === 503) {
-    return { message: "Metorite is busy. Try again in a moment.", redirectTo: null };
+    return { message: `${productName()} is busy. Try again in a moment.`, redirectTo: null };
   }
-  return { message: "Metorite could not answer. Try again in a moment.", redirectTo: null };
+  return { message: `${productName()} could not answer. Try again in a moment.`, redirectTo: null };
 }
 
 /**

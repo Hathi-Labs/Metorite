@@ -132,12 +132,18 @@ def held_jobs(user: UserContext) -> list[Job]:
     """The jobs this member can open. Only these reach the model (§6.4 rule 1).
 
     Two gates, both read from the session, never from the request: the
-    job's feature, and for an admin job the admin permission.
+    job's feature, and for an admin job the admin permission. A job of Team
+    chats also waits for ``TEAM_CHATS_ORGS`` (``team_chats.md`` §8).
     """
+    from gateway.team_channels.flags import team_chats_allowed
+
+    team_chats = team_chats_allowed(user.organization_id)
     is_admin = user.has_permission(ADMIN_PERMISSION)
     held: list[Job] = []
     for j in JOBS:
         if j.admin and not is_admin:
+            continue
+        if j.href.startswith("/team-chats") and not team_chats:
             continue
         if j.feature is None or user.has_permission(f"feature:{j.feature}"):
             held.append(j)

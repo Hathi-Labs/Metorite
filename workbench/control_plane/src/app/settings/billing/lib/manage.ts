@@ -22,6 +22,7 @@
  */
 
 import type { SeatPlan } from "./seats";
+import { isCorePlan } from "@/app/settings/organization/lib/seatRoster";
 
 /** One membership row, exactly as `GET /me/members` sends it (`MemberView`). */
 export interface Member {
@@ -103,6 +104,14 @@ export function releaseBody(
  */
 export function canAssign(plan: SeatPlan): boolean {
   return plan.available > 0;
+}
+
+/**
+ * The plans that a member row may assign or release (task 4255). The Core seat
+ * is membership itself, so the Console refuses both for it with 400.
+ */
+export function offeredPlans(plans: SeatPlan[]): SeatPlan[] {
+  return plans.filter((plan) => !isCorePlan(plan.plan_slug));
 }
 
 /**

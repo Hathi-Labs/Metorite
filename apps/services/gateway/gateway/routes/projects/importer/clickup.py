@@ -16,6 +16,7 @@ import re
 from collections import Counter
 
 from gateway.routes.projects.importer.bundle import (
+    LOSS_PRODUCT,
     BundleWarning,
     Checklist,
     Comment,
@@ -113,7 +114,7 @@ LOSSES = (
     Loss(what="watchers", why="the workspace export has no watcher column"),
     Loss(
         what="comment assignment",
-        why="a comment's assigned and resolved flags have no place on a Metorite comment",
+        why=f"a comment's assigned and resolved flags have no place on a {LOSS_PRODUCT} comment",
     ),
 )
 

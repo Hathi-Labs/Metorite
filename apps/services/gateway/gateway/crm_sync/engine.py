@@ -20,6 +20,8 @@ only in the constants below, and builds the adapter through the registry.
   Local rows whose id is missing from that list are deleted. It runs at most
   once in 24 hours for each such entity. It also runs when the last good run
   is older than 50 days, because the provider keeps a delete for 60 days only.
+  A generic module has no reconcile. Its weekly full read is its walk, with
+  the same delete rule (task 3870, :class:`_SeenWalk`).
 
 **Where a run touches the database.** One ``tenant_session(org)`` for each
 step and each page, never one long transaction, and never a session open
@@ -66,6 +68,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import dataclasses
+import hashlib
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -101,10 +105,14 @@ from gateway.crm_sync.runs import CursorRow, RunLost, SyncRunning
 from gateway.routes.crm import access as crm_access
 from gateway.routes.crm import flags
 from gateway.routes.crm.core import (
+    DEAL_PIPELINE_SQL,
+    DEALS,
+    LEADS,
     STAGE_RESTAMP_BATCH,
     compute_lead_name,
     delete_from_source,
     delete_module_records_from_source,
+    mark_module_records_seen_from_source,
     merge_status_from_source,
     restamp_deal_stage_from_source,
     savepoint,
@@ -271,6 +279,59 @@ FIELD_RULES_ROW = f"{PROVIDER}:field_rules"
 #: still costs one credit for each read, and ten idle modules on every run
 #: would double the cost of a run and slow the Leads and Deals.
 MODULE_READ_EVERY = timedelta(hours=1)
+#: Task 3869: a generic module that a cursor reads (not by offset) is read
+#: again in full once in this long, for an org on ``CRM_MODULE_REREAD_ORGS``
+#: (:func:`_weekly_reread`). Zoho can change a status or rename a pick-list
+#: value and leave ``Modified_Time`` as it was, so only a full read sees it.
+MODULE_REREAD_EVERY = timedelta(days=7)
+#: Task 3869 (review F1): a weekly read that fails this many times in a row
+#: ends (:func:`_module_read_failed`). Its count is in the cursor state under
+#: :data:`REREAD_FAILURES_KEY`, and each page that lands writes a state with
+#: no count. So an error that comes back at one page costs at most this many
+#: tries in each :data:`MODULE_REREAD_EVERY`.
+REREAD_MAX_FAILURES = 3
+REREAD_FAILURES_KEY = "reread_failures"
+#: Task 3869: the marks of the pick-list drift of each generic module, in the
+#: state of :data:`FIELD_RULES_ROW`: ``{entity: [mark, ...]}``. A mark is a
+#: short hash of one stored value that the current options do not list
+#: (:func:`_drift_mark`). It holds no Zoho text. A module joins the label list
+#: (:data:`LABEL_REREAD_KEY`) only for a mark that is not here yet, so a value
+#: that a full read cannot repair queues no second read.
+LABEL_DRIFT_KEY = "label_drift"
+#: Task 3870: the cursor-state keys of the delete walk of a generic module
+#: (:class:`_SeenWalk`). ``seen_prev`` is the start of the last complete walk
+#: whose delete check passed. A row with an older seen stamp was missed by
+#: that walk and by the walk that ends now: two strikes. ``seen_start``,
+#: ``seen_count`` and ``seen_known`` keep the walk in progress over several
+#: runs: its start, which is the stamp of each row that it lists, the records
+#: it read, and the Zoho count that it read at its start (None when that count
+#: failed). Only a complete walk writes ``seen_prev``, so the first walk can
+#: only strike.
+#: Task 4254: ``seen_prev_end`` is the END of that walk. The gap between two
+#: strikes (:data:`MODULE_WALK_GAP`) runs from it, because the reserve can pace
+#: one walk over days.
+SEEN_PREV_KEY = "seen_prev"
+SEEN_PREV_END_KEY = "seen_prev_end"
+SEEN_START_KEY = "seen_start"
+SEEN_COUNT_KEY = "seen_count"
+SEEN_KNOWN_KEY = "seen_known"
+#: Task 6467: the runs in a row that read only the last page of a walk and
+#: then had no credit above :data:`MODULES_RESERVE` for the check at Zoho.
+#: Each one keeps the walk for the next run, at most
+#: :data:`SEEN_MAX_PAUSES` times. The next run then refuses, so a walk never
+#: waits for ever. A page that lands writes a state with no count.
+SEEN_PAUSES_KEY = "seen_pauses"
+SEEN_MAX_PAUSES = 3
+#: Task 3870: two walks closer than this are one strike. A read for the label
+#: list can follow a weekly read by minutes, and two misses that close are not
+#: two looks at the module. The time runs from the END of the last passing walk
+#: to the start of the next (task 4254). The core walk runs at most once in
+#: this time too.
+MODULE_WALK_GAP = timedelta(hours=24)
+#: The most missing values that one drift check reads for one module.
+LABEL_DRIFT_CAP = 50
+#: The LOCAL ``statement_timeout`` of one drift check, in milliseconds.
+LABEL_DRIFT_TIMEOUT_MS = 5_000
 
 LEAD_STATUSES = "crm_lead_statuses"
 DEAL_STATUSES = "crm_deal_statuses"
@@ -318,6 +379,11 @@ FAILED_CAP = 200
 #: an organization holds more than ``REFUSE_MIN_ROWS`` of them.
 REFUSE_FRACTION = 0.2
 REFUSE_MIN_ROWS = 10
+#: Task 6467: the most calls of the check at Zoho (:func:`_confirmed_gone`)
+#: when a walk missed more than :data:`REFUSE_FRACTION` of the rows. A larger
+#: set is refused with no call. A smaller share has no cap of its own, as
+#: before: the budget and :data:`MODULES_RESERVE` bound it.
+WALK_CHECK_MAX_CALLS = 10
 
 
 def daily_budget(profile: dict[str, Any] | None) -> int:
@@ -1139,6 +1205,16 @@ _PICKLIST_UPDATE_SQL = (
     "ext_id = COALESCE(CAST(:ext AS text), ext_id), source_gone_at = NULL{prob_set} "
     "WHERE id = CAST(:id AS uuid)"
 )
+#: CRM-M3b (D166, migration 513): the win chance of a stage sits on each of
+#: its pipeline memberships too, and each reader takes that value first. So a
+#: Zoho win chance goes to every membership of the stage in the same step:
+#: Mirror mode keeps one value for each stage, and Zoho wins. A membership
+#: that the sync makes (``core.set_pipeline_stages_from_source``) holds NULL,
+#: which reads the stage row.
+_MEMBERSHIP_PROBABILITY_SQL = (
+    "UPDATE crm_pipeline_stages SET probability = :probability "
+    "WHERE status_id = CAST(:id AS uuid)"
+)
 #: Two values of one picklist can trade names in one Zoho edit. The row that
 #: holds the name of another value moves aside under this name, and its own
 #: picklist value names it again in the same run.
@@ -1243,6 +1319,7 @@ class _PicklistValue:
 
 async def _source_status(
     db: Any, table: str, value: _PicklistValue, listed: frozenset[str],
+    journey_org: str | None = None,
 ) -> str:
     """Keep one status row equal to one picklist value. Returns its id.
 
@@ -1269,6 +1346,9 @@ async def _source_status(
       the gone rule marks it. Its deals keep it, until the full read of
       :func:`_label_collision` moves each record that carries this label.
 
+    *journey_org* (CRX 7a) is the org whose mirror keeps its moves. A fold then
+    takes back the moves that the rename made (``pipeline.fold_mirror_stage``).
+
     No savepoint here catches a failure. A failed merge fails the picklist
     step, and the run logs it.
     """
@@ -1286,6 +1366,11 @@ async def _source_status(
         other_ext = getattr(by_name, "ext_id", None)
         if other_ext is None and target is not None:
             await merge_status_from_source(db, table, target, str(by_name.id), value.name)
+            if journey_org is not None:
+                from gateway.routes.crm import pipeline
+
+                await pipeline.fold_mirror_stage(
+                    db, DEALS if deal else LEADS, journey_org, target, str(by_name.id))
         elif other_ext is None or (target is None and other_ext not in listed):
             target = str(by_name.id)  # the row takes the Zoho id of this value
         else:
@@ -1312,6 +1397,11 @@ async def _source_status(
             {"id": target, "name": value.name, "position": value.position,
              "ext": value.ext_id, "probability": value.probability},
         )
+        if prob:
+            await db.execute(
+                text(_MEMBERSHIP_PROBABILITY_SQL),
+                {"id": target, "probability": value.probability},
+            )
     if deal and value.forecast_category:
         await db.execute(
             text(_FORECAST_SQL), {"id": target, "category": value.forecast_category},
@@ -1446,9 +1536,10 @@ async def _mirror_statuses(
         listed = frozenset(v.ext_id for v in values if v.ext_id)
         rows = (await db.execute(text(_STATUS_EXT_ROWS_SQL.format(table=table)))).fetchall()
         collided = _label_collision(values, list(rows), listed)
+        journey = {"journey_org": ctx.org} if flags.mirror_journey_allowed(ctx.org) else {}
         for value in values:
             async with savepoint(db):
-                await _source_status(db, table, value, listed)
+                await _source_status(db, table, value, listed, **journey)
         if listed:
             await db.execute(
                 text(_STATUS_GONE_SQL.format(table=table)), {"listed": sorted(listed)},
@@ -1471,7 +1562,8 @@ class _PipelineIndex:
 
 _PIPELINE_INDEX_SQL = (
     "SELECT id, name, ext_id, is_default FROM crm_pipelines "
-    "WHERE ext_source = :src ORDER BY position, created_at, id"
+    # CRM-M4a: Zoho mirrors the deal pipelines only.
+    f"WHERE ext_source = :src AND {DEAL_PIPELINE_SQL} ORDER BY position, created_at, id"
 )
 
 
@@ -1596,6 +1688,66 @@ def _keep_dropped(
         )
 
 
+#: The stage that the mirror holds for a record, before the sync writes it. The
+#: lock is the one that the write takes a moment later.
+_STAGE_HELD_SQL = (
+    "SELECT status_id, ext_modified_at FROM {table} "
+    "WHERE organization_id = CAST(:org AS uuid) AND ext_source = :src "
+    "AND ext_id = :ext FOR UPDATE"
+)
+
+
+async def _stage_held(ctx: _Ctx, db: Any, entity: str, ext_id: str) -> Any:
+    """The stage of a record before this write, for an org whose mirror keeps
+    its moves (CRX 7a). None for a record that the mirror sees for the first
+    time, and for each other org, which sends no SQL."""
+    if entity not in _STATUS_FIELDS or not flags.mirror_journey_allowed(ctx.org):
+        return None
+    return (await db.execute(
+        text(_STAGE_HELD_SQL.format(table=_table(entity))),
+        {"org": ctx.org, "src": EXT_SOURCE, "ext": ext_id},
+    )).first()
+
+
+async def _keep_move(
+    ctx: _Ctx, db: Any, entity: str, record: SourceRecord, held: Any, row: Any,
+    staged: datetime | None,
+) -> None:
+    """Write the move of a mirrored lead or deal (CRX 7a, task 6145).
+
+    Only a change in the provider is a move. Our own repair of a stage reads
+    records again and can put them in another stage, and those records have the
+    time of before. So with no newer ``Modified_Time``, and during the full read
+    of the label repair (:data:`LABEL_REREAD_KEY`), there is no move. A
+    provider that hides that time gives no such proof, and the move counts.
+
+    The time is *staged*, the provider's time of the stage, if it is newer than
+    what the mirror held. The row holds our own time when there is none. Else it is the time of the last change of the record. With
+    neither, it is now.
+    """
+    if str(held.status_id) == str(row.status_id) or entity in ctx.label_rereads:
+        return
+    now = _now()
+    # A hidden Modified_Time: ``modified_at`` is then the day it was created.
+    changed = record.modified_at if record.fields.get("Modified_Time") else None
+    before = held.ext_modified_at
+    if changed is not None and before is not None and changed <= before:
+        return
+    at = now
+    for seen in (staged, changed):
+        if seen is not None and seen <= now and (before is None or seen > before):
+            at = seen
+            break
+    from gateway.routes.crm import pipeline
+
+    await pipeline.record_mirror_move(
+        db, DEALS if entity == "deal" else LEADS, ctx.org, record_id=str(row.id),
+        pipeline_id=str(row.pipeline_id) if getattr(row, "pipeline_id", None) else None,
+        old_status_id=str(held.status_id), new_status_id=str(row.status_id), at=at,
+        no_stage=UNKNOWN_STATUS,
+    )
+
+
 async def _write_record(  # noqa: C901 - one record, one linear mapping to columns
     ctx: _Ctx, db: Any, entity: str, record: SourceRecord, caches: _Caches,
 ) -> bool:
@@ -1663,7 +1815,11 @@ async def _write_record(  # noqa: C901 - one record, one linear mapping to colum
                 await _local_id(ctx, db, key, ext, caches.links) if ext else None
             )
 
+    held = await _stage_held(ctx, db, entity, record.ext_id)
     row = await upsert_from_source(db, mapped.table, values)
+    if held is not None:
+        await _keep_move(
+            ctx, db, entity, record, held, row, values.get("status_changed_at"))
     if mapped.conversion is not None:
         ctx.step("converted_leads", "seen")
         ctx.step("converted_leads", "upserted")
@@ -1975,7 +2131,8 @@ async def _changed_pass(ctx: _Ctx, entity: str) -> None:  # noqa: C901 - one res
 
     A walk deletes only a row that the PREVIOUS complete walk and this one both
     missed (two strikes), and only when the walk looks whole
-    (:func:`_drop_stale`).
+    (:func:`_drop_stale`). The reconcile never walks a generic module. Its
+    weekly read is its walk (task 3870, :class:`_SeenWalk`), with the same rule.
     """
     module = changed_module(entity)
     row = _row(ctx, module)
@@ -2010,10 +2167,11 @@ async def _changed_pass(ctx: _Ctx, entity: str) -> None:  # noqa: C901 - one res
         return
     if _unavailable_now(ctx, entity):
         return
-    # A generic module is never walked: it has no ``ext_seen_at`` stamp, and
-    # its deletes come from the deleted list only (CRM-Q6a).
+    # The reconcile never walks a generic module (CRM-Q6a). Its weekly read
+    # is its delete walk (task 3870, ``seen`` below).
     walking = entity in ctx.reconcile and not generic and not parent_only
-    rereading = generic and (_module_reread(ctx, row) or _final_reread(ctx, row))
+    rereading = generic and (_module_reread(ctx, entity, row) or _final_reread(ctx, row))
+    weekly = _is_weekly(saved, generic, rereading)
     # CRM-Z10b: the final sync of the switch reads each module, also one that
     # it read less than MODULE_READ_EVERY ago. An edit of that hour is in it.
     if generic and not rereading and not ctx.final and _module_read_recently(ctx, row):
@@ -2031,7 +2189,10 @@ async def _changed_pass(ctx: _Ctx, entity: str) -> None:  # noqa: C901 - one res
     ):
         return
     stamping = walking or row.initial_done_at is None
-    resumed = bool(saved.get("in_progress")) and (bool(saved.get("walk_start")) or not stamping)
+    resumed = (
+        bool(saved.get("in_progress")) and (bool(saved.get("walk_start")) or not stamping)
+        and not _weekly_read_stopped(saved, generic, rereading)
+    )
     if (
         resumed and ctx.final and row.initial_done_at is not None
         and (rereading or (walking and saved.get("offset_paged")))
@@ -2095,7 +2256,7 @@ async def _changed_pass(ctx: _Ctx, entity: str) -> None:  # noqa: C901 - one res
             # that was turned off first (CRM-Q15).
             if not _skip_module(entity, exc):
                 raise
-            await _mark_unavailable(ctx, entity, row, _unavailable_reason(exc))
+            await _module_read_failed(ctx, entity, row, _unavailable_reason(exc), weekly=weekly)
             return
     if resumed:
         cursor = cursor_from(saved)
@@ -2139,7 +2300,11 @@ async def _changed_pass(ctx: _Ctx, entity: str) -> None:  # noqa: C901 - one res
     tally_drops = full and entity in ACTIVITY_TYPES
     read_drops = _drops_of(saved.get(READ_DROPS_KEY)) if (resumed and tally_drops) else {}
     table = MODULE_TABLE if generic else _table(entity)
+    seen = _seen_walk(ctx, row, saved, weekly, resumed)
+    pages_here = 0
     try:
+        if not resumed and not await _start_seen_walk(ctx, entity, seen):
+            return
         while True:
             if generic and _budget_low(ctx, MODULES_RESERVE):
                 # The cursor of the last page is saved, so the next run goes
@@ -2156,13 +2321,17 @@ async def _changed_pass(ctx: _Ctx, entity: str) -> None:  # noqa: C901 - one res
                     ctx.bump(entity, "failed")
                     ctx.flag(entity, TIE_TOO_WIDE_CODE)
                     _log.warning("crm.sync.tie_too_wide entity=%s", entity)
+                    if weekly:
+                        await _module_read_failed(ctx, entity, row, None, weekly=True)
                     return
                 # An optional module that cannot be read for ANY reason that is
                 # not a dead token, a spent budget or a throttle is skipped. So
                 # is any module that the account refuses (CRM-Q15).
                 if not _skip_module(entity, exc):
                     raise
-                await _mark_unavailable(ctx, entity, row, _unavailable_reason(exc))
+                await _module_read_failed(
+                    ctx, entity, row, _unavailable_reason(exc), weekly=weekly,
+                )
                 return
             if page.records and ctx.owners is None:
                 await ctx.load_owners()
@@ -2177,9 +2346,37 @@ async def _changed_pass(ctx: _Ctx, entity: str) -> None:  # noqa: C901 - one res
                     newest_ids.add(record.ext_id)
             walk_count += len(page.records)
             last_page = page.next_cursor is None
+            pages_here += 1
+            gone: frozenset[str] | None = None
+            if last_page:
+                # Task 4254: before a walk deletes, Zoho says which of the
+                # missed records it still holds. No session is open here.
+                listed = set(failed_map) | {r.ext_id for r in page.records}
+                control = min((r.ext_id for r in page.records), default=None)
+                pauses = _whole((row.state or {}).get(SEEN_PAUSES_KEY)) or 0
+                if walking:
+                    gone = await _confirmed_gone(
+                        ctx, entity, table, prev_walk, walk_count, known, listed, control,
+                    )
+                elif not hidden and _seen_walk_may_strike(ctx, entity, seen):
+                    try:
+                        gone = await _confirmed_gone(
+                            ctx, entity, table, seen.prev,
+                            seen.count + len(page.records), seen.known, listed, control,
+                            may_pause=pages_here > 1 or pauses < SEEN_MAX_PAUSES,
+                        )
+                    except _CheckPaused:
+                        # The last page did not land, so the next run reads it
+                        # again and then asks Zoho. A run that landed no page
+                        # made no progress, so its pause counts (task 6467).
+                        _log.info("crm.sync.module_paused entity=%s reason=reserve", entity)
+                        if pages_here == 1:
+                            await _count_check_pause(ctx, row, pauses + 1)
+                        return
             async with ctx.page() as db:
                 drops_before = dict(ctx.counts.get(ACTIVITY_DROPS_KEY) or {})
                 landed, bad = await _apply_records(ctx, db, entity, page.records)
+                await _mark_seen(ctx, db, entity, page.records, seen)
                 if tally_drops:
                     _add_page_drops(
                         read_drops, drops_before, ctx.counts.get(ACTIVITY_DROPS_KEY) or {},
@@ -2209,6 +2406,7 @@ async def _changed_pass(ctx: _Ctx, entity: str) -> None:  # noqa: C901 - one res
                         prev_walk_start=_iso(prev_walk),
                         **progress_marks,
                         **extra,
+                        **seen.progress(),
                         **_recover_state(ctx, entity),
                         # CRM-Q24: the short read of the last full read stays
                         # until the next one ends, and the drops so far ride.
@@ -2227,11 +2425,15 @@ async def _changed_pass(ctx: _Ctx, entity: str) -> None:  # noqa: C901 - one res
                     if walking:
                         if await _drop_stale(
                             ctx, db, entity, table, prev_walk, walk_count, known,
-                            set(failed_map),
+                            set(failed_map), gone,
                         ):
                             next_prev = walk_start
                     elif stamping:
                         next_prev = walk_start
+                    ended = await _end_seen_walk(
+                        ctx, db, entity, seen, hidden or final_hidden, set(failed_map),
+                        gone, complete_at,
+                    )
                     mark = None if final_hidden else _later(row.last_pulled_at, newest)
                     # CRM-Q24 item 5: the short read, after the walk's deletes.
                     short = (
@@ -2251,6 +2453,7 @@ async def _changed_pass(ctx: _Ctx, entity: str) -> None:  # noqa: C901 - one res
                             "failed": failed_map,
                             "retry_from": _iso(_pin(failed_map)),
                             "prev_walk_start": _iso(next_prev),
+                            **ended.progress(),
                             **marks,
                             # The end of a read, for each entity: the hourly
                             # cadence of a generic module (CRM-Q6a), and the
@@ -2275,6 +2478,8 @@ async def _changed_pass(ctx: _Ctx, entity: str) -> None:  # noqa: C901 - one res
                     await _rule_reread_done(ctx, db, entity)
                 if last_page and label_reread:
                     await _save_label_rereads(ctx, db, ctx.label_rereads - {entity})
+                if last_page and rereading:
+                    await _module_label_read_done(ctx, db, entity)
                 if last_page and recovering:
                     await _queue_dependents(ctx, db, entity)
             ctx.cursors[module] = row
@@ -2285,22 +2490,85 @@ async def _changed_pass(ctx: _Ctx, entity: str) -> None:  # noqa: C901 - one res
         ctx.stamp = None
 
 
-def _module_reread(ctx: _Ctx, row: CursorRow) -> bool:
-    """True when a generic module that hides ``Modified_Time`` is due for its
-    full re-read (CRM-Q6a), or one that stopped at the reserve goes on.
+def _module_reread(ctx: _Ctx, entity: str, row: CursorRow) -> bool:
+    """True when a generic module is due for its full re-read, or one that
+    stopped at the reserve goes on. This is the one rule of that read.
 
-    Such a module pages by offset and has no cursor to move, so an incremental
-    read cannot see a new record. It is read again in full once each
-    :data:`RECONCILE_EVERY`. The door skips each record that did not change,
-    so a re-read that finds nothing new writes nothing. It deletes nothing.
+    A module that hides ``Modified_Time`` pages by offset and has no cursor
+    to move, so an incremental read cannot see a new record. It is read again
+    in full once each :data:`RECONCILE_EVERY` (CRM-Q6a). Any other module
+    follows :func:`_weekly_reread` (task 3869). The door skips each record
+    that did not change, so a re-read that finds nothing new writes nothing.
+    It deletes nothing.
+
+    A read that is in progress goes on as the read that it is. So a stopped
+    incremental read never turns into a second, full read, and a stopped full
+    read never starts again from page 1 (outside the final sync). A stopped
+    weekly read goes on only while its gates hold (:func:`_weekly_allowed`).
+    With the flag off or the key held, :func:`_weekly_read_stopped` ends it,
+    and the read of changes goes on from the cursor. A stopped read of an
+    offset-paged module goes on as before.
     """
     state = row.state or {}
     if state.get("in_progress"):
-        return bool(state.get("reread"))
-    if row.initial_done_at is None or not state.get("offset_paged"):
+        if not state.get("reread"):
+            return False
+        return bool(state.get("offset_paged")) or _weekly_allowed(ctx, entity)
+    if row.initial_done_at is None:
         return False
+    if not state.get("offset_paged"):
+        return _weekly_reread(ctx, entity, row)
     done = row.last_reconciled_at
     return done is None or ctx.started - done >= RECONCILE_EVERY
+
+
+def _weekly_reread(ctx: _Ctx, entity: str, row: CursorRow) -> bool:
+    """True when a generic module that a cursor reads is due for a full read
+    (task 3869, ``crm_platform.md`` §18.7, CRM-Q6a).
+
+    Only for an org on ``CRM_MODULE_REREAD_ORGS``. Off the list, such a module
+    reads its changes only, as before. A held key (CRM-Q16) is never read in
+    full here, also in an "on its own" run that names it. The read is due
+    when the last full read ended :data:`MODULE_REREAD_EVERY` ago or more
+    (``last_reconciled_at``, which the first import and each full read set),
+    or when the drift check of discovery put the module on the label list
+    (:func:`_check_label_drift`). The read uses the full-read path of
+    :func:`_changed_pass`, so the reserve and the budget stop it page by
+    page, and the next run goes on from its cursor. A failed read goes on at
+    its page, and :data:`REREAD_MAX_FAILURES` failures end it
+    (:func:`_module_read_failed`).
+    """
+    if not _weekly_allowed(ctx, entity):
+        return False
+    if entity in ctx.label_rereads:
+        return True
+    done = row.last_reconciled_at
+    return done is None or ctx.started - done >= MODULE_REREAD_EVERY
+
+
+def _weekly_allowed(ctx: _Ctx, entity: str) -> bool:
+    """The gates of a weekly read (task 3869): the org is on
+    ``CRM_MODULE_REREAD_ORGS``, and the key is not held (CRM-Q16)."""
+    return count_key(entity) not in ctx.held and flags.module_reread_allowed(ctx.org)
+
+
+def _is_weekly(saved: dict[str, Any], generic: bool, rereading: bool) -> bool:
+    """True when this read of a generic module is a weekly full read (task
+    3869): a full read of a module that a cursor reads, not by offset. Before
+    task 3869 no such read existed, so its failure rule is new and the rule of
+    every other read stays."""
+    return generic and rereading and not saved.get("offset_paged")
+
+
+def _weekly_read_stopped(saved: dict[str, Any], generic: bool, rereading: bool) -> bool:
+    """True when a stopped weekly read may not go on (task 3869, review F5).
+    The flag went off or the key is held, so :func:`_module_reread` said no.
+    The read does not resume: the read of changes goes on from the cursor,
+    and the next page writes a state with no ``reread`` mark."""
+    return (
+        generic and not rereading and bool(saved.get("in_progress"))
+        and bool(saved.get("reread")) and not saved.get("offset_paged")
+    )
 
 
 def _final_reread(ctx: _Ctx, row: CursorRow) -> bool:
@@ -2479,7 +2747,11 @@ async def _mark_unavailable(
     delete a row.
     """
     now = _now()
-    _log.warning("crm.sync.module_unavailable entity=%s reason=%s", entity, reason)
+    # Task 3864: log the CHANGE only. A module that stays hidden is marked on
+    # every pass (637 lines in 3 days); the saved cursor says it was already.
+    was = row.state or {}
+    if not (was.get("unavailable") and was.get("reason") == reason):
+        _log.warning("crm.sync.module_unavailable entity=%s reason=%s", entity, reason)
     kept = {k: v for k, v in (row.state or {}).items() if k in _KEPT_WHEN_UNAVAILABLE}
     if entity in ctx.recover:
         # A page of this pass may have changed the list since the cursor.
@@ -2499,9 +2771,80 @@ async def _mark_unavailable(
     ctx.cursors[changed_module(entity)] = marked
 
 
+async def _module_read_failed(
+    ctx: _Ctx, entity: str, row: CursorRow, reason: str | None, *, weekly: bool,
+) -> None:
+    """A read of a generic module failed with an error that is not fatal.
+
+    ``reason`` is the reason of :func:`_mark_unavailable`. ``None`` is a tie
+    that is too wide (:data:`TIE_TOO_WIDE_CODE`), which marks nothing.
+
+    Every read that is not a weekly read keeps the rule of before: the module
+    is marked unavailable for :data:`UNAVAILABLE_RETRY`.
+
+    A weekly read (task 3869, review F1) keeps its place. *row* is the cursor
+    of the last page that landed, so the read goes on at the page that
+    failed, with its ``reread`` mark, and it does not start again from page
+    1. A reason also marks the module unavailable, so the next try waits for
+    :data:`UNAVAILABLE_RETRY`. The count of failures in a row is in the state
+    (:data:`REREAD_FAILURES_KEY`). At :data:`REREAD_MAX_FAILURES` the read
+    ends: the progress goes, ``last_reconciled_at`` becomes now, so the
+    module is not due for :data:`MODULE_REREAD_EVERY`, and it leaves the
+    label list. The read of changes then goes on from the cursor.
+    """
+    if not weekly:
+        if reason is not None:
+            await _mark_unavailable(ctx, entity, row, reason)
+        return
+    state = dict(row.state or {})
+    failures = (_whole(state.get(REREAD_FAILURES_KEY)) or 0) + 1
+    if failures >= REREAD_MAX_FAILURES:
+        await _end_weekly_read(ctx, entity, row, reason, failures)
+        return
+    state[REREAD_FAILURES_KEY] = failures
+    if reason is not None:
+        state.update({"unavailable": True, "reason": reason, "checked_at": _iso(_now())})
+    paused = CursorRow(
+        row.module, row.last_pulled_at, state, row.initial_done_at, row.last_reconciled_at,
+    )
+    _log.warning("crm.sync.module_reread_failed entity=%s failures=%s", entity, failures)
+    async with ctx.page() as db:
+        if reason is not None:
+            _count_unavailable(ctx, entity, reason)
+        await _save_cursor(ctx, db, paused, "unavailable" if reason else "partial")
+    ctx.cursors[row.module] = paused
+
+
+async def _end_weekly_read(
+    ctx: _Ctx, entity: str, row: CursorRow, reason: str | None, failures: int,
+) -> None:
+    """End a weekly read that failed :data:`REREAD_MAX_FAILURES` times in a row
+    (task 3869, review F1). One log line. The cursor of the changes stays."""
+    _log.warning("crm.sync.module_reread_ended entity=%s failures=%s", entity, failures)
+    state = row.state or {}
+    ended = CursorRow(
+        row.module, row.last_pulled_at,
+        {
+            "in_progress": False, "offset_paged": False, "watermark_ids": [],
+            "failed": state.get("failed") or {}, "retry_from": state.get("retry_from"),
+            "checked_at": _iso(ctx.started), **_kept_short_by(state),
+        },
+        row.initial_done_at, _now(),
+    )
+    if reason is not None:
+        await _mark_unavailable(ctx, entity, ended, reason)
+        async with ctx.page() as db:
+            await _module_label_read_done(ctx, db, entity)
+        return
+    async with ctx.page() as db:
+        await _save_cursor(ctx, db, ended, "partial")
+        await _module_label_read_done(ctx, db, entity)
+    ctx.cursors[row.module] = ended
+
+
 async def _drop_stale(
     ctx: _Ctx, db: Any, entity: str, table: str, prev_walk: datetime | None,
-    walked: int, known: int | None, failed_ids: set[str],
+    walked: int, known: int | None, failed_ids: set[str], gone: frozenset[str] | None,
 ) -> bool:
     """Delete the rows that two complete walks in a row did not read (reconcile).
 
@@ -2511,7 +2854,17 @@ async def _drop_stale(
       that the walk read everything;
     * ``empty_walk``: the walk read nothing while rows exist here;
     * ``short_walk``: the walk read fewer records than the provider counts;
-    * ``large_delete``: more than 20 % of more than 10 local rows.
+    * ``large_delete``: the delete is more than 20 % of more than 10 local
+      rows, or that many rows are stale and Zoho did not say which it holds;
+    * ``unconfirmed``: Zoho did not say which stale records it still holds.
+
+    Task 6467: the 20 % counts the rows that Zoho confirms gone. A record that
+    Zoho still holds is never deleted, so it does not count.
+
+    ``gone`` is the answer of :func:`_confirmed_gone` (task 4254): the ids that
+    Zoho no longer holds, or None with no answer. Only an id in it is deleted.
+    So a stale row whose record Zoho still holds stays, and a stale row that
+    nobody asked about stays too.
 
     Offset paging can skip a row when the provider changes under the walk, so a
     row goes only when its stamp is older than the start of the previous complete
@@ -2521,49 +2874,394 @@ async def _drop_stale(
     else :data:`DELETE_KEPT_FLAG` (CRM-Z10b round 6). It returns False for a refusal,
     and the caller then keeps its old previous-walk time. A record that failed
     to write is never deleted.
+
+    Task 3870: the delete walk of a generic module uses this same rule, with
+    ``table`` :data:`MODULE_TABLE`. :func:`_walk_scope` then reads the rows of
+    that one module, and :func:`_delete_stale` deletes through the door of the
+    deleted list. A module key keeps no ``refused`` count, so the flag is the
+    mark of a refusal there.
     """
-    kind_clause = " AND type = :type" if table == "crm_activities" else ""
-    params: dict[str, Any] = {"org": ctx.org, "src": EXT_SOURCE}
-    if kind_clause:
-        params["type"] = ACTIVITY_TYPES[entity]
-    base = (
-        f"FROM {table} WHERE organization_id = CAST(:org AS uuid) "
-        f"AND ext_source = :src{kind_clause}"
-    )
-    local = (await db.execute(text(f"SELECT count(*) AS n {base}"), params)).first().n
-    stale: list[str] = []
-    if prev_walk is not None:
-        stale = [
-            str(r.ext_id) for r in (await db.execute(
-                text(f"SELECT ext_id {base} AND ((ext_seen_at IS NULL AND created_at < :prev) OR ext_seen_at < :prev)"),
-                {**params, "prev": prev_walk},
-            )).fetchall()
-            if str(r.ext_id) not in failed_ids
-        ]
-    reason = None
-    if known is None:
-        reason = "count_unknown"
-    elif local and walked == 0:
-        reason = "empty_walk"
-    elif walked < known:
-        reason = "short_walk"
-    elif local > REFUSE_MIN_ROWS and len(stale) > REFUSE_FRACTION * local:
-        reason = "large_delete"
+    base, params = _walk_scope(ctx, entity, table)
+    local = int((await db.execute(text(f"SELECT count(*) AS n {base}"), params)).scalar() or 0)
+    stale = await _stale_ids(db, base, params, prev_walk, failed_ids)
+    drop = [ext_id for ext_id in stale if ext_id in (gone or ())]
+    reason = _refuse_reason(local, walked, known, len(drop))
+    if reason is None and stale and gone is None:
+        reason = "large_delete" if _too_many(local, len(stale)) else "unconfirmed"
     if reason:
         ctx.bump(entity, "refused")
         # CRM-Z10b round 6: the causes count apart. A walk that read fewer
         # records than Zoho holds is not a complete read, and the switch
         # waits for it. A refusal after a complete read only kept rows.
-        ctx.flag(entity, WALK_SHORT_FLAG if _walk_short(local, walked, known) else DELETE_KEPT_FLAG)
+        # Task 3870: the walk of a generic module rides a read whose last page
+        # landed, and its ``short_by`` already says when Zoho holds more. So
+        # its refusal only kept rows, and the switch does not wait for it.
+        short = table != MODULE_TABLE and _walk_short(local, walked, known)
+        ctx.flag(entity, WALK_SHORT_FLAG if short else DELETE_KEPT_FLAG)
         _log.warning(
             "crm.sync.reconcile_refused entity=%s reason=%s walked=%s known=%s "
             "local=%s stale=%s", entity, reason, walked, known, local, len(stale),
         )
         return False
-    if stale:
-        removed = await delete_from_source(db, table, EXT_SOURCE, sorted(stale))
+    if len(drop) < len(stale):
+        _log.info(
+            "crm.sync.walk_kept_held entity=%s kept=%s", entity, len(stale) - len(drop),
+        )
+    if drop:
+        removed = await _delete_stale(ctx, db, entity, table, sorted(drop))
         ctx.bump(entity, "deleted", removed)
     return True
+
+
+async def _stale_ids(
+    db: Any, base: str, params: dict[str, Any], prev_walk: datetime | None,
+    skip: set[str],
+) -> list[str]:
+    """The ids of the rows that no walk listed since ``prev_walk``, without
+    ``skip``. ``base`` and ``params`` come from :func:`_walk_scope`."""
+    if prev_walk is None:
+        return []
+    rows = (await db.execute(
+        text(f"SELECT ext_id {base} AND ((ext_seen_at IS NULL AND created_at < :prev) OR ext_seen_at < :prev)"),
+        {**params, "prev": prev_walk},
+    )).fetchall()
+    return [str(r.ext_id) for r in rows if str(r.ext_id) not in skip]
+
+
+def _too_many(local: int, rows: int) -> bool:
+    """True when *rows* is more than :data:`REFUSE_FRACTION` of more than
+    :data:`REFUSE_MIN_ROWS` local rows."""
+    return local > REFUSE_MIN_ROWS and rows > REFUSE_FRACTION * local
+
+
+def _refuse_reason(local: int, walked: int, known: int | None, drop: int) -> str | None:
+    """Why a walk may not delete *drop* rows, by its counts alone
+    (:func:`_drop_stale`)."""
+    if known is None:
+        return "count_unknown"
+    if local and walked == 0:
+        return "empty_walk"
+    if walked < known:
+        return "short_walk"
+    if _too_many(local, drop):
+        return "large_delete"
+    return None
+
+
+class _CheckPaused(Exception):
+    """The check of :func:`_confirmed_gone` would spend the module reserve."""
+
+
+async def _confirmed_gone(
+    ctx: _Ctx, entity: str, table: str, prev_walk: datetime | None,
+    walked: int, known: int | None, listed: set[str], control: str | None,
+    *, may_pause: bool = False,
+) -> frozenset[str] | None:
+    """The missed records of a walk that Zoho no longer holds (task 4254).
+
+    Zoho's record list shows approved records only, by its documented default.
+    So a Quote that goes back into approval leaves the list, and two walks miss
+    a record that still exists. This function runs before the last page lands.
+    It reads each stale id with ``any_state``, :data:`IDS_PER_CALL` in one call
+    of 1 credit, and an id that Zoho returns is not gone. It writes nothing, so
+    an unapproved record never enters the mirror here.
+
+    None means "no answer", and :func:`_drop_stale` then refuses. That is the
+    result when the counts of the walk refuse in any case (no call is made),
+    when the budget is too low, and when Zoho refuses the read. A dead token, a
+    throttle and a stop go up, as in :func:`_safe_count`: the last page did not
+    land, and the next run reads it again.
+
+    The check of a generic module never spends :data:`MODULES_RESERVE`. With
+    ``may_pause`` it then raises :class:`_CheckPaused`, so the walk goes on in
+    the next run. Without it the walk refuses. The caller gives it when this
+    run read an earlier page of the walk, and else at most
+    :data:`SEEN_MAX_PAUSES` times (task 6467), so a walk never waits for ever.
+
+    Task 6467: with more than 20 % of the rows stale, the old code refused and
+    never asked. Now it asks under three more rules, and each one refuses:
+
+    * the check needs more than :data:`WALK_CHECK_MAX_CALLS` calls. No call is
+      made;
+    * an answer lacks *control*, a record that Zoho listed on the last page of
+      this walk. Each call asks for it too. So an empty or a cut answer never
+      proves a record gone;
+    * more than 20 % of the rows are gone. The calls stop there.
+    """
+    if prev_walk is None:
+        return frozenset()
+    base, params = _walk_scope(ctx, entity, table)
+    async with ctx.page() as db:
+        local = int(
+            (await db.execute(text(f"SELECT count(*) AS n {base}"), params)).scalar() or 0
+        )
+        stale = sorted(await _stale_ids(db, base, params, prev_walk, listed))
+    if _refuse_reason(local, walked, known, 0) is not None:
+        return None
+    large = _too_many(local, len(stale))
+    if large and control is None:
+        return None
+    extra = [control] if large and control is not None else []
+    size = IDS_PER_CALL - len(extra)
+    chunks = [stale[i:i + size] for i in range(0, len(stale), size)]
+    if large and len(chunks) > WALK_CHECK_MAX_CALLS:
+        return None
+    if chunks and _module(entity) and _budget_low(ctx, MODULES_RESERVE + len(chunks) - 1):
+        if may_pause:
+            raise _CheckPaused
+        _log.warning("crm.sync.walk_unconfirmed entity=%s error=reserve", entity)
+        return None
+    gone: set[str] = set()
+    for chunk in chunks:
+        try:
+            records = await ctx.call(
+                lambda s, c=(*chunk, *extra): s.list_by_ids(entity, c, any_state=True),
+            )
+        except (NotConnected, Stopped, ModeChanged):
+            raise
+        except SourceError as exc:
+            if _fatal(exc) and not isinstance(exc, BudgetExhausted):
+                raise
+            _log.warning(
+                "crm.sync.walk_unconfirmed entity=%s error=%s", entity, error_code(exc),
+            )
+            return None
+        held = {r.ext_id for r in records}
+        if not held.issuperset(extra):
+            _log.warning("crm.sync.walk_unconfirmed entity=%s error=control_missing", entity)
+            return None
+        gone.update(ext_id for ext_id in chunk if ext_id not in held)
+        if large and _too_many(local, len(gone)):
+            return None
+    return frozenset(gone)
+
+
+async def _count_check_pause(ctx: _Ctx, row: CursorRow, pauses: int) -> None:
+    """Keep the count of :data:`SEEN_PAUSES_KEY` in the cursor (task 6467).
+    Every other key stays, so the next run reads the same page again."""
+    paused = CursorRow(
+        row.module, row.last_pulled_at, {**(row.state or {}), SEEN_PAUSES_KEY: pauses},
+        row.initial_done_at, row.last_reconciled_at,
+    )
+    async with ctx.page() as db:
+        await _save_cursor(ctx, db, paused, "partial")
+    ctx.cursors[row.module] = paused
+
+
+def _walk_scope(ctx: _Ctx, entity: str, table: str) -> tuple[str, dict[str, Any]]:
+    """The ``FROM`` clause and the parameters of the rows of one walk.
+
+    Each names the org and the source. An activity entity adds its type, and a
+    generic module adds its API name (task 3870), so a walk never counts or
+    deletes a row of another type or module. ``table`` comes from the
+    mapping or is :data:`MODULE_TABLE`, never from input.
+    """
+    params: dict[str, Any] = {"org": ctx.org, "src": EXT_SOURCE}
+    clause = ""
+    if table == "crm_activities":
+        clause, params["type"] = " AND type = :type", ACTIVITY_TYPES[entity]
+    elif table == MODULE_TABLE:
+        clause, params["module"] = " AND module = :module", _module(entity) or ""
+    base = (
+        f"FROM {table} WHERE organization_id = CAST(:org AS uuid) "
+        f"AND ext_source = :src{clause}"
+    )
+    return base, params
+
+
+async def _delete_stale(
+    ctx: _Ctx, db: Any, entity: str, table: str, ext_ids: list[str],
+) -> int:
+    """Delete the rows that a walk found stale, through the door of the table.
+
+    A generic module (task 3870) uses the door of its deleted list,
+    ``delete_module_records_from_source``, so its activities go by the same
+    cascade as after a delete that Zoho listed. That statement names the org
+    too. A core table uses ``delete_from_source``, as before.
+    """
+    api_name = _module(entity)
+    if table == MODULE_TABLE and api_name is not None:
+        return await delete_module_records_from_source(
+            db, EXT_SOURCE, api_name, ext_ids, org=ctx.org,
+        )
+    return await delete_from_source(db, table, EXT_SOURCE, ext_ids)
+
+
+@dataclass
+class _SeenWalk:
+    """The delete walk of a generic module (task 3870, ``crm_platform.md``
+    §18.7). It rides the weekly full read of task 3869, so it reads no page of
+    its own. It spends 1 credit, for the Zoho count at its start, and the credits
+    of :func:`_confirmed_gone` before a delete (task 4254).
+
+    Each page of the read stamps the rows that it lists with :attr:`start`
+    (:func:`_mark_seen`). The last page runs :func:`_drop_stale` with
+    :attr:`prev`, the start of the last complete walk, and :attr:`known`. A
+    row that the two walks both missed is deleted, never a row that one walk
+    missed.
+    """
+
+    #: The start of the walk, or None when this read is no walk.
+    start: datetime | None
+    #: The records that the walk listed so far, over each run of the read.
+    count: int
+    #: :data:`SEEN_PREV_KEY` of the cursor: the start of the last complete
+    #: walk whose delete check passed.
+    prev: datetime | None
+    #: The Zoho count that the walk read at its start (:func:`_start_seen_walk`),
+    #: or None. None makes the walk refuse at its end (``count_unknown``).
+    known: int | None = None
+    #: :data:`SEEN_PREV_END_KEY` of the cursor: the end of the walk of
+    #: :attr:`prev` (task 4254).
+    prev_end: datetime | None = None
+
+    def progress(self) -> dict[str, Any]:
+        """The keys of the walk in a cursor state. A read that is no walk
+        keeps only ``seen_prev`` and its end, so the strikes stay as they are."""
+        state: dict[str, Any] = {}
+        if self.prev is not None:
+            state[SEEN_PREV_KEY] = _iso(self.prev)
+            if self.prev_end is not None:
+                state[SEEN_PREV_END_KEY] = _iso(self.prev_end)
+        if self.start is not None:
+            state[SEEN_START_KEY] = _iso(self.start)
+            state[SEEN_COUNT_KEY] = self.count
+            state[SEEN_KNOWN_KEY] = self.known
+        return state
+
+
+def _seen_walk(
+    ctx: _Ctx, row: CursorRow, saved: dict[str, Any], weekly: bool, resumed: bool,
+) -> _SeenWalk:
+    """The walk of this read of a generic module (task 3870).
+
+    Only a weekly read (:func:`_is_weekly`) is a walk: the flag
+    ``CRM_MODULE_REREAD_ORGS`` holds the org, the key is not held, the
+    module is not read by offset, and its first import is done. Any other
+    read (a read of changes, a first import, the 24 h read by offset) marks
+    nothing and deletes nothing. A walk that goes on takes its start, its
+    listed records and its start count from the cursor. A weekly read from
+    before task 3870 has no start there, because it stamped none of its pages,
+    so it is no walk. A cursor with a start and no ``seen_known`` gives None,
+    so the walk refuses (fail closed).
+
+    A cursor from before task 4254 has a ``seen_prev`` and no end of it. The
+    end is then ``last_reconciled_at``, the end of the last full read. That is
+    the end of the last passing walk or a later time, so it can only delay a
+    strike. The next page writes it as ``seen_prev_end``.
+    """
+    prev = _parse(saved.get(SEEN_PREV_KEY))
+    prev_end = _parse(saved.get(SEEN_PREV_END_KEY)) or row.last_reconciled_at
+    if not weekly or row.initial_done_at is None or saved.get("offset_paged"):
+        return _SeenWalk(None, 0, prev, prev_end=prev_end)
+    if not resumed:
+        return _SeenWalk(ctx.started, 0, prev, prev_end=prev_end)
+    start = _parse(saved.get(SEEN_START_KEY))
+    if start is None:
+        return _SeenWalk(None, 0, prev, prev_end=prev_end)
+    return _SeenWalk(
+        start, _whole(saved.get(SEEN_COUNT_KEY)) or 0, prev,
+        _whole(saved.get(SEEN_KNOWN_KEY)), prev_end,
+    )
+
+
+def _seen_walk_may_strike(ctx: _Ctx, entity: str, seen: _SeenWalk) -> bool:
+    """True when the end of this walk may run :func:`_drop_stale` (task 3870).
+    Both :func:`_start_seen_walk` and :func:`_end_seen_walk` ask it, so a walk
+    counts only when its end can use the count.
+
+    The final sync of the switch (CRM-Z10b) deletes nothing: no read of Zoho
+    follows the switch, so a wrong delete there could never heal. A gate that
+    closed during the run deletes nothing. A walk that started less than
+    :data:`MODULE_WALK_GAP` after the END of the last passing walk is no second
+    strike (task 4254). The reserve can pace one walk over days, so its start
+    says nothing about how fresh its last look was. With a ``seen_prev`` whose
+    end is not known, the walk is no strike.
+    """
+    if seen.start is None or ctx.final or not _weekly_allowed(ctx, entity):
+        return False
+    if seen.prev is None:
+        return True
+    return seen.prev_end is not None and seen.start - seen.prev_end >= MODULE_WALK_GAP
+
+
+async def _start_seen_walk(ctx: _Ctx, entity: str, seen: _SeenWalk) -> bool:
+    """The start of a walk (task 3870): read its own Zoho count, as the core
+    walk does with :func:`_safe_count`. False: the read does not start now.
+
+    A walk that cannot strike (:func:`_seen_walk_may_strike`) counts nothing.
+    The count is 1 credit, and a walk needs its first page after it. So with
+    1 credit or less above :data:`MODULES_RESERVE`, by the run's own budget or
+    by the count that Zoho reports above its floor, the read does not start:
+    no count and no page, and the cursor stays as it was. A later run starts
+    the walk, and counts at that start. A walk is never given an old count.
+    A failed count is None, the read goes on, and its end refuses with
+    ``count_unknown``. :attr:`_SeenWalk.known` keeps the count in the cursor,
+    so a walk over several runs keeps the count of its start.
+
+    No credit is held here for the check at Zoho, because the start does not
+    know whether a record will be missing. A walk that then lacks the credit
+    waits for a later run (:data:`SEEN_PAUSES_KEY`, task 6467).
+    """
+    if not _seen_walk_may_strike(ctx, entity, seen):
+        return True
+    if _budget_low(ctx, MODULES_RESERVE + 1):
+        _log.info("crm.sync.module_paused entity=%s reason=reserve", entity)
+        return False
+    seen.known = await _safe_count(ctx, entity)
+    if seen.known is None:
+        _log.warning("crm.sync.module_walk_count_unknown entity=%s", entity)
+    return True
+
+
+async def _mark_seen(
+    ctx: _Ctx, db: Any, entity: str, records: tuple[SourceRecord, ...], seen: _SeenWalk,
+) -> None:
+    """Stamp the rows that one page of a walk listed, in the transaction of
+    the page (task 3870). Each listed record counts, also one whose write
+    failed: Zoho holds it. A read that is no walk writes nothing."""
+    if seen.start is None or not records:
+        return
+    seen.count += len(records)
+    await mark_module_records_seen_from_source(
+        db, EXT_SOURCE, _module(entity) or "", [r.ext_id for r in records], seen.start,
+        org=ctx.org,
+    )
+
+
+async def _end_seen_walk(
+    ctx: _Ctx, db: Any, entity: str, seen: _SeenWalk, hidden: bool, failed_ids: set[str],
+    gone: frozenset[str] | None, ended_at: datetime,
+) -> _SeenWalk:
+    """The last page of a read of a generic module landed (task 3870).
+    Returns the strikes that its cursor keeps: ``seen_prev`` and its end.
+    A walk that passes ends at *ended_at* (task 4254).
+
+    A read that is no walk keeps the strikes as they are. So does a walk that
+    :func:`_seen_walk_may_strike` refuses, and a walk that met a record with
+    no ``Modified_Time`` (offset paging can skip a row). Else
+    :func:`_drop_stale` decides, with the count that the walk read at its
+    start (:attr:`_SeenWalk.known`). An unknown count refuses there with
+    ``count_unknown``. A refusal keeps the old ``seen_prev``. One log line
+    names the module and the counts, never a record.
+    """
+    kept = _SeenWalk(None, 0, seen.prev, prev_end=seen.prev_end)
+    if seen.start is None:
+        return kept
+    if hidden or not _seen_walk_may_strike(ctx, entity, seen):
+        return kept
+    before = _whole((ctx.counts.get(entity) or {}).get("deleted")) or 0
+    if not await _drop_stale(
+        ctx, db, entity, MODULE_TABLE, seen.prev, seen.count, seen.known, failed_ids,
+        gone,
+    ):
+        return kept
+    dropped = (_whole((ctx.counts.get(entity) or {}).get("deleted")) or 0) - before
+    _log.info(
+        "crm.sync.module_walk_done entity=%s walked=%s known=%s dropped=%s",
+        entity, seen.count, seen.known, dropped,
+    )
+    return _SeenWalk(None, 0, seen.start, prev_end=ended_at)
 
 
 def _walk_short(local: int, walked: int, known: int | None) -> bool:
@@ -3226,6 +3924,10 @@ async def _discover(ctx: _Ctx) -> None:
     call. A section that cannot be read keeps the value of the previous profile.
     A fatal failure (a dead token, a spent budget, a throttle) ends the run, and
     any other failure only costs the section.
+
+    Task 3869: after the profile is stored, the drift check compares the
+    stored select values of each generic module with the options read now
+    (:func:`_check_label_drift`).
     """
     if ctx.discovery_tried or not _discovery_due(ctx):
         return
@@ -3275,10 +3977,15 @@ async def _discover(ctx: _Ctx) -> None:
             await _mirror_pipelines(ctx, db, profile.get("pipelines") or [])
         await _write_module_field_defs(ctx, db, module_fields)
         ctx.profile = await profiles.latest(db, ctx.org)
+    # Task 3869: after the commit, with the field rows read now. A read that
+    # failed above never reaches it, so a refused discovery queues nothing.
+    await _check_label_drift(ctx, module_fields)
 
 
 #: The Zoho pipelines that this org already mirrors (CRM-Q10).
-_ZOHO_PIPELINES_SQL = "SELECT count(*) FROM crm_pipelines WHERE ext_source = :src"
+_ZOHO_PIPELINES_SQL = (
+    f"SELECT count(*) FROM crm_pipelines WHERE ext_source = :src AND {DEAL_PIPELINE_SQL}"
+)
 
 
 async def _mirror_deferred_pipelines(ctx: _Ctx) -> None:
@@ -3461,12 +4168,14 @@ async def _execute(ctx: _Ctx) -> None:
 def _rules_row(
     ctx: _Ctx, applied: list[field_rules.Rule], reread: set[str],
 ) -> CursorRow:
-    """The rules cursor row with a new state. The label list rides along."""
+    """The rules cursor row with a new state. The label list and the drift
+    marks of task 3869 ride along."""
     old = _row(ctx, FIELD_RULES_ROW)
     state = field_rules.state_of(applied, reread)
-    labels = (old.state or {}).get(LABEL_REREAD_KEY)
-    if labels:
-        state[LABEL_REREAD_KEY] = labels
+    for key in (LABEL_REREAD_KEY, LABEL_DRIFT_KEY):
+        kept = (old.state or {}).get(key)
+        if kept:
+            state[key] = kept
     return CursorRow(
         FIELD_RULES_ROW, old.last_pulled_at, state,
         old.initial_done_at or _now(), old.last_reconciled_at,
@@ -3594,14 +4303,25 @@ async def _add_rereads(ctx: _Ctx, db: Any, entities: set[str]) -> None:
     ctx.rule_rereads |= entities
 
 
-async def _save_label_rereads(ctx: _Ctx, db: Any, entities: set[str]) -> None:
+async def _save_label_rereads(
+    ctx: _Ctx, db: Any, entities: set[str],
+    drift: dict[str, list[str]] | None = None,
+) -> None:
     """Write the label list in the rules cursor row, in the caller's transaction
     (:data:`LABEL_REREAD_KEY`). The check of ``_mirror_statuses`` adds to it, and
-    the last page of a read with the label mark takes its entity off it."""
+    the last page of a read with the label mark takes its entity off it.
+
+    Task 3869: the drift check of a generic module adds to the same list
+    (:func:`_check_label_drift`). It passes its marks as *drift*, and they
+    replace :data:`LABEL_DRIFT_KEY`. ``None`` keeps the stored marks."""
     old = _row(ctx, FIELD_RULES_ROW)
     state = {k: v for k, v in (old.state or {}).items() if k != LABEL_REREAD_KEY}
     if entities:
         state[LABEL_REREAD_KEY] = sorted(entities)
+    if drift is not None:
+        state.pop(LABEL_DRIFT_KEY, None)
+        if drift:
+            state[LABEL_DRIFT_KEY] = {e: sorted(m) for e, m in sorted(drift.items())}
     saved = CursorRow(
         FIELD_RULES_ROW, old.last_pulled_at, state,
         old.initial_done_at or _now(), old.last_reconciled_at,
@@ -3642,6 +4362,175 @@ async def _rule_reread_done(ctx: _Ctx, db: Any, entity: str) -> None:
     saved = _rules_row(ctx, field_rules.applied_of(state), reread)
     await _save_cursor(ctx, db, saved, "ok")
     ctx.cursors[FIELD_RULES_ROW] = saved
+
+
+# ── The pick-list drift of a generic module (task 3869) ─────────────────────
+
+#: The stored values of the select fields of one module that the current
+#: options do not list, one row for each ``(key, value)``. ``:labels`` maps
+#: each select field to the labels of its current options. A v2 record
+#: carries the LABEL of a value (:func:`_picklist_values`), so a label is the
+#: test. The module is a bound parameter. The unique index
+#: ``(organization_id, ext_source, module, ext_id)`` serves the scan, and the
+#: ORDER BY makes the capped answer the same on each day.
+_LABEL_DRIFT_SQL = (
+    "SELECT DISTINCT f.key AS key, r.fields ->> f.key AS value "
+    "FROM crm_module_records r "
+    "CROSS JOIN jsonb_each(CAST(:labels AS jsonb)) AS f(key, labels) "
+    "WHERE r.organization_id = CAST(:org AS uuid) AND r.ext_source = :src "
+    "AND r.module = :module AND jsonb_typeof(r.fields -> f.key) = 'string' "
+    "AND r.fields ->> f.key NOT IN ('', '-None-') "
+    "AND NOT (f.labels ? (r.fields ->> f.key)) "
+    "ORDER BY 1, 2 LIMIT :cap"
+)
+_DRIFT_TIMEOUT_SQL = "SELECT set_config('statement_timeout', :ms, true)"
+
+
+def _drift_mark(key: str, value: str) -> str:
+    """A short hash of one missing value of one field. It holds no Zoho text."""
+    return hashlib.sha256(f"{key}\x00{value}".encode()).hexdigest()[:16]
+
+
+def _select_labels(
+    ctx: _Ctx, api_name: str, definitions: list[dict[str, Any]],
+) -> dict[str, list[str]]:
+    """The labels of the current options of each select field of a module,
+    from the field rows that discovery read now. The mapping of the field
+    definition makes each label (:func:`mapping._field_def_row`). A select
+    field with no label is left out, so it can never look like drift."""
+    labels: dict[str, list[str]] = {}
+    for position, definition in enumerate(definitions):
+        row = ctx.mapping.map_module_field_def(api_name, definition, position)
+        if row is None or row.get("type") != "select":
+            continue
+        options = row.get("options") if isinstance(row.get("options"), list) else []
+        names = sorted({
+            str(o["label"]) for o in options if isinstance(o, dict) and o.get("label")
+        })
+        if names:
+            labels[str(row["key"])] = names
+    return labels
+
+
+def _drift_checkable(ctx: _Ctx, entity: str) -> bool:
+    """True when the drift check may queue a read of *entity*. Its first
+    import is done, no read of it is in progress, the account does not refuse
+    it, and it is not held. A read in progress is checked by the next
+    discovery, so a check never doubles a read."""
+    row = _row(ctx, changed_module(entity))
+    state = row.state or {}
+    return (
+        row.initial_done_at is not None and not state.get("in_progress")
+        and not state.get("unavailable") and count_key(entity) not in ctx.held
+    )
+
+
+async def _missing_labels(
+    ctx: _Ctx, api_name: str, labels: dict[str, list[str]],
+) -> list[str] | None:
+    """The drift marks of one module: one mark for each stored value of a
+    select field that ``labels`` does not list, at most
+    :data:`LABEL_DRIFT_CAP`. ``None`` when the read failed.
+
+    One statement in its own ``tenant_session`` of the org, under a LOCAL
+    ``statement_timeout`` (the shape of ``fill.py``). It reads no record into
+    the gateway, only the missing values, and it never fails the run. A log
+    line names the class of a failure, never a value.
+    """
+    try:
+        async with tenant_session(ctx.org) as db:
+            await db.execute(
+                text(_DRIFT_TIMEOUT_SQL), {"ms": str(LABEL_DRIFT_TIMEOUT_MS)},
+            )
+            rows = (await db.execute(text(_LABEL_DRIFT_SQL), {
+                "org": ctx.org, "src": EXT_SOURCE, "module": api_name,
+                "labels": json.dumps(labels), "cap": LABEL_DRIFT_CAP,
+            })).fetchall()
+    except Exception as exc:
+        # Review F7: any error, also one of the session itself and not of
+        # SQLAlchemy. The profile is stored already, and the run must go on.
+        _log.warning(
+            "crm.sync.label_drift_failed module=%s error=%s", api_name, type(exc).__name__,
+        )
+        return None
+    return sorted({_drift_mark(str(r.key), str(r.value)) for r in rows})
+
+
+def _drift_marks(state: dict[str, Any] | None) -> dict[str, list[str]]:
+    """The stored :data:`LABEL_DRIFT_KEY` marks. A bad value is dropped."""
+    raw = (state or {}).get(LABEL_DRIFT_KEY)
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(e): sorted(str(m) for m in v)
+        for e, v in raw.items() if isinstance(v, list)
+    }
+
+
+async def _check_label_drift(
+    ctx: _Ctx, module_fields: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Queue ONE full read of each generic module whose stored select values
+    left the current options (task 3869, ``crm_platform.md`` §18.7).
+
+    Discovery calls it after it stored the profile, with the field rows that
+    it read now. A module whose fields it could not read is not here, and a
+    refused discovery never calls it. Only for an org on
+    ``CRM_MODULE_REREAD_ORGS``.
+
+    A Zoho admin who renames a pick-list value changes its label, and the
+    record keeps its ``Modified_Time``. So an incremental read never brings
+    the new label, and the mirror keeps the old one. The check reads the
+    stored values that no current option lists (:func:`_missing_labels`).
+    For a mark that it has not seen, it puts the module on the label list of
+    task 1096 (:data:`LABEL_REREAD_KEY`). :func:`_weekly_reread` then reads
+    the module in full, and the end of that read takes it off the list. A
+    value that a full read cannot repair keeps its mark, so it queues no
+    second read. A module with no missing value loses its marks.
+    """
+    if not module_fields or not flags.module_reread_allowed(ctx.org):
+        return
+    found: dict[str, list[str]] = {}
+    for api_name, definitions in module_fields.items():
+        entity = ctx.mapping.module_entity(api_name)
+        labels = _select_labels(ctx, api_name, definitions)
+        if not labels or not _drift_checkable(ctx, entity):
+            continue
+        marks = await _missing_labels(ctx, api_name, labels)
+        if marks is not None:
+            found[entity] = marks
+    await _save_label_drift(ctx, found)
+
+
+async def _save_label_drift(ctx: _Ctx, found: dict[str, list[str]]) -> None:
+    """Write what the drift check found, in one short page. Writes nothing
+    when the label list and the marks stay as they are."""
+    state = _row(ctx, FIELD_RULES_ROW).state or {}
+    queued = {str(e) for e in state.get(LABEL_REREAD_KEY) or ()}
+    stored = _drift_marks(state)
+    marks = dict(stored)
+    wanted = set(queued)
+    for entity, current in found.items():
+        if not current:
+            marks.pop(entity, None)
+            continue
+        if set(current) - set(stored.get(entity, ())):
+            wanted.add(entity)
+            _log.info("crm.sync.label_drift entity=%s values=%s", entity, len(current))
+        marks[entity] = current
+    if marks == stored and wanted == queued:
+        return
+    async with ctx.page() as db:
+        await _save_label_rereads(ctx, db, wanted, marks)
+
+
+async def _module_label_read_done(ctx: _Ctx, db: Any, entity: str) -> None:
+    """A full read of a generic module ended, in the transaction of its last
+    page. It read each record with the current labels, so the module leaves
+    the label list of task 3869. Any full read counts, also the 24 h read of
+    an offset-paged module and the final sync."""
+    if entity in ctx.label_rereads:
+        await _save_label_rereads(ctx, db, ctx.label_rereads - {entity})
 
 
 # ── The generic record store (CRM-Q6a) ──────────────────────────────────────

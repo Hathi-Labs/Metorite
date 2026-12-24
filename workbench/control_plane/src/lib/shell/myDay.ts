@@ -11,6 +11,7 @@
  * Fence: `myDay.test.ts`.
  */
 import { NAV_SECTIONS } from "@/lib/nav";
+import { runAsConsentOn } from "@/lib/studio/installConsent";
 import { dueLabel, relativeTime } from "@/lib/taskCard";
 
 import { orderCards } from "./presets";
@@ -27,11 +28,28 @@ import {
 
 // ── The header ──────────────────────────────────────────────────────────────
 
-/** "Good morning" before noon, "Good afternoon" before six, then evening. */
+/**
+ * The ONE table of greetings (PZ-39). Each row is the first hour of a band and
+ * its greeting. A band runs until the next row starts. The last band runs past
+ * midnight until 05:00. The late hours read "Hello", never "Good night",
+ * because "Good night" is a goodbye. The server holds the same table in
+ * `acb_common.today.GREETING_TABLE`.
+ * Fence: `tests/unit/test_greeting_table.py` fails when the two differ.
+ */
+export const GREETING_TABLE: ReadonlyArray<readonly [number, string]> = [
+  [5, "Good morning"],
+  [12, "Good afternoon"],
+  [17, "Good evening"],
+  [21, "Hello"],
+];
+
+/** The greeting for an hour (0 to 23), from `GREETING_TABLE`. */
 export function greeting(hour: number): string {
-  if (hour < 12) return "Good morning";
-  if (hour < 18) return "Good afternoon";
-  return "Good evening";
+  let found = GREETING_TABLE[GREETING_TABLE.length - 1][1];
+  for (const [from, word] of GREETING_TABLE) {
+    if (from <= hour) found = word;
+  }
+  return found;
 }
 
 /**
@@ -109,14 +127,37 @@ export function emptyNeedsLine(partial: boolean): string {
 /** The small plain label over each group, by kind. */
 export const KIND_LABELS: Readonly<Record<NeedsKind, string>> = {
   overdue: "Overdue",
+  timer_soon: "Timer ends soon",
   approval: "Waiting for your approval",
+  connection_ask: "Asked to connect",
+  connection_broken: "Connection broken",
+  connection_attention: "Connection needs you",
+  server_down: "Not answering",
   due_today: "Due today",
   notification: "From your projects",
+  form_record: "New from a form",
   needs_reply: "Waiting for your reply",
   reminder_due: "Reminder due",
   reminder_check: "Reminder still open",
   reminder_unconfirmed: "Reminder not confirmed",
+  provider_alert: "AI providers",
 };
+
+/**
+ * The label of a `form_record` row that is no new record (task 5567, `_FORM_GROUPS` in
+ * `routes/shell/needs.py`). A failed answer is not "New from a form".
+ */
+export const FORM_GROUP_LABELS: Readonly<Record<string, string>> = {
+  form_failed: "Failed form answers",
+  form_full: "Form full today",
+  form_mail_wait: "Thank-you mail waiting",
+  form_taken: "Form taken down",
+};
+
+/** The label over a row: the words of its group when it has one, else the words of its kind. */
+function labelOf(item: NeedsItem): string {
+  return (item.group && Object.hasOwn(FORM_GROUP_LABELS, item.group) && FORM_GROUP_LABELS[item.group]) || KIND_LABELS[item.kind];
+}
 
 /** Rows shown before "Show all". Seven is what the eye takes in one look. */
 export const NEEDS_SHOWN = 7;
@@ -136,12 +177,26 @@ export function seesApprovals(features: readonly string[], isAdmin: boolean): bo
   return isAdmin && features.includes("approvals");
 }
 
-/** The feed's rows, minus any approval row this member may not see. */
-export function keepApprovals(items: readonly NeedsItem[], allowed: boolean): NeedsItem[] {
-  return allowed ? [...items] : items.filter((i) => i.kind !== "approval");
+/**
+ * The id prefix of a Studio run-as row (STU-B6c-3b, `RUN_AS_ROW` in `routes/shell/needs.py`).
+ * Another person named the member to run an app as them, and the row asks for the consent.
+ */
+export const RUN_AS_ROW = "studio-run-as:";
+
+/** The flag of the consent screen. Off, the run-as rows stay out of the list. */
+const RUN_AS_ON = runAsConsentOn(process.env.NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT);
+
+/**
+ * The feed's rows, minus any approval row this member may not see. A run-as row is the member's
+ * own consent, so it stays for each member while the consent flag is on, and leaves while it is off.
+ */
+export function keepApprovals(items: readonly NeedsItem[], allowed: boolean, runAs = RUN_AS_ON): NeedsItem[] {
+  return items.filter((i) => (i.id.startsWith(RUN_AS_ROW) ? runAs : allowed || i.kind !== "approval"));
 }
 
 export interface NeedsGroup {
+  /** One for each group on screen. A kind can have more than one group. */
+  key: string;
   kind: NeedsKind;
   label: string;
   items: NeedsItem[];
@@ -177,11 +232,16 @@ export function kindOrder(first?: string): readonly NeedsKind[] {
  * the shell sorts nothing again.
  */
 export function groupNeeds(items: readonly NeedsItem[], first?: string): NeedsGroup[] {
-  return kindOrder(first).map((kind) => ({
-    kind,
-    label: KIND_LABELS[kind],
-    items: items.filter((i) => i.kind === kind),
-  })).filter((g) => g.items.length > 0);
+  return kindOrder(first).flatMap((kind) => {
+    const rows = items.filter((i) => i.kind === kind);
+    const labels = [...new Set(rows.map(labelOf))];
+    return labels.map((label, n) => ({
+      key: n === 0 ? kind : `${kind}-${n}`,
+      kind,
+      label,
+      items: rows.filter((i) => labelOf(i) === label),
+    }));
+  });
 }
 
 /**
@@ -233,6 +293,11 @@ export const APP_NAMES: Readonly<Record<NeedsApp, string>> = {
   projects: "Projects",
   email: "Email",
   calendar: "Calendar",
+  integrations: "Integrations",
+  // STU-E9c-1: a Studio record whose timer ends soon.
+  studio: "Studio",
+  // CRM-FORMS S8: a record that holds an open form task.
+  crm: "CRM",
 };
 
 const APP_HREFS: Readonly<Record<NeedsApp, string>> = {
@@ -241,6 +306,9 @@ const APP_HREFS: Readonly<Record<NeedsApp, string>> = {
   projects: "/projects",
   email: "/email",
   calendar: "/calendar",
+  integrations: "/integrations",
+  studio: "/studio",
+  crm: "/crm",
 };
 
 /** A row's icon: its app's own icon from the manifest, never a second list. */
@@ -253,8 +321,10 @@ export function appIcon(app: NeedsApp): string {
  * A source that can fail, named by its SOURCE id: the needs sources, and the
  * feed's `calendar` source. The server keys `sources` this way, so
  * `reminders` is not `calendar` (`NEEDS_SOURCE_APP` maps it to its app).
+ * `providers` is the AI vendor alert of the operator's admins (AO-2). It has
+ * no app of the client, so it has its own name below.
  */
-export type FailedSource = NeedsSource | "calendar";
+export type FailedSource = NeedsSource | "calendar" | "providers";
 
 /** What a source's silence can hide, in the member's words. Keyed by source. */
 const MISSING: Readonly<Record<FailedSource, string>> = {
@@ -264,6 +334,9 @@ const MISSING: Readonly<Record<FailedSource, string>> = {
   email: "replies",
   reminders: "reminders",
   calendar: "time blocks",
+  providers: "AI vendor alerts",
+  integrations: "connection asks",
+  crm_forms: "form records",
 };
 
 /** True when the key is a source this card knows how to word. */
@@ -271,9 +344,13 @@ export function isFailedSource(source: string): source is FailedSource {
   return Object.hasOwn(MISSING, source);
 }
 
-/** The app a source speaks for. A needs source goes through THE map. */
-function appOfSource(source: FailedSource): NeedsApp {
-  return source === "calendar" ? "calendar" : NEEDS_SOURCE_APP[source];
+/**
+ * The name of the app a source speaks for. A needs source goes through THE
+ * map. `providers` has no app of the client, so it names itself.
+ */
+function sourceName(source: FailedSource): string {
+  if (source === "providers") return "AI providers";
+  return APP_NAMES[source === "calendar" ? "calendar" : NEEDS_SOURCE_APP[source]];
 }
 
 /**
@@ -283,7 +360,7 @@ function appOfSource(source: FailedSource): NeedsApp {
 export function failedLines(sources: Partial<Record<FailedSource, SourceState>>): string[] {
   return (Object.keys(MISSING) as FailedSource[])
     .filter((source) => sources[source] === "failed")
-    .map((source) => `${APP_NAMES[appOfSource(source)]} did not answer, so its ${MISSING[source]} may be missing.`);
+    .map((source) => `${sourceName(source)} did not answer, so its ${MISSING[source]} may be missing.`);
 }
 
 // ── Next actions ────────────────────────────────────────────────────────────

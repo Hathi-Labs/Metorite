@@ -11,6 +11,7 @@ This is a helper module and holds no test.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import uuid
 from datetime import datetime
@@ -18,6 +19,7 @@ from typing import Any
 
 from sqlalchemy import text
 
+from tests.unit import _tenant_ladder as _ladder
 from tests.unit.test_agent_runs_r8 import (  # noqa: F401
     CLIENT_ID,
     ORIGIN,
@@ -105,12 +107,15 @@ def ref(
     p: Any, org: str, tid: str, number: int, state: str | None, *,
     checks: str | None = None, summary: dict[str, int] | None = None,
     updated: str = "now()", merged: str | None = None, title: str | None = None,
-    repo: str = REPO, kind: str = "pull_request",
+    repo: str = REPO, kind: str = "pull_request", triggers_off: bool = False,
 ) -> str:
     """One reference. *updated* is a SQL time expression for ``pr_updated_at``
-    and *merged* one for ``merged_at``."""
+    and *merged* one for ``merged_at``. *triggers_off* plants a row that the
+    guard of task 3846 refuses: a reference of one org to a task of another."""
     rid = str(uuid.uuid4())
-    with p.admin_engine.begin() as c:
+    with p.admin_engine.begin() as c, (
+            _ladder.triggers_off(c, "pm_task_refs") if triggers_off
+            else contextlib.nullcontext()):
         c.execute(text(
             "INSERT INTO pm_task_refs (id, organization_id, task_id, kind, provider, ref, "
             "url, title, state, via, created_by, checks_state, checks_summary, "

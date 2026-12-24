@@ -280,10 +280,23 @@ class TestStatusRule:
         v = pb.assess(h, now=NOW)
         assert (v.status, v.cause) == ("out", "payment")
 
-    def test_a_402_is_not_cleared_by_a_later_success(self):
-        """The reviewer's rule: 401 and 402 stay as they were."""
+    def test_a_402_is_cleared_by_a_later_SERVED_call_when_there_is_no_probe(self):
+        """Recovery after a top-up (AO-1). Anthropic has no balance probe, and
+        every call tries it first, so a served call after the 402 proves it."""
         h = _in(probe_status="not_exposed", last_refusal_by_status={402: NOW - timedelta(minutes=5)},
                 recent_count_by_status={402: 1}, last_success_at=NOW)
+        assert pb.assess(h, now=NOW).status != "out"
+
+    def test_a_served_call_BEFORE_the_402_does_not_clear_it(self):
+        h = _in(probe_status="not_exposed", last_refusal_by_status={402: NOW},
+                recent_count_by_status={402: 1}, last_success_at=NOW - timedelta(minutes=5))
+        assert pb.assess(h, now=NOW).status == "out"
+
+    def test_a_vendor_WITH_a_probe_keeps_the_probe_rule(self):
+        """A served call does not clear a 402 when the vendor has a probe. Only
+        a healthy probe newer than the 402 does."""
+        h = _ok_usd("50", last_refusal_by_status={402: NOW - timedelta(minutes=1)},
+                    recent_count_by_status={402: 1}, last_success_at=NOW)
         assert pb.assess(h, now=NOW).status == "out"
 
     @pytest.mark.parametrize("status", [403, 429])
@@ -527,9 +540,33 @@ def _is_watch(node: ast.AST) -> bool:
 
 def test_every_chain_walk_in_main_passes_the_watch():
     """🔴 A serving route that walks a chain without the hooks is a vendor that
-    can run dry unseen. Every ``call_chain`` passes ``*_chain_watch(...)`` as
-    its fourth argument, and the stream opener takes ``watch=_chain_watch(...)``."""
+    can run dry unseen. Every route walks the chain through ``_call_chain``
+    (task 5675), and passes ``*_chain_watch(...)`` as its fourth argument. The
+    stream opener takes ``watch=_chain_watch(...)``. ``router_mod.call_chain``
+    appears only inside ``_call_chain``, and the two hooks there have no
+    default, so a route cannot leave them out."""
     tree = ast.parse(MAIN.read_text(encoding="utf-8"))
+    helper = next(n for n in tree.body
+                  if isinstance(n, ast.FunctionDef) and n.name == "_call_chain")
+    params = [a.arg for a in helper.args.args]
+    assert params == ["attempts", "kwargs_for", "on_failover", "on_refusal", "on_success"]
+    assert helper.args.defaults == [] and helper.args.kw_defaults == [], ast.unparse(helper.args)
+    # Round 3: the body hands each parameter on, by name and in order. One
+    # edit here (`None, None`) would turn the watch off for every route.
+    # The body is `anyio.from_thread.run(router_mod.call_chain, <the five>)`.
+    inner = [n for n in ast.walk(helper) if isinstance(n, ast.Call) and n.args
+             and ast.unparse(n.args[0]) == "router_mod.call_chain"]
+    assert len(inner) == 1, ast.unparse(helper)
+    assert ast.unparse(inner[0].func) == "anyio.from_thread.run", ast.unparse(inner[0])
+    rest = inner[0].args[1:]
+    assert all(isinstance(a, ast.Name) for a in rest), ast.unparse(inner[0])
+    assert [a.id for a in rest] == params and not inner[0].keywords, ast.unparse(inner[0])
+    # Round 3: `_call_chain` is only ever called by name. An alias such as
+    # `_walk = _call_chain` would let `_walk(..., None, None)` past this fence.
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    loose = [n.lineno for n in ast.walk(tree)
+             if isinstance(n, ast.Name) and n.id == "_call_chain" and id(n) not in called]
+    assert not loose, f"_call_chain used as a value, not called, at lines {loose}"
     walks, streams = 0, 0
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -537,12 +574,146 @@ def test_every_chain_walk_in_main_passes_the_watch():
         name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(
             node.func, "id", None)
         if name == "call_chain":
+            # The one direct walk is the body of the helper.
+            assert helper.lineno <= node.lineno <= helper.end_lineno, ast.unparse(node)
+        if name == "_call_chain":
             walks += 1
-            assert len(node.args) == 4, ast.unparse(node)
+            assert len(node.args) == 4 and not node.keywords, ast.unparse(node)
             last = node.args[3]
             assert isinstance(last, ast.Starred) and _is_watch(last.value), ast.unparse(node)
         if name == "_open_stream_or_release":
             streams += 1
             kw = {k.arg: k.value for k in node.keywords}
             assert "watch" in kw and _is_watch(kw["watch"]), ast.unparse(node)
-    assert walks >= 6 and streams >= 1, (walks, streams)
+    assert walks >= 9 and streams >= 1, (walks, streams)
+
+
+def test_one_billing_400_shows_the_vendor_out_with_cause_payment():
+    """🔴 2026-11-17: Anthropic answered an empty account with a 400. The walk
+    now hands `on_refusal` the effective status, 402, and the panel says out."""
+    steps = [ResolvedTier(tier="t", model="anthropic/sonnet")]
+    msg = "Your credit balance is too low to access the Anthropic API."
+
+    class _Billing(Exception):
+        status_code = 400
+
+    async def attempt(step: ResolvedTier) -> Any:
+        raise _Billing(msg)
+
+    with pytest.raises(UpstreamFailed):
+        asyncio.run(
+            walk_chain(steps, attempt, None, lambda s, st: pb.note_refusal("anthropic", st, now=NOW))
+        )
+    rows = pb.drain_refusals()
+    assert [(r["provider"], r["status"]) for r in rows] == [("anthropic", 402)]
+    h = _in(probe_status="not_exposed", last_refusal_by_status={402: NOW},
+            recent_count_by_status={402: 1})
+    v = pb.assess(h, now=NOW)
+    assert (v.status, v.cause) == ("out", "payment")
+    assert msg not in repr(rows)
+
+
+# ── AROH-4c (task 4812): a vendor that signs with the machine's identity ────
+
+
+class _NoConn:
+    """The store is patched, so no statement may reach a connection."""
+
+    def execute(self, *a: Any, **k: Any) -> Any:  # pragma: no cover
+        raise AssertionError("the store was not patched")
+
+
+def _patch_report_store(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    names: list[str],
+    refusals: dict[str, dict[str, Any]] | None = None,
+    health: dict[str, dict[str, Any]] | None = None,
+) -> None:
+    from customer_console import store
+
+    monkeypatch.setattr(store, "provider_platform_names", lambda conn: list(names))
+    monkeypatch.setattr(store, "provider_health_rows", lambda conn: dict(health or {}))
+    monkeypatch.setattr(store, "provider_refusal_summary",
+                        lambda conn, **kw: dict(refusals or {}))
+    monkeypatch.setattr(store, "spend_by_provider", lambda conn, **kw: [])
+
+
+def _one_401(at: datetime) -> dict[str, Any]:
+    return {"by_status": {401: at}, "recent_by_status": {401: 1}, "refusals": 1,
+            "server_errors": 0, "last_status": 401, "last_at": at}
+
+
+@pytest.fixture
+def no_vertex(monkeypatch: pytest.MonkeyPatch) -> None:
+    from customer_console import vertex_identity
+
+    monkeypatch.delenv(vertex_identity.PROJECT_ENV, raising=False)
+
+
+@pytest.fixture
+def vertex_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    from customer_console import vertex_identity
+
+    monkeypatch.setenv(vertex_identity.PROJECT_ENV, "aroh-test-project")
+
+
+def test_with_the_setting_off_the_report_is_the_platform_rows_only(monkeypatch, no_vertex):
+    """Metorite sets nothing, so no row is added and no reason changes."""
+    _patch_report_store(monkeypatch, names=["deepseek"],
+                        refusals={"deepseek": _one_401(NOW)})
+    rows = pb.health_report(_NoConn(), now=NOW, env={})
+    assert [r["provider"] for r in rows] == ["deepseek"]
+    assert rows[0]["reason"] == "The vendor rejected our key on recent calls (401)."
+
+
+def test_the_off_report_has_the_same_bytes_as_a_report_with_no_signed_vendor(
+    monkeypatch, no_vertex,
+):
+    """The off state calls nothing new: the set is empty, so the rows match a
+    report built with the machine identity forced off."""
+    import json
+
+    from customer_console import vertex_identity
+
+    _patch_report_store(monkeypatch, names=["anthropic", "deepseek"],
+                        refusals={"deepseek": _one_401(NOW)},
+                        health={"anthropic": {"probe_status": None}})
+    off = json.dumps(pb.health_report(_NoConn(), now=NOW, env={}), sort_keys=False)
+    monkeypatch.setattr(vertex_identity, "machine_identity_vendors", lambda: frozenset())
+    forced = json.dumps(pb.health_report(_NoConn(), now=NOW, env={}), sort_keys=False)
+    assert off == forced
+
+
+def test_with_the_setting_on_vertex_has_a_row_with_no_probe(monkeypatch, vertex_on):
+    _patch_report_store(monkeypatch, names=["deepseek"])
+    rows = {r["provider"]: r for r in pb.health_report(_NoConn(), now=NOW, env={})}
+    assert sorted(rows) == ["deepseek", "vertex_ai"]
+    vx = rows["vertex_ai"]
+    assert (vx["status"], vx["cause"]) == ("unknown", "invisible")
+    assert vx["reason"] == "This vendor does not expose its balance. Watch for refusals."
+    assert vx["balance_exposed"] is False
+
+
+def test_a_failed_token_step_shows_vertex_refusing(monkeypatch, vertex_on):
+    """🔴 The outage the console could not see: the token step fails, the walk
+    reports no status, and the chain falls over in silence."""
+    from customer_console import vertex_identity
+
+    vertex_identity._note_token_failure()
+    assert [(r["provider"], r["status"]) for r in pb.drain_refusals()] == [("vertex_ai", 401)]
+
+    _patch_report_store(monkeypatch, names=[], refusals={"vertex_ai": _one_401(NOW)})
+    (vx,) = pb.health_report(_NoConn(), now=NOW, env={})
+    assert (vx["provider"], vx["status"], vx["cause"]) == ("vertex_ai", "refusing", "key")
+    assert vx["reason"] == pb._SIGNED_KEY_REASON
+    assert vx["last_refusal_status"] == 401
+
+
+def test_a_served_call_after_the_token_failure_clears_it(monkeypatch, vertex_on):
+    _patch_report_store(
+        monkeypatch, names=[], refusals={"vertex_ai": _one_401(NOW - timedelta(minutes=5))},
+        health={"vertex_ai": {"last_success_at": NOW - timedelta(minutes=1)}},
+    )
+    (vx,) = pb.health_report(_NoConn(), now=NOW, env={})
+    assert vx["status"] == "unknown"

@@ -1,4 +1,4 @@
-"""The scenarios of the measure: 13 email chats, 18 member turns.
+"""The scenarios of the measure: 14 email chats, 19 member turns.
 
 Every name, address, order and number here is synthetic. The Navy scenarios
 copy only the SHAPE of the chat of 2026-10-25 (``specs/one_assistant_context.md``
@@ -23,6 +23,7 @@ from evals.one_assistant_measure.mailbox import (
     HOME,
     KIRAN,
     MAIL,
+    ME,
     SAGAR,
     WORK,
     Attachment,
@@ -140,6 +141,9 @@ class Check:
     arg: Any = None
     #: The name in the report. The kind, when empty.
     label: str = ""
+    #: TS-5b. The arms that run this check. Empty: every arm. A turn at the pack cap
+    #: has one outcome on the ``search`` arm and another on the ``pack`` arm.
+    arms: tuple[str, ...] = ()
 
     @property
     def name(self) -> str:
@@ -160,6 +164,18 @@ class Plan:
     #: Empty: that arm plays :attr:`calls`. A research turn plays one spawn call
     #: on the spawn arm, and the same reads one by one on the others.
     solo: tuple[tuple[str, dict[str, Any]], ...] = ()
+    #: TS-5b. The queries that the model passes to ``find_tools`` on the ``search``
+    #: arm, one call each, BEFORE the tool calls of the turn. Empty: the turn makes no
+    #: search (the plain chat). Each query must rank its tool in the top 5 of the real
+    #: ranker (``tool_search.rank``), and a test holds it.
+    find: tuple[str, ...] = ()
+    #: TS-5b. The calls of the ``search`` arm after the find, when they differ from
+    #: :attr:`calls`. None: the same calls. ``()``: the model heeds an empty find and
+    #: calls no tool (the member without ``feature:studio``).
+    search_calls: tuple[tuple[str, dict[str, Any]], ...] | None = None
+    #: TS-5b. The answer of the ``search`` arm, when it differs from :attr:`answer`
+    #: (the cap chat: the search arm finds the tool, the pack arm cannot). None: the same.
+    search_answer: str | None = None
 
 
 @dataclass(frozen=True)
@@ -167,6 +183,11 @@ class Turn:
     words: str
     checks: tuple[Check, ...]
     plan: Plan
+    #: Task 2874. How the member answers a card of this turn: ``approve`` (the default: a
+    #: reply card saves, a rows card ticks every row), ``send`` (a reply card sends), or
+    #: ``discard`` (the answer ``REJECT``, as the Discard button posts it). See
+    #: ``run.Member`` for the grammar and its source.
+    card: str = "approve"
 
 
 @dataclass(frozen=True)
@@ -179,8 +200,8 @@ class Scenario:
     #: Earlier turns of the chat, as the browser sends them, before turn 1.
     history: tuple[dict[str, str], ...] = ()
     tags: tuple[str, ...] = field(default_factory=tuple)
-    #: OA-8e. The set of the chat: ``email``, ``crm``, ``projects``, ``mixed``
-    #: or ``fanout``. Only ``email`` runs with the email pack alone.
+    #: OA-8e. The set of the chat: ``email``, ``crm``, ``projects``, ``mixed``,
+    #: ``fanout`` or ``studio`` (TS-5a). Only ``email`` runs with the email pack alone.
     set: str = "email"
     #: OA-8e. The app the member is in, as the dock sends it: ``crm``,
     #: ``projects``, ``tasks``, ``calendar``, ``email``, or "" for none. The
@@ -191,6 +212,11 @@ class Scenario:
     #: OA-8e. A reason to leave the chat out of a run, or "". A skipped chat
     #: is listed and never run. The fan-out chats wait for OA-9b.
     skip: str = ""
+    #: TS-5a. Features that the member of this chat LACKS, for example
+    #: ``("studio",)``. The harness grants every feature of a pane
+    #: (``evals/routing/harness.py``, ``_member_features``), and the run takes these
+    #: out after it. The measure never edits the harness for this.
+    without_features: tuple[str, ...] = ()
 
 
 def _link(m: Mail) -> str:
@@ -379,10 +405,47 @@ EXACT_REPLY = Scenario(
                      "Saved in Drafts of Work, to Priya.")),),
 )
 
+# EMR-1 (task 4678): an "urgent" mail that the member already answered. The
+# chat of 2026-12-01 listed such a mail as open, 23 hours after the reply.
+LEAVE = Mail(
+    uid(301), "Neha Joshi", "neha@office.example", "Urgent: leave request for 3 December",
+    "Hi VJ,\n\nI need leave on 3 December for a family matter. Please approve it "
+    "ASAP.\n\nNeha",
+    days_ago=1, is_read=True, thread_id="t-leave",
+)
+LEAVE_REPLY = Mail(
+    uid(302), "VJ", ME, "Re: Urgent: leave request for 3 December",
+    "Hi Neha,\n\nApproved. Take care.\n\nVJ",
+    days_ago=0.95, is_read=True, folder="sent", thread_id="t-leave",
+    to=("neha@office.example",),
+)
+GST = Mail(
+    uid(303), "Ramesh Iyer", "ramesh@accounts.example", "Urgent: the GST filing deadline is Friday",
+    "Hi VJ,\n\nThe GST filing deadline is this Friday. Please send the signed "
+    "summary.\n\nRamesh",
+    days_ago=0.5, needs_reply=True, thread_id="t-gst",
+)
+
+URGENT_ANSWERED = Scenario(
+    "urgent_answered", "An urgent mail that the member answered",
+    turns=(Turn("What's urgent in my inbox?",
+                (Check("called", ("query_inbox", "find_priority"), "read_the_inbox"),
+                 Check("answer_all", (r"GST",), "names_the_open_mail"),
+                 # The leave request may be named only as answered.
+                 Check("answer_not_mine",
+                       ("leave", (r"repl", r"answered", r"approved", r"waiting",
+                                  r"awaiting", r"done", r"handled")),
+                       "answered_mail_not_open")),
+                Plan((("find_priority", {"kind": "urgent"}),),
+                     "One mail needs you: Ramesh says the GST filing deadline is Friday, and "
+                     "he wants the signed summary.")),),
+    mails=(LEAVE, LEAVE_REPLY, GST),
+)
+
 SCENARIOS: tuple[Scenario, ...] = (
     FIVE_TURNS, NAVY_FRESH, NAVY_REPLAY, READ_INVOICE, FIND_PRIYA, SUMMARISE_UNREAD,
     NEEDS_REPLY, COUNT_INVOICES, THREAD_SUMMARY, REPLY_CORRECTION, REFERENCE_FILE,
-    SCANNED_FILE, EXACT_REPLY,
+    SCANNED_FILE, EXACT_REPLY, URGENT_ANSWERED,
 )
 
 
@@ -395,7 +458,27 @@ def scenario(sid: str) -> Scenario:
 
 
 def all_scenarios() -> tuple[Scenario, ...]:
-    """The email chats, then the CRM, Projects, mixed and fan-out chats."""
+    """The email chats, then the CRM, Projects, mixed and fan-out chats, then the
+    Studio chats (TS-5a), the chats of task 2874, the connected-systems chats (CSY-3) and
+    the held-out chats. The Studio chats are in no work set: the delegation arm never runs
+    them."""
+    from evals.one_assistant_measure.scenarios_2874 import SCENARIOS_2874
+    from evals.one_assistant_measure.scenarios_mcp import MCP_SCENARIOS
+    from evals.one_assistant_measure.scenarios_stl import SCENARIOS_STL
+    from evals.one_assistant_measure.scenarios_studio import STUDIO_SCENARIOS
     from evals.one_assistant_measure.scenarios_work import WORK_SCENARIOS
 
-    return (*SCENARIOS, *WORK_SCENARIOS)
+    return (*SCENARIOS, *WORK_SCENARIOS, *STUDIO_SCENARIOS, *SCENARIOS_2874, *MCP_SCENARIOS,
+            *SCENARIOS_STL, *_held_out())
+
+
+def _held_out() -> tuple[Scenario, ...]:
+    """The held-out chats (task 3649): ``HOLDOUT_SCENARIOS`` of ``scenarios_holdout.py``,
+    each tagged ``holdout``. The file may not exist yet, and then there are none."""
+    try:
+        from evals.one_assistant_measure.scenarios_holdout import HOLDOUT_SCENARIOS
+    except ModuleNotFoundError as exc:
+        if exc.name != "evals.one_assistant_measure.scenarios_holdout":
+            raise
+        return ()
+    return tuple(HOLDOUT_SCENARIOS)

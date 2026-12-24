@@ -24,7 +24,7 @@ import copy
 from typing import Any
 
 import pytest
-from acb_common.studio_manifest import OBJECT_OPS, validate_manifest
+from acb_common.studio_manifest import RECORD_OPS, validate_manifest
 from acb_skills import ask_tools
 from acb_skills import studio_tools as st
 
@@ -55,7 +55,7 @@ def _uses(manifest: dict[str, Any]) -> set[str]:
 
 
 def _five(name: str) -> set[str]:
-    return {f"object:{name}.{v}" for v in OBJECT_OPS}
+    return {f"object:{name}.{v}" for v in RECORD_OPS}
 
 
 @pytest.fixture(autouse=True)
@@ -173,7 +173,7 @@ async def test_the_plan_card_names_the_added_actions(monkeypatch) -> None:
         shown.append((title, detail, context))
         return True
 
-    async def kept(manifest):
+    async def kept(manifest, **_g16b):  # G16b: pid, files, custom
         shown.append(("kept", manifest))
         return True
 
@@ -229,6 +229,14 @@ def test_the_pack_rules_say_what_the_tools_do() -> None:
     from acb_skills.tool_packs import _STUDIO_RULES
 
     assert "record actions that an object lacks" in _STUDIO_RULES and "rename an object" in _STUDIO_RULES
+
+
+@pytest.fixture(autouse=True)
+def _no_app_yet(monkeypatch) -> None:
+    """SHARE-2c-2. The plan reads the levels of the app, and this file has no gateway."""
+    async def none(*_a):
+        return {}
+    monkeypatch.setattr(st, "_app_levels", none)
 
 
 def _small_cap(monkeypatch) -> None:

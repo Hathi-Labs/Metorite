@@ -49,7 +49,9 @@ def test_a_draft_needs_a_request() -> None:
 
 def test_the_rules_block_stays_short() -> None:
     # The block was 2,362 characters before OA-7j. The budget is about 600.
-    assert len(tp.PACKS["email"].rules) < 2362 + 600
+    # RSA-2b (task 4584): +100, for the mailbox and "Not shown" rules of the
+    # retired Email assistant, after main grew the block to 2816.
+    assert len(tp.PACKS["email"].rules) < 2362 + 700
 
 
 def test_the_flag_off_persona_and_handoff_do_not_hold_the_pack_lines() -> None:

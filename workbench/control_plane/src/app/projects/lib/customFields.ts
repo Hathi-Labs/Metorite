@@ -49,6 +49,8 @@ export interface FieldDef {
   id: string;
   /** `null` means ORG-WIDE — see `TagRow.project_id` (WS-27bj / D-PM-16). */
   project_id: string | null;
+  /** See `TagRow.owner_hidden` (task 6484). */
+  owner_hidden?: boolean;
   field_key: string;
   name: string;
   description?: string | null;
@@ -222,6 +224,8 @@ const FIELD_LABELS: Record<string, string> = {
   project_id: "Project",
   archived_at: "Archived",
   visibility: "Visibility",
+  // SW-23 — the Check of the task, a read-only command.
+  check_text: "Check",
   // ── The project node ──
   name: "Name",
   status: "Status",

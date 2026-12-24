@@ -38,6 +38,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded, product_name
 from acb_skills.held_card import (
     CLASS_NEW,
     CLASS_ORG,
@@ -564,7 +565,7 @@ def metorite_file_rows(files: Sequence[Any], start: int, mail_bytes: int) -> lis
         "metorite_ref": f.ref,
         "digest": f.digest,
         "label": file_label(f.name, _size_text(f.size)),
-        "hint": f"From {SOURCE_TEXT.get(f.source, 'Metorite')}, a file that you can see.",
+        "hint": f"From {SOURCE_TEXT.get(f.source, branded('Metorite'))}, a file that you can see.",
         "checked": True,
     } for i, f in enumerate(files)]
 
@@ -583,16 +584,18 @@ async def file_payloads(user: UserContext, attachment_ids: Sequence[str]) -> lis
     import base64
 
     from gateway.routes.email.transport.attachments import _fetch_owned_attachment
+    from gateway.routes.email.transport.imap_files import read_pending
 
     out: list[dict[str, Any]] = []
-    async with _tenant_session() as db:
-        for aid in attachment_ids:
+    for aid in attachment_ids:
+        async with _tenant_session() as db:
             got = await _fetch_owned_attachment(db, aid, user, max_bytes=MAX_FILES_BYTES)
-            out.append({
-                "filename": str(got.row.filename or "file"),
-                "mime_type": str(got.row.mime_type or "application/octet-stream"),
-                "content_b64": base64.b64encode(got.content or b"").decode("ascii"),
-            })
+        got = await read_pending(got)
+        out.append({
+            "filename": str(got.row.filename or "file"),
+            "mime_type": str(got.row.mime_type or "application/octet-stream"),
+            "content_b64": base64.b64encode(got.content or b"").decode("ascii"),
+        })
     return out
 
 
@@ -622,13 +625,16 @@ def _org_of(user: UserContext) -> str:
 
 async def write_record(
     user: UserContext, record: dict[str, Any], *, namespace: str = RECORD_NAMESPACE,
+    ttl_s: int | None = None,
 ) -> str:
     """Record one card, under a card id that this server mints. Returns it.
 
     ``SET NX`` with a TTL, in the session's own tenant. A fault records
     nothing, and the route answers 503, so no card shows. *namespace* keeps
     the cards of one route apart from the cards of another: the new-mail
-    card of §18.10 records under its own (``new_mail_card``)."""
+    card of §18.10 records under its own (``new_mail_card``). *ttl_s* is the
+    life of the record, ``RECORD_TTL_S`` by default. The new-mail card keeps
+    its record as long as its ask row (task 5642, ``card_sent``)."""
     from acb_common.tenant_redis import organization_scope
 
     card_id = uuid.uuid4().hex
@@ -636,7 +642,7 @@ async def write_record(
         with organization_scope(_org_of(user)):
             done = await _tenant_redis().set(
                 _record_key(card_id, namespace), json.dumps(record), nx=True,
-                ex=RECORD_TTL_S)
+                ex=ttl_s or RECORD_TTL_S)
     except HTTPException:
         raise
     except Exception as exc:  # the class only: a value never reaches a log
@@ -784,6 +790,10 @@ class HeldCardRequest(BaseModel):
     #: its link. There is no ``revises`` and no ``draft`` field: the gateway
     #: sets those, and ``extra="forbid"`` refuses a request that names them.
     card_thread_id: str = Field(default="", max_length=200)
+    #: ``new`` (task 3814): the draft of this chat that a Save draft replaces,
+    #: as the tool named it before the card. The act checks it again against
+    #: the chat's record, so another id does nothing.
+    replaces: str = Field(default="", max_length=64)
 
     @model_validator(mode="after")
     def _fields_of_the_kind(self) -> HeldCardRequest:
@@ -806,12 +816,13 @@ _KIND_FIELDS: dict[str, frozenset[str]] = {
     "draft": frozenset({"account_id", "draft_id"}),
     "schedule": frozenset({"account_id", "draft_id", "send_at"}),
     "unsubscribe": frozenset({"account_id", "email", "emails"}),
-    "forward": frozenset({"account_id", "message_id", "to", "cc", "bcc", "note", "files"}),
+    "forward": frozenset({"account_id", "message_id", "to", "cc", "bcc", "note", "files",
+                          "card_thread_id"}),
     "new": frozenset({"account_id", "to", "cc", "bcc", "note", "subject", "files",
-                      "card_thread_id"}),
+                      "card_thread_id", "replaces"}),
 }
 _KIND_FIELD_NAMES = ("draft_id", "send_at", "email", "emails", "message_id", "to", "cc",
-                     "bcc", "note", "subject", "files", "card_thread_id")
+                     "bcc", "note", "subject", "files", "card_thread_id", "replaces")
 #: The fields that each kind of held card must name. A forward may leave out
 #: its mailbox, which the mail names.
 _KIND_NEEDS: dict[str, tuple[str, ...]] = {
@@ -928,29 +939,50 @@ SEAL_ROW_SQL = (
 )
 
 
-async def seal_of(owner: str, account_id: str, draft_id: str) -> str:
+async def seal_of(
+    owner: str, account_id: str, draft_id: str, *, shown: dict[str, str] | None = None,
+) -> str:
     """The seal of a draft's text NOW (``drafting.draft_text_seal``): the
     subject, the stored text and the live text at the provider. 404 for no
     draft, 502 for a provider that gives no text. A seam, so a test passes a
-    fake."""
+    fake. The seal drops ``drafting.held_form``, as at ``/drafts/send`` and
+    ``GET /drafts/seal`` (WS-17 SG-5a, decision 9).
+
+    Task 6416: under ``EMAIL_DRAFT_STALE_BODY_ORGS`` the text is the live
+    text (``drafting._live_draft_row``), in place of the stored one, as the
+    send seals it. One read gives both parts. *shown*, when given, gets the
+    text that the seal covers under ``"text"``, so the card shows that text.
+    It writes no row."""
     from gateway.routes.email.automation.drafting import (
         DRAFT_TEXT_READ_FAILED_DETAIL,
         DraftTextRefused,
-        _account_signature,
+        _account_forms,
+        _live_draft_row,
         draft_text_seal,
+        held_form,
     )
     from gateway.routes.email.core import provider_session
+    from gateway.routes.email.draft_body import draft_stale_body_on
 
     async with _tenant_session() as db:
         row = (await db.execute(text(SEAL_ROW_SQL), {
             "id": draft_id, "aid": account_id, "uid": owner})).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="Draft not found")
-        signature = await _account_signature(db, account_id)
+        forms = await _account_forms(db, account_id)
         async with provider_session(db, owner, account_id=account_id) as sess:
+            row, live = await _live_draft_row(
+                sess.provider, row, None, detail=DRAFT_TEXT_READ_FAILED_DETAIL)
+            signature = held_form(
+                forms, row.body_text, spaced=draft_stale_body_on(), seal=True)
+            if shown is not None:
+                shown["text"] = str(row.body_text or "")
+                if live is not None:  # the text is the live read
+                    shown["live"] = "1"
             try:
                 return await draft_text_seal(sess.provider, row.provider_message_id,
-                                             row.subject, row.body_text, signature)
+                                             row.subject, row.body_text, signature,
+                                             live=live)
             except DraftTextRefused as exc:  # §21 fix rounds 2 and 3
                 raise HTTPException(status_code=422, detail=exc.detail) from exc
             except Exception as exc:  # nothing shows or goes that is not sealed
@@ -988,6 +1020,23 @@ def _stamp(when: datetime) -> str:
     return when.strftime("%a %d %b %Y, %H:%M (%z)")
 
 
+async def _live_seal(
+    owner: str, req: HeldCardRequest, user: UserContext,
+) -> tuple[str | None, str]:
+    """``(seal, text)`` of the live draft under ``EMAIL_DRAFT_STALE_BODY_ORGS``
+    (task 6416), else ``(None, "")``. The text passes the look-alike check of
+    the stored text. A failed read answers 502, and no card shows."""
+    from gateway.routes.email.draft_body import draft_stale_body_on
+
+    if not draft_stale_body_on(getattr(user, "organization_id", None)):
+        return None, ""
+    shown: dict[str, str] = {}
+    seal = await seal_of(owner, req.account_id, req.draft_id, shown=shown)
+    live = shown.get("text", "")
+    refuse_lookalike({"text": live})
+    return seal, live
+
+
 async def _draft_card(req: HeldCardRequest, user: UserContext) -> dict[str, Any]:
     """Build and record the card of one saved draft (``draft`` or ``schedule``)."""
     owner = _owner(user)
@@ -1023,7 +1072,10 @@ async def _draft_card(req: HeldCardRequest, user: UserContext) -> dict[str, Any]
     # warning, so a person of the thread on a look-alike domain is flagged.
     rows = recipient_rows(lists, classes, {*known, *(domain_of(s) for s in senders)})
     _refuse_new_bcc(rows)
-    body = _check_text(str(row.body_text or ""))
+    # Task 6416: under EMAIL_DRAFT_STALE_BODY_ORGS the card shows the live text,
+    # and seals it as the send does. Off, the seal is taken below, as on main.
+    seal, shown = await _live_seal(owner, req, user)
+    body = _check_text(shown if seal is not None else str(row.body_text or ""))
     mailbox = (f"{me.label} · {me.address}" if me.label and me.label != me.address
                else me.address)
     # The whole subject: ``check_draft_send`` capped it (fix round 3).
@@ -1052,7 +1104,8 @@ async def _draft_card(req: HeldCardRequest, user: UserContext) -> dict[str, Any]
         "send_at": when.isoformat() if when else "",
         "held": lists, "rows": rows,
         # §21 fix round 1 (P1-b): the text that the card showed.
-        "seal": await seal_of(owner, req.account_id, req.draft_id),
+        "seal": seal if seal is not None else await seal_of(
+            owner, req.account_id, req.draft_id),
     }
     card_id = await write_record(user, record)
     _log.info("email.held_card_built", kind=req.kind, rows=len(rows), new=new)
@@ -1145,7 +1198,7 @@ async def _one_target(
 def _unsubscribe_label(t: dict[str, Any]) -> str:
     if t["act"] == "one-click":
         return f"Unsubscribe from {t['sender']}: a one-click request goes to host {t['host']}."
-    return f"Block {t['sender']}: their new mail is archived. No request leaves Metorite."
+    return f"Block {t['sender']}: their new mail is archived. No request leaves {product_name()}."
 
 
 async def _unsubscribe_card(req: HeldCardRequest, user: UserContext) -> dict[str, Any]:
@@ -1380,9 +1433,23 @@ async def _forward_card(req: HeldCardRequest, user: UserContext) -> dict[str, An
     subject = " ".join(str(mail.subject or "(no subject)").split())
     context = "\n".join([f"Forwarding the email: {subject}", "",
                          "Your note above it:", note or "(no note)"])
+    # HRD-8b-2: the record names its chat thread, so a chat message that closes
+    # this card can spend it and link the next card (``redraft.revise_new_mail_card``).
+    # This card draws no "Draft N" and no line (it is a rows card), but it TAKES a
+    # link that fits it, so a link never waits for an unrelated card to pick it up.
+    # The record keeps the draft number, so a chain of forwards counts its drafts.
+    from acb_skills.reply_card import edit_card_on
+    from gateway.routes.email.automation.redraft import link_fields
+
+    edit = edit_card_on(_org_of(user))
+    thread = req.card_thread_id.strip() if edit else ""
+    linked = (await link_fields(user, thread, lists["to"], cc=lists["cc"], bcc=lists["bcc"],
+                              act="forward")
+              if thread else {})
     return await _person_card(user, req, rows, context, {
         "kind": "forward", "account_id": account_id, "message_id": req.message_id,
         "note": note, "subject": subject,
+        **({"thread": thread} if thread else {}), **linked,
     }, title="Forward this email?", mailbox=me)
 
 
@@ -1441,12 +1508,15 @@ async def _new_card(req: HeldCardRequest, user: UserContext) -> dict[str, Any]:
     # the rows above come from the server alone, as for any held card: a
     # snapshot of the revised card never ticks a new address (rule 4). Only a
     # card to the same people takes the link (fix round 3).
-    linked = await link_fields(user, req.card_thread_id, lists["to"]) if edit else {}
+    linked = (await link_fields(user, req.card_thread_id, lists["to"], cc=lists["cc"],
+                               bcc=lists["bcc"], act="new")
+              if edit else {})
     unticked = unticked_rows(rows, off)
     out = await _person_card(user, req, rows, context, {
         "kind": "new", "account_id": req.account_id, "subject": subject, "body": body,
         **({"thread": req.card_thread_id.strip()} if edit and req.card_thread_id.strip() else {}),
         **linked, **({"unticked": unticked} if unticked else {}),
+        **({"replaces": req.replaces.strip()} if edit and req.replaces.strip() else {}),
     }, title="Send this new email?", mailbox=me)
     # §18.10: the same record, drawn as the one email card that the member
     # edits. The rows card stays for a run that cannot draw it (WhatsApp).
@@ -1502,6 +1572,8 @@ def new_mail_form(
         # The act refuses a longer text (``_clean_text``), so the card caps
         # its box here and says so before Send (fix round 1, P3).
         "max_body": HELD_TEXT_MAX,
+        # Task 5536: the act sends the text part alone (``_act_new``).
+        "held": True,
         "recipients": {"reply": people, "reply_all": people},
         "ticked": {"reply": start, "reply_all": start},
         "classes": {str(r["address"]).lower(): str(r.get("class") or CLASS_NEW) for r in shown},
@@ -1591,8 +1663,11 @@ async def _act_forward(
         bcc=ticked[KIND_BCC] or None, note=rec.get("note") or None,
         include_attachments=False, attachment_ids=files, account_id=rec["account_id"],
     ), user=user)
+    # A person that the mail server refused got nothing, as in ``_act_new``.
+    refused = sorted({str(a).lower() for a in (res or {}).get("refused") or []})
+    went = {k: [a for a in v if a.lower() not in refused] for k, v in ticked.items()}
     return {"ok": True, "action": "forward", "id": (res or {}).get("id"),
-            "files": len(files), **ticked}
+            "files": len(files), **went, **({"refused": refused} if refused else {})}
 
 
 async def _new_attachments(
@@ -1625,13 +1700,17 @@ async def _act_new(
     rec: dict[str, Any], ticked: dict[str, list[str]], files: list[str],
     background: BackgroundTasks, user: UserContext,
 ) -> dict[str, Any]:
+    from gateway.routes.email.markdown_mail import mail_text
     from gateway.routes.email.transport.send import SendEmailRequest, send_email
 
     attachments, count = await _new_attachments(rec, files, user)
+    # Task 3605: the body is Markdown. A held run (a ``no_egress`` run, H-236)
+    # sends text only: the text part with no marks (task 5536), so each link
+    # shows its address.
     res = await send_email(SendEmailRequest(
         account_id=rec["account_id"], to=ticked[KIND_TO], cc=ticked[KIND_CC] or None,
         bcc=ticked[KIND_BCC] or None, subject=rec.get("subject") or "",
-        body_text=rec["body"], attachments=attachments or None,
+        body_text=mail_text(rec["body"]), attachments=attachments or None,
     ), background, user)
     return {"ok": True, "action": "send", "id": (res or {}).get("id"),
             "files": count, **ticked}
@@ -1641,17 +1720,26 @@ async def _save_new(
     rec: dict[str, Any], ticked: dict[str, list[str]], files: list[str], user: UserContext,
 ) -> dict[str, Any]:
     """Save draft of a held new mail (§18.10): a NEW draft with the answered
-    text, the ticked people and the files of the record. It sends nothing."""
-    from gateway.routes.email.automation.drafting import DraftUpsertRequest
+    text, the ticked people and the files of the record. It sends nothing.
+
+    Task 3814: the one-draft rule (``drafting.save_chat_draft``). The thread
+    is the one that the record holds, and the member and the org are the
+    session's."""
+    from gateway.routes.email.automation.drafting import replace_fields, save_chat_draft
 
     attachments, count = await _new_attachments(rec, files, user)
-    saved = await upsert_draft(DraftUpsertRequest(
+    saved = await save_chat_draft(dict(
         account_id=rec["account_id"], to=ticked[KIND_TO], cc=ticked[KIND_CC],
         bcc=ticked[KIND_BCC], subject=rec.get("subject") or "", body=rec["body"],
-        attachments=attachments, from_chat=True,
-    ), user)
-    return {"ok": True, "action": "save", "draft_id": str((saved or {}).get("id") or ""),
-            "files": count, **ticked}
+        attachments=attachments, from_chat=True, body_markdown=True,
+    ), user, thread=str(rec.get("thread") or ""), member=_owner(user), org=_org_of(user),
+        replaces=str(rec.get("replaces") or ""), act="new_mail", upsert=upsert_draft)
+    # Task 3605: the draft holds text only, and the answer says so.
+    res = saved.result
+    kept = {"formatting": res["formatting"]} if res.get("formatting") else {}
+    return {"ok": True, "action": "save", "draft_id": str(res.get("id") or ""),
+            **replace_fields(saved, rec),
+            "files": count, **ticked, **kept}
 
 
 def _form_ids(rows: Sequence[dict[str, Any]], choice: Any) -> frozenset[str] | None:
@@ -1770,13 +1858,20 @@ def _audit(card_id: str, kind: str, rows: Sequence[dict[str, Any]], ids: frozens
 
 async def _narrow_draft(
     user: UserContext, rec: dict[str, Any], ticked: dict[str, list[str]],
+    live_text: str | None = None,
 ) -> str:
     """Take each unticked recipient off the draft, before the send.
 
     The row must still hold the recipients that the card showed. Else 409,
     and nothing is sent. The write is the draft save that ``edit_draft``
     uses (``PUT /email/drafts`` with ``keep_body``), so the text, the HTML
-    and the files of the draft stay. Returns the local id of the draft."""
+    and the files of the draft stay. Returns the local id of the draft.
+
+    Task 6416: *live_text* is the live text that the card sealed, from the
+    read of the seal check (``seal_of(..., shown=...)``). A Gmail save
+    writes the text it gets, so the save takes that text and never a stored
+    text that an edit at the provider made old. None reads the body as on
+    main (``get_full_body``)."""
     from gateway.routes.email.transport.messages import get_full_body
 
     owner = _owner(user)
@@ -1789,14 +1884,29 @@ async def _narrow_draft(
         raise HTTPException(
             status_code=409,
             detail="The recipients of this draft changed after the card. Nothing was sent.")
-    full = await get_full_body(rec["draft_id"], user)
+    if live_text is None:
+        live_text = str((await get_full_body(rec["draft_id"], user) or {}).get("body_text") or "")
     saved = await upsert_draft(DraftUpsertRequest(
         account_id=rec["account_id"], draft_id=rec["draft_id"],
         to=ticked[KIND_TO], cc=ticked[KIND_CC], bcc=ticked[KIND_BCC],
-        subject=str(row.subject or ""), body=str((full or {}).get("body_text") or ""),
+        subject=str(row.subject or ""), body=live_text,
         keep_html=True, keep_body=True,
     ), user)
     return str((saved or {}).get("id") or rec["draft_id"])
+
+
+async def _seal_now(
+    owner: str, rec: dict[str, Any], draft_id: str, user: UserContext,
+    shown: dict[str, str],
+) -> str:
+    """``seal_of`` of the draft. Under ``EMAIL_DRAFT_STALE_BODY_ORGS`` it fills
+    *shown* with the text that it sealed (task 6416). Off, it is the call of
+    main, so a fake ``seal_of`` of three arguments still serves."""
+    from gateway.routes.email.draft_body import draft_stale_body_on
+
+    if not draft_stale_body_on(getattr(user, "organization_id", None)):
+        return await seal_of(owner, rec["account_id"], draft_id)
+    return await seal_of(owner, rec["account_id"], draft_id, shown=shown)
 
 
 async def _act_draft(
@@ -1809,11 +1919,16 @@ async def _act_draft(
     draft_id = str(rec["draft_id"])
     # §21 fix round 1 (P1-b): the text is still the text the card showed,
     # before the narrowing writes the draft. A record with no seal sends nothing.
-    if not rec.get("seal") or await seal_of(owner, rec["account_id"], draft_id) != rec["seal"]:
+    # Task 6416: under EMAIL_DRAFT_STALE_BODY_ORGS the check keeps the live
+    # text that it read, and the narrowing saves that text.
+    shown: dict[str, str] = {}
+    if not rec.get("seal") or await _seal_now(owner, rec, draft_id, user, shown) != rec["seal"]:
         raise HTTPException(status_code=409, detail=DRAFT_TEXT_CHANGED_DETAIL)
     seal = rec["seal"]
     if not _same(ticked, rec["held"]):
-        draft_id = await _narrow_draft(user, rec, ticked)
+        # The keyword only under the flag, so a fake of three arguments serves.
+        live = {"live_text": shown["text"]} if shown.get("live") else {}
+        draft_id = await _narrow_draft(user, rec, ticked, **live)
         # The narrowing wrote the draft, so the send and the schedule carry
         # the seal of what it wrote.
         seal = await seal_of(owner, rec["account_id"], draft_id)

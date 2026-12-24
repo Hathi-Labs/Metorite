@@ -15,6 +15,7 @@ import { ContextMenu } from "@/components/ContextMenu";
 import { TaskCardShell, TaskCardTitle } from "@/components/TaskCardShell";
 import { PriorityChip, TaskMeta } from "@/components/TaskMeta";
 import { priorityChip, taskMeta, type MetaChip } from "@/lib/taskCard";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 
 // ── Unscheduled rail ─────────────────────────────────────────────────────────
@@ -33,7 +34,10 @@ export function UnscheduledRail({
   onTimebox,
   onReschedulePopup,
   onDelete,
+  embedded = false,
 }: {
+  /** In the side panel (CAL-UX-4): no box, title or footer of its own. The tab holds the title, and the bar holds Rebuild my day. */
+  embedded?: boolean;
   tasks: MyTask[];
   capacityMins: number;
   capacityTarget: number;
@@ -78,16 +82,22 @@ export function UnscheduledRail({
       priorityRank(a, urgentWindowHours) - priorityRank(b, urgentWindowHours)
     );
   });
+  const Box = embedded ? "div" : "aside";
   return (
-    <aside className="hidden w-64 shrink-0 flex-col border-l border-border bg-card md:flex">
+    <Box
+      className={embedded ? "flex min-h-0 flex-1 flex-col" : "hidden w-64 shrink-0 flex-col border-l border-border bg-card md:flex"}
+      {...(DESIGN_REFRESH ? { "data-rf-cal-rail": "tasks" } : {})}
+    >
       <div className="border-b border-border px-3 py-2">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+        {!embedded && (
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground" {...(DESIGN_REFRESH ? { "data-rf-cal-title": "" } : {})}>
           <Icon name="CalendarPlus" className="h-3.5 w-3.5 text-primary" />
           Unscheduled
           {tasks.length > 0 && (
             <span className="font-normal tabular-nums text-muted-foreground">{tasks.length}</span>
           )}
         </div>
+        )}
         <p className="mt-0.5 text-[11px] text-muted-foreground">
           Drag a card onto the grid to timebox it · click to open.
         </p>
@@ -97,6 +107,7 @@ export function UnscheduledRail({
             over ? "font-medium text-warning" : "text-muted-foreground",
           ].join(" ")}
         >
+          {embedded && dueSoon.length > 0 ? `${dueSoon.length} due soon · ` : ""}
           {Math.round((capacityMins / 60) * 10) / 10}h /{" "}
           {Math.round((capacityTarget / 60) * 10) / 10}h booked
           {over ? " — over capacity" : ""}
@@ -234,6 +245,7 @@ export function UnscheduledRail({
         )}
       </div>
       {/* AI plan-my-day — the assistant timeboxes My tasks. */}
+      {!embedded && (
       <div className="border-t border-border p-2">
         <button
           type="button"
@@ -245,6 +257,7 @@ export function UnscheduledRail({
           Rebuild my day
         </button>
       </div>
+      )}
 
       {/* card context menu */}
       {ctx && (
@@ -294,6 +307,6 @@ export function UnscheduledRail({
           onClose={() => setCtx(null)}
         />
       )}
-    </aside>
+    </Box>
   );
 }

@@ -44,14 +44,27 @@ LIVE_ASR_URL = os.environ.get("LIVE_ASR_URL", "").strip()
 # master key. Unset AND no LIVE_ASR_URL -> the bot records but has no captions.
 LIVE_TOKEN_URL = os.environ.get("LIVE_TOKEN_URL", "").strip()
 _AAI_WS = "wss://streaming.assemblyai.com/v3/ws"
-# How often to ask the gateway whether this meeting should be streaming. The
-# answer changes when the copilot is toggled mid-meeting, and streaming is
-# billed per minute — so this interval is both the delay before captions start
-# and the most you can overpay after switching the copilot off.
+# How often to ask the gateway whether this meeting should be streaming
+# (task 4126). The answer changes when the copilot is toggled mid-meeting, and
+# streaming is billed per minute — so this interval is both the delay before
+# captions start and the most you can overpay after switching the copilot off.
 try:
     _LIVE_RECHECK_S = float(os.environ.get("LIVE_RECHECK_SECONDS", "30"))
 except ValueError:
     _LIVE_RECHECK_S = 30.0
+# How long to wait before the worker opens the stream again after it closed
+# early (the ASR dropped the socket, or no credential came back). The wait keeps
+# a stream that fails at once from a tight loop of reconnects (task 4120). Each
+# open that gets no socket doubles the wait, up to _LIVE_RETRY_MAX_S, so a
+# refusing token endpoint is not called every 5 s for the whole call (task 4126).
+_LIVE_RETRY_S = 5.0
+_LIVE_RETRY_MAX_S = 300.0
+# A stream must stay open this long before the next drop waits only
+# _LIVE_RETRY_S again. A socket that opens and closes at once (ffmpeg EOF, an
+# ASR that hangs up) keeps doubling the wait, so it cannot mint a token every
+# 5 s. 60 s is the life of one gateway token (routes/notes/live._TOKEN_TTL_S),
+# so a flapping stream costs at most one token a minute after the reset.
+_LIVE_STABLE_S = 60.0
 # The per-meeting callback URL comes from the join request; this token authents
 # the worker → gateway callback (defaults to the shared bot token).
 LIVE_CALLBACK_TOKEN = os.environ.get(
@@ -134,6 +147,37 @@ async def _embed_pcm(pcm: bytes) -> list[float] | None:
     return None
 
 
+class _CallState:
+    """What one call of ``stream_transcription`` remembers (task 4126).
+
+    * ``warned`` holds each cause that already logged its warning, so a cause
+      logs once per call and not once per retry.
+    * ``wanted`` is the last answer of the gateway, so a change logs one line.
+    """
+
+    def __init__(self) -> None:
+        self.warned: set[str] = set()
+        self.wanted: bool | None = None
+
+    def warn_once(self, cause: str, msg: str, *args: object) -> None:
+        if cause in self.warned:
+            return
+        self.warned.add(cause)
+        log.warning(msg, *args)
+
+
+def _warn(call: _CallState | None, cause: str, msg: str, *args: object) -> None:
+    if call is None:
+        log.warning(msg, *args)
+    else:
+        call.warn_once(cause, msg, *args)
+
+
+def _next_retry(delay: float) -> float:
+    """The wait after one more open that got no socket: double, then cap."""
+    return min(max(delay, _LIVE_RETRY_S) * 2.0, _LIVE_RETRY_MAX_S)
+
+
 def _wanted_url(meeting_callback: str) -> str:
     """The gateway's "should I be streaming?" endpoint for this meeting.
 
@@ -143,10 +187,18 @@ def _wanted_url(meeting_callback: str) -> str:
     return meeting_callback.rsplit("/live/segment", 1)[0] + "/live/wanted"
 
 
-async def _live_wanted(meeting_callback: str) -> bool:
-    """Whether anything is reading the stream right now. Fail-open: if the
-    gateway can't be reached we keep streaming, because losing captions is
-    worse than one meeting's spend — and the gateway itself fails open too."""
+async def _live_wanted(
+    meeting_callback: str, call: _CallState | None = None
+) -> bool:
+    """Whether the setting of the meeting asks for the stream right now.
+
+    The gateway reads the setting of the meeting owner in the tenant of the
+    meeting (task 4126). ``never`` answers false, ``always`` answers true, and
+    ``auto`` follows the copilot of the live session.
+
+    Fail-open (D-2): on a non-2xx answer or a network error the worker keeps
+    streaming, because losing captions is worse than one meeting's spend. It
+    logs one warning per call, with the status code."""
     if not meeting_callback:
         return True
     try:
@@ -157,15 +209,24 @@ async def _live_wanted(meeting_callback: str) -> bool:
             headers["Authorization"] = f"Bearer {LIVE_CALLBACK_TOKEN}"
         async with httpx.AsyncClient(timeout=10) as client:
             r = await client.get(_wanted_url(meeting_callback), headers=headers)
-            r.raise_for_status()
-            data = r.json()
+        if not 200 <= r.status_code < 300:
+            _warn(call, "wanted",
+                  "live-wanted check answered %s (assuming yes)", r.status_code)
+            return True
+        data = r.json()
         wanted = bool(data.get("wanted", True))
+    except Exception as exc:
+        _warn(call, "wanted", "live-wanted check failed (assuming yes): %s",
+              type(exc).__name__)
+        return True
+    if call is None or call.wanted != wanted:
         if not wanted:
             log.info("live not needed: %s", str(data.get("reason", ""))[:160])
-        return wanted
-    except Exception as exc:
-        log.warning("live-wanted check failed (assuming yes): %s", str(exc)[:160])
-        return True
+        elif call is not None and call.wanted is False:
+            log.info("live wanted again — opening the ASR stream")
+    if call is not None:
+        call.wanted = wanted
+    return wanted
 
 
 def live_enabled() -> bool:
@@ -176,13 +237,16 @@ def live_enabled() -> bool:
     return bool(LIVE_ASR_URL or LIVE_TOKEN_URL)
 
 
-async def _resolve_asr() -> tuple[str, str] | None:
+async def _resolve_asr(call: _CallState | None = None) -> tuple[str, str] | None:
     """(websocket_url, protocol) for this call, or None if live isn't possible.
 
     A self-hosted ``LIVE_ASR_URL`` wins when set — it costs nothing per minute.
     Otherwise ask the gateway for a short-lived provider token. Returns the
     protocol so the reader knows which message shape to expect; they differ
     enough that guessing from the payload would be fragile.
+
+    Each refusal logs one warning per cause per ``call`` (task 4126): a failed
+    fetch, a response with no token, and a provider other than AssemblyAI.
     """
     if LIVE_ASR_URL:
         return LIVE_ASR_URL, "whisperlive"
@@ -199,18 +263,19 @@ async def _resolve_asr() -> tuple[str, str] | None:
             r.raise_for_status()
             data = r.json()
     except Exception as exc:
-        log.warning("live token fetch failed: %s", str(exc)[:200])
+        _warn(call, "token_fetch", "live token fetch failed: %s", str(exc)[:200])
         return None
 
     provider = (data.get("provider") or "").strip()
     token = (data.get("token") or "").strip()
     if not token:
-        log.warning("live token response carried no token")
+        _warn(call, "token_empty", "live token response carried no token")
         return None
     if provider != "assemblyai":
         # Deepgram streaming from the worker isn't wired yet; say so plainly
         # rather than opening a socket that will never produce a transcript.
-        log.warning(
+        _warn(
+            call, "token_provider",
             "live captions need an AssemblyAI key (got provider=%r) — "
             "the bot will still record and transcribe after the call",
             provider,
@@ -401,59 +466,112 @@ async def _asr_reader(ws, meeting_callback: str, chunking: bool, windows: list,
                 await _forward_segment(meeting_callback, seg)
 
 
+async def _pause(stop: asyncio.Event, seconds: float) -> None:
+    """Wait ``seconds``, or less when the call ends. Wait on ``stop`` rather
+    than sleeping, so ending the call doesn't sit through the interval."""
+    # The worker image runs Python 3.10, where asyncio.TimeoutError is not the
+    # builtin TimeoutError. Catch the asyncio name (task 4126 repair).
+    with contextlib.suppress(asyncio.TimeoutError):
+        await asyncio.wait_for(stop.wait(), timeout=seconds)
+
+
 async def stream_transcription(meeting_callback: str, stop: asyncio.Event) -> None:
     """Supervise the live stream for the whole call, paying only while needed.
 
-    Streaming ASR bills per minute, so this opens the socket when something is
-    actually reading it (the copilot) and closes it when nothing is. Both edges
-    matter: switching the copilot ON mid-meeting has to start captions, and
-    switching it OFF has to stop the meter — a start-only check would leave a
-    four-hour call streaming for an agent that was turned off in minute three.
+    Streaming ASR bills per minute, so this opens the socket only while the
+    setting of the meeting asks for it (task 4126). ``GET .../live/wanted``
+    answers in the tenant of the meeting: ``never`` is false, ``always`` is
+    true, and ``auto`` follows the copilot. Both edges matter. A change to
+    true mid-call opens the stream, and a change to false closes it within
+    one ``_LIVE_RECHECK_S``.
 
-    The archival recording runs the whole time regardless, so nothing is lost
-    while the stream is closed: the batch pipeline transcribes it afterwards.
+    When a stream closes before the call ends, the worker waits and opens it
+    again. Each open that gets no socket, or a socket that held for less than
+    ``_LIVE_STABLE_S``, doubles the wait, from ``_LIVE_RETRY_S`` up to
+    ``_LIVE_RETRY_MAX_S``. The archival recording runs
+    the whole time, so the batch pipeline transcribes any gap afterwards.
     """
     if not live_enabled():
         return
+    call = _CallState()
+    retry = _LIVE_RETRY_S
     while not stop.is_set():
-        if not await _live_wanted(meeting_callback):
-            # Wait on `stop` rather than sleeping, so ending the call doesn't
-            # have to sit through the rest of the interval.
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(stop.wait(), timeout=_LIVE_RECHECK_S)
+        if not await _live_wanted(meeting_callback, call):
+            await _pause(stop, _LIVE_RECHECK_S)
             continue
         # Stops when the call ends OR when live stops being wanted.
         session_stop = asyncio.Event()
+        closed: list[bool] = []
         watch = asyncio.create_task(
-            _watch_wanted(meeting_callback, stop, session_stop)
+            _watch_wanted(meeting_callback, stop, session_stop, call, closed)
         )
         try:
-            await _stream_once(meeting_callback, session_stop)
+            held = await _stream_once(meeting_callback, session_stop, call)
         finally:
             session_stop.set()
             watch.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await watch
+            await _reap(watch, call)
+        if stop.is_set():
+            break
+        if closed:
+            # Not wanted any more: ask again after one recheck interval.
+            await _pause(stop, _LIVE_RECHECK_S)
+            continue
+        stable = (held or 0.0) >= _LIVE_STABLE_S
+        if stable:
+            # The socket ran for a while, then dropped: reopen after the short wait.
+            retry = _LIVE_RETRY_S
+        await _pause(stop, retry)
+        retry = _LIVE_RETRY_S if stable else _next_retry(retry)
+
+
+async def _reap(task: asyncio.Task, call: _CallState | None) -> None:
+    """Wait for a cancelled watcher. A watcher that failed never ends the
+    supervisor: the failure logs one warning for each call."""
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    except Exception as exc:
+        _warn(call, "watch", "live-wanted watcher failed: %s", type(exc).__name__)
 
 
 async def _watch_wanted(
-    meeting_callback: str, stop: asyncio.Event, session_stop: asyncio.Event
+    meeting_callback: str,
+    stop: asyncio.Event,
+    session_stop: asyncio.Event,
+    call: _CallState | None = None,
+    closed: list[bool] | None = None,
 ) -> None:
-    """Close the stream once nothing is reading it any more."""
+    """Close the stream once the setting no longer asks for it.
+
+    One failed round logs one warning for each call, and the watcher goes on,
+    so a later ``never`` still closes the stream."""
     while not stop.is_set() and not session_stop.is_set():
         try:
-            await asyncio.wait_for(stop.wait(), timeout=_LIVE_RECHECK_S)
-            break                      # the call ended
-        except TimeoutError:
-            pass
-        if not await _live_wanted(meeting_callback):
+            await _pause(stop, _LIVE_RECHECK_S)
+            if stop.is_set() or session_stop.is_set():
+                break
+            wanted = await _live_wanted(meeting_callback, call)
+        except Exception as exc:
+            _warn(call, "watch", "live-wanted watcher failed: %s", type(exc).__name__)
+            # A plain sleep, so a failing wait cannot spin. The supervisor
+            # cancels this task when the stream ends.
+            await asyncio.sleep(_LIVE_RECHECK_S)
+            continue
+        if not wanted:
             log.info("live no longer needed — closing the ASR stream")
+            if closed is not None:
+                closed.append(True)
             session_stop.set()
             return
+    # The call ended: the stream must stop too.
     session_stop.set()
 
 
-async def _stream_once(meeting_callback: str, stop: asyncio.Event) -> None:
+async def _stream_once(
+    meeting_callback: str, stop: asyncio.Event, call: _CallState | None = None
+) -> float:
     """Pump call audio → ASR WS → gateway live bus until ``stop`` is set.
 
     The ASR (WhisperLive-style) segments on its own VAD, so its segments are
@@ -462,14 +580,19 @@ async def _stream_once(meeting_callback: str, stop: asyncio.Event) -> None:
     embedding per window, and attach it to the overlapping ASR segment — giving
     the gateway the voiceprints it needs to keep speaker identity consistent
     across chunks. With no ``EMBED_CMD`` this is exactly the old batch-style
-    stream (text only). No-op unless live is configured."""
+    stream (text only). No-op unless live is configured.
+
+    Returns the seconds that the socket stayed open, and 0.0 when no socket
+    opened. The supervisor resets its backoff only after a stream that held
+    for ``_LIVE_STABLE_S``."""
     if not live_enabled():
-        return
+        return 0.0
     try:
         import websockets
     except Exception:
-        log.warning("websockets not installed — live transcription disabled")
-        return
+        _warn(call, "websockets",
+              "websockets not installed — live transcription disabled")
+        return 0.0
 
     from . import endpointing
 
@@ -491,15 +614,17 @@ async def _stream_once(meeting_callback: str, stop: asyncio.Event) -> None:
         tasks.add(t)
         t.add_done_callback(tasks.discard)
 
-    resolved = await _resolve_asr()
+    resolved = await _resolve_asr(call)
     if resolved is None:
-        return
+        return 0.0
     asr_url, protocol = resolved
     log.info("live transcription starting (protocol=%s)", protocol)
 
+    opened_at: float | None = None
     proc = _pcm_ffmpeg()
     try:
         async with websockets.connect(asr_url, max_size=None) as ws:
+            opened_at = time.monotonic()
             reader = asyncio.create_task(
                 _asr_reader(
                     ws, meeting_callback, chunking, windows, pending, protocol
@@ -534,6 +659,7 @@ async def _stream_once(meeting_callback: str, stop: asyncio.Event) -> None:
     finally:
         with contextlib.suppress(Exception):
             proc.kill()
+    return 0.0 if opened_at is None else time.monotonic() - opened_at
 
 
 async def speak(text: str) -> None:

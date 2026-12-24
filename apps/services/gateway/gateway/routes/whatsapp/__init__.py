@@ -14,7 +14,9 @@ from gateway.routes.whatsapp import (  # noqa: F401
     automation,
     core,
     digest,
+    org_handover,
+    org_numbers,
     pulse,
     transport,
 )
-from gateway.routes.whatsapp.core import router, ws_router  # noqa: F401
+from gateway.routes.whatsapp.core import router  # noqa: F401

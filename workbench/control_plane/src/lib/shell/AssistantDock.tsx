@@ -9,7 +9,8 @@
  * `full` covers the page column, with the session list at the left and the
  * chat's files at the right. The element changes its classes, not its
  * place in the tree, so `AgentChat` never remounts on a switch: a running
- * reply, the draft and the scroll stay. On a phone it is a full-screen sheet.
+ * reply, the draft and the scroll stay. On a phone it is a full-height sheet
+ * that ends at the bottom bar's top edge (MOB-9), so the tabs stay in reach.
  *
  * **The peek strip** (CF-1, `chat_first_surface.md` §4.1, flag
  * `NEXT_PUBLIC_CHAT_FIRST`). On a phone the sheet can drop to a 56 px strip
@@ -77,7 +78,11 @@ import {
   type PanelForm,
 } from "@/lib/panelMotion";
 import { SidePanelFitContext } from "@/lib/sidePanelFit";
+import { GenUiPanelHostContext } from "@/lib/genUiPanel";
+import SidePanelEditor, { TIGHT_MIN_WIDTH } from "@/components/SidePanelEditor";
+import { subscribe as subscribeSidePanel, hostSignature } from "@/lib/sidePanelStore";
 import {
+  MadeChats,
   NO_PICK,
   carriedText,
   chatToShow,
@@ -89,19 +94,25 @@ import {
 } from "@/lib/railSessions";
 import { CHAT_GONE_NOTICE } from "@/lib/runActivity";
 import { IDLE_RUN, runViewText, type RunStatus } from "@/lib/runStatus";
-import type { ContinueOpened } from "@/lib/chatContinue";
+import { requestContinue, type ContinueOpened } from "@/lib/chatContinue";
+import { MOVE_COPY, moveCopy, type MoveVia } from "@/lib/chatMove";
 import {
   boundChatScope,
+  addBuildThread,
+  buildThreadIds,
+  buildThreadsOf,
   createSession,
   deleteSession,
   enrichSession,
   fetchAndMergeSessionsFromDb,
   getSessions,
-  keepSession,
   renameSession,
   setSessionArchived,
+  setSessionPinned,
+  setSessionTopic,
   upsertSession,
   type ChatSession,
+  type SessionTopic,
 } from "@/lib/sessions";
 
 import { requestBrief } from "./briefTurn";
@@ -109,6 +120,9 @@ import { claimHello, opensHello, requestHello, takeBeforeHello } from "./buddyHe
 import GuideOffer from "./GuideOffer";
 import { offerGuide, startGuide, useGuideAllowed } from "./guide";
 import { chatFirstOn } from "./chatFlag";
+import { sheetBackLabel } from "./sheetBack";
+import SheetBackRow from "./SheetBackRow";
+import { sheetBackOn } from "./sheetBackFlag";
 import {
   REMINDER_HOLD_MS,
   claimReminderOpen,
@@ -120,7 +134,17 @@ import {
   requestReminderOpen,
   useKnownReminder,
 } from "./reminderOpen";
-import { markBuddyHello, markChatFirstMessage, setHelloPending } from "./shellPrefs";
+import {
+  markBuddyHello,
+  markChatFirstMessage,
+  setHelloPending,
+  useChatMoveOfferOn,
+  useChatMoveOn,
+  useChatPinOn,
+  useChatTopicsOn,
+} from "./shellPrefs";
+import TopicChip from "./TopicChip";
+import { chipLabel, topicMenuIsOpen, topicMoveFailed } from "./chatTopics";
 import {
   dockFloats,
   dockFoldsNav,
@@ -157,6 +181,7 @@ import {
   setAssistantSession,
   setDockWidth,
   barMayJoin,
+  joinOnlyTakes,
   stripText,
   surfaceContext,
   switchTarget,
@@ -167,9 +192,11 @@ import {
   type AssistantFacts,
   type AssistantMode,
 } from "./assistant";
-import { surfaceOfPane } from "./surface";
-import { chatFilesHref, mergeFileEntry, sessionTitle } from "./chatHistory";
+import { surfaceOfTurn } from "./surface";
+import { chatFilesHref, isPinned, mergeFileEntry, sessionTitle } from "./chatHistory";
 import { SessionPicker } from "./SessionPicker";
+import { buildTitle, pickBuildThread, visibleSessions } from "./buildThreads";
+import { ContinuedMark } from "./ContinuedMark";
 import { useDocumentLook } from "@/lib/theme/glassTokens";
 import { useOptionalSidebarFold } from "@/components/SidebarFold";
 import { LAYER_CLASS } from "@/lib/layers";
@@ -195,6 +222,21 @@ const COMPOSER_FOCUS_TRIES = 40;
  * chat whose ask is out, and the dock mounts that chat only after the
  * answer, so the chat's first load reads the brief row.
  */
+/**
+ * CO-19a: the seq of a moved message counts up from here, so it never meets
+ * the seq of an ask of the store (`AssistantAsk.seq` counts up from 1).
+ */
+const MOVED_SEQ_BASE = 1_000_000_000;
+
+/** CO-19a: a message that moves to a new chat, sent there once through `autoSend`. */
+interface MovedSend {
+  seq: number;
+  sessionId: string;
+  text: string;
+  typed: boolean;
+  files: readonly File[];
+}
+
 function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: boolean }) {
   const st = useAssistant();
   const scope = useChatScope();
@@ -202,15 +244,24 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
   const [restoredId, setRestoredId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [recoveredInput, setRecoveredInput] = useState<string | undefined>();
+  // A list: a second move before the first one sent must not drop its words.
+  const [movedList, setMoved] = useState<readonly MovedSend[]>([]);
+  const movedSeq = useRef(MOVED_SEQ_BASE);
   const [briefHold, setBriefHold] = useState<string | null>(null);
   // From 0, not from the store: a `/chat?do=new-chat` that asked for a new
   // chat before this mounted must still be honoured (review of 2026-10-12).
   const handledFresh = useRef(0);
-  const refresh = useCallback(() => setSessions(getSessions()), []);
   // The chats this page made. A second tab of the member shares the stored
   // list and can drop one in a racing save, so this page puts it back
-  // (`keepSession`). Without it the chat has no row, and the panel waits.
-  const madeHere = useRef(new Map<string, ChatSession>());
+  // (`MadeChats.keep`). Without it the chat has no row, and the panel waits.
+  const madeHere = useRef(new MadeChats());
+  // Each look also keeps the newest stored copy of this page's chats, so a
+  // put-back has their latest title and count (task 2459).
+  const refresh = useCallback(() => {
+    const list = getSessions();
+    madeHere.current.note(list);
+    setSessions(list);
+  }, []);
   // The newest chat this page made, for the render. A full storage can refuse
   // the list write, and then `sessions` never holds the chat. The dock shows
   // this object and never waits for storage (production bug, 2026-11-06).
@@ -221,18 +272,18 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
     setLastMade({ ...pick.session });
     return pick;
   }, []);
-  const keepMine = useCallback((id: string) => {
-    const mine = madeHere.current.get(id);
-    return mine ? keepSession(mine) : false;
-  }, []);
+  const keepMine = useCallback((id: string) => madeHere.current.keep(id), []);
 
   /* eslint-disable react-hooks/set-state-in-effect */
-  // A new member or org: nothing carries over.
+  // A new member or org: nothing carries over. Only a real change counts. In
+  // development React runs this effect two times on a mount, and a reset on
+  // the second run forgot the chat that the effect below made (task 2459).
   useEffect(() => {
-    setRestoredId(null);
-    setNotice(null);
-    setLastMade(null);
-    madeHere.current.clear();
+    if (madeHere.current.bind(scope)) {
+      setRestoredId(null);
+      setNotice(null);
+      setLastMade(null);
+    }
     refresh();
   }, [scope, refresh]);
 
@@ -241,7 +292,11 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
     if (!scope || !open) return;
     let cancelled = false;
     fetchAndMergeSessionsFromDb()
-      .then((merged) => { if (!cancelled) setSessions(merged); })
+      .then((merged) => {
+        if (cancelled) return;
+        madeHere.current.note(merged);
+        setSessions(merged);
+      })
       .catch(() => {});
     return () => { cancelled = true; };
   }, [scope, open]);
@@ -252,6 +307,8 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
     if (st.freshSeq !== handledFresh.current) {
       handledFresh.current = st.freshSeq;
       const pick = makeFresh();
+      // STU-CF-R2: a new chat while the IDE builds an app is another build thread of that app.
+      if (st.build) addBuildThread(st.build.pkg, pick.activeId);
       setRestoredId(null);
       setNotice(null);
       setAssistantSession(pick.activeId);
@@ -262,10 +319,28 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
     let cancelled = false;
     const choose = () => {
       if (cancelled) return;
+      // STU-CF-R2: while the IDE builds an app, the dock shows ONE build thread of that app, the
+      // newest, with no age rule. The first open makes it. A regular chat is never chosen.
+      if (st.build) {
+        const mine = pickBuildThread(getSessions(), buildThreadsOf(st.build.pkg));
+        if (mine) {
+          setRestoredId(null);
+          setAssistantSession(mine.id);
+        } else {
+          const made = makeFresh();
+          addBuildThread(st.build.pkg, made.activeId);
+          setRestoredId(null);
+          setAssistantSession(made.activeId);
+        }
+        refresh();
+        return;
+      }
       // The newest of the member's own private chats with the one agent. A
       // room or an archived chat is never chosen for them (`barMayJoin`).
+      // A build thread of a Studio app is never chosen here (STU-CF-R2).
+      const buildIds = buildThreadIds();
       const last = getSessions()
-        .filter((s) => s.agentName === ASSISTANT_AGENT && !s.archivedAt && s.isOwner !== false && (s.participantCount ?? 0) <= 1)
+        .filter((s) => s.agentName === ASSISTANT_AGENT && !s.archivedAt && s.isOwner !== false && (s.participantCount ?? 0) <= 1 && !buildIds.has(s.id))
         .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))[0];
       if (last && barMayJoin(last, Date.now())) {
         setRestoredId(last.id);
@@ -285,7 +360,7 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
       fetchAndMergeSessionsFromDb().then(choose, choose).finally(() => clearTimeout(timer));
     }
     return () => { cancelled = true; };
-  }, [scope, open, st.sessionId, st.freshSeq, refresh]);
+  }, [scope, open, st.sessionId, st.freshSeq, st.build, refresh]);
 
   // Keep this page's own chat in the stored list (see `madeHere`). A save
   // from another tab can drop it at any time, so the storage event asks for
@@ -317,6 +392,15 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
     if (assistantState().sessionId !== st.sessionId) return;
     // A chat this page made counts, also when a full storage lost its row.
     const cur = getSessions().find((s) => s.id === st.sessionId) ?? madeHere.current.get(st.sessionId);
+    // STU-B2c-2c fix round 1: the answer of an approval card goes into the
+    // card's own chat or into no chat. It never opens a fresh chat, because a
+    // new chat lacks the turn that asked. The card then says that the words
+    // did not reach the chat.
+    if (ask.joinOnly) {
+      if (joinOnlyTakes(cur)) setDecided({ seq: ask.seq, sessionId: st.sessionId });
+      else consumeAsk(ask.seq, "lost");
+      return;
+    }
     // An empty chat of the member's own takes the words. Any other chat
     // takes them only if the bar may join it: never a room, never an
     // archived chat, never a stale one.
@@ -367,6 +451,8 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
   useLayoutEffect(() => {
     const reminderId = st.reminder;
     if (!scope || !open || !reminderId || !activeIdForBrief || activeCount === undefined) return;
+    // A build thread opens with no reminder, no hello and no brief (STU-CF-R2).
+    if (st.build) return;
     if (handledFresh.current !== st.freshSeq) return;
     const id = activeIdForBrief;
     consumeReminder();
@@ -403,7 +489,7 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
         clearTimeout(timer);
         release();
       });
-  }, [scope, open, st.reminder, st.freshSeq, activeIdForBrief, activeCount, refresh]);
+  }, [scope, open, st.build, st.reminder, st.freshSeq, activeIdForBrief, activeCount, refresh]);
 
   // The hello (WS-BUD BUD-1, D177). The landing asked for a fresh chat AND
   // the hello, so the open waits until that chat exists: the two fresh counts
@@ -414,6 +500,7 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
   // brief's: the brief never lands in the hello's chat.
   useLayoutEffect(() => {
     if (!scope || !open || !st.hello || !activeIdForBrief || activeCount === undefined) return;
+    if (st.build) return;
     if (handledFresh.current !== st.freshSeq) return;
     const id = activeIdForBrief;
     consumeHello();
@@ -461,7 +548,7 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
         setHelloPending(false);
         release();
       });
-  }, [scope, open, st.hello, st.freshSeq, activeIdForBrief, activeCount, refresh, keepMine]);
+  }, [scope, open, st.build, st.hello, st.freshSeq, activeIdForBrief, activeCount, refresh, keepMine]);
 
   // The brief as the first turn (CF-5). Asked once per page per day, and
   // only through the rule. The server decides whether a brief exists and
@@ -473,7 +560,10 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
   // A chat that a reminder opens, or will open, gets no brief (RM-4).
   useLayoutEffect(() => {
     if (!scope || !open || !activeIdForBrief || activeCount === undefined) return;
+    if (st.build) return;
     if (st.reminder || opensReminder(activeIdForBrief)) return;
+    // CO-19a: a moved message is the first turn of its new chat, not a brief.
+    if (movedList.some((m) => m.sessionId === activeIdForBrief)) return;
     // The hello takes the brief's place on its visit (BUD-1).
     if (st.hello || opensHello(activeIdForBrief)) return;
     if (!wantsBrief({
@@ -507,7 +597,7 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
         clearTimeout(timer);
         release();
       });
-  }, [scope, open, st.reminder, st.hello, activeIdForBrief, activeCount, surface.chatFirst, surface.phone, refresh]);
+  }, [scope, open, st.build, st.reminder, st.hello, activeIdForBrief, activeCount, surface.chatFirst, surface.phone, refresh, movedList]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   // The reminder's context block (RM-4, §5.7 item 4). While its chat is on
@@ -550,8 +640,52 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
   const sendable =
     st.ask && decided?.seq === st.ask.seq && decided.sessionId === activeId ? st.ask : null;
 
+  // CO-19a (`chat_organization.md` §7.4): move the member's words and files to
+  // a new chat. The ONE continue route makes the chat in move mode and carries
+  // nothing. The dock opens it, as WT-2 does, and the new chat sends the words
+  // once through `autoSend`. The old chat is not touched, so a reply that runs
+  // there runs on: its stream writes to `chatStore`, which outlives the mount.
+  const moveToNewChat = useCallback(
+    async ({ via, ...move }: { text: string; files: File[]; typed: boolean; via?: MoveVia }): Promise<string | undefined> => {
+      if (!activeId) return MOVE_COPY.retry;
+      // CO-19b: `via` is a code only (`MOVE_VIA`), for the `chat.moved` log line.
+      const opened = await requestContinue(activeId, fetch, { mode: "move", via });
+      if (!opened.ok) return moveCopy(opened.status);
+      upsertSession({ ...createSession(ASSISTANT_AGENT), id: opened.sessionId });
+      setRestoredId(null);
+      setNotice(null);
+      movedSeq.current += 1;
+      const next: MovedSend = { seq: movedSeq.current, sessionId: opened.sessionId, ...move };
+      setMoved((list) => [...list, next]);
+      setAssistantSession(opened.sessionId);
+      refresh();
+      // CO-13: the server's list holds the link, so the mark shows at once.
+      void fetchAndMergeSessionsFromDb()
+        .then((merged) => {
+          madeHere.current.note(merged);
+          setSessions(merged);
+        })
+        .catch(() => {});
+      return undefined;
+    },
+    [activeId, refresh],
+  );
+
+  // STU-CF-R2: the list that the picker shows. A build lists the threads of its app only, and the
+  // regular list holds no build thread.
+  const shownSessions = useMemo(
+    () => visibleSessions(sessions, st.build, {
+      of: st.build ? buildThreadsOf(st.build.pkg) : [],
+      all: buildThreadIds(),
+    }),
+    // `sessions` changes with each look at storage, and a new thread lands in the same write.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sessions, st.build],
+  );
+
   return {
-    sessions,
+    sessions: shownSessions,
+    build: st.build ?? null,
     active,
     activeId,
     /**
@@ -562,6 +696,10 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
      */
     briefPending: (s: ChatSession) => holdsForBrief(briefHold, s.id),
     sendable,
+    /** CO-19a: the moved message, for its new chat only. */
+    moved: movedList.find((m) => m.sessionId === activeId) ?? null,
+    consumeMoved: (seq: number) => setMoved((list) => list.filter((m) => m.seq !== seq)),
+    moveToNewChat,
     refresh,
     onSessionRefused,
     notice: notice ? { text: notice, onDismiss: () => setNotice(null) } : null,
@@ -579,6 +717,15 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
       setRecoveredInput(opened.text);
       setAssistantSession(opened.sessionId);
       refresh();
+      // CO-13: the row made above holds no link. The server's list does, so
+      // merge it now and the "Continued from" line shows at once. A failed
+      // fetch stays silent, as in the effect above.
+      void fetchAndMergeSessionsFromDb()
+        .then((merged) => {
+          madeHere.current.note(merged);
+          setSessions(merged);
+        })
+        .catch(() => {});
     },
     /** Open a chat the member chose: a refusal of it is an error they see. */
     select: (id: string) => {
@@ -606,6 +753,29 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
       if (archived && id === activeId) openAssistant({ fresh: true });
       refresh();
     },
+    /**
+     * CO-11: pin a chat for this member, or unpin it. The list draws the
+     * mark at once. A refusal of the server puts it back and draws again.
+     */
+    pin: (id: string, pinned: boolean) => {
+      if (setSessionPinned(id, pinned, refresh)) refresh();
+    },
+    /**
+     * CO-2b: move a chat into a topic for this member, or to "No topic". The
+     * list draws the move at once. A refusal of the server, or a lost
+     * connection, puts it back, and reads the topics again
+     * (`topicMoveFailed`). The words go in the notice line of the chat, never
+     * in a toast (owner, 2026-11-01), and only while that chat is on screen.
+     */
+    move: (id: string, topic: SessionTopic | null) => {
+      const failed = () => {
+        refresh();
+        topicMoveFailed((words) => {
+          if (assistantState().sessionId === id) setNotice(words);
+        });
+      };
+      if (setSessionTopic(id, topic, failed)) refresh();
+    },
     activity: (info: { firstUserMessage?: string; lastPreview?: string; messageCount: number }) => {
       if (!activeId) return;
       enrichSession(activeId, info);
@@ -620,8 +790,8 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
 
 // ── The title ────────────────────────────────────────────────────────────────
 
-function ChatTitle({ session }: { session: ChatSession | null }) {
-  const title = session ? sessionTitle(session) : ASSISTANT_NAME;
+function ChatTitle({ session, build }: { session: ChatSession | null; build?: string | null }) {
+  const title = build ? buildTitle(build) : session ? sessionTitle(session) : ASSISTANT_NAME;
   return (
     <h2 className="min-w-0 flex-1 truncate px-1 text-sm font-semibold text-foreground" title={title}>
       {title}
@@ -639,13 +809,16 @@ function ChatSwitcher({
   open,
   onToggle,
   className = "",
+  build,
 }: {
   session: ChatSession | null;
   open: boolean;
   onToggle: () => void;
   className?: string;
+  /** STU-CF-R2: the app that the dock builds. The header then reads "Building · name". */
+  build?: string | null;
 }) {
-  const title = session ? sessionTitle(session) : ASSISTANT_NAME;
+  const title = build ? buildTitle(build) : session ? sessionTitle(session) : ASSISTANT_NAME;
   return (
     <h2 className="min-w-0 flex-1">
       <Button
@@ -857,6 +1030,21 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   const form: AssistantMode = effectiveMode(st.mode, vw, phone);
   // Read once, as the other shell flags are. Off, a phone has no strip.
   const [chatFirst] = useState(() => chatFirstOn());
+  // ONE-1d: the back row of the phone sheet. Read once, as the other shell flags are.
+  const [sheetBack] = useState(() => sheetBackOn());
+  // CO-11: the shell read says whether the member may pin a chat.
+  const pinsOn = useChatPinOn();
+  // CO-19a: the shell read says whether the chat may move a message to a new chat.
+  const moveOn = useChatMoveOn();
+  // CO-19b: the shell read says whether the chat shows the offer line of a new request.
+  const moveOfferOn = useChatMoveOfferOn();
+  // CO-2b: the shell read says whether the chats sort into topics.
+  const topicsOn = useChatTopicsOn();
+  // CO-2b: the phone's "…" control opens the topic menu, and the menu hangs
+  // from that control. It opens FOR one chat (`topicMenuIsOpen`), so a
+  // change of chat closes it, and it never opens again on its own.
+  const [topicMenuFor, setTopicMenuFor] = useState<string | null>(null);
+  const [topicAnchor, setTopicAnchor] = useState<HTMLElement | null>(null);
   const strip = phone && form === "peek";
   // Every desktop has the side panel. Below the floor it floats over the
   // page instead of sitting beside it (owner, 2026-10-14).
@@ -881,6 +1069,8 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   );
   const here = paneAt(pathname, sections);
   const facts = useCurrentFacts();
+  // ONE-1d: "← <app name>" over the phone sheet. Null draws nothing new.
+  const backLabel = sheetBackLabel({ on: sheetBack, open: st.open, phone, chatFirst, form, here, facts });
   const { data: authSession } = useSession();
   const userId = authSession?.user?.email ?? null;
   const { memories: memoryObjs } = useChatMemories(userId);
@@ -900,10 +1090,16 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   const moving = isMoving(phase);
 
   const active = chat.active;
+  // CO-2b (review P2-1): a change of chat closes the topic menu. It takes no
+  // focus as it closes, so the composer keeps the focus.
+  const activeChatId = active?.id ?? null;
+  useEffect(() => {
+    setTopicMenuFor(null);
+  }, [activeChatId]);
   const agent = active?.agentName ?? ASSISTANT_AGENT;
   const context = surfaceContext(here, facts);
   // WS-67 OA-7d: the app slug of the pane, sent as `surface` (a hint for the tool packs).
-  const surface = surfaceOfPane(here);
+  const surface = surfaceOfTurn(here, facts);
   // WS-62 CF-3: the page line joins only with the chat-first flag on.
   // WS-OB GD-7: the guide line joins only when `guide` of the shell prefs is on.
   const guideOn = useGuideAllowed();
@@ -1074,7 +1270,7 @@ function AssistantSurface({ phone }: { phone: boolean }) {
     ? strip
       ? // The strip: a row on the bottom nav. The sheet's body stays under it.
         `assistant-peek-bottom fixed inset-x-0 ${LAYER_CLASS.peekStrip} overflow-hidden border-t border-border bg-card`
-      : `fixed inset-0 ${LAYER_CLASS.assistantSheet} flex flex-col bg-background glass:bg-card pt-safe pb-safe`
+      : `fixed inset-0 ${LAYER_CLASS.assistantSheet} flex flex-col bg-background glass:bg-card pt-safe`
     : form === "full"
       ? // In glass the full view is the page's content card (`AppShell`'s
         // FULL_MAIN): the same 8 px inset, corners and shadow. It takes the
@@ -1095,6 +1291,7 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   const glassLook = useDocumentLook() === "glass";
   const dockWidth = glassLook && !floats ? st.width - GLASS_CARD_INSET : st.width;
 
+
   // ⚠️ The spacer is what the page reflows around, as it does for the
   // sidebar's fold. It keeps the side panel's width under the full view too,
   // so the page behind does not reflow on a switch, and the view transition
@@ -1107,6 +1304,46 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   const columnForm = form === "full" && !phone;
   const pickerShown = columnForm ? listOpen : pickerOpen;
   const showFiles = columnForm && filesOpen && Boolean(chat.activeId);
+
+  // Task 6442: a panel view that the chat opened draws in the ONE side panel
+  // (`SidePanelEditor`), beside the chat. The dock hosts it on a desktop, and
+  // only the panel views of this chat: its file cards open the chat's own
+  // viewer. In the side form the dock grows to the left, over the page, so
+  // the page does not reflow. The phone sheet has no room, so the chat draws
+  // the view inline there (`GenUiPanelHostContext`).
+  const sideSig = useSyncExternalStore(
+    subscribeSidePanel,
+    () => hostSignature(chat.activeId),
+    () => hostSignature(chat.activeId),
+  );
+  const [sideTabs, sideOpen, sideWidth] = sideSig.split("|").map(Number);
+  const panelHost = !phone;
+  const panelTabs = panelHost && st.open ? sideTabs : 0;
+  // The room is the work area beside the sidebar (`AssistantWorkArea`), not
+  // the window: the panel must never draw over the nav, and the chat keeps
+  // CHAT_MIN_PX beside it. The full form takes off the columns it shows.
+  const [area, setArea] = useState(0);
+  useLayoutEffect(() => {
+    const el = rootRef.current?.parentElement;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const measure = () => setArea(el.clientWidth);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- measure again only when the panel comes or goes
+  }, [panelTabs > 0]);
+  const room = area > 0 ? area : vw;
+  const CHAT_MIN_PX = 360;
+  const panelMax = form === "full"
+    ? room - (columnForm && listOpen ? 288 : 0) - (showFiles ? 256 : 0) - CHAT_MIN_PX
+    : Math.floor(room * (floats ? 0.9 : 1)) - dockWidth - 80;
+  // The collapsed rail of `SidePanelEditor` is 40 px wide.
+  // With less room than TIGHT_MIN_WIDTH, the panel folds to its rail, so
+  // the chat keeps its floor (review of #4750).
+  const panelTight = panelMax < TIGHT_MIN_WIDTH;
+  const panelDrawn = panelTabs === 0 ? 0
+    : sideOpen && !panelTight ? Math.min(sideWidth, panelMax) : 40;
   // CF-8: the phone's chrome with the flag on. The header's controls take
   // the phone's tap size, 44 px. Five of them leave the title about 140 px
   // at 390 px, and six would leave 90, so Files moves into the chat's "…"
@@ -1115,19 +1352,53 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   const phoneTap = phoneChrome ? "h-11 w-11 glass:h-11 glass:w-11 glass:pointer-coarse:h-11 glass:pointer-coarse:w-11" : "";
   // The switcher shows a title, so it keeps the 44 px height and lets the width follow the title (task 1717).
   const phoneTapTall = phoneChrome ? "h-11 glass:h-11 glass:pointer-coarse:h-11" : "";
+  // CO-11: the chat on screen may take a pin when the server holds it (it
+  // has a message) and it is not archived. An archive takes it out of Pinned.
+  const pinnable = pinsOn && active != null && active.messageCount > 0 && !active.archivedAt;
+  const activePinned = active != null && isPinned(active);
+  // CO-2b: the chat on screen may take a topic when the server holds it (it
+  // has a message) and it is not archived, the rule of the pin. The move is
+  // the member's own.
+  const topicable = topicsOn && active != null && active.messageCount > 0 && !active.archivedAt;
+  const moveActive = (topic: SessionTopic | null) => chat.move(chat.activeId, topic);
+  const topicMenuOpen = topicMenuIsOpen(topicMenuFor, active?.id);
   const moreActs = useMemo(
     () =>
       phoneChrome && chat.activeId
-        ? [{
-            icon: "FolderOpen",
-            label: "This chat's files",
-            onClick: () => {
-              closeAssistant();
-              router.push(chatFilesHref(chat.activeId));
+        ? [
+            {
+              icon: "FolderOpen",
+              label: "This chat's files",
+              onClick: () => {
+                closeAssistant();
+                router.push(chatFilesHref(chat.activeId));
+              },
             },
-          }]
+            // CO-11: the phone's header has no room for a sixth control, so
+            // the pin sits here, beside the files (CF-8).
+            ...(pinnable
+              ? [{
+                  icon: activePinned ? "PinOff" : "Pin",
+                  label: activePinned ? "Unpin this chat" : "Pin this chat",
+                  onClick: () => chat.pin(chat.activeId, !activePinned),
+                }]
+              : []),
+            // CO-2b: the topic menu, for the same reason as the pin. It hangs
+            // from the "…" control of this panel (`data-chat-more`), which
+            // is also the place Escape gives the focus back to.
+            ...(topicable
+              ? [{
+                  icon: "Tag",
+                  label: `Topic: ${chipLabel(active)}`,
+                  onClick: () => {
+                    setTopicAnchor(rootRef.current?.querySelector<HTMLElement>("[data-chat-more]") ?? null);
+                    setTopicMenuFor(chat.activeId);
+                  },
+                }]
+              : []),
+          ]
         : [],
-    [phoneChrome, chat.activeId, router],
+    [phoneChrome, chat, router, pinnable, activePinned, topicable, active],
   );
   const pickerProps = {
     sessions: chat.sessions,
@@ -1139,6 +1410,9 @@ function AssistantSurface({ phone }: { phone: boolean }) {
     onRename: chat.rename,
     onArchive: chat.archive,
     onRemove: chat.remove,
+    onPin: chat.pin,
+    pinsOn,
+    topicsOn,
   };
 
   return (
@@ -1170,14 +1444,15 @@ function AssistantSurface({ phone }: { phone: boolean }) {
       aria-label={`${ASSISTANT_NAME} assistant`}
       inert={phase === "closed"}
       className={`assistant-panel ${shape}`}
-      style={form === "dock" && !phone ? { width: dockWidth } : undefined}
+      style={form === "dock" && !phone ? { width: dockWidth + panelDrawn } : undefined}
       onTransitionEnd={(e) => {
         if (e.target === e.currentTarget && (e.propertyName === "transform" || e.propertyName === "opacity")) {
           settle();
         }
       }}
     >
-      {st.open && form === "dock" && !phone ? <ResizeEdge width={st.width} /> : null}
+      {/* While a view is open, the panel's own handle owns the outer edge (task 6442). */}
+      {st.open && form === "dock" && !phone && panelDrawn === 0 ? <ResizeEdge width={st.width} /> : null}
       {/* Follow-up: the notes RecordingDock sits at this same height above the nav, and nobody has looked at the two together. */}
       {strip ? (
         <PeekStrip threadId={chat.activeId} lastPreview={active?.lastPreview} onOpen={fromPeek} onRaise={raise} />
@@ -1192,6 +1467,12 @@ function AssistantSurface({ phone }: { phone: boolean }) {
         className={strip ? "assistant-peek-body invisible absolute inset-x-0 flex flex-col" : "flex min-h-0 flex-1 flex-col"}
       >
       {phone && chatFirst ? <SheetHandle onPeek={toPeek} /> : null}
+      {backLabel ? (
+        // ONE-1d (owner, 2026-12-05): the way back to the app under the
+        // sheet. It drops the sheet to the strip through toPeek, the same
+        // drop as the handle, and never closes the chat.
+        <SheetBackRow label={backLabel} onBack={toPeek} className={phoneTapTall} />
+      ) : null}
       {/* The header says what each control does (owner, 2026-11-01): the
           title switches chats, "New" starts one, Files shows this chat's
           files, and the window controls sit apart, after a rule. */}
@@ -1209,16 +1490,16 @@ function AssistantSurface({ phone }: { phone: boolean }) {
           />
         ) : null}
         {columnForm ? (
-          <ChatTitle session={active} />
+          <ChatTitle session={active} build={chat.build?.name} />
         ) : (
-          <ChatSwitcher session={active} open={pickerShown} onToggle={() => setPickerOpen((o) => !o)} className={phoneTapTall} />
+          <ChatSwitcher session={active} build={chat.build?.name} open={pickerShown} onToggle={() => setPickerOpen((o) => !o)} className={phoneTapTall} />
         )}
         <Button
           variant="secondary"
           size={phone ? "icon-sm" : "sm"}
           icon="Plus"
-          aria-label="New chat"
-          title="Start a new chat"
+          aria-label={chat.build ? "New build chat" : "New chat"}
+          title={chat.build ? "Start another build chat for this app" : "Start a new chat"}
           data-chat-new=""
           className={phoneTap}
           onClick={() => {
@@ -1258,6 +1539,45 @@ function AssistantSurface({ phone }: { phone: boolean }) {
           >
             {phone ? null : "Files"}
           </Button>
+        ) : null}
+        {topicable && !phoneChrome ? (
+          // CO-2b: the topic of the chat on screen, for this member. A press
+          // opens the menu that moves it. The full view shows the name. The
+          // side panel and a phone have no room for it beside the title, so
+          // they show the icon, whose name says the topic. The chat-first
+          // phone offers it in the chat's "…" control (CF-8).
+          <TopicChip
+            key={active.id}
+            session={active}
+            onMove={moveActive}
+            trigger={columnForm ? "chip" : "icon"}
+            phone={phone}
+          />
+        ) : null}
+        {topicable && phoneChrome ? (
+          <TopicChip
+            key={active.id}
+            session={active}
+            onMove={moveActive}
+            trigger="none"
+            phone
+            open={topicMenuOpen}
+            onOpenChange={(open) => setTopicMenuFor(open ? chat.activeId : null)}
+            anchor={topicAnchor}
+          />
+        ) : null}
+        {pinnable && !phone ? (
+          // CO-11: the member's own pin of the chat on screen. The phone
+          // offers it in the chat's "…" control (CF-8).
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            icon={activePinned ? "PinOff" : "Pin"}
+            aria-label={activePinned ? "Unpin this chat" : "Pin this chat"}
+            title={activePinned ? "Unpin" : "Pin to the top of your chats"}
+            data-chat-pin={activePinned ? "on" : "off"}
+            onClick={() => chat.pin(chat.activeId, !activePinned)}
+          />
         ) : null}
         {columnForm ? <span ref={setHeadSlot} data-dock-head-slot="" className="flex shrink-0 items-center" /> : null}
         {/* The window controls, apart from the chat's own. */}
@@ -1301,6 +1621,8 @@ function AssistantSurface({ phone }: { phone: boolean }) {
           onClick={() => morphAskBox("into-bar", closeAssistant)}
         />
       </header>
+      {/* CO-13: which chat this one continues. A row of its own, under the header. */}
+      <ContinuedMark mark={active?.continuedFrom} onOpen={pickerProps.onSelect} />
 
       <div className="relative flex min-h-0 flex-1">
         {columnForm && listOpen ? (
@@ -1333,6 +1655,10 @@ function AssistantSurface({ phone }: { phone: boolean }) {
             </>
           )
         ) : null}
+        {panelHost && st.open ? (
+          <SidePanelEditor hideWhenEmpty genUiOnly sessionId={chat.activeId} maxWidth={panelMax}
+            anchoredRight={form !== "full"} railLabel="Views" collapsed={panelTight} />
+        ) : null}
         <div className="flex min-w-0 flex-1 flex-col">
           <div data-assistant-chat="" className="flex min-h-0 w-full flex-1 flex-col">
             {active && !chat.briefPending(active) ? (
@@ -1341,6 +1667,7 @@ function AssistantSurface({ phone }: { phone: boolean }) {
               // turns that off). So a file card opens the chat's own viewer,
               // never a store that nothing draws (review of 2026-10-13).
               <PillNavigateContext.Provider value={beforePillNavigate}>
+              <GenUiPanelHostContext.Provider value={panelHost}>
               <SidePanelFitContext.Provider value={false}>
               <AgentChat
                 key={active.id}
@@ -1373,11 +1700,19 @@ function AssistantSurface({ phone }: { phone: boolean }) {
                   chat.consumeRecoveredInput();
                   consumeDraft();
                 }}
-                autoSend={chat.sendable}
+                autoSend={chat.moved ?? chat.sendable}
                 assistantName={ASSISTANT_NAME}
-                onAutoSendConsumed={consumeAsk}
+                onAutoSendConsumed={(seq, outcome) => {
+                  if (chat.moved?.seq === seq) chat.consumeMoved(seq);
+                  else consumeAsk(seq, outcome);
+                }}
+                // A Studio build thread stays with its app, so its words do not move.
+                onMoveToNewChat={moveOn && !st.build ? chat.moveToNewChat : undefined}
+                // CO-19b: the offer line uses the move, so it needs the move too.
+                offerNewRequest={moveOn && moveOfferOn && !st.build}
               />
               </SidePanelFitContext.Provider>
+              </GenUiPanelHostContext.Provider>
               </PillNavigateContext.Provider>
             ) : (
               // CF-5: while the brief ask is out, the chat waits here, so its

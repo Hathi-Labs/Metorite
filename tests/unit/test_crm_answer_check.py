@@ -1212,3 +1212,31 @@ async def test_a_pack_read_arms_the_check_through_the_real_assembly(
     assert out == "Negotiation holds INR 1,234,567."
     assert len(client.requests) == 4
     assert '"₹18.9 lakh"' in _user_texts(client.requests[-1])[-1]
+
+
+async def test_the_home_kind_states_no_false_zero(monkeypatch) -> None:
+    """AH-4: an overlaid deal slot gives no zero line, and names the module."""
+    from acb_skills import crm_tools
+
+    paths: list[str] = []
+
+    async def _get(path: str, params: dict[str, Any] | None = None) -> Any:
+        paths.append(path)
+        return {"mode": "mirror", "month_start": "2026-12-01",
+                "hidden": ["numbers.open", "places.pipelines"],
+                "overlays": {"deal": "Commercials"},
+                "numbers": {"open": None, "closing_this_month": None,
+                            "won_this_month": None, "my_overdue_followups": 2},
+                "places": {"pipelines": None, "pipelines_total": 0, "leads": 4,
+                           "contacts": 1, "companies": 0},
+                "needs_me": {"overdue_deals": None, "close_passed_deals": None,
+                             "due_today": [], "new_leads": [], "more": {}},
+                "recent": {"items": [], "more": False}}
+
+    monkeypatch.setattr(crm_tools, "_get", _get)
+    text = await crm_tools.crm_report("home")
+    assert paths == ["/crm/home"]
+    assert "Commercials" in text
+    assert "Open pipeline" not in text and "Closing this month" not in text
+    assert "Won this month" not in text and "Pipeline " not in text
+    assert "My overdue follow-ups: 2" in text and "Leads: 4" in text

@@ -288,7 +288,7 @@ def test_force_rls_and_one_policy(dg8) -> None:
     assert _q(dg8, "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
                    "WHERE oid = to_regclass('public.crm_digests')") == [(True, True)]
     assert _q(dg8, "SELECT qual IS NOT NULL, with_check IS NOT NULL FROM pg_policies "
-                   "WHERE tablename = 'crm_digests'") == [(True, True)]
+                   "WHERE policyname <> 'r8_owner_parity' AND tablename = 'crm_digests'") == [(True, True)]
 
 
 def test_the_migration_alone_sets_force_rls_and_a_replay_changes_nothing(dg8) -> None:
@@ -307,7 +307,7 @@ def test_the_migration_alone_sets_force_rls_and_a_replay_changes_nothing(dg8) ->
                     "conrelid = to_regclass('public.crm_digests') ORDER BY conname"),
             _q(dg8, "SELECT indexdef FROM pg_indexes WHERE tablename = 'crm_digests' "
                     "ORDER BY indexdef"),
-            _q(dg8, "SELECT policyname FROM pg_policies WHERE tablename = 'crm_digests'"),
+            _q(dg8, "SELECT policyname FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'crm_digests'"),
         )
 
     before = shape()

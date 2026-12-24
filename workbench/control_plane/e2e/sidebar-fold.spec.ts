@@ -218,3 +218,20 @@ test("Keep it open on the Appearance page keeps the sidebar open", async ({ page
   await expect(tip(page)).toHaveCount(0);
   await expect(keep).toHaveClass(/border-primary/);
 });
+
+test("Ctrl+\\ folds the rail even when the focused element stops every key (task 4807)", async ({ page }) => {
+  // The page draws in a portal host, and React 19 runs page keys there. A page
+  // handler such as `TaskMeta`'s `onKeyDown` stop must not hide the key from
+  // the shortcut. A native stop at the host stands in for that handler.
+  await page.evaluate(() => {
+    const input = document.createElement("input");
+    input.setAttribute("data-testid", "key-stopper");
+    input.addEventListener("keydown", (e) => e.stopPropagation());
+    document.querySelector("main")!.appendChild(input);
+  });
+  await page.getByTestId("key-stopper").focus();
+  await page.keyboard.press("Control+\\");
+  await expect(rail(page)).toHaveAttribute("data-collapsed", "true");
+  await page.keyboard.press("Control+\\");
+  await expect(rail(page)).toHaveAttribute("data-collapsed", "false");
+});

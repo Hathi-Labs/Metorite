@@ -106,7 +106,8 @@ def _column_default(col: str) -> str:
 def _settings_row(**over) -> SimpleNamespace:
     """A stored settings row, with every column the GET reads."""
     base = dict(
-        about="", signature="", auto_run=True, cold_email_blocker="OFF",
+        about="", signature="", auto_run=True, auto_run_chosen_at=None,
+        cold_email_blocker="OFF",
         rule_model=None,
         digest_frequency="OFF", personal_instructions="", writing_style="",
         learned_writing_style="", draft_replies=False, follow_up_days=0,
@@ -143,7 +144,16 @@ def _db(*, settings=None, drafts: bool = False, sent: list[str] | None = None,
         if hits(s, "FROM email_rules"):
             one, many = SimpleNamespace(drafts=drafts), []
         elif hits(s, "INSERT INTO email_assistant_settings"):
-            one, many = SimpleNamespace(learned_writing_style=""), []
+            # Task 2305: the PUT RETURNs the stored Auto-run and its stamp.
+            # The fake keeps a stored stamp (the COALESCE) and adds one only
+            # for a bound ``choice``. R8 proves the real SQL.
+            p = params or {}
+            stamp = getattr(settings, "auto_run_chosen_at", None)
+            if p.get("choice") is True and stamp is None:
+                stamp = "2026-11-09T00:00:00Z"
+            one, many = SimpleNamespace(
+                learned_writing_style="", auto_run=p.get("auto"),
+                auto_run_chosen_at=stamp), []
         elif hits(s, "FROM email_assistant_settings"):
             one, many = settings, []
         elif hits(s, "FROM email_accounts"):
@@ -225,8 +235,8 @@ async def test_the_get_for_a_new_mailbox_answers_the_shared_fixture() -> None:
     # on ON, so these lines pin the decision itself (D-EM-6).
     assert _FIXTURE["draft_replies"] is False
     assert _FIXTURE["follow_up_auto_draft"] is False
-    # Insights is OFF for a new mailbox (D-EM-39, EM-T14a).
-    assert _FIXTURE["insights_enabled"] is False
+    # Insights is ON for a new mailbox (D-EM-76, owner 2026-12-08).
+    assert _FIXTURE["insights_enabled"] is True
     # Auto-run is OFF for a new GMAIL mailbox (WS-17 EM-G11c2, G2).
     assert _FIXTURE["auto_run"] is False
     model = AssistantSettingsModel(account_id="a0000000-0000-4000-8000-00000000000a")
@@ -274,15 +284,23 @@ async def test_the_put_answer_keeps_morning_brief_enabled() -> None:
 
 
 async def test_the_put_stores_and_answers_insights_enabled() -> None:
-    """EM-T14a: the PUT binds the opt-in, and the answer carries it back."""
+    """EM-T14b-2 (D-EM-76): the PUT writes the choice only with the marker
+    ``insights_choice``, and the answer carries the stored rule back. A body
+    with no marker keeps the stored value and its stamp."""
     db = _db()
-    res = await _put(db, {"insights_enabled": True})
+    await _put(db, {"insights_enabled": False, "insights_choice": True})
     (sql, insert), = _executed(db, "INSERT INTO email_assistant_settings")
-    assert insert["ins"] is True
-    assert "insights_enabled = EXCLUDED.insights_enabled" in sql
-    assert res["insights_enabled"] is True
+    assert insert["ins"] is False and insert["ins_choice"] is True
+    assert "THEN EXCLUDED.insights_enabled" in sql
+    assert "ELSE email_assistant_settings.insights_enabled END" in sql
+    assert "ELSE email_assistant_settings.insights_chosen_at END" in sql
+    plain = _db()
+    await _put(plain, {"insights_enabled": False})
+    (_sql, params), = _executed(plain, "INSERT INTO email_assistant_settings")
+    assert params["ins_choice"] is False
+    # No stamp RETURNed reads ON (the fake row of ``_db`` has none).
     off = await _put(_db(), {})
-    assert off["insights_enabled"] is False
+    assert off["insights_enabled"] is True
 
 
 # ── generate_writing_style can create the first settings row ────────────────
@@ -327,6 +345,92 @@ async def test_the_get_answers_the_effective_auto_run(provider, settings, expect
     A stored value wins. With no row, Gmail reads OFF and Outlook reads ON."""
     body = await _get(_db(settings=settings, provider=provider))
     assert body["auto_run"] is expected
+
+
+_STAMP = "2026-11-08T10:00:00Z"
+
+
+@pytest.mark.parametrize(("provider", "settings", "auto_run", "chosen"), [
+    ("gmail", None, False, False),                          # no row: Gmail still OFF
+    # Task 2305: a row with OFF and no stamp is no choice. A save of another
+    # field wrote it from the GET body.
+    ("gmail", _settings_row(auto_run=False), False, False),
+    ("gmail", _settings_row(auto_run=False, auto_run_chosen_at=_STAMP), False, True),
+    ("gmail", _settings_row(auto_run=True), True, True),    # a stored ON: chosen
+    ("microsoft", None, True, False),                       # Outlook unchanged
+    ("microsoft", _settings_row(auto_run=False, auto_run_chosen_at=_STAMP), False, True),
+], ids=["gmail-no-row", "gmail-off-no-stamp", "gmail-off-stamped", "gmail-stored-on",
+        "outlook-no-row", "outlook-off-stamped"])
+async def test_the_get_tells_a_stored_choice_from_none(provider, settings, auto_run, chosen) -> None:
+    """Task 2267, with the rule of task 2305: ``auto_run_chosen`` is a stored
+    stamp OR a stored ON. It does not change ``auto_run``, so a Gmail mailbox
+    with no row still reads OFF and makes no background write (EM-G11c2)."""
+    body = await _get(_db(settings=settings, provider=provider))
+    assert body["auto_run_chosen"] is chosen
+    assert body["auto_run"] is auto_run
+
+
+@pytest.mark.parametrize(("row", "chosen"), [
+    (None, False),
+    (SimpleNamespace(auto_run=False, auto_run_chosen_at=None), False),
+    (SimpleNamespace(auto_run=None, auto_run_chosen_at=None), False),
+    (SimpleNamespace(auto_run=True, auto_run_chosen_at=None), True),
+    (SimpleNamespace(auto_run=False, auto_run_chosen_at=_STAMP), True),
+])
+def test_the_one_rule_of_a_choice(row, chosen) -> None:
+    """Task 2305: the GET and the PUT answer share one rule."""
+    assert assistant_mod.auto_run_chosen(row) is chosen
+
+
+async def test_the_put_ignores_the_read_only_auto_run_chosen() -> None:
+    """The settings screen PUTs the GET body back. The field is read-only: the
+    model has no such field. Task 2305: a save of another field on a Gmail
+    mailbox with no row stamps nothing, and the answer reads not chosen."""
+    assert "auto_run_chosen" not in AssistantSettingsModel.model_fields
+    get_body = await _get(_db())
+    assert get_body["auto_run_chosen"] is False
+    db = _db()
+    res = await _put(db, {**get_body, "signature": "— Me"})
+    assert res["auto_run_chosen"] is False
+    assert res["auto_run"] is False
+    (_, params), = _executed(db, "INSERT INTO email_assistant_settings")
+    assert params["choice"] is False
+    # An old client echoes the GET field. It is not the marker.
+    db = _db()
+    res = await _put(db, {**get_body, "auto_run_chosen": True})
+    (_, params), = _executed(db, "INSERT INTO email_assistant_settings")
+    assert params["choice"] is False and res["auto_run_chosen"] is False
+
+
+@pytest.mark.parametrize(("body", "choice"), [
+    ({"auto_run": True, "auto_run_choice": True}, True),    # Turn on
+    ({"auto_run": False, "auto_run_choice": True}, True),   # an OFF on purpose
+    ({"auto_run": False}, False),                           # an old client
+    ({"auto_run_choice": True}, False),                     # a marker with no value
+    ({"auto_run": True, "auto_run_choice": False}, False),
+], ids=["turn-on", "off-on-purpose", "old-client", "marker-no-value", "marker-false"])
+async def test_only_the_marker_with_a_value_stamps(body, choice) -> None:
+    """Task 2305: the PUT binds ``choice`` only for the marker AND a value of
+    ``auto_run``. The answer reads the row that the upsert RETURNs."""
+    db = _db()
+    res = await _put(db, body)
+    (_, params), = _executed(db, "INSERT INTO email_assistant_settings")
+    assert params["choice"] is choice
+    assert res["auto_run_chosen"] is (choice or res["auto_run"] is True)
+    assert "auto_run_choice" not in res
+
+
+def test_the_upsert_never_clears_the_stamp() -> None:
+    """Task 2305: the INSERT stamps only for ``choice``, and the DO UPDATE
+    keeps a stamp that exists. No statement sets it to NULL."""
+    src = inspect.getsource(assistant_mod.put_assistant_settings)
+    assert "CASE WHEN CAST(:choice AS boolean) THEN now() END" in src
+    update = src.split("DO UPDATE SET", 1)[1]
+    assert re.search(
+        r"auto_run_chosen_at = COALESCE\(\s*email_assistant_settings\.auto_run_chosen_at,"
+        r"\s*EXCLUDED\.auto_run_chosen_at\)", update)
+    assert "RETURNING learned_writing_style, auto_run, auto_run_chosen_at" in src
+    assert "auto_run_chosen_at = NULL" not in src
 
 
 @pytest.mark.parametrize(("provider", "expected"), [("gmail", False), ("microsoft", True)])
@@ -381,6 +485,93 @@ async def test_the_agent_saving_another_field_keeps_drafting_off(monkeypatch) ->
     assert AssistantSettingsModel.model_validate(sent[0]).draft_replies is False
     # EM-G11c2: and saving the signature leaves Auto-run OFF on a new Gmail box.
     assert sent[0]["auto_run"] is False
+    # Task 2305: and it records no Auto-run choice.
+    assert "auto_run_choice" not in sent[0]
+    db = _db()
+    res = await _put(db, sent[0])
+    (_, params), = _executed(db, "INSERT INTO email_assistant_settings")
+    assert params["choice"] is False and res["auto_run_chosen"] is False
+
+
+async def _agent_saves(monkeypatch, call) -> list[dict]:
+    """Run one chat settings tool over the GET body of a new Gmail mailbox,
+    with a yes on each card. Returns each PUT body that the tool sent."""
+    agents = _load_agent()
+    get_body = await _get(_db())
+    sent: list[dict] = []
+
+    async def fake_get(path, params=None):
+        if path == "/email/accounts":
+            return []
+        assert path == "/email/assistant/settings"
+        return dict(get_body)
+
+    async def fake_accounts():
+        return [{"id": "a0000000-0000-4000-8000-000000000001",
+                 "email_address": _ME, "provider": "gmail"}]
+
+    async def fake_patch_settings(body):
+        sent.append(body)
+        return body
+
+    async def yes(**kw):
+        return True
+
+    monkeypatch.setattr(agents, "_get", fake_get)
+    monkeypatch.setattr(agents, "_accounts", fake_accounts)
+    monkeypatch.setattr(agents, "_patch_settings", fake_patch_settings)
+    monkeypatch.setattr("acb_skills.ask_tools.request_confirmation", yes)
+    # A run that may reach out: the held run has its own fence
+    # (``test_held_settings.py``). With no run context the check fails closed.
+    monkeypatch.setattr(agents, "_egress_held", lambda: False)
+    await call(agents)
+    return sent
+
+
+@pytest.mark.parametrize(("kw", "marked"), [
+    ({"auto_run": True}, True),
+    ({"auto_run": False}, True),       # an OFF on purpose is a choice too
+    ({"draft_replies": True}, False),
+    ({"signature": "— Me", "cold_email_blocker": "LABEL"}, False),
+], ids=["on", "off", "drafting-only", "other-fields"])
+async def test_the_chat_tool_marks_only_an_auto_run_change(monkeypatch, kw, marked) -> None:
+    """Task 2305, ``update_assistant_settings`` outside a held run: the PUT
+    body carries ``auto_run_choice`` only when the model passed ``auto_run``."""
+    sent = await _agent_saves(monkeypatch, lambda a: a.update_assistant_settings(
+        "a0000000-0000-4000-8000-000000000001", **kw))
+    [body] = sent
+    assert ("auto_run_choice" in body) is marked
+    if marked:
+        assert body["auto_run_choice"] is True and body["auto_run"] is kw["auto_run"]
+    req = AssistantSettingsModel.model_validate(body)
+    assert req.auto_run_choice is marked
+
+
+@pytest.mark.parametrize(("kw", "marked"), [
+    ({"auto_run": True}, True),
+    ({"auto_run": False}, True),
+    ({"draft_replies": True}, False),
+], ids=["on", "off", "drafting-only"])
+async def test_the_bulk_chat_tool_marks_only_an_auto_run_change(monkeypatch, kw, marked) -> None:
+    """Task 2305, ``apply_settings_to_mailboxes``: the same rule for each
+    mailbox body."""
+    sent = await _agent_saves(monkeypatch, lambda a: a.apply_settings_to_mailboxes(
+        account_ids=["a0000000-0000-4000-8000-000000000001"], **kw))
+    [body] = sent
+    assert ("auto_run_choice" in body) is marked
+
+
+def test_each_chat_settings_put_goes_through_the_marker() -> None:
+    """Task 2305: each chat path that PUTs the settings sets the marker through
+    the one helper, from the model's own ``auto_run`` and nothing else."""
+    src = _AGENT.read_text(encoding="utf-8")
+    assert src.count("_mark_auto_run_choice(body, auto_run)") == 1
+    assert src.count('_mark_auto_run_choice(body, wanted.get("auto_run"))') == 1
+    assert src.count('_mark_auto_run_choice(body, values.get("auto_run"))') == 1
+    assert src.count("await _patch_settings(body)") == 3
+    # No chat path writes the marker by hand: the one constant names it.
+    assert src.count('"auto_run_choice"') == 1
+    assert '_AUTO_RUN_CHOICE = "auto_run_choice"' in src
 
 
 # ── the stored choice that the preset seed reads ────────────────────────────
@@ -462,10 +653,12 @@ _DB_GATE = pytest.mark.skipif(
 
 
 def _run_file(engine, path: Path | str) -> None:
-    from tests.unit._tenant_ladder import _exec_file
+    from tests.unit._tenant_ladder import _exec_file, owner_parity
 
     with engine.begin() as conn:
+        owner_parity(conn, drop=True)  # the runner meets the bound view, as in production
         _exec_file(conn, str(path))
+        owner_parity(conn)
 
 
 def _settings(engine) -> dict[str, tuple[bool, bool]]:
@@ -515,13 +708,18 @@ def upgraded():
     from sqlalchemy import create_engine, text
     from sqlalchemy.engine import make_url
 
-    from tests.unit._tenant_ladder import INIT_SCHEMA, _exec_file, ladder
+    from tests.unit._tenant_ladder import (
+        create_scratch_db,
+        exec_ladder_files,
+        ladder,
+        owner_parity,
+    )
 
     admin_url = make_url(_URL)
     name = f"{admin_url.database}_emt7_{uuid.uuid4().hex[:8]}"
     maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     with maint.connect() as c:
-        c.execute(text(f'CREATE DATABASE "{name}"'))
+        create_scratch_db(c, name)
     maint.dispose()
 
     eng = create_engine(admin_url.set(database=name), future=True)
@@ -532,9 +730,8 @@ def upgraded():
         before, after = files[:cut], files[cut:]
 
         with eng.begin() as conn:
-            _exec_file(conn, INIT_SCHEMA)
-            for p in before:
-                _exec_file(conn, p)
+            exec_ladder_files(conn, before, init_schema=True)
+            owner_parity(conn)  # the login seeds and reads below with no tenant bound
 
         with eng.begin() as conn:
             omitted = _new_account(conn, "omitted")
@@ -552,8 +749,16 @@ def upgraded():
                 "VALUES (:a, false)"), {"a": stored_off})
         before_224 = _settings(eng)
 
-        for p in after:
-            _run_file(eng, p)
+        # 224 and the rest of the ladder meet the bound view, as in production.
+        # The drop commits first: for a bound login exec_ladder_files runs each
+        # file on a new connection, which cannot see an uncommitted drop and
+        # waits on its locks.
+        with eng.begin() as conn:
+            owner_parity(conn, drop=True)
+        with eng.begin() as conn:
+            exec_ladder_files(conn, after)
+        with eng.begin() as conn:
+            owner_parity(conn)  # cover the tables that the rest of the ladder added
 
         yield SimpleNamespace(
             engine=eng, omitted=omitted, stored_on=stored_on,

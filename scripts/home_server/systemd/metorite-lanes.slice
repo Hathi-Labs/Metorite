@@ -1,0 +1,6 @@
+[Unit]
+Description=Metorite lanes: the claude daemon and its sessions, MCP servers, codegraph (BOX-RES, task 4235)
+
+[Slice]
+CPUWeight=100
+MemoryHigh=9G

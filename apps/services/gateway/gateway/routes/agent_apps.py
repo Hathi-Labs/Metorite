@@ -21,8 +21,10 @@ admits that pair from the manifests (``acb_auth.agent_oauth.door_route``).
 2. **Dark.** 404 while ``agent_access_enabled`` is off, and while
    ``agent_door_apps`` names no app (AD-15).
 3. **No data of an app.** An answer holds the manifest, the args schemas
-   and the state of the organization. The module opens no database session
-   and adds no seam (R5).
+   and the state of the organization. It opens one tenant session, through
+   the seam, only for the ``waiting`` key of ``list_apps`` (MCP-P1b-2), and
+   only while ``APP_REQUESTS_ORGS`` holds the organization. That key names
+   the live requests of THIS connection, with no call (R5, AD-16).
 4. **The member and the tenant come from the session (R11).** No input names
    them. ``{app}`` is an app id of the pattern of the manifests.
 5. **Three kinds of app stay out** (§19.4): an app that the door flag does
@@ -30,6 +32,9 @@ admits that pair from the manifests (``acb_auth.agent_oauth.door_route``).
    MCP-P3, an app that the admin switched off.
 6. **One rule of availability.** ``agent_oauth.door_available`` decides each
    op, on both sides of the door. A refused op gives a code, never a text.
+   MCP-P1b-2: a write that waits for the member also needs
+   ``app_requests.requests_allowed`` for the organization, else the code
+   ``requests_off``.
 
 Fences: ``tests/unit/test_mcp_edge_app_door.py`` and, on a real database,
 ``tests/unit/test_mcp_edge_app_door_r8.py``.
@@ -46,7 +51,10 @@ from typing import Any
 from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_auth.roles import AgentScope
 from acb_common import app_manifests, get_logger
+from acb_common.brand import branded
 from fastapi import APIRouter, Depends, HTTPException, Path
+from gateway import app_requests
+from gateway.db import current_tenant, tenant_session
 from pydantic import BaseModel, ConfigDict, Field, create_model
 from pydantic.fields import FieldInfo
 
@@ -97,10 +105,40 @@ def _scopes_of(app: app_manifests.App) -> tuple[str, str | None]:
     return app.read_scope, write
 
 
+def _org_of(user: UserContext) -> str | None:
+    """The org of the bound session, or ``None``. Never from input (R11)."""
+    org = current_tenant() or user.organization_id
+    if not org or (user.organization_id and str(org) != str(user.organization_id)):
+        return None
+    return str(org)
+
+
+def _requests_on(user: UserContext) -> bool:
+    """True when the approval path is on for the org of the session."""
+    return app_requests.requests_allowed(_org_of(user))
+
+
+async def _waiting(user: UserContext, agent: AgentScope) -> dict[str, list[dict[str, Any]]]:
+    """The live requests of THIS connection, by app (MCP-P1b-2, §19.4).
+    Empty, with no session, while ``APP_REQUESTS_ORGS`` does not hold the org."""
+    org = _org_of(user)
+    if org is None or not app_requests.requests_allowed(org):
+        return {}
+    async with tenant_session() as db:
+        rows = await app_requests.list_waiting(
+            db, org=org, member=user.email or "", connection_id=str(agent.connection_id))
+    out: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        out.setdefault(str(row["app"]), []).append(
+            {key: row[key] for key in ("request_id", "op", "state", "expires_at")})
+    return out
+
+
 @router.get("/apps")
 async def list_apps(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     """The apps that the door serves to this member (§19.4, ``list_apps``)."""
     agent = _agent_of(user)
+    waiting = await _waiting(user, agent)
     rows: list[dict[str, Any]] = []
     for app in app_manifests.every_app():
         if app.door == "ops" and not agent_oauth.door_serves(app.id):
@@ -117,8 +155,8 @@ async def list_apps(user: UserContext = Depends(get_current_user)) -> dict[str, 
             "write": write is not None and agent_oauth.scope_holds(agent.scopes, write),
             "available": True,
             "why_not": None,
-            # MCP-P1b fills it with the open requests of this connection.
-            "waiting": [],
+            # MCP-P1b-2: the live requests of this connection for the app.
+            "waiting": waiting.get(app.id, []),
         })
     return {"apps": rows}
 
@@ -160,7 +198,7 @@ def _fields_of(route: Any, door: app_manifests.DoorOp) -> dict[str, tuple[Any, F
     if any(h.alias.lower() == "if-match" for h in _nested(dependant, "header_params")):
         fields[app_manifests.VERSION_ARG] = (str | None, Field(
             None, max_length=40,
-            description="The version that you read. Metorite sends it as If-Match."))
+            description=branded("The version that you read. Metorite sends it as If-Match.")))
     for param in dependant.body_params:
         kind = param.field_info.annotation
         if isinstance(kind, type) and issubclass(kind, BaseModel):
@@ -183,15 +221,18 @@ def _size(value: Any) -> int:
 
 
 @functools.lru_cache(maxsize=256)
-def _args_schema(app_id: str, op: str) -> dict[str, Any]:
+def _args_schema(app_id: str, op: str, studio: bool = False) -> dict[str, Any]:
     """The JSON Schema of the args of one op, from ``route.dependant`` (AD-9).
 
     Never a hand list. A route that the router does not serve gives an object
     with no fields, and the coverage fence fails on it first.
     """
-    app = app_manifests.door_app(app_id)
-    door = app_manifests.door_ops(app).get(op) if app is not None else None
-    route = _route_of(app, door) if door is not None else None
+    if studio:
+        door = app_manifests.studio_read_op(app_id, op)
+    else:
+        app = app_manifests.door_app(app_id)
+        door = app_manifests.door_ops(app).get(op) if app is not None else None
+    route = _route_of(door.app, door) if door is not None else None
     if route is None:
         return {"type": "object", "properties": {}, "additionalProperties": False}
     model = create_model(
@@ -202,9 +243,11 @@ def _args_schema(app_id: str, op: str) -> dict[str, Any]:
     return _cut(schema) if _size(schema) > MAX_SCHEMA_BYTES else schema
 
 
-def args_schema(app_id: str, op: str) -> dict[str, Any]:
-    """A copy of the cached schema, so no caller can change the cache."""
-    return copy.deepcopy(_args_schema(app_id, op))
+def args_schema(app_id: str, op: str, *, studio: bool = False) -> dict[str, Any]:
+    """A copy of the cached schema, so no caller can change the cache.
+    *studio* reads the core reads of a Studio app (BRAIN-8a). No route of the
+    MCP door sets it."""
+    return copy.deepcopy(_args_schema(app_id, op, studio))
 
 
 @router.get("/apps/{app}")
@@ -223,11 +266,14 @@ async def describe_app(
     if found is None or not agent_oauth.door_serves(found.id) or not _feature_held(user, found):
         raise HTTPException(status_code=404, detail="Not Found")
     ops: list[dict[str, Any]] = []
+    requests_on = _requests_on(user)
     for door in app_manifests.door_ops(found).values():
         available, code = agent_oauth.door_available(door)
+        if available and door.asks != "never" and not requests_on:
+            available, code = False, agent_oauth.REQUESTS_OFF_CODE
         ops.append({
             "op": door.name,
-            "title": door.route.title,
+            "title": branded(door.route.title),
             "class": door.route.cls,
             "kind": door.kind,
             "asks": door.asks,

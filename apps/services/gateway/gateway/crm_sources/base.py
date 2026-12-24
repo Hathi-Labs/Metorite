@@ -96,6 +96,18 @@ class SourceCredential:
     #: MCP runtime reads the life of the token from it (review of #1011,
     #: P2). ``None`` for every other connection, and for an older blob.
     issued_at: datetime | None = None
+    #: INT-SEC-1 release 1 (task 4722): the full URL of the MCP server of an
+    #: OAuth row, sealed beside the tokens when ``MCP_URL_SEALED_ORGS`` holds
+    #: the org. A URL can hold a key, so it is kept out of ``repr``, it lives
+    #: in the sealed blob only, and a refresh carries it over. Empty for
+    #: every other connection, and for an older blob.
+    server_url: str = field(default="", repr=False)
+    #: INT-SEC-1 release 2 (task 5356): the full RFC 8707 ``resource`` of an
+    #: MCP OAuth row, sealed in the blob only when ``MCP_URL_SEALED_ORGS``
+    #: holds the org. ``provider_meta["resource"]`` then holds its mask. The
+    #: resource is a URL and can hold a key, so it is kept out of ``repr``.
+    #: Empty for every other connection, and for an older blob.
+    resource_url: str = field(default="", repr=False)
 
 
 # ── Records and paging ──────────────────────────────────────────────────────
@@ -282,9 +294,11 @@ class CrmSource(Protocol):
     # 12. The records of a list of ids, one call (CRM-Q23b). At most
     # IDS_PER_CALL ids. An id the provider does not return is absent from the
     # answer. The sync reads a dropped activity again with it, once its parent
-    # is in.
+    # is in. ``any_state`` asks for the records that the provider hides from a
+    # plain list too, such as one in an approval process. A delete walk uses it
+    # to ask whether a record still exists (task 4254).
     async def list_by_ids(
-        self, entity: str, ext_ids: Sequence[str],
+        self, entity: str, ext_ids: Sequence[str], *, any_state: bool = False,
     ) -> tuple[SourceRecord, ...]: ...
 
 

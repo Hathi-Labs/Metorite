@@ -21,6 +21,7 @@ import { invalidate } from "@/lib/dataCache";
 import { type Draft, draftToValue, labelOf } from "./blocks";
 import { doorPrefix, type StudioDataDoor } from "./dataDoor";
 import { checkValue, type FieldSpec } from "./fieldCheck";
+import { isWithheld } from "./fieldLevel";
 import { readRefusal, statusLines } from "./formModel";
 import type { FieldType } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
@@ -30,7 +31,7 @@ export const INLINE_TYPES: ReadonlySet<FieldType> = new Set<FieldType>([
   "text", "number", "select", "checkbox", "date", "url", "email", "phone",
 ]);
 
-/** The keys that a `formula` or a `rollup` rule fills. The server refuses a write to them. */
+/** The keys that a `formula` or a `rollup` rule fills. The server refuses a write to them. An `autonumber` key is no part of this set: INLINE_TYPES leaves its type out. */
 export function computedKeys(rules: unknown): ReadonlySet<string> {
   const out = new Set<string>();
   if (!Array.isArray(rules)) return out;
@@ -148,6 +149,11 @@ export function createEditor(
       if (state.pending.has(cell)) return;
       const raw = draftToValue(f, draft);
       let value: unknown;
+      if (raw === undefined && isWithheld(f, current)) {
+        // SHARE-2c-2: the member typed nothing over a value that the server kept back, so it stays.
+        set({ editing: null, alert: null });
+        return;
+      }
       if (raw === undefined) {
         // A blank control clears the field, unless the field is required.
         if (f.required) {

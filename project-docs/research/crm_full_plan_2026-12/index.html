@@ -1,0 +1,698 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The full CRM: evaluation and plan (task 2733, CRX-0)</title>
+<style>
+  :root{
+    --bg:#f5f6f8; --card:#ffffff; --ink:#1b1f27; --muted:#5b6472; --line:#e3e6eb;
+    --accent:#4f46e5; --accent-soft:#eef0ff; --ok:#15803d; --ok-soft:#e8f6ed;
+    --warn:#b45309; --warn-soft:#fdf3e3; --bad:#b91c1c; --bad-soft:#fdecec;
+    --new:#7c3aed; --new-soft:#f3edff; --dark:#64748b; --dark-soft:#eef1f5;
+    --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --s5:#ee7fac;
+    --grid:#e6e8ee;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  header.top{background:#11142a;color:#fff;padding:28px 0 22px}
+  .wrap{max-width:1180px;margin:0 auto;padding:0 24px}
+  header.top h1{margin:0 0 6px;font-size:28px;letter-spacing:-.01em}
+  header.top .meta{color:#b8bdd6;font-size:13px}
+  nav.toc{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid var(--line)}
+  nav.toc .wrap{display:flex;gap:4px;overflow-x:auto;padding-top:8px;padding-bottom:8px}
+  nav.toc a{white-space:nowrap;color:var(--muted);text-decoration:none;font-size:13px;padding:4px 10px;border-radius:999px}
+  nav.toc a:hover{background:var(--accent-soft);color:var(--accent)}
+  section{padding:30px 0 6px}
+  h2{font-size:22px;margin:0 0 4px;letter-spacing:-.01em}
+  h2 .n{color:var(--accent);margin-right:8px}
+  h3{font-size:16px;margin:22px 0 8px}
+  p.lead{color:var(--muted);margin:2px 0 16px;max-width:900px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:12px 0}
+  .bluf{border-left:5px solid var(--accent);font-size:16px}
+  .bluf p{margin:6px 0}
+  .stats{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:14px}
+  .stat{background:var(--accent-soft);border-radius:10px;padding:10px 12px}
+  .stat b{display:block;font-size:22px;color:var(--accent)}
+  .stat span{font-size:12px;color:var(--muted)}
+  table{border-collapse:collapse;width:100%;font-size:13.5px;background:#fff}
+  th,td{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:#f0f2f5;font-weight:600;font-size:12.5px;color:#374151}
+  .tbl{border:1px solid var(--line);border-radius:10px;overflow-x:auto;margin:10px 0}
+  code{font:12.5px ui-monospace,SFMono-Regular,Consolas,monospace;background:#f0f2f5;padding:1px 5px;border-radius:4px}
+  .pill{display:inline-block;font-size:11.5px;font-weight:600;padding:2px 8px;border-radius:999px;white-space:nowrap}
+  .p-built{background:var(--ok-soft);color:var(--ok)}
+  .p-dark{background:var(--dark-soft);color:var(--dark)}
+  .p-open{background:var(--warn-soft);color:var(--warn)}
+  .p-none{background:var(--bad-soft);color:var(--bad)}
+  .p-new{background:var(--new-soft);color:var(--new)}
+  .p-no{background:#f0f2f5;color:#6b7280;text-decoration:line-through}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  ul.tight{margin:6px 0;padding-left:20px} ul.tight li{margin:3px 0}
+  .callout{background:var(--warn-soft);border:1px solid #f3d9ad;border-radius:10px;padding:10px 14px;font-size:14px;margin:10px 0}
+  .note{font-size:12.5px;color:var(--muted)}
+  .shots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:14px 0}
+  .shots figure{margin:0;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px}
+  .shots img{width:100%;height:auto;display:block;border-radius:6px;border:1px solid var(--line)}
+  .shots figcaption{font-size:12.5px;color:var(--muted);margin-top:6px}
+  .q h4 small{font-weight:400;color:var(--muted)}
+  @media (max-width:760px){.shots{grid-template-columns:1fr}}
+  .score{display:flex;gap:3px;align-items:center}
+  .score i{display:inline-block;width:16px;height:8px;border-radius:3px;background:#e5e7eb}
+  .score i.on{background:var(--accent)}
+  .score i.half{background:linear-gradient(90deg,var(--accent) 50%,#e5e7eb 50%)}
+  /* mockups */
+  .mock{background:#fbfbfd;border:1px solid #d9dce3;border-radius:14px;box-shadow:0 6px 20px rgba(17,20,42,.07);overflow:hidden;margin:12px 0}
+  .mock .bar{background:#eef0f4;border-bottom:1px solid #dfe2e8;padding:6px 12px;font-size:11.5px;color:var(--muted);display:flex;justify-content:space-between}
+  .mock .body{padding:14px 16px}
+  .mock h5{margin:0 0 6px;font-size:15px}
+  .btn{display:inline-block;font-size:12.5px;padding:5px 11px;border-radius:8px;border:1px solid #cfd3dc;background:#fff;margin:3px 4px 3px 0}
+  .btn.pri{background:var(--accent);color:#fff;border-color:var(--accent)}
+  .btn.sel{background:var(--accent-soft);color:var(--accent);border-color:#c9ccf7}
+  .filters{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px}
+  .filters .lbl{font-size:12px;color:var(--muted);margin-right:2px}
+  /* funnel mock */
+  .fstep{display:grid;grid-template-columns:150px 1fr 150px;gap:10px;align-items:center;margin:2px 0}
+  .fstep .name{font-size:13px;font-weight:600}
+  .fstep .track{height:26px;background:#f0f2f5;border-radius:4px;position:relative}
+  .fstep .fill{height:26px;background:var(--s1);border-radius:4px}
+  .fstep .num{font-size:13px}
+  .fstep .num small{color:var(--muted)}
+  .fdrop{display:grid;grid-template-columns:150px 1fr 150px;gap:10px;margin:0 0 2px}
+  .fdrop .d{font-size:12px;color:var(--muted);padding:2px 0 2px 10px;border-left:2px dashed #cfd3dc}
+  .fdrop .d a{color:var(--accent);text-decoration:none;font-weight:600}
+  /* board strip */
+  .lanes{display:grid;grid-template-columns:1fr 54px 1fr 54px 1fr 54px 1fr;align-items:start;gap:0}
+  .lane{background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px}
+  .lane .h{font-size:12.5px;font-weight:600}
+  .lane .s{font-size:11.5px;color:var(--muted)}
+  .lane .c{font-size:12px;border:1px solid #e6e8ef;border-radius:7px;padding:6px;margin-top:6px;background:#fafbfc}
+  .conv{align-self:center;text-align:center;font-size:11.5px;color:var(--muted)}
+  .conv b{display:block;font-size:13px;color:var(--ink)}
+  /* journey strip */
+  .jrow{display:flex;gap:0;align-items:stretch;overflow-x:auto}
+  .jstep{min-width:150px;flex:1;border-top:3px solid var(--s1);padding:8px 10px 6px;background:#fff;border-right:1px solid var(--line)}
+  .jstep.first{border-top-color:var(--s3)}
+  .jstep.now{border-top-color:var(--accent);background:var(--accent-soft)}
+  .jstep .t{font-size:12.5px;font-weight:600}
+  .jstep .w{font-size:11.5px;color:var(--muted)}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .chip{font-size:11.5px;background:#f0f2f5;border-radius:6px;padding:2px 8px}
+  /* spine diagram */
+  .spine{display:grid;grid-template-columns:1fr 60px 1fr 60px 1fr;align-items:center}
+  .box{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:13px}
+  .box.key{border:2px solid var(--new);background:var(--new-soft)}
+  .box b{display:block;font-size:13.5px;margin-bottom:2px}
+  .arrow{text-align:center;color:var(--muted);font-size:20px}
+  /* ladder */
+  .rung{display:grid;grid-template-columns:90px 1fr;gap:14px;border-top:1px solid var(--line);padding:14px 0}
+  .rung .tag{font-weight:700;color:var(--accent);font-size:14px}
+  .rung .tag small{display:block;color:var(--muted);font-weight:500;font-size:11.5px}
+  .rung h4{margin:0 0 4px;font-size:15px}
+  .demo{background:var(--ok-soft);border-radius:8px;padding:6px 10px;font-size:13px;margin:6px 0}
+  .q{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:10px 0;background:#fff}
+  .q h4{margin:0 0 6px;font-size:14.5px}
+  .opt{font-size:13.5px;margin:3px 0 3px 4px}
+  .opt.rec{font-weight:600}
+  .opt.rec::after{content:"  Recommended";font-size:11px;font-weight:700;color:var(--ok);background:var(--ok-soft);border-radius:999px;padding:1px 7px;margin-left:6px}
+  svg text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  @media (max-width:900px){.grid2,.grid3,.stats{grid-template-columns:1fr}.fstep,.fdrop{grid-template-columns:110px 1fr 110px}.lanes{grid-template-columns:1fr}.conv{padding:4px}.spine{grid-template-columns:1fr}.arrow{transform:rotate(90deg)}}
+</style>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <h1>The full CRM: evaluation and plan</h1>
+  <div class="meta">Task 2733 (CRX-0, epic 2732) · 2026-12-09 · Read from <code>origin/main</code> at <code>717e2735</code> · Approved 2026-12-09 (all seven). Live review on production 2026-12-10 (§3b) corrected rung 1 and added slices.</div>
+</div></header>
+
+<nav class="toc"><div class="wrap">
+  <a href="#bluf">Answer</a><a href="#score">Scorecard</a><a href="#have">What exists</a><a href="#ux">UX review</a><a href="#live">Live review</a>
+  <a href="#target">Full CRM map</a><a href="#spine">Design</a><a href="#screens">Key screens</a>
+  <a href="#hybrid">Keep your CRM</a><a href="#studio">Studio and apps</a><a href="#ladder">The ladder</a>
+  <a href="#acts">Your acts</a><a href="#questions">Your decisions</a><a href="#sources">Method</a>
+</div></nav>
+
+<main class="wrap">
+
+<section id="bluf">
+<div class="card bluf">
+  <p><b>The CRM is strong where data is entered, and weak where it is understood.</b> Records, custom modules, the field studio, the chat and web forms are built. Funnels, drop-off, journey and flow analytics are almost absent. The CRM is also closed to AI Studio and to outside CRMs.</p>
+  <p><b>⚠ Correction after the live review (10 December).</b> My first version said the Zoho switch (task 806) still lay ahead for Fracktal. It does not. Your Fracktal CRM is Native since a one-off Zoho import on 11 October. That import brought no stage history, no close dates and no lead-to-deal links. So today the Funnel report counts 575 deals with 18 recorded moves, and Win rate reads 100% (12 won, 0 lost), because 513 closed deals have no close date. The history still sits in Zoho while Fracktal's Zoho account lives. Rung 1 now reads it back without replacing a record (§9).</p>
+  <p><b>The live review confirms the plan and sharpens it</b> (<a href="#live">§3b</a>). Nobody has added a lead since 11 September, so website capture (rung 2) is the right next rung. Lead source is free text ("Website", "WebSite Visit", "Chat"), so the chat could not count website leads. A Lost stage is column 1, and 602 leads sit in "Rejected", which is not marked Lost. Rungs 1 to 4 gain slices for each.</p>
+  <p><b>Much of the work is built but switched off.</b> Web forms (S1 to S13), many pipelines, the CRM Home, products and the Salesforce copy all sit behind flags. Your acts, two flips for rung 2 and two flips for rung 3 unlock most of those rungs.</p>
+  <p><b>The plan:</b> eleven rungs, and each one ends in a demo on production. First, website leads land with their source (rung 2). Next, you shape funnels (rung 3) and see where leads drop off (rung 4). Then the journey and flow views (rung 5), data import and clean-up (rung 6), and "keep your CRM" for Zoho and Salesforce customers (rung 7). Last come the CRM inside Studio and workflows (rung 8), reports you shape (rung 9) and selling tools (rung 10).</p>
+  <p><b>One new foundation carries the analytics.</b> It is the existing stage log, made complete: stage ids, pipeline ids, a row when a record is created, and the history of a mirrored CRM. Funnel, drop-off, time in stage, cumulative flow and the journey all read from it. No second event store and no analytics engine.</p>
+  <p><b>You approved Q1 to Q7 on 9 December.</b> The live review adds three short questions (<a href="#questions">§11</a>, Q8 to Q10): how to count deals that have no history, how AI groups free-text values, and where Fracktal&rsquo;s team works today.</p>
+  <div class="stats">
+    <div class="stat"><b>~80</b><span>CRM chat tools; parity debt 0, 13 planned</span></div>
+    <div class="stat"><b>4</b><span>fixed reports today, deals only</span></div>
+    <div class="stat"><b>1</b><span>CRM event (form submitted)</span></div>
+    <div class="stat"><b>9</b><span>built features still behind a flag</span></div>
+    <div class="stat"><b>0</b><span>ways to write back to Zoho or Salesforce</span></div>
+  </div>
+</div>
+</section>
+
+<section id="score">
+<h2><span class="n">1</span>Scorecard</h2>
+<p class="lead">My judgement as product and UX lead, against HubSpot, Pipedrive and Zoho. A 5 means "a customer would not miss anything there".</p>
+<div class="tbl"><table>
+<tr><th style="width:190px">Area</th><th style="width:120px">Score</th><th>Why</th></tr>
+<tr><td><b>Flexibility</b></td><td><div class="score"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i></div></td><td>Custom modules, a field studio, renamed records, saved views, many pipelines (dark), and an AI field map for Zoho. Missing: a stage editor for each pipeline (M3c), tags and segments, and custom objects as Studio objects.</td></tr>
+<tr><td><b>AI and chat</b></td><td><div class="score"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i></div></td><td>Parity debt 0: each UI action has a chat twin or a recorded exemption, and 13 rows are planned. Some chat writes are still open (M2c to M2g). Answer-first with a caveat, open questions, and a typed aggregate tool. Missing: funnel and flow questions, and outside agents cannot reach the CRM.</td></tr>
+<tr><td><b>UI and UX</b></td><td><div class="score"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></div></td><td>One look, a shaped board, keys, view counts, a phone lane picker. But the CRM opens on a list, reports are thin, leads and deals are two worlds, and Mirror users meet locked screens (§3).</td></tr>
+<tr><td><b>Capture</b></td><td><div class="score"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></div></td><td>Web forms are well built: dedupe, consent, retry, test submit, fallback owner, script and QR. They are dark. The source of a lead is kept on the submission and never reaches the lead.</td></tr>
+<tr><td><b>Core capability</b></td><td><div class="score"><i class="on"></i><i class="on"></i><i class="half"></i><i></i><i></i></div></td><td>Leads, contacts, companies, deals, activities and conversion work. Missing: import, merge, bulk edit, recycle bin, campaigns, scoring, assignment rules, quotes and targets.</td></tr>
+<tr><td><b>Integration with Metorite and Studio</b></td><td><div class="score"><i class="on"></i><i class="on"></i><i></i><i></i><i></i></div></td><td>Email on the timeline and My Day nudges work. But the CRM emits one event, no workflow can write a CRM record, and Studio cannot chart CRM data. Follow-ups and meetings are CRM copies, not Tasks and Calendar items.</td></tr>
+<tr><td><b>Analytics</b></td><td><div class="score"><i class="on"></i><i class="half"></i><i></i><i></i><i></i></div></td><td>A forecast, a deal funnel, win/loss and a leaderboard. No pipeline, date or source filter. No lead funnel, drop-off list, journey, flow, cumulative view, cohort, target or report builder.</td></tr>
+<tr><td><b>Keep your CRM</b></td><td><div class="score"><i class="on"></i><i class="on"></i><i></i><i></i><i></i></div></td><td>A strong Zoho read mirror and a Zoho-to-Metorite switch. The Salesforce copy is admin-only and stays outside every CRM screen. Nothing writes back. HubSpot and Pipedrive have nothing.</td></tr>
+</table></div>
+</section>
+
+<section id="have">
+<h2><span class="n">2</span>What exists today</h2>
+<p class="lead">From the code, not from the specs. Three specs are already stale against main (CRM-Z10b, AH-5, forms in WS-FO). "Dark" means merged behind a flag that is off in code. I did not check production today. The 10-28 and 10-30 flips put <code>CRM_ORGS</code>, <code>CRM_MIRROR_ORGS</code>, <code>CRM_FIELD_STUDIO_ORGS</code>, <code>CRM_DIGEST_ORGS</code> and <code>CRM_CUTOVER_ORGS</code> at <code>*</code>.</p>
+<div class="tbl"><table>
+<tr><th>Capability</th><th>State</th><th>Gate</th><th>Note</th></tr>
+<tr><td>Web forms: builder, hosted page, script, iframe, link, QR</td><td><span class="pill p-dark">Dark</span></td><td><code>CRM_FORMS_ORGS</code>, <code>PUBLIC_DOOR_ORGS</code></td><td>Lead or Deal target. Dedupe by email then phone. Owner by rule, with a fallback. Retry, test submit, consent record. No captcha.</td></tr>
+<tr><td>Form source data (UTM, page, referrer)</td><td><span class="pill p-open">Partial</span></td><td>—</td><td>Kept on <code>crm_form_submissions</code> only. Not on the lead, not on screen, in no report.</td></tr>
+<tr><td>Thank-you mail, "Form submitted" workflow trigger</td><td><span class="pill p-dark">Dark</span></td><td><code>CRM_FORMS_MAIL_ORGS</code>, <code>CORE_EVENTS_ORGS</code></td><td>The trigger carries ids only. It is the only CRM event.</td></tr>
+<tr><td>Many deal and lead pipelines (create)</td><td><span class="pill p-dark">Dark</span></td><td><code>CRM_PIPELINES_ORGS</code></td><td>M3a, M3b, M4a merged. M3c (stage editor), M3d (move a deal), M4b (lead board picks a pipeline), M3f (reports for each pipeline) are open.</td></tr>
+<tr><td>Stage log <code>crm_status_changes</code></td><td><span class="pill p-built">Built</span></td><td>—</td><td>Every Native lead and deal move since migration 144, with dwell time. Names, not ids. No pipeline id. No row on create. Nothing for Zoho or Salesforce records.</td></tr>
+<tr><td>Reports: forecast, funnel, win/loss, leaderboard</td><td><span class="pill p-built">Built</span></td><td>—</td><td>Deals only. CSS bars. The funnel counts "reached a later stage". No filters.</td></tr>
+<tr><td>Typed aggregate and stage dwell (API and chat)</td><td><span class="pill p-built">Built</span></td><td>—</td><td>Group by any field, count, sum, weighted. P50 and P90 days in a stage. No screen uses it.</td></tr>
+<tr><td>CRM Home (<code>/crm/home</code>)</td><td><span class="pill p-dark">Dark</span></td><td><code>APP_HOME_ORGS</code></td><td>You approved the flip for Hathi Labs on 12-05. The home box cannot reach production, so it is not flipped.</td></tr>
+<tr><td>Products catalog</td><td><span class="pill p-dark">Dark</span></td><td><code>CRM_PRODUCTS_ORGS</code></td><td>A Studio object. No price book, no quotes.</td></tr>
+<tr><td>Auto-lead from email</td><td><span class="pill p-dark">Dark</span></td><td><code>CRM_AUTO_LEAD</code></td><td>Skipped in a Zoho Mirror org.</td></tr>
+<tr><td>My Day: follow-up due, quiet deal, close date passed</td><td><span class="pill p-built">Built</span></td><td>My Day feed</td><td>No "untouched lead". Stuck-deal cards (M7) are spec only.</td></tr>
+<tr><td>Zoho mirror, AI field map, open questions, switch to Metorite</td><td><span class="pill p-built">Built</span></td><td><code>*</code> in production</td><td>Reads only. "Mirror mode" means Zoho only in the code.</td></tr>
+<tr><td>Salesforce copy</td><td><span class="pill p-dark">Dark</span></td><td><code>SALESFORCE_MIRROR_ORGS</code></td><td>Admin-only. Kept as raw modules. Fenced out of every CRM board, report and export. Skips every History object.</td></tr>
+<tr><td>Import, dedupe and merge, bulk edit, recycle bin</td><td><span class="pill p-none">Missing</span></td><td>—</td><td><code>spreadsheet.py</code> is an export. Delete is a hard delete.</td></tr>
+<tr><td>Campaigns, scoring, assignment rules, quotes, targets</td><td><span class="pill p-none">Missing</span></td><td>—</td><td>Campaigns (M8) and targets (task 2593) are spec only.</td></tr>
+<tr><td>CRM through the MCP door, CRM in Studio views</td><td><span class="pill p-none">Missing</span></td><td>—</td><td>151 manifest rows are <code>off_door</code>, none has a door op. CRM is not in <code>APPS</code>.</td></tr>
+<tr><td>Write-back to an outside CRM</td><td><span class="pill p-none">Missing</span></td><td>—</td><td>The source seam has no write or subscribe operation. The old Zoho writer uses global credentials and nothing calls it.</td></tr>
+</table></div>
+</section>
+
+<section id="ux">
+<h2><span class="n">3</span>UX review</h2>
+<div class="callout"><b>Method.</b> This section reads the code at <code>717e2735</code>, the captures of 7 and 8 November and the research of 30 November (<code>crm_platform.md</code> §21). On 10 December you opened your browser to me, and I walked the live CRM. <a href="#live">§3b</a> holds what I saw. It confirms the points below and adds new ones.</div>
+<div class="grid2">
+<div class="card">
+<h3 style="margin-top:0">What works</h3>
+<ul class="tight">
+<li><b>One product.</b> The CRM uses the shell, one title bar, the shared views and the shared colours.</li>
+<li><b>The chat keeps up with the screens.</b> Each UI action has a chat twin or a recorded exemption (parity debt 0). Answers come first, with a caveat when data is unclear. Some chat writes are still open (M2c to M2g).</li>
+<li><b>Lists and boards are getting fast.</b> View counts, <kbd>j</kbd>/<kbd>k</kbd>, a board you shape, a phone lane picker (§21 ladder).</li>
+<li><b>Forms are designed end to end.</b> 88 numbered edge cases (FX ids) were written before the build (task 4963).</li>
+<li><b>Safe setup.</b> Change history with Undo, and AI that asks when a field is unclear.</li>
+</ul>
+</div>
+<div class="card">
+<h3 style="margin-top:0">What hurts, and the rung that fixes it</h3>
+<ol class="tight" style="padding-left:18px">
+<li><b>The CRM opens on a list, not an overview.</b> The Home is built and dark. → rung 3</li>
+<li><b>Reports cannot answer "where do leads drop off?"</b> Four fixed deal reports, no filters. → rung 4</li>
+<li><b>Leads and deals are two worlds.</b> Nothing shows the path from a lead to a won deal. → rungs 3 to 5</li>
+<li><b>The source of a lead is hidden.</b> UTM, page and referrer stay on a back-office row. → rung 2</li>
+<li><b>Two to-do lists.</b> CRM follow-ups and meetings do not show in Tasks and Calendar. → rung 8</li>
+<li><b>Clean-up is one record at a time.</b> No import, merge or bulk edit. → rung 6</li>
+<li><b>Mirror users meet locked screens.</b> A Zoho customer cannot add a lead, and a form shows a 404. → rung 7</li>
+<li><b>Filters take one value.</b> The §21 ladder fixes this, so this plan does not repeat it.</li>
+<li><b>A new org meets mirror-era setup.</b> Field map, Open questions and Business rules come before "add a form" or "add a pipeline". → rung 6 first-run path</li>
+<li><b>The built product is bigger than the live one.</b> Nine features wait behind flags. → rungs 2 and 3</li>
+</ol>
+</div>
+</div>
+<h3>UX rules for every rung (my decisions, with the reason)</h3>
+<ul class="tight">
+<li><b>The board is the funnel.</b> Conversion shows between lanes on the board itself. A rep sees drop-off where the work happens, not only on a report page.</li>
+<li><b>Every number opens its records.</b> A drop of 54 opens the 54 leads, with their lost reasons and idle days. A number that cannot open its records is a dead end. This was already CRX product rule 5.</li>
+<li><b>Ask or click, the same answer.</b> Each new report gets a chat tool on the same route. So "where do website leads drop off?" in chat and the Funnel screen give the same numbers.</li>
+<li><b>Show the source on the record.</b> The first touch sits at the top of a lead and a deal, as a short line: form, campaign tag, page and date.</li>
+<li><b>Filters in one row above the chart:</b> pipeline, date range, source, owner. They are the same four everywhere, so a member learns them once.</li>
+<li><b>No dead end for a Mirror org.</b> Each refusal says what the member can do instead, for example "Send this lead to Zoho".</li>
+</ul>
+</section>
+
+<section id="live">
+<h2><span class="n">3b</span>Live review on production, 10 December</h2>
+<p class="lead">Your browser, <code>app.metorite.com/crm</code>, the org named "Metorite" that holds Fracktal's CRM (most likely <code>238118fb</code>, to confirm before any flip). Light mode at full width, and 390&nbsp;px by emulation. Read only: I saved no record and changed no setting. I did not press "Connect Zoho" or "Start over". I asked the chat one question. Full notes: <a href="evidence.md">evidence.md</a>, report 4.</p>
+<div class="callout"><b>What the org holds.</b> Mode "Metorite is your CRM". 2,046 leads (1,519 not converted), 1,220 contacts, 763 companies, 575 deals, 2,352 activities. Each lead reads "Imported from Zoho on 12 Oct 2026". The CRM Home and pipelines are on here. No forms yet.</div>
+<div class="grid2">
+<div class="card">
+<h3 style="margin-top:0">The numbers do not tell the truth yet</h3>
+<ol class="tight" style="padding-left:18px">
+<li><b>The funnel is not a funnel.</b> "575 deals · 18 recorded moves." A Lost stage (Re-Evaluate, 40) is the first row. Later stages count more than earlier ones: Awaiting PO 1, PO Received 7, Payment Complete 151, Closed Lost 326. 12 of 14 rows read "no departures yet". → rungs 1 and 4</li>
+<li><b>Win rate 100%.</b> 12 won, 0 lost in 90 days, because 513 closed deals have no close date. The fix is built and never ran (WS-26f f4). → your act, rung 1</li>
+<li><b>Leads and deals lost their link.</b> The chat: "none of the 1,519 imported leads is marked converted or linked to a deal". 527 leads are converted, but no deal names its lead. → rung 1</li>
+<li><b>Source cannot be counted.</b> Lead source is free text: "Website", "WebSite Visit", "Chat". The Filter menu has no Source. The chat: "I couldn't count it, because the lead source can't be grouped". → rung 2</li>
+<li><b>No new lead since 11 September.</b> The CRM is an archive, not a working tool, until leads flow in. → rung 2</li>
+<li><b>Stages and statuses carry Zoho clutter.</b> 16 lead statuses, with "New Lead" and "New Leads". "Rejected" holds 602 leads and is not marked Lost. Two Won stages. "Meeting Scheduled" comes after "Closed Lost". → rung 3</li>
+</ol>
+</div>
+<div class="card">
+<h3 style="margin-top:0">The screens</h3>
+<ol class="tight" style="padding-left:18px">
+<li><b>Colour comes from words.</b> "Discovery Meeting Done" and "Demo / Samples Done" draw green, as if won. Every report bar is the red accent. → rung 3</li>
+<li><b>Red everywhere.</b> "No next step" is red on nearly every card. When every card is red, red says nothing. → rung 1 clean-up</li>
+<li><b>The New lead form asks for system fields.</b> Created By (its lookup reads "This lookup has no target"), Created Time, Last Activity Time, Full Name. The lead overview puts Created By above Email. → rung 1 clean-up</li>
+<li><b>One person, three names.</b> "&lt;rep&gt; (Zoho only)" in the list, "First.last" on the board, "first.last@company" on the record and in the By owner report. Lists also repeat Lead and Full Name, and show three "last activity" columns. → rung 1 clean-up</li>
+<li><b>Two buttons that empty the CRM look routine.</b> "Connect Zoho" (every record goes) and "Start over" are plain grey buttons beside the record count. → rung 1 clean-up</li>
+<li><b>Phone opens on the Lost pile.</b> At 390&nbsp;px the board opens on lane 1, Re-Evaluate. The Dashboard tiles clip. The Ask bar covers the last row of Reports. → rungs 1 and 3</li>
+</ol>
+</div>
+</div>
+<div class="card"><h3 style="margin-top:0">What works, live</h3>
+<p style="margin:0">One shell and one look. Record pages step "16 of 22" with a copy link. Quick log of a note, task, call or meeting, with a "Stage changes" chip. The Filter menu shows how full each field is ("Visitor Score 45% filled"). Report footnotes say what they cannot count. The stage editor marks Won and Lost and holds win %. On a phone, each card has "Move to…". The chat opens beside the list and says plainly what it could not count.</p></div>
+<div class="callout"><b>The live captures stay off the repository.</b> They show real customer names, emails and phone numbers, so they stay on the owner's PC. Report 4 of <a href="evidence.md">evidence.md</a> holds every finding in words and counts.</div>
+<h3>Your question: group text by meaning</h3>
+<p>Yes, and it should work on any text field, not only Source. The chat could not do it, for two reasons. First, the CRM has no "group these values" step, so a report can group only exact text. Second, the script sandbox is built (<code>sandbox_tools.py</code>, behind <code>SANDBOX_DOOR_ORGS</code>), but every CRM operation is still closed to it ("off_door" in the CRM manifest). So a script that the chat writes cannot read a CRM row.</p>
+<p>The plan fixes both, in this order:</p>
+<ol class="tight">
+<li><b>Value groups, rung 2.</b> For a text field, AI reads the distinct values once ("Website", "WebSite Visit", "website form") and proposes groups. An admin approves them, and new values get a suggested group as they arrive. Reports, filters, the funnel and the chat then group by meaning, with no AI call per question. The answer is the same each time, and you can explain it. Lead source is the first field.</li>
+<li><b>The chat's scripts reach CRM data, rung 5.</b> Open the CRM read operations on the door, so the chat can write and run a script for a question that no report answers. Opening them was rung 8 work. It moves up, because analytics needs it first.</li>
+</ol>
+</section>
+
+<section id="target">
+<h2><span class="n">4</span>What a full CRM needs: the map</h2>
+<p class="lead">Each feature with its state today and the rung that delivers it. Struck-through items stay out on purpose, by a recorded decision.</p>
+<div class="grid2">
+<div class="card"><h3 style="margin-top:0">Capture</h3>
+<table>
+<tr><td>Web forms on any site (script, iframe, link, QR)</td><td><span class="pill p-dark">Dark</span> R2</td></tr>
+<tr><td>Source on the lead and the deal (first and latest touch)</td><td><span class="pill p-new">New</span> R2</td></tr>
+<tr><td>"Connect a website" check and a Submissions tab with counts by source</td><td><span class="pill p-open">Planned</span> R2</td></tr>
+<tr><td>Captcha for a form under attack</td><td><span class="pill p-new">New</span> R2, optional</td></tr>
+<tr><td>A new mail sender becomes a lead</td><td><span class="pill p-dark">Dark</span> your flip</td></tr>
+<tr><td>Enrichment of an inbound lead (CRX-10d)</td><td><span class="pill p-open">Epic 2732</span> R10</td></tr>
+<tr><td>File import as a source</td><td><span class="pill p-none">Missing</span> R6</td></tr>
+<tr><td>WhatsApp enquiry and booking become leads</td><td><span class="pill p-open">WS-FO</span> R10</td></tr>
+<tr><td class="p-no">Cold outbound sequences and Apollo search (D241.9)</td><td><span class="pill p-no">Out</span></td></tr>
+</table></div>
+<div class="card"><h3 style="margin-top:0">Pipelines and funnels</h3>
+<table>
+<tr><td>Many deal and lead pipelines, each with its own stages</td><td><span class="pill p-dark">Dark</span> R3</td></tr>
+<tr><td>A lead pipeline feeds a deal pipeline on convert</td><td><span class="pill p-new">New</span> R3</td></tr>
+<tr><td>Move a deal to another pipeline</td><td><span class="pill p-open">Blocked on your rule</span> R3</td></tr>
+<tr><td>Saved funnels that chain pipelines</td><td><span class="pill p-new">New</span> R5</td></tr>
+<tr><td>Phases and an "All deals" rollup (M5)</td><td><span class="pill p-open">Spec</span> R5</td></tr>
+<tr><td>Rules at stage exit (D206.4)</td><td><span class="pill p-open">Decided</span> R9</td></tr>
+</table></div>
+<div class="card"><h3 style="margin-top:0">Analytics and journey</h3>
+<table>
+<tr><td>Funnel with pipeline, date, source and owner filters</td><td><span class="pill p-open">Partial</span> R4</td></tr>
+<tr><td>Step-to-step and from-start conversion</td><td><span class="pill p-new">New</span> R4</td></tr>
+<tr><td>Drop-off list behind each drop, with lost reasons</td><td><span class="pill p-new">New</span> R4</td></tr>
+<tr><td>Time in each stage, and conversion between board lanes</td><td><span class="pill p-open">API only</span> R4</td></tr>
+<tr><td>Journey strip on the record</td><td><span class="pill p-new">New</span> R5</td></tr>
+<tr><td>Flow chart: source → lead outcome → deal outcome</td><td><span class="pill p-new">New</span> R5</td></tr>
+<tr><td>Cumulative flow and cohorts</td><td><span class="pill p-new">New</span> R5</td></tr>
+<tr><td>Source to revenue</td><td><span class="pill p-new">New</span> R5</td></tr>
+<tr><td>Explore builder, dashboard tiles, targets, forecast categories</td><td><span class="pill p-open">Spec 2593</span> R9</td></tr>
+<tr><td class="p-no">Multi-touch attribution, ML forecasting (D206.4)</td><td><span class="pill p-no">Out</span></td></tr>
+</table></div>
+<div class="card"><h3 style="margin-top:0">Work the deal</h3>
+<table>
+<tr><td>Record card, timeline with email, notes, calls</td><td><span class="pill p-built">Built</span></td></tr>
+<tr><td>Follow-ups in Tasks, meetings from Calendar</td><td><span class="pill p-open">Spec 663</span> R8</td></tr>
+<tr><td>WhatsApp conversation on the record</td><td><span class="pill p-none">Missing</span> R10</td></tr>
+<tr><td>Campaigns (M8), lead score, assignment rules</td><td><span class="pill p-open">Spec</span> R10</td></tr>
+<tr><td>Stuck deals and sales nudges (M7, WS-CH)</td><td><span class="pill p-open">Spec</span> R10</td></tr>
+<tr><td>Products, quotes, an accept link</td><td><span class="pill p-dark">Products dark</span> R10</td></tr>
+<tr><td>Scopes: Mine, My team, Everyone (M6)</td><td><span class="pill p-open">Spec</span> R10</td></tr>
+<tr><td>Email templates and tracking from the record</td><td><span class="pill p-open">Epic 2732</span> R10</td></tr>
+<tr><td>Calls through a telephony provider (provider open, CRX-Q6)</td><td><span class="pill p-open">Epic 2732</span> R10</td></tr>
+<tr><td>GST invoice and payment link</td><td><span class="pill p-open">Epic 2732</span> R10</td></tr>
+<tr><td>AMC and service-contract renewals (CRX-12)</td><td><span class="pill p-open">Epic 2732</span> R10</td></tr>
+</table>
+<p class="note" style="margin:6px 0 0">Items marked "Epic 2732" keep the scope and decisions of that epic. This plan only places them on the ladder.</p></div>
+<div class="card"><h3 style="margin-top:0">Data you can trust</h3>
+<table>
+<tr><td>Import a CSV or Excel file with a field map</td><td><span class="pill p-none">Missing</span> R6</td></tr>
+<tr><td>Find duplicates and merge them</td><td><span class="pill p-none">Missing</span> R6</td></tr>
+<tr><td>Bulk edit: owner, stage, tag</td><td><span class="pill p-none">Missing</span> R6</td></tr>
+<tr><td>Recycle bin</td><td><span class="pill p-none">Missing</span> R6</td></tr>
+<tr><td>Erase a person (DPDP)</td><td><span class="pill p-open">In progress 5017</span></td></tr>
+<tr><td>Field-level security</td><td><span class="pill p-none">Missing</span> later</td></tr>
+</table></div>
+<div class="card"><h3 style="margin-top:0">Connections</h3>
+<table>
+<tr><td>CRM events: created, stage changed, converted, won, lost</td><td><span class="pill p-new">New</span> R4</td></tr>
+<tr><td>Workflow steps that write CRM records</td><td><span class="pill p-open">Spec M14</span> R8</td></tr>
+<tr><td>CRM through the MCP door, CRM charts in Studio</td><td><span class="pill p-none">Missing</span> R8</td></tr>
+<tr><td>Studio tabs and panels on the CRM card</td><td><span class="pill p-open">Spec PKG-14b/d</span> R8</td></tr>
+<tr><td>Zoho and Salesforce: history, boards, lead push</td><td><span class="pill p-none">Missing</span> R7</td></tr>
+<tr><td>HubSpot and Pipedrive</td><td><span class="pill p-open">D206.5</span> R7+</td></tr>
+</table></div>
+</div>
+</section>
+
+<section id="spine">
+<h2><span class="n">5</span>The design: one journey log, many views</h2>
+<p class="lead">Every view the owner asked for (funnel, drop-off, journey, cumulative, flow) is a question about one thing: when each record entered each stage. So the plan makes that log complete once, and every view reads it. This extends existing seams. It adds no event store, no second rule engine and no analytics engine.</p>
+<div class="spine">
+  <div class="box"><b>Where records come from</b>Form submit · manual · email · import · Zoho or Salesforce sync · chat</div>
+  <div class="arrow">→</div>
+  <div class="box key"><b>The journey log (extend <code>crm_status_changes</code>)</b>Add stage id, pipeline id and a kind: <i>entered, moved, converted, won, lost, reopened</i>. Write a row when a record is created. Backfill the pipeline id. Write rows from Zoho <code>Stage_History</code> and Salesforce <code>OpportunityHistory</code>.</div>
+  <div class="arrow">→</div>
+  <div class="box"><b>Reads, computed at query time</b>Funnel · drop-off list · time in stage · cumulative flow · flow · cohort · journey strip. All through the one filter builder and the one money rule.</div>
+</div>
+<div class="grid3" style="margin-top:14px">
+<div class="card"><b>First and latest touch</b><p class="note" style="margin:4px 0 0">The lead keeps the form, tag, UTM, page and referrer of its first submission, and of its latest one. Convert copies both to the deal. The field-store rule (D238.3) decides where they live. This is the source in "source to revenue".</p></div>
+<div class="card"><b>Events on the one bus</b><p class="note" style="margin:4px 0 0">Each log row emits <code>crm.record.created</code>, <code>crm.stage.changed</code>, <code>crm.lead.converted</code>, <code>crm.deal.won</code> or <code>crm.deal.lost</code>. They go through <code>core_events</code> and the workflow topics, which a fence holds both ways. Workflows and Studio apps can then react.</p></div>
+<div class="card"><b>Shared charts and one renderer</b><p class="note" style="margin:4px 0 0">The chart kinds already have <code>funnel</code>. Add a flow (Sankey) kind to <code>src/lib/charts/kinds.mjs</code>. Draw every report through <code>ReportView</code>, the one report renderer, so the chat card and the screen look the same.</p></div>
+</div>
+<p class="note">Why not a new event table: the bus is in-process, and an outbox needs your approval (STU-E12a). The stage log already exists, holds history since migration 144, and the funnel route already reads it. Extending it keeps that history.</p>
+</section>
+
+<section id="screens">
+<h2><span class="n">6</span>Key screens</h2>
+<p class="lead">Mockups with made-up numbers. They show the shape and the interaction, not the final look. The real screens use the product's tokens and components.</p>
+
+<h3>The Funnel (rung 4)</h3>
+<div class="mock"><div class="bar"><span>CRM · Reports · Funnel</span><span>Made-up numbers</span></div><div class="body">
+  <div class="filters">
+    <span class="lbl">Funnel</span><span class="btn sel">Website enquiries → Machines ▾</span>
+    <span class="lbl">Dates</span><span class="btn">Last 90 days ▾</span>
+    <span class="lbl">Source</span><span class="btn">All sources ▾</span>
+    <span class="lbl">Owner</span><span class="btn">Anyone ▾</span>
+    <span style="flex:1"></span><span class="btn sel" id="m-step">Step to step</span><span class="btn" id="m-start">From start</span>
+  </div>
+  <div id="funnel"></div>
+  <p class="note" style="margin:10px 0 0">Each "dropped" line opens the records that stopped there, with their lost reasons and idle days. The same report answers in chat: "where do website leads drop off?"</p>
+</div></div>
+
+<h3>Conversion on the board (rung 4)</h3>
+<div class="mock"><div class="bar"><span>CRM · Leads · Website enquiries · Board</span><span>Made-up numbers</span></div><div class="body">
+  <div class="lanes">
+    <div class="lane"><div class="h">New · 54</div><div class="s">median 1 d here</div><div class="c">Asha Rao · Kite &amp; Co.</div><div class="c">R. Menon · Volt Labs</div></div>
+    <div class="conv"><b>77%</b>moved on</div>
+    <div class="lane"><div class="h">Contacted · 94</div><div class="s">median 5 d here ⚠</div><div class="c">S. Iyer · Printfab</div><div class="c">J. Das · Orbit</div></div>
+    <div class="conv"><b>49%</b>moved on</div>
+    <div class="lane"><div class="h">Qualified · 51</div><div class="s">median 3 d here</div><div class="c">K. Shah · Nimbus</div></div>
+    <div class="conv"><b>45%</b>became deals</div>
+    <div class="lane"><div class="h">Converted · 41</div><div class="s">to Machines pipeline</div><div class="c">open in Deals →</div></div>
+  </div>
+  <p class="note" style="margin:10px 0 0">"Board options" turns the strip on. The warning mark shows a lane whose median time is above its warning days (M3b).</p>
+</div></div>
+
+<h3>The journey on a record (rung 5)</h3>
+<div class="mock"><div class="bar"><span>Deal · Printfab · 3 printers</span><span>Made-up record</span></div><div class="body">
+  <div class="jrow">
+    <div class="jstep first"><div class="t">First touch · 3 Oct</div><div class="w">Form "Contact us" · tag <code>google-ads</code> · /printers/pro</div></div>
+    <div class="jstep"><div class="t">Contacted · 4 Oct</div><div class="w">1 day as New</div></div>
+    <div class="jstep"><div class="t">Qualified · 9 Oct</div><div class="w">5 days as Contacted</div></div>
+    <div class="jstep"><div class="t">Deal: Proposal · 15 Oct</div><div class="w">Machines pipeline</div></div>
+    <div class="jstep now"><div class="t">Now: Negotiation · 12 d</div><div class="w">median here is 9 d</div></div>
+  </div>
+  <div class="chips"><span class="chip">4 emails</span><span class="chip">2 meetings</span><span class="chip">1 call</span><span class="chip">Latest touch: form "Get a quote" · 14 Oct</span></div>
+</div></div>
+
+<div class="grid2">
+<div>
+<h3>How customers flow (rung 5)</h3>
+<div class="mock"><div class="bar"><span>CRM · Reports · Flow</span><span>Made-up numbers</span></div><div class="body">
+  <svg id="sankey" viewBox="0 0 520 300" width="100%" role="img" aria-label="Flow from lead source to lead outcome to deal outcome. Made-up numbers."></svg>
+  <p class="note" style="margin:6px 0 0">Source → lead outcome → deal outcome. Hover a band for its count. A click opens those records.</p>
+</div></div>
+</div>
+<div>
+<h3>Cumulative flow (rung 5)</h3>
+<div class="mock"><div class="bar"><span>CRM · Reports · Cumulative flow</span><span>Made-up numbers</span></div><div class="body">
+  <svg id="cfd" viewBox="0 0 520 300" width="100%" role="img" aria-label="Leads in each stage per week for eight weeks. Made-up numbers."></svg>
+  <p class="note" style="margin:6px 0 0">Records in each stage, week by week. A band that grows is a queue: here leads pile up in Contacted.</p>
+</div></div>
+</div>
+</div>
+</section>
+
+<section id="hybrid">
+<h2><span class="n">7</span>Keep your CRM: the hybrid customer</h2>
+<p class="lead">A company that keeps Zoho, Salesforce, HubSpot or Pipedrive must still get Metorite's forms, funnels and AI. Today it gets a read-only copy (Zoho) or an admin-only copy that no CRM screen shows (Salesforce). This keeps the 11-11 decisions (D206.5): a mirror reads by default, two-way sync is opt-in, and each field has one source of truth.</p>
+<div class="tbl"><table>
+<tr><th>What the customer gets</th><th>What it needs</th><th>Rung</th></tr>
+<tr><td><b>Funnels and journey over their own CRM, with history</b></td><td>Read Zoho <code>Stage_History</code> and Salesforce <code>OpportunityHistory</code> and <code>LeadHistory</code> into the journey log. Map Salesforce onto CRM boards (MIR-3). Make "Mirror mode" a property of any source, not of Zoho.</td><td>R7</td></tr>
+<tr><td><b>Website leads land in their CRM</b></td><td>Add one narrow write operation to the source seam: "add or update a lead". A form in a Mirror org keeps the submission in Metorite, writes the lead to Zoho or Salesforce, retries on failure, and shows "Sent to Zoho". The write consent of CRM-Z9 applies.</td><td>R7</td></tr>
+<tr><td><b>Reps, not only admins, see the copy</b></td><td>Widen the read grant of the Salesforce copy (MIR-Q6) to CRM access.</td><td>R7</td></tr>
+<tr><td><b>AI acts on their records</b></td><td>The vendor-hosted MCP servers (Salesforce, HubSpot) are catalogued and dark. Each write re-reads the record, so the copy stays current.</td><td>R7</td></tr>
+<tr><td><b>Leave when ready</b></td><td>The Zoho switch exists. A Salesforce switch and file import reuse the import engine of rung 6.</td><td>R6, R7</td></tr>
+<tr><td><b>HubSpot and Pipedrive</b></td><td>One adapter each, on the same seam, in the D206.5 order.</td><td>R7+</td></tr>
+</table></div>
+</section>
+
+<section id="studio">
+<h2><span class="n">8</span>The CRM inside Metorite and AI Studio</h2>
+<p class="lead">The rule is to extend a seam, never to copy one. Today the CRM is an island: it emits one event and exposes no door op.</p>
+<div class="tbl"><table>
+<tr><th>Connection</th><th>How</th><th>Rung</th></tr>
+<tr><td>Workflows react to the CRM</td><td>The five <code>crm.*</code> events of §5 become workflow triggers: "when a deal is won, make a project from a template".</td><td>R4</td></tr>
+<tr><td>Workflows write to the CRM</td><td>CRM steps on the one engine (CRM-M14, CRX-7): create a lead, move a stage, add a follow-up. Each starts at "ask each run" (D131).</td><td>R8</td></tr>
+<tr><td>Studio apps and outside agents read and write the CRM</td><td>Door ops on the CRM manifest (MCP-P2, task 866). The four door tools stay the only MCP surface (D136.2).</td><td>R8</td></tr>
+<tr><td>Studio charts and Homes show CRM numbers</td><td>CRM aggregate as a door op, so a Studio stat or chart view can read it.</td><td>R8</td></tr>
+<tr><td>A Studio app adds a tab to a deal</td><td>Record-card slots, PKG-14b (task 2321) and PKG-14d <code>record.timeline</code> (task 4361).</td><td>R8</td></tr>
+<tr><td>One to-do list, one calendar</td><td>Follow-ups move into the task store (task 663). The CRM reads meetings from <code>calendar_entries.crm_deal_id</code>.</td><td>R8</td></tr>
+<tr><td>Other systems hear about the CRM</td><td>A workflow step "send to a web address" on a CRM event, with the host allow list (FO-62) and a stored key (task 4403). No second integration runtime.</td><td>R8</td></tr>
+<tr><td>Custom CRM objects are Studio objects</td><td>CRX-1 (task 2734, D205.5).</td><td>R8</td></tr>
+</table></div>
+</section>
+
+<section id="ladder">
+<h2><span class="n">9</span>The ladder (D211)</h2>
+<p class="lead">This re-orders the CRM project ladder. It does not start a second one. Rungs 0 and 1 stay as they are. The old "later" rungs 3 to 8 fold into rungs 6 to 10 below. Rungs 2 to 4 are cut into slices. Later rungs are one line each, and get re-planned after each demo.</p>
+
+<div class="rung"><div class="tag">Rung 0<small>unchanged</small></div><div><h4>Leaks and broken live features</h4>Tasks 1827, 2313, 1444 and 1570, as on the CRM project today.</div></div>
+<div class="rung"><div class="tag">Rung 1<small>rewritten 12-10</small></div><div><h4>Fracktal's CRM tells the truth: history, close dates, clean screens</h4>
+<div class="demo"><b>Demo on production, in the Fracktal org:</b> Reports show a funnel that narrows, built from Zoho's stage history. Win rate counts real won and lost deals with their close dates. A converted lead opens the deal it became. The New lead form asks only for what a person types.</div>
+<ul class="tight">
+<li><b>Your act · run the close-date fix</b> (WS-26f f4, built 2026-08-07, never run). A dry run first, then your apply. It stamps <code>closed_at</code> from Zoho's <code>Closing_Date</code> as a labelled estimate.</li>
+<li><b>NEW · Read Zoho history without replacing records</b> (HIGH). A read-only Zoho connection that keeps every record. Today the only button, "Connect Zoho", empties the CRM first. It reads <code>Stage_History</code> for each deal (scope <code>ZohoCRM.modules.deals.READ</code>, which we already ask for, one call per deal, about 575 calls). It also reads the converted leads and the deal each one became, and matches each by its Zoho id. It writes stage-log rows dated by Zoho, and the lead-to-deal links. It must run while Fracktal's Zoho account lives (Q10).</li>
+<li><b>NEW · The imported CRM reads clean</b> (LOW, small UI). Hide imported system fields (Created By, Created Time, Last Activity Time, Full Name, Locked) from forms and overviews. Show each person one way. "No next step" in muted text, with red only for overdue. "Connect Zoho" and "Start over" in danger style. The Ask bar never covers a page end. Dashboard tiles wrap on a phone.</li>
+<li><b>806 for Shaurrya Tele (DEWiN) only.</b> DEWiN is still a Zoho mirror, with its data in custom modules. The 803 file copy and the switch stay as planned for them.</li>
+</ul></div></div>
+
+<div class="rung"><div class="tag">Rung 2<small>≤ 1 week</small></div><div>
+<h4>Website leads land in the CRM, with their source</h4>
+<div class="demo"><b>Demo on production, in your main org</b> (<code>238118fb</code>, Native, 2,046 leads and 572 deals per task 4933): paste the one-line script on a page of your website. Submit it. The lead shows in the CRM with its form, tag, UTM and page at the top. Its owner gets a bell notice and a first task. The Submissions tab counts entries by source tag.</div>
+<ul class="tight">
+<li><b>Your acts</b> (§10): the Caddy line for PR 3739, the session secret, the consent wording (Q7), then two flips for that org.</li>
+<li><b>NEW · First and latest touch on the lead</b> (HIGH, migration). Copy the source of the submission onto the lead, show it at the top of the card, copy it to the deal on convert. Fixes "a deal has no lead source". It fills the existing Lead source field. It adds no second source field.</li>
+<li><b>NEW · Value groups</b> (STANDARD). AI proposes groups for the distinct values of a text field, an admin approves, and new values get a suggestion. Source becomes a filter and a group-by in reports and the chat. First field: Lead source (Q9).</li>
+<li><b>5012</b> CRM-M10-UX-2, the Submissions tab with counts by source tag.</li>
+<li><b>5015</b> CRM-M10-UX-5, "Connect a website": install steps and a "Connected" check.</li>
+<li><b>5567</b> the bell labels and banners needed before the flip.</li>
+<li><b>NEW · The captures I could not take</b>: dark mode, compact density, a Mirror org (DEWiN) and the form screens, on a dev box.</li>
+</ul></div></div>
+
+<div class="rung"><div class="tag">Rung 3<small>1–2 weeks</small></div><div>
+<h4>Shape your funnels (the old rung 2, extended)</h4>
+<div class="demo"><b>Demo on production</b> (task 2930, extended): create a "Website enquiries" lead pipeline, and point the form at it. Set it to feed the "Machines" deal pipeline. Edit its stages. Convert a lead and see the deal land in Machines. Open the CRM Home and read the forecast.</div>
+<ul class="tight">
+<li><b>NEW · Tidy the stages</b> (STANDARD). Won and Lost stages leave the column order and sit at the end of the board as drop targets. A setup check offers fixes, and the admin decides: "Rejected holds 602 leads and is not marked Lost", "New Lead and New Leads look the same". The board and the phone open on the first open stage.</li>
+<li><b>NEW · Colour by stage kind</b> (STANDARD). Open, won and lost drive the colour, not words such as "Done". Report bars use a neutral ramp, not the red accent.</li>
+<li><b>4102</b> CRM-M2j chat stage edit, then <b>2042</b> CRM-M3c, the stage editor for each pipeline.</li>
+<li><b>2045</b> CRM-M4b, the lead board picks a pipeline, and convert uses the pipeline it feeds.</li>
+<li><b>NEW · "This lead pipeline feeds that deal pipeline"</b>, a setting on the lead pipeline (STANDARD).</li>
+<li><b>2043</b> CRM-M3d, move a deal between pipelines, after your change-history rule.</li>
+<li><b>2046</b> CRM-M3f, reports and forecast for each pipeline.</li>
+<li><b>Flips:</b> none for the Fracktal org. The CRM Home and "New pipeline" are already on there (seen live). Other orgs follow your all-orgs rule.</li>
+</ul></div></div>
+
+<div class="rung"><div class="tag">Rung 4<small>1–2 weeks</small></div><div>
+<h4>See where leads drop off</h4>
+<div class="demo"><b>Demo on production, in your main org:</b> open Reports, then Funnel. Pick "Website enquiries → Machines", last 90 days. Read each step, step to step and from the start. Click a drop and see those leads with their lost reasons. Turn on the strip on the board. Ask the chat "where do website leads drop off?" and get the same numbers.</div>
+<ul class="tight">
+<li><b>NEW · H1 The journey log</b> (HIGH, migration, R8 test): stage id, pipeline id and kind on <code>crm_status_changes</code>, a row on create, a backfill of the pipeline id, stage names matched to ids.</li>
+<li><b>NEW · H1b Entry rows for records that exist</b> (HIGH, with H1): one "entered" row for each record at its current stage. The date is Zoho's "Created Time" when the record came from Zoho, never the import day, or every cohort lands on 11 October. Rung 1 brings the real history where Zoho has it. Q8 decides how the funnel counts a deal with no history.</li>
+<li><b>NEW · H2 CRM events</b> (STANDARD): the five <code>crm.*</code> events on the one bus, and workflow triggers (CRM-M14 part 1). Needs the flips <code>CORE_EVENTS_ORGS</code> and <code>WORKFLOW_UNATTENDED_ORGS</code>.</li>
+<li><b>NEW · H3 Funnel route v2</b> (HIGH, R8): a chain of pipelines, dates, source (by value group), owner. Open stages in their order, then Won and Lost apart, so the funnel narrows by design. Step-to-step and from-start counts. Lead and deal steps. Record ids behind each drop. Each row shows a median only when it has one.</li>
+<li><b>NEW · H4 The Funnel screen</b> and its drop-off list, through <code>ReportView</code> and the <code>funnel</code> chart kind.</li>
+<li><b>NEW · H5 The conversion strip</b> on the board, in Board options.</li>
+<li><b>NEW · H6 Chat tool</b> <code>crm_funnel</code> on the same route (parity stays 0).</li>
+</ul></div></div>
+
+<div class="rung"><div class="tag">Rung 5</div><div><h4>See the whole journey</h4>A journey strip on each record, a flow chart, cumulative flow, cohorts, source to revenue, and saved funnels pinned to the CRM Home. Adds the flow (Sankey) chart kind. <b>Moved up from rung 8:</b> the CRM read operations open on the door, so the chat's scripts can read CRM data for a question no report answers.</div></div>
+<div class="rung"><div class="tag">Rung 6</div><div><h4>Bring your data, and keep it clean</h4>CSV and Excel import with a field map and dedupe (CRX-2), merge, bulk edit (2735), a recycle bin, tags. A first-run path for a new org: add a form, add a pipeline, import a file.</div></div>
+<div class="rung"><div class="tag">Rung 7</div><div><h4>Keep your CRM</h4>Mirror mode for any source, history from Zoho and Salesforce, Salesforce on CRM boards (MIR-3), form leads pushed to their CRM, reps see the copy. Then HubSpot and Pipedrive.</div></div>
+<div class="rung"><div class="tag">Rung 8</div><div><h4>The CRM inside Metorite</h4>Door write ops, Studio charts over CRM data, tabs on the record card, workflow CRM steps, follow-ups in Tasks, meetings from Calendar, "send to a web address" on CRM events.</div></div>
+<div class="rung"><div class="tag">Rung 9</div><div><h4>Numbers you shape</h4>An Explore builder over the aggregate route, tiles on the CRM Home, targets (2593), forecast categories (commit, best case), stage-exit rules, scheduled reports (mail to people needs your flip).</div></div>
+<div class="rung"><div class="tag">Rung 10</div><div><h4>Sell more</h4>Campaigns (M8), lead score, assignment rules, stuck deals (M7) and the sales nudges of WS-CH, products and quotes with an accept link, the customer card and pre-call brief, WhatsApp on the record, scopes (M6).</div></div>
+</section>
+
+<section id="acts">
+<h2><span class="n">10</span>Your acts that unlock built work</h2>
+<p class="lead">Rungs 2 and 3 wait mostly on these. The <code>enforcement-flip</code> grant on <code>main</code> runs until 2026-12-30, so a session on this PC (the only machine that reaches production) can do each flip and report the evidence. The form flags are owner-only, so each flip still needs your yes on its task.</p>
+<ol class="tight">
+<li><b>Rung 1: apply the close-date fix</b> (WS-26f f4) for the Fracktal org, after its dry run. It writes a live org, so it is your act.</li>
+<li><b>Approve the Caddy line for PR 3739</b> (task 4938). It makes <code>forms.metorite.com</code> live.</li>
+<li><b>Confirm a real <code>GATEWAY_SESSION_SECRET</code></b> on the box. With the default, no form post is accepted.</li>
+<li><b>Confirm <code>forms.aroh.si</code></b>, so Ishaan can add its DNS record (Aroh build only).</li>
+<li><b>Decide the consent wording</b>: question Q7 below.</li>
+<li><b>Rung 2 flips, for your main org only:</b> <code>PUBLIC_DOOR_ORGS</code>, then <code>CRM_FORMS_ORGS</code>. One org, not <code>*</code>, because a lawyer has not read the consent wording (D175.4). After the read, both go to <code>*</code>, by your all-orgs rule.</li>
+<li><b>Rung 3 flips:</b> none for the Fracktal org, where both are already on.</li>
+<li><b>Rung 4 flips:</b> <code>CORE_EVENTS_ORGS</code> and <code>WORKFLOW_UNATTENDED_ORGS</code>, for the CRM events and workflow triggers.</li>
+<li><b>Pick the change-history rule</b> for moving a deal between pipelines (task 2043).</li>
+</ol>
+</section>
+
+<section id="questions">
+<h2><span class="n">11</span>Your decisions</h2>
+<p class="lead">Product shape is yours. Each question has my recommendation. I ask them again on task 2733, so you can answer there.</p>
+
+<div class="q"><h4>Q1 · What is a "funnel"?</h4>
+<div class="opt rec">A. A saved report over pipeline stages. It can chain a lead pipeline into a deal pipeline. The pipelines stay the place where work happens.</div>
+<div class="opt">B. A new "Funnel" object that owns pipelines, forms and rules.</div>
+<div class="opt">C. A funnel is one pipeline, and nothing more.</div>
+<p class="note">Why A: it gives the "website to won" view with no new engine. B adds a second home for stages and rules. C cannot show lead-to-deal drop-off.</p></div>
+
+<div class="q"><h4>Q2 · The order of the ladder</h4>
+<div class="opt rec">A. Capture, funnels, drop-off, journey (rungs 2 to 5). Then data, keep-your-CRM, Studio.</div>
+<div class="opt">B. Move "The CRM inside Metorite" (rung 8) up to rung 5.</div>
+<div class="opt">C. Move "Keep your CRM" (rung 7) up to rung 3, for Zoho and Salesforce customers first.</div>
+<p class="note">Why A: it follows your ask, and rungs 2 and 3 are mostly built. Rung 4 already gives workflows the CRM events.</p></div>
+
+<div class="q"><h4>Q3 · Attribution</h4>
+<div class="opt rec">A. First touch and latest touch on each lead, copied to the deal.</div>
+<div class="opt">B. Multi-touch attribution. This reopens a recorded non-goal (<code>crm_conversational.md</code> §1).</div></div>
+
+<div class="q"><h4>Q4 · Track visitors before they fill a form?</h4>
+<div class="opt rec">A. No. Forms stay cookie-free (D246.4). The page, the referrer and the UTM tags tell the source.</div>
+<div class="opt">B. Yes, later: a page-view script with consent. It is new privacy work and a new legal read.</div></div>
+
+<div class="q"><h4>Q5 · A form lead for a customer who keeps Zoho or Salesforce</h4>
+<div class="opt rec">A. Metorite writes the lead into their CRM through one narrow "add or update a lead" writer. It keeps the submission and shows "Sent to Zoho".</div>
+<div class="opt">B. Write it through the vendor's hosted MCP, as §7.2 chose for agent actions.</div>
+<div class="opt">C. Keep refusing forms in a Mirror org.</div>
+<p class="note">Why A: a form push must be exact, retried and audited every time. An agent tool is the right path for a person's request, not for a system write.</p></div>
+
+<div class="q"><h4>Q6 · Other systems that want CRM data</h4>
+<div class="opt rec">A. No separate REST API now. Outside agents use the MCP door. Other systems get events through a workflow "send to a web address".</div>
+<div class="opt">B. Build REST API keys and webhooks now.</div></div>
+
+<div class="q"><h4>Q7 · Amend D175.4 for your own website?</h4>
+<p class="note" style="margin:0 0 6px">D175.4 (2026-11-04, OPEN-3) says a lawyer reads consent wording v1 before the first real outside person submits a form. Option A amends it for your own org only.</p>
+<div class="opt rec">A. Amend D175.4: your main org goes live on its own website with wording v1. A lawyer still reads it before any customer's form takes a real person's data.</div>
+<div class="opt">B. Keep D175.4: no real form until the lawyer reads the wording. Rung 2 then waits for the lawyer.</div></div>
+
+<div class="q"><h4>Q8 · A deal with no recorded history: how does the funnel count it? <small>(new, 12-10)</small></h4>
+<p class="note" style="margin:0 0 6px">After rung 1, a deal that Zoho has no history for still shows only its current stage.</p>
+<div class="opt rec">A. Count it through each earlier open stage, as an estimate. The funnel marks it "estimated from the current stage", and a switch shows recorded moves only.</div>
+<div class="opt">B. Leave it out. The funnel counts only deals with recorded moves. It is exact, and it is small at first.</div>
+<p class="note">Why A: a deal at "Proposal" passed the stages before it in nearly every case. HubSpot and Pipedrive count it the same way. The label keeps it honest.</p></div>
+
+<div class="q"><h4>Q9 · Group text by meaning <small>(your ask, 12-10)</small></h4>
+<div class="opt rec">A. Value groups: AI proposes the groups once, an admin approves them, and every report, filter and chat answer uses them. New values get a suggestion.</div>
+<div class="opt">B. The AI groups the values afresh for each question, with no stored groups.</div>
+<p class="note">Why A: the same question gets the same number each time, and a person can see and fix a group. B costs an AI call each time, and two answers can disagree. The chat's scripts (rung 5) still cover a question that no group answers.</p></div>
+
+<div class="q"><h4>Q10 · Where does Fracktal's sales team work today? <small>(a fact I need, 12-10)</small></h4>
+<p class="note" style="margin:0 0 6px">Fracktal's Metorite CRM is a copy from 11 October. If the team still works in Zoho, the copy grows stale. Rung 1 also needs Zoho to stay open until the history read finishes.</p>
+<div class="opt">A. In Zoho. Plan a switch for Fracktal too, and tell me when the Zoho account ends.</div>
+<div class="opt">B. In Metorite. Zoho is only a past record. Tell me when the Zoho account ends.</div></div>
+</section>
+
+<section id="sources">
+<h2><span class="n">12</span>Method and sources</h2>
+<ul class="tight">
+<li><b>Code:</b> a worktree of <code>origin/main</code> at <code>717e2735</code> (2026-12-09). Three read-only explorers covered capture, funnels and analytics, Studio integration, and outside CRMs. Their reports, with a file and line for each claim, are in <a href="evidence.md"><code>evidence.md</code></a> beside this page. A summary is on task 2733.</li>
+<li><b>Board:</b> epics 2732 (WS-CX), 2758 (WS-CH), 2790 (WS-MIR), 4933 (CRM-FORMS), 1429 (CRM-M), task 5136 (AH-5), and the CRM project ladder.</li>
+<li><b>Decisions honoured:</b> D206.4 and D206.5 (decision pack 2816), D241.9 (inbound only), D246 (forms), D205.5 and D205.7, D238.3, D136.2, D211.</li>
+<li><b>Screens:</b> captures of 7 and 8 November, and a live walk on 10 December (§3b): Dashboard, Leads (list, board, record, New, Filter), Contacts, Accounts, Deals (board, record: Overview, Timeline), Reports, and Settings (Setup and sync, Deal stages, Lead statuses, Fields, Change history), plus 390&nbsp;px. <b>Not seen:</b> dark mode, compact density, a changed accent, a Mirror org, the forms screens, Convert, Board options, Columns, the Deals list, Products, Vendors, and the record Related and Fields tabs.</li>
+<li><b>Zoho:</b> <code>Stage_History</code> is a related list of Deals, read per deal with the Deals read scope. It returns stage ids, which map to names through the pipeline settings. <a href="https://help.zoho.com/portal/en/community/topic/kaizen-39-deals-api">Zoho Kaizen #39</a>, <a href="https://www.zoho.com/crm/developer/docs/api/v8/related-list-meta.html">Related List Meta Data API</a>, <a href="https://help.zoho.com/portal/en/community/topic/how-to-get-stage-name-in-stage-history-related-list">stage names from ids</a>. Read as search results. The credit cost per call is not confirmed.</li>
+<li><b>Vendor claims</b>, read as search results on 2026-12-09, not as full pages. Verify before a spec cites them:
+  <ul class="tight">
+  <li>HubSpot journey reports: up to 20 stages, optional stages, a "skipped" count, Enterprise tiers. <a href="https://knowledge.hubspot.com/reports/create-a-journey-report">knowledge.hubspot.com</a></li>
+  <li>HubSpot deal funnel with conversion and time in stage. <a href="https://knowledge.hubspot.com/reports/create-sales-reports-in-the-sales-analytics-suite">knowledge.hubspot.com</a></li>
+  <li>HubSpot original source and attribution models (first, last, linear, U-shaped). <a href="https://knowledge.hubspot.com/reports/understand-attribution-reporting">knowledge.hubspot.com</a></li>
+  <li>Pipedrive funnel conversion and deal duration reports. <a href="https://support.pipedrive.com/en/article/insights-reports-deal-conversion">support.pipedrive.com</a>, <a href="https://support.pipedrive.com/en/article/insights-reports-deal-duration">support.pipedrive.com</a></li>
+  </ul></li>
+</ul>
+</section>
+
+</main>
+
+<script>
+// Mockup charts. Made-up numbers. Categorical slots 1..5 in fixed order.
+(function(){
+  var S=['#257de0','#f47230','#00b894','#f2a600','#ee7fac'];
+  // ---------- Funnel ----------
+  var steps=[['Form submitted',240,null],['Contacted',186,'1 d'],['Qualified',92,'5 d'],['Deal created',41,'3 d'],['Proposal',26,'6 d'],['Won',9,'12 d']];
+  var why=[null,'54 dropped · 38 lost (no budget 21) · 16 idle over 14 d','94 dropped · 70 lost (not a fit 44) · 24 idle','51 dropped · 33 lost · 18 still qualified, no deal','15 dropped · 9 lost · 6 open over 30 d','17 dropped · 13 lost (price 8) · 4 open'];
+  var el=document.getElementById('funnel');
+  function draw(mode){
+    var h='';
+    for(var i=0;i<steps.length;i++){
+      var n=steps[i][1], w=Math.round(n/steps[0][1]*100);
+      var pct = i===0 ? '' : (mode==='step' ? Math.round(n/steps[i-1][1]*1000)/10 : Math.round(n/steps[0][1]*1000)/10)+'%';
+      if(i>0){ h+='<div class="fdrop"><div></div><div class="d"><a href="#funnel" title="Opens the records that stopped here">'+why[i].split(' · ')[0]+'</a> · '+why[i].split(' · ').slice(1).join(' · ')+'</div><div></div></div>'; }
+      h+='<div class="fstep"><div class="name">'+steps[i][0]+'</div><div class="track" title="'+steps[i][0]+': '+n+'"><div class="fill" style="width:'+w+'%"></div></div><div class="num"><b>'+n+'</b> '+(pct?('<small>'+pct+(mode==='step'?' of the step before':' of all')+'</small>'):'')+(steps[i][2]?'<br><small>median '+steps[i][2]+' before this step</small>':'')+'</div></div>';
+    }
+    el.innerHTML=h;
+  }
+  draw('step');
+  var a=document.getElementById('m-step'), b=document.getElementById('m-start');
+  a.style.cursor=b.style.cursor='pointer';
+  a.onclick=function(){a.className='btn sel';b.className='btn';draw('step');};
+  b.onclick=function(){b.className='btn sel';a.className='btn';draw('start');};
+
+  // ---------- Sankey ----------
+  var NS='http://www.w3.org/2000/svg';
+  function mk(t,at,txt){var e=document.createElementNS(NS,t);for(var k in at)e.setAttribute(k,at[k]);if(txt!=null){e.textContent=txt;}return e;}
+  var sv=document.getElementById('sankey');
+  var cols=[[['Website form',240,S[0]],['Email',110,S[1]],['Referral',50,S[2]]],
+            [['Qualified',140,'#9aa3b2'],['Disqualified',170,'#c5cad3'],['Still open',90,'#c5cad3']],
+            [['Won',32,'#9aa3b2'],['Lost',58,'#c5cad3'],['Deal open',50,'#c5cad3']]];
+  var links=[[0,0,1,0,80],[0,0,1,1,110],[0,0,1,2,50],[0,1,1,0,35],[0,1,1,1,45],[0,1,1,2,30],[0,2,1,0,25],[0,2,1,1,15],[0,2,1,2,10],[1,0,2,0,32],[1,0,2,1,58],[1,0,2,2,50]];
+  var X=[20,235,450], NW=14, top=20, H=250, pad=14, scale=(H-pad*2)/400;
+  var pos=[];
+  cols.forEach(function(c,ci){var y=top;pos[ci]=[];c.forEach(function(n){var h=n[1]*scale;pos[ci].push({y:y,h:h,out:0,inn:0});y+=h+pad;});});
+  links.forEach(function(l){
+    var s=pos[l[0]][l[1]], t=pos[l[2]][l[3]], h=l[4]*scale;
+    var x0=X[l[0]]+NW, x1=X[l[2]], y0=s.y+s.out, y1=t.y+t.inn; s.out+=h; t.inn+=h;
+    var mx=(x0+x1)/2;
+    var d='M'+x0+','+y0+' C'+mx+','+y0+' '+mx+','+y1+' '+x1+','+y1+' L'+x1+','+(y1+h)+' C'+mx+','+(y1+h)+' '+mx+','+(y0+h)+' '+x0+','+(y0+h)+' Z';
+    var col = l[0]===0 ? cols[0][l[1]][2] : '#9aa3b2';
+    var p=mk('path',{d:d,fill:col,'fill-opacity':0.28,stroke:'#fff','stroke-width':1});
+    p.appendChild(mk('title',{},cols[l[0]][l[1]][0]+' → '+cols[l[2]][l[3]][0]+': '+l[4]));
+    p.addEventListener('mouseenter',function(){p.setAttribute('fill-opacity',0.55);});
+    p.addEventListener('mouseleave',function(){p.setAttribute('fill-opacity',0.28);});
+    sv.appendChild(p);
+  });
+  cols.forEach(function(c,ci){c.forEach(function(n,ni){var p=pos[ci][ni];
+    var r=mk('rect',{x:X[ci],y:p.y,width:NW,height:p.h,rx:3,fill:n[2]});r.appendChild(mk('title',{},n[0]+': '+n[1]));sv.appendChild(r);
+    var right = ci===2;
+    var tx=mk('text',{x: right? X[ci]-6 : X[ci]+NW+6, y:p.y+p.h/2+4,'font-size':11.5,fill:'#1b1f27','text-anchor': right?'end':'start'}, n[0]+' '+n[1]);
+    sv.appendChild(tx);
+  });});
+  ['Source','Lead outcome','Deal outcome'].forEach(function(t,i){sv.appendChild(mk('text',{x:i===2?X[i]+NW:X[i],y:12,'font-size':11,fill:'#5b6472','text-anchor':i===2?'end':'start'},t));});
+
+  // ---------- Cumulative flow ----------
+  var cf=document.getElementById('cfd');
+  var names=['New','Contacted','Qualified','Proposal','Won'];
+  var data=[[30,20,12,5,2],[34,24,14,6,3],[38,27,17,8,4],[41,31,21,9,5],[40,36,25,11,6],[43,40,26,12,8],[45,46,27,12,9],[47,52,28,13,11]];
+  var L=40,R=430,T=16,B=268,maxV=160,n=data.length;
+  function xx(i){return L+(R-L)*i/(n-1);} function yy(v){return B-(B-T)*v/maxV;}
+  [0,40,80,120,160].forEach(function(v){cf.appendChild(mk('line',{x1:L,x2:R,y1:yy(v),y2:yy(v),stroke:'#e6e8ee','stroke-width':1}));cf.appendChild(mk('text',{x:L-6,y:yy(v)+4,'font-size':10.5,fill:'#5b6472','text-anchor':'end'},String(v)));});
+  for(var w=0;w<n;w++){cf.appendChild(mk('text',{x:xx(w),y:B+16,'font-size':10.5,fill:'#5b6472','text-anchor':'middle'},'W'+(w+1)));}
+  // stack bottom to top: Won, Proposal, Qualified, Contacted, New
+  var order=[4,3,2,1,0];
+  var base=data.map(function(){return 0;});
+  order.forEach(function(si){
+    var up=data.map(function(r,i){return base[i]+r[si];});
+    var d='M'+xx(0)+','+yy(up[0]);
+    for(var i=1;i<n;i++) d+=' L'+xx(i)+','+yy(up[i]);
+    for(var j=n-1;j>=0;j--) d+=' L'+xx(j)+','+yy(base[j]);
+    d+=' Z';
+    var p=mk('path',{d:d,fill:S[si],'fill-opacity':0.85,stroke:'#fff','stroke-width':2});
+    p.appendChild(mk('title',{},names[si]+': '+data.map(function(r,i){return 'W'+(i+1)+' '+r[si];}).join(', ')));
+    cf.appendChild(p);
+    var mid=(up[n-1]+base[n-1])/2;
+    cf.appendChild(mk('text',{x:R+8,y:yy(mid)+4,'font-size':11.5,fill:'#1b1f27'},names[si]+' '+data[n-1][si]));
+    base=up;
+  });
+})();
+</script>
+</body>
+</html>

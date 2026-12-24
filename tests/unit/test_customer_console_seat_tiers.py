@@ -1,11 +1,11 @@
 """PLN-1 — seat tiers as data, and one live tier per member (Metorite task 1280).
 
 Spec: ``project-docs/specs/seat_plans.md`` §3 and §11.1 · migration
-``039_seat_tiers.sql``.
+``042_seat_tiers.sql``.
 
 ⚠️ **R8.** Every subject here is a trigger, a partial unique index, a CHECK or a
 view. A fake would agree with anything, so this suite skips LOUDLY without a
-server. ``pr-check.yml`` and ``deploy.yml`` name it in their must-run lists.
+server. ``tests/fences.json`` names it in the must-run list of CI.
 
 Run::
 
@@ -38,7 +38,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 _ROOT = Path(__file__).resolve().parents[2]
-_MIGRATION = _ROOT / "infra" / "customer_console" / "039_seat_tiers.sql"
+_MIGRATION = _ROOT / "infra" / "customer_console" / "042_seat_tiers.sql"
 
 
 @pytest.fixture(scope="module")

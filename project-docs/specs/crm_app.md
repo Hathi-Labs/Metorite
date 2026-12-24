@@ -417,6 +417,7 @@ system of record, Zoho becomes an import source, then Zoho is retired.**
 - SLA/response-time engine, assignment rules, sequences/campaigns, marketing automation.
 - No-code custom-field or layout editors. Fields live in migrations; layouts in code.
 - Quoting/invoicing/taxes. Deal line items only (Phase C); billing stays out of scope.
+  - **D205.4 reverses this non-goal.** Quotes are now in scope. CRX-0 (task 2733) writes the catalog section.
 - Telephony SDKs (Twilio/Exotel). Manual call logging only.
 - A saved-views table. v1 view state lives in the URL (trycompai pattern); canned views are
   code.
@@ -570,6 +571,10 @@ trycompai discipline). Status transitions write a `status_change` activity **and
 `from_status TEXT` · `to_status TEXT NOT NULL` · `changed_by TEXT NOT NULL` · `changed_at
 TIMESTAMPTZ DEFAULT now()` · `dwell_seconds BIGINT` (time in `from_status`).
 Index: `(entity_type, entity_id, changed_at)`.
+
+The journey log (CRX 4a) adds `event`, `pipeline_id`, `from_status_id`, `to_status_id`, `to_kind` and
+`origin`. An `entered` row is the birth of a record, and it is never a stage change.
+`crm_complete.md` §7 (4a) owns these columns.
 
 ### 3.10 `crm_lost_reasons`
 `id` · `label TEXT NOT NULL UNIQUE` · `position INT NOT NULL DEFAULT 0`. Seeded:

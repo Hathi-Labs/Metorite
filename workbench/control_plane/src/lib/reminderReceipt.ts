@@ -26,6 +26,7 @@
 import { offsetMinutes } from "@/lib/reminderClock";
 import { REMINDERS_BASE } from "@/lib/reminderWrite";
 import { knownZone, refusalWords, runReminderAct, UNREACHABLE_WORDS } from "@/lib/shell/reminderOpen";
+import { productName } from "@/lib/brand";
 
 /** The tools whose receipt draws as a reminder card. */
 export const REMINDER_RECEIPT_TOOLS: ReadonlySet<string> = new Set([
@@ -175,7 +176,7 @@ export async function runUndo(
     });
     if (res.ok) return { ok: true };
     const body: unknown = await res.json().catch(() => null);
-    return { ok: false, words: refusalWords(res.status, body, "Metorite could not undo this. Try again.") };
+    return { ok: false, words: refusalWords(res.status, body, `${productName()} could not undo this. Try again.`) };
   } catch {
     return { ok: false, words: UNREACHABLE_WORDS };
   }

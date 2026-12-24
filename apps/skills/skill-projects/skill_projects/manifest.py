@@ -1,7 +1,15 @@
-"""The route manifest — every ``/projects`` route, and what the chat does with it.
+"""The Projects chat manifest: what the chat does with each ``/projects`` route.
 
 Spec: ``project-docs/specs/projects_ai_chat.md`` §5.2 (the classes) and §7.1
-(D-PM-37, the fence).
+(D-PM-37, the fence), and ``external_agent_access.md`` §19.16 (MCP-G24c).
+
+**The rows live in ``acb_common``.** Since MCP-G24c (task 2861, D208.2) the
+one Projects route table is ``acb_common.app_manifests.projects.PROJECTS_DOOR``.
+:data:`MANIFEST` IS ``PROJECTS_DOOR.routes``, the same tuple object, and
+:class:`Route` is ``acb_common.app_manifests.base.Route``. Each row names the
+chat tool and the class, and the door half too. So a new Projects route
+needs ONE row, in ``packages/acb_common/acb_common/app_manifests/projects.py``.
+The Knowledge manifest does the same (``acb_skills.knowledge_manifest``).
 
 **This table is the chat's allowlist and its coverage record at once.** The
 client (:mod:`skill_projects.client`) refuses a verb-plus-path the table does
@@ -20,10 +28,11 @@ Classes:
 A row may name a tool that is not built yet. Every such tool is in
 :data:`PLANNED` with the slice that builds it, and the fence asserts that.
 
-WS-46 P4 (D91) takes the same rule from the route to the FIELD. :data:`SENDS`,
-:data:`FIELD_EXEMPT` and :data:`FIELD_PLANNED` hold every field of a mapped
-route's request, and ``tests/unit/test_projects_field_parity.py`` (fence F2)
-reads the fields from the real router.
+The chat-only tables stay in this module. WS-46 P4 (D91) takes the same rule
+from the route to the FIELD. :data:`SENDS`, :data:`FIELD_EXEMPT` and
+:data:`FIELD_PLANNED` hold every field of a mapped route's request, and
+``tests/unit/test_projects_field_parity.py`` (fence F2) reads the fields from
+the real router.
 
 WS-46 P5 takes it to the UI client METHOD. :data:`UI_ACTIONS`,
 :data:`UI_EXEMPT` and :data:`UI_PLANNED` hold every method of the Projects
@@ -34,7 +43,9 @@ methods and the routes they call from the TypeScript source.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+
+from acb_common.app_manifests.base import CLASSES, Route
+from acb_common.app_manifests.projects import PROJECTS_DOOR
 
 __all__ = [
     "CLASSES",
@@ -60,485 +71,36 @@ __all__ = [
     "witnesses",
 ]
 
-CLASSES = ("A", "B", "C", "X")
+#: Every ``/projects`` route: the ONE tuple of ``PROJECTS_DOOR`` (MCP-G24c).
+#: Add a route row in ``acb_common/app_manifests/projects.py``, never here.
+MANIFEST: tuple[Route, ...] = PROJECTS_DOOR.routes
 
 
-@dataclass(frozen=True)
-class Route:
-    method: str
-    #: The path template as FastAPI reports it, prefix included.
-    path: str
-    #: The tool that reaches this route, or ``""`` for class X.
-    tool: str
-    cls: str
-    #: Required for class X. Why the chat does not reach this route.
-    reason: str = ""
+def _x_reason(method: str, path: str) -> str:
+    """The reason of the class X row of ``method path``, for ``UI_EXEMPT``."""
+    for row in MANIFEST:
+        if (row.method, row.path) == (method, path):
+            if row.cls != "X":
+                raise ValueError(f"{method} {path} is class {row.cls}, not class X")
+            return row.reason
+    raise ValueError(f"{method} {path} is not in the Projects route manifest")
 
-    def __post_init__(self) -> None:
-        if self.cls not in CLASSES:
-            raise ValueError(
-                f"{self.method} {self.path}: class {self.cls!r} is not one of {CLASSES}"
-            )
-        if self.cls == "X" and not self.reason:
-            raise ValueError(f"{self.method} {self.path}: an excluded route needs a reason")
-        if self.cls == "X" and self.tool:
-            raise ValueError(f"{self.method} {self.path}: an excluded route names no tool")
-        if self.cls != "X" and not self.tool:
-            raise ValueError(f"{self.method} {self.path}: class {self.cls} needs a tool")
-
-
-#: Why My Tasks' purge is not a chat route. The chat deletes a task through
-#: `delete_task` (owner, 2026-10-22, over D-PM-35, one card per act). The purge
-#: is the member's own finishing step on a soft delete, and it stays in the app.
-_DELETE_REASON = (
-    "The purge of a soft-deleted personal task is My Tasks' own step. The chat has delete_task."
-)
-#: WS-55 EA-6h (EA3-51). An outside agent deletes a task over MCP, after the
-#: member said yes in the agent and turned on their own switch. The chat
-#: deletes through `delete_task` and its card (D-PM-35 binds the chat).
-_AGENT_DELETE_REASON = (
-    "The MCP door only (EA3-51): an outside agent deletes after the member's yes. "
-    "The chat deletes through delete_task and its card."
-)
-#: An agent's archive request is answered on the task card only (EA3-40,
-#: D-OP-13). A chat tool that answered it would be a second door to the answer.
-_CARD_ANSWER_REASON = (
-    "Only the run's member answers an agent's request, on the task card (EA3-40, "
-    "D-OP-13). The chat lists the request and links the card."
-)
-#: Per-client UI state and board order. The browser owns these.
-_UI_STATE_REASON = "Client UI state. The browser writes it, and a chat has no view to keep."
-#: The day planner belongs to the Calendar app and the Tasks assistant
-#: (``calendar_ai_review.md`` §4). A second caller would be a second planner.
-_PLANNER_REASON = (
-    "The day planner is the Calendar app's and the Tasks assistant's (calendar_ai_review.md §4)."
-)
-#: A file import is an admin's upload through a wizard (project_import.md §7.7).
-_IMPORT_REASON = (
-    "A file import is an admin's upload and review through the import wizard "
-    "(project_import.md §7.7). A chat holds no file and makes no bulk write."
-)
-
-MANIFEST: tuple[Route, ...] = (
-    # ── tree.py ──────────────────────────────────────────────────────────
-    Route("GET", "/projects/tree", "projects_tree", "A"),
-    Route(
-        "GET",
-        "/projects/nodes",
-        "",
-        "X",
-        "The flat form of /projects/tree. The chat reads the tree.",
-    ),
-    Route("GET", "/projects/nodes/{project_id}", "project_summary", "A"),
-    Route("GET", "/projects/summary", "project_summary", "A"),
-    Route("GET", "/projects/nodes/{project_id}/summary", "project_summary", "A"),
-    Route("POST", "/projects/nodes", "create_project", "B"),
-    Route("PATCH", "/projects/nodes/{project_id}", "update_project", "B"),
-    Route("POST", "/projects/nodes/{project_id}/move", "move_project", "C"),
-    # WS-64 OP-10 (D-OP-16): a folder becomes a project, one card per folder.
-    Route("POST", "/projects/nodes/{project_id}/convert", "convert_folder_to_project", "C"),
-    Route("DELETE", "/projects/nodes/{project_id}", "delete_project", "C"),
-    Route("POST", "/projects/nodes/{project_id}/archive", "archive_project", "C"),
-    Route("POST", "/projects/nodes/{project_id}/unarchive", "unarchive_project", "C"),
-    Route("GET", "/projects/nodes/{project_id}/grants", "project_access", "A"),
-    # RX-1: who can see a project, for the card of a held chat.
-    Route("GET", "/projects/nodes/{project_id}/audience", "project_access", "A"),
-    # WS-64 OP-6b (D-OP-9 reverses D-PM-40): one grant per card. The route
-    # decides who may write it (D-OP-11, `authority.assert_may_write_grant`).
-    Route("POST", "/projects/nodes/{project_id}/grants", "grant_access", "C"),
-    Route("DELETE", "/projects/nodes/{project_id}/grants/{grant_id}", "revoke_access", "C"),
-    # WS-ALN ALN-4 repair (D-OP-9): the pin of a Knowledge page to a project.
-    # The route decides who may pin (`authority.assert_may_write_grant`).
-    Route("GET", "/projects/nodes/{project_id}/authorities", "project_authorities", "A"),
-    Route("POST", "/projects/nodes/{project_id}/authorities", "pin_authority", "C"),
-    Route(
-        "DELETE", "/projects/nodes/{project_id}/authorities/{pin_id}", "unpin_authority", "C"
-    ),
-    # WS-ALN ALN-2a (D-OP-9): one person decides. The reader is the decider
-    # only, and the route is dark behind DECISIONS_ORGS. The answer is the
-    # person's word: the tool refuses a run with no person present, then raises
-    # one card, and the route refuses an agent connection.
-    Route("GET", "/projects/decisions", "my_decisions", "A"),
-    Route("POST", "/projects/decisions/{decision_id}/answer", "answer_decision", "C"),
-    # ── tasks.py ─────────────────────────────────────────────────────────
-    Route("GET", "/projects/tasks", "list_tasks", "A"),
-    Route("GET", "/projects/tasks/{task_id}", "task_detail", "A"),
-    # D-OP-10 (OP-7): the subtasks a delete card offers, hidden ones counted.
-    Route("GET", "/projects/tasks/{task_id}/subtree", "delete_task", "C"),
-    Route("POST", "/projects/tasks", "create_task", "B"),
-    Route("PATCH", "/projects/tasks/{task_id}", "update_task", "B"),
-    Route("POST", "/projects/tasks/{task_id}/move", "move_task", "B"),
-    Route("DELETE", "/projects/tasks/{task_id}", "delete_task", "C"),
-    Route("POST", "/projects/tasks/{task_id}/archive", "archive_task", "C"),
-    Route("POST", "/projects/tasks/{task_id}/unarchive", "unarchive_task", "B"),
-    Route("PUT", "/projects/tasks/{task_id}/assignees", "assign", "B"),
-    # WS-55 EA-6b (EA3-34). An outside agent reaches it over MCP as
-    # `claim_task` (external_agent_access.md §9.2). The chat has no tool yet.
-    Route("POST", "/projects/tasks/{task_id}/claim", "claim_task", "B"),
-    Route("POST", "/projects/tasks/{task_id}/links", "link_tasks", "B"),
-    Route("DELETE", "/projects/tasks/{task_id}/links/{link_id}", "unlink_tasks", "B"),
-    # ── bulk.py · move.py · merge.py ─────────────────────────────────────
-    Route("POST", "/projects/tasks/bulk", "bulk_update", "C"),
-    Route("POST", "/projects/tasks/move/preview", "move_task", "B"),
-    Route("POST", "/projects/tasks/move", "move_task", "B"),
-    Route("POST", "/projects/tasks/{task_id}/merge", "merge_tasks", "C"),
-    # ── activities.py ────────────────────────────────────────────────────
-    Route("GET", "/projects/tasks/{task_id}/timeline", "task_detail", "A"),
-    Route("POST", "/projects/tasks/{task_id}/comments", "comment", "B"),
-    Route("PATCH", "/projects/comments/{activity_id}", "edit_comment", "B"),
-    Route("DELETE", "/projects/comments/{activity_id}", "delete_comment", "C"),
-    Route("POST", "/projects/activities/{activity_id}/revert", "revert_activity", "C"),
-    # ── admin.py — statuses, status sets, types ──────────────────────────
-    Route("GET", "/projects/nodes/{project_id}/statuses", "vocabulary", "A"),
-    Route("POST", "/projects/nodes/{project_id}/statuses", "create_status", "B"),
-    Route("PATCH", "/projects/statuses/{status_id}", "update_status", "B"),
-    Route("DELETE", "/projects/statuses/{status_id}", "delete_status", "C"),
-    Route("GET", "/projects/nodes/{project_id}/status-set", "vocabulary", "A"),
-    Route("POST", "/projects/nodes/{project_id}/status-set/preview", "set_status_set", "C"),
-    Route("POST", "/projects/nodes/{project_id}/status-set", "set_status_set", "C"),
-    Route("GET", "/projects/nodes/{project_id}/types", "vocabulary", "A"),
-    Route("POST", "/projects/nodes/{project_id}/types", "create_type", "B"),
-    Route("PATCH", "/projects/types/{type_id}", "update_type", "B"),
-    Route("DELETE", "/projects/types/{type_id}", "delete_type", "C"),
-    # ── custom_fields.py ─────────────────────────────────────────────────
-    Route("GET", "/projects/nodes/{project_id}/fields", "vocabulary", "A"),
-    Route("POST", "/projects/nodes/{project_id}/fields", "create_field", "B"),
-    Route("PATCH", "/projects/fields/{field_id}", "update_field", "B"),
-    Route("DELETE", "/projects/fields/{field_id}", "delete_field", "C"),
-    # ── tags.py ──────────────────────────────────────────────────────────
-    Route("GET", "/projects/nodes/{project_id}/tags", "vocabulary", "A"),
-    Route("POST", "/projects/nodes/{project_id}/tags", "create_tag", "B"),
-    Route("PATCH", "/projects/tags/{tag_id}", "update_tag", "B"),
-    Route("GET", "/projects/tags/{tag_id}/impact", "delete_tag", "C"),
-    Route("POST", "/projects/tags/{tag_id}/merge", "merge_tags", "C"),
-    Route("DELETE", "/projects/tags/{tag_id}", "delete_tag", "C"),
-    # ── views.py ─────────────────────────────────────────────────────────
-    Route("GET", "/projects/nodes/{project_id}/views", "project_views", "A"),
-    Route("POST", "/projects/nodes/{project_id}/views", "save_view", "B"),
-    Route("PATCH", "/projects/views/{view_id}", "save_view", "B"),
-    Route("DELETE", "/projects/views/{view_id}", "delete_view", "C"),
-    Route("GET", "/projects/views/{view_id}/state", "", "X", _UI_STATE_REASON),
-    Route("PUT", "/projects/views/{view_id}/state", "", "X", _UI_STATE_REASON),
-    Route("GET", "/projects/views/{view_id}/positions", "", "X", _UI_STATE_REASON),
-    Route("PUT", "/projects/views/{view_id}/positions", "", "X", _UI_STATE_REASON),
-    # ── me.py · personal.py ──────────────────────────────────────────────
-    Route("GET", "/projects/assigned-to-me", "my_work", "A"),
-    Route("GET", "/projects/my/project", "my_work", "A"),
-    Route(
-        "POST",
-        "/projects/my/project",
-        "",
-        "X",
-        "The first capture creates the personal project itself "
-        "(personal.py ensure_personal_project). A second door is redundant.",
-    ),
-    Route("POST", "/projects/my/tasks", "create_personal_task", "B"),
-    Route(
-        "POST",
-        "/projects/my/tasks/batch",
-        "",
-        "X",
-        "The multi-line capture box (WS-39 S6a). The chat captures one thought "
-        "per turn through create_personal_task; a paste of twelve lines is a "
-        "browser gesture.",
-    ),
-    Route(
-        "POST",
-        "/projects/my/tasks/{task_id}/organize",
-        "",
-        "X",
-        "The Clarify card's one-transaction decision (WS-39 S6a). The chat "
-        "holds each half as its own tool: set_my_overlay, move_task, assign, "
-        "complete, add_subtasks.",
-    ),
-    Route(
-        "POST",
-        "/projects/my/tasks/{task_id}/subtasks",
-        "",
-        "X",
-        "My Tasks' checklist door for new steps (D-PM-38 S4): the organize "
-        "helper, so a step lands in the parent's open lane and states NEXT "
-        "under a NEXT parent. The chat adds steps through add_subtasks, on "
-        "POST /tasks. Both doors take the lane from core.parent_lane_status "
-        "(spec 11.42). Only the NEXT rule stays on this door.",
-    ),
-    Route("PATCH", "/projects/tasks/{task_id}/personal", "set_my_overlay", "B"),
-    # WS-39 S6e — `?untriaged=true` is a query flag on this same route, so
-    # it needs no row: the manifest keys on the verb and the path, and
-    # `my_work` may pass the flag ("what landed on my plate").
-    Route("GET", "/projects/my/inbox", "my_work", "A"),
-    Route("GET", "/projects/my/tasks/{task_id}", "my_task", "A"),
-    # WS-64 OP-11 — the Overview of My tasks: counts over the one "mine".
-    Route(
-        "GET",
-        "/projects/my/summary",
-        "",
-        "X",
-        "The counts the Overview tab of My tasks draws (WS-64 OP-11). A second "
-        "door to a read the chat has: my_work and list_tasks read the same "
-        "tasks, and the chat counts them in its answer.",
-    ),
-    # WS-39 S6g — My Tasks' purge: the hard delete that finalises a soft
-    # delete, and only for a task in the caller's personal tree. A delete is
-    # never a chat act, for the reason `DELETE /projects/tasks/{id}` gives.
-    Route("DELETE", "/projects/my/tasks/{task_id}", "", "X", _DELETE_REASON),
-    Route(
-        "GET",
-        "/projects/my/tasks/{task_id}/lanes",
-        "",
-        "X",
-        "The task panel's Status select (WS-39 S6e): the lanes one of my "
-        "tasks can be in, behind the membership check rather than the project "
-        "grant. The chat reads a lane through my_task's workflow_stage and "
-        "the vocabulary of a project through `vocabulary`; a second door onto "
-        "the same lane list is a browser need, not a chat one.",
-    ),
-    Route("GET", "/projects/my/calendar", "calendar", "A"),
-    Route("GET", "/projects/my/contexts", "my_contexts", "A"),
-    # WS-46 P7 - the member's date and zone (`user_settings.timezone`). It is
-    # my_work's read, and the tools that guess a day reach it as a composite.
-    Route("GET", "/projects/my/today", "my_work", "A"),
-    # WS-39 S6e — the projects I lead, with their open work and mine.
-    Route("GET", "/projects/my/led", "my_led_projects", "A"),
-    # WS-39 S6b — a member's own categories. WS-64 OP-6a (2026-10-23, D-OP-9):
-    # the chat now makes, renames and deletes an area. Before this, the three
-    # writes were class X on the worry that a guess renames the wrong
-    # category. The tools answer that worry: a name resolves among the
-    # member's own areas only, two near-equal names are a question to the
-    # member (`_my_area`), and a rename or a delete shows a card first. The
-    # card is a brake and not authority: the route finds an area by its owner,
-    # so another member's area is NOT FOUND (`_load_my_area`).
-    Route("GET", "/projects/my/areas", "my_areas", "A"),
-    Route("POST", "/projects/my/areas", "create_area", "B"),
-    Route("PATCH", "/projects/my/areas/{area_id}", "rename_area", "C"),
-    Route("DELETE", "/projects/my/areas/{area_id}", "delete_area", "C"),
-    Route("POST", "/projects/tasks/{task_id}/complete", "complete", "B"),
-    Route("POST", "/projects/tasks/{task_id}/defer", "defer", "B"),
-    # WS-64 OP-6c (D-OP-9, 2026-10-23): a card names the person and the task, and
-    # the route writes one in-app notification. It sends no mail.
-    Route("POST", "/projects/tasks/{task_id}/nudge", "nudge_task", "C"),
-    # ── reminders.py (WS-66 RM-1, D114) ──────────────────────────────────
-    # The member's private reminders (calendar_events_reminders.md §5.8).
-    # RM-3 built the tools. The writes are class B, because each one is a
-    # reversible write on the member's own record, and `reopen` is the Undo
-    # of a done or a drop. RX-2 (2026-11-01): these five tools act at once
-    # in a chat that read no outside mail, with an Undo on the receipt, and
-    # show one card in any other chat (`writes._reminder_acts_at_once`,
-    # `egress.write_must_show_card`). They stay class B:
-    # the class marks "a reversible write", and the one reader decides the
-    # card. The promote makes a task and has no undo, so it is class C and
-    # always shows its card. The route finds a reminder by its OWNER only.
-    Route("GET", "/projects/my/reminders", "list_reminders", "A"),
-    Route("POST", "/projects/my/reminders", "set_reminder", "B"),
-    Route("PATCH", "/projects/my/reminders/{reminder_id}", "update_reminder", "B"),
-    Route("POST", "/projects/my/reminders/{reminder_id}/resolve", "resolve_reminder", "B"),
-    Route("POST", "/projects/my/reminders/{reminder_id}/reopen", "reopen_reminder", "B"),
-    Route("POST", "/projects/my/reminders/{reminder_id}/promote", "promote_reminder", "C"),
-    Route("POST", "/projects/my/reminders/{reminder_id}/snooze", "reschedule_reminder", "B"),
-    Route(
-        "POST", "/projects/my/reminders/{reminder_id}/reschedule", "reschedule_reminder", "B"
-    ),
-    # ── planning.py ──────────────────────────────────────────────────────
-    Route("POST", "/projects/my/calendar/plan", "", "X", _PLANNER_REASON),
-    Route("POST", "/projects/my/calendar/replan", "", "X", _PLANNER_REASON),
-    Route("POST", "/projects/my/calendar/rollover", "", "X", _PLANNER_REASON),
-    Route("GET", "/projects/my/calendar/estimate-stats", "", "X", _PLANNER_REASON),
-    # ── calendar.py · search.py · export.py · delta.py ───────────────────
-    Route("GET", "/projects/calendar", "calendar", "A"),
-    Route("GET", "/projects/search", "find_tasks", "A"),
-    Route(
-        "GET",
-        "/projects/search/refs",
-        "",
-        "X",
-        "The chat's own pills read it to link a #n in an answer "
-        "(lib/taskRefs.ts). The model finds a task with find_tasks.",
-    ),
-    # WS-64 OP-6c: the CSV comes back as a document of the chat. A read, so no card.
-    Route("GET", "/projects/export/tasks.csv", "export_tasks", "A"),
-    Route(
-        "GET",
-        "/projects/delta/tasks",
-        "",
-        "X",
-        "The sync feed for a client cache. A chat holds no cache.",
-    ),
-    # ── imports.py (WS-41, D80) ──────────────────────────────────────────
-    Route("POST", "/projects/import/runs", "", "X", _IMPORT_REASON),
-    Route("GET", "/projects/import/runs", "", "X", _IMPORT_REASON),
-    Route("GET", "/projects/import/runs/{run_id}", "", "X", _IMPORT_REASON),
-    Route("PUT", "/projects/import/runs/{run_id}/mapping", "", "X", _IMPORT_REASON),
-    Route("POST", "/projects/import/runs/{run_id}/apply", "", "X", _IMPORT_REASON),
-    Route("POST", "/projects/import/runs/{run_id}/discard", "", "X", _IMPORT_REASON),
-    # ── vocabulary.py (WS-42 PS-3) ───────────────────────────────────────
-    Route(
-        "GET",
-        "/projects/vocabulary",
-        "",
-        "X",
-        "A settings list for people. The chat reads a space's effective tags, "
-        "fields and types through the per-space reads, which include these rows.",
-    ),
-    Route(
-        "GET",
-        "/projects/vocabulary/{kind}/{row_id}/impact",
-        "",
-        "X",
-        "The count shown before an admin deletes or merges a shared entry in "
-        "Projects settings. The chat neither deletes nor merges shared entries.",
-    ),
-    # ── assignees.py ─────────────────────────────────────────────────────
-    Route("GET", "/projects/people/names", "people_for", "A"),
-    Route("GET", "/projects/assignees", "people_for", "A"),
-    # ── analytics.py · reports.py ────────────────────────────────────────
-    Route("GET", "/projects/analytics/stuck", "analytics_stuck", "A"),
-    Route("GET", "/projects/analytics/load", "analytics_load", "A"),
-    Route("GET", "/projects/analytics/throughput", "analytics_throughput", "A"),
-    Route("GET", "/projects/analytics/finished", "analytics_finished", "A"),
-    Route("GET", "/projects/analytics/outlook", "analytics_outlook", "A"),
-    # S7a — capacity (analytics_capacity.py). The HR tier is the route's.
-    Route("GET", "/projects/analytics/capacity", "team_capacity", "A"),
-    # S7b — fit and rebalancing (candidates.py, analytics_rebalance.py).
-    # `fit_for_task`, not `suggest_assignees`: that is the picker's route
-    # function in assignees.py. The HR tier is the routes'.
-    Route("GET", "/projects/tasks/{task_id}/candidates", "fit_for_task", "A"),
-    Route("GET", "/projects/candidates", "fit_for_task", "A"),
-    Route("GET", "/projects/analytics/rebalance", "rebalance", "A"),
-    # S7c — conflicts (analytics_conflicts.py). The HR kinds are the route's.
-    Route("GET", "/projects/analytics/conflicts", "find_conflicts", "A"),
-    # S7e — on-the-fly analysis (analytics_dataset.py). The server groups;
-    # the per-person values are the route's HR tier.
-    Route("GET", "/projects/analytics/dataset", "task_dataset", "A"),
-    # S7d — the plan preview (plan_preview.py). It writes nothing, so it is
-    # in READ_ONLY_POSTS. Its class is the tool's: propose_plan is class B.
-    Route("POST", "/projects/plan/preview", "propose_plan", "B"),
-    Route("GET", "/projects/reports", "report_list", "A"),
-    # WS-27bn R2 - the template gallery. It must sit ABOVE the
-    # {report_id} row, because route_for takes the first match. R-final:
-    # render_report resolves a template name through it.
-    Route("GET", "/projects/reports/templates", "render_report", "A"),
-    # WS-27bn R5a - the picker's subjects. Above {report_id} for the same
-    # reason as the templates row. R-final: render_report resolves a person
-    # or a team through it. It lists only what the reader may report on.
-    Route("GET", "/projects/reports/subjects", "render_report", "A"),
-    Route("POST", "/projects/reports", "report_save", "B"),
-    Route("GET", "/projects/reports/{report_id}", "report_render", "A"),
-    Route("PATCH", "/projects/reports/{report_id}", "report_save", "B"),
-    Route("DELETE", "/projects/reports/{report_id}", "report_delete", "C"),
-    Route("GET", "/projects/reports/{report_id}/render", "report_render", "A"),
-    # WS-27bn R1 - the builder's unsaved preview. It writes nothing, so it
-    # is in READ_ONLY_POSTS. R-final: render_report renders a template and a
-    # subject through it, so the server runs the §7.1 check.
-    Route("POST", "/projects/reports/preview", "render_report", "A"),
-    # WS-64 OP-6d (D-OP-9): the recipients and the schedule. Each write takes a
-    # card. The route decides who may change them (the author or an admin), and
-    # the send switch of the deployment is not a tool's (CLAUDE.md §3a rule 3).
-    Route("GET", "/projects/reports/{report_id}/recipients", "report_recipients", "A"),
-    Route("POST", "/projects/reports/{report_id}/recipients", "add_report_recipient", "C"),
-    Route(
-        "DELETE",
-        "/projects/reports/{report_id}/recipients/{email}",
-        "remove_report_recipient",
-        "C",
-    ),
-    Route("PATCH", "/projects/reports/{report_id}/schedule", "set_report_schedule", "C"),
-    # ── attachments.py ───────────────────────────────────────────────────
-    # WS-64 OP-6c (G21): the bytes come from a file the member uploaded to THIS chat.
-    Route("POST", "/projects/tasks/{task_id}/attachments", "attach_to_task", "C"),
-    Route("GET", "/projects/tasks/{task_id}/attachments", "task_detail", "A"),
-    Route(
-        "GET",
-        "/projects/attachments/{attachment_id}/{filename}",
-        "",
-        "X",
-        "Raw file bytes. A chat answer carries text.",
-    ),
-    Route(
-        "DELETE", "/projects/tasks/{task_id}/attachments/{attachment_id}", "delete_attachment", "C"
-    ),
-    # ── recurrence.py · relations.py · watchers.py ───────────────────────
-    Route("GET", "/projects/tasks/{task_id}/recurrence", "recurrence", "A"),
-    Route("PUT", "/projects/tasks/{task_id}/recurrence", "set_recurrence", "B"),
-    Route("DELETE", "/projects/tasks/{task_id}/recurrence", "set_recurrence", "B"),
-    Route("GET", "/projects/tasks/{task_id}/relations", "task_detail", "A"),
-    # ── refs.py — a task's URL references (WS-57 TR-1, TR-3) ─────────────
-    Route("GET", "/projects/tasks/{task_id}/refs", "task_detail", "A"),
-    Route("POST", "/projects/tasks/{task_id}/refs", "add_task_ref", "B"),
-    Route("DELETE", "/projects/tasks/{task_id}/refs/{ref_id}", "remove_task_ref", "B"),
-    # ── agent_runs.py — agent runs on a task (WS-55 EA-12a, EA12-9) ──────
-    # The routes serve an OUTSIDE agent over MCP (external_agent_access.md
-    # §12.1). The in-product chat gets them in EA-12e.
-    Route("GET", "/projects/tasks/{task_id}/agent-runs", "agent_runs", "A"),
-    # WS-64 OP-6e (D-OP-13): the chat lists the member's waiting requests.
-    Route("GET", "/projects/agent-runs", "waiting_agent_requests", "A"),
-    Route("GET", "/projects/agent-runs/{run_id}", "agent_runs", "A"),
-    Route("POST", "/projects/tasks/{task_id}/agent-runs", "start_agent_run", "B"),
-    Route("POST", "/projects/agent-runs/{run_id}/activities", "post_agent_activity", "B"),
-    Route("POST", "/projects/agent-runs/{run_id}/finish", "finish_agent_run", "B"),
-    # WS-55 EA-14a. The holder, the run's member, an assignee or an admin gives
-    # a task up. The task keeps its status and its assignees, so class B.
-    Route("POST", "/projects/agent-runs/{run_id}/release", "release_agent_run", "B"),
-    # WS-55 SW-11a (spec §12.7). A person hands a stalled run back to an agent:
-    # one member prompt, with the rule of Release. The task does not change, so
-    # class B. The chat gets the tool with the other run tools in EA-12e.
-    Route("POST", "/projects/agent-runs/{run_id}/resume", "resume_agent_run", "B"),
-    # SW-43a (spec agent_coordination.md §3.9). The run's member takes back an
-    # answer that no agent has read. It writes one marker prompt and changes
-    # no task, so class B. The chat gets the tool with SW-43c.
-    Route("POST", "/projects/agent-runs/{run_id}/answer/withdraw", "withdraw_agent_answer", "B"),
-    # WS-55 MCP-G15. An outside agent records a decision that its member made
-    # outside Metorite, on its own awaiting run. It writes an agent response
-    # and changes no task, so class B. The chat acts as the member, and the
-    # member answers the question on the task, so the chat waits for EA-12e.
-    Route("POST", "/projects/agent-runs/{run_id}/outside-decision",
-          "record_outside_decision", "B"),
-    # WS-55 EA-6g (EA3-40). An outside agent ASKS to archive over MCP: the
-    # request writes a question and archives nothing, so it is class B. The
-    # run's member answers on the task. The approval archives, so it is
-    # class C, and it stays out of MCP_ROUTES (external_agent_access.md §9.5).
-    Route("POST", "/projects/tasks/{task_id}/archive-request", "request_task_archive", "B"),
-    # WS-64 OP-6e (D-OP-13): only the run's member answers, on the task card.
-    # The chat lists the request (`waiting_agent_requests`) and links the card.
-    Route("POST", "/projects/agent-runs/{run_id}/archive-approval", "", "X", _CARD_ANSWER_REASON),
-    # WS-55 EA-6h (EA3-51). The ONE destructive pair of MCP_WRITE_ROUTES. It
-    # is class X: the chat never reaches it. `test_mcp_edge_coverage.py`
-    # names it as the one class X pair that the edge may hold (§9.5).
-    Route("POST", "/projects/tasks/{task_id}/agent-delete", "", "X", _AGENT_DELETE_REASON),
-    # ── agent_summary.py — the strip above the board (WS-55 EA-13e, EA3-43) ──
-    # Five counts over the tasks the caller can see. A read, so class A. The
-    # chat reads the same counts through a tool after EA-12e.
-    Route("GET", "/projects/{project_id}/agent-summary", "agent_summary", "A"),
-    # ── needs_attention.py — Needs attention (WS-55 SW-11a, spec §12.7) ──────
-    # Stalled runs, open runs of closed tasks and tasks blocked by parked work,
-    # over the tasks the caller can see. A read, so class A, and the chat asks
-    # nothing for it.
-    Route("GET", "/projects/needs-attention", "needs_attention", "A"),
-    # ── agent_questions.py — Questions for me (WS-55 EA-18a, spec §12.8) ─────
-    # The agent questions that wait on the reader. A read, so class A. The chat
-    # has no tool yet: a read tool for "what questions wait on me" is a later
-    # slice (D109), with the other run tools.
-    Route("GET", "/projects/agent-questions", "agent_questions", "A"),
-    Route("PUT", "/projects/tasks/{task_id}/watch", "watch", "B"),
-    Route("DELETE", "/projects/tasks/{task_id}/watch", "watch", "B"),
-    Route("GET", "/projects/tasks/{task_id}/watchers", "watchers", "A"),
-    Route("PUT", "/projects/nodes/{project_id}/watch", "watch", "B"),
-    Route("DELETE", "/projects/nodes/{project_id}/watch", "watch", "B"),
-    Route("GET", "/projects/nodes/{project_id}/watchers", "watchers", "A"),
-    # ── intake.py · notifications.py ─────────────────────────────────────
-    Route("POST", "/projects/intake", "capture_intake", "B"),
-    Route("GET", "/projects/intake", "intake_queue", "A"),
-    Route("POST", "/projects/intake/{task_id}/accept", "triage_intake", "B"),
-    Route("POST", "/projects/intake/{task_id}/decline", "triage_intake", "B"),
-    Route("POST", "/projects/intake/{task_id}/duplicate", "triage_intake", "B"),
-    Route("POST", "/projects/intake/{task_id}/snooze", "triage_intake", "B"),
-    Route("GET", "/projects/notifications", "notifications", "A"),
-    Route("POST", "/projects/notifications/read", "mark_notifications_read", "B"),
-)
 
 #: Tools the manifest names that no slice has built yet, with the slice that
 #: builds each. The coverage fence holds this against ``__all__``: a tool is
 #: exported OR it is here, never both and never neither.
 PLANNED: dict[str, str] = {
+    # MCP-G21: the route is built. The chat reads people through `people_for`.
+    "assignable_members": "Metorite task 2216, chat parity for the assignable member list",
+    # MCP-G19a: the route is built. The chat tool waits on Metorite task 2223.
+    "board_stats": "Metorite task 2223, chat parity for the board count",
+    # SW-45 (task 1878): the route is built, and the MCP `my_work` reads it.
+    # The chat `my_work` does not show the group yet (agent_coordination.md SW-45).
+    "own_app_free": "WS-MCP SW-45 follow-up, chat parity for the own_app_free group of my_work",
+    # LBB-2 (task 4041): the route is built, and the MCP `my_work` reads it with the
+    # agent label of the session. A person's chat holds no PR of an agent label, so
+    # the chat tool waits (engineering_practice.md section 7b.2).
+    "land_your_pr": "LBB-2 follow-up, chat parity for the land_your_pr rows of my_work",
     # S2 (2026-09-22) shipped the fifteen daily class B verbs. S2b
     # (2026-09-23) shipped the rest of class B and the two reads it needed
     # (`recurrence`, `my_task`).
@@ -550,34 +112,50 @@ PLANNED: dict[str, str] = {
     # intake, notifications, grants (`inbox.py`). Every other tool the
     # manifest names is built.
     # WS-55 EA-12a (2026-10-14) added the agent-run routes for an outside
-    # agent. The in-product chat gets their tools in EA-12e (EA12-9).
+    # agent. The in-product chat gets their tools in EA-12e (EA12-9). FORGE-W4
+    # (task 5993) built the start: `start_agent` has that route, and the read
+    # and the stop are the composites `agent_sessions` and `stop_agent`.
     "agent_runs": "WS-55 EA-12e, in-product chat parity",
-    "start_agent_run": "WS-55 EA-12e, in-product chat parity",
     "post_agent_activity": "WS-55 EA-12e, in-product chat parity",
     "finish_agent_run": "WS-55 EA-12e, in-product chat parity",
     # WS-55 EA-14a. A person releases a run from the card. The chat gets the
     # tool with the other run tools in EA-12e.
     "release_agent_run": "WS-55 EA-12e, in-product chat parity",
+    # WS-39 SP-1 built the cycle routes. SP-5a (task 964) built six of their
+    # tools in the chat. These two wait for a later slice.
+    "update_cycle": "Metorite task 964, a later SP-5 slice: edit a cycle in the chat",
+    "delete_cycle": "Metorite task 964, a later SP-5 slice: delete a planned cycle in the chat",
     # WS-55 SW-11a. A person resumes a stalled run from Needs attention. The
     # chat gets the tool with the other run tools in EA-12e.
     "resume_agent_run": "WS-55 EA-12e, in-product chat parity",
-    # SW-43a. A member withdraws an answer on the run card. The chat gets the
-    # tool with the change tool in slice SW-43c (spec agent_coordination.md §3.9).
-    "withdraw_agent_answer": "SW-43c, in-product chat parity",
+    # SW-43c (2026-11-11) built `change_agent_answer` for the withdraw and the
+    # replace of SW-43a and SW-43b.
     # WS-55 EA-13e (2026-10-18) added the summary route for the board strip.
     "agent_summary": "WS-55, in-product chat parity, after EA-12e",
+    # WS-AGA AGA-11 (task 2125) built `agents_list` and `agent_recent_runs`
+    # in the projects-authority pack.
     # WS-55 EA-6b (2026-10-15) added the claim route for an outside agent.
     # The chat assigns through `assign` and moves through `update_task`.
     "claim_task": "WS-55, in-product chat parity, after EA-12e",
+    # WS-MCP SW-23 (2026-11-11) added the report of a Check for an outside
+    # agent. The chat moves a task through `update_task`.
+    "report_check": "WS-MCP SW-23 follow-up, in-product chat parity, after EA-12e",
+    # WS-MCP SW-18c (task 4581) built `approve_agent_work`, the chat tool of
+    # the approve (SW-18a) and the request for changes (SW-18b). The setting
+    # is a key of the policy store (`POST /agent-policies`, SW-94), not a
+    # route of this manifest.
     # WS-55 EA-6g (2026-10-15) added the archive request and its approval.
     # The chat archives through `archive_task`.
     "request_task_archive": "WS-55, in-product chat parity, after EA-12e",
     # WS-55 MCP-G15 (2026-11-04) added the outside decision for an outside
     # agent. The chat acts as the member, who answers on the task.
     "record_outside_decision": "WS-55, in-product chat parity, after EA-12e",
-    # WS-55 EA-18a (2026-11-06) added the list of the questions that wait on a
-    # person. It adds no chat tool (spec §12.8, D109).
-    "agent_questions": "WS-55, in-product chat parity, after EA-12e",
+    # WS-MCP SW-32 (2026-11-11) added the run plan for an outside agent. The
+    # chat has no run of its own.
+    "set_run_plan": "WS-MCP SW-32, in-product chat parity, after EA-12e",
+    # WS-39 T-1 (2026-11-11) added the read of the teams of a member. The chat
+    # and the MCP get it through the app door in T-6.
+    "list_teams": "Metorite task 2537, T-6 the teams in the chat and over the MCP",
     # ⚠️ `approve_task_archive` is NOT a chat tool, ever (EA3-40, D-OP-13). Its
     # route is class X with a reason, and `waiting_agent_requests` lists it.
     # WS-66 RM-3 (2026-10-25) built the seven reminder tools that RM-1 planned.
@@ -596,7 +174,10 @@ COMPOSITE: dict[str, frozenset[str]] = {
     # the custom values in the create itself, which checks them (#679).
     # WS-46 P7: a weekly rule with no day takes today in the member's zone,
     # from my_work's `GET /projects/my/today`.
-    "create_task": frozenset({"assign", "set_recurrence", "my_work"}),
+    # WS-IMG IMG-2: `files` posts each file through `attach_to_task`'s route
+    # and then patches the description through `update_task`'s, under the
+    # same card. Its own row makes it class B. A held chat refuses `files`.
+    "create_task": frozenset({"assign", "set_recurrence", "my_work", "attach_to_task"}),
     "set_recurrence": frozenset({"my_work"}),
     # WS-46 P7: a block time with no offset is read in the member's zone.
     "set_my_overlay": frozenset({"my_work"}),
@@ -605,7 +186,29 @@ COMPOSITE: dict[str, frozenset[str]] = {
     "task_detail": frozenset({"recurrence"}),
     # D-OP-10 (OP-7): the card lists the subtasks it offers before it asks.
     "delete_task": frozenset({"task_detail"}),
+    # WS-AP AP-10a: each ask tool reads the asks of the member on the task
+    # (`GET /projects/decisions?task_id=`) before its one card.
+    "ask_person": frozenset({"my_decisions"}),
+    "withdraw_ask": frozenset({"my_decisions"}),
     "add_subtasks": frozenset({"create_task"}),
+    # WS-SF SF-5b (task 4385): the verdict card of one intake item. It reads
+    # the verdict through `triage_verdict`'s route, and Approve writes through
+    # `triage_intake`'s duplicate or accept route under the one card.
+    "check_known_bug": frozenset({"triage_verdict", "triage_intake"}),
+    # WS-55 EA-18d (spec §12.8): the member answers one agent question under
+    # one card. The write is ONE `prompt` on `POST …/agent-runs/{id}/activities`,
+    # which stays the route of `post_agent_activity` (PLANNED for EA-12e). The
+    # server decides who may answer (`may_answer_run`).
+    "answer_agent_question": frozenset({"post_agent_activity"}),
+    # FORGE-W4 (task 5993, metorite_forge.md §11.5). The start reads the task, its
+    # project, its open session and the member's last machine, and it may make
+    # the task under the same card. The stop is ONE `prompt` with `signal:
+    # stop`, the write of the Stop button. The two reads list the member's own
+    # runs through the route of `waiting_agent_requests`.
+    "start_agent": frozenset({"create_task", "agent_runs", "waiting_agent_requests"}),
+    "stop_agent": frozenset({"post_agent_activity", "agent_runs"}),
+    "agent_places": frozenset({"waiting_agent_requests"}),
+    "agent_sessions": frozenset({"waiting_agent_requests"}),
     # The create route's INSERT has no `required` column; the flag is a
     # PATCH under the same card (S2b verifier).
     "create_field": frozenset({"update_field"}),
@@ -629,6 +232,18 @@ COMPOSITE: dict[str, frozenset[str]] = {
     "watchers": frozenset({"task_detail", "project_summary"}),
     "project_access": frozenset({"project_summary"}),
     "project_authorities": frozenset({"project_summary"}),
+    # WS-39 LP-1a: both tools read the node to name the project. The post
+    # also reads the newest update first, so a dark flag shows no card.
+    "list_project_updates": frozenset({"project_summary"}),
+    "post_project_update": frozenset({"project_summary", "list_project_updates"}),
+    "delete_project_update": frozenset({"project_summary", "list_project_updates"}),
+    # WS-39 SP-5a: the cycle tools read the node, the cycle and the task
+    # before a card, so a dark flag or a wrong id shows a sentence and no card.
+    "list_cycles": frozenset({"project_summary"}),
+    "create_cycle": frozenset({"project_summary", "list_cycles"}),
+    "plan_cycle": frozenset({"cycle_detail", "task_detail"}),
+    "start_cycle": frozenset({"cycle_detail", "list_cycles"}),
+    "close_cycle": frozenset({"cycle_detail", "list_cycles"}),
     "project_views": frozenset({"project_summary"}),
     "edit_task": frozenset({"update_task"}),
     "edit_project": frozenset({"update_project"}),
@@ -670,6 +285,19 @@ COMPOSITE: dict[str, frozenset[str]] = {
     # WS-46 P11 — what the page shows: the node read, and the views read for a
     # saved view by name. It writes nothing.
     "show_view": frozenset({"project_summary", "project_views"}),
+    # WS-39 TPL-1a: each template write reads the template list before its
+    # card, the save for a taken name and the apply for its one template by
+    # id. Each also reads the project (project_summary's route).
+    "save_as_template": frozenset({"list_templates", "project_summary"}),
+    "create_project_from_template": frozenset({"list_templates", "project_summary"}),
+    # SF-7a: before the card, the tool reads the project, to name it.
+    "set_project_github_repo": frozenset({"project_summary"}),
+    # SW-43c: before the card, the tool reads the task, the runs of the task
+    # and the one run, to name the question and the answer.
+    "change_agent_answer": frozenset({"task_detail", "agent_runs"}),
+    # SW-18c: before the card, the tool reads the task for its wait (G1) and
+    # the runs of the task for "Are you sure?" (G5).
+    "approve_agent_work": frozenset({"task_detail", "agent_runs"}),
 }
 
 #: POST routes that WRITE NOTHING. A preview computes what an act would do
@@ -704,7 +332,8 @@ READ_ONLY_POSTS: frozenset[tuple[str, str]] = frozenset(
 #: (R11, user_management_contract.md). The fence ignores these four and
 #: fails on any other header a dependency adds.
 IDENTITY_HEADERS: frozenset[str] = frozenset(
-    {"x-user-email", "x-user-role", "authorization", "x-actor-via"}
+    {"x-user-email", "x-user-role", "authorization", "x-actor-via", "x-run-agent",
+     "x-run-task"}
 )
 
 #: For each mapped route: request field -> the tool that sends it. The value is
@@ -719,11 +348,57 @@ IDENTITY_HEADERS: frozenset[str] = frozenset(
 #: argument, for example ``create_tasks.tasks.due``. The fence checks each
 #: witness of the tuple on the wire.
 SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
+    # ── the plan engine (SP-12) ──────────────────────────────────────────
+    ("GET", "/projects/plan/analysis"): {"root_task_id": "get_plan"},
     # ── agent runs (WS-64 OP-6e) ─────────────────────────────────────────
     ("GET", "/projects/agent-runs"): {
         "status": "waiting_agent_requests",
-        "limit": "waiting_agent_requests",
+        "limit": ("waiting_agent_requests", "agent_places", "agent_sessions"),
         "order": "waiting_agent_requests",
+        # FORGE-W4: the open sessions of the member, and those of 24 hours.
+        "sessions": "agent_sessions",
+        "with_task": "agent_sessions",
+        "cursor": "agent_sessions.offset",
+    },
+    # ── the start of an agent (FORGE-W4, metorite_forge.md §11.5) ────────
+    ("POST", "/projects/tasks/{task_id}/agent-runs"): {
+        "connection_id": "start_agent",
+        "body": "start_agent.instruction",
+        "idempotency_key": "start_agent",
+        # FORGE-9c: the chat states a new run (§11.5 C7).
+        "new_run": "start_agent",
+    },
+    # ── Questions for me (WS-55 EA-18d, spec §12.8) ──────────────────────
+    ("GET", "/projects/agent-questions"): {
+        "scope": "agent_questions.scope",
+        "project": "agent_questions.project_id",
+        "sort": "agent_questions.sort",
+        "offset": "agent_questions.offset",
+        "limit": "agent_questions",
+    },
+    # ── who answers for the member (SW-121c, agent_coordination.md §5.13.8) ──
+    # The tool takes no giver: the session of the member names it (R5).
+    ("POST", "/projects/answer-stand-ins"): {
+        "stand_in": "add_answer_stand_in.stand_in",
+        "expires_at": "add_answer_stand_in.until",
+        "via": "add_answer_stand_in",
+    },
+    # ── the member's own answer to an agent (SW-43c) ─────────────────────
+    ("POST", "/projects/agent-runs/{run_id}/answer/withdraw"): {
+        "answer_id": "change_agent_answer.withdraw",
+        "idempotency_key": "change_agent_answer.withdraw",
+    },
+    ("POST", "/projects/agent-runs/{run_id}/answer/replace"): {
+        "answer_id": "change_agent_answer.option",
+        "selected": "change_agent_answer.option",
+        "body": "change_agent_answer.answer",
+        "idempotency_key": "change_agent_answer.option",
+    },
+    # ── the review of agent work (SW-18c) ────────────────────────────────
+    ("POST", "/projects/tasks/{task_id}/agent-review"): {
+        "decision": "approve_agent_work.decision",
+        "comment": "approve_agent_work.comment",
+        "If-Match": "approve_agent_work",
     },
     # ── Needs attention (WS-55 SW-11a) ───────────────────────────────────
     ("GET", "/projects/needs-attention"): {
@@ -733,6 +408,9 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "limit": "needs_attention",
     },
     # ── tasks ────────────────────────────────────────────────────────────
+    ("PUT", "/projects/nodes/{project_id}/github-repo"): {
+        "full_name": "set_project_github_repo.repository",
+    },
     ("GET", "/projects/tasks"): {
         "project_id": "list_tasks.project_id",
         "include_subtree": "list_tasks.include_subtree",
@@ -810,6 +488,10 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "target_task_id": "link_tasks.other_task_id",
         "link_type": "link_tasks.link_type",
     },
+    # SP-8a: the whole contract, from the tool's parts.
+    ("PUT", "/projects/tasks/{task_id}/epic-contract"): {
+        "epic_contract": "set_epic_contract.acceptance",
+    },
     # WS-57 TR-3: the chat's reads take the stored rows and call no GitHub.
     ("GET", "/projects/tasks/{task_id}/refs"): {"refresh": "task_detail"},
     # WS-57 TR-3: the URL and the optional title the member gave.
@@ -851,7 +533,18 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "include_subtasks": "complete.include_subtasks",
     },
     ("POST", "/projects/tasks/{task_id}/merge"): {"sources": "merge_tasks.source_task_ids"},
-    ("GET", "/projects/search"): {"q": "find_tasks.query", "limit": "find_tasks.limit"},
+    ("GET", "/projects/search"): {
+        "q": "find_tasks.query", "limit": "find_tasks.limit",
+        # reads.py sends it with every search, so it is not an argument.
+        "most_words": "find_tasks",
+    },
+    # WS-SF SF-2: the tasks most like a report, by text or by a capture.
+    ("GET", "/projects/search/similar"): {
+        "q": "find_similar_tasks.text", "task_id": "find_similar_tasks.task_id",
+        "source": "find_similar_tasks.source",
+        "source_ref": "find_similar_tasks.source_ref",
+        "limit": "find_similar_tasks.limit",
+    },
     # ── activity ─────────────────────────────────────────────────────────
     ("GET", "/projects/tasks/{task_id}/timeline"): {
         "kind": "render_timeline.kind",
@@ -1000,15 +693,51 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
     # WS-64 OP-6c: the file is the one part of the multipart body.
     ("POST", "/projects/tasks/{task_id}/attachments"): {"file": "attach_to_task.file_name"},
     # WS-64 OP-6b: the one field of a grant.
-    ("POST", "/projects/nodes/{project_id}/grants"): {"subject": "grant_access.subject"},
+    ("POST", "/projects/nodes/{project_id}/grants"): {
+        "subject": "grant_access.subject", "role": "grant_access.role",
+    },
     # WS-ALN ALN-4: the one field of a pin, and the removed pins of a read.
     ("GET", "/projects/nodes/{project_id}/authorities"): {
         "include_removed": "project_authorities.include_removed"
     },
     ("POST", "/projects/nodes/{project_id}/authorities"): {"page_id": "pin_authority.page_id"},
-    # WS-ALN ALN-2a: the one field of an answer.
+    # WS-39 LP-1a: the page of the updates, and the two fields of a post.
+    ("GET", "/projects/nodes/{project_id}/updates"): {
+        "limit": "list_project_updates.limit",
+        "before": "list_project_updates.before",
+    },
+    ("POST", "/projects/nodes/{project_id}/updates"): {
+        "health": "post_project_update.health",
+        "body": "post_project_update.body",
+    },
+    # WS-39 SP-5a: the cycle routes. The page of the cycles has no query. The
+    # edit, the two optional plan fields and the capacity stay in FIELD_PLANNED.
+    ("POST", "/projects/nodes/{project_id}/cycles"): {
+        "name": "create_cycle.name",
+        "goal": "create_cycle.goal",
+        "starts_on": "create_cycle.starts_on",
+        "ends_on": "create_cycle.ends_on",
+    },
+    ("POST", "/projects/cycles/{cycle_id}/tasks"): {"task_id": "plan_cycle.add_task_ids"},
+    ("POST", "/projects/cycles/{cycle_id}/start"): {"goal": "start_cycle.goal"},
+    ("POST", "/projects/cycles/{cycle_id}/close"): {"choices": "close_cycle.carry_over"},
+    # WS-AP AP-10a: the two ask tools read the asks of the member on ONE task.
+    # my_decisions lists the decisions that name the member, across tasks.
+    ("GET", "/projects/decisions"): {
+        "task_id": ("ask_person.task_id", "withdraw_ask.task_id"),
+    },
+    # WS-ALN ALN-2a: the key of an answer. WS-AP AP-9d: the words of a reply
+    # to a person ask go as the reason, and the card shows them.
     ("POST", "/projects/decisions/{decision_id}/answer"): {
-        "answer_key": "answer_decision.answer_key"
+        "answer_key": "answer_decision.answer_key",
+        "reason": "answer_decision.reply",
+    },
+    # WS-AP AP-10a: the person ask. The body holds no author (R5).
+    ("POST", "/projects/tasks/{task_id}/asks"): {
+        "addressee": "ask_person.addressee",
+        "question": "ask_person.question",
+        "choices": "ask_person.choices",
+        "due_at": "ask_person.due_at",
     },
     # WS-64 OP-6d: one address, and the on/off of the schedule.
     ("POST", "/projects/reports/{report_id}/recipients"): {
@@ -1047,6 +776,8 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "waiting_on": "set_my_overlay.waiting_on",
         "delegated_at": "set_my_overlay.waiting_since",
         "expected_by": "set_my_overlay.expected_by",
+        # WS-MDC CC-2: today's focus, the member's today or null.
+        "focus_on": "set_my_overlay.todays_focus",
     },
     ("POST", "/projects/tasks/{task_id}/defer"): {"until": "defer.until"},
     ("GET", "/projects/my/calendar"): {"start": "calendar.start", "end": "calendar.end"},
@@ -1085,9 +816,18 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "page": "intake_queue",
         "page_size": "intake_queue",
     },
+    # WS-SF SF-5b: the verdict read. `check_known_bug` sends the one item.
+    ("GET", "/projects/intake/verdicts"): {
+        "project_id": "triage_verdict.project_id",
+        "page": "triage_verdict",
+        "page_size": "triage_verdict",
+        "task_id": ("triage_verdict.task_id", "check_known_bug.task_id"),
+    },
     ("POST", "/projects/intake/{task_id}/accept"): {"status_id": "triage_intake.status"},
     ("POST", "/projects/intake/{task_id}/duplicate"): {
         "duplicate_of_task_id": "triage_intake.duplicate_of",
+        # WS-SF SF-5b: Approve on a duplicate verdict attaches the report.
+        "attach": "check_known_bug",
     },
     ("POST", "/projects/intake/{task_id}/snooze"): {"until": "triage_intake.until"},
     ("GET", "/projects/notifications"): {
@@ -1194,12 +934,50 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "fire_at": "reschedule_reminder.at",
         "tz": "reschedule_reminder",
     },
+    # ── templates (WS-39 TPL-1a) ─────────────────────────────────────────
+    # The apply reads its one template by id before the card.
+    ("GET", "/projects/templates"): {
+        "template_id": "create_project_from_template.template_id",
+    },
+    # The tool makes the key itself, one for each approved card.
+    ("POST", "/projects/templates"): {
+        "project_id": "save_as_template.project_id",
+        "name": "save_as_template.name",
+        "description": "save_as_template.description",
+        "start_date": "save_as_template.start_date",
+    },
+    ("POST", "/projects/templates/{template_id}/apply"): {
+        "idempotency_key": "create_project_from_template",
+        "parent_project_id": "create_project_from_template.parent_id",
+        "name": "create_project_from_template.name",
+        "description": "create_project_from_template.description",
+        "start_date": "create_project_from_template.start_date",
+    },
 }
 
 _ORDER_REASON = "The order of rows on screen, which a person drags in the app."
 _MAPPING_CARD_REASON = (
     "The answer on the app's mapping card. Without it the server's own rule maps "
     "each row, and the preview the chat card shows already counts that rule."
+)
+#: MCP-G19a (task 1957). The audit filters of the agent door. The chat
+#: gets them with its count tool, Metorite task 2223.
+_AUDIT_FILTER_REASON = (
+    "An audit filter of the agent door (MCP-G19a). The chat gets it with "
+    "the board count tool, Metorite task 2223."
+)
+#: MCP-G19c (task 2315). The type filters of the agent door.
+_AGENT_DOOR_TYPE_REASON = (
+    "A type filter of the agent door (MCP-G19c). The chat tool for it is "
+    "part of Metorite task 2223."
+)
+_STATS_ROUTE_REASON = (
+    "A field of the board count route of the agent door (MCP-G19a). Its "
+    "chat tool is Metorite task 2223."
+)
+_MEMBERS_ROUTE_REASON = (
+    "The project filter of the assignable member route of the agent door "
+    "(MCP-G21). Its chat tool is Metorite task 2216."
 )
 _READ_FILTER_REASON = (
     "A filter of the app's list. The chat narrows tasks through list_tasks, "
@@ -1240,14 +1018,123 @@ _TASK_PREFIX_REASON = (
 #: it read. The model never names it.
 _HELD_CARD_REASON = "The card of a held chat sets it from the rows it read."
 
+#: WS-MCP SW-23. The Check of a task and the report of its run. An outside
+#: agent sets and reports them over MCP. The chat gets them after EA-12e.
+_CHECK_TEXT_REASON = (
+    "The Check of a task (SW-23). An outside agent sets it over MCP with the check "
+    "input of create_task and update_task. The chat sets none yet."
+)
+_CHECK_REPORT_REASON = (
+    "The report of a run of a Check (SW-23). An outside agent sends it over MCP "
+    "with report_check. The chat has no report tool."
+)
 _STATUS_PLACE_REASON = (
     "create_status and update_status send it when the model passes slot or after, in "
     "every organization, and the route accepts it at all times. "
     "test_projects_status_chat.py proves the send."
 )
+#: WS-39 T-1 (task 2532). The team scope of the app, dark behind TEAMS_ORGS.
+_TEAM_SCOPE_REASON = (
+    "The team scope of the app (WS-39 T-1, dark behind TEAMS_ORGS). The chat "
+    "and the MCP get it through the app door in T-6, Metorite task 2537."
+)
 
+
+#: WS-MCP SW-7b (``agent_coordination.md`` §3.7 item 2). The name that an
+#: outside agent gives its own MCP session. The gateway answers 422 when a
+#: person sends it, so the chat, which acts as its member, never sends it.
+_AGENT_LABEL_REASON = (
+    "The display name of an outside agent session (SW-7b). Only a signed agent "
+    "sends it, and the gateway refuses it from a person, so the chat sends none."
+)
+_DISPATCHED_BY_REASON = (
+    "The run that dispatched an outside agent session (SW-107). Only a signed "
+    "agent sends it, and the gateway refuses it from a person, so the chat sends none."
+)
+
+_AGENT_FILTER_REASON = (
+    "An agent filter of the board (AGA). The chat reads the agents with the run tools."
+)
+_AGENT_SESSION_REASON = (
+    "A fact about an outside agent session. Only a signed agent sends it, so the "
+    "chat, which acts as its member, sends none."
+)
+_AGENT_OVERVIEW_REASON = (
+    "A shape of the Agents at work section of the web app (AGA-7). The chat has no "
+    "such section."
+)
+
+_REVIEW_READ_REASON = (
+    "A field of the review-round read (SF-10b, shape=reviews). The chat has no "
+    "review-round tool, and software_factory.md gives the MCP tool to SF-14."
+)
 
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
+    # PJM-4 (one_projects_app.md §9g.3 rule 10).
+    ("DELETE", "/projects/nodes/{project_id}/grants/{grant_id}"): {
+        "only_if_unused": "The Undo of an assign in the app sends it. The chat has no Undo of "
+                          "an assign, and its card asks before each removal.",
+    },
+    ("GET", "/projects/assignees"): {
+        "project_id": "It marks the members for the picker of the app. The chat card reads the "
+                      "same answer from GET /projects/nodes/{project_id}/audience.",
+    },
+    # WS-39 T-1: the team scope (`team_scope.py`). T-6 gives it to the chat.
+    ("GET", "/projects/teams"): {"team": _TEAM_SCOPE_REASON},
+    ("GET", "/projects/tree"): {"team": _TEAM_SCOPE_REASON},
+    ("GET", "/projects/assignable-members"): {"project_id": _MEMBERS_ROUTE_REASON},
+    # LBB-2 (engineering_practice.md section 7b.2): the label of an agent session. A
+    # person's chat has no session label and holds no PR of a lane.
+    ("GET", "/projects/agent-work/landing"): {
+        "agent_label": "The label of an outside agent session (LBB-2). The MCP `my_work` sends it. A chat has no session label.",
+    },
+    # LBB-2: the landing mark of a pull request. A lane sends it over the MCP
+    # `add_task_reference` after a hand-over to a merger. The chat hands
+    # nothing to a merger.
+    ("POST", "/projects/tasks/{task_id}/refs"): {
+        "landing": "The landing mark of a PR that a lane handed to a merger (LBB-2). Only the MCP `add_task_reference` sends it.",
+    },
+    # SP-12: `get_plan` and the MCP tool plan from today. A first working day
+    # is a web planner override, and the chat has no use for it.
+    ("GET", "/projects/plan/analysis"): {
+        "start": "A web planner override of the first working day. The chat and the MCP plan from today (SP-12).",
+    },
+    # SW-68a: `my_work` sends the ids of the rows it just listed. The member sets no id.
+    ("GET", "/projects/plan/order"): {
+        "task_ids": "The ids of the rows that `my_work` just read, in their order. The tool has no argument for it (SW-68a).",
+    },
+    # SW-25: the note of an `affects` or `relates_to` link. The MCP
+    # `add_task_link` sends it. The chat `link_tasks` makes no affects link.
+    ("POST", "/projects/tasks/{task_id}/links"): {
+        "note": "Only the MCP `add_task_link` sends it, for an affects or relates_to link. The chat `link_tasks` makes no affects link (SW-25).",
+    },
+    # SW-25: the MCP `get_task_context` of the agent session that holds the
+    # task marks its affects notes read. A person who opens the panel marks nothing.
+    ("GET", "/projects/tasks/{task_id}/relations"): {
+        "mark_read": "Only the MCP `get_task_context` of the agent session that holds the task sets it. The chat never sets it (SW-25).",
+    },
+    ("GET", "/projects/tasks/stats"): {
+        "assigned": _STATS_ROUTE_REASON,
+        "assignee": _STATS_ROUTE_REASON,
+        "created_after": _STATS_ROUTE_REASON,
+        "due_before": _STATS_ROUTE_REASON,
+        "group_by": _STATS_ROUTE_REASON,
+        "has_parent": _STATS_ROUTE_REASON,
+        "include_archived": _STATS_ROUTE_REASON,
+        "include_subtree": _STATS_ROUTE_REASON,
+        "is_epic": _STATS_ROUTE_REASON,
+        "parent_task_id": _STATS_ROUTE_REASON,
+        "project_id": _STATS_ROUTE_REASON,
+        "q": _STATS_ROUTE_REASON,
+        "status_category": _STATS_ROUTE_REASON,
+        "status_id": _STATS_ROUTE_REASON,
+        "tags": _STATS_ROUTE_REASON,
+        "title_prefix": _STATS_ROUTE_REASON,
+        "unheld": _STATS_ROUTE_REASON,
+        "updated_after": _STATS_ROUTE_REASON,
+        "updated_before": _STATS_ROUTE_REASON,
+        "team": _TEAM_SCOPE_REASON,
+    },
     # WS-42 PST-4: the place of a lane. The tools send them when the model
     # passes a place, and this fence's witnesses pass none.
     ("POST", "/projects/nodes/{project_id}/statuses"): {
@@ -1258,14 +1145,35 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "slot": _STATUS_PLACE_REASON,
         "after": _STATUS_PLACE_REASON,
     },
-    # WS-ALN ALN-2a: the list is the member's own, and the chat reads only that.
-    ("GET", "/projects/decisions"): {
-        "task_id": "my_decisions lists the decisions that name the member, across tasks."
-    },
-    ("POST", "/projects/decisions/{decision_id}/answer"): {
-        "reason": "The chat answer carries no reason. The card shows the option only."
+    ("PUT", "/projects/nodes/{project_id}/github-repo"): {
+        "repo_id": "The picker of the screen sends the id. The chat sends full_name.",
     },
     ("GET", "/projects/tasks"): {
+        "from_issues": (
+            "The Issues filter of the project list and board (SF-7a, task 4380). "
+            "It is page state of that view. The chat reads the same tasks with "
+            "list_tasks, with no filter for the repository."
+        ),
+        "assigned": _AUDIT_FILTER_REASON,
+        "created_after": _AUDIT_FILTER_REASON,
+        "has_parent": _AUDIT_FILTER_REASON,
+        "is_epic": _AUDIT_FILTER_REASON,
+        "title_prefix": _AUDIT_FILTER_REASON,
+        "updated_after": _AUDIT_FILTER_REASON,
+        "updated_before": _AUDIT_FILTER_REASON,
+        "compact": "A row shape of the agent door (MCP-G19a), not a filter. The chat prints its own rows.",
+        "type_id": _AGENT_DOOR_TYPE_REASON,
+        "type_name": _AGENT_DOOR_TYPE_REASON,
+        "task_number": (
+            "A task number of the agent door (MCP-G19c). The chat finds a task by "
+            "its number through search."
+        ),
+        "agent_focus": _AGENT_FILTER_REASON,
+        "agent_worked": _AGENT_FILTER_REASON,
+        "with_status_counts": (
+            "The count of each status beside the rows, for the board header. The chat "
+            "counts the rows it reads."
+        ),
         "parent_task_id": "Subtasks are read through task_detail, which lists them.",
         "status_id": (
             "One lane by id. list_tasks filters by status_category, and render_board "
@@ -1289,12 +1197,27 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         ),
         "scope": _MINE_SCOPE_REASON,
         "with_overlay": _MINE_OVERLAY_REASON,
+        "team": _TEAM_SCOPE_REASON,
     },
     # WS-64 OP-6c: the export takes the same subset as list_tasks.
     ("GET", "/projects/export/tasks.csv"): {
+        "assigned": _AUDIT_FILTER_REASON,
+        "created_after": _AUDIT_FILTER_REASON,
+        "has_parent": _AUDIT_FILTER_REASON,
+        "is_epic": _AUDIT_FILTER_REASON,
+        "title_prefix": _AUDIT_FILTER_REASON,
+        "updated_after": _AUDIT_FILTER_REASON,
+        "updated_before": _AUDIT_FILTER_REASON,
+        "agent_focus": _AGENT_FILTER_REASON,
+        "agent_worked": _AGENT_FILTER_REASON,
         "parent_task_id": "Subtasks are read through task_detail, which lists them.",
         "status_id": (
             "One lane by id. export_tasks filters by status_category, as list_tasks does."
+        ),
+        "scope": (
+            "WS-64 OP-11: the My tasks roll-up. The export takes it so a file of "
+            "My tasks holds only the member's own rows. The chat's my_work reads "
+            "the same set through the mine rule, so no tool argument sets it."
         ),
         "assignee": "The older single form. export_tasks sends assignees.",
         "sort": "The order of the app's list. The file holds the rows in the route's own order.",
@@ -1310,12 +1233,77 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
             "The edit guard of an outside agent (D-PM-20, WS-55 EA-6b). The chat "
             "has no claim tool."
         ),
+        "agent_label": _AGENT_LABEL_REASON,
+        "external_link": _AGENT_SESSION_REASON,
+        "host": _AGENT_SESSION_REASON,
+        "host_kind": _AGENT_SESSION_REASON,
+        "model": _AGENT_SESSION_REASON,
+        "role": _AGENT_SESSION_REASON,  # SW-59a
+        "dispatched_by": _DISPATCHED_BY_REASON,
+        "skip_reason": (  # EOS-7
+            "Why an agent session skips a higher ready slice of the plan. The "
+            "chat has no claim tool, and no screen sends it."
+        ),
+        "start_order": (  # FORGE-5
+            "The id of the start order that a Foreman worker sends when it takes "
+            "a run. The chat has no claim tool, and no screen sends it."
+        ),
+    },
+    # SW-7b. `start_agent` sends the other fields, but `external_link` (G23).
+    ("POST", "/projects/tasks/{task_id}/agent-runs"): {
+        "agent_label": _AGENT_LABEL_REASON,
+        "host": _AGENT_SESSION_REASON,
+        "host_kind": _AGENT_SESSION_REASON,
+        "model": _AGENT_SESSION_REASON,
+        "role": _AGENT_SESSION_REASON,  # SW-59a
+        "dispatched_by": _DISPATCHED_BY_REASON,
+        # FORGE-3b: the CLI key of a start order. Only the `/starts` route builds it
+        # (`SeatStartIn`). A chat start names a seat with `connection_id` and sends no agent.
+        "agent": (
+            "The CLI key of a Forge start order (FORGE-3b). Only the /starts route "
+            "sets it. The chat start sends a seat and no agent key."
+        ),
+    },
+    # SW-115: the topology of the team that the run leads. Only a signed agent sends it.
+    ("PUT", "/projects/agent-runs/{run_id}/plan"): {
+        "topology": _AGENT_SESSION_REASON,
+    },
+    # The read of the agents overview (AGA-7). The chat reads the plain list
+    # with `agents_list` (AGA-11), which sends no field. These fields shape the
+    # web section only.
+    ("GET", "/projects/agents/overview"): {
+        "project_id": _AGENT_OVERVIEW_REASON,
+        "shape": _AGENT_OVERVIEW_REASON,
+        "show_quiet": _AGENT_OVERVIEW_REASON,
+        "detail": _AGENT_OVERVIEW_REASON,
+        "session": _AGENT_OVERVIEW_REASON,
+        "pr": _REVIEW_READ_REASON,
+        "run": _REVIEW_READ_REASON,
+        "days": _REVIEW_READ_REASON,
+    },
+    # WS-MCP SW-23: the report of a Check. An outside agent sends each field
+    # over MCP (`report_check`). The chat has no report tool.
+    ("POST", "/projects/tasks/{task_id}/check-result"): {
+        "result": _CHECK_REPORT_REASON,
+        "evidence": _CHECK_REPORT_REASON,
+        "If-Match": _CHECK_REPORT_REASON,
     },
     ("PATCH", "/projects/tasks/{task_id}"): {
-        "If-Match": "The browser's edit guard (D-PM-20). A chat write reads the row first.",
+        "If-Match": (
+            "The browser's edit guard (D-PM-20). A chat edit reads the row first. "
+            "The image PATCH of create_task with files sends it, and the witness fence "
+            "cannot run it, because the stub upload is a PDF. update_task sends it only "
+            "behind CHAT_CARD_PRECONDITION_ORGS (HRD-10a, default off), and "
+            "test_card_precondition.py is its witness."
+        ),
+        "completed_at": (
+            "The finish time of a task. The route sets it when the status moves to a done "
+            "lane, and the chat moves the status with update_task."
+        ),
         "project_id": "The route refuses it: a move goes through move_task.",
         "parent_task_id": "The route refuses it: a re-parent goes through move_task.",
         "source": "Where a task came from is a fact of its create. An edit keeps it.",
+        "check_text": _CHECK_TEXT_REASON,
     },
     ("POST", "/projects/tasks/{task_id}/move"): {
         "assignees": (
@@ -1333,11 +1321,41 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
             "An outside agent assigns in the create's own transaction. The chat "
             "assigns through assign, after the create."
         ),
+        "check_text": _CHECK_TEXT_REASON,
+        # SP-8a.
+        "epic_contract": (
+            "An outside agent sets the contract of a new epic in the create's own "
+            "transaction. The chat sets it through set_epic_contract, after the create, "
+            "so the member sees each part on its own card."
+        ),
+    },
+    # SP-8a: the edit guard of an outside agent.
+    ("PUT", "/projects/tasks/{task_id}/epic-contract"): {
+        "If-Match": (
+            "The edit guard of an outside agent (D-PM-20, SP-8a). A chat write reads "
+            "the contract first, and the member approves the card."
+        ),
     },
     ("PUT", "/projects/tasks/{task_id}/assignees"): {
         "If-Match": (
             "The edit guard of an outside agent (D-PM-20, WS-55 MCP-G2). A chat "
             "write reads the row first."
+        ),
+        # LBB-2c (engineering_practice.md section 7b.10): the claim gate of a
+        # self-add reads the label of the session.
+        "agent_label": _AGENT_LABEL_REASON,
+    },
+    # one_assistant_context.md §9.4 WT-6a: the browser's Undo of a chat receipt.
+    ("POST", "/projects/tasks/{task_id}/unarchive"): {
+        "If-Match": (
+            "The Undo of an archive receipt in the chat (WT-6a). The browser sends "
+            "the version that the archive gave. The unarchive tool reads the row first."
+        ),
+    },
+    ("POST", "/projects/nodes/{project_id}/unarchive"): {
+        "If-Match": (
+            "The Undo of an archive receipt in the chat (WT-6a). The browser sends "
+            "the version after the archive. The unarchive tool reads the row first."
         ),
     },
     ("POST", "/projects/tasks/move/preview"): {
@@ -1353,6 +1371,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     ("GET", "/projects/search"): {
         "exclude_relatives_of": "The link picker's filter in the app. task_detail reads links.",
         "include_triage": _TRIAGE_READ_REASON,
+        "team": _TEAM_SCOPE_REASON,
     },
     ("PATCH", "/projects/comments/{activity_id}"): {
         "parent_id": "Only POST reads it. An edit cannot re-parent a comment (activities.py).",
@@ -1361,9 +1380,13 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "mapping": _MAPPING_CARD_REASON,
     },
     ("POST", "/projects/nodes/{project_id}/status-set"): {"mapping": _MAPPING_CARD_REASON},
+    # Task 3636: a card reads which known people cannot open a task. The card
+    # passes the addresses of its own assignees. No tool argument names them.
+    ("GET", "/projects/people/reach"): {
+        "emails": "A card passes the assignees that it names (task 3636)."},
     # RX-1: a held card reads these. No tool argument names them.
     ("GET", "/projects/nodes/{project_id}/audience"): {
-        "people": _HELD_CARD_REASON,
+        "people": "A card passes its assignees (RX-1, and PJM-4: who joins the project).",
         "beyond": _HELD_CARD_REASON,
     },
     ("GET", "/projects/tasks/{task_id}/watchers"): {"audience": _HELD_CARD_REASON},
@@ -1396,6 +1419,11 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "timezone": _SETTINGS_AFTER_CREATE_REASON,
         "task_prefix": _TASK_PREFIX_REASON,
         "position": "A new node takes no position, as the app's create sends none. move_project sets its place.",
+        # WS-39 SP-3a: the app's create sends no style, and a new node is Flow.
+        "work_style": (
+            "A new node starts as Flow. The app sets the style after the create, in "
+            "How this team works."
+        ),
     },
     ("PATCH", "/projects/nodes/{project_id}"): {
         "If-Match": (
@@ -1437,6 +1465,12 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     },
     ("GET", "/projects/my/calendar"): {
         "include_done": "Done work is read through my_work include_done.",
+    },
+    ("GET", "/projects/my/today"): {
+        "with_tasks": (
+            "The Today set of My Day (my_day_command_centre.md §9.2, CC-2). The "
+            "chat reads the day with its plan tools in CC-10."
+        ),
     },
     ("GET", "/projects/calendar"): {
         "status_id": _READ_FILTER_REASON,
@@ -1483,34 +1517,80 @@ FIELD_GAPS: dict[str, str] = {
     "G23": "EA-12e",
     # G24 (the reminder routes of WS-66 RM-1) closed in RM-3 (2026-10-25).
     # Its rows are in SENDS.
+    # G25 (the person ask of WS-AP AP-8a) closed in AP-10a (2026-11-29).
+    # Its rows are in SENDS.
+    # WS-39 SP-1: the cycle routes. SP-5a sent the fields of the plan, the
+    # start and the close. The edit fields and the capacity wait.
+    "G26": "SP-5",
+    # WS-39 WM-5: the Goal of an epic and the Goal type. `get_task` reads the
+    # roll-up of a Goal now. A later slice gives the chat and the MCP a tool
+    # argument for each field.
+    "G27": "WM-5 follow-up",
 }
 
 #: A field that a later slice gives the chat: field -> its gap id. The slice
 #: that closes a gap moves its rows to ``SENDS``, so this table only shrinks.
 FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
+    # G27 (WS-39 WM-5, Metorite task 984): the Goal fields. Dark behind
+    # PROJECTS_GOALS_ORGS. A signed agent cannot send them yet either
+    # (`tasks.AGENT_CREATE_FIELDS` and `AGENT_PATCH_FIELDS` leave them out).
+    ("POST", "/projects/tasks"): {"goal_task_id": "G27"},
+    ("PATCH", "/projects/tasks/{task_id}"): {"goal_task_id": "G27"},
+    ("POST", "/projects/nodes/{project_id}/types"): {"is_goal": "G27"},
+    ("PATCH", "/projects/types/{type_id}"): {"is_goal": "G27"},
+    # G26 (WS-39 SP-1): the cycle routes. SP-5a (Metorite task 964) sends the
+    # fields of the plan, the add, the start and the close. The edit and the
+    # two optional fields of a plan stay planned.
+    ("POST", "/projects/nodes/{project_id}/cycles"): {
+        "cooldown_days": "G26", "credit_budget": "G26",
+    },
+    ("PATCH", "/projects/cycles/{cycle_id}"): {
+        "name": "G26", "goal": "G26", "starts_on": "G26", "ends_on": "G26",
+        "cooldown_days": "G26", "credit_budget": "G26", "If-Match": "G26",
+    },
+    ("POST", "/projects/cycles/{cycle_id}/start"): {"capacity": "G26"},
+    # G26 (WS-39 SP-3a): the style picker and the backlog read of the Backlog
+    # canvas. SP-5 sends each field.
+    ("PATCH", "/projects/nodes/{project_id}"): {"work_style": "G26"},
+    ("GET", "/projects/tasks"): {"cycle": "G26"},
     # G23 (WS-55 EA-12a, EA12-9): the agent-run routes. The chat gets them in
     # EA-12e. Today an outside agent reaches them over MCP.
     # `status` and `limit` are sent by `waiting_agent_requests` (OP-6e, SENDS).
     ("GET", "/projects/agent-runs"): {
         "needs_agent": "G23", "task_id": "G23",
-        "client_via": "G23", "cursor": "G23",
-        # CIV-14k: the Approvals page asks for the task facts. The chat reads
-        # each task itself.
-        "with_task": "G23",
+        "client_via": "G23",
+        # SW-122: the runs that wait on a named person, by the rule of For
+        # me. The MCP edge tool `list_agent_runs` sends it.
+        "waiting_on": "G23",
     },
-    ("GET", "/projects/agent-runs/{run_id}"): {"after": "G23", "wait_s": "G23"},
+    # SW-125: `order` (oldest or newest) is a read field like `after`. The
+    # MCP edge tool `get_agent_run` sends it. The chat has no run tool yet.
+    ("GET", "/projects/agent-runs/{run_id}"): {
+        "after": "G23", "wait_s": "G23", "order": "G23",
+    },
     ("POST", "/projects/tasks/{task_id}/agent-runs"): {
-        "external_link": "G23", "idempotency_key": "G23",
-        "connection_id": "G23", "body": "G23",
+        "external_link": "G23",
     },
     ("POST", "/projects/agent-runs/{run_id}/activities"): {
         "type": "G23", "idempotency_key": "G23", "body": "G23", "options": "G23",
         "allow_multiple": "G23", "selected": "G23", "action": "G23",
-        "parameters": "G23", "signal": "G23",
+        "parameters": "G23", "signal": "G23", "waiting": "G23",
+        # CIV-14b: the images of an outside agent's question, with the run tools.
+        "attachment_ids": "G23",
+        # AP-16 (task 4346): the member that an outside agent's question names.
+        # The chat gets it with the run tools.
+        "for": "G23",
+        # SW-121g (task 5459): the question kind that no stand-in may answer.
+        # The chat gets it with the run tools.
+        "giver_only": "G23",
+        # SW-121f (task 5042): a second person that an outside agent's
+        # question names, beside `for`. The chat gets it with the run tools.
+        "also_for": "G23",
     },
     ("POST", "/projects/agent-runs/{run_id}/finish"): {
-        "summary": "G23", "idempotency_key": "G23",
+        "summary": "G23", "idempotency_key": "G23", "handoff": "G23",
     },
+    ("POST", "/projects/agent-runs/{run_id}/release"): {"handoff": "G23"},
     # WS-55 EA-6g (EA3-40): the archive request. Its approval is class X (D-OP-13).
     ("POST", "/projects/tasks/{task_id}/archive-request"): {"idempotency_key": "G23"},
     # WS-55 SW-11a: the resume of a stalled run, with the other run tools.
@@ -1519,10 +1599,8 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
     ("POST", "/projects/agent-runs/{run_id}/outside-decision"): {
         "decision": "G23", "where": "G23", "selected": "G23", "idempotency_key": "G23",
     },
-    # WS-55 EA-18a: the list of the questions, with the other run tools.
-    ("GET", "/projects/agent-questions"): {
-        "scope": "G23", "project": "G23", "sort": "G23", "offset": "G23", "limit": "G23",
-    },
+    # WS-MCP SW-32: the run plan, with the other run tools.
+    ("PUT", "/projects/agent-runs/{run_id}/plan"): {"steps": "G23"},
 }
 
 
@@ -1545,7 +1623,13 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
 UI_ACTIONS: dict[str, str] = {
     # ── projectsApi: the tree and the roll-ups ───────────────────────────
     "projectsApi.tree": "projects_tree",
+    # SF-7a (task 4380): the GitHub repository dialog. One tool reads the link,
+    # sets it and clears it.
+    "projectsApi.githubRepo": "set_project_github_repo",
+    "projectsApi.linkGithubRepo": "set_project_github_repo",
+    "projectsApi.unlinkGithubRepo": "set_project_github_repo",
     "projectsApi.summary": "project_summary",
+    "projectsApi.node": "project_summary",
     "projectsApi.portfolio": "project_summary",
     "projectsApi.createProject": "create_project",
     "projectsApi.patchProject": "update_project",
@@ -1555,6 +1639,25 @@ UI_ACTIONS: dict[str, str] = {
     "projectsApi.deleteProject": "delete_project",
     "projectsApi.convertFolder": "convert_folder_to_project",
     "projectsApi.grants": "project_access",
+    # WS-64 PJM-2: the Members dialog.
+    "projectsApi.members": "project_access",
+    "projectsApi.grantAccess": "grant_access",
+    "projectsApi.revokeAccess": "revoke_access",
+    # WS-MDC CC-2: the Today set (`GET /projects/my/today?with_tasks=true`) for
+    # the Today chip of My work. ⚠️ my_work has NO Today view: it reads this
+    # route for the member's day and zone only, and sends no `with_tasks`
+    # (FIELD_EXEMPT). The row names my_work because the fence takes no other
+    # shape: UI_PLANNED needs a class X route and a gap of
+    # `projects_agent_parity.md` §3.3, and UI_EXEMPT needs a class X route.
+    # The chat gets the set with its plan tools in CC-10 (task 1978).
+    "projectsApi.myTodaySet": "my_work",
+    # ── projectsApi: the cycles of the Backlog canvas (WS-39 SP-3a) ──────
+    # SP-5a (Metorite task 964) built each tool, so no row is debt.
+    "projectsApi.cycles": "list_cycles",
+    "projectsApi.cycle": "cycle_detail",
+    "projectsApi.createCycle": "create_cycle",
+    "projectsApi.addCycleTask": "plan_cycle",
+    "projectsApi.removeCycleTask": "plan_cycle",
     # ── projectsApi: analytics and reports ───────────────────────────────
     "projectsApi.stuck": "analytics_stuck",
     "projectsApi.load": "analytics_load",
@@ -1642,7 +1745,7 @@ UI_ACTIONS: dict[str, str] = {
     "agentRunsApi.get": "agent_runs",
     "agentRunsApi.post": "post_agent_activity",
     # EA-12d: "Ask an agent", a member starts a run for their own agent.
-    "agentRunsApi.start": "start_agent_run",
+    "agentRunsApi.start": "start_agent",
     "agentRunsApi.enabled": "waiting_agent_requests",
     # CIV-14k: the Approvals list reads the same rows as the chat tool.
     "agentRunsApi.waiting": "waiting_agent_requests",
@@ -1654,10 +1757,21 @@ UI_ACTIONS: dict[str, str] = {
     # WS-55 SW-11a: a person resumes a stalled run from Needs attention
     # (`resume_agent_run`, PLANNED for EA-12e), and the list itself.
     "agentRunsApi.resume": "resume_agent_run",
-    # SW-43a: a member takes back an answer on the run card
-    # (`withdraw_agent_answer`, PLANNED for SW-43c).
-    "agentRunsApi.withdrawAnswer": "withdraw_agent_answer",
+    # SW-43a and SW-43b: a member takes back or changes an answer on the run
+    # card. SW-43c gives the chat both acts in one tool.
+    "agentRunsApi.withdrawAnswer": "change_agent_answer",
+    "agentRunsApi.replaceAnswer": "change_agent_answer",
     "attentionApi.list": "needs_attention",
+    # The Needs attention lens of My tasks: the same route with `mine=true`.
+    "attentionApi.mine": "needs_attention",
+    # The decisions of one task and the answer of one decision (D173).
+    "decisionsApi.forTask": "my_decisions",
+    "decisionsApi.answer": "answer_decision",
+    # WS-AP AP-9a: the task card asks and withdraws. The route is class C with
+    # the planned tools, so the fence wants UI_ACTIONS (UI_PLANNED takes class
+    # X routes only). AP-10a built both tools and closed gap G25.
+    "decisionsApi.askPerson": "ask_person",
+    "decisionsApi.withdrawAsk": "withdraw_ask",
     # EA-6g: the run's member approves or declines an archive request. It is in
     # UI_EXEMPT: the chat never answers one (D-OP-13).
     # ── notificationsApi ─────────────────────────────────────────────────
@@ -1678,23 +1792,66 @@ UI_ACTIONS: dict[str, str] = {
     "intakeApi.decline": "triage_intake",
     "intakeApi.duplicate": "triage_intake",
     "intakeApi.snooze": "triage_intake",
+    "intakeApi.undoDuplicate": "triage_intake",
+    # ── questionsApi (WS-55 EA-18b): Questions for me ────────────────────
+    "questionsApi.list": "agent_questions",
+    # ── agentsOverviewApi · agentMapApi · agentRecentRunsApi (WS-AGA AGA-11) ─
+    # The Agents at work section, the Agents map and the Recent runs list.
+    # The map is `shape=map` of the overview route, so it shares its tool.
+    "agentsOverviewApi.read": "agents_list",
+    "agentMapApi.read": "agents_list",
+    "agentRecentRunsApi.read": "agent_recent_runs",
+    # ── templatesApi (WS-39 TPL-1b): project templates ───────────────────
+    "templatesApi.list": "list_templates",
+    "templatesApi.save": "save_as_template",
+    "templatesApi.apply": "create_project_from_template",
+    # WS-SF SF-5b (task 4385): the verdict read of the Triage rail. The chat
+    # reads it and shows the one card of the verdict.
+    "intakeApi.verdicts": "check_known_bug",
     # ── export (WS-64 OP-6c) ─────────────────────────────────────────────
-    "export.exportPath": "export_tasks",
+    # Task 4038: the CSV and the Excel path are two functions, so each path
+    # has one decision. The Excel twin is in UI_EXEMPT.
+    "export.exportCsvPath": "export_tasks",
+    # SW-121b: the "Who answers for me" panel. SW-121c (task 5039): its chat tools.
+    "answerStandInsApi.list": "answer_stand_ins",
+    "answerStandInsApi.candidates": "answer_stand_ins",
+    "answerStandInsApi.add": "add_answer_stand_in",
+    "answerStandInsApi.remove": "remove_answer_stand_in",
 }
 
 #: A UI client method the chat does not mirror, and why. The fence allows an
 #: exemption only where the route the method calls is class X. Where a tool
 #: reaches the route, the method names the tool in ``UI_ACTIONS``.
 UI_EXEMPT: dict[str, str] = {
+    # WS-64 PJM-3: the switch of the sidebar. A view state, and no permission.
+    "projectsApi.setScope": _x_reason("PUT", "/projects/my/scope"),
+    "agentRunsApi.releaseSession": (
+        "The Release all runs button of a session on the Agents map (SW-62 item 4). "
+        "The route is class X until SW-62 item 5 builds its chat tool."
+    ),
     "agentRunsApi.archiveApproval": (
         "The run's member answers an agent's request on the task card only "
         "(EA3-40, D-OP-13). The chat lists the request and links the card."
     ),
+    "agentRunsApi.takeQuestion": _x_reason(
+        "POST", "/projects/agent-runs/{run_id}/questions/{question_id}/take"),
+    "agentRunsApi.markSeen": _x_reason("POST", "/projects/agent-runs/{run_id}/seen"),
+    "agentRunsApi.steer": (
+        "The member's own message to the live session of their own run, typed on "
+        "the task card (FORGE-STEER). The chat has no tool that steers a session."
+    ),
     "projectsApi.setViewState": (
-        "The member's own overlay on a saved view (WS-27ae). " + _UI_STATE_REASON
+        "The member's own overlay on a saved view (WS-27ae). "
+        + _x_reason("PUT", "/projects/views/{view_id}/state")
     ),
     "projectsApi.setPositions": (
-        "The hand-dragged order of cards on a saved view. " + _UI_STATE_REASON
+        "The hand-dragged order of cards on a saved view. "
+        + _x_reason("PUT", "/projects/views/{view_id}/positions")
+    ),
+    "projectsApi.mySummary": (
+        "The counts that the Overview tab of My tasks draws (WS-64 OP-11). The "
+        "route is class X: the chat reads the same tasks with my_work and "
+        "list_tasks, and it counts them in its answer."
     ),
     "projectsApi.vocabulary": (
         "The shared vocabulary list of Projects settings. The chat reads a "
@@ -1704,12 +1861,17 @@ UI_EXEMPT: dict[str, str] = {
         "The count shown before an admin deletes or merges a shared entry. "
         "The chat neither deletes nor merges shared entries."
     ),
-    "importApi.upload": _IMPORT_REASON,
-    "importApi.get": _IMPORT_REASON,
-    "importApi.saveMapping": _IMPORT_REASON,
-    "importApi.list": _IMPORT_REASON,
-    "importApi.discard": _IMPORT_REASON,
-    "importApi.apply": _IMPORT_REASON,
+    # Task 4139: the Excel twin of the CSV export. Its route is class X.
+    "export.exportXlsxPath": (
+        "The Excel file of the Export menu (task 4139). "
+        + _x_reason("GET", "/projects/export/tasks.xlsx")
+    ),
+    "importApi.upload": _x_reason("POST", "/projects/import/runs"),
+    "importApi.get": _x_reason("GET", "/projects/import/runs/{run_id}"),
+    "importApi.saveMapping": _x_reason("PUT", "/projects/import/runs/{run_id}/mapping"),
+    "importApi.list": _x_reason("GET", "/projects/import/runs"),
+    "importApi.discard": _x_reason("POST", "/projects/import/runs/{run_id}/discard"),
+    "importApi.apply": _x_reason("POST", "/projects/import/runs/{run_id}/apply"),
 }
 
 #: A UI client method that a later slice gives the chat: method -> its gap id
@@ -1742,9 +1904,19 @@ def tools_by_class(cls: str) -> set[str]:
     return direct | {t for t in COMPOSITE if tool_class(t) == cls}
 
 
+#: A tool that also writes through another tool's route, but is NOT a composite
+#: of it. ``create_task`` with ``files`` patches the description once, to put
+#: each image in it (IMG-2). Its values go in the create itself, with no PATCH
+#: (``test_projects_task_fields.py`` holds that), so ``update_task`` stays out
+#: of COMPOSITE.
+ALSO_WRITES_THROUGH: dict[str, frozenset[str]] = {
+    "create_task": frozenset({"update_task"}),
+}
+
+
 def reaches(tool: str, route_tool: str) -> bool:
     """May ``tool`` issue a call on a route the manifest gives ``route_tool``?"""
-    if tool == route_tool:
+    if tool == route_tool or route_tool in ALSO_WRITES_THROUGH.get(tool, ()):
         return True
     return any(reaches(t, route_tool) for t in COMPOSITE.get(tool, ()))
 

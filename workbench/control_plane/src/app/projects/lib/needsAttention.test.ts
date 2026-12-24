@@ -22,6 +22,7 @@ import {
   CANNOT_ACT,
   CONNECTION_GONE,
   EMPTY_COPY,
+  STALLED_QUIET_HINT,
   attentionGroups,
   attentionPage,
   badgeText,
@@ -99,8 +100,31 @@ const blocked = row({
   age_hours: 0.5,
 });
 
+// WS-MCP SW-44 — an app project with open tasks and no lead. The row names a
+// project, so every task key is null.
+const APP = "3c2b1a09-8f7e-4d6c-b5a4-938271605f4e";
+const noLead = row({
+  kind: "no_lead",
+  task_id: null,
+  task_number: null,
+  title: "CRM",
+  project_id: APP,
+  project_name: "CRM",
+  category: null,
+  owner: null,
+  owner_name: null,
+  run_id: null,
+  run_status: null,
+  client_via: null,
+  client_name: null,
+  reason: null,
+  open_tasks: 3,
+  action: "open_project",
+  actions: ["open_project"],
+});
+
 function page(rows: AttentionRow[], over: Partial<AttentionPage> = {}): AttentionPage {
-  const counts = { stalled: 0, dangling: 0, blocked: 0 };
+  const counts = { stalled: 0, dangling: 0, blocked: 0, no_lead: 0 };
   for (const r of rows) counts[r.kind] += 1;
   return {
     rows,
@@ -133,7 +157,7 @@ describe("the page shape", () => {
       total: 1,
     });
     expect(got.rows).toEqual([stalled]);
-    expect(got.counts).toEqual({ stalled: 1, dangling: 0, blocked: 0 });
+    expect(got.counts).toEqual({ stalled: 1, dangling: 0, blocked: 0, no_lead: 0 });
     expect(got.total).toBe(1);
     expect(got.capped).toBe(false);
     expect(attentionPage(null).rows).toEqual([]);
@@ -174,6 +198,58 @@ describe("the words of a row", () => {
     expect(rowDetail(blocked)).toBe(
       "Blocked by #9 Design the bracket for under an hour. It is in the backlog, and nobody holds it.",
     );
+    const many = row({
+      ...blocked,
+      blockers: [
+        { id: "b1", number: 9, title: "Design the bracket" },
+        { id: "b2", number: 10, title: "Order steel" },
+      ],
+      blocker_count: 2,
+    });
+    const text = rowDetail(many);
+    expect(text).toContain("Blocked by 2 tasks");
+    expect(text).toContain("Design the bracket");
+    expect(text).toContain("Order steel");
+  });
+
+  it("says what an early quiet blocking run holds up (EOS-5)", () => {
+    const quiet = row({
+      reason: "quiet_blocking",
+      age_hours: 0.58, // 35 minutes, as the server rounds it
+      blocks_open: 3,
+      action: "close_run",
+      actions: ["close_run"],
+      can_resume: false,
+    });
+    expect(rowDetail(quiet)).toBe(
+      "No activity on the run of Claude Code for 35 minutes. It blocks 3 open tasks.",
+    );
+    // Under 2 hours reads in minutes, and from 2 hours in hours.
+    expect(rowDetail({ ...quiet, age_hours: 1.5, blocks_open: 1 })).toBe(
+      "No activity on the run of Claude Code for 90 minutes. It blocks 1 open task.",
+    );
+    expect(rowDetail({ ...quiet, age_hours: 3.4 })).toContain("for 3 hours.");
+    // The server offers Close the run only, because Resume refuses a run
+    // with no recovery record.
+    expect(rowActions(quiet)).toEqual(["close_run"]);
+  });
+
+  it("words the stalled hint for a quiet row, and keeps it with none (EOS-5)", () => {
+    const hint = (rows: AttentionRow[]) =>
+      attentionGroups(
+        attentionPage({ rows, counts: { stalled: rows.length }, total: rows.length }),
+      )[0].hint;
+    // With no quiet row (the flag is off), the text is as before.
+    expect(hint([stalled])).toBe(
+      "An agent stopped working, and no session came back after one nudge. Resume asks the same agent client to continue. Close the run frees the task for anyone.",
+    );
+    const quiet = row({ reason: "quiet_blocking", run_id: "r2" });
+    for (const rows of [[quiet], [stalled, quiet]]) {
+      expect(hint(rows)).toBe(STALLED_QUIET_HINT);
+    }
+    expect(STALLED_QUIET_HINT).toContain("may still come back");
+    expect(STALLED_QUIET_HINT).toContain("Ask the owner of the run before you close it.");
+    expect(STALLED_QUIET_HINT).not.toContain("An agent stopped working");
   });
 
   it("names the owner, the caller as You, and no owner", () => {
@@ -217,13 +293,14 @@ describe("the acts of a row", () => {
     expect(ACTION_HINT.resume).toContain("same agent client");
     expect(ACTION_HINT.resume).toContain("keeps the task");
     expect(ACTION_HINT.close_run).toContain("free the task for anyone");
+    expect(ACTION_HINT.close_run).toContain("moves to its lane");
   });
 
-  it("asks before it closes a run, and says that the task stays", () => {
+  it("asks before it closes a run, and says that the assignees stay and the task moves to its lane", () => {
     const copy = closeRunCopy(dangling);
     expect(copy.title).toBe("Close this agent run?");
     expect(copy.body).toContain("Claude Code");
-    expect(copy.body).toContain("The task keeps its status and its assignees.");
+    expect(copy.body).toContain("The assignees stay. The task moves to its lane");
     expect(copy.confirm).toBe(ACTION_LABEL.close_run);
   });
 
@@ -300,8 +377,9 @@ describe("the page wires the lens", () => {
     expect(src).toMatch(/onChanged=\{\(\) => setAttentionVersion\(/);
   });
 
-  it("opens the lens from the badge and the toggle, and a view pick closes it", () => {
-    expect(src).toContain("data-attention-badge");
+  it("opens the lens from the one toggle, and a view pick closes it", () => {
+    // HDR-1 (§9e.3 rule 7): the badge and the toggle are one control.
+    expect(src).not.toContain("data-attention-badge");
     expect(src).toContain("data-attention-toggle");
     // The desktop switch picks through `pickMode`, which leaves the lens.
     expect(src).toMatch(/const pickMode = \(next: ViewMode\) => \{\s*setAttentionFor\(null\);/);
@@ -315,7 +393,7 @@ describe("the page wires the lens", () => {
   });
 
   it("selects no view mode while the lens is on, on both switches", () => {
-    expect(src).toMatch(/const shownMode: ViewMode \| null = attentionLens \? null : mode;/);
+    expect(src).toMatch(/const shownMode: ViewMode \| null = attentionLens \|\| agentsLens \? null : mode;/);
     expect(src.match(/mode=\{shownMode\}/g)?.length).toBe(2);
     const html = renderToStaticMarkup(
       createElement(ModeSwitch<"board" | "list">, {
@@ -330,5 +408,67 @@ describe("the page wires the lens", () => {
   it("keeps the lens off the view modes", () => {
     const commands = readFileSync(join(__dirname, "commands.ts"), "utf8");
     expect(commands).not.toContain("attention");
+  });
+});
+
+describe("the app project with no lead (SW-44)", () => {
+  const noop = () => {};
+  const html = (p: AttentionPage) =>
+    renderToStaticMarkup(
+      createElement(NeedsAttentionList, {
+        page: p,
+        error: null,
+        onOpenTask: noop,
+        onOpenProject: noop,
+        onBack: noop,
+        onChanged: noop,
+      }),
+    );
+
+  it("reads a project row with no task, and drops one with no project", () => {
+    const got = attentionPage({
+      rows: [noLead, { kind: "no_lead", task_id: null }],
+      counts: { no_lead: 1 },
+      total: 1,
+    });
+    expect(got.rows).toEqual([noLead]);
+    expect(got.counts.no_lead).toBe(1);
+  });
+
+  it("draws the kind last, with its heading and its own key", () => {
+    const groups = attentionGroups(page([noLead, blocked]));
+    expect(groups.map((g) => g.kind)).toEqual(["blocked", "no_lead"]);
+    expect(groups[1].heading).toBe("App projects with no lead");
+    expect(rowKey(noLead)).toBe(`no_lead:${APP}`);
+  });
+
+  it("names the project and its open tasks", () => {
+    expect(rowDetail(noLead)).toBe("3 open tasks, and no lead.");
+    expect(rowDetail(row({ ...noLead, open_tasks: 1 }))).toBe("1 open task, and no lead.");
+  });
+
+  it("offers Open project only, and no write", () => {
+    expect(rowActions(noLead)).toEqual(["open_project"]);
+    expect(rowActions(row({ ...noLead, can_act: false }))).toEqual(["open_project"]);
+    expect(runActBlocked(noLead)).toBe(false);
+    expect(ACTION_LABEL.open_project).toBe("Open project");
+  });
+
+  it("links the title and the act to the project, and draws no owner line", () => {
+    const out = html(page([noLead]));
+    expect(out).toContain("App projects with no lead");
+    expect(out).toContain(`href="/projects?project=${APP}"`);
+    expect(out).toContain(">CRM<");
+    expect(out).toContain("Open project");
+    expect(out).toContain("3 open tasks, and no lead.");
+    expect(out).not.toContain("Owner:");
+    expect(out).not.toContain("?task=");
+    expect(out).not.toContain(">Resume<");
+    expect(out).not.toContain(">Close the run<");
+  });
+
+  it("the page opens the project of the row", () => {
+    const src = readFileSync(join(__dirname, "../page.tsx"), "utf8");
+    expect(src).toMatch(/onOpenProject=\{\(id\) => \{/);
   });
 });

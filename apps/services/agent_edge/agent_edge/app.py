@@ -10,6 +10,29 @@ Routes, all under the issuer ``https://mcp.metorite.com``:
   (``/.well-known/oauth-protected-resource/mcp``), which RFC 9728 §3.1 names.
 * ``POST /oauth/token`` and ``POST /oauth/revoke`` — :mod:`agent_edge.token_endpoint`.
 * ``POST /mcp`` — the MCP endpoint (EA-3b-1), :mod:`agent_edge.mcp`.
+* ``POST /mcp/readonly`` — the same endpoint with the read scopes only (SW-34b).
+* ``POST /connectors/pair/start`` and ``POST /connectors/pair/poll`` — the
+  pairing of a local connector (WS-LNK LNK-2), :mod:`agent_edge.connector_pairing`.
+  Each answers 404 while ``LINK_CONNECTOR_ORGS`` is empty, behind the gate below.
+* ``POST /connectors/link/poll``, ``/connectors/link/reply`` and
+  ``/connectors/link/revoke`` — the link door of a local connector (WS-LNK
+  LNK-3a), :mod:`agent_edge.connector_link`. Each takes the link credential
+  as a bearer, and each answers 404 while ``LINK_CONNECTOR_ORGS`` is empty.
+* ``GET /connectors/download/manifest``, ``/manifest.sig`` and ``/installer`` — the
+  download door of the program (WS-LNK LNK-5), :mod:`agent_edge.connector_download`.
+  Public, GET only, and each answers 404 while ``LINK_DOWNLOAD_ON`` is off.
+* ``POST /files/upload`` — the file of an ``attach_task_file`` link (FORGE-W6),
+  :mod:`agent_edge.file_upload`. The link is the bearer, and the route answers
+  404 while ``MCP_FILE_UPLOAD_ORGS`` is empty.
+* ``GET /files/studio`` — one file of a backup of a Studio app (STU-MCP S3a-2),
+  :mod:`agent_edge.studio_file_download`. The link is the bearer, and the route
+  answers 404 while ``STUDIO_DATA_HANDOVER_ORGS`` is empty.
+* ``POST /foreman/sync`` — the call of a Foreman (FORGE-4b),
+  :mod:`agent_edge.foreman_door`. A ``box:runner`` token is the bearer. It
+  answers 404 for an organization off ``AGENT_BOX_HEALTH_ORGS``.
+* ``GET /foreman/map`` — the read of the Foreman screen (FORGE-W12a),
+  :mod:`agent_edge.foreman_map_door`. A ``box:runner`` token is the bearer.
+  It answers 404 while a flag of the map or of the machines is off.
 
 ⚠️ **The flag.** While ``agent_access_enabled`` is false, EVERY request
 answers 404 and does nothing else: every path, every method, ``OPTIONS`` and
@@ -27,14 +50,28 @@ block. Run it locally with ``uvicorn agent_edge.app:app``.
 """
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from acb_auth import agent_oauth
+from acb_auth.secret_check import check_startup_secrets
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from agent_edge import mcp, metadata, token_endpoint
+from agent_edge import (
+    connector_download,
+    connector_link,
+    connector_pairing,
+    file_upload,
+    foreman_door,
+    foreman_map_door,
+    mcp,
+    metadata,
+    studio_file_download,
+    token_endpoint,
+)
 
 #: The discovery documents may be cached for a short time.
 _METADATA_HEADERS = {"Cache-Control": "public, max-age=300"}
@@ -78,6 +115,17 @@ def _resource_metadata_paths() -> list[str]:
     return [base, f"{base}{path}"] if path else [base]
 
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Check the secrets of the edge at start (task 574, WS-2d, BO-8).
+
+    Shadow (the default) logs each empty or public secret by name. Enforce
+    refuses the start. Fence: tests/unit/test_secret_startup_check.py.
+    """
+    check_startup_secrets("agent_edge")
+    yield
+
+
 def create_app() -> FastAPI:
     """Build the edge app. The routes read Settings on each request."""
     app = FastAPI(
@@ -85,6 +133,7 @@ def create_app() -> FastAPI:
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=_lifespan,
     )
     app.add_middleware(EdgeGate)
 
@@ -110,6 +159,40 @@ def create_app() -> FastAPI:
     # of spec §9.6 in their order (the key before the method) and the router
     # never answers a 405 first.
     app.add_api_route(mcp.path(), mcp.endpoint, methods=mcp.ROUTE_METHODS)
+    # SW-34b: the read-only door. The same token, with its scopes narrowed to
+    # the read scopes. Fence: tests/unit/test_mcp_edge_readonly.py.
+    app.add_api_route(mcp.readonly_path(), mcp.readonly_endpoint,
+                      methods=mcp.ROUTE_METHODS)
+    # WS-LNK LNK-2: the pairing of a local connector (integrations_console.md
+    # §3.8.4). No bearer: the program has no credential yet. Fence:
+    # tests/unit/test_connector_pairing.py.
+    app.add_api_route(connector_pairing.START_PATH, connector_pairing.start, methods=["POST"])
+    app.add_api_route(connector_pairing.POLL_PATH, connector_pairing.poll, methods=["POST"])
+    # WS-LNK LNK-3a: the link door (integrations_console.md §3.8.5, D1). The
+    # bearer is the link credential of the pairing. Fences:
+    # tests/unit/test_connector_link_door.py, test_connector_link_r8.py.
+    app.add_api_route(connector_link.POLL_PATH, connector_link.poll, methods=["POST"])
+    app.add_api_route(connector_link.REPLY_PATH, connector_link.reply, methods=["POST"])
+    app.add_api_route(connector_link.REVOKE_PATH, connector_link.revoke, methods=["POST"])
+    # WS-LNK LNK-5: the download door of the program. Public, GET only, three
+    # fixed files of one folder. Each answers 404 while LINK_DOWNLOAD_ON is off.
+    # Fence: tests/unit/test_connector_download.py.
+    app.add_api_route(connector_download.MANIFEST_PATH, connector_download.manifest, methods=["GET"])
+    app.add_api_route(connector_download.SIGNATURE_PATH, connector_download.signature, methods=["GET"])
+    app.add_api_route(connector_download.INSTALLER_PATH, connector_download.installer, methods=["GET"])
+    app.add_api_route(connector_download.INSTALLER_MACOS_PATH, connector_download.installer_macos, methods=["GET"])
+    # FORGE-W6: the file of an attach_task_file link. The bearer is the link.
+    # Fences: tests/unit/test_mcp_edge_file_upload.py and its R8 half.
+    app.add_api_route(file_upload.PATH, file_upload.upload, methods=["POST"])
+    # STU-MCP S3a-2: one file of a backup of a Studio app. The bearer is the
+    # link. Fence: tests/unit/test_mcp_edge_studio_export.py.
+    app.add_api_route(studio_file_download.PATH, studio_file_download.download, methods=["GET"])
+    # FORGE-4b: the call of a Foreman (metorite_forge.md §14.2). Fences:
+    # tests/unit/test_foreman_door.py and its R8 half.
+    app.add_api_route(foreman_door.PATH, foreman_door.sync, methods=["POST"])
+    # FORGE-W12a: the read of the Foreman screen, the map and the machines.
+    # Fences: tests/unit/test_foreman_map_door.py and its R8 half.
+    app.add_api_route(foreman_map_door.PATH, foreman_map_door.read, methods=["GET"])
     return app
 
 

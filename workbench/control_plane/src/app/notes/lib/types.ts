@@ -137,6 +137,8 @@ export interface ActionItem {
   dispatch_ref: string | null;
   /** Why the last dispatch failed (item stays draft so it can be retried). */
   dispatch_error: string | null;
+  /** Task 4829: a regenerate held this email item. No click acts on it. The route sets it. */
+  held?: boolean;
 }
 
 export interface NoteDoc {
@@ -241,6 +243,8 @@ export interface CopilotEvent {
     consulted?: string[];
     /** The question a `fact` event answered. */
     question?: string;
+    /** A `status` event of a run that stopped at its start reads (task 5060). */
+    stopped?: boolean;
   };
   token_cost: number;
   ts: number | null;
@@ -299,6 +303,8 @@ export interface MeetingContext {
   /** Layer 3 — what the business agents reported (CRM, tasks). */
   systems: Record<string, string>;
   is_empty: boolean;
+  /** True when the read failed. The pack is empty, but not for lack of context. */
+  failed?: boolean;
 }
 
 /** One thing to cover in a meeting. Structured so it can be measured live. */

@@ -137,6 +137,9 @@ type WireCatalog = {
     rows?: WireFeedModel[];
     available?: WireFeedModel[];
   };
+  // AROH-4c — the vendors that sign with the platform's identity. The
+  // Console sends the key only while its setting is on.
+  machine_identity_vendors?: string[];
 };
 
 type WireFeedModel = {
@@ -421,6 +424,11 @@ export function catalogFromWire(w: WireCatalog): AiCatalog {
           effectiveFrom: w.credit_price.effective_from,
         }
       : null,
+    // ⚠️ Only when the Console sent it, so the off state builds the same
+    // object as before.
+    ...(w.machine_identity_vendors
+      ? { machineIdentityVendors: [...w.machine_identity_vendors] }
+      : {}),
   };
 }
 
@@ -506,15 +514,29 @@ export async function readAiCatalog(deps: Deps): Promise<Sourced<AiCatalog>> {
   });
 }
 
-export async function readAccounts(deps: Deps): Promise<Sourced<ProviderAccount[]>> {
-  const r = await attempt(() => listProviderCreds(true, deps), (p) =>
-    accountsFromWire((p as { credentials: WireCred[] }).credentials),
-  );
-  return resolve(r, {
-    sample: SAMPLE_CATALOG.accounts,
-    empty: [],
-    owed: OWED.providers,
+/** The vendors that sign with the platform's identity, from a credential
+ *  list (AROH-4c). The Console sends the key only while its setting is on. */
+export function identityVendorsFromWire(body: unknown): string[] {
+  const v = (body as { machine_identity_vendors?: unknown })?.machine_identity_vendors;
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+}
+
+export async function readAccounts(
+  deps: Deps,
+): Promise<Sourced<ProviderAccount[]> & { machineIdentityVendors: string[] }> {
+  let machineIdentityVendors: string[] = [];
+  const r = await attempt(() => listProviderCreds(true, deps), (p) => {
+    machineIdentityVendors = identityVendorsFromWire(p);
+    return accountsFromWire((p as { credentials: WireCred[] }).credentials);
   });
+  return {
+    ...resolve(r, {
+      sample: SAMPLE_CATALOG.accounts,
+      empty: [],
+      owed: OWED.providers,
+    }),
+    machineIdentityVendors,
+  };
 }
 
 /** What each vendor cost US over the window — the operator side of the money.

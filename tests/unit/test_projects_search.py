@@ -567,3 +567,15 @@ def test_a_window_that_starts_inside_a_word_drops_the_half_word() -> None:
     out = pm_search.snippet_of("ating the approval of it",
                                starts_inside=True, ends_inside=False)
     assert out == "…the approval of it"
+
+
+
+def test_task_short_id_parses_only_mt_and_eight_hex_digits():
+    """IDLE-1b (task 4234): the parser of the short-id arm."""
+    from gateway.routes.projects.filters import task_short_id
+
+    assert task_short_id("mt-ca6db440") == "ca6db440"
+    assert task_short_id(" MT-CA6DB440 ") is None  # the prefix is lower case, as get_task gives it
+    assert task_short_id("mt-CA6DB440") == "ca6db440"
+    for bad in ("mt-ca6db44", "mt-ca6db4400", "mt-ca6db44g", "ca6db440", "mt-ca6db440;", "#7", ""):
+        assert task_short_id(bad) is None, bad

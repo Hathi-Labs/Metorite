@@ -7,8 +7,10 @@ The sync engine calls these methods without knowing the provider details.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import math
 import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Generator
@@ -19,7 +21,16 @@ from urllib.parse import unquote
 
 import httpx
 
+from ..import_window import CEILING_DAYS
+
 logger = logging.getLogger(__name__)
+
+
+class ProviderListRefused(Exception):
+    """The provider itself refused a one-time list with an answer that does
+    not change on a second try: a 400, a 403 or a 404 (CE-16h2). A refused
+    token refresh is not this error, so a mailbox that connects again still
+    gets its list."""
 
 
 class ProviderRateLimited(Exception):
@@ -31,6 +42,174 @@ class ProviderRateLimited(Exception):
     then backs off (WS-17 EM-G4a item 9, EM-G4b-f3). The scheduler reads it
     where it degrades other failures, so a rate limit is never degraded
     (EM-G4b review round 1, F2)."""
+
+
+class ProviderDidNotAnswer(Exception):
+    """A provider did not answer a request that writes (HRD-20, task 3224).
+
+    A 502, 503 or 504, or a read timeout, on a send, a reply or a draft write.
+    The write may have landed, so no code tries it again. It holds the name of
+    the provider and the kind of write, and nothing else. It never takes a
+    URL, a request or a response, and it never subclasses
+    ``httpx.HTTPStatusError``, whose text holds the URL. The gateway answers
+    503 with :attr:`detail` (``main._provider_did_not_answer``).
+
+    ``kind`` is ``"send"`` or ``"draft"``. The text never says that nothing
+    was written, because the provider may have done the write before the
+    failure."""
+
+    def __init__(self, provider: str, kind: str) -> None:
+        self.provider = provider
+        self.kind = kind
+        if kind == "draft":
+            tail = "It may not have saved the draft. Check Drafts before you try again."
+        else:
+            tail = "It may not have sent the mail. Check Sent before you try again."
+        self.detail = f"{provider} did not answer. {tail}"
+        super().__init__(self.detail)
+
+
+class ProviderSignInUnchecked(Exception):
+    """The provider did not answer the sign-in check (task 4211).
+
+    A timeout, a network error, a 5xx or a 429 at the token endpoint or at
+    the probe of ``authenticate``. Such a check proves nothing, so
+    ``authenticate`` raises this and does not give False. False means that
+    the provider refused the sign-in.
+
+    The text names the provider, the step and the fault. It holds no URL
+    and no token, so ``auth_failure.is_auth_failure`` does not match it. The
+    sync loop then keeps its exponential backoff and starts no sign-in wait.
+    The gateway answers 503 (``main._provider_sign_in_unchecked``)."""
+
+    def __init__(self, provider: str, step: str, fault: str) -> None:
+        self.provider = provider
+        self.step = step
+        self.fault = fault
+        self.detail = (f"{provider} did not answer the sign-in check at the "
+                       f"{step} ({fault}). The sync tries again.")
+        super().__init__(self.detail)
+
+
+class ProviderSignInThrottled(ProviderSignInUnchecked, ProviderRateLimited):
+    """A 429 of the sign-in check (task 4211).
+
+    It is a ``ProviderRateLimited``, so the scheduler takes it as a delay
+    (``_raised_limit_is_soft``) and the gateway as a throttle. ``response``
+    is the 429, for its ``Retry-After``."""
+
+    def __init__(self, provider: str, step: str,
+                 response: httpx.Response | None = None) -> None:
+        super().__init__(provider, step, "HTTP 429")
+        self.response = response
+
+
+#: The statuses of a probe of the mail API that refuse the access token. The
+#: token endpoint refuses with a 400 or a 401 (``_refresh_refused``).
+PROBE_REFUSED = frozenset({401, 403})
+
+
+def sign_in_fault(provider: str, step: str, exc: BaseException) -> ProviderSignInUnchecked:
+    """The error that ``authenticate`` raises for *exc*, a fault of *step*.
+
+    *exc* is an ``httpx.HTTPError`` that is no refusal. A 429 gives
+    :class:`ProviderSignInThrottled`. Another status gives ``HTTP <n>``. A
+    transport error gives its class and its text. The text never holds the
+    URL, because ``str`` of an ``HTTPStatusError`` names the token endpoint,
+    and the sign-in classifier matches that endpoint."""
+    response = exc.response if isinstance(exc, httpx.HTTPStatusError) else None
+    if response is not None:
+        if response.status_code == 429:
+            return ProviderSignInThrottled(provider, step, response)
+        return ProviderSignInUnchecked(provider, step, f"HTTP {response.status_code}")
+    detail = str(exc).strip()
+    fault = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+    return ProviderSignInUnchecked(provider, step, fault[:200])
+
+
+def probe_answer(provider: str, step: str, response: httpx.Response) -> bool:
+    """The answer of ``authenticate`` for the probe *response* (task 4211).
+
+    True for a 2xx, and False for a refusal (:data:`PROBE_REFUSED`). Any
+    other status raises :func:`sign_in_fault`, because it proves nothing
+    about the sign-in."""
+    if response.is_success:
+        return True
+    if response.status_code in PROBE_REFUSED:
+        return False
+    raise sign_in_fault(provider, step, httpx.HTTPStatusError(
+        f"HTTP {response.status_code}", request=response.request,
+        response=response))
+
+
+#: A gateway fault of a mail API. A read that gets one is tried again. A write
+#: that gets one is not, because the write may have landed (HRD-20).
+GATEWAY_FAULTS = frozenset({502, 503, 504})
+#: The waits before the tries again of a read, and the cap of ``Retry-After``.
+READ_FAULT_WAITS = (0.5, 1.5)
+READ_RETRY_MAX_WAIT_SECS = 5.0
+
+
+def guard_client(
+    client: httpx.AsyncClient, provider: str,
+    write_kind: Callable[[httpx.Request], str | None],
+    *, retry_reads: Callable[[], bool] | bool = True,
+) -> httpx.AsyncClient:
+    """Give *client* the two rules of HRD-20 (task 3224), and return it.
+
+    * A GET that gets 502, 503 or 504 is tried again, twice at most. The wait
+      is ``Retry-After`` up to :data:`READ_RETRY_MAX_WAIT_SECS`, else a short
+      back-off. ``retry_reads`` is a flag, or a function that gives it at each
+      request. Outlook gives ``provider.read_retry_429``, which is OFF unless
+      the caller holds no database session (H-352). Gmail gives False, because
+      ``test_gmail_rate_limits.py`` fences "a 5xx is not retried" (§12.3.5.1).
+    * A request for which *write_kind* gives ``"send"`` or ``"draft"`` is
+      never tried again. A 502, 503 or 504, or a read timeout, raises
+      :class:`ProviderDidNotAnswer`, because the write may have landed.
+
+    It wraps ``client.send`` on the instance, and not a subclass, so a test
+    that replaces ``httpx.AsyncClient`` still reaches the guard.
+    Fence: ``tests/unit/test_outlook_gateway_faults.py`` and
+    ``tests/unit/test_gmail_gateway_faults.py``."""
+    inner = client.send
+
+    async def send(request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        if request.method == "GET" and (
+                retry_reads() if callable(retry_reads) else retry_reads):
+            waits = list(READ_FAULT_WAITS)
+            while True:
+                resp = await inner(request, **kwargs)
+                if resp.status_code not in GATEWAY_FAULTS or not waits:
+                    return resp
+                wait = waits.pop(0)
+                if "Retry-After" in resp.headers:
+                    with contextlib.suppress(ValueError):
+                        asked = float(resp.headers["Retry-After"])
+                        # nan and inf are no wait that a caller can use.
+                        if math.isfinite(asked):
+                            wait = asked
+                    wait = min(max(wait, 0.0), READ_RETRY_MAX_WAIT_SECS)
+                await resp.aclose()
+                await asyncio.sleep(wait)
+        kind = write_kind(request) if request.method != "GET" else None
+        if kind is None:
+            return await inner(request, **kwargs)
+        try:
+            resp = await inner(request, **kwargs)
+        except httpx.ReadTimeout:
+            raise ProviderDidNotAnswer(provider, kind) from None
+        if resp.status_code in GATEWAY_FAULTS:
+            await resp.aclose()
+            raise ProviderDidNotAnswer(provider, kind)
+        return resp
+
+    client.send = send  # type: ignore[method-assign]
+    return client
+
+
+class FolderCheckIncomplete(ValueError):
+    """The provider could not read the whole folder tree, so it made no
+    folder. The cause may pass, so a later try can succeed (H-267)."""
 
 
 class ProviderAttachmentFailed(Exception):
@@ -70,6 +249,92 @@ class ProviderMailTooLarge(Exception):
             f"The provider refused a mail of {size} bytes as too large.")
 
 
+class ProviderFileRefused(Exception):
+    """A provider does not hand over a file of a mail (task 6029).
+
+    ``reason`` is a sentence for the member, with no name and no address. The
+    gateway answers it with ``status``: 404 when the mailbox no longer holds
+    that file, 413 when its mail is too large to read, and 503 when the search
+    for it did not finish. ``code`` is one word for the log line."""
+
+    def __init__(self, code: str, reason: str, status: int = 404) -> None:
+        self.code = code
+        self.reason = reason
+        self.status = status
+        super().__init__(reason)
+
+
+#: The bytes of a saved attachment that go to the file at one time (task 6227).
+SAVE_CHUNK = 1024 * 1024
+#: The reason of a file over the limit of :meth:`BaseEmailProvider.save_attachment`.
+FILE_TOO_LARGE = "This file is larger than the limit of this read, so I did not read it."
+
+
+def file_too_large() -> ProviderFileRefused:
+    """The refusal of a file over the limit of a save (task 6227): a 413."""
+    return ProviderFileRefused("too_large", FILE_TOO_LARGE, 413)
+
+
+async def write_chunks(chunks: AsyncIterator[bytes], out: Any, max_bytes: int) -> int:
+    """Write *chunks* to the open file *out*, and return the count of bytes.
+
+    It raises :func:`file_too_large` as soon as the count passes *max_bytes*.
+    Each write runs in a thread, so a slow disk never stops the event loop.
+    """
+    count = 0
+    async for chunk in chunks:
+        count += len(chunk)
+        if count > max_bytes:
+            raise file_too_large()
+        await asyncio.to_thread(out.write, chunk)
+    return count
+
+
+#: The bytes of a JSON answer that may come before its base64 field.
+_FIELD_HEAD_MAX = 64 * 1024
+
+
+async def base64_field(
+    chunks: AsyncIterator[bytes], name: str,
+) -> AsyncIterator[bytes]:
+    """The decoded bytes of the base64url string field *name* of a JSON answer.
+
+    Task 6227. Gmail gives an attachment only as base64 in a JSON object. This
+    reads the answer a chunk at a time, and yields the bytes of the field a
+    part at a time, so the whole file is never in memory. A base64 text holds
+    no quote and no escape, so the first quote ends the field. The rest of
+    the answer is read and dropped. ``ValueError`` when the field is missing.
+    """
+    import base64
+
+    find = re.compile(rb'"' + re.escape(name.encode()) + rb'"\s*:\s*"')
+    head = bytearray()
+    rest = b""
+    state = "head"
+    async for chunk in chunks:
+        if state == "tail":
+            continue
+        if state == "head":
+            head += chunk
+            found = find.search(head)
+            if found is None:
+                if len(head) > _FIELD_HEAD_MAX:
+                    raise ValueError("the answer has no file field")
+                continue
+            chunk, state = bytes(head[found.end():]), "field"
+            head.clear()
+        end = chunk.find(b'"')
+        if end >= 0:
+            chunk, state = chunk[:end], "tail"
+        text = rest + chunk
+        cut = len(text) if state == "tail" else len(text) - len(text) % 4
+        rest = text[cut:]
+        if cut:
+            yield base64.urlsafe_b64decode(text[:cut] + b"=" * (-cut % 4))
+    if state != "tail":
+        raise ValueError("the answer ended inside the file field")
+
+
 class _RefreshableProvider(Protocol):
     """What :class:`RefreshingBearer` reads from an OAuth provider."""
 
@@ -95,6 +360,23 @@ def _refresh_refused(exc: BaseException) -> bool:
                 and exc.request.url.path.endswith("/token"))
     return (isinstance(exc, ValueError)
             and not isinstance(exc, json.JSONDecodeError))
+
+
+async def refresh_for_sign_in(provider: _RefreshableProvider, name: str) -> bool:
+    """The refresh of ``authenticate`` (task 4211).
+
+    True when the token endpoint gave a new token. False when it refused the
+    refresh with a 400 or a 401 (:func:`_refresh_refused`). A timeout, a
+    network error, a 5xx or a 429 raises :func:`sign_in_fault`, with no URL
+    in its text. A ``ValueError`` (no refresh token, or no app credentials)
+    goes up as it is, so its own text names the cause."""
+    try:
+        await provider._refresh_access_token()
+    except httpx.HTTPError as exc:
+        if _refresh_refused(exc):
+            return False
+        raise sign_in_fault(name, "token endpoint", exc) from None
+    return True
 
 
 class RefreshingBearer(httpx.Auth):
@@ -274,10 +556,11 @@ def canonical_folder(name: str | None) -> str:
 
 
 # Anchor tags + the words that signal an unsubscribe / opt-out link in a body.
-_UNSUB_ANCHOR_RE = re.compile(
-    r'<a\b[^>]*\bhref\s*=\s*["\']([^"\']+)["\'][^>]*>(.*?)</a>',
-    re.IGNORECASE | re.DOTALL,
-)
+# 🔴 In linear time (task 6029). One pattern for the anchor and its text tried
+# each ``<a`` to the end of the mail. Any sender could hold the process with it.
+_ANCHOR_OPEN = re.compile(r"<a\b([^<>]*)>", re.IGNORECASE)
+_ANCHOR_CLOSE = re.compile(r"</a>", re.IGNORECASE)
+_ANCHOR_HREF = re.compile(r"""\bhref\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
 _UNSUB_WORDS = (
     "unsubscribe", "opt out", "opt-out", "optout", "manage preferences",
     "manage your subscription", "manage subscription", "email preferences",
@@ -297,11 +580,22 @@ def find_unsubscribe_link_in_html(html: str | None) -> str | None:
     """
     if not html:
         return None
-    for m in _UNSUB_ANCHOR_RE.finditer(html):
-        href = (m.group(1) or "").strip()
+    pos = 0
+    while (tag := _ANCHOR_OPEN.search(html, pos)) is not None:
+        pos = tag.end()
+        hrefs = _ANCHOR_HREF.findall(tag.group(1))
+        if not hrefs:
+            continue
+        close = _ANCHOR_CLOSE.search(html, pos)
+        if close is None:
+            return None  # no later anchor closes either
+        inner, pos = html[pos:close.start()], close.end()
+        href = hrefs[-1].strip()
         if not href.lower().startswith("http"):
             continue
-        text = re.sub(r"<[^>]+>", " ", m.group(2) or "").lower()
+        # No `<` after the last `>` is a tag, and the pattern would look for one.
+        cut = inner.rfind(">") + 1
+        text = (re.sub(r"<[^>]+>", " ", inner[:cut]) + inner[cut:]).lower()
         haystack = f"{href.lower()} {text}"
         if any(word in haystack for word in _UNSUB_WORDS):
             # Decode the entity-escaped ampersands mailers put in href query
@@ -355,6 +649,29 @@ class Attachment:
     mime_type: str
     size_bytes: int
     provider_attachment_id: str
+    #: The stable id of the part inside its mail, the dedupe key of the
+    #: stored row (task 5779). Gmail: ``partId``. IMAP: the part number.
+    #: Outlook: the attachment id. ``provider_attachment_id`` is only the
+    #: download handle, and Gmail changes it on each fetch.
+    provider_part_id: str | None = None
+    #: True for a file with no ``attachment`` disposition (task 6040). The
+    #: import listed none before, so no row from before migration 660 is its
+    #: own, and ``persist`` never gives it one by its name and size.
+    inline: bool = False
+
+
+@dataclass(frozen=True)
+class MailInvite:
+    """The calendar part of one mail and the sender check of its receiver
+    (WS-CAL CE-16i item 1).
+
+    ``auth_results`` is the FIRST ``Authentication-Results`` header of the
+    mail, or None. ``sender_auth.verdict`` reads it. A
+    stranger writes ``text``, so it is data only.
+    """
+
+    text: str
+    auth_results: str | None = None
 
 
 @dataclass(frozen=True)
@@ -384,6 +701,64 @@ class InlineRead:
 
     images: list[InlineImage] = field(default_factory=list)
     complete: bool = True
+
+
+#: The types of an inline part that are the mail itself, its proof or what its
+#: mail app put there, and never a file of the member.
+_INLINE_NO_FILE_TYPES = frozenset({
+    "text/plain", "text/html", "text/enriched", "text/x-amp-html",
+    "text/calendar", "application/ics", "application/pgp-signature",
+    "application/pgp-encrypted", "application/pkcs7-signature",
+    "application/x-pkcs7-signature", "application/pkcs7-mime",
+    "application/x-pkcs7-mime", "text/rfc822-headers", "text/vcard",
+    "text/x-vcard", "text/directory", "application/ms-tnef", "application/x-mso",
+    "application/vnd.ms-officetheme", "application/applefile",
+})
+#: The same, by the name: the parts that Word and Outlook put in a mail, and
+#: the card of a signature.
+_INLINE_NO_FILE_SUFFIXES = (
+    ".mso", ".wmz", ".emz", ".wmf", ".emf", ".thmx", ".vcf", ".ics", ".asc", ".p7s",
+    ".p7m",
+)
+_INLINE_NO_FILE_NAMES = frozenset({
+    "winmail.dat", "filelist.xml", "colorschememapping.xml", "header.htm", "header.html",
+})
+
+#: The image types that hold a drawing or a scan, and never a logo.
+_DRAWING_TYPES = frozenset({
+    "image/tiff", "image/vnd.dwg", "image/vnd.dxf", "image/x-dwg", "image/x-dxf",
+})
+
+#: The type of a part that names none. ``mimetypes`` reads a table of the
+#: system, and the read of an IMAP file must find what the import found.
+_TYPE_OF_SUFFIX = {
+    **dict.fromkeys((".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".heic",
+                     ".ico"), "image/x-picture"),
+    **dict.fromkeys((".txt", ".htm", ".html"), "text/plain"),
+}
+
+
+def inline_document(filename: str | None, mime_type: str | None) -> bool:
+    """True when an inline part is a file that a member wants, and no picture
+    and no text of the mail. The ONE rule of the three providers (task 6040).
+
+    Apple Mail and many scanners send a PDF or an Office file with
+    ``Content-Disposition: inline``, or with a name and no disposition. The
+    part must have a name. A picture is not here: Gmail and Outlook show it
+    in the body, and IMAP has its own rule (``imap._inline_file``).
+    """
+    name = str(filename or "").strip().lower()
+    kind = str(mime_type or "").split(";", 1)[0].strip().lower()
+    if kind in ("", "application/octet-stream"):
+        kind = _TYPE_OF_SUFFIX.get(
+            "." + name.rpartition(".")[2], "application/octet-stream")
+    main = kind.partition("/")[0]
+    if (not name or kind in _INLINE_NO_FILE_TYPES or name in _INLINE_NO_FILE_NAMES
+            or name.endswith(_INLINE_NO_FILE_SUFFIXES)):
+        return False
+    if main == "multipart" or (main == "image" and kind not in _DRAWING_TYPES):
+        return False
+    return main != "message" or kind == "message/rfc822"
 
 
 def normalize_content_id(value: str | None) -> str:
@@ -432,7 +807,18 @@ class EmailMessage:
     # its label-name map existed) silently erased every label the rule engine had
     # applied on the next re-sync — and since ``rules_processed_at`` was already
     # stamped, the rules never re-applied them. See persist._ON_CONFLICT_UPDATE.
+    # Task 6640: False too when one label of the mail has an id that Gmail does
+    # not list, when the list answer was empty, and when an Outlook item has no
+    # ``categories`` key.
     categories_authoritative: bool = False
+    # The user label ids of the mail that the label list does not name, while it
+    # names others. Then the read can still ADD a label to a stored mail, and it
+    # removes none (``scheduler._add_named_labels``, task 6640).
+    unnamed_labels: set[str] = field(default_factory=set)
+    # The label names that the PROVIDER added and took since its last read, as
+    # ``(added, taken)``. The scheduler writes it on a stored mail before the
+    # label learner runs. None means that nobody judged this mail.
+    label_moves: tuple[set[str], set[str]] | None = None
     # Best unsubscribe target parsed from the List-Unsubscribe header (https
     # one-click preferred, else mailto:). Powers bulk unsubscribe.
     unsubscribe_link: str | None = None
@@ -443,6 +829,35 @@ class EmailMessage:
     # marker with it deletes a row in ``drafts``. A real message whose
     # subject is "[DELETED]" never has it, so the rule cannot meet its row.
     deletion_marker: bool = False
+    # True when the mail holds a calendar invite part (WS-CAL CE-16b). The
+    # Gmail parse sets it from the MIME tree, and the Outlook parse from the
+    # Graph message type (CE-16c). The part itself is not stored.
+    has_invite_part: bool = False
+    # True when the item may only change a stored row, never add one (task
+    # 5248). The Outlook parse sets it for an item with no receivedDateTime
+    # and no internetMessageId, or with an id that Graph cannot address.
+    # ``persist.upsert_message`` then inserts nothing, and it writes only the
+    # fields in ``known_state``.
+    update_only: bool = False
+    # The state fields that an ``update_only`` item really carries, by column
+    # name (``is_read``, ``is_flagged``). A field that the item left out is
+    # not here, so the update never writes a default over a stored value.
+    known_state: dict[str, bool] = field(default_factory=dict)
+    # True when ``received_at`` is an estimate and not a date that the
+    # provider gave (DIG-4a, task 5378). The Outlook parse sets it for an
+    # item with no ``receivedDateTime`` that is not a draft with a
+    # ``lastModifiedDateTime``. The upsert then keeps a stored date.
+    received_at_estimated: bool = False
+    # The ids of ``References`` and then ``In-Reply-To``, each as ``<id>``
+    # (task 5648, §25). Only the IMAP parse sets it, and an empty list means
+    # "read, and no reference". None means that the provider gives its own
+    # thread id (Outlook, Gmail), so the IMAP threading rule never applies.
+    thread_refs: list[str] | None = None
+    # True when the server can give ``provider_message_id`` to ANOTHER mail
+    # later (task 6029). Only the IMAP parse sets it: an IMAP UID names another
+    # mail after the server builds the folder again. Gmail and Outlook never
+    # use an id twice. ``persist.upsert_message`` then empties the row first.
+    provider_id_reusable: bool = False
 
 
 @dataclass
@@ -570,6 +985,34 @@ class BaseEmailProvider(ABC):
     #: §15). Only Outlook does. The forward route reads it with ``getattr``,
     #: because some test fakes do not subclass this class.
     forwards_natively: bool = False
+
+    #: True when :meth:`trash_message` takes the stored Message-ID of the
+    #: mail as ``message_id=`` and refuses a mail with another one (task
+    #: 4095, ``email_app_master_plan.md`` §18.13.3). Only IMAP does, because
+    #: an IMAP UID can name another mail after a change of UIDVALIDITY. Call
+    #: the trash through :func:`trash_checked`, which reads this flag.
+    TRASH_CHECKS_MESSAGE_ID: bool = False
+
+    #: True when a stored id can name another mail, so a read of a stored mail
+    #: needs its proof (task 6066). Only IMAP. Call :func:`read_stored_mail`.
+    READS_CHECK_STORED_MAIL: bool = False
+
+    #: The ``max_days`` of the floor of this mailbox (WS-17 HIST-1). The
+    #: scheduler sets it from ``window_policy.window_max_days(row)`` before
+    #: each sync. A provider that clamps a floor again, such as the IMAP
+    #: import, passes it to ``import_window.sync_floor``. The default is the
+    #: floor of a mailbox with no chosen window.
+    window_max_days: int = CEILING_DAYS
+
+    #: False when :meth:`estimate_window` gives a rough count, so the step
+    #: says "about" (WS-17 EM-S7, §14.4.5 item 3). The estimate route reads it
+    #: with ``getattr``.
+    ESTIMATE_EXACT: bool = True
+
+    #: The most counts of :meth:`estimate_window` that may run at once on one
+    #: provider. The route runs at most 4. A provider with one connection that
+    #: takes one command at a time sets 1.
+    ESTIMATE_COUNTS_AT_ONCE: int = 4
 
     def __init__(self, credentials: dict[str, Any]):
         self.credentials = credentials
@@ -762,6 +1205,7 @@ class BaseEmailProvider(ABC):
     async def bulk_apply(
         self, provider_message_ids: list[str], action: str,
         failed_out: list[str] | None = None,
+        *, message_ids: dict[str, str | None] | None = None,
     ) -> dict[str, str]:
         """Apply one of :attr:`BULK_ACTIONS` to many messages.
 
@@ -780,6 +1224,10 @@ class BaseEmailProvider(ABC):
         The default walks the per-message API one call at a time — correct
         everywhere, slow at volume. Providers with a native batch endpoint
         override this (see :class:`GmailProvider`).
+
+        ``message_ids`` maps each provider id to the stored Message-ID of its
+        row (task 4095). A trash passes it through :func:`trash_checked`, so
+        an IMAP id with no entry fails and lands in ``failed_out``.
         """
         rekeys: dict[str, str] = {}
         for pmid in provider_message_ids:
@@ -788,7 +1236,8 @@ class BaseEmailProvider(ABC):
                 if action == "archive":
                     new_id = await self.move_to_folder(pmid, "archive")
                 elif action == "trash":
-                    new_id = await self.trash_message(pmid)
+                    new_id = await trash_checked(
+                        self, pmid, (message_ids or {}).get(pmid))
                 elif action in ("read", "unread"):
                     await self.apply_flags(pmid, is_read=action == "read")
                 elif action in ("star", "unstar"):
@@ -865,6 +1314,21 @@ class BaseEmailProvider(ABC):
         IMAP, which has no label concept) returns nothing.
         """
         return []
+
+    def label_name(self, label_id: str) -> str | None:
+        """The name of one entry of ``EmailMessage.labels``, with no call. The
+        entry is the name itself, except for Gmail."""
+        return label_id
+
+    async def labels_listed_now(self, label_ids: set[str]) -> dict[str, str]:
+        """``{label id: name}`` of those *label_ids* that the mailbox still
+        lists, from ONE read of its list now (task 6640).
+
+        ``{}`` when the provider has no list or gave no honest answer. The
+        scheduler asks after a sync in which a label went, so an answer from a
+        cache would be wrong here. It never raises.
+        """
+        return {}
 
     async def set_labels(
         self,
@@ -1079,12 +1543,52 @@ class BaseEmailProvider(ABC):
         for start in range(0, len(kept), size):
             yield kept[start:start + size]
 
+    async def estimate_window(
+        self, since: datetime, until: datetime | None = None,
+    ) -> int | None:
+        """The count of the mail that an import from ``since`` would read.
+
+        WS-17 EM-S7 and HIST-1 (``email_app_master_plan.md`` §14.4.5 item 3,
+        §14.6.7). It counts the folders of the import, from ``since``, and
+        below ``until`` when ``until`` is set. So a count can cover only the
+        new history of an extend (§14.4.5b). It reads and writes no database
+        row. A failed request raises. This default knows no count and gives
+        None, and the route then answers ``messages: null``.
+        """
+        return None
+
+    async def close_open_connection(self) -> None:
+        """Close a connection that this provider holds open, with no wait.
+
+        The estimate route calls it in a ``finally``, after a count that
+        succeeded, failed or timed out (WS-17 HIST-1). An HTTP provider
+        holds no connection of its own, so this default does nothing. IMAP
+        logs out."""
+        return None
+
     @abstractmethod
     async def get_attachment(
         self, provider_message_id: str, provider_attachment_id: str
     ) -> bytes:
         """Download an attachment's raw bytes."""
         ...
+
+    async def save_attachment(
+        self, provider_message_id: str, provider_attachment_id: str, out: Any,
+        *, max_bytes: int,
+    ) -> int:
+        """Write the raw bytes of an attachment to the open file *out* (task 6227).
+
+        It returns the count of bytes. Past *max_bytes* it raises
+        :func:`file_too_large`. This default reads the whole file with
+        :meth:`get_attachment`, and then writes it. A provider that can send
+        the file in parts overrides it, so a large file is never whole in memory.
+        """
+        data = await self.get_attachment(provider_message_id, provider_attachment_id)
+        if len(data) > max_bytes:
+            raise file_too_large()
+        await asyncio.to_thread(out.write, data)
+        return len(data)
 
     async def get_inline_images(
         self, provider_message_id: str, *, max_count: int, max_bytes: int,
@@ -1104,6 +1608,103 @@ class BaseEmailProvider(ABC):
         shows the alt text, as before.
         """
         return InlineRead()
+
+
+def trash_checks_message_id(provider: Any) -> bool:
+    """True when the trash of ``provider`` checks the stored Message-ID.
+
+    Task 4095 (§18.13.3). It reads :attr:`BaseEmailProvider.TRASH_CHECKS_MESSAGE_ID`
+    and asks for ``True`` itself, because an attribute of a ``MagicMock`` fake
+    is a mock and not ``True``."""
+    return getattr(provider, "TRASH_CHECKS_MESSAGE_ID", False) is True
+
+
+async def trash_checked(
+    provider: Any, provider_message_id: str, message_id: str | None,
+) -> str | None:
+    """Trash one mail, with its stored Message-ID when the provider checks it.
+
+    Task 4095 (§18.13.3). Each caller that has the row of the mail calls the
+    trash through this function. IMAP gets ``message_id=``, and it raises,
+    and moves nothing, when the mail at the UID has another Message-ID or
+    when ``message_id`` is empty. Gmail and Outlook get the call as before,
+    so their signature and each test fake stay as they are."""
+    if trash_checks_message_id(provider):
+        return await provider.trash_message(provider_message_id, message_id=message_id)
+    return await provider.trash_message(provider_message_id)
+
+
+#: Task 4095 (``email_app_master_plan.md`` §18.13.3): the stored Message-ID
+#: of a row. An IMAP row from before task 4100 keeps it as the thread id and
+#: leaves ``internet_message_id`` empty, so the read falls back to
+#: ``thread_id``, as ``reply_card._read_reply_to`` does.
+#:
+#: Task 4100: a Drafts or Sent row reads no ``thread_id``. The IMAP parse puts
+#: the In-Reply-To of the parent in ``thread_id`` when a mail has no
+#: Message-ID, and an old Drafts or Sent row holds a bare UID that can name
+#: that parent in INBOX. So such a row gives NULL, and its trash moves nothing.
+#: Since task 4100 the parse stores the mail's own Message-ID in
+#: ``internet_message_id``, which wins for each folder. The gate names the
+#: folders and not ``inbox``, because the delete route and the bulk route
+#: write ``folder = 'trash'`` before this read. Known limit: an old Drafts or
+#: Sent row that those two routes trash has already lost its folder here.
+STORED_MESSAGE_ID_EXPR = (
+    "COALESCE(NULLIF(internet_message_id, ''),"
+    " CASE WHEN LOWER(COALESCE(folder, '')) NOT IN ('drafts', 'draft', 'sent')"
+    " THEN thread_id END)")
+
+#: The columns that :meth:`StoredMail.of` reads. A Sent row with the id
+#: ``<mailbox>:<uid>`` names a mail of that mailbox (``_rekey_legacy_imap_rows``),
+#: so its ``thread_id`` counts too. A read of it needs the arrival date as well.
+STORED_MAIL_COLUMNS = (
+    f"internet_message_id AS own_id, COALESCE({STORED_MESSAGE_ID_EXPR},"
+    " CASE WHEN LOWER(folder) = 'sent' AND provider_message_id ~ ':[0-9]+$'"
+    " THEN thread_id END) AS message_id, received_at")
+
+
+@dataclass(frozen=True)
+class StoredMail:
+    """What a row says about its mail, so that a read can prove that the mail
+    at the stored id is the same one (task 6066)."""
+
+    #: The Message-ID of the mail, or None when the row holds none for sure.
+    own_id: str | None = None
+    #: :data:`STORED_MESSAGE_ID_EXPR`. With no ``own_id`` it can name the parent.
+    message_id: str | None = None
+    #: The INTERNALDATE of the mail, as the import stored it.
+    received_at: datetime | None = None
+
+    @classmethod
+    def of(cls, row: Any) -> StoredMail:
+        return cls(getattr(row, "own_id", None), getattr(row, "message_id", None),
+                   getattr(row, "received_at", None))
+
+
+def reads_check_stored_mail(provider: Any) -> bool:
+    """True when a read of a stored mail of ``provider`` needs its
+    :class:`StoredMail`. It asks for ``True`` itself, because an attribute of a
+    ``MagicMock`` fake is a mock."""
+    return getattr(provider, "READS_CHECK_STORED_MAIL", False) is True
+
+
+async def read_stored_mail(
+    provider: Any, provider_message_id: str, stored: StoredMail | None, *,
+    body_only: bool = False, search: bool = True,
+) -> EmailMessage:
+    """The full mail of one stored row. THE one read of it (task 6066).
+
+    A UID of IMAP can name another mail after the server built the folder
+    again. So IMAP raises :class:`ProviderFileRefused` when nothing proves that
+    the mail is the one of ``stored``, and the caller then shows and stores no
+    text. With ``search`` it looks for a mail that moved. The id of Gmail and of
+    Outlook is stable, so they get the call as before. ``body_only`` is for
+    them."""
+    if reads_check_stored_mail(provider):
+        return await provider.get_checked_message(
+            provider_message_id, stored or StoredMail(), search=search)
+    if body_only:
+        return await provider.get_message_body(provider_message_id)
+    return await provider.get_message(provider_message_id)
 
 
 def local_folder_after_move(provider: Any, name: str) -> str | None:

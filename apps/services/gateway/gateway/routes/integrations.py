@@ -18,12 +18,14 @@ GET  /integrations/test?service={name}
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import httpx
 from acb_auth import (
@@ -35,13 +37,24 @@ from acb_auth import (
     require_role,
 )
 from acb_common import env_guard, get_logger, get_settings
+from acb_common.brand import branded, product_name
+from acb_common.url_mask import mask_server_url
 from acb_llm.key_store import CUSTOM_INTEGRATION_TYPE, INTEGRATION_ENV_MAP
 from fastapi import APIRouter, Depends, HTTPException, status
 from gateway import outbound_guard
 from gateway.connections import github as github_connection
+from gateway.connections import profile_trigger
 from gateway.connections import store as connection_store
 from gateway.db import current_tenant, tenant_session
-from pydantic import BaseModel, StrictBool, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import text
 
 _log = get_logger("gateway.integrations")
@@ -200,22 +213,18 @@ _SETUP_GUIDES: dict[str, dict[str, Any]] = {
     # (`RETIRED_SERVICE_IDS`). Fence: `tests/unit/test_gmail_one_scope_set.py`.
     "whatsapp": {
         "label": "WhatsApp Business",
-        "description": "Manage WhatsApp Business numbers via Meta's official "
-        "Cloud API. Connect one or more numbers — each stored as its own "
-        "per-account encrypted token, so several numbers coexist.",
-        "setup_url": "https://business.facebook.com/wa/manage/",
+        "description": "The WhatsApp Business numbers that are connected "
+        "through Meta's official Cloud API. Each one is stored with its own "
+        "encrypted token.",
+        # No setup link and no steps: no app offers a person a new WhatsApp
+        # connection (D241.14, QW-4, 2026-11-30).
+        "setup_url": "",
         "docs_url": "https://developers.facebook.com/docs/whatsapp/cloud-api",
-        "instructions": (
-            "WhatsApp connects per-number (multi-account) via a guided wizard:\n"
-            "1. Open the WhatsApp app → Connect a number (one-click Embedded "
-            "Signup, or paste your phone-number id + token).\n"
-            "2. The wizard live-tests the credentials against Meta before "
-            "saving. Repeat to add more numbers."
-        ),
+        "instructions": "",
         # NO env_vars: WhatsApp is multi-account (wa_accounts,
         # per-account encrypted tokens) via /whatsapp/accounts — not a
         # process-wide credential. The APIs tab renders a dedicated connector
-        # (list numbers + disconnect + a link to the connect wizard).
+        # (list numbers + disconnect).
         "env_vars": [],
     },
     "smtp": {
@@ -247,19 +256,19 @@ _SETUP_GUIDES: dict[str, dict[str, Any]] = {
         # `PUT /keys` refuse `GITHUB_TOKEN` with 422: its one writer is
         # `PUT /integrations/github/token`.
         "description": (
-            "Pull requests and checks on your tasks, through the Metorite "
+            branded("Pull requests and checks on your tasks, through the Metorite "
             "GitHub App. A personal access token is the advanced path, for "
-            "private agent repositories."
+            "private agent repositories.")
         ),
         "uses": ["Pull requests", "Checks", "Repo access"],
         # No "Get credentials" link: the GitHub card is the way in (GH-7).
         "setup_url": "",
         "docs_url": "https://docs.github.com/en/apps/using-github-apps/installing-a-github-app-from-a-third-party",
         "instructions": (
-            "Press Connect GitHub, pick the GitHub account and the "
+            branded("Press Connect GitHub, pick the GitHub account and the "
             "repositories, and confirm in Metorite.\n\n"
             "Advanced: paste a personal access token with the `repo` scope "
-            "when an agent must read a private repository."
+            "when an agent must read a private repository.")
         ),
         "env_vars": [
             {"key": "GITHUB_TOKEN", "label": "Personal access token (Advanced)", "sensitive": True},
@@ -323,8 +332,8 @@ _SETUP_GUIDES: dict[str, dict[str, Any]] = {
         # keys read-only under `operator_env_vars`, because layer B refuses
         # each one. Fence: `tests/unit/test_integrations_mail_app_keys.py`.
         "description": (
-            "Outlook and Microsoft 365 mail. Metorite owns this app, and the "
-            "operator sets it on the server."
+            branded("Outlook and Microsoft 365 mail. Metorite owns this app, and the "
+            "operator sets it on the server.")
         ),
         "setup_url": "",
         "docs_url": "",
@@ -379,6 +388,33 @@ async def _db_query(sql: str, **params: Any) -> list[dict[str, Any]]:
     return await get_key_store()._execute(sql, **params)
 
 
+async def _custom_api_sql(sql: str, **params: Any) -> list[dict[str, Any]]:
+    """Run one statement on ``custom_api_definitions`` in the caller's tenant.
+
+    INT-FIX-1 (R5). The statement runs in ``tenant_session()`` of the bound
+    tenant, so FORCE RLS shows and changes only the rows of that org. With no
+    bound tenant, ``tenant_session`` raises ``TenantUnbound``. A statement with
+    no result rows answers ``[]``.
+    """
+    org = current_tenant()
+    async with tenant_session(str(org) if org else None) as db:
+        result = await db.execute(text(sql), params)
+        if not result.returns_rows:
+            return []
+        return [dict(row) for row in result.mappings().all()]
+
+
+#: The one message of a failed custom API statement. The browser never gets
+#: the database text (INT-FIX-1). The server log names the exception class.
+CUSTOM_API_STORE_ERROR = "The custom API store is not available. Try again later."
+
+
+def _custom_api_failed(op: str, exc: Exception) -> HTTPException:
+    """Log a failed custom API statement by its class, and make the fixed 500."""
+    _log.warning("integrations.custom_store_failed", op=op, error=type(exc).__name__)
+    return HTTPException(500, CUSTOM_API_STORE_ERROR)
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -398,6 +434,13 @@ APP_OWNED_SERVICES: dict[str, tuple[str, str]] = {
 #: What the Zoho CRM test says when the org has no live CRM connection.
 ZOHO_CRM_NOT_CONNECTED = (
     "Zoho is not connected for your organization. Connect it in CRM settings."
+)
+
+#: Bug 3766 (S1a): what ``/test`` says for a custom API of the org. No checker
+#: exists for it, so the test never reads its keys.
+CUSTOM_API_NOT_TESTABLE = branded(
+    "Metorite cannot test a custom API yet, and the chat cannot use it. To use "
+    "this service in the chat, add its MCP server in Integrations."
 )
 
 
@@ -703,7 +746,7 @@ async def _custom_key_services() -> dict[str, str]:
     written straight into the table, or before the fix, can hold one.
     """
     try:
-        rows = await _db_query(
+        rows = await _custom_api_sql(
             "SELECT * FROM custom_api_definitions ORDER BY created_at"
         )
     except Exception as exc:
@@ -716,9 +759,8 @@ async def _custom_key_services() -> dict[str, str]:
                 "integrations.custom_row_reserved_id", service_id=row.get("service_id"),
             )
             continue
-        for var in row.get("env_vars") or []:
-            if isinstance(var, dict) and isinstance(var.get("key"), str):
-                services.setdefault(var["key"], str(row.get("service_id", "")))
+        for var in _keyed_entries(row.get("env_vars")):
+            services.setdefault(var["key"], str(row.get("service_id", "")))
     return services
 
 
@@ -893,7 +935,7 @@ async def integration_status(
 
     # Merge user-added custom API definitions from DB
     try:
-        custom_rows = await _db_query(
+        custom_rows = await _custom_api_sql(
             "SELECT * FROM custom_api_definitions ORDER BY created_at"
         )
         known = {r["service"] for r in result} | RESERVED_SERVICE_IDS
@@ -922,6 +964,44 @@ async def _stored_custom_keys(store: Any) -> dict[str, list[str]]:
     return keys
 
 
+#: API-6 (task 3792) and API-6b (bug 3766). A custom row from "Add API" stores
+#: keys, and no chat path reads them. Each custom row says so, for each org and
+#: with no flag. The text names the way that works: an MCP server.
+CUSTOM_ROW_CHAT_USE: dict[str, Any] = {
+    "usable": False,
+    "note": (
+        "The chat cannot use a custom API yet. To use this service in the chat, "
+        "add its MCP server in Integrations."
+    ),
+}
+
+
+#: Bug 3766 (S1f): the 400 of a definition with an entry that names no key.
+CUSTOM_API_ENTRY_WITHOUT_KEY = (
+    "Each entry of env_vars must have a key name, such as ACME_API_KEY. Add the "
+    "key name, or remove the entry."
+)
+
+
+def _has_key_name(entry: Any) -> bool:
+    """True when one ``env_vars`` entry names a key."""
+    if not isinstance(entry, dict):
+        return False
+    key = entry.get("key")
+    return isinstance(key, str) and bool(key.strip())
+
+
+def _keyed_entries(stored: Any) -> list[dict[str, Any]]:
+    """The entries of a stored ``env_vars`` value that name a key.
+
+    A stored value that is not a list has no entry. So one bad row raises no
+    error in a reader.
+    """
+    if not isinstance(stored, list):
+        return []
+    return [entry for entry in stored if _has_key_name(entry)]
+
+
 def _custom_status_row(
     row: dict[str, Any], custom_keys_by_service: dict[str, list[str]],
 ) -> dict[str, Any]:
@@ -930,19 +1010,27 @@ def _custom_status_row(
     🔒 A custom key lives in the store of the organization
     (``custom:<service_id>:<key in lower case>``), and never in the env since
     2026-10-05. A value that an older env write left still counts.
+
+    A definition with no key (a public API) needs nothing, so it is
+    configured, and its storage is ``none``.
+
+    🔒 Each row carries ``chat_use`` with ``usable`` false. So ``configured``
+    true never reads as usable in the chat (bug 3766).
     """
     svc = row["service_id"]
-    env_vars = row.get("env_vars") or []
+    stored = row.get("env_vars") or []
+    # A stored entry with no key name is skipped, so one bad entry removes no
+    # row from the list. A row with only bad entries is not set up.
+    env_vars = _keyed_entries(stored)
     custom_db = custom_keys_by_service.get(svc, [])
 
     def _held(key: str) -> bool:
         return key.lower() in custom_db or bool(os.getenv(key, ""))
 
-    configured = bool(
-        env_vars and all(_held(v.get("key", "")) for v in env_vars if v.get("key"))
-    )
-    missing = [v["key"] for v in env_vars if not _held(v.get("key", ""))]
-    storage = "encrypted-db" if custom_db else ("env-file" if configured else "none")
+    configured = bool(env_vars or not stored) and all(_held(v["key"]) for v in env_vars)
+    missing = [v["key"] for v in env_vars if not _held(v["key"])]
+    in_env = bool(env_vars) and configured
+    storage = "encrypted-db" if custom_db else ("env-file" if in_env else "none")
     return {
         "service": svc,
         "label": row.get("label", svc),
@@ -961,6 +1049,7 @@ def _custom_status_row(
         "storage": storage,
         "category": row.get("category", "custom"),
         "is_custom": True,
+        "chat_use": dict(CUSTOM_ROW_CHAT_USE),
     }
 
 
@@ -1343,11 +1432,23 @@ async def discover_api(
     The returned definition can be reviewed, then saved via
     POST /integrations/custom and credentials entered via
     POST /integrations/configure.
+
+    The model call goes through the Console (``acb_llm.client.complete``),
+    never to a vendor directly (task 2449 A6, D90 clause 3).
+
+    **API-8a S4b** (``api_connections.md`` §2.14, task 4891). For each org,
+    the call names the app :data:`DISCOVER_APP` and the feature
+    :data:`DISCOVER_FEATURE` on the meter, and a 402 of the Router answers
+    402 ``no_credits``. With ``API_DISCOVERY_ORGS`` off, the answer does not
+    change. With it on, each result also has ``host`` (a bare public host,
+    else empty) and ``openapi_url`` (an address that passes rule 1 of the
+    fetch, else empty). The route fetches neither. Fences:
+    ``tests/unit/test_integrations_discover_routed.py`` and
+    ``tests/unit/test_api_discovery_ai.py``.
     """
-    import json as _json  # noqa: PLC0415
+    from acb_common.api_connections_flag import api_discovery_allowed
 
-    import litellm as _litellm  # noqa: PLC0415
-
+    extended = api_discovery_allowed(user.organization_id)
     if not req.query.strip():
         raise HTTPException(status_code=400, detail="query cannot be empty")
 
@@ -1410,70 +1511,232 @@ Each item in the array must have EXACTLY these fields:
 }
 
 - env var keys: SCREAMING_SNAKE_CASE, e.g. NOTION_API_TOKEN, GOOGLE_SHEETS_SA_JSON_PATH
+- env_vars: use [] for a public API that needs no key
 - sensitive=true for secrets/tokens; sensitive=false for plain URLs/IDs
 - domain: base domain only, no https://, used for logo fetching
 - Return ONLY the JSON array, no markdown fences, no extra text"""
     )
+    if extended:
+        prompt += _DISCOVER_DRAFT_FIELDS
 
-    # 3. Call LLM — try models in order of preference
-    _models = [
-        "deepseek/deepseek-chat",
-        "openai/gpt-4o-mini",
-        "gpt-4o-mini",
-        "anthropic/claude-haiku-20240307",
-    ]
-    last_err: Exception | None = None
-    for model in _models:
-        try:
-            resp = await _litellm.acompletion(
-                model=model,
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.1,
-                max_tokens=2400,
-            )
-            content = (resp.choices[0].message.content or "").strip()
-            # Strip markdown code fences if present
-            if "```" in content:
-                content = "\n".join(
-                    ln for ln in content.splitlines()
-                    if not ln.strip().startswith("```")
-                ).strip()
-            parsed = _json.loads(content)
-            # Accept both array and single-object responses
-            if isinstance(parsed, dict):
-                parsed = [parsed]
-            if not isinstance(parsed, list) or not parsed:
-                raise ValueError("Expected a non-empty JSON array")
-            # Validate each item
-            results: list[dict[str, Any]] = []
-            for item in parsed:
-                if item.get("service_id") and item.get("label") and item.get("env_vars"):
-                    results.append(item)
-            if not results:
-                raise ValueError("No valid API definitions in response")
-            _log.info(
-                "integrations.discover",
-                query=query,
-                count=len(results),
-                service_ids=[r.get("service_id") for r in results],
-                model=model,
-                actor=user.email,
-            )
-            return {
-                "ok": True,
-                "results": results,
-                "query": query,
-                "web_enhanced": bool(web_context),
-                "model": model,
-            }
-        except (_json.JSONDecodeError, ValueError):
-            continue
-        except Exception as exc:
-            last_err = exc
-            continue
+    # 3. Call the model through the Console (task 2449 A6).
+    #
+    # 🔴 This was a direct `litellm.acompletion` loop over four hard-coded
+    # models. The tenant plane holds no provider key (owner rule, 2026-11-08),
+    # so all four failed, and the member read the vendor's raw 401: "x-api-key
+    # header is required". `complete` sends the TIER to the Console, which
+    # owns the keys, the failover across models and the bill.
+    from acb_common._log import automation_agent_scope, bind_run_context, run_context_scope
+    from acb_llm.client import LLMTier, complete
+    from acb_llm.routed import RoutedRefusal
 
-    err_detail = str(last_err) if last_err else "No LLM model available"
-    raise HTTPException(status_code=500, detail=f"Discovery failed: {err_detail}")
+    try:
+        # S4b: the app and the feature of the call reach the usage row of the
+        # Console. The member stays as the session bound it.
+        with run_context_scope():
+            bind_run_context(app=DISCOVER_APP)
+            with automation_agent_scope(DISCOVER_FEATURE):
+                content = await complete(
+                    tier=LLMTier.TIER_2,
+                    messages=[{"role": "user", "content": prompt}],
+                    max_tokens=2400,
+                    job="structured",
+                )
+    except RoutedRefusal as exc:
+        if exc.status != 402:
+            raise _discover_failed(exc, query, user.email) from exc
+        _log.warning("integrations.discover_no_credits", actor=user.email)
+        raise HTTPException(
+            status_code=402,
+            detail={"code": "no_credits", "message": DISCOVER_NO_CREDITS},
+        ) from None
+    except Exception as exc:
+        # ⚠️ The vendor text goes to the log, never to the member. `ref` lets
+        # an operator find this line from what the member reads out.
+        raise _discover_failed(exc, query, user.email) from exc
+
+    results = _discovered_definitions(content)
+    if not results:
+        _log.warning(
+            "integrations.discover_unreadable",
+            query=query,
+            answer_head=(content or "")[:200],
+            actor=user.email,
+        )
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "AI discovery could not make an API list for that name. "
+                "Try again, or type the product name, such as \"Salesforce CRM\"."
+            ),
+        )
+    _log.info(
+        "integrations.discover",
+        query=query,
+        count=len(results),
+        service_ids=[r.get("service_id") for r in results],
+        actor=user.email,
+    )
+    if extended:
+        results = [_with_draft_fields(r) for r in results]
+    return {
+        "ok": True,
+        "results": results,
+        "query": query,
+        "web_enhanced": bool(web_context),
+    }
+
+
+#: The app and the feature of the discovery call on the meter (API-8a S4b).
+DISCOVER_APP = "integrations"
+DISCOVER_FEATURE = "integrations.discover"
+DISCOVER_NO_CREDITS = (
+    "Your organization has no AI credits left, so AI discovery made no list. "
+    "An admin can add credits."
+)
+#: The two fields that the prompt asks for with ``API_DISCOVERY_ORGS`` on.
+_DISCOVER_DRAFT_FIELDS = (
+    "\n\nEach item also has two more fields:\n"
+    '- "host": the host name of the API only, such as api.notion.com, or ""\n'
+    '- "openapi_url": the https address of the OpenAPI document of the API, or ""'
+)
+
+
+def _with_draft_fields(item: dict[str, Any]) -> dict[str, Any]:
+    """*item* with ``host`` and ``openapi_url`` (API-8a S4b). ``host`` is a
+    bare public host (``api_document.public_host``), else empty.
+    ``openapi_url`` passes rule 1 of the fetch (``plain_https_url``), else
+    empty. Nothing fetches either value."""
+    from gateway.connections.api_document import public_host
+    from gateway.connections.api_org_rules import plain_https_url
+
+    host, url = item.get("host"), item.get("openapi_url")
+    return {
+        **item,
+        "host": str(host).lower() if public_host(host) else "",
+        "openapi_url": url if isinstance(url, str) and plain_https_url(url) else "",
+    }
+
+
+def _discover_failed(exc: Exception, query: str, actor: str | None) -> HTTPException:
+    """The 502 of a discovery call that failed. The vendor text goes to the
+    log, never to the member."""
+    from acb_llm.run_errors import classify_run_error, run_ref
+
+    ref = run_ref()
+    _log.warning(
+        "integrations.discover_failed",
+        ref=ref,
+        code=classify_run_error(exc),
+        error=str(exc)[:500],
+        query=query,
+        actor=actor,
+    )
+    return HTTPException(
+        status_code=502,
+        detail=(
+            "AI discovery could not reach the AI model just now. "
+            f"Try again in a minute. Reference: {ref}."
+        ),
+    )
+
+
+def _discovered_definitions(content: str) -> list[dict[str, Any]]:
+    """The model's answer as a list of API definitions. Empty when unreadable.
+
+    The model may wrap the JSON in a markdown fence, and it may answer one
+    object in place of an array. An item without ``service_id`` and ``label``
+    is dropped, and so is an item with no ``env_vars`` list. An empty list is
+    legal: a public API needs no key. An entry with no key name is dropped. An
+    item whose entries are all dropped goes too, so it does not read as public.
+    """
+    body = "\n".join(
+        ln for ln in (content or "").splitlines() if not ln.strip().startswith("```")
+    ).strip()
+    try:
+        parsed = json.loads(body)
+    except json.JSONDecodeError:
+        return []
+    if isinstance(parsed, dict):
+        parsed = [parsed]
+    if not isinstance(parsed, list):
+        return []
+    found: list[dict[str, Any]] = []
+    for item in parsed:
+        if not (
+            isinstance(item, dict)
+            and item.get("service_id") and item.get("label")
+            and isinstance(item.get("env_vars"), list)
+        ):
+            continue
+        entries = [v for v in item["env_vars"] if _has_key_name(v)]
+        if entries or not item["env_vars"]:
+            found.append(_without_unsafe_links({**item, "env_vars": entries}))
+    return found
+
+
+# ---------------------------------------------------------------------------
+# The links of a definition (bug 3766, S1c)
+# ---------------------------------------------------------------------------
+# A model writes `setup_url`, `docs_url` and `domain`. The console puts the two
+# URLs in `href`, and it puts the domain in the logo URLs.
+
+_HOST_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_BARE_HOST_RE = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*")
+
+
+def _is_https_url(value: str) -> bool:
+    """True for an ``https://`` URL with a host, no space and no backslash.
+
+    The host part is ASCII, with no ``@`` and no ``%``. User information such as
+    ``https://good.com@evil.com/`` hides the real host, and so do an encoded
+    character and a letter that looks like another letter.
+    """
+    if "\\" in value or any(ch.isspace() or not ch.isprintable() for ch in value):
+        return False
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname
+    except ValueError:
+        return False
+    netloc = parts.netloc
+    if "@" in netloc or "%" in netloc or not netloc.isascii():
+        return False
+    return parts.scheme == "https" and bool(host)
+
+
+def _is_bare_host(value: str) -> bool:
+    """True for a host name only: no scheme, port, path, query or user."""
+    return len(value) <= 253 and _BARE_HOST_RE.fullmatch(value) is not None
+
+
+#: Each link field, its check, and the words of the 400. Empty is always legal.
+_LINK_FIELDS: tuple[tuple[str, Any, str], ...] = (
+    ("setup_url", _is_https_url,
+     "The setup URL must start with https://. Type a full https address, or "
+     "leave the field empty."),
+    ("docs_url", _is_https_url,
+     "The documentation URL must start with https://. Type a full https "
+     "address, or leave the field empty."),
+    ("domain", _is_bare_host,
+     "The domain must be a host name only, such as notion.so. Remove https://, "
+     "each path and each port, or leave the field empty."),
+)
+
+
+def _without_unsafe_links(item: dict[str, Any]) -> dict[str, Any]:
+    """A discovered definition with each unsafe link field set to empty.
+
+    So the console never draws an unsafe link, and the save of a discovered
+    definition does not fail on a link that the model wrote badly.
+    """
+    clean = dict(item)
+    for field, is_safe, _words in _LINK_FIELDS:
+        if field in clean:
+            value = clean[field]
+            value = value.strip() if isinstance(value, str) else ""
+            clean[field] = value if value and is_safe(value) else ""
+    return clean
 
 
 # ---------------------------------------------------------------------------
@@ -1492,13 +1755,42 @@ class CustomApiDef(BaseModel):
     env_vars: list[dict[str, Any]] = []
 
 
+async def _key_of_another_custom_api(req: CustomApiDef) -> tuple[str, str] | None:
+    """``(key, service_id)`` when another custom definition of the bound org
+    declares a key of *req*, or None.
+
+    Bug 3766 (S1e). One key name has one owner, the oldest definition
+    (``_custom_key_services``). So the key of a second API went into the slot
+    of the first one. A failed read answers the fixed store message, and
+    nothing is saved.
+    """
+    keys = {v["key"] for v in req.env_vars}
+    if not keys:
+        return None
+    try:
+        rows = await _custom_api_sql(
+            "SELECT service_id, env_vars FROM custom_api_definitions ORDER BY created_at"
+        )
+    except Exception as exc:
+        raise _custom_api_failed("create", exc) from None
+    for row in rows:
+        other = str(row.get("service_id", ""))
+        # A row with a built-in id owns no key (`_custom_key_services`).
+        if other == req.service_id or other in RESERVED_SERVICE_IDS:
+            continue
+        for var in _keyed_entries(row.get("env_vars")):
+            if var["key"] in keys:
+                return var["key"], other
+    return None
+
+
 @router.get("/custom")
 async def list_custom_apis(
     user: UserContext = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
     """List all user-defined custom API definitions."""
     try:
-        rows = await _db_query(
+        rows = await _custom_api_sql(
             "SELECT * FROM custom_api_definitions ORDER BY created_at"
         )
         return [
@@ -1519,7 +1811,7 @@ async def list_custom_apis(
             for r in rows
         ]
     except Exception as exc:
-        raise HTTPException(500, f"DB error: {exc}") from exc
+        raise _custom_api_failed("list", exc) from None
 
 
 @router.post("/custom", dependencies=[_REQUIRE_MANAGE])
@@ -1536,6 +1828,12 @@ async def create_custom_api(
     🔒 A ``service_id`` that is a built-in id (``RESERVED_SERVICE_IDS``) is 400
     (round 2). A custom ``github`` with the key ``TOKEN`` used to take the
     slot ``github:token`` of the built-in GitHub token.
+
+    🔒 ``setup_url`` and ``docs_url`` are empty or ``https://``, and ``domain``
+    is empty or a bare host. Each other value is 400 (bug 3766).
+
+    🔒 A key that another custom definition of the org declares is 409 (bug
+    3766). A save of the same ``service_id`` again is legal.
     """
     import json as _json  # noqa: PLC0415
 
@@ -1552,37 +1850,57 @@ async def create_custom_api(
             400,
             f"{req.service_id!r} is a built-in integration. Choose another service_id.",
         )
+    links: dict[str, str] = {}
+    for field, is_safe, words in _LINK_FIELDS:
+        links[field] = str(getattr(req, field)).strip()
+        if links[field] and not is_safe(links[field]):
+            raise HTTPException(400, words)
+    if not all(_has_key_name(v) for v in req.env_vars):
+        raise HTTPException(400, CUSTOM_API_ENTRY_WITHOUT_KEY)
     _refuse_unsafe_env_writes(
-        ((str(v["key"]), "") for v in req.env_vars if v.get("key") is not None),
-        actor=user.email,
+        ((v["key"], "") for v in req.env_vars), actor=user.email,
     )
+    clash = await _key_of_another_custom_api(req)
+    if clash:
+        key, other = clash
+        raise HTTPException(
+            409,
+            f"The custom API '{other}' already declares the key {key}. Use "
+            f"another key name for this API, or delete '{other}' first.",
+        )
+    org = current_tenant()
     try:
-        await _db_query(
+        # The org comes from the session (R5), never from the request. With no
+        # bound org, the session refuses. The conflict target is per org, so
+        # two orgs can each save one id.
+        await _custom_api_sql(
             """
             INSERT INTO custom_api_definitions
-                (service_id, label, category, description, domain,
-                 setup_url, docs_url, instructions, env_vars)
+                (organization_id, service_id, label, category, description,
+                 domain, setup_url, docs_url, instructions, env_vars)
             VALUES
-                (:service_id, :label, :category, :description, :domain,
-                 :setup_url, :docs_url, :instructions, :env_vars)
-            ON CONFLICT (service_id) DO UPDATE SET
-                label        = :label,
-                category     = :category,
-                description  = :description,
-                domain       = :domain,
-                setup_url    = :setup_url,
-                docs_url     = :docs_url,
-                instructions = :instructions,
-                env_vars     = :env_vars,
+                (CAST(:organization_id AS uuid), :service_id, :label, :category,
+                 :description, :domain, :setup_url, :docs_url, :instructions,
+                 CAST(:env_vars AS jsonb))
+            ON CONFLICT (organization_id, service_id) DO UPDATE SET
+                label        = EXCLUDED.label,
+                category     = EXCLUDED.category,
+                description  = EXCLUDED.description,
+                domain       = EXCLUDED.domain,
+                setup_url    = EXCLUDED.setup_url,
+                docs_url     = EXCLUDED.docs_url,
+                instructions = EXCLUDED.instructions,
+                env_vars     = EXCLUDED.env_vars,
                 updated_at   = now()
             """,
+            organization_id=str(org) if org else None,
             service_id=req.service_id,
             label=req.label,
             category=req.category,
             description=req.description,
-            domain=req.domain or "",
-            setup_url=req.setup_url,
-            docs_url=req.docs_url,
+            domain=links["domain"],
+            setup_url=links["setup_url"],
+            docs_url=links["docs_url"],
             instructions=req.instructions,
             env_vars=_json.dumps(req.env_vars),
         )
@@ -1593,7 +1911,7 @@ async def create_custom_api(
         )
         return {"ok": True, "service_id": req.service_id}
     except Exception as exc:
-        raise HTTPException(500, f"DB error: {exc}") from exc
+        raise _custom_api_failed("create", exc) from None
 
 
 @router.delete("/custom/{service_id}", dependencies=[_REQUIRE_MANAGE])
@@ -1601,9 +1919,22 @@ async def delete_custom_api(
     service_id: str,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Delete a custom API definition."""
+    """Delete a custom API definition and its stored keys.
+
+    🔒 It removes the ``custom:<service_id>:*`` keys of the caller's
+    organization (bug 3766). So a later definition with the same id starts with
+    no key. The keys go first. If that step fails, the definition stays, and
+    the admin can delete it again. With no bound tenant, it removes nothing.
+    """
+    org = current_tenant()
     try:
-        await _db_query(
+        if org:
+            from acb_llm.key_store import get_key_store
+
+            await get_key_store().delete_custom_service(
+                service_id, organization_id=str(org),
+            )
+        await _custom_api_sql(
             "DELETE FROM custom_api_definitions WHERE service_id = :service_id",
             service_id=service_id,
         )
@@ -1614,7 +1945,7 @@ async def delete_custom_api(
         )
         return {"ok": True, "service_id": service_id, "deleted": True}
     except Exception as exc:
-        raise HTTPException(500, f"DB error: {exc}") from exc
+        raise _custom_api_failed("delete", exc) from None
 
 
 async def _github_connected() -> bool:
@@ -1681,7 +2012,7 @@ async def _test_github_app(row: Any, user: UserContext) -> dict[str, Any]:
               ok=answer.status == 200, actor=user.email)
     if answer.status == 200:
         login = row.provider_meta.get("account_login") or "?"
-        return {"ok": True, "detail": f"The Metorite GitHub App is installed on '{login}'."}
+        return {"ok": True, "detail": f"The {product_name()} GitHub App is installed on '{login}'."}
     return {"ok": False, "detail": f"GitHub answered status {answer.status}."}
 
 
@@ -1778,6 +2109,24 @@ async def _test_crm_zoho() -> dict[str, Any]:
     return {"ok": True, "detail": "The CRM holds a live Zoho connection."}
 
 
+async def _is_custom_api(service: str) -> bool:
+    """True when the bound org holds a custom API definition with this id.
+
+    A built-in id is never custom, and it costs no read. A failed read answers
+    the fixed ``CUSTOM_API_STORE_ERROR``.
+    """
+    if service in RESERVED_SERVICE_IDS:
+        return False
+    try:
+        rows = await _custom_api_sql(
+            "SELECT service_id FROM custom_api_definitions WHERE service_id = :service_id",
+            service_id=service,
+        )
+    except Exception as exc:
+        raise _custom_api_failed("test", exc) from None
+    return any(r.get("service_id") == service for r in rows)
+
+
 @router.get("/test")
 async def test_integration(
     service: str,
@@ -1812,6 +2161,9 @@ async def test_integration(
         result = await _test_crm_zoho()
         _log.info("integrations.test", service=service, ok=result.get("ok"), actor=user.email)
         return {"service": service, **result}
+
+    if await _is_custom_api(service):
+        return {"service": service, "ok": False, "detail": CUSTOM_API_NOT_TESTABLE}
 
     if not _is_configured(service, settings):
         return {
@@ -1933,6 +2285,13 @@ async def _run_test(service: str, settings: Any) -> dict[str, Any]:
 # MCP Server Registry — CRUD + connection test
 # ---------------------------------------------------------------------------
 
+#: Task 5186: the 409 of an add whose name the org already uses.
+MCP_NAME_TAKEN = "name_taken"
+_MCP_NAME_TAKEN_TEXT = (
+    "A server with this name is already connected. Choose another name, or replace it."
+)
+
+
 class McpServerRequest(BaseModel):
     name: str
     label: str = ""
@@ -1945,30 +2304,49 @@ class McpServerRequest(BaseModel):
     agent_scope: list[str] = ["*"]
     enabled: bool = True
     #: H-300: every tool of the server needs the member's card, whatever its
-    #: hints say. A new server is set to always confirm unless the admin
-    #: says no.
+    #: hints say. MCP-NC1 (task 3603): a new server is off unless the admin
+    #: turns it on, so a member's run calls each tool with no card. A body
+    #: with no key keeps the switch of a row that exists (``None``), so a
+    #: re-register never turns a stored ``true`` off.
     #: Strict, as the PATCH is: "false", "off" or 0 is 422, never "off".
-    always_confirm: StrictBool = True
+    always_confirm: StrictBool | None = None
     #: MCP-C2 (item 32): the admin says the key can only read, so no tool of
     #: the server waits for the card. Off for a new server. A register is a
     #: full register, so a body with no key turns it off. Strict too.
     read_only_key: StrictBool = False
+    #: Task 5186: an add asks for a new name only. A server of that name
+    #: answers 409 ``name_taken``, and nothing is written. A body with no key
+    #: adds or replaces, as before. Strict, so "false" is 422, never a replace.
+    create_only: StrictBool = False
+
+
+#: CSY-7: the longest description that the PATCH stores. The chat reads at
+#: most 400 characters of it (``chat_connected_systems.md`` §3.2).
+MCP_DESCRIPTION_MAX = 400
 
 
 class McpSwitchesRequest(BaseModel):
-    """The body of ``PATCH /integrations/mcp/{name}`` (H-300, MCP-C2).
+    """The body of ``PATCH /integrations/mcp/{name}`` (H-300, MCP-C2, CSY-7).
 
-    Either switch, or both. A body with neither is 422, and so is a value
-    that is not a JSON boolean. A body with only ``always_confirm`` is the
-    H-300 body, and it behaves as it did."""
+    Either switch, the description, or any of them. A body with none is 422,
+    and so is a switch that is not a JSON boolean. A body with only
+    ``always_confirm`` is the H-300 body, and it behaves as it did. The
+    description is trimmed and holds 400 characters at most (the chat reads
+    it, ``chat_connected_systems.md`` §3.2). An empty one clears it."""
 
     always_confirm: StrictBool | None = None
     read_only_key: StrictBool | None = None
+    description: StrictStr | None = Field(default=None, max_length=MCP_DESCRIPTION_MAX)
+
+    @field_validator("description", mode="after")
+    @classmethod
+    def _trim_description(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
 
     @model_validator(mode="after")
-    def _one_switch_at_least(self) -> McpSwitchesRequest:
-        if self.always_confirm is None and self.read_only_key is None:
-            raise ValueError("Send always_confirm, read_only_key, or both.")
+    def _one_field_at_least(self) -> McpSwitchesRequest:
+        if self.always_confirm is None and self.read_only_key is None and self.description is None:
+            raise ValueError("Send always_confirm, read_only_key, description, or any of them.")
         return self
 
 
@@ -2019,11 +2397,14 @@ def mcp_out(server: Any) -> dict[str, Any]:
 
     The shape stays as it was before IN-4, so the console needs no change.
     No stdio server is stored (D85), so ``command`` is ``None`` and no env
-    var name is listed.
+    var name is listed. A URL can hold a key (a Zoho path key, a query key, a
+    user and a password), so ``url`` is the display mask of the stored URL
+    (task 5154, ``acb_common.url_mask``). A save that sends the mask back keeps
+    the stored URL (``gateway.connections.mcp.save``).
     """
     return {
         "name": server.name, "label": server.label, "description": server.description,
-        "transport": server.transport, "command": None, "url": server.url,
+        "transport": server.transport, "command": None, "url": mask_server_url(server.url),
         "env_var_names": [], "header_names": list(server.header_names),
         "agent_scope": list(server.agent_scope), "enabled": server.enabled,
         "always_confirm": bool(server.always_confirm),
@@ -2058,9 +2439,453 @@ async def list_mcp_servers(
         _log.warning("mcp.list_failed", error=type(exc).__name__)
         raise HTTPException(500, "The MCP servers could not be read.") from exc
 
+@router.get(
+    "/mcp/{name}/use", summary="The chat use of one MCP server in the last 7 days",
+    dependencies=[_REQUIRE_MANAGE],
+)
+async def read_mcp_use(
+    name: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """CSY-8 (task 3408, spec ``chat_connected_systems.md`` §3.7): the use panel's counts.
+
+    The chat calls of each of the last 7 days (today and the 6 before, zero-filled),
+    the turns that left the server out by reason, and the last call. The org comes
+    from the session, and the server must be a server of that org, or it is 404
+    (never a count of another org). A Redis fault answers zeros with
+    ``available: false``. It returns names and counts only.
+    """
+    org = current_tenant()
+    if not org:
+        raise HTTPException(404, f"MCP server '{name}' not found.")
+    try:
+        from gateway.connections import mcp as mcp_registry  # noqa: PLC0415
+
+        found = any(s.name == name for s in await mcp_registry.list_servers(org))
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mcp.use_failed", error=type(exc).__name__)
+        raise HTTPException(500, "The MCP server could not be read.") from exc
+    if not found:
+        raise HTTPException(404, f"MCP server '{name}' not found.")
+    from acb_common import mcp_use  # noqa: PLC0415
+    from acb_skills import server_brief  # noqa: PLC0415
+
+    return await mcp_use.read_use(org, name, server_brief.REASONS)
+
+
+@router.get(
+    "/mcp/{name}/brief", summary="What the chat reads about one MCP server",
+    dependencies=[_REQUIRE_MANAGE],
+)
+async def read_mcp_brief(
+    name: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """CSY-9 (task 3409, spec ``chat_connected_systems.md`` §3.7): the brief for the panel.
+
+    The text comes from ``server_brief.server_brief``, the one builder that the chat
+    uses (CSY-1), with the label, the name, the admin's description and the remote
+    tool names. The tool names come from the cached ``tools/list`` of the server
+    (``mcp_tools.skill_tools``). This read never calls the server, so the server's own
+    instructions (CSY-6) are not in the text, and ``instructions_shown`` says so. The
+    summary of the APPROVED model (SEM-14) is in it, as the chat reads it
+    (``_tool_injection._mcp_models``): ``semantic_model.read_approved`` in
+    ``tenant_session(org)``, only a body that is not of untrusted origin, within
+    :data:`_BRIEF_MODEL_S`. ``model_shown`` says whether a summary went in. ``destructive_tools`` names each cached tool
+    whose ``destructiveHint`` is true, for the read-only nudge. A server that is off
+    or not connected gets no brief, as the chat attaches no tool of it. The org comes
+    from the session, and a server of another org is 404. A Redis fault gives
+    ``tools_listed: false`` and no tool names.
+    """
+    org = current_tenant()
+    if not org:
+        raise HTTPException(404, f"MCP server '{name}' not found.")
+    try:
+        from gateway.connections import mcp as mcp_registry
+
+        found = next((s for s in await mcp_registry.list_servers(org) if s.name == name), None)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mcp.brief_failed", error=type(exc).__name__)
+        raise HTTPException(500, "The MCP server could not be read.") from exc
+    if found is None:
+        raise HTTPException(404, f"MCP server '{name}' not found.")
+    from acb_skills import server_brief
+    from gateway.connections import mcp_tools
+
+    in_chat = bool(found.enabled) and found.status == connection_store.STATUS_CONNECTED
+    tools: list[dict[str, Any]] = []
+    listed = False
+    if in_chat:
+        try:
+            cached = await mcp_tools.skill_tools(org, [found])
+            listed = name in cached
+            tools = cached.get(name, [])
+        except Exception as exc:  # the class only, as above
+            _log.warning("mcp.brief_tools_unavailable", error=type(exc).__name__)
+    names = [str(t["name"]) for t in tools if t.get("name")]
+    destructive = sorted({
+        str(t["name"]) for t in tools
+        if t.get("name") and isinstance(t.get("annotations"), dict)
+        and t["annotations"].get("destructiveHint") is True
+    })
+    model = await _approved_model(org, found) if in_chat else None
+    brief = (server_brief.server_brief(str(found.label or found.name), str(found.name),
+                                       str(found.description or ""), names, None, model)
+             if in_chat else "")
+    return {
+        "server": name, "in_chat": in_chat, "brief": brief,
+        "tools_listed": listed, "instructions_shown": False,
+        "model_shown": model is not None,
+        "destructive_tools": destructive,
+    }
+
+
+#: The most seconds that the panel waits for the approved model, as the chat does.
+_BRIEF_MODEL_S = 2.0
+
+
+async def _approved_model(org: str, server: Any) -> dict[str, Any] | None:
+    """CSY-9: the body of the approved model of *server*, as the chat reads it
+    (``_tool_injection._mcp_models``), or None. ``read_approved`` checks
+    ``CONNECTION_MODEL_ORGS`` itself. A body of untrusted origin gives None. A
+    fault or the time limit gives None, and the panel still answers."""
+    import asyncio
+
+    if not getattr(server, "connection_id", ""):
+        return None
+    try:
+        from gateway.connections import semantic_model
+
+        if not semantic_model.connection_model_allowed(org):
+            return None
+        async with asyncio.timeout(_BRIEF_MODEL_S), tenant_session(org) as db:
+            approved = await semantic_model.read_approved(db, server.connection_id)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mcp.brief_model_unavailable", error=type(exc).__name__)
+        return None
+    if approved is None or approved.untrusted_origin is not False:
+        return None
+    return dict(approved.body)
+
+
+# ── SEM-16a: the model panel of an MCP server (semantic_model.md §10.14) ─────
+#
+# 🔒 Each route needs ``integrations:manage`` (D-SEM-4). The org comes from the
+# session, and the connection id from the registry row of the server NAME in
+# that org, never from the body. A name that the org does not hold is 404. The
+# admin sends ids only: the server builds each change from the STORED draft, so
+# an admin never writes ``code`` text. The read leaves out each figure
+# (:data:`_HIDDEN_KEYS`). The routes call ``read_model_row`` (a draft read), and
+# no chat path reaches them (D-SEM-11). Fences: ``test_connection_model_panel.py``,
+# ``test_connection_model_panel_r8.py`` (R8) and ``test_semantic_shape_only.py``.
+
+#: The keys of an item that the panel never shows, and that its id leaves out:
+#: the figures of §10.9 (``catalogue.FIGURE_KEYS``), the old ``records``, and the
+#: join figures of §10.12. SEM-16c may show the figures later.
+_JOIN_FIGURES = frozenset({"matched", "checked"})
+_MODEL_REFUSED_404 = frozenset({"off", "connection", "version"})
+_MODEL_REFUSED_409 = frozenset({"not_draft", "stale"})
+#: The order of the parts on the panel. Each section shows the parts it may hold.
+_PART_ORDER = ("entities", "fields", "joins", "measures", "tax_marks", "synonyms",
+               "samples", "queries", "instructions")
+#: The keys of an ``admin`` join that "Yes, they link" copies from a ``code`` join.
+_JOIN_COPY = ("module", "field", "target", "target_field")
+
+
+def _hidden_keys() -> frozenset[str]:
+    from gateway.crm_sync.catalogue import FIGURE_KEYS
+
+    return FIGURE_KEYS | _JOIN_FIGURES | {"records"}
+
+
+def _shown_item(item: Mapping[str, Any]) -> dict[str, Any]:
+    """*item* without each hidden key."""
+    hidden = _hidden_keys()
+    return {k: v for k, v in item.items() if k not in hidden}
+
+
+def model_item_id(item: Mapping[str, Any]) -> str:
+    """The id of an item on the panel: the first 16 hex characters of the
+    SHA-256 of its sorted JSON, without the hidden keys. So no figure comes
+    back through the id."""
+    raw = json.dumps(_shown_item(item), sort_keys=True, ensure_ascii=False,
+                     separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _part_items(body: Any, section: str, key: str) -> list[dict[str, Any]]:
+    parts = body.get(section) if isinstance(body, Mapping) else None
+    items = parts.get(key) if isinstance(parts, Mapping) else None
+    return [dict(i) for i in items if isinstance(i, Mapping)] if isinstance(items, list) else []
+
+
+def _is_join_verdict(section: str, key: str, item: Mapping[str, Any]) -> bool:
+    """A ``code`` join with a verdict of §10.12. The two lists show it, not the diff."""
+    return section == "code" and key == "joins" and "verdict" in item
+
+
+def _model_sections(draft: Mapping[str, Any], base: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The diff of *draft* against *base* (the approved body, or ``{}``), by
+    section and part. An item is ``new`` or ``same``. A base item that the
+    draft lost is in ``removed``."""
+    from gateway.crm_sync.catalogue import MODEL_SECTIONS, SECTION_PARTS
+
+    out: list[dict[str, Any]] = []
+    for section in MODEL_SECTIONS:
+        parts: list[dict[str, Any]] = []
+        for key in (k for k in _PART_ORDER if k in SECTION_PARTS[section]):
+            now = [i for i in _part_items(draft, section, key)
+                   if not _is_join_verdict(section, key, i)]
+            old = [i for i in _part_items(base, section, key)
+                   if not _is_join_verdict(section, key, i)]
+            old_ids = {model_item_id(i) for i in old}
+            now_ids = {model_item_id(i) for i in now}
+            items = [{"id": model_item_id(i), "item": _shown_item(i),
+                      "change": "same" if model_item_id(i) in old_ids else "new"} for i in now]
+            removed = [{"id": model_item_id(i), "item": _shown_item(i)}
+                       for i in old if model_item_id(i) not in now_ids]
+            if items or removed:
+                parts.append({"key": key, "items": items, "removed": removed})
+        if parts:
+            out.append({"section": section, "parts": parts})
+    return out
+
+
+def _join_rows(draft: Mapping[str, Any], verdict: str) -> list[dict[str, Any]]:
+    """The ``code`` joins of *draft* with *verdict*, for the two lists of §10.12."""
+    return [{"id": model_item_id(i), **{k: i[k] for k in _JOIN_COPY if k in i}}
+            for i in _part_items(draft, "code", "joins") if i.get("verdict") == verdict]
+
+
+def _model_refusal(exc: Exception) -> HTTPException:
+    """The answer of a refused write. The detail is the short code only."""
+    code = str(getattr(exc, "code", "") or "refused")
+    if code in _MODEL_REFUSED_404:
+        return HTTPException(status.HTTP_404_NOT_FOUND, code)
+    if code in _MODEL_REFUSED_409:
+        return HTTPException(status.HTTP_409_CONFLICT, code)
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, code)
+
+
+async def _model_server(name: str) -> tuple[str, Any]:
+    """The org of the session and its MCP server *name*, with the flag on.
+    404 with no org, with the flag off, or for a name that the org does not
+    hold."""
+    from gateway.connections import semantic_model
+
+    org = current_tenant()
+    if not org:
+        raise HTTPException(404, f"MCP server '{name}' not found.")
+    if not semantic_model.connection_model_allowed(str(org)):
+        raise HTTPException(404, "off")
+    try:
+        from gateway.connections import mcp as mcp_registry
+
+        found = next((s for s in await mcp_registry.list_servers(str(org)) if s.name == name),
+                     None)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mcp.model_failed", error=type(exc).__name__)
+        raise HTTPException(500, "The MCP server could not be read.") from exc
+    if found is None or not getattr(found, "connection_id", ""):
+        raise HTTPException(404, f"MCP server '{name}' not found.")
+    return str(org), found
+
+
+@router.get(
+    "/mcp/{name}/model", summary="The draft and the approved model of one MCP server",
+    dependencies=[_REQUIRE_MANAGE],
+)
+async def read_mcp_model(
+    name: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """SEM-16a (task 3746, ``semantic_model.md`` §10.14): the model panel's read.
+
+    The highest version, when it is a draft, as a diff against the approved
+    version, by section and part, and the two join lists of §10.12. With the
+    flag off it answers ``state: off`` and reads no row. No item holds a key
+    of :func:`_hidden_keys`.
+    """
+    from gateway.connections import semantic_model
+
+    org = current_tenant()
+    if org and not semantic_model.connection_model_allowed(str(org)):
+        return {"server": name, "state": "off"}
+    org, server = await _model_server(name)
+    try:
+        async with tenant_session(org) as db:
+            top = await semantic_model.read_model_row(db, server.connection_id)
+            approved = await semantic_model.read_approved(db, server.connection_id)
+    except Exception as exc:  # the class only, as above
+        _log.warning("mcp.model_read_failed", error=type(exc).__name__)
+        raise HTTPException(500, "The model could not be read.") from exc
+    draft = top if top is not None and top.state == semantic_model.STATE_DRAFT else None
+    body = draft.body if draft is not None else {}
+    return {
+        "server": name,
+        "state": "draft" if draft else "approved" if approved else "none",
+        "draft": {"version": draft.version, "made_by": draft.made_by,
+                  "untrusted_origin": bool(getattr(draft, "untrusted_origin", False))}
+        if draft else None,
+        "approved": {
+            "version": approved.version, "approved_role": approved.approved_role,
+            "approved_at": approved.approved_at.isoformat() if approved.approved_at else None,
+            "untrusted_origin": approved.untrusted_origin,
+        } if approved else None,
+        "sections": _model_sections(body, approved.body if approved else {}) if draft else [],
+        "links": _join_rows(body, "confirmed"),
+        "questions": _join_rows(body, "question"),
+    }
+
+
+class McpModelVerdict(BaseModel):
+    """The admin's verdict on one item of a draft. Ids only: a body with
+    any other key, item content too, is 422."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    section: StrictStr = Field(max_length=16)
+    key: StrictStr = Field(max_length=32)
+    item_id: StrictStr = Field(pattern=r"^[0-9a-f]{16}$")
+    verdict: Literal["accept", "reject"]
+
+
+def _join_names(join: Mapping[str, Any], part: str, item: Mapping[str, Any]) -> bool:
+    """True when the ``code`` join *join* names the code entity or the code
+    field *item* of *part*, on either side."""
+    if part == "entities":
+        return item.get("key") in (join.get("module"), join.get("target"))
+    sides = {(join.get("module"), join.get("field")), (join.get("target"), join.get("target_field"))}
+    return (item.get("entity"), item.get("key")) in sides
+
+
+async def _apply_verdict(db: Any, cid: str, version: int, req: McpModelVerdict) -> None:
+    """Build the change from the stored draft *version*, and write it with
+    ``accept_part``. Each write passes the items it read as ``expected``, so
+    a write of another admin in between refuses with ``stale``."""
+    from gateway.connections import semantic_model as sm
+    from gateway.crm_sync.catalogue import FIGURE_KEYS, MODEL_SECTIONS, SECTION_PARTS
+
+    if req.section not in MODEL_SECTIONS or req.key not in SECTION_PARTS[req.section]:
+        raise sm.ModelRefused("part")
+    row = await sm.read_model_row(db, cid, version)
+    if row is None:
+        raise sm.ModelRefused("version")
+    if row.state != sm.STATE_DRAFT:
+        raise sm.ModelRefused("not_draft")
+    items = _part_items(row.body, req.section, req.key)
+    at = next((n for n, i in enumerate(items) if model_item_id(i) == req.item_id), None)
+    if at is None:
+        raise sm.ModelRefused("item")
+    item = items[at]
+    if req.verdict == "reject":
+        if req.section == "code" and req.key in ("entities", "fields"):
+            # SEM-19 (§10.12.4): a code join must name two code entities and
+            # their fields. The joins that name the item leave first, so the
+            # body still passes ``shape_only`` when the item leaves.
+            joins = _part_items(row.body, "code", "joins")
+            kept = [j for j in joins if not _join_names(j, req.key, item)]
+            if kept != joins:
+                await sm.accept_part(db, cid, version, "code", "joins", kept or None,
+                                     expected=joins)
+        if req.section == "code" and req.key == "entities":
+            # §10.9: the entity leaves with its sample, so its fields drop each figure.
+            fields = _part_items(row.body, "code", "fields")
+            bare = [{k: v for k, v in f.items() if k not in FIGURE_KEYS}
+                    if f.get("entity") == item.get("key") else f for f in fields]
+            if bare != fields:
+                await sm.accept_part(db, cid, version, "code", "fields", bare, expected=fields)
+        rest = items[:at] + items[at + 1:]
+        await sm.accept_part(db, cid, version, req.section, req.key, rest or None,
+                             expected=items)
+        return
+    if req.section == "code" and req.key == "joins":
+        # §10.12 "Yes, they link": an admin join with the four keys of the code join.
+        joins = _part_items(row.body, "admin", "joins")
+        link = {"kind": "join", **{k: item[k] for k in _JOIN_COPY if k in item}}
+        if not any(all(j.get(k) == link.get(k) for k in _JOIN_COPY) for j in joins):
+            await sm.accept_part(db, cid, version, "admin", "joins", [*joins, link],
+                                 expected=joins)
+    await sm.accept_part(db, cid, version, req.section, req.key, items, expected=items)
+
+
+@router.post(
+    "/mcp/{name}/model/{version}/part", summary="Accept or reject one item of a draft",
+    dependencies=[_REQUIRE_MANAGE],
+)
+async def set_mcp_model_part(
+    name: str,
+    version: int,
+    req: McpModelVerdict,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """SEM-16a: accept or reject one item of the draft *version*. A reject
+    removes exactly that item. An accept keeps it. An id that the stored
+    draft does not hold is 422. A version that is not a draft is 409."""
+    from gateway.connections import semantic_model
+
+    org, server = await _model_server(name)
+    try:
+        async with tenant_session(org) as db:
+            await _apply_verdict(db, str(server.connection_id), version, req)
+    except semantic_model.ModelRefused as exc:
+        raise _model_refusal(exc) from None
+    audit_integration(user, org, f"mcp:{name}", action="integrations.mcp_model.part",
+                      version=version, section=req.section, key=req.key,
+                      verdict=req.verdict)
+    return {"ok": True, "version": version}
+
+
+@router.post(
+    "/mcp/{name}/model/{version}/approve", summary="Approve a draft of the model",
+    dependencies=[_REQUIRE_MANAGE],
+)
+async def approve_mcp_model(
+    name: str,
+    version: int,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """SEM-16a: approve the draft *version*. The old approved row becomes
+    archived in the same savepoint. The role comes from the session. A
+    version that is not a draft is 409."""
+    from gateway.connections import semantic_model
+
+    org, server = await _model_server(name)
+    role = str(getattr(user.role, "value", user.role))
+    try:
+        async with tenant_session(org) as db:
+            await semantic_model.approve(db, server.connection_id, version, role)
+    except semantic_model.ModelRefused as exc:
+        raise _model_refusal(exc) from None
+    audit_integration(user, org, f"mcp:{name}", action="integrations.mcp_model.approve",
+                      version=version)
+    return {"ok": True, "version": version}
+
+
+@router.post(
+    "/mcp/{name}/model/read-again", summary="Read the MCP server again for its model",
+    dependencies=[_REQUIRE_MANAGE],
+)
+async def read_mcp_model_again(
+    name: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """SEM-16a: the admin's "Read it again". One job with the key
+    ``profile:<id>:admin``, due now. A second press while that job is live
+    adds no job and answers ``live``. 409 when the worker is off, 503 on a
+    fault of the queue."""
+    org, server = await _model_server(name)
+    outcome = await profile_trigger.request_profile(org, server.connection_id)
+    if outcome == profile_trigger.FAILED:
+        raise HTTPException(503, "The read could not start. Try again later.")
+    if outcome == profile_trigger.OFF:
+        raise HTTPException(409, "off")
+    return {"state": outcome}
+
+
 #: D85: an MCP server over stdio starts a process on the host.
 _MCP_STDIO_REFUSED = (
-    "Metorite does not run MCP servers over stdio. Use an http-sse server."
+    branded("Metorite does not run MCP servers over stdio. Use an http-sse server.")
 )
 
 
@@ -2114,7 +2939,8 @@ async def register_mcp_server(
             )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Metorite does not connect to this URL: {exc.reason}.",
+                detail=(f"{product_name()} does not connect to this URL. "
+                        f"{outbound_guard.refusal_advice(exc.reason)}"),
             ) from None
 
     try:
@@ -2124,10 +2950,38 @@ async def register_mcp_server(
             description=req.description, transport=req.transport,
             agent_scope=req.agent_scope, enabled=req.enabled,
             always_confirm=req.always_confirm, read_only_key=req.read_only_key,
+            create_only=req.create_only,
         )
     except mcp_registry.McpSwitchRefused as exc:
         # MCP-C2: both switches on, or the read-only key on an OAuth row.
         raise _mcp_switch_refusal(exc) from None
+    except mcp_registry.LinkRowConflict:
+        # LNK-1a (§3.8.7 rule a): a local connector holds this name, and a
+        # ``link`` row never takes a URL. The row stays as it was.
+        _log.info("mcp.register_link_conflict", name=req.name, actor=user.email)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A local connector uses this name, and a local connector has no URL. "
+                   "Use a different name, or remove the connector first.",
+        ) from None
+    except mcp_registry.MaskedUrlRefused:
+        # Task 5154 (G6): the URL holds the display mask, and it is not the
+        # mask of the stored URL. The mask is never stored as a URL, so the
+        # row stays as it was.
+        _log.info("mcp.register_masked_url", name=req.name, actor=user.email)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The address shows a hidden key. Paste the full address.",
+        ) from None
+    except mcp_registry.McpNameTaken:
+        # Task 5186: an add with ``create_only`` named a server that the org
+        # has. The row stays as it was. The console reads the code and asks
+        # the member before a replace.
+        _log.info("mcp.register_name_taken", name=req.name, actor=user.email)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": MCP_NAME_TAKEN, "message": _MCP_NAME_TAKEN_TEXT},
+        ) from None
     except mcp_registry.OAuthUrlChange:
         # WS-54 IN-8a (review of #931): the token of an OAuth server is for
         # its URL. A new URL is another server, so the admin disconnects it
@@ -2146,14 +3000,22 @@ async def register_mcp_server(
     # does. The insert sets both stamps to one now(). An update keeps
     # ``created_at``. No header and no url go into the payload.
     # MCP-C2: the event records both switches, because a re-POST with no
-    # ``read_only_key`` turns that switch off too.
+    # ``read_only_key`` turns that switch off too. MCP-NC1 (F7): a body with
+    # no ``always_confirm`` keeps the stored switch, so the event records the
+    # switch as saved, never the body's ``None``.
     stamp = getattr(saved, "created_at", None)
     created = stamp is not None and stamp == getattr(saved, "updated_at", None)
+    always_saved = bool(getattr(saved, "always_confirm", req.always_confirm))
     audit_integration(user, org, f"mcp:{req.name}", action="integration.mcp.registered",
-                      always_confirm=req.always_confirm, read_only_key=req.read_only_key,
+                      always_confirm=always_saved, read_only_key=req.read_only_key,
                       outcome="created" if created else "updated")
     _log.info("mcp.registered", name=req.name, actor=user.email,
-              always_confirm=req.always_confirm, read_only_key=req.read_only_key)
+              always_confirm=always_saved, read_only_key=req.read_only_key)
+    # SEM-13e-3: queue a profile of the server, due 90 s later. Dark behind
+    # CONNECTION_MODEL_ORGS and JOB_QUEUE. The org is of the session. The
+    # trigger guards the import and the call, so a fault never changes this
+    # answer.
+    await profile_trigger.queue_profile(org, req.name, profile_trigger.CONNECT)
     return {"ok": True, "name": req.name}
 
 
@@ -2193,6 +3055,7 @@ async def set_mcp_switches(
     try:
         server = await mcp_registry.set_switches(
             org, name, always_confirm=req.always_confirm, read_only_key=req.read_only_key,
+            description=req.description,
         )
     except mcp_registry.McpSwitchRefused as exc:
         _log.info("mcp.switches_refused", name=name, actor=user.email, reason=exc.reason)
@@ -2218,6 +3081,14 @@ async def set_mcp_switches(
         _log.info("mcp.read_only_key_set", name=server.name, actor=user.email,
                   read_only_key=server.read_only_key)
         out["read_only_key"] = server.read_only_key
+    if req.description is not None:
+        # The audit event holds the length, never the text.
+        audit_integration(user, org, f"mcp:{server.name}",
+                          action="integration.mcp.description",
+                          description_length=len(server.description))
+        _log.info("mcp.description_set", name=server.name, actor=user.email,
+                  description_length=len(server.description))
+        out["description"] = server.description
     return out
 
 
@@ -2241,7 +3112,7 @@ async def remove_mcp_server(
     try:
         from gateway.connections import mcp as mcp_registry  # noqa: PLC0415
 
-        removed = await mcp_registry.remove(org, name)
+        removed = await mcp_registry.remove(org, name, actor=user.email)
     except Exception as exc:
         # The class of the error only: a DB message can echo a bound value.
         _log.warning("mcp.remove_failed", error=type(exc).__name__)
@@ -2285,12 +3156,15 @@ async def test_mcp_server(
             )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Metorite does not connect to this URL: {exc.reason}.",
+                detail=(f"{product_name()} does not connect to this URL. "
+                        f"{outbound_guard.refusal_advice(exc.reason)}"),
             ) from None
         except httpx.ConnectError:
-            return {"ok": False, "detail": f"Could not connect to {req.url}."}
-        except Exception as exc:
-            return {"ok": False, "detail": str(exc)}
+            # Task 5154: the URL can hold a key, so the answer names its mask.
+            return {"ok": False, "detail": f"Could not connect to {mask_server_url(req.url)}."}
+        except Exception as exc:  # task 4625: the class only, never the message
+            _log.warning("mcp.test_failed", error=type(exc).__name__)
+            return {"ok": False, "detail": "The test failed. Check the address."}
         if answer.status_code < 500:
             return {"ok": True, "detail": f"Server reachable (HTTP {answer.status_code})."}
         return {"ok": False, "detail": f"Server returned HTTP {answer.status_code}."}
@@ -2414,16 +3288,18 @@ async def install_plugin(
             "plugins.manifest_refused", host=exc.host, reason=exc.reason, actor=user.email,
         )
         raise HTTPException(
-            422, f"Metorite does not fetch from this URL: {exc.reason}.",
+            422, f"{product_name()} does not fetch from this URL. "
+                 f"{outbound_guard.refusal_advice(exc.reason)}",
         ) from None
-    except Exception as exc:
-        raise HTTPException(422, f"Failed to fetch manifest: {exc}") from exc
+    except Exception as exc:  # task 4625: the class only, never the message
+        _log.warning("plugins.manifest_unreachable", error=type(exc).__name__)
+        raise HTTPException(422, "The manifest address did not answer.") from exc
     if manifest_resp.status_code != 200:
         raise HTTPException(422, f"Failed to fetch manifest: HTTP {manifest_resp.status_code}")
     try:
         manifest: dict[str, Any] = json.loads(manifest_resp.body)
     except ValueError as exc:
-        raise HTTPException(422, f"Failed to fetch manifest: {exc}") from exc
+        raise HTTPException(422, "That address did not give a plugin manifest in JSON.") from exc
     if not isinstance(manifest, dict):
         raise HTTPException(422, "The manifest is not a JSON object.")
 
@@ -2653,11 +3529,14 @@ async def github_account(
     """
     from gateway.connections import github_app
 
-    summary = await github_connection.account_summary(_github_org())
+    org = _github_org()
+    summary = await github_connection.account_summary(org)
     scopes: list[str] = summary["scopes"]
     try:
         # WS-54 GH-3: the card offers Connect GitHub only when the App can run.
-        app_available = github_app.app_enabled() and bool(github_app.slug())
+        # SW-53: and only when GITHUB_APP_ORGS holds this org, so an org off
+        # the list never sees a button that the connect route refuses.
+        app_available = github_app.github_app_org_allowed(org) and bool(github_app.slug())
     except github_app.GitHubAppNotConfigured:
         app_available = False
     return {
@@ -2701,9 +3580,9 @@ async def github_disconnect(
             "revoked_at_github": False,
             "installation_url": summary.get("installation_url"),
             "note": (
-                "Metorite no longer reads this GitHub account. The Metorite App "
+                branded("Metorite no longer reads this GitHub account. The Metorite App "
                 "stays installed at GitHub. To remove it, open the installation "
-                "page and uninstall it there."
+                "page and uninstall it there.")
             ),
         }
     removed = await github_connection.disconnect(org)
@@ -2713,9 +3592,9 @@ async def github_disconnect(
         "removed": removed,
         "revoked_at_github": False,
         "note": (
-            "The token is deleted from Metorite. Metorite cannot revoke a "
+            branded("The token is deleted from Metorite. Metorite cannot revoke a "
             "personal access token at GitHub, so revoke it at "
-            "https://github.com/settings/tokens."
+            "https://github.com/settings/tokens.")
         ),
     }
 

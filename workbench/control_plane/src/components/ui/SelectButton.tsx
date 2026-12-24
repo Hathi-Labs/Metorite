@@ -134,6 +134,36 @@ export function selectPanelReducer(
   }
 }
 
+/**
+ * Escape on an OPEN list closes the list, and nothing else (task 2299).
+ *
+ * The task panel closes on Escape (`panelEscape`), and the Projects page
+ * closes it from a `window` listener. One Escape on an open Status list
+ * closed the list AND the panel. Now the open control takes the key first.
+ *
+ * ⚠️ **What `stopPropagation` reaches.** The shell draws the page in a portal
+ * host (`div[data-shell-page]`), so React runs a page key at that host, and a
+ * key from a portal (a dialog, the filter box) at the portal node. The native stop then
+ * keeps the key from each node after that one: `window`, so the page and
+ * `CardPanel`, and from a portal also Base UI's dialog listener on
+ * `document`. React's own stop keeps it from the panel's `onKeyDown`.
+ * `preventDefault` marks the key as used, which `cardEscape` and
+ * `TaskFocusModal` read.
+ *
+ * True when it took the key. A closed list returns false, so the next Escape
+ * reaches the panel. Fences: `SelectButton.test.ts` and
+ * `e2e/projects-select-escape.spec.ts`.
+ */
+export function claimEscape(
+  event: Pick<KeyboardEvent, "key" | "preventDefault" | "stopPropagation">,
+  open: boolean
+): boolean {
+  if (!open || event.key !== "Escape") return false;
+  event.preventDefault();
+  event.stopPropagation();
+  return true;
+}
+
 /** One heading and its options, in the caller's order. */
 export interface OptionGroup {
   /** `undefined` for options with no heading. */
@@ -293,6 +323,12 @@ export interface SelectButtonProps {
    */
   prompt?: string;
   /**
+   * WF-2d. The open list holds the focus (`AnchoredPanel`, `lib/panelFocus.ts`):
+   * it starts on the first row, Tab stays in the list, and the trigger gets the
+   * focus back. For a list that ends in an act, so a keyboard reaches it.
+   */
+  containFocus?: boolean;
+  /**
    * WS-27bn R5b. Show a filter box when the list has MORE options than
    * this. Absent: no filter box.
    */
@@ -341,6 +377,7 @@ export function SelectButton({
   layer,
   prefix,
   prompt,
+  containFocus = false,
   filterAbove,
   panelMaxHeight,
   id,
@@ -392,8 +429,12 @@ export function SelectButton({
     // ⚠️ Escape closes, and focus returns to the trigger. Without the return
     // the next Tab starts from the top of the document, which on this row
     // means walking the whole filter bar again.
+    // The root's `onKeyDown` takes a key from inside the control. This takes
+    // a key from elsewhere: Safari does not focus a clicked button, so the
+    // focus can stay on the board row. The stop keeps the page from closing
+    // the panel too (`claimEscape`).
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (claimEscape(event, true)) {
         dispatch({ type: "close" });
         root.current?.querySelector("button")?.focus();
       }
@@ -416,7 +457,19 @@ export function SelectButton({
   );
 
   return (
-    <div ref={root} className={`relative ${widthClass}`}>
+    <div
+      ref={root}
+      className={`relative ${widthClass}`}
+      // Task 2299: one Escape closes the open list only, never the panel or
+      // the dialog around it. A key in the portalled list bubbles here too,
+      // through the React tree. See `claimEscape`.
+      onKeyDown={(event) => {
+        if (claimEscape(event, open)) {
+          dispatch({ type: "close" });
+          root.current?.querySelector("button")?.focus();
+        }
+      }}
+    >
       <button
         ref={setTrigger}
         id={id}
@@ -460,6 +513,7 @@ export function SelectButton({
         // The inline max-height `AnchoredPanel` sets beats the class, so
         // `max-h-64` only stays as the fallback when no number is given.
         maxHeight={panelMaxHeight}
+        containFocus={containFocus}
         align={align}
         className="max-h-64 w-max p-1"
         panelProps={structured ? undefined : { id: listId, role: "listbox", "aria-label": label }}
@@ -513,7 +567,7 @@ function OptionRow({
       {option.description ? (
         <span className="min-w-0 flex-1 pr-px">
           <span className="block truncate">{option.label}</span>
-          <span className="block max-w-[16rem] whitespace-normal text-[11px] text-muted-foreground">
+          <span className="block max-w-[16rem] whitespace-normal [overflow-wrap:anywhere] text-[11px] text-muted-foreground">
             {option.description}
           </span>
         </span>

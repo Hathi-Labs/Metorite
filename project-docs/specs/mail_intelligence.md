@@ -1,0 +1,957 @@
+# Mail intelligence: find anything in a large mailbox, and know each customer from mail
+
+> **Product:** Metorite · **Workstream:** WS-MIQ · **Updated:** 2026-12-23 · **Owner:** vjvarada
+
+> **Status: ACTIVE, 2026-12-08.** Each slice builds dark. The owner asked for this spec and its tasks in chat: "yes write the spec and tasks for steps 2-4". The steps come from the agent's answer to an owner question. The owner asked for the best way to query a large inbox for insights, and whether we have it.
+
+> **Owner questions.** §10 holds four. The flips of MIQ-2, MIQ-8 and MIQ-10 wait on them.
+
+> **Built:** MIQ-0 (task 5651, PR 4068) wrote this spec. MIQ-0b (task 5729) moved its ladder to the owner's order of 2026-12-08. MIQ-5a (task 5690) is built dark on 2026-12-21, behind `EMAIL_SEARCH_MEANING_ORGS`. Its flip waits for the MIQ-1 gain (R-MIQ-1). MIQ-2 (task 5656) is built dark on 2026-12-22, behind `EMAIL_ATTACHMENT_TEXT_ORGS` (migration 796). Its flip waits for Q-MIQ-1, the MIQ-1 gain, task 6595, task 6717 and the RELEASE of task 6500. MIQ-3 (task 5657) is built dark on 2026-12-22, behind the same flag. Its run on production waits for that flip.
+
+> **Built dark, MIQ-9a** (task 5663, 2026-12-22): the customer of each thread, behind `EMAIL_THREAD_COUNTERPARTS_ORGS` (migration 797). The flip waits for the linked share of production on the task. **Built dark, MIQ-9b** (task 6456, 2026-12-22): the facts of a customer in `GET /email/insights` and `query_insights`, behind the same flag, with no migration. **Built dark, MIQ-9c** (task 6479, 2026-12-23): `since` and `until` on the same route and tool, a filter by the date of the mail (§6.2). It has no flag of its own and no migration. A real model that picks the dates is not proven yet, and the walk of demo task 5652 proves it. **Merged, MIQ-9e** (task 6500, PR 4866, 2026-12-23): two equal orders with no number, more than 21 days apart, are two facts, and a fact with a number and an equal one with none count once in one mail and in one thread (§6.2, D-EM-77). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on.
+
+> **Built dark, MIQ-9f** (task 6481, 2026-12-23): the facts job reads the stored text of a file first (§5.1), behind `EMAIL_ATTACHMENT_TEXT_ORGS`, with no migration. Its flip is the one of MIQ-2. It waits for Q-MIQ-1, the MIQ-1 gain, task 6595, task 6717 and the RELEASE of task 6500.
+
+> **Merged, MIQ-9d** (task 6517, PR 4925, 2026-12-23): the answer of a period gives the number of mails that Insights has not read yet (§6.2). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on.
+
+> **Merged, MIQ-9h** (task 6692, PR 4936, 2026-12-23): the facts job waits for the text of a mail, and it marks no mail that it did not read (§5.1a). After 14 days a file alone is enough. It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on. The reset of mail that is marked already is an owner step. Files that come late are MIQ-9i (task 6695).
+
+> **Merged, MIQ-9j** (task 6631, PR 4943, 2026-12-24): an order that comes again in a new thread, with its number and its amount in the text, counts once (§6.2, D-EM-77). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on.
+
+> **Built, not merged, MIQ-9l** (task 6717, 2026-12-24): all the facts of one mail and its mark come in one transaction, with a savepoint for each source (§5.1). A fault or a restart in the middle loses no order. It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on.
+
+> **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
+
+> **Board:** project "My Email". Epic task 5650 holds the ladder table. MIQ-0 is task 5651, and MIQ-0b is task 5729. Demo tasks 5691, 5652 and 5653. Slice tasks 5654 to 5665 and 5690. §9 gives the task of each row.
+
+> **Ladder, owner 2026-12-08:** "yes, reorder the board that way". The facts system and the company memory come before more vector work. §0 and §9 follow that order.
+
+> **Names.** These names did not occur on `main` before this spec (R2): WS-MIQ, the slice prefix MIQ-n and the flags of §8. The same is true of the tables `email_attachment_texts`, `email_part_vectors`, `email_thread_counterparts`, `email_thread_digests` and `email_counterpart_rollups`.
+
+---
+
+## 0. The answer in one screen
+
+A large mailbox holds two years of mail and tens of thousands of files. A member asks for a quote inside a PDF, for the orders of a customer, or for the state of a customer. Today the assistant reads mails one at a time, and it cannot read inside a file that it did not open. So its answers are slow and approximate.
+
+The good practice of 2026 is a stack of layers. Each layer answers one kind of question.
+
+| Layer | It answers | State on 2026-12-08 | Owner | Rung |
+|---|---|---|---|---|
+| 1. Clean structure | Everything below | Senders, folders and dates are good. IMAP threads are broken. No file text is stored | 5648 (threads), **MIQ-2, MIQ-3** (file text) | 0 (threads), 2 (file text) |
+| 2. Hybrid search | "Find the mail or the quote about X" | Keyword search over all mail. One vector for each mail, turned on today. The vectors only re-order keyword hits. No parts and no re-rank | 5643 (vectors on), **MIQ-5a** (find by meaning), **MIQ-4 to MIQ-7** (parts, re-rank, index job) | 1 (MIQ-5a), Later (MIQ-4 to MIQ-7) |
+| 3. Facts at arrival | "How many, how much, what is overdue" | The job is in build. Finance first | 5644 (EM-T14b-2), `email_app_master_plan.md` §13 | 1 |
+| 4. Entities and rollups | "What is going on with this customer?" | Mail links to people. No link to customers, no thread digest and no rollup | **MIQ-9** (customers), **MIQ-8, MIQ-10, MIQ-11** (memory), KG-20, KG-30 | 2 (MIQ-9), 3 (MIQ-8, MIQ-10, MIQ-11) |
+| 5. The agent | Any mix | Live: `query_inbox`, `read_thread`, `search_company`, `query_insights` and sub-agents | No change, only new reads | — |
+| 6. The measurement | "Is it right?" | A search eval and a facts eval exist. No mail question set | **MIQ-1**, **MIQ-1b** | 1 (MIQ-1), 2 (MIQ-1b) |
+
+This spec owns the bold rows. The owner set the order of the rungs on 2026-12-08:
+
+- **Rung 0:** conversations are right, so a reply joins its thread (5648).
+- **Rung 1:** facts, and search by meaning: the facts job (5644), MIQ-5a and the measurement MIQ-1. Demo MIQ-D1 (5691).
+- **Rung 2:** facts linked to customers, and the facts inside PDFs: MIQ-9, MIQ-2, MIQ-3 and MIQ-1b. Demo MIQ-D2 (5652).
+- **Rung 3:** the memory of each customer: MIQ-8, MIQ-10 and MIQ-11. Demo MIQ-D3 (5653).
+- **Later:** more search tuning, MIQ-4 to MIQ-7. They wait until MIQ-1 shows that search is the weak point.
+
+Rung 0 and the facts job are in flight under other tasks, and this spec builds on them.
+
+The spec adds no second search index, no second re-ranker and no second customer registry. Each store and each index ships dark, and it stays on only when MIQ-1 shows a gain (D247).
+
+---
+
+## 1. The evidence
+
+### 1.1 One live mailbox, 2026-12-08
+
+The first customer with a large mailbox connected an IMAP mailbox on 2026-12-05. The mail history import (HIST-2) took its mail back to December 2024. The counts are metadata only. This spec names no customer and quotes no mail.
+
+| Fact | Value |
+|---|---|
+| Mails | 56,300 (INBOX 53,862, sent 2,371) |
+| Mails with a file | 27,383 (49 %) |
+| Files by kind | 25,112 PDF (7.7 GB), 10,192 generic `application/*` (3.5 GB), 5,019 images, 2,347 sheets, 211 Word files |
+| File bytes in our store | none. `email_attachments` holds metadata, and the download route fetches the bytes from the provider, with a cache of one hour (EM-T2b) |
+| File text in our store | none |
+| Vectors | 0 at 11:50 UTC. The backfill of task 5643 started at 11:54 UTC |
+| Facts (`email_insights`) | 0. The job is task 5644 |
+| Mails for each thread | 1.00 for IMAP, 1.62 for Outlook and 1.30 for Gmail. `providers/imap.py:1749` sets the thread id to the mail's own Message-ID (task 5648) |
+| Graph links of this org | 55,681 `email → person` (participant). 0 `email → company` and 0 `email → contact`. The org keeps its customers in Zoho Books, not in the CRM |
+
+### 1.2 What the member asked, 2026-12-05 to 2026-12-07
+
+The member asked 35 questions in 17 chats. The kinds, without their names:
+
+- Find: "the mail about a quality complaint", "orders that a customer sent this month".
+- Count: "how many orders since the 1st".
+- Money: "unpaid invoices over 90 days".
+- Follow-up: "which of my sent mails need a follow-up".
+- A part code: "the stock of two part codes".
+
+The answers came from keyword search and from one mail at a time. One answer said "about 16 orders, from a keyword search, and I have not opened each one". No layer of this spec existed to do better.
+
+---
+
+## 2. Scope and non-goals
+
+**In scope.**
+
+1. Rung 1, MIQ-1 and MIQ-5a: a mail question set and its baseline. Also email search that finds a mail by meaning.
+2. Rung 2, MIQ-9, MIQ-2, MIQ-3 and MIQ-1b: the customer of each thread, and the text of each file. Then the check with the member.
+3. Rung 3, MIQ-8, MIQ-10 and MIQ-11: a digest of each thread and a monthly rollup of each customer. Then the chat read.
+4. Later, MIQ-4 to MIQ-7: parts of long mails and files with vectors. One hybrid read returns the file, the page and the quote. Then the re-rank of mail hits, and an index job after an import. Each one starts only when MIQ-1 shows that search is the weak point.
+
+**Non-goals.**
+
+- Mail as a dataset. `datasets.md` §4.4 stays: mail never becomes a dataset.
+- A second search index. Mail parts live behind the email source of `gateway/retrieval/` (D105, `building_blocks.md` §10.1 "Finding things").
+- A second re-ranker. Mail hits use SEM-V7 (task 4987).
+- A second customer registry. The counterpart is a CRM company, the graph node `company:<id>` (D128).
+- An org view that pools the mail of several members. A member reads only the mailboxes that the member owns or holds by a shared-mailbox grant.
+- Rules, cleanup, follow-ups or sends on history mail. HIST-2b and task 5400 keep those off.
+- WhatsApp. It is frozen (D115).
+- The facts job. `email_app_master_plan.md` §13 and task 5644 own it. This spec only reads its facts.
+
+---
+
+## 3. The layers and their homes
+
+| Thing | Its one home | This spec adds | Never kept in |
+|---|---|---|---|
+| The text of a mail file | `email_attachment_texts` (MIQ-2), one row for each file | The table, its writer and its read | Knowledge `kb_chunks`, the Redis file cache |
+| The parts of a long mail or file, with vectors | `email_part_vectors` (MIQ-4) | The table, the part writer in the embed sweep | `kb_chunks`, a second index |
+| One vector for each mail | `email_embeddings` (migration 73, KG-2) | No change. MIQ-4 adds an HNSW index | — |
+| Finding things | `search_company` and `gateway/retrieval/` | Mail parts in the email source (MIQ-5) | A second index |
+| The re-rank of hits | SEM-V7 (`semantic_model.md` §15) | Mail hits as a second caller (MIQ-6) | A second re-ranker |
+| Facts of a mail | `email_insights` (§13 of the email spec) | Nothing. MIQ-10 reads the facts | — |
+| What a thread says, in short | `email_thread_digests` (MIQ-8) | The table and its job. TS (task 924, board only) reads it on screen | Knowledge, org memory, the graph |
+| Which customer a thread is about | The graph: `kb_links` and the node `company:<id>` (WS-KG) | The resolve of a thread's counterpart, and `email_thread_counterparts`: one pointer from each thread to its `crm_companies` row (MIQ-9a) | A mail-side customer list |
+| A month of one customer in one mailbox | `email_counterpart_rollups` (MIQ-10) | The table and its job | Org memory, the graph |
+| A typed event on the company timeline | `kb_facts` signals (KG-30, not built. KC-9 adds the table) | Typed signals from a rollup, with no free text | — |
+
+---
+
+## 4. The rules
+
+| Id | Rule | Fence (R7) |
+|---|---|---|
+| R-MIQ-1 | **Measured first (D247).** Each store and each index ships dark behind its flag. It stays on only when MIQ-1 shows a gain on its named metric. The slice writes the result on its task. A gain is a positive change of the named metric over the last recorded baseline. MIQ-1 measures it on its fixture with the same seed. With no gain, the flag stays off | `test_mail_intel_eval.py` (MIQ-1) proves that the scorer is deterministic. The gain itself is advisory: the reviewer reads the task |
+| R-MIQ-2 | **A mailbox is private to its member.** Each derived row holds `organization_id` and `account_id` and has FORCE ROW LEVEL SECURITY. Each read goes through the Email app's own read with the member's `UserContext`, through `mailbox_predicate` (`routes/email/mailbox_access.py`, imported by `account_ref.py`). A shared mailbox follows its grant. The graph and the customer card never show the mail of another member (D128.3, D236.2) | `test_mail_intel_privacy_r8.py` (new in MIQ-2, each slice adds its table), `test_tenant_coverage.py` |
+| R-MIQ-3 | **Derived rows follow the mail.** A disconnect, a member purge, a mailbox purge and a removal of older mail remove the rows. A history Stop ends the pass of MIQ-3 and keeps the rows. Each new table joins the purge list of `routes/admin/members.py` (`_CREDENTIAL_CASCADES`, about line 716). Each new table has a foreign key to `email_accounts` or `email_messages` with ON DELETE CASCADE. So the email-child-fence of `test_email_mailbox_purge_durable.py` covers it. `stored_bytes` counts the stored text | `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_email_storage_limit.py` |
+| R-MIQ-4 | **One seam each.** Vectors go through the embed door (`kb_index/embed.py`). Background work goes through `jobs/queue.py`. Model calls count in `llm_cap`. Search goes through `gateway/retrieval/`. The re-rank is SEM-V7. Links are `kb_links` | `test_company_search_sources.py` for the registry. The rest is advisory: the reviewer checks each new import |
+| R-MIQ-5 | **Bounded background work.** A job holds no database session across a model call or a provider fetch. It keeps the session budget of task 5595 and a fetch budget for each provider. It stops and resumes with no loss | `test_email_attachment_backfill_r8.py` (MIQ-3), `test_email_index_job_r8.py` (MIQ-7) |
+| R-MIQ-6 | **Mail and file text is untrusted.** It reaches a model only inside the frame of `acb_skills.untrusted` (EM-G11d). A digest or a rollup holds no instruction text. A digest follows `company_context.md` §5 (D106). The job skips password-reset and 2FA mail, and it masks secrets before the model call | `test_email_attachment_text.py` (the frame exists). Each slice that sends text adds an injection case to `evals/email_injection/` |
+| R-MIQ-7 | **No customer data in the repo or the logs.** Fixtures are made up. Log lines and job output hold counts and ids only | advisory |
+
+---
+
+## 5. Find anything, files included (MIQ-2 and MIQ-3 in rung 2, MIQ-4 to MIQ-7 Later)
+
+### 5.1 The text of each file (MIQ-2)
+
+**Table `email_attachment_texts`.** One row for each `email_attachments` row:
+
+- `organization_id`, `account_id`, `message_id`, `attachment_id`
+- `text`, `chars`, `pages`, `page_offsets` (the character offset of each page)
+- `ocr` (bool), `extractor_version`, `extracted_at`
+- `status`: `done`, `skipped` (with `reason`) or `failed` (with `error_class` and `tries`)
+- `kind` (the kind of the reader), `truncated`, `size_bytes` and `created_at`.
+
+Each of the three ids has a foreign key with ON DELETE CASCADE. `attachment_id` is unique, so a file has one row.
+
+The migration takes the next free number at build time (R1). It is expand-only (R6).
+
+**The writer.** The job `email.attachment_text` on `jobs/queue.py` runs for each new mail with a file (`routes/email/transport/attachment_texts.py`). The hook of each sync cycle queues it, and it needs `JOB_QUEUE`.
+
+- **New mail** has a `received_at` in the last 24 hours, and `history_sql` does not match it. Junk, Trash and Drafts are not new mail. The job asks the folder again, so a mail that moves to Trash after the enqueue is not read. All other mail is MIQ-3.
+- The bytes come from `attachments.fetch_file_for_account`, with no session open across the provider call (R-MIQ-5).
+- The text comes from `acb_skills.attachment_tools.parse_bounded`, the confined reader. It sends a scanned PDF to `acb_skills.attachment_ocr` under its existing slot, only while `ATTACHMENT_OCR` is on. With it off, the row is `skipped` with the reason `scan_ocr_off`. That row is final. A later pass can find it by its reason, but the writer replaces a `failed` row only. A second read of these files needs a slice of its own.
+- The job keeps no bytes. It writes the text and drops the file.
+- A busy reader, a rate limit, a sign-in fault and an outage wait, with no row and no try. A file that fails gets three tries.
+- A file that the provider does not find gets three tries too, because a mail that moves gets a new provider id. Each try before the last writes `failed` with the class `gone`. The last try writes `skipped` with the reason `gone`.
+- A mailbox at its storage limit gets no row.
+- ⚠️ **Before a flip to `*`:** add a limit for this kind, in jobs or in seconds, for each org and tick. The job worker is serial. It takes up to 20 jobs of one org in a tick, and one job of this kind can take 200 seconds. So one busy mailbox can hold back the other kinds and the other orgs. A flip for one org needs a watch on the age of the queue.
+
+**Caps.** At most 25 MB for each file, 300 pages and 400,000 characters of text. A file over a cap gets `skipped` with its reason. Images are `skipped` with the reason `image`, and they get OCR only when Q-MIQ-3 says yes. A zip, a video or an audio file is `skipped`.
+
+**The read.** The text route reads the stored text first, after the ownership check, so `read_email_attachment` needs no change. Only a whole `done` row answers. A file with a `truncated` row, a `skipped` row, a `failed` row or no row reads from the provider, as before. A `truncated` row holds the text before the reader stopped, and it stays for the search. So a file of 401,000 characters that is readable today stays readable. The reply drafter asks for no OCR, so a text that OCR read does not answer it. The download of the original file does not change.
+
+**The facts job reads the stored text first (MIQ-9f, task 6481).** The facts job (`insights_job.py`) reads a file with no OCR, so a scan gave no facts. For an org on `EMAIL_ATTACHMENT_TEXT_ORGS`, the job now asks `read_stored` before it asks the provider.
+
+| `EMAIL_INSIGHTS` | `EMAIL_ATTACHMENT_TEXT_ORGS` | The facts job |
+|---|---|---|
+| off | any | It does not run |
+| on | off | The answer of before, also when rows exist. It sends no SQL to the table |
+| on | on, a `done` row | It uses the stored text. It fetches nothing and it parses nothing |
+| on | on, no `done` row | The answer of before, from the provider |
+
+- A `truncated` row and an `ocr` row count as a cut text. Each fact from one has a confidence of 0.3, and `query_insights` says "check this". OCR can read a wrong digit.
+- The text goes through the same frame, the same caps and the same quote check as a live text.
+- A fault of the stored read leaves the mail unread, with its tries.
+- The log line holds the count `stored_files`, and no text.
+- **The order of the writes.** The files with real words go first, then the body, then the files that OCR read. The first write of a dedupe key keeps it. So when the two facts have the same key, the fact of the body wins over a scan in the same mail, with its due date and its confidence. ⚠️ The keys differ when the scan has a number and the body has none. The scan then takes the equal fact of the body (§6.2). Each model call ends before the first write.
+- **The cost of one mail.** A mail with one PDF of words makes the same model calls, and 0 provider reads in place of 1. A mail with one scan makes 0 provider reads in place of 1, and up to 2 more model calls. The screen now sees the text of the scan. So a body such as "Please see attached" can pass, and 1 call becomes 3. A mail that passed before makes 1 more call for each scan. At most 3 files of a mail count, so a mail with 3 scans makes up to 4 more model calls.
+- **Files of 15 to 25 MB.** The live read refuses a file over 15 MB. The stored text gives its facts for the first time, with 1 or 2 more model calls.
+- ⚠️ **The limits of a scan.** Each one can give a wrong or a missing answer:
+  - OCR can read a wrong amount or a wrong number. When the body holds the right one, the two facts do not fold, and the total holds both.
+  - With a body such as "see attached", only the wrong figure exists. The total is then wrong, and no right figure is beside it.
+  - The total line has no mark. The fact with the wrong figure can be outside the page of 20 rows, and then the member sees no "check this" at all.
+  - The order of the writes holds inside ONE mail. A scan in an EARLIER mail keeps the key against a later mail with real words.
+  - When the body wins and only the scan has the due date, that date is lost.
+  - A scan with a number takes the equal body fact that has none (§6.2). The row then has the due date of the scan, or none, and the clear date of the body is lost.
+- ⚠️ **Task 6595 owns these limits. The flip of `EMAIL_ATTACHMENT_TEXT_ORGS` waits for Q-MIQ-1, the MIQ-1 gain, task 6595, task 6717 and the RELEASE of task 6500** (§8).
+- ⚠️ A scan gives facts only when its text is stored BEFORE the facts job reads the mail. The job reads a mail one time, and it waits for the text of the mail only (§5.1a). A second read for a late text is not in this slice.
+
+**One mail, one transaction (MIQ-9l, task 6717).** `insights_job._write_mail` writes all the facts of a mail, and the mark that the mail is read, in one commit. This holds for each mail, with stored text or not:
+
+1. Each model call and each provider read ends before the write session opens.
+2. The session takes its locks first, in one order, also for a mail with no amount: the lock of the mailbox, the organization, the account and the mail. The purge of a member or of an organization and the disconnect lock the parent before the mail too. So a write and a delete never stop each other. When the account or the mail is gone, the write stores nothing.
+3. Each source writes in its own savepoint. The numbers of a source go to the next one only after its savepoint ended well (§6.2).
+4. An error on try 1 or 2 rolls back each source, and the mail gets a try. A later batch reads the whole mail again.
+5. An error on try 3 costs its own source only. The other sources stay, and the try goes into the same commit. The mail counts in `gave_up`.
+6. A restart leaves no fact and no try. An opt-out during the writes stores nothing and uses no try.
+7. Two runners can read one mail: the job after a sync and the backfill script. The first complete read wins. A screen that finds no finance is a complete read too. The second one stores nothing and adds no try, because another answer of the model can name one order in two ways. When the first runner gave up, the second one stores its facts. A batch takes only mail with no mark, so a second read by a new version starts after the mark is empty.
+
+⚠️ **This reverses a reviewed choice of MIQ-9f** (task 6481). There, each write had its own session, so an error of one scan kept the facts of the others. But the first write marked the mail as read, and nothing read it again. So a fault or a restart in the middle lost each order after it, and no count said so. The savepoint keeps the good part of the old choice, on the last try.
+
+- **The cost of an error.** A write that fails now costs up to 3 full reads of the mail, at most 15 model calls. Before, it cost 1 read and the facts.
+- ⚠️ **A lost connection on try 3.** No savepoint helps, and the same is true for a commit that fails. The mail then keeps no fact, and it counts in `gave_up`. When the server applied the commit and only its answer is lost, the facts and the mark stay, and the mail gets no try. The other mails of the batch go on. When the database does not take the try either, the next batch reads the mail again.
+- **The time of the lock.** Measured on 2026-12-24 on the scratch database, with no fence. A mail with one fact held it for 16 ms. A mail with 40 facts, the most that a mail can give, held it for 104 to 136 ms. With 5,000 facts in the mailbox, that took 421 to 488 ms, and 739 ms in an earlier run. Only another writer of facts in the same mailbox waits for it. A sync of the same mail waits too, because the row is locked. The delete of the mailbox, the two purges and the one-time read of old invitations wait too. An update of the account by the sync does not wait.
+
+**The acceptance of MIQ-9l:**
+
+1. An error of the second source, or of the last statement, leaves the mail unread, with one try and no fact. The next batch gives each order once.
+2. A scan that fails 3 times loses its own facts only. The mail is marked, and it counts in `gave_up`. The same is true for a body that fails 3 times.
+3. A restart between two sources leaves no fact and no try, on each try.
+4. An opt-out during the writes stores nothing, on each try, and the mail stays unread.
+5. A number whose savepoint failed takes nothing.
+6. No session is open during a model call. The locks are the first statements of the write, in the order of the rule.
+7. Two runners on one mail, and on two mails with one number, do not stop each other. Each order is one row, also when the two answers of the model differ. After the first runner gave up, two different answers can make two rows. A complete mail gets no try from the second runner.
+8. The batch and the log count a fact only after the commit.
+9. A lost connection on try 3 loses no other mail of the batch.
+10. A write and the delete of its mailbox or of its organization both end, with no deadlock. The sync of the account does not wait for the write.
+
+**The acceptance of MIQ-9f:**
+
+1. With the flag on and a `done` row, the job does not call the provider. The fact holds the `attachment_id` and a quote of the stored text.
+2. With the flag off and the same row, the job sends no SQL to `email_attachment_texts`. The provider call and the facts are the ones of before.
+3. No row, a `failed` row and a `skipped` row each read from the provider, one time.
+4. A `truncated` row and an `ocr` row give facts with confidence 0.3. `query_insights` shows "check this".
+5. A stored text with an order to the model, or with a closing marker, stays inside the frame. No fact has a quote that is not in the text.
+6. No session is open during a model call.
+7. A fault of `read_stored` leaves the mail unread and with its tries.
+8. The log line holds a count, and no text.
+
+**The measurement.** The MIQ-1 gain gates the flip, not the merge. The baseline reader names no file, so its class "find in a file" scores 0 by construction. The new reader of `test_mail_intel_file_text_r8.py` reads the stored text of the top 5 mails, and it scores 0.375 (3 of 8). The mail search is the limit: it does not read the stored text before MIQ-4 and MIQ-5.
+
+FILES-1 (task 5624, board only) keeps the original bytes in the chat folder.
+
+### 5.1a When the facts job reads a mail (MIQ-9h)
+
+**As built (task 6692, 2026-12-23).** An Outlook mail arrives with no text, and the sync fetches it later. An HTML mail of Gmail or IMAP arrives with its HTML and no text. Before this slice, the job marked such a mail as read, and its facts were lost. It did the same to a mail that a free filter skipped, so a mail out of Junk gave no fact.
+
+**The rule of the text.** The clock is `synced_at`. The sync writes it one time, when it makes the row, so a new sync never starts the wait again.
+
+| Text | HTML | A file that the job reads | Age | What happens | Count of §6.2 |
+|---|---|---|---|---|---|
+| Words | Any | Any | Any | The job reads the text and the files now | None after the read |
+| None, or no words | Words | Any | Any | The job reads the words of the HTML and the files now | None after the read |
+| One space, or no words | No words | None | Any | The job marks the mail as empty | None |
+| One space, or no words | No words | Yes | Any | The job reads the file now. When the file has no words, the screen sees the subject alone, and the job marks the mail | None |
+| `''` or NULL | None | Any | 14 days or less | The mail waits, with no mark, no call and no try | `waiting` |
+| `''` or NULL | None | With words | More than 14 days | The job reads the file alone and marks the mail | None after the read |
+| `''` or NULL | None | With no words, or gone | More than 14 days | Each batch adds a try, with no model call. The third try marks the mail | `waiting`, then `gave_up` |
+| `''` or NULL | None | None | More than 14 days | Nothing. The mail stays out of the batch, with no mark | `gave_up` |
+
+- Nothing in the last row is final. When a text or a file comes, the next batch reads the mail. No writer had to change.
+- `''` and NULL say "not fetched". The text fill writes one space when it finds no words. ⚠️ For Gmail, one space does not prove an empty mail. When Google refuses a large body part, the mail gets one space too, and the job marks it as empty.
+- Gmail and IMAP store the HTML and the rows of the files in one transaction. So a read with no wait loses no file that the sync knows.
+- A mail that waits takes no place in the batch.
+- 14 days is an engineering default. The fill reads 25 mails each 5 minutes, so 56,000 mails take about 8 days.
+
+**A text with no files.** The reply drafter and the draft of a rule fetch the body alone (`hydrate_message_body`, `BodyFetch`). They store the text or the HTML of an Outlook mail, and no row for its files. The mail then leaves the text fill, and the job reads it without its PDF. The text fill keeps the files only when one of them is inline.
+
+⚠️ When the stored part is HTML alone, the mail stays in the text fill, but the job does not wait. So it can read the mail before the fill brings the row of an inline PDF, and that file is lost. This case needs a body that the drafter or a follow-up fetched first.
+
+An open of the mail stores the body and all the files in one transaction. MIQ-9i (task 6695) owns the repair.
+
+**A mailbox at its storage limit.** The sync still stores new mail, but the text fill does not run. An HTML mail of Gmail or IMAP is read at once, from its HTML. An Outlook mail waits 14 days, and the answer names it as mail that Insights has not read yet. After that, the answer names it as mail that Insights could not read. When the member makes room, the fill gets the text, and the job reads the mail.
+
+⚠️ One case loses the text for good. When a member opens an Outlook mail at the storage limit, the open stores the rows of its files and no body. After 14 days, the job reads the files alone and marks the mail. A text that comes later is lost. When the files have no words, the mail goes to `gave_up`, and only SQL 3 brings it back.
+
+**A text of line breaks only.** Some mails have a text part with no words, and the real mail is in the HTML. The fill never takes such a mail, because its text is not empty. So the job reads the words of the stored HTML. A mail whose HTML has no words is empty.
+
+**The rule of the skip.** The batch leaves out each mail that a free filter skips (`_SKIP_CASE`), and it marks none. So a mail that leaves Junk, or that loses its label, is read by a later batch. No writer of a folder or a label had to change.
+
+- A sender who is still in `email_newsletters` keeps the skip, also after the member removed the label.
+- A mail that the job marked BEFORE this slice stays marked. The reset below is the only way back.
+- The model cost does not change. A skip made no call before, and it makes none now. A mail that loses its skip costs one screen, and its extraction when it passes.
+- The log line holds no `skip_folder`, `skip_label`, `skip_self`, `skip_cold`, `skip_newsletter` or `skip_unsubscribe` any more. It keeps `skip_empty`. The count of the skipped mail comes from `--estimate`.
+- The skipped mail stays in the partial index `idx_email_messages_insights_pending`, so each batch reads it again. The measurement is below.
+
+**A mail that the provider lost.** The text fill takes the 25 newest mails with no text. A 404 or a 410 now takes the mail out of the list, by its provider id. Before, 25 deleted mails stopped the fill of the mailbox. A mail that moved in Outlook gets a new id, and the fill asks for it again. The list is in the memory of the process, so a restart asks one more time.
+
+**The script `backfill_email_insights.py`** does not fetch text. `--estimate` and the run print `waiting_text`, the mail that waits for its text. They print `no_text`, the mail with nothing to read after 14 days. The cost of the estimate leaves both out. When some mail waits, the last line says to run the script again.
+
+A run counts only the mailboxes with Insights on. The estimate counts each mailbox, because the owner reads the cost before the opt-in. The keys `off_*` and one line name the part with Insights off. The last lines leave that part out.
+
+**The acceptance of MIQ-9h:**
+
+1. A mail with `''` or NULL text and no stored HTML stays unmarked, with no call and no try. When the text arrives through the real fill, its order gives a fact. A mail with stored HTML is read at once, and its files have their rows by then.
+2. The same mail with a file waits too. Then the body and the file both give facts.
+3. One space and no file: the job marks the mail as empty.
+4. After 14 days, a file is read. A mail with nothing to read gets no mark, and it counts in `gave_up` and not in `waiting`. When its text or its file comes, the job reads it. A mail whose file gives no words makes no model call, and it counts in `gave_up` after 3 tries.
+5. Ten waiting mails do not block the eleventh. Eleven skipped mails do not block one either.
+6. A Junk mail that moves to the inbox gives a fact. So does a mail that loses its label, when no row of its sender remains.
+7. `--estimate` and the run report the waiting mail. The mail with no text after 14 days has its own number. The script ends. A mailbox with Insights off adds nothing to the numbers of a run.
+8. 25 mails with a 404 or a 410 do not stop the text fill.
+9. **Advisory: measured on 2026-12-23, with no fence.** Each test was one mailbox of 56,000 mails on the scratch database. The times are the whole read step of a batch.
+
+   | The mailbox | Batch | Batch with no statistics |
+   |---|---|---|
+   | A filter skips 99.9 % of the mail | 60 to 105 ms | 49 to 188 ms |
+   | Half of the mail has nothing to read after 14 days, and a filter skips the rest | 46 to 92 ms | 42 to 144 ms |
+
+   In the second mailbox, the count of §6.2 took 121 ms, and 171 ms with no statistics. The estimate took 285 ms. With JIT on, the same read took 2.2 seconds, so the batch sets `jit` off for its transaction.
+
+   ⚠️ One slow case stays: 28,000 mails with an unsubscribe link and a picture each, and no statistics yet. The first batch took 8 seconds, and the next ones took 164 ms or less.
+
+   Each batch reads the rows of all the mail that it leaves out again, one time in each cycle of 5 minutes. That is about 90 MB in memory for the first mailbox. If that shows in the disk reads of production, an index needs a migration.
+
+**Runbook: the reset of mail that is marked already (OWNER-GATE).** Nobody ran this. It is a write on the mail of a live organization, and the new read costs credits. Do it after the release of MIQ-9h, for one account at a time. For `psql`, pass the account with `-v aid=<uuid>`.
+
+1. Wait until the text fill of the account is done. SQL 1 then shows `unfetched` 0, or only mail that the provider lost. The wait of an old mail is over already. So the job reads a reset mail with no text from its file at once, and loses the body again.
+2. Run SQL 1. It only reads. Use a role that passes row level security, or bind each tenant.
+3. Post the counts on the task, and get the yes of the owner. `reset_upper_bound` × about USD 0.00025 is the cost.
+4. Run SQL 2 for one account, and compare the count of rows with `reset_upper_bound`. Run SQL 3 for the mail that was given up.
+5. Run `backfill_email_insights.py` with `--max-calls`, or let the sync loop read the mail.
+
+```sql
+-- SQL 1, read only.
+SELECT a.provider, em.account_id,
+ count(*) FILTER (WHERE em.insights_at IS NOT NULL) AS marked,
+ count(*) FILTER (WHERE COALESCE(em.body_text,'')=''
+   AND lower(COALESCE(em.folder,'')) IN ('inbox','archive')) AS unfetched,
+ count(*) FILTER (WHERE em.insights_at IS NOT NULL
+   AND COALESCE(em.body_text,'')='') AS marked_no_text,
+ count(*) FILTER (WHERE em.has_attachments AND f.n=0) AS no_file_rows,
+ count(*) FILTER (WHERE em.insights_at IS NOT NULL
+   AND em.has_attachments AND f.n=0) AS marked_no_file_rows,
+ count(*) FILTER (WHERE f.late>0) AS late_files,
+ count(*) FILTER (WHERE em.insights_at IS NOT NULL AND em.insights_tries=0
+   AND em.updated_at>em.insights_at
+   AND lower(COALESCE(em.folder,'')) IN ('inbox','archive')
+   AND NOT EXISTS (SELECT 1 FROM email_insights i
+                   WHERE i.message_id=em.id)) AS reset_upper_bound
+FROM email_messages em
+JOIN email_accounts a ON a.id=em.account_id
+CROSS JOIN LATERAL (SELECT count(*) AS n,
+   count(*) FILTER (WHERE ea.created_at>em.insights_at) AS late
+   FROM email_attachments ea WHERE ea.message_id=em.id) f
+GROUP BY 1,2 ORDER BY 1,2;
+
+-- SQL 2, the reset of ONE account.
+UPDATE email_messages em SET insights_at=NULL, insights_busy_since=NULL
+WHERE em.account_id=:'aid' AND em.insights_at IS NOT NULL
+ AND em.insights_tries=0 AND em.updated_at>em.insights_at
+ AND lower(COALESCE(em.folder,'')) IN ('inbox','archive')
+ AND NOT EXISTS (SELECT 1 FROM email_insights i WHERE i.message_id=em.id);
+
+-- SQL 3, the mail of ONE account that was given up and has something to read now.
+-- First run it as SELECT count(*) with the same FROM and WHERE.
+UPDATE email_messages em SET insights_at=NULL, insights_tries=0, insights_busy_since=NULL
+WHERE em.account_id=:'aid' AND em.insights_tries>=3
+ AND em.updated_at>COALESCE(em.insights_at, '-infinity')
+ AND (COALESCE(btrim(em.body_text),'')<>'' OR COALESCE(em.body_html,'')<>'')
+ AND lower(COALESCE(em.folder,'')) IN ('inbox','archive')
+ AND NOT EXISTS (SELECT 1 FROM email_insights i WHERE i.message_id=em.id);
+```
+
+The limits of the reset:
+
+- `updated_at` moves on a read flag too, so the set is too large. That costs calls. It makes no copy of a fact under that mail, because the mail has none.
+- A mail whose fact joined the row of another mail has no row. A new answer of the model can then count that order twice. The risk is small.
+- It misses a mail that has a fact of its file and a lost body. Count those, and do not reset them. A new read can give the fact of the file another key.
+- It misses a mail that nobody changed after the mark, such as one whose sender left `email_newsletters`.
+- SQL 2 misses a mail that used its 3 tries. SQL 3 takes it. No column says why a mail failed, so SQL 3 also takes mail that failed with its text there. Such a mail can use 3 tries again, and each try can cost a call.
+- SQL 3 misses a mail that lost one source on its last try and kept the facts of the others (MIQ-9l, §5.1). It has a fact, and `gave_up` counts it.
+- `late_files` counts pictures too, so it is an upper bound.
+
+### 5.2 Files of history mail (MIQ-3)
+
+The live mailbox of §1.1 holds about 25,000 PDF files, or 7.7 GB on the mail server. A one-time pass reads them.
+
+**As built (task 5657, 2026-12-22).** The pass is the operator script `scripts/backfill_email_attachment_texts.py`, and not a job. The job worker is serial, so a pass of 14 hours would hold back the other kinds. It writes through the one writer of §5.1, so the caps and the tries are the same. There is no migration.
+
+**What it reads.** It reads all mail that MIQ-2 does not own: history, mail of more than 24 hours, and mail with no date. The newest mail comes first. Sent mail is in.
+
+- It leaves out Junk, Trash, Drafts and a mailbox with the sync off.
+- It never reads a `done` or a `skipped` row again. A `failed` row gets one try in a run, and three in all.
+- An image is `skipped` with no fetch (Q-MIQ-3).
+- A scan gets OCR while `ATTACHMENT_OCR` is on. The run refuses while it is off, unless the operator passes `--without-ocr`.
+- Fetching a file is a read of the member's mail, not an automatic act on it.
+
+**The fetch budget.** The pass starts at most 30 fetches a minute, 2 seconds or more apart, and it reads one mailbox at a time. A lock on the box refuses a second run. The limit for a later slice stays at 2 mailboxes at a time for each org. `--max-files` caps the fetches of a run, and a run needs it.
+
+**The sessions.** The pass holds one database session at a time, and none across a fetch or a parse. It waits, with no session open, while the database refuses a connect. ⚠️ It cannot see the pool of the gateway.
+
+**The faults.** A sign-in fault, a rate limit or a busy reader waits 30, 60 and 120 seconds, and the next one ends the mailbox. It writes no row and counts no try.
+
+Any other fault can come from the file or from the mailbox: a 5xx, a timeout or a 403. A file that never reads must not block the older mail, so a proof decides:
+
+- After the fault, the pass leaves that mail for this run and goes on. The file writes no row yet.
+- The next file that the provider gives, and no cache, proves that the mailbox answers. So the file that waited is the fault. It gets a `failed` row with one try, and it is final after three runs. When the read of a whole IMAP mail failed, each due file of that mail gets the try.
+- After five mails with a fault in a row, and at the end, the pass asks for the proof itself. It reads at most 3 files that it read before, and it writes nothing for them. Then it reads at most 3 due files from any place in the mailbox. These reads use the fetch budget and `--max-files`, so the script refuses a cap below 20.
+- With no proof it is an outage. No file gets a row or a try, and the mailbox ends with `faults` and exit 1.
+
+A fault of our database counts no try of a file. A run that met a fault says so in its last line. The operator waits some hours and runs it again, because three runs in one fault of the provider can make a good file final.
+
+**The other ends.** A member who pauses the mailbox ends the pass with `paused` and exit 1. The storage limit ends it, and the pass measures the mailbox at its start and after each 100 stored texts.
+
+**The resume.** Each file has its own commit, so the rows are the state. The next run reads the files that have no final row.
+
+**The Stop of the mail history.** The pass asks before each fetch if the history of the mailbox is cut (`import_window.history_cut_sql`). A cut ends the pass for that mailbox, and at most the file in flight lands. The stored rows stay.
+
+- A cut is a mailbox with history, in the phase `done`, whose `import_since` is not before its `import_reached_at`. The storage limit writes the same columns as a Stop, so it counts as a cut too.
+- A removal of older mail after a Stop moves `import_since` up, and the mailbox stays cut. ⚠️ A history that ended at its date, with a removal past `import_reached_at` after it, has the same columns. The pass then leaves the mailbox out, and the operator passes `--after-stop` after a check with the member.
+- A history that ended at its date is not a cut, and the pass reads it.
+- A mailbox that was cut before the run is left out, unless the operator passes `--after-stop`.
+
+**The estimate.** `--estimate` gives the files, the bytes, the files with no stored size and the shortest hours. It fetches nothing, and it needs no flag. The 14 hours of §5.7 count the PDF files only. The other files that the reader takes can move the pass to about 21 hours.
+
+**The rate.** Each run prints the files, the bytes and the files a minute of each provider. Nobody measured a live provider yet. The production run does it, in this order:
+
+1. The owner flips `EMAIL_ATTACHMENT_TEXT_ORGS`. The flip has five conditions: the answer to Q-MIQ-1, the MIQ-1 gain, task 6595, task 6717, and the RELEASE of task 6500.
+2. The operator posts the `--estimate` on the task.
+3. The operator runs `--max-files 100` for one mailbox of each provider, and posts the rate.
+4. The full pass runs between two releases, because a release changes the code under it.
+
+### 5.3 Parts and their vectors (MIQ-4)
+
+One vector for each mail covers the subject and the first 8,000 characters (`email_embeddings.py`). A long mail and a file need parts.
+
+**Table `email_part_vectors`.** One row for each part:
+
+- `organization_id`, `account_id`, `message_id`, and `attachment_id` (null for a part of the body)
+- `part_no`, `page_from`, `page_to`, `char_from`, `char_to`
+- `content_hash`, `embedding` (1,536 dimensions, the model of the embed door), `embedded_at`.
+
+The row holds no copy of the text. The read cuts the quote from `email_messages.body_text` or from `email_attachment_texts.text`.
+
+**Parts.** About 3,000 characters, with 300 characters of overlap. A part never crosses a page break of a file. MIQ-1 tunes the size. A mail of 8,000 characters or fewer gets no part, because its mail vector covers it.
+
+**The writer.** Phase (f) of the scheduler sweep in `email_embeddings.py` gains a second step for parts. It uses the same three-step shape: read, then the model call with no session, then the write. `scripts/backfill_email_embeddings.py` gains `--parts`.
+
+**The index.** HNSW (`vector_cosine_ops`) on `email_part_vectors.embedding`. A second HNSW index on `email_embeddings.embedding` replaces the ivfflat index of migration 73. The old index drops one release later (R6). Each index is built `CONCURRENTLY` in its migration, as migrations 433 and 635 do. The file has no BEGIN, it drops an INVALID leftover first, and it sets `lock_timeout = '10min'`.
+
+### 5.4 One hybrid read (MIQ-5)
+
+The email search of `routes/email/transport/search.py` and the email source of `gateway/retrieval/sources.py` get one change. They blend three ranks:
+
+1. the full-text rank of `email_messages.fts`
+2. the mail vector of `email_embeddings`
+3. the best part vector of `email_part_vectors`.
+
+The blend reuses the fusion of `search_company`: `retrieval/company.py` (`by_fusion`) and `kb_index/query.py` (`rrf_scores`), fenced by `test_company_search_fusion_r8.py`. A hit names the mail, the file and the page, and it carries a quote of 300 characters or fewer from the part. `query_inbox` with `everywhere=true` returns the same hits. MIQ-5 closes the mail-file half of KG-12 (task 796), through the existing email source. KG-12 keeps meetings, calendar events and non-mail attachments.
+
+**MIQ-5a comes first (rung 1).** It does the mail-vector half of this read now, with no parts. Today `hybrid` only re-orders the keyword hits, so a mail that does not match all the words is never found. MIQ-5a adds the top vector hits of the member's mailbox to the keyword hits, fused by rank with the same fusion. `query_inbox` and the Email search bar send `hybrid`. A hit that only the meaning found says so.
+
+As built (task 5690): with `EMAIL_SEARCH_MEANING_ORGS` on, `hybrid` stops the 0.5 blend. So the keyword half keeps the windows of FS-2 and the index of FS-5b. Page 1 adds at most 10 hits of the same scope. `total` stays the count of the keyword hits, and `related_count` counts the added hits. A hit that does not match all the words carries `related: true`. A search with a leading `-` gets no hit by meaning, because the hit could hold the word that the member keeps out. A quote and `or` keep the hits by meaning.
+
+`query_inbox` sends `hybrid` only when the flag holds the org and `EMAIL_SEMANTIC_SEARCH_ENABLED` is on. NARROW keeps each keyword hit at its cut, and a related hit takes a free place only. With the flag off, the answer is the one of before.
+
+MIQ-5 later adds the part vectors to the same read.
+
+### 5.5 The re-rank (MIQ-6)
+
+SEM-V7 (task 4987, not built on 2026-12-08) will re-rank the hits of company search with a small model, behind `COMPANY_RERANK_ORGS`. Hits that reach `search_company` get SEM-V7 with no MIQ work. MIQ-6 adds only the call from the Email app search and `query_inbox`. The step reads only hits that the member may open. MIQ-6 builds no model call of its own.
+
+### 5.6 The index job after an import (MIQ-7)
+
+Today a person runs `backfill_email_embeddings.py` by hand after a large import. MIQ-7 replaces that:
+
+- The end of a first sync, and the end of each history extend (HIST-2), puts one job of kind `email.index_mailbox` on `jobs/queue.py`.
+- The job runs, in order: the mail vectors, the file text (MIQ-2, MIQ-3) and the parts (MIQ-4). Each step keeps the budgets of R-MIQ-5.
+- The "Mail history" banner row of HIST-3 shows the progress: "Indexing older mail: 12,400 of 56,300".
+- The scripts stay for a repair.
+
+### 5.7 Cost of §5 for the mailbox of §1.1
+
+Each number is an estimate that its slice measures and writes on its task.
+
+| Item | Estimate |
+|---|---|
+| File fetch | 7.7 GB from the mail server, about 14 hours at 30 files a minute (the PDF files only) |
+| Stored text | about 150 MB, which counts toward the mailbox cap of 2 GB (EM-T6f) |
+| Part vectors | about 50 million tokens on the embed door, under USD 2. The embed door draws no customer credit (D19.2) |
+| Re-rank | SEM-V7 states its own cost |
+
+---
+
+## 6. Know each customer from mail (MIQ-9 in rung 2, MIQ-8, MIQ-10 and MIQ-11 in rung 3)
+
+### 6.1 A digest of each thread (MIQ-8)
+
+**Table `email_thread_digests`.** One row for each thread of a mailbox:
+
+- `organization_id`, `account_id`, `thread_key`, `last_message_id`, `last_message_at`
+- `counterpart_company_id` and `counterpart_key`, copied from `email_thread_counterparts` (MIQ-9, §6.2) when the digest is built
+- `gist` (300 characters or fewer)
+- `state`: `open`, `waiting_on_us`, `waiting_on_them` or `closed`
+- `asks` and `promises` (3 lines or fewer each, each with the id of its mail)
+- `fact_ids` (the ids of the facts of the thread, from `email_insights`)
+- `model`, `version`, `built_at`.
+
+**The job.** A thread that changes puts one job on the queue. The job waits 10 minutes, so a burst of replies makes one call. It reads the thread with its file text, inside the untrusted frame. It makes one call on the cheap tier, and `llm_cap` counts the call. Code checks that each ask and each promise quotes its mail, as the facts check does (D-EM-41).
+
+**History.** History threads get a digest only when Q-MIQ-2 says yes. Then a one-time pass runs under the same budget throttle as the facts backlog.
+
+**The one store.** TS reads this table when it builds (task 924, the thread summary on screen, board only). It makes no second summary.
+
+**The consumer in search.** CX-7 (`company_context.md` §5.3, slice row in §12) shows the digest as the snippet of the email source.
+
+**Needs.** IMAP threads (task 5648). Without them each IMAP thread is one mail.
+
+### 6.2 The customer of a thread (MIQ-9)
+
+**The counterpart.** It is the outside party of a thread. It is the sender of the first mail, or the first `To` recipient when the member's side wrote first. A mail of colleagues with no outside party does not count, so the next mail of the thread decides.
+
+A Cc or Bcc recipient is never the counterpart. Drafts, junk and trash do not count. A thread whose `From` and `To` name only the member's side is `internal`.
+
+A mail in Sent is always from the member's side, whatever its `From` says. The `From` address of a Sent mail is an alias of the member in THAT thread, and in no other thread. A Sent mail with the member in `To` proves no alias, because it can be a received mail that somebody moved. When two mails have the same time, the Sent row goes first.
+
+The member's side is also each mailbox of the member, the domain of the mailbox and `org_domains`. A free-mail domain is never a part of it. Without that rule, a member on gmail.com loses each customer on gmail.com.
+
+**The row.** Table `email_thread_counterparts` (migration 797) holds one row for each thread of a mailbox:
+
+- `organization_id`, `account_id` and `thread_key`, which is `thread_id`, or the id of a mail with no thread
+- `basis_message_id`, the mail that named the counterpart. The row goes with that mail (R-MIQ-3)
+- `counterpart_company_id` (nullable), the `crm_companies` row. It is the graph node `company:<id>`, a pointer (D128)
+- `counterpart_key`, the domain of the counterpart. For a domain of `CONSUMER_DOMAINS` it is the full address, so two strangers on one free-mail host stay two parties. It is NULL for an internal thread
+- `outcome`: `contact`, `domain`, `connection`, `ambiguous`, `none` or `internal`
+- `resolved_at`, the time of the last change.
+
+⚠️ **MIQ-9 makes no entity.** It never calls `ensure_entity`. A `kb_entities` row that only mail made tells other members that private mail exists (KG-31b, D236.2). A read joins `kb_entities` on (`ref_table`, `ref_id`) when a row exists. MIQ-9 writes no `kb_links` row.
+
+**The resolve.** The SQL is in `kb_entities/graph.py`. It reads live EXTRACTED edges only, and it stops at the first step that answers:
+
+1. **`contact`.** A CRM contact holds the counterpart address, and the `participant` edge of the basis mail names it. Its `contact_company` edge names the company that `crm_contacts.company_id` holds today. When the contact exists and an edge does not, the resolve stops with `none`. That covers an edge that a manager removed, and mail that the sweep has not read yet.
+2. **`domain`.** Exactly one CRM company has a website on the domain of the counterpart, by the one-company host rule of KG-5. For a mail from outside, the `domain_company` edge must hold too. For a mail of the member's side, the rule reads the domain of the recipient. It then never names a company whose `domain_company` edge a manager removed in this mailbox.
+3. **`connection`.** The contact has no company. A Zoho Books customer (KG-20) names both the contact and one company with a `books_customer` edge.
+
+**AMBIGUOUS stops the resolve.** Two or more `people` or `crm_contacts` rows with one address give `ambiguous`, with no company. It never falls through to the domain. A pick of the name match (KG-22a) stays AMBIGUOUS, so it never links. A confirm of KG-23a makes the edge EXTRACTED, so the thread links on the next pass (D128.5).
+
+**The job.** `email.thread_counterparts` on `jobs/queue.py`, one job for each mailbox and night, from 22:00 UTC. The sweep of the graph runs at 20:00 and KG-20 at 21:00. The job resolves the whole mailbox in one statement. It writes only the rows that change, and it deletes the row of a thread that is gone.
+
+So a new edge, a removed edge, a CRM merge and a re-thread need no event. A new mail links the next night.
+
+The Recycle bin of the CRM never holds a thread, because an admin reads the bin. After a restore of a company, the next sweep and the next job link its threads again (`REBUILT_LINKS` in `routes/crm/recycle.py`).
+
+**The share.** The linked threads divided by the threads that are not `internal`. `scripts/mail_counterpart_share.py` prints it, and it writes nothing. It also prints the count of `internal` threads, so a jump in that count is visible. ⚠️ The production number comes from that script BEFORE the flip, because the dark job writes no row.
+
+**What v1 does not link.** A customer that exists only in Zoho Books has no CRM company, so its threads do not link. A WS-CT contact (`email_contacts`) names no company, so it is not a step.
+
+A colleague on free mail, with no connected mailbox, who writes first becomes the outside party of that thread.
+
+Two limits come from the rule for one thread. A received mail that somebody filed in Sent, under an alias or a list, can leave that one thread with no customer, or with another outside party of that thread. A meeting invite that the member forwards can do the same. An alias that only the Sent mail of another thread shows is not known here, so it can be the outside party.
+
+When the member sends from such an alias with the own mailbox in To, and the inbox copy has an earlier time than the Sent row, the alias can be the outside party of that thread. Put a second domain of the company in `org_domains`.
+
+MIQ-9 is rung 2, so it does not wait for the digests of MIQ-8. MIQ-8, MIQ-9b and MIQ-10 read this table.
+
+**Needs.** The sweep writes the edges, so `GRAPH_SWEEP_ORGS` and `JOB_QUEUE` must be on. Only step 3 needs `GRAPH_CONNECTION_ORGS`. With it off, steps 1 and 2 work.
+
+**The facts (MIQ-9b).** The read of the facts joins `email_insights.message_id` to its mail and its thread row. No column goes on `email_insights`.
+
+With the flag on for the org, `GET /email/insights` changes in two ways:
+
+- The filter `counterpart` also matches the name of the CRM company of the thread. So the totals of a customer hold each fact of its threads.
+- Each row gains `customer`, as `{id, name}`, or null.
+
+⚠️ **Two checks bind this read.** Row level security on `email_thread_counterparts` binds the organization only. So the join also binds the mailbox of the fact, which the owner scope let in. A company counts only when `visibility.open_refs` opens it for the member. A member with no CRM access gets no name and no match by the name, because a match alone shows that the link exists.
+
+**A check that failed is not a refusal.** The filter calls `open_refs` with `strict=True`, so a database fault raises. The route then answers 503 for a busy database, and never a total that is too low. Only the `customer` of a row reads null after a fault, because no total reads it.
+
+**A filter that is too wide.** Only a company with a fact in the request goes to the CRM check. A name that matches more than 500 of them gets a 422 that asks for a longer name. The list is never cut, because a cut gives a wrong total. A member with no CRM access never sees that refusal.
+
+**What the totals hold today.** The extractor writes finance facts only, and it skips the Sent folder (`insights_job.py`). So it writes no quote and no order now. The read includes them, the member's own sent quotes too, when the extractor writes them.
+
+**The period (MIQ-9c).** `since` and `until` filter by the date of the mail that holds the fact, `email_messages.received_at`. They have the form `YYYY-MM-DD`, and `until` includes its day. One of them alone leaves the other end open. A fact has no document date of its own. The due date and the time of the import never stand in for the mail date.
+
+The days are days of the member. The zone is the one of the "Now" line of the chat: `resolve_zone` of `user_settings.timezone` and then `people.timezone`. A member with no zone reads Asia/Kolkata. The route and the line use the same two columns and the same rule, for a member with an `app_user` row. Without that row, the line skips `people.timezone`, and the route still reads it.
+
+A failed read of the zone is an error, and never a total in a default zone. The answer names the period and the zone. `window` still filters by the due date, in UTC.
+
+⚠️ **Fold first, then filter.** The read folds the mailboxes as it does with no dates. Then it keeps the surviving row when the date of its own mail is in the period. The search for the customers never reads the dates. So a fact counts in one period at most.
+
+A mail with no date is in no period. The answer gives the count of those facts as `undated`. The count follows the rule of the rows and of `total_count`, not the rule of the totals. So a dismissed fact counts in it, and it adds to no total. The facts of the periods and the undated facts add up to the facts of all dates.
+
+**Ordered again, or sent again (MIQ-9e, D-EM-77).** This rule is for a fact with an amount and no number. Two such facts are EQUAL when they have the same type, amount, currency and sender in one mailbox. Each stored row is one group, and the first mail of the group owns it. An equal fact joins the first group that matches, in this order:
+
+1. The same mail. So a second read makes no second row.
+2. The same thread.
+3. The two mails are at most 21 days apart, with the nearest first. Exactly 21 days is one fact.
+4. One of the two mails has no date.
+
+With no match, the fact is a new order, and it opens a new group. The key of that group ends with a hash of the Message-ID. With no Message-ID it ends with the UTC date of the mail, and with no date with the id of the mail. A row of before keeps its key, and it still takes its reminders.
+
+**A number and the fact with none.** An order with its number in a PDF, and a chase that repeats the amount alone, is one order. So a fact with a number and an equal fact with none are one row in these two cases:
+
+- **One mail (F1).** The two facts come from two sources: the body and a file, or two files.
+- **One real thread.** The two facts come from two mails. The source does not matter, so a body and a body join, because a chase is body text. An empty thread id is no thread.
+
+**The number can keep its row in another mail (MIQ-9j, task 6631).** Somebody sends PO-77 again in a new thread, with "PO for INR 5,000" in the text. PO-77 has its row in the first mail, so the second mail gets no row for it. The equal text of the second mail then gets no row either, because the two are one order. This is a rule for one mail only, and only while the number has its row in ANOTHER mail. A number with its row in this mail follows the rule of MIQ-9e above, with no change:
+
+- **The number came first.** The job tells each later write of the mail which numbers the earlier writes stored. An equal fact with no number from another source gets no row.
+- **The number comes later.** It removes the equal, open facts with no number of the other sources of its mail. A file that comes in a later run does the same.
+- **Nothing goes without its number.** The two are in one transaction (MIQ-9l, §5.1). When the write of the number fails on the last try, the fact of the text stays.
+- **The stored row must hold the order.** At a free-mail host it must come from the same address, because the key of a number holds the domain only. PO-1 of two people there is one key, and the text of the second one is the only trace of that order.
+- **Money that moved is another case.** The number of a `payment_confirmation` or a `credit_note` can name the invoice, not the payment or the credit. So a number whose row is in another mail does not take the text of a payment or a credit. A customer pays INV-9 in three equal parts, in three threads and more than 21 days apart, and each mail has an advice with the number and a text with none. The three parts count as three, and three equal refunds do too. In one mail, the advice still takes the text. A `payment_request` asks for one debt, so it follows the rule of the orders. An invoice, a PO and a quote have their own number, so they follow it too.
+- A row that the member marked stays. The order counts in the period of the mail that the job read first. When the member dismissed the row of the first mail, the second mail adds nothing.
+
+These steps go before steps 1 to 4 above. **The fact with the number always stays**, at each confidence and in each order of the writes. "We order for INR 5,000" and then the PO in the same thread is one row, with the number of the PO.
+
+A clearer fact never takes the place of a number, because the number is the only proof that two equal orders are two. Two monthly mails in one thread, each with a body and a badly read scan, are two rows.
+
+⚠️ **The cost.** A fact of confidence 0.3 can show a wrong due date, and the clear date of the body is lost. A bad scan (OCR) gets 0.3, and so does a digital file over 20,000 characters today. The row says "check this". Task 6595 owns the repair.
+
+These cases stay apart:
+
+- Two facts with two numbers, also in one thread. A reminder with no number then joins one of the two, and makes no third row.
+- One source of one mail that gives the fact with and without a number, in the first mail of the number. They stay two when another source repeats that number later, because the row names the first source.
+- Two mails in two threads, also inside 21 days.
+- A fact with no number that the member marked as done or dismissed, and then a number. No later mail removes a row with a mark.
+
+⚠️ **A new version can remove a mark.** A new version of the extractor can read the same source in another way. It can read a number that the old version missed, read another amount, or give no fact at all. `_DELETE_OLDER_SQL` then removes the old row of that source, also when the member marked it. The mark goes with it.
+
+The code did this before MIQ-9e too, and only one version exists today. Task 6718 owns the repair, before the first version bump and before the first code that writes `state`. No product code writes it today.
+
+**Which replies join.** Take a fact with a number and one with none. The sender rule between them is the domain of the sender, as in the key of a fact with a number. So a reply of a colleague at the same company joins. At a free-mail host only the same address joins.
+
+A free-mail host that `CONSUMER_DOMAINS` gets later changes only the facts written after it. Facts that joined before stay joined until a new read of the mail.
+
+Between two facts with no number, only the same address joins, also in one thread. So a colleague who chases an order with no number makes a second row. A reply from the other side has another domain, so it does not join. Mail that the member sent is not read at all.
+
+The row that stays is one whole fact: its quote, title, direction, due date and confidence. No field of the other fact moves over, because the quote of the row does not hold it (D-EM-41). So a due date that only the body gives is lost when the PDF gives the number. The counts `kept` and `deleted` of the write log show the join.
+
+⚠️ The date moves too. When the PO of January takes the fact of December, the order counts in January. A period of December then no longer holds it.
+
+**The window does not slide.** A fact that joins a group leaves no trace. So the code can compare a mail only with the mail of the stored row. Take three equal facts on day 0, 15 and 30, each in its own thread:
+
+| Order of the writes | Rows | Why |
+|---|---|---|
+| 0, 15, 30 | 2 | Day 15 joins day 0. Day 30 is 30 days from day 0 |
+| 0, 30, 15 | 2 | Day 15 joins one of the two |
+| 30, 0, 15 | 2 | The same |
+| 30, 15, 0 | 2 | Day 15 joins day 30. Day 0 is 30 days from day 30 |
+| 15, 0, 30 | 1 | Both join day 15 |
+| 15, 30, 0 | 1 | Both join day 15 |
+
+With no trace, no rule gives one number for all six orders. A window that slides joins each weekly order of a year into one, so the fixed window is the choice.
+
+Four facts limit the effect of the order, for mails in separate threads:
+
+- Two facts give one answer in each order.
+- Facts that are each more than 21 days apart always count one by one.
+- The order by date gives the highest count. No other order counts an order twice for this reason.
+- The backlog runs with the oldest first, after the mail of the last 24 hours. One full run then gives the count of the order by date.
+
+A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when it arrives. It gives 1 row, so its count can be one too low.
+
+**Acceptance of MIQ-9e.**
+
+1. Two equal orders with no number, in two threads and 30 days apart, are 2 rows. Each period counts its own.
+2. A reminder in a new thread after 10 days joins. A reply in the thread after 60 days joins.
+3. A gap of 21 days is one fact, and 21 days and 1 second is two.
+4. A second read, and a read with a newer version that gives the same facts, make no new row. Each row keeps its `state`.
+5. The two orders in two pooled mailboxes, with the same Message-IDs, count as 2 in All inboxes.
+6. The order of the writes does not change points 1 and 5. The table above holds for three facts.
+7. A row with an old key takes its reminder and keeps its key. An order after 30 days gets its own row.
+8. A body with no number and a file with a number are 1 row in one mail. The same holds for two mails of one thread, in each order. The row with the number stays. In two threads they are 2 rows.
+9. Two equal facts of one source of one mail, with and without a number, stay 2 rows.
+10. A mail with no date gives 1 row.
+11. A fact of another mailbox, or of another organization, never matches.
+12. Each fact with a number has the key of before.
+
+**Acceptance of MIQ-9j.**
+
+1. PO-77 as a PDF, and then again in a new thread with "PO for INR 5,000", is 1 row. This holds for a file with words, for a scan, and for the number in the body.
+2. Two different amounts are 2 rows. Another type, currency, mail or mailbox never matches.
+3. One source that gives the order with and without a number keeps both, when no other source of the mail gives an equal number. In the first mail of the number it also keeps both when a later write of the mail repeats the number.
+4. A stored fact of the body, and a later write of the file alone, give 1 row.
+5. When the write of the number fails on the last try, the fact of the text stays. This holds up to the end of its savepoint (MIQ-9l).
+6. A second read, also with a newer version, makes no new row. A mark of the member stays.
+7. Two people at a free-mail host with one number and one amount keep 2 rows.
+8. One mailbox has one writer at a time. A write waits for the lock before it looks for a number or removes a fact.
+9. Three equal parts of one invoice, in three threads and 30 days apart, are 3 payments. Three equal credits of one invoice are 3 credits. This holds with the advice first, with the text first, and with a file that comes late.
+10. `query_insights` says that a number that comes again counts once, and what differs for a payment or a credit.
+11. Random mails, some of them sent again, give the rows of a simple model. No order with a number is lost, and no order of another amount is lost.
+
+**Wrong counts that stay.**
+
+- Too high: a reminder with no number in a new thread, more than 21 days after the first mail of its group.
+- Too high: a reminder with no number in ANOTHER thread than the fact with the number, also inside 21 days.
+- Too high: a reply from the other side of the thread that repeats the amount alone, when the job reads it. Its domain is another one.
+- Too high: a colleague of the sender chases an order with no number. The two addresses differ, so the order has 2 rows.
+- Too high: the member marked a fact with no number as done, and then its PO comes in the thread. The mark stays, so the order has 2 rows.
+- Too high: a chase with no number in the thread of a PO that came AGAIN. The number keeps its row in the first thread, so the chase finds no number there and makes a second row.
+- Too high: the text of a mail gives another amount or type than its file, such as the amount before tax. The two facts are not equal, so the order has 2 rows. The same is true for the first mail of the order.
+- Too high: one person at a free-mail host sends a PO again from another address, with its amount in the text.
+- Too high: a receipt or a credit note that comes again in a new thread, with its number in a file and its amount in the text. It looks like a second equal part, so it counts twice, as before.
+- Too high: a second row that the job stored before MIQ-9j. It stays until a new read of its mail.
+- Too high: two pooled mailboxes that hold one order and its reminder, when each mailbox read another of the two mails first. The two groups then have two keys. The same is true for a row with an old key in one mailbox and a new key in the other.
+- Too high or right, by the order of the writes. A reminder in another thread joined a fact with no number, and later a number took that fact. A second read of the reminder then makes its own row, as if the number had come first.
+- Too high: a clear body joined an equal fact of another thread, so it has no row. The PDF with the number of the same mail then makes its own row.
+- Too low: one order with no number and another order with a number, in one thread and with the same amount. They are 1 row in each order of the mails.
+- ⚠️ Too low (MIQ-9j): one mail sends PO-77 again and also places a NEW order with no number and the same amount. The number and the new order come from two sources, so the new order gets no row. With the number in one source and the new order in the other, the first mail of PO-77 had this limit before.
+- ⚠️ Too low (MIQ-9j): one PDF gives PO-77 and a second order with no number and the same amount, and the body says "PO-77, INR 5,000". When PO-77 has its row in an EARLIER mail, the number of the body takes the second order of the PDF. So a really new second order is lost there. The first mail of PO-77 keeps both.
+- Too low: the same two facts in a scan, after a body that gives the number. The number of the body comes first, so it takes the second fact of the scan, as before MIQ-9j.
+- ⚠️ Too low (MIQ-9j): a standing PO. The customer orders each month with the same number and the same amount. Each month is the same fact, so all the months count once, in the period of the mail that the job read first. Each other month or year shows zero. The job reads the mail of the last 24 hours before the backlog, so on a new mailbox the earlier months can show zero. Before, the text of a month in a new thread made its own row, when the last such row was more than 21 days old.
+- ⚠️ Too low (MIQ-9j): the job read a wrong number, such as a customer code or a quote number, that two orders share. With the same amount, the two orders count once.
+- ⚠️ Too low (MIQ-9j): an invoicing service sends INV-000001 for many vendors from one address. Two vendors with the same number and the same amount count once, because the key does not hold the vendor.
+- Too low (MIQ-9j): a request for each equal part of one invoice, with the number of the invoice in each mail. The requests count once.
+- Too low: equal payments or credits of one invoice, when each mail gives only the number, or when the mails are in one thread. They count once, as before. When the texts are at most 21 days apart, they join too.
+- Too low (MIQ-9j): the first mail of PO-77 loses its row, and the second mail left no trace. The removal of older mail by date does this. So does a new version that no longer reads the number in the first mail. Only a new read of the second mail brings the order back.
+- Too low: the removal of older mail from Metorite by date takes the mail of the PO, after its number took the fact with none. The PO is before the cut, so its row goes with it. A later chase is still there, but its fact left no trace. A normal delete does not do this. It moves the mail to the trash, and the fact still counts.
+- Too low: equal orders at most 21 days apart, or in one thread. A weekly order with no number counts about once in four weeks.
+- Too low: equal facts that the job read before MIQ-9e. They left no trace, so only a new read of the mail finds them.
+
+**Limits of a period.**
+
+- A fact that comes again in a later mail keeps the mail that the job read first, so that mail gives its year.
+- ⚠️ Two equal facts with no number are ONE fact when they come in one mail, in one thread, or at most 21 days apart. The rule above gives the cases and the wrong counts that stay. The answer of `query_insights` says the limit, and it says that a number that comes again counts once.
+- ⚠️ A total covers only mail that the job read. The job reads the mail of the last 24 hours first, with the newest first. Then it reads the backlog, with the OLDEST first. So on a large mailbox the mail of this year can wait the longest. With dates, the answer gives the number of the mail that waits (MIQ-9d, below). With no dates, the route does not count it, and `query_insights` says that mail can still wait.
+- A mailbox that somebody copied to another server can hold the date of the copy.
+
+With no dates, the route gives the answer of before, byte for byte, and it runs no other statement.
+
+**The mail that waits (MIQ-9d, task 6517).** With `since` or `until`, the route also gives `unread: {waiting, more, gave_up, off}` for the same days in the same zone:
+
+| Key | What it counts |
+|---|---|
+| `waiting` | The mail that the job has not finished and that no free filter skips. It stops at 1,000, and `more` is then true |
+| `gave_up` | The mail that failed 3 times, and the mail with nothing to read after 14 days (§5.1a). Some or all of its facts can be missing. The job does not read a failed mail again. It reads the other mail when its text comes. The number holds failed mail that is in the trash or from a newsletter now, too |
+| `off` | The mailboxes with Insights off. Their mail is in no other number |
+
+- The rule for "not finished" is one SQL text, `insights_job._NOT_READ`. The batch adds the grace time of the rules and the wait for the text (§5.1a) to it. The count adds none of them to `waiting`, but a mail with nothing to read after 14 days moves to `gave_up`. A mail of the last hour, and a mail with no text yet, can hold a fact too.
+- ⚠️ The count reads only the mailboxes that the total reads. A mailbox of another member gives no number, and no sign that it exists.
+- No filter changes the number. A mail that nobody read has no customer, no type and no amount yet. So the text says that the mail can be from any sender or customer.
+- The count runs before the totals, so a mail that the job finishes between the two still counts.
+- The facts of a mail and its mark come in one commit (MIQ-9l, §5.1). So no mail is out of the count while the total lacks a part of its facts. When a source fails on the last try, the mail is in `gave_up`, and its other facts stay in the total.
+- The count gets 2 seconds for all the mailboxes together. After that time `unread` is null, and the facts and the totals still come. `query_insights` then gives the fixed warning. The time limit of the session comes back after the count.
+- Each other fault of the count gives an error. A count that is not known is never 0.
+- When all three numbers are 0, `query_insights` says that no mail waits. It never says that Insights read each mail, because the list below holds mail that a total can still miss.
+
+**What the number does not hold:**
+
+- Mail that was never imported, and mail with no date.
+- A mail that the job marked before MIQ-9h (§5.1a). Its text came later, or it left Junk, or the member removed its Newsletter or Cold Email label. The reset of §5.1a finds most of it.
+- A mail that a free filter skips now. A sender who is still in `email_newsletters` keeps the skip, also after the member removed the label.
+- A mail with a file, whose text did not come in 14 days. The job read the file alone, and a text that comes later is lost.
+- A mail that fails 3 times stays in `gave_up`, also when its text comes later. SQL 3 of §5.1a brings it back, when it has no fact.
+- A Gmail mail whose large body part Google refused. It has one space for a text, and the job marks it as empty.
+- A mail whose files had no row when the job read it. Outlook gives no row for a normal PDF until a member opens the mail, so the job reads the text alone. The same is true after the reply drafter fetched the body alone (§5.1a). MIQ-9i (task 6695) owns the repair.
+- The end of a long mail. The job reads the first 8,000 characters of a text, and the first 20,000 of a file.
+- The fourth file of a mail and each file after it. The job reads at most 3 files of a mail.
+- A mail that the job marked as read while one of its files gave no words.
+- A mail that the job marked before MIQ-9l, when the write of another part of it failed. No count shows it.
+
+**Acceptance of MIQ-9d.**
+
+1. One unread mail for each skip reason and one real unread mail give `waiting` 1.
+2. After the job reads that mail, `waiting` is 0, and the tool says that no mail waits. A mail with no text yet is in `waiting`, and a mail whose file came after the job is in no number. The tool does not claim a complete read.
+3. A mail of 5 minutes ago with no rules stamp counts.
+4. A mail with 3 failed tries is in `gave_up` and not in `waiting`. The warning stays.
+5. Two pooled mailboxes with one off: `off` is 1, and its mail is not in `waiting`.
+6. A separate mailbox counts by its name only. Another member and another organization never change a number. A read grant of a shared mailbox gives its number. An org admin with no grant gets no number.
+7. The bounds and the zone are the ones of the facts. A mail in the last hour of the year counts in the year of the member's zone.
+8. 1,001 mails give `waiting` 1,000 and `more` true.
+9. **Advisory: measured on 2026-12-23, with no fence.** The test data was one mailbox of 56,000 mails in a table of three, with JIT off. The count took 34 to 51 ms when each mail waits. It took 95 to 169 ms when a filter skips each mail. It took 26 to 60 ms when the job had read each mail. A count on rows with no statistics took 0.4 seconds.
+
+   The plan had no sequential scan of `email_messages`. It can use another index than `idx_email_messages_insights_pending`. When one mailbox is the whole table, Postgres can read the table in sequence.
+10. With no dates, the statements, the binds and the keys are the ones of before.
+11. A count of more than 2 seconds gives `unread: null` and the fixed warning. The facts and the totals still come. The old time limit of the session is back after it, also when the statement that puts it back runs out of time. Each other fault of the count raises.
+12. MIQ-9d did not change the SQL text of the batch or of the estimate. MIQ-9h did (§5.1a), and `_NOT_READ` stayed. The count got the rule of the 14 days. The two sender filters have a new form with the same answer.
+
+Null covers each case with no name to show, so it does not say which one. A thread that is ambiguous or not linked, and a company that the member cannot open, look the same.
+
+With the flag off, the answer is the one of before, byte for byte, and no other statement runs. `query_insights` shows the customer of a fact inside the untrusted frame, because a CRM name is text too.
+
+### 6.3 A rollup of each customer for each month (MIQ-10)
+
+**Table `email_counterpart_rollups`.** One row for each mailbox, counterpart and month:
+
+- `organization_id`, `account_id`, `counterpart_company_id` (or `counterpart_key`), `month`
+- `mails_in`, `mails_out`, `threads_open`, `threads_waiting_on_us`
+- `money`: the sum of the facts of the month by type and currency, read from `email_insights`
+- `summary` (1,200 characters or fewer), made from the thread digests of the month
+- `thread_keys` (the threads behind it), `model`, `built_at`.
+
+**The job.** It runs nightly for each month that changed, and the current month gets one more run each hour. The counts and the money come from SQL. Only the summary calls a model, on the cheap tier, and the call draws org credits (D19.2).
+
+**The timeline.** A rollup writes typed signals to `kb_facts` through KG-30: "first mail", "an overdue invoice", "no mail for 60 days". A signal holds a type, a date, a state and an amount where a rule needs it. It holds no free text (D235, D236.1). The summary stays in the mail table. The new event types join the closed list of KG-30, and KG-30 owns that list.
+
+The source record of each signal is its `email_counterpart_rollups` row. The timeline shows a signal only through the mailbox read (`mailbox_predicate`). So another member never sees it (D236.2, R-MIQ-2).
+
+### 6.4 The chat read (MIQ-11)
+
+- **A new tool, `mail_counterpart`.** It joins the email pack. Its input is a name, an address, a domain or an entity id, and a period. It returns the months, the open threads with their state, the money facts, and the source links. It reads only the asking member's mailboxes and the shared mailboxes that the member holds. It resolves a name through `resolve_person` and `find_contact` (CT-1, CT-5), and it adds no lookup of its own.
+- **The customer card** (task 2920, board only) gets a "Mail" part. The part shows the asking member's own rollup only.
+- The tool needs the fences of a new chat tool: `chatPlacement.ts`, the pack size pins of `test_tool_packs_registry.py` and `test_no_egress_tool_audit.py`.
+
+### 6.5 Cost of §6 for the mailbox of §1.1
+
+| Item | Estimate |
+|---|---|
+| Thread digests | about 35,000 threads after the threading fix (task 5648), about 1,500 tokens in and 150 out each, on the cheap tier, which draws org credits (D19.2). MIQ-8 measures the real count and the price, and it writes the estimate on its task before any history pass |
+| Rollups | at most one call for each linked counterpart and month with mail |
+
+---
+
+## 7. The measurement (MIQ-1)
+
+**The fixture.** A made-up mailbox of about 400 mails over 2 years, with 20 counterparts and 120 generated PDF files. The files hold quotes, orders, invoices and one complaint. Some PDFs are scans. Some threads hold a reply with no In-Reply-To header. No text comes from a real mailbox.
+
+**The questions.** About 40, in six classes:
+
+| Class | Example | Metric |
+|---|---|---|
+| Find by meaning | "the mail where the customer complained about blade edges" | recall at 5 |
+| Find in a file | "the quote where we offered part X at a price" | the file and the page are right |
+| Count and sum | "orders from customer Y since 1 March" | the exact number |
+| Follow-up | "which of my sent mails still wait for a reply" | precision and recall |
+| A customer | "what is going on with customer Z this year" | the checklist of facts in the answer |
+| An honest zero | "the mail about a part that we never sold" | says "no such mail" |
+
+**Where it lives.** It extends `evals/search_company/` (KG-1) and `evals/email_insights/` (EM-T14b-1). It adds no new eval directory. A run reports recall, exactness, citation, the tokens of each turn and the time.
+
+**The baseline.** MIQ-1 runs it on today's read: keyword search, plus mail vectors when 5643 is live. Each later slice runs it again and writes the change on its task (R-MIQ-1).
+
+**Cost.** A run that calls a model stays under USD 0.50. A run that costs more waits for the owner first.
+
+**On production (MIQ-1b).** The owner and the member of §1.1 ask 10 real questions together, and the owner scores the answers on the task. That slice is OWNER-GATE, because it reads a live customer's mailbox with the customer.
+
+---
+
+## 8. Flags
+
+| Flag | Default | Reload | It turns on | The flip |
+|---|---|---|---|---|
+| `EMAIL_ATTACHMENT_TEXT_ORGS` | empty | yes (`*_ORGS`) | MIQ-2, MIQ-3 and MIQ-9f | owner, after Q-MIQ-1, the MIQ-1 gain, task 6595 (the limits of a scan, §5.1), task 6717 (one transaction for all the writes of a mail) and the RELEASE of task 6500 |
+| `EMAIL_PART_VECTORS_ORGS` | empty | yes | MIQ-4 and MIQ-5 | owner (D218.4, D247.3), after the MIQ-1 gain |
+| `COMPANY_RERANK_ORGS` | empty | yes | SEM-V7, and MIQ-6 for mail | owner (SEM-V7) |
+| `EMAIL_INDEX_JOB_ORGS` | empty | yes | MIQ-7 | owner (D218.4, D247.3), after the MIQ-1 gain |
+| `EMAIL_THREAD_COUNTERPARTS_ORGS` | empty | yes | MIQ-9a and MIQ-9b | owner (D218.4), after the linked share is on the task. The re-thread of old IMAP mail (task 5648) runs first |
+| `EMAIL_THREAD_DIGESTS_ORGS` | empty | yes | MIQ-8 | owner, after Q-MIQ-2 |
+| `EMAIL_COUNTERPART_ROLLUPS_ORGS` | empty | yes | MIQ-10 and MIQ-11 | owner, after Q-MIQ-2 |
+| `GRAPH_CONNECTION_ORGS` | empty | yes | KG-20, which only step 3 of MIQ-9a reads | owner (KG-20) |
+| `EMAIL_SEMANTIC_SEARCH_ENABLED` | false | no (restart) | the mail vectors of KG-2 | done 2026-12-08 (task 5643) |
+| `EMAIL_SEARCH_MEANING_ORGS` | empty | yes | MIQ-5a: the hits by meaning of email search and of `query_inbox` with `everywhere` | owner (D218.4, D247.3), after the MIQ-1 gain |
+
+Each new flag gets its line in `flag_registry.py` and `docs/flag_reload.md` at its sorted place (`test_flag_doc_sorted.py`, `test_flag_registry.py`, `test_sort_fence_lists.py`, `test_flag_reload.py`).
+
+---
+
+## 9. The ladder of slices (D211)
+
+### 9.1 The demos
+
+| Rung | Demo id | Demo task | The demo on production | Slices |
+|---|---|---|---|---|
+| 1 | MIQ-D1 | 5691 | In the chat: a reply joins its conversation, and "awaiting reply" clears when the customer answers. "Orders and invoices from customer Z in 2025, with totals" comes from stored facts with a quote for each. "The mail where they complained about blade edges" is found by meaning | 5648, 5644, MIQ-5a, MIQ-1 |
+| 2 | MIQ-D2 | 5652 | "What did customer Z order from us this year?" answers from facts linked to the customer in the accounting app, the orders and invoices that sit only in PDF files included, with the file and a quote for each | MIQ-9, MIQ-2, MIQ-3, MIQ-1b |
+| 3 | MIQ-D3 | 5653 | "What is going on with customer Z this year" returns the months, the open threads, the money facts and links, from the member's own mail only | MIQ-8, MIQ-10, MIQ-11 |
+
+The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 shows that search is the weak point.
+
+### 9.2 The slices
+
+| Id | Rung | Scope | Tier | Gate | Flag | Fence (R7) | Done when | Depends on | Task |
+|---|---|---|---|---|---|---|---|---|---|
+| MIQ-0 | — | This spec, its INDEX row, the `work_plan.md` §2 row, the cohesion map row and the pointers in KG-12 and `find_engine.md` | LOW | AGENT-SAFE | none | `test_index_completeness.py`, `test_doc_names_resolve.py`, `test_cohesion_map.py` | The three fences pass, and the spec-auditor says GO | — | 5651 |
+| MIQ-0b | — | The ladder of §0 and §9 follows the owner's order of 2026-12-08 | LOW | AGENT-SAFE | none | `test_index_completeness.py`, `test_doc_names_resolve.py`, `test_cohesion_map.py` | The three fences pass, and STE lint gives 0 errors | MIQ-0 | 5729 |
+| MIQ-1 | 1 | The fixture mailbox, the question set and the scorer of §7, and the baseline | STANDARD | AGENT-SAFE (a run under USD 0.50) | none | `test_mail_intel_eval.py` (new) | The scorer is deterministic, and the baseline is on the task | — | 5654 |
+| MIQ-1b | 2 | The production check of §7 with the member | LOW | OWNER-GATE: a live customer's mailbox, with the customer | none | advisory | 10 real questions are scored on the task | MIQ-2, MIQ-9b | 5655 |
+| MIQ-2 | 2 | `email_attachment_texts`, its writer job for new mail, its caps, its purge and its count in `stored_bytes`. `read_email_attachment` reads it first | HIGH (migration, stored member data) | **Built dark 2026-12-22 (migration 796).** The flip is OWNER-GATE. It waits for Q-MIQ-1, the MIQ-1 gain (the class "find in a file"), task 6595, task 6717 and the RELEASE of task 6500 | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_attachment_texts_r8.py`, `test_mail_intel_privacy_r8.py`, `test_mail_intel_file_text_r8.py`, `test_job_effects_fence.py`, `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_email_storage_limit.py`, `test_tenant_coverage.py` | A new mail with a PDF gets its text once. A second org and a second member read 0 rows. A purge removes the rows. The new reader reports its number for the MIQ-1 class "find in a file" | MIQ-1 | 5656 |
+| MIQ-3 | 2 | The one-time pass over the files of history mail, with the fetch budget, resume, Stop and `--estimate` | HIGH (provider load, sessions) | **Built dark 2026-12-22.** The production run waits for the owner flip of `EMAIL_ATTACHMENT_TEXT_ORGS`. That flip waits for Q-MIQ-1, the MIQ-1 gain, task 6595, task 6717 and the RELEASE of task 6500. Run `--estimate` first and post the result on the task. The rate of each live provider is part of that run | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_attachment_backfill_r8.py` | A stopped pass resumes with no file twice. The budget holds in a test. No session is open across a fetch | MIQ-2 | 5657 |
+| MIQ-4 | Later | `email_part_vectors`, the part writer in the embed sweep, `--parts` in the backfill script, and the HNSW indexes | HIGH (migration, index) | AGENT-SAFE dark | `EMAIL_PART_VECTORS_ORGS` | `test_email_part_vectors_r8.py` (new), `test_email_embeddings_backfill_r8.py` | A long mail and a file get parts with page numbers. A second run writes 0 rows. The MIQ-1 recall gains | MIQ-2 | 5658 |
+| MIQ-5 | Later | The one hybrid read of §5.4 in email search and in the email source. `query_inbox` returns the file, the page and the quote | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_PART_VECTORS_ORGS` | `test_company_search_sources.py`, `test_company_search_fusion_r8.py`, `test_mail_intel_privacy_r8.py` | A question that only a PDF part answers ("the quote where we offered part X") returns the file, the page and the quote on the local stack. A hit never shows a mail of another member | MIQ-4 | 5659 |
+| MIQ-5a | 1 | Email search finds by meaning (§5.4). With `hybrid`, the search adds the top vector hits of the member's mailbox, with the same folder and filters, to the keyword hits, fused by rank. `query_inbox` and the Email search bar send `hybrid`. A hit found only by meaning says so | HIGH (visibility) | AGENT-SAFE dark. The flip is the owner's, after the MIQ-1 gain | `EMAIL_SEARCH_MEANING_ORGS`, and `EMAIL_SEMANTIC_SEARCH_ENABLED` (on since 2026-12-08) | `test_company_search_fusion_r8.py`, `test_email_search_meaning_r8.py`, `test_email_search_meaning.py` | A mail that does not match all the words, but is near in meaning, is returned. `invoice -acme` returns no mail that holds "acme". A second member's mail never is. The filters still bind. MIQ-1 records the recall gain | 5643 | 5690 |
+| MIQ-6 | Later | Mail hits pass through the SEM-V7 re-rank | STANDARD | AGENT-SAFE dark. The flip follows SEM-V7 | `COMPANY_RERANK_ORGS` | `test_company_rerank.py` (new in SEM-V7), and a case for mail hits in it | The MIQ-1 recall at 5 gains over MIQ-5 | MIQ-5, SEM-V7 (4987) | 5660 |
+| MIQ-7 | Later | The job `email.index_mailbox` after a first sync and after each history extend, and its progress in the Mail history banner | HIGH (job queue, sessions) | AGENT-SAFE dark | `EMAIL_INDEX_JOB_ORGS` | `test_email_index_job_r8.py` (new), `test_job_effects_fence.py` | A fixture import is indexed with no script. The banner counts it. The session budget of 5595 holds | MIQ-3, MIQ-4 | 5661 |
+| MIQ-8 | 3 | `email_thread_digests`, its job and the quote check | HIGH (mail text to a model, privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_THREAD_DIGESTS_ORGS` | `test_email_thread_digests_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py`, the purge fences | A changed thread gets one digest after 10 minutes. An ask with no quote is dropped. A purge removes the rows | 5648, 5644 (board only) | 5662 |
+| MIQ-9a | 2 | The counterpart of a thread through the graph (§6.2): the table, the resolver, the nightly job, and the linked share | HIGH (identity, migration) | **Built dark 2026-12-22 (migration 797).** The flip is OWNER-GATE, after the linked share is on the task | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py`, `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_tenant_coverage.py` | Each fixture thread with a known customer links to it. A known customer is a CRM company that the edges reach. An AMBIGUOUS match never links. The share is on the task | 5648, KG-20 (4175) | 5663 |
+| MIQ-9b | 2 | The facts of a customer: `GET /email/insights` and `query_insights` read them through the thread row (§6.2) | HIGH (visibility) | **Built dark 2026-12-22.** The flip is the one of MIQ-9a, OWNER-GATE | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_email_insights_route.py` | The total of a customer equals the sum of its facts, by currency. A member with no CRM access sees no company name. The same member gets no match by that name. A second member of the org gets nothing of the link. With the flag off, the answer is the one of today | MIQ-9a, 5644 | 6456 |
+| MIQ-9c | 2 | `since` and `until` on `GET /email/insights` and `query_insights`: the facts of a period, by the date of the mail (§6.2) | HIGH (a money total over private mail) | **Built dark 2026-12-23.** AGENT-SAFE. No flip of its own | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_route.py`, `test_mail_counterpart_link_r8.py` | The total of one year holds that year only, by currency. The last hour of the year counts in the zone of the member. A fact counts in one period at most. With no dates, the route answer is the one of today | MIQ-9b | 6479 |
+| MIQ-9d | 2 | The mail of a period that the facts job has not read: `GET /email/insights` and `query_insights` give the number (§6.2) | HIGH (a money total over private mail) | **Merged 2026-12-23 (PR 4925).** AGENT-SAFE. No flip of its own | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_route.py` | The number counts only mail that can hold a fact, in the scope and the days of the total. At 0 the text says that no mail waits, and claims no complete read. A slow count keeps the facts. A mail that failed for good, and a mailbox with Insights off, are named. With no dates, the route answer is the one of today | MIQ-9c | 6517 |
+| MIQ-9e | 2 | Two equal facts with no number: ordered again, or sent again (§6.2, D-EM-77). One group for one mail, one thread, or 21 days | HIGH (a money total, the write path) | **Merged 2026-12-23 (PR 4866).** AGENT-SAFE. No flip of its own | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_route.py` | Equal orders 30 days apart are two facts, and a reminder counts once. A second read makes no second row. Two mailboxes with the same two mails count two. A body and a file of one mail count once. A chase with no number joins the number of its thread | MIQ-9c | 6500 |
+| MIQ-9f | 2 | The facts job reads the stored text of a file first (§5.1). A text from OCR or a cut text says "check this" | HIGH (a money total over private file text) | **Built dark 2026-12-23.** The flip is the one of MIQ-2, OWNER-GATE. It waits for Q-MIQ-1, the MIQ-1 gain, task 6595, task 6717 and the RELEASE of task 6500 | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_insights_job.py` | A file with a `done` row costs no fetch. With the flag off, the job sends no new SQL and gives the facts of today. A fact from OCR shows "check this" | MIQ-2 | 6481 |
+| MIQ-9h | 2 | The facts job waits for the text of a mail, and it marks no mail that it did not read (§5.1a). After 14 days a file alone is enough | HIGH (a money total over private mail) | **Merged 2026-12-23 (PR 4936).** AGENT-SAFE. No flip of its own. The reset of marked mail is OWNER-GATE | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py`, `test_email_insights_backfill_r8.py`, `test_email_insights_route.py` | A late text gives its fact. A mail out of Junk is read. A mail with no text after 14 days is named as one that Insights could not read, and a later text is still read. The mail that waits stays in the number of MIQ-9d. Deleted mail does not stop the text fill | MIQ-9d, MIQ-9e | 6692 |
+| MIQ-9i | 2 | The text fill stores each file row, and the job reads a late file alone (§5.1a) | HIGH (a money total over private mail) | AGENT-SAFE, after MIQ-9h and task 6631. The pass over the Outlook files of history is OWNER-GATE. ⚠️ `_BUSY_SQL` needs `insights_at IS NULL`, so a late file that waits has no clock and waits for ever. ⚠️ The join of the late files reads each file row in each cycle, so measure it on 56,000 mails. ⚠️ `hydrate_message_body` and `BodyFetch` store a body with no file rows. Run no facts backfill on an Outlook mailbox before this slice is live. ⚠️ `_write_mail` and `_ADD_TRY_SQL` skip a mail with a mark (MIQ-9l). A late pass reads mail that has one, so it must compare with the `insights_at` of its own batch, and not with NULL. ⚠️ A late file with a number takes the equal text of its mail (MIQ-9j). An equal fact with NO number in a late file makes a second row, when the number of the body keeps its row in another mail | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py`, `test_email_insights_route.py` | The fill stores the row of a PDF with no added provider call. A PDF on an Outlook mail that nobody opened gives one fact. The body is not read again, and its facts keep their `state`. A row that lands during the read is not lost, because `insights_at` holds the start time of the batch read. A second cycle makes no call. A late file that fails stops after 3 tries. The number of MIQ-9d holds the late files | MIQ-9h, MIQ-9d, 6631 | 6695 |
+| MIQ-9j | 2 | An order that comes again in a new thread, with its number and its amount in the text, counts once (§6.2, D-EM-77) | HIGH (a money total, the write path) | **Merged 2026-12-24 (PR 4943).** AGENT-SAFE. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_job.py`, `test_email_insights_route.py` | PO-77 in a PDF, and again in a new thread with "PO for INR 5,000", is one fact. Another amount is a second order. Nothing goes without its number. Equal payments and credits of one invoice stay apart. No mark of the member is lost. A second read makes no new row | MIQ-9e | 6631 |
+| MIQ-9k | 2 | A scan that reads another amount than the text of its mail, by one digit, stays outside the total, and the answer names it (§5.1) | HIGH (a money total over private file text) | **Backlog.** AGENT-SAFE dark, after MIQ-9j and task 6717. The flip is the one of MIQ-2, OWNER-GATE | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_insights_store.py`, `test_email_insights_job.py`, `test_email_insights_route.py` | A body of INR 5,000 and a scan of INR 6,000 give a total of 5,000, and the answer names the INR 6,000. Two real orders count two. A file with real words is never in doubt | MIQ-9f, MIQ-9j, 6717 | 6595 |
+| MIQ-9l | 2 | All the facts of one mail in one transaction, with a savepoint for each source (§5.1) | HIGH (a money total, the write path) | **Built 2026-12-24, not merged.** AGENT-SAFE. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py` | A failed second write leaves the mail unread, and the next batch gives each order once. A scan that fails 3 times keeps the facts of the text, and the mail counts in `gave_up`. A restart between two sources leaves no fact. Two runners on one mail do not stop each other | MIQ-9j | 6717 |
+| MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |
+| MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
+
+---
+
+## 10. Questions for the owner
+
+On 2026-12-08 the owner answered two questions for the facts job (task 5644): facts read history mail, and facts are on by default. Those answers cover facts only. These four need their own answers. Open note: the history answer goes past the 90 days of D-EM-38, which D-EM-50 already amended.
+
+| Id | Question | Recommended default | Why |
+|---|---|---|---|
+| Q-MIQ-1 | May the Email app store the text of each mail file, history included, counted toward the 2 GB mailbox cap? | Yes, on by default | Half of the mail of §1.1 has a file, and the quotes, orders and invoices live in the files. The text is the member's own data in the Email app's own table |
+| Q-MIQ-2 | May a background job send thread text to a model for digests and rollups, on by default, history included? | Yes, the same as facts | The customer question needs it. The cost is small (§6.5). A member can turn it off for each mailbox. This also reverses MCP-Q8 (`external_agent_access.md` §19.14, 2026-10-30: no stored thread summary in v1). §1.2 is the evidence that the signals are not enough |
+| Q-MIQ-3 | OCR in the history pass: scans only, or images too? | Scanned PDFs only, and images in new mail only | Most images are logos and photos. Scans hold orders |
+| Q-MIQ-4 | Does a shared mailbox give its digests and rollups to each member with the grant? | Yes, the same as its mail | A digest says no more than the mail that the member can read |
+
+---
+
+## 11. Verification commands
+
+```
+uv run pytest tests/unit/test_index_completeness.py tests/unit/test_doc_names_resolve.py tests/unit/test_cohesion_map.py -q
+uv run pytest tests/unit/test_mail_intel_eval.py -q
+uv run pytest tests/unit/test_email_attachment_texts_r8.py tests/unit/test_mail_intel_privacy_r8.py -p no:xdist -rs -q
+uv run pytest tests/unit/test_email_attachment_backfill_r8.py tests/unit/test_email_part_vectors_r8.py tests/unit/test_email_index_job_r8.py -p no:xdist -rs -q
+uv run pytest tests/unit/test_company_search_sources.py tests/unit/test_company_search_fusion_r8.py -p no:xdist -rs -q
+uv run pytest tests/unit/test_email_search_meaning.py tests/unit/test_email_search_meaning_r8.py -p no:xdist -rs -q
+uv run pytest tests/unit/test_email_thread_digests_r8.py tests/unit/test_mail_counterpart_link_r8.py tests/unit/test_email_counterpart_rollups_r8.py -p no:xdist -rs -q
+uv run pytest tests/unit/test_admin_member_purge.py tests/unit/test_email_mailbox_purge_durable.py tests/unit/test_email_storage_limit.py tests/unit/test_tenant_coverage.py -q
+uv run pytest tests/unit/test_company_rerank.py -q
+uv run pytest tests/unit/test_kg_links_r8.py tests/unit/test_email_embeddings_backfill_r8.py -p no:xdist -rs -q
+uv run pytest tests/unit/test_no_egress_tool_audit.py tests/unit/test_tool_packs_registry.py tests/unit/test_email_attachment_text.py tests/unit/test_job_effects_fence.py -q
+cd workbench/control_plane && npx vitest run src/lib/chatPlacement.test.ts
+```
+
+`test_company_rerank.py` exists only after SEM-V7, and MIQ-6 runs it then. MIQ-1 names its eval command for the baseline on its task, because the scorer does not exist yet. The R8 files need a database: run `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`. Without it they skip.
+
+---
+
+## 12. Files
+
+| What | Path |
+|---|---|
+| Mail vectors, the sweep step and the embed call | `apps/services/email_ingestion/email_ingestion/email_embeddings.py`, `scheduler.py` (phase f) |
+| The IMAP provider, its thread id and its file fetch | `apps/services/email_ingestion/email_ingestion/providers/imap.py` |
+| History mail | `apps/services/email_ingestion/email_ingestion/import_window.py` (`history_sql`, `history_cut_sql`) |
+| The mailbox size | `apps/services/email_ingestion/email_ingestion/storage.py` |
+| The model budget | `apps/services/email_ingestion/email_ingestion/llm_cap.py` |
+| The file download, its cache and its text | `apps/services/gateway/gateway/routes/email/transport/attachments.py` |
+| The stored text of a file (MIQ-2) | `apps/services/gateway/gateway/routes/email/transport/attachment_texts.py`, `infra/postgres/796_email_attachment_texts.sql` |
+| The pass over the files of older mail (MIQ-3) | `scripts/backfill_email_attachment_texts.py` |
+| Text and OCR of a file | `packages/acb_skills/acb_skills/attachment_text.py`, `attachment_ocr.py`, `attachment_tools.py` (`parse_bounded`) |
+| Email search | `apps/services/gateway/gateway/routes/email/transport/search.py` |
+| The embed door | `apps/services/gateway/gateway/kb_index/embed.py` |
+| The retrieval registry and the email source | `apps/services/gateway/gateway/retrieval/sources.py` |
+| The job queue | `apps/services/gateway/gateway/jobs/queue.py` |
+| The chat tools of mail | `apps/agents/agent-email-assistant/agents.py` (`query_inbox`, `read_email_attachment`, `query_insights`) |
+| Facts | `apps/services/gateway/gateway/routes/email/automation/insights_store.py` |
+| Connection entities (KG-20) | `apps/services/gateway/gateway/kb_entities/graph_connections.py` |
+| The member purge list | `apps/services/gateway/gateway/routes/admin/members.py` (`_CREDENTIAL_CASCADES`, about line 716) |
+| The backfill script | `scripts/backfill_email_embeddings.py` |
+| The evals | `evals/search_company/`, `evals/email_insights/`, `evals/email_injection/` |
+| Tables | `infra/postgres/17_email_accounts.sql`, `73_email_embeddings.sql`, `119_email_contacts.sql` |
+
+**Shell manifest.** This spec adds no app. The Email app keeps its manifest. `mail_counterpart` joins the email pack, and the customer card stays in Knowledge.

@@ -307,6 +307,27 @@ class TestOneConnectionOneOwner:
                 db, run.task_id, ALICE, via=VIA, connection=str(uuid.uuid4()),
                 session=None)
 
+    async def test_a_caller_of_a_dead_connection_takes_nothing_over(
+            self, monkeypatch) -> None:
+        """Task 4996, hermetic half. The holder is free, but the caller's own
+        connection is dead too: 401 and no takeover. The R8 half is
+        ``test_mcp_edge_claim.py::TestAClaimOfADeadConnection``."""
+        taken: list[Any] = []
+
+        async def take_over(db: Any, holder: Any, *, me: str, via: str | None) -> bool:
+            taken.append(holder)
+            return True
+
+        monkeypatch.setattr(agent_runs, "_take_over", take_over)
+        run = _FakeRun(str(uuid.uuid4()), gone=True)
+        db = _FakeGateDb(run, own_gone=True)
+        with pytest.raises(HTTPException) as refused:
+            await agent_runs._gate_task(
+                db, run.task_id, ALICE, via=VIA, connection=str(uuid.uuid4()),
+                session=None)
+        assert refused.value.status_code == 401
+        assert taken == []
+
 
 class TestTheOwnRunOfAnotherConnection:
     """SW-13c fix round 1 (P2-a, P2-b, P3), hermetic."""
@@ -404,7 +425,10 @@ class TestOneSessionOneOwner:
         import inspect
 
         source = " ".join(inspect.getsource(agent_runs._move_run).split())
-        assert ("session_key = CASE WHEN connection_id IS DISTINCT FROM CAST(:cid AS uuid)"
+        # Task 5019: the FROM of the live arm has a `connection_id` too, so
+        # the CASE names the run's own column.
+        assert ("session_key = CASE WHEN pm_agent_runs.connection_id"
+                " IS DISTINCT FROM CAST(:cid AS uuid)"
                 " THEN CAST(:sk AS text) ELSE COALESCE(session_key, CAST(:sk AS text))"
                 " END") in source.replace('" "', "")
         assert 'sets.append("session_key = NULL")' in source
@@ -448,10 +472,13 @@ class _FakeRun(SimpleNamespace):
 class _FakeGateDb:
     """Answers the reads of ``_gate_task`` as the SQL would: the own-run read
     by member, stamp and (when bound) connection and session key, the holder
-    read with the one open run, and the adoption of SW-7."""
+    read with the one open run, and the adoption of SW-7. Task 4996: the
+    check of the caller's own connection reads *own_gone*, and the caller's
+    connection is live by default."""
 
-    def __init__(self, run: _FakeRun) -> None:
+    def __init__(self, run: _FakeRun, *, own_gone: bool = False) -> None:
         self.run = run
+        self.own_gone = own_gone
 
     async def execute(self, statement: Any, params: dict[str, Any]) -> Any:
         sql, run = str(statement), self.run
@@ -462,19 +489,27 @@ class _FakeGateDb:
                                        and run.session_key in (None, params["sk"]))))
             return SimpleNamespace(fetchone=lambda: run if mine else None)
         if sql == agent_runs._ADOPT_SQL:
-            if run.session_key is None:
+            # Task 5019: the adoption returns the row that it wrote.
+            adopted = run.session_key is None
+            if adopted:
                 run.session_key = params["sk"]
-            return SimpleNamespace(fetchone=lambda: None)
+            return SimpleNamespace(fetchone=lambda: run if adopted else None)
         if sql == agent_runs._HOLDER_SQL:
             return SimpleNamespace(fetchone=lambda: run)
+        if sql == agent_runs._OWN_CONNECTION_GONE_SQL:
+            return SimpleNamespace(scalar=lambda: self.own_gone)
         raise AssertionError(sql)
 
 
 class TestTheMigration:
     def _file(self) -> Path:
+        # SW-39 (migration ``agent_run_child``) builds the same index again,
+        # without the children. The status CHECK is in this file only.
         found = [p for p in _MIGRATIONS.glob("[0-9]*_*.sql")
                  if "pm_agent_runs_one_open_per_task" in p.read_text(encoding="utf-8")
-                 and "CREATE UNIQUE INDEX" in p.read_text(encoding="utf-8")]
+                 and "CREATE UNIQUE INDEX" in p.read_text(encoding="utf-8")
+                 and "ADD CONSTRAINT pm_agent_runs_status_check" in p.read_text(
+                     encoding="utf-8")]
         assert len(found) == 1, found
         return found[0]
 
@@ -680,7 +715,9 @@ def _person(email: str, org: str, *, admin: bool = False, sees_all: bool = True)
     if sees_all:
         perms.append("data:org:read")
     if admin:
-        perms.append("admin:members:read")
+        # H-409 item 2 (task 748): an admin of a release holds the write
+        # slug `admin:members:manage` (owner, Q5), and a real admin holds both.
+        perms.extend(["admin:members:read", "admin:members:manage"])
     return UserContext(
         email=email, role=UserRole.EMPLOYEE, access=build_access(perms), organization_id=org)
 
@@ -900,6 +937,26 @@ class TestOneAiForEachTask:
         assert line.body == "Taken over by Bob Baker/Claude Code"
         assert [str(r.id) for r in _open_runs(w, task)] == [new]
 
+    async def test_x5b_the_claim_at_the_lease_edge(self, w):
+        """SW-4. A moved clock: one minute inside the lease the task is held
+        (409), and one minute past it the next claim takes it over. The run
+        wire says ``holder_free`` in step with the gate."""
+        lease = filters.agent_run_lease_s()
+        task = _fresh(w)
+        async with _session(w.p) as call:
+            old = (await _claim(call, w.alice, task)).json()["agent_run_id"]
+            _age(w, task, lease - 60)
+            refused = await _claim(call, w.bob, task)
+            listed = await call(w.alice, "GET", f"/projects/tasks/{task}/agent-runs", None)
+            assert refused.status_code == 409 and _detail(refused)["error"] == "task_held"
+            assert [r["holder_free"] for r in listed.json()["rows"]] == [False]
+            _age(w, task, lease + 60)
+            listed = await call(w.alice, "GET", f"/projects/tasks/{task}/agent-runs", None)
+            assert [r["holder_free"] for r in listed.json()["rows"]] == [True]
+            taken = await _claim(call, w.bob, task)
+        assert taken.status_code == 200, taken.text
+        assert taken.json()["agent_run_id"] != old
+
     async def test_x6_a_heartbeat_keeps_the_task(self, w):
         task = _fresh(w)
         async with _session(w.p) as call:
@@ -1013,6 +1070,46 @@ class TestOneAiForEachTask:
         assert seen.status_code == 403, seen.text
         assert blind.status_code == 404, blind.text
         assert len(_open_runs(w, task)) == 1
+
+    @pytest.mark.parametrize("ancestor", [False, True])
+    async def test_x10b_the_app_lead_releases_with_the_flag_on(self, w, monkeypatch, ancestor):
+        """SW-48. Eve leads the task's project, or a project above it. With
+        ``APP_LEAD_RUNS_ORGS`` empty she gets 403 as today. On for the org she
+        gets 200. Bob leads it too, and his AGENT still ends its own runs only."""
+        from acb_common import get_settings
+
+        task = _fresh(w)
+        project = _rows(w.p, "SELECT project_id FROM pm_tasks WHERE id = CAST(:t AS uuid)",
+                        t=task)[0].project_id
+        with w.p.admin_engine.begin() as c:
+            led = project
+            if ancestor:
+                led = c.execute(text(
+                    "INSERT INTO pm_projects (organization_id, name, created_by, owns_statuses)"
+                    " VALUES (:o, 'parent', :e, true) RETURNING id"),
+                    {"o": w.org, "e": ALICE}).scalar()
+                c.execute(text("UPDATE pm_projects SET parent_project_id = :par WHERE id = :p"),
+                          {"par": led, "p": project})
+            c.execute(text("UPDATE pm_projects SET lead = :e WHERE id = :p"),
+                      {"e": EVE.upper() if ancestor else EVE, "p": led})
+        async with _session(w.p) as call:
+            run = (await _claim(call, w.alice, task)).json()["agent_run_id"]
+            path = f"/projects/agent-runs/{run}/release"
+            monkeypatch.setattr(get_settings(), "app_lead_runs_orgs", "")
+            off = await call(w.eve_stranger, "POST", path, {})
+            assert off.status_code == 403, off.text
+            monkeypatch.setattr(get_settings(), "app_lead_runs_orgs", w.org)
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_projects SET lead = :e WHERE id = :p"),
+                          {"e": BOB, "p": led})
+            agent = await call(w.bob, "POST", path, {})
+            assert agent.status_code == 403, agent.text
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_projects SET lead = :e WHERE id = :p"),
+                          {"e": EVE, "p": led})
+            on = await call(w.eve_stranger, "POST", path, {})
+        assert on.status_code == 200, on.text
+        assert _open_runs(w, task) == []
 
     async def test_x11_an_agent_of_another_client_may_not_release(self, w):
         task = _fresh(w)
@@ -1265,8 +1362,11 @@ class TestOneAiForEachTask:
             run = (await _claim(call, w.alice, task)).json()["agent_run_id"]
         sa, sb = "TerminalA_of-22chars__", "TerminalB_of-22chars__"
         with w.p.admin_engine.begin() as c:
-            first = c.execute(text(agent_runs._ADOPT_SQL), {"rid": run, "sk": sa}).rowcount
-            second = c.execute(text(agent_runs._ADOPT_SQL), {"rid": run, "sk": sb}).rowcount
+            # Task 5019: `own` NULL is a caller with no connection to read.
+            first = c.execute(text(agent_runs._ADOPT_SQL),
+                              {"rid": run, "sk": sa, "own": None}).rowcount
+            second = c.execute(text(agent_runs._ADOPT_SQL),
+                               {"rid": run, "sk": sb, "own": None}).rowcount
         assert (first, second) == (1, 0)
         [row] = _rows(w.p, "SELECT session_key FROM pm_agent_runs WHERE id = CAST(:i AS uuid)",
                       i=run)
@@ -1475,7 +1575,14 @@ class TestOneAiForEachTask:
         newest and moves the rest to ``abandoned``, so the index builds."""
         path = next(p for p in _MIGRATIONS.glob("[0-9]*_*.sql")
                     if "pm_agent_runs_one_open_per_task" in p.read_text(encoding="utf-8")
-                    and "CREATE UNIQUE INDEX" in p.read_text(encoding="utf-8"))
+                    and "CREATE UNIQUE INDEX" in p.read_text(encoding="utf-8")
+                    and "ADD CONSTRAINT pm_agent_runs_status_check" in p.read_text(
+                        encoding="utf-8"))
+        # SW-39: the file that leaves the children out of the index. It runs
+        # after this one below, so the ladder ends in the shape of main.
+        child = next(p for p in _MIGRATIONS.glob("[0-9]*_*.sql")
+                     if "ADD COLUMN IF NOT EXISTS parent_run_id" in p.read_text(
+                         encoding="utf-8"))
         task = _fresh(w)
         other = _fresh(w)
         with w.p.admin_engine.begin() as c:
@@ -1536,3 +1643,198 @@ class TestOneAiForEachTask:
                 "client_via, status, started_by) VALUES (CAST(:o AS uuid), "
                 "CAST(:t AS uuid), :m, :v, 'created', :m)"),
                 {"o": w.org, "t": task, "m": CAROL, "v": VIA})
+        # SW-39: the later file builds the index again without the children,
+        # so the ladder that the next tests meet is the ladder of main.
+        with engine.connect() as c:
+            c.connection.dbapi_connection.cursor().execute(child.read_text(encoding="utf-8"))
+        [index] = _rows(w.p, "SELECT indexdef FROM pg_indexes"
+                             " WHERE indexname = 'pm_agent_runs_one_open_per_task'")
+        assert "kind" in index.indexdef and "child" in index.indexdef, index.indexdef
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# EA-3c-5 (task 4159, spec §12.5a): two 2026-07-28 sessions of ONE connection,
+# through the REAL edge and the REAL /projects router (R8)
+#
+# The edge reads each carrier, signs its key into X-Agent-Session, and the
+# router below runs the gate on a real database. The stand-in of branch 0
+# checks the signature of the edge and reads the key ONLY from the signed
+# header, as branch 0 does (``test_mcp_edge_signing.py`` holds the real
+# branch 0 for each carrier).
+#
+# Mutations (R7), each red here. M is ``agent_edge/mcp.py``.
+#
+# * R1. M ``_carried_session``: drop the header (``header = None``).
+#   ``test_r1_two_2026_keys_of_one_connection_keep_their_own_runs``.
+# * R2. M ``_carried_session``: never read the handle.
+#   ``test_r1_two_2026_keys_of_one_connection_keep_their_own_runs``.
+# ═══════════════════════════════════════════════════════════════════════════
+
+import contextlib  # noqa: E402
+
+from acb_auth import agent_signing  # noqa: E402
+from fastapi import Request  # noqa: E402
+
+EDGE_KEY = "ea3c5-r8-signing-key-" + "r" * 24
+EDGE_TOKEN = "ea3c5-r8-token"
+EDGE_ISSUER = "https://mcp.metorite.com"
+EDGE_RESOURCE = EDGE_ISSUER + "/mcp"
+
+
+def _signed_projects_app(user: Any) -> Any:
+    """The real ``/projects`` router behind a stand-in of branch 0. It checks
+    the signature of the edge over the canonical string, and it takes the
+    session key only from the signed ``X-Agent-Session``. The connection and
+    the stamp must be those of *user*. A request that fails gets 401."""
+    from acb_auth import get_current_user
+    from acb_common.db import bind_tenant
+    from fastapi import FastAPI
+    from gateway.routes import projects as projects_package
+
+    async def _caller(request: Request) -> Any:
+        h = request.headers
+        org, _, conn = h.get(agent_signing.HEADER_CONNECTION, "").partition(".")
+        session = h.get(agent_signing.HEADER_SESSION)
+        canonical = agent_signing.canonical_string(
+            timestamp=h.get(agent_signing.HEADER_TIMESTAMP, ""), organization_id=org,
+            connection_id=conn, actor_via=h.get(agent_signing.HEADER_ACTOR_VIA, ""),
+            method=request.method, path=request.url.path, query=request.url.query,
+            body=await request.body(), nonce=h.get(agent_signing.HEADER_NONCE),
+            session=session)
+        signed = agent_signing.verify(h.get(agent_signing.HEADER_SIGNATURE), canonical,
+                                      {agent_signing.key_id(EDGE_KEY): EDGE_KEY})
+        if (not signed or (org, conn) != (user.organization_id, user.agent.connection_id)
+                or h.get(agent_signing.HEADER_ACTOR_VIA) != user.agent.actor_via):
+            raise HTTPException(status_code=401, detail="not signed")
+        found = _in_session(user, session) if session is not None else user
+        bind_tenant(found.organization_id)
+        return found
+
+    app = FastAPI()
+    app.include_router(projects_package.router)
+    app.dependency_overrides[get_current_user] = _caller
+    return app
+
+
+def _arm_edge_2026(monkeypatch: Any, user: Any) -> None:
+    """The edge, both flags on, and one token of the connection of *user*."""
+    from datetime import UTC, datetime, timedelta
+
+    from acb_auth import agent_tokens
+    from acb_auth.agent_tokens import TokenLookup
+    from acb_common import get_settings
+
+    from tests.unit.test_agent_runs_r8 import CLIENT_ID as R8_CLIENT_ID
+
+    found = TokenLookup(
+        connection_id=user.agent.connection_id, organization_id=user.organization_id,
+        kind="access", client_id=R8_CLIENT_ID, resource=EDGE_RESOURCE,
+        scope="projects:read projects:write",
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+        scopes=("projects:read", "projects:write"), client_origin=ORIGIN,
+        connection_client_id=R8_CLIENT_ID)
+
+    async def lookup(raw: str, *, kind: str = "access") -> Any:
+        return found if raw == EDGE_TOKEN else None
+
+    monkeypatch.setattr(agent_tokens, "lookup_token", lookup)
+    settings = get_settings()
+    for name, value in (("agent_access_enabled", True), ("agent_access_writes_enabled", True),
+                        ("agent_access_orgs", "*"), ("agent_edge_signing_key", EDGE_KEY),
+                        ("agent_edge_signing_key_previous", ""), ("agent_issuer", EDGE_ISSUER),
+                        ("agent_resource", EDGE_RESOURCE),
+                        ("agent_edge_gateway_url", "http://gateway.test"),
+                        ("agent_mcp_2026_enabled", True),
+                        ("agent_mcp_sessions_enabled", True)):
+        monkeypatch.setattr(settings, name, value)
+
+
+@contextlib.asynccontextmanager
+async def edge_2026(w: Any, monkeypatch: Any, user: Any):
+    """One engine scope, the edge of :func:`_arm_edge_2026` and the signed
+    router. It yields ``call(tool, arguments, header=None)``, which sends one
+    2026-07-28 ``tools/call`` and returns its result."""
+    from acb_common.db import clear_tenant, release_tenant
+    from agent_edge import app as edge_app_module
+    from agent_edge import gateway_client, mcp
+
+    from tests.unit._tenant_ladder import tenant_engine_scope
+
+    _arm_edge_2026(monkeypatch, user)
+
+    async def call(tool: str, arguments: dict[str, Any],
+                   header: str | None = None) -> dict[str, Any]:
+        message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": tool, "arguments": arguments,
+            "_meta": {mcp.META_VERSION_KEY: mcp.STATELESS_VERSION}}}
+        headers = {"authorization": f"Bearer {EDGE_TOKEN}",
+                   "content-type": "application/json",
+                   "mcp-protocol-version": mcp.STATELESS_VERSION,
+                   "mcp-method": "tools/call", "mcp-name": tool}
+        if header is not None:
+            headers[mcp.CLIENT_SESSION_HEADER] = header
+        async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=edge_app_module.create_app()),
+                base_url=EDGE_ISSUER) as client:
+            r = await client.post("/mcp", content=json.dumps(message), headers=headers)
+        assert r.status_code == 200, r.text
+        return r.json()["result"]
+
+    scope = clear_tenant()
+    try:
+        async with tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)):
+            with gateway_client.use_transport(
+                    httpx.ASGITransport(app=_signed_projects_app(user))):
+                yield call
+    finally:
+        release_tenant(scope)
+
+
+async def edge_claim(call: Any, task: str, **carrier: Any) -> dict[str, Any]:
+    """A 2026-07-28 ``get_task`` and ``claim_task`` with one carrier: the
+    keyword ``header`` or ``session``."""
+    header = carrier.get("header")
+    extra = {"session": carrier["session"]} if "session" in carrier else {}
+    read = await call("get_task", {"task_id": task, **extra}, header=header)
+    assert read["isError"] is False, read
+    version = read["structuredContent"]["task"]["version"]
+    return await call("claim_task", {"task_id": task, "expected_version": version, **extra},
+                      header=header)
+
+
+@_DB_GATE
+class TestThe2026SessionsOfOneConnection:
+
+    async def test_r1_two_2026_keys_of_one_connection_keep_their_own_runs(
+            self, w, monkeypatch):
+        """Terminal A sends the header ``Metorite-Session``. Terminal B has no
+        helper and sends an ``open_session`` handle. Both use ONE connection
+        and ONE stamp. B's claim of A's task is the 409 ``same_client`` with
+        A's run, A gets its own run back, and B's own task holds B's key."""
+        first, second = _fresh(w), _fresh(w)
+        key_a = "TerminalA_2026-22chars"
+        async with edge_2026(w, monkeypatch, w.alice) as call:
+            opened = await call("open_session", {})
+            handle = opened["structuredContent"]["session"]
+            key_b = agent_signing.read_mcp_session(
+                handle, w.alice.agent.connection_id, [EDGE_KEY])
+            assert key_b is not None and key_b != key_a
+            claimed = await edge_claim(call, first, header=key_a)
+            assert claimed["isError"] is False, claimed
+            run_a = claimed["structuredContent"]["agent_run_id"]
+            refused = await edge_claim(call, first, session=handle)
+            again = await edge_claim(call, first, header=key_a)
+            own = await edge_claim(call, second, session=handle)
+        assert refused["isError"] is True, refused
+        assert refused["content"][0]["text"] == tools.task_held_text(
+            {"error": "task_held", "same_client": True, "run_id": run_a})
+        assert again["isError"] is False, again
+        assert again["structuredContent"]["agent_run_id"] == run_a
+        assert own["isError"] is False, own
+        run_b = own["structuredContent"]["agent_run_id"]
+        assert run_b != run_a
+        keys = {str(r.id): r.session_key for r in _rows(
+            w.p, "SELECT id, session_key FROM pm_agent_runs WHERE id = ANY(CAST(:i AS uuid[]))",
+            i=[run_a, run_b])}
+        assert keys == {run_a: key_a, run_b: key_b}
+        assert [str(r.id) for r in _open_runs(w, first)] == [run_a]

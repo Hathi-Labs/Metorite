@@ -63,8 +63,17 @@ and each :data:`SEED_BUCKET` (15 minutes) of the UTC clock, so a consumer
 that needs a job every 15 minutes seeds it here, with a dedupe key of the
 bucket. A cache in memory holds the seeded bucket of each org and hook. A
 hook that raises is logged and tried again on the next tick. It is the one
-recurring seam: no consumer starts a second loop. The hook decides for
+recurring seam: no NEW consumer starts a second loop. The hook decides for
 itself, from its own switch, whether to seed, and opens its own session.
+
+**The exception (task 5437).** A hook runs only while ``JOB_QUEUE`` is on,
+and that flag is off by default. A cleanup that must run when the queue is
+off keeps its own loop, started in ``main.py``, until ``JOB_QUEUE`` is on in
+every environment. Examples are ``datasets/sweep.py`` (expired datasets),
+``package_host/expiry_loop.py`` and ``agent_run_sweep.py``. ``main.py``
+starts more loops of this kind, and ``gateway/AGENTS.md`` records some of
+them. A NEW recurring job uses :data:`seed_hooks`. When ``JOB_QUEUE`` is on
+everywhere, each old loop moves onto it, and its ``main.py`` start goes.
 
 **The time limit.** A handler runs for at most :data:`HANDLER_TIMEOUT`. Past
 it, the worker cancels the handler, and the attempt fails as an error does.
@@ -147,7 +156,8 @@ MODES: tuple[str, ...] = ("session", "detached")
 #: What a kind may do (BR-7a, ``core_brief.md`` §8). ``read`` reads only.
 #: ``own_rows`` writes the queue, the ledger and the kind's own tables.
 #: ``send`` reaches a person or a third party. ``write`` changes a row of
-#: another app. A ``send`` or ``write`` kind also names its policy.
+#: another app. A ``send`` or ``write`` kind also names its policy. A class A
+#: read of an outside API changes nothing there, so it is ``own_rows`` (KG-20).
 EFFECTS: tuple[str, ...] = ("read", "own_rows", "send", "write")
 #: The effects that need a policy.
 POLICY_EFFECTS: frozenset[str] = frozenset({"send", "write"})

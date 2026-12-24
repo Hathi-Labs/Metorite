@@ -363,7 +363,7 @@ function FilterMenu({
         onClick={() => setOpen((v) => !v)}
       >
         Filter
-        {count > 0 ? <span className="ml-1 opacity-70">{count}</span> : null}
+        {count > 0 ? <span className="ml-1">{count}</span> : null}
       </Button>
       {open && (
         <div className="absolute left-0 z-40 mt-1 max-h-[70vh] w-64 overflow-y-auto rounded-lg border border-border bg-popover p-2 shadow-md">

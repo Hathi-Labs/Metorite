@@ -34,20 +34,25 @@ correct in the UI and silently empties the timeline — the CRM learned this in
 
 from __future__ import annotations
 
+import functools
 import json
-from collections.abc import Callable, Iterable
+import re
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from acb_auth import AgentScope, UserContext, require_feature_router
+from acb_auth import AgentScope, UserContext, get_current_user, require_feature_router
 from acb_auth.agent_oauth import ACTOR_VIA_PATTERN
 from acb_auth.permissions import normalize_grant_subject
-from acb_common import get_logger
+from acb_common import get_logger, get_settings
+from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL as _ARCHIVED_PROJECT_REFUSAL
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from gateway.db import tenant_session as _tenant_session  # noqa: F401
+from gateway.routes.projects.flags import project_members_allowed
 
 # The shared seam (BO-10 → MT-1c/H2). `_tenant_session` IS
 # `acb_common.db.tenant_session`, aliased per-package for the same reason
@@ -59,7 +64,6 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 # ⚠️ It reads as UNUSED inside this module — it is a re-export. `ruff --fix`
 # deletes it and takes 25 test modules with it; do not let a linter "tidy" it.
 from pydantic import BaseModel, field_validator
-from gateway.db import tenant_session as _tenant_session
 from skill_projects.hues import hue_of
 from sqlalchemy import text
 
@@ -81,9 +85,25 @@ _log = get_logger("gateway.projects")
 #: 0 of the auth dependency checks the ``mcp:`` stamp with it. One copy.
 ACTOR_VIA: ContextVar[str] = ContextVar("projects_actor_via", default="")
 
+#: H-444 gap 5 (D-PM-9, ``project_management_app.md`` §6.4). The via of a
+#: call of a dispatched run: ``dispatch:<agent>``. Only
+#: :func:`capture_actor_via` binds it, from ``UserContext.run_agent``. A
+#: header cannot bind it, because the agent comes from the user and not from
+#: ``X-Actor-Via``. :func:`record_activity` then puts the agent in
+#: ``created_by`` and the member in ``meta.on_behalf_of``.
+DISPATCH_VIA_PREFIX = "dispatch:"
+
+#: The one shape of a dispatch via: the prefix and a name of
+#: ``acb_common.settings.RUN_AGENT_PATTERN`` (64 characters at most). It is
+#: wider than :data:`ACTOR_VIA_PATTERN` for this prefix only, because a
+#: registry name of 64 characters must fit. Only :func:`capture_actor_via`
+#: binds it, from ``UserContext.run_agent``, and never from a header.
+DISPATCH_VIA_PATTERN = re.compile(r"dispatch:[a-z0-9][a-z0-9._-]{0,63}")
+
 
 async def capture_actor_via(
     x_actor_via: str | None = Header(None, alias="X-Actor-Via"),
+    user: UserContext = Depends(get_current_user),
 ) -> None:
     """Bind the request's ``X-Actor-Via`` for :func:`record_activity`.
 
@@ -91,12 +111,39 @@ async def capture_actor_via(
     refuses: a bad value is dropped, because provenance is a courtesy on the
     row, not a gate on the act.
 
+    SBX-3a (``agent_sandbox.md`` §12.5 decision 5): a request of the sandbox
+    door (``user.sandbox`` set) binds ``user.sandbox.stamp``, the stamp of
+    its ticket, and ignores the header. The door refuses an ``X-Actor-Via``
+    header anyway. ``get_current_user`` is the cached dependency of the
+    request, so the identity step runs once.
+
     ⚠️ ``async``, and that is load-bearing. Starlette runs a SYNC dependency
     in a threadpool with a COPY of the request context, so a ContextVar set
     there never reaches the async handler. Measured 2026-09-22 by the fence
     in ``test_projects_actor_via.py``: the sync form bound nothing.
     """
+    sandbox = getattr(user, "sandbox", None)
+    if sandbox is not None:
+        stamp = sandbox.stamp
+        ACTOR_VIA.set(stamp if ACTOR_VIA_PATTERN.fullmatch(stamp) else "")
+        return
+    # H-444 gap 5 (D-PM-9): a call of a dispatched run binds
+    # ``dispatch:<agent>`` and ignores the header, by the sandbox rule above.
+    # Only branch 1a sets ``run_agent``, after the internal bearer checked.
+    agent = getattr(user, "run_agent", None)
+    if isinstance(agent, str) and agent:
+        stamp = f"{DISPATCH_VIA_PREFIX}{agent}"
+        if DISPATCH_VIA_PATTERN.fullmatch(stamp):
+            ACTOR_VIA.set(stamp)
+        else:
+            _log.warning("projects.dispatch_via_refused", agent=agent[:80])
+            ACTOR_VIA.set("")
+        return
     value = x_actor_via.strip().lower() if isinstance(x_actor_via, str) else ""
+    # Only ``run_agent`` binds a dispatch via. A header that says one is
+    # forged, and it would move ``created_by`` to the agent. Drop it.
+    if value.startswith(DISPATCH_VIA_PREFIX):
+        value = ""
     ACTOR_VIA.set(value if ACTOR_VIA_PATTERN.match(value) else "")
 
 
@@ -409,9 +456,13 @@ STARTED_CATEGORY = "in_progress"
 #: they monkeypatch ``record_activity`` and so never exercised the vocabulary
 #: it guards. A tuple that mirrors a migration by hand needs a test that reads
 #: the migration; anything else is a comment claiming to be an invariant.
+#:
+#: `cycle_transfer` (WS-39 SP-1, the cycle migration): the logged move of one
+#: unfinished task at the close of a cycle (`cycles.close_cycle`).
 ACTIVITY_TYPES: tuple[str, ...] = (
     "comment", "status_change", "field_change", "link", "assignment",
     "agent_run", "sync", "system", "attachment", "mention", "merge",
+    "cycle_transfer",
 )
 
 #: `pm_projects.source` / `pm_tasks.source`. Tasks carry two extra origins.
@@ -433,12 +484,80 @@ SERVER_TASK_SOURCES: tuple[str, ...] = (AGENT_TASK_SOURCE,)
 CLIENT_TASK_SOURCES: tuple[str, ...] = tuple(
     s for s in TASK_SOURCES if s not in SERVER_TASK_SOURCES
 )
+#: Task 6270. The source of a task that a dispatched run (``run_agent``) or a
+#: sandbox call (``sandbox``) writes. The usage report counts only `manual`
+#: as an act by hand (``routes/admin/usage.py``), so these must not say it.
+RUN_TASK_SOURCE = "agent"
+
+
+def acting_task_source(user: UserContext, stated: str | None) -> str | None:
+    """The ``pm_tasks.source`` that a task write of *user* stamps.
+
+    A signed agent gets ``mcp``. A dispatched run or a sandbox call gets
+    ``agent`` when *stated* is missing or ``manual``. A run keeps a source
+    that names where the task came from, such as ``email``. A member's own
+    request keeps *stated*. Fence: ``tests/unit/test_task_source_writers.py``.
+    """
+    if user.agent is not None:
+        return AGENT_TASK_SOURCE
+    if (user.run_agent or user.sandbox is not None) and stated in (None, "manual"):
+        return RUN_TASK_SOURCE
+    return stated
+
 
 #: Node kinds in the projects tree (migration 193). Mirrors the CHECK the
 #: migration adds — test_projects_node_kind.py reads the SQL file, because a
 #: hand-mirrored constraint without that test is a comment claiming to be an
 #: invariant (the migration-150 lesson).
 NODE_KINDS: tuple[str, ...] = ("project", "folder")
+
+#: WS-39 SP-3a (`project_management_app.md` §13.1, D195). The five work styles
+#: of the catalogue, in the order of the picker. `pm_projects.work_style` holds
+#: one of them. The migration CHECK holds only the length, so this tuple is the
+#: list. `workbench/.../app/projects/lib/workStyle.ts` keeps the same keys in
+#: the same order, and `tests/unit/test_project_work_style.py` holds the two
+#: equal.
+WORK_STYLES: tuple[str, ...] = ("flow", "sprints", "shape_up", "plan", "personal")
+#: The styles that a member can pick today. The other three show in the picker,
+#: disabled. A style becomes live when its blocks ship (the slices of WM).
+LIVE_WORK_STYLES: tuple[str, ...] = ("flow", "sprints")
+#: The style of a node that nobody set: the column DEFAULT of the migration.
+DEFAULT_WORK_STYLE = "flow"
+
+
+def validate_work_style(values: dict[str, Any]) -> None:
+    """422 on a work style that the picker cannot set, before any SQL runs.
+
+    A no-op when ``work_style`` is not in ``values``. ``null`` is refused: the
+    column is NOT NULL, and a node always has a style. An unknown value and a
+    style that is not live yet are refused with words that name the choices.
+    The message never echoes a long value back.
+    """
+    if "work_style" not in values:
+        return
+    style = values["work_style"]
+    if style is None:
+        raise HTTPException(
+            status_code=422,
+            detail="A node always has a work style. Pick Flow or Sprints.",
+        )
+    if not isinstance(style, str) or style not in WORK_STYLES:
+        shown = str(style)[:40]
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Unknown work style '{shown}'. One of: {list(WORK_STYLES)}."
+            ),
+        )
+    if style not in LIVE_WORK_STYLES:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"The work style '{style}' is not available yet. Pick one of: "
+                f"{list(LIVE_WORK_STYLES)}."
+            ),
+        )
+
 
 #: The depth cap on PROJECT generations: space=1, project=2, subproject=3.
 #: Folders are transparent to this count and never extend it.
@@ -560,6 +679,71 @@ def assert_not_archived(node: Any, *, then: str) -> None:
             detail=f"{name} is archived. {then} an active project, or "
                    f"unarchive this one first.",
         )
+
+
+#: ARC-2b (spec ``one_projects_app.md`` §9b.6 rule 2). The one sentence that a
+#: task write into an archived project answers, over HTTP 409. Chat and MCP
+#: reach the same routes and so show the same words.
+ARCHIVED_PROJECT_REFUSAL = _ARCHIVED_PROJECT_REFUSAL
+
+
+def assert_project_open_for_writes(project: Any) -> None:
+    """Refuse a task write into a project with ``archived_at`` (ARC-2b).
+
+    ``archive_node`` stamps ``archived_at`` on every project of the subtree,
+    so the project row alone decides. No ancestor walk. Call it AFTER the
+    visibility load, so a caller who cannot see the project gets 404 (R5).
+    It does not live inside ``load_visible_task`` or ``load_visible_project``,
+    because those also serve reads. A member's own overlay
+    (``pm_task_personal``) and the agent-run routes are not project work and
+    never call it. The one exception is the reopen of a closed task
+    (``personal.reopen_if_closed``), because it changes the status. The
+    subtree acts skip or refuse a subtask in an archived project
+    (``cascade.in_archived_project``).
+    """
+    if getattr(project, "archived_at", None) is not None:
+        raise HTTPException(status_code=409, detail=ARCHIVED_PROJECT_REFUSAL)
+
+
+async def project_is_archived(db: Any, project_id: str) -> bool:
+    """True when the project row carries ``archived_at`` (ARC-2b)."""
+    row = (await db.execute(
+        text(
+            "SELECT archived_at FROM pm_projects "
+            "WHERE id = CAST(:project_id AS uuid)"
+        ),
+        {"project_id": str(project_id)},
+    )).fetchone()
+    return row is not None and row.archived_at is not None
+
+
+async def assert_task_id_project_open(db: Any, task_id: str) -> None:
+    """:func:`assert_project_open_for_writes` for the project of a task id.
+
+    For a route that holds a task id and no task row, such as the edit of a
+    comment. The caller has already proved that they may see the task.
+    """
+    row = (await db.execute(
+        text(
+            "SELECT p.archived_at FROM pm_tasks t "
+            "JOIN pm_projects p ON p.id = t.project_id "
+            "WHERE t.id = CAST(:task_id AS uuid)"
+        ),
+        {"task_id": str(task_id)},
+    )).fetchone()
+    if row is not None:
+        assert_project_open_for_writes(row)
+
+
+async def assert_task_project_open(db: Any, task: Any) -> None:
+    """:func:`assert_project_open_for_writes` for the project of *task*.
+
+    *task* is a row that ``load_visible_task`` returned. One extra read of
+    ``archived_at`` on the task's own project, with no visibility clause: the
+    caller already proved they may see the task.
+    """
+    if await project_is_archived(db, str(task.project_id)):
+        raise HTTPException(status_code=409, detail=ARCHIVED_PROJECT_REFUSAL)
 
 
 def assert_holds_tasks(node: Any, *, then: str) -> None:
@@ -828,6 +1012,9 @@ class ProjectModel(BaseModel):
     archive_after_months: int | None = None
     close_after_months: int | None = None
     timezone: str = "UTC"
+    #: WS-39 SP-3a (migration 505). How the team of this node works: one of
+    #: :data:`WORK_STYLES`. A row from before the column reads the default.
+    work_style: str = DEFAULT_WORK_STYLE
     created_by: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
@@ -836,6 +1023,13 @@ class ProjectModel(BaseModel):
     #: when archived directly, an ancestor when swept in with its subtree. It is
     #: what makes unarchive reversible; see the migration header.
     archived_root_id: str | None = None
+
+    @field_validator("work_style", mode="before")
+    @classmethod
+    def _null_style_is_the_default(cls, value: Any) -> str:
+        # `row_to_model` reads a column a row lacks as NULL: a fake row, or a
+        # read that named its columns. The column itself is NOT NULL.
+        return value if value else DEFAULT_WORK_STYLE
 
 
 class ProjectIn(BaseModel):
@@ -857,12 +1051,19 @@ class ProjectIn(BaseModel):
     archive_after_months: int | None = None
     close_after_months: int | None = None
     timezone: str | None = None
+    # WS-39 SP-3a — any node, set by hand, no inheritance. The write path
+    # checks it with `validate_work_style` before any SQL runs.
+    work_style: str | None = None
 
 
 class TaskModel(BaseModel):
     id: str
     project_id: str
-    root_project_id: str
+    #: ``None`` when the caller cannot see the root (task 6656, row HP-3b), and
+    #: then ``root_hidden`` is true. :func:`mask_task_roots` writes the two.
+    #: Code that acts on the root reads the ROW, never this field.
+    root_project_id: str | None = None
+    root_hidden: bool = False
     task_number: int | None = None
     parent_task_id: str | None = None
     type_id: str | None = None
@@ -938,6 +1139,10 @@ class TaskModel(BaseModel):
     #: `response` or `elicitation` of that run, at most 140 characters, for the
     #: hover of the pill. Filled by ``attach_agent_state``, as the three above.
     agent_note: str | None = None
+    #: WS-MCP SW-7b. The display label that the agent gave its session, at
+    #: most 40 characters, for "Claude Code (backend-worker-3)" on the card.
+    #: Display data only. Filled by ``attach_agent_state``, as the four above.
+    agent_label: str | None = None
     #: WS-55 EA-13d (EA3-48). The ONE pull request chip of the task:
     #: ``{repo, number, state, checks_state, checks_summary, url, title,
     #: merged_at, more}``, or ``None``. ``filters.attach_pr_chip`` fills it in
@@ -946,6 +1151,9 @@ class TaskModel(BaseModel):
     #: WS-55 EA-13e (EA3-49). True when the agent-worked rule of
     #: ``agent_worked.py`` holds now. ``filters.attach_agent_worked`` fills it.
     agent_worked: bool | None = None
+    #: WS-39 WM-5 (migration 516). The Goal of this epic, across projects, or
+    #: ``None``. Only an epic carries it (:func:`assert_goal_link`).
+    goal_task_id: str | None = None
 
     @field_validator("leveraged", mode="before")
     @classmethod
@@ -953,6 +1161,12 @@ class TaskModel(BaseModel):
         # Rows from before migration 218, and a fake row that has no such
         # column, both carry NULL. The matrix reads that as not leveraged.
         return bool(value) if value is not None else False
+
+    @field_validator("root_hidden", mode="before")
+    @classmethod
+    def _unmasked_until_the_mask(cls, value: Any) -> bool:
+        # No column holds the flag, so each row reads NULL here.
+        return value is True
 
 
 class TaskIn(BaseModel):
@@ -983,6 +1197,16 @@ class TaskPatchIn(TaskIn):
     """
 
     completed_at: str | None = None
+    #: WS-MCP SW-23. The Check of the task, a read-only command. A PATCH that
+    #: changes it clears the last result (``checks.check_patch_values``). A
+    #: write that sends it while ``agent_task_checks_enabled`` is off gets
+    #: 422. Not on ``TaskIn``, so only this PATCH and ``POST /tasks`` take it.
+    check_text: str | None = None
+    #: WS-39 WM-5 (migration 516). The Goal of this epic. ``None`` clears the
+    #: link, also while the flag is off. :func:`assert_goal_link` holds the
+    #: rules, and a write that sends a Goal while ``PROJECTS_GOALS_ORGS`` does
+    #: not hold the org gets 422.
+    goal_task_id: str | None = None
 
 
 class StatusModel(BaseModel):
@@ -1012,6 +1236,9 @@ class TypeModel(BaseModel):
     #: and on the wire so a picker can tell a member WHY a type refuses a
     #: parent instead of surfacing it as an unexplained 422.
     is_epic: bool = False
+    #: WS-39 WM-5 (migration 516). A task of this type is a Goal. Read by
+    #: :func:`is_goal_type`, written through ``admin.create_type``/``patch_type``.
+    is_goal: bool = False
 
 
 class ActivityModel(BaseModel):
@@ -1040,6 +1267,8 @@ class GrantModel(BaseModel):
     subject: str
     created_by: str | None = None
     created_at: str | None = None
+    #: WS-64 PJM-1 (D-OP-18). ``member``, ``admin`` or ``None`` (a member).
+    role: str | None = None
 
 
 class ViewModel(BaseModel):
@@ -1057,6 +1286,17 @@ class ListResponse(BaseModel):
 
     rows: list[dict]
     total: int
+
+
+#: A uuid in the one form that both Python and Postgres read the same way
+#: (task 4513). ASCII hex only, so no full-width digit and no newline passes.
+_PLAIN_UUID = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+
+#: The largest row offset that a paged read sends (task 4513). Far past any
+#: real table, and inside a Postgres bigint.
+MAX_OFFSET = 2**62
 
 
 class Page:
@@ -1088,7 +1328,10 @@ class Page:
 
     @property
     def offset(self) -> int:
-        return (self.page - 1) * self.page_size
+        """A page past the last one is empty. The cap keeps the offset in a
+        Postgres bigint, so a huge ``page`` is an empty page and not a 500
+        (task 4513)."""
+        return min((self.page - 1) * self.page_size, MAX_OFFSET)
 
 
 #: The deterministic tail EVERY sort ends with (WS-27w item 4, P-6). Without
@@ -1273,6 +1516,19 @@ def actor(user: Any) -> str:
     return email or "anonymous"
 
 
+def notice_actor(user: Any) -> str:
+    """The actor of a notification that *user*'s request causes (H-444 gap 5).
+
+    ``agent:<name>`` for a call of a dispatched run (``UserContext.run_agent``,
+    set only by branch 1a after the bearer checked), else :func:`actor`. The
+    bell already labels an ``agent:`` actor by the agent's name.
+    """
+    agent = getattr(user, "run_agent", None)
+    if isinstance(agent, str) and agent:
+        return f"agent:{agent}"
+    return actor(user)
+
+
 async def reader_day_start(db: Any, email: str) -> datetime:
     """The instant that *email*'s own today started: the value of
     ``:day_start`` in ``due_day.overdue_sql`` (RX-5). *email* is the reader, so
@@ -1315,12 +1571,19 @@ def clean_payload(payload: BaseModel) -> dict[str, Any]:
 #: The caller's `group:<slug>` subjects. Joined through `app_user` because the
 #: grant subject names a group and the session carries an email — and matched
 #: case-insensitively on both sides (R10).
+#:
+#: The last line holds the group to the org of the member (task 6061b). Row
+#: level security on `org_group` holds it too, and this line keeps the answer
+#: the same on a role that bypasses it. Five modules reuse the statement: they
+#: replace the ONE `:email` and append `AND ...` after the last line, so the
+#: WHERE clause stays last and `:email` stays single.
 _MY_GROUPS_SQL = """
 SELECT 'group:' || g.slug AS subject
 FROM org_group g
 JOIN org_group_member m ON m.group_id = g.id
 JOIN app_user au ON au.id = m.user_id
 WHERE lower(au.email) = :email AND au.status = 'active'
+  AND g.organization_id = au.organization_id
 """
 
 #: The caller's TENANT (WS-29a/b, D-MT-1 (a)). One person belongs to exactly one
@@ -1486,6 +1749,33 @@ _AGENT_REACH_FROM_PINS = "pp.id = ANY(CAST(:vis_pins AS uuid[]))"
 _AGENT_REACH_FROM_ROOTS = "pp.parent_project_id IS NULL"
 
 
+#: H-444 gap 4 (§6.4, owner answer 88bdf55e). Added when the scope of a
+#: dispatched run sets ``email_grants`` false: a project stays in only when
+#: an ``org`` grant or a ``group:`` grant of the member reaches it. A grant to
+#: the member's own address does not count, so a task that such a grant alone
+#: shows stays out of the run. Each step filters by ``:vis_org``. The seal
+#: and the personal line of :data:`_VISIBLE_PROJECTS_SQL` still apply,
+#: because the clause it narrows keeps them. ``:vis_run_groups`` is a bind of
+#: its own, so a statement that drops ``:vis_groups`` still binds it.
+_AGENT_SHARED_ONLY_SQL = """
+  AND id IN (
+    WITH RECURSIVE shared AS (
+        SELECT g.project_id AS id FROM pm_project_grants g
+        WHERE g.organization_id = CAST(:vis_org AS uuid)
+          AND (g.subject = 'org' OR g.subject = ANY(:vis_run_groups))
+        UNION
+        SELECT c.id FROM pm_projects c
+        JOIN shared q ON c.parent_project_id = q.id
+        WHERE c.organization_id = CAST(:vis_org AS uuid)
+    )
+    SELECT id FROM shared
+  )"""
+
+#: H-444 gap 4. The pin of a run scope that has no task in reach. No project
+#: has this id, so the reach is empty and the run sees nothing.
+NO_RUN_REACH = "00000000-0000-0000-0000-000000000000"
+
+
 def _agent_has_marks(agent: AgentScope) -> bool:
     """True when the connection has pins or a left-out list (D-EA-12 rule 8).
 
@@ -1497,11 +1787,19 @@ def _agent_has_marks(agent: AgentScope) -> bool:
     return bool(agent.pinned_projects or agent.left_out_projects)
 
 
-def _narrow_for_agent(clause: str, column: str, agent: AgentScope | None) -> str:
+def _narrow_for_agent(
+    clause: str, column: str, agent: AgentScope | None, row_id: str | None = None,
+) -> str:
     """*clause*, ANDed with the agent's project set when *agent* is set.
 
     ⚠️ With ``agent`` None this returns *clause* itself, so every string is
     byte-identical to the human path (fence: ``test_mcp_edge_authority.py``).
+
+    H-444 gap 4: the scope of a dispatched run is an :class:`AgentScope` too
+    (:func:`run_scope`). ``email_grants`` false adds
+    :data:`_AGENT_SHARED_ONLY_SQL`. *row_id* is the id column of a task row.
+    With ``agent.run_task`` set, that one task stays in reach beside the
+    project set, and *clause* still applies to it.
     """
     if agent is None:
         return clause
@@ -1514,6 +1812,13 @@ def _narrow_for_agent(clause: str, column: str, agent: AgentScope | None) -> str
             else _AGENT_REACH_FROM_ROOTS
         )
         projects += _AGENT_REACH_SQL.replace("{start}", start)
+    if not agent.email_grants:
+        projects += _AGENT_SHARED_ONLY_SQL
+    if row_id is not None and agent.run_task:
+        return (
+            f"({clause} AND ({column} IN ({projects}\n)"
+            f" OR {row_id} = CAST(:vis_run_task AS uuid)))"
+        )
     return f"({clause} AND {column} IN ({projects}\n))"
 
 
@@ -1569,6 +1874,11 @@ class Visibility:
             params["vis_pins"] = [str(p) for p in self.agent.pinned_projects]
             params["vis_left_out"] = [
                 str(p) for p in self.agent.left_out_projects]
+        # H-444 gap 4: the binds of the scope of a dispatched run.
+        if self.agent is not None and self.agent.run_task:
+            params["vis_run_task"] = self.agent.run_task
+        if self.agent is not None and not self.agent.email_grants:
+            params["vis_run_groups"] = list(self.groups)
         return params
 
     def project_clause(self, column: str = "id") -> str:
@@ -1619,18 +1929,115 @@ async def resolve_visibility(db: Any, user: UserContext) -> Visibility:
     agent = getattr(user, "agent", None)
     if user is not None and user.has_permission(ORG_READ):
         # The email rides along for the task clause's assignee arm (H-304).
-        return Visibility(
+        vis = Visibility(
             unrestricted=True, email=email, groups=(),
             organization_id=organization_id, agent=agent,
         )
-    rows = (await db.execute(text(_MY_GROUPS_SQL), {"email": email})).fetchall()
-    return Visibility(
-        unrestricted=False,
-        email=email,
-        groups=tuple(r.subject for r in rows if getattr(r, "subject", None)),
-        organization_id=organization_id,
-        agent=agent,
+    else:
+        rows = (await db.execute(text(_MY_GROUPS_SQL), {"email": email})).fetchall()
+        vis = Visibility(
+            unrestricted=False,
+            email=email,
+            groups=tuple(r.subject for r in rows if getattr(r, "subject", None)),
+            organization_id=organization_id,
+            agent=agent,
+        )
+    # H-444 gap 4: a call of a dispatched run reads through the run's scope.
+    # Branch 0 never sets `run_agent`, so `agent` is None here for a run.
+    scope = await run_scope(db, user, vis)
+    return vis if scope is None else replace(vis, agent=scope)
+
+
+async def run_scope(db: Any, user: Any, vis: Visibility) -> AgentScope | None:
+    """The read scope of a call of a dispatched run, or ``None`` for any other.
+
+    H-444 gap 4 (§6.4, owner answer 88bdf55e). A dispatched run reads only
+    its task and the project tree of that task. The scope is the
+    :class:`AgentScope` shape of an outside agent, so
+    :func:`_narrow_for_agent` is the one place that narrows both:
+
+    * the pin is the root of the task's tree, so the reach is that tree;
+    * ``include_personal`` is false, so no personal project is in reach;
+    * ``email_grants`` is false for a member without ``data:org:read``, so a
+      project that a grant to the member's address alone shows is out. With
+      ``PROJECT_MEMBERS_ORGS`` on for the org it is true (Q-PJM-1, WS-64 PJM-5);
+    * ``run_task`` keeps the task itself in reach.
+
+    *vis* is the member's own visibility. The task must be in it, or the
+    scope pins :data:`NO_RUN_REACH` and the run sees nothing. A run with no
+    ``run_task`` sees nothing too. Only branch 1a sets ``run_agent`` and
+    ``run_task``, after the internal bearer checked.
+    """
+    agent = getattr(user, "run_agent", None)
+    if not (isinstance(agent, str) and agent):
+        return None
+    task_id = getattr(user, "run_task", None) or ""
+    root = None
+    if task_id:
+        row = (await db.execute(
+            text(
+                "SELECT t.root_project_id FROM pm_tasks t "
+                "WHERE t.id = CAST(:run_task AS uuid) "
+                f"AND {task_visibility_clause(vis)}"
+            ),
+            {"run_task": task_id, **vis.params},
+        )).fetchone()
+        root = getattr(row, "root_project_id", None) if row is not None else None
+    if root is None:
+        _log.warning("projects.run_reach_empty", agent=agent, task_id=task_id)
+        return AgentScope(
+            connection_id=f"{DISPATCH_VIA_PREFIX}{agent}",
+            pinned_projects=(NO_RUN_REACH,), include_personal=False,
+        )
+    return AgentScope(
+        connection_id=f"{DISPATCH_VIA_PREFIX}{agent}",
+        pinned_projects=(str(root),), include_personal=False,
+        run_task=task_id,
+        # Q-PJM-1: with project members on, most grants name a person. So a
+        # grant to the member counts, and the personal space stays out.
+        email_grants=vis.unrestricted or project_members_allowed(vis.organization_id),
     )
+
+
+async def run_reach(
+    db: Any, user: Any, alias: str = "t",
+) -> tuple[str, dict[str, Any]]:
+    """For a call of a dispatched run: ``" AND <clause>"`` and its binds.
+
+    H-444 gap 4. The personal lens (``/projects/my/...``) reads through
+    ``personal.MY_TASKS_FROM``, not through :class:`Visibility`. A read of
+    that lens ANDs this clause, so a run sees the same rows there as on the
+    board: :func:`task_visibility_clause` of the run's scope. Any other caller
+    gets ``("", {})``, and the read does not change. The binds that this
+    shares with ``mine_binds`` (``vis_email``, ``vis_org``, ``vis_groups``)
+    hold the same values.
+    """
+    return vis_reach(await run_visibility(db, user), alias)
+
+
+def vis_reach(vis: Visibility | None, alias: str = "t") -> tuple[str, dict[str, Any]]:
+    """``(" AND <task clause of vis>", binds)``, or ``("", {})`` for ``None``.
+
+    H-444 gap 4. The one rendering of a run's reach for a read outside
+    :class:`Visibility`. *vis* is :func:`run_visibility`.
+    """
+    if vis is None:
+        return "", {}
+    return f" AND {task_visibility_clause(vis, alias)}", vis.params
+
+
+async def run_visibility(db: Any, user: Any) -> Visibility | None:
+    """The :class:`Visibility` of a call of a dispatched run, or ``None``.
+
+    H-444 gap 4. A read outside the seam that must narrow a run uses this:
+    ``task_visibility_clause`` for a task row, ``project_clause`` for a
+    project row. Any other caller gets ``None``, and the read does not
+    change. It is :func:`resolve_visibility`, so the run's scope is
+    :func:`run_scope` and nothing else.
+    """
+    if not getattr(user, "run_agent", None):
+        return None
+    return await resolve_visibility(db, user)
 
 
 #: One member's effective permissions, assembled the way `/auth/me` assembles
@@ -1741,6 +2148,131 @@ async def require_organization_of(db: Any, email: str) -> str:
     return organization_id
 
 
+#: Task 3852 (``project_management_app.md`` §14.9 rule 4). The parents in
+#: ``:parent_ids`` that the caller may see, by the ONE predicate
+#: ``Visibility.project_clause``. Not a second visibility rule.
+_VISIBLE_PARENTS_SQL = (
+    "SELECT id FROM pm_projects"
+    " WHERE id = ANY(CAST(:parent_ids AS uuid[])) AND {clause}"
+)
+
+
+async def visible_parent_ids(
+    db: Any, vis: Any, parent_ids: Iterable[Any],
+) -> set[str]:
+    """The ids in *parent_ids* that the caller may see. One read, or none."""
+    wanted = sorted({str(p) for p in parent_ids if p})
+    if not wanted:
+        return set()
+    rows = (await db.execute(
+        text(_VISIBLE_PARENTS_SQL.format(clause=vis.project_clause())),
+        {"parent_ids": wanted, **vis.params},
+    )).fetchall()
+    return {str(r.id) for r in rows}
+
+
+async def hidden_project_ids(
+    db: Any, vis: Any, project_id: str, *ids: str | None,
+) -> set[str]:
+    """The ids in *ids* that the member may not see (task 3885). The node
+    itself was loaded as visible, so it needs no read. One read, or none."""
+    asked = {str(i) for i in ids if i and str(i) != str(project_id)}
+    if not asked:
+        return set()
+    return asked - await visible_parent_ids(db, vis, asked)
+
+
+async def attach_owner_hidden(
+    db: Any, vis: Any, project_id: str, rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Stamp ``owner_hidden`` on each type, tag or field row of *project_id*,
+    and null the id of a hidden owner (task 6484, row HP-3a, acceptance A6).
+
+    A root-local row carries the id of the root of the tree. When the caller
+    may not see that root, ``project_id`` goes null and the flag is true. A
+    null id alone means ORG-WIDE (migration 175), so each reader checks the
+    flag first. An org-wide row has the flag false.
+
+    ⚠️ Only a route calls this, on the rows that go out. ``load_definitions``
+    and the registry reads keep the real id, because the clash check of a
+    create reads "``project_id`` is not null" as root-local.
+    """
+    hidden = await hidden_project_ids(
+        db, vis, project_id, *{row.get("project_id") for row in rows},
+    )
+    for row in rows:
+        row["owner_hidden"] = row.get("project_id") in hidden
+        if row["owner_hidden"]:
+            row["project_id"] = None
+    return rows
+
+
+async def mask_task_roots(
+    db: Any, vis: Any, rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Null ``root_project_id`` of each task whose root the caller may not see,
+    and stamp ``root_hidden`` (task 6656, row HP-3b, B1 to B3).
+
+    ``project_management_app.md`` §14.9 rule 4: a hidden space is never named.
+    One read for a page of rows, and none for no rows. It asks about EACH root,
+    also one that is the task's own project: a task can be visible by its
+    assignee while its project is hidden.
+
+    ⚠️ Only a route calls this, on the dicts that go out. A move, an
+    automation, an event and each other server-side reader take the root from
+    the row. A row that the mask passed before keeps its answer.
+    Fences: ``test_hidden_task_root_r8.py``, ``test_task_root_mask_coverage.py``.
+    """
+    roots = {str(r["root_project_id"]) for r in rows if r.get("root_project_id")}
+    hidden = roots - await visible_parent_ids(db, vis, roots)
+    for row in rows:
+        if str(row.get("root_project_id")) in hidden:
+            row["root_project_id"] = None
+            row["root_hidden"] = True
+    return rows
+
+
+async def task_rows(db: Any, vis: Any, rows: Iterable[Any]) -> list[dict[str, Any]]:
+    """The wire form of a page of ``pm_tasks`` rows, with each hidden root
+    masked (:func:`mask_task_roots`). Each route that returns a task uses it."""
+    return await mask_task_roots(db, vis, [row_to_dict(r, TaskModel) for r in rows])
+
+
+async def task_row(db: Any, vis: Any, row: Any) -> dict[str, Any]:
+    """:func:`task_rows` of one row."""
+    return (await task_rows(db, vis, [row]))[0]
+
+
+def drop_task_roots(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Take the root and its flag off the rows of a feed that needs no root.
+
+    The feeds of My Day read four lists in one load, and no reader uses the
+    root. So this costs no visibility read, and the id goes nowhere.
+    """
+    for row in rows:
+        row.pop("root_project_id", None)
+        row.pop("root_hidden", None)
+    return rows
+
+
+async def require_task_precondition(
+    db: Any, vis: Any, row: Any, if_match: str | None,
+) -> None:
+    """:func:`require_precondition` for a task (task 6656, B3).
+
+    The 412 body holds the task as it is now, and that row passes
+    :func:`mask_task_roots` as each task read does. The body and the
+    visibility read exist on the 412 path only, so a write that passes, or a
+    call with no header, costs nothing more.
+    """
+    try:
+        require_precondition(row, if_match, {})
+    except HTTPException as exc:
+        if exc.status_code == 412 and isinstance(exc.detail, dict):
+            exc.detail["current"] = await task_row(db, vis, row)
+        raise
+
+
 async def load_visible_project(
     db: Any, vis: Visibility, project_id: str, *, lock_share: bool = False,
 ) -> Any:
@@ -1760,7 +2292,17 @@ async def load_visible_project(
     404 and not 403 (R5): "no such project" and "not yours" must be the same
     answer, or the error code becomes an oracle for what exists in another
     department.
+
+    An id that is not a uuid names no project, so it is 404 too (task 4513).
+    Without this check the database refuses the cast, and the answer is 500.
+    The check is stricter than ``UUID()``, which also takes "urn:uuid:", a
+    trailing newline, full-width digits and "0x". Postgres refuses those, so
+    only the plain ASCII 8-4-4-4-12 form passes here.
     """
+    if isinstance(project_id, UUID):
+        project_id = str(project_id)
+    if not isinstance(project_id, str) or not _PLAIN_UUID.fullmatch(project_id):
+        raise HTTPException(status_code=404, detail="Project not found")
     row = (await db.execute(
         text(
             f"SELECT * FROM pm_projects "
@@ -2165,7 +2707,10 @@ def task_visibility_clause(vis: Visibility, alias: str = "t") -> str:
     # Strict `vis.agent` on purpose: a Visibility-like stand-in without the
     # field raises AttributeError, so a future duck-typed scope cannot drop
     # the agent narrowing by leaving the field out (fails closed).
-    return _narrow_for_agent(clause, f"{alias}.project_id", vis.agent)
+    # H-444 gap 4: `row_id` keeps the task of a dispatched run in reach.
+    return _narrow_for_agent(
+        clause, f"{alias}.project_id", vis.agent, row_id=f"{alias}.id",
+    )
 
 
 def triage_exclusion_clause(alias: str = "t") -> str:
@@ -2195,6 +2740,69 @@ def triage_exclusion_clause(alias: str = "t") -> str:
         f" WHERE s_triage.id = {alias}.status_id"
         f" AND s_triage.category = '{TRIAGE_CATEGORY}')"
     )
+
+
+# ── The projects that take a new task (WS-64 PF-2) ──────────────────────────
+
+#: The company projects of the organization that hold tasks and are open. The
+#: walk goes DOWN from each live root, so an archived project hides each
+#: project below it, also a child whose own ``archived_at`` is NULL.
+#: ``UNION`` ends the walk on a cycle. The last lines are the rule of
+#: :func:`assert_holds_tasks` in SQL: a team root is a space, and a folder
+#: holds projects. ``personal_owner`` is on each node of a personal tree, so a
+#: personal project and an Area are out (``one_projects_app.md`` §9f.5 item 2).
+_COMPANY_HOMES_SQL = """
+WITH RECURSIVE live AS (
+    SELECT id, parent_project_id, kind, personal_owner FROM pm_projects
+    WHERE organization_id = CAST(:vis_org AS uuid)
+      AND parent_project_id IS NULL
+      AND archived_at IS NULL
+    UNION
+    SELECT c.id, c.parent_project_id, c.kind, c.personal_owner
+    FROM pm_projects c
+    JOIN live l ON c.parent_project_id = l.id
+    WHERE c.organization_id = CAST(:vis_org AS uuid)
+      AND c.archived_at IS NULL
+)
+SELECT id FROM live
+WHERE parent_project_id IS NOT NULL
+  AND personal_owner IS NULL
+  AND coalesce(kind, 'project') <> 'folder'
+"""
+
+
+def company_home_clause(vis: Visibility, column: str = "id") -> str:
+    """True when *column* names a company project that the member may add a
+    task to.
+
+    A grant has no level: a member who can see a project can add a task to it.
+    So the rule has three parts. ``Visibility.project_clause`` shows the
+    project. No project of its line is archived. And it holds tasks, so it is
+    no space and no folder.
+
+    ⚠️ **A visible TASK does not prove a visible PROJECT.** The assignee arm of
+    :func:`task_visibility_clause` shows a member a task in a project that is
+    closed to them. A read that goes from a task to its project must AND this
+    clause too, on ``t.project_id``. Fence:
+    ``tests/unit/test_projects_guess_r8.py``.
+    """
+    return f"({vis.project_clause(column)} AND {column} IN ({_COMPANY_HOMES_SQL}))"
+
+
+async def company_task_homes(db: Any, vis: Visibility) -> list[Any]:
+    """``(id, name)`` of each company project that the member may add a task to.
+
+    THE one read of that list (WS-64 PF-2). The guess ranks it, and the
+    clarifier takes it in CL-2 (task 1610). It holds no personal project and
+    no Area: ``item_lens.projects_for`` reads those.
+    """
+    return list((await db.execute(
+        text(
+            "SELECT p.id::text AS id, p.name FROM pm_projects p "
+            f"WHERE {company_home_clause(vis, 'p.id')} ORDER BY p.id"
+        ),
+        vis.params,
+    )).fetchall())
 
 
 # ── "Mine" — one definition (WS-64 OP-11) ───────────────────────────────────
@@ -2490,6 +3098,38 @@ def require_precondition(row: Any, if_match: str | None, current: dict) -> None:
             "current": current,
         },
     )
+
+
+async def require_exact_version(db: Any, task_id: str, if_match: str | None) -> None:
+    """Strict ``If-Match`` for an agent that REPLACES a satellite of a task.
+
+    WS-55 MCP-G2, fix round 1. An assignment moves ``updated_at`` and not
+    ``fields_at``, so ``precondition_holds`` passes a token from before
+    somebody else's assignment. A replaced set would then drop that person
+    in silence. So an agent's PUT keeps strict equality, as
+    ``agent_delete_task`` does: any change after the read, a comment too,
+    stales the token. The caller reads what it replaces first, so the stamp
+    read here is at least as new as the state it replaces. A member's PUT
+    keeps :func:`require_precondition`. An absent header passes (D-PM-20).
+
+    The ONE strict check of a replace. Two routes call it: the PUT of the
+    assignees (``tasks.set_assignees``) and the PUT of an epic contract
+    (``epic_contract.put_epic_contract``, SP-8a), whose save is a satellite
+    bump too. It moved here from ``tasks.py`` so that both share it. Do not
+    write another copy.
+    """
+    if not isinstance(if_match, str):
+        return
+    expected = parse_precondition(if_match)
+    stamp = (await db.execute(
+        text("SELECT updated_at FROM pm_tasks WHERE id = CAST(:tid AS uuid)"),
+        {"tid": task_id},
+    )).scalar()
+    if stamp != expected:
+        raise HTTPException(status_code=412, detail={
+            "error": "precondition_failed",
+            "message": "This row changed since you loaded it.",
+        })
 
 
 async def count_where(db: Any, table: str, column: str, value: str) -> int:
@@ -3076,6 +3716,86 @@ async def status_users(db: Any, owner_ids: list[str]) -> dict[str, int]:
     return {str(r.owner_id): int(r.used_by) for r in rows}
 
 
+#: The projects below one root that hold tasks: the N of a root-local tag,
+#: custom field or task type (HRD-9a, ``chat_failure_modes.md`` §6, C5).
+#:
+#: ⚠️ NOT :data:`_STATUS_USERS_SQL`. A status set stops at a node that owns
+#: its own set, and a vocabulary row does not. A root-local row is the root's
+#: (D-PM-16), so it reaches every task of the tree, a subproject that owns
+#: its statuses too. So the walk has no ``owns_statuses`` test.
+#:
+#: The walk goes THROUGH a folder, and the count leaves the folder out,
+#: because a folder holds no tasks (:func:`node_kind`). A NULL kind reads as
+#: a project (R6 expand). The root is not counted here, because a team space
+#: holds no tasks. :func:`vocabulary_reach` adds a root that holds tasks.
+#:
+#: ``depth`` bounds the walk at :data:`MAX_DEPTH`, as the climbs are bounded.
+#: Each row of the recursive arm names the root's organization, beside RLS:
+#: two independent fences, as :func:`vocabulary_scope` composes them. A
+#: project that the caller cannot see still counts, because a change of the
+#: row changes its tasks too. Fence: ``tests/unit/test_shared_vocab_reach_r8.py``.
+_TREE_PROJECTS_SQL = """
+WITH RECURSIVE tree_projects AS (
+    SELECT p.id, p.kind, p.organization_id, 0 AS depth
+      FROM pm_projects p WHERE p.id = CAST(:root AS uuid)
+    UNION ALL
+    SELECT c.id, c.kind, c.organization_id, t.depth + 1
+      FROM pm_projects c
+      JOIN tree_projects t ON c.parent_project_id = t.id
+     WHERE c.organization_id = t.organization_id AND t.depth < :max_depth
+)
+SELECT count(*) FILTER (
+           WHERE depth > 0 AND COALESCE(kind, 'project') <> 'folder'
+       ) AS below
+  FROM tree_projects
+"""
+
+
+async def vocabulary_reach(db: Any, vis: Visibility, project_id: str) -> dict:
+    """The root of ``project_id``'s tree, and N (HRD-9a).
+
+    ``projects`` is N: each project in the root's tree that holds tasks. A
+    folder and a team space do not count, and a personal root does
+    (:func:`holds_lanes`). A hidden project counts.
+
+    The node anchors the read, so a node that the caller cannot see, or a
+    node of another organization, is 404 (R5). The root comes from
+    :func:`root_project_id`, as ``tags._root_for`` finds it. ``root_name``
+    is ``None`` when the caller cannot see the root, so the answer never
+    names a hidden space (``chat_failure_modes.md`` §8, Q5). ``root_id`` is
+    ``None`` then too, and ``root_hidden`` is true (task 6484). Nothing here
+    takes a tenant or an identity from the request.
+    """
+    await load_visible_project(db, vis, project_id)
+    root_id = await root_project_id(db, project_id)
+    root = (await db.execute(
+        text(
+            "SELECT id, name, kind, parent_project_id, personal_owner "
+            "  FROM pm_projects WHERE id = CAST(:root AS uuid)"
+        ),
+        {"root": root_id},
+    )).fetchone()
+    if root is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    seen = (await db.execute(
+        text(
+            "SELECT 1 FROM pm_projects "
+            f" WHERE id = CAST(:root AS uuid) AND {vis.project_clause()}"
+        ),
+        {"root": root_id, **vis.params},
+    )).fetchone()
+    below = (await db.execute(
+        text(_TREE_PROJECTS_SQL), {"root": root_id, "max_depth": MAX_DEPTH},
+    )).scalar()
+    return {
+        "root_id": root_id if seen is not None else None,
+        "root_hidden": seen is None,
+        "root_name": root.name if seen is not None else None,
+        "root_kind": "personal" if getattr(root, "personal_owner", None) else "space",
+        "projects": int(below or 0) + (1 if holds_lanes(root) else 0),
+    }
+
+
 #: Where a task lands when its lane is not in the set it now resolves to.
 #:
 #: Name first, then the same category, then the first lane that is not triage.
@@ -3186,6 +3906,13 @@ async def remap_task_statuses(
         ),
         {"ids": sorted(moved), "closing": sorted(CLOSING_CATEGORIES)},
     )).fetchall()
+    # WS-MCP SW-18e (task 5932). This write skips `apply_status_transition`,
+    # so it ends here each wait for review that it left out of the review
+    # lane, and closes its bells. A wait that stays in the lane holds.
+    # Imported here: `agent_review` imports this module.
+    from gateway.routes.projects.agent_review import end_waits_out_of_lane
+
+    await end_waits_out_of_lane(db, moved)
     return {
         "moved": len(moved),
         "completed": sum(1 for r in counts if r.closed),
@@ -3362,6 +4089,264 @@ async def assert_epic_has_no_parent(
             status_code=422,
             detail="An Epic cannot have a parent task; it is the top level.",
         )
+
+
+# ── WS-39 WM-5 — the Goal type and the Goal of an epic (migration 516) ──────
+#
+# Spec: ``project_management_app.md`` §13.6a row WM-5, D204.4, D199.6. A Goal
+# is a task whose type carries ``is_goal``. An epic points at its Goal with
+# ``pm_tasks.goal_task_id``. The link works across projects, because
+# ``parent_task_id`` stays the tree inside one project. One column gives one
+# Goal for each epic, so a second link replaces the first.
+
+#: The detail of the 422 when a write sends a Goal field while
+#: ``PROJECTS_GOALS_ORGS`` does not hold the org.
+GOALS_OFF = "goals_off"
+
+
+def goals_allowed(organization_id: str | None) -> bool:
+    """True when ``PROJECTS_GOALS_ORGS`` holds the org, or holds ``*``.
+
+    Default OFF. The org comes from the session, never from request input
+    (R5). It reads ``get_settings()`` on each call, so a flag reload needs no
+    restart (``docs/flag_reload.md``). THE one reader of the flag.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "projects_goals_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+def require_goals(organization_id: str | None) -> None:
+    """422 :data:`GOALS_OFF` while the flag does not hold the org."""
+    if not goals_allowed(organization_id):
+        raise HTTPException(status_code=422, detail=GOALS_OFF)
+
+
+def is_goal_type(row: Any) -> bool:
+    """Does this ``pm_task_types`` row make a task a Goal? The one reader of
+    ``is_goal``. A Goal has no seed name, so the flag is the only arm."""
+    return bool(getattr(row, "is_goal", False))
+
+
+async def assert_goal_link(
+    db: Any, vis: Any, type_id: str | None, goal_task_id: str | None,
+) -> None:
+    """The rules of ``goal_task_id`` on a task write. ``None`` clears the link.
+
+    1. Only an epic carries a Goal (:func:`is_epic_type` on *type_id*, the
+       type the task has after the write).
+    2. The Goal is a task that the writer can see. The visibility seam loads
+       it, with the tenant clause and RLS, so a task of another organization
+       is a 404, the same answer as a task that does not exist (R5).
+    3. The Goal's type is a Goal type (:func:`is_goal_type`).
+
+    A PATCH that changes the type of a task that keeps its Goal does not
+    call it. :func:`goal_link_lost` decides that case, and a type that is not
+    an epic clears the link.
+
+    The caller checks the flag first (:func:`require_goals`). An epic still
+    has no parent (:func:`assert_epic_has_no_parent`), and nothing here
+    changes that.
+    """
+    if goal_task_id is None:
+        return
+    type_row = await load_row(db, "pm_task_types", str(type_id)) if type_id else None
+    if type_row is None or not is_epic_type(type_row):
+        raise HTTPException(
+            status_code=422, detail="Only an Epic can have a Goal.",
+        )
+    goal = await load_visible_task(db, vis, str(goal_task_id))
+    goal_type = (
+        await load_row(db, "pm_task_types", str(goal.type_id))
+        if getattr(goal, "type_id", None) else None
+    )
+    if goal_type is None or not is_goal_type(goal_type):
+        raise HTTPException(
+            status_code=422, detail="The task you linked is not a Goal.",
+        )
+
+
+async def goal_link_lost(db: Any, task: Any, type_id_after: str | None) -> bool:
+    """WM-5. True when *task* carries a Goal and *type_id_after* is not an
+    epic type. A move to another root remaps the type by name, and a PATCH
+    can set a new type. Then the caller clears ``goal_task_id`` in the same
+    write, because only an epic carries a Goal. No flag check: a clear only
+    removes a link, and a stale link would block each later type change.
+    """
+    if not getattr(task, "goal_task_id", None):
+        return False
+    row = (
+        await load_row(db, "pm_task_types", str(type_id_after))
+        if type_id_after else None
+    )
+    return row is None or not is_epic_type(row)
+
+
+async def drop_lost_goal(
+    db: Any, task: Any, values: dict[str, Any], dropped: dict[str, Any],
+) -> None:
+    """WM-5. A move to another root calls it after the type remap. When
+    :func:`goal_link_lost` says so, it sets ``goal_task_id`` to NULL in
+    *values* and records the old Goal in *dropped*, so the timeline keeps it.
+    An epic that stays an epic keeps its Goal, because the link works across
+    projects. A Goal that epics point at must land as a Goal type, or the
+    move gets 409 (:func:`assert_goal_keeps_type`), the rule of a PATCH.
+    ``tasks._cross_root_values`` and ``move.move_tasks`` both call it, so the
+    two move paths cannot disagree."""
+    if "type_id" in values:
+        await assert_goal_keeps_type(
+            db, getattr(task, "organization_id", None), task, values["type_id"],
+        )
+    if await goal_link_lost(db, task, values.get("type_id")):
+        values["goal_task_id"] = None
+        dropped["goal_task_id"] = str(task.goal_task_id)
+
+
+#: WM-5. The epics that point at one Goal, in this tenant. An archived epic
+#: and an epic that the writer cannot see count too, because each keeps the
+#: link.
+_GOAL_LINKS_SQL = """
+SELECT count(*) AS n
+  FROM pm_tasks
+ WHERE goal_task_id = CAST(:goal AS uuid)
+   AND organization_id = CAST(:org AS uuid)
+"""
+
+#: WM-5. The epics that point at a Goal task of one type, in this tenant.
+_TYPE_GOAL_LINKS_SQL = """
+SELECT count(*) AS n
+  FROM pm_tasks e
+  JOIN pm_tasks g ON g.id = e.goal_task_id
+ WHERE g.type_id = CAST(:type_id AS uuid)
+   AND g.organization_id = CAST(:org AS uuid)
+   AND e.organization_id = CAST(:org AS uuid)
+"""
+
+
+async def _refuse_goal_links(
+    db: Any, sql: str, params: dict[str, Any], organization_id: str | None,
+) -> None:
+    """409 when *sql* counts one or more linked epics. No org, no rows."""
+    if not organization_id:
+        return
+    row = (await db.execute(
+        text(sql), {**params, "org": str(organization_id)},
+    )).fetchone()
+    count = int(getattr(row, "n", 0) or 0) if row is not None else 0
+    if count:
+        noun = "epic links" if count == 1 else "epics link"
+        raise HTTPException(
+            status_code=409,
+            detail=f"{count} {noun} to this Goal, so unlink them first.",
+        )
+
+
+async def assert_goal_has_no_links(
+    db: Any, organization_id: str | None, goal_task_id: str,
+) -> None:
+    """WM-5. 409 when an epic points at the task *goal_task_id*. A retype of
+    a Goal to a type that is not a Goal type calls it, so no epic keeps a
+    link to a task that is not a Goal."""
+    await _refuse_goal_links(
+        db, _GOAL_LINKS_SQL, {"goal": str(goal_task_id)}, organization_id,
+    )
+
+
+async def assert_goal_type_has_no_links(
+    db: Any, organization_id: str | None, type_id: str,
+) -> None:
+    """WM-5. 409 when an epic points at a task of the type *type_id*. A type
+    write that sets ``is_goal`` false calls it, and so does the delete of a
+    Goal type, because the delete leaves each of its tasks with no type."""
+    await _refuse_goal_links(
+        db, _TYPE_GOAL_LINKS_SQL, {"type_id": str(type_id)}, organization_id,
+    )
+
+
+async def assert_goal_keeps_type(
+    db: Any, organization_id: str | None, task: Any, type_id_after: str | None,
+) -> None:
+    """WM-5. 409 when *task* is a Goal that epics point at, and its type
+    after the write, *type_id_after*, is not a Goal type. So no epic keeps a
+    link to a task that is not a Goal.
+
+    A PATCH that sets a new type calls it (``tasks._check_goal_patch``). A
+    move to another root calls it through :func:`drop_lost_goal`, because the
+    move remaps the type by name and can land it as no type. A task with no
+    type before the write is no Goal, so it reads nothing.
+    """
+    type_before = getattr(task, "type_id", None)
+    if not type_before or str(type_id_after or "") == str(type_before):
+        return
+    old = await load_row(db, "pm_task_types", str(type_before))
+    if not is_goal_type(old):
+        return
+    new = (
+        await load_row(db, "pm_task_types", str(type_id_after))
+        if type_id_after else None
+    )
+    if not is_goal_type(new):
+        await assert_goal_has_no_links(db, organization_id, str(task.id))
+
+
+#: WM-5. The links of the tasks of one type, cleared when the type stops
+#: being an epic type. Only a row that holds a link changes.
+_CLEAR_TYPE_GOALS_SQL = """
+UPDATE pm_tasks
+   SET goal_task_id = NULL
+ WHERE type_id = CAST(:type_id AS uuid)
+   AND organization_id = CAST(:org AS uuid)
+   AND goal_task_id IS NOT NULL
+"""
+
+
+async def clear_goals_of_type(
+    db: Any, organization_id: str | None, type_id: str,
+) -> None:
+    """WM-5. Only an epic carries a Goal. A type that stops being an epic
+    type (``is_epic`` false on a PATCH, or the delete of the type) clears the
+    Goal of each of its tasks in the same transaction. No flag check: a clear
+    only removes a link, as :func:`goal_link_lost` says. No org, no rows."""
+    if not organization_id:
+        return
+    await db.execute(
+        text(_CLEAR_TYPE_GOALS_SQL),
+        {"type_id": str(type_id), "org": str(organization_id)},
+    )
+
+#: SP-8a (``project_management_app.md`` §13.3). The 422 of an epic contract
+#: on a task that is not an epic. It says what happened and the next step.
+#: ``agent_edge.tools.NOT_EPIC_DETAIL`` is the edge's pinned copy.
+NOT_EPIC_DETAIL = (
+    "This task is not an epic, so it takes no epic contract. Nothing changed. "
+    "Make it an epic first: set its type to Epic, then save the contract."
+)
+
+
+async def task_is_epic(db: Any, type_id: Any) -> bool:
+    """Does a task of type *type_id* carry an epic contract (SP-8a)?
+
+    The same predicate as the Epic-root rule (:func:`is_epic_type`), so the
+    two rules never disagree about a type. No type is not an epic.
+    """
+    if not type_id:
+        return False
+    row = await load_row(db, "pm_task_types", str(type_id))
+    return row is not None and is_epic_type(row)
+
+
+async def assert_task_is_epic(db: Any, type_id: Any) -> None:
+    """Refuse an epic contract on a task that is not an epic, with 422.
+
+    The twin of :func:`assert_epic_has_no_parent`. A READ of a task that is
+    not an epic gives ``epic_contract: null`` and never this refusal. A task
+    whose type stops being an epic keeps its row, and the reads ignore it.
+    """
+    if not await task_is_epic(db, type_id):
+        raise HTTPException(status_code=422, detail=NOT_EPIC_DETAIL)
 
 
 async def next_task_number(db: Any, root_id: str) -> int:
@@ -3601,6 +4586,7 @@ def _checked_completed_at(task: Any, when: datetime) -> datetime:
 async def apply_status_transition(
     db: Any, task: Any, new_status_id: str, *, created_by: str,
     automation: bool = False, completed_at: datetime | None = None,
+    closer: Any | None = None,
 ) -> dict[str, Any]:
     """Move a task to a new status. **Three effects, one helper.**
 
@@ -3619,6 +4605,17 @@ async def apply_status_transition(
     closing category: Undo of a Reopen passes the date the task held. It may
     not be in the future or before ``task.created_at`` (422). Every other
     caller leaves it ``None`` and gets the stamp ``now()``.
+
+    ``closer`` (H-409 item 1, task 748) is the caller of a member door, the
+    PATCH today. On the crossing INTO a closing category it ends each open
+    agent run of the task in this transaction
+    (``agent_runs.end_runs_of_closed_task``), and the result carries
+    ``runs_cleared``. A caller that passes no closer ends no run: the sweep
+    closes such a run after its lease (spec §12.6). Fix round 1: on the
+    crossing OUT of a closing category (an Undo, a reopen) on a task that
+    is not archived, the same caller puts back the run that the close
+    ended, inside the undo window
+    (``agent_runs.reopen_run_of_reopened_task``).
     """
     old_status = await require_row(
         db, "pm_task_statuses", str(task.status_id), "Status",
@@ -3643,6 +4640,27 @@ async def apply_status_transition(
         values["completed_at"] = None
 
     row = await update_row(db, "pm_tasks", str(task.id), values)
+    # WS-MCP SW-18a. Any status move through THIS seam ends a wait for
+    # review: a person who moves the task by hand decides, through every door
+    # that calls it (the PATCH, Mark done, the bulk edit, a workflow). A
+    # direct write of `status_id` (a remap, a move across status sets, the
+    # delete of a status) ends only a wait that it leaves out of the review
+    # lane (`agent_review.end_waits_out_of_lane`, SW-18e). The redirect of an agent's done
+    # starts a new wait AFTER this (`agent_review.record_request`). The test
+    # reads the row that the UPDATE returned, so a caller's partial row
+    # cannot hide a wait.
+    if getattr(row, "agent_review_requested_at", None) is not None:
+        row = await update_row(db, "pm_tasks", str(task.id), {
+            "agent_reviewer": None, "agent_review_requested_at": None,
+        })
+        # SW-18d (task 5833). The wait ended, so its bell closes in this
+        # transaction, for every recipient. One SELECT, only when a wait
+        # ends. Imported here: `agent_review` imports this module. The list
+        # of recipients is dropped, so no caller changes: My Day reads the
+        # unread rows, so the card goes at its next read.
+        from gateway.routes.projects.agent_review import close_review_bells
+
+        await close_review_bells(db, str(task.id))
     await record_activity(
         db,
         activity_type="status_change",
@@ -3672,10 +4690,121 @@ async def apply_status_transition(
 
         successor = await spawn_successor(db, row, actor_id=created_by)
 
+    runs_cleared = (
+        await _runs_follow_the_task(db, row, old_status, new_status, closer)
+        if closer is not None and was_closed != is_closed else []
+    )
+
     return {
         "row": row, "from": old_status, "to": new_status,
-        "recurred_to": successor,
+        "recurred_to": successor, "runs_cleared": runs_cleared,
     }
+
+
+# ── The lane of a stage (task 3648) ─────────────────────────────────────────
+
+#: The owner's four stages, as the categories a lane holds. ``lane_for_stage``
+#: picks ONE lane of the project for a stage, by the category first and then
+#: by the NAME of the lane. A board may hold several lanes in one category
+#: (task 3648): "To do" and "Ready" are both ``todo``. This is the one helper
+#: for it. ``claim_task`` picks the started lane by position with
+#: :func:`load_default_status`, and the release of an agent run picks the
+#: others here.
+LANE_STAGE_TODO = "todo"
+LANE_STAGE_REVIEW = "review"
+
+#: A ``todo`` lane named "To do", "Todo", "To-do", "Ready" or "Next".
+_TODO_LANE_NAME = re.compile(r"^\s*(?:to[\s_-]?do|ready|next)(?:\W|$)", re.IGNORECASE)
+#: An in-progress lane named "Review", "In review" or "Code review". The
+#: board has no review CATEGORY, so a review lane is a started lane by name.
+_REVIEW_LANE_NAME = re.compile(r"\breview", re.IGNORECASE)
+
+
+def pick_lane(lanes: Sequence[Any], stage: str) -> Any | None:
+    """The lane of *stage* among *lanes*, or ``None``. Pure.
+
+    *lanes* are rows of ``pm_task_statuses`` of ONE board, in lane order
+    (:func:`status_order_sql`). For ``todo``: a ``todo`` lane named like "To
+    do", "Ready" or "Next", else the first ``todo`` lane. A board with no
+    ``todo`` lane gives ``None``: the caller keeps the task where it is, and
+    never falls back to backlog. For ``review``: an in-progress lane named
+    like "Review", else ``None`` (a board with no review lane has none)."""
+    if stage == LANE_STAGE_TODO:
+        pool = [lane for lane in lanes if lane.category == "todo"]
+        named = [lane for lane in pool if _TODO_LANE_NAME.match(str(lane.name or ""))]
+        return (named or pool or [None])[0]
+    if stage == LANE_STAGE_REVIEW:
+        for lane in lanes:
+            if lane.category == STARTED_CATEGORY and _REVIEW_LANE_NAME.search(
+                str(lane.name or ""),
+            ):
+                return lane
+        return None
+    raise ValueError(f"unknown stage: {stage!r}")
+
+
+async def board_lanes(db: Any, project_id: str) -> list[Any]:
+    """The lanes of the board of *project_id* (the owner of its statuses), in
+    lane order."""
+    home = await status_owner_id(db, str(project_id))
+    return list((await db.execute(
+        text(
+            "SELECT * FROM pm_task_statuses WHERE project_id = CAST(:root AS uuid)"
+            f" ORDER BY {status_order_sql()}"
+        ),
+        {"root": home},
+    )).fetchall())
+
+
+async def lane_for_stage(db: Any, project_id: str, stage: str) -> Any | None:
+    """The lane of *stage* on the board of *project_id*, or ``None``."""
+    return pick_lane(await board_lanes(db, project_id), stage)
+
+
+def lane_like(lanes: Sequence[Any], name: str | None, category: str | None) -> Any | None:
+    """The lane that a task LEFT, found again: the lane of that name in that
+    category, else :func:`pick_lane` for a ``todo`` category, else the first
+    lane of the category. ``None`` when the category holds no lane or is
+    unknown. Never a closing or triage lane."""
+    if not category or category in CLOSING_CATEGORIES or category == TRIAGE_CATEGORY:
+        return None
+    pool = [lane for lane in lanes if lane.category == category]
+    wanted = str(name or "").strip().lower()
+    for lane in pool:
+        if wanted and str(lane.name or "").strip().lower() == wanted:
+            return lane
+    if category == "todo":
+        return pick_lane(lanes, LANE_STAGE_TODO)
+    return pool[0] if pool else None
+
+
+async def _runs_follow_the_task(
+    db: Any, row: Any, old_status: Any, new_status: Any, closer: Any,
+) -> list[str]:
+    """H-409 item 1 and fix round 1 (task 748). The agent run follows a
+    member door's crossing, in the caller's transaction. INTO a closing
+    category: the task's open run ends (``end_runs_of_closed_task``). OUT of
+    one: the run that the close ended comes back inside the undo window
+    (``reopen_run_of_reopened_task``). Imported here for the reason of
+    ``spawn_successor`` above. It returns the members whose question bells
+    moved, so the caller moves their My Day after its commit."""
+    from gateway.routes.projects.agent_runs import (
+        end_runs_of_closed_task,
+        reopen_run_of_reopened_task,
+    )
+
+    if new_status.category in CLOSING_CATEGORIES:
+        return await end_runs_of_closed_task(
+            db, str(row.id), str(new_status.category), closer,
+            status_id=str(new_status.id),
+        )
+    # Fix round 2: the marker decides. A task that stays archived is not
+    # open, so a matching close waits for its unarchive.
+    return await reopen_run_of_reopened_task(
+        db, str(row.id), status_id=str(old_status.id),
+        task_open=getattr(row, "archived_at", None) is None,
+        closer=closer,  # task 5019: an agent closer of a dead connection is 401
+    )
 
 
 # ── The task row lock of a claim (WS-55 EA-6b) ──────────────────────────────
@@ -3701,11 +4830,15 @@ _LOCK_TASK_SQL = (
 
 async def lock_task(db: Any, task_id: str) -> Any:
     """Lock one task row until the transaction ends, and return the row as
-    the lock read it. Only ``claim_task`` calls it. The claim has passed its
-    visibility load, so the lock reads by id only. 404 when a delete crossed
-    that load."""
-    # WS-55 EA-6h: `tasks.agent_delete_task` calls it too, after its own
-    # visibility load, so the version and title checks hold until the delete.
+    the lock read it. Task 3648: ``agent_runs._settle_task_lane`` is a fifth
+    caller, in the release of a run (a member's "Close the run" too), after
+    the run lock. Four more callers, each after its own visibility load, so
+    the lock reads by id only: ``claim_task``; ``tasks.agent_delete_task``
+    (WS-55 EA-6h, so the version and title checks hold until the delete);
+    ``activities._load_agent_comment`` (WS-55 MCP-G9 fix round 3, so no new
+    comment on the task commits during the last-word check); and
+    ``epic_contract.put_epic_contract`` (SP-8a, so the version check and the
+    save hold together). 404 when a delete crossed that load."""
     row = (await db.execute(text(_LOCK_TASK_SQL), {"tid": str(task_id)})).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Task not found")
@@ -3796,6 +4929,32 @@ async def lift_subtasks_to_grandparent(db: Any, task_id: str) -> list[str]:
 
 # ── The activity spine ──────────────────────────────────────────────────────
 
+def activity_stamp(
+    created_by: str, meta: dict[str, Any] | None, *, automation: bool = False,
+) -> tuple[str, dict[str, Any] | None]:
+    """The actor and the meta of one timeline row, as the row stores them.
+
+    :func:`record_activity` and :func:`record_field_changes` (MCP-G28b) both
+    call it, so the one row and the set of rows get the same stamp.
+    """
+    if automation:
+        meta = {**(meta or {}), "automation": True}
+    # D-PM-36 — through what the member acted, when a caller said so. The
+    # caller's word wins if it set `meta.via` itself; the header fills the gap.
+    via = ACTOR_VIA.get("")
+    if via and not (meta or {}).get("via"):
+        meta = {**(meta or {}), "via": via}
+    # H-444 gap 5 (D-PM-9) — a write of a dispatched run is the agent's write,
+    # for the member who assigned the task. Only a member's address moves: an
+    # ``agent:`` or ``system:`` actor that a caller names stays as it is.
+    if via.startswith(DISPATCH_VIA_PREFIX) and "@" in created_by:
+        agent = via[len(DISPATCH_VIA_PREFIX):]
+        if agent:
+            meta = {**(meta or {}), "on_behalf_of": created_by}
+            created_by = f"agent:{agent}"
+    return created_by, meta
+
+
 async def record_activity(
     db: Any,
     *,
@@ -3836,13 +4995,7 @@ async def record_activity(
             status_code=422,
             detail=f"Unknown activity type '{activity_type}'.",
         )
-    if automation:
-        meta = {**(meta or {}), "automation": True}
-    # D-PM-36 — through what the member acted, when a caller said so. The
-    # caller's word wins if it set `meta.via` itself; the header fills the gap.
-    via = ACTOR_VIA.get("")
-    if via and not (meta or {}).get("via"):
-        meta = {**(meta or {}), "via": via}
+    created_by, meta = activity_stamp(created_by, meta, automation=automation)
     # WS-27ae / P-27 — the satellite bump, at the ONE choke point rather than at
     # thirty call sites. An activity naming a task IS the statement "this task
     # changed", so anything that earns a timeline entry earns a bump: comments,
@@ -4014,20 +5167,32 @@ async def _coalescible_prior(
         ),
         {"target": str(target)},
     )).fetchone()
-    if row is None or getattr(row, "type", None) != "field_change":
-        return None
-    prior_actor = str(getattr(row, "created_by", "") or "").strip().lower()
-    if prior_actor != (created_by or "").strip().lower():
-        return None
-    meta = from_jsonb(getattr(row, "meta", None))
-    if not isinstance(meta, dict) or set(meta) - {"automation"} != {"changes"}:
-        return None
-    if bool(meta.get("automation")) != automation:
-        return None
-    prior = [c for c in (meta.get("changes") or []) if isinstance(c, dict)]
-    if len(prior) != 1 or str(prior[0].get("field") or "") != str(changes[0]["field"]):
+    if row is None or not _folds_into(
+        row, created_by=created_by, field=str(changes[0]["field"]), automation=automation,
+    ):
         return None
     return row
+
+
+def _folds_into(row: Any, *, created_by: str, field: str, automation: bool) -> bool:
+    """True when a lone change of *field* by *created_by* folds into *row*,
+    the newest activity row of its task (WS-27w item 3).
+
+    The one rule of :func:`_coalescible_prior` and of the set form
+    :func:`record_field_changes` (MCP-G28b). It reads no database.
+    """
+    if getattr(row, "type", None) != "field_change":
+        return False
+    prior_actor = str(getattr(row, "created_by", "") or "").strip().lower()
+    if prior_actor != (created_by or "").strip().lower():
+        return False
+    meta = from_jsonb(getattr(row, "meta", None))
+    if not isinstance(meta, dict) or set(meta) - {"automation"} != {"changes"}:
+        return False
+    if bool(meta.get("automation")) != automation:
+        return False
+    prior = [c for c in (meta.get("changes") or []) if isinstance(c, dict)]
+    return len(prior) == 1 and str(prior[0].get("field") or "") == field
 
 
 async def record_field_change(
@@ -4059,7 +5224,9 @@ async def record_field_change(
     never coalesced — it is an assertion about history, not an edit in a run.
     """
     resolved = await resolve_fk_labels(db, changes)
-    if extra_meta is None:
+    # H-444 gap 5: a write of a dispatched run always appends. Folded into
+    # the member's own prior row, it would lose `agent:<name>`.
+    if extra_meta is None and not ACTOR_VIA.get("").startswith(DISPATCH_VIA_PREFIX):
         prior = await _coalescible_prior(
             db, created_by=created_by, changes=resolved,
             task_id=task_id, project_id=project_id, automation=automation,
@@ -4096,6 +5263,93 @@ async def record_field_change(
         task_id=task_id, project_id=project_id, meta=meta,
         automation=automation,
     )
+
+
+#: MCP-G28b. The newest activity row of each task of a set, for the fold of
+#: :func:`record_field_changes`. The order is the order of
+#: :func:`_coalescible_prior`.
+_NEWEST_ACTIVITY_SQL = (
+    "SELECT DISTINCT ON (task_id) id, task_id, type, created_by, meta"
+    "  FROM pm_activities"
+    " WHERE task_id = ANY(CAST(:fold_ids AS uuid[])) AND deleted_at IS NULL"
+    " ORDER BY task_id, created_at DESC, seq DESC"
+)
+_FOLD_SQL = (
+    "UPDATE pm_activities a SET meta = v.meta, created_at = now(), updated_at = now()"
+    "  FROM jsonb_to_recordset(CAST(:fold_rows AS jsonb)) AS v(id uuid, meta jsonb)"
+    " WHERE a.id = v.id"
+)
+_APPEND_SQL = (
+    "INSERT INTO pm_activities (type, task_id, meta, created_by)"
+    " SELECT 'field_change', v.task_id, v.meta, :append_by"
+    "   FROM jsonb_to_recordset(CAST(:append_rows AS jsonb)) AS v(task_id uuid, meta jsonb)"
+)
+
+
+async def record_field_changes(
+    db: Any, *, created_by: str, items: list[tuple[str, list[dict]]],
+) -> None:
+    """The set form of :func:`record_field_change`, for many tasks of one
+    actor in one transaction (MCP-G28b, task 2541).
+
+    *items* holds ``(task_id, changes)``, and an empty ``changes`` writes
+    nothing. The rules of the one door hold:
+
+    * Labels. The set form takes plain fields only. A field of
+      :data:`FK_LABEL_FIELDS` raises ``ValueError``, so it must go through
+      :func:`record_field_change`, which reads its labels.
+    * The fold. A lone change of a :data:`COALESCED_FIELDS` field folds into
+      the newest row of its task by :func:`_folds_into`, and a write of a
+      dispatched run never folds.
+    * The stamp. Each row gets the stamp of :func:`activity_stamp`, and the
+      set bumps each task once (:func:`touch_task`).
+
+    The statements do not grow with the set: one read of the newest rows, one
+    UPDATE of the folded rows and ONE ``INSERT`` of the appended rows.
+    """
+    work = [(str(task_id), list(changes)) for task_id, changes in items if changes]
+    if not work:
+        return
+    for _, changes in work:
+        for change in changes:
+            if str(change.get("field") or "") in FK_LABEL_FIELDS:
+                raise ValueError(
+                    "record_field_changes takes plain fields only. A field with a"
+                    " label goes through record_field_change.")
+    folds: dict[str, Any] = {}
+    lone = [
+        task_id for task_id, changes in work
+        if len(changes) == 1 and str(changes[0].get("field") or "") in COALESCED_FIELDS
+    ]
+    if lone and not ACTOR_VIA.get("").startswith(DISPATCH_VIA_PREFIX):
+        newest = (await db.execute(
+            text(_NEWEST_ACTIVITY_SQL), {"fold_ids": sorted(set(lone))},
+        )).fetchall()
+        lone_field = {task_id: str(changes[0]["field"]) for task_id, changes in work}
+        folds = {
+            str(row.task_id): row for row in newest
+            if _folds_into(row, created_by=created_by,
+                           field=lone_field[str(row.task_id)], automation=False)
+        }
+    folded: list[dict[str, Any]] = []
+    appended: list[dict[str, Any]] = []
+    stamped_by = created_by
+    for task_id, changes in work:
+        prior = folds.get(task_id)
+        if prior is not None:
+            first = ((from_jsonb(prior.meta) or {}).get("changes") or [{}])[0]
+            folded.append({"id": str(prior.id),
+                           "meta": {"changes": [{**changes[0], "old": first.get("old")}]}})
+            continue
+        stamped_by, meta = activity_stamp(created_by, {"changes": changes})
+        appended.append({"task_id": task_id, "meta": meta})
+    if folded:
+        await db.execute(text(_FOLD_SQL), {"fold_rows": json.dumps(folded)})
+    if appended:
+        await db.execute(text(_APPEND_SQL), {
+            "append_rows": json.dumps(appended), "append_by": stamped_by,
+        })
+    await touch_task(db, *(task_id for task_id, _ in work))
 
 
 # ── Events (§6.3) ───────────────────────────────────────────────────────────
@@ -4144,8 +5398,8 @@ def validate_grant_subject(subject: str) -> str:
 
 
 #: The groups of one organization, for the grant routes (WS-64 OP-6b, fix
-#: round 1). ``org_group`` has no row security, so the statement names the
-#: organization, as ``report_scope`` does.
+#: round 1). ``org_group`` has row security since migration 776. A role that bypasses
+#: RLS reads every company, so the statement names the organization, as ``report_scope`` does.
 _ORG_GROUPS_SQL = (
     "SELECT slug, display_name FROM org_group "
     " WHERE organization_id = CAST(:org AS uuid) ORDER BY slug"
@@ -4185,7 +5439,13 @@ async def assert_grant_group_exists(db: Any, organization_id: Any, subject: str)
         return
     slug = subject.split(":", 1)[1]
     groups = await org_groups(db, organization_id)
-    if any(g["slug"].lower() == slug.lower() for g in groups):
+    # PJM-6: the delete of a group holds its row, and it drops the grants of the
+    # slug. The lock waits for that delete, so no grant outlives its group.
+    if any(g["slug"].lower() == slug.lower() for g in groups) and (await db.execute(
+        text("SELECT id FROM org_group WHERE organization_id = CAST(:org AS uuid)"
+             " AND lower(slug) = lower(:slug) FOR KEY SHARE"),
+        {"org": str(organization_id), "slug": slug},
+    )).fetchone():
         return
     raise HTTPException(status_code=422, detail=unknown_group_sentence(slug, groups))
 
@@ -4268,3 +5528,35 @@ def is_transient(err: BaseException) -> bool:
             return True
         seen = getattr(seen, "orig", None) or seen.__cause__
     return False
+
+
+#: The words of the 409 when the database refuses a task write for a race.
+TASK_RACE_DETAIL = (
+    "Someone else changed these tasks at the same moment. Try again."
+)
+
+
+def transient_as_409(
+    route: Callable[..., Awaitable[Any]],
+) -> Callable[..., Awaitable[Any]]:
+    """Answer a deadlock or lock timeout in a task-write *route* with a 409.
+
+    Postgres rolled the transaction back, so nothing was written and the
+    caller may send the same request again. The SQLSTATE set is
+    ``TRANSIENT_SQLSTATES``, the one ``tree._tree_race_as_409`` reads.
+    Put it under ``@router.<verb>``: ``functools.wraps`` keeps the
+    signature that FastAPI reads.
+    """
+
+    @functools.wraps(route)
+    async def guarded(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await route(*args, **kwargs)
+        except HTTPException:
+            raise
+        except Exception as err:
+            if is_transient(err):
+                raise HTTPException(status_code=409, detail=TASK_RACE_DETAIL) from err
+            raise
+
+    return guarded

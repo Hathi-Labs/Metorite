@@ -3,6 +3,7 @@
 // reaches every state with no DOM (vitest runs in the node environment).
 
 import type { WaAccount } from "./types";
+import { productName } from "@/lib/brand";
 
 /** The neutral line while the server runs no history sync (P2-1). It gives
  *  no start and no reconnect advice, because neither would import anything. */
@@ -11,14 +12,19 @@ export const HISTORY_NOT_ON = "History import is not on yet.";
 /** What `POST /whatsapp/connect/embedded` answers in `history_sync`. */
 export type ConnectHistorySync = "requested" | "failed" | "pending" | null;
 
+/** WS-20 WA-C4b: the copy for a number that came back in place. Its chats
+ *  never left, so no word speaks of an import. */
+export const RECONNECTED_COPY = "This number is connected again. Your chats stay.";
+
 /** The copy of the connect's last step, for each answer. Each one says
  *  what is true: a request is not an import, and a pending import has not
  *  started. */
-export function connectHistoryCopy(state: ConnectHistorySync | undefined): string {
+export function connectHistoryCopy(state: ConnectHistorySync | undefined, reconnected = false): string {
+  if (reconnected) return RECONNECTED_COPY;
   switch (state) {
     case "requested":
       return (
-        "Metorite asked Meta for the last six months of your 1:1 chats. They " +
+        `${productName()} asked Meta for the last six months of your 1:1 chats. They ` +
         "arrive over the next hours, and new messages arrive from now on. " +
         "Numbers shows the progress."
       );

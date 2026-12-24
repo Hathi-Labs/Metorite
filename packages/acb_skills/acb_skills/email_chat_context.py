@@ -42,6 +42,11 @@ from collections.abc import Mapping
 from typing import Any
 
 import structlog
+from acb_common.settings import internal_auth_headers
+from acb_common.tool_refusals import strip_id_label
+
+from acb_skills.ask_tools import CARD_APPROVED, CARD_OUTCOMES, CLOSED_BY_YOUR_MESSAGE
+from acb_skills.memory_tools import run_member_address
 
 _log = structlog.get_logger(__name__)
 
@@ -94,9 +99,19 @@ _MAILBOX_LINE = re.compile(r"^Mailbox: .* \(account_id ([^)\s]+)\)$")
 #: The answer of ``send_draft`` when the draft went (``_held_sent_text``).
 _DRAFT_SENT = re.compile(r"^\s*Draft sent\b")
 #: The first words of a result that did not act. Its arguments name nothing
-#: that the run worked on.
+#: that the run worked on. HRD-7: the lead of each card outcome that did
+#: nothing comes from the one table (``ask_tools.CARD_OUTCOMES``). A card
+#: that a chat message closed is not in it: its result names the card's draft,
+#: and the member's next words act on that draft. "Send cancelled" stays for a
+#: result of before HRD-7.
 _NO_ACT = ("Refused", "Not sent", "Nothing changed", "Error", "Could not",
-           "Send cancelled", "Which mailbox", "Send from which mailbox")
+           "Send cancelled", "Which mailbox", "Send from which mailbox",
+           *(f"{o.lead}:" for k, o in CARD_OUTCOMES.items()
+             if k not in (CARD_APPROVED, CLOSED_BY_YOUR_MESSAGE)))
+#: The public name of :data:`_NO_ACT`. The claim check of HRD-13
+#: (``acb_skills.answer_claims``) reads it. Keep the old name too: open work
+#: imports ``_NO_ACT``.
+NO_ACT_LEADS = _NO_ACT
 
 #: The bound of each process cache.
 _CACHE_MAX = 4096
@@ -104,7 +119,7 @@ _CACHE_MAX = 4096
 
 def _ok_id(value: Any) -> str:
     """*value* as an id, or ``""`` when it is not a plain token."""
-    text = str(value or "").strip()
+    text = strip_id_label(value)
     return text if _ID.match(text) else ""
 
 
@@ -482,14 +497,6 @@ def _gateway_url() -> str:
 
     return os.environ.get("GATEWAY_URL", "http://localhost:8080").rstrip("/")
 
-
-def _internal_token() -> str:
-    from acb_common import get_settings
-
-    settings = get_settings()
-    return (getattr(settings, "gateway_internal_token", "") or "").strip()
-
-
 async def fetch_accounts(member: str) -> list[dict[str, Any]]:
     """``GET /email/accounts`` as *member*. A seam, so a test fakes it.
 
@@ -500,7 +507,7 @@ async def fetch_accounts(member: str) -> list[dict[str, Any]]:
     import httpx
 
     headers = {
-        "Authorization": f"Bearer {_internal_token()}",
+        **internal_auth_headers(),
         "Content-Type": "application/json",
         "X-User-Email": member,
     }
@@ -523,7 +530,7 @@ async def prime_mailboxes(org: str, member: str) -> None:
     The executor awaits it once for each orchestrator turn, before the agent
     loads, so the sync per-turn context only reads the cache.
     """
-    if not (org and member and "@" in member):
+    if not (org and member and run_member_address(member)):
         return
     slot = (org.strip().lower(), member.strip().lower())
     now = time.monotonic()
@@ -576,11 +583,26 @@ def label_for(account_id: str, mailboxes: list[Mapping[str, Any]]) -> str:
     return ""
 
 
-def mailboxes_block(mailboxes: list[Mapping[str, Any]]) -> str:
+#: RSA-2 (``one_assistant_context.md`` §10.7). The lines of the two blocks of
+#: the orchestrator for a run that retires the email assistant
+#: (``tool_packs.PackRun.retired``). They name no agent. With the email
+#: assistant in the run, each block keeps its text of before, byte for byte.
+RETIRED_MAILBOX_HINT = (
+    "When the member names no mailbox, the email tools read All inboxes. Ask "
+    "which mailbox before a write. When the member names one, pass its "
+    "account_id.")
+RETIRED_WORKING_SET_HEAD = (
+    "The ids that the email tools worked on last in this chat. Use the ones "
+    "that the member means.")
+
+
+def mailboxes_block(mailboxes: list[Mapping[str, Any]], *, retired: bool = False) -> str:
     """The orchestrator's block of the member's mailboxes, or ``""``.
 
     Labels and addresses are fenced as data, because a member names a
-    mailbox and an address can hold any text.
+    mailbox and an address can hold any text. RSA-2: *retired* is True in a
+    run that retires the email assistant, and the hint then names no agent
+    (:data:`RETIRED_MAILBOX_HINT`).
     """
     if not mailboxes:
         return ""
@@ -598,10 +620,10 @@ def mailboxes_block(mailboxes: list[Mapping[str, Any]]) -> str:
                         "Email app's mailbox menu")
         lines.append(", ".join(bits) + ".")
     if len(mailboxes) >= 2:
-        lines.append(
+        lines.append(RETIRED_MAILBOX_HINT if retired else (
             "When the member names no mailbox, email_assistant reads All inboxes, "
             "and it asks which mailbox before a write. When the member names one, "
-            "put its label or account_id in the task.")
+            "put its label or account_id in the task."))
     return "\n".join(lines)
 
 
@@ -669,15 +691,20 @@ def subrun_preamble(ws: Mapping[str, Any], mailboxes: list[Mapping[str, Any]]) -
     ])
 
 
-def orchestrator_block(ws: Mapping[str, Any], mailboxes: list[Mapping[str, Any]]) -> str:
-    """The working set for the orchestrator's per-turn context, or ``""``."""
+def orchestrator_block(
+    ws: Mapping[str, Any], mailboxes: list[Mapping[str, Any]], *, retired: bool = False,
+) -> str:
+    """The working set for the orchestrator's per-turn context, or ``""``.
+    RSA-2: *retired* gives the head :data:`RETIRED_WORKING_SET_HEAD`, which
+    names no agent."""
     lines = working_set_lines(ws, mailboxes)
     if not lines:
         return ""
     return "\n".join([
         "## Email working set of this chat",
-        "The ids that email_assistant worked on last in this chat. Put the ones "
-        "the member means in each email_assistant task.",
+        RETIRED_WORKING_SET_HEAD if retired else (
+            "The ids that email_assistant worked on last in this chat. Put the ones "
+            "the member means in each email_assistant task."),
         *lines,
     ])
 

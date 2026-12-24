@@ -1,0 +1,8 @@
+{
+  "screen": "app",
+  "files": {
+    "screens/App.tsx": "import { label } from \"../lib/helpers\";\n\nexport default function App() {\n  return <p data-mira-screen=\"\">{label(2)}</p>;\n}\n",
+    "lib/helpers.ts": "export function label(n: number): string {\n  return `Visits: ${n}`;\n}\n",
+    "AGENTS.md": "# Rules for a coding agent\n"
+  }
+}

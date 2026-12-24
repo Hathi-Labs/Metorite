@@ -34,7 +34,12 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
-from gateway.routes.projects.authority import TASK_DELETE_REFUSED, led_projects, may_delete_task
+from gateway.routes.projects.authority import (
+    admit_assignees,
+    may_delete_task,
+    project_reach,
+    task_delete_refusal,
+)
 from gateway.routes.projects.automation import (
     PATCHABLE_FIELDS,
     TaskPatchError,
@@ -48,6 +53,7 @@ from gateway.routes.projects.cascade import (
     emit_all,
 )
 from gateway.routes.projects.core import (
+    ARCHIVED_PROJECT_REFUSAL,
     COMPLETED_CATEGORY,
     _tenant_session,
     actor,
@@ -59,10 +65,12 @@ from gateway.routes.projects.core import (
     lift_subtasks_to_grandparent,
     load_visible_task,
     now,
+    project_is_archived,
     record_activity,
     resolve_visibility,
     router,
     touch_task,
+    transient_as_409,
     update_row,
 )
 from gateway.routes.projects.notifications import notifiable, notify
@@ -161,6 +169,17 @@ def validate_personal(
                 "DONE is not an overlay write. Complete each task through "
                 "POST /projects/tasks/{id}/complete, which moves it into the "
                 "project's done lane and sets your disposition with it."
+            ),
+        )
+    if "focus_on" in values:
+        # WS-MDC CC-2 (D-MD-3): the cap of today's focus holds for one mark
+        # at a time (`personal.mark_focus`). A selection of fifty would pass
+        # it in one body, so the bulk route takes no mark and no clear.
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Today's focus is set on one task at a time, through "
+                "PATCH /projects/tasks/{id}/personal, which holds the cap."
             ),
         )
     return values
@@ -269,11 +288,8 @@ def moved_people(
     return added, removed
 
 
-async def _apply_people(
-    db: Any, task_id: str, add: list[str], drop: list[str], *, by: str,
-) -> tuple[list[str], list[str]]:
-    """Add and remove assignees on one task. Returns what actually moved."""
-    current = {
+async def _current_people(db: Any, task_id: str) -> set[str]:
+    return {
         r.assignee for r in (await db.execute(
             text(
                 "SELECT assignee FROM pm_task_assignees "
@@ -282,7 +298,13 @@ async def _apply_people(
             {"tid": task_id},
         )).fetchall()
     }
-    added, removed = moved_people(current, add, drop)
+
+
+async def _apply_people(
+    db: Any, task_id: str, add: list[str], drop: list[str], *, by: str,
+) -> tuple[list[str], list[str]]:
+    """Add and remove assignees on one task. Returns what actually moved."""
+    added, removed = moved_people(await _current_people(db, task_id), add, drop)
 
     for who in removed:
         await db.execute(
@@ -340,6 +362,7 @@ async def _apply_to_one(
     add_tags: list[str],
     drop_tags: list[str],
     by: str,
+    user: Any,
 ) -> tuple[dict[str, Any], list[str]]:
     """Everything one task gets, and who was newly put on it.
 
@@ -351,6 +374,7 @@ async def _apply_to_one(
     task_id = str(task.id)
     outcome: dict[str, Any] = {"task_id": task_id, "changed": []}
     notify_these: list[str] = []
+    new_people: list[str] = []
 
     if add_people:
         # S6g repair (P2-a). The single-task routes refuse a colleague on a
@@ -362,6 +386,10 @@ async def _apply_to_one(
             await assert_assignable_here(
                 db, str(task.project_id), {p.lower() for p in add_people},
             )
+            # PJM-4 (rule 10). A person who holds the task already is not new.
+            held = await _current_people(db, task_id)
+            new_people = [p for p in add_people if p not in held]
+            await admit_assignees(db, user, task.project_id, new_people, write=False)
         except HTTPException as exc:
             raise TaskPatchError(str(exc.detail)) from exc
 
@@ -371,6 +399,9 @@ async def _apply_to_one(
         outcome["status"] = result.get("status")
 
     if add_people or drop_people:
+        # The member and the assign together, after the edit that can still fail.
+        if grants := await admit_assignees(db, user, task.project_id, new_people):
+            outcome["members_added"] = grants
         added, removed = await _apply_people(
             db, task_id, add_people, drop_people, by=by,
         )
@@ -426,7 +457,15 @@ async def _act_on_one(
         values["clarified_at"] = now()
         # D77 — un-checking a closed task (the card, Focus mode, Undo all
         # arrive here) reopens it for the board, through the one reopen.
-        await reopen_if_closed(db, task, email, values.get("disposition"))
+        try:
+            await reopen_if_closed(db, task, email, values.get("disposition"))
+        except HTTPException as exc:
+            # ARC-2b. The reopen refuses a task in an archived project before
+            # it writes anything, so this task fails with the sentence, its
+            # overlay stays as it was, and the rest of the selection goes on.
+            if exc.status_code == 409 and exc.detail == ARCHIVED_PROJECT_REFUSAL:
+                return "failed", ARCHIVED_PROJECT_REFUSAL
+            raise
         await _upsert_personal(db, task_id, email, values)
         return "applied", "personal"
 
@@ -459,6 +498,9 @@ async def _act_on_one(
         # the lane in the activity, which is what keeps the history readable
         # once the status stops implying the outcome.
         await update_row(db, "pm_tasks", task_id, {"archived_at": now()})
+        # WS-MCP SW-18e (task 5932): an archived task's review bell asks no
+        # more. SW-18f: `bulk_edit` closes the bells of the whole selection
+        # once, after its loop, so the bells lock in one order.
         await record_activity(
             db, activity_type="system", created_by=by, task_id=task_id,
             body=archive_note(
@@ -481,6 +523,7 @@ async def _act_on_one(
 
 
 @router.post("/tasks/bulk")
+@transient_as_409
 async def bulk_edit(
     payload: BulkIn, user: UserContext = Depends(get_current_user),
 ) -> dict:
@@ -551,10 +594,22 @@ async def bulk_edit(
     #: WS-57 TR-5 — each task's row before the patch, for its old text.
     before_rows: dict[str, Any] = {}
     changed_ids: list[str] = []
+    edited: list[tuple[str, list[str]]] = []
     #: D-PM-38 — what the subtree cascades did, across the whole selection.
     cascaded = Cascade()
     completed_by_cascade = 0
     archived_by_cascade = 0
+    #: project id -> whether it carries ``archived_at`` (ARC-2b), one read each.
+    archived_projects: dict[str, bool] = {}
+    #: SW-18f. The tasks that this call shelved, for one close of their bells,
+    #: and the members whose My Day moves after the commit.
+    shelved_ids: list[str] = []
+    woken: list[str] = []
+    # Imported here: `agent_review` imports the projects package.
+    from gateway.routes.projects.agent_review import (
+        close_review_bells_many,
+        restore_review_bell,
+    )
 
     async with _tenant_session() as db:
         # RX-5. A date with no time is local noon of the member who writes,
@@ -565,10 +620,10 @@ async def bulk_edit(
 
             patch["due_at"] = await stored_due(db, who.lower(), patch["due_at"])
         vis = await resolve_visibility(db, user)
-        # WS-64 OP-8 (D-OP-12). The lead set is read once for the selection,
+        # WS-64 OP-8 (D-OP-12). The reach is read once for the selection,
         # and not at all for an admin, who may delete each task.
-        led = (
-            await led_projects(db, user)
+        reach = (
+            await project_reach(db, user)
             if action == "delete" and not can_manage_settings(user) else None
         )
         for task_id in ids:
@@ -578,10 +633,25 @@ async def bulk_edit(
                 skipped.append({"task_id": task_id, "reason": "not_found"})
                 continue
 
-            if action == "delete" and not await may_delete_task(db, user, task, led=led):
+            # ARC-2b (spec §9b.6 rule 2). Every act but MY overlay is work on
+            # the project, so an archived project refuses it per task, with
+            # the sentence, and the rest go on. The overlay is not project
+            # work. Only its reopen of a closed task is, and `_act_on_one`
+            # names that task as failed.
+            if action != "personal":
+                pid = str(task.project_id)
+                if pid not in archived_projects:
+                    archived_projects[pid] = await project_is_archived(db, pid)
+                if archived_projects[pid]:
+                    failed.append(
+                        {"task_id": task_id, "reason": ARCHIVED_PROJECT_REFUSAL},
+                    )
+                    continue
+
+            if action == "delete" and not await may_delete_task(db, user, task, reach=reach):
                 # A task the member sees and may not delete is a per-task
                 # failure with the 403's sentence, and the rest go on.
-                failed.append({"task_id": task_id, "reason": TASK_DELETE_REFUSED})
+                failed.append({"task_id": task_id, "reason": task_delete_refusal(user)})
                 continue
 
             if action is not None:
@@ -591,6 +661,12 @@ async def bulk_edit(
                 if verdict == "applied":
                     applied.append({"task_id": task_id, "changed": [detail]})
                     changed_ids.append(task_id)
+                    if detail == "archived":
+                        shelved_ids.append(task_id)
+                    elif detail == "unarchived":
+                        # SW-18f (task 5946): a task that still waits asks
+                        # again, so its bell goes out again, once.
+                        woken.extend(await restore_review_bell(db, task_id, user=user))
                 elif verdict == "skipped":
                     skipped.append({"task_id": task_id, "reason": detail})
                 else:
@@ -602,6 +678,7 @@ async def bulk_edit(
                     # its own turn comes, because it is already shelved.
                     shelved = await archive_subtree(db, vis, task_id, by=who)
                     archived_by_cascade += len(shelved.ids)
+                    shelved_ids.extend(shelved.ids)
                     cascaded.ids.extend(shelved.ids)
                     cascaded.events.extend(shelved.events)
                 continue
@@ -611,7 +688,7 @@ async def bulk_edit(
                 outcome, newly = await _apply_to_one(
                     db, task,
                     patch=patch, add_people=add_people, drop_people=drop_people,
-                    add_tags=add_tags, drop_tags=drop_tags, by=who,
+                    add_tags=add_tags, drop_tags=drop_tags, by=who, user=user,
                 )
             except TaskPatchError as exc:
                 # Per task, because a status name can exist in one project and
@@ -634,10 +711,15 @@ async def bulk_edit(
                 cascaded.events.extend(closed.events)
 
             if outcome["changed"]:
+                edited.append((task_id, list(outcome["changed"])))
                 applied.append(outcome)
                 changed_ids.append(task_id)
             else:
                 skipped.append({"task_id": task_id, "reason": "unchanged"})
+
+        # SW-18f (task 5946). An archived task asks for no review, so ONE
+        # close covers the selection and its subtasks, in one lock order.
+        woken.extend(await close_review_bells_many(db, shelved_ids))
 
         # ONE notification per person, not one per task. Being handed fifty
         # tasks should ring once and say fifty — fifty bells is a bell people
@@ -654,9 +736,20 @@ async def bulk_edit(
 
     # Emitted after the commit, and per task: `emit` is best-effort by
     # construction, so an automation that fails cannot roll back a re-triage.
+    # WS-MCP EOS-4. A bulk edit of a title or a description tells the open run
+    # of that task, AFTER the commit. Imported here because `agent_notices`
+    # imports `agent_runs`.
+    from gateway.routes.projects import agent_notices
+
+    await agent_notices.notify_task_changed(user, edited)
     for task_id in changed_ids:
         await emit("pm.task.updated", {"task_id": task_id})
     await emit_all(cascaded.events)
+    if woken:
+        # Imported here: `agent_runs` imports the projects package.
+        from gateway.routes.projects.agent_runs import bump_cleared
+
+        await bump_cleared(user, sorted(set(woken)))
     # WS-57 TR-5 — a bulk patch that writes a title or a description names
     # the same tasks and URLs for each task it changed. Each task reads them
     # against its OWN root, and only what is new against the task's old text

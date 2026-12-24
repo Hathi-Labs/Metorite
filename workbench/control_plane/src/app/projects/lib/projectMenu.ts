@@ -76,6 +76,7 @@
 import { PROJECT_STATES, PROJECT_STATE_ORDER } from "@/lib/statusAccent";
 
 import type { ProjectRow } from "./api";
+import { GITHUB_REPO_LABEL, takesRepo } from "./githubRepo";
 import {
   type ChildOption,
   hasRunState,
@@ -83,6 +84,9 @@ import {
   type NodeLevel,
   ownState,
 } from "./tree";
+
+/** WS-39 SP-3a — the one label of the work-style picker, on every door. */
+export const WORK_STYLE_LABEL = "How this team works";
 
 /**
  * One menu entry, in terms with no React in them.
@@ -148,6 +152,31 @@ export interface ProjectMenuHandlers {
    * omits it.
    */
   onConvert?: (project: ProjectRow) => void;
+  /**
+   * WS-39 TPL-1b. Open the "Save as template" dialog for this project. It
+   * opens a dialog and saves nothing. The page passes it only while
+   * `PROJECTS_TEMPLATES_ORGS` holds the org, so the entry is absent otherwise.
+   * Offered on a project and a subproject, because a space and a folder hold
+   * no tasks.
+   */
+  onSaveAsTemplate?: (project: ProjectRow) => void;
+  /**
+   * WS-39 TPL-1b. Open the picker for a new project from a template, under
+   * this row. Its presence adds the "New from template…" create option.
+   */
+  onNewFromTemplate?: (parent: ProjectRow) => void;
+  /**
+   * WS-SF SF-7a (task 4380). Open "GitHub repository" for this project. The
+   * page passes it only while the read of the link answers, so a dark org has
+   * no entry. Offered on a company project and a subproject only.
+   */
+  onGitHubRepo?: (project: ProjectRow) => void;
+  /**
+   * WS-64 PJM-2 (D-OP-18). Open the Members dialog of this project. The page
+   * passes it only while projects have members. Never on a personal node,
+   * because it is not shared (D-OP-2).
+   */
+  onShare?: (project: ProjectRow) => void;
 }
 
 /**
@@ -202,6 +231,12 @@ export interface ProjectMenuUi {
   onManageStatuses?: () => void;
   onManageTags?: () => void;
   onManageLifecycle?: () => void;
+  /**
+   * WS-39 SP-3a — "How this team works", the work-style picker
+   * (`WorkStyleDialog`). Offered on EVERY level: the style sits on any node,
+   * set by hand, with no inheritance (`project_management_app.md` §13.1).
+   */
+  onWorkStyle?: () => void;
 }
 
 /**
@@ -288,6 +323,38 @@ export function projectMenuItems(
     else groups.push([convert]);
   }
 
+  // PJM-2 — who can see it, and who runs it. A reader opens it too.
+  if (handlers.onShare && !project.personal && !isPersonalRoot(project)) {
+    const onShare = handlers.onShare;
+    const share: ProjectMenuItem = {
+      kind: "item",
+      label: "Share",
+      icon: "Users",
+      onSelect: () => onShare(project),
+    };
+    if (groups.length > 0) groups[groups.length - 1].push(share);
+    else groups.push([share]);
+  }
+
+  // TPL-1b — beside Rename and Move. It copies this project's shape, so it
+  // sits with the entries that act on what the node IS, and only with the flag.
+  if (
+    handlers.onSaveAsTemplate &&
+    (level === "project" || level === "subproject") &&
+    !archived &&
+    !isPersonalRoot(project)
+  ) {
+    const onSave = handlers.onSaveAsTemplate;
+    const save: ProjectMenuItem = {
+      kind: "item",
+      label: "Save as template",
+      icon: "LayoutTemplate",
+      onSelect: () => onSave(project),
+    };
+    if (groups.length > 0) groups[groups.length - 1].push(save);
+    else groups.push([save]);
+  }
+
   // Create, from the same grammar the row's `+` button reads. A flat labelled
   // group rather than a flyout: `ContextMenu` has no submenus on purpose, and
   // "New folder" already names its own level, so a heading plus two items says
@@ -299,7 +366,7 @@ export function projectMenuItems(
       create.push({
         kind: "item",
         label: option.label,
-        icon: option.kind === "folder" ? "Folder" : "Plus",
+        icon: option.kind === "folder" ? "Folder" : option.template ? "LayoutTemplate" : "Plus",
         onSelect: () => ui.onCreate?.(option),
       });
     }
@@ -385,6 +452,25 @@ export function projectMenuItems(
         onSelect: ui.onManageLifecycle,
       });
     }
+    if (ui.onWorkStyle) {
+      scoped.push({
+        kind: "item",
+        label: WORK_STYLE_LABEL,
+        icon: "Workflow",
+        onSelect: ui.onWorkStyle,
+      });
+    }
+    // SF-7a: a space, a folder and a personal project take no repository. An
+    // archived project keeps the entry, because its link can still be cleared.
+    if (handlers.onGitHubRepo && takesRepo(level, project)) {
+      const onRepo = handlers.onGitHubRepo;
+      scoped.push({
+        kind: "item",
+        label: GITHUB_REPO_LABEL,
+        icon: "GitBranch",
+        onSelect: () => onRepo(project),
+      });
+    }
     if (scoped.length > 0) groups.push(scoped);
   }
 
@@ -411,7 +497,11 @@ export function projectMenuItems(
   }
 
   // WS-64 OP-3 — the personal root is not filed away; its Areas are.
-  if (!isPersonalRoot(project)) groups.push(archiveItems(project, handlers, archived));
+  // Task 6484 — a row that a hidden space or project filed has no Unarchive:
+  // the server refuses it, and the bar on the page says whom to ask.
+  if (!isPersonalRoot(project) && !(archived && project.archived_root_hidden === true)) {
+    groups.push(archiveItems(project, handlers, archived));
+  }
 
   // LAST, and alone in its group, so a separator always stands between Delete
   // and the reversible act above it. Every other group here is conditional,

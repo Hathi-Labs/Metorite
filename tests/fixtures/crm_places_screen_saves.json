@@ -1,0 +1,327 @@
+{
+  "_comment": [
+    "CRX 11a, fix round 3 (B2 gap): what the record page shows is what the gateway stores.",
+    "components/crmPlaces.test.ts applies the edits and the lookup with fillFromPin, and checks shown and body (placeBodyAll).",
+    "tests/unit/test_crm_places_data.py runs plan_place on the body over the stored place, and checks the four inputs equal shown.",
+    "Each lookup is the answer of GET /crm/places/lookup for its PIN, and the Python test checks that too.",
+    "Round 4 (SHOULD-FIX 3): an input cleared beside a kept PIN stays empty. tests/unit/test_crm_places_r8.py sends each body through the real route too."
+  ],
+  "cases": [
+    {
+      "name": "a typed city stays beside a new PIN",
+      "stored": {
+        "country_code": "IN",
+        "state_code": "KA",
+        "state_name": "Karnataka",
+        "district": null,
+        "city": "Whitefield",
+        "pin": null,
+        "lat": 12.9716,
+        "lng": 77.7473,
+        "place_precision": "city",
+        "place_source": "typed"
+      },
+      "edits": {
+        "pin": "560066"
+      },
+      "lookup": {
+        "pin": "560066",
+        "district": "Bengaluru Urban",
+        "state_name": "Karnataka",
+        "state_code": "KA",
+        "country_code": "IN",
+        "city": "Bengaluru",
+        "lat": 12.9716,
+        "lng": 77.7473
+      },
+      "shown": {
+        "country_code": "IN",
+        "state_name": "Karnataka",
+        "city": "Whitefield",
+        "pin": "560066"
+      },
+      "body": {
+        "country_code": "IN",
+        "state_name": "Karnataka",
+        "city": "Whitefield",
+        "pin": "560066"
+      }
+    },
+    {
+      "name": "a PIN place moves to a new PIN",
+      "stored": {
+        "country_code": "IN",
+        "state_code": "KA",
+        "state_name": "Karnataka",
+        "district": "Bengaluru Urban",
+        "city": "Bengaluru",
+        "pin": "560066",
+        "lat": 12.9716,
+        "lng": 77.7473,
+        "place_precision": "pin",
+        "place_source": "pin"
+      },
+      "edits": {
+        "pin": "411001"
+      },
+      "lookup": {
+        "pin": "411001",
+        "district": "Pune",
+        "state_name": "Maharashtra",
+        "state_code": "MH",
+        "country_code": "IN",
+        "city": "Pune",
+        "lat": 18.5196,
+        "lng": 73.8554
+      },
+      "shown": {
+        "country_code": "IN",
+        "state_name": "Maharashtra",
+        "city": "Pune",
+        "pin": "411001"
+      },
+      "body": {
+        "country_code": "IN",
+        "state_name": "Maharashtra",
+        "city": "Pune",
+        "pin": "411001"
+      }
+    },
+    {
+      "name": "a PIN with no city empties a city that a PIN filled",
+      "stored": {
+        "country_code": "IN",
+        "state_code": "KA",
+        "state_name": "Karnataka",
+        "district": "Bengaluru Urban",
+        "city": "Bengaluru",
+        "pin": "560066",
+        "lat": 12.9716,
+        "lng": 77.7473,
+        "place_precision": "pin",
+        "place_source": "pin"
+      },
+      "edits": {
+        "pin": "194107"
+      },
+      "lookup": {
+        "pin": "194107",
+        "district": "Leh",
+        "state_name": "Ladakh",
+        "state_code": "LA",
+        "country_code": "IN",
+        "city": null,
+        "lat": 34.226,
+        "lng": 77.2725
+      },
+      "shown": {
+        "country_code": "IN",
+        "state_name": "Ladakh",
+        "city": "",
+        "pin": "194107"
+      },
+      "body": {
+        "country_code": "IN",
+        "state_name": "Ladakh",
+        "city": null,
+        "pin": "194107"
+      }
+    },
+    {
+      "name": "a typed city stays beside a PIN with no city",
+      "stored": {
+        "country_code": "IN",
+        "state_code": "LA",
+        "state_name": "Ladakh",
+        "district": null,
+        "city": "Hemis",
+        "pin": null,
+        "lat": null,
+        "lng": null,
+        "place_precision": "city",
+        "place_source": "typed"
+      },
+      "edits": {
+        "pin": "194107"
+      },
+      "lookup": {
+        "pin": "194107",
+        "district": "Leh",
+        "state_name": "Ladakh",
+        "state_code": "LA",
+        "country_code": "IN",
+        "city": null,
+        "lat": 34.226,
+        "lng": 77.2725
+      },
+      "shown": {
+        "country_code": "IN",
+        "state_name": "Ladakh",
+        "city": "Hemis",
+        "pin": "194107"
+      },
+      "body": {
+        "country_code": "IN",
+        "state_name": "Ladakh",
+        "city": "Hemis",
+        "pin": "194107"
+      }
+    },
+    {
+      "name": "an edit of the city alone keeps the PIN",
+      "stored": {
+        "country_code": "IN",
+        "state_code": "KA",
+        "state_name": "Karnataka",
+        "district": "Bengaluru Urban",
+        "city": "Bengaluru",
+        "pin": "560066",
+        "lat": 12.9716,
+        "lng": 77.7473,
+        "place_precision": "pin",
+        "place_source": "pin"
+      },
+      "edits": {
+        "city": "Whitefield"
+      },
+      "lookup": null,
+      "shown": {
+        "country_code": "IN",
+        "state_name": "Karnataka",
+        "city": "Whitefield",
+        "pin": "560066"
+      },
+      "body": {
+        "country_code": "IN",
+        "state_name": "Karnataka",
+        "city": "Whitefield",
+        "pin": "560066"
+      }
+    },
+    {
+      "name": "a cleared city beside a kept PIN stays empty",
+      "stored": {
+        "country_code": "IN",
+        "state_code": "KA",
+        "state_name": "Karnataka",
+        "district": "Bengaluru Urban",
+        "city": "Bengaluru",
+        "pin": "560066",
+        "lat": 12.9716,
+        "lng": 77.7473,
+        "place_precision": "pin",
+        "place_source": "pin"
+      },
+      "edits": {
+        "city": ""
+      },
+      "lookup": null,
+      "shown": {
+        "country_code": "IN",
+        "state_name": "Karnataka",
+        "city": "",
+        "pin": "560066"
+      },
+      "body": {
+        "country_code": "IN",
+        "state_name": "Karnataka",
+        "city": null,
+        "pin": "560066"
+      }
+    },
+    {
+      "name": "a cleared state beside a kept PIN stays empty",
+      "stored": {
+        "country_code": "IN",
+        "state_code": "KA",
+        "state_name": "Karnataka",
+        "district": "Bengaluru Urban",
+        "city": "Bengaluru",
+        "pin": "560066",
+        "lat": 12.9716,
+        "lng": 77.7473,
+        "place_precision": "pin",
+        "place_source": "pin"
+      },
+      "edits": {
+        "state_name": ""
+      },
+      "lookup": null,
+      "shown": {
+        "country_code": "IN",
+        "state_name": "",
+        "city": "Bengaluru",
+        "pin": "560066"
+      },
+      "body": {
+        "country_code": "IN",
+        "state_name": null,
+        "city": "Bengaluru",
+        "pin": "560066"
+      }
+    },
+    {
+      "name": "a cleared country beside a kept PIN stays empty",
+      "stored": {
+        "country_code": "IN",
+        "state_code": "KA",
+        "state_name": "Karnataka",
+        "district": "Bengaluru Urban",
+        "city": "Bengaluru",
+        "pin": "560066",
+        "lat": 12.9716,
+        "lng": 77.7473,
+        "place_precision": "pin",
+        "place_source": "pin"
+      },
+      "edits": {
+        "country_code": ""
+      },
+      "lookup": null,
+      "shown": {
+        "country_code": "",
+        "state_name": "Karnataka",
+        "city": "Bengaluru",
+        "pin": "560066"
+      },
+      "body": {
+        "country_code": null,
+        "state_name": "Karnataka",
+        "city": "Bengaluru",
+        "pin": "560066"
+      }
+    },
+    {
+      "name": "a state picked with no country takes India",
+      "stored": {
+        "country_code": null,
+        "state_code": null,
+        "state_name": null,
+        "district": null,
+        "city": null,
+        "pin": null,
+        "lat": null,
+        "lng": null,
+        "place_precision": null,
+        "place_source": null
+      },
+      "edits": {
+        "state_name": "Karnataka",
+        "city": "Mysuru"
+      },
+      "lookup": null,
+      "shown": {
+        "country_code": "IN",
+        "state_name": "Karnataka",
+        "city": "Mysuru",
+        "pin": ""
+      },
+      "body": {
+        "country_code": "IN",
+        "state_name": "Karnataka",
+        "city": "Mysuru",
+        "pin": null
+      }
+    }
+  ]
+}

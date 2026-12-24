@@ -118,13 +118,14 @@ class TestTheScheduleIsBuiltDark:
 
 # ── R8: the table behaves against a real Postgres ───────────────────────────
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+from tests.unit._projects_clone import clone_url, module_clone  # noqa: E402
+
+_TENANT_URL = clone_url("report_recipients")
+_projects_clone = module_clone("report_recipients")
 
 pytest.importorskip("sqlalchemy")
 from sqlalchemy import create_engine, text  # noqa: E402
 from sqlalchemy.exc import IntegrityError  # noqa: E402
-
-from tests.unit._tenant_ladder import apply_ladder  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -133,7 +134,6 @@ def db():
         pytest.skip("TENANT_LADDER_DATABASE_URL unset — R8 needs a real Postgres")
     eng = create_engine(_TENANT_URL, future=True)
     with eng.begin() as conn:
-        apply_ladder(conn)
         conn.execute(text(
             (REPO / "infra/postgres/204_projects_reports.sql").read_text(
                 encoding="utf-8")

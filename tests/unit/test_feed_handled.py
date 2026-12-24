@@ -585,7 +585,7 @@ class TestTheReadsStayInStep:
         sql = " ".join(personal._COMPLETED_SINCE_SQL.split())
         assert " ".join(personal.MY_TASKS_FROM.split()) in sql
         assert "t.completed_at >= CAST(:since AS timestamptz)" in sql
-        assert sql.endswith("ORDER BY t.completed_at DESC, t.id LIMIT :limit")
+        assert sql.endswith("ORDER BY t.completed_at DESC NULLS LAST, t.id LIMIT :limit")
         assert "a.type = 'status_change'" in sql
         # The newest row, with `seq` for a tie (migration 213, H-159).
         assert "ORDER BY a.created_at DESC, a.seq DESC LIMIT 1" in sql

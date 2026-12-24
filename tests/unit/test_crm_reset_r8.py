@@ -88,13 +88,42 @@ EMPTIED = (
     "crm_field_fill",
     # CRM-Q18-1: the versions of the plan name the old field rules.
     "crm_mapping_plans",
+    # CRM-M4a: the lead statuses of each lead pipeline.
+    "crm_lead_pipeline_stages",
+    # CRX 2b: the value groups hold the values of the old account's records.
+    "crm_value_group_members", "crm_value_groups",
+    # CRX 6a: an import holds the rows of a file of the old account.
+    "crm_import_rows", "crm_import_runs",
+    # CRX 6e: the tags name the records of the old account.
+    "crm_record_tags", "crm_tags",
+    # CRX 10b: the owner rules name the lead pipelines of the old account.
+    "crm_lead_assign_rules",
+    # CRX 6d: the bin holds deleted records of the old account.
+    "crm_deleted_records",
+    # CRX 9c: a target names the pipelines and the owners of the old setup.
+    "crm_targets",
 )
 #: What the start over keeps. The same set as ``core.RESET_KEEPS``.
 KEPT = ("crm_settings", "crm_views", "crm_sync_runs", "crm_auto_lead_cursors",
         # CRM-Q33: a business rule describes the business, not the account.
         "crm_business_rules",
         # CRM-M1: the Change history is the record of what changed.
-        "crm_change_log")
+        "crm_change_log",
+        # CRM-FORMS S2: a web form and its submissions are the capture of the
+        # business, not of the old account.
+        # CRM-FORMS S4: a consent record is the record of what a person
+        # agreed to. It goes first in the clean-up, because it names its
+        # submission and its form.
+        # CRM-FORMS S13b: the thank-you mail queue names a submission and a
+        # form too, so it goes first as well.
+        "crm_form_mails",
+        "crm_consents",
+        # CRM-FORMS WF-3c: a version names its form, so it goes first too.
+        "crm_form_versions",
+        # The submissions go first in the clean-up, because each names its form.
+        "crm_form_submissions", "crm_forms",
+        # CRM-FORMS WF-4 LP-3: the pictures of the pages of those forms.
+        "crm_form_pictures")
 ALL = EMPTIED + KEPT
 
 
@@ -241,6 +270,13 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
         c.execute(text(
             "INSERT INTO crm_pipeline_stages (organization_id, pipeline_id, status_id) "
             "VALUES (CAST(:o AS uuid), :p, :s)"), {**o, "p": pipe, "s": ds})
+        # CRM-M4a: a lead pipeline, from a time in Native mode, with its status.
+        lead_pipe = c.execute(text(
+            "INSERT INTO crm_pipelines (organization_id, name, kind) "
+            "VALUES (CAST(:o AS uuid), 'Trade show', 'lead') RETURNING id"), o).scalar()
+        c.execute(text(
+            "INSERT INTO crm_lead_pipeline_stages (organization_id, pipeline_id, status_id) "
+            "VALUES (CAST(:o AS uuid), :p, :s)"), {**o, "p": lead_pipe, "s": ls})
         company = c.execute(text(
             "INSERT INTO crm_companies (organization_id, name, ext_source, ext_id) "
             "VALUES (CAST(:o AS uuid), :n, 'zoho', :e) RETURNING id"),
@@ -288,6 +324,36 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
             "INSERT INTO crm_digests (organization_id, week_start, numbers, "
             "body, tries, stored_at) VALUES (CAST(:o AS uuid), DATE '2026-10-05', "
             "'{}'::jsonb, 'A digest.', 1, now())"), o)
+        c.execute(text(
+            "WITH g AS (INSERT INTO crm_value_groups (organization_id, entity, field_key, "
+            "label, label_norm, created_by) VALUES (CAST(:o AS uuid), 'leads', "
+            "'lead_source', 'Online', 'online', 'a@x.test') RETURNING id) "
+            "INSERT INTO crm_value_group_members (organization_id, entity, field_key, "
+            "value_norm, group_id, value) SELECT CAST(:o AS uuid), 'leads', "
+            "'lead_source', 'webform', id, 'Web form' FROM g"), o)
+        c.execute(text(
+            "WITH r AS (INSERT INTO crm_import_runs (organization_id, entity, file_name, file_sha, "
+            "headers, mapping, total, created_by) VALUES (CAST(:o AS uuid), 'leads', 'a.csv', 'x', "
+            "'[]'::jsonb, '[]'::jsonb, 1, 'a@x.test') RETURNING id) "
+            "INSERT INTO crm_import_rows (organization_id, run_id, n, cells) "
+            "SELECT CAST(:o AS uuid), id, 1, '[]'::jsonb FROM r"), o)
+        c.execute(text(
+            "WITH t AS (INSERT INTO crm_tags (organization_id, name, name_fold, created_by) "
+            "VALUES (CAST(:o AS uuid), 'Expo', 'expo', 'a@x.test') RETURNING id) "
+            "INSERT INTO crm_record_tags (organization_id, entity, tag_id, record_id) "
+            "SELECT CAST(:o AS uuid), 'deals', id, gen_random_uuid() FROM t"), o)
+        # CRX 10b: an owner rule of the default lead list. The start over takes it.
+        c.execute(text(
+            "INSERT INTO crm_lead_assign_rules (organization_id, kind, emails, created_by) "
+            "VALUES (CAST(:o AS uuid), 'member', ARRAY['a@x.test'], 'a@x.test')"), o)
+        c.execute(text(
+            "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, "
+            "deleted_by, record) VALUES (CAST(:o AS uuid), 'leads', gen_random_uuid(), 'A', "
+            "'a@x.test', '{}'::jsonb)"), o)
+        c.execute(text(
+            "INSERT INTO crm_targets (organization_id, period_kind, period_start, amount, "
+            "currency, created_by, updated_by) VALUES (CAST(:o AS uuid), 'month', "
+            "DATE '2026-12-01', 500000, 'INR', 'a@x.test', 'a@x.test')"), o)
         c.execute(text(
             "INSERT INTO crm_module_records (organization_id, module, ext_source, "
             "ext_id, name, fields) VALUES (CAST(:o AS uuid), 'Products', 'zoho', "
@@ -358,6 +424,35 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
             "VALUES (CAST(:o AS uuid), 'admin@crm-t5-r8.test', 'ui', 'team', "
             "'lost_reason', 'change', 'Renamed the lost reason', "
             "'{\"label\": \"Price\"}'::jsonb, '{\"label\": \"Cost\"}'::jsonb, true)"), o)
+        # CRM-FORMS S2: a draft form with one submission. The start over keeps both.
+        form = c.execute(text(
+            "INSERT INTO crm_forms (organization_id, name, owner_rule, thank_you, "
+            "created_by) VALUES (CAST(:o AS uuid), :n, "
+            "'{\"kind\": \"member\", \"email\": \"admin@crm-t5-r8.test\"}'::jsonb, "
+            "'{\"kind\": \"message\", \"text\": \"Thanks\"}'::jsonb, "
+            "'admin@crm-t5-r8.test') RETURNING id"), {**o, "n": f"{tag} form"}).scalar()
+        sub = c.execute(text(
+            "INSERT INTO crm_form_submissions (organization_id, form_id, outcome) "
+            "VALUES (CAST(:o AS uuid), :f, 'created') RETURNING id"), {**o, "f": form}).scalar()
+        # CRM-FORMS S4: the consent row of the submission. The start over keeps it.
+        c.execute(text(
+            "INSERT INTO crm_consents (organization_id, form_id, submission_id, purpose, "
+            "wording_version, wording_text) VALUES (CAST(:o AS uuid), :f, :s, "
+            "'enquiry_notice', 'v1', 'The notice')"), {**o, "f": form, "s": sub})
+        # CRM-FORMS S13b: a skipped row of the thank-you mail queue. The start
+        # over keeps it.
+        c.execute(text(
+            "INSERT INTO crm_form_mails (organization_id, form_id, submission_id, status, "
+            "skip_reason) VALUES (CAST(:o AS uuid), :f, :s, 'skipped', 'no_email')"),
+            {**o, "f": form, "s": sub})
+        # CRM-FORMS WF-3c: an old version of the form. The start over keeps it.
+        c.execute(text(
+            "INSERT INTO crm_form_versions (organization_id, form_id, number, content) "
+            "VALUES (CAST(:o AS uuid), :f, 1, '{}'::jsonb)"), {**o, "f": form})
+        # CRM-FORMS WF-4 LP-3: a picture of a landing page. The start over keeps it.
+        c.execute(text(
+            "INSERT INTO crm_form_pictures (organization_id, sha256, data, width, height) "
+            "VALUES (CAST(:o AS uuid), repeat('a', 64), decode('ffd8ff', 'hex'), 1, 1)"), o)
         c.execute(text(
             "INSERT INTO crm_field_rules (organization_id, ext_source, entity, "
             "field_api_name, field_type, profile_version, target_column, status, "

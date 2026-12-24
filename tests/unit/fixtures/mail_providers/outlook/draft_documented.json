@@ -1,0 +1,44 @@
+{
+  "_provenance": {
+    "source": "doc",
+    "ref": "https://learn.microsoft.com/en-us/graph/api/user-post-messages?view=graph-rest-1.0"
+  },
+  "status": 201,
+  "response": {
+    "@odata.type": "#microsoft.graph.message",
+    "@odata.etag": "W/\"fixture-etag-6\"",
+    "id": "AAMkAGZpeHR1cmU-msg_0006AAA=",
+    "internetMessageId": "<outlook-0006@mail.example.com>",
+    "subject": "Draft reply about the pump",
+    "from": null,
+    "toRecipients": [
+      {
+        "emailAddress": {
+          "name": "Asha Rao",
+          "address": "asha@example.com"
+        }
+      }
+    ],
+    "ccRecipients": [],
+    "bccRecipients": [],
+    "receivedDateTime": "2026-11-06T09:15:00Z",
+    "isRead": true,
+    "isDraft": true,
+    "hasAttachments": false,
+    "flag": {
+      "flagStatus": "notFlagged"
+    },
+    "bodyPreview": "Invented preview 6.",
+    "categories": [],
+    "parentFolderId": "AAMkAGZpeHR1cmU-folder_draftsAAA=",
+    "conversationId": "AAQkAGZpeHR1cmU-conv_0006=",
+    "importance": "normal",
+    "body": {
+      "contentType": "html",
+      "content": "<html><body>Invented body 6.</body></html>"
+    },
+    "createdDateTime": "2026-11-06T09:15:00Z",
+    "lastModifiedDateTime": "2026-11-06T09:15:00Z",
+    "sentDateTime": "2026-11-06T09:15:00Z"
+  }
+}

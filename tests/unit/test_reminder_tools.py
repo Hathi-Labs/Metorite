@@ -59,6 +59,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
+from acb_skills.ask_tools import CARD_DECLINED, card_outcome_text
 
 pytest.importorskip("skill_projects", reason="skill-projects not installed")
 
@@ -300,15 +301,16 @@ async def test_a_wall_time_takes_the_offset_of_its_own_date(monkeypatch) -> None
 async def test_a_time_in_the_gap_of_the_clock_shows_one_time_on_card_and_receipt(
     monkeypatch,
 ) -> None:
-    """02:30 on 14 March 2027 does not exist in New York: the clock jumps from
+    """02:30 on 8 March 2099 does not exist in New York: the clock jumps from
     02:00 to 03:00. The tool sends the real instant, and the card and the
-    receipt both say 03:30 EDT."""
+    receipt both say 03:30 EDT. The year is far off, because the tool refuses
+    a time in the past (task 6455)."""
     asked = approve(monkeypatch)
     calls = fake_gateway(monkeypatch, Gateway(zone="America/New_York"))
-    out = await skill_projects.set_reminder("Call home", at="2027-03-14 02:30")
-    assert _posts(calls, BASE)[0]["json"]["fire_at"] == "2027-03-14T03:30:00-04:00"
-    assert "Sun 14 Mar 2027, 03:30 EDT" in asked[0]["context"]
-    assert "Sun 14 Mar 2027, 03:30 EDT" in out
+    out = await skill_projects.set_reminder("Call home", at="2099-03-08 02:30")
+    assert _posts(calls, BASE)[0]["json"]["fire_at"] == "2099-03-08T03:30:00-04:00"
+    assert "Sun 8 Mar 2099, 03:30 EDT" in asked[0]["context"]
+    assert "Sun 8 Mar 2099, 03:30 EDT" in out
 
 
 @pytest.mark.parametrize("wall", ["2099-02-30 09:00", "2026-10-31 24:00", "2099-13-01 09:00"])
@@ -455,7 +457,7 @@ async def test_a_declined_card_writes_nothing(tool: str, kwargs: dict, monkeypat
     asked = deny(monkeypatch)
     calls = fake_gateway(monkeypatch, _fake_for(tool))
     out = await getattr(skill_projects, tool)(**kwargs)
-    assert out == W.CANCELLED
+    assert out == card_outcome_text(CARD_DECLINED)
     assert len(asked) == 1 and writes(calls) == []
 
 
@@ -463,7 +465,7 @@ async def test_reopen_asks_first_and_reads_the_closed_lists(monkeypatch) -> None
     done = _row(state="done", resolution="done")
     asked = deny(monkeypatch)
     calls = fake_gateway(monkeypatch, Gateway(rows=[done]))
-    assert await skill_projects.reopen_reminder(REM) == W.CANCELLED
+    assert await skill_projects.reopen_reminder(REM) == card_outcome_text(CARD_DECLINED)
     assert len(asked) == 1 and writes(calls) == []
     states = [c["params"].get("state") for c in calls if c["path"] == BASE and "state" in c["params"]]
     assert states == ["done"], "the done list held it, so the dropped list is not read"

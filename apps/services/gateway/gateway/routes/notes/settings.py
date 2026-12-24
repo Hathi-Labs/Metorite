@@ -24,10 +24,11 @@ combinations when exposed directly.
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
-from gateway.routes.notes.core import _get_db, _log, _tenant_session, router
+from gateway.routes.notes.core import _log, _tenant_session, router
 from gateway.routes.notes.templates import TEMPLATES
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -79,8 +80,8 @@ class NotesSettings(BaseModel):
     default_template: str | None = None
     bot_name: str | None = None
     # Auto-dispatch of confident action items after notes generation (per
-    # kind). Emails are additionally recipient-gated at dispatch time: an
-    # unresolvable recipient always downgrades a send to a provider draft.
+    # kind). An auto-dispatched email is only a provider draft in the
+    # member's mailbox, for every provider. It never sends (task 4728).
     auto_dispatch_tasks: bool = True
     auto_dispatch_emails: bool = True
     auto_dispatch_docs: bool = True
@@ -170,49 +171,105 @@ def _row_to_settings(row) -> NotesSettings:
     )
 
 
-async def load(owner_email: str) -> NotesSettings:
+#: The settings row of one member in the bound org (task 3886). FORCE RLS
+#: already hides the row of another org. The org predicate is defence in
+#: depth, for a role that bypasses RLS, because each org can now hold its own
+#: row for one address. An unbound session gives NULL, so it reads no row.
+_SETTINGS_SQL = (
+    "SELECT * FROM copilot_config WHERE owner_email = :e "
+    "AND organization_id = "
+    "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
+)
+_MEETING_CFG_SQL = (
+    "SELECT owner_email, template_key FROM meeting WHERE id = CAST(:id AS UUID)"
+)
+
+#: The member who started the live session of a meeting (task 5060).
+_LIVE_STARTER_SQL = (
+    "SELECT owner_email FROM live_session "
+    "WHERE meeting_id = CAST(:id AS UUID) AND status = 'live' "
+    "ORDER BY started_at DESC LIMIT 1"
+)
+
+
+async def load(owner_email: str, db: Any) -> NotesSettings:
     """Settings for a user — defaults when they've never saved any. Never
-    raises: a settings read must not be able to break a meeting."""
+    raises: a settings read must not be able to break a meeting.
+
+    ``db`` is the tenant-bound session of the caller (task 3966). Task 3886
+    removed the unbound read: under FORCE RLS it saw no row and gave the
+    defaults, and each org now holds its own row for one address."""
     if not owner_email:
         return NotesSettings()
     try:
-        # H4: shared helper also consumed by background paths (`auto_dispatch`
-        # from the summary pipeline task, `load_for_meeting` below) — no
-        # ambient tenant there; derive it from the owner's app_user/meeting row.
-        async with await _get_db() as db:
-            row = (
-                await db.execute(
-                    text("SELECT * FROM copilot_config WHERE owner_email = :e"),
-                    {"e": owner_email},
-                )
-            ).fetchone()
+        row = (await db.execute(text(_SETTINGS_SQL), {"e": owner_email})).fetchone()
         return _row_to_settings(row) if row is not None else NotesSettings()
     except Exception as exc:
         _log.warning("notes.settings_load_failed", error=str(exc)[:200])
         return NotesSettings()
 
 
-async def load_for_meeting(meeting_id: str) -> tuple[NotesSettings, str | None]:
-    """Settings of whoever owns this meeting, plus its template key."""
-    # H4: consumed by the copilot orchestrator task and the meeting-bot
-    # worker's `/live/wanted` (service identity) — no ambient tenant; derive
-    # it from the meeting row.
+async def load_strict(owner_email: str, db: Any) -> NotesSettings:
+    """Settings for a user, for a path that acts on them (task 4778 B2).
+
+    The defaults come back ONLY when the member has no row. That is the
+    product choice for a member who never saved settings. Any read or
+    mapping error RAISES, and so does an empty owner. ``load`` turns an
+    error into the defaults, and the defaults turn every auto-dispatch kind
+    on. So ``auto_dispatch`` reads through this function, and a failed read
+    dispatches nothing. ``db`` is the bound session of the caller.
+    """
+    if not str(owner_email or "").strip():
+        raise ValueError("no owner to read the notes settings of")
+    row = (await db.execute(text(_SETTINGS_SQL), {"e": owner_email})).fetchone()
+    return _row_to_settings(row) if row is not None else NotesSettings()
+
+
+async def load_for_meeting(
+    meeting_id: str, db: Any
+) -> tuple[NotesSettings, str | None]:
+    """Settings of whoever owns this meeting, plus its template key.
+
+    ``db`` is the tenant-bound session of the caller (task 3966). Task 3886
+    removed the unbound read, because FORCE RLS hid the meeting from it."""
     try:
-        async with await _get_db() as db:
-            row = (
-                await db.execute(
-                    text(
-                        "SELECT owner_email, template_key FROM meeting "
-                        "WHERE id = CAST(:id AS UUID)"
-                    ),
-                    {"id": meeting_id},
-                )
-            ).fetchone()
+        row = (
+            await db.execute(text(_MEETING_CFG_SQL), {"id": meeting_id})
+        ).fetchone()
         if row is None:
             return NotesSettings(), None
-        return await load(row.owner_email or ""), row.template_key
+        return await load(row.owner_email or "", db), row.template_key
     except Exception:
         return NotesSettings(), None
+
+
+async def load_for_meeting_strict(
+    meeting_id: str, db: Any
+) -> tuple[NotesSettings, str | None]:
+    """Settings of the meeting owner and the template key, for the copilot.
+
+    Task 5060. The defaults come back ONLY when the owner has no settings
+    row. A failed read, a meeting with no row and an empty owner RAISE.
+    ``load_for_meeting`` turns each of these into the defaults, so a copilot
+    run could get the default sensitivity and not the strict one of the
+    member. ``db`` is the bound session of ``copilot._read_start``.
+
+    A legacy meeting from before migration 95 has no owner. Then the
+    settings of the member who started the live session apply, as
+    ``auto_dispatch`` reads the member who started its run. A meeting with
+    no owner and no started live session raises.
+    Fence: ``tests/unit/test_notes_copilot_bound_r8.py``.
+    """
+    row = (await db.execute(text(_MEETING_CFG_SQL), {"id": meeting_id})).fetchone()
+    if row is None:
+        raise LookupError("the meeting has no row in this tenant")
+    owner = str(row.owner_email or "").strip()
+    if not owner:
+        live = (
+            await db.execute(text(_LIVE_STARTER_SQL), {"id": meeting_id})
+        ).fetchone()
+        owner = str(live.owner_email or "").strip() if live is not None else ""
+    return await load_strict(owner, db), row.template_key
 
 
 # ── API ─────────────────────────────────────────────────────────────────────
@@ -222,8 +279,10 @@ async def get_settings(
     user: UserContext = Depends(get_current_user),
 ) -> dict:
     """Everything configurable about the Note Taker, plus the meeting-type
-    catalogue so the UI can show shipped defaults next to any overrides."""
-    settings = await load((getattr(user, "email", "") or "").strip())
+    catalogue so the UI can show shipped defaults next to any overrides.
+    The read runs in the bound session of this request (task 3966)."""
+    async with _tenant_session() as db:
+        settings = await load((getattr(user, "email", "") or "").strip(), db)
     return {
         "settings": settings.model_dump(),
         "templates": [t.model_dump() for t in template_catalogue()],
@@ -264,7 +323,7 @@ async def put_settings(
                 "auto_dispatch_tasks, auto_dispatch_emails, auto_dispatch_docs) "
                 "VALUES (:e, :i, :d, :s, CAST(:t AS JSONB), :tpl, :bn, :lt, "
                 ":adt, :ade, :add) "
-                "ON CONFLICT (owner_email) DO UPDATE SET "
+                "ON CONFLICT (organization_id, owner_email) DO UPDATE SET "
                 "instructions = EXCLUDED.instructions, "
                 "copilot_default_on = EXCLUDED.copilot_default_on, "
                 "copilot_sensitivity = EXCLUDED.copilot_sensitivity, "
@@ -291,5 +350,6 @@ async def put_settings(
                 "add": body.auto_dispatch_docs,
             },
         )
+        saved = await load(email, db)
     _log.info("notes.settings_saved", overrides=len(overrides))
-    return {"settings": (await load(email)).model_dump()}
+    return {"settings": saved.model_dump()}

@@ -1,9 +1,20 @@
 """The node palette catalog — served, never hard-coded (spec F3, D7).
 
-Agents come from the live agent registry (the same one ``/agent/run``
-resolves against), integrations from ``acb_skills``'s registry with a live
-availability probe, tools from the workflow tool registry, modules from the
-org module library. The palette can only offer what the platform has.
+Integrations come from ``acb_skills``'s registry with a live availability
+probe, tools from the workflow tool registry, modules from the org module
+library. The palette can only offer what the platform has.
+
+**One AI step (WFC-2, D223, ``ai_studio.md`` §14).** The palette, the
+search and the Copilot offer ONE agent step, "Ask Mira": the ``orchestrator``
+agent of the live registry, under a member label. No specialist and no dynamic
+agent is offered.
+
+**The retired assistants leave the workflows (WFC-5, D242 item 6a).** A
+workflow ACCEPTS Ask Mira and the org's own dynamic agents
+(``known_agent_names()``), and no name of ``retired_agent_names()``. Validate,
+Save, publish and a draft run refuse such a node with ``retired_agent``, and
+a run of a stored version fails that step (``service._agent_runner``).
+Fence: ``tests/unit/test_workflows_catalog_offer.py``.
 """
 
 from __future__ import annotations
@@ -11,10 +22,24 @@ from __future__ import annotations
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded
 from fastapi import Depends
 from gateway.routes.workflows.core import _log, _tenant_session, iso, router
 from gateway.routes.workflows.tools import list_tools
 from sqlalchemy import text
+
+#: The one agent that a workflow offers (WFC-2). The runtime name stays
+#: ``orchestrator``, so a node runs the same agent as before. The member sees
+#: the label only.
+ASK_MIRA_AGENT = "orchestrator"
+ASK_MIRA_LABEL = "Ask Mira"
+#: Member words. No product name of another vendor, and no model or tier name.
+ASK_MIRA_DESCRIPTION = branded(
+    "Give Mira, the Metorite assistant, a message about the data of this run. "
+    "Mira can sort, sum up, decide or draft text. The answer goes to the next step."
+)
+#: The agent names that a member or the Copilot may put in a NEW node.
+OFFERED_AGENTS = frozenset({ASK_MIRA_AGENT})
 
 #: Static metadata for the non-capability node types (Logic / Output).
 NODE_TYPE_META = [
@@ -27,8 +52,8 @@ NODE_TYPE_META = [
     {
         "type": "agent",
         "category": "agent",
-        "label": "Agent",
-        "description": "Run a registered Metorite agent with a message.",
+        "label": ASK_MIRA_LABEL,
+        "description": ASK_MIRA_DESCRIPTION,
     },
     {
         "type": "tool",
@@ -73,13 +98,25 @@ NODE_TYPE_META = [
         ),
     },
     {
+        # STU-E4 built the node, and WFC-4a-1 offers it. The words are plain,
+        # because the palette search and the Copilot shortlist show them.
+        "type": "human_step",
+        "category": "logic",
+        "label": "Human step",
+        "description": (
+            "Give one member a task, and pause the run until the task is done. "
+            "The person, the title and the description are fixed words: the "
+            "step cannot read data from earlier steps."
+        ),
+    },
+    {
         "type": "pm_task",
         "category": "action",
         "label": "Update task (Projects)",
         "description": (
-            "Set fields on a task in the Projects app — title, description, "
-            "importance, dates, or its status by lane name. An internal write: "
-            "no approval node required."
+            "Set fields on a task in the Projects app: title, description, "
+            "importance, dates, or its status by lane name. This step cannot "
+            "run yet: a run does not check which tasks a member can see."
         ),
     },
     {
@@ -90,8 +127,8 @@ NODE_TYPE_META = [
             "Archive long-closed tasks and close stale ones, per each root "
             "project's lifecycle policy (archive/close months and timezone "
             "live on the project — projects with no policy are untouched). "
-            "Config-free; pair it with a schedule trigger. An internal "
-            "write: no approval node required."
+            "This step cannot run yet: a run does not check which tasks a "
+            "member can see."
         ),
     },
     {
@@ -102,11 +139,72 @@ NODE_TYPE_META = [
     },
 ]
 
-#: The `pm.*` topics a workflow can bind an event trigger to (WS-27f).
+#: The node types that the palette search and the Copilot shortlist do NOT
+#: offer (WFC-4a-1, ``ai_studio.md`` §14). The data stays: each type stays in
+#: ``NODE_TYPE_META`` and in ``graph.NODE_TYPES``, so a stored graph still draws,
+#: validates and publishes as before. ``pm_task`` and ``pm_lifecycle`` cannot
+#: run (``service._MEMBER_BLIND_WRITE_TYPES``: every run door refuses them).
+#: ``studio_write`` has no form yet (WFC-4a-2). The Copilot prompt forbids the
+#: two task types by name. Fence: ``tests/unit/test_workflows_node_offer.py``.
+#: CH-TEAM-2b: ``channel_post`` is never in the search or the Copilot
+#: shortlist. The catalog lists :data:`CHANNEL_POST_META` only for an org of
+#: ``channel_post.org_allowed`` (:func:`node_types_for`).
+UNOFFERED_NODE_TYPES = frozenset({"pm_task", "pm_lifecycle", "studio_write", "channel_post", "wait_for_message"})
+
+#: The palette entry of the channel post (CH-TEAM-2b decision 7). It is not in
+#: :data:`NODE_TYPE_META`, so the search never offers it. Only
+#: :func:`node_types_for` adds it, and only for an org that the step opens.
+CHANNEL_POST_META: dict[str, str] = {
+    "type": "channel_post",
+    "category": "action",
+    "label": "Post to a team channel",
+    "description": (
+        "Post a fixed text, with links to records, to a team channel. Put a "
+        "Human approval node directly above it: the owner of the workflow "
+        "approves each post. The text takes no values from other steps."
+    ),
+}
+
+
+#: The palette entry of the node that waits for a WhatsApp message (WB-46b-1).
+#: It follows the pattern of :data:`CHANNEL_POST_META`: only an org on
+#: ``WHATSAPP_CHANNEL_EVENTS_ORGS`` gets it, as it gets the topic
+#: :data:`CHANNEL_EVENT_TOPIC`. The search and the Copilot never offer it.
+WAIT_FOR_MESSAGE_META: dict[str, str] = {
+    "type": "wait_for_message",
+    "category": "logic",
+    "label": "Wait for a message",
+    "description": (
+        "Pause the run until the same person sends the next WhatsApp message. "
+        "The run ends when no message comes in the idle time of the trigger."
+    ),
+}
+
+
+def node_types_for(organization_id: str | None) -> list[dict[str, str]]:
+    """The node types of the palette of one org (CH-TEAM-2b decision 7).
+
+    :data:`NODE_TYPE_META`, plus :data:`CHANNEL_POST_META` only when
+    ``channel_post.org_allowed`` opens the org, and
+    :data:`WAIT_FOR_MESSAGE_META` only for an org with the channel events. The
+    org is the session's, never request input."""
+    from gateway.routes.whatsapp.org_events import channel_events_enabled
+    from gateway.routes.workflows.channel_post import org_allowed
+
+    types = list(NODE_TYPE_META)
+    if org_allowed(organization_id):
+        types.append(CHANNEL_POST_META)
+    if channel_events_enabled(organization_id):
+        types.append(WAIT_FOR_MESSAGE_META)
+    return types
+
+#: The topics a workflow can bind an event trigger to: the `pm.*` events
+#: (WS-27f) and the core app events (STU-E12a, `people.person.updated`, and
+#: CRM-FORMS S3b, `crm.form.submitted`).
 #: Served rather than typed from memory — an editor offering a topic the app
 #: does not emit is a trigger that silently never fires (D7, the same rule the
 #: agent and integration lists already follow).
-PM_EVENT_TOPICS = [
+EVENT_TOPICS = [
     {"source": "projects", "event_type": "pm.task.created", "label": "Task created"},
     {"source": "projects", "event_type": "pm.task.updated", "label": "Task updated"},
     {
@@ -126,7 +224,57 @@ PM_EVENT_TOPICS = [
     {"source": "projects", "event_type": "pm.project.updated", "label": "Project updated"},
     {"source": "projects", "event_type": "pm.project.moved", "label": "Project moved"},
     {"source": "projects", "event_type": "pm.project.deleted", "label": "Project deleted"},
+    {"source": "people", "event_type": "people.person.updated", "label": "Person updated"},
+    {"source": "crm", "event_type": "crm.form.submitted", "label": "Form submitted"},
 ]
+
+#: The five CRM record events (CRX 4b). Like the WhatsApp topic, :func:`event_topics`
+#: serves them only to an org on ``CORE_EVENTS_ORGS``, because an org off the
+#: flag never gets the event and a published workflow would wait for ever.
+CRM_RECORD_TOPICS = [
+    {"source": "crm", "event_type": "crm.lead.created", "label": "Lead made"},
+    {"source": "crm", "event_type": "crm.deal.created", "label": "Deal made"},
+    {"source": "crm", "event_type": "crm.deal.stage_changed", "label": "Deal changed stage"},
+    {"source": "crm", "event_type": "crm.deal.won", "label": "Deal won"},
+    {"source": "crm", "event_type": "crm.deal.lost", "label": "Deal lost"},
+]
+
+#: The old name of the one list, kept for a reader that still imports it.
+PM_EVENT_TOPICS = EVENT_TOPICS
+
+#: The source and the event type of a message on an org WhatsApp number
+#: (WS-WB WB-46a, ``whatsapp_bots.md`` §14.3 WB-46). Only the hand-over
+#: consumer (``routes/whatsapp/org_handover.py``, rule 5a) passes this source
+#: to ``triggers.dispatch_event``.
+CHANNEL_SOURCE = "whatsapp"
+CHANNEL_EVENT_TYPE = "channel.message"
+
+#: The topic of a WhatsApp message. It is NOT in :data:`EVENT_TOPICS`, and no
+#: bus emit site sends it. :func:`event_topics` serves it only to an org on
+#: ``WHATSAPP_CHANNEL_EVENTS_ORGS``.
+CHANNEL_EVENT_TOPIC = {
+    "source": CHANNEL_SOURCE,
+    "event_type": CHANNEL_EVENT_TYPE,
+    "label": "WhatsApp message received",
+}
+
+
+def event_topics(organization_id: str | None) -> list[dict[str, str]]:
+    """The event topics that the editor of *organization_id* offers.
+
+    With ``WHATSAPP_CHANNEL_EVENTS_ORGS`` off for the org, this is
+    :data:`EVENT_TOPICS`, the same object as before WB-46a. On, the list
+    ends with :data:`CHANNEL_EVENT_TOPIC`. The org comes from the session of
+    the caller, never from input."""
+    from gateway.core_events import core_events_allowed
+    from gateway.routes.whatsapp.org_events import channel_events_enabled
+
+    topics = EVENT_TOPICS
+    if core_events_allowed(organization_id):
+        topics = [*topics, *CRM_RECORD_TOPICS]
+    if channel_events_enabled(organization_id):
+        return [*topics, CHANNEL_EVENT_TOPIC]
+    return topics
 
 CONDITION_OPS = [
     "equals",
@@ -143,12 +291,36 @@ CONDITION_OPS = [
 ]
 
 
+def retired_agent_names() -> frozenset[str]:
+    """The names that a workflow refuses: ``_AGENT_REGISTRY`` less
+    ``OFFERED_AGENTS`` (WFC-5, owner 2026-11-30).
+
+    Derived, never copied. A dynamic agent of the org is never in it. The
+    import is NOT failure-tolerant: a caller that cannot read the registry
+    must refuse the node, never run it. The inspector's copy is
+    ``RETIRED_AGENT_NAMES`` in the workflows ``types.ts``. Fence:
+    ``tests/unit/test_workflows_catalog_offer.py``.
+    """
+    from gateway.routes.agent import _AGENT_REGISTRY
+
+    registry = frozenset(str(a.get("name")) for a in _AGENT_REGISTRY if a.get("name"))
+    return registry - OFFERED_AGENTS
+
+
 def known_agent_names() -> set[str]:
-    """Every runnable agent name (static registry + dynamic), best-effort.
+    """The agent names that a workflow ACCEPTS: Ask Mira and the org's own
+    dynamic agents, with no retired name (WFC-5).
+
+    Accept is not offer: the palette and the Copilot still offer Ask Mira
+    only (WFC-2). The retired names go AFTER the union, so a dynamic agent
+    named like a retired one cannot add it back.
 
     Import is deferred and failure-tolerant: catalog and publish validation
-    degrade to skipping the agent-existence check rather than breaking.
+    degrade to skipping the agent-existence check rather than breaking. When
+    the registry does not load, the answer is empty, so no agent validates.
     """
+    from gateway.routes.workflows.engine.graph import is_retired_agent
+
     names: set[str] = set()
     try:
         from gateway.routes.agent import _AGENT_REGISTRY
@@ -162,42 +334,51 @@ def known_agent_names() -> set[str]:
         names.update(str(a.get("name")) for a in _load_dynamic_agents() if a.get("name"))
     except Exception:
         pass
-    return names
+    try:
+        retired = retired_agent_names()
+    except Exception as exc:
+        _log.warning("workflows.retired_agents_unknown", error=str(exc)[:120])
+        return set()
+    return {name for name in names if not is_retired_agent(name, retired)}
 
 
 def _agent_entries() -> list[dict[str, Any]]:
-    entries: list[dict[str, Any]] = []
+    """The agents that a workflow OFFERS: Ask Mira only (WFC-2).
+
+    The entry needs the live registry, so the palette never offers an agent
+    that the runtime cannot resolve. A specialist of ``_AGENT_REGISTRY`` and
+    each dynamic agent stay out of the offer. A dynamic agent stays in
+    ``known_agent_names()``, and a specialist does not (WFC-5). The text of a
+    dynamic agent is member-written, so it never reaches the palette, the
+    search or the Copilot prompt.
+    """
     try:
         from gateway.routes.agent import _AGENT_REGISTRY
 
-        for agent in _AGENT_REGISTRY:
-            entries.append(
-                {
-                    "name": agent.get("name"),
-                    "description": agent.get("description", ""),
-                    "tags": agent.get("tags", []),
-                    "integrations": agent.get("integrations", []),
-                }
-            )
+        registered = {str(a.get("name")) for a in _AGENT_REGISTRY if a.get("name")}
     except Exception as exc:
         _log.warning("workflows.catalog_agents_failed", error=str(exc)[:120])
-    try:
-        from gateway.routes.agent import _load_dynamic_agents
+        return []
+    return [
+        {
+            "name": name,
+            "label": ASK_MIRA_LABEL,
+            "description": ASK_MIRA_DESCRIPTION,
+            "tags": [],
+            "integrations": [],
+        }
+        for name in sorted(OFFERED_AGENTS & registered)
+    ]
 
-        seen = {e["name"] for e in entries}
-        for agent in _load_dynamic_agents():
-            if agent.get("name") and agent["name"] not in seen:
-                entries.append(
-                    {
-                        "name": agent.get("name"),
-                        "description": agent.get("description", ""),
-                        "tags": agent.get("tags", []),
-                        "integrations": agent.get("integrations", []),
-                    }
-                )
-    except Exception:
-        pass
-    return entries
+
+def _offered_integrations() -> list[dict[str, Any]]:
+    """The integration rows that the palette and the search show (owner Q7).
+
+    A row with no registered action has nothing to put on the canvas, so the
+    offer hides it. The data seam stays whole: ``_integration_entries`` keeps
+    every registered service, and a row comes back when an action names it.
+    """
+    return [row for row in _integration_entries() if row["actions"]]
 
 
 def _integration_entries() -> list[dict[str, Any]]:
@@ -262,11 +443,11 @@ async def get_catalog(
     from gateway.routes.workflows.core import parse_jsonb
 
     return {
-        "node_types": NODE_TYPE_META,
+        "node_types": node_types_for(getattr(user, "organization_id", None)),
         "condition_ops": CONDITION_OPS,
-        "event_topics": PM_EVENT_TOPICS,
+        "event_topics": event_topics(getattr(user, "organization_id", None)),
         "agents": _agent_entries(),
-        "integrations": _integration_entries(),
+        "integrations": _offered_integrations(),
         "tools": [_tool_entry(s) for s in list_tools()],
         "modules": [
             {

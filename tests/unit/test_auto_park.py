@@ -81,6 +81,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
@@ -98,6 +100,9 @@ from gateway.routes.workflows import park, scheduler, service, unattended
 from gateway.routes.workflows.engine.handlers import NodeExecutionError
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
+
+from tests.unit import _r8_lists as r8_lists
+from tests.unit._tenant_ladder import triggers_off
 
 _ROOT = Path(__file__).resolve().parents[2]
 _WORKFLOWS = _ROOT / "apps" / "services" / "gateway" / "gateway" / "routes" / "workflows"
@@ -470,8 +475,9 @@ def test_f3_an_approved_word_in_the_snapshot_or_the_payload_resumes_nothing(monk
 def test_f3_a_yes_of_the_decider_resumes_as_the_decider_in_the_rows_org(monkeypatch) -> None:
     seen = _decided_scan(monkeypatch, _decision(
         answered_by="owner@a.test", answer_key="yes", answered_at="now"), {})
+    # STU-B2c-2d: the decided scan alone carries the decision into the run.
     assert seen.resumes == [("r-1", {"resumed_by": "owner@a.test", "organization_id": ORG,
-                                     "pause_id": "p-1"})]
+                                     "pause_id": "p-1", "decided": True})]
 
 
 def test_f3_a_marked_turn_resumes_nothing(monkeypatch) -> None:
@@ -653,11 +659,29 @@ def test_f5_the_question_comes_from_two_stored_fields_only() -> None:
 
 def test_f5_the_decided_scan_lives_in_the_one_org_loop() -> None:
     """No second loop over the orgs and no second scheduler. The decided scan
-    runs inside the loop of ``scan_due_waits``, after its list check."""
+    runs inside the loop of ``scan_due_waits``, after its list check.
+
+    FO-43c-2b (task 6100) adds ONE loop: ``scan_channel_acts``. Q-B of the
+    spec says that the settle of a team channel act has its own loop, gated
+    by ``TEAM_CHANNELS_ORGS`` AND ``DECISIONS_ORGS`` and never by
+    ``WORKFLOW_UNATTENDED_ORGS``. So it cannot live in the loop of
+    ``scan_due_waits``, whose first step is the unattended list check.
+
+    CH-TEAM-2f (task 6333) adds ONE more loop: ``scan_channel_reports``. The
+    spec puts it beside ``scan_channel_acts``, gated by
+    ``channel_post.org_allowed`` before any read.
+
+    WB-46b-1 (task 6518) adds ONE more loop: ``scan_idle_conversations``. The
+    spec (``whatsapp_bots.md`` §14.3 WB-46b, point 8) reads no list for it: it
+    only ends runs, so a flag that goes off leaves no run that waits."""
     tree = ast.parse(_SCHEDULER.read_text(encoding="utf-8"))
     org_calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
                  and _name(n.func) == "_organization_ids"]
-    assert len(org_calls) == 2, "a third loop over the orgs"
+    assert len(org_calls) == 5, "a sixth loop over the orgs"
+    for name in ("scan_channel_acts", "scan_channel_reports", "scan_idle_conversations"):
+        channel = _function(_SCHEDULER, name)
+        assert len([n for n in ast.walk(channel) if isinstance(n, ast.Call)
+                    and _name(n.func) == "_organization_ids"]) == 1, name
     scan = _function(_SCHEDULER, "scan_due_waits")
     loop = next(n for n in ast.walk(scan) if isinstance(n, ast.For))
     assert isinstance(loop.body[0], ast.If)  # the list check comes first
@@ -755,11 +779,19 @@ def _announce_offenders(root: Path) -> set[str]:
     return found
 
 
-def test_only_the_parked_gate_sends_no_created_event() -> None:
+def test_only_three_callers_send_no_created_event() -> None:
     """``announce=False`` takes a task out of every automation, so only the
-    parked gate may pass it. A ``**`` expansion counts as a pass too."""
+    parked gate may pass it, and the human step of STU-E4 (the same loop
+    reason: its task could start the workflow that made it). And a task from a
+    team chat (TC-6): its title can hold the words of a private group, and
+    each member with Workflows reads the payload of a run. FO-43c-2a adds the
+    park of a team channel write (``team_channels/acts.py``): its task is the
+    card of the asker, not the act. A ``**`` expansion counts as a pass too."""
     assert _announce_offenders(_ROOT) == {
+        "apps/services/gateway/gateway/routes/team_chats/my_day.py",
+        "apps/services/gateway/gateway/routes/workflows/human_step.py",
         "apps/services/gateway/gateway/routes/workflows/park.py",
+        "apps/services/gateway/gateway/team_channels/acts.py",
     }
 
 
@@ -830,9 +862,8 @@ def _grant_app_role(ded_admin_url, dedicated: str) -> None:
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
             f"rolname='{_APP_ROLE}') THEN CREATE ROLE {_APP_ROLE} LOGIN; "
             f"END IF; END $$;"))
-        c.execute(text(
-            f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -1074,8 +1105,7 @@ def _comments(w: Any, task_id: str) -> list[Any]:
 def _expire(w: Any, decision_id: str) -> None:
     """Move the decision's clock into the past. The guard trigger refuses that
     change for each role, so the superuser skips triggers for one statement."""
-    with w.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL session_replication_role = replica"))
+    with w.admin_engine.begin() as c, triggers_off(c, "pm_decisions"):
         c.execute(text(
             "UPDATE pm_decisions SET created_at = now() - interval '2 hours', "
             "expires_at = now() - interval '1 minute' WHERE id = CAST(:d AS uuid)"),
@@ -1485,5 +1515,4 @@ class TestParkAndAskOnARealDatabase:
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     """An R8 suite that CI does not list still skips in silence when the
     database gate is disarmed. Match the argument line, not a mention."""
-    workflow = (_ROOT / ".github" / "workflows" / "pr-check.yml").read_text(encoding="utf-8")
-    assert re.search(r"^\s+tests/unit/test_auto_park\.py \\?$", workflow, re.M)
+    assert "tests/unit/test_auto_park.py" in r8_lists.must_run()

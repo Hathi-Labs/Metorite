@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * The words of the admin-consent landing page (WS-17 EM-T3c).
  *
@@ -33,15 +35,15 @@ export const APPROVED_COPY: Record<ApprovedResult, ApprovedCopy> = {
   approved: {
     title: "Approved",
     body:
-      "Microsoft reported that you approved Metorite for your organization. " +
-      "Members of your organization can now connect their mailbox to Metorite.",
+      `Microsoft reported that you approved ${productName()} for your organization. ` +
+      `Members of your organization can now connect their mailbox to ${productName()}.`,
     note: "You can close this page.",
   },
   declined: {
     title: "Approval declined",
     body:
       "Microsoft reported that the approval was declined. " +
-      "Members of your organization cannot connect their Microsoft 365 mailbox until an admin approves Metorite.",
+      `Members of your organization cannot connect their Microsoft 365 mailbox until an admin approves ${productName()}.`,
     note: "To approve, open the approval link again and select Accept.",
   },
   failed: {

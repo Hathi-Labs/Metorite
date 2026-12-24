@@ -1,0 +1,24 @@
+<!--
+  The same app page as install-card.html, as it reads after STU-UX-1: the
+  app's own content comes first, and the card about the app comes second, in
+  plain words. The UX lint must find nothing here.
+-->
+<main>
+  <header><h1>Support tickets</h1></header>
+  <section data-ux="app">
+    <h2>Open tickets</h2>
+    <ul>
+      <li>Printer on floor 2 does not start</li>
+      <li>VPN drops every hour</li>
+    </ul>
+    <button class="cc-control cc-button" data-variant="primary">New ticket</button>
+  </section>
+  <section data-ux="admin">
+    <h2>About this app</h2>
+    <p>Version 1.2.0. You installed it on 1 December 2026.</p>
+    <p>It can read, list and change your tickets.</p>
+    <p>It opens in your browser.</p>
+    <p>Its buttons: Open a ticket, Reply to a ticket.</p>
+    <button class="cc-control cc-button" data-variant="secondary">Uninstall</button>
+  </section>
+</main>

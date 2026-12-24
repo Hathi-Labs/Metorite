@@ -1,16 +1,22 @@
 "use client";
 
+import { CalendarOfferLine } from "@/app/calendar/components/AlsoSyncCalendar";
+import { MENU_OFFER_LABEL, offerFor, type MailboxOffer } from "@/app/calendar/lib/calendarConnections";
+import { useCalendarConnections, useConnect } from "@/app/calendar/lib/useCalendarConnect";
 import AppIcon, { themedIcon } from "@/components/Icon";
 import { ContextMenu, type CtxItem } from "@/components/ContextMenu";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import OverflowTip from "@/components/ui/OverflowTip";
 import RailRow from "@/components/ui/RailRow";
+import { useToast } from "@/components/ui/Toast";
 import { shellChatOn } from "@/lib/shell/chatFlag";
-import { useState } from "react";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { useEffect, useState } from "react";
 import { EmailAccount, EmailFolder, AutomationFeature } from "../lib/types";
 import { MailboxAvatar, mailboxLabel } from "./MailboxChip";
 import { allInboxesFolders } from "../lib/emailStore";
+import { IMPORT_OLDER_LABEL } from "../lib/connect";
 import { hasAllInboxes, pooledMailboxes, separateMark, separateToggle } from "../lib/mailbox";
 import { storageMark } from "../lib/storage";
 
@@ -31,6 +37,14 @@ interface AccountSidebarProps {
   onDisconnect?: (account: EmailAccount) => void;
   /** Rename and recolour a mailbox (EM-T8b). The page owns the dialog. */
   onEditMailbox?: (account: EmailAccount) => void;
+  /** "Import older mail" (task 5225). The page owns the dialog. While the
+   *  extend act is off, only an IMAP mailbox offers it. With `historyLine`,
+   *  each provider does (HIST-3). */
+  onImportOlder?: (account: EmailAccount) => void;
+  /** HIST-3 (task 5264): the line "Mail history: …" of a mailbox whose
+   *  extend act is on, else null. With a line, the menu shows it and offers
+   *  "Import older mail" for each provider. */
+  historyLine?: (account: EmailAccount) => string | null;
   /** "Keep separate" (false) or "Show in All inboxes" (true): the store sends
    *  the `PATCH` (EM-T8g-2, D-EM-28). Without it the menu offers neither. */
   onToggleSeparate?: (id: string, pooled: boolean) => void;
@@ -62,19 +76,46 @@ export function accountMenuItems(
   accounts: ReadonlyArray<EmailAccount>,
   on: {
     onEditMailbox?: (account: EmailAccount) => void;
+    onImportOlder?: (account: EmailAccount) => void;
     onSetDefault?: (id: string) => void;
     onToggleSeparate?: (id: string, pooled: boolean) => void;
     onDisconnect?: (account: EmailAccount) => void;
+    historyLine?: (account: EmailAccount) => string | null;
+    /** CE-10h: the calendar offer of a mailbox, or null. The item ignores Later. */
+    calendarOffer?: (account: EmailAccount) => MailboxOffer | null;
+    onSyncCalendar?: (offer: MailboxOffer) => void;
   },
 ): CtxItem[] {
-  const { onEditMailbox, onSetDefault, onToggleSeparate, onDisconnect } = on;
+  const { onEditMailbox, onImportOlder, onSetDefault, onToggleSeparate, onDisconnect } = on;
   const items: CtxItem[] = [{ kind: "label", label: account.emailAddress }];
+  // HIST-3: the mail history of the mailbox, when its extend act is on.
+  const history = on.historyLine?.(account) ?? null;
+  if (history) items.push({ kind: "label", label: history });
   if (onEditMailbox) {
     items.push({
       kind: "item",
       label: "Name and colour",
       icon: themedIcon("Palette"),
       onSelect: () => onEditMailbox(account),
+    });
+  }
+  if ((history || account.provider === "imap") && onImportOlder) {
+    items.push({
+      kind: "item",
+      label: IMPORT_OLDER_LABEL,
+      icon: themedIcon("History"),
+      onSelect: () => onImportOlder(account),
+    });
+  }
+  // CE-10h: "Sync its calendar…" while the gateway lists an offer for this mailbox.
+  const offer = on.calendarOffer?.(account) ?? null;
+  if (offer && on.onSyncCalendar) {
+    const sync = on.onSyncCalendar;
+    items.push({
+      kind: "item",
+      label: MENU_OFFER_LABEL,
+      icon: themedIcon("Calendar"),
+      onSelect: () => sync(offer),
     });
   }
   if (!account.isDefault && onSetDefault) {
@@ -142,6 +183,8 @@ export function AccountSidebar({
   onSetDefault,
   onDisconnect,
   onEditMailbox,
+  onImportOlder,
+  historyLine,
   onToggleSeparate,
   viewAll = false,
   folderSums = null,
@@ -166,9 +209,17 @@ export function AccountSidebar({
   const shownFolders = viewAll ? allInboxesFolders(folders, folderSums) : folders;
   // The account menu: which account, and where to draw it.
   const [menu, setMenu] = useState<{ account: EmailAccount; x: number; y: number } | null>(null);
+  // CE-10h: the mailbox menu offers "Sync its calendar…" from the same cached list.
+  const calendars = useCalendarConnections();
+  const { connect: connectCalendar, error: connectError } = useConnect();
+  const toast = useToast();
+  // The menu closes on the press, so a refused connect says why in a toast.
+  useEffect(() => {
+    if (connectError) toast.show({ key: "calendar-connect", variant: "error", title: connectError });
+  }, [connectError, toast]);
 
   return (
-    <div className="flex flex-col h-full bg-sidebar text-sidebar-foreground overflow-hidden">
+    <div className="flex flex-col h-full bg-sidebar text-sidebar-foreground overflow-hidden" {...(DESIGN_REFRESH ? { "data-rf-mail-rail": "" } : {})}>
       {showMailbox && (
       <>
       {/* Header */}
@@ -323,6 +374,9 @@ export function AccountSidebar({
                 )}
               </div>
             ))}
+            {/* CE-10h: ONE line for the mailboxes that can sync their calendar, with Later.
+                Draws nothing when none can, or when the member put each one off. */}
+            <CalendarOfferLine className="mt-1 px-1" />
           </div>
         )}
       </div>
@@ -332,7 +386,9 @@ export function AccountSidebar({
           x={menu.x}
           y={menu.y}
           items={accountMenuItems(menu.account, accounts, {
-            onEditMailbox, onSetDefault, onToggleSeparate, onDisconnect,
+            onEditMailbox, onImportOlder, onSetDefault, onToggleSeparate, onDisconnect, historyLine,
+            calendarOffer: (a) => offerFor(calendars.data, a.emailAddress),
+            onSyncCalendar: (o) => void connectCalendar(o.provider, o.address),
           })}
           onClose={() => setMenu(null)}
         />

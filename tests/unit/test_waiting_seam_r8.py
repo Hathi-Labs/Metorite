@@ -18,6 +18,11 @@ provider calls its app's own read, so each case seeds the app's own store:
 * A provider that raises reads ``failed``, never empty.
 * A member who is not an admin gets no ``held_write`` row.
 * A ``chat_ask`` row holds no question text.
+* AP-1c, the kind ``person_ask`` (``TestThePersonAsk``): an open person ask
+  lists once, for its addressee only, as ``person_ask`` and never as
+  ``decision``. The asker and another member get no row, no count and no
+  question text. No row for a task the addressee cannot open, no row that
+  crosses two orgs, and no row for an answered, withdrawn or expired ask.
 
 **Mutations this suite catches.** Commit first, and restore with
 ``git checkout -- <file>``.
@@ -29,6 +34,18 @@ provider calls its app's own read, so each case seeds the app's own store:
   already filters on the member, so no case here can see it go.)
 * M4. ``_chat_asks``: use the question text as the title.
 * M5. ``_caller``: drop the agent check.
+* M6. ``decisions._SOURCE_FILTERS``: make ``"not_person"`` the empty
+  filter, so a person ask lists as ``decision`` too.
+* M7. ``decisions._open_for_decider``: read ``lower(d.asked_by) = :me`` in
+  place of the decider, so the asker gets the row.
+* M8. ``decisions._open_for_decider``: drop ``AND d.closed_at IS NULL``.
+* M9. ``decisions._open_for_decider``: keep every row, with no
+  ``deliverable`` check.
+* M10. ``decisions._open_for_decider``: set ``more`` from ``len(keep)``,
+  the rows after the drop, in place of the rows read.
+* M11. ``decisions._open_for_decider``: read ``LIMIT :lim`` with
+  ``LIST_LIMIT`` and set ``more`` at ``>= LIST_LIMIT``, so exactly the
+  limit reads as a cut.
 
 Run::
 
@@ -210,6 +227,35 @@ def _decision(p: Any, org: str, task: str, decider: str, question: str) -> str:
     return did
 
 
+def _person_ask(p: Any, org: str, task: str, addressee: str, question: str, *,
+                asker: str = ASKER, state: str = "open", older: bool = False) -> str:
+    """A person ask (source ``person``), written past the service guards on
+    purpose: V2 needs a row for an addressee who cannot open the task.
+    ``state`` is ``open``, ``answered``, ``withdrawn`` or ``expired``."""
+    did = str(uuid.uuid4())
+    opts = [{"key": "reply", "label": "Reply"}, {"key": "not_me", "label": "Not me"}]
+    extra_cols, extra_vals = "", ""
+    times = "now(), now() + interval '14 days'"
+    if older:
+        times = "now() - interval '1 hour', now() + interval '14 days'"
+    if state == "answered":
+        extra_cols = ", answered_by, answer_key, answer_reason, answered_at"
+        extra_vals = ", :d, 'reply', 'Done', now()"
+    elif state == "withdrawn":
+        extra_cols, extra_vals = ", closed_at, closed_reason", ", now(), 'withdrawn'"
+    elif state == "expired":
+        times = "now() - interval '2 days', now() - interval '1 day'"
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO pm_decisions (organization_id, id, subject_id, decider, options, "
+            f"question, asked_by, source, created_at, expires_at{extra_cols}) "
+            "VALUES (CAST(:o AS uuid), CAST(:i AS uuid), CAST(:t AS uuid), :d, "
+            f"CAST(:opts AS jsonb), :q, :a, 'person', {times}{extra_vals})"),
+            {"o": org, "i": did, "t": task, "d": addressee, "opts": json.dumps(opts),
+             "q": question, "a": asker})
+    return did
+
+
 def _chat_ask(p: Any, org: str, actor: str) -> str:
     """One waiting chat card in a thread with no chat row. The room layer
     treats such a thread as the caller's own."""
@@ -330,7 +376,7 @@ class TestTheWaitingSeam:
             one_total = await call.total(w.one)
         mine = {f"decision:{d_one}", f"chat_ask:{c_one}", f"app_request:{r_one}"}
         theirs = {f"decision:{d_two}", f"chat_ask:{c_two}", f"app_request:{r_two}"}
-        assert one["sources"] == {"decision": "ok", "chat_ask": "ok",
+        assert one["sources"] == {"decision": "ok", "person_ask": "ok", "chat_ask": "ok",
                                   "app_request": "ok", "held_write": "absent"}
         assert _ids(one) == mine
         assert _ids(two) == theirs
@@ -449,7 +495,7 @@ class TestTheWaitingSeam:
         async def _broken_asks(org: str, me: str) -> None:
             return None  # the read's own answer for a database error
 
-        async def _broken_list(**_kw: Any) -> dict[str, Any]:
+        async def _broken_list(*_a: Any, **_kw: Any) -> dict[str, Any]:
             raise RuntimeError("the decisions read failed")
 
         monkeypatch.setattr(chat, "_my_waiting_asks", _broken_asks)
@@ -458,12 +504,14 @@ class TestTheWaitingSeam:
             assert answer["sources"]["chat_ask"] == "failed"
             assert answer["sources"]["decision"] == "ok"
             assert "chat_ask" not in answer["totals"]
-            monkeypatch.setattr(decisions, "list_decisions", _broken_list)
+            monkeypatch.setattr(decisions, "open_decisions", _broken_list)
             answer = await call.waiting(w.one)
             total = await call.total(w.one)
-        assert answer["sources"]["decision"] == "failed"
-        assert not _ids(answer, "decision")
-        assert total["sources"]["decision"] == "failed"
+        # D6: the read raises, so both kinds of it read failed, never empty.
+        for kind in ("decision", "person_ask"):
+            assert answer["sources"][kind] == "failed", kind
+            assert not _ids(answer, kind)
+            assert total["sources"][kind] == "failed", kind
 
     async def test_a_flag_that_is_off_reads_absent(self, w, monkeypatch):
         from acb_common import get_settings
@@ -474,6 +522,183 @@ class TestTheWaitingSeam:
             monkeypatch.setattr(settings, name, value)
         async with _session(w.p) as call:
             answer = await call.waiting(w.one)
-        assert answer["sources"] == {"decision": "absent", "chat_ask": "absent",
-                                     "app_request": "absent", "held_write": "absent"}
+        assert answer["sources"] == {"decision": "absent", "person_ask": "absent",
+                                     "chat_ask": "absent", "app_request": "absent",
+                                     "held_write": "absent"}
         assert answer["items"] == []
+
+
+class TestThePersonAsk:
+    """AP-1c: the addressee half of the kind ``person_ask``."""
+
+    async def test_d1_a_person_ask_lists_once_as_person_ask(self, w):
+        p = w.p
+        ask = _person_ask(p, p.org_a, w.task, ONE, "Which supplier do we use?")
+        align = _decision(p, p.org_a, w.task, ONE, "Align question")
+        async with _session(p) as call:
+            one = await call.waiting(w.one)
+            total = await call.total(w.one)
+        assert _ids(one, "person_ask") == {f"person_ask:{ask}"}
+        # Never as a decision. An align (or auto) decision stays a decision.
+        assert _ids(one, "decision") == {f"decision:{align}"}
+        assert f"decision:{ask}" not in _ids(one)
+        (row,) = [r for r in one["items"] if r["kind"] == "person_ask"]
+        assert set(row) == {"id", "kind", "title", "waiter", "href", "since", "acts"}
+        assert row["title"] == "Which supplier do we use?"
+        # The asker's directory name (``_seed_member`` sets it to the address).
+        assert row["waiter"] == ASKER
+        assert row["href"] == f"/projects?task={w.task}"
+        assert row["since"]
+        assert [(a["id"], a["label"], a["way"], a["href"]) for a in row["acts"]] == [
+            ("answer", "Answer", "open", f"/projects?task={w.task}")]
+        assert "due_at" not in row
+        # D2: the addressee's count holds the ask once.
+        assert total["count"] == 2
+        assert total["sources"]["person_ask"] == "ok"
+
+    async def test_d1_an_auto_decision_stays_a_decision(self, w):
+        p = w.p
+        did = str(uuid.uuid4())
+        with p.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO pm_decisions (organization_id, id, subject_id, decider, options, "
+                "question, asked_by, source) VALUES (CAST(:o AS uuid), CAST(:i AS uuid), "
+                "CAST(:t AS uuid), :d, CAST(:opts AS jsonb), 'Auto?', 'system:auto', 'auto')"),
+                {"o": p.org_a, "i": did, "t": w.task, "d": ONE, "opts": json.dumps(YES_NO)})
+        async with _session(p) as call:
+            one = await call.waiting(w.one)
+        assert _ids(one, "decision") == {f"decision:{did}"}
+        assert not _ids(one, "person_ask")
+
+    async def test_d2_the_asker_and_another_member_get_no_row(self, w):
+        p = w.p
+        _person_ask(p, p.org_a, w.task, ONE, "Only for one")
+        asker = _principal(ASKER, p.org_a)
+        async with _session(p) as call:
+            got_asker = await call.waiting(asker)
+            total_asker = await call.total(asker)
+            got_two = await call.waiting(w.two)
+            total_two = await call.total(w.two)
+        for answer, total in ((got_asker, total_asker), (got_two, total_two)):
+            assert not _ids(answer, "person_ask")
+            assert not _ids(answer, "decision")
+            assert "Only for one" not in json.dumps(answer)
+            assert total["count"] == 0
+
+    async def test_d3_no_row_for_a_task_the_addressee_cannot_open(self, w):
+        p = w.p
+        hidden = _person_ask(p, p.org_a, w.hidden, ONE, "Hidden task")
+        # A task that the addressee could open, then lost: the grant goes.
+        moved = _seed_task(p, p.org_a, ASKER, grants=(ASKER, ONE))
+        lost = _person_ask(p, p.org_a, moved, ONE, "Moved out of reach")
+        with p.admin_engine.begin() as c:
+            c.execute(text(
+                "DELETE FROM pm_project_grants WHERE subject = :s AND project_id = "
+                "(SELECT project_id FROM pm_tasks WHERE id = CAST(:t AS uuid))"),
+                {"s": ONE, "t": moved})
+        async with _session(p) as call:
+            answer = await call.waiting(w.one)
+            total = await call.total(w.one)
+        assert f"person_ask:{hidden}" not in _ids(answer)
+        assert f"person_ask:{lost}" not in _ids(answer)
+        assert not _ids(answer, "person_ask")
+        assert "Hidden task" not in json.dumps(answer)
+        assert "Moved out of reach" not in json.dumps(answer)
+        assert total["count"] == 0
+
+    async def test_d4_no_person_ask_crosses_two_orgs(self, w):
+        p = w.p
+        a_ask = _person_ask(p, p.org_a, w.task, ONE, "Org A ask")
+        # Org B: the SAME address as member one of org A, and its own member.
+        b_same = _person_ask(p, p.org_b, w.task_b, ONE, "Org B same", asker=BEE)
+        b_own = _person_ask(p, p.org_b, w.task_b, BEE, "Org B own", asker=ONE)
+        async with _session(p) as call:
+            in_a = await call.waiting(w.one)
+            one_in_b = await call.waiting(w.one_b)
+            in_b = await call.waiting(w.bee)
+        assert _ids(in_a, "person_ask") == {f"person_ask:{a_ask}"}
+        # The same address in an org B session reads no org A row. (That
+        # address is no member of org B, so its org B ask is not deliverable.)
+        assert f"person_ask:{a_ask}" not in _ids(one_in_b)
+        assert f"person_ask:{b_same}" not in _ids(in_a)
+        assert _ids(in_b, "person_ask") == {f"person_ask:{b_own}"}
+        assert "Org B" not in json.dumps(in_a)
+        assert "Org A" not in json.dumps(one_in_b) + json.dumps(in_b)
+
+    async def test_d5_an_answered_withdrawn_or_expired_ask_gives_no_row(self, w):
+        p = w.p
+        gone = {_person_ask(p, p.org_a, w.task, ONE, f"Ask {state}", state=state)
+                for state in ("answered", "withdrawn", "expired")}
+        async with _session(p) as call:
+            answer = await call.waiting(w.one)
+            total = await call.total(w.one)
+        assert not _ids(answer, "person_ask")
+        assert not ({f"person_ask:{g}" for g in gone} | {f"decision:{g}" for g in gone}) & _ids(answer)
+        assert total["count"] == 0
+        assert answer["sources"]["person_ask"] == "ok"
+
+    async def test_d6_both_routes_404_with_waiting_off_and_absent_with_decisions_off(
+            self, w, monkeypatch):
+        from acb_common import get_settings
+
+        p = w.p
+        _person_ask(p, p.org_a, w.task, ONE, "Behind a flag")
+        async with _session(p) as call:
+            monkeypatch.setattr(get_settings(), "decisions_orgs", "")
+            answer = await call.waiting(w.one)
+            assert answer["sources"]["person_ask"] == "absent"
+            assert answer["sources"]["decision"] == "absent"
+            assert "Behind a flag" not in json.dumps(answer)
+            monkeypatch.setattr(get_settings(), "decisions_orgs", "*")
+            monkeypatch.setattr(get_settings(), "waiting_orgs", "")
+            for path in ("/shell/waiting", "/shell/waiting/count"):
+                got = await call(w.one, path)
+                assert got.status_code == 404, path
+                assert "Behind a flag" not in got.text
+
+    async def test_exactly_the_limit_is_not_capped(self, w, monkeypatch):
+        from gateway.routes.projects import decisions
+
+        p = w.p
+        monkeypatch.setattr(decisions, "LIST_LIMIT", 2)
+        for n in range(2):
+            _person_ask(p, p.org_a, w.task, ONE, f"Ask {n}")
+        async with _session(p) as call:
+            answer = await call.waiting(w.one)
+            total = await call.total(w.one)
+        assert len(_ids(answer, "person_ask")) == 2
+        assert "person_ask" not in answer["capped"]
+        assert "person_ask" not in total["capped"]
+        assert total["count"] == 2
+
+    async def test_a_drop_of_hidden_tasks_never_hides_a_cut(self, w, monkeypatch):
+        """F1: ``more`` reads the rows before the drop. Two newer asks on a
+        hidden task fill the limit, so the older visible ask is cut. The
+        answer must say capped, never an empty list that reads complete."""
+        from gateway.routes.projects import decisions
+
+        p = w.p
+        monkeypatch.setattr(decisions, "LIST_LIMIT", 2)
+        _person_ask(p, p.org_a, w.task, ONE, "Older visible ask", older=True)
+        for n in range(2):
+            _person_ask(p, p.org_a, w.hidden, ONE, f"Hidden ask {n}")
+        async with _session(p) as call:
+            answer = await call.waiting(w.one)
+            total = await call.total(w.one)
+        assert "Hidden ask" not in json.dumps(answer)
+        assert "person_ask" in answer["capped"]
+        assert "person_ask" in total["capped"]
+
+    async def test_the_person_ask_read_is_capped_when_it_stops(self, w, monkeypatch):
+        from gateway.routes.projects import decisions
+
+        p = w.p
+        monkeypatch.setattr(decisions, "LIST_LIMIT", 2)
+        for n in range(3):
+            _person_ask(p, p.org_a, w.task, ONE, f"Ask {n}")
+        async with _session(p) as call:
+            answer = await call.waiting(w.one)
+            total = await call.total(w.one)
+        assert len(_ids(answer, "person_ask")) == 2
+        assert "person_ask" in answer["capped"]
+        assert "person_ask" in total["capped"]

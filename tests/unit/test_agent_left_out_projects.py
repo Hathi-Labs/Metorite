@@ -62,7 +62,7 @@ from sqlalchemy import text
 
 from tests.unit import test_agent_oauth_server as oauth
 from tests.unit import test_mcp_edge_authority as auth
-from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit._tenant_ladder import tenant_engine_scope, triggers_off
 
 # The fixtures of the two suites. ``world`` is the promoted catalog of the
 # authority suite, and ``armed`` arms branch 0 under its tripwire. ``web`` is
@@ -262,8 +262,7 @@ def trees(world):
     k.one("UPDATE pm_projects SET parent_project_id = CAST(:c2 AS uuid)"
           " WHERE id = CAST(:c1 AS uuid) RETURNING id", c1=p["Cy1"], c2=p["Cy2"])
     p["X"] = k.project("X")
-    with world.admin.begin() as c:
-        c.execute(text("SET LOCAL session_replication_role = replica"))
+    with world.admin.begin() as c, triggers_off(c, "pm_projects"):
         c.execute(text("UPDATE pm_projects SET parent_project_id = CAST(:y AS uuid)"
                        " WHERE id = CAST(:x AS uuid)"), {"y": p["Y"], "x": p["X"]})
     return SimpleNamespace(clean=clean, other=other, broken=broken, p=p, seed=a)

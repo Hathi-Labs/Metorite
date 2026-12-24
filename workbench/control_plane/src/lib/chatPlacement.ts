@@ -47,8 +47,17 @@ import { bareToolName } from "@/lib/toolSteps";
 export type Placement = "ask" | "evidence" | "write" | "answer";
 
 /** Tools whose result the member must answer. The chat draws them itself
- *  (`AgentChat`'s confirmation queue and question cards). */
-const ASK: readonly string[] = ["request_confirmation", "ask_questions", "ask_user"];
+ *  (`AgentChat`'s confirmation queue and question cards). The record writes
+ *  of AI Studio first ask, and their result is a request that waits: its
+ *  card is `components/studio/StudioToolCards.tsx` (STU-B2c-2c). */
+const ASK: readonly string[] = [
+  "request_confirmation",
+  "ask_questions",
+  "ask_user",
+  "studio_record_create",
+  "studio_record_update",
+  "studio_record_delete",
+];
 
 /**
  * Tools that draw a card the model chose. `emit_generative_ui` is here, and
@@ -68,6 +77,14 @@ const ANSWER: readonly string[] = [
   "my_tasks_plan_day",
   "my_tasks_replan_day",
   "my_tasks_rollover",
+  // AI Studio (STU-F5a): a read of the records draws a live table, a view of
+  // the read like `render_tasks`. Its text result is for the model, and its
+  // card (`components/studio/StudioRecordsCard.tsx`) never writes.
+  "studio_record_list",
+  // STU-MAPS MAPS-1b-i: a map of places or of figures by region. Its text result is for the
+  // model, and its card (`components/maps/MapToolCard.tsx`) reads the `map_card` event.
+  "show_map",
+  "map_route",
 ];
 
 /** Reads. Projects names are manifest class A (held by the Python fence). */
@@ -78,6 +95,12 @@ const EVIDENCE: readonly string[] = [
   "list_tasks",
   "export_tasks",
   "find_tasks",
+  "find_similar_tasks",
+  // WS-SF SF-5b: the stored triage verdicts of the intake queue.
+  "triage_verdict",
+  // WS-AGA AGA-11: the agents at work, and the recent runs of one agent.
+  "agents_list",
+  "agent_recent_runs",
   "task_detail",
   "task_dataset",
   "my_work",
@@ -93,6 +116,13 @@ const EVIDENCE: readonly string[] = [
   "watchers",
   "project_access",
   "project_authorities",
+  // WS-39 LP-1a: the updates of a project.
+  "list_project_updates",
+  // WS-39 SP-5a: the cycles of a project, and the status of one cycle.
+  "list_cycles",
+  "cycle_detail",
+  // WS-39 TPL-1a: the templates of the organization.
+  "list_templates",
   "my_decisions",
   "project_views",
   "recurrence",
@@ -100,6 +130,7 @@ const EVIDENCE: readonly string[] = [
   "fit_for_task",
   "rebalance",
   "find_conflicts",
+  "get_plan",
   "analytics_stuck",
   "analytics_load",
   "analytics_throughput",
@@ -109,6 +140,12 @@ const EVIDENCE: readonly string[] = [
   "report_recipients",
   "waiting_agent_requests",
   "needs_attention",
+  "agent_questions",
+  // SW-121c (task 5039): who answers for the member, a read.
+  "answer_stand_ins",
+  // FORGE-W4: the machines and the sessions of the member's own agents.
+  "agent_places",
+  "agent_sessions",
   "report_render",
   "open_in_app",
   "show_view",
@@ -157,10 +194,62 @@ const EVIDENCE: readonly string[] = [
   "get_pipeline",
   "get_record",
   "get_timeline",
+  // P-3 (task 3954): the suggestions of the field map and the AI analysis.
+  "crm_mapping_suggestions",
+  "crm_preview_suggestion",
+  "crm_analysis_status",
+  // WS-CRM CRM-M2f and CRM-M2i (task 3953): the Field map and its plan.
+  "crm_field_map",
+  "crm_list_mapping_plans",
+  // Task 3952: the form of a record type, and the lead conversion map.
+  "crm_field_layout",
+  "crm_conversion_mapping",
+  // WS-CRM CRM-M2h (task 3955): the open setup questions.
+  "crm_list_questions",
+  "crm_my_question_picks",
+  "crm_check_question_sum",
+  // P-3f (task 3956): the business rules, the saved views and the digests.
+  "crm_list_rules",
+  "crm_list_views",
+  "crm_list_digests",
+  // P-3g (task 3957): the timeline of a module record.
+  "crm_module_timeline",
+  // P-3h (task 3958): the Zoho connection, the sync status and the sync health.
+  "crm_zoho_connection",
+  "crm_sync_status",
+  "crm_sync_health",
+  // P-3i (task 3959): the cutover preview and status, the settings and the counts.
+  "crm_cutover_preview",
+  "crm_cutover_status",
+  "crm_settings",
+  "crm_record_counts",
+  // CRM-M10 S10a (task 4943): the web forms, their targets, one form, the
+  // submissions and the codes. No answer shows the token of a form.
+  "crm_list_forms",
+  "crm_form_targets",
+  "crm_get_form",
+  "crm_form_submissions",
+  "crm_form_embed",
+  // CRM-M10-UX-4 (task 5014): the test submit of a form. The CRM keeps nothing.
+  "crm_test_form",
+  // CRX-4f (task 6059): the read of the funnel.
+  "crm_funnel",
+  // CRX 10f-1 (task 6199): the reads of the products and their prices.
+  "crm_list_products",
+  "crm_list_prices",
   // ── Every data agent (WS-48, `acb_skills/narrowing.py`) ────────────────
   // `narrow_and_read` searches, picks and reads, and changes nothing. One
   // name serves the email and the WhatsApp agents.
   "narrow_and_read",
+  // ── AI Studio (the `studio` pack, `read_only=True`) ────────────────────
+  // STB-6a: the workflows, one workflow, or (STU-E4b) the human steps of one run.
+  "studio_workflow_read",
+  // PAR-8a: the runs of a workflow, the check of a draft, and the parts of a step.
+  "studio_workflow_runs",
+  "studio_workflow_check",
+  "studio_workflow_catalog",
+  // PAR-9 (task 3950): the Custom Apps of the App Workshop, read only.
+  "custom_app_read",
 ];
 
 /** Writes. Projects names are manifest class B or C. */
@@ -174,6 +263,11 @@ const WRITE: readonly string[] = [
   "update_task",
   "assign",
   "comment",
+  // WS-39 LP-1a: one update of a project, with its health.
+  "post_project_update",
+  // WS-39 SP-5a: plan a cycle, and put tasks in it or take them out.
+  "create_cycle",
+  "plan_cycle",
   "add_subtasks",
   "link_tasks",
   "unlink_tasks",
@@ -187,7 +281,18 @@ const WRITE: readonly string[] = [
   "link_tasks_batch",
   // Several edits, a different change for each task, one card with rows.
   "update_tasks",
+  // SP-8a: the contract of an epic, one card.
+  "set_epic_contract",
+  "set_project_github_repo",
   "watch",
+  // WS-55 EA-18d: the member answers one agent question, one card.
+  "answer_agent_question",
+  // FORGE-W4: the member starts or stops a coding agent, one card each.
+  "start_agent",
+  "stop_agent",
+  // SW-121c (task 5039): the member names or ends a stand-in, one card each.
+  "add_answer_stand_in",
+  "remove_answer_stand_in",
   "complete",
   "defer",
   "unarchive_task",
@@ -213,6 +318,8 @@ const WRITE: readonly string[] = [
   "capture_intake",
   "create_area",
   "triage_intake",
+  // WS-SF SF-5b: the card of one triage verdict.
+  "check_known_bug",
   "mark_notifications_read",
   // ── Projects (class C, the guarded acts) ───────────────────────────────
   "archive_project",
@@ -243,7 +350,22 @@ const WRITE: readonly string[] = [
   "revoke_access",
   "pin_authority",
   "unpin_authority",
+  // WS-39 LP-1a: the delete of a project update, class C.
+  "delete_project_update",
+  // WS-39 SP-5a: a cycle starts and a cycle closes, class C.
+  "start_cycle",
+  "close_cycle",
+  // WS-39 TPL-1a: an org-wide template, and a project made from one.
+  "save_as_template",
+  "create_project_from_template",
   "answer_decision",
+  // SW-43c: the member's own answer to an agent, taken back or changed. Class C.
+  "change_agent_answer",
+  // SW-18c: a person approves agent work, or sends it back. Class C.
+  "approve_agent_work",
+  // WS-AP AP-10a: a member asks a person, and withdraws the ask. Each shows a card.
+  "ask_person",
+  "withdraw_ask",
   "add_report_recipient",
   "remove_report_recipient",
   "set_report_schedule",
@@ -327,6 +449,79 @@ const WRITE: readonly string[] = [
   "update_deal_status",
   "log_activity",
   "convert_lead",
+  // P-3 (task 3954): a suggestion of the field map, and a new AI analysis.
+  "crm_decide_suggestion",
+  "crm_rerun_analysis",
+  // WS-CRM CRM-M2b: a field of a record, and a task done or due.
+  "crm_update_record",
+  "crm_update_task",
+  // WS-CRM CRM-M3a: a new deal pipeline, on one card.
+  "crm_create_pipeline",
+  // CRM-SET SET-1a (task 6263): a whole CRM setup on one card, and its Undo.
+  "crm_apply_setup",
+  // WS-CRM CRM-M2e (task 3951): a stage, a lead status or a lost reason.
+  "crm_edit_status",
+  "crm_edit_lost_reason",
+  // Task 3994: delete a stage or a lost reason, and set the stage order.
+  "crm_delete_status",
+  "crm_delete_lost_reason",
+  "crm_order_statuses",
+  // Task 3952: a field, a section, the order of a form, and the lead conversion map.
+  "crm_edit_field",
+  "crm_retire_field",
+  "crm_edit_field_section",
+  "crm_delete_field_section",
+  "crm_order_fields",
+  "crm_map_conversion_field",
+  // WS-CRM CRM-M2f and CRM-M2i (task 3953): a field rule and the plan.
+  "crm_edit_field_rule",
+  "crm_draft_mapping_plan",
+  "crm_approve_mapping_plan",
+  "crm_restore_mapping_plan",
+  // WS-CRM CRM-M2h (task 3955): an answer, a dismissal and a batch of best guesses.
+  "crm_answer_setup_question",
+  "crm_dismiss_question",
+  "crm_accept_best_guesses",
+  // WS-CRM P-3e (task 3955): the Undo of a dismissal, the clear of a pick and a
+  // change of an answer in use.
+  "crm_undo_dismissal",
+  "crm_clear_my_question_pick",
+  "crm_change_setup_answer",
+  // P-3f (task 3956): a business rule and a saved view.
+  "crm_edit_rule",
+  "crm_delete_rule",
+  "crm_edit_view",
+  "crm_delete_view",
+  // P-3g (task 3957): a record delete, a module record edit, and a deal contact.
+  "crm_delete_record",
+  "crm_update_module_record",
+  "crm_add_deal_contact",
+  "crm_remove_deal_contact",
+  // P-3h (task 3958): Sync now, and the hold of one module of the Zoho sync.
+  "crm_sync_now",
+  "crm_set_module_sync",
+  // P-3i (task 3959): the rename of a record type.
+  "crm_rename_records",
+  // CRM-M10 S10b (task 5352): the seven writes of a web form, each on a card.
+  // WF-6a (task 5905): a write of a draft has no card.
+  "crm_create_form",
+  "crm_update_form",
+  "crm_pause_form",
+  "crm_publish_form",
+  "crm_close_form",
+  "crm_new_form_link",
+  "crm_delete_form",
+  // CRX-1b (task 2734): a module that a company makes, and a record of one.
+  "crm_create_module",
+  "crm_add_module_record",
+  // WF-2d (task 5897): a module from the questions of a form.
+  "crm_module_from_form",
+  // WF-3c (task 6092): the changes of a live form.
+  "crm_publish_form_changes",
+  "crm_restore_form",
+  // CRX 10f-1 (task 6199): a price of a catalog product.
+  "crm_add_price",
+  "crm_change_price",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",
@@ -413,7 +608,9 @@ export function familyOf(name: string): CardFamily | undefined {
 // ── Generative UI: an ask or an answer ─────────────────────────────────────
 
 /** The templates the member fills in and submits. */
-export const ASK_TEMPLATES: ReadonlySet<string> = new Set(["formCard", "optionPicker", "planCard"]);
+export const ASK_TEMPLATES: ReadonlySet<string> = new Set([
+  "formCard", "optionPicker", "planCard", "crmSetupUnderstood", "crmSetupPath",
+]);
 
 const MAX_DEPTH = 20;
 
@@ -459,7 +656,7 @@ export function genUiTitle(spec: unknown): string {
 /**
  * The title of a template that names itself by another field than `title`:
  * a weather card by its place, a flight by its number. The template draws
- * this as its one header (`TemplateHead` in `genUITemplates.tsx`), and the
+ * this as its one header (`TemplateHead` in `genui/templateFrame.tsx`), and the
  * fold's toggle is named by it too, so the name a screen reader hears is the
  * words on the row. Any other template reads `data.title`.
  */
@@ -504,7 +701,9 @@ export const CACHED_SEGMENTS_MAX_CHARS = 32_000;
  * The segments a cached copy of a turn keeps: only when a generative-UI card
  * of the turn carries a stamp, because only `genUiFlow` needs them, and only under
  * {@link CACHED_SEGMENTS_MAX_CHARS}. Else `undefined`, and the turn draws in
- * the old layout from its `content` (review round 1, P1-a).
+ * the old layout from its `content` (review round 1, P1-a). A turn with the
+ * step-line mark keeps them too (task 5843): its step lines are segments, and
+ * with no segments a cached copy would draw them inside the answer.
  */
 export function segmentsForCache<E extends { name?: string; segmentCutoff?: number }>(
   segments: readonly { id: string; text: string }[] | undefined,
@@ -514,7 +713,10 @@ export function segmentsForCache<E extends { name?: string; segmentCutoff?: numb
   // Every CUSTOM event carries a stamp since round 1, so the stamp alone is
   // no test. Only a generative-UI card places itself by it (round 2, P3).
   const placed = (customEvents ?? []).some(
-    (e) => e.name === "generative_ui" && typeof e.segmentCutoff === "number");
+    (e) => (e.name === "generative_ui" && typeof e.segmentCutoff === "number")
+      // The literal of `STEP_NARRATION_EVENT`: `lib/stepNarration.ts` reads
+      // this module, so it does not import that one (`stepNarration.test.ts`).
+      || e.name === "step_narration");
   if (!placed) return undefined;
   const chars = segments.reduce((n, s) => n + s.text.length, 0);
   return chars <= CACHED_SEGMENTS_MAX_CHARS ? [...segments] : undefined;
@@ -523,7 +725,9 @@ export function segmentsForCache<E extends { name?: string; segmentCutoff?: numb
 /** One block of the body of a turn, in the order it streamed. */
 export type FlowBlock =
   | { kind: "text"; text: string }
-  | { kind: "cards"; indexes: number[] };
+  | { kind: "cards"; indexes: number[] }
+  /** Task 5553: the receipts of the turn, at their place (`receiptPlace.ts`). */
+  | { kind: "records"; indexes: number[] };
 
 /**
  * The body of a turn as text and card blocks, in stream order, or `null`
@@ -547,11 +751,12 @@ export type FlowBlock =
 export function genUiFlow(
   segments: readonly { text: string }[] | undefined,
   cutoffs: readonly (number | undefined)[],
+  records: readonly number[] = [],
 ): FlowBlock[] | null {
   const segs = segments ?? [];
   const stamped = (c: number | undefined): c is number =>
     typeof c === "number" && Number.isInteger(c) && c >= 0;
-  if (!cutoffs.some(stamped) || segs.length === 0) return null;
+  if ((!cutoffs.some(stamped) && records.length === 0) || segs.length === 0) return null;
 
   const blocks: FlowBlock[] = [];
   const pushText = (text: string) => {
@@ -566,6 +771,8 @@ export function genUiFlow(
   for (let j = 0; j <= segs.length; j++) {
     // The cards that arrived when the turn held `j` segments come before
     // segment `j`. A stamp past the end draws after the last segment.
+    const here = records.flatMap((c, i) => (c === j ? [i] : []));
+    if (here.length) blocks.push({ kind: "records", indexes: here });
     pushCards(
       cutoffs
         .map((c, i) => [c, i] as const)

@@ -33,6 +33,7 @@
  */
 
 import { createElement, useContext } from "react";
+import dynamic from "next/dynamic";
 
 import { EntityIndexContext } from "@/components/ChatEntityPill";
 import FencedText from "@/components/FencedText";
@@ -56,10 +57,23 @@ import {
 } from "@/lib/studio/dataDoor";
 import StudioTable from "@/components/studio/StudioTable";
 import StudioBoard from "@/components/studio/StudioBoard";
+import StudioChart from "@/components/studio/StudioChart";
+import StudioGallery from "@/components/studio/StudioGallery";
+import StudioStat from "@/components/studio/StudioStat";
+import StudioFlowLoading from "@/components/studio/StudioFlowLoading";
+import { isFlowNode, parseFlowSource } from "@/lib/studio/flowModel";
+import { parseAggregate } from "@/lib/studio/aggregateModel";
 import { StudioDataContext } from "@/lib/studio/dataContext";
 import { TypedActionButton } from "@/lib/studio/TypedActionButton";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { type AccentHue, accentForHue } from "@/lib/statusAccent";
+
+// STU-D8: the Process flow draws on a Studio page only (it needs a door), so the graph code, with
+// `@xyflow/react` and its style sheet, loads on that page alone and never rides in the chat bundle.
+const StudioFlow = dynamic(() => import("@/components/studio/StudioFlow"), {
+  ssr: false,
+  loading: () => <StudioFlowLoading />,
+});
 
 // ─── Schema ────────────────────────────────────────────────────────────────
 
@@ -196,9 +210,23 @@ function BoundSource({
   if (s(node.type) === "template" && props.name === "board") {
     return <StudioBoard data={rest.data} rows={rows} door={door} />;
   }
-  // A Table with inline edit needs the door to write a cell (STU-D2b).
+  // A gallery is not a template of the registry either: it takes the image address from the door (STU-D19a).
+  if (s(node.type) === "template" && props.name === "gallery") {
+    return <StudioGallery data={rest.data} rows={rows} address={door.fileAddress ?? null} />;
+  }
+  // A Chart or a Stat of an aggregate (STU-D4): one row, the C2b result. A read that is no
+  // aggregate falls through and draws as the template always did.
+  if (s(node.type) === "template" && (props.name === "chart" || props.name === "sparkTrend") && parseAggregate(rows)) {
+    return props.name === "chart"
+      ? <StudioChart data={rest.data} rows={rows} />
+      : <StudioStat data={rest.data} rows={rows} />;
+  }
+  // A Table with inline edit needs the door to write a cell (STU-D2b). A Table with row actions
+  // needs it to run an action (STU task 4849), and so does one with a bulk bar (STU-LY-2b).
   const gridProps = (rest.data ?? {}) as Record<string, unknown>;
-  if (s(node.type) === "template" && props.name === "dataGrid" && gridProps.editable === true && source) {
+  const needsDoor = gridProps.editable === true
+    || [gridProps.rowActions, gridProps.bulk].some((list) => Array.isArray(list) && list.length > 0);
+  if (s(node.type) === "template" && props.name === "dataGrid" && needsDoor && source) {
     return <StudioTable data={gridProps} rows={rows} door={door} source={source} />;
   }
   const bound: GenUINode = s(node.type) === "template"
@@ -239,6 +267,10 @@ function Node({
   const props = (node.props ?? {}) as Record<string, unknown>;
   // With a door, a bound node draws its loading, empty and error states, so
   // it is not "empty" for want of rows.
+  // The Process flow reads a workflow, not a package object, so it does not go through the door
+  // (STU-D8). It draws on a Studio page only: chat has no door.
+  const flowSource = door && isFlowNode(type, props) ? parseFlowSource(props.source) : null;
+  if (flowSource) return <StudioFlow source={flowSource} />;
   if (door && bindsSource(type, props)) {
     return (
       <BoundSource node={node} door={door} onAction={onAction} answered={answered}

@@ -31,8 +31,9 @@
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
+import SelectButton from "@/components/ui/SelectButton";
 import { firstField } from "../lib/focus";
-import { useId, useRef, useState, type RefObject } from "react";
+import { useId, useRef, useState, type ComponentType, type ReactNode, type RefObject } from "react";
 import type { FieldGroup } from "../lib/fields";
 import { useCrmModeValue } from "../lib/modeContext";
 import { linkFields, pickerNoun, pickerPlural, type Pick } from "../lib/recordPicker";
@@ -44,9 +45,12 @@ import {
   placeRefusal,
 } from "../lib/recordForm";
 import type { CrmRefusal } from "../lib/store";
-import type { EntitySlug } from "../lib/types";
-import { useFieldLayout, useSourceLabels } from "../lib/useCrmMode";
+import { DEFAULT_LEAD_LIST, leadPipelineOptions } from "../lib/pipelines";
+import type { DealPipeline, EntitySlug } from "../lib/types";
+import { useFieldLayout, usePlacesFlag, useSourceLabels } from "../lib/useCrmMode";
+import { EMPTY_FORM, formEmpty, placeBodyNew, type PlaceForm } from "../lib/places";
 import FieldInput from "./FieldInput";
+import PlaceGroup from "./PlaceGroup";
 import RecordPicker from "./RecordPicker";
 
 type FixedField = {
@@ -56,6 +60,24 @@ type FixedField = {
   kind?: "text" | "number" | "date";
   required?: boolean;
 };
+
+type FieldLabelProps = { className: string; children: ReactNode };
+
+/**
+ * The guide's anchors on the fixed fields of the create form (GD-10b-2,
+ * `assistant_guide.md` §5.7). The tour rings a field by its anchor, and F1
+ * reads each attribute as a literal, so each anchored field has its own label
+ * here. The key is the entity and the field. A field with no entry draws a
+ * plain `label`.
+ */
+const GUIDE_LABEL: Record<string, ComponentType<FieldLabelProps>> = {
+  "deals.name": (p) => <label data-guide="crm.form-name" {...p} />,
+  "deals.amount": (p) => <label data-guide="crm.form-amount" {...p} />,
+  "leads.first_name": (p) => <label data-guide="crm.form-first-name" {...p} />,
+  "leads.organization_name": (p) => <label data-guide="crm.form-company" {...p} />,
+  "leads.email": (p) => <label data-guide="crm.form-email" {...p} />,
+};
+const PlainLabel = (p: FieldLabelProps) => <label {...p} />;
 
 const FORMS: Record<EntitySlug, { title: string; fields: FixedField[] }> = {
   deals: {
@@ -107,6 +129,10 @@ type CreateProps = {
   saving: boolean;
   /** The refusal of the last save (CRM-C4b, the 422 rule), from the store. */
   refusal?: CrmRefusal | null;
+  /** CRM-M4b: the lead pipelines that a new lead may join. None: no picker. */
+  leadPipelines?: DealPipeline[] | null;
+  /** The lead pipeline on screen, which the picker starts on. */
+  leadPipelineId?: string | null;
   onClose: () => void;
   onCreate: (body: Record<string, unknown>) => void | Promise<void>;
 };
@@ -140,6 +166,8 @@ export function QuickCreateForm({
   entity,
   saving,
   refusal = null,
+  leadPipelines = null,
+  leadPipelineId = null,
   onClose,
   onCreate,
   bodyRef,
@@ -159,6 +187,16 @@ export function QuickCreateForm({
   const takesContact = !locked && entity === "deals";
   const [company, setCompany] = useState<Pick | null>(null);
   const [contact, setContact] = useState<Pick | null>(null);
+
+  // CRX 11a: the Place group of a lead, a contact and a company, on the flag
+  // only. A deal reads the place of its company.
+  const takesPlace = usePlacesFlag(!locked) && entity !== "deals";
+  const [place, setPlace] = useState<PlaceForm>(EMPTY_FORM);
+  // False while a typed PIN waits for its lookup: Create waits too.
+  const [placeReady, setPlaceReady] = useState(true);
+
+  const pipes = entity === "leads" && !locked && leadPipelines?.length ? leadPipelines : null;
+  const [pipe, setPipe] = useState(leadPipelineId ?? DEFAULT_LEAD_LIST);
 
   const [values, setValues] = useState<Record<string, string>>({});
   /** The custom values that the member changed. The rest show their default. */
@@ -191,7 +229,7 @@ export function QuickCreateForm({
   }
 
   function submit() {
-    if (missing.length) return;
+    if (missing.length || (takesPlace && !placeReady)) return;
     const body: Record<string, unknown> = {};
     for (const field of form.fields) {
       const value = (values[field.key] ?? "").trim();
@@ -203,10 +241,13 @@ export function QuickCreateForm({
         field.kind === "number" ? Number.parseFloat(value) : value;
     }
     Object.assign(body, linkFields(entity, takesCompany ? company : null, takesContact ? contact : null));
+    if (pipes?.some((p) => p.id === pipe)) body.pipeline_id = pipe;
     const { custom, errors } = createSubmission(customDefs, edited, locked);
     setChecked(errors);
     if (Object.keys(errors).length > 0) return;
     if (custom) body.custom = custom;
+    // What the group shows: an input cleared beside a PIN stays empty.
+    if (takesPlace && !formEmpty(place)) body.place = placeBodyNew(place);
     setSent(true);
     setChangedSince([]);
     void onCreate(body);
@@ -220,10 +261,23 @@ export function QuickCreateForm({
             {placed.top}
           </p>
         )}
+        {pipes && (
+          <PickerRow label="Lead pipeline">
+            <SelectButton
+              label="Lead pipeline"
+              value={pipe}
+              options={leadPipelineOptions(pipes).filter((o) => o.value)}
+              onChange={setPipe}
+              disabled={saving}
+              widthClass="w-full"
+            />
+          </PickerRow>
+        )}
         {form.fields.map((field) => {
           const error = serverError(field.key);
+          const Label = GUIDE_LABEL[`${entity}.${field.key}`] ?? PlainLabel;
           return (
-            <label key={field.key} className="block">
+            <Label key={field.key} className="block">
               <span className="mb-1 block text-[10px] uppercase tracking-wide text-muted-foreground">
                 {field.label}
                 {field.required && <span className="text-destructive"> *</span>}
@@ -254,11 +308,11 @@ export function QuickCreateForm({
                   {error}
                 </span>
               )}
-            </label>
+            </Label>
           );
         })}
         {takesCompany && (
-          <PickerRow label={pickerNoun("organizations", labels)}>
+          <PickerRow label={pickerNoun("organizations", labels)} anchor="company">
             <RecordPicker
               target="organizations"
               label={pickerNoun("organizations", labels)}
@@ -269,7 +323,7 @@ export function QuickCreateForm({
           </PickerRow>
         )}
         {takesContact && (
-          <PickerRow label={pickerNoun("contacts", labels)}>
+          <PickerRow label={pickerNoun("contacts", labels)} anchor="contact">
             <RecordPicker
               target="contacts"
               label={pickerNoun("contacts", labels)}
@@ -280,6 +334,9 @@ export function QuickCreateForm({
               companyName={company?.name ?? null}
             />
           </PickerRow>
+        )}
+        {takesPlace && (
+          <PlaceGroup value={place} onChange={setPlace} disabled={saving} onReady={setPlaceReady} />
         )}
         {groups.length > 0 && (
           <CustomFieldGroups
@@ -307,8 +364,9 @@ export function QuickCreateForm({
         </Button>
         <Button
           size="sm"
+          data-guide="crm.form-create"
           loading={saving}
-          disabled={saving || missing.length > 0}
+          disabled={saving || missing.length > 0 || (takesPlace && !placeReady)}
           onClick={submit}
         >
           Create
@@ -319,12 +377,40 @@ export function QuickCreateForm({
 }
 
 /** A picker of the create form, under the caption that the fixed fields use. */
-function PickerRow({ label, children }: { label: string; children: React.ReactNode }) {
+function PickerRow({
+  label,
+  children,
+  anchor,
+}: {
+  label: string;
+  children: React.ReactNode;
+  /** The guide's anchor of this row (GD-10b-2). F1 needs a literal for each. */
+  anchor?: "company" | "contact";
+}) {
+  const caption = (
+    <span className="mb-1 block text-[10px] uppercase tracking-wide text-muted-foreground">
+      {label}
+    </span>
+  );
+  if (anchor === "company") {
+    return (
+      <div data-guide="crm.form-company">
+        {caption}
+        {children}
+      </div>
+    );
+  }
+  if (anchor === "contact") {
+    return (
+      <div data-guide="crm.form-contact">
+        {caption}
+        {children}
+      </div>
+    );
+  }
   return (
     <div>
-      <span className="mb-1 block text-[10px] uppercase tracking-wide text-muted-foreground">
-        {label}
-      </span>
+      {caption}
       {children}
     </div>
   );

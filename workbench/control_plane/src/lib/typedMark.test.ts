@@ -109,24 +109,35 @@ describe("each send path of the chat", () => {
     const calls = callsOf(chat, "submitText");
     const marked = calls.filter((c) => c.includes("typed"));
     expect(marked).toEqual([
-      "autoSend.text, askTyped ? { typed: true } : undefined",
+      // STU-B2c-2c: the ask also passes `onKept`, which carries no mark.
+      "autoSend.text, askTyped ? { typed: true, onKept } : { onKept }",
+      // CO-19a: a moved message with files carries the mark of the box it left.
+      "composeMessage(moved.text, att.items), moved.typed ? { typed: true } : undefined",
       "withFiles ? composeMessage(input, att.items) : input, typed ? { typed: true } : undefined",
     ]);
-    // Every other call names its words only: no second argument.
+    // Every other call names its words only. HRD-17c: it may add the hold
+    // mark, which is no typed mark (`historyHold.fence.test.ts`).
     for (const call of calls.filter((c) => !c.includes("typed"))) {
-      expect(call, call).not.toMatch(/,\s*\{/);
+      expect(call, call).not.toMatch(/,\s*\{(?!\s*hold:)/);
     }
     // The composer reads the mark of the box, never a fixed `true`.
     expect(chat).toContain("const typed = composerTyped(boxMarkRef.current);");
     expect(chat).toContain("const askTyped = autoSend.typed === true;");
+    // CO-19a: the move reads the same two sources, and never a fixed `true`.
+    expect(chat).toContain("typed: composerTyped(boxMarkRef.current), via });");
+    expect(chat).toContain('typed: m.typed === true, via: "menu" });');
   });
 
   it("a pill, a choice, a feed starter and a card action go through handleChoice, with no mark", () => {
     const choice = chat.match(/const handleChoice = useCallback\(\s*\(choice: string\) => \{([^}]*)\}/);
-    expect(choice?.[1].trim()).toBe("submitText(choice);");
-    // The feed starters, the starter pills under the day's brief (WS-62
-    // CF-4b) and the "Follow up" pills.
-    expect(chat.match(/onPick=\{handleChoice\}/g)).toHaveLength(3);
+    expect(choice?.[1].trim()).toBe("submitText(choice, HOLD_WORDS);");
+    // The feed starters and the starter pills under the day's brief (WS-62 CF-4b).
+    // Task 4419 removed the "Follow up" pills, so two remain.
+    expect(chat.match(/onPick=\{handleChoice\}/g)).toHaveLength(2);
+    // Task 4419: the gray suggestion is filled text. Tab and its chip go through
+    // `suggestToComposer`, which marks the box as filled, and send nothing.
+    expect(chat).toMatch(/suggestToComposer\(ghost\.text\)/);
+    expect(chat).toMatch(/const suggestToComposer = useCallback\(\(text: string\) => \{\s*boxMarkRef\.current = filled\(boxMarkRef\.current, false\)/);
     // The choices and the card actions in a bubble (`MessageBubble.renderGenUi`).
     expect(chat).toMatch(/onChoice=\{handleChoice\}/);
     const bubble = read("components/MessageBubble.tsx");

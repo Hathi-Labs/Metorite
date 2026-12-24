@@ -440,7 +440,10 @@ async def test_f_a_delete_during_a_move_stays_deleted(ns, monkeypatch) -> None:
         with ns.admin_engine.connect() as c:
             return c.execute(text(
                 "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
-                "AND query LIKE 'DELETE FROM mcp_servers%'")).scalar_one()
+                "AND query LIKE 'DELETE FROM mcp_servers%' "
+                # CIV-4e-2: this database only. Another xdist worker's database
+                # is on the same server. Fence: test_lock_probes_name_their_database.py.
+                "AND datname = current_database()")).scalar_one()
 
     reader = asyncio.create_task(mcp.servers_for_org(ns.org_a))
     await asyncio.wait_for(reached.wait(), 10)
@@ -472,14 +475,24 @@ async def test_g_the_stored_test_sends_the_decrypted_header_through_the_guard(
 ) -> None:
     from gateway import outbound_guard
 
-    sent: list[tuple[str, str, dict[str, str]]] = []
+    sent: list[httpx.Request] = []
 
-    async def _fetch(method: str, url: str, *, headers: dict[str, str] | None = None,
-                     **_: Any) -> Any:
-        sent.append((method, url, dict(headers or {})))
-        return outbound_guard.Answer(status_code=200, body=b"{}")
+    # Task 4625: the Test is an MCP handshake through the pinned client.
+    def _speaks_mcp(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        msg = json.loads(request.content)
+        if "id" not in msg:
+            return httpx.Response(202)
+        result: dict[str, Any] = {"tools": []}
+        if msg["method"] == "initialize":
+            result = {"protocolVersion": msg["params"]["protocolVersion"],
+                      "capabilities": {"tools": {}}, "serverInfo": {"name": "f", "version": "1"}}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": msg["id"], "result": result})
 
-    monkeypatch.setattr(outbound_guard, "request", _fetch)
+    monkeypatch.setattr(outbound_guard, "_resolve", lambda _h, _p: ["93.184.216.34"])
+    monkeypatch.setattr(outbound_guard, "_is_local_address", lambda _a: False)
+    monkeypatch.setattr(outbound_guard, "_mcp_inner_transport",
+                        lambda: httpx.MockTransport(_speaks_mcp))
     name_a, name_b = _name("ga"), _name("gb")
     # Written by the registry writer itself, so only a decrypt of the blob
     # can give the route the header.
@@ -489,15 +502,14 @@ async def test_g_the_stored_test_sends_the_decrypted_header_through_the_guard(
     assert SENTINEL not in _registry(ns, ns.org_a)[name_a]["whole"]
 
     res = await _call(_user(ADMIN_A, ns.org_a), "POST", f"/integrations/mcp/{name_a}/test")
-    assert res.status_code == 200 and res.json() == {"ok": True, "tools": None, "error": None}
-    assert len(sent) == 1
-    method, url, headers = sent[0]
-    assert (method, url) == ("GET", "https://a.example.com/mcp")
-    assert headers["Authorization"] == SENTINEL
+    assert res.status_code == 200 and res.json() == {"ok": True, "tools": 0, "error": None}
+    assert sent and all(r.headers["host"] == "a.example.com" for r in sent)
+    assert all(r.headers["authorization"] == SENTINEL for r in sent)
     assert SENTINEL not in res.text
 
+    before = len(sent)
     other = await _call(_user(ADMIN_A, ns.org_a), "POST", f"/integrations/mcp/{name_b}/test")
-    assert other.status_code == 404 and len(sent) == 1, "a test reached another org's server"
+    assert other.status_code == 404 and len(sent) == before, "a test reached another org's server"
 
 
 # ── H: the read model lists each MCP server once ────────────────────────────

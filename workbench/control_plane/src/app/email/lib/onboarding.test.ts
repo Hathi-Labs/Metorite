@@ -17,9 +17,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { isKnownIcon } from "@/lib/icons";
 
+import { historySinceLine } from "../components/automation/ai-settings/HistoryTab";
 import { OnboardingPanel } from "../components/OnboardingPanel";
+import { RulesStepView } from "../components/OnboardingRulesStep";
 import { SyncBanner } from "../components/SyncBanner";
-import { shouldPollFirstSync } from "./connect";
+import type { ProcessPastStatus } from "./api";
+import { reconnectAction, shouldPollFirstSync } from "./connect";
+import { useEmailStore } from "./emailStore";
 import {
   AWAITING_RANGE_PHASE,
   IMPORT_PHASE_LINES,
@@ -34,10 +38,24 @@ import {
   onboardingStage,
   rangeDonePercent,
   shortDate,
+  RULES_STEP_COPY,
+  sortingRow,
   syncBanners,
   type SyncBannerPhase,
 } from "./onboarding";
-import type { EmailAccount } from "./types";
+import {
+  SORT_REREAD_MAX,
+  endRun,
+  pastJobEnd,
+  SWEEP_RECONNECT,
+  sortEndLine,
+  sortEndTone,
+  sortEndOf,
+  sortRunWatcher,
+  sortSignInStep,
+  type SortEnd,
+} from "./sortRun";
+import type { EmailAccount, RulesJob } from "./types";
 
 const EMAIL_APP = join(__dirname, "..");
 
@@ -585,17 +603,39 @@ describe("email-sync-banner-polls: every row keeps the page polling", () => {
     ["importing", { ...running, importPhase: "importing" }],
   ];
   const RESYNC: Partial<EmailAccount> = { ...running, initialSyncDone: true, importPhase: "resyncing" };
+  // HIST-3 (task 5264): the run of older mail after an extend.
+  const HISTORY: Partial<EmailAccount> = { ...running, initialSyncDone: true, importPhase: "history", importEstimate: null };
 
   const rowPhase = (account: Partial<EmailAccount>) => syncBanners([{ ...account, id: "a" }])[0]?.phase;
 
   it("the page gates its poll on shouldPollFirstSync", () => {
     const PAGE = codeOnly(read("page.tsx"));
     expect(PAGE).toContain("const firstSyncPending = shouldPollFirstSync(accounts);");
-    expect(PAGE).toMatch(/if \(!firstSyncPending\) return;/);
+    // HIST-3 (task 5264): a run of older mail polls too.
+    // EM-S11: a run of the rules polls too.
+    expect(PAGE).toMatch(/if \(!firstSyncPending && !historyPending && !sortingPending\) return;/);
+    expect(PAGE).toContain("const sortingPending = sweepAwaited || accounts.some((a) => a.rulesJob || a.sweepJob);");
+    expect(PAGE).toContain("const historyPending = accounts.some(historyRunning);");
   });
 
   it("names a case for every phase that gives a row", () => {
-    const covered = [...FIRST_IMPORT.map(([p]) => p), rowPhase(RESYNC)].sort();
+    // EM-S11: a run of the rules gives the `sorting` row.
+    const SORTING: Partial<EmailAccount> = {
+      initialSyncDone: true,
+      rulesJob: { phase: "processing", processed: 1, total: 2 },
+    };
+    // EM-S11b: a cleaner sweep gives the `cleaning` row.
+    const CLEANING: Partial<EmailAccount> = {
+      initialSyncDone: true,
+      sweepJob: { phase: "processing", processed: 1, total: 0 },
+    };
+    const covered = [
+      ...FIRST_IMPORT.map(([p]) => p),
+      rowPhase(RESYNC),
+      rowPhase(HISTORY),
+      rowPhase(SORTING),
+      rowPhase(CLEANING),
+    ].sort();
     expect(covered).toEqual(Object.keys(SYNC_BANNER_LINES).sort());
   });
 
@@ -698,9 +738,12 @@ describe("email-sync-banner: the row on screen", () => {
 
   it("sits under the header on the page, and FirstSyncBanner is gone", () => {
     const PAGE = codeOnly(read("page.tsx"));
-    expect(PAGE).toContain("const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null);");
+    expect(PAGE).toContain(
+      "const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null, { rulesStep: rulesStepFor });",
+    );
     expect(PAGE.match(/<SyncBanner\b/g)).toHaveLength(1);
-    expect(PAGE).toContain("<SyncBanner rows={syncRows} />");
+    // HIST-3 (task 5264) adds Stop and the end rows of a run of older mail.
+    expect(PAGE).toMatch(/<SyncBanner\s+rows=\{syncRows\}/);
     const at = PAGE.indexOf("<SyncBanner");
     // Below the reconnect banner, which wins attention for a failed mailbox.
     const reconnect = PAGE.indexOf("{action.label}");
@@ -714,5 +757,643 @@ describe("email-sync-banner: the row on screen", () => {
     const files = walk(EMAIL_APP).map((f) => f.replace(/\\/g, "/"));
     expect(files.some((f) => f.endsWith("components/FirstSyncBanner.tsx"))).toBe(false);
     expect(files.filter((f) => /FirstSyncBanner/.test(codeOnly(readFileSync(f, { encoding: "utf-8" }))))).toEqual([]);
+  });
+});
+
+// ── EM-S11 (D-EM-73, §14.4.6b): the run of the rules in the banner ──────────
+
+/** A mailbox of a member of Contoso whose first import is over. */
+function contoso(id: string, extra: Partial<EmailAccount> = {}): EmailAccount {
+  return {
+    id,
+    provider: "imap",
+    emailAddress: `${id}@contoso.example`,
+    label: id,
+    unreadCount: 0,
+    syncEnabled: true,
+    initialSyncDone: true,
+    ...extra,
+  };
+}
+
+const job = (processed: number, total: number, phase: RulesJob["phase"] = "processing"): RulesJob => ({
+  phase,
+  processed,
+  total,
+});
+
+describe("email-sorting-row: a run of the rules in the sync banner", () => {
+  const rowsOf = (accounts: EmailAccount[], opts: { rulesStep?: string } = {}) =>
+    syncBanners(accounts, null, { locale: "en-US", ...opts });
+
+  it("a running run gives a sorting row with its count", () => {
+    const [row] = rowsOf([contoso("a", { rulesJob: job(340, 900) })]);
+    expect([row.phase, row.line, row.detail, row.percent]).toEqual([
+      "sorting",
+      "Sorting with your rules",
+      "340 of 900 emails",
+      37,
+    ]);
+  });
+
+  it("downloading reads its own line, with no bar and no count", () => {
+    const [row] = rowsOf([contoso("a", { rulesJob: job(0, 120, "downloading") })]);
+    expect([row.line, row.percent, row.detail]).toEqual(["Getting older mail to sort", null, ""]);
+  });
+
+  it("one email is singular, an unknown total has no bar, and 100% waits for the end", () => {
+    expect(rowsOf([contoso("a", { rulesJob: job(0, 1) })])[0].detail).toBe("0 of 1 email");
+    const [none] = rowsOf([contoso("a", { rulesJob: job(0, 0) })]);
+    expect([none.percent, none.detail]).toEqual([null, ""]);
+    expect(rowsOf([contoso("a", { rulesJob: job(900, 900) })])[0].percent).toBe(SYNC_BANNER_MAX_PERCENT);
+  });
+
+  it("a mailbox with no run, which is what a test run sends, has no row", () => {
+    expect(rowsOf([contoso("a")])).toEqual([]);
+  });
+
+  it.each([
+    { initialSyncDone: false, importPhase: "importing" },
+    { importPhase: "resyncing" },
+    { importPhase: "history" },
+  ] as Partial<EmailAccount>[])("an import or a Resync row wins: %o", (extra) => {
+    const rows = rowsOf([contoso("a", { ...extra, rulesJob: job(1, 2) })]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].phase).not.toBe("sorting");
+    expect(sortingRow(contoso("a", { ...extra, rulesJob: job(1, 2) }))).toBeNull();
+  });
+
+  it("two mailboxes give two rows", () => {
+    const rows = rowsOf([contoso("a", { rulesJob: job(1, 2) }), contoso("b", { rulesJob: job(3, 4) })]);
+    expect(rows.map((r) => r.account.id)).toEqual(["a", "b"]);
+  });
+
+  it("the header leaves out the mailbox of the rules step, which draws the same count", () => {
+    const a = contoso("a", { rulesJob: job(340, 900) });
+    const b = contoso("b", { rulesJob: job(1, 2) });
+    expect(rowsOf([a, b], { rulesStep: "a" }).map((r) => r.account.id)).toEqual(["b"]);
+    const row = sortingRow(a, { locale: "en-US" });
+    expect(row?.detail).toBe("340 of 900 emails");
+    const html = renderToStaticMarkup(
+      createElement(RulesStepView, {
+        phase: "ready",
+        installed: 0,
+        installedNone: false,
+        busy: null,
+        error: null,
+        replyRule: true,
+        draft: { state: "loading" },
+        settingsBusy: false,
+        pastFrom: "2026-01-01",
+        sort: { state: "running" },
+        sorting: row,
+        onRecommended: () => {},
+        onChooseOwn: () => {},
+        onSkip: () => {},
+        onProcessPast: () => {},
+        onDraftChange: () => {},
+        onInsights: () => {},
+        onDone: () => {},
+      }),
+    );
+    expect(html).toContain("340 of 900 emails");
+    expect(html).toContain("Sorting with your rules");
+    expect(html).toContain('role="progressbar"');
+    expect(html).not.toContain("Sort my imported mail");
+    expect(html).not.toContain(RULES_STEP_COPY.sortRunning);
+  });
+});
+
+describe("email-sorting-end: how a run ended", () => {
+  const last = job(340, 900);
+  const line = (status: Partial<ProcessPastStatus> | undefined, seen: RulesJob = last) => {
+    const end = sortEndOf(status, seen);
+    return end && end !== "running" ? sortEndLine(end, { locale: "en-US" }) : end;
+  };
+
+  it("done names the count and the matched mail, never a count of moved mail", () => {
+    expect(line({ status: "done", processed: 900, total: 900, applied: 312 })).toBe(
+      "Sorted 900 emails. Your rules matched 312.",
+    );
+    expect(line({ status: "done", processed: 1, total: 1, applied: 0 })).toBe("Sorted 1 email. Your rules matched none.");
+  });
+
+  it("done with mail that the AI could not decide says so", () => {
+    expect(line({ status: "done", processed: 890, total: 900, applied: 3 })).toBe(
+      "Sorted 890 emails. Your rules matched 3. 10 emails could not be sorted. Run it again in AI settings.",
+    );
+    expect(line({ status: "done", processed: 0, total: 9 })).toBe(
+      "Sorting stopped: the AI was not available. Run it again in AI settings.",
+    );
+    expect(line({ status: "done", processed: 0, total: 0 })).toBe("No email needed sorting.");
+  });
+
+  it("an error reads the plain cause, never the raw error", () => {
+    expect(line({ status: "error", error: "ConnectError a@contoso.example", error_cause: "your mailbox sign-in failed" }))
+      .toBe("Sorting stopped: your mailbox sign-in failed. Run it again in AI settings.");
+    expect(line({ status: "error", error: "ConnectError a@contoso.example" })).toBe(
+      "Sorting stopped: something went wrong while it ran. Run it again in AI settings.",
+    );
+  });
+
+  it("running then idle, or an empty answer, gives the stop line", () => {
+    const stopped =
+      "Sorting stopped at 340 of 900. Run it again in AI settings. It skips the mail that is already sorted.";
+    expect(line({ status: "idle" })).toBe(stopped);
+    expect(line(undefined)).toBe(stopped);
+  });
+
+  it("a stop with no known total names no count", () => {
+    expect(line({ status: "idle" }, job(0, 50, "downloading"))).toBe(
+      "Sorting stopped. Run it again in AI settings. It skips the mail that is already sorted.",
+    );
+    expect(line({ status: "idle" }, job(0, 0))).toContain("Sorting stopped. Run");
+  });
+
+  it("a test run that took the tracker proves nothing", () => {
+    expect(sortEndOf({ status: "running", dry_run: true }, last)).toBeNull();
+    expect(sortEndOf({ status: "done", dry_run: true, processed: 5 }, last)).toBeNull();
+    expect(sortEndOf({ status: "running" }, last)).toBe("running");
+  });
+});
+
+describe("email-sorting-watch: the one read at the end", () => {
+  const DONE: Partial<ProcessPastStatus> = { status: "done", processed: 2, total: 2, applied: 1 };
+
+  function watch(answers: Array<Partial<ProcessPastStatus> | Error>, atMount?: EmailAccount[]) {
+    let ends: ReadonlyMap<string, unknown> = new Map();
+    const status = vi.fn<(id: string, run: string) => Promise<Partial<ProcessPastStatus>>>(async () => {
+      const next = answers.shift() ?? { status: "idle" as const };
+      if (next instanceof Error) throw next;
+      return next;
+    });
+    const reread = vi.fn();
+    const watcher = sortRunWatcher({ status, reread, emit: (e) => (ends = e), atMount });
+    // A rules end reads as its mailbox. A sweep end keeps its `:sweep`.
+    return { watcher, status, reread, ends: () => [...ends.keys()].map((k) => k.replace(/:rules$/, "")) };
+  }
+  const settled = () => new Promise((done) => setTimeout(done, 0));
+  const on = [contoso("a", { rulesJob: job(1, 2) })];
+  const off = [contoso("a")];
+
+  it("reads the status once, when the run leaves the list", async () => {
+    const w = watch([DONE]);
+    w.watcher.observe(on);
+    w.watcher.observe(on);
+    expect(w.status).not.toHaveBeenCalled();
+    w.watcher.observe(off);
+    w.watcher.observe(off);
+    await settled();
+    expect(w.status).toHaveBeenCalledTimes(1);
+    expect(w.ends()).toEqual(["a"]);
+  });
+
+  it("a page that opens after the run is over reads nothing and shows no line", async () => {
+    const w = watch([DONE]);
+    w.watcher.observe(off);
+    await settled();
+    expect(w.status).not.toHaveBeenCalled();
+    expect(w.ends()).toEqual([]);
+  });
+
+  it("a failed read claims no end, after two more tries", async () => {
+    vi.useFakeTimers();
+    try {
+      const down = new Error("offline");
+      const w = watch([down, down, down]);
+      w.watcher.observe(on);
+      w.watcher.observe(off);
+      await vi.runAllTimersAsync();
+      expect(w.status).toHaveBeenCalledTimes(3);
+      expect(w.ends()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stop clears the retry timer, so no read runs after the page left", async () => {
+    vi.useFakeTimers();
+    try {
+      const w = watch([new Error("offline"), DONE]);
+      w.watcher.observe(on);
+      w.watcher.observe(off);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+      w.watcher.stop();
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.runAllTimersAsync();
+      expect(w.status).toHaveBeenCalledTimes(1);
+      expect(w.ends()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the list that the store held at the mount starts no watch", async () => {
+    const w = watch([DONE], on);
+    w.watcher.observe(on);
+    w.watcher.observe(off);
+    await settled();
+    expect(w.status).not.toHaveBeenCalled();
+    expect(w.ends()).toEqual([]);
+  });
+
+  it("asks for the list at most SORT_REREAD_MAX times for one run, and a new run counts again", async () => {
+    const w = watch(Array.from({ length: 20 }, () => ({ status: "running" as const })));
+    w.watcher.observe(on);
+    const leave = async () => {
+      for (let i = 0; i < SORT_REREAD_MAX + 3; i++) {
+        w.watcher.observe([contoso("a")]);
+        await settled();
+      }
+    };
+    await leave();
+    expect(w.reread).toHaveBeenCalledTimes(SORT_REREAD_MAX);
+    expect(w.ends()).toEqual([]);
+    w.watcher.observe([contoso("a", { rulesJob: job(0, 2) })]);
+    await leave();
+    expect(w.reread).toHaveBeenCalledTimes(2 * SORT_REREAD_MAX);
+  });
+
+  it("a PATCH answer about one mailbox keeps the run that the store holds", () => {
+    useEmailStore.setState({ accounts: [contoso("a", { rulesJob: job(1, 2) }), contoso("b")] });
+    useEmailStore.getState().replaceAccount(contoso("a", { label: "Renamed" }));
+    const [a, b] = useEmailStore.getState().accounts;
+    expect([a.label, a.rulesJob]).toEqual(["Renamed", job(1, 2)]);
+    expect(b.rulesJob).toBeUndefined();
+    useEmailStore.setState({ accounts: [] });
+  });
+
+  it("a second run drops the old line, and a late answer about the first too", async () => {
+    const w = watch([DONE, DONE]);
+    w.watcher.observe(on);
+    w.watcher.observe(off);
+    await settled();
+    w.watcher.observe(on);
+    expect(w.ends()).toEqual([]);
+    w.watcher.observe(off);
+    // The next run starts before the answer lands.
+    w.watcher.observe(on);
+    await settled();
+    expect(w.ends()).toEqual([]);
+  });
+
+  it("a closed line stays closed", async () => {
+    const w = watch([DONE]);
+    w.watcher.observe(on);
+    w.watcher.observe(off);
+    await settled();
+    w.watcher.dismiss("a");
+    w.watcher.observe(off);
+    await settled();
+    expect(w.ends()).toEqual([]);
+  });
+
+  it("a `running` answer reads the mailboxes again and claims no end", async () => {
+    const w = watch([{ status: "running" }, DONE]);
+    w.watcher.observe(on);
+    w.watcher.observe(off);
+    await settled();
+    expect(w.reread).toHaveBeenCalledTimes(1);
+    expect(w.ends()).toEqual([]);
+    w.watcher.observe([contoso("a")]);
+    await settled();
+    expect(w.ends()).toEqual(["a"]);
+  });
+
+  it("a mailbox that left the list takes its line with it", async () => {
+    const w = watch([DONE]);
+    w.watcher.observe(on);
+    w.watcher.observe(off);
+    await settled();
+    w.watcher.observe([]);
+    expect(w.ends()).toEqual([]);
+  });
+});
+
+describe("email-sorting-two-surfaces: AI settings reads the same end model", () => {
+  const applied = (extra: Partial<ProcessPastStatus>) => ({ dry_run: false, ...extra }) as ProcessPastStatus;
+  const inbox = (status: ProcessPastStatus) => {
+    const end = sortEndOf(status, job(0, 0));
+    return end && end !== "running" ? sortEndLine(end) : "";
+  };
+
+  it.each([
+    { status: "done", processed: 900, total: 900, applied: 312 },
+    { status: "done", processed: 0, total: 900, applied: 0 },
+    { status: "done", processed: 890, total: 900, applied: 3 },
+    { status: "error", error: "raw a@contoso.example", error_cause: "your mailbox sign-in failed", error_code: "sign_in" },
+    { status: "error", error: "raw a@contoso.example" },
+  ] as Partial<ProcessPastStatus>[])("says what the inbox says: %o", (extra) => {
+    const status = applied(extra);
+    const banner = pastJobEnd(status);
+    expect(banner.line).toBe(inbox(status));
+    expect(banner.line).not.toContain("contoso");
+  });
+
+  it("an AI that was down is no success, and a test run keeps its own words", () => {
+    expect(pastJobEnd(applied({ status: "done", processed: 0, total: 900 })).ok).toBe(false);
+    expect(pastJobEnd(applied({ status: "done", dry_run: true, total: 2, applied: 1 })).line).toBe(
+      "Processed 2 emails — 1 would match a rule.",
+    );
+    expect(pastJobEnd(applied({ status: "error", dry_run: true, error: "raw a@contoso.example" })).line).toBe(
+      "Processing failed: something went wrong while it ran.",
+    );
+  });
+
+  it("a refused sign-in names the step of the reconnect banner, never a second run alone", () => {
+    const status = applied({ status: "error", error_cause: "your mailbox sign-in failed", error_code: "sign_in" });
+    expect(inbox(status)).toBe(
+      "Sorting stopped: your mailbox sign-in failed. Reconnect to sign in again, then run it again in AI settings.",
+    );
+    const imap = sortSignInStep(reconnectAction({ provider: "imap" }, new Set()));
+    expect(imap).toBe(
+      "Disconnect it from the account menu, then connect it again. After that, run it again in AI settings.",
+    );
+    expect(pastJobEnd(status, { signInStep: imap }).line).toContain("connect it again");
+  });
+});
+
+describe("email-sorting-screen: the end line and the wiring", () => {
+  const banner = (end: SortEnd) =>
+    renderToStaticMarkup(
+      createElement(SyncBanner<EmailAccount>, {
+        rows: [],
+        sortEnds: [{ account: contoso("a"), end }],
+        onSortHistory: () => {},
+        onDismissSortEnd: () => {},
+      }),
+    );
+
+  it("a done line links to the History and closes", () => {
+    const html = banner({ kind: "done", sorted: 900, matched: 312, left: 0, since: "2026-12-23T10:42:00Z" });
+    expect(html).toContain("Sorted 900 emails. Your rules matched 312.");
+    expect(html).toContain("See what changed");
+    expect(html).toContain('aria-label="Dismiss the sorting line, a@contoso.example"');
+  });
+
+  it("a stop line has no link", () => {
+    const html = banner({ kind: "stopped", processed: 340, total: 900 });
+    expect(html).toContain("Sorting stopped at 340 of 900.");
+    expect(html).not.toContain("See what changed");
+  });
+
+  it("the gateway field reaches the mailbox, and a start reads the list at once", () => {
+    const PAGE = codeOnly(read("page.tsx"));
+    expect(PAGE).toContain("onPastRunStarted={() => void refreshAccounts()}");
+    expect(PAGE).toContain(
+      "sorting={selectedAccount.rulesJob ? sortingRow(selectedAccount) : null}",
+    );
+    // EM-S11b: the start of a sweep tells the watcher, then reads the list.
+    expect(PAGE).toMatch(/onSweepStarted=\{\(id\) => \{\s*expectRun\(id, "sweep"\);\s*void refreshAccounts\(\);/);
+    expect(codeOnly(read("components/automation/AutomationView.tsx"))).toContain("onSweepStarted={onSweepStarted}");
+    expect(codeOnly(read("components/automation/BulkUnsubscribeView.tsx")).match(/onSweepStarted\?\.\(accountId\)/g)).toHaveLength(2);
+    expect(codeOnly(read("lib/api.ts"))).toContain("sweepJob: mapRulesJob(raw.sweep_job),");
+    // A start whose list read fails still polls: the page waits for a new list.
+    expect(PAGE).toContain("const sortingPending = sweepAwaited || accounts.some((a) => a.rulesJob || a.sweepJob);");
+    expect(codeOnly(read("hooks/useSortRuns.ts"))).toContain("awaiting: expectedOn === accounts");
+    expect(codeOnly(read("lib/api.ts"))).toContain("rulesJob: mapRulesJob(raw.rules_job),");
+    expect(codeOnly(read("components/automation/AISettingsView.tsx"))).toContain("onPastRunStarted?.();");
+    // The one status read sits behind the watcher. The page starts no new poll.
+    expect(PAGE).not.toContain("getProcessPastStatus");
+    // The two intervals of before: the soft refresh and the account poll.
+    expect(PAGE.match(/setInterval\(/g)).toHaveLength(2);
+  });
+});
+
+// ── EM-S11b: the cleaner sweep in the same row ──
+
+const sweep = (processed: number, phase: RulesJob["phase"] = "processing"): RulesJob => ({
+  phase,
+  processed,
+  total: 0,
+});
+const sweeping = (n: number) => contoso("a", { sweepJob: sweep(n) });
+const sorting = contoso("a", { rulesJob: job(1, 2) });
+const both = contoso("a", { rulesJob: job(1, 2), sweepJob: sweep(3) });
+const idle = contoso("a");
+
+describe("email-sweep-row: a cleaner sweep in the sync banner", () => {
+  const rowsOf = (account: EmailAccount, opts: { rulesStep?: string } = {}) =>
+    syncBanners([account], null, { locale: "en-US", ...opts }).map((r) => [r.phase, r.line, r.detail, r.percent]);
+
+  it("reads as a clean, with a count and no bar", () => {
+    expect(rowsOf(sweeping(1200))).toEqual([["cleaning", "Cleaning up old mail", "1,200 emails labelled", null]]);
+    expect(rowsOf(sweeping(1))[0][2]).toBe("1 email labelled");
+    expect(rowsOf(sweeping(0))[0][2]).toBe("0 emails labelled");
+  });
+
+  it("names the download of a clean of older mail", () => {
+    expect(rowsOf(contoso("a", { sweepJob: sweep(0, "downloading") }))).toEqual([
+      ["cleaning", "Getting older mail to clean up", "", null],
+    ]);
+  });
+
+  it("the order is the import or the Resync, then the rules run, then the sweep", () => {
+    expect(rowsOf(contoso("a", { ...both, importPhase: "resyncing" }))[0][0]).toBe("resyncing");
+    expect(rowsOf(contoso("a", { sweepJob: sweep(5), importPhase: "resyncing" }))[0][0]).toBe("resyncing");
+    expect(rowsOf(both).map((r) => r[0])).toEqual(["sorting"]);
+  });
+
+  it("stays in the header while the rules step shows, because the step draws no sweep", () => {
+    expect(rowsOf(sweeping(5), { rulesStep: "a" }).map((r) => r[0])).toEqual(["cleaning"]);
+    expect(rowsOf(sorting, { rulesStep: "a" })).toHaveLength(0);
+    expect(rowsOf(both, { rulesStep: "a" }).map((r) => r[0])).toEqual(["cleaning"]);
+  });
+});
+
+describe("email-sweep-end: how a sweep ended", () => {
+  const line = (status: Parameters<typeof sortEndOf>[0], last = sweep(120)) => {
+    const end = sortEndOf(status, last, "sweep");
+    return end && end !== "running" ? sortEndLine(end, { locale: "en-US" }) : end;
+  };
+
+  it("counts labelled mail only", () => {
+    expect(line({ status: "done", categorized: 312, failed: 0, no_evidence: 0 })).toBe(
+      "Cleaning finished. Labelled 312 emails.",
+    );
+    expect(line({ status: "done", categorized: 2, no_evidence: 1 })).toBe(
+      "Cleaning finished. Labelled 2 emails. 1 email had no match, so it has no label.",
+    );
+    expect(line({ status: "done", categorized: 2, failed: 3 })).toBe(
+      "Cleaning finished. Labelled 2 emails. 3 emails could not be labelled. Run it again in the Email Cleaner.",
+    );
+    expect(line({ status: "done", categorized: 0, no_evidence: 9 })).toBe(
+      "Cleaning finished. It found no label to add.",
+    );
+  });
+
+  it("a failed sweep names its cause and a step in the Email Cleaner", () => {
+    expect(line({ status: "error", error: "x@contoso.example", error_cause: "your mailbox sign-in failed", error_code: "sign_in" })).toBe(
+      `Cleaning stopped: your mailbox sign-in failed. ${SWEEP_RECONNECT}`,
+    );
+    expect(line({ status: "error", error: "x@contoso.example" })).toBe(
+      "Cleaning stopped: something went wrong while it ran. Run it again in the Email Cleaner.",
+    );
+    expect(sortSignInStep({ kind: "unavailable", text: "Ask your admin." }, "sweep")).toBe(
+      "Ask your admin. After that, run it again in the Email Cleaner.",
+    );
+  });
+
+  it.each([{ status: "idle" as const }, {}, null])("a sweep that is gone (%o) never reads as done", (status) => {
+    expect(line(status)).toBe(
+      "Cleaning stopped. It labelled at least 120 emails. Run it again in the Email Cleaner. " +
+        "It skips the mail that it already labelled.",
+    );
+    expect(line(status, sweep(0, "downloading"))).not.toContain("at least");
+    expect(endRun(sortEndOf(status, sweep(1), "sweep") as SortEnd)).toBe("sweep");
+  });
+
+  it("a failed sweep says how much it labelled before it stopped", () => {
+    expect(line({ status: "error", categorized: 3 })).toBe(
+      "Cleaning stopped: something went wrong while it ran. It labelled 3 emails before that. " +
+        "Run it again in the Email Cleaner.",
+    );
+    expect(line({ status: "error", applied: 1 })).toContain("It labelled 1 email before that.");
+    expect(line({ status: "error", categorized: 0 })).not.toContain("before that");
+  });
+
+  it("a sweep of mail that is gone claims nothing about labels", () => {
+    expect(line({ status: "done", categorized: 0, gone: 2 })).toBe(
+      "Cleaning finished. 2 emails were no longer in your mailbox.",
+    );
+    expect(line({ status: "done", categorized: 0, gone: 1 })).toContain("1 email was no longer");
+    expect(line({ status: "done", categorized: 0, gone: 1, no_evidence: 4 })).toBe(
+      "Cleaning finished. It found no label to add.",
+    );
+  });
+
+  const html = (end: SortEnd) =>
+    renderToStaticMarkup(
+      createElement(SyncBanner<EmailAccount>, {
+        rows: [],
+        sortEnds: [{ account: contoso("a"), end }],
+        onSortHistory: () => {},
+        onDismissSortEnd: () => {},
+      }),
+    );
+  const since = "2026-12-23T10:42:00+00:00";
+
+  it("the link shows only when the run wrote rows and its start is known", () => {
+    const endOf = (status: object) => sortEndOf(status, sweep(3), "sweep") as SortEnd;
+    for (const status of ["done", "error"]) {
+      expect(html(endOf({ status, categorized: 3, started_at: since }))).toContain("See what changed");
+      expect(html(endOf({ status, categorized: 0, started_at: since }))).not.toContain("See what changed");
+      expect(html(endOf({ status, categorized: 3 }))).not.toContain("See what changed");
+    }
+    expect(html({ kind: "stopped", processed: 3, total: 0, sweep: true })).not.toContain("See what changed");
+    expect(html({ kind: "done", sorted: 3, matched: 1, left: 0 })).not.toContain("See what changed");
+    expect(
+      sortEndOf({ status: "done", processed: 1, total: 1, started_at: since }, job(1, 1)),
+    ).toMatchObject({ since });
+  });
+
+  it("each close button names its kind", () => {
+    expect(html({ kind: "nothing" })).toContain('aria-label="Dismiss the sorting line, a@contoso.example"');
+    expect(html({ kind: "swept", labelled: 1, noMatch: 0, failed: 0 })).toContain(
+      'aria-label="Dismiss the cleaning line, a@contoso.example"',
+    );
+  });
+
+  it("the inbox and the Email Cleaner share the words and the tone", () => {
+    const partial: SortEnd = { kind: "swept", labelled: 2, noMatch: 0, failed: 1 };
+    expect(sortEndTone(partial)).toBe("warning");
+    expect(html(partial)).toContain("text-warning");
+    const view = codeOnly(read("components/automation/BulkUnsubscribeView.tsx"));
+    expect(view).toContain("sortEndLine(end, { signInStep })");
+    expect(view).toContain("const tone = sortEndTone(end);");
+    // `load` clears the error banner, so the end of a sweep draws after it.
+    expect(view.match(/load\(\);\s*showEnd\?\.\(\);/g)).toHaveLength(2);
+    const page = codeOnly(read("page.tsx"));
+    expect(page).toContain('sweepSignInStep={selectedAccount ? signInStepOf(selectedAccount, "sweep") : undefined}');
+    expect(page).toContain("signInStepFor={(a, end) => signInStepOf(a, endRun(end))}");
+    expect(codeOnly(read("components/automation/AutomationView.tsx"))).toContain("signInStep={sweepSignInStep}");
+  });
+});
+
+describe("email-sweep-watch: a rules run and a sweep on one mailbox", () => {
+  const settled = () => new Promise((done) => setTimeout(done, 0));
+  function watch(answers: { rules?: object; sweep?: object[] } = {}) {
+    let ends: ReadonlyMap<string, SortEnd> = new Map();
+    const sweeps = [...(answers.sweep ?? [])];
+    const status = vi.fn(async (_id: string, run: string) =>
+      run === "sweep"
+        ? (sweeps.shift() ?? { status: "idle" })
+        : (answers.rules ?? { status: "done", processed: 2, total: 2, applied: 1 }),
+    );
+    const reread = vi.fn();
+    const watcher = sortRunWatcher({ status, reread, emit: (e) => (ends = e) });
+    const asked = () => status.mock.calls.map(([, run]) => run);
+    return { watcher, reread, asked, ends: () => [...ends.keys()].sort(), end: (k: string) => ends.get(k) };
+  }
+
+  it("a rules run that ends beside a sweep draws one end, and the sweep is no stop", async () => {
+    const w = watch({ sweep: [{ status: "done", categorized: 4 }] });
+    w.watcher.observe([sweeping(1)]);
+    w.watcher.observe([both]);
+    await settled();
+    expect(w.asked()).toEqual([]);
+    expect(w.ends()).toEqual([]);
+    w.watcher.observe([sweeping(3)]);
+    await settled();
+    expect(w.asked()).toEqual(["rules"]);
+    expect(w.ends()).toEqual(["a:rules"]);
+    w.watcher.observe([idle]);
+    await settled();
+    expect(w.asked()).toEqual(["rules", "sweep"]);
+    expect(w.ends()).toEqual(["a:rules", "a:sweep"]);
+    w.watcher.dismiss("a", "rules");
+    expect(w.ends()).toEqual(["a:sweep"]);
+    w.watcher.observe([contoso("a")]);
+    await settled();
+    expect(w.asked()).toEqual(["rules", "sweep"]);
+  });
+
+  it("a sweep that ends while a rules run goes on shows its end at once", async () => {
+    const w = watch({ sweep: [{ status: "done", categorized: 4 }] });
+    w.watcher.observe([both]);
+    w.watcher.observe([sorting]);
+    await settled();
+    expect(w.asked()).toEqual(["sweep"]);
+    expect(w.ends()).toEqual(["a:sweep"]);
+  });
+
+  it("a sweep that ends before the first read of the list still shows its end", async () => {
+    const w = watch({ sweep: [{ status: "done", categorized: 4 }] });
+    w.watcher.expect("a", "sweep");
+    w.watcher.observe([idle]);
+    await settled();
+    expect(w.end("a:sweep")?.kind).toBe("swept");
+  });
+
+  it("a second sweep removes the line of the first", async () => {
+    const w = watch({ sweep: [{ status: "done", categorized: 4 }] });
+    w.watcher.observe([sweeping(1)]);
+    w.watcher.observe([idle]);
+    await settled();
+    expect(w.ends()).toEqual(["a:sweep"]);
+    w.watcher.expect("a", "sweep");
+    expect(w.ends()).toEqual([]);
+  });
+
+  it("a mailbox that leaves the list takes both runs with it", async () => {
+    const w = watch();
+    w.watcher.observe([both]);
+    w.watcher.observe([]);
+    await settled();
+    expect(w.asked()).toEqual([]);
+    expect(w.ends()).toEqual([]);
+  });
+});
+
+describe("email-sweep-history: the line of a filtered History", () => {
+  const now = new Date(2026, 11, 23, 15, 0);
+  it("names the time, the day of another day, and a full page", () => {
+    const at = new Date(2026, 11, 23, 10, 42).toISOString();
+    expect(historySinceLine(at, false, now, "en-GB")).toBe("Showing the changes since 10:42.");
+    expect(historySinceLine(at, true, now, "en-GB")).toBe("Showing the newest 200 changes since 10:42.");
+    expect(historySinceLine(new Date(2026, 11, 22, 10, 42).toISOString(), false, now, "en-GB")).toBe(
+      "Showing the changes since 22 Dec, 10:42.",
+    );
   });
 });

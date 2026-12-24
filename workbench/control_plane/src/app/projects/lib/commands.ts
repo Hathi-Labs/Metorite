@@ -30,6 +30,7 @@
 
 import { PANES } from "@/lib/nav";
 
+import { GITHUB_REPO_LABEL } from "./githubRepo";
 import { type PanelMode, narrowerPanel, widerPanel } from "./panelMode";
 import type { Hit } from "./search";
 import { SPACE_DEFAULT_STATUSES } from "./statusSetCopy";
@@ -56,9 +57,57 @@ export const VIEW_MODES = [
   { id: "table", icon: "Table", key: "t" },
   { id: "calendar", icon: "Calendar", key: "c" },
   { id: "timeline", icon: "Milestone", key: "m" },
+  // WS-39 SP-3a — the Backlog canvas: the planned cycles over the backlog.
+  // Only a Sprints node in an org that `PROJECTS_SPRINTS_ORGS` holds offers
+  // it. `lib/viewTabs.ts::canvasesFor` decides, and every surface that lists
+  // the canvases reads that answer.
+  { id: "backlog", icon: "ListTodo", key: "k" },
+  // SW-112: the agent map of the project's subtree. Last, and dark means
+  // absent: it is on offer only while the map read answers (`isModeOffered`).
+  { id: "agents", icon: "Network", key: "a" },
 ] as const;
 
 export type ViewMode = (typeof VIEW_MODES)[number]["id"];
+
+/** The canvases that draw only while a read answers. Dark means absent. */
+export const DARK_GATED_MODES: readonly ViewMode[] = ["agents"];
+
+/** The last answer of the map read that was not "loading". `null` until one settles. */
+export type SettledRead = "ready" | "dark" | "error" | null;
+
+/**
+ * Is the Agents canvas on offer? A ready read and a failed read offer it: a
+ * failure shows a message with a way to read again, and does not drop the tab.
+ * A read that loads keeps the offer only if the last settled read was ready,
+ * so a switch of project does not flash the tab. Dark (404, 401, 403) never offers it.
+ */
+export function agentsOffered(
+  read: "ready" | "loading" | "dark" | "error",
+  settled: SettledRead,
+): boolean {
+  if (read === "ready" || read === "error") return true;
+  return read === "loading" && settled === "ready";
+}
+
+/** The tab and the palette command: a gated canvas is on offer only while its read allows it. */
+export function isModeOffered(mode: ViewMode, agentsOn: boolean): boolean {
+  return mode === "agents" ? agentsOn : true;
+}
+
+/**
+ * The mode to draw. A chosen gated canvas stays while `agentsOffered` says so,
+ * so the skeleton or the error draws and no other canvas flashes. It falls
+ * back to `fallback` on a dark read. Never a blank pane.
+ */
+export function resolveMode(
+  mode: ViewMode,
+  agentsRead: "ready" | "loading" | "dark" | "error",
+  fallback: ViewMode,
+  settled: SettledRead = null,
+): ViewMode {
+  if (mode !== "agents") return mode;
+  return agentsOffered(agentsRead, settled) ? mode : fallback;
+}
 
 /**
  * Which grouping axes a canvas actually HONOURS.
@@ -78,7 +127,9 @@ export type ViewMode = (typeof VIEW_MODES)[number]["id"];
  * | table    | section headers + quick-add fill | —                |
  * | timeline | banded row sections              | —                |
  * | calendar | —                                | —                |
+ * | agents   | — (a map, not a task canvas)     | —                |
  * | overview | — (a roll-up, not a task canvas) | —                |
+ * | backlog  | — (cycles over a priority list)  | —                |
  *
  * ⚠️ These HIDE a control, they do not clear the value. Switching to
  * Calendar and back must not silently drop the grouping somebody chose, and
@@ -121,6 +172,11 @@ export interface CommandContext {
   filtered: boolean;
   /** A task panel is open, so the panel-width commands mean something. */
   panelOpen: boolean;
+  /**
+   * WS-AP AP-9a. The person ask is on for the org, so `W` can open "Wait on
+   * someone" on the open task. Absent means off.
+   */
+  canWaitOnSomeone?: boolean;
   panelMode: PanelMode;
   /** Desktop only — a phone reaches the tree through the drawer. */
   canToggleRail: boolean;
@@ -129,6 +185,10 @@ export interface CommandContext {
    * context names the five it has and "Timeline view" is not offered there.
    */
   modes?: readonly ViewMode[];
+  /** SW-112: the agent map answers for this project, so "Agents view" is offered. Absent = dark. */
+  agentsOn?: boolean;
+  /** SF-7a: the selected project takes a repository and the feature is on. Absent = dark. */
+  githubRepo?: boolean;
 }
 
 /** What a command is allowed to do. The page supplies every one of these. */
@@ -138,13 +198,15 @@ export interface CommandActions {
   setPanelMode(mode: PanelMode): void;
   clearFilters(): void;
   toggleRail(): void;
-  manage(what: "fields" | "tags" | "statuses" | "lifecycle"): void;
+  manage(what: "fields" | "tags" | "statuses" | "lifecycle" | "github"): void;
   /**
    * WS-42 — open Projects settings, at the selected project's space. With a
    * section (PST-1), it opens at that section.
    */
   openSettings(section?: "statuses"): void;
   showShortcuts(): void;
+  /** WS-AP AP-9a — open "Wait on someone" on the open task. */
+  waitOnSomeone?(): void;
 }
 
 /** The sections, in the order the palette and the sheet print them. */
@@ -221,7 +283,9 @@ function viewCommands(): Command[] {
     // MOB-1 verify: My tasks names its tabs in `modes` and needs no project,
     // so its view commands show with no project selected.
     when: (ctx: CommandContext) =>
-      (ctx.hasProject || Boolean(ctx.modes)) && (!ctx.modes || ctx.modes.includes(entry.id)),
+      (ctx.hasProject || Boolean(ctx.modes)) &&
+      (!ctx.modes || ctx.modes.includes(entry.id)) &&
+      isModeOffered(entry.id, ctx.agentsOn === true),
     run: (actions: CommandActions) => actions.setMode(entry.id),
   }));
 }
@@ -240,6 +304,18 @@ const PANEL_COMMANDS: Command[] = [
     icon: "Maximize2",
     when: (ctx) => ctx.panelOpen && ctx.panelMode !== "full",
     run: (actions, ctx) => actions.setPanelMode(widerPanel(ctx.panelMode)),
+  },
+  {
+    // WS-AP AP-9a: the key `W`. It acts on the open task, so it is offered
+    // only while a task card is open and the person ask is on for the org.
+    id: "panel.waitOnSomeone",
+    label: "Wait on someone",
+    section: "Panel",
+    keywords: ["ask", "person", "need", "reply", "waiting", "question"],
+    icon: "Hourglass",
+    sequence: ["w"],
+    when: (ctx) => ctx.panelOpen && Boolean(ctx.canWaitOnSomeone),
+    run: (actions) => actions.waitOnSomeone?.(),
   },
   {
     id: "panel.backToSide",
@@ -328,6 +404,16 @@ const PROJECT_COMMANDS: Command[] = [
     // subtree inherits, so offering it on a subproject would offer a refusal.
     when: (ctx) => ctx.hasProject && ctx.isRoot,
     run: (actions) => actions.manage("lifecycle"),
+  },
+  {
+    id: "project.github",
+    label: GITHUB_REPO_LABEL,
+    section: "Project",
+    keywords: ["github", "repo", "repository", "issues", "link"],
+    icon: "GitBranch",
+    // Dark means absent: the page sets this only while the link read answers.
+    when: (ctx) => ctx.hasProject && ctx.githubRepo === true,
+    run: (actions) => actions.manage("github"),
   },
 ];
 

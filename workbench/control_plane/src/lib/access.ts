@@ -19,6 +19,12 @@ export type Access = {
   user_id: string;
   authenticated: boolean;
   is_active: boolean;
+  /**
+   * True only when the directory says that this person is a member of no
+   * organization (task 6025). An empty `organization` can also be a read that
+   * failed. Absent from a gateway that predates it. Read it by `isOrgless`.
+   */
+  no_membership?: boolean;
   organization: {
     id?: string;
     slug?: string;
@@ -61,6 +67,12 @@ export type Access = {
   capabilities: string[];
   denied: string[];
   is_admin: boolean;
+  /**
+   * When the member joined this organization (ISO 8601), or absent/null.
+   * THEME-1 keys the default colour mode on it (`lib/theme/defaultMode.ts`).
+   * Display data only. Never gate on it.
+   */
+  joined_at?: string | null;
 };
 
 /** What an unresolved / signed-out viewer gets: nothing. */
@@ -177,9 +189,14 @@ export function hasCapability(access: Access, name: string): boolean {
  * chromeless branch returns before AccessGate mounts. The ordering itself
  * lives in a component and is fenced only by `access.test.ts`'s named
  * leak-path case (advisory, R7).
+ *
+ * ⚠️ **The gateway's own word wins** (`no_membership`, task 6025). The screen
+ * of this state replaces the whole app, so a failed read of the organization
+ * must never show it. The slug rule is for a gateway that sends no such word.
  */
 export function isOrgless(access: Access): boolean {
-  return access.authenticated && !access.organization?.slug;
+  if (!access.authenticated) return false;
+  return access.no_membership ?? !access.organization?.slug;
 }
 
 /**
@@ -310,6 +327,17 @@ export async function resolveAccess(signal?: AbortSignal): Promise<AccessResult>
     // A 200 we cannot parse tells us nothing either — same treatment as a 502.
     return { kind: "unavailable", reason: "malformed" };
   }
+}
+
+/**
+ * The "Check again" of the no-company screen (task 6025). It throws when
+ * nobody could answer, so the screen never reads an outage as "still no
+ * access". `resolveAccess` and `refresh` both swallow that.
+ */
+export async function checkAccessAgain(refresh: () => Promise<void>): Promise<void> {
+  const result = await resolveAccess();
+  if (result.kind !== "ok") throw new Error(result.kind);
+  await refresh();
 }
 
 /**

@@ -23,6 +23,16 @@ SQL and the row level security are ``test_pending_ask_store.py`` (R8).
 5. An answer from another org finds no row and resumes nothing.
 6. ``GET /chat/pending-asks`` lists the card to draw again, only for a member
    who may send in the room.
+7. RESUME-5 (``chat_run_continuity.md`` §4.12.5, task 3265): the stop parks a
+   waiting card IN ITS OWN TASK, where both resume flags name the org. The
+   row is ``parked``, the stream ends with the parked ``RUN_FINISHED``, no
+   ``run_interrupted`` mark lands, and the count reads the run as running
+   while the park runs. With a flag off, for another org, and for a card that
+   opens after the stop call, nothing parks and the wait goes on. A refused
+   park and an answer that comes first both keep the run going. Mutations:
+   call ``park`` from the route task (the HRD-22 offer reads no card), drop
+   ``parking_threads`` from the count, or make the wake a sticky flag (a late
+   card parks).
 
 Run::
 
@@ -112,12 +122,25 @@ class _AskDb:
             out.append(dict(row))
         return out
 
+    def settled_asks(self, org, *, thread_id, actor_email, request_ids):
+        return [
+            rid for (o, rid), row in self.rows.items()
+            if o == org and rid in request_ids and row["thread_id"] == thread_id
+            and row["actor_email"] == actor_email.lower()
+            and row["state"] in pending_ask.SETTLED
+        ]
+
 
 @pytest.fixture
 def ask_db(monkeypatch):
     db = _AskDb()
-    for name in ("insert_ask", "move_ask", "read_ask", "waiting_asks"):
+    for name in ("insert_ask", "move_ask", "read_ask", "waiting_asks", "settled_asks"):
         monkeypatch.setattr(pending_ask, name, getattr(db, name))
+    # HRD-22b: the second witness of a late grant is a Postgres read, and these
+    # rows are in memory. No twin ran in a scene of this file. A test of the
+    # witness patches its own (test_late_approve_grant.py, and the SQL in
+    # test_late_approve_twin_r8.py).
+    monkeypatch.setattr(pending_ask, "twin_approved_since", lambda *_a, **_k: False)
     pending_ask._reset_for_tests()
     executor._pending_user_input.clear()
     yield db
@@ -145,7 +168,7 @@ def _line(evt: dict[str, Any]) -> str:
 
 
 def _events(r, tid: str) -> list[dict[str, Any]]:
-    return [json.loads(f["event"]) for _eid, f in r.store.get(f"cc:stream:{tid}", [])]
+    return [json.loads(f["event"]) for _eid, f in r.store.get(f"cc:{_ORG_A}:stream:{tid}", [])]
 
 
 def _bind(org: str):
@@ -167,7 +190,7 @@ def test_a_waiting_card_writes_one_row_and_its_answer_closes_it(
     flag_on, ask_db, fake_redis,
 ):
     tid, rid = "t-one", uuid.uuid4().hex
-    fake_redis.store[f"cc:runactor:{tid}"] = "Alice@Ask-A.test"
+    fake_redis.store[f"cc:{_ORG_A}:runactor:{tid}"] = "Alice@Ask-A.test"
 
     async def go() -> None:
         _bind(_ORG_A)
@@ -216,7 +239,7 @@ def test_a_card_no_wait_settled_closes_when_the_run_ends(flag_on, ask_db, livene
     """A parking site that gave up its Future must not leave "needs you" behind
     a run that ended. The real ``run_detached`` closes the row in its finally."""
     tid, rid = "t-stray", uuid.uuid4().hex
-    liveness.store[f"cc:runactor:{tid}"] = _ALICE
+    liveness.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
 
     async def _gen():
         _bind(_ORG_A)
@@ -271,7 +294,7 @@ def _park_a_confirmation(r, tid: str) -> str:
     """
     from acb_skills.ask_tools import request_confirmation
 
-    r.store[f"cc:runactor:{tid}"] = _ALICE
+    r.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
     out: dict[str, Any] = {}
 
     async def _the_run() -> None:
@@ -493,6 +516,97 @@ def test_needs_input_survives_a_restart(flag_on, ask_db, liveness, monkeypatch):
     assert [r["threadId"] for r in _list(_user(_CAROL, _ORG_B))] == ["t-carol"]
 
 
+# RESUME-3b (`chat_run_continuity.md` §4.12.4 item 5): a parked row names the
+# run of its newest question, so the open chat reads the run of case A as the
+# SAME run. Both resume flags must name the org. Else the row is as above.
+
+def _resume_flags(monkeypatch, *, resume: str, late: str) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "chat_resume_orgs", resume)
+    monkeypatch.setattr(get_settings(), "chat_late_approve_orgs", late)
+
+
+def _seed_parked_rows(db: _AskDb, org: str, tid: str, actor: str) -> None:
+    """Two questions wait in one thread. The newer one names run r-new."""
+    for run_id, asked_at in (("r-old", "2026-10-10T00:00:00+00:00"),
+                             ("r-new", "2026-10-10T00:05:00+00:00")):
+        rid = uuid.uuid4().hex
+        db.insert_ask(org, {
+            "request_id": rid, "thread_id": tid, "actor_email": actor, "run_id": run_id,
+            "kind": "confirmation", "question": _QUESTION, "payload": {"request_id": rid},
+        })
+        db.rows[(org, rid)]["asked_at"] = asked_at
+
+
+def test_a_parked_row_names_the_run_of_its_newest_question(flag_on, ask_db, liveness, monkeypatch):
+    import acb_graph
+
+    monkeypatch.setattr(acb_graph, "tenant_session", _Chats({_ORG_A: ["t-park"]}).session)
+    _resume_flags(monkeypatch, resume=_ORG_A, late=_ORG_A)
+    _seed_parked_rows(ask_db, _ORG_A, "t-park", _ALICE)
+    rows = _list(_user(_ALICE, _ORG_A))
+    assert rows == [{
+        "threadId": "t-park", "agentName": "orchestrator", "title": "a chat",
+        "startedAt": None, "state": "needs_input", "askKind": "confirmation",
+        "live": False, "runId": None, "parkedRunId": "r-new", "lastStep": None,
+    }]
+
+
+@pytest.mark.parametrize(("resume", "late"), [("", ""), (_ORG_A, ""), ("", _ORG_A), (_ORG_B, _ORG_B)])
+def test_a_flag_off_for_the_org_sends_no_parked_run(flag_on, ask_db, liveness, monkeypatch, resume, late):
+    """With either flag off for the caller's org, the row is the row of
+    before, byte for byte: no ``parkedRunId`` key at all."""
+    import acb_graph
+
+    monkeypatch.setattr(acb_graph, "tenant_session", _Chats({_ORG_A: ["t-park"]}).session)
+    _resume_flags(monkeypatch, resume=resume, late=late)
+    _seed_parked_rows(ask_db, _ORG_A, "t-park", _ALICE)
+    (row,) = _list(_user(_ALICE, _ORG_A))
+    assert "parkedRunId" not in row
+    assert row["state"] == "needs_input" and row["live"] is False
+
+
+def test_a_live_question_sends_no_parked_run(flag_on, ask_db, liveness, db_down, monkeypatch):
+    """A question that a live run waits on is not parked, so its row names
+    no parked run."""
+    _resume_flags(monkeypatch, resume="*", late="*")
+    asyncio.run(stream_relay.mark_active("t-live", reset=True, actor=_ALICE, organization_id=_ORG_A))
+    asyncio.run(stream_relay.register_live_run(
+        "t-live", organization_id=_ORG_A, actor=_ALICE, token="tok-t-live",
+    ))
+    _seed_parked_rows(ask_db, _ORG_A, "t-live", _ALICE)
+    rows = _list(_user(_ALICE, _ORG_A))
+    assert [r["threadId"] for r in rows] == ["t-live"]
+    assert rows[0]["live"] is True and "parkedRunId" not in rows[0]
+
+
+def test_a_colleague_s_newer_question_in_a_shared_room_never_names_the_run(
+    flag_on, ask_db, liveness, monkeypatch,
+):
+    """Review of 2026-11-19, P2-2. Alice and Bob each wait on a question in
+    one shared room, and the list shows the room to both. Bob's question is
+    the newest of the thread. Alice's row still names the run of HER newest
+    question, and Bob's row names his. A list that read every member's
+    question would give Alice Bob's run."""
+    import acb_graph
+
+    monkeypatch.setattr(acb_graph, "tenant_session", _Chats({_ORG_A: ["t-room"]}).session)
+    _resume_flags(monkeypatch, resume=_ORG_A, late=_ORG_A)
+    _seed_parked_rows(ask_db, _ORG_A, "t-room", _ALICE)
+    rid = uuid.uuid4().hex
+    ask_db.insert_ask(_ORG_A, {
+        "request_id": rid, "thread_id": "t-room", "actor_email": _BOB, "run_id": "r-bob",
+        "kind": "confirmation", "question": _QUESTION, "payload": {"request_id": rid},
+    })
+    ask_db.rows[(_ORG_A, rid)]["asked_at"] = "2026-10-10T00:10:00+00:00"
+    (alice,) = _list(_user(_ALICE, _ORG_A))
+    assert alice["threadId"] == "t-room" and alice["live"] is False
+    assert alice["parkedRunId"] == "r-new"
+    (bob,) = _list(_user(_BOB, _ORG_A))
+    assert bob["parkedRunId"] == "r-bob"
+
+
 def test_a_deleted_chat_s_question_is_never_listed(flag_on, ask_db, liveness, monkeypatch):
     """Review of #813: no live run and no chat row is a deleted chat."""
     import acb_graph
@@ -511,7 +625,7 @@ def test_a_live_run_that_asks_is_needs_input_and_others_run(
     flag_on, ask_db, liveness, db_down,
 ):
     for tid in ("t-asks", "t-works"):
-        asyncio.run(stream_relay.mark_active(tid, reset=True, actor=_ALICE))
+        asyncio.run(stream_relay.mark_active(tid, reset=True, actor=_ALICE, organization_id=_ORG_A))
         asyncio.run(stream_relay.register_live_run(
             tid, organization_id=_ORG_A, actor=_ALICE, token=f"tok-{tid}",
         ))
@@ -536,7 +650,8 @@ def test_with_the_flag_off_no_row_is_read(ask_db, liveness, db_down, monkeypatch
 # 6. The chat draws the card again, from the server
 # ---------------------------------------------------------------------------
 
-def _pending(monkeypatch, *, can_send: bool, thread_id: str, email: str = _ALICE):
+def _pending(monkeypatch, *, can_send: bool, thread_id: str, email: str = _ALICE,
+             ids: str | None = None):
     from acb_auth import UserContext, UserRole, get_current_user
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -554,7 +669,88 @@ def _pending(monkeypatch, *, can_send: bool, thread_id: str, email: str = _ALICE
     app.dependency_overrides[get_current_user] = lambda: UserContext(
         email=email, role=UserRole.EMPLOYEE, organization_id=_ORG_A,
     )
-    return TestClient(app).get("/chat/pending-asks", params={"thread_id": thread_id})
+    params = {"thread_id": thread_id, **({"ids": ids} if ids is not None else {})}
+    return TestClient(app).get("/chat/pending-asks", params=params)
+
+
+# ASK-1b (task 5887, review of PR 4282, P1-2): a card goes only on PROOF.
+
+def test_a_failed_read_is_an_error_and_never_an_empty_list(flag_on, ask_db, monkeypatch):
+    """An empty list says "no card waits", and the chat takes cards away on it.
+    Mutation caught: the route answers ``[]`` for a database fault."""
+    _seed_open_row(ask_db, _ORG_A, "t-fault", _ALICE)
+
+    def _fault(*_a, **_k):
+        raise RuntimeError("the database went away")
+
+    for broken in ("waiting_asks", "settled_asks"):
+        with monkeypatch.context() as m:
+            m.setattr(pending_ask, broken, _fault)
+            res = _pending(m, can_send=True, thread_id="t-fault", ids="a" * 32)
+        assert res.status_code == 500, broken
+        assert "went away" not in res.text
+
+
+def test_only_an_answered_or_closed_row_proves_that_a_card_waits_no_more(
+    flag_on, ask_db, liveness, monkeypatch,
+):
+    """The proof names an id only for a row of THIS member, in THIS thread,
+    that reads answered or closed. A card with no row (its insert failed or is
+    slow), an open card and a card of another member prove nothing."""
+    tid = "t-proof"
+    answered = _seed_open_row(ask_db, _ORG_A, tid, _ALICE)
+    closed = _seed_open_row(ask_db, _ORG_A, tid, _ALICE)
+    parked = _seed_open_row(ask_db, _ORG_A, tid, _ALICE)
+    still_open = _seed_open_row(ask_db, _ORG_A, tid, _ALICE)
+    other_member = _seed_open_row(ask_db, _ORG_A, tid, "bob@a.test")
+    other_thread = _seed_open_row(ask_db, _ORG_A, "t-other", _ALICE)
+    other_org = _seed_open_row(ask_db, _ORG_B, tid, _ALICE)
+    for org, rid, state in (
+        (_ORG_A, answered, "answered"), (_ORG_A, closed, "closed"), (_ORG_A, parked, "parked"),
+        (_ORG_A, other_member, "answered"), (_ORG_A, other_thread, "answered"),
+        (_ORG_B, other_org, "answered"),
+    ):
+        ask_db.rows[(org, rid)]["state"] = state
+    no_row = "f" * 32
+    ids = ",".join([answered, closed, parked, still_open, other_member, other_thread,
+                    other_org, no_row, "not-an-id"])
+    res = _pending(monkeypatch, can_send=True, thread_id=tid, ids=ids)
+    assert res.status_code == 200
+    proven = {r["requestId"] for r in res.json() if r.get("state") == "settled"}
+    assert proven == {answered, closed}
+    # The cards that wait are listed as before, and none of them is proven.
+    assert {r["requestId"] for r in res.json() if "event" in r} == {parked, still_open}
+    # With no ids, nothing is proven: the list of before.
+    plain = _pending(monkeypatch, can_send=True, thread_id=tid)
+    assert not [r for r in plain.json() if "state" in r]
+
+
+def test_a_card_shown_again_under_its_own_id_is_never_proven(flag_on, ask_db, liveness, monkeypatch):
+    """The new-mail card comes back under its own id when the revise of a chat
+    message did not run. Its row still reads answered, and a run waits on it.
+    Mutation caught: the route trusts the row and drops ``waits_here``."""
+    tid = "t-again"
+    rid = _seed_open_row(ask_db, _ORG_A, tid, _ALICE)
+    ask_db.rows[(_ORG_A, rid)]["state"] = "answered"
+
+    class _Waits:
+        def done(self) -> bool:
+            return False
+
+    executor._pending_user_input[rid] = _Waits()
+    assert _pending(monkeypatch, can_send=True, thread_id=tid, ids=rid).json() == []
+    executor._pending_user_input.pop(rid, None)
+    assert _pending(monkeypatch, can_send=True, thread_id=tid, ids=rid).json() == [
+        {"requestId": rid, "state": "settled"}]
+
+
+def test_with_the_flag_off_nothing_is_proven(ask_db, liveness, monkeypatch):
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "chat_durable_asks", False)
+    rid = _seed_open_row(ask_db, _ORG_A, "t-off", _ALICE)
+    ask_db.rows[(_ORG_A, rid)]["state"] = "answered"
+    assert _pending(monkeypatch, can_send=True, thread_id="t-off", ids=rid).json() == []
 
 
 def test_the_chat_gets_its_parked_card_back(flag_on, ask_db, liveness, monkeypatch):
@@ -572,7 +768,7 @@ def test_the_chat_gets_its_parked_card_back(flag_on, ask_db, liveness, monkeypat
 def test_an_open_card_of_a_live_run_is_answered_by_that_run(flag_on, ask_db, liveness, monkeypatch):
     from orchestrator import run_liveness
 
-    asyncio.run(stream_relay.mark_active("t-livecard", reset=True, actor=_ALICE))
+    asyncio.run(stream_relay.mark_active("t-livecard", reset=True, actor=_ALICE, organization_id=_ORG_A))
     monkeypatch.setattr(run_liveness, "_LOCAL_RUNS", {"t-livecard"})
     _seed_open_row(ask_db, _ORG_A, "t-livecard", _ALICE)
     res = _pending(monkeypatch, can_send=True, thread_id="t-livecard")
@@ -600,7 +796,7 @@ def test_a_dead_run_s_open_card_is_answered_by_a_new_run(
     assert res.status_code == 409
     assert res.json()["detail"]["resumeMessage"].endswith("My answer: Apollo")
     assert ask_db.rows[(_ORG_A, rid)]["state"] == "answered"
-    assert f"cc:active:{tid}" not in liveness.store, "the dead run is closed first"
+    assert f"cc:{_ORG_A}:active:{tid}" not in liveness.store, "the dead run is closed first"
 
 
 # ---------------------------------------------------------------------------
@@ -634,7 +830,7 @@ def test_ask_questions_path_a_parks_and_a_late_answer_starts_a_new_run(
     from acb_skills.ask_tools import ask_questions
 
     tid = "t-path-a"
-    liveness.store[f"cc:runactor:{tid}"] = _ALICE
+    liveness.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
 
     async def _the_run() -> None:
         executor._stream_relay_thread_id.set(tid)
@@ -672,7 +868,7 @@ def test_the_b1_bridge_parks_and_a_late_answer_starts_a_new_run(
     from acb_skills.ask_tools import ask_questions
 
     tid, rid = "t-b1", uuid.uuid4().hex
-    liveness.store[f"cc:runactor:{tid}"] = _ALICE
+    liveness.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
 
     async def _the_run() -> None:
         executor._stream_relay_thread_id.set(tid)
@@ -700,7 +896,7 @@ def test_an_answer_during_the_park_wins_and_the_run_goes_on(
     """P1, the race. The answer lands while the row moves to parked. The run
     must take it, and the row must say answered, never parked."""
     tid, rid = "t-race-park", uuid.uuid4().hex
-    liveness.store[f"cc:runactor:{tid}"] = _ALICE
+    liveness.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
     real_move = ask_db.move_ask
 
     def _move_and_answer(org, req, *, to, from_states, answer=None):
@@ -794,7 +990,7 @@ def _park_a_crm_card(ask_db, liveness, tid: str) -> tuple[str, list[tuple[str, s
     from tests.unit.test_crm_agent import _ask_body
 
     payload, keys = tools._card(_ask_body()["questions"][0])
-    liveness.store[f"cc:runactor:{tid}"] = _ALICE
+    liveness.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
 
     async def _the_run() -> None:
         executor._stream_relay_thread_id.set(tid)
@@ -867,3 +1063,229 @@ def test_a_late_answer_with_no_option_label_records_nothing(
     res = _late_answer(monkeypatch, tid, rid, answer="IP")  # a key, not a label
     assert res.status_code == 409, res.text
     assert crm_late.store == {}
+
+
+# ---------------------------------------------------------------------------
+# 7. RESUME-5: the stop parks a waiting card (chat_run_continuity.md §4.12.5)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def stop_world(flag_on, ask_db, liveness, monkeypatch):
+    """Both resume flags name org A, the park window is far away, and the
+    HRD-22 records go to a fake store. Returns ``(fake Redis, store)``."""
+    from acb_common import get_settings
+    from acb_skills import late_approve
+
+    from tests.unit.test_late_approve_grant import _Store
+
+    monkeypatch.setattr(get_settings(), "chat_resume_orgs", _ORG_A)
+    monkeypatch.setattr(get_settings(), "chat_late_approve_orgs", _ORG_A)
+    monkeypatch.setattr(pending_ask, "park_after_seconds", lambda: 30.0)
+    store = _Store()
+    monkeypatch.setattr(late_approve, "_redis", lambda: store)
+    return liveness, store
+
+
+async def _waiting_card(r, ask_db: _AskDb, tid: str, *, org: str = _ORG_A,
+                        out: dict[str, Any] | None = None) -> tuple[asyncio.Task, str]:
+    """A run on *tid* whose plain confirmation card waits: the real
+    ``request_confirmation``, in a task that is the thread's detached run.
+    Returns once the card's row is written and the wait has begun."""
+    from acb_skills.ask_tools import request_confirmation
+
+    r.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
+    result = out if out is not None else {}
+
+    async def _the_run() -> None:
+        executor._stream_relay_thread_id.set(tid)
+        _bind(org)
+        result["approved"] = await request_confirmation(_QUESTION, "To billing@acme.test")
+
+    run = asyncio.create_task(_the_run())
+    stream_relay._DETACHED_TASKS[tid] = run
+    rid = ""
+    for _ in range(500):
+        cards = [e for e in _events(r, tid) if e.get("name") == "confirmation_requested"]
+        rid = cards[-1]["value"]["request_id"] if cards else ""
+        if rid and (org, rid) in ask_db.rows:
+            break
+        await asyncio.sleep(0.01)
+    else:
+        raise AssertionError("the card never showed")
+    # The insert ends with the My Day bump, whose first import is slow on a
+    # dev PC. A park awaits the insert, so wait for it here.
+    await pending_ask._insert_org(rid, pop=False)
+    await asyncio.sleep(0.05)  # the wait begins after the card goes out
+    assert not run.done()
+    return run, rid
+
+
+def test_the_stop_parks_a_waiting_card_in_its_own_task(stop_world, ask_db, monkeypatch):
+    """The production case of RESUME-5. Mutation: call ``park`` from the
+    route task -> the park runs in another task -> red (the HRD-22 offer and
+    the "Not done" line read the run's ContextVars, and
+    ``test_resume_continuation.py`` holds the offer). Drop
+    ``parking_threads`` from the count -> ``during`` reads ``(0, 1)``."""
+    from gateway.routes import drain
+
+    r, _store = stop_world
+    tid = "t-stop"
+    seen: dict[str, Any] = {}
+    real_move = ask_db.move_ask
+    real_park = pending_ask.park
+
+    def _move(org, rid, *, to, from_states, answer=None):
+        if to == "parked":
+            # In the middle of the park: the Future still waits.
+            seen["during"] = drain._chat_runs()
+        return real_move(org, rid, to=to, from_states=from_states, answer=answer)
+
+    async def _park(request_id, thread_id, fut=None):
+        seen["park_task"] = asyncio.current_task()
+        return await real_park(request_id, thread_id, fut)
+
+    monkeypatch.setattr(pending_ask, "move_ask", _move)
+    monkeypatch.setattr(pending_ask, "park", _park)
+
+    async def go() -> str:
+        run, rid = await _waiting_card(r, ask_db, tid)
+        assert rid in pending_ask._STOP_WAITS
+        seen["run"] = run
+        seen["before"] = drain._chat_runs()
+        seen["answer"] = await drain.drain_park()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(run, timeout=5)
+        return rid
+
+    rid = asyncio.run(go())
+    assert seen["park_task"] is seen["run"], "the park ran outside the run's own task"
+    assert seen["before"] == (0, 1), "a waiting run is not counted"
+    assert seen["during"] == (1, 0), "a park in flight is a running run"
+    assert seen["answer"] == {"tried": 1, "parked": 1}
+    assert ask_db.rows[(_ORG_A, rid)]["state"] == "parked"
+    events = _events(r, tid)
+    assert events[-1] == {"type": "RUN_FINISHED", "threadId": tid, "parked": True}
+    assert not [e for e in events if e.get("name") == "run_interrupted"]
+    assert not [e for e in events if e.get("name") == "confirmation_resolved"]
+    assert pending_ask.was_parked(rid) and rid not in executor._pending_user_input
+    assert pending_ask._STOP_WAITS == {}
+
+
+@pytest.mark.parametrize("flag", ["chat_resume_orgs", "chat_late_approve_orgs"])
+def test_with_a_flag_off_the_stop_parks_nothing(flag, stop_world, ask_db, monkeypatch):
+    """Off, no wait takes an entry, the route wakes nothing, and the run
+    waits and takes its answer as before."""
+    from acb_common import get_settings
+    from gateway.routes import drain
+
+    monkeypatch.setattr(get_settings(), flag, "")
+    r, _store = stop_world
+    tid = f"t-stop-off-{flag}"
+    out: dict[str, Any] = {}
+
+    async def go() -> str:
+        run, rid = await _waiting_card(r, ask_db, tid, out=out)
+        assert pending_ask._STOP_WAITS == {}
+        assert await drain.drain_park() == {"tried": 0, "parked": 0}
+        await asyncio.sleep(0.05)
+        assert not run.done() and ask_db.rows[(_ORG_A, rid)]["state"] == "open"
+        executor._pending_user_input[rid].set_result({"answer": "APPROVE"})
+        await asyncio.wait_for(run, timeout=5)
+        return rid
+
+    rid = asyncio.run(go())
+    assert out["approved"] is True
+    assert ask_db.rows[(_ORG_A, rid)]["state"] == "answered"
+    assert not any(e.get("parked") for e in _events(r, tid))
+
+
+def test_a_run_of_another_org_does_not_park_at_the_stop(stop_world, ask_db, monkeypatch):
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "chat_resume_orgs", _ORG_B)
+    monkeypatch.setattr(get_settings(), "chat_late_approve_orgs", _ORG_B)
+    r, _store = stop_world
+
+    async def go() -> None:
+        run, rid = await _waiting_card(r, ask_db, "t-stop-org")
+        assert await pending_ask.park_at_stop() == {"tried": 0, "parked": 0}
+        assert ask_db.rows[(_ORG_A, rid)]["state"] == "open"
+        executor._pending_user_input[rid].set_result({"answer": "APPROVE"})
+        await asyncio.wait_for(run, timeout=5)
+
+    asyncio.run(go())
+
+
+def test_a_card_that_opens_after_the_stop_call_does_not_park(stop_world, ask_db):
+    """The owner's decision of 2026-11-19: the stop wakes only the waits
+    that exist when it runs. Mutation: a sticky flag in place of the one
+    wake -> the late card parks -> red."""
+    from gateway.routes import drain
+
+    r, _store = stop_world
+    tid = "t-stop-late-card"
+    out: dict[str, Any] = {}
+
+    async def go() -> str:
+        assert await drain.drain_park() == {"tried": 0, "parked": 0}
+        run, rid = await _waiting_card(r, ask_db, tid, out=out)
+        await asyncio.sleep(0.1)
+        assert not run.done(), "a card that opened after the stop call parked"
+        assert ask_db.rows[(_ORG_A, rid)]["state"] == "open"
+        assert drain._chat_runs() == (0, 1), "it waits on a person, as before"
+        executor._pending_user_input[rid].set_result({"answer": "APPROVE"})
+        await asyncio.wait_for(run, timeout=5)
+        return rid
+
+    rid = asyncio.run(go())
+    assert out["approved"] is True
+    assert ask_db.rows[(_ORG_A, rid)]["state"] == "answered"
+    assert pending_ask._STOP_WAITS == {}
+
+
+def test_a_refused_park_at_the_stop_keeps_the_wait(stop_world, ask_db, monkeypatch):
+    """A flag reload between the card and the stop: the park checks the
+    flags again with the row's org, refuses, and the run goes on waiting.
+    The route reads the outcome at once, and the count reads a waiting run."""
+    from acb_common import get_settings
+    from gateway.routes import drain
+
+    r, _store = stop_world
+    tid = "t-stop-refused"
+    out: dict[str, Any] = {}
+
+    async def go() -> str:
+        run, rid = await _waiting_card(r, ask_db, tid, out=out)
+        assert rid in pending_ask._STOP_WAITS
+        monkeypatch.setattr(get_settings(), "chat_resume_orgs", "")
+        assert await drain.drain_park() == {"tried": 1, "parked": 0}
+        await asyncio.sleep(0.05)
+        assert not run.done() and ask_db.rows[(_ORG_A, rid)]["state"] == "open"
+        assert drain._chat_runs() == (0, 1)
+        executor._pending_user_input[rid].set_result({"answer": "APPROVE"})
+        await asyncio.wait_for(run, timeout=5)
+        return rid
+
+    rid = asyncio.run(go())
+    assert out["approved"] is True
+    assert ask_db.rows[(_ORG_A, rid)]["state"] == "answered"
+
+
+def test_an_answer_that_comes_first_wins_over_the_stop(stop_world, ask_db):
+    """The member answers, and the stop wakes the wait in the same step. The
+    wait takes the answer, nothing parks, and the route reads False."""
+    r, _store = stop_world
+    tid = "t-stop-answer"
+    out: dict[str, Any] = {}
+
+    async def go() -> str:
+        run, rid = await _waiting_card(r, ask_db, tid, out=out)
+        executor._pending_user_input[rid].set_result({"answer": "APPROVE"})
+        assert await pending_ask.park_at_stop() == {"tried": 1, "parked": 0}
+        await asyncio.wait_for(run, timeout=5)
+        return rid
+
+    rid = asyncio.run(go())
+    assert out["approved"] is True
+    assert ask_db.rows[(_ORG_A, rid)]["state"] == "answered"
+    assert not any(e.get("parked") for e in _events(r, tid))

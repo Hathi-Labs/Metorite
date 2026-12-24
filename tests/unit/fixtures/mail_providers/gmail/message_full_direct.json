@@ -1,0 +1,49 @@
+{
+  "_provenance": {
+    "source": "doc",
+    "ref": "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages ; tests/unit/fixtures/gmail/a_mixed_alternative_pdf.json:2"
+  },
+  "response": {
+    "id": "19a1b2c3d4e5f601",
+    "threadId": "19a1b2c3d4e5f601",
+    "labelIds": [
+      "INBOX",
+      "UNREAD"
+    ],
+    "snippet": "The delivery window is Tuesday morning.",
+    "historyId": "9003",
+    "internalDate": "1795000000000",
+    "sizeEstimate": 900,
+    "payload": {
+      "partId": "",
+      "mimeType": "text/plain",
+      "filename": "",
+      "headers": [
+        {
+          "name": "From",
+          "value": "Ravi Kumar <ravi@example.org>"
+        },
+        {
+          "name": "To",
+          "value": "Asha Rao <asha@example.com>"
+        },
+        {
+          "name": "Message-ID",
+          "value": "<gmail-shared-0001@mail.example.org>"
+        },
+        {
+          "name": "Subject",
+          "value": "Delivery window"
+        },
+        {
+          "name": "Content-Type",
+          "value": "text/plain; charset=\"UTF-8\""
+        }
+      ],
+      "body": {
+        "size": 39,
+        "data": "VGhlIGRlbGl2ZXJ5IHdpbmRvdyBpcyBUdWVzZGF5IG1vcm5pbmcu"
+      }
+    }
+  }
+}

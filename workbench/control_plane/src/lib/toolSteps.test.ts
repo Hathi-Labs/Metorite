@@ -107,6 +107,10 @@ describe("describeToolStep — a step in words", () => {
     expect(step("create_task", { title: "Ship it" }).label).toBe("Created a task");
     expect(step("update_task").label).toBe("Updated a task");
     expect(step("create_personal_task").label).toBe("Created a personal task");
+    // WS-39 TPL-1a repair (P2-e): the template acts have their own words.
+    expect(step("save_as_template").label).toBe("Saved a project as a template");
+    expect(step("create_project_from_template").label).toBe("Created a project from a template");
+    expect(step("list_templates").label).toBe("Read the project templates");
     expect(step("list_tasks").label).toBe("Listed tasks");
     expect(step("task_detail").label).toBe("Read a task");
     expect(step("analytics_stuck").label).toBe("Checked what is stuck");
@@ -119,6 +123,14 @@ describe("describeToolStep — a step in words", () => {
     expect(step("create_tasks", {}, "running").label).toBe("Adding tasks to a project");
     expect(step("create_tags").label).toBe("Added tags to a project");
     expect(step("create_types", {}, "running").label).toBe("Adding task types to a project");
+  });
+
+  it("names the Home tools in plain words, never by the tool name (PAR-8b)", () => {
+    expect(step("home_read").label).toBe("Read your Home page");
+    expect(step("home_card").label).toBe("Updated a Home card");
+    expect(step("home_prefs", {}, "running").label).toBe("Saving a Home setting");
+    expect(step("home_layout").label).toBe("Set the default sidebar");
+    expect(step("home_test_push").label).toBe("Checked your notifications");
   });
 
   it("keys on the bare name when a runtime prefixes it", () => {
@@ -147,6 +159,12 @@ describe("describeToolStep — a step in words", () => {
     const silent = remember(refused("no_offer", "For the assistant: nothing is saved."));
     expect(silent).toMatchObject({ status: "done", label: NO_OFFER_LABEL });
     expect(silent.label).not.toMatch(/Saved/);
+    // Task 6026: an offer that tells the member reads as its receipt does.
+    // Mutation: drop `profileMemberLine`, and it reads "Nothing to save".
+    const told = remember(refused("no_offer",
+      "I did not keep that in your profile. You can add it in Settings → Assistant.\n" +
+      "For the assistant: tell the member the line above once."));
+    expect(told).toMatchObject({ status: "done", label: PROFILE_REFUSED_LABEL });
 
     for (const reason of ["not_your_words", "learning_off", "marked"]) {
       const row = remember(refused(reason, "Not saved."));
@@ -562,5 +580,119 @@ describe("a hand-off names its agent in words, and shows its task", () => {
     expect(args).toContain("order ".repeat(60).trim());
     expect(args).not.toContain("font-mono");
     expect(html).toContain("Show more");
+  });
+});
+
+// ─── SBX-UX1: the mini terminal of a code run ───────────────────────────────
+
+import { parseRunResult, refusalOf, runningLine, withoutRefMarker } from "@/lib/computeRun";
+import { startsOpen } from "@/lib/toolSteps";
+
+const FRAME = (name: string, body: string) => `<<<${name} 0123456789abcdef>>>\n${body}\n<<<END ${name} 0123456789abcdef>>>`;
+const RUN_RESULT = (over: Record<string, unknown> = {}) =>
+  JSON.stringify({
+    ok: true,
+    exit_code: 0,
+    timed_out: false,
+    note: "<<<NAME 0123456789abcdef>>> data note",
+    stdout: FRAME("COMPUTE STDOUT", "total: 42"),
+    stderr: FRAME("COMPUTE STDERR", ""),
+    truncated: false,
+    files: [{ name: "out.csv", size: 12, saved_as: "out.csv", shown_in_chat: true }],
+    ...over,
+  }) + "\n[tr_0123abcd usable as input of compute_run]";
+
+describe("compute_run draws as a Python terminal step", () => {
+  const code = "import pandas as pd\nprint(42)";
+  const ev = (status: ToolEvent["status"], result?: string): ToolEvent => ({
+    id: "c1", name: "compute_run", args: { code }, status, result,
+  });
+
+  it("maps to the run kind, with the verb and the terminal view", () => {
+    const done = describeToolStep(ev("done", RUN_RESULT()));
+    expect(done).toMatchObject({ kind: "run", status: "done", label: "Ran a Python script", terminal: "python" });
+    expect(describeToolStep(ev("running")).label).toBe("Running a Python script");
+  });
+
+  it("is closed by default: running, done, failed and refused", () => {
+    expect(startsOpen(ev("running"))).toBe(false);
+    expect(startsOpen(ev("done", RUN_RESULT()))).toBe(false);
+    expect(startsOpen(ev("error", "boom"))).toBe(false);
+    expect(startsOpen(ev("done", "compute_run: the daily limit of runs is reached. Try again tomorrow."))).toBe(false);
+    // A plain shell step still opens while it runs.
+    expect(startsOpen({ name: "run_command", args: { command: "ls" }, status: "running" })).toBe(true);
+  });
+
+  it("reads failed for a non-zero exit, a time-out and a refusal", () => {
+    expect(describeToolStep(ev("done", RUN_RESULT({ exit_code: 1, ok: false }))).status).toBe("failed");
+    expect(describeToolStep(ev("done", RUN_RESULT({ timed_out: true, exit_code: null }))).status).toBe("failed");
+    expect(describeToolStep(ev("done", "compute_run: other runs hold the sandbox now, so nothing ran. Try again in a minute.")).status).toBe("failed");
+    expect(describeToolStep(ev("done", RUN_RESULT())).status).toBe("done");
+  });
+
+  it("opens into the script, the output, the exit code and the file chips", () => {
+    const html = renderToStaticMarkup(createElement(ToolStepRow, { event: ev("done", RUN_RESULT()), open: true }));
+    expect(html).toContain("import");
+    expect(html).toContain("total: 42");
+    expect(html).toContain("exit code 0");
+    expect(html).toContain("out.csv");
+    expect(html).not.toContain("COMPUTE STDOUT");
+    expect(html).not.toContain("tr_0123abcd");
+  });
+
+  it("draws the live line while it runs, and the row stays closed", () => {
+    const closed = renderToStaticMarkup(createElement(ToolStepRow, { event: ev("running"), open: false }));
+    expect(closed).not.toContain("data-run-live");
+    const open = renderToStaticMarkup(createElement(ToolStepRow, { event: { ...ev("running"), startedAt: Date.now() }, open: true }));
+    expect(open).toContain("Running a Python script… 0 s");
+    expect(runningLine(1000, 13500)).toBe("Running a Python script… 12 s");
+  });
+
+  it("shows each refusal as its fixed text", () => {
+    const cases: Array<[string, string]> = [
+      ["compute_run: other runs hold the sandbox now, so nothing ran. Try again in a minute.", "busy"],
+      ["compute_run: the daily limit of runs is reached. Try again tomorrow.", "daily_limit"],
+      ["The sandbox is not priced yet, so nothing ran.", "not_priced"],
+      ["The sandbox could not check credits, so nothing ran. Try once more in a minute. If it fails again, an admin can contact support.", "meter_off"],
+      ["The sandbox could not check credits, so nothing ran. Another try gives the same answer. An admin can contact support to repair this.", "meter_off"],
+      ["The sandbox runs only for a signed-in member, so nothing ran. Sign in, and ask again in a chat.", "no_member"],
+      ["This run reached its AI credit limit, so the sandbox did not start. Another try in this run gives the same answer. Send a new message to go on.", "run_limit"],
+      ["compute_run: the sandbox could not start the run, so nothing ran. Do not try again, because it fails the same way. Tell the member that the calculation could not run, and answer the parts of the request that you can.", "not_started"],
+      ["compute_run: the sandbox gave no answer, so the result is lost. The code may have run. Do not run it again now. Tell the member that the calculation gave no result, and to ask again in a few minutes.", "lost"],
+    ];
+    for (const [text, kind] of cases) {
+      expect(refusalOf(text)?.refusal).toBe(kind);
+      const html = renderToStaticMarkup(createElement(ToolStepRow, { event: ev("done", text), open: true }));
+      expect(html).toContain(`data-run-refusal="${kind}"`);
+      expect(html).toContain(text);
+    }
+  });
+
+  it("shows the fixed time-out and memory lines", () => {
+    const timeout = parseRunResult(RUN_RESULT({ timed_out: true, exit_code: null }));
+    expect(timeout).toMatchObject({ kind: "output" });
+    expect(timeout?.kind === "output" && timeout.out.notes[0]).toContain("60 s");
+    const stopped = parseRunResult(RUN_RESULT({
+      exit_code: null,
+      stderr: FRAME("COMPUTE STDERR", "[compute_run: the run was stopped before it ended, probably because it used more than the 1 GB memory limit of its container. Read less data, or fewer columns. This run counts against the daily limit.]"),
+    }));
+    expect(stopped?.kind === "output" && stopped.out.notes[0]).toContain("1 GB");
+    expect(stopped?.kind === "output" && stopped.out.stderr).toBe("");
+  });
+
+  it("never shows the tr_ marker line", () => {
+    expect(withoutRefMarker("rows\n[tr_0123abcd usable as input of compute_run]")).toBe("rows");
+    const other: ToolEvent = { id: "x", name: "list_things", status: "done", result: "rows\n[tr_0123abcd usable as input of compute_run]" };
+    const html = renderToStaticMarkup(createElement(ToolStepRow, { event: other, open: true }));
+    expect(html).not.toContain("tr_0123abcd");
+  });
+
+  it("gives build_tool, run_tool and code_task the same view when they hold code or output", () => {
+    for (const name of ["build_tool", "run_tool", "code_task"]) {
+      expect(describeToolStep({ name, args: { code: "print(1)" }, status: "done" }).terminal).toBe("python");
+      expect(describeToolStep({ name, args: {}, status: "done", result: "ok" }).terminal).toBe("shell");
+      expect(describeToolStep({ name, args: {}, status: "done" }).terminal).toBeUndefined();
+      expect(startsOpen({ name, args: { code: "print(1)" }, status: "running" })).toBe(false);
+    }
   });
 });

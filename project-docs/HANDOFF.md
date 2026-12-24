@@ -83,6 +83,56 @@ line — never reclaim a number by deleting the other entry.
 
 # OPEN
 
+### H-445 · Add `aroh-dev-1` to the SSH config of the owner's PC, and point CI at it when the CI lane moves there · [OWNER]
+- **Metorite:** task 3899 finished the rest of the box setup on 2026-11-22. The box is on the tailnet as `aroh-dev-1` (`100.64.118.14`), `dev_verify.sh` passed (R8: 42 passed, no skip), and both office rules are gone.
+- **Why:** only the owner's PC is left. `docs/gcp_aroh.md` §5 holds the Tailscale and IAP access.
+- **Do this:** add `aroh-dev-1` to `~/.ssh/config` on the PC. Point `CI_HOME` at `ci@aroh-dev-1` when the CI lane moves there.
+- **Check:** on the PC, `ssh dev@aroh-dev-1 'bash ~/Metorite/scripts/home_server/dev_verify.sh; tail -2 ~/dev-verify.log'` prints `FAILED: none` → DONE. Delete this entry then.
+- **Added:** 2026-11-19 · branch `gcp-aroh-record` · trimmed 2026-11-22, task 3899
+
+### H-446 · Ask the Google Cloud admin for four roles that the dev box needs · [OWNER]
+- **Metorite:** no task yet, so the full entry is here.
+- **Why:** our account cannot change IAM in `metorite-513907`. Without these roles, IAP SSH fails with `4033: not authorized`, and the box sends no logs or metrics.
+- **Ask for:** IAP-secured Tunnel User (`roles/iap.tunnelResourceAccessor`) for the account that runs `gcloud` on the PC. Logs Writer (`roles/logging.logWriter`) and Monitoring Metric Writer (`roles/monitoring.metricWriter`) for `sa-aroh-dev@metorite-513907.iam.gserviceaccount.com`. Storage Admin and Logs Viewer for the account, for backups and logs later.
+- **Check:** `testIamPermissions` for `iap.tunnelInstances.accessViaIAP`, as `docs/gcp_aroh.md` §2 shows. An empty `{}` → STILL PENDING. One permission per call, and HTTP 429 means "ask again later", not "no".
+- **Added:** 2026-11-19 · branch `gcp-aroh-record`
+
+### H-447 · Ask the admin about `metorite-vpc` and its two subnets, and the project display name · [OWNER]
+- **Metorite:** no task yet, so the full entry is here.
+- **Why:** the Google team made `metorite-vpc`, `metorite-app-subnet` (`10.0.1.0/24`) and `metorite-dev-subnet` (`10.0.2.0/24`) on 2026-11-19. They are empty, they break the aroh name of D229, and `10.0.x` is the range most likely to clash with a VPN. The display name of the project is still "Metorite".
+- **Recommend:** delete the VPC and both subnets, and rename the project display name to "aroh". An agent must not delete them, because the admin made them.
+- **Check:** `gcloud compute networks list --project=metorite-513907 --format='value(name)' | grep -c metorite-vpc` → 1 means STILL PENDING.
+- **Added:** 2026-11-19 · branch `gcp-aroh-record`
+
+### H-448 · Decide where the production database runs on Google Cloud, then test the migration ladder on Cloud SQL · [OWNER]
+- **Metorite:** no task yet, so the full entry is here.
+- **Why:** production will move to Google Cloud. The data is small, about 200 MB (`specs/backup_and_restore.md`). Supabase also gives Storage for files and backups, and Auth for operator sign-in, so both need a replacement.
+- **Recommend:** Cloud SQL for PostgreSQL 16, apart from the app box, as Supabase is apart today. It gives point-in-time restore, and our migrations only roll forward (R6). Start small and single-zone. The risk to test first: 18 migrations rely on a migration role that bypasses RLS, and Cloud SQL gives no true superuser. Run the whole ladder and the R8 suites on a small instance before any cutover. Supabase is decision D34, so the owner decides.
+- **Check:** `grep -c -E '^### D[0-9]+ .*(Cloud SQL|production database)' project-docs/work_plan.md` → 0 means STILL PENDING.
+- **Added:** 2026-11-19 · branch `gcp-aroh-record`
+
+### H-444 · Close five gaps before the `PROJECTS_AGENT_DISPATCH` flip · [AGENT]
+- **Metorite:** no task yet, so the full entry is here. The parent is #688 (H-240).
+- **Why:** H-240 gives a dispatched run the member who assigned the task. The flag stays OFF, because five gaps stay open:
+  1. Nothing limits how many dispatched runs are live. Each run spends the credits of the organization.
+  2. A workflow node that assigns an agent no longer waits for the run. The sink starts the run and returns.
+  3. A `skill-projects` write shows a card. A dispatched run has no chat, so each of those cards denies. Other writes need no card. The `task-manager` agent calls `my_tasks_delegate`, `my_tasks_update` and `my_tasks_move`, and these send no card. So the run can write in some tools and not in others. No test shows which, because the R8 test approves every card.
+  4. **The run has the full access of the assigner.** Spec §6.4 wants `EffectiveAccess.intersect()` with `agent:<name>`. Text that another member wrote in the task description drives the run. That text can make the run read the assigner's private tasks, and the reply lands on the shared timeline. It can also call `my_tasks_delegate` as the assigner. This is a confused-deputy case. Do not flip the flag before this gap closes.
+  5. A write of a dispatched run shows `created_by=<assigner>` and `meta.via=chat:projects-assistant`. The assigner confirmed nothing and no chat existed. Bind an `agent:<name>` actor and a dispatch `via`. D-PM-9 wants every agent edit attributable.
+- **Do this:** Fix each gap with a fence, or record the owner's answer in `project_management_app.md` §9.12.10. Gap 3 is question 2 there. For gap 4 the owner chose the reach rule (answer 88bdf55e). A run reads only its task and the tree of that task.
+- **Check:** `grep -c 'live_run_count() >=' apps/services/gateway/gateway/routes/projects/agent_dispatch.py`. A count of 0 means gap 1 is open. Gap 4 closes for the reads when `tests/unit/test_projects_agent_dispatch_reach_r8.py` passes through `r8run` with 0 skipped, and `tests/unit/test_run_gate_covers_every_route.py` passes. Gaps 2, 3 and 5 stay open until a PR names their fences here. The cap of gap 1 must hold across gateway workers, because `_LIVE` is per process.
+- **Do this:** Fix each gap with a fence, or record the owner's answer in `project_management_app.md` §9.12.10. Gap 3 is question 2 there. Gap 4 needs the intersect in code, not an answer.
+- **Check:** `test -f tests/unit/test_projects_agent_dispatch_cap_r8.py`. When the file is on `main`, task 4693 closed gap 1. That R8 test proves the cap across gateway workers. The owner confirms its three defaults on task 4693 before the flip. `grep -c 'EffectiveAccess' apps/services/gateway/gateway/routes/projects/agent_dispatch.py` with a count of 0 means gap 4 is open. Gaps 2, 3 and 5 stay open until a PR names their fences here.
+- **Authority:** `specs/project_management_app.md` §6.4 and §9.12.10.
+- **Added:** 2026-11-07 · H-240, branch `h240-mt-526d36b7`
+
+### H-450 · Copy the internal token into the operator console `.env.local` on deploy · [AGENT]
+- **Metorite:** #1843. Task 4691 closed items 2 and 3 of this entry (`setup_secrets.sh`). Item 1 stays here.
+- **Why:** WS-24c slice 2 made one reader of the internal token. The deploy does not copy `GATEWAY_INTERNAL_TOKEN` into `workbench/operator_console/.env.local`. This needs the `deploy-write` grant, so the owner's fleet does it. A contributor fleet refuses deploy writes.
+- **Do this:** Under a `deploy-write` grant, copy the token into the operator console `.env.local` in `scripts/vps_apply.sh`. Fence the copy.
+- **Check:** `grep -c 'operator_console/.env.local' scripts/vps_apply.sh`. The output `0` means OPEN. A count of 1 or more, with a copy step on those lines, means closed. Then delete this entry.
+- **Added:** 2026-11-07 · WS-24c slice 2, branch `ws24c2-mt-de46e5c8` · narrowed 2026-12-01, task 4691
+
 ### H-442 · Confirm migration 337 and its backup on production after the 2026-11-03 release · [AGENT]
 - **Why:** PZ-33b (merged 952e4315d) adds `chat_message.member_typed` in `infra/postgres/337_chat_message_member_typed.sql`. A migration is one-way (R6), and a deploy once reported success while it shipped nothing (CLAUDE.md §3 rule 8).
 - **Check:** on the box, read the ledger: `SELECT filename, applied_at FROM schema_migrations WHERE filename LIKE '337_%'`. No row means STILL PENDING. With a row, also read the deploy log for the pre-migration backup line of that release, and run `SELECT count(*) FROM information_schema.columns WHERE table_name = 'chat_message' AND column_name = 'member_typed'`. A count of 1 closes the entry.
@@ -260,13 +310,6 @@ line — never reclaim a number by deleting the other entry.
   A count above 0 means this is open.
 - **Added:** 2026-10-08 · branch `sec-bh1-child-env` (WS-49 BH-1, fix round 1).
 
-### H-280 · A single route param can still move a gateway call to another route under its prefix · [AGENT]
-- **Metorite:** #621. The task holds the full entry (moved 2026-10-27, D118).
-- **Check:** `rg -n '\$\{(sessionId|subject|agentName|provider|threadId)\}' workbench/control_plane/src/app/api`.
-  A hit that puts the raw param into a gateway URL, with no `refuseUnsafePath([...])`
-  in that handler, means this is open.
-- **Added:** 2026-10-08 · branch `proxy-path-guard`.
-
 ### H-274 · The chat has no batch tool for several new statuses · [AGENT]
 - **Metorite:** #499. The task holds the full entry (moved 2026-10-27, D118).
 - **Check:** `grep -n "create_statuses" apps/skills/skill-projects/skill_projects/__init__.py`.
@@ -395,12 +438,6 @@ line — never reclaim a number by deleting the other entry.
   this is open.
 - **Added:** 2026-10-06 · WS-46 P6 review round 2
 
-### H-253 · One member can still hold both parse slots of the gateway (EM-T11) · [AGENT]
-- **Metorite:** #659. The task holds the full entry (moved 2026-10-27, D118).
-- **Check:** `rg -n "EM-T11 slot gap closed" project-docs/specs/email_app_master_plan.md`
-  → no hit means open.
-- **Added:** 2026-10-06 · the EM-T11 session
-
 ### H-252 · Ask a chat to summarise a PDF that came in a mail (EM-T11) · [OWNER]
 - **Metorite:** #658. The task holds the full entry (moved 2026-10-27, D118).
 - **Check:** `rg -n "EM-T11 live check passed" project-docs/specs/email_app_master_plan.md`
@@ -420,19 +457,6 @@ line — never reclaim a number by deleting the other entry.
 - **Check:** `rg -n "psycopg.connect\(" packages/acb_common/acb_common/org_settings.py packages/acb_llm/acb_llm/model_config.py packages/acb_llm/acb_llm/key_store.py`.
   A hit means part 1 is open.
 - **Added:** 2026-10-06 · the NS-11 session.
-
-### H-245 · Close the four P3 edges of skill privacy that the PR #635 review left · [AGENT]
-- **Metorite:** #618. The task holds the full entry (moved 2026-10-27, D118).
-- **Check:** run these four checks. Each one stays open until its step closes.
-  1. `rg -n "SKILL_UNCLAIMED" packages/acb_skills/acb_skills/tenant_file_store.py`.
-     No hit means step 1 is open.
-  2. `rg -n "acb_memory" packages/acb_skills/acb_skills/agent_paths.py`.
-     No import of the store in `claim_skill` means step 2 is open.
-  3. `rg -n "skill_owner" packages/acb_skills/acb_skills/note_tools.py`.
-     No hit means step 3 is open.
-  4. `rg -n "_odd_name_form" apps/services/gateway/gateway/routes/workspace.py`.
-     Step 4 is open while no hit lies inside `get_workspace_tree`.
-- **Added:** 2026-10-05 · the approval review of PR #635 (four P3s).
 
 ### H-244 · Decide whether an agent may set an env var through a SETUP token · [OWNER]
 - **Metorite:** #769. The task holds the full entry (moved 2026-10-27, D118).
@@ -472,29 +496,11 @@ line — never reclaim a number by deleting the other entry.
   document of an assigned task's run a home (rule 8). So this id now holds
   the count.
 
-### H-242 · Close the three edges of the H-227 new-chat purge · [AGENT]
-- **Metorite:** #689. The task holds the full entry (moved 2026-10-27, D118).
-- **Check:** run these three searches.
-  1. `rg -n "room is None or not thread_id" apps/services/gateway/gateway/routes/agent.py`.
-     A hit means step 1 is open.
-  2. `rg -n "_last_write" apps/services/gateway/gateway/routes/workspace.py`.
-     A hit means step 2 is open.
-  3. `rg -n "pg_advisory_xact_lock" apps/services/gateway/gateway/routes/chat.py`.
-     No hit means step 3 is open, unless the run doors insert the row
-     before the run (the second form of Do 3).
-- **Added:** 2026-10-05 · the round 3 review of PR #616 (approved with nits).
-
 ### H-214 · Add a plan-guard rule `ws43-sandbox-flip` for the three WS-43 flags · [OWNER]
 - **Metorite:** #772. The task holds the full entry (moved 2026-10-27, D118).
 - **Check:** `rg -n "ws43-sandbox-flip|MAF_CODING_SCOPE|SANDBOX_EGRESS_ENABLED|MAF_NATIVE_SESSIONS" .claude/hooks/plan-guard.mjs`.
   No hit, or a hit with no `MAF_NATIVE_SESSIONS`, means this is open.
 - **Added:** 2026-10-03 · PR #584 fix round 1
-
-### H-211 · Remove `approve_all` from the root `metorite` agent · [AGENT]
-- **Metorite:** #560. The task holds the full entry (moved 2026-10-27, D118).
-- **Check:** `rg -n "approve_all" agents.py` at the repo root. A hit on the
-  `on_permission_request` line means this is open.
-- **Added:** 2026-10-03 · the WS-43 spec session
 
 ### H-213 · The WS-3 board row says WS-3a and WS-3b shipped, and the code has neither · [AGENT]
 - **Metorite:** #578. The task holds the full entry (moved 2026-10-27, D118).
@@ -565,17 +571,9 @@ line — never reclaim a number by deleting the other entry.
 ### H-191 · Prove the 2026-09-28 dependency upgrade on the box · [AGENT]
 - **Metorite:** #715. The task holds the full entry (moved 2026-10-27, D118).
 - **Check:** on the box, read `usage_event` for a Router chat, a transcription
-  and a picture made after the deploy. Then export one PDF and open one call
-  audio socket. → A row with no tokens, or a failed PDF or socket, means this
-  is still open.
+  and a picture made after the deploy. Then export one PDF. → A row with no
+  tokens, or a failed PDF, means this is still open.
 - **Added:** 2026-09-28 · the dependency upgrade
-
-### H-192 · The WhatsApp call-audio socket fails on every connection · [AGENT]
-- **Metorite:** #776. The task holds the full entry (moved 2026-10-27, D118).
-- **Check:** open a websocket to `/whatsapp/calls/audio` on a dev gateway.
-  A `TypeError` naming `require_authenticated.<locals>._check()` and a
-  missing `request` means this is open.
-- **Added:** 2026-09-28 · the review of PR #500
 
 ### H-190 · A streamed OpenRouter call records our computed cost, not the vendor's · [AGENT]
 - **Metorite:** #531. The task holds the full entry (moved 2026-10-27, D118).
@@ -622,7 +620,7 @@ line — never reclaim a number by deleting the other entry.
 ### H-170 · A Console migration runs with NO backup of the Console database · [AGENT]
 - **Metorite:** #507. The task holds the full entry (moved 2026-10-27, D118).
 - **Check:** on the box, run
-  `for d in $(ls -1t /opt/acb/backups | head -14); do ls /opt/acb/backups/$d; done | grep -ci console`.
+  `for d in $(ls -1t /opt/acb/backups | head -14); do ls /opt/acb/backups/$d; done | grep -cx customer_console.dump`.
   A zero means no backup on the box holds the Console database, and this is
   open.
 - **Added:** 2026-09-23 · the CP-13a deploy check
@@ -810,13 +808,6 @@ line — never reclaim a number by deleting the other entry.
   `grep -n "pm_tags" apps/services/gateway/gateway/routes/projects/move.py`
   → the code runs `WHERE {vocabulary_scope()}`, a two-arm predicate with a
   correlated subquery. Two different statements.
-- **Added:** 2026-09-20 · found by the round-2 verifier on PR #301.
-
-### H-129 · A hand-supplied field map can still pick its winner by JSONB order · [AGENT]
-- **Metorite:** #496. The task holds the full entry (moved 2026-10-27, D118).
-- **Check:** `grep -n "claimed" apps/services/gateway/gateway/routes/projects/move.py`
-  → `resolve_field_map` keeps a `claimed` dict. The caller-supplied branch in
-  `_plan` checks `compatible()` for each entry and never checks `claimed`.
 - **Added:** 2026-09-20 · found by the round-2 verifier on PR #301.
 
 ### H-127 · The move has no end-to-end test, and that is where its P0s live · [AGENT]
@@ -1028,12 +1019,6 @@ line — never reclaim a number by deleting the other entry.
   → `1` means the Console still sends floats.
 - **Added:** 2026-08-30 · console-review session
 
-### H-43 · Close the process-global credential injection (D58.2) · [AGENT]
-- **Metorite:** #625. The task holds the full entry (moved 2026-10-27, D118).
-- **Check:** `rg -n "os.environ\[" packages/acb_llm/acb_llm/key_store.py` → hits inside
-  `configure_litellm` mean the tenant path still writes process-global credentials.
-- **Added:** 2026-08-26 · AI architecture session
-
 ### H-44 · Feature→tier binding is hardcoded at 80+ call sites · [AGENT]
 - **Metorite:** #771. The task holds the full entry (moved 2026-10-27, D118).
 - **Check:** `rg -c '"tier-(fast|balanced|powerful|stt)"' --glob '*.py' --glob '*.ts' apps/ packages/ workbench/`
@@ -1073,8 +1058,7 @@ line — never reclaim a number by deleting the other entry.
   and the console never does. The table below is the placement of record.
   ⚠️ **`deploy/` names no unit file for the operator console**, so this entry
   cannot give you a path for file 2. `deploy/hostinger/` holds a service for
-  the gateway, the Customer Console, the workbench and the WhatsApp bridge, and
-  none for this app. Find where the running console reads its env before you
+  the gateway, the Customer Console and the workbench, and none for this app. Find where the running console reads its env before you
   start. `workbench/operator_console/AGENTS.md` still says "not deployed",
   and this entry says the box has been reachable since 2026-08-22. One of the
   two is stale, and only the box can settle it.
@@ -1333,12 +1317,6 @@ line — never reclaim a number by deleting the other entry.
   → a hit means the first item is still open.
 - **Added:** 2026-09-22 · the Projects chat S2 session. Minted as H-161, renumbered to H-162 because main took H-161 first
 
-### H-184 · Four small follow-ups from the R2b review of the report visuals · [AGENT]
-- **Metorite:** #497. The task holds the full entry (moved 2026-10-27, D118).
-- **Check:** `grep -n "current_week_partial\|so far" workbench/control_plane/src/lib/reportEmail.ts`
-  → no hit means item 1 is still open. Check each other item by hand.
-- **Added:** 2026-09-24 · the WS-27bn R2b session
-
 ### H-199 · A lead who left a team cannot remove their old report through the chat · [AGENT]
 - **Metorite:** #497. The task holds the full entry (moved 2026-10-27, D118).
 - **Check:** `grep -n "refusal=" apps/skills/skill-projects/skill_projects/guarded.py apps/skills/skill-projects/skill_projects/writes.py`
@@ -1358,13 +1336,12 @@ line — never reclaim a number by deleting the other entry.
 - **Part 4 (task 1748, H-201e):** keys the `/cost` rollup for each tenant
   (`cc:<org>:cost:{day}`). Built 2026-11-05 on branch `h201e-mt-2e03e787`,
   not merged.
+- **Part 5 (task 1719, H-201d):** the expand half of the `agent_avatars` key.
+  Migration 354 adds the unique index on `(organization_id, agent_name)`, and
+  `_save_avatar` names it. Merged 2026-11-07. Migration 474 drops the old key
+  (the contract, built 2026-11-22). It merges only after the production ledger
+  holds 354 from an earlier release.
 - **Added:** 2026-09-29 · the WS-27bm S15 session. Part 1 built 2026-09-30.
-
-### H-202 · Two small follow-ups from the Reports UX pass · [AGENT]
-- **Metorite:** #497. The task holds the full entry (moved 2026-10-27, D118).
-- **Check:** `grep -n '"Project"' workbench/control_plane/src/app/projects/components/ReportsView.tsx`
-  → a hit in `scopeName` means item 2 is still open.
-- **Added:** 2026-09-29 · the WS-27bn R5b-2 and UX pass session
 
 ### H-206 · A browser that blocks storage breaks the whole app · [AGENT]
 - **Metorite:** #685. The task holds the full entry (moved 2026-10-27, D118).
@@ -1420,12 +1397,6 @@ line — never reclaim a number by deleting the other entry.
   → a hit, and no retry of the start-label removal, means the entry is still open.
 - **Added:** 2026-10-03 · WS-43c, the sandbox broker
 
-### H-225 · Take the shell tools from personal agents too, once the sandbox covers them · [AGENT]
-- **Metorite:** #808. The task holds the full entry (moved 2026-10-27, D118).
-- **Check:** `grep -n 'return instancing == "personal"' apps/services/orchestrator/orchestrator/_tool_injection.py`
-  → a hit means a personal agent still keeps its host shell tools.
-- **Added:** 2026-10-03 · the D85 interim block
-
 ### H-230 · Put the first-party check in front of `spawn_copilot_agent`'s mutation sandbox · [AGENT]
 - **Metorite:** #615. The task holds the full entry (moved 2026-10-28, D118).
 - **Check:** `grep -n "_self_mutation_permitted\|_read_first_party" apps/services/orchestrator/orchestrator/agents.py`
@@ -1461,12 +1432,6 @@ line — never reclaim a number by deleting the other entry.
 - **Check:** `grep -rn "Content-Security-Policy" workbench/control_plane/next.config.ts workbench/control_plane/src/proxy.ts`
   → no hit means no app-wide CSP is set.
 - **Added:** 2026-10-04 · the chat click-to-load PR
-
-### H-240 · Give a dispatched agent run the member who assigned the task · [AGENT]
-- **Metorite:** #688. The task holds the full entry (moved 2026-10-28, D118).
-- **Check:** `grep -c "session_user" apps/services/gateway/gateway/routes/projects/agent_dispatch.py`
-  → `0` means the gap is open. The sink passes no member to `run_agent`.
-- **Added:** 2026-10-04 · PR #622
 
 ### H-297 · Register Metorite's Zoho OAuth client, and drop its two values · [OWNER]
 - **Metorite:** #736. The task holds the full entry (moved 2026-10-28, D118).
@@ -1537,12 +1502,6 @@ line — never reclaim a number by deleting the other entry.
   A hit means this is open.
 - **Added:** 2026-10-15 · branch `wa-calendar-blocks`
 
-### H-312 · Ten statements in the task routes name no tenant (seven reads, three writes), and their tables have no org column · [AGENT]
-- **Metorite:** #1646. It waits on H-104 (#608). The five `user_settings` reads of the first entry closed on 2026-11-04 (#562).
-- **Check:** `git grep -n -A2 "WHERE user_id = :uid" -- apps/services/gateway/gateway/routes/tasks`.
-  A statement that names no `organization_id` means this entry stays.
-- **Added:** 2026-10-15 · MD-3c review · narrowed 2026-11-04
-
 ### H-313 · An operator viewer can reach the tenant org purge · [AGENT]
 - **Metorite:** #523. The task holds the full entry (moved 2026-10-28, D118).
 - **Check:** `rg -c "operators/session" workbench/operator_console/src/app/api/operator/purge/route.ts`.
@@ -1599,9 +1558,13 @@ line — never reclaim a number by deleting the other entry.
 - **Check:** `git grep -n "await _get_db()" -- apps/services/gateway/gateway/routes/workflows/`.
   Each hit is an unbound read or write on a FORCE RLS table. This entry is
   open until the only hits left are tenant-discovery reads.
-- **State (2026-11-03):** Part (b) is built: the scans bind each listed org, and the list `WORKFLOW_UNATTENDED_ORGS` ships empty.
-  A scheduled run of a listed org has no billing member, so an agent node fails, and five failures disable the workflow.
+- **State (2026-11-12):** Parts (a), (b) and (c) are built. Each door binds an org, and the list `WORKFLOW_UNATTENDED_ORGS` ships empty.
+  The hook door reads the token in each listed org. The event door uses the tenant that the emitter bound. The manual door uses the org of the row.
+  A replayed webhook delivery starts no second run (migration 420). The list stays empty, and only the owner flips it (OWNER-GATE `enforcement-flip`).
+  A run with no member has no billing member, so an agent node fails, and five failures disable the workflow.
   Before the owner lists an org, read two lists for that org: its published workflows with an agent node, and its paused waits of a kind other than schedule, webhook and event.
+  Four `await _get_db()` hits stay in `service.py`. `_organization_ids` and `_workflow_billing_member` are discovery reads.
+  `_resolve_workflow_organization` and `_run_session(None)` serve only a run with no org, and no door starts one now. Remove them in a later slice, then close this entry.
 - **Added:** 2026-10-15 · PR #1052 review round 1
 
 ### H-320 · An unticked checkbox has no visible edge · [AGENT]
@@ -1924,8 +1887,7 @@ line — never reclaim a number by deleting the other entry.
 - **Check:** `git grep -n "no-offset\|without an offset" origin/main -- apps/services/gateway/gateway/routes/projects/due.py` prints nothing.
 - **Added:** 2026-10-27 · WS-64 session
 
-### H-437 · Give a web chat run the credential filter of its member · [AGENT] · security
-- **Metorite:** #1120. The task holds the full entry.
-- **Check:** in `apps/services/orchestrator/orchestrator/executor.py`, `async def _integration_authorizer` takes only `event_payload` and `thread_id`, and reads the member from the payload → still open. That one read sets two things: the credential filter, and the memory permission gate through `_set_memory_permission`.
-- **Added:** 2026-10-30 · H-337 session
-
+### H-451 · Draw the error lines of main's chat trail in terminal ink on the black block · [AGENT]
+- **Metorite:** metorite-78 files the task from task 5842 (STU-CHAT). The fix is one class per line. It touches `RunOutputView` in `ThinkingContainer.tsx` (stderr, refusal, notes), and `CheckTerminal` and `CodeBlock` in `StudioStepDetail.tsx`. Change `text-destructive` to `text-term-error`. Change `bg-success/15` to `bg-term-success/15`, and `bg-destructive/15` to `bg-term-error/15`. Then run `TRAIL_MAIN_WRITE=1 npx vitest run src/components/trailOffArm.test.tsx`, and say in the commit why main's markup changed.
+- **Check:** `git grep -n "text-destructive" origin/main -- workbench/control_plane/src/components/studio/StudioStepDetail.tsx` prints a line. The red is still dark on black in light mode.
+- **Added:** 2026-12-10 · STU-CHAT session (task 5842)

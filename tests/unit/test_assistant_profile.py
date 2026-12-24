@@ -18,7 +18,11 @@ holds what a fake can prove honestly:
 - a missing session address is a 401, and a failed read or write is a 503;
 - an alias address outside the org is a 422 and writes nothing (PZ-5). The
   check is ONE statement in the write's session, and it runs for a member
-  with no feature at all.
+  with no feature at all;
+- a concern (PZ-54, §20.1) is kept only from the offer card of the chat,
+  only while ``ASSISTANT_PROFILE_CONCERNS_ORGS`` names the org. Off, it is
+  refused as before PZ-54, byte for byte. A PATCH never changes one, an undo
+  never brings one back, the block drops it, and it counts in the 40 facts.
 """
 from __future__ import annotations
 
@@ -122,6 +126,8 @@ class _FakeDB:
         if not isinstance(items, list) or not any(
                 isinstance(i, dict) and i.get("id") == p["iid"] for i in items):
             return _Result(None)
+        if _guards_a_concern(sql, p, items):
+            return _Result(None)
         if "patch" in p:
             patch = json.loads(p["patch"])
             base[p["lkey"]] = [{**i, **patch} if i.get("id") == p["iid"] else i
@@ -130,6 +136,12 @@ class _FakeDB:
             base[p["lkey"]] = [i for i in items if i.get("id") != p["iid"]]
         self.row = base
         return _Result((base,))
+
+
+def _guards_a_concern(sql: str, p: dict[str, Any], items: list[Any]) -> bool:
+    """PZ-54: the guard of a fact PATCH. A concern changes no row."""
+    return "c.e ->> 'kind' = 'concern'" in sql and any(
+        i.get("id") == p["iid"] and i.get("kind") == "concern" for i in items)
 
 
 @pytest.fixture
@@ -277,6 +289,7 @@ class TestThePut:
         ({"brief": {"enabled": 0}}, "true or false"),
         ({"brief": {"colour": "red"}}, "enabled, brief_time, closeout_time"),
         ({"brief": {}}, "at least one preference"),
+        ({"chat": {"follow_up_suggestions": "off"}}, "true or false"),
         ({"nobody": {"enabled": True}}, "the app is one of brief, chat"),
         ({"brief": {"enabled": True}, "other": {}}, "exactly one app"),
         ("brief", "exactly one app"),
@@ -980,3 +993,307 @@ def test_an_entry_that_is_not_a_uuid_warns_once(
     warned = [r for r in caplog.records if r.getMessage() == "assistant_profile.orgs.not_a_uuid"]
     assert [getattr(r, "entry", None) for r in warned] == ["hathi-labs"]
     shared._parse_orgs.cache_clear()
+
+
+# ── A concern (PZ-54, personalization.md §20.1) ────────────────────────────
+
+_CONCERN = {"text": "overdue invoices", "kind": "concern"}
+_OFFER = {"X-Profile-Via": "chat", "X-Profile-Offer": "1"}
+_STORED_CONCERN = {"id": "fc1", "text": "overdue invoices", "kind": "concern",
+                   "source": "chat", "at": "2026-11-28T09:00:00Z"}
+
+
+def _concerns(monkeypatch: pytest.MonkeyPatch, orgs: str) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "assistant_profile_concerns_orgs", orgs,
+                        raising=False)
+
+
+def _with_concern(fake: _FakeDB) -> None:
+    fake.row["facts"].append(dict(_STORED_CONCERN))
+
+
+def _detail_of_fact_in(body: Any) -> Any:
+    """The 422 detail that :class:`FactIn` gives *body*: the answer before PZ-54."""
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc:
+        ap._validate(ap.FactIn, body)
+    return json.loads(json.dumps(exc.value.detail))
+
+
+class TestTheConcern:
+    def test_the_kind_is_in_the_parser_and_not_in_a_plain_save(self) -> None:
+        from typing import get_args
+
+        from acb_common import assistant_profile as shared
+
+        assert shared.CONCERN == "concern"
+        assert (*shared.PLAIN_FACT_KINDS, "concern") == shared.FACT_KINDS
+        assert "concern" not in shared.PLAIN_FACT_KINDS
+        # The plain fact model keeps its five kinds, so its 422 is as before.
+        assert get_args(ap.FactKind) == shared.PLAIN_FACT_KINDS
+
+    def test_a_stored_concern_round_trips(self) -> None:
+        from acb_common import assistant_profile as shared
+
+        raw = {"v": 1, "facts": [dict(_STORED_CONCERN)]}
+        assert shared.stored_profile(raw)["facts"] == [_STORED_CONCERN]
+        assert shared.stored_profile(json.dumps(raw))["facts"] == [_STORED_CONCERN]
+
+    def test_a_concern_counts_in_the_40_facts(self, fake: _FakeDB, monkeypatch) -> None:
+        from acb_common import assistant_profile as shared
+
+        _concerns(monkeypatch, _ORG)
+        plain = [{"id": f"f{i}", "text": "x", "kind": "about"}
+                 for i in range(ap.FACTS_MAX - 1)]
+        # The read keeps 40 items at most, a concern among them.
+        raw = {"facts": [*plain, dict(_STORED_CONCERN), {"id": "fz", "text": "y",
+                                                         "kind": "about"}]}
+        read = shared.stored_profile(raw)["facts"]
+        assert len(read) == ap.FACTS_MAX and read[-1]["kind"] == "concern"
+        # With a concern as the 40th fact, a plain add is the 41st.
+        fake.row = {"facts": [*plain, dict(_STORED_CONCERN)]}
+        res = _client().post(f"{_URL}/facts", json={"text": "one more", "kind": "about"})
+        assert res.status_code == 422 and res.json()["detail"] == "at most 40 facts"
+        # And a concern on 40 plain facts is the 41st too.
+        fake.row = {"facts": [*plain, {"id": "fy", "text": "y", "kind": "about"}]}
+        res = _client().post(f"{_URL}/facts", json=_CONCERN, headers=_OFFER)
+        assert res.status_code == 422 and res.json()["detail"] == "at most 40 facts"
+        assert len(fake.row["facts"]) == ap.FACTS_MAX
+
+    def test_the_offer_card_keeps_a_concern(self, fake: _FakeDB, monkeypatch) -> None:
+        _concerns(monkeypatch, _ORG)
+        res = _client().post(f"{_URL}/facts", json=_CONCERN, headers=_OFFER)
+        assert res.status_code == 201, res.text
+        fact = res.json()
+        assert (fact["text"], fact["kind"], fact["source"]) == (
+            "overdue invoices", "concern", "chat")
+        # The member reads their own concern.
+        assert any(f["kind"] == "concern" for f in _client().get(_URL).json()["facts"])
+
+    @pytest.mark.parametrize("headers", [
+        {},                                                   # Settings
+        {"X-Profile-Via": "chat"},                            # a save with no card
+        {"X-Profile-Via": "whatsapp", "X-Profile-Offer": "1"},
+        {"X-Profile-Via": "chat", "X-Profile-Offer": "yes"},
+        {"X-Profile-Offer": "1"},                             # Settings, with the header
+    ])
+    def test_no_other_path_keeps_a_concern(self, fake: _FakeDB, monkeypatch,
+                                           headers: dict[str, str]) -> None:
+        _concerns(monkeypatch, _ORG)
+        res = _client().post(f"{_URL}/facts", json=_CONCERN, headers=headers)
+        assert res.status_code == 422
+        assert res.json()["detail"] == ap.CONCERN_OFFER_ONLY
+        assert fake.sql == []
+
+    @pytest.mark.parametrize("body", [
+        {**_CONCERN, "area": "goals"}, {**_CONCERN, "source": "settings"},
+        {"text": "", "kind": "concern"}, {"text": "x" * (ap.FACT_MAX + 1), "kind": "concern"},
+    ])
+    def test_a_bad_concern_is_refused(self, fake: _FakeDB, monkeypatch, body: Any) -> None:
+        _concerns(monkeypatch, _ORG)
+        assert _client().post(f"{_URL}/facts", json=body, headers=_OFFER).status_code == 422
+        assert fake.sql == []
+
+    @pytest.mark.parametrize("headers", [{}, _OFFER])
+    def test_flag_off_a_concern_is_refused_as_before(self, fake: _FakeDB, monkeypatch,
+                                                     headers: dict[str, str]) -> None:
+        """Off for the org, the answer is the 422 of :class:`FactIn`, byte for byte."""
+        _concerns(monkeypatch, "")
+        res = _client().post(f"{_URL}/facts", json=_CONCERN, headers=headers)
+        assert res.status_code == 422
+        assert res.json()["detail"] == _detail_of_fact_in(_CONCERN)
+        assert fake.sql == []
+        # Another org on the list does not open it for this one.
+        _concerns(monkeypatch, _OUT)
+        res = _client().post(f"{_URL}/facts", json=_CONCERN, headers=headers)
+        assert res.json()["detail"] == _detail_of_fact_in(_CONCERN)
+        assert fake.sql == []
+
+    def test_a_patch_never_makes_a_concern(self, fake: _FakeDB, monkeypatch) -> None:
+        _concerns(monkeypatch, "")
+        off = _client().patch(f"{_URL}/facts/f1", json={"kind": "concern"})
+        assert off.status_code == 422 and ap.CONCERN_OFFER_ONLY not in off.text
+        _concerns(monkeypatch, _ORG)
+        for headers in ({}, {"X-Profile-Via": "chat"}, _OFFER):
+            on = _client().patch(f"{_URL}/facts/f1", json={"kind": "concern"},
+                                 headers=headers)
+            assert on.status_code == 422 and on.json()["detail"] == ap.CONCERN_OFFER_ONLY
+        assert fake.sql == []
+        assert fake.row["facts"][0]["kind"] == "routine"
+
+    @pytest.mark.parametrize("headers", [{}, {"X-Profile-Via": "chat"}])
+    @pytest.mark.parametrize("body", [{"text": "late invoices"}, {"kind": "work"}])
+    def test_a_patch_never_changes_a_concern(self, fake: _FakeDB, headers, body) -> None:
+        _with_concern(fake)
+        res = _client().patch(f"{_URL}/facts/fc1", json=body, headers=headers)
+        assert res.status_code == 422 and res.json()["detail"] == ap.CONCERN_OFFER_ONLY
+        assert fake.row["facts"][-1] == _STORED_CONCERN
+        # The guard is in the one UPDATE: the read comes only after no row changed.
+        update, read = fake.sql[-2], fake.sql[-1]
+        assert "c.e ->> 'kind' = 'concern'" in update[0]
+        assert read[0].startswith("SELECT assistant_profile")
+        # An absent fact is still a 404.
+        assert _client().patch(f"{_URL}/facts/f9", json=body).status_code == 404
+
+    # ── "What I watch" (PZ-55, §20.1 item 4) ──
+
+    def test_the_member_edits_the_text_of_a_concern_in_settings(
+            self, fake: _FakeDB, monkeypatch) -> None:
+        _concerns(monkeypatch, _ORG)
+        _with_concern(fake)
+        res = _client().patch(f"{_URL}/facts/fc1", json={"text": "late invoices"})
+        assert res.status_code == 200, res.text
+        assert (res.json()["kind"], res.json()["text"]) == ("concern", "late invoices")
+        assert fake.row["facts"][-1] == {**_STORED_CONCERN, "text": "late invoices"}
+        # The one UPDATE holds the text guard, and no concern guard.
+        [(sql, params)] = _writes(fake)
+        assert "(CAST(:patch AS jsonb) - 'text') = CAST('{}' AS jsonb)" in sql
+        assert "c.e ->> 'kind' = 'concern'" not in sql
+        assert json.loads(params["patch"]) == {"text": "late invoices"}
+        # A Settings write records no last change.
+        assert ap.LAST_CHANGE not in fake.row
+
+    def test_the_text_guard_is_in_the_sql(self) -> None:
+        assert "(CAST(:patch AS jsonb) - 'text')" in ap._PATCH_FACT_TEXT_SQL
+        # The chat PATCH keeps the concern guard (PZ-54).
+        assert "c.e ->> 'kind' = 'concern'" in ap._PATCH_FACT_CHAT_SQL
+        assert "c.e ->> 'kind' = 'concern'" in ap._PATCH_FACT_SQL
+
+    @pytest.mark.parametrize("headers", [{"X-Profile-Via": "chat"}, _OFFER,
+                                         {"X-Profile-Via": "whatsapp"}])
+    def test_the_chat_never_edits_a_concern(self, fake: _FakeDB, monkeypatch,
+                                            headers) -> None:
+        _concerns(monkeypatch, _ORG)
+        _with_concern(fake)
+        res = _client().patch(f"{_URL}/facts/fc1", json={"text": "late invoices"},
+                              headers=headers)
+        assert res.status_code == 422 and res.json()["detail"] == ap.CONCERN_OFFER_ONLY
+        assert fake.row["facts"][-1] == _STORED_CONCERN
+        assert "c.e ->> 'kind' = 'concern'" in _writes(fake)[-1][0]
+
+    @pytest.mark.parametrize("field", ["agent", "sandbox", "run_agent"])
+    def test_an_agent_session_never_edits_a_concern(self, fake: _FakeDB, monkeypatch,
+                                                    field: str) -> None:
+        import dataclasses
+
+        _concerns(monkeypatch, _ORG)
+        _with_concern(fake)
+        user = dataclasses.replace(_user(), **{field: "orchestrator" if field == "run_agent"
+                                               else object()})
+        res = _client(user).patch(f"{_URL}/facts/fc1", json={"text": "late invoices"})
+        assert res.status_code == 422 and res.json()["detail"] == ap.CONCERN_OFFER_ONLY
+        assert fake.row["facts"][-1] == _STORED_CONCERN
+
+    @pytest.mark.parametrize("body", [{"kind": "work"}, {"text": "x", "kind": "about"},
+                                      {"text": "x", "area": "goals"}])
+    def test_settings_changes_only_the_text_of_a_concern(self, fake: _FakeDB, monkeypatch,
+                                                         body) -> None:
+        _concerns(monkeypatch, _ORG)
+        _with_concern(fake)
+        res = _client().patch(f"{_URL}/facts/fc1", json=body)
+        assert res.status_code == 422 and res.json()["detail"] == ap.CONCERN_OFFER_ONLY
+        assert fake.row["facts"][-1] == _STORED_CONCERN
+
+    def test_flag_off_settings_never_edits_a_concern(self, fake: _FakeDB,
+                                                     monkeypatch) -> None:
+        _concerns(monkeypatch, _OUT)
+        _with_concern(fake)
+        res = _client().patch(f"{_URL}/facts/fc1", json={"text": "late invoices"})
+        assert res.status_code == 422 and res.json()["detail"] == ap.CONCERN_OFFER_ONLY
+        assert "c.e ->> 'kind' = 'concern'" in _writes(fake)[-1][0]
+
+    def test_the_edit_names_the_session_member(self, fake: _FakeDB, monkeypatch) -> None:
+        """The fake holds one row, so it cannot show the refusal of member B.
+        It shows that the UPDATE names the member of the session, never of
+        the body. ``test_assistant_profile_concern_r8.py`` C6 proves the 404."""
+        _concerns(monkeypatch, _ORG)
+        _with_concern(fake)
+        _client(_user("bo@alpha.example")).patch(
+            f"{_URL}/facts/fc1", json={"text": "late invoices"})
+        assert [p["uid"] for _s, p in _writes(fake)] == ["bo@alpha.example"]
+
+    def test_the_read_says_when_the_concerns_are_on(self, fake: _FakeDB,
+                                                    monkeypatch) -> None:
+        _concerns(monkeypatch, "")
+        assert "concerns_enabled" not in _client().get(_URL).json()
+        _concerns(monkeypatch, _OUT)
+        assert "concerns_enabled" not in _client().get(_URL).json()
+        _concerns(monkeypatch, _ORG)
+        assert _client().get(_URL).json()["concerns_enabled"] is True
+
+    def test_a_delete_forgets_a_concern(self, fake: _FakeDB) -> None:
+        _with_concern(fake)
+        assert _client().delete(f"{_URL}/facts/fc1").status_code == 204
+        assert [f["id"] for f in fake.row["facts"]] == ["f1"]
+
+    def test_an_undo_never_brings_a_concern_back(self) -> None:
+        import time
+
+        now = time.time()
+        gone = {"facts": [], ap.LAST_CHANGE: {
+            "op": "delete", "list": "facts", "id": "fc1", "at": now,
+            "prior": dict(_STORED_CONCERN)}}
+        assert ap.undo_last_change(gone, now) == (None, ap.UNDO_CONCERN)
+        was = {**_STORED_CONCERN, "kind": "work"}
+        changed = {"facts": [was], ap.LAST_CHANGE: {
+            "op": "patch", "list": "facts", "id": "fc1", "at": now,
+            "prior": dict(_STORED_CONCERN), "after": was}}
+        assert ap.undo_last_change(changed, now) == (None, ap.UNDO_CONCERN)
+        # The undo of a concern that the chat added removes it.
+        added = {"facts": [dict(_STORED_CONCERN)], ap.LAST_CHANGE: {
+            "op": "post", "list": "facts", "id": "fc1", "at": now,
+            "after": dict(_STORED_CONCERN)}}
+        out, why = ap.undo_last_change(added, now)
+        assert why == "" and out["facts"] == []
+
+    def test_the_block_drops_a_concern_and_the_export_keeps_it(self) -> None:
+        from acb_common import assistant_profile as shared
+
+        plain = {"id": "f1", "text": "Travels every Friday", "kind": "routine"}
+        raw = {"v": 1, "facts": [plain, dict(_STORED_CONCERN)]}
+        before = shared.render_block({"v": 1, "facts": [plain]}, "Ana")
+        assert shared.render_block(raw, "Ana") == before
+        assert "overdue invoices" not in shared.member_block(raw, "Ana", "Ana Rao")
+        assert shared.render_block({"v": 1, "facts": [dict(_STORED_CONCERN)]}) == ""
+        assert shared.has_stored_content({"v": 1, "facts": [dict(_STORED_CONCERN)]}) is False
+        assert "overdue invoices (concern" in shared.render_export(raw)
+
+    def test_without_concerns_is_pure(self) -> None:
+        from acb_common import assistant_profile as shared
+
+        profile = shared.stored_profile({"facts": [dict(_STORED_CONCERN)]})
+        assert shared.without_concerns(profile)["facts"] == []
+        assert profile["facts"] == [_STORED_CONCERN]
+        assert shared.without_concerns({"address": {}}) == {"address": {}}
+
+    @pytest.mark.parametrize(("orgs", "org", "want"), [
+        ("", _ORG, False), (_ORG, _ORG, True), (_ORG.upper(), _ORG, True),
+        (f"{_OUT},{_ORG}", _ORG, True), (_OUT, _ORG, False), ("*", _ORG, True),
+        ("*", None, False), (_ORG, "", False),
+    ])
+    def test_concerns_for_follows_the_rule(self, monkeypatch, orgs, org, want) -> None:
+        from acb_common import assistant_profile as shared
+
+        _concerns(monkeypatch, orgs)
+        assert shared.concerns_for(org) is want
+
+    def test_concerns_for_fails_closed_on_a_settings_fault(self, monkeypatch) -> None:
+        import acb_common
+        from acb_common import assistant_profile as shared
+
+        def _broken() -> Any:
+            raise RuntimeError("settings away")
+
+        monkeypatch.setattr(acb_common, "get_settings", _broken)
+        assert shared.concerns_for(_ORG) is False
+
+    def test_no_outside_agent_reaches_the_profile(self) -> None:
+        """§20.1 item 1: the MCP gives a concern to the member's own agents
+        only. The edge allowlist holds no route of the profile, so an outside
+        agent reads no fact at all."""
+        from acb_auth.agent_oauth import MCP_ROUTES
+
+        assert not [pair for pair in MCP_ROUTES if "assistant-profile" in pair[1]]

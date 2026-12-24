@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 PostSyncHook = Callable[[str], Awaitable[None]]
@@ -25,7 +26,14 @@ PostSyncHook = Callable[[str], Awaitable[None]]
 # scheduler captured DURING persist — it takes ``(account_id, changes)`` where
 # ``changes`` is a list of ``(message, old_categories)`` pairs (the categories a
 # message had BEFORE this sync's upsert overwrote them). See ``learn_label_changes``.
-LabelLearnHook = Callable[[str, list[Any]], Awaitable[None]]
+# The third argument is the start of the sync by the database clock, or None
+# (task 6501).
+LabelLearnHook = Callable[..., Awaitable[None]]
+# CE-16b. ``(org)``: whether the calendar reads the invites of this org.
+InvitesWantedHook = Callable[[str], bool]
+# ``(db, org, account_id, data, *, message_id, from_email, folder) -> word``.
+# It writes in the session of the caller and never commits.
+MailInviteHook = Callable[..., Awaitable[str]]
 
 
 @dataclass
@@ -45,6 +53,17 @@ class PostSyncHooks:
     # means a quiet mailbox never catches up. It is cheap when there is nothing
     # to do: one indexed query returning no rows.
     classify_threads: PostSyncHook | None = None
+    # WS-17 EM-T14b-2: the Insights job. Every cycle, as classify_threads, so
+    # a quiet mailbox drains its backlog. The hook reads its flag before it
+    # opens a session, so with EMAIL_INSIGHTS off it costs nothing.
+    extract_insights: PostSyncHook | None = None
+    # WS-MIQ MIQ-2: queue one job for each new mail with a file that has no
+    # stored text. Every cycle, so a mail that a cap or a wait left out comes
+    # back. The hook reads its flag before it opens a session.
+    store_attachment_texts: PostSyncHook | None = None
+    # Task 6040: one share of the inline files of old IMAP mail. Last in a
+    # cycle, and its time comes off the wait, so no sync starts later for it.
+    fill_old_mail: PostSyncHook | None = None
     send_digest: PostSyncHook | None = None
     send_follow_up_reminders: PostSyncHook | None = None
     # Subscription/watch upkeep:
@@ -56,12 +75,16 @@ class PostSyncHooks:
     # plain () -> None shape. The scheduler path used to skip this entirely —
     # every label change made during normal polling was silently lost.
     learn_label_changes: LabelLearnHook | None = None
+    # The calendar invite of a mail (WS-CAL CE-16b, ``mail_invites``). Both are
+    # unset in a process with no gateway, and then no mail is marked.
+    invites_wanted: InvitesWantedHook | None = None
+    apply_mail_invite: MailInviteHook | None = None
 
 
 hooks = PostSyncHooks()
 
 
-def register_post_sync_hooks(**kwargs: PostSyncHook | None) -> None:
+def register_post_sync_hooks(**kwargs: Callable[..., Any] | None) -> None:
     """Wire the gateway's post-sync callbacks in — called once at app startup.
 
     Raises ``AttributeError`` for an unknown hook name so a typo fails loudly
@@ -86,6 +109,17 @@ def triage_once_per_cycle() -> bool:
     return bool(getattr(get_settings(), "email_triage_once_per_cycle", False))
 
 
+def classify_one_at_a_time() -> bool:
+    """The ONE reader of ``email_classify_one_at_a_time`` (WS-17 EM-T16 H-285).
+
+    True: the gateway runs one Reply Zero classify of a mailbox at a time.
+    Fence: ``tests/unit/test_email_classify_one_at_a_time.py``.
+    """
+    from acb_common.settings import get_settings
+
+    return bool(getattr(get_settings(), "email_classify_one_at_a_time", False))
+
+
 def status_skips_rule_match() -> bool:
     """The ONE reader of ``email_status_skips_rule_match`` (WS-17 EM-T16
     PR-B).
@@ -108,8 +142,9 @@ async def run_hook(hook: PostSyncHook | None, account_id: str) -> None:
 
 async def run_label_learn_hook(
     hook: LabelLearnHook | None, account_id: str, changes: list[Any],
+    started_at: datetime | None = None,
 ) -> None:
     """Await the label-learning hook with the ``(message, old_categories)``
     changes captured during persist; no-op if unregistered or nothing changed."""
     if hook is not None and changes:
-        await hook(account_id, changes)
+        await hook(account_id, changes, started_at)

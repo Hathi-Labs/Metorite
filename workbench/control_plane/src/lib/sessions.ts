@@ -12,8 +12,12 @@
 import { shellChatOn } from "@/lib/shell/chatFlag";
 import { clearCachedLayouts, clearNudgeMarks } from "@/lib/shell/shellCache";
 import { clearSidebarFolds } from "@/lib/shell/sidebarFolds";
+import { clearLastRoutes } from "@/lib/shell/lastRoute";
 import { clearComposerHeights } from "@/app/email/lib/composerSize";
+import { clearMapLayouts } from "@/app/projects/lib/agentMapLayout";
 import { serializeReasoning, parseReasoning } from "@/lib/chatStream";
+import { foldFailedTurns } from "@/lib/chatRunFailed";
+import { refusalShowsRow, retryAfterMs, roomCheckRetryAfter, syncRefusalHidesRow } from "@/lib/runErrors";
 
 export interface ChatSession {
   id: string;
@@ -45,10 +49,45 @@ export interface ChatSession {
    */
   hasUserMessage?: boolean;
   /**
+   * Task 3564: whether the chat holds the day's brief, from the server's list
+   * (`_IS_BRIEF_SQL` in `routes/chat.py`). Only the server knows it, so only
+   * the merge below sets it. No save sends it: `_syncSessionToDb` and
+   * `_patchSessionInDb` name their fields (fence: `sessionsIsBrief.test.ts`).
+   * Undefined for a chat the server has not listed yet.
+   *
+   * The mark belongs to the chat, not to the reader. A room, or a chat that
+   * the org sees, that holds another member's brief reads true for each
+   * viewer. So a fold of brief chats needs `isOwner` true as well.
+   */
+  isBrief?: boolean;
+  /**
    * D99 (migration 254): when the member archived the chat, or null. An
    * archived chat stays, and the assistant lists it under "Archived".
    */
   archivedAt?: string | null;
+  /**
+   * CO-13: the chat that this one continues, from the server's list. Null
+   * says it continues nothing. A null `id` says the member cannot read the
+   * source: the header then says "an earlier chat", with no title and no
+   * link. Only the merge below sets it, so a browser never invents it.
+   */
+  continuedFrom?: { id: string | null; title: string | null } | null;
+  /**
+   * WS-CO CO-11: when THIS member pinned the chat, or null. The server sends
+   * it only while `CHAT_PIN_ORGS` holds the org, and only the caller's own
+   * pin, so a colleague in the same room never reads it. An archived chat
+   * reads null.
+   */
+  pinnedAt?: string | null;
+  /**
+   * WS-CO CO-2b: the topic of the chat for THIS member, or null. The server
+   * sends it only while `CHAT_TOPICS_ORGS` holds the org, and only a topic
+   * that shows to the member: a company topic, or the member's own. A
+   * colleague in the same room never reads it.
+   */
+  topicId?: string | null;
+  /** CO-2b: the name of `topicId`, as the server sends it. */
+  topicName?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -82,9 +121,11 @@ const NS_PREFIX = "cc-chat::";
 /**
  * What a namespaced key holds. `unread` is the member's chats with a reply
  * they have not read, and `open` the heartbeat of the chats that show in a
- * visible tab (WS-51 S5, `lib/runSignals.ts`).
+ * visible tab (WS-51 S5, `lib/runSignals.ts`). `studioIde` is the layout of
+ * the Studio IDE that a member keeps, such as the Files fold (ONE-1a,
+ * `lib/studio/oneIdeLayout.ts`).
  */
-export type ChatCacheKind = "sessions" | "msgs" | "queue" | "builder" | "unread" | "open" | "assistant";
+export type ChatCacheKind = "sessions" | "msgs" | "queue" | "builder" | "unread" | "open" | "assistant" | "studioIde" | "studioBuild" | "clipboard";
 
 /**
  * The window event that says the unread map changed in THIS tab. Another tab
@@ -128,13 +169,15 @@ const LEGACY_PREFIXES = ["cc-chat-sessions", "cc-msgs-", "cc-queue-", "cc-app-bu
 export const NO_EMAIL = "anonymous";
 
 let boundScope: string | null = null;
+/** STU-CHAT: the listeners of the build threads (`subscribeBuildThreads`). */
+const buildThreadListeners = new Set<() => void>();
 /** The last org id seen for an email, so a failed org lookup keeps the scope. */
 let lastIdentity: { email: string; orgId: string } | null = null;
 /**
  * The last member scope seen in THIS page (fix round 2). Module state, so it
  * lives exactly as long as the page: a real sign-out is a full navigation,
- * and it resets. A deploy restart does not navigate, and it answers
- * `GET /api/auth/me` with a 200 that names nobody.
+ * and it resets. A deploy restart does not navigate, and a page that first
+ * loads in one reads an access that names nobody.
  */
 let lastMemberScope: string | null = null;
 
@@ -210,10 +253,16 @@ export function scopeFromAccess(a: {
  * Bind the scope every chat key is built in. Idempotent, and it touches no
  * storage, so a caller may run it during render. Returns true when the scope
  * changed. A change deletes nothing: the old namespace stays as it was.
+ *
+ * STU-CHAT: the build threads live in the namespace, so a new scope tells the
+ * listeners of `subscribeBuildThreads`. They hear it in a microtask, after the
+ * render that bound the scope: a store that changes during the render of
+ * another component is a React fault.
  */
 export function bindChatScope(scope: string | null): boolean {
   if (scope === boundScope) return false;
   boundScope = scope;
+  queueMicrotask(() => buildThreadListeners.forEach((l) => l()));
   return true;
 }
 
@@ -225,11 +274,89 @@ export function __newPageForTests(): void {
   boundScope = null;
   lastIdentity = null;
   lastMemberScope = null;
+  // CO-2b: a new page has no move of a topic out.
+  topicMoveTurn.clear();
+  topicConfirmed.clear();
+  topicMovesOut.clear();
 }
 
 /** The scope that is bound now, or null. */
 export function boundChatScope(): string | null {
   return boundScope;
+}
+
+// ---------------------------------------------------------------------------
+// Studio build threads (STU-CF-R2, owner 2026-12-07)
+// ---------------------------------------------------------------------------
+// "The AI Studio chat should be only for building that app, and separate from the regular chat."
+// Each Studio app has its OWN build threads. They are chats of the one assistant (D87 to D89), and
+// the dock shows them only while the IDE of that app is open (`lib/shell/assistant.ts` `build`).
+//
+// ⚠️ The link from an app to its threads is kept in THIS browser, in the member's chat namespace.
+// The server's chat session holds no field for it (`SessionUpsertRequest`: id, agent, title,
+// preview, count), and a new column is a migration for a later slice. So a second device finds no
+// thread for the app and starts its own. A deploy of the server field only changes where these two
+// functions read and write.
+
+/** The build threads of each package: `{ [package id]: [session id, newest first] }`. */
+function readBuildMap(): Record<string, string[]> {
+  const key = chatKey("studioBuild");
+  if (typeof window === "undefined" || !key) return {};
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(key) ?? "{}");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const out: Record<string, string[]> = {};
+    for (const [pkg, ids] of Object.entries(raw)) {
+      if (Array.isArray(ids)) out[pkg] = ids.filter((x): x is string => typeof x === "string");
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** The session ids of the build threads of one app, newest first. */
+export function buildThreadsOf(pkg: string): string[] {
+  return readBuildMap()[pkg] ?? [];
+}
+
+/** Every session id that is a build thread of any app. The regular chat list leaves them out. */
+export function buildThreadIds(): Set<string> {
+  return new Set(Object.values(readBuildMap()).flat());
+}
+
+/**
+ * STU-CHAT (task 5842): the app that a chat builds, or null when the chat is no build thread. The
+ * chat draws its coding trail only for a build thread (`lib/studio/codingTrail.ts`).
+ */
+export function buildThreadPkg(sessionId: string | null | undefined): string | null {
+  if (!sessionId) return null;
+  for (const [pkg, ids] of Object.entries(readBuildMap())) {
+    if (ids.includes(sessionId)) return pkg;
+  }
+  return null;
+}
+
+/** Hear each change of the build threads: a new thread, or a new namespace. Returns the stop. */
+export function subscribeBuildThreads(listener: () => void): () => void {
+  buildThreadListeners.add(listener);
+  return () => {
+    buildThreadListeners.delete(listener);
+  };
+}
+
+/** Record a chat as a build thread of an app. It goes first, and one id is kept once. */
+export function addBuildThread(pkg: string, id: string): void {
+  const key = chatKey("studioBuild");
+  if (typeof window === "undefined" || !key || !pkg || !id) return;
+  try {
+    const map = readBuildMap();
+    map[pkg] = [id, ...(map[pkg] ?? []).filter((x) => x !== id)];
+    localStorage.setItem(key, JSON.stringify(map));
+    buildThreadListeners.forEach((l) => l());
+  } catch {
+    /* storage off: the thread works for this page, and the next open starts a new one */
+  }
 }
 
 /** The app builder's per-app key, in the bound namespace. Null while unbound. */
@@ -326,6 +453,10 @@ export function clearSignedOutAccount(): void {
       clearComposerHeights([email]);
       // The nudge's browser copy (WS-62 CF-2).
       clearNudgeMarks([email]);
+      // Map or List of the Agents map (AMR-21).
+      clearMapLayouts([email]);
+      // The last route of each app with a Home (AH-1, "Where I left off").
+      clearLastRoutes([email]);
     }
     localStorage.removeItem(LAST_SCOPE_KEY);
   } catch {
@@ -359,6 +490,8 @@ export function clearAccountNamespaces(emails: readonly string[]): void {
     clearSidebarFolds(emails);
     clearComposerHeights(emails);
     clearNudgeMarks(emails);
+    clearMapLayouts(emails);
+    clearLastRoutes(emails);
     localStorage.removeItem(LAST_SCOPE_KEY);
   } catch {
     /* storage unavailable: nothing is stored */
@@ -388,9 +521,9 @@ export const SIGN_OUT_CONFIRM_MS = 5_000;
  * timeout is "not confirmed", and a caller then clears nothing.
  *
  * Why: NextAuth's client turns a FAILED session fetch into "unauthenticated"
- * and keeps it for the life of the page, and `/api/auth/me` answers 200 with
- * nobody while the gateway restarts. A deploy that restarts both close
- * together looks exactly like a sign-out. Clearing on that would wipe a
+ * and keeps it for the life of the page, and the access of a page that first
+ * loads while the gateway restarts names nobody. A deploy that restarts both
+ * close together looks exactly like a sign-out. Clearing on that would wipe a
  * member who is still signed in.
  */
 export async function confirmSignedOut(
@@ -822,6 +955,160 @@ export function setSessionArchived(id: string, archived: boolean): boolean {
   return true;
 }
 
+/**
+ * The member pins a chat, or unpins it (CO-11, `chat_organization.md` §18).
+ * The pin is the member's own, on the server, so it shows on each device. Any
+ * member who can read the chat may pin it. The server refuses an archived
+ * chat (409), and a chat the member cannot read (404). Then the local mark
+ * goes back, so the list never shows what the server refused, and
+ * `onUndo` runs so the list draws again. Returns whether the mark changed here.
+ */
+export function setSessionPinned(id: string, pinned: boolean, onUndo?: () => void): boolean {
+  const sessions = getSessions();
+  const s = sessions.find((x) => x.id === id);
+  if (!s || Boolean(s.pinnedAt) === pinned) return false;
+  if (pinned && s.archivedAt) return false;
+  const before = s.pinnedAt ?? null;
+  s.pinnedAt = pinned ? new Date().toISOString() : null;
+  writeList(sessions);
+  // Two literal requests, so the chat parity fence reads each verb.
+  let sent: Promise<Response>;
+  if (pinned) {
+    sent = fetch(`/api/chat/sessions/${encodeURIComponent(id)}/pin`, { method: "PUT" });
+  } else {
+    sent = fetch(`/api/chat/sessions/${encodeURIComponent(id)}/pin`, { method: "DELETE" });
+  }
+  void sent
+    .then(async (res) => {
+      const now = getSessions();
+      const row = now.find((x) => x.id === id);
+      if (!row) return;
+      if (res.ok) {
+        // The server's time of the pin, so each device orders Pinned alike.
+        const body = (await res.json().catch(() => null)) as { pinnedAt?: string | null } | null;
+        if (body && body.pinnedAt !== undefined && Boolean(row.pinnedAt) === pinned) {
+          row.pinnedAt = body.pinnedAt;
+          writeList(now);
+        }
+        return;
+      }
+      row.pinnedAt = before;
+      writeList(now);
+      onUndo?.();
+    })
+    .catch(() => {
+      const now = getSessions();
+      const row = now.find((x) => x.id === id);
+      if (!row) return;
+      row.pinnedAt = before;
+      writeList(now);
+      onUndo?.();
+    });
+  return true;
+}
+
+/** A topic as the chat names it: its id and its name (CO-2b). */
+export interface SessionTopic {
+  id: string;
+  name: string;
+}
+
+/** The newest move of each chat, so an undo never takes back a later move. */
+const topicMoveTurn = new Map<string, number>();
+
+/** The last topic of each chat that the server confirmed, while a move of it is out. */
+const topicConfirmed = new Map<string, { topicId: string | null; topicName: string | null }>();
+
+/** How many moves of each chat are out. */
+const topicMovesOut = new Map<string, number>();
+
+/**
+ * The member moves a chat into a topic, or to "No topic" with null (CO-2b,
+ * `chat_organization.md` §6). The topic is the member's own, on the server,
+ * so it shows on each device, and the automatic pass never moves it back.
+ * The list draws the move at once. The server answers with its own name of
+ * the topic, and the list takes it. A refusal (404 for a topic or a chat the
+ * member may not use, 409 for an archived chat, 503) or a lost connection
+ * puts the old topic back, and `onUndo` runs so the caller draws again and
+ * says why. Returns whether the mark changed here.
+ *
+ * ⚠️ The undo of a move restores only its own mark (verifier P3-8). A later
+ * move of the same chat wins: an earlier move that fails after it changes
+ * nothing, and `onUndo` does not run. An undo puts back the last topic that
+ * the server confirmed, never the mark of another move that is still out.
+ */
+export function setSessionTopic(id: string, topic: SessionTopic | null, onUndo?: () => void): boolean {
+  const sessions = getSessions();
+  const s = sessions.find((x) => x.id === id);
+  if (!s || (s.topicId ?? null) === (topic?.id ?? null)) return false;
+  // The topic to put back is the last CONFIRMED one (final verifier P3): the
+  // row as the server list left it when no move of this chat is out, or the
+  // answer of a move that the server took. Never the mark of another move
+  // that is still out, so two failed moves in a row put back the first value.
+  if (!(topicMovesOut.get(id) ?? 0)) {
+    topicConfirmed.set(id, { topicId: s.topicId ?? null, topicName: s.topicName ?? null });
+  }
+  topicMovesOut.set(id, (topicMovesOut.get(id) ?? 0) + 1);
+  const mark = topic?.id ?? null;
+  const turn = (topicMoveTurn.get(id) ?? 0) + 1;
+  topicMoveTurn.set(id, turn);
+  s.topicId = mark;
+  s.topicName = topic?.name ?? null;
+  writeList(sessions);
+  let settled = false;
+  const settle = () => {
+    if (settled) return;
+    settled = true;
+    const left = (topicMovesOut.get(id) ?? 1) - 1;
+    if (left > 0) {
+      topicMovesOut.set(id, left);
+    } else {
+      topicMovesOut.delete(id);
+      topicConfirmed.delete(id);
+    }
+  };
+  const undo = () => {
+    const before = topicConfirmed.get(id) ?? { topicId: null, topicName: null };
+    settle();
+    // A later move of this chat owns the row now.
+    if (topicMoveTurn.get(id) !== turn) return;
+    const now = getSessions();
+    const row = now.find((x) => x.id === id);
+    if (!row || (row.topicId ?? null) !== mark) return;
+    row.topicId = before.topicId;
+    row.topicName = before.topicName;
+    writeList(now);
+    onUndo?.();
+  };
+  void fetch(`/api/chat/sessions/${encodeURIComponent(id)}/topic`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ topic_id: topic?.id ?? null }),
+  })
+    .then(async (res) => {
+      if (!res.ok) {
+        undo();
+        return;
+      }
+      const body = (await res.json().catch(() => null)) as { topicId?: string | null; topicName?: string | null } | null;
+      // The server took this move: it is the confirmed topic now.
+      topicConfirmed.set(id, {
+        topicId: body?.topicId !== undefined ? body.topicId : mark,
+        topicName: body?.topicName !== undefined ? body.topicName : (topic?.name ?? null),
+      });
+      settle();
+      const now = getSessions();
+      const row = now.find((x) => x.id === id);
+      // The server's name, unless a later move already changed the row.
+      if (body && row && (row.topicId ?? null) === (body.topicId ?? null) && body.topicName !== undefined) {
+        row.topicName = body.topicName;
+        writeList(now);
+      }
+    })
+    .catch(undo);
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // Postgres API helpers (all async, all fire-and-forget safe)
 // ---------------------------------------------------------------------------
@@ -883,7 +1170,12 @@ export async function fetchAndMergeSessionsFromDb(): Promise<ChatSession[]> {
       isOwner?: boolean;
       participantCount?: number;
       hasUserMessage?: boolean;
+      isBrief?: boolean;
       archivedAt?: string | null;
+      continuedFrom?: ChatSession["continuedFrom"];
+      pinnedAt?: string | null;
+      topicId?: string | null;
+      topicName?: string | null;
     }>;
 
     const local = readList(key);
@@ -902,10 +1194,26 @@ export async function fetchAndMergeSessionsFromDb(): Promise<ChatSession[]> {
       // CF-5: a member turn seen here stays true. The server's answer can
       // lag a save by one list, and the fact never goes back to false.
       if (r.hasUserMessage !== undefined) s.hasUserMessage = s.hasUserMessage || r.hasUserMessage;
+      // Task 3564: the server alone knows the brief mark, so its answer wins.
+      if (r.isBrief !== undefined) s.isBrief = r.isBrief;
       // D99: an archive and a name made on another device reach this one.
       // The server keeps both, so its answer wins here. The name only with
       // the chat bar on: off, the merge keeps every local title, as before.
       s.archivedAt = r.archivedAt ?? null;
+      // CO-13: the server's answer wins. A chat made here a moment ago holds
+      // no mark until this list says what it continues.
+      s.continuedFrom = r.continuedFrom ?? null;
+      // CO-11: a pin made on another device reaches this one. The server
+      // sends the key only with the switch on. Off, the local mark stays,
+      // and the list draws no pin.
+      if (r.pinnedAt !== undefined) s.pinnedAt = r.pinnedAt;
+      // CO-2b: a move made on another device reaches this one, and so does
+      // a topic that the server no longer shows. The server sends the keys
+      // only with the switch on. Off, the local mark stays and draws nothing.
+      if (r.topicId !== undefined) {
+        s.topicId = r.topicId;
+        s.topicName = r.topicName ?? null;
+      }
       if (r.title && shellChatOn()) s.title = r.title;
     }
 
@@ -936,7 +1244,12 @@ export async function fetchAndMergeSessionsFromDb(): Promise<ChatSession[]> {
           isOwner: r.isOwner,
           participantCount: r.participantCount,
           hasUserMessage: r.hasUserMessage,
+          isBrief: r.isBrief,
           archivedAt: r.archivedAt ?? null,
+          continuedFrom: r.continuedFrom ?? null,
+          pinnedAt: r.pinnedAt ?? null,
+          topicId: r.topicId ?? null,
+          topicName: r.topicName ?? null,
         });
       }
     }
@@ -1164,26 +1477,113 @@ export async function postMessagesWithRetry(
   body: string,
   delaysMs: readonly number[] = SAVE_RETRY_DELAYS_MS,
 ): Promise<number | null> {
+  return (await postMessagesAnswer(sessionId, body, delaysMs)).status;
+}
+
+/** The last answer to a save: its status, and the text of a 403 or a 5xx. */
+interface SaveAnswer {
+  status: number | null;
+  text: string;
+  retryAfter: string | null;
+}
+
+/** `postMessagesWithRetry`, with the text of the last answer kept. */
+async function postMessagesAnswer(
+  sessionId: string,
+  body: string,
+  delaysMs: readonly number[],
+): Promise<SaveAnswer> {
   const send = () =>
     fetch(`/api/chat/sessions/${sessionId}/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body,
     });
-  let last: number | null = null;
+  let last: SaveAnswer = { status: null, text: "", retryAfter: null };
   for (let attempt = 0; attempt <= delaysMs.length; attempt += 1) {
     if (attempt > 0) {
-      await new Promise((resolve) => setTimeout(resolve, delaysMs[attempt - 1]));
+      // A 503 that names a Retry-After is the gateway's room check (task
+      // 5635). It goes again ONCE, after that wait, and then the line stops.
+      const named = last.status === 503 ? retryAfterMs(last.retryAfter) : null;
+      if (named !== null && attempt > 1) return last;
+      await new Promise((resolve) => setTimeout(resolve, named ?? delaysMs[attempt - 1]));
     }
     try {
-      last = (await send()).status;
-      if (last < 500) return last;
+      const res = await send();
+      const status = res.status;
+      const keep = status === 403 || status >= 500;
+      last = {
+        status,
+        text: keep ? await res.text().catch(() => "") : "",
+        // Only the room-check 503 keeps its wait (task 5635). The deploy
+        // page and `db_busy` also send one, and they are an app update.
+        retryAfter: roomCheckRetryAfter(res.headers),
+      };
+      if (status < 500) return last;
     } catch {
       // A network failure is retried the same way as a 5xx.
-      last = null;
+      last = { status: null, text: "", retryAfter: null };
     }
   }
   return last;
+}
+
+/**
+ * A save or a load that the server refused (task 5635): a 403, a 503 with a
+ * Retry-After, or another 5xx after every retry. The chat shows the row of
+ * `chatTurnFailure.ts`. A status below 300 says a later save worked, and the
+ * row goes. `load` marks a refused history load, which may go again once.
+ */
+export interface SaveRefusal {
+  sessionId: string;
+  status: number;
+  text: string;
+  retryAfter: string | null;
+  load?: boolean;
+}
+
+const _saveRefusalListeners = new Set<(r: SaveRefusal) => void>();
+
+/** Hear each save refusal. Returns the function that stops it. */
+export function onSaveRefused(fn: (r: SaveRefusal) => void): () => void {
+  _saveRefusalListeners.add(fn);
+  return () => {
+    _saveRefusalListeners.delete(fn);
+  };
+}
+
+function emitSaveRefusal(r: SaveRefusal): void {
+  for (const fn of _saveRefusalListeners) {
+    try {
+      fn(r);
+    } catch {
+      /* one listener never stops the others */
+    }
+  }
+}
+
+/** True when a 403 stopped every save of this session (task 5635). */
+export function isSaveBlocked(sessionId: string): boolean {
+  return !!_saveLines.get(sessionId)?.blocked;
+}
+
+/** The refusal that blocks this session's saves, or null (task 5635). */
+export function saveBlockedBy(sessionId: string): SaveRefusal | null {
+  const line = _saveLines.get(sessionId);
+  return line?.blocked ? line.blockedBy ?? null : null;
+}
+
+/**
+ * The member pressed Retry: the line sends again. It forgets the refused
+ * body, so the same body goes once more.
+ */
+export function unblockSave(sessionId: string): void {
+  const line = _saveLines.get(sessionId);
+  if (!line) return;
+  line.blocked = false;
+  line.blockedBy = undefined;
+  line.refused = undefined;
+  line.pausedUntil = 0;
 }
 
 /** One session's save line: one request at a time, and the latest body next. */
@@ -1201,6 +1601,20 @@ interface SaveLine {
   next?: string;
   /** No save leaves before this time (epoch ms). */
   pausedUntil: number;
+  /**
+   * A 403 answered (task 5635). No save leaves until the member presses
+   * Retry (`unblockSave`). Each new body of a live run was sent before, and
+   * each one met the same 403: seven in one second in production.
+   */
+  blocked?: boolean;
+  /**
+   * The refusal that blocked the line. A chat that mounts after the emit
+   * (the member was on another chat) shows its row from this copy, so the
+   * line never stays blocked with no row and no Retry (task 5635 review).
+   */
+  blockedBy?: SaveRefusal;
+  /** The chat shows a row for a refused save, so a later save clears it. */
+  told?: boolean;
 }
 
 const _saveLines = new Map<string, SaveLine>();
@@ -1220,6 +1634,8 @@ export function resetSaveLines(): void {
  *
  * - a body equal to the one the server stored, or to the one it refused
  *   with a 4xx, is not sent;
+ * - a 403 stops the line for the session until the member presses Retry
+ *   (task 5635). Before, each new body of a live run met the same 403;
  * - one request is on the way at a time, and a body that comes meanwhile
  *   replaces any body that waits, so a burst sends at most one more;
  * - when every retry fails, the line pauses for `SAVE_PAUSE_MS`, and then
@@ -1239,6 +1655,7 @@ export async function queueSave(
     _saveLines.set(sessionId, line);
   }
   if (body === line.saved || body === line.refused) return;
+  if (line.blocked) return;
   if (line.busy) {
     line.next = body;
     return;
@@ -1254,19 +1671,52 @@ export async function queueSave(
         current = line.next;
         line.next = undefined;
       }
-      if (current === line.saved || current === line.refused) break;
-      const status = await postMessagesWithRetry(sessionId, current, delaysMs);
+      if (current === line.saved || current === line.refused || line.blocked) break;
+      const answer = await postMessagesAnswer(sessionId, current, delaysMs);
+      const status = answer.status;
       if (status !== null && status < 300) {
         line.saved = current;
+        if (line.told) {
+          // A save worked after a refusal row: the row goes (task 5635).
+          line.told = false;
+          emitSaveRefusal({ sessionId, status, text: "", retryAfter: null });
+        }
+      } else if (status === 503 && retryAfterMs(answer.retryAfter) !== null) {
+        // The room check could not answer, and its one retry failed too
+        // (task 5635). The line stops until the member presses Retry, so a
+        // live run does not send each new body into the same 503.
+        line.blocked = true;
+        line.next = undefined;
+        line.told = true;
+        line.blockedBy = { sessionId, status, text: answer.text, retryAfter: answer.retryAfter };
+        emitSaveRefusal(line.blockedBy);
       } else if (status === null || status >= 500) {
         line.pausedUntil = Date.now() + pauseMs;
+        // An app update (502, 504, a bare 503) shows the shell's own notice,
+        // and the save goes again after the pause. Any other 5xx shows a row.
+        if (status !== null && refusalShowsRow(status, answer.retryAfter)) {
+          line.told = true;
+          emitSaveRefusal({ sessionId, status, text: answer.text, retryAfter: answer.retryAfter });
+        }
       } else {
         // A 4xx is an answer: do not pause, and do not resend this body.
         line.refused = current;
+        // A 403 is an answer for the whole session, not for this body
+        // (task 5635). The line stops, and the chat says so. A 403 that
+        // shows no row (the member's role) does not stop it: no row means
+        // no Retry, and the line must open again when the role changes.
+        // A 410 stops it too: the chat was deleted (task 6075).
+        if ((status === 403 || status === 410) && !syncRefusalHidesRow(status, answer.text)) {
+          line.blocked = true;
+          line.next = undefined;
+          line.told = true;
+          line.blockedBy = { sessionId, status, text: answer.text, retryAfter: answer.retryAfter };
+          emitSaveRefusal(line.blockedBy);
+        }
       }
       current = line.next;
       line.next = undefined;
-      if (current === line.saved || current === line.refused) current = undefined;
+      if (current === line.saved || current === line.refused || line.blocked) current = undefined;
     }
   } finally {
     line.busy = false;
@@ -1300,7 +1750,18 @@ export async function fetchMessagesFromDb(
     const res = await fetch(`/api/chat/sessions/${sessionId}/messages${suffix}`, {
       signal: AbortSignal.timeout(8_000),
     });
-    if (!res.ok) return paginated ? [] : getMessages(sessionId);
+    if (!res.ok) {
+      // A refused load shows its row (task 5635). The local copy stays: a
+      // 503 of the room check is no answer about the thread, so it must not
+      // wipe the transcript. An app update (502, 504, a bare 503) shows the
+      // shell's own notice. A paginated load of older rows shows no row.
+      const retryAfter = roomCheckRetryAfter(res.headers);
+      if (!paginated && refusalShowsRow(res.status, retryAfter)) {
+        const text = await res.text().catch(() => "");
+        emitSaveRefusal({ sessionId, status: res.status, text, retryAfter, load: true });
+      }
+      return paginated ? [] : getMessages(sessionId);
+    }
     const remote = (await res.json()) as Array<{
       id: string;
       role: "user" | "assistant" | "system";
@@ -1321,7 +1782,9 @@ export async function fetchMessagesFromDb(
     // Map Postgres `reasoning` field to localStorage `reasoningBlocks`.
     // Split on the block separator WITHOUT dropping empty segments so block
     // indices stay aligned with each tool's reasoningCutoff.
-    const mapped = remote.map((r) => ({
+    // AO-3b: a failed turn's saved marker draws as its card, last turn only.
+    // A window of older rows is never the tail, so its markers go.
+    const mapped = foldFailedTurns(remote.map((r) => ({
       ...r,
       reasoningBlocks: parseReasoning(r.reasoning),
       reasoning: undefined,
@@ -1345,7 +1808,7 @@ export async function fetchMessagesFromDb(
       runMemberEmail: r.runMemberEmail ?? undefined,
       redacted: r.redacted || undefined,
       redactedCaps: r.redactedCaps,
-    }));
+    })), !paginated);
     // Update localStorage cache with authoritative Postgres data — only on a
     // full (unpaginated) fetch.  A windowed/paginated fetch must not shrink or
     // clobber the cache.

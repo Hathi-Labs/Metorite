@@ -49,6 +49,7 @@ import {
   tokenReplacesApp,
   type GitHubAccount,
 } from "@/lib/githubConnect";
+import { productName } from "@/lib/brand";
 
 async function readAccount(): Promise<GitHubAccount | null> {
   try {
@@ -81,9 +82,21 @@ export interface GitHubAppConnectProps {
   onConfigured?: () => void;
   /** Open the Advanced fold at once (the agent wizards need a token). */
   advancedOpen?: boolean;
+  /** Draw the connection and the Connect button alone: no token fold and no
+   *  Disconnect (the project repository dialog, SF-7a). */
+  connectOnly?: boolean;
+  /** Each account read, as it lands (SF-7a: the repo list reads only when
+   *  the App is there). Pass a stable function, such as a state setter. */
+  onAccount?: (info: GitHubAccount | null) => void;
 }
 
-export default function GitHubAppConnect({ onChange, onConfigured, advancedOpen }: GitHubAppConnectProps) {
+export default function GitHubAppConnect({
+  onChange,
+  onConfigured,
+  advancedOpen,
+  connectOnly = false,
+  onAccount,
+}: GitHubAppConnectProps) {
   const { access } = useAccess();
   const canManage = consoleAccess(access).canManage;
   const [info, setInfo] = useState<GitHubAccount | null>(null);
@@ -101,9 +114,11 @@ export default function GitHubAppConnect({ onChange, onConfigured, advancedOpen 
 
   const refresh = useCallback(async () => {
     setLoading(true);
-    setInfo(await readAccount());
+    const next = await readAccount();
+    setInfo(next);
+    onAccount?.(next);
     setLoading(false);
-  }, []);
+  }, [onAccount]);
 
   useEffect(() => {
     void refresh();
@@ -130,13 +145,13 @@ export default function GitHubAppConnect({ onChange, onConfigured, advancedOpen 
     try {
       const res = await fetch("/api/integrations/github", { method: "DELETE" });
       const body = (await res.json().catch(() => null)) as { installation_url?: string | null } | null;
-      if (!res.ok) throw new Error("Metorite could not disconnect GitHub. Try again.");
+      if (!res.ok) throw new Error(`${productName()} could not disconnect GitHub. Try again.`);
       setUninstallUrl(safeInstallationUrl(body?.installation_url));
       setConfirmingDisconnect(false);
       await refresh();
       onChange?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Metorite could not disconnect GitHub.");
+      setError(err instanceof Error ? err.message : `${productName()} could not disconnect GitHub.`);
       setConfirmingDisconnect(false);
     } finally {
       setDisconnecting(false);
@@ -169,7 +184,7 @@ export default function GitHubAppConnect({ onChange, onConfigured, advancedOpen 
         return;
       }
       if (!res.ok) {
-        setTokenNote({ ok: false, text: body?.detail ?? "Metorite could not save the token." });
+        setTokenNote({ ok: false, text: body?.detail ?? `${productName()} could not save the token.` });
         return;
       }
       setToken("");
@@ -178,7 +193,7 @@ export default function GitHubAppConnect({ onChange, onConfigured, advancedOpen 
       onChange?.();
       onConfigured?.();
     } catch {
-      setTokenNote({ ok: false, text: "Metorite could not save the token." });
+      setTokenNote({ ok: false, text: `${productName()} could not save the token.` });
     } finally {
       setSavingToken(false);
       setConfirmingReplace(false);
@@ -206,7 +221,7 @@ export default function GitHubAppConnect({ onChange, onConfigured, advancedOpen 
             ) : null}
             {!info?.app_available && view.mode === "none" ? (
               <p className="mt-0.5 text-xs text-muted-foreground">
-                The Metorite GitHub App is not turned on for this server yet.
+                The {productName()} GitHub App is not turned on for this server yet.
               </p>
             ) : null}
           </div>
@@ -223,7 +238,7 @@ export default function GitHubAppConnect({ onChange, onConfigured, advancedOpen 
         />
       </div>
 
-      {canManage && (view.connectLabel || view.canDisconnect) ? (
+      {canManage && (view.connectLabel || (view.canDisconnect && !connectOnly)) ? (
         <div className="flex flex-wrap gap-2">
           {view.connectLabel && view.mode === "app" && installation ? (
             // A link that leaves for GitHub, in a new tab: a link, not a control.
@@ -246,7 +261,7 @@ export default function GitHubAppConnect({ onChange, onConfigured, advancedOpen 
               {view.connectLabel}
             </Button>
           ) : null}
-          {view.canDisconnect ? (
+          {view.canDisconnect && !connectOnly ? (
             <Button variant="destructive" size="sm" onClick={() => setConfirmingDisconnect(true)}>
               Disconnect
             </Button>
@@ -262,7 +277,7 @@ export default function GitHubAppConnect({ onChange, onConfigured, advancedOpen 
 
       {uninstallUrl ? (
         <p className="rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
-          Metorite no longer reads this GitHub account. The Metorite App stays installed at GitHub.{" "}
+          {productName()} no longer reads this GitHub account. The {productName()} App stays installed at GitHub.{" "}
           <a href={uninstallUrl} target="_blank" rel="noopener noreferrer" className="text-primary underline">
             Uninstall it at GitHub
           </a>
@@ -270,7 +285,7 @@ export default function GitHubAppConnect({ onChange, onConfigured, advancedOpen 
         </p>
       ) : null}
 
-      {canManage ? (
+      {canManage && !connectOnly ? (
         <CollapsibleSection label={TOKEN_FOLD_LABEL} icon="KeyRound" defaultOpen={advancedOpen ?? false}>
           <div className="space-y-2 pt-1">
             <p className="text-xs text-muted-foreground">{TOKEN_FOLD_HELP}</p>
@@ -332,10 +347,10 @@ export default function GitHubAppConnect({ onChange, onConfigured, advancedOpen 
       <ConfirmDialog
         open={confirmingDisconnect}
         title="Disconnect GitHub?"
-        body="Metorite stops reading pull requests and checks. The links on tasks stay."
+        body={`${productName()} stops reading pull requests and checks. The links on tasks stay.`}
         note={
           view.mode === "app"
-            ? "The Metorite App stays installed at GitHub. You can uninstall it there after this."
+            ? `The ${productName()} App stays installed at GitHub. You can uninstall it there after this.`
             : null
         }
         confirmLabel="Disconnect"

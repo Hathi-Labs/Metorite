@@ -13,6 +13,7 @@
  * (`failure-copy-explains`). Fence: `packageDelete.test.ts`.
  */
 import { invalidate } from "@/lib/dataCache";
+import { refreshManifest } from "@/lib/shell/manifestCache";
 import { busySentence } from "./realDoor";
 
 export interface PreviewObject {
@@ -30,6 +31,10 @@ export interface DeletePreview {
   versions: number;
   installs: number;
   otherMemberInstalls: number;
+  /** The sidebar entry of the owner: an active private install of the owner (`own_entries`). */
+  ownEntries: number;
+  /** The backups of the app's data (`data_backups`, STU-MCP S3a). The delete removes them too. */
+  dataBackups: number;
   confirm: string;
 }
 
@@ -55,6 +60,8 @@ export function parsePreview(body: unknown): DeletePreview | null {
     versions: num(totals.versions),
     installs: num(totals.installs),
     otherMemberInstalls: num(totals.other_member_installs),
+    ownEntries: num(totals.own_entries),
+    dataBackups: num(totals.data_backups),
     confirm: body.confirm,
   };
 }
@@ -64,17 +71,23 @@ const plural = (n: number, one: string, many = `${one}s`): string => `${n.toLoca
 /** The words of the dialog. The body says what the delete removes and that it cannot be undone. */
 export function previewCopy(p: DeletePreview): { heading: string; subject: string; body: string; note: string | null } {
   const records = `${plural(p.records, "record")}${p.recordsCapped ? " or more" : ""}`;
+  const backups = p.dataBackups > 0 ? `, ${plural(p.dataBackups, "backup")}` : "";
   const lines = [
-    `This deletes the app and all its data for good: ${plural(p.objects.length, "object")}, ${records}, ${plural(p.versions, "version")}.`,
+    `This deletes the app and all its data for good: ${plural(p.objects.length, "object")}, ${records}, ${plural(p.versions, "version")}${backups}.`,
     "You cannot undo this.",
   ];
-  let note: string | null = null;
-  if (p.installs > 0) {
-    const o = p.otherMemberInstalls;
-    note = o > 0
-      ? `${plural(p.installs, "install")} of this app go too. ${o === 1 ? "1 of them reaches another member, who loses" : `${o.toLocaleString("en-US")} of them reach other members, who lose`} the app.`
-      : `${plural(p.installs, "install")} of this app go too.`;
+  // The server counts the owner's sidebar entry itself (`own_entries`, an active private
+  // install of the owner), so a paused or archived install never reads as an entry
+  // (PKG-8a fix round 2). An answer with no count gives no sidebar sentence.
+  const others = p.otherMemberInstalls;
+  const parts: string[] = [];
+  if (p.ownEntries > 0) parts.push("Its entry in your sidebar goes too.");
+  if (others > 0) {
+    parts.push(others === 1
+      ? "1 install reaches another member, who loses the app."
+      : `${plural(others, "install")} reach other members, who lose the app.`);
   }
+  const note = parts.length > 0 ? parts.join(" ") : null;
   return { heading: "Delete this app?", subject: p.name, body: lines.join("\n"), note };
 }
 
@@ -104,17 +117,30 @@ const detailOf = (body: unknown): Record<string, unknown> => {
   return isObject(d) ? d : {};
 };
 
+/** The words of a refusal as the server wrote them, or null when it wrote none. */
+export function refusalReason(body: unknown): string | null {
+  if (!isObject(body)) return null;
+  const d = body.detail ?? body.error;
+  const words = typeof d === "string" ? d : isObject(d) ? d.message : null;
+  return typeof words === "string" && words.trim() ? words.trim() : null;
+}
+
 /** The 409 words. `removed` is the total of the whole run, over every call. */
 export function changedText(removed: number): string {
   const earlier = removed > 0 ? ` ${plural(removed, "record")} already went.` : "";
   return `The app changed while you read this, so nothing more was deleted.${earlier} Check the new counts, then confirm again.`;
 }
 
-/** Drop every cached read of a package, and the list of packages, after a delete. */
+/**
+ * Drop every cached read of a package, and the list of packages, after a delete. The
+ * shell manifest goes too, because the delete removed the install of the app (PKG-8a),
+ * so its sidebar entry leaves at once.
+ */
 export function forgetPackage(id: string): void {
   invalidate(`studio:package-preview:pkg:${id}`);
   invalidate(`studio:${id}:live:`);
   invalidate("studio:package-preview:packages");
+  refreshManifest();
 }
 
 /** One answer of the DELETE route, as one outcome. */
@@ -133,6 +159,8 @@ export function classifyStep(status: number, body: unknown, retryAfter?: string 
     return { kind: "changed", preview: parsePreview(d.preview), removed, message: changedText(removed) };
   }
   if (status === 503) return { kind: "busy", message: busySentence(retryAfter) };
+  // A refused delete shows the reason of the server (task 5280).
+  if (status === 403) return { kind: "failed", message: refusalReason(body) ?? DELETE_FAILED_LINE };
   return { kind: "failed", message: DELETE_FAILED_LINE };
 }
 
@@ -156,6 +184,8 @@ export async function readPreview(
     const res = await fetchImpl(`/api/studio/packages/${encodeURIComponent(id)}/delete-preview`);
     if (res.status === 404) return { ok: false, gone: true, message: GONE_LINE };
     const body = await res.json().catch(() => null);
+    const refused = res.status === 403 ? refusalReason(body) : null;
+    if (refused) return { ok: false, gone: false, message: refused };
     const preview = res.ok ? parsePreview(body) : null;
     return preview ? { ok: true, preview } : { ok: false, gone: false, message: PREVIEW_FAILED_LINE };
   } catch {

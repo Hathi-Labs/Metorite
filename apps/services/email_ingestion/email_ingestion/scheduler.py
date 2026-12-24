@@ -32,13 +32,14 @@ watched fakes of the same test file fail on a call made with a block open.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import json
 import logging
 import os
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing, asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
@@ -54,9 +55,22 @@ from acb_common.db import (
     tenant_session,
 )
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
-from email_ingestion import body_backfill, email_embeddings, import_window, storage
-from email_ingestion.persist import upsert_message
+from email_ingestion import (
+    body_backfill,
+    email_embeddings,
+    import_window,
+    mail_invites,
+    storage,
+    window_policy,
+)
+from email_ingestion.auth_failure import (
+    AUTH_WAIT_LOG_ROWS,
+    SIGN_IN_FAILED_ERROR,
+    auth_wait_left,
+)
+from email_ingestion.persist import _canon_categories, refusal_class, upsert_message
 from email_ingestion.post_sync import (
     hooks,
     run_hook,
@@ -77,7 +91,8 @@ from email_ingestion.reconcile import (
 # ``sync_interval_secs`` (300s) just burns a failing auth handshake and a Graph
 # call twelve times an hour, forever. Back off exponentially from the normal
 # interval up to this cap (~1h), and reset to the interval the moment a sync
-# succeeds again.
+# succeeds again. A sign-in failure also waits on the ladder of
+# ``auth_failure`` (1 h, 6 h, 24 h), which a restart keeps (task 4211).
 _MAX_SYNC_BACKOFF_SECS = 3600
 
 logger = logging.getLogger(__name__)
@@ -352,6 +367,145 @@ _IMPORT_LIMIT = text(
        WHERE id = :id"""
 )
 
+# -- The history run (WS-17 HIST-2, §14.4.5b) --------------------------------
+#
+# Each statement holds ``WHERE import_phase = 'history'``. So Stop, a removal
+# of older mail or another end that wrote first wins, and a statement that
+# finds no row ends the run. None writes ``initial_sync_done``, ``counting``
+# or ``importing``.
+
+_HISTORY_ESTIMATE = text(
+    """UPDATE email_accounts
+       SET import_estimate = :estimate, updated_at = now()
+       WHERE id = :id AND import_phase = 'history'"""
+)
+
+#: With each batch of the history run, in the block that writes its messages.
+_HISTORY_BATCH = text(
+    """UPDATE email_accounts
+       SET import_reached_at = COALESCE(CAST(:reached AS timestamptz),
+                                        import_reached_at),
+           import_count = :count, updated_at = now()
+       WHERE id = :id AND import_phase = 'history'"""
+)
+
+#: The end at the date: the run read down to ``import_since``.
+_HISTORY_DONE = text(
+    """UPDATE email_accounts
+       SET import_phase = 'done', updated_at = now()
+       WHERE id = :id AND import_phase = 'history'"""
+)
+
+#: The end at the storage limit (D-EM-14). The window then says what
+#: Metorite holds. It never writes the phase ``limit``, because the resume of
+#: EM-T6f sets ``initial_sync_done`` to false. Stop writes the same columns
+#: (``transport/import_history.py``).
+_HISTORY_CUT = text(
+    """UPDATE email_accounts
+       SET import_since = import_reached_at, import_phase = 'done',
+           updated_at = now()
+       WHERE id = :id AND import_phase = 'history'"""
+)
+
+
+# -- The session budget of the history run (task 5595) -----------------------
+#
+# A history run reads tens of thousands of old mails over hours, and no
+# member waits on it. So it is the lowest rank of background work, and it
+# never takes a connection that a chat or a request needs:
+#
+# * One share runs in this process at a time, for all mailboxes and all
+#   organizations (``HISTORY_RUNS_PER_PROCESS``). A second mailbox skips its
+#   share and comes back after ``SYNC_RESUME_SECS``. Its sweep still runs.
+#   The lane lives in memory. The deploy runs ONE gateway process (the
+#   unit ``acb-gateway`` starts uvicorn with no ``--workers``), so one lane
+#   is one run for the box. A second process would add a second lane.
+# * Each session of the share opens one at a time, and none is open across
+#   a provider call. So the run holds ONE connection at most.
+# * Before each session it waits, with no session open, while
+#   ``acb_common.db.pool_pressure`` says the pool is busy. After
+#   ``HISTORY_YIELD_SECS`` of pressure the share stops, and the loop comes
+#   back later.
+# * Its old mail is not new mail, so it does not run the new-mail pipeline
+#   (D-EM-74: no automatic path acts on history).
+#
+# Fence: ``tests/unit/test_email_history_pool_r8.py`` (R8).
+
+#: History shares that may run at the same time in one process.
+HISTORY_RUNS_PER_PROCESS = 1
+
+#: The longest wait of a history share for a quiet pool, before it stops.
+HISTORY_YIELD_SECS = 30.0
+
+#: How often that wait reads the pool again.
+HISTORY_YIELD_POLL_SECS = 0.5
+
+#: The mailboxes whose history share runs now, in this process.
+_history_lane: set[str] = set()
+
+
+def _enter_history_lane(account_id: str) -> bool:
+    """Take a place in the history lane, or return False when it is full.
+
+    No ``await`` runs between the check and the add, so two loops cannot both
+    take the last place. A mailbox that already holds a place gets False
+    too. A second share of that mailbox must not run, and its early return
+    must not free the place of the share that runs."""
+    key = _lock_key(account_id)
+    if key in _history_lane or len(_history_lane) >= HISTORY_RUNS_PER_PROCESS:
+        return False
+    _history_lane.add(key)
+    return True
+
+
+def _leave_history_lane(account_id: str) -> None:
+    _history_lane.discard(_lock_key(account_id))
+
+
+async def _history_may_open(account_id: str) -> bool:
+    """Wait for a quiet pool before a session of the history run, with NO
+    session open. False when the pool stayed busy for ``HISTORY_YIELD_SECS``.
+    """
+    from acb_common.db import wait_for_quiet_pool
+
+    reason = await wait_for_quiet_pool(
+        HISTORY_YIELD_SECS, poll=HISTORY_YIELD_POLL_SECS)
+    if reason is None:
+        return True
+    logger.info("sync.history_yielded account=%s reason=%s waited=%s",
+                account_id, reason, HISTORY_YIELD_SECS)
+    return False
+
+
+def _start_of_read(began: datetime | None, clock: float) -> datetime | None:
+    """The start of the sweep, by the clock of the database (task 6501). The
+    cycle got *began* from the database when ``time.monotonic()`` was *clock*,
+    and an import or a history share can run for minutes since then. The
+    process measures that duration only, and it costs no statement."""
+    if began is None:
+        return None
+    return began + timedelta(seconds=time.monotonic() - clock)
+
+
+def _runs_history(row: Any, *, deep: bool | None, first_import: bool) -> bool:
+    """True when this cycle runs a share of the history run (WS-17 HIST-2):
+    a cycle with no member act, after the first import, in the phase
+    ``history``, with ``EMAIL_HISTORY_EXTEND`` on."""
+    return (deep is None and not first_import
+            and getattr(row, "import_phase", None) == "history"
+            and window_policy.history_on())
+
+
+def _rows(result: Any) -> int:
+    """The rows that one UPDATE matched."""
+    return int(getattr(result, "rowcount", 0) or 0)
+
+
+class _HistoryEnded(Exception):
+    """A batch of the history run found the phase ended. Raised inside the
+    block of the batch, so its writes roll back and Stop wins."""
+
+
 #: Phase (d) of a cycle whose import failed (fix round 2). The new mail of
 #: the cycle has landed. The account shows the error, and the next cycle
 #: resumes the import.
@@ -390,8 +544,8 @@ _ACCOUNT_ROW = text(
     """SELECT id, provider, credentials_encrypted, last_history_id,
               sync_interval_secs, initial_sync_done,
               import_since, import_reached_at, import_count,
-              import_phase, stored_bytes,
-              last_synced_at, created_at,
+              import_phase, stored_bytes, window_chosen_at,
+              history_before, last_synced_at, created_at,
               clock_timestamp() AS db_now
        FROM email_accounts
        WHERE id = :id"""
@@ -475,14 +629,14 @@ _DELETE_DELETED_DRAFT = text(
 )
 
 _STORED_CATEGORIES = text(
-    "SELECT categories FROM email_messages "
+    "SELECT categories, labels FROM email_messages "
     "WHERE account_id = :aid AND provider_message_id = :pid"
 )
 
 #: The stored categories of a whole batch in ONE read. Production ran the
 #: per-message read above 32 million times in nine days.
 _STORED_CATEGORIES_MANY = text(
-    "SELECT provider_message_id, categories FROM email_messages "
+    "SELECT provider_message_id, categories, labels FROM email_messages "
     "WHERE account_id = :aid AND provider_message_id = ANY(:pids)"
 )
 
@@ -498,6 +652,72 @@ def _next_backoff(current: int, interval: int, *, failed: bool) -> int:
     if not failed:
         return 0
     return min(current * 2 if current else interval * 2, _MAX_SYNC_BACKOFF_SECS)
+
+
+#: The read of the sign-in wait (task 4211): the account status, the clock of
+#: the database, and the newest finished sync-log rows. The log rows come only
+#: for an account in ``error``, so a healthy mailbox reads one row. The index
+#: ``idx_email_sync_log_account (account_id, started_at DESC)`` serves the
+#: inner read. RLS binds both tables to the tenant of the session, and the
+#: filter on ``organization_id`` binds the account on a catalog without RLS.
+#: The log rows join on the account id, so they follow the account.
+_AUTH_WAIT_ROWS = text(
+    """SELECT a.sync_status, a.sync_error, clock_timestamp() AS db_now,
+              l.status, l.error_message, l.started_at
+       FROM email_accounts a
+       LEFT JOIN LATERAL (
+           SELECT s.status, s.error_message, s.started_at
+           FROM email_sync_log s
+           WHERE s.account_id = a.id AND a.sync_status = 'error'
+             AND s.status <> 'running'
+           ORDER BY s.started_at DESC
+           LIMIT :log_rows
+       ) l ON true
+       WHERE a.id = :id AND a.organization_id = CAST(:org AS uuid)
+       ORDER BY l.started_at DESC NULLS LAST"""
+)
+
+
+async def _auth_wait_left(account_id: str, organization_id: str) -> float | None:
+    """The seconds until the loop tries a mailbox with a sign-in failure
+    again, or None to sync now (task 4211).
+
+    The wait comes from the database, so a gateway restart keeps it:
+    1 hour after the first sign-in failure in a row, then 6 hours, then
+    24 hours (``auth_failure.auth_wait_left``). A reconnect clears
+    ``sync_error``, and a success does too, so each ends the wait at once.
+    A failed read logs and returns None, so the loop syncs as before."""
+    try:
+        async with tenant_session(organization_id) as db:
+            rows = (await db.execute(
+                _AUTH_WAIT_ROWS,
+                {"id": account_id, "org": organization_id,
+                 "log_rows": AUTH_WAIT_LOG_ROWS},
+            )).fetchall()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("sync.auth_wait_read_failed account_id=%s error=%s",
+                       account_id, type(exc).__name__)
+        return None
+    if not rows:
+        return None
+    head = rows[0]
+    logs = [r for r in rows if r.status is not None]
+    return auth_wait_left(head.sync_status, head.sync_error, logs, head.db_now)
+
+
+async def _wait_out_sign_in(
+    account_id: str, organization_id: str, interval_secs: int,
+) -> None:
+    """Sleep while the mailbox waits after a sign-in failure (task 4211).
+
+    Each tick of the wait reads ``_auth_wait_left`` once, logs one
+    ``sync.auth_wait`` line and sleeps up to one interval. It calls no sync
+    and no hook, writes no log row and keeps ``sync_error``. A success of a
+    manual sync or a reconnect ends the wait at the next tick."""
+    while (left := await _auth_wait_left(account_id, organization_id)):
+        logger.info("sync.auth_wait account_id=%s next_try_in=%d",
+                    account_id, int(left))
+        await asyncio.sleep(min(left, interval_secs))
 
 
 def _rate_limit_is_soft(account_id: str, *, progress: bool) -> bool:
@@ -666,9 +886,79 @@ async def _drop_below_floor(
     return kept
 
 
+#: Task 5395. The class key of a mail whose write the database refused.
+#: It joins ``EMPTY_SHELL`` as a reason why a mail adds no row.
+WRITE_REFUSED = "write_refused"
+
+
+#: What :func:`_upsert_isolated` returns for a mail that the database refused.
+#: A stubbed upsert returns ``None``, which counts as a change, so ``None``
+#: cannot be the signal.
+_ROW_REFUSED: Any = object()
+
+
+#: Task 5395. The mails that one sync cycle skipped. ``_sync_account`` sets
+#: it, and the import adds to it, so no signature of the import changes.
+_skip_stats: contextvars.ContextVar[dict[str, int] | None] = (
+    contextvars.ContextVar("email_sync_skip_stats", default=None))
+
+
+def _count_skips(count: int) -> None:
+    """Add *count* mails that the database refused to the running cycle."""
+    stats = _skip_stats.get()
+    if stats is not None and count:
+        stats["skipped"] = stats.get("skipped", 0) + count
+
+
+async def _upsert_isolated(
+    db: Any, account_id: str, msg: Any, skips: list[str] | None, *,
+    reclaim: bool, **kw: Any,
+) -> Any:
+    """:func:`upsert_message` for one mail, inside its own savepoint.
+
+    A mail that the database refuses (a ``DataError`` such as a value that
+    Postgres cannot store) rolls back its savepoint only. The rows of the
+    batch that came before it stay. The refusal adds the key of its class to
+    *skips*, logs the class and the account (no value of the mail), and
+    returns ``_ROW_REFUSED`` so the caller can go on (task 5395). A lost connection
+    is not a bad mail: it raises, as before. A database with no savepoint
+    (a test fake) runs the plain upsert."""
+    begin = getattr(db, "begin_nested", None)
+    if begin is None:
+        return await upsert_message(db, account_id, msg, reclaim=reclaim, **kw)
+    try:
+        async with begin():
+            return await upsert_message(
+                db, account_id, msg, reclaim=reclaim, **kw)
+    except DBAPIError as exc:
+        if exc.connection_invalidated or not _is_row_error(exc):
+            raise
+        logger.warning("email.upsert_refused account=%s class=%s error=%s",
+                       account_id, WRITE_REFUSED, type(exc.orig).__name__)
+        if skips is not None:
+            skips.append(WRITE_REFUSED)
+        return _ROW_REFUSED
+
+
+#: The SQLSTATE codes of a row that Postgres cannot store: 22021 (a byte
+#: sequence that is not valid, the NUL), 22P05 (a character with no match in
+#: the encoding) and 22001 (a value too long). Other data and integrity
+#: faults mean a code or schema defect, and they must fail the cycle loud.
+_ROW_ERROR_CODES = frozenset({"22021", "22P05", "22001"})
+
+
+def _is_row_error(exc: DBAPIError) -> bool:
+    """True when *exc* is about the data of one row (``_ROW_ERROR_CODES``).
+    The asyncpg driver gives a plain ``Error``, so the code decides."""
+    code = (getattr(exc.orig, "sqlstate", None)
+            or getattr(exc.orig, "pgcode", None) or "")
+    return str(code) in _ROW_ERROR_CODES
+
+
 async def _write_messages(
     db: Any, account_id: str, messages: list[Any], floor: datetime, *,
     learn_labels: bool = False, reclaim: bool = False,
+    mark_invites: bool = False, skips: list[str] | None = None,
 ) -> tuple[list[Any], list[Any], int]:
     """Write *messages* in the session of the caller. Returns the messages
     that it wrote, the label changes, and how many rows really changed (an
@@ -686,9 +976,21 @@ async def _write_messages(
     the first copy wrote.
     ``reclaim`` goes to the upsert. Each caller passes the
     ``REKEYS_MESSAGE_IDS`` attribute of its provider (WS-17 EM-G1, D-EM-34).
+    The upsert refuses an empty shell (DIG-1). Such a message stays in the
+    list that it returns, because the reconcile reads the listed set. It
+    writes one ``email.sync_refused`` line with the count.
+
+    **The batch writes in ONE savepoint, not one for each mail** (task 5528).
+    The persist seam removes each character that Postgres refuses before the
+    bind (``persist.strip_nul``), so a batch almost never fails. A savepoint
+    for each mail held a background slot for about a minute on a batch of
+    1,000 mails. When the database still refuses a row
+    (``_ROW_ERROR_CODES``), the savepoint of the batch rolls back, and the
+    batch runs again with a savepoint for each mail
+    (:func:`_upsert_isolated`). Then a refused mail adds no row, fails no
+    batch and adds to *skips* (task 5395).
     It never calls ``commit()``."""
     kept = await _drop_below_floor(db, account_id, messages, floor)
-    label_changes: list[Any] = []
     stored_categories: dict[str, list[Any]] = {}
     if learn_labels:
         pids = sorted({m.provider_message_id for m in kept
@@ -696,10 +998,60 @@ async def _write_messages(
         if pids:
             rows = (await db.execute(_STORED_CATEGORIES_MANY, {
                 "aid": account_id, "pids": pids})).fetchall()
-            stored_categories = {r.provider_message_id: list(r.categories or [])
-                                 for r in rows}
+            stored_categories = {r.provider_message_id: _Stored(r) for r in rows}
+    write = functools.partial(
+        _write_kept, db, account_id, kept, stored_categories,
+        learn_labels=learn_labels, reclaim=reclaim, mark_invites=mark_invites)
+    begin = getattr(db, "begin_nested", None)
+    if begin is None:
+        # A test fake with no savepoint: the plain write, as before.
+        label_changes, changed = await write(isolate=False, skips=skips)
+    else:
+        try:
+            async with begin():
+                label_changes, changed = await write(isolate=False, skips=None)
+        except DBAPIError as exc:
+            if exc.connection_invalidated or not _is_row_error(exc):
+                raise
+            # The savepoint of the batch rolled back, so no row of the batch
+            # stays. Write each mail again, in its own savepoint.
+            logger.warning("email.batch_refused account=%s count=%d error=%s",
+                           account_id, len(kept), type(exc.orig).__name__)
+            label_changes, changed = await write(isolate=True, skips=skips)
+    refused = _refused_count(kept)
+    if refused:
+        # DIG-1 (§24.4): one line for each write. The upsert logs each
+        # refusal. This line gives the count, and no value of a mail.
+        logger.info("email.sync_refused account=%s count=%d",
+                    account_id, refused)
+    return kept, label_changes, changed
+
+
+async def _write_kept(
+    db: Any, account_id: str, kept: list[Any],
+    stored_categories: dict[str, list[Any]], *, learn_labels: bool,
+    reclaim: bool, mark_invites: bool, isolate: bool,
+    skips: list[str] | None,
+) -> tuple[list[Any], int]:
+    """The loop of :func:`_write_messages` over the kept messages. Returns the
+    label changes and the count of changed rows.
+
+    With ``isolate`` False it calls the upsert as it is, so a refused row
+    raises and the caller rolls back the batch. With ``isolate`` True each
+    mail goes through :func:`_upsert_isolated` (task 5528). The loop keeps
+    no state between two runs, so the retry of a batch starts clean."""
+    label_changes: list[Any] = []
     seen: set[str] = set()
     changed = 0
+    # With the flag off the call is the same as before CE-16b.
+    marked = {"mark_invite": True} if mark_invites else {}
+
+    async def upsert(msg: Any, **kw: Any) -> Any:
+        if isolate:
+            return await _upsert_isolated(
+                db, account_id, msg, skips, reclaim=reclaim, **kw)
+        return await upsert_message(db, account_id, msg, reclaim=reclaim, **kw)
+
     for msg in kept:
         pid = msg.provider_message_id
         repeat = pid in seen
@@ -717,22 +1069,117 @@ async def _write_messages(
             await db.execute(_TRASH_DELETED, params)
             continue
         old_categories = None
+        if getattr(msg, "update_only", False):
+            # Task 5248: a stub carries no categories. So it never feeds the
+            # label learner, which would read it as a member who cleared them.
+            if await upsert(msg) not in (False, _ROW_REFUSED):
+                changed += 1
+            continue
         if learn_labels and repeat:
             stored = (await db.execute(_STORED_CATEGORIES, {
                 "aid": account_id, "pid": pid})).fetchone()
-            old_categories = list(stored.categories or []) if stored else None
+            old_categories = _Stored(stored) if stored else None
         elif learn_labels:
             # Existing rows only — a brand-new message has no prior
             # categories to diff against.
             old_categories = stored_categories.get(pid)
+        if (old_categories is not None and getattr(msg, "unnamed_labels", None)
+                and old_categories.provider_labels is not None):
+            _add_named_labels(msg, old_categories)
         # ONE shared ingest upsert (message + attachments); see
         # email_ingestion.persist.upsert_message.
         # ``None`` (a stubbed upsert) counts as a change, never as a skip.
-        if await upsert_message(db, account_id, msg, reclaim=reclaim) is not False:
+        wrote = await upsert(msg, **marked)
+        if wrote is not False and wrote is not _ROW_REFUSED:
             changed += 1
-        if old_categories is not None:
+        # DIG-1: a refused shell wrote no row, so it never feeds the label
+        # learner, which would read its empty categories as a change. A mail
+        # that the database refused (task 5395) feeds it no more.
+        # Task 6635: a mail whose categories are not authoritative says
+        # nothing about its labels (IMAP, and Gmail with no label list).
+        # ``persist`` keeps the stored labels then, so nobody removed one. A
+        # missing attribute means False, as in ``persist._message_params``.
+        if (old_categories is not None and wrote is not _ROW_REFUSED
+                and getattr(msg, "categories_authoritative", False)
+                and refusal_class(msg) is None):
             label_changes.append((msg, old_categories))
-    return kept, label_changes, changed
+    return label_changes, changed
+
+
+class _Stored(list):
+    """The stored categories of a mail, before this sync wrote it.
+
+    ``provider_labels`` holds the ``labels`` column: the label set that the
+    PROVIDER gave at the last honest read (Gmail ids, Outlook names). Only
+    ``persist`` writes that column, so a label that Metorite wrote is not in
+    it until the provider gave it back (task 6640). None is a row with no
+    such set."""
+
+    def __init__(self, row: Any) -> None:
+        super().__init__(row.categories or [])
+        got = getattr(row, "labels", None)
+        self.provider_labels = None if got is None else set(got)
+
+
+def _label_names(raw: Any) -> set[str]:
+    """The names *raw* as the label learner compares them."""
+    return {str(c).strip().lower() for c in raw if c}
+
+
+def _add_named_labels(msg: Any, old: _Stored) -> None:
+    """Join a read with an unnamed label id to the stored labels *old* (task
+    6640). The label list named some ids of the mail and not all. A label that
+    it named is news, so the read adds it and teaches that. A label that is not
+    in the read can be the one with no name, so nothing goes.
+
+    The provider set takes the named ids only. So the next honest read still
+    finds each label that went, and the label that had no name here."""
+    named = _label_names(_canon_categories(msg.categories))
+    msg.categories = [*(c for c in _canon_categories(old)
+                        if not _label_names([c]) & named), *msg.categories]
+    msg.labels = sorted(old.provider_labels
+                        | (set(msg.labels) - msg.unnamed_labels))
+    msg.categories_authoritative = True
+
+
+async def _judge_label_moves(
+    provider: Any, changes: list[tuple[Any, _Stored]],
+) -> None:
+    """Write on each changed mail the labels that the PROVIDER added and took
+    since its last read (``EmailMessage.label_moves``, task 6640). The label
+    learner learns from no other label.
+
+    A label can be missing with no act of the member on this mail:
+
+    * Metorite wrote it, and the provider does not have it yet, or never got
+      it. The provider set did not move, so nothing is judged.
+    * The member deleted or renamed the label. So a label that went must still
+      be in the label list. When it is not, the mail teaches nothing, because
+      an added Outlook name can be the new name of the old one.
+
+    The list is read AFTER the mail, with no session open, so a label that
+    went during the sync is not in it. It is ONE read for the sync, and only
+    when the provider took a label that we still store."""
+    took: list[tuple[Any, set[str]]] = []
+    for msg, old in changes:
+        before, now = old.provider_labels, set(msg.labels or [])
+        msg.label_moves = (set(), set())
+        if before is None:
+            continue
+        missing = _label_names(old) - _label_names(msg.categories or [])
+        gone = {i for i in before - now
+                if _label_names([provider.label_name(i)]) & missing}
+        msg.label_moves = (
+            _label_names(provider.label_name(i) for i in now - before), set())
+        if gone:
+            took.append((msg, gone))
+    if not took:
+        return
+    listed = await provider.labels_listed_now(set().union(*(g for _, g in took)))
+    for msg, gone in took:
+        msg.label_moves = (
+            (msg.label_moves[0], _label_names(listed[i] for i in gone))
+            if gone <= listed.keys() else (set(), set()))
 
 
 def _catch_up_watermark(row: Any) -> datetime | None:
@@ -828,7 +1275,7 @@ def _watermark_outcome(
 def _cycle_result(
     synced: int, history_id: Any, import_error: str | None, catch_up: _CatchUp,
     *, limit: bool = False, changed: int | None = None,
-    resume_soon: bool = False,
+    resume_soon: bool = False, skipped: int = 0,
 ) -> dict[str, Any]:
     """The result of a sync cycle. A failed import is an error for each
     caller, after the new mail landed. A short catch-up is a soft failure:
@@ -846,6 +1293,9 @@ def _cycle_result(
         result["limit"] = True
     if resume_soon:
         result["resume_soon"] = True
+    if skipped:
+        # Task 5395: the mails that the database refused. The run goes on.
+        result["mails_skipped"] = skipped
     if catch_up.back_off:
         result["catch_up_incomplete"] = True
     elif catch_up.note:
@@ -1001,9 +1451,29 @@ async def _seed_and_store(
     return seeded
 
 
+def _storable(messages: list[Any]) -> list[Any]:
+    """The messages that may add a row: each one that is not ``update_only``
+    (task 5248) and not an empty shell (``persist.refusal_class``, DIG-1).
+    A refused message counts as no mail, and it never moves the import
+    mark."""
+    return [m for m in messages if not getattr(m, "update_only", False)
+            and refusal_class(m) is None]
+
+
+def _refused_count(messages: list[Any]) -> int:
+    """How many of *messages* the upsert refuses as an empty shell (DIG-1).
+    A stub (``update_only``) never counts, because the upsert does not
+    refuse it. A ``[DELETED]`` marker has a subject, so the rule keeps it."""
+    return sum(1 for m in messages
+               if not getattr(m, "update_only", False)
+               and refusal_class(m) is not None)
+
+
 def _oldest_received(messages: list[Any]) -> datetime | None:
-    """The oldest ``received_at`` among *messages*, or None with no date."""
-    dated = [m.received_at for m in messages if m.received_at is not None]
+    """The oldest ``received_at`` among *messages*, or None with no date. A
+    refused stub does not count (task 5248)."""
+    dated = [m.received_at for m in _storable(messages)
+             if m.received_at is not None]
     return min(dated) if dated else None
 
 
@@ -1092,7 +1562,7 @@ async def _reconcile_import(
 
 async def _import_in_batches(
     org: str, account_id: str, provider: Any, row: Any, *,
-    floor: datetime, progress: bool,
+    floor: datetime, progress: bool, history: bool = False,
 ) -> tuple[int, str | None, bool, str | None]:
     """Run the import. Return the rows that it wrote, its error, whether the
     storage limit stopped it, and why a first import stopped early.
@@ -1107,17 +1577,31 @@ async def _import_in_batches(
     or ``_IMPORT_RATE_LIMITED`` when a rate limit stopped a first import
     (EM-G4b-f3). A rate limit still returns its error, and the cycle decides
     with ``_rate_limit_is_soft`` whether the error stays. A deep sync gets no
-    fourth value, because it has no resume point and its error must show."""
+    fourth value, because it has no resume point and its error must show.
+
+    A history share first takes the history lane (task 5595). When another
+    mailbox holds it, this share reads nothing and returns
+    ``_IMPORT_PAUSED``, so the loop comes back soon."""
     tally: dict[str, Any] = {"written": 0, "limit": False, "paused": False}
+    if history and not _enter_history_lane(account_id):
+        logger.info("sync.history_waits account=%s reason=lane", account_id)
+        return 0, None, False, _IMPORT_PAUSED
     try:
         await _run_import(org, account_id, provider, row, floor=floor,
-                          progress=progress, tally=tally)
+                          progress=progress, tally=tally, history=history)
     except Exception as exc:
+        _count_skips(tally.get("skipped", 0))
         logger.warning("sync.import_failed account=%s written=%d error=%s",
                        account_id, tally["written"], str(exc)[:200])
         stop = (_IMPORT_RATE_LIMITED
-                if progress and isinstance(exc, ProviderRateLimited) else None)
+                if (progress or history) and isinstance(exc, ProviderRateLimited)
+                else None)
         return tally["written"], str(exc), tally["limit"], stop
+    finally:
+        # Every exit leaves the lane, a cancel included.
+        if history:
+            _leave_history_lane(account_id)
+    _count_skips(tally.get("skipped", 0))
     return (tally["written"], None, tally["limit"],
             _IMPORT_PAUSED if tally["paused"] else None)
 
@@ -1150,9 +1634,86 @@ def _cycle_mails(provider: Any, *, progress: bool, goes_on: bool) -> int | None:
     return RESUME_CYCLE_MAILS if own is None else min(own, RESUME_CYCLE_MAILS)
 
 
+def _estimate_writer(
+    org: str, account_id: str, base: int, statement: Any,
+) -> Callable[[int | None], Awaitable[None]]:
+    """The ``on_estimate`` of an import with progress. A resume counts only
+    the mail below the point that it reached, so the total adds ``base``.
+    ``statement`` is ``_IMPORT_ESTIMATE``, or ``_HISTORY_ESTIMATE`` for the
+    history run (WS-17 HIST-2).
+
+    The history run waits for a quiet pool first (task 5595). When the pool
+    stays busy, it writes no estimate in this share, and the next share
+    writes one."""
+    history = statement is _HISTORY_ESTIMATE
+
+    async def on_estimate(estimate: int | None) -> None:
+        total = None if estimate is None else base + estimate
+        if total is None:
+            logger.info("sync.import_estimate_unknown account=%s", account_id)
+        if history and not await _history_may_open(account_id):
+            return
+        async with tenant_session(org) as db:
+            await db.execute(statement, {"id": account_id, "estimate": total})
+
+    return on_estimate
+
+
+async def _write_progress(
+    db: Any, account_id: str, kept: list[Any], count: int, *, history: bool,
+) -> int:
+    """Write the progress of one batch in its block, and return the count.
+
+    The history run (WS-17 HIST-2) writes only while the phase is
+    ``history``. When the UPDATE finds no row, it raises ``_HistoryEnded``,
+    so the block rolls back the batch, and Stop wins."""
+    # Task 5248: a refused stub counts as no mail, and never moves the mark.
+    count += len(_storable(kept))
+    params = {"id": account_id, "reached": _oldest_received(kept), "count": count}
+    if not history:
+        await db.execute(_IMPORT_BATCH, params)
+    elif _rows(await db.execute(_HISTORY_BATCH, params)) == 0:
+        raise _HistoryEnded
+    return count
+
+
+async def _reconcile_snapshot(
+    org: str, account_id: str, provider: Any, row: Any,
+    snapshot: list[tuple[str, str, Any]], tally: dict[str, Any],
+) -> None:
+    """The reconcile of a deep sync that read every folder (fix round 1). A
+    run that the limit stopped, or that a provider capped, runs none."""
+    if tally["limit"]:
+        logger.info("sync.import_reconcile_skipped account=%s reason=limit",
+                    account_id)
+    elif getattr(provider, "import_capped", False) is True:
+        logger.info("sync.import_reconcile_skipped account=%s reason=capped",
+                    account_id)
+    else:
+        await _reconcile_import(org, account_id, provider, snapshot,
+                                getattr(row, "db_now", None))
+
+
+async def _end_history(org: str, account_id: str, count: int, *, limit: bool) -> bool:
+    """The end of a history run at the date, or at the storage limit (WS-17
+    HIST-2). The limit writes ``import_since = import_reached_at`` too.
+
+    It waits for a quiet pool first (task 5595). When the pool stays busy,
+    it writes nothing and returns False. The next share reads no new mail
+    and writes the end then."""
+    if not await _history_may_open(account_id):
+        return False
+    async with tenant_session(org) as db:
+        await db.execute(_HISTORY_CUT if limit else _HISTORY_DONE, {"id": account_id})
+    logger.info("sync.history_done account=%s count=%d limit=%s",
+                account_id, count, limit)
+    return True
+
+
 async def _run_import(
     org: str, account_id: str, provider: Any, row: Any, *,
     floor: datetime, progress: bool, tally: dict[str, Any],
+    history: bool = False,
 ) -> None:
     """Import the mail of the mailbox newest first, one batch at a time.
     ``tally`` counts the rows that it wrote. WS-17 EM-T6b items 4 to 8.
@@ -1211,29 +1772,40 @@ async def _run_import(
     ``import_reached_at`` also stops after ``RESUME_CYCLE_MAILS``, for each
     provider (``_cycle_mails``, EM-T6f review P2). So a resume at the
     storage limit holds the mailbox lock for one share at a time, and new
-    mail syncs between the shares (owner answer Q2)."""
+    mail syncs between the shares (owner answer Q2).
+
+    ``history`` runs the history phase of an extend (WS-17 HIST-2,
+    §14.4.5b). It reads from ``import_reached_at`` (the old start, or now
+    when that is NULL) down to the floor, newest first, in shares of
+    ``RESUME_CYCLE_MAILS`` at most. Each batch writes ``import_reached_at``
+    and ``import_count`` with ``WHERE import_phase = 'history'``. When that
+    finds no row, the batch rolls back and the run ends, so Stop wins. At the
+    date it writes ``done``. At the storage limit it writes ``done`` and
+    ``import_since = import_reached_at``. It marks no calendar invite, runs
+    no reconcile, and never writes ``initial_sync_done``.
+
+    Before each session of the history run, ``_history_may_open`` waits for
+    a quiet pool with no session open (task 5595). When the pool stays busy,
+    the share stops as a pause, and the loop comes back later."""
     snapshot: list[tuple[str, str, Any]] | None = (
-        [] if not progress and getattr(provider, "import_full_snapshot", False)
+        [] if not progress and not history
+        and getattr(provider, "import_full_snapshot", False)
         else None)
-    until = getattr(row, "import_reached_at", None) if progress else None
-    count = (getattr(row, "import_count", None) or 0) if until is not None else 0
-    cycle_mails = _cycle_mails(provider, progress=progress,
-                               goes_on=until is not None)
+    until = (getattr(row, "import_reached_at", None)
+             if progress or history else None)
+    count = ((getattr(row, "import_count", None) or 0)
+             if until is not None or history else 0)
+    cycle_mails = _cycle_mails(provider, progress=progress or history,
+                               goes_on=until is not None or history)
     read = 0
     on_estimate = None
     if progress:
         async with tenant_session(org) as db:
             await db.execute(_IMPORT_COUNTING, {"id": account_id, "count": count})
-        base = count
-
-        async def on_estimate(estimate: int | None) -> None:
-            # A resume counts only the mail below the point it reached.
-            total = None if estimate is None else base + estimate
-            if total is None:
-                logger.info("sync.import_estimate_unknown account=%s", account_id)
-            async with tenant_session(org) as db:
-                await db.execute(_IMPORT_ESTIMATE,
-                                 {"id": account_id, "estimate": total})
+    if progress or history:
+        on_estimate = _estimate_writer(
+            org, account_id, count,
+            _HISTORY_ESTIMATE if history else _IMPORT_ESTIMATE)
 
     # EM-T6f review P1: the full meter runs after the first batch and near the
     # limit only. Each other batch adds the growth of its own rows.
@@ -1243,18 +1815,38 @@ async def _run_import(
             on_estimate=on_estimate)) as batches:
         async for batch in batches:
             pids = [m.provider_message_id for m in batch if m.provider_message_id]
-            async with tenant_session(org) as db:
-                await meter.before_write(db, pids)
-                kept, _, _ = await _write_messages(
-                    db, account_id, batch, floor,
-                    reclaim=getattr(provider, "REKEYS_MESSAGE_IDS", False))
-                if progress:
-                    count += len(kept)
-                    await db.execute(_IMPORT_BATCH, {
-                        "id": account_id, "reached": _oldest_received(kept),
-                        "count": count})
-                stored = await meter.after_write(db, pids)
-            tally["written"] += len(kept)
+            skips: list[str] = []
+            if history and not await _history_may_open(account_id):
+                # Task 5595: the pool stayed busy, so the share stops. The
+                # batch in hand stays unwritten. The next share reads it
+                # again from ``import_reached_at``, and the upsert makes
+                # the overlap harmless.
+                tally["paused"] = True
+                break
+            try:
+                async with tenant_session(org) as db:
+                    await meter.before_write(db, pids)
+                    kept, _, _ = await _write_messages(
+                        db, account_id, batch, floor,
+                        reclaim=getattr(provider, "REKEYS_MESSAGE_IDS", False),
+                        mark_invites=not history and mail_invites.wanted(org),
+                        skips=skips)
+                    reached = count
+                    if progress or history:
+                        reached = await _write_progress(
+                            db, account_id, kept, count, history=history)
+                    stored = await meter.after_write(db, pids)
+            except _HistoryEnded:
+                tally["ended"] = True
+                logger.info("sync.history_ended account=%s count=%d",
+                            account_id, count)
+                break
+            count = reached
+            # Task 5395: the mails that the database refused in this batch.
+            if skips:
+                tally["skipped"] = tally.get("skipped", 0) + len(skips)
+            # Task 5248: a refused stub counts as no mail.
+            tally["written"] += len(_storable(kept))
             if snapshot is not None:
                 snapshot.extend((m.provider_message_id, m.folder, m.received_at)
                                 for m in kept)
@@ -1272,15 +1864,12 @@ async def _run_import(
                 break
     if tally.get("paused"):
         return
-    if snapshot is not None and tally["limit"]:
-        logger.info("sync.import_reconcile_skipped account=%s reason=limit",
-                    account_id)
-    elif snapshot is not None and getattr(provider, "import_capped", False) is True:
-        logger.info("sync.import_reconcile_skipped account=%s reason=capped",
-                    account_id)
-    elif snapshot is not None:
-        await _reconcile_import(org, account_id, provider, snapshot,
-                                getattr(row, "db_now", None))
+    if snapshot is not None:
+        await _reconcile_snapshot(org, account_id, provider, row, snapshot, tally)
+    if history and not tally.get("ended") and not await _end_history(
+            org, account_id, count, limit=tally["limit"]):
+        tally["paused"] = True
+        return
     if progress:
         end = _IMPORT_LIMIT if tally["limit"] else _IMPORT_DONE
         async with tenant_session(org) as db:
@@ -1729,7 +2318,8 @@ async def _sync_cycle(
     (Process past emails, Clean older mail). Every sync passes a floor to the
     provider, deep or shallow (WS-17 EM-T6a, ``import_window.sync_floor``).
     With no ``since``, the floor is ``import_since``, the range that the member
-    chose. The ceiling of 180 days binds every floor (D-EM-10).
+    chose. ``window_policy.window_max_days(row)`` bounds every floor: 180
+    days, or the chosen window of the mailbox (D-EM-54, WS-17 HIST-1).
     """
     org = organization_id or current_tenant()
     if not org:
@@ -1747,6 +2337,8 @@ async def _sync_cycle(
     # (EM-G4b-f3).
     imported = 0
     import_error: str | None = None
+    skip_stats: dict[str, int] = {}
+    _skip_stats.set(skip_stats)
     import_stop: str | None = None
     try:
         # ── (a) the account row, the 'syncing' status and the log row ──────
@@ -1782,14 +2374,20 @@ async def _sync_cycle(
                 ),
                 {"id": account_id},
             )
-            sync_log_id = (await db.execute(
+            sync_log = (await db.execute(
                 text(
                     """INSERT INTO email_sync_log (account_id, started_at, status)
                        VALUES (:id, now(), 'running')
-                       RETURNING id"""
+                       RETURNING id, started_at"""
                 ),
                 {"id": account_id},
-            )).fetchone().id
+            )).fetchone()
+            sync_log_id = sync_log.id
+            # The start of this read, by the clock of the database, before any
+            # fetch. The label learner compares it with the end of a label
+            # push of the member (task 6501).
+            read_from = getattr(sync_log, "started_at", None)
+            read_clock = time.monotonic()
 
         provider_name = row.provider
 
@@ -1806,7 +2404,7 @@ async def _sync_cycle(
         provider.quota_mailbox = _lock_key(account_id)
 
         if not await provider.authenticate():
-            raise RuntimeError("Provider authentication failed")
+            raise RuntimeError(SIGN_IN_FAILED_ERROR)
 
         # Persist a rotated refresh token IMMEDIATELY after auth — Microsoft
         # rotates it on refresh, and if a later sync step fails before the
@@ -1830,27 +2428,43 @@ async def _sync_cycle(
 
         # The floor binds EVERY sync, deep or shallow (EM-T6a items 3 and 4).
         # An explicit ``since`` is a member act. Without one, the range that
-        # the member chose binds. The ceiling of 180 days binds both.
+        # the member chose binds. ``window_policy`` is the one owner of
+        # ``max_days``, so a member act never reaches past the window of its
+        # mailbox (WS-17 HIST-1, §14.4.5 item 1). A mailbox with no chosen
+        # window keeps 180 days. The IMAP import reads the same value.
+        max_days = window_policy.window_max_days(row)
+        provider.window_max_days = max_days
         floor = import_window.sync_floor(
-            since=since, import_since=getattr(row, "import_since", None))
+            since=since, import_since=getattr(row, "import_since", None),
+            max_days=max_days)
 
         # The first import, or the deep sync of a member act, runs in batches
         # newest first, and only the first import writes progress (EM-T6b
         # items 4 to 8). A caller forces a deep sync with ``deep=True``.
         first_import = deep is None and not getattr(row, "initial_sync_done", False)
+        # The history run of an extend (WS-17 HIST-2): a cycle with no
+        # member act, after the first import, while the phase is
+        # ``history``. With ``EMAIL_HISTORY_EXTEND`` off, no cycle runs one.
+        history_run = _runs_history(row, deep=deep, first_import=first_import)
+        # The recurring sweep stays above the old start of an extend. Only
+        # the history run and a deep sync read below it (§14.4.5b).
+        swept = import_window.sweep_floor(
+            floor, getattr(row, "history_before", None))
         stopped_at_limit = False
-        if first_import or deep:
+        if first_import or deep or history_run:
             # With no cursor, the seed comes BEFORE the import, so the sweep
             # below reads each change made during the import (EM-G4b E-B3).
+            # The history run (HIST-2) has a cursor, so its seed is a no-op.
             history_id = await _seed_and_store(
                 org, account_id, provider, history_id)
             # A failed import does not raise. Phase (d) records its error,
             # and the next cycle resumes it (fix round 2). The storage limit
-            # stops it after a batch (EM-T6c item 5).
+            # stops it after a batch (EM-T6c item 5). A history run reads one
+            # share, and the sweep of new mail runs after it.
             imported, import_error, stopped_at_limit, import_stop = (
                 await _import_in_batches(
                     org, account_id, provider, row, floor=floor,
-                    progress=first_import))
+                    progress=first_import, history=history_run))
 
         # The recurring sweep runs in every call, after an import too, and
         # after a failed import, so new mail always syncs (owner answer Q2,
@@ -1866,11 +2480,12 @@ async def _sync_cycle(
         # now" run none (review round 1 F6, EM-T4d-f3).
         delta_shadow = _runs_delta_shadow(provider_name, account_id, row,
                                           deep=deep, from_loop=from_loop)
+        read_from = _start_of_read(read_from, read_clock)
         sync_result = await provider.sync_messages(
             history_id=history_id,
             max_results=100,
             deep=False,
-            since=floor,
+            since=swept,
             catch_up=_catch_up_watermark(row),
             delta_shadow=delta_shadow,
         )
@@ -1898,23 +2513,31 @@ async def _sync_cycle(
         learn_labels = hooks.learn_label_changes is not None
 
         # ── (c) persist the messages ────────────────────────────────────────
+        sweep_skips: list[str] = []
         async with tenant_session(org) as db:
             # The backstop of the floor, for a provider that ignores ``since``.
             # The reconcile below then reads the same list.
             sync_result.messages, label_changes, changed = await _write_messages(
-                db, account_id, sync_result.messages, floor,
+                db, account_id, sync_result.messages, swept,
                 learn_labels=learn_labels,
-                reclaim=getattr(provider, "REKEYS_MESSAGE_IDS", False))
-        persisted_count = imported + len(sync_result.messages)
-        changed_count = imported + changed
+                reclaim=getattr(provider, "REKEYS_MESSAGE_IDS", False),
+                mark_invites=mail_invites.wanted(org), skips=sweep_skips)
+        skip_stats["skipped"] = skip_stats.get("skipped", 0) + len(sweep_skips)
+        persisted_count = imported + len(_storable(sync_result.messages))
+        # Task 5595: the mail of a history share is not new mail (D-EM-74),
+        # so it does not start the new-mail pipeline of the loop. That
+        # pipeline ran after each share and took about ten sessions.
+        changed_count = (0 if history_run else imported) + changed
 
         # Revive label-learning on the scheduler path (email item 2.1): the
         # gateway-registered hook learns FROM-classification patterns from
         # the manual label changes captured above. Best-effort — a learning
         # failure never fails the sync. The hook opens its own session.
         try:
+            await _judge_label_moves(provider, label_changes)
             await run_label_learn_hook(
-                hooks.learn_label_changes, account_id, label_changes)
+                hooks.learn_label_changes, account_id, label_changes,
+                read_from)
         except Exception as exc:  # noqa: BLE001
             logger.warning("sync.label_learn_failed account=%s err=%s",
                            account_id, str(exc)[:160])
@@ -1983,7 +2606,7 @@ async def _sync_cycle(
                 {
                     "log_id": sync_log_id,
                     "synced": persisted_count,
-                    "skipped": 0,
+                    "skipped": skip_stats.get("skipped", 0),
                     "history_id": None if delta_shadow else _log_cursor(cursor),
                 },
             )
@@ -1991,6 +2614,14 @@ async def _sync_cycle(
             await _record_import_error(db, account_id, sync_log_id, import_error)
             # The meter, after the new mail of this cycle (EM-T6c item 4).
             stored = await storage.measure_stored_bytes(db, account_id)
+
+        # The calendar invites of new mail (CE-16b). A failure never fails the
+        # sync. It runs before (e), which writes a token that a read rotated.
+        try:
+            await mail_invites.run_pending_invites(org, account_id, provider)
+        except Exception as exc:
+            logger.warning("sync.invites_failed account=%s error=%s",
+                           account_id, type(exc).__name__)
 
         # ── (e) and (f), which stop at the storage limit (Q3) ───────────────
         await _backfill_and_embed(org, account_id, provider, store, written,
@@ -2002,7 +2633,8 @@ async def _sync_cycle(
         )
         return _cycle_result(persisted_count, cursor,
                              import_error, catch_up, limit=stopped_at_limit,
-                             changed=changed_count, resume_soon=resume_soon)
+                             changed=changed_count, resume_soon=resume_soon,
+                             skipped=skip_stats.get("skipped", 0))
 
     except Exception as exc:
         logger.warning(
@@ -2067,6 +2699,55 @@ def _forget_this_loop(account_id: str) -> None:
         _scheduler_tasks.pop(account_id, None)
 
 
+async def _run_insights_hook(hooks: Any, account_id: str) -> None:
+    """The Insights hook of one cycle. A failure never stops the cycle. The
+    log carries the error type only, never mail text."""
+    try:
+        await run_hook(hooks.extract_insights, account_id)
+    except Exception as exc:
+        logger.warning(
+            "sync.extract_insights_failed account_id=%s error_type=%s",
+            account_id, type(exc).__name__,
+        )
+
+
+async def _run_attachment_text_hook(hooks: Any, account_id: str) -> None:
+    """The file text hook of one cycle (WS-MIQ MIQ-2). A failure never stops
+    the cycle. The log carries the error type only, never mail text."""
+    try:
+        await run_hook(hooks.store_attachment_texts, account_id)
+    except Exception as exc:
+        logger.warning(
+            "sync.attachment_texts_failed account_id=%s error_type=%s",
+            account_id, type(exc).__name__,
+        )
+
+
+async def _wait_for_next_cycle(
+    hooks: Any, account_id: str, interval_secs: int, *, backoff_secs: int,
+    resume_soon: bool,
+) -> None:
+    """Sleep until the next cycle of the loop.
+
+    Task 6040: after a healthy cycle with no import to go on with, the old-mail
+    hook runs first. Its time comes off the sleep, so the next sync is not late.
+    A failure of it never stops the loop, and the log carries the error type
+    only."""
+    if resume_soon:
+        await asyncio.sleep(min(SYNC_RESUME_SECS, interval_secs))
+        return
+    if backoff_secs or hooks.fill_old_mail is None:
+        await asyncio.sleep(backoff_secs or interval_secs)
+        return
+    started = time.monotonic()
+    try:
+        await run_hook(hooks.fill_old_mail, account_id)
+    except Exception as exc:
+        logger.warning("sync.old_mail_failed account_id=%s error_type=%s",
+                       account_id, type(exc).__name__)
+    await asyncio.sleep(max(0, interval_secs - int(time.monotonic() - started)))
+
+
 async def _account_sync_loop(
     account_id: str, interval_secs: int, *, organization_id: str,
 ) -> None:
@@ -2077,6 +2758,10 @@ async def _account_sync_loop(
     (H4 forbids a forever-loop on a request context). Every hook below then
     runs bound, so ``_ensure_subscription`` can create the Graph push
     subscription again (§10.4.1 risk R-3).
+
+    Task 4211. Before each sync, ``_wait_out_sign_in`` reads the sign-in
+    wait from the database, and sleeps while it runs. The
+    manual sync of a member never comes through here, so it never waits.
 
     EM-T4f part 2. A tick skips when another sync holds the mailbox
     (``if_busy="skip"``): the skip is a success with nothing synced, so it
@@ -2096,6 +2781,11 @@ async def _account_sync_loop(
             sync_failed = False
             resume_soon = False
             try:
+                # Task 4211: a mailbox whose sign-in failed waits on the
+                # ladder (1 h, 6 h, 24 h) before the sync. It runs inside
+                # the try, so an error of the wait cannot end this task.
+                await _wait_out_sign_in(
+                    account_id, organization_id, interval_secs)
                 result = await _sync_account(
                     account_id, organization_id=organization_id,
                     if_busy="skip", from_loop=True)
@@ -2158,6 +2848,13 @@ async def _account_sync_loop(
                             "sync.classify_threads_failed account_id=%s error=%s",
                             account_id, str(exc),
                         )
+                # WS-17 EM-T14b-2: the Insights job, every cycle. Its gate
+                # (EMAIL_INSIGHTS) runs before any session opens.
+                await _run_insights_hook(hooks, account_id)
+                # WS-MIQ MIQ-2: queue the file text of new mail. Its gate
+                # (EMAIL_ATTACHMENT_TEXT_ORGS and JOB_QUEUE) runs before any
+                # session opens.
+                await _run_attachment_text_hook(hooks, account_id)
                 # Send a scheduled digest if one is due (opt-in per account).
                 try:
                     await run_hook(hooks.send_digest, account_id)
@@ -2208,10 +2905,9 @@ async def _account_sync_loop(
             if backoff_secs:
                 logger.info("sync.backoff account_id=%s next_in=%s",
                             account_id, backoff_secs)
-            if resume_soon:
-                await asyncio.sleep(min(SYNC_RESUME_SECS, interval_secs))
-            else:
-                await asyncio.sleep(backoff_secs or interval_secs)
+            await _wait_for_next_cycle(
+                hooks, account_id, interval_secs, backoff_secs=backoff_secs,
+                resume_soon=resume_soon)
     finally:
         release_tenant(token)
 

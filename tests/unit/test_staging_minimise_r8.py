@@ -21,6 +21,7 @@ What it fences:
    WhatsApp link or reply code, and it closes each open WhatsApp act
    (LD-8c). Step 6 also matches ``p256dh``, ``auth`` (the whole name only),
    ``code_hash``, ``encryption_key`` and ``token`` (a part of a name).
+8. It leaves no message, no import and no reader of a team chat (TC-2a).
 """
 
 from __future__ import annotations
@@ -62,6 +63,7 @@ def clone(promoted):  # noqa: F811
     eng.dsn = base.set(database=name).render_as_string(hide_password=False).replace("+psycopg", "")
     eng.org_a, eng.org_b = promoted.org_a, promoted.org_b
     try:
+        _skip_without_replica_mode(eng)
         yield eng
     finally:
         eng.dispose()
@@ -71,6 +73,22 @@ def clone(promoted):  # noqa: F811
                 "WHERE datname = :d AND pid <> pg_backend_pid()"), {"d": name})
             c.execute(text(f'DROP DATABASE IF EXISTS "{name}"'))
         maint.dispose()
+
+
+def _skip_without_replica_mode(eng) -> None:
+    """minimise.sql runs as a superuser on the production box, and it sets
+    ``session_replication_role``. A platform with no superuser (Cloud SQL)
+    refuses that, so the file cannot run there. A superuser always may, so CI
+    never skips here. The same check as ``test_triggers_off_r8.py``."""
+    with eng.connect() as c:
+        may_set = c.execute(text(
+            "SELECT has_parameter_privilege(current_user, 'session_replication_role', "
+            "'SET')")).scalar_one()
+    if not may_set:
+        pytest.skip(
+            "the admin lacks the SET privilege on session_replication_role (no superuser, "
+            "as on Cloud SQL), and minimise.sql needs it"
+        )
 
 
 def _run(eng, slugs: str) -> subprocess.CompletedProcess:
@@ -163,7 +181,9 @@ def test_the_named_credentials_are_blanked(clone) -> None:
     assert res.returncode == 0, res.stdout + res.stderr
     with clone.connect() as c:
         for table in ("agent_token", "provider_keys", "agent_client", "auth_email_otp_token",
-                      "email_detached_purges"):
+                      "email_detached_purges", "failure_fingerprints", "failure_daily",
+                      "failure_config", "sandbox_capabilities", "connector_pairing",
+                      "connector_link_credential"):
             assert c.execute(text(f"SELECT count(*) FROM public.{table}")).scalar_one() == 0, table
 
 
@@ -231,6 +251,38 @@ def test_the_legacy_mcp_auth_is_blanked(clone) -> None:
     assert row == ("{}", "{}")
 
 
+def test_the_mcp_server_urls_are_blanked(clone) -> None:
+    """INT-SEC-1 release 2 (task 5356). An MCP server URL can hold a key, such
+    as a Zoho key in the path. So no URL of an MCP row leaves: not
+    ``provider_meta.url``, not the OAuth ``resource`` and not the old
+    ``mcp_servers.url``. A row of another provider keeps its ``url`` key.
+    Mutation: drop either UPDATE in ``minimise.sql``, and the asserts go red."""
+    key = "SENTINELmz5356pathkeyABCDEF0123456"
+    url = f"https://zz.zohomcp.test/mcp/{key}/message"
+    with clone.begin() as c:
+        c.execute(text(
+            "INSERT INTO mcp_servers (name, label, organization_id, url) "
+            "VALUES ('zz5356', 'zz', :o, :u)"), {"o": clone.org_a, "u": url})
+        for provider in ("mcp:zz5356", "other:zz5356"):
+            c.execute(text(
+                "INSERT INTO integration_connections (organization_id, provider, "
+                "owning_app, scope_kind, status, provider_meta) VALUES (:o, :p, "
+                "'integrations', 'org', 'connected', CAST(:m AS jsonb))"),
+                {"o": clone.org_a, "p": provider,
+                 "m": json.dumps({"url": url, "resource": url, "label": "zz"})})
+    res = _run(clone, "h3rls-a")
+    assert res.returncode == 0, res.stdout + res.stderr
+    with clone.connect() as c:
+        assert c.execute(text(
+            "SELECT url FROM mcp_servers WHERE name = 'zz5356'")).scalar_one() == ""
+        metas = dict(c.execute(text(
+            "SELECT provider, provider_meta::text FROM integration_connections "
+            "WHERE provider IN ('mcp:zz5356', 'other:zz5356')")).all())
+    assert key not in metas["mcp:zz5356"]
+    assert json.loads(metas["mcp:zz5356"]) == {"label": "zz"}
+    assert key in metas["other:zz5356"], "a row of another provider lost its meta"
+
+
 def test_the_push_subscriptions_are_emptied(clone) -> None:
     """LD-8c. A subscription holds the endpoint of a real device and its two
     keys. No row may leave, in a kept organization too. Mutation: drop the
@@ -245,6 +297,65 @@ def test_the_push_subscriptions_are_emptied(clone) -> None:
     assert res.returncode == 0, res.stdout + res.stderr
     with clone.connect() as c:
         assert c.execute(text("SELECT count(*) FROM push_subscriptions")).scalar_one() == 0
+
+
+def test_the_team_chats_are_emptied(clone) -> None:
+    """TC-2a (task 6036) and TC-WA-1 (task 4485). The copy goes to a
+    developer's PC, and only the people whom an admin named may read a group. So no message leaves, in a
+    kept organization too. The channel row stays. Mutation: drop one DELETE
+    in ``minimise.sql``, and its count reads 1."""
+    tables = ("team_channel_messages", "team_channel_imports", "team_channel_readers",
+              "team_channel_insights", "team_channel_insight_marks",
+              "team_channel_forgotten_senders", "team_channel_gaps", "team_chat_wa_links",
+              "team_chat_wa_devices")
+    with clone.begin() as c:
+        cid = c.execute(text(
+            "INSERT INTO team_channels (organization_id, kind, provider_id, title, created_by) "
+            "VALUES (:o, 'whatsapp_group', 'import:tc2a', 'Sales', 'a@h3rls.test') RETURNING id"),
+            {"o": clone.org_a}).scalar_one()
+        seed = {"o": clone.org_a, "c": cid}
+        c.execute(text(
+            "INSERT INTO team_channel_messages (organization_id, channel_id, source, "
+            "source_key, sent_at, kind, body) VALUES (:o, :c, 'export', 'k1', now(), 'text', "
+            "'a private word')"), seed)
+        c.execute(text(
+            "INSERT INTO team_channel_imports (organization_id, channel_id, imported_by, tz) "
+            "VALUES (:o, :c, 'a@h3rls.test', 'UTC')"), seed)
+        c.execute(text(
+            "INSERT INTO team_channel_readers (organization_id, channel_id, user_id, added_by) "
+            "SELECT :o, :c, id, 'a@h3rls.test' FROM app_user WHERE organization_id = :o LIMIT 1"),
+            seed)
+        c.execute(text(
+            "INSERT INTO team_channel_insights (organization_id, channel_id, message_id, kind, "
+            "label) SELECT organization_id, channel_id, id, 'promise', 'a private label' "
+            "FROM team_channel_messages WHERE channel_id = :c"), seed)
+        c.execute(text(
+            "INSERT INTO team_channel_insight_marks (organization_id, insight_id, user_id, "
+            "state) SELECT i.organization_id, i.id, r.user_id, 'not_needed' "
+            "FROM team_channel_insights i JOIN team_channel_readers r "
+            "ON r.channel_id = i.channel_id WHERE i.channel_id = :c"), seed)
+        # TC-L3 (task 6163): the hash of a person whose messages an admin removed.
+        c.execute(text(
+            "INSERT INTO team_channel_forgotten_senders (organization_id, channel_id, "
+            "sender_hash) VALUES (:o, :c, repeat('b', 64))"), seed)
+        # TC-WA-1 (task 4485): the device of the org, a link and a hole.
+        c.execute(text(
+            "INSERT INTO team_chat_wa_devices (organization_id, state, device_jid) "
+            "VALUES (:o, 'connected', '15550000001:1@s.whatsapp.net')"), seed)
+        c.execute(text(
+            "INSERT INTO team_chat_wa_links (organization_id, channel_id, group_jid, "
+            "notice_confirmed_at) VALUES (:o, :c, '120363000000000001@g.us', now())"), seed)
+        c.execute(text(
+            "INSERT INTO team_channel_gaps (organization_id, channel_id, reason, from_at, "
+            "to_at) VALUES (:o, :c, 'offline', now(), now())"), seed)
+        for table in tables:
+            assert c.execute(text(f"SELECT count(*) FROM {table}")).scalar_one() == 1, table
+    res = _run(clone, "h3rls-a")
+    assert res.returncode == 0, res.stdout + res.stderr
+    with clone.connect() as c:
+        left = {t: c.execute(text(f"SELECT count(*) FROM {t}")).scalar_one() for t in tables}
+        assert left == dict.fromkeys(tables, 0), left
+        assert c.execute(text("SELECT count(*) FROM team_channels")).scalar_one() == 1
 
 
 def test_the_plugin_auth_and_the_code_hashes_are_blanked(clone) -> None:

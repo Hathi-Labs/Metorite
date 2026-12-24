@@ -13,9 +13,11 @@
  * Tokens only: the chip is a `bg-card` box with a `border-border` edge.
  */
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import Modal from "@/components/ui/Modal";
+import ArtifactViewerModal from "@/components/ArtifactViewerModal";
 import type { PendingFile } from "@/lib/chatAttachments";
 import { formatFileSize, isImageName, type NotedFile } from "@/lib/chatUpload";
 
@@ -78,6 +80,10 @@ export function PendingChips({
 
 export function SentChips({ files, sessionId }: { files: readonly NotedFile[]; sessionId: string }) {
   const [open, setOpen] = useState<NotedFile | null>(null);
+  // FV-6: a click on the chip of any other file opens the file viewer, the
+  // same ArtifactViewerModal as the Artifacts card. It reads a sheet, a deck,
+  // a Word file and a PDF as content, and never as hex.
+  const [viewing, setViewing] = useState<NotedFile | null>(null);
   // The full-size Modal renders in a portal, but React still bubbles its
   // events through this tree. Stop a double-click here, so neither a chip
   // nor the open image starts the bubble's Edit (MessageBubble onDoubleClick).
@@ -99,7 +105,9 @@ export function SentChips({ files, sessionId }: { files: readonly NotedFile[]; s
                   {inner}
                 </button>
               ) : (
-                inner
+                <button type="button" aria-label={`Open ${f.name}`} onClick={() => setViewing(f)} className="flex min-w-0 items-center gap-2 text-left">
+                  {inner}
+                </button>
               )}
             </li>
           );
@@ -111,6 +119,16 @@ export function SentChips({ files, sessionId }: { files: readonly NotedFile[]; s
           <img src={workspaceFileUrl(sessionId, open.path)} alt={open.name} className="mx-auto h-[75vh] w-full max-w-full object-contain" />
         )}
       </Modal>
+      {viewing && typeof document !== "undefined" && createPortal(
+        <ArtifactViewerModal
+          origin="workspace"
+          sessionId={sessionId}
+          entry={{ path: viewing.path, name: viewing.name, size: 0, modified_at: "", mime_type: "" }}
+          readOnly
+          onClose={() => setViewing(null)}
+        />,
+        document.body,
+      )}
     </div>
   );
 }

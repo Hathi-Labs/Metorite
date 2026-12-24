@@ -168,7 +168,7 @@ def test_1_the_migration_is_found_by_content_replays_and_allows_one_approved(fr)
     assert _q(p, "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
                  "WHERE oid = to_regclass('crm_mapping_plans')") == [(True, True)]
     policy = _q(p, "SELECT qual IS NOT NULL, with_check IS NOT NULL FROM pg_policies "
-                   "WHERE tablename = 'crm_mapping_plans'")
+                   "WHERE policyname <> 'r8_owner_parity' AND tablename = 'crm_mapping_plans'")
     assert policy and all(row == (True, True) for row in policy)
     indexes = {r[0] for r in _q(p, "SELECT indexname FROM pg_indexes "
                                    "WHERE tablename = 'crm_mapping_plans'")}

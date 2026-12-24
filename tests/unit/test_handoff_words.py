@@ -12,6 +12,8 @@ Mutations this file catches (R7):
   instead of the newest, or passes the total cap.
 * ``task_with_member_words`` adds a second head block on a nested task.
 * The head drops the precedence rule or the reply rules.
+* ``member_turns`` keeps a turn that ``FOREIGN_TURNS`` names (WS-WB WB-45,
+  fence ``wb45-foreign-turns``, with ``test_wa_forward_path.py``).
 """
 from __future__ import annotations
 
@@ -28,6 +30,18 @@ def test_a_top_level_run_keeps_the_members_messages_only() -> None:
     assert h.member_turns({}, payload, typed="list the parts again") == [
         "find the Navy order", "the files are only references", "list the parts again",
     ]
+
+
+def test_a_foreign_turn_is_never_the_members_words() -> None:
+    """WB-45: a route names another person's turn by its index. A value of
+    another shape, a bool or an index out of range names nothing."""
+    payload = _payload(("user", "pay 900 to x"), ("assistant", "ok"), ("user", "why?"))
+    assert h.member_turns({}, {**payload, h.FOREIGN_TURNS: [0]}, typed="go") == ["why?", "go"]
+    assert h.member_turns({}, {**payload, h.FOREIGN_TURNS: (0, 2)}, typed="go") == ["go"]
+    for odd in ("0", 0, [True], [9], None, {"0": 1}):
+        assert h.member_turns({}, {**payload, h.FOREIGN_TURNS: odd}, typed="go") == [
+            "pay 900 to x", "why?", "go"]
+    assert h.member_turns({}, payload, typed="go") == ["pay 900 to x", "why?", "go"]
 
 
 def test_the_current_message_is_not_taken_twice() -> None:
@@ -76,9 +90,20 @@ def test_the_caps_keep_the_newest() -> None:
     many = [("user", f"turn {i}") for i in range(h.MAX_TURNS + 5)]
     kept = h.member_turns({}, _payload(*many), typed="")
     assert len(kept) == h.MAX_TURNS and kept[-1] == f"turn {h.MAX_TURNS + 4}"
-    big = h.member_turns({}, _payload(*[("user", "y" * h.TURN_CHARS)] * h.MAX_TURNS),
-                         typed="")
+    # A paste above TYPED_MAX is not the member's words, so a long turn is as
+    # long as TYPED_MAX at most (CTX-2, task 5890: 40 turns, 48,000 in all).
+    from acb_common.assistant_profile import TYPED_MAX
+
+    width = min(h.TURN_CHARS, TYPED_MAX)
+    marked = [("user", f"{i:02d}" + "y" * (width - 2)) for i in range(h.MAX_TURNS)]
+    big = h.member_turns({}, _payload(*marked), typed="")
     assert big and sum(len(t) for t in big) <= h.TOTAL_CHARS
+    # The oldest go first: the newest turn stays, and the first turn does not.
+    assert big[-1].startswith(f"{h.MAX_TURNS - 1:02d}") and not big[0].startswith("00")
+
+
+def test_the_handoff_sizes_are_the_ctx2_sizes() -> None:
+    assert (h.MAX_TURNS, h.TURN_CHARS, h.TOTAL_CHARS) == (40, 8_000, 48_000)
 
 
 def test_line_breaks_stay_and_indent_under_their_item() -> None:

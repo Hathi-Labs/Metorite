@@ -40,6 +40,8 @@ type ViewModeContextValue = {
   forceDesktop: boolean;
   /** Final decision: render the mobile layout. */
   isMobile: boolean;
+  /** True inside a `ViewModeScope`: `isMobile` there is the width of a part, not of the window. */
+  scoped?: boolean;
   /** Switch between mobile and desktop layouts. */
   toggleView: () => void;
   setForceDesktop: (value: boolean) => void;
@@ -157,6 +159,31 @@ export default function ViewModeProvider({
       {children}
     </ViewModeContext.Provider>
   );
+}
+
+/**
+ * A part of a page that draws in a fixed width of its own (ONE-2: the Phone switch of the app pane
+ * of the Studio IDE). Inside it, `isMobile` is `mobile`, so the parts below draw their phone or
+ * desktop layout for that width. Each other value comes from the page. It changes no viewport meta
+ * and no stored choice.
+ */
+export function ViewModeScope({ mobile, children }: { mobile: boolean; children: React.ReactNode }) {
+  const parent = useViewMode();
+  const value = useMemo<ViewModeContextValue>(
+    () => ({ ...parent, isNarrow: mobile, isMobile: mobile, scoped: true }),
+    [parent, mobile],
+  );
+  return <ViewModeContext.Provider value={value}>{children}</ViewModeContext.Provider>;
+}
+
+/**
+ * A rule of the window width, unless a `ViewModeScope` sets the width of the part. Inside a scope
+ * it is `isMobile` of the scope. Outside one it is `windowMatch`, so a page with no scope draws
+ * as before. `StudioFormDialog` (a sheet below `sm`) and `StudioPage` (below `lg`) use it.
+ */
+export function useScopedNarrow(windowMatch: boolean): boolean {
+  const vm = useViewMode();
+  return vm.scoped ? vm.isMobile : windowMatch;
 }
 
 export function useViewMode(): ViewModeContextValue {

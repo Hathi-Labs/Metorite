@@ -11,17 +11,14 @@ dependencies = [
     "httpx>=0.27",
     # main.py imports `openai` directly. See acb-llm for the <3 cap.
     "openai>=2.54.0",
-    # WebSocket CLIENT for the WhatsApp call-audio proxy (transport/calls_audio.py).
-    # uvicorn[standard] already pulls this in for the SERVER side, but relying on
-    # that would make duplex call audio break on a transitive-dependency change,
-    # and only at the moment someone tries to speak.
-    "websockets>=17",
     # AG-UI streaming endpoint (replaces copilot_chat.py SSE path — WBS 0.7)
     "agent-framework-ag-ui>=1.4.0",
     "acb-common",
     "acb-llm",
     "acb-stt",
     "acb-auth",
+    # PB-5. The default guidance block reads a topic of the playbook package.
+    "acb-playbook",
     "orchestrator",
     "email-ingestion",
     "whatsapp-ingestion",
@@ -46,6 +43,17 @@ dependencies = [
     # dependency, so the App auth does not rest on another package's choice.
     "pyjwt[crypto]>=2.8",
     "pywebpush>=2.0",
+    # DOC-6: the one XLSX writer (gateway/xlsx_export.py). The pin of the
+    # sandbox image is 3.1.5, and the parity test holds the two cell rules equal.
+    "openpyxl>=3.1",
+    # CRM-FORMS S6 (task 4939): the QR image of a web form link, as SVG
+    # (routes/crm/form_embed.py). Pure Python, no dependency of its own.
+    "segno>=1.6",
+    # STU-MAPS MAPS-1a D6 (task 6249): the reader of our own street map, one
+    # PMTiles v3 file (gateway/maps/street_map.py). Pure Python, BSD 3-Clause,
+    # from Protomaps, with no dependency of its own. The lock pins 3.8.1:
+    # 3.8.2 changes only the writer, which the gateway does not use.
+    "pmtiles>=3.8.1,<4",
 ]
 
 [build-system]

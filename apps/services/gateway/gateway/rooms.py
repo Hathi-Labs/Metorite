@@ -85,6 +85,15 @@ class RoomAccess:
     #: them. ``None`` means "the whole transcript".
     since_message_ts: int | None = None
     since_stream_id: str | None = None
+    #: RESUME-2d (D-RES-10): True when a participant row of the room names
+    #: this person (directly, or through a group or ``org`` row with a join
+    #: time), or the creator owns the room through the fallback. A passer-by
+    #: of an org-visible room has none. :func:`replay_allowed` reads it.
+    has_join_row: bool = False
+    #: The join time of that row in epoch ms (``join_message_ts``), whatever
+    #: ``history_visibility`` says. ``None`` with ``has_join_row`` means
+    #: "there from the start": the owner row and the creator fallback.
+    join_ms: int | None = None
     #: The room's own settings, carried so callers don't re-query.
     visibility: str = "private"
     floor_mode: str = "open"
@@ -122,6 +131,21 @@ class RoomAccess:
         as a refusal made it drop the member's own chat.
         """
         return 503 if self.resolve_failed else 403
+
+    @property
+    def refusal_headers(self) -> dict[str, str] | None:
+        """The headers of a refusal: a retry hint and a marker on a 503, else none.
+
+        Task 5635. A 503 means "we could not check", and the client may try
+        again soon. A 403 is an answer, so it gets no hint. The marker
+        ``X-Refusal: room_check`` names this 503. Caddy's deploy page
+        and the ``db_busy`` 503 also send a ``Retry-After``, and the chat
+        treats those as an app update. So the chat keys on the marker, never
+        on ``Retry-After``.
+        """
+        if not self.resolve_failed:
+            return None
+        return {"Retry-After": _RETRY_AFTER_SECONDS, REFUSAL_MARKER_HEADER: ROOM_CHECK_REFUSAL}
 
     def denied(self, action: str) -> str:
         """A refusal that names the room rule, not just 'forbidden'."""
@@ -163,6 +187,80 @@ def room_is_solo(room: RoomAccess | None) -> bool:
         return False
     me = (room.email or "").strip().lower()
     return bool(me) and [str(m).strip().lower() for m in room.members] == [me]
+
+
+def room_reads_as_shared(room: RoomAccess | None) -> bool:
+    """True when a run in *room* must not read or write one member's own
+    memory. It is the opposite of :func:`room_is_solo`.
+
+    Task 6098. ``is_shared`` counts participants. A room of one with the
+    visibility ``org`` or ``people`` has one participant, and other members
+    can still read it. So the memory scope of the stream route keys on this
+    function and not on ``is_shared``. ``None`` is the member's own
+    ephemeral chat, so it reads False. Fence:
+    ``tests/unit/test_open_room_of_one_memory_r8.py``.
+    """
+    return not room_is_solo(room)
+
+
+def room_is_org_readable(room: RoomAccess | None) -> bool:
+    """True when every member of the organization may read *room*: its
+    visibility is ``org``.
+
+    Task 6098. The knowledge graph of an organization is one group, and each
+    member's run searches it. So a chat feeds the graph only when the whole
+    organization may read the chat anyway. ``None`` (the member's own
+    ephemeral chat) and every other visibility read False. Fence:
+    ``tests/unit/test_chat_episode_audience_r8.py``.
+    """
+    return room is not None and (room.visibility or "private") == "org"
+
+
+#: RESUME-2d (D-RES-10): the margin of the replay rule, in ms. The join time
+#: comes from the gateway clock (``time.time()``), and the run start from the
+#: Redis clock (the stream entry id). The margin takes a small skew.
+REPLAY_JOIN_MARGIN_MS = 2000
+
+
+def replay_allowed(
+    room: RoomAccess | None, run_start_ms: int | None,
+    *, margin_ms: int = REPLAY_JOIN_MARGIN_MS,
+) -> bool:
+    """True when *room*'s reader may replay the WHOLE run that started at
+    *run_start_ms*. False means no event of the run (D-RES-10, owner
+    2026-11-19, ``chat_run_continuity.md`` §4.12.7 RESUME-2d).
+
+    The rule, in this order:
+
+    * a solo chat (:func:`room_is_solo`) replays. Its bytes do not change;
+    * a reader who cannot read the room, or has no join row
+      (``has_join_row``), gets none. That is a passer-by of an org-visible
+      room, and a failed lookup;
+    * a join row with no time (``join_ms is None``) was there from the start,
+      so it replays;
+    * an unknown start (no stream head) gets none;
+    * else the reader replays when ``join_ms <= run_start_ms + margin_ms``.
+
+    A reader who joined in the middle of a run gets none of it. Both times
+    are epoch ms. ⚠️ The join row is the row that names the reader. It wins
+    over an earlier group or ``org`` row of the same reader, so a member who
+    was named after the run started gets none, even when a group row was
+    there before. That is stricter than "a matching row", and it fails
+    closed. A group or ``org`` row with a NULL join (a legacy row) gives no
+    join row, so it fails closed too (``resolve_room_access``). The
+    function is pure. Fences:
+    ``tests/unit/test_reconnect_waterline.py`` (hermetic) and
+    ``tests/unit/test_reconnect_waterline_r8.py`` (R8).
+    """
+    if room_is_solo(room):
+        return True
+    if room is None or not room.can_read or not room.has_join_row:
+        return False
+    if room.join_ms is None:
+        return True
+    if run_start_ms is None:
+        return False
+    return int(room.join_ms) <= int(run_start_ms) + int(margin_ms)
 
 
 def _capabilities(role: str | None, *, visibility: str) -> tuple[bool, bool, bool, bool, bool]:
@@ -225,6 +323,46 @@ class SessionOfAnotherTenant(Exception):
 #: own new thread.
 _ELSEWHERE = object()
 
+#: The ``Retry-After`` value of a 503 room refusal, in seconds (task 5635).
+_RETRY_AFTER_SECONDS = "2"
+
+#: The header that names a 503 of the room check (task 5635). The Next
+#: proxies pass it on, and ``roomCheckRetryAfter`` in ``runErrors.ts`` reads it.
+REFUSAL_MARKER_HEADER = "X-Refusal"
+
+#: The value of ``REFUSAL_MARKER_HEADER`` on a 503 of the room check.
+ROOM_CHECK_REFUSAL = "room_check"
+
+#: How long the room resolve waits for the lock of a new chat id (task 5635).
+#: It is the value of ``routes.chat._NEW_CHAT_LOCK_TIMEOUT``. This module
+#: cannot import that one, because ``routes.chat`` imports this module. A test
+#: in ``test_chat_new_race.py`` keeps the two equal.
+_NEW_CHAT_LOCK_TIMEOUT = "10s"
+
+
+class SessionExistenceUnknown(Exception):
+    """``chat_session_exists`` answered NULL, so no one can tell where the id is.
+
+    ``_load_room`` raises it, and ``resolve_room_access`` answers
+    ``_undecidable()``: a 503 with a retry hint, not a 403 (task 5635). It
+    carries no org id.
+    """
+
+
+def session_exists_anywhere(s: Any, session_id: str) -> bool | None:
+    """Ask migration 222's ``chat_session_exists`` for one bit. For a bound session.
+
+    True: a row with this id exists in some tenant. False: no row exists.
+    None: the function cannot tell, because its definer guard cannot see
+    through RLS. The function never returns the row or its tenant.
+    """
+    from sqlalchemy import text
+
+    exists = s.execute(
+        text("SELECT public.chat_session_exists(:sid)"), {"sid": session_id},
+    ).scalar()
+    return None if exists is None else bool(exists)
+
 
 def session_exists_elsewhere(s: Any, session_id: str) -> bool:
     """True when this id may belong to another tenant. For a bound session only.
@@ -234,13 +372,19 @@ def session_exists_elsewhere(s: Any, session_id: str) -> bool:
     tenant". Migration 222's ``chat_session_exists`` can, and it returns one
     bit and never the row. ``NULL`` means the function cannot tell, and that
     counts as "elsewhere", so the caller denies. Only ``false`` is a new id.
+    The room resolve uses :func:`session_exists_anywhere`, which keeps NULL.
     """
-    from sqlalchemy import text
+    return session_exists_anywhere(s, session_id) is not False
 
-    exists = s.execute(
-        text("SELECT public.chat_session_exists(:sid)"), {"sid": session_id},
-    ).scalar()
-    return exists is not False
+
+#: The bound read of the session row in ``_load_room``.
+_ROOM_ROW_SQL = (
+    "SELECT user_id, agent_name, "
+    "       COALESCE(visibility, 'private')          AS visibility, "
+    "       COALESCE(floor_mode, 'open')             AS floor_mode, "
+    "       COALESCE(history_visibility, 'full')     AS history_visibility "
+    "FROM chat_session WHERE id = :sid"
+)
 
 
 def _load_room(
@@ -261,26 +405,40 @@ def _load_room(
 
     🔴 **A bound "no row" is not yet "a new thread"** (S15 fix round 1). A
     session of ANOTHER tenant also reads as no row. So when the bound read
-    finds nothing, this asks ``session_exists_elsewhere``. An id that exists
+    finds nothing, this asks ``session_exists_anywhere``. An id that exists
     elsewhere returns ``_ELSEWHERE``, and the caller denies. Only an id that
     exists nowhere returns ``None``.
+
+    🔴 **A create in flight is not "elsewhere"** (task 5635). ``POST
+    /chat/sessions`` makes the row in a transaction that holds the advisory
+    lock ``'chat_new:' || id``. Under READ COMMITTED, the bound read can miss
+    that row, and the existence check that follows can see it after the
+    commit. That answered 403 to the member's own new chat. So on no row,
+    this takes the same lock first. The lock waits for a create in flight to
+    commit, and then the bound read runs again. A lock wait that runs out
+    raises, and the caller answers 503. A NULL from the existence check raises
+    ``SessionExistenceUnknown``, and the caller answers 503 too.
     """
     from acb_graph import tenant_session
     from sqlalchemy import text
 
     with tenant_session(organization_id) as s:
-        row = s.execute(
-            text(
-                "SELECT user_id, agent_name, "
-                "       COALESCE(visibility, 'private')          AS visibility, "
-                "       COALESCE(floor_mode, 'open')             AS floor_mode, "
-                "       COALESCE(history_visibility, 'full')     AS history_visibility "
-                "FROM chat_session WHERE id = :sid"
-            ),
-            {"sid": session_id},
-        ).first()
+        row = s.execute(text(_ROOM_ROW_SQL), {"sid": session_id}).first()
         if row is None:
-            return _ELSEWHERE if session_exists_elsewhere(s, session_id) else None
+            s.execute(
+                text("SELECT set_config('lock_timeout', :t, true)"),
+                {"t": _NEW_CHAT_LOCK_TIMEOUT},
+            )
+            s.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended('chat_new:' || :id, 0))"),
+                {"id": session_id},
+            )
+            row = s.execute(text(_ROOM_ROW_SQL), {"sid": session_id}).first()
+        if row is None:
+            exists = session_exists_anywhere(s, session_id)
+            if exists is None:
+                raise SessionExistenceUnknown(session_id[:12])
+            return _ELSEWHERE if exists else None
 
         parts = s.execute(
             text(
@@ -438,6 +596,9 @@ def resolve_room_access(
     role: str | None = None
     join_ts: int | None = None
     join_sid: str | None = None
+    direct_row = False
+    #: The earliest join time of a group or ``org`` row that matches.
+    shared_join: int | None = None
     for p in parts:
         subject = p.subject
         matched = (
@@ -453,8 +614,19 @@ def resolve_room_access(
         # The waterline comes from the row that names this person directly;
         # a group's join time is the group's, not this member's.
         if subject == email:
+            direct_row = True
             join_ts = p.join_message_ts
             join_sid = p.join_stream_id
+        elif p.join_message_ts is not None:
+            shared_join = (p.join_message_ts if shared_join is None
+                           else min(shared_join, p.join_message_ts))
+
+    # RESUME-2d: the join row of the replay rule. The direct row wins, and a
+    # NULL there is the owner row (the 138 backfill, or the first add), so it
+    # reads as "from the start". A group or `org` row counts only with a join
+    # time of its own. A NULL there fails closed.
+    has_join_row = direct_row or shared_join is not None
+    join_ms = join_ts if direct_row else shared_join
 
     # The creator owns a session that has NO participant row at all: a legacy
     # session the 134 backfill never reached, or a browser-created session
@@ -473,6 +645,8 @@ def resolve_room_access(
         and (not parts or "@" not in email)
     ):
         role = "owner"
+        # The creator was in the room before every run of it.
+        has_join_row, join_ms = True, None
 
     read, send, cancel, invite, manage = _capabilities(role, visibility=visibility)
     members = _expand_members(parts, row.user_id or "")
@@ -493,11 +667,115 @@ def resolve_room_access(
         members=members,
         since_message_ts=since_ts,
         since_stream_id=since_sid,
+        has_join_row=has_join_row,
+        join_ms=join_ms,
         visibility=visibility,
         floor_mode=row.floor_mode or "open",
         history_visibility=row.history_visibility or "full",
         agent_name=row.agent_name or "",
     )
+
+
+# ---------------------------------------------------------------------------
+# A thread with no row: its live run decides (task 4831)
+# ---------------------------------------------------------------------------
+
+async def refuse_run_of_another_org(
+    room: RoomAccess | None, thread_id: str | None, organization_id: str | None,
+) -> None:
+    """Raise 404 or 503 when *room* is a thread with no row and its live run
+    may not be the caller's org's (task 4831, ``projects_ai_chat.md`` §21.19).
+
+    ``_unsaved_thread`` gives a thread with no ``chat_session`` row to the
+    caller. A run of another org can be live on such a thread. Since MT-1e
+    slice 2b-2b (task 4923) the run keys carry the org, so the caller reads
+    only its own, and the holder of design G (``cc:runowner`` and the org of
+    its process record) names the org of a live run of any org. So that
+    answer holds only for a thread with no live run, or for a run that
+    ``run_liveness.run_control_verdict`` places in the caller's org.
+
+    * ``foreign``: 404 "Session not found", the answer of a session of another
+      tenant, so the route says nothing of that org.
+    * ``unknown`` (Redis did not answer): 503. The run may be somebody else's.
+      This fails closed, and the cost is real: during a Redis outage, a
+      member's first message in a new chat, and ``/agent/run`` on a new
+      thread, get 503. Before task 4831 the stream door fell back to the
+      direct stream. The member can send again when Redis is back.
+
+    A room of a saved thread, a failed lookup and ``None`` (no rooms layer)
+    pass. The room check of the caller decides those. Every route that stops,
+    steers, answers, edits or starts a run on a thread that the request names
+    calls this ONE guard after its room check. *organization_id* is the
+    session's (R5). Fences: ``tests/unit/test_run_control_tenant.py``,
+    ``tests/unit/test_run_control_tenant_r8.py`` (R8).
+    """
+    if not _an_unsaved_room(room, thread_id):
+        return
+    from orchestrator.run_liveness import run_control_verdict
+
+    _refuse_verdict(await run_control_verdict(thread_id, organization_id), thread_id)
+
+
+async def refuse_stream_of_another_org(
+    room: RoomAccess | None, thread_id: str | None, organization_id: str | None,
+) -> tuple[str, int | None, str | None] | None:
+    """The READ door's form of :func:`refuse_run_of_another_org` (task 4838,
+    ``projects_ai_chat.md`` §21.19).
+
+    A door that replays the relay stream of a thread (``GET
+    /agent/run/{thread_id}/reconnect``) calls it after its room check. Since
+    MT-1e slice 2b-2b (task 4923) the stream is ``cc:<org>:stream:<thread>``,
+    so the caller reads only its own org's stream, and
+    ``run_liveness.stream_read_check`` reads no org mark. A live run of
+    another org still answers ``foreign`` through the control verdict. The
+    answers are the answers of the control guard: 404 "Session not found" for
+    ``foreign``, 503 for ``unknown``. The route then sends no event. A
+    stream of another org, and a stream of the raw shape from before the
+    cutover, read as ``idle``: the route reads nothing. A saved room, a
+    failed lookup and ``None`` pass, as for the control guard.
+    *organization_id* is the session's (R5).
+
+    Returns None when the guard does not apply (the room check decides).
+    Else it returns the verdict that passed, ``idle`` or ``own``, the head
+    (ms) of the stream that the verdict covers
+    (``run_liveness.stream_read_check``), and the org that it checked. The
+    route must hold to it
+    (review of task 4838, P1): for ``idle`` it reads no stream, and for
+    ``own`` it stops when the stream holds another run.
+    """
+    if not _an_unsaved_room(room, thread_id):
+        return None
+    from orchestrator.run_liveness import stream_read_check
+
+    verdict, head = await stream_read_check(thread_id, organization_id)
+    _refuse_verdict(verdict, thread_id)
+    return verdict, head, organization_id
+
+
+def _an_unsaved_room(room: RoomAccess | None, thread_id: str | None) -> bool:
+    """True for the room that the run guards decide: a thread with no row
+    (``unknown_session``) whose lookup did not fail."""
+    if not thread_id or room is None:
+        return False
+    return bool(getattr(room, "unknown_session", False)) and not getattr(
+        room, "resolve_failed", False,
+    )
+
+
+def _refuse_verdict(verdict: str, thread_id: str) -> None:
+    """The ONE answer of the run guards to a verdict of ``run_liveness``:
+    404 for ``foreign``, 503 for ``unknown``. ``own`` and ``idle`` pass."""
+    from fastapi import HTTPException
+    from orchestrator.run_liveness import RUN_FOREIGN, RUN_UNKNOWN
+
+    if verdict == RUN_FOREIGN:
+        _log.warning("rooms.run_of_another_org_refused", session_id=thread_id[:12])
+        raise HTTPException(status_code=404, detail="Session not found")
+    if verdict == RUN_UNKNOWN:
+        raise HTTPException(
+            status_code=503,
+            detail="We could not check this conversation's run. Try again in a moment.",
+        )
 
 
 # ---------------------------------------------------------------------------

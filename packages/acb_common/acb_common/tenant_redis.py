@@ -91,19 +91,21 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from typing import Any
 
 import redis.asyncio as aioredis
 from redis.exceptions import RedisError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from acb_common.settings import get_settings
 
 __all__ = [
     "KEY_ROOT",
     "OUTAGE_ERRORS",
+    "TIMEOUT_ERRORS",
     "ConsumerGroup",
     "ScanPattern",
     "TenantKey",
@@ -131,6 +133,35 @@ KEY_ROOT = "cc"
 #: itself (the ratchet in ``tests/unit/test_tenant_redis.py``). WS-55 EA-4a
 #: answers 503 for it.
 OUTAGE_ERRORS: tuple[type[BaseException], ...] = (RedisError, OSError, TimeoutError)
+
+#: The errors that mean "Redis did not answer IN TIME": the builtin
+#: ``TimeoutError`` (``asyncio.wait_for``) and the ``TimeoutError`` of
+#: redis-py, which is NOT the builtin one. A caller that must tell a stall
+#: from a refusal catches this tuple (``orchestrator.send_once``, HRD-17a).
+TIMEOUT_ERRORS: tuple[type[BaseException], ...] = (TimeoutError, RedisTimeoutError)
+
+#: The one script of :meth:`TenantRedis.delete_unless`: delete ``KEYS[1]``
+#: unless it holds ``ARGV[1]``. Redis runs a script as one step. It names no
+#: key of its own, so the key discipline of the wrapper holds.
+_DELETE_UNLESS_LUA = (
+    "if redis.call('GET', KEYS[1]) == ARGV[1] then return 0 end "
+    "return redis.call('DEL', KEYS[1])"
+)
+
+#: The one script of :meth:`TenantRedis.delete_if`: delete ``KEYS[1]`` only
+#: when it holds ``ARGV[1]`` (HRD-17a). It names no key of its own.
+_DELETE_IF_LUA = (
+    "if redis.call('GET', KEYS[1]) == ARGV[1] then "
+    "return redis.call('DEL', KEYS[1]) end return 0"
+)
+
+#: The one script of :meth:`TenantRedis.replace_if`: set ``KEYS[1]`` to
+#: ``ARGV[2]`` with a TTL of ``ARGV[3]`` seconds, only when it holds
+#: ``ARGV[1]`` (HRD-17a). It names no key of its own.
+_REPLACE_IF_LUA = (
+    "if redis.call('GET', KEYS[1]) == ARGV[1] then "
+    "redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]) return 1 end return 0"
+)
 
 
 # ── Errors ───────────────────────────────────────────────────────────────────
@@ -508,6 +539,42 @@ class TenantRedis:
         """
         return await self._client.getdel(self._raw(k))
 
+    async def delete_unless(self, k: TenantKey, value: str) -> Any:
+        """Delete *k* unless it holds *value*, in ONE atomic step.
+
+        The step is the fixed Lua script :data:`_DELETE_UNLESS_LUA`. It
+        touches ``KEYS[1]`` only, and a caller gives no script, so it can
+        reach no key of another tenant. Gives 1 when it deleted the key, and
+        0 when the key held *value* or did not exist. A GET and then a DELETE
+        can remove a value that another writer set between the two
+        (``acb_skills.late_approve.drop_offer``, the SPENT mark of RESUME-2a).
+        """
+        return await self._client.eval(_DELETE_UNLESS_LUA, 1, self._raw(k), value)
+
+    async def delete_if(self, k: TenantKey, value: str) -> Any:
+        """Delete *k* only when it holds *value*, in ONE atomic step.
+
+        The inverse of :meth:`delete_unless`, and a fixed script too
+        (:data:`_DELETE_IF_LUA`). Gives 1 when it deleted the key, and 0 when
+        the key held another value or did not exist. A one-use claim needs
+        it: a holder removes its own claim and never a claim that another
+        request made since (``orchestrator.send_once``, HRD-17a).
+        """
+        return await self._client.eval(_DELETE_IF_LUA, 1, self._raw(k), value)
+
+    async def replace_if(self, k: TenantKey, expected: str, value: str, seconds: int) -> Any:
+        """Set *k* to *value* with a TTL of *seconds*, only when it holds
+        *expected*, in ONE atomic step (:data:`_REPLACE_IF_LUA`).
+
+        Gives 1 when it wrote, and 0 when the key held another value or did
+        not exist. A claim that a holder moves to its next state needs it, so
+        that two holders can never both move one claim
+        (``orchestrator.send_once``, HRD-17a).
+        """
+        return await self._client.eval(
+            _REPLACE_IF_LUA, 1, self._raw(k), expected, value, int(seconds),
+        )
+
     async def mget(self, keys: Sequence[TenantKey]) -> list[Any]:
         """Read many keys in ONE round trip. Each key goes through
         :meth:`_raw`, so one ``str`` or one key of another tenant refuses the
@@ -541,7 +608,7 @@ class TenantRedis:
     async def decrby(self, k: TenantKey, amount: int = 1) -> Any:
         return await self._client.decrby(self._raw(k), amount)
 
-    # -- lists (steer signals are a durable list today) ---------------------
+    # -- lists (the steer store of ``orchestrator.steer``, task 4348) ----------
 
     async def rpush(self, k: TenantKey, *values: Any) -> Any:
         return await self._client.rpush(self._raw(k), *values)
@@ -551,6 +618,34 @@ class TenantRedis:
 
     async def llen(self, k: TenantKey) -> Any:
         return await self._client.llen(self._raw(k))
+
+    async def ltrim(self, k: TenantKey, start: int, end: int) -> Any:
+        """``LTRIM``: keep only the items from *start* to *end* (task 4348)."""
+        return await self._client.ltrim(self._raw(k), start, end)
+
+    async def lrem(self, k: TenantKey, count: int, value: Any) -> Any:
+        """``LREM``: remove up to *count* items equal to *value* (task 4348)."""
+        return await self._client.lrem(self._raw(k), count, value)
+
+    # -- generic keys, two at once -----------------------------------------
+
+    async def rename(self, src: TenantKey, dst: TenantKey) -> Any:
+        """``RENAME`` *src* to *dst*. Both keys must belong to ONE org.
+
+        A rename moves a whole value. Across two orgs it would move the data
+        of one tenant into the key space of another, so the wrapper refuses
+        it with :class:`TenantMismatch` before it sends a command. Redis
+        raises when *src* does not exist (``orchestrator.steer``, task 4348).
+        """
+        if (
+            isinstance(src, TenantKey) and isinstance(dst, TenantKey)
+            and src.organization_id != dst.organization_id
+        ):
+            raise TenantMismatch(
+                f"Cannot rename {src.value!r} to {dst.value!r}: the keys belong to "
+                f"two organizations ({src.organization_id!r}, {dst.organization_id!r})."
+            )
+        return await self._client.rename(self._raw(src), self._raw(dst))
 
     # -- hashes (cost rollups, room presence) -------------------------------
 
@@ -654,9 +749,19 @@ class TenantRedis:
         return await self._client.publish(self._raw(channel), message)
 
     async def subscribe(self, *channels: TenantKey) -> Any:
-        """Return a redis-py pubsub already subscribed to tenant-scoped channels."""
+        """Return a redis-py pubsub already subscribed to tenant-scoped channels.
+
+        When the subscribe raises, the pubsub is closed before the error goes
+        on, so the connection that it took goes back to the pool (MT-1e slice
+        2b-2b: the caller never gets a handle to close)."""
         pubsub = self._client.pubsub()
-        await pubsub.subscribe(*(self._raw(c) for c in channels))
+        try:
+            await pubsub.subscribe(*(self._raw(c) for c in channels))
+        except BaseException:
+            # The first error is the one to raise.
+            with suppress(Exception):
+                await pubsub.aclose()
+            raise
         return pubsub
 
     # -- scan ---------------------------------------------------------------
@@ -722,6 +827,24 @@ class TenantPipeline:
         self._pipe.expire(TenantRedis._raw(k), seconds)
         return self
 
+    def incr(self, k: TenantKey, amount: int = 1) -> TenantPipeline:
+        self._pipe.incr(TenantRedis._raw(k), amount)
+        return self
+
+    def xadd(self, k: TenantKey, fields: Mapping[str, Any], **kwargs: Any) -> TenantPipeline:
+        """``XADD`` in the pipeline (MT-1e slice 2b-2b). ``stream_relay.push_event``
+        sends the XADD, the stream EXPIRE and the ACTIVE SET of a run in one
+        round trip."""
+        self._pipe.xadd(TenantRedis._raw(k), fields, **kwargs)
+        return self
+
+    def expireat(self, k: TenantKey, when: int) -> TenantPipeline:
+        """Set the key to end at the Unix time *when*. A counter of a fixed
+        period (API-3, the daily budget) sets one end each time, in the
+        same MULTI block as its INCR, so no key lives without an end."""
+        self._pipe.expireat(TenantRedis._raw(k), when)
+        return self
+
     async def execute(self) -> Any:
         return await self._pipe.execute()
 
@@ -754,7 +877,9 @@ BINARY_POOL_MAX_CONNECTIONS = 4
 _BLOCKING_POOL: Any = None
 
 #: Connection ceiling of the blocking pool. One connection for each open feed.
-BLOCKING_POOL_MAX_CONNECTIONS = 16
+#: Task 570 moved the live room tail (``gateway.room_stream``) here from its
+#: own pool of 16, so the ceiling is the two ceilings of before: 16 + 16.
+BLOCKING_POOL_MAX_CONNECTIONS = 32
 
 
 def get_tenant_redis(*, binary: bool = False, blocking: bool = False) -> TenantRedis:

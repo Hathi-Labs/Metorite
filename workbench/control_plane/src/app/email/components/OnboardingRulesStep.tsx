@@ -32,8 +32,9 @@
  *   `sortEstimateView` decide.
  * - "Run my rules on new mail" is the member's Auto-run choice (WS-17
  *   EM-G11c2, G2). It shows the STORED value, and moving it saves `auto_run`
- *   and nothing else, so the settings row holds the member's choice. A new
- *   Gmail mailbox reads OFF.
+ *   and nothing else, so the settings row holds the member's choice. With no
+ *   stored choice it starts ON (task 2267), and loading the step saves
+ *   nothing. "Done" saves that ON. A move before "Done" saves at once.
  * - "Draft replies for me" shows only with an enabled reply rule, because a
  *   draft is an action on that rule. It shows the STORED value, read when the
  *   step is ready, and stays disabled until the read returns or when it fails
@@ -53,6 +54,7 @@
 import { useEffect, useState } from "react";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
+import ProgressBar from "@/components/ui/ProgressBar";
 import {
   copyRules,
   getAssistantSettings,
@@ -80,6 +82,7 @@ import {
   processPastFrom,
   readAutoRunSwitch,
   readDraftSwitch,
+  saveAutoRunDefault,
   readSortState,
   rulesStepPhase,
   setAutoRun,
@@ -87,10 +90,13 @@ import {
   settingsSaver,
   sortEstimateView,
   sortPollDelay,
+  type AutoRunSwitch,
   type DraftSwitch,
   type RulesStepApi,
   type RulesStepPhase,
   type SortEstimate,
+  SORT_PROGRESS_LABEL,
+  type SyncBannerRow,
 } from "../lib/onboarding";
 import { mailboxLabel } from "../lib/mailbox";
 import type { AutomationFeature, AutomationRule, EmailAccount } from "../lib/types";
@@ -126,7 +132,7 @@ export interface RulesStepViewProps {
   /** A save of either switch runs. Both switches wait (EM-G11c2 fix round 1). */
   settingsBusy: boolean;
   /** The stored Auto-run choice (WS-17 EM-G11c2, G2). Absent: no switch. */
-  autoRun?: DraftSwitch;
+  autoRun?: AutoRunSwitch;
   onAutoRunChange?: (on: boolean) => void;
   /** The start of the import range, or null when nothing was imported. */
   pastFrom: string | null;
@@ -151,6 +157,9 @@ export interface RulesStepViewProps {
   /** The answer of the last copy, in plain words. */
   copyReport?: CopyReport | null;
   onCopy?: (fromAccountId: string) => void;
+  /** A run of the rules over the mail of this mailbox, in the row model of
+   *  the sync banner (EM-S11). The header leaves this mailbox out. */
+  sorting?: SyncBannerRow<{ id: string }> | null;
 }
 
 export function RulesStepView(p: RulesStepViewProps) {
@@ -232,7 +241,7 @@ export function RulesStepView(p: RulesStepViewProps) {
         {ready && (
           <>
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
-              {p.pastFrom && sort.action && (
+              {p.pastFrom && sort.action && !p.sorting && (
                 <Button
                   variant="primary"
                   size="sm"
@@ -277,7 +286,7 @@ export function RulesStepView(p: RulesStepViewProps) {
                 {COPY.done}
               </Button>
             </div>
-            {p.pastFrom && (
+            {p.pastFrom && !p.sorting && (
               <div role="status" aria-label={COPY.sortStatusLabel} className="mt-1 text-[11px] text-muted-foreground">
                 <p>{sort.line}</p>
                 {sort.capLine && <p>{sort.capLine}</p>}
@@ -299,6 +308,19 @@ export function RulesStepView(p: RulesStepViewProps) {
                   : COPY.draftNote}
             </p>
           </>
+        )}
+
+        {p.sorting && (
+          <div className="mt-2 sm:max-w-md" data-sort-step>
+            <p role="status" className="text-xs font-medium text-foreground">
+              {p.sorting.line}
+            </p>
+            {p.sorting.percent !== null && (
+              <div className="mt-1">
+                <ProgressBar percent={p.sorting.percent} label={SORT_PROGRESS_LABEL} detail={p.sorting.detail} />
+              </div>
+            )}
+          </div>
         )}
 
         {p.copyReport && (
@@ -338,6 +360,7 @@ export function OnboardingRulesStep({
   onOpenAutomation,
   onFinished,
   mailboxes = [],
+  sorting = null,
 }: {
   account: Pick<EmailAccount, "id" | "importSince" | "importPhase" | "importCount">;
   /** Opens an automation view. `pastFrom` opens Process past emails on that date. */
@@ -347,6 +370,8 @@ export function OnboardingRulesStep({
   /** Each mailbox of the member, this one too. The step names its own
    *  mailbox and offers a copy of the rules of each other one (EM-T8f-2). */
   mailboxes?: ReadonlyArray<EmailAccount>;
+  /** The sorting row of this mailbox, or null (EM-S11). */
+  sorting?: SyncBannerRow<{ id: string }> | null;
 }) {
   // null: the read of the rules is in flight.
   const [rules, setRules] = useState<ReadonlyArray<Pick<AutomationRule, "enabled" | "name" | "system_type">> | null>(
@@ -364,7 +389,7 @@ export function OnboardingRulesStep({
   // The stored value, read once the step is ready. Disabled until then.
   const [draft, setDraft] = useState<DraftSwitch>({ state: "loading" });
   // G2 (EM-G11c2): the stored Auto-run choice, read once the step is ready.
-  const [autoRun, setAutoRunState] = useState<DraftSwitch>({ state: "loading" });
+  const [autoRun, setAutoRunState] = useState<AutoRunSwitch>({ state: "loading" });
   // One save at a time for both switches (fix round 1). Each save is a GET
   // and a PUT of the whole body, so two at once could undo each other.
   const [saver] = useState(() => settingsSaver());
@@ -375,6 +400,8 @@ export function OnboardingRulesStep({
   const [sortTry, setSortTry] = useState(0);
   const phase = rulesStepPhase(rules);
   const pastFrom = processPastFrom(account, new Date());
+  // A run that starts or ends reads the count again (EM-S11).
+  const sortingNow = sorting !== null;
 
   // The count of AI calls, read before the member can start a sort (EM-S10).
   // A run that is still going reads again every SORT_POLL_MS, and the estimate
@@ -398,7 +425,7 @@ export function OnboardingRulesStep({
       live = false;
       if (timer) clearTimeout(timer);
     };
-  }, [phase, account.id, pastFrom, sortTry]);
+  }, [phase, account.id, pastFrom, sortTry, sortingNow]);
 
   // A rule may exist already: the member can make one during the import, or
   // come back from "Choose my own". A failed read shows the choices.
@@ -424,7 +451,7 @@ export function OnboardingRulesStep({
   }, [phase, account.id]);
 
   // The Auto-run switch shows what is stored, on every mount, as the
-  // drafting switch does. A new Gmail mailbox reads OFF (G2).
+  // drafting switch does. With no stored choice it starts ON, unsaved.
   useEffect(() => {
     if (phase !== "ready") return;
     let live = true;
@@ -455,10 +482,20 @@ export function OnboardingRulesStep({
     }
   };
 
-  const finish = async () => {
+  // `saveDefault` is true for "Done" only: it saves the ON default of the
+  // Auto-run switch first. A failed save keeps the step open (task 2267).
+  const finish = async (saveDefault = false) => {
     setBusy("finish");
     setError(null);
     try {
+      if (saveDefault) {
+        // One save at a time: a switch save in flight refuses this one, and
+        // the step stays open so the member presses Done again.
+        const ran = await saver.run(async () => {
+          await saveAutoRunDefault(RULES_API, account.id, autoRun);
+        });
+        if (!ran) throw new Error("a save is running");
+      }
       const updated = await RULES_API.finishOnboarding(account.id);
       setFinished(true);
       onFinished(updated);
@@ -542,12 +579,13 @@ export function OnboardingRulesStep({
       onProcessPast={() => onOpenAutomation("ai-settings", pastFrom)}
       onDraftChange={(on) => void changeDraft(on)}
       onInsights={() => onOpenAutomation("analytics")}
-      onDone={() => void finish()}
+      onDone={() => void finish(true)}
       mailbox={rulesStepMailbox(mailboxes, account.id)}
       copyFrom={rulesStepCopyChoices(mailboxes, account.id).filter((c) => !copier.copied(c.id, account.id))}
       copyingFrom={copyingFrom}
       copyReport={copyReport}
       onCopy={(fromId) => void copyFrom(fromId)}
+      sorting={sorting}
     />
   );
 }

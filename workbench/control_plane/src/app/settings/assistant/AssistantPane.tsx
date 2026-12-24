@@ -19,8 +19,9 @@
  */
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
+import Icon from "@/components/Icon";
 import Badge, { type BadgeTone } from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
@@ -30,6 +31,7 @@ import { SelectButton } from "@/components/ui/SelectButton";
 import { Skeleton, SkeletonRows } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
 import { peopleApi } from "@/app/people/lib/api";
+import { formatCardDate } from "@/lib/cardFields";
 import { saveBlob } from "@/lib/export";
 import { startGetToKnowMe } from "@/lib/shell/interviewMessage";
 
@@ -47,6 +49,7 @@ import {
   ProfileError,
   addAlias,
   addFact,
+  addLanguage,
   areaLabel,
   celebrationsGate,
   chatHref,
@@ -55,30 +58,45 @@ import {
   DELETE_ONE_BODY,
   deleteAllBody,
   deleteAllSummaries,
+  deleteConcern,
   deleteFact,
   deleteSummary,
   errorText,
   fallbackAddress,
   fetchBlock,
+  focusAfterRemove,
+  pickLanguageButton,
+  type LanguageFocus,
   fetchExport,
   fetchProfileAndGate,
   fetchSummaries,
   forgetAll,
   mergeAddress,
   mergeCelebrations,
+  languageName,
+  languagesToAdd,
   mergeStyle,
+  moveLanguage,
+  factCount,
   nearCap,
   patchAlias,
+  patchConcern,
   patchFact,
   reconcileDraft,
+  removeLanguage,
   resetArea,
   resetInterview,
   saveAddress,
   saveCelebrations,
   saveKeepSummaries,
+  saveVoiceLanguage,
   saveLearning,
   saveStyle,
+  styleLanguages,
   shortDate,
+  VOICE_LANGUAGES,
+  VOICE_LANGUAGE_LABELS,
+  type VoiceLanguage,
   sourceLabel,
   withoutArea,
   withoutInterview,
@@ -86,6 +104,7 @@ import {
   type Alias,
   type CelebrationsGate,
   type ChatSummary,
+  type Concern,
   type ProfileBlock,
   type SummariesPage,
   type SummaryGate,
@@ -106,6 +125,10 @@ export interface PaneHandlers {
   onAddFact: (text: string, kind: FactKind, area?: InterviewAreaId) => Promise<boolean>;
   onEditFact: (id: string, patch: { text: string } | { kind: FactKind }) => Promise<boolean>;
   onDeleteFact: (id: string) => Promise<boolean>;
+  /** Change the text of a topic of "What I watch" (PZ-55). */
+  onEditConcern?: (id: string, text: string) => Promise<boolean>;
+  /** Ask to delete a topic of "What I watch". A confirm dialog follows (PZ-55). */
+  onDeleteConcern?: (id: string) => void;
   onAddAlias: (alias: string, email: string) => Promise<boolean>;
   onEditAlias: (id: string, patch: { alias: string } | { email: string }) => Promise<boolean>;
   onDeleteAlias: (id: string) => Promise<boolean>;
@@ -123,6 +146,8 @@ export interface PaneHandlers {
   onResetInterview: () => void;
   /** Save the birthday, the festival picks or the work-anniversary switch (PZ-43). */
   onCelebrations: (edit: Parameters<typeof mergeCelebrations>[1]) => Promise<boolean>;
+  /** The row "Voice input language" (VLANG-1). */
+  onVoiceLanguage?: (value: VoiceLanguage) => Promise<boolean>;
   /** The switch "Keep chat summaries" (PZ-35). */
   onKeepSummaries: (value: boolean) => Promise<boolean>;
   /** Ask to delete the summary of one chat. A confirm dialog follows (PZ-35). */
@@ -176,6 +201,18 @@ export interface AssistantPaneViewProps extends PaneHandlers {
   block?: BlockState;
   /** "Celebrations" (PZ-43). Without it, the section does not draw (the flag is off). */
   celebrations?: CelebrationsGate;
+  /**
+   * The concerns flag of the organization (PZ-55). On: "What I watch" draws
+   * with Edit and Delete. Off: it draws only when the member has a stored
+   * topic, with Delete only, because the gateway refuses the edit.
+   */
+  concernsOn?: boolean;
+  /** The topic whose delete waits on its confirm, or null (PZ-55). */
+  confirmDeleteConcernId?: string | null;
+  onCancelDeleteConcern?: () => void;
+  onConfirmDeleteConcern?: () => void;
+  /** The language the member speaks to the chat mic. Missing means `auto`. */
+  voiceLanguage?: VoiceLanguage;
   /** "Recent chats". Without it, the section does not draw (the flag is off). */
   summaries?: SummariesView;
   confirmDeleteSummaries?: boolean;
@@ -226,10 +263,22 @@ const JUMPS = [
 ] as const;
 
 
-/** The jump links of the sections that draw. "Celebrations" and "Recent chats" come only with their flags. */
-function jumpsFor(v: { summaries?: unknown; celebrations?: unknown }) {
+/** True when "What I watch" draws: the flag is on, or the member has a stored topic (PZ-55). */
+function showsWatch(v: { concernsOn?: boolean; profile: Profile }): boolean {
+  return !!v.concernsOn || v.profile.concerns.length > 0;
+}
+
+/** The jump links of the sections that draw. "Celebrations", "What I watch" and "Recent chats" come only with their flags. */
+function jumpsFor(v: { summaries?: unknown; celebrations?: unknown; concernsOn?: boolean; profile: Profile }) {
   const out: { id: string; label: string }[] = [...JUMPS];
-  if (v.celebrations) out.splice(3, 0, { id: "assistant-celebrations", label: "Celebrations" });
+  if (v.celebrations) {
+    const at = out.findIndex((j) => j.id === "assistant-facts");
+    out.splice(at, 0, { id: "assistant-celebrations", label: "Celebrations" });
+  }
+  if (showsWatch(v)) {
+    const at = out.findIndex((j) => j.id === "assistant-facts");
+    out.splice(at + 1, 0, { id: "assistant-watch", label: "What I watch" });
+  }
   if (v.summaries) {
     const at = out.findIndex((j) => j.id === "assistant-download");
     out.splice(at, 0, { id: "assistant-summaries", label: "Recent chats" });
@@ -591,7 +640,7 @@ function StyleSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
     <Section
       id="assistant-style"
       title="How the assistant answers"
-      description="Length, language and up to five notes on your style."
+      description="Length, languages and up to five notes on your style. Also the language you speak to the microphone."
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Answer length">
@@ -604,18 +653,23 @@ function StyleSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
             onChange={(x) => v.onStyle({ length: (x || null) as Style["length"] })}
           />
         </Field>
-        <Field label="Language">
+        <Field label="Voice input language">
           <Choice
-            label="Language"
-            value={s.language ?? ""}
-            values={Object.keys(LANGUAGES)}
-            labels={LANGUAGES}
-            none="Same as my message"
-            disabled={busy}
-            onChange={(x) => v.onStyle({ language: x || null })}
+            label="Voice input language"
+            value={v.voiceLanguage ?? "auto"}
+            values={VOICE_LANGUAGES}
+            labels={VOICE_LANGUAGE_LABELS}
+            disabled={v.busy.voice}
+            onChange={(x) => void v.onVoiceLanguage?.(x as VoiceLanguage)}
           />
+          <RowError text={v.errors.voice} />
         </Field>
       </div>
+      <LanguageList
+        languages={styleLanguages(s)}
+        busy={busy}
+        onChange={(languages) => v.onStyle({ languages })}
+      />
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <span className="text-xs font-medium text-foreground">Notes</span>
@@ -669,6 +723,227 @@ function StyleSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
       </div>
       <RowError text={v.errors.style} />
     </Section>
+  );
+}
+
+// ── Languages I speak (PZ-53, `personalization.md` §5.3a) ─────────────────
+
+/** The line under the list. The words are the owner's, and the spec quotes them. */
+export const LANGUAGES_HELP =
+  "The assistant understands any of these, and answers in the language you write or speak. Your records are always saved in English.";
+
+/**
+ * The ordered list of languages. Rank 1 is "Preferred". The member reorders
+ * by drag or with the arrow buttons (both reach the keyboard), removes with
+ * the cross, and adds from the menu of the languages not yet in the list.
+ * Every change saves the whole list at once. An empty list stores nothing.
+ */
+function LanguageList({
+  languages,
+  busy,
+  onChange,
+}: {
+  languages: string[];
+  busy?: boolean;
+  onChange: (languages: string[]) => Promise<boolean>;
+}) {
+  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  const [over, setOver] = useState<number | null>(null);
+  const [said, setSaid] = useState("");
+  const box = useRef<HTMLDivElement>(null);
+  // A save disables every button, and a moved or removed row leaves its
+  // place, so a browser drops the focus. Each change names the buttons that
+  // may take it back. They get it when the save ends, worked or not.
+  const refocus = useRef<LanguageFocus[] | null>(null);
+  const order = languages.join(",");
+  useEffect(() => {
+    if (busy) return;
+    const wants = refocus.current;
+    refocus.current = null;
+    const root = box.current;
+    if (!wants || !root) return;
+    // The member went to another control during the save. Leave them there.
+    const at = document.activeElement;
+    if (at && at !== document.body && !root.contains(at)) return;
+    const rows = Array.from(root.querySelectorAll<HTMLButtonElement>("button[data-tag]"));
+    // No wanted row is left (the list is empty, or an add failed): the Add menu.
+    const add = root.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]');
+    (pickLanguageButton(rows, wants) ?? add)?.focus();
+  }, [order, busy]);
+
+  const move = async (from: number, to: number, act: LanguageFocus["act"]) => {
+    if (busy || to < 0 || to >= languages.length || from === to) return;
+    const tag = languages[from];
+    refocus.current = [{ tag, act }];
+    if (await onChange(moveLanguage(languages, from, to))) {
+      setSaid(`${languageName(tag)} is now number ${to + 1}.`);
+    }
+  };
+  const remove = async (i: number) => {
+    if (busy) return;
+    const name = languageName(languages[i]);
+    refocus.current = focusAfterRemove(languages, i);
+    if (await onChange(removeLanguage(languages, i))) setSaid(`${name} removed.`);
+  };
+  const full = languages.length >= CAPS.languages;
+  const choices = languagesToAdd(languages);
+  const menu = choices.map((t) => ({ value: t, label: `${LANGUAGES[t]} (${t})` }));
+
+  return (
+    <div ref={box} className="space-y-2" data-testid="language-list">
+      <div className="flex items-center justify-between">
+        <span id="assistant-languages-label" className="text-xs font-medium text-foreground">
+          Languages I speak
+        </span>
+        <Counter used={languages.length} cap={CAPS.languages} unit="languages" />
+      </div>
+      {languages.length === 0 ? (
+        <div className="flex min-h-13 items-center gap-2 rounded-lg border border-dashed border-border px-3 py-1 text-xs text-muted-foreground">
+          <strong className="font-medium text-foreground">English</strong>
+          <span>The assistant follows the language of your message. Add a language to set an order.</span>
+        </div>
+      ) : (
+        <ol aria-labelledby="assistant-languages-label" className="space-y-1.5">
+          {languages.map((tag, i) => (
+            <li
+              key={tag}
+              draggable={!busy}
+              onDragStart={(e) => {
+                setDragFrom(i);
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("text/plain", tag);
+              }}
+              onDragEnd={() => {
+                setDragFrom(null);
+                setOver(null);
+              }}
+              onDragOver={(e) => {
+                if (dragFrom === null) return;
+                e.preventDefault();
+                setOver(i);
+              }}
+              onDragLeave={() => setOver((o) => (o === i ? null : o))}
+              onDrop={(e) => {
+                e.preventDefault();
+                const from = dragFrom;
+                setDragFrom(null);
+                setOver(null);
+                if (from !== null) void move(from, i, "up");
+              }}
+              onKeyDown={(e) => {
+                if (!e.altKey) return;
+                // The button that has the focus keeps it on the moved row.
+                const held = (e.target as HTMLElement).dataset.act as LanguageFocus["act"] | undefined;
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  void move(i, i - 1, held ?? "up");
+                } else if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  void move(i, i + 1, held ?? "down");
+                }
+              }}
+              className={`flex min-h-13 items-center gap-2 rounded-lg border bg-background py-1 pl-2 pr-1 ${
+                over === i && dragFrom !== null ? "border-primary ring-1 ring-primary" : "border-border"
+              } ${dragFrom === i ? "opacity-50" : ""}`}
+            >
+              <span aria-hidden className="flex h-11 w-5 shrink-0 cursor-grab items-center justify-center text-muted-foreground">
+                <Icon name="GripVertical" size={16} />
+              </span>
+              <span
+                aria-hidden
+                className={`flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${
+                  i === 0 ? "bg-primary text-primary-foreground" : "bg-muted text-foreground"
+                }`}
+              >
+                {i + 1}
+              </span>
+              <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+                <span className="text-sm font-medium text-foreground">{languageName(tag)}</span>
+                <span className="text-[11px] text-muted-foreground">{tag}</span>
+                {i === 0 ? <span className="text-[11px] font-semibold text-primary">Preferred</span> : null}
+              </span>
+              <LanguageButton
+                act="up"
+                tag={tag}
+                icon="ArrowUp"
+                label={`Move ${languageName(tag)} up`}
+                disabled={busy || i === 0}
+                onClick={() => move(i, i - 1, "up")}
+              />
+              <LanguageButton
+                act="down"
+                tag={tag}
+                icon="ArrowDown"
+                label={`Move ${languageName(tag)} down`}
+                disabled={busy || i === languages.length - 1}
+                onClick={() => move(i, i + 1, "down")}
+              />
+              <LanguageButton
+                act="remove"
+                tag={tag}
+                icon="X"
+                label={`Remove ${languageName(tag)}`}
+                disabled={busy}
+                onClick={() => remove(i)}
+              />
+            </li>
+          ))}
+        </ol>
+      )}
+      <SelectButton
+        label="Add a language"
+        value=""
+        options={menu}
+        prompt={full ? `The list is full (${CAPS.languages} languages)` : "Add a language"}
+        defaultValue=""
+        widthClass="w-full"
+        className="min-h-11 text-sm"
+        disabled={busy || full || choices.length === 0}
+        onChange={(x) => {
+          if (!x) return;
+          refocus.current = [{ tag: x, act: "up" }];
+          void onChange(addLanguage(languages, x)).then((ok) => {
+            if (ok) setSaid(`${languageName(x)} added as number ${languages.length + 1}.`);
+          });
+        }}
+      />
+      <p className="text-xs text-muted-foreground">{LANGUAGES_HELP}</p>
+      <p className="sr-only" role="status" aria-live="polite">
+        {said}
+      </p>
+    </div>
+  );
+}
+
+/** One 44 px icon button of a language row. */
+function LanguageButton({
+  act,
+  tag,
+  icon,
+  label,
+  disabled,
+  onClick,
+}: {
+  act: string;
+  tag: string;
+  icon: string;
+  label: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="none"
+      icon={icon}
+      aria-label={label}
+      data-act={act}
+      data-tag={tag}
+      disabled={disabled}
+      onClick={onClick}
+      className="h-11 w-11 shrink-0 justify-center text-muted-foreground hover:text-foreground"
+    />
   );
 }
 
@@ -882,7 +1157,9 @@ function FactRow({ f, v }: { f: Fact; v: AssistantPaneViewProps }) {
 function FactsSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
   const [text, setText] = useDraft<string>("", v.epoch ?? 0);
   const [kind, setKind] = useDraft<FactKind>("about", v.epoch ?? 0);
-  const full = p.facts.length >= CAPS.facts;
+  // A concern counts in the cap of 40 too (PZ-54, §20.1 item 5).
+  const used = factCount(p);
+  const full = used >= CAPS.facts;
   const busy = v.busy["new-fact"];
   return (
     <Section
@@ -890,9 +1167,9 @@ function FactsSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
       title="What the assistant remembers"
       description="Each fact shows where it came from and when. Edit or delete any of them."
     >
-      {nearCap(p.facts.length, CAPS.facts) ? (
+      {nearCap(used, CAPS.facts) ? (
         <div className="flex justify-end">
-          <Counter used={p.facts.length} cap={CAPS.facts} unit="facts" />
+          <Counter used={used} cap={CAPS.facts} unit="facts" />
         </div>
       ) : null}
       {p.facts.length === 0 ? (
@@ -940,6 +1217,100 @@ function FactsSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
       </div>
       {full ? <p className="text-xs text-muted-foreground">You have {CAPS.facts} facts. Delete one to add another.</p> : null}
       <RowError text={v.errors["new-fact"]} />
+    </Section>
+  );
+}
+
+// ── What I watch (PZ-55, `personalization.md` §20.1 item 4) ───────────────
+
+function ConcernRow({ c, v }: { c: Concern; v: AssistantPaneViewProps }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useDraft(c.text, v.epoch ?? 0);
+  const busy = v.busy[c.id];
+  const day = shortDate(c.at);
+  const when = day ? formatCardDate(day) : "";
+  return (
+    <li className="space-y-1.5 rounded-lg border border-border bg-card px-3 py-2">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 flex-1 space-y-1">
+          {editing ? (
+            <div className="space-y-2">
+              <Textarea
+                inputSize="sm"
+                rows={2}
+                value={text}
+                maxLength={CAPS.fact}
+                onChange={(e) => setText(e.target.value)}
+                className="w-full"
+                aria-label="Topic text"
+              />
+              <div className="flex items-center gap-2">
+                <Counter used={text.length} cap={CAPS.fact} unit="characters" />
+                <Button
+                  size="sm"
+                  loading={busy}
+                  disabled={busy || !text.trim() || text.trim() === c.text}
+                  onClick={async () => {
+                    if (await v.onEditConcern?.(c.id, text.trim())) setEditing(false);
+                  }}
+                >
+                  Save
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => {
+                    setText(c.text);
+                    setEditing(false);
+                  }}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <p className="break-words text-sm text-foreground">{c.text}</p>
+          )}
+          {when ? <p className="text-[11px] text-muted-foreground">Watching since {when}</p> : null}
+        </div>
+        {editing ? null : (
+          <div className="flex items-center gap-1 sm:shrink-0">
+            {v.concernsOn ? (
+              <Button size="icon" variant="ghost" icon="Pencil" aria-label="Edit topic" disabled={busy} onClick={() => setEditing(true)} />
+            ) : null}
+            <Button size="icon" variant="ghost" icon="Trash2" aria-label="Delete topic" disabled={busy} onClick={() => v.onDeleteConcern?.(c.id)} />
+          </div>
+        )}
+      </div>
+      <RowError text={v.errors[c.id]} />
+    </li>
+  );
+}
+
+function ConcernsSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
+  return (
+    <Section
+      id="assistant-watch"
+      title="What I watch"
+      description="Topics you asked the assistant to watch. They change the order of My Day and the start of an answer in your own chats. Only you see them."
+    >
+      {v.concernsOn ? null : (
+        <p className="text-xs text-muted-foreground" data-testid="watch-edit-off">
+          Your organization turned topics off, so you cannot edit a topic now. You can still delete it.
+        </p>
+      )}
+      {p.concerns.length === 0 ? (
+        <p className="text-xs text-muted-foreground" data-testid="watch-empty">
+          Nothing yet. In chat, ask the assistant to watch a topic for you, then say yes on its card.
+        </p>
+      ) : (
+        <ul className="space-y-2" data-testid="watch-list">
+          {p.concerns.map((c) => (
+            <ConcernRow key={c.id} c={c} v={v} />
+          ))}
+        </ul>
+      )}
     </Section>
   );
 }
@@ -1186,6 +1557,7 @@ export function AssistantPaneView(v: AssistantPaneViewProps) {
       <StyleSection p={p} v={v} />
       {v.celebrations ? <CelebrationsSection p={p} gate={v.celebrations} v={v} /> : null}
       <FactsSection p={p} v={v} />
+      {showsWatch(v) ? <ConcernsSection p={p} v={v} /> : null}
       <InterviewSection p={p} v={v} />
       <AliasesSection p={p} v={v} />
       {v.block ? <BlockSection block={v.block} onRetry={v.onRetryBlock} /> : null}
@@ -1261,6 +1633,22 @@ export function AssistantPaneView(v: AssistantPaneViewProps) {
           onCancel={v.onCancelDeleteSummary ?? (() => {})}
         />
       ) : null}
+      {showsWatch(v) ? (
+        <ConfirmDialog
+          open={!!v.confirmDeleteConcernId}
+          title="Stop watching this topic?"
+          body={
+            v.concernsOn
+              ? "The assistant forgets this topic. To watch it again, ask in chat and say yes on the card."
+              : "The assistant forgets this topic. You cannot undo this."
+          }
+          confirmLabel="Delete topic"
+          confirmVariant="destructive"
+          busy={v.confirmDeleteConcernId ? v.busy[v.confirmDeleteConcernId] : false}
+          onConfirm={v.onConfirmDeleteConcern ?? (() => {})}
+          onCancel={v.onCancelDeleteConcern ?? (() => {})}
+        />
+      ) : null}
       <ConfirmDialog
         open={v.confirmResetInterview}
         title="Reset the interview?"
@@ -1296,6 +1684,11 @@ export default function AssistantPane() {
   const [gate, setGate] = useState<SummaryGate>({ enabled: false, keep: true });
   // Celebrations (PZ-43): the flag of the organization and the festival list.
   const [celeb, setCeleb] = useState<CelebrationsGate>(celebrationsGate(null));
+  // What I watch (PZ-55): the flag of the organization, and the topic that waits on its confirm.
+  const [concernsOn, setConcernsOn] = useState(false);
+  const [confirmDeleteConcernId, setConfirmDeleteConcernId] = useState<string | null>(null);
+  // The language of the chat mic (VLANG-1). It sits in `apps.chat`, beside the summaries switch.
+  const [voice, setVoice] = useState<VoiceLanguage>("auto");
   const [summaries, setSummaries] = useState<SummariesList>({ status: "loading" });
   const [summariesTry, setSummariesTry] = useState(0);
   const [confirmDeleteSummaries, setConfirmDeleteSummaries] = useState(false);
@@ -1356,6 +1749,8 @@ export default function AssistantPane() {
       setProfile(read.profile);
       setGate(read.gate);
       setCeleb(read.celebrations);
+      setConcernsOn(read.concerns);
+      setVoice(read.voiceLanguage);
       setStatus("ready");
     } catch (e) {
       setLoadError(e instanceof ProfileError ? e.message : errorText("", 502));
@@ -1388,7 +1783,7 @@ export default function AssistantPane() {
 
   const cur = profile;
   if (status === "ready" && !cur) return null;
-  const base: Profile = cur ?? { v: 1, learning: true, address: {}, style: {}, aliases: [], facts: [] };
+  const base: Profile = cur ?? { v: 1, learning: true, address: {}, style: {}, aliases: [], facts: [], concerns: [] };
 
   const handlers: PaneHandlers = {
     onLearning: (value) => run("learning", async () => setProfile(await saveLearning(value))),
@@ -1426,6 +1821,12 @@ export default function AssistantPane() {
       }
       return ok;
     },
+    onEditConcern: (id, text) =>
+      run(id, async () => {
+        const c = await patchConcern(id, text);
+        if (c) setProfile((p) => (p ? { ...p, concerns: p.concerns.map((x) => (x.id === id ? c : x)) } : p));
+      }),
+    onDeleteConcern: (id) => setConfirmDeleteConcernId(id),
     onAddAlias: (alias, email) =>
       run("new-alias", async () => {
         const a = await addAlias(alias, email);
@@ -1468,6 +1869,11 @@ export default function AssistantPane() {
       run("celebrations", async () =>
         setProfile(await saveCelebrations(mergeCelebrations(base.celebrations, edit))),
       ),
+    onVoiceLanguage: (value) =>
+      run("voice", async () => {
+        await saveVoiceLanguage(value);
+        setVoice(value);
+      }),
     onKeepSummaries: (value) =>
       run("summaries", async () => {
         await saveKeepSummaries(value);
@@ -1503,6 +1909,20 @@ export default function AssistantPane() {
       fallbackName={fallbackName}
       block={block}
       celebrations={celeb.enabled ? celeb : undefined}
+      concernsOn={concernsOn}
+      confirmDeleteConcernId={confirmDeleteConcernId}
+      onCancelDeleteConcern={() => setConfirmDeleteConcernId(null)}
+      onConfirmDeleteConcern={async () => {
+        const id = confirmDeleteConcernId;
+        if (!id) return;
+        const ok = await run(id, async () => {
+          await deleteConcern(id);
+          setProfile((p) => (p ? { ...p, concerns: p.concerns.filter((x) => x.id !== id) } : p));
+        });
+        setConfirmDeleteConcernId(null);
+        if (ok) toast.show({ variant: "success", title: "The topic is deleted" });
+      }}
+      voiceLanguage={voice}
       summaries={gate.enabled ? { keep: gate.keep, list: summaries } : undefined}
       confirmDeleteSummaryId={confirmDeleteSummaryId}
       onCancelDeleteSummary={() => setConfirmDeleteSummaryId(null)}

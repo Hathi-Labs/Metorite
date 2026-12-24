@@ -1,0 +1,68 @@
+-- ============================================================================
+-- 777_agent_token_live_index.sql - one partial index for the read of the live
+-- tokens of each connection (Metorite task 1869)
+-- ============================================================================
+-- Spec: project-docs/specs/external_agent_access.md §5.4 (the AI agents view,
+--   EA-4b) and §15 EA-17c-1 (the ceiling of the live tokens) · R1 · R5 · R6.
+--
+-- R1: the lane booked 777 on 2026-12-13 in ~/lanes/migration-book.txt, after
+--   main passed 774 and open pull requests held 775 and 776. Check the number
+--   again at merge (scripts/premerge.sh).
+--
+-- Why: `_LIST_CONNECTIONS_SQL` of packages/acb_auth/acb_auth/agent_tokens.py
+--   reads, for each live connection, the scope of each live token
+--   (`_LIVE_TOKEN_SCOPES_EXPR`): the rows of `agent_token` of the connection
+--   with `used_at IS NULL AND revoked_at IS NULL AND expires_at > now()`.
+--   Each refresh spends one refresh token and leaves one access token that
+--   expires. Neither row is deleted. So one connection collects thousands of
+--   dead rows, and `idx_agent_token_connection` (migration 248) gives the read
+--   each one of them. The heap visit of each dead row makes the list slow.
+--
+-- What: `idx_agent_token_connection_live`, a plain btree on (connection_id,
+--   expires_at) WHERE used_at IS NULL AND revoked_at IS NULL. A spent or a
+--   revoked row is not in the index. The key `expires_at` puts the expiry
+--   check in the Index Cond, so an expired access row costs no heap visit.
+--   A connection keeps one or two live rows, so the read visits that many.
+--   `agent_token` is RLS-exempt (migration 248), so no LEAKPROOF question
+--   applies. `organization_id` is not in the key: the connection id is
+--   unique, and the read checks the organization on the heap row.
+--   Fence: tests/unit/test_agent_token_live_index_r8.py.
+--
+-- The old index stays. `idx_agent_token_connection` serves the revokes
+--   (`UPDATE agent_token ... WHERE connection_id = ...`), which also take the
+--   spent rows, and the box subquery. Do not drop it.
+--
+-- The decision this file follows (owner, board answer 2026-11-23, SW-107b of
+--   agent_coordination.md): a plain partial index in a migration, with a
+--   lock_timeout. Not CONCURRENTLY, as 498 and 629 do.
+--
+-- Why a plain build is safe here: the runner applies each file with psql and
+--   tries the whole file again on a lock timeout. A plain build takes a SHARE
+--   lock: reads pass, and token writes wait only for the build. The fence
+--   measures the build on the seeded table. A plain build that fails leaves
+--   no index, so the next run of the file builds it again. A failed
+--   CONCURRENTLY build leaves an INVALID index that IF NOT EXISTS then keeps.
+--
+-- R6, expand only: the file adds one index and changes no column, no CHECK
+--   and no row. Old code does not know the index, and the planner uses it
+--   for old code too. Idempotent: the build uses IF NOT EXISTS, so a second
+--   run changes nothing.
+--
+-- Tenancy (R5): `agent_token` is RLS-EXEMPT, with the reason in migration 248
+--   (the edge looks a token up before it knows the tenant). An index changes
+--   no policy. No new table and no `gen_tenant_migration.EXEMPT` row.
+--
+-- Never wait for the lock: the build takes SHARE, and each token issue and
+--   refresh writes this table. So the file sets `lock_timeout` first, as 498
+--   and 629 do. On a lock timeout the runner tries the whole file again.
+--
+-- Depends on: 248_agent_access_tokens.sql (the table `agent_token`).
+-- Pinned by: tests/unit/test_agent_token_live_index_r8.py, which finds this
+--   file by CONTENT, never by number (R1).
+-- ============================================================================
+
+SET lock_timeout = '5s';
+
+CREATE INDEX IF NOT EXISTS idx_agent_token_connection_live
+    ON agent_token (connection_id, expires_at)
+    WHERE used_at IS NULL AND revoked_at IS NULL;

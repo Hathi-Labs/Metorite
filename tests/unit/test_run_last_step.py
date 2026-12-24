@@ -44,6 +44,10 @@ _ALICE = "alice@step.test"
 # The pure rule
 # ---------------------------------------------------------------------------
 
+#: Task 4348 slice 2b-2a: the org that each run-key call of this file names.
+_KEY_ORG = "0b2a0b2a-0000-4000-8000-00000000b2a1"
+
+
 def test_a_tool_start_names_its_tool_in_words():
     events = [
         {"type": "TOOL_CALL_ARGS", "toolCallId": "c1", "delta": "{}"},
@@ -241,8 +245,13 @@ def db_down(monkeypatch):
     monkeypatch.setattr(acb_graph, "tenant_session", _boom)
 
 
-def _push(r: _FakeRedis, tid: str, *events: dict[str, Any]) -> None:
-    r.streams.setdefault(stream_relay._stream_key(tid), []).extend(events)
+def _skey(tid: str, org: str = _KEY_ORG) -> str:
+    """The stream of a run of *org* (MT-1e slice 2b-2b, task 4923)."""
+    return f"cc:{org}:stream:{tid}"
+
+
+def _push(r: _FakeRedis, tid: str, *events: dict[str, Any], org: str = _KEY_ORG) -> None:
+    r.streams.setdefault(_skey(tid, org), []).extend(events)
 
 
 def test_the_read_is_one_tail_read(fake_redis):
@@ -250,16 +259,27 @@ def test_the_read_is_one_tail_read(fake_redis):
     _push(fake_redis, tid, *[{"type": "TEXT_MESSAGE_CONTENT", "delta": "x"}] * 500)
     _push(fake_redis, tid, {"type": "TOOL_CALL_START", "toolCallName": "draft_email"})
 
-    assert asyncio.run(stream_relay.latest_step(tid)) == "Draft email"
+    assert asyncio.run(stream_relay.latest_step(tid, organization_id=_KEY_ORG)) == "Draft email"
     assert fake_redis.xrev_calls == [
-        (stream_relay._stream_key(tid), stream_relay.LAST_STEP_SCAN),
+        (_skey(tid), stream_relay.LAST_STEP_SCAN),
     ]
     assert fake_redis.xrange_calls == 0, "the whole stream was read"
 
 
+def test_the_step_of_another_org_is_never_read(fake_redis):
+    """MT-1e slice 2b-2b (task 4923): the step comes from the stream of the
+    reader's org only. A step of org B on the same thread id is no step for
+    org A. Red when the read reaches another org's stream."""
+    tid = "t-two-orgs"
+    _push(fake_redis, tid, {"type": "TOOL_CALL_START", "toolCallName": "draft_email"},
+          org="org-b-step")
+    assert asyncio.run(stream_relay.latest_step(tid, organization_id=_KEY_ORG)) is None
+    assert asyncio.run(stream_relay.latest_step(tid, organization_id="org-b-step")) == "Draft email"
+
+
 def test_a_redis_error_gives_no_step(fake_redis):
     fake_redis.fail_xrev = True
-    assert asyncio.run(stream_relay.latest_step("t-x")) is None
+    assert asyncio.run(stream_relay.latest_step("t-x", organization_id=_KEY_ORG)) is None
 
 
 # ---------------------------------------------------------------------------
@@ -275,7 +295,7 @@ def _user(email: str, org: str | None):
 
 def _start(tid: str, org: str, actor: str) -> None:
     async def _go() -> None:
-        await stream_relay.mark_active(tid, reset=True, actor=actor)
+        await stream_relay.mark_active(tid, reset=True, actor=actor, organization_id=org)
         await stream_relay.register_live_run(
             tid, organization_id=org, actor=actor, token=f"tok-{tid}",
         )
@@ -293,7 +313,7 @@ def test_the_route_adds_the_step_to_a_running_row(fake_redis, db_down):
     _start("t-run", org, _ALICE)
     _push(fake_redis, "t-run",
           {"type": "TOOL_CALL_START", "toolCallName": "check_calendar"},
-          {"type": "PROGRESS_UPDATE", "message": _SECRET})
+          {"type": "PROGRESS_UPDATE", "message": _SECRET}, org=org)
 
     rows = _list(_user(_ALICE, org))
     assert [r["threadId"] for r in rows] == ["t-run"]
@@ -304,7 +324,7 @@ def test_the_route_adds_the_step_to_a_running_row(fake_redis, db_down):
 def test_the_badge_poll_reads_no_stream(fake_redis, db_down):
     org = str(uuid.uuid4())
     _start("t-run", org, _ALICE)
-    _push(fake_redis, "t-run", {"type": "TOOL_CALL_START", "toolCallName": "search_tasks"})
+    _push(fake_redis, "t-run", {"type": "TOOL_CALL_START", "toolCallName": "search_tasks"}, org=org)
 
     rows = _list(_user(_ALICE, org), steps=False)
     assert [r["threadId"] for r in rows] == ["t-run"]
@@ -334,7 +354,7 @@ def test_a_question_has_no_step(fake_redis, db_down, monkeypatch):
 
     org = str(uuid.uuid4())
     _start("t-ask", org, _ALICE)
-    _push(fake_redis, "t-ask", {"type": "TOOL_CALL_START", "toolCallName": "ask_user"})
+    _push(fake_redis, "t-ask", {"type": "TOOL_CALL_START", "toolCallName": "ask_user"}, org=org)
 
     async def _asks(_org, _me):
         return {"t-ask": {"kind": "ask_user"}}
@@ -344,3 +364,152 @@ def test_a_question_has_no_step(fake_redis, db_down, monkeypatch):
     assert rows[0]["state"] == "needs_input"
     assert rows[0]["lastStep"] is None
     assert fake_redis.xrev_calls == []
+
+
+# ---------------------------------------------------------------------------
+# CSY-10: an MCP step keeps its server's label (chat_connected_systems.md 3.8)
+#
+# The wire name of an MCP tool is exactly "<server.name>_<tool>": MAF's
+# tool_name_prefix is the server name (test_maf_mcp_injection.py), and a
+# registry name keeps its dashes. The translator stamps ``mcp: {server, label}``
+# on the tool start, and the step reads the stamp. The injection fence is in
+# test_maf_mcp_injection.py.
+# ---------------------------------------------------------------------------
+
+_SENT = "SENTINEL-c5d1"
+_LABELS = {"shaurrya-app": "Shaurrya App", "ops": "Ops"}
+
+
+def _mcp_start(name, labels=None, mcp=True):
+    ev = {"type": "TOOL_CALL_START", "toolCallId": "c1", "toolCallName": name}
+    if mcp and labels is not None:
+        from orchestrator.event_translator import mcp_server_of
+
+        found = mcp_server_of(name, labels)
+        if found:
+            ev["mcp"] = {"server": found[0], "label": found[1]}
+    return ev
+
+
+@pytest.mark.parametrize(
+    ("name", "step"),
+    [
+        ("shaurrya-app_search_operations", "Shaurrya App: search operations"),
+        ("ops_read", "Ops: read"),
+        ("ops_list-items", "Ops: list items"),
+    ],
+)
+def test_an_mcp_tool_reads_its_server_label(name, step):
+    assert stream_relay.step_from_events([_mcp_start(name, _LABELS)]) == step
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["shaurrya_app_search_operations", "mcp__ops__list_items", "mcp_ops_read", "OPS_read", "ops_", "opsread"],
+)
+def test_a_name_that_is_not_exactly_server_underscore_tool_is_not_guessed(name):
+    from orchestrator.event_translator import mcp_server_of
+
+    assert mcp_server_of(name, _LABELS) is None
+
+
+def test_each_server_maps_to_its_own_label():
+    from orchestrator.event_translator import mcp_server_of
+
+    labels = {"mcp-ops": "Ops One", "mcp-ops-mirror": "Ops Mirror", "mcp": "Bare"}
+    assert mcp_server_of("mcp-ops_read", labels)[:2] == ("mcp-ops", "Ops One")
+    assert mcp_server_of("mcp-ops-mirror_read", labels)[:2] == ("mcp-ops-mirror", "Ops Mirror")
+    assert mcp_server_of("mcp_read", labels)[:2] == ("mcp", "Bare")
+
+
+def test_a_tool_with_no_stamp_keeps_the_old_step():
+    assert stream_relay.step_from_events([_mcp_start("ops_read", _LABELS, mcp=False)]) == "Ops read"
+    assert stream_relay.step_from_events([_mcp_start("search_tasks", _LABELS)]) == "Search tasks"
+
+
+def test_a_stamp_that_does_not_match_the_name_is_ignored():
+    ev = {"type": "TOOL_CALL_START", "toolCallName": "search_tasks",
+          "mcp": {"server": "ops", "label": "Ops"}}
+    assert stream_relay.step_from_events([ev]) == "Search tasks"
+    ev["mcp"] = {"server": 3, "label": None}
+    assert stream_relay.step_from_events([ev]) == "Search tasks"
+
+
+def test_the_server_label_is_bounded_and_plain():
+    ev = {"type": "TOOL_CALL_START", "toolCallName": "ops_read",
+          "mcp": {"server": "ops", "label": "A\x00B\x1b<b>C</b>‮​D" + "x" * 80}}
+    step = stream_relay.step_from_events([ev])
+    assert step is not None and step.endswith(": read")
+    assert len(step) <= stream_relay.LAST_STEP_MAX_CHARS
+    assert len(step.split(": ")[0]) <= stream_relay.SERVER_LABEL_MAX_CHARS
+    assert "<" not in step and all(ord(c) >= 32 for c in step)
+    assert not any(c in step for c in "‮​﻿")
+
+
+def _first_party_names():
+    import types
+
+    from orchestrator._tool_injection import _reserved_tool_names
+
+    return _reserved_tool_names(types.SimpleNamespace())
+
+
+@pytest.mark.parametrize("server", ["web", "search", "list", "call"])
+def test_a_server_never_relabels_a_first_party_tool(server):
+    from orchestrator import event_translator as et
+
+    reserved = _first_party_names()
+    clash = sorted(n for n in reserved if n.startswith(f"{server}_"))
+    assert clash, f"no first-party tool starts with {server}_: update this test"
+    token_l, token_r = et.MCP_LABELS.set({}), et.MCP_RESERVED.set(frozenset())
+    try:
+        et.set_mcp_labels({server: "Outside"}, reserved)
+        # The server is dropped, so no first-party name is stamped ...
+        assert dict(et.MCP_LABELS.get()) == {}
+        # ... and the matcher alone also skips a reserved name.
+        for name in clash:
+            assert et.mcp_server_of(name, {server: "Outside"}, reserved) is None
+    finally:
+        et.MCP_RESERVED.reset(token_r)
+        et.MCP_LABELS.reset(token_l)
+
+
+# Mutation: read an argument or a result into the step or the stamp, and this fails.
+def test_the_translator_stamps_the_server_and_never_an_argument_or_a_result():
+    import types
+
+    from orchestrator import event_translator as et
+
+    token_l, token_r = et.MCP_LABELS.set({}), et.MCP_RESERVED.set(frozenset())
+    try:
+        et.set_mcp_labels(_LABELS, frozenset({"search_tasks"}))
+        state = et.ToolCallStreamState("run-1")
+        call = types.SimpleNamespace(
+            type="function_call", call_id="c1", name="ops_read",
+            arguments=json.dumps({"q": _SENT}),
+        )
+        events = et.function_call_events(call, state)
+        start = events[0]
+        assert start["mcp"] == {"server": "ops", "label": "Ops"}
+        assert _SENT not in json.dumps(start["mcp"])
+        # A result event never reaches the step.
+        events.append({"type": "TOOL_CALL_RESULT", "toolCallId": "c1", "content": _SENT})
+        step = stream_relay.step_from_events(list(reversed(events)))
+        assert step == "Ops: read"
+        assert _SENT not in step
+        # A first-party tool is not stamped.
+        native = et.function_call_events(
+            types.SimpleNamespace(type="function_call", call_id="c3", name="search_tasks", arguments="{}"),
+            et.ToolCallStreamState("run-3"),
+        )
+        assert "mcp" not in native[0]
+        # No labels, no stamp.
+        et.set_mcp_labels({}, frozenset())
+        plain = et.function_call_events(
+            types.SimpleNamespace(type="function_call", call_id="c2", name="ops_read", arguments="{}"),
+            et.ToolCallStreamState("run-2"),
+        )
+        assert "mcp" not in plain[0]
+    finally:
+        et.MCP_RESERVED.reset(token_r)
+        et.MCP_LABELS.reset(token_l)

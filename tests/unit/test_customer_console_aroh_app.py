@@ -52,6 +52,7 @@ from customer_console.auth import (
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
+from tests.unit import _r8_lists as r8_lists
 from tests.unit._customer_console_ladder import (
     apply_ladder,
     ensure_deployment,
@@ -419,8 +420,10 @@ class TestResolveOnTheArohBox:
         assert o["app_seats"] == {"purchased": 2, "assigned": 0, "available": 2}
         assert o["capabilities"]["use_ai"] is True
 
-    def test_resolve_on_the_aroh_box_writes_nothing(self, client, db, aroh_key):
+    def test_resolve_on_the_aroh_box_writes_nothing(self, client, db, aroh_key, monkeypatch):
         """🔴 No Core seat. Signing in to Aroh is not signing in to Metorite."""
+        # The flag of task 6395 is off by default. Off, nothing is promoted.
+        monkeypatch.delenv("CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED", raising=False)
         org = _org(client)
         member = _member(client, org, "bea")
         _set_app(client, org, seats=2)
@@ -466,6 +469,131 @@ class TestResolveOnTheArohBox:
         assert "app" not in body
         (o,) = body["organizations"]
         assert o["seat"] in ("allocated", "already_held")
+
+
+# ── Task 6395: the app resolve promotes an invitee, behind a flag ────────────
+
+_ACTIVATES = "CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED"
+
+
+def _status(db, org: dict, email: str) -> str:
+    with db.begin() as c:
+        return c.execute(text(
+            "SELECT m.status FROM org_membership m JOIN user_identity u "
+            "ON u.id = m.user_identity_id WHERE m.organization_id = :o "
+            "AND u.email = :e"), {"o": org["id"], "e": email}).scalar_one()
+
+
+def _set_status(db, org: dict, email: str, status: str) -> None:
+    """Force a membership state: the PRECONDITION, never the subject."""
+    with db.begin() as c:
+        c.execute(text(
+            "UPDATE org_membership SET status = :s WHERE organization_id = :o "
+            "AND user_identity_id = (SELECT id FROM user_identity WHERE email = :e)"),
+            {"s": status, "o": org["id"], "e": email})
+
+
+class TestTheAppResolveActivatesAnInvitee:
+    """Task 6395 (Ishaan, 19 Dec 2026). The flag is off by default.
+
+    With the flag on, an Aroh sign-in promotes an ``invited`` member, the same
+    as a Metorite sign-in (D50.3). One admissible org only, and no seat.
+    """
+
+    def test_off_writes_nothing_and_the_answer_is_the_same(
+            self, client, db, aroh_key, monkeypatch):
+        org = _org(client)
+        member = _member(client, org, "dee")
+        _set_app(client, org, seats=2)
+        before = _live_seats(db, org)
+
+        monkeypatch.delenv(_ACTIVATES, raising=False)
+        off = _resolve(client, aroh_key, member)
+        assert off.status_code == 200
+        assert _status(db, org, member) == "invited"
+        assert _live_seats(db, org) == before
+
+        monkeypatch.setenv(_ACTIVATES, "0")
+        assert _resolve(client, aroh_key, member).json() == off.json()
+        assert _status(db, org, member) == "invited"
+
+        # The flag changes the membership, never the answer.
+        monkeypatch.setenv(_ACTIVATES, "1")
+        assert _resolve(client, aroh_key, member).json() == off.json()
+
+    def test_on_promotes_the_invitee_of_one_org(self, client, db, aroh_key, monkeypatch):
+        monkeypatch.setenv(_ACTIVATES, "1")
+        org = _org(client)
+        member = _member(client, org, "eve")
+        _set_app(client, org, seats=2)
+        assert _status(db, org, member) == "invited"
+
+        r = _resolve(client, aroh_key, member)
+        assert r.status_code == 200
+        (o,) = r.json()["organizations"]
+        assert o["organization_id"] == org["id"]
+        assert _status(db, org, member) == "active"
+        with db.begin() as c:
+            joined = c.execute(text(
+                "SELECT m.joined_at FROM org_membership m JOIN user_identity u "
+                "ON u.id = m.user_identity_id WHERE m.organization_id = :o "
+                "AND u.email = :e"), {"o": org["id"], "e": member}).scalar_one()
+        assert joined is not None
+
+    @pytest.mark.parametrize("status", ["suspended", "removed"])
+    def test_on_leaves_a_suspended_or_removed_member_alone(
+            self, client, db, aroh_key, monkeypatch, status):
+        monkeypatch.setenv(_ACTIVATES, "1")
+        org = _org(client)
+        member = _member(client, org, "fay")
+        _set_app(client, org, seats=2)
+        _set_status(db, org, member, status)
+
+        assert _resolve(client, aroh_key, member).json()["organizations"] == []
+        assert _status(db, org, member) == status
+
+    def test_on_leaves_an_active_member_active(self, client, db, aroh_key, monkeypatch):
+        monkeypatch.setenv(_ACTIVATES, "1")
+        org = _org(client)
+        _set_app(client, org, seats=2)
+        assert _status(db, org, org["owner"]) == "active"
+        assert _resolve(client, aroh_key, org["owner"]).status_code == 200
+        assert _status(db, org, org["owner"]) == "active"
+
+    def test_on_with_two_orgs_promotes_nobody(self, client, db, aroh_key, monkeypatch):
+        monkeypatch.setenv(_ACTIVATES, "1")
+        email = f"gil-{uuid.uuid4().hex[:8]}@two.example"
+        orgs = [_org(client), _org(client)]
+        for org in orgs:
+            r = client.post("/registry/members", headers=OP,
+                            json={"org_slug": org["slug"], "member_email": email})
+            assert r.status_code == 200, r.text
+            _set_app(client, org, seats=2)
+
+        body = _resolve(client, aroh_key, email).json()
+        assert len(body["organizations"]) == 2
+        assert [_status(db, org, email) for org in orgs] == ["invited", "invited"]
+
+    def test_on_takes_no_seat(self, client, db, aroh_key, monkeypatch):
+        monkeypatch.setenv(_ACTIVATES, "1")
+        org = _org(client)
+        member = _member(client, org, "hal")
+        _set_app(client, org, seats=2)
+        before = _live_seats(db, org)
+        with db.begin() as c:
+            rows_before = c.execute(text(
+                "SELECT count(*) FROM seat_assignment WHERE organization_id = :o"),
+                {"o": org["id"]}).scalar_one()
+
+        (o,) = _resolve(client, aroh_key, member).json()["organizations"]
+        assert o["seat"] == "not_allocated"
+        assert o["app_seats"] == {"purchased": 2, "assigned": 0, "available": 2}
+        assert _status(db, org, member) == "active"
+        assert _live_seats(db, org) == before
+        with db.begin() as c:
+            assert c.execute(text(
+                "SELECT count(*) FROM seat_assignment WHERE organization_id = :o"),
+                {"o": org["id"]}).scalar_one() == rows_before
 
 
 # ── The Aroh seat ────────────────────────────────────────────────────────────
@@ -696,6 +824,107 @@ class TestServingThroughTheArohBox:
         assert r.status_code == 403 and "PROVEN" in r.text
 
 
+class TestADeletedOrgOnTheArohBox:
+    """🔴 Task 6641, live on Aroh on 2026-12-23. The operator deleted one of
+    the two organizations of a customer. Its membership and its `org_app` row
+    stay, so each chat of the owner answered 409."""
+
+    @pytest.fixture
+    def pair(self, client, db, aroh_key):
+        """One seated person in two organizations that both have Aroh.
+
+        The teardown restores the status, because the database is shared.
+        """
+        # In slug order, the order of the read, so "take row 0" fails a test.
+        orgs = sorted((_org(client) for _ in range(2)), key=lambda o: o["slug"])
+        email = f"ida-{uuid.uuid4().hex[:8]}@two.example"
+        for org in orgs:
+            r = client.post("/registry/members", headers=OP,
+                            json={"org_slug": org["slug"], "member_email": email})
+            assert r.status_code == 200, r.text
+            _set_app(client, org, seats=2)
+            r = _take(client, aroh_key, email, actor=org["owner"])
+            assert r.status_code == 200, r.text
+        yield email, orgs
+        for org in orgs:
+            _set_org_status(db, org, "active")
+
+    @staticmethod
+    def _calls(db, org: dict) -> int:
+        with db.begin() as c:
+            return int(c.execute(text(
+                "SELECT count(*) FROM usage_event WHERE organization_id = :o"),
+                {"o": org["id"]}).scalar_one())
+
+    @pytest.mark.parametrize("box_key", ["aroh_key", "metorite_key"])
+    @pytest.mark.parametrize("dead", [0, 1])
+    def test_deleted_plus_live_serves_and_bills_the_live_one(
+            self, request, client, db, platform_credential, priced_card, pair,
+            dead, box_key):
+        """Both arms: the app box reads `org_app`, the other `org_placement`."""
+        key = request.getfixturevalue(box_key)
+        email, orgs = pair
+        gone, live = orgs[dead], orgs[1 - dead]
+        for org in orgs:
+            assert client.post("/credits/grant", headers=OP, json={
+                "org_slug": org["slug"], "credits": "100"}).status_code == 200
+        _set_org_status(db, gone, "deleted")
+        _set_org_status(db, live, "trial")
+        gone_before, live_before = _balance(db, gone), _balance(db, live)
+
+        r = _chat(client, key, email)
+        assert r.status_code == 200, r.text
+        assert live_before - _balance(db, live) == Decimal("1.29")
+        assert _balance(db, gone) == gone_before
+        assert (self._calls(db, live), self._calls(db, gone)) == (1, 0)
+
+    def test_a_seat_in_the_deleted_org_does_not_count_for_the_live_one(
+            self, client, db, aroh_key, platform_credential, pair):
+        email, (gone, live) = pair
+        assert _free(client, aroh_key, email, actor=live["owner"]).status_code == 200
+        _set_org_status(db, gone, "deleted")
+        r = _chat(client, aroh_key, email)
+        assert r.status_code == 403 and "holds no aroh seat" in r.text
+
+    def test_a_member_removed_from_the_live_org_never_bills_it(
+            self, client, db, aroh_key, platform_credential, pair):
+        email, (gone, live) = pair
+        _set_org_status(db, gone, "deleted")
+        _set_status(db, live, email, "removed")
+        r = _chat(client, aroh_key, email)
+        assert r.status_code == 403, r.text
+        # The app read hides the removed row, so only the deleted org is left.
+        assert r.json()["detail"] == "organization is deleted"
+        assert self._calls(db, live) == 0
+
+    def test_two_live_orgs_are_still_409(self, client, db, aroh_key, pair):
+        email, orgs = pair
+        r = _chat(client, aroh_key, email)
+        assert r.status_code == 409 and "more than one organization" in r.text
+        assert [self._calls(db, o) for o in orgs] == [0, 0]
+
+    def test_deleted_only_is_403(self, client, db, aroh_key, pair):
+        email, orgs = pair
+        for org in orgs:
+            _set_org_status(db, org, "deleted")
+        r = _chat(client, aroh_key, email)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == "organization is deleted"
+
+    @pytest.mark.parametrize("status", ["suspended", "cancelled", "deleted"])
+    def test_a_member_of_one_closed_org_is_403(self, client, db, aroh_key, status):
+        org = _org(client)
+        _set_app(client, org, seats=1)
+        _take(client, aroh_key, org["owner"])
+        try:
+            _set_org_status(db, org, status)
+            r = _chat(client, aroh_key, org["owner"])
+        finally:
+            _set_org_status(db, org, "active")
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == f"organization is {status}"
+
+
 # ── The mint CLI ─────────────────────────────────────────────────────────────
 
 class TestTheMintCli:
@@ -790,6 +1019,82 @@ class TestTheMintCli:
         assert dk.main(["mint", "--deployment-label", label, "--capabilities", "rezolve"],
                        out=out, err=err, engine=db) == 2
         assert out.getvalue() == "" and "unknown capabilities" in err.getvalue()
+
+
+class TestTheRegisterCli:
+    """Task 6003. A box gets its registry row with no key."""
+
+    def test_it_makes_the_row_once_and_mints_no_key(self, db):
+        from customer_console import deployment_keys as dk
+
+        label = f"reg-box-{uuid.uuid4().hex[:6]}"
+        with db.connect() as c:
+            trans = c.begin()
+            try:
+                assert dk.register(c, deployment_label=label,
+                                   base_url="https://api.x.invalid") is True
+                assert dk.register(c, deployment_label=label,
+                                   base_url="https://other.x.invalid") is False
+                rows = c.execute(text(
+                    "SELECT base_url, app FROM deployment WHERE label = :l"),
+                    {"l": label}).all()
+                keys = c.execute(text(
+                    "SELECT count(*) FROM deployment_key k JOIN deployment d "
+                    "ON d.id = k.deployment_id WHERE d.label = :l"),
+                    {"l": label}).scalar_one()
+            finally:
+                trans.rollback()
+        # One row, the FIRST base_url, no app, and no key of this box.
+        assert [tuple(r) for r in rows] == [("https://api.x.invalid", None)]
+        assert keys == 0
+
+    @pytest.mark.parametrize(("label", "url"), [
+        ("  ", "https://x.invalid"),
+        ("reg-box-bad", ""),
+        ("reg-box-bad", "http://x.invalid"),
+    ])
+    def test_it_refuses_a_blank_label_and_a_url_with_no_tls(self, db, label, url):
+        from customer_console import deployment_keys as dk
+
+        with db.connect() as c:
+            trans = c.begin()
+            try:
+                with pytest.raises(dk.KeyRefused):
+                    dk.register(c, deployment_label=label, base_url=url)
+            finally:
+                trans.rollback()
+
+    def test_main_prints_one_word_that_the_deploy_reads(self, db):
+        from customer_console import deployment_keys as dk
+
+        label = f"reg-box-{uuid.uuid4().hex[:6]}"
+        argv = ["register", "--deployment-label", label,
+                "--base-url", "https://api.x.invalid"]
+        try:
+            for word in ("created", "present"):
+                out, err = io.StringIO(), io.StringIO()
+                assert dk.main(argv, out=out, err=err, engine=db) == 0
+                assert out.getvalue() == f"{word}\n"
+                assert err.getvalue() == ""
+        finally:
+            with db.begin() as c:
+                c.execute(text("DELETE FROM deployment WHERE label = :l"), {"l": label})
+
+    def test_new_customer_accepts_the_box_after_register(self, client, db):
+        """The live fault of 2026-12-10: 404 `no deployment 'aroh-prod'`."""
+        from customer_console import deployment_keys as dk
+
+        label = f"reg-box-{uuid.uuid4().hex[:6]}"
+        slug = f"reg-{uuid.uuid4().hex[:8]}"
+        body = {"slug": slug, "name": "Reg Co", "owner_email": f"o@{slug}.invalid",
+                "core_seats": 1, "deployment_label": label}
+        before = client.post("/orgs/provision", headers=OP, json=body)
+        assert before.status_code == 404 and label in before.text, before.text
+        assert dk.main(["register", "--deployment-label", label,
+                        "--base-url", "https://api.x.invalid"],
+                       out=io.StringIO(), err=io.StringIO(), engine=db) == 0
+        after = client.post("/orgs/provision", headers=OP, json=body)
+        assert after.status_code in (200, 201), after.text
 
 
 # ── "Connect Aroh": mint, push, rotate, disconnect (owner request 2026-10-30) ─
@@ -1018,8 +1323,7 @@ class TestConnectAroh:
 
 class TestTheSuiteIsWired:
     def test_this_suite_is_named_in_the_ci_skip_guard(self):
-        workflow = (_ROOT / ".github/workflows/pr-check.yml").read_text(encoding="utf-8")
-        assert "tests/unit/test_customer_console_aroh_app.py" in workflow
+        assert "tests/unit/test_customer_console_aroh_app.py" in r8_lists.must_run()
 
     def test_this_suite_is_named_in_the_owning_spec(self):
         spec = (_ROOT / "project-docs/specs/customer_console.md").read_text(

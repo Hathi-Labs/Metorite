@@ -1,6 +1,10 @@
 import { create } from "zustand";
-import { Email, EmailAccount, EmailFolder, EMAIL_CATEGORIES, RunMessageResult } from "./types";
+import { Email, EmailAccount, EmailFolder, EMAIL_CATEGORIES, type MailKind, RunMessageResult } from "./types";
 import * as api from "./api";
+import {
+  doneCategories, inThread, leavesView, movedOn, nextSelection, requiredLabels, restoredCategories,
+  threadKey, threadsOf, type DoneRow, type MarkedThread, type ThreadRef,
+} from "./markDone";
 import type { EmailFolderRaw } from "./api";
 import {
   SearchFilter,
@@ -9,7 +13,7 @@ import {
   toSearchParams,
 } from "./searchFilters";
 import { QUICK_ACTIONS, MOCK_ACCOUNTS, MOCK_EMAILS, MOCK_FOLDERS } from "./mockData";
-import { splitQuotedText } from "./quoting";
+import { splitTrailingQuote } from "./quoting";
 import type { DraftHandOver } from "./draftAutosave";
 import { disconnectFailureText, type DisconnectOutcome, type ProviderAvailability } from "./connect";
 import { nextDefaultAfter } from "./mailboxSettings";
@@ -23,6 +27,7 @@ import {
   withPoolFlag,
   type PoolFlag,
 } from "./mailbox";
+import { moreToLoad, totalShare } from "./relatedHits";
 
 /**
  * Dev-only demo mode. With NEXT_PUBLIC_EMAIL_DEMO=1 (set in .env.local) the
@@ -58,6 +63,11 @@ function demoEmailsFor(accountId: string | null, folder: string): Email[] {
  */
 /** How many messages to request per page (and per "Load more" click). */
 const PAGE_SIZE = 100;
+/** The calls of a bulk Mark done that run at one time. */
+const MARK_DONE_CONCURRENCY = 4;
+/** The conversations whose Mark done has no answer yet. A second press of the
+ *  key in that time sends nothing. */
+const _marking = new Set<string>();
 
 const CANONICAL_ALIASES: Record<string, string> = {
   inbox: "inbox",
@@ -276,6 +286,151 @@ export function prunePatches(
   return next;
 }
 
+/**
+ * `rows` with the patch of each write still in flight on top. A list read may
+ * answer before the write commits, and the row must not flip back (EM-RU2).
+ */
+export function overlayPatches<T extends Email>(
+  rows: T[],
+  patches: Record<string, MessagePatch>,
+): T[] {
+  if (Object.keys(patches).length === 0) return rows;
+  return rows.map((e) => withPatch(e, patches));
+}
+
+/** True while a list read sets its rows. The patches of writes in flight stay then. */
+let _keepPatches = false;
+function setListRows(set: (p: Partial<EmailState>) => void, part: Partial<EmailState>) {
+  _keepPatches = true;
+  try {
+    set(part);
+  } finally {
+    _keepPatches = false;
+  }
+}
+
+/** A row that left a filtered list, and its place in it. */
+export interface RemovedRow {
+  email: Email;
+  at: number;
+}
+
+/** A conversation that Mark done changed, with the rows that left the list and
+ *  the key of the view that they left. */
+export type MarkedConversation = MarkedThread & { removed: RemovedRow[]; view: string };
+
+/** The view on screen: mailbox, folder, label and search. */
+function viewOf(s: EmailState): string {
+  return JSON.stringify([listScope(s), s.selectedFolder, s.selectedLabel, searchViewKey(s)]);
+}
+
+/**
+ * Draw one conversation with the labels that `compute` gives, on every loaded
+ * row of it, before the gateway answers (task 3995). A row that loses a label
+ * that the view requires leaves the list. `readd` puts such rows back.
+ * `wholeThread` removes every loaded row of the conversation (APR-5 prep).
+ * `settle` drops the patches after a write that worked. `revert` undoes it all.
+ */
+function drawThread(
+  set: (p: Partial<EmailState>) => void,
+  get: () => EmailState,
+  ref: ThreadRef,
+  compute: (rows: DoneRow[]) => Map<string, string[]>,
+  readd: ReadonlyArray<RemovedRow> = [],
+  /** The view filters by conversation status: each row of the conversation leaves. */
+  wholeThread = false,
+) {
+  const state = get();
+  const rows = [...state.emails];
+  const added = new Set<string>();
+  // MIQ-5a: a related row has no share in `emailsTotal` (relatedHits.ts).
+  let addedShare = 0;
+  for (const back of [...readd].sort((a, b) => a.at - b.at)) {
+    if (rows.some((e) => e.id === back.email.id)) continue;
+    rows.splice(Math.min(back.at, rows.length), 0, back.email);
+    added.add(back.email.id);
+    addedShare += totalShare(back.email);
+  }
+  // A mail opened from outside the list is a loaded row too.
+  const openedBefore = state.selectedEmailOverride;
+  const opened = openedBefore && inThread(openedBefore, ref) ? openedBefore : null;
+  const found = rows.filter((e) => inThread(e, ref));
+  if (opened && !found.some((e) => e.id === opened.id)) found.push(opened);
+  const next = compute(found);
+  const required = requiredLabels(state);
+  const removed: RemovedRow[] = [];
+  const emails = rows.flatMap((email, at) => {
+    const categories = next.get(email.id);
+    if (!categories) return [email];
+    if (wholeThread || leavesView(required, email.categories, categories)) {
+      removed.push({ email, at });
+      return [];
+    }
+    return [{ ...email, categories }];
+  });
+  const prevPatches = new Map<string, MessagePatch | undefined>();
+  const mine = new Map<string, MessagePatch>();
+  const patches = { ...state.messagePatches };
+  for (const [id, categories] of next) {
+    prevPatches.set(id, patches[id]);
+    patches[id] = { ...patches[id], categories };
+    mine.set(id, patches[id]);
+  }
+  const removedShare = removed.reduce((n, r) => n + totalShare(r.email), 0);
+  // The open mail left the list: open the one at its place.
+  const selected = state.selectedEmailId;
+  const gone = new Set(removed.map((r) => r.email.id));
+  const moved = selected && gone.has(selected) ? nextSelection(rows, gone, selected) : undefined;
+  setListRows(set, {
+    emails,
+    emailsTotal: Math.max(0, state.emailsTotal + addedShare - removedShare),
+    messagePatches: patches,
+    ...(moved !== undefined ? { selectedEmailId: moved, selectedEmailOverride: null } : {}),
+    ...(moved === undefined && opened
+      ? { selectedEmailOverride: { ...opened, categories: next.get(opened.id) ?? opened.categories } }
+      : {}),
+  });
+
+  return {
+    removed,
+    settle: () => {
+      let now = get().messagePatches;
+      for (const [id, patch] of mine) now = dropPatch(now, id, patch);
+      set({ messagePatches: now });
+    },
+    revert: () => {
+      const now = get();
+      const before = new Map(state.emails.map((e) => [e.id, e]));
+      const back = now.emails
+        .filter((e) => !added.has(e.id))
+        .map((e) => (next.has(e.id) ? before.get(e.id) ?? e : e));
+      for (const r of removed) {
+        const old = before.get(r.email.id);
+        if (old && !back.some((e) => e.id === old.id)) back.splice(Math.min(r.at, back.length), 0, old);
+      }
+      let restored = now.messagePatches;
+      for (const [id, prev] of prevPatches) restored = restorePatch(restored, id, prev);
+      setListRows(set, {
+        emails: back,
+        emailsTotal: Math.max(0, now.emailsTotal - addedShare + removedShare),
+        messagePatches: restored,
+        // Back to the mail that was open, unless the member opened another.
+        ...(moved !== undefined && now.selectedEmailId === moved
+          ? { selectedEmailId: selected, selectedEmailOverride: openedBefore }
+          : moved === undefined && opened && now.selectedEmailOverride?.id === opened.id
+            ? { selectedEmailOverride: openedBefore }
+            : {}),
+      });
+    },
+  };
+}
+
+/** After the calls: the counts and the open conversation read again. */
+function afterMark(set: (p: Partial<EmailState>) => void, get: () => EmailState) {
+  set({ markStamp: get().markStamp + 1 });
+  if (!DEMO) void get().softRefresh();
+}
+
 /** The patches with one entry put back as it was before a failed write. */
 function restorePatch(
   patches: Record<string, MessagePatch>,
@@ -371,6 +526,8 @@ interface EmailState {
   /** True when the last search was re-ranked semantically (hybrid) by the server
    *  — lets the UI show a "Smart results" indicator. False for lexical/no search. */
   searchIsSemantic: boolean;
+  /** True when no mail held every word and the list shows mail with at least one. */
+  searchBroadened: boolean;
   /** Checkbox multi-selection in the list, shared with the unified toolbar so
    *  bulk actions can live in the page-level bar instead of inside EmailList. */
   selectedIds: Set<string>;
@@ -401,6 +558,11 @@ interface EmailState {
     to: string;
     subject: string;
     replyToBody?: string;
+    /** What the mail is, for its signature (WS-17 SG-5c, `ComposePanel`). */
+    kind?: MailKind;
+    /** `replyToBody` is a text that the server holds, or a sent reply that
+     *  came back. The composer reads the signature again (WS-17 SG-5b). */
+    keptBody?: boolean;
     /** A pop-out hands over an edit that the inline reply did not save yet.
      *  The composer opens dirty, so it saves that edit (EM-G3c-2). */
     unsavedEdit?: boolean;
@@ -511,7 +673,7 @@ interface EmailState {
   setSearchFilters: (filters: SearchFilter[]) => void;
   /** Drop the text AND the pills, returning to the plain folder list. */
   clearSearch: () => void;
-  openCompose: (defaults?: { accountId?: string; fromAccountId?: string; to: string; cc?: string; subject: string; replyToBody?: string; unsavedEdit?: boolean; aiFilled?: string[]; handOver?: Promise<DraftHandOver>; quote?: string; replyToMessageId?: string; messageId?: string }) => void;
+  openCompose: (defaults?: { accountId?: string; fromAccountId?: string; to: string; cc?: string; subject: string; replyToBody?: string; kind?: MailKind; keptBody?: boolean; unsavedEdit?: boolean; aiFilled?: string[]; handOver?: Promise<DraftHandOver>; quote?: string; replyToMessageId?: string; messageId?: string }) => void;
   closeCompose: () => void;
   hydrateEmail: (email: Email) => void;
   /** "Captured to Tasks" toast state (email → My Tasks inbox). */
@@ -534,6 +696,24 @@ interface EmailState {
    *  the mailbox of a message that the caller holds and the list may not:
    *  a card of a thread (owner, 2026-10-10). */
   captureEmailToTasks: (emailId: string, accountId?: string) => void;
+
+  // ── Mark done (task 3995, `email_app_master_plan.md` §6.6) ──
+  /** True when the gateway offers Mark done to this organization. */
+  markDoneEnabled: boolean;
+  /** Counts each Mark done and move back. The facet counts and the open
+   *  conversation read again when it changes. */
+  markStamp: number;
+  /** True when the facets answer has no `approval_mark` key: the org is not
+   *  listed for the Approval filter. QuickFilters sets it (APR-5 prep). */
+  approvalOff: boolean;
+  setApprovalOff: (off: boolean) => void;
+  fetchMarkDone: () => Promise<void>;
+  /** Mark the conversations of `rows` done, one call for each. */
+  markThreadsDone: (
+    rows: ReadonlyArray<{ accountId?: string; threadId?: string }>,
+  ) => Promise<{ marked: MarkedConversation[]; failed: number }>;
+  /** Move conversations back to what they were. Answers the count that failed. */
+  moveThreadsBack: (marked: ReadonlyArray<MarkedConversation>) => Promise<number>;
   closeTaskCapturePopup: () => void;
   /** Show the "Captured to Tasks" toast (called by the popup on confirm). */
   notifyTaskCaptured: (notice: NonNullable<EmailState["taskCaptureNotice"]>) => void;
@@ -554,9 +734,10 @@ interface EmailState {
    * the list, and a card reads it through `withPatch`.
    *
    * It is short-lived. A write that succeeds drops its patch, and a write
-   * that fails restores the one before. A list that holds the row drops the
-   * patch too, because the row is the server's state. After that the list
-   * row, or the thread copy of the reading pane, shows the change.
+   * that fails restores the one before. A list that another action sets drops
+   * the patch of its rows, because the row is the server's state. A list READ
+   * (first page, refresh, load more) keeps the patch of a write in flight and
+   * lays it over its rows, so an opened mail stays read (EM-RU2).
    */
   messagePatches: Record<string, MessagePatch>;
   /** Add/remove one category across many messages at once. */
@@ -700,16 +881,23 @@ let _listGen = 0;
 /** How long the user has to undo a send. */
 const UNDO_SEND_MS = 5000;
 
+/** The kind that `POST /email/send` read from a message. */
+const sentKind = (p: api.SendEmailParams): MailKind =>
+  p.kind ?? (p.replyToMessageId ? "reply" : "new");
+
 /** The composer fields that give a queued message back in full: Undo and a
  *  failed send both use it (UXD-2). The body splits back into the text that
  *  the member wrote and the quoted chain, as the composer keeps them. */
 function reopenDefaults(p: api.SendEmailParams) {
-  const { main, quoted } = splitQuotedText(p.bodyText || "");
+  const { main, quoted } = splitTrailingQuote(p.bodyText || "");
   return {
     accountId: p.accountId,
     to: p.to.join(", "),
     subject: p.subject,
     replyToBody: main,
+    // A mail that comes back takes the form of its kind, as its send did.
+    kind: sentKind(p),
+    keptBody: Boolean(p.replyToMessageId),
     quote: quoted || undefined,
     replyToMessageId: p.replyToMessageId,
     cc: p.cc?.length ? p.cc.join(", ") : undefined,
@@ -1037,6 +1225,7 @@ export const useEmailStore = create<EmailState>((set, get) => ({
   searchScope: null,
   searchFilters: [],
   searchIsSemantic: false,
+  searchBroadened: false,
   selectedIds: new Set<string>(),
   viewerCommand: null,
 
@@ -1231,6 +1420,7 @@ export const useEmailStore = create<EmailState>((set, get) => ({
       // hybrid:true asks for semantic re-ranking; the server applies it only
       // when semantic search is enabled and returns whether it did.
       let searchIsSemantic = false;
+      let searchBroadened = false;
       const result = searchActive(get())
         ? await (async () => {
             const r = await api.searchEmails({
@@ -1242,6 +1432,7 @@ export const useEmailStore = create<EmailState>((set, get) => ({
               pageSize: PAGE_SIZE,
             });
             searchIsSemantic = r.hybrid;
+            searchBroadened = r.broadened;
             return r;
           })()
         : await api.listEmails({
@@ -1273,14 +1464,15 @@ export const useEmailStore = create<EmailState>((set, get) => ({
       if (!get().viewAll) for (const e of emails) for (const c of e.categories || []) labelSet.add(c);
       // A check never outlives its row (EM-T8g-2 review round 2).
       const checks = prunedChecks(get().selectedIds, emails);
-      set({
-        emails,
+      setListRows(set, {
+        emails: overlayPatches(emails, get().messagePatches),
         folders,
         availableLabels: [...labelSet].sort(),
         emailsLoading: false,
         emailsTotal: total,
         emailsPage: 1,
         searchIsSemantic,
+        searchBroadened,
         ...(checks ? { selectedIds: checks } : {}),
       });
     } catch (err: any) {
@@ -1360,9 +1552,10 @@ export const useEmailStore = create<EmailState>((set, get) => ({
       if (!now.viewAll) for (const e of result.emails) for (const c of e.categories || []) labelSet.add(c);
       // A check never outlives its row (EM-T8g-2 review round 2).
       const checks = prunedChecks(now.selectedIds, result.emails);
-      set({
-        emails: result.emails,
+      setListRows(set, {
+        emails: overlayPatches(result.emails, now.messagePatches),
         emailsTotal: result.total,
+        searchBroadened: "broadened" in result && result.broadened === true,
         availableLabels: [...labelSet].sort(),
         ...(checks ? { selectedIds: checks } : {}),
       });
@@ -1377,7 +1570,11 @@ export const useEmailStore = create<EmailState>((set, get) => ({
       selectedAccountId, selectedFolder,
       emailsPage, emails, loadingMore, emailsTotal,
     } = state;
-    if (loadingMore || emails.length >= emailsTotal) return;
+    // A broadened answer exists on page 1 only: page 2 would run the strict
+    // AND query again and overwrite the total with 0 (task 2975 verifier).
+    // MIQ-5a: `total` counts keyword hits only, so the related rows of page 1
+    // do not count here (relatedHits.ts).
+    if (loadingMore || state.searchBroadened || !moreToLoad(emails, emailsTotal)) return;
     set({ loadingMore: true });
     // A newer read or a change of the pool replaced the list this page
     // extends (EM-T8g-2 review F4).
@@ -1411,8 +1608,11 @@ export const useEmailStore = create<EmailState>((set, get) => ({
       }
       // Append, de-duping by id in case a sync shifted the window mid-scroll.
       const seen = new Set(emails.map((e) => e.id));
-      const merged = [...emails, ...result.emails.filter((e) => !seen.has(e.id))];
-      set({
+      const merged = [
+        ...emails,
+        ...overlayPatches(result.emails.filter((e) => !seen.has(e.id)), get().messagePatches),
+      ];
+      setListRows(set, {
         emails: merged,
         emailsPage: nextPage,
         emailsTotal: result.total,
@@ -1575,6 +1775,7 @@ export const useEmailStore = create<EmailState>((set, get) => ({
       searchFilters: [],
       searchScope: null,
       searchIsSemantic: false,
+      searchBroadened: false,
     });
     get().fetchEmails();
   },
@@ -1712,6 +1913,7 @@ export const useEmailStore = create<EmailState>((set, get) => ({
       searchFilters: [],
       searchScope: null,
       searchIsSemantic: false,
+      searchBroadened: false,
       selectedEmailId: null,
       selectedEmailOverride: null,
     });
@@ -1778,6 +1980,82 @@ export const useEmailStore = create<EmailState>((set, get) => ({
 
   messagePatches: {},
 
+  // ── Mark done (task 3995, §6.6) ──
+  markDoneEnabled: false,
+  markStamp: 0,
+  approvalOff: false,
+  setApprovalOff: (off) => set((s) => (s.approvalOff === off ? s : { approvalOff: off })),
+
+  fetchMarkDone: async () => {
+    // Off until the gateway says on. A failed read keeps it off.
+    const enabled = await api.getMarkDoneEnabled().catch(() => false);
+    set({ markDoneEnabled: enabled });
+  },
+
+  markThreadsDone: async (rows) => {
+    const refs = threadsOf(rows, get().selectedAccountId)
+      .filter((ref) => !_marking.has(threadKey(ref)));
+    if (refs.length === 0) return { marked: [], failed: 0 };
+    for (const ref of refs) _marking.add(threadKey(ref));
+    // Every loaded row changes at once, before the first call. A failed call
+    // puts the rows of its own conversation back.
+    const view = viewOf(get());
+    // The approval pill lists each mail of a conversation that is marked Needs
+    // Reply, by the status of the conversation and not by a label of the mail.
+    const approvalView = get().searchFilters.some((f) => f.kind === "approval");
+    const drawn = refs.map((ref) => ({ ref, change: drawThread(set, get, ref, doneCategories, [], approvalView) }));
+    const results = await mapBounded(drawn, MARK_DONE_CONCURRENCY, async ({ ref, change }) => {
+      try {
+        const marked = { ...ref, removed: change.removed, view };
+        if (DEMO) return { ...marked, previous: null };
+        const { previous } = await api.resolveThread(ref.accountId, ref.threadId);
+        change.settle();
+        return { ...marked, previous };
+      } catch (err) {
+        change.revert();
+        set({ error: (err as Error)?.message || "Failed to mark the conversation done" });
+        return null;
+      } finally {
+        _marking.delete(threadKey(ref));
+      }
+    });
+    const marked = results.filter((r) => r !== null);
+    afterMark(set, get);
+    return { marked, failed: refs.length - marked.length };
+  },
+
+  moveThreadsBack: async (marked) => {
+    const drawn = marked.filter((m) => m.previous).map((m) => ({
+      m,
+      previous: m.previous!,
+      // A row that left comes back only to the view that it left.
+      change: drawThread(
+        set, get, m, (found) => restoredCategories(found, m.previous!),
+        m.view === viewOf(get()) ? m.removed : []),
+    }));
+    const moved = await mapBounded(
+      drawn,
+      MARK_DONE_CONCURRENCY,
+      async ({ m, previous, change }) => {
+        try {
+          if (!DEMO) {
+            await api.resolveThread(m.accountId, m.threadId, { done: false, restore: previous });
+          }
+          change.settle();
+          return true;
+        } catch (err) {
+          change.revert();
+          set({ error: (err as Error)?.message || "Failed to move the conversation back" });
+          // A conversation that changed after Done has nothing left to undo:
+          // the step leaves the stack, and the rows read again (afterMark).
+          return movedOn(err);
+        }
+      },
+    );
+    afterMark(set, get);
+    return moved.filter((ok) => !ok).length;
+  },
+
   updateEmail: async (id, updates) => {
     // Optimistic update. When an email is moved to a *different* folder than the
     // one we're viewing (archive / move-to / etc.), drop it from the list so it
@@ -1786,18 +2064,22 @@ export const useEmailStore = create<EmailState>((set, get) => ({
     // A message of a thread is often not a row of the list. Its move does
     // not change the count of the list (review fix round 1).
     const inList = prevEmails.some((e) => e.id === id);
+    // MIQ-5a: a related row has no share in `emailsTotal` (relatedHits.ts).
+    const share = inList ? totalShare(prevEmails.find((e) => e.id === id)) : 0;
     const movedAway =
       updates.folder !== undefined &&
       updates.folder !== get().selectedFolder &&
       get().selectedFolder !== "starred";
     const prevPatch = get().messagePatches[id];
     const patch: MessagePatch = { ...prevPatch, ...updates };
-    set({
+    // The patch stays while the write runs, also for a row of the list, so a
+    // list read in that time can lay it over its rows (EM-RU2).
+    setListRows(set, {
       emails: movedAway
         ? prevEmails.filter((e) => e.id !== id)
         : prevEmails.map((e) => (e.id === id ? { ...e, ...updates } : e)),
-      emailsTotal: movedAway && inList
-        ? Math.max(0, get().emailsTotal - 1)
+      emailsTotal: movedAway
+        ? Math.max(0, get().emailsTotal - share)
         : get().emailsTotal,
       messagePatches: { ...get().messagePatches, [id]: patch },
     });
@@ -1818,7 +2100,7 @@ export const useEmailStore = create<EmailState>((set, get) => ({
       // Revert on failure
       set({
         emails: prevEmails,
-        emailsTotal: movedAway && inList ? get().emailsTotal + 1 : get().emailsTotal,
+        emailsTotal: movedAway ? get().emailsTotal + share : get().emailsTotal,
         messagePatches: restorePatch(get().messagePatches, id, prevPatch),
         error: err.message || "Failed to update email",
       });
@@ -1885,7 +2167,7 @@ export const useEmailStore = create<EmailState>((set, get) => ({
       prevPatch?.categories ?? prevEmails.find((e) => e.id === id)?.categories ?? current ?? [];
     const patch: MessagePatch = { ...prevPatch, categories: toggle(base) };
     // Optimistically update the message's category chips.
-    set({
+    setListRows(set, {
       emails: prevEmails.map((e) => {
         if (e.id !== id) return e;
         return { ...e, categories: toggle(e.categories || []) };
@@ -2037,6 +2319,8 @@ export const useEmailStore = create<EmailState>((set, get) => ({
             bcc: p.bcc ?? [],
             subject: p.subject,
             body: p.bodyText,
+            // No reply id, so the save names what the mail is.
+            kind: sentKind(p),
             attachments: p.attachments,
             artifacts: p.artifacts,
           });
@@ -2096,7 +2380,7 @@ export const useEmailStore = create<EmailState>((set, get) => ({
     // Optimistically remove the draft — it's leaving Drafts for Sent.
     set({
       emails: prev.filter((e) => e.id !== draftId),
-      emailsTotal: Math.max(0, get().emailsTotal - 1),
+      emailsTotal: Math.max(0, get().emailsTotal - totalShare(prev.find((e) => e.id === draftId))),
     });
     try {
       // With no `allowTextOnly`, `api.sendDraft` sends the body of main.
@@ -2236,7 +2520,16 @@ export const useEmailStore = create<EmailState>((set, get) => ({
 
   replaceAccount: (account) => {
     const before = get().accounts;
-    set({ accounts: before.map((a) => (a.id === account.id ? account : a)) });
+    // EM-S11: only the list read carries the run in flight. An answer about
+    // one mailbox keeps the run that the store holds, so a rename in the
+    // middle of a run does not read as its end.
+    set({
+      accounts: before.map((a) =>
+        a.id === account.id
+          ? { ...account, rulesJob: account.rulesJob ?? a.rulesJob, sweepJob: account.sweepJob ?? a.sweepJob }
+          : a,
+      ),
+    });
     // A copy from the server can carry another flag of the pool, so the one
     // reconciliation runs here too (EM-T8g-2 review round 2).
     get().applyPoolChange(before);
@@ -2392,8 +2685,10 @@ export const useEmailStore = create<EmailState>((set, get) => ({
 // A list that holds a row drops that row's patch: the row is the server's
 // state, and it shows through (review fix round 3, P3). An optimistic write
 // sets the row to the patch's value, so the drop changes nothing on screen.
+// A list read keeps the patches of writes in flight, and it lays them over
+// its rows. The write drops its own patch when it ends (EM-RU2).
 useEmailStore.subscribe((state, prev) => {
-  if (state.emails === prev.emails) return;
+  if (state.emails === prev.emails || _keepPatches) return;
   const pruned = prunePatches(state.messagePatches, state.emails);
   if (pruned !== state.messagePatches) useEmailStore.setState({ messagePatches: pruned });
 });

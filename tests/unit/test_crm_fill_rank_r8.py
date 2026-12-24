@@ -169,7 +169,7 @@ def test_the_migration_is_found_by_content_and_replays(promoted) -> None:
                         "WHERE oid = to_regclass('crm_field_fill')")
     assert rows == [(True, True)]
     policies = _q(promoted, "SELECT polname FROM pg_policy WHERE polrelid = "
-                            "to_regclass('crm_field_fill')")
+                            "to_regclass('crm_field_fill') AND polname <> 'r8_owner_parity'")
     assert [r[0] for r in policies] == ["crm_field_fill_tenant_isolation"]
 
 

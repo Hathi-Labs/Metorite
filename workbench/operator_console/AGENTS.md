@@ -82,7 +82,22 @@ its routes* (D35.2), enforced by the deployment boundary, not a guard.
   tenant stored. `src/lib/orgRename.ts` holds the rules, and the gateway's
   `clean_display_name` is the one name check. Fence:
   `orgs/rename/route.test.ts`.
-  A fourth gateway call added here is a defect until a spec says otherwise.
+  Task 5900 added a fourth act (2026-12-11). `findTenantForm` and
+  `closeTenantForm` take ONE public form off the shared forms host
+  (`crm_conversational.md` CRM-M10 "The takedown"). The routes
+  `api/operator/forms/find`, `state` and `close` call them, and the page is
+  `/forms`. Each route reads the caller's rank BEFORE the tenant door, and
+  needs `admin`. The Console writes who and why BEFORE the act, and then what
+  came of it. A lost answer is never a "no": the route reads the state again.
+  `src/lib/formClose.ts` holds the rules. Fences: `forms/close/route.test.ts`
+  and `formClose.test.ts`.
+  Task 6348 added `addTenantMember`, and task 6438 added `makeTenantOwner`
+  (2026-12-22). `api/operator/members/make-owner` calls it, on the Aroh brand
+  only. That route reads the caller's rank BEFORE any write, and needs
+  `editor`. The Console makes the person a registry owner first. Then the
+  gateway adds the tenant `owner` role. `src/lib/makeOwner.ts` holds the
+  rules. Fences: `members/make-owner/route.test.ts` and `makeOwner.test.ts`.
+  A seventh gateway act added here is a defect until a spec says otherwise.
 - `src/lib/staff.ts` — the **INTERIM** staff-secret gate
   (`OPERATOR_CONSOLE_STAFF_SECRET`), marked for replacement by staff Entra.
   Fails closed when unset.
@@ -122,6 +137,11 @@ its routes* (D35.2), enforced by the deployment boundary, not a guard.
   tab.
   `POST /catalog/decide/try` joined them on 2026-09-23 (CP-13b). It is the
   "Try a decision" panel on `/tiers`, and it never calls the customer door.
+  `POST /catalog/transcribe/try` and `POST /catalog/vision/try` joined them on
+  2026-11-08 (VOX-4). They are the "Try speech to text" and "Try image
+  analysis" panels on `/tiers`. They send a multipart body through
+  `callConsoleForm`, and they never call the customer door. `src/lib/voiceTry.ts`
+  holds the limits, and `voiceTry.test.ts` reads `main.py` to fence them.
   `GET`/`POST /orgs/apps` and `/apps/connection*` joined them on 2026-10-30
   (CP-APP, task 1105). They are the "Aroh" tab of a customer page and the
   `/aroh` page ("Connect Aroh"). `src/lib/aroh.ts` holds the rules, and

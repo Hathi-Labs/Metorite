@@ -116,12 +116,45 @@ describe("every NEXT_PUBLIC flag reaches the browser", () => {
       "NEXT_PUBLIC_MY_DAY_FEED",
       // WS-BRIEF BR-2c-2: My Day draws the brief card.
       "NEXT_PUBLIC_BRIEF_CARD",
+      // WS-PKG PKG-18a: My Day draws the Today band above the feed.
+      "NEXT_PUBLIC_TODAY_BAND",
+      // WS-PKG PKG-19a-2: the shell counts pane opens, and My Day draws the pin card.
+      "NEXT_PUBLIC_PIN_SUGGEST",
+      // WS-CAL CE-5a: the Calendar draws Google and Outlook events.
+      "NEXT_PUBLIC_CALENDAR_EVENTS",
+      // PK-1 (D213): a task row on My Day opens the task in My Day's panel.
+      "NEXT_PUBLIC_MY_DAY_PEEK",
       // WS-62 CF-1: the chat-first surface, first the peek strip on a phone.
       "NEXT_PUBLIC_CHAT_FIRST",
       // WS-64 OP-1: the compact chrome of Projects (tool row, sheets, chips).
       "NEXT_PUBLIC_PROJECTS_COMPACT_CHROME",
       // WS-64 OP-2: My work in the Projects sidebar, and Today as the landing.
       "NEXT_PUBLIC_PROJECTS_MY_WORK",
+      // WS-STU F6a has NO build-time flag since TOF-1d: the chat offer asks
+      // the gateway (`STUDIO_SKILL_OFFER_ORGS`, served as `skill_offer` by
+      // `/auth/me/shell`).
+      // STU-AF1: a Studio app page draws its manifest pages through StudioPage.
+      "NEXT_PUBLIC_STUDIO_APP_FRAME",
+      // STU-L1a: the dark preview page of custom screens. L1b: the code view of an app page.
+      "NEXT_PUBLIC_STUDIO_CODE_SCREENS",
+      // WS-STU G8c: the Files branch and the Files tab of the Studio IDE, dark until the owner approves.
+      "NEXT_PUBLIC_STUDIO_FILES",
+      // ONE-1a (task 5273): the one Studio IDE (App and file tabs, the Files fold), dark until the owner approves.
+      "NEXT_PUBLIC_STUDIO_ONE_IDE",
+      // ONE-1d (task 5273): the back row of the phone sheet, dark until the owner approves.
+      "NEXT_PUBLIC_SHELL_SHEET_BACK",
+      // ONE-2 (task 5274): the app pane of the Studio IDE draws the real app frame on sample rows, dark until the owner approves.
+      "NEXT_PUBLIC_STUDIO_IDE_APP",
+      // STORE-1 (task 5573): All apps is the one app store, and /studio links to it. Dark until the owner approves.
+      "NEXT_PUBLIC_STUDIO_STORE",
+      // AROH-8 (task 4947): the design refresh, stage by stage, dark until the owner approves.
+      "NEXT_PUBLIC_DESIGN_REFRESH",
+      // WS-54 IN-9b: the console draws the result card after an MCP connect.
+      "NEXT_PUBLIC_INTEGRATIONS_RESULT_CARD",
+      // OB-1b (task 1342): the Get started card at the top of My Day.
+      "NEXT_PUBLIC_GET_STARTED_CARD",
+      // Task 6341: Aroh's one-field sign-up form. Metorite builds without it.
+      "NEXT_PUBLIC_SIGNUP_ONE_FIELD",
       // WS-66 PN-1 has NO build-time flag: the Notifications section asks the
       // gateway (`WEB_PUSH_ENABLED`, through `/api/push/public-key`).
     ];

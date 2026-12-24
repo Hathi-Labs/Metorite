@@ -24,6 +24,7 @@ from gateway.routes.email.core import (
 from gateway.routes.email.mailbox_access import mailbox_predicate
 from gateway.routes.email.memory_purge import writable_memory_scope
 from gateway.routes.email.quoting import split_quoted_text
+from gateway.routes.email.signature import SignatureForms  # noqa: E402 (as each import here)
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -51,8 +52,10 @@ def _rank_kb_by_relevance(
 async def _load_assistant_about(
     db: Any, account_id: str, *,
     include_kb: bool = True, query: str | None = None,
-) -> tuple[str, str]:
-    """Return (enriched_about, signature) for draft context.
+) -> tuple[str, SignatureForms]:
+    """Return (enriched_about, forms) for draft context. ``forms`` holds each
+    form of the signature, and each writer takes the form of its own kind
+    (SG-5b part 2, §23.3.6 decision 10).
 
     `enriched_about` bundles the user's About text with their personal
     instructions, writing style, and knowledge base as tagged blocks, so the
@@ -66,12 +69,15 @@ async def _load_assistant_about(
     actually bear on this email make the budget.
     """
     row = (await db.execute(text(
-        """SELECT about, signature, personal_instructions, writing_style,
+        """SELECT about, personal_instructions, writing_style,
                   learned_writing_style
            FROM email_assistant_settings WHERE account_id = :aid"""
     ), {"aid": account_id})).fetchone()
     about = (row.about if row else "") or ""
-    signature = (row.signature if row else "") or ""
+    # WS-17 SG-2 (D-EM-66): the resolver gives the signature.
+    from gateway.routes.email.signature import signature_forms
+
+    forms = await signature_forms(db, account_id)
     personal = (getattr(row, "personal_instructions", None) or "") if row else ""
     style = (getattr(row, "writing_style", None) or "") if row else ""
     learned_style = (
@@ -143,7 +149,7 @@ async def _load_assistant_about(
             + "\n</learned_patterns>"
         )
 
-    return "\n\n".join(parts), signature
+    return "\n\n".join(parts), forms
 
 
 def _learned_text(value: Any, *, one_line: bool = False) -> str:
@@ -177,12 +183,18 @@ EMAIL_TASK_TIERS: Mapping[str, str] = MappingProxyType({
     # BACKGROUND draft writing: a rule draft action and a follow-up nudge.
     # Nobody waits on these, so the strong tier writes them.
     "draft": "tier-powerful",
-    # MANUAL "Draft with AI" in the composer. The member waits on it, so the
-    # fast tier answers. A reasoning tier here costs 20 to 60 s for each click.
-    "compose": "tier-fast",
+    # MANUAL "Draft with AI" in the composer. The owner chose the strong tier
+    # for a better draft, and accepted a few seconds more for each click
+    # (2026-11-16, task 3541, amends D-EM-61). A long thread stays on it,
+    # because tier_for_size never lowers a tier. A stalled model shows the
+    # member a named error, never a stock reply (task 3541).
+    "compose": "tier-powerful",
     # The email chat when the tier policy does not cover it. A strong
     # tool-caller keeps the chat actions reliable.
     "chat": "tier-powerful",
+    # BACKGROUND Insights extraction (WS-17 EM-T14b-2, §13.5 item 4). The
+    # quote rule binds each value, so the fast tier reads it (D-EM-43).
+    "insights": "tier-fast",
 })
 
 # The request fields that once chose a tier (D-EM-61). The model declares them
@@ -216,6 +228,13 @@ class AssistantSettingsModel(BaseModel):
     # with no row, ON for Outlook, a stored value as it is). A model default of
     # True stored ON for a member who chose nothing.
     auto_run: bool | None = None
+    # Task 2305: the write-only marker of the member's own Auto-run act. Only
+    # the Auto-run switch, setup Done, the notice's "Turn on" and a chat
+    # change of ``auto_run`` send it. With a value of ``auto_run``, the PUT
+    # stamps ``auto_run_chosen_at``. Every client spreads the GET body into
+    # the PUT, so the name differs from the GET field ``auto_run_chosen``,
+    # and the answers never carry it.
+    auto_run_choice: bool = False
     cold_email_blocker: str = "OFF"  # OFF | LABEL | ARCHIVE
     # No member chooses a model or a tier (D-EM-7 for the rules, D-EM-61 for
     # the rest). EMAIL_TASK_TIERS holds the tier of each task. These three
@@ -264,12 +283,52 @@ class AssistantSettingsModel(BaseModel):
     # whose mail also counts as outbound/internal for direction-aware
     # classification. Read-only ``own_domain`` is returned by GET for display.
     org_domains: list[str] = Field(default_factory=list)
-    # Insights for this mailbox (WS-17 EM-T14a, D-EM-39, migration 231). OFF
-    # for a new mailbox and for a mailbox with no settings row. Only an
-    # opted-in mailbox sends its mail text to a model for Insights (D-EM-44).
-    # The feature flag EMAIL_INSIGHTS is a second switch, and its one reader is
-    # automation/insights_store.insights_enabled.
-    insights_enabled: bool = False
+    # Insights for this mailbox (WS-17 EM-T14a, migration 231). D-EM-76
+    # (owner 2026-12-08, amends D-EM-39): ON by default. A mailbox with no
+    # settings row, or with no stamp in ``insights_chosen_at``, reads ON. Only
+    # a member who chose OFF keeps it off (``insights_store.opt_in_sql``). The
+    # feature flag EMAIL_INSIGHTS is the dark switch, and its one reader is
+    # automation/insights_store.insights_enabled. The GET answers the value
+    # that the job reads. The PUT writes it only with ``insights_choice``.
+    insights_enabled: bool = True
+    # Task 5644: the write-only marker of the member's own Insights act, as
+    # ``auto_run_choice``. Every client spreads the GET body into the PUT, so
+    # a body with no marker never changes the stored choice. With the marker,
+    # the PUT writes ``insights_enabled`` and stamps ``insights_chosen_at``.
+    insights_choice: bool = False
+
+
+def insights_on(row: Any) -> bool:
+    """True when Insights is ON for the mailbox of ``row`` (D-EM-76).
+
+    The Python form of ``insights_store.opt_in_sql``, for the GET and the PUT
+    answer: no row is ON, a row with no stamp is ON, and a stamped row reads
+    its ``insights_enabled``. Fence: ``tests/unit/test_email_insights_job.py``.
+    """
+    if row is None or getattr(row, "insights_chosen_at", None) is None:
+        return True
+    return getattr(row, "insights_enabled", None) is not False
+
+
+def auto_run_chosen(row: Any) -> bool:
+    """True when the member chose Auto-run (task 2305, §12.3.13.7).
+
+    A stored ``auto_run_chosen_at`` (an explicit act), or a stored
+    ``auto_run = true``, is a choice. A row with ``auto_run = false`` and no
+    stamp is not one: a save of another field wrote it from the GET body.
+    No row is no choice. The GET and the PUT answer both use this rule.
+    """
+    if row is None:
+        return False
+    return (getattr(row, "auto_run_chosen_at", None) is not None
+            or getattr(row, "auto_run", None) is True)
+
+
+def _signature_upload_on() -> bool:
+    """True when this server can host a signature image (WS-17 SG-1)."""
+    from gateway.routes.email.signature_images import public_base_url
+
+    return public_base_url() is not None
 
 
 @router.get("/assistant/settings")
@@ -283,7 +342,8 @@ async def get_assistant_settings(
             db, account_id, user.email or "anonymous", required=True)
         await _assert_account_owner(db, account_id, user.email or "anonymous", level="send")
         row = (await db.execute(text(
-            """SELECT about, signature, auto_run, cold_email_blocker,
+            """SELECT about, auto_run, auto_run_chosen_at,
+                      cold_email_blocker,
                       digest_frequency, personal_instructions, writing_style,
                       learned_writing_style,
                       draft_replies, follow_up_days, draft_confidence,
@@ -292,7 +352,7 @@ async def get_assistant_settings(
                       digest_time_of_day, digest_send_to_email,
                       morning_brief_enabled,
                       multi_rule_execution, sensitive_data_protection,
-                      org_domains, insights_enabled
+                      org_domains, insights_enabled, insights_chosen_at
                FROM email_assistant_settings WHERE account_id = :aid"""
         ), {"aid": account_id})).fetchone()
         # The account's own email domain is ALWAYS treated as internal; surface
@@ -306,7 +366,13 @@ async def get_assistant_settings(
         # Fall back to the legacy single field if the new column is still 0.
         if not awaiting and row:
             awaiting = getattr(row, "follow_up_days", 0) or 0
-        from gateway.routes.email.signature import signature_text  # noqa: PLC0415
+        from gateway.routes.email.signature import (  # noqa: PLC0415
+            signature_forms,
+            signature_text,
+        )
+        # WS-17 SG-2 (D-EM-66): the editor gets the stored free HTML, and the
+        # composer seeds the text of the ``new`` form that the resolver gives.
+        forms = await signature_forms(db, account_id)
         # A stored value always wins. With NO settings row, answer what the
         # engine does: drafting is ON only when a reply rule carries
         # DRAFT_EMAIL. A new mailbox has no rules, so it reads OFF (D-EM-6).
@@ -329,13 +395,26 @@ async def get_assistant_settings(
         return {
             "account_id": account_id,
             "about": row.about if row else "",
-            "signature": row.signature if row else "",
+            "signature": forms.stored,
             # The SERVER's plain-text rendering of the signature — the composer
             # seeds this exact text into the body so the draft-write paths'
             # idempotent re-signing recognises it (a client-side re-derivation
             # could differ by whitespace and get double-signed).
-            "signature_text": signature_text((row.signature if row else "") or ""),
+            "signature_text": signature_text(forms.of("new")),
+            # SG-5b (§23.3.6 decision 11): the text of a reply and of a forward.
+            # Each one equals ``signature_text`` while the flag is off.
+            "signature_text_reply": signature_text(forms.of("reply")),
+            "signature_text_forward": signature_text(forms.of("forward")),
+            # Each form that a stored draft can hold, in any ``reply_mode``.
+            "signature_texts_held": [signature_text(f) for f in forms.held()],
             "auto_run": auto_run,
+            # Read-only (task 2267, rule of task 2305): true when the member
+            # chose Auto-run, so the client can tell "the member chose" from
+            # "no stored choice". A row alone is no choice, because a save of
+            # another field writes one. The PUT model has no such field, and
+            # it ignores the one the screen sends back. ``auto_run`` above is
+            # unchanged.
+            "auto_run_chosen": auto_run_chosen(row),
             "cold_email_blocker": (row.cold_email_blocker if row else "OFF") or "OFF",
             "digest_frequency": (row.digest_frequency if row else "OFF") or "OFF",
             "personal_instructions": (
@@ -397,14 +476,18 @@ async def get_assistant_settings(
             "org_domains": (
                 list(getattr(row, "org_domains", None) or []) if row else []
             ),
-            # A missing row reads as false (D-EM-39), as the model default.
-            "insights_enabled": (
-                bool(row.insights_enabled)
-                if row and getattr(row, "insights_enabled", None) is not None
-                else False
-            ),
+            # D-EM-76: a missing row, or a row with no stamp, reads ON. The
+            # rule of ``insights_store.opt_in_sql``, read in Python.
+            "insights_enabled": insights_on(row),
             # Read-only: the account's own domain, always treated as internal.
             "own_domain": own_domain,
+            # Read-only (WS-17 SG-1, §23.3.9): False when this server has no
+            # https address to host a signature image. The editor turns its
+            # upload button off.
+            "signature_image_upload": _signature_upload_on(),
+            # Only a save removes anything (the PUT answer). The key is here so
+            # the GET and the PUT carry the same keys.
+            "signature_removed": [],
         }
 
 
@@ -414,6 +497,16 @@ async def put_assistant_settings(
     user: UserContext = Depends(get_current_user),
 ):
     """Upsert the assistant settings for an account."""
+    # WS-17 SG-1 (D-EM-70): a new HTML signature is cleaned on save, and each
+    # `data:` image in it becomes a hosted image first. This runs BEFORE the
+    # session below, because a hosted image runs a child process for up to
+    # 10 s, and no session waits on it. A signature equal to the stored one
+    # stays byte for byte.
+    from gateway.routes.email.signature_images import (
+        signature_for_save,
+    )
+    signature, signature_removed = await signature_for_save(
+        req.account_id, user.email or "anonymous", req.signature)
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous")
         _log_retired_model_fields(req)
@@ -431,9 +524,14 @@ async def put_assistant_settings(
         from gateway.routes.email.automation.rules import auto_run_on
         auto_run = (req.auto_run if req.auto_run is not None
                     else await auto_run_on(db, req.account_id))
+        # Task 2305: only the member's own Auto-run act stamps the choice: the
+        # marker AND a value. The upsert keeps a stamp that exists (COALESCE),
+        # so no body clears it, and a body with no marker leaves it as it is.
+        choice = req.auto_run_choice is True and req.auto_run is not None
         saved = (await db.execute(text(
             """INSERT INTO email_assistant_settings
-                 (account_id, about, signature, auto_run, cold_email_blocker,
+                 (account_id, about, signature, auto_run, auto_run_chosen_at,
+                  cold_email_blocker,
                   digest_frequency,
                   personal_instructions,
                   writing_style, draft_replies, follow_up_days, draft_confidence,
@@ -441,16 +539,24 @@ async def put_assistant_settings(
                   follow_up_auto_draft, digest_categories, digest_day_of_week,
                   digest_time_of_day, digest_send_to_email, morning_brief_enabled,
                   multi_rule_execution, sensitive_data_protection, org_domains,
-                  insights_enabled, updated_at)
-               VALUES (:aid, :about, :sig, :auto, :cold,
+                  insights_enabled, insights_chosen_at, updated_at)
+               VALUES (:aid, :about, :sig, :auto,
+                       CASE WHEN CAST(:choice AS boolean) THEN now() END,
+                       :cold,
                        :digest,
                        :pi, :ws, :dr, :fu, :dc, :fua, :funr, :fuad, :dcat,
-                       :ddow, :dtod, :dste, :mbe, :mre, :sdp, :orgd, :ins,
+                       :ddow, :dtod, :dste, :mbe, :mre, :sdp, :orgd,
+                       CASE WHEN CAST(:ins_choice AS boolean)
+                            THEN CAST(:ins AS boolean) ELSE false END,
+                       CASE WHEN CAST(:ins_choice AS boolean) THEN now() END,
                        now())
                ON CONFLICT (account_id) DO UPDATE SET
                  about = EXCLUDED.about,
                  signature = EXCLUDED.signature,
                  auto_run = EXCLUDED.auto_run,
+                 auto_run_chosen_at = COALESCE(
+                     email_assistant_settings.auto_run_chosen_at,
+                     EXCLUDED.auto_run_chosen_at),
                  cold_email_blocker = EXCLUDED.cold_email_blocker,
                  digest_frequency = EXCLUDED.digest_frequency,
                  personal_instructions = EXCLUDED.personal_instructions,
@@ -469,11 +575,18 @@ async def put_assistant_settings(
                  multi_rule_execution = EXCLUDED.multi_rule_execution,
                  sensitive_data_protection = EXCLUDED.sensitive_data_protection,
                  org_domains = EXCLUDED.org_domains,
-                 insights_enabled = EXCLUDED.insights_enabled,
+                 insights_enabled = CASE WHEN CAST(:ins_choice AS boolean)
+                     THEN EXCLUDED.insights_enabled
+                     ELSE email_assistant_settings.insights_enabled END,
+                 insights_chosen_at = CASE WHEN CAST(:ins_choice AS boolean)
+                     THEN EXCLUDED.insights_chosen_at
+                     ELSE email_assistant_settings.insights_chosen_at END,
                  updated_at = now()
-               RETURNING learned_writing_style"""
-        ), {"aid": req.account_id, "about": req.about, "sig": req.signature,
-            "auto": auto_run, "cold": req.cold_email_blocker or "OFF",
+               RETURNING learned_writing_style, auto_run, auto_run_chosen_at,
+                         insights_enabled, insights_chosen_at"""
+        ), {"aid": req.account_id, "about": req.about, "sig": signature,
+            "auto": auto_run, "choice": choice,
+            "cold": req.cold_email_blocker or "OFF",
             "digest": req.digest_frequency or "OFF",
             "pi": req.personal_instructions, "ws": req.writing_style,
             "dr": req.draft_replies, "fu": awaiting,
@@ -488,7 +601,8 @@ async def put_assistant_settings(
             "mre": req.multi_rule_execution,
             "sdp": req.sensitive_data_protection,
             "orgd": org_domains,
-            "ins": req.insights_enabled})).fetchone()
+            "ins": bool(req.insights_enabled),
+            "ins_choice": req.insights_choice is True})).fetchone()
         # inbox-zero parity: the "Auto draft replies" toggle adds/removes the
         # DRAFT_EMAIL action on the "Reply" rule (like inbox-zero's
         # enableDraftRepliesAction), so to-reply mail is auto-drafted when on.
@@ -505,7 +619,9 @@ async def put_assistant_settings(
             "SELECT email_address FROM email_accounts WHERE id = :aid"
         ), {"aid": req.account_id})).fetchone()
         from gateway.routes.email.automation.identity import _domain_of  # noqa: PLC0415
-        from gateway.routes.email.signature import signature_text
+        from gateway.routes.email.signature import signature_forms, signature_text
+        # WS-17 SG-2 (D-EM-66): the composer seeds the text of the ``new`` form.
+        forms = await signature_forms(db, req.account_id, stored=signature or "")
         own_domain = _domain_of(getattr(acc_row, "email_address", "") or "")
         # The answer carries EVERY key the GET carries. SettingsTab keeps this
         # body as its state and PUTs it back on the next change, so a missing
@@ -514,9 +630,18 @@ async def put_assistant_settings(
         return {
             "account_id": req.account_id,
             "about": req.about or "",
-            "signature": req.signature or "",
-            "signature_text": signature_text(req.signature or ""),
+            "signature": signature or "",
+            "signature_text": signature_text(forms.of("new")),
+            # SG-5b (§23.3.6 decision 11): the text of a reply and of a forward.
+            # Each one equals ``signature_text`` while the flag is off.
+            "signature_text_reply": signature_text(forms.of("reply")),
+            "signature_text_forward": signature_text(forms.of("forward")),
+            # Each form that a stored draft can hold, in any ``reply_mode``.
+            "signature_texts_held": [signature_text(f) for f in forms.held()],
             "auto_run": auto_run,
+            # Task 2305: the GET's rule over the row that the upsert
+            # RETURNs. A save of another field is no choice.
+            "auto_run_chosen": auto_run_chosen(saved),
             "cold_email_blocker": req.cold_email_blocker or "OFF",
             "digest_frequency": req.digest_frequency or "OFF",
             "personal_instructions": req.personal_instructions or "",
@@ -538,8 +663,14 @@ async def put_assistant_settings(
             "multi_rule_execution": req.multi_rule_execution,
             "sensitive_data_protection": req.sensitive_data_protection,
             "org_domains": org_domains,
-            "insights_enabled": req.insights_enabled,
+            # D-EM-76: the stored choice, which the upsert RETURNs. A body
+            # with no marker changes nothing.
+            "insights_enabled": insights_on(saved),
             "own_domain": own_domain,
+            "signature_image_upload": _signature_upload_on(),
+            # WS-17 SG-1 (D-EM-70): each link or image address that the clean
+            # of THIS save removed, so the dialog can name it.
+            "signature_removed": signature_removed,
         }
 
 

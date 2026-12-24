@@ -95,6 +95,12 @@ _SCHEDULER = _INGESTION / "scheduler.py"
 _SYNC_STEPS = (_INGESTION / "body_backfill.py", _INGESTION / "email_embeddings.py")
 
 
+async def _no_auth_wait(*_a, **_k):
+    """No sign-in wait (task 4211), so the loop syncs at once and reads no
+    database."""
+    return None
+
+
 @pytest.fixture()
 def unbound():
     """Run the test with NO tenant bound, whatever an earlier test left."""
@@ -176,6 +182,7 @@ async def test_the_loop_binds_its_org_over_an_inherited_one(monkeypatch):
     monkeypatch.setattr(sched, "_sync_account", _sync)
     monkeypatch.setattr(sched, "run_hook", _hook)
     monkeypatch.setattr(sched, "_get_account_sync_interval", _interval)
+    monkeypatch.setattr(sched, "_auth_wait_left", _no_auth_wait)
     monkeypatch.setattr(sched.asyncio, "sleep", _stop)
 
     inherited = bind_tenant("org-of-the-request")

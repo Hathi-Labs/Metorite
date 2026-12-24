@@ -341,3 +341,147 @@ describe("a stash that overwrites the oldest full slot forgets that account's pu
     expect(setCookies(res)).toEqual({ "__Host-mt-acct-2": a });
   });
 });
+
+describe("push-status reads each account's push reach AS that account (PUSH-ASK)", () => {
+  const ENDPOINT = "https://fcm.googleapis.com/fcm/send/device-1";
+
+  /** A gateway where `interrupts` and `registered` follow the acting email. */
+  function gateway(flagged: string[], registered: string[]) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const who = new Headers(init?.headers).get("X-User-Email") ?? "";
+        if (String(url).endsWith("/push/public-key")) {
+          return Response.json({ public_key: "k", prompt: false, interrupts: flagged.includes(who) });
+        }
+        if (String(url).endsWith("/push/subscriptions/status")) {
+          return Response.json({ registered: registered.includes(who) });
+        }
+        return new Response(null, { status: 404 });
+      }),
+    );
+  }
+  const calls = () =>
+    vi.mocked(fetch).mock.calls.map(([url, init]) => ({
+      url: String(url).replace(/^.*\/push\//, "/push/"),
+      who: new Headers(init?.headers).get("X-User-Email"),
+      body: init?.body ? JSON.parse(String(init.body)) : null,
+    }));
+
+  it("answers the active account first, then each slot, each read as that account", async () => {
+    authed.email = "a@one.test";
+    gateway(["a@one.test", "b@two.test"], ["a@one.test"]);
+    const a = await token("a@one.test");
+    const b = await token("b@two.test");
+    const c = await token("c@three.test");
+    const res = await post("push-status", { [SESSION]: a, "__Host-mt-acct-1": b, "__Host-mt-acct-3": c }, {
+      body: { push_endpoint: ENDPOINT },
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      accounts: [
+        { email: "a@one.test", slot: null, interrupts: true, registered: true },
+        { email: "b@two.test", slot: 1, interrupts: true, registered: false },
+        { email: "c@three.test", slot: 3, interrupts: false, registered: false },
+      ],
+    });
+    // The status read goes only for a flagged account, AS that account, with this endpoint.
+    const status = calls().filter((x) => x.url === "/push/subscriptions/status");
+    expect(status.map((x) => x.who).sort()).toEqual(["a@one.test", "b@two.test"]);
+    for (const x of status) expect(x.body).toEqual({ endpoint: ENDPOINT });
+  });
+
+  it("with no endpoint, reads only the flag, and every account reads not registered", async () => {
+    authed.email = "a@one.test";
+    gateway(["a@one.test"], ["a@one.test"]);
+    const a = await token("a@one.test");
+    const res = await post("push-status", { [SESSION]: a }, { body: {} });
+    expect(await res.json()).toEqual({ accounts: [{ email: "a@one.test", slot: null, interrupts: true, registered: false }] });
+    expect(calls().map((x) => x.url)).toEqual(["/push/public-key"]);
+  });
+
+  it("a gateway fault reads off, and push off (404) reads off", async () => {
+    authed.email = "a@one.test";
+    const a = await token("a@one.test");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 404 })));
+    expect(await (await post("push-status", { [SESSION]: a }, { body: { push_endpoint: ENDPOINT } })).json()).toEqual({
+      accounts: [{ email: "a@one.test", slot: null, interrupts: false, registered: false }],
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("down"); }));
+    expect(await (await post("push-status", { [SESSION]: a }, { body: { push_endpoint: ENDPOINT } })).json()).toEqual({
+      accounts: [{ email: "a@one.test", slot: null, interrupts: false, registered: false }],
+    });
+  });
+
+  it("refuses when Auth.js names another account than the cookie, and from another site", async () => {
+    authed.email = "z@evil.test";
+    const a = await token("a@one.test");
+    expect((await post("push-status", { [SESSION]: a }, { body: {} })).status).toBe(401);
+    authed.email = "a@one.test";
+    expect((await post("push-status", { [SESSION]: a }, { body: {}, fetchSite: "cross-site" })).status).toBe(403);
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+  });
+});
+
+describe("push-enable saves this browser for a slot account AS that account (PUSH-ASK)", () => {
+  const SUB = {
+    endpoint: "https://fcm.googleapis.com/fcm/send/device-1",
+    expirationTime: null,
+    keys: { p256dh: "p", auth: "a" },
+    user_agent: "Firefox",
+  };
+  const calls = () =>
+    vi.mocked(fetch).mock.calls.map(([url, init]) => ({
+      method: init?.method ?? "GET",
+      url: String(url),
+      who: new Headers(init?.headers).get("X-User-Email"),
+      body: init?.body ? JSON.parse(String(init.body)) : null,
+    }));
+
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: true }, { status: 201 })));
+  });
+
+  it("posts the subscription AS the slot account, and drops every other field", async () => {
+    authed.email = "a@one.test";
+    const a = await token("a@one.test");
+    const b = await token("b@two.test");
+    const res = await post("push-enable", { [SESSION]: a, "__Host-mt-acct-2": b }, {
+      body: { slot: 2, subscription: { ...SUB, member_email: "z@evil.test", organization_id: "x" }, email: "z@evil.test" },
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    const [call] = calls();
+    expect(calls()).toHaveLength(1);
+    expect(call).toMatchObject({ method: "POST", who: "b@two.test" });
+    expect(call.url).toMatch(/\/push\/subscriptions$/);
+    expect(call.body).toEqual({ endpoint: SUB.endpoint, keys: SUB.keys, user_agent: "Firefox" });
+  });
+
+  it("refuses the active account, an empty slot, a bad slot and a bad subscription, and sends nothing", async () => {
+    authed.email = "a@one.test";
+    const a = await token("a@one.test");
+    const b = await token("b@two.test");
+    // A leftover slot of the active account: it saves through /api/push as itself.
+    expect((await post("push-enable", { [SESSION]: a, "__Host-mt-acct-1": a }, { body: { slot: 1, subscription: SUB } })).status).toBe(409);
+    expect((await post("push-enable", { [SESSION]: a }, { body: { slot: 1, subscription: SUB } })).status).toBe(409);
+    expect((await post("push-enable", { [SESSION]: a, "__Host-mt-acct-1": b }, { body: { slot: 9, subscription: SUB } })).status).toBe(409);
+    for (const bad of [null, { ...SUB, endpoint: "http://10.0.0.5/x" }, { ...SUB, keys: null }, { endpoint: SUB.endpoint }]) {
+      expect((await post("push-enable", { [SESSION]: a, "__Host-mt-acct-1": b }, { body: { slot: 1, subscription: bad } })).status).toBe(400);
+    }
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+  });
+
+  it("refuses when Auth.js names another account, and passes a gateway refusal on", async () => {
+    const a = await token("a@one.test");
+    const b = await token("b@two.test");
+    authed.email = "z@evil.test";
+    expect((await post("push-enable", { [SESSION]: a, "__Host-mt-acct-1": b }, { body: { slot: 1, subscription: SUB } })).status).toBe(401);
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+    authed.email = "a@one.test";
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ detail: "x" }, { status: 422 })));
+    const res = await post("push-enable", { [SESSION]: a, "__Host-mt-acct-1": b }, { body: { slot: 1, subscription: SUB } });
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ ok: false });
+  });
+});

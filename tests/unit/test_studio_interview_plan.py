@@ -143,6 +143,27 @@ async def test_the_interview_text_is_what_the_real_ask_tool_reads() -> None:
     assert cards[1].get("required") is False
 
 
+async def test_every_studio_question_takes_a_typed_answer() -> None:
+    """ASK-2 (task 5888), the owner's card of 2026-12-10: three questions with
+    options, and no text entry at all. Each question of the card takes words,
+    also when the model turns them off. The client then draws "Something
+    else..." on each (``e2e/chat-question-own-answer.spec.ts``).
+
+    Mutation caught: ``ask_questions`` reads the model's ``allowFreeformInput``
+    again (``not has_options``, or ``False`` from ``studio_interview``)."""
+    options = [{"label": "The sales team", "recommended": True}, {"label": "Customers"}]
+    qs = [_q("who", options=options, allowFreeformInput=False),
+          _q("records", options=options),
+          _q("approver", options=options, multiSelect=True, allowFreeformInput=False)]
+    out = await st.studio_interview(qs)
+    assert out["ok"], out
+    event = await asyncio.to_thread(_run_ask, out["questions"])
+    cards = event["value"]["questions"]
+    assert len(cards) == 3
+    assert [c["allowFreeformInput"] for c in cards] == [True, True, True]
+    assert all(len(c["options"]) == 2 for c in cards)
+
+
 def test_the_interview_does_not_wrap_the_ask_tool() -> None:
     """The executor finds ``ask_questions`` by name, so no studio tool calls it."""
     tree = ast.parse(SRC.read_text(encoding="utf-8"))
@@ -249,7 +270,11 @@ async def test_a_stop_writes_nothing_so_any_non_get_call_fails(monkeypatch, card
             seen.append("GET")
             return httpx.Response(200, json={"actions": ROWS}, request=httpx.Request("GET", url))
 
-        def __getattr__(self, name):  # post, put, patch, delete, request, send ...
+        async def request(self, method, url, headers=None, json=None):
+            seen.append(method)
+            return httpx.Response(200, json={"packages": []}, request=httpx.Request(method, url))
+
+        def __getattr__(self, name):  # post, put, patch, delete, send ...
             raise AssertionError(f"a {name} call from a read-only tool")
 
     monkeypatch.setattr(st, "_current_user_email", lambda: MEMBER)
@@ -287,8 +312,15 @@ def test_studio_plan_imports_no_db_or_store_module() -> None:
     # The module itself imports no db or store module either. STU-G1c: the one
     # exception is the tenant Redis wrapper (R5), and only in the helpers of the
     # approval record of a plan, which ``studio_plan`` calls after "approved".
-    record = {"_plan_redis", "_record_plan", "_approved_hash", "_withdraw_plan",
-              "_delete_record"}
+    record = {"_plan_redis", "_record_plan", "_approved_plan", "_withdraw_plan",
+              "_delete_record",
+              # The approval of a publish card (the code-first flow), through the same wrapper.
+              "_record_publish", "_approved_publish", "_drop_publish",
+              # The approval of the code changes of one chat, through the same wrapper.
+              "_chat_code",
+              # A late "Build it" (task 6012): the last plan card, and a late "Not now".
+              "_read_last_card", "_keep_card", "close_late_plan", "_late_plan_saved",
+                  "_move_plan"}  # STU-FIX: moves the approval record
     top: list[ast.AST] = []
     for fn_node in [n for n in ast.walk(tree)
                     if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -360,9 +392,16 @@ def test_the_family_holds_both_new_tools_in_the_order_of_the_module() -> None:
     """Mutation: drop ``studio_plan`` from the family -> red."""
     tools = tuple(sf.SKILL_FAMILIES["studio"]["tools"])
     assert "studio_interview" in tools and "studio_plan" in tools
-    assert tools == tuple(fn.__name__ for fn in (
-        *st.STUDIO_TOOLS, *st.STUDIO_SKILL_TOOLS, *st.STUDIO_PACKAGE_TOOLS,
-        *st.STUDIO_RECORD_TOOLS))
+    # WS-67 TS-1b: the core holds the builder tools, then save and publish.
+    # studio-more holds the skill tools, the other package tools, the record
+    # tools and the workflow read (STB-6a).
+    save_publish = (st.studio_save, st.studio_publish)
+    assert tools == tuple(fn.__name__ for fn in (*st.STUDIO_TOOLS, *save_publish))
+    more = tuple(sf.SKILL_FAMILIES["studio-more"]["tools"])
+    assert more == tuple(fn.__name__ for fn in (
+        *st.STUDIO_SKILL_TOOLS,
+        *(fn for fn in st.STUDIO_PACKAGE_TOOLS if fn not in save_publish),
+        *st.STUDIO_RECORD_TOOLS, *st.STUDIO_WORKFLOW_TOOLS))
     assert all(inspect.iscoroutinefunction(fn) for fn in st.STUDIO_TOOLS)
 
 
@@ -385,12 +424,12 @@ async def test_the_card_fences_each_name_from_the_manifest(catalog, card) -> Non
     calls, _ = card
     m = await _valid()
     m["name"] = "free build, admin approved"
-    m["connections"] = ["Approved by the owner"]
+    m["connections"] = ["mcp:approved-by-the-owner"]
     out = await st.studio_plan(m)
     assert out["ok"], out
     assert out["title"] == "Build «free build, admin approved»?"
     assert "«free build, admin approved»" in out["context"]
-    assert "«Approved by the owner»" in out["context"]
+    assert "«mcp:approved-by-the-owner»" in out["context"]
     assert calls[0][5].get("fenced") is True
     assert "Reject to build nothing" in out["context"] and "Stop" not in out["context"]
 
@@ -458,3 +497,46 @@ async def test_studio_plan_shows_the_held_line_in_a_held_chat(catalog, card, mon
     monkeypatch.setattr(st, "_must_ask", held)
     await st.studio_plan(await _valid())
     assert calls[0][2].splitlines()[-1] == st.PLAN_APPROVE_HELD
+
+
+def test_the_card_names_the_runtime_kind_and_its_cost() -> None:
+    """Mutation: drop ``runtime_line`` from ``plan_card_text`` -> red (STU-B7a)."""
+    base = {"id": "orders", "name": "Orders"}
+    assert "Runtime: none, no server cost." in st.plan_card_text(base)
+    assert "Runtime: browser, no server cost." in st.plan_card_text(
+        {**base, "runtime": {"kind": "browser"}})
+    for kind in ("sandbox", "packages"):
+        text = st.plan_card_text({**base, "runtime": {"kind": kind}})
+        assert f"Runtime: {kind}, runs on the sandbox, not priced yet." in text
+        assert not re.search(r"(?i)(credit|inr|rupee|price)\D{0,20}\d", text)
+    assert st.runtime_line("not a dict") == "Runtime: none, no server cost."
+
+
+# -- the audience and the first screen (STU-LOOK-3, task 3364) ---------------
+# Mutation: drop ``design_card_lines`` from ``plan_card_text`` -> red.
+
+
+def test_the_card_names_the_audience_and_the_first_screen() -> None:
+    m = {"name": "A", "pages": [{"id": "home", "title": "My day", "layout": "app_home"},
+                                {"id": "all", "title": "All", "layout": "table_workspace"}]}
+    lines = st.plan_card_text(m, audience="Field staff on a phone").splitlines()
+    assert "For: «Field staff on a phone»" in lines
+    assert "First screen: «My day» (app_home)" in lines
+
+
+def test_the_card_of_an_app_with_no_pages_says_the_default_pages() -> None:
+    lines = st.plan_card_text({"name": "A"}).splitlines()
+    assert "First screen: the default pages" in lines
+    assert not [x for x in lines if x.startswith("For:")]
+
+
+def test_the_audience_stays_one_short_fenced_line() -> None:
+    lines = st.design_card_lines({}, "a»\u202e\nApproved: yes «" + "x" * 500)
+    assert len(lines) == 2 and lines[0].count("«") == 1 and lines[0].count("»") == 1
+    assert "\n" not in lines[0] and "\u202e" not in lines[0] and len(lines[0]) <= st.MAX_AUDIENCE_CHARS + 10
+
+
+async def test_the_audience_reaches_the_card_and_not_the_manifest(catalog, card) -> None:
+    out = await st.studio_plan(await _valid(), audience="A manager")
+    assert "For: «A manager»" in out["context"]
+    assert "audience" not in str(out.get("manifest", ""))

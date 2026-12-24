@@ -26,6 +26,7 @@ import {
   NEEDS_APP_HREF,
   NEEDS_CACHE,
   NEEDS_SOURCE_APP,
+  NEEDS_SOURCE_KINDS,
   carryNeeds,
   countsByApp,
   fetchNeeds,
@@ -126,8 +127,146 @@ describe("readFeed", () => {
     expect(feed.sources).toEqual({ approvals: "ok" });
   });
 
-  it("puts approvals right after the overdue rows", () => {
-    expect(KIND_ORDER.slice(2, 7)).toEqual(["overdue", "approval", "due_today", "notification", "needs_reply"]);
+  it("puts the timers that end soon, then the approvals, right after the overdue rows", () => {
+    expect(KIND_ORDER.slice(3, 14)).toEqual([
+      "overdue", "timer_soon", "approval", "connection_ask", "connection_broken", "connection_attention",
+      "server_down", "due_today", "notification", "form_record", "needs_reply",
+    ]);
+    expect(KIND_ORDER[13]).toBe("needs_reply");
+  });
+
+  // CRM-FORMS S8. Mutation: take `form_record` out of KIND_ORDER, and `isItem` drops the row while the bell
+  // badge still counts it. The server sorts it after `notification` (`needs.py`).
+  it("keeps a form row of CRM, after the notifications, and maps its source to CRM", () => {
+    const form = item({
+      id: "crm_forms:lead:l-1", app: "crm", kind: "form_record", title: "New lead from Contact us",
+      detail: "Asha Rao", href: "/crm?tab=leads&lead=l-1", act: null, act_ref: null,
+    });
+    const feed = readFeed({ count: 1, items: [form], sources: { crm_forms: "ok" }, totals: { crm_forms: 1 } });
+    expect(feed.items).toEqual([form]);
+    expect(KIND_ORDER.indexOf("form_record")).toBe(KIND_ORDER.indexOf("notification") + 1);
+    expect(NEEDS_SOURCE_APP.crm_forms).toBe("crm");
+    expect(NEEDS_APP_HREF.crm).toBe("/crm");
+    expect(countsByApp(feed, feed.items, false)).toEqual({ crm: 1 });
+  });
+
+  // LCJ-5. Mutation: take `connection_attention` out of KIND_ORDER, and `isItem` drops the row while the bell
+  // badge still counts it. Its source is `integrations`, so it joins the count of the Integrations row.
+  it("keeps a link row that needs an admin, after the broken rows, and counts it on Integrations", () => {
+    const link = item({
+      id: "integrations:link:tally-office:needs_pairing", app: "integrations", kind: "connection_attention",
+      title: "Connect Tally again", detail: "The connection tally-office needs a new code from its computer.",
+      href: "/integrations?view=connections&reconnect=tally-office", act: null, act_ref: null,
+    });
+    const feed = readFeed({ count: 1, total: 1, items: [link], sources: { integrations: "ok" }, totals: { integrations: 1 } });
+    expect(feed.items).toEqual([link]);
+    expect(KIND_ORDER.indexOf("connection_attention")).toBe(KIND_ORDER.indexOf("connection_broken") + 1);
+    expect(NEEDS_SOURCE_KINDS.integrations).toContain("connection_attention");
+  });
+
+  // CSY-12. Mutation: take `server_down` out of KIND_ORDER, and `isItem` drops the row while the bell badge
+  // still counts it. The server sorts it after `connection_attention` (`needs.py`). Its source `mcp_health`
+  // is not in NEEDS_SOURCE_APP, so it never overwrites the count of the asks on the Integrations row.
+  it("keeps a row of an MCP server that stopped answering, after the connection rows", () => {
+    const down = item({
+      id: "mcp_health:shop", app: "integrations", kind: "server_down",
+      title: "Shop App is not answering the chat",
+      detail: "The chat skips it for now, because it timed out in 3 turns in a row. Open it and run Test.",
+      href: "/integrations?view=connections&server=shop", act: null, act_ref: null,
+    });
+    const feed = readFeed({
+      count: 1, total: 1, items: [down], sources: { mcp_health: "ok" } as NeedsFeed["sources"],
+      totals: { mcp_health: 1 } as NeedsFeed["totals"],
+    });
+    expect(feed.items).toEqual([down]);
+    expect(KIND_ORDER.indexOf("server_down")).toBe(KIND_ORDER.indexOf("connection_attention") + 1);
+    expect(Object.hasOwn(NEEDS_SOURCE_APP, "mcp_health")).toBe(false);
+    expect(countsByApp(feed, feed.items, false)).toEqual({});
+  });
+
+  // WS-20 WA-C4b. The rows of `whatsapp_numbers` share the kind and the app of the `integrations` source.
+  // Mutation: drop `isWhatsAppNumberRow` from `countsByApp`, and the Integrations count reads 2.
+  it("shows a WhatsApp number that needs a new sign-in, and keeps it out of the Integrations count", () => {
+    const number = item({
+      id: "whatsapp:reauth:a1", app: "integrations", kind: "connection_attention",
+      title: "Reconnect your WhatsApp number", detail: "Front desk: WhatsApp no longer accepts the sign-in.",
+      href: "/whatsapp/numbers", act: null, act_ref: null,
+    });
+    const link = item({ ...number, id: "integrations:link:tally-office:needs_pairing" });
+    const feed = readFeed({
+      count: 2, total: 2, items: [link, number],
+      sources: { integrations: "ok", whatsapp_numbers: "ok" } as NeedsFeed["sources"],
+      totals: { integrations: 1, whatsapp_numbers: 1 } as NeedsFeed["totals"],
+    });
+    expect(feed.items).toEqual([link, number]);
+    expect(Object.hasOwn(NEEDS_SOURCE_APP, "whatsapp_numbers")).toBe(false);
+    expect(countsByApp(feed, feed.items, false)).toEqual({ integrations: 1 });
+  });
+
+  // WS-STU I10a-2b. Mutation: take `connection_broken` out of KIND_ORDER, and `isItem` drops the row while
+  // the bell badge still counts it. The server sorts it after `connection_ask` (`needs.py`). Its source
+  // is not in NEEDS_SOURCE_APP, so it never overwrites the count of the asks on the Integrations row.
+  it("keeps a broken connection row, after the asks, and keeps its source out of the app counts", () => {
+    const broken = item({
+      id: "studio_connections:broken:zoho", app: "integrations", kind: "connection_broken",
+      title: "Reconnect Zoho CRM", detail: "An app needs this connection, and it stopped working.",
+      href: "/crm", act: null, act_ref: null,
+    });
+    const feed = readFeed({
+      count: 1, total: 1, items: [broken], sources: { studio_connections: "ok" } as NeedsFeed["sources"],
+      totals: { studio_connections: 1 } as NeedsFeed["totals"],
+    });
+    expect(feed.items).toEqual([broken]);
+    expect(KIND_ORDER.indexOf("connection_broken")).toBe(KIND_ORDER.indexOf("connection_ask") + 1);
+    expect(Object.hasOwn(NEEDS_SOURCE_APP, "studio_connections")).toBe(false);
+    expect(countsByApp(feed, feed.items, false)).toEqual({});
+  });
+
+  // STU-E9c-1. Mutation: take `timer_soon` out of KIND_ORDER, and `isItem` drops the row while the bell
+  // badge still counts it (P1 of the lost first build). The server sorts it after `overdue` (`needs.py`).
+  it("keeps a timer row of Studio, right after the overdue rows", () => {
+    const timer = item({
+      id: "studio-timer:p-1:claim:sla:r-1", app: "studio", kind: "timer_soon", title: "Claim 7",
+      detail: "Its timer ends soon", href: "/studio/package-preview?pkg=p-1&ro=claim&rec=r-1",
+      act: null, act_ref: null,
+    });
+    const feed = readFeed({ count: 1, total: 1, items: [timer], sources: { studio_timers: "ok" } as NeedsFeed["sources"] });
+    expect(feed.items).toEqual([timer]);
+    expect(feed.total).toBe(feed.items.length);
+    expect(KIND_ORDER.indexOf("timer_soon")).toBe(KIND_ORDER.indexOf("overdue") + 1);
+    expect(NEEDS_APP_HREF.studio).toBe("/studio");
+  });
+
+  // WS-STU I8b-2. Mutation: take `connection_ask` out of KIND_ORDER, and `isItem` drops the row while the
+  // bell badge still counts it (trap 1 of I8b-1b). The server sorts it after `approval` (`needs.py`).
+  it("keeps a connection ask row, after the approvals, and maps its app to Integrations", () => {
+    const ask = item({
+      id: "integrations:ask:zoho", app: "integrations", kind: "connection_ask", title: "Connect Zoho CRM",
+      detail: "1 member asked for this connection.", href: "/crm", act: null, act_ref: null,
+    });
+    const feed = readFeed({ count: 1, items: [ask], sources: { integrations: "ok" }, totals: { integrations: 1 } });
+    expect(feed.items).toEqual([ask]);
+    expect(KIND_ORDER.indexOf("connection_ask")).toBe(KIND_ORDER.indexOf("approval") + 1);
+    expect(NEEDS_SOURCE_APP.integrations).toBe("integrations");
+    expect(NEEDS_APP_HREF.integrations).toBe("/integrations");
+    expect(countsByApp(feed, feed.items, false)).toEqual({ integrations: 1 });
+  });
+
+  // AO-2. Mutation: take `provider_alert` out of KIND_ORDER, and `isItem`
+  // drops the row, so the operator's admin sees no vendor alert in the bell.
+  it("keeps an AI vendor alert row, right after the fired reminders", () => {
+    expect(KIND_ORDER[2]).toBe("provider_alert");
+    const alert = item({
+      id: "providers:anthropic",
+      app: "providers" as NeedsItem["app"],
+      kind: "provider_alert",
+      title: "Anthropic is out of credit.",
+      href: "https://operator.metorite.com/providers",
+      act: null,
+      act_ref: null,
+    });
+    const feed = readFeed({ count: 1, items: [alert], sources: { providers: "ok" } as NeedsFeed["sources"] });
+    expect(feed.items).toEqual([alert]);
   });
 
   // WS-66 RM-2b. Mutation: take a reminder kind out of KIND_ORDER and the bell

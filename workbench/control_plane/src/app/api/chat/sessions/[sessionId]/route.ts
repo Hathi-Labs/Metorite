@@ -4,6 +4,7 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/lib/gateway";
+import { refuseUnsafePath } from "@/lib/gatewayPath";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +16,8 @@ export async function PATCH(
   if (me instanceof NextResponse) return me;
   try {
     const { sessionId } = await params;
+    const refused = refuseUnsafePath([sessionId]);
+    if (refused) return refused;
     const body = await req.json();
     const res = await gatewayFetch(`${GATEWAY_URL}/chat/sessions/${sessionId}`, {
       method: "PATCH",
@@ -43,10 +46,14 @@ export async function DELETE(
   if (me instanceof NextResponse) return me;
   try {
     const { sessionId } = await params;
+    const refused = refuseUnsafePath([sessionId]);
+    if (refused) return refused;
     const res = await gatewayFetch(`${GATEWAY_URL}/chat/sessions/${sessionId}`, {
       method: "DELETE",
       headers: await gatewayHeaders(),
-      signal: AbortSignal.timeout(5_000),
+      // WS-60 AM-10: with the artifact registry on, the gateway first moves
+      // the chat's files to the library. Many files take longer than a row.
+      signal: AbortSignal.timeout(30_000),
     });
     return new NextResponse(null, { status: res.status });
   } catch (err) {

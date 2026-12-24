@@ -78,6 +78,8 @@ from gateway.routes.studio import actions, packages
 from gateway.studio import objects_store
 from gateway.studio import packages_store as store
 
+from tests.unit import _r8_lists as r8_lists
+
 ORG = str(uuid.uuid4())
 OTHER = str(uuid.uuid4())
 ANA = "ana@example.test"
@@ -124,7 +126,8 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
     w = SimpleNamespace(
         packages={}, versions=[], objects={}, org=None, log=[], sessions=0, audits=[],
         sync_calls=[], sync_error=None, catalog_fail=False, catalog_ids=["x"],
-        publish_catalogs=[], version_reads=[], expected=[],
+        publish_catalogs=[], version_reads=[], expected=[], authors=[], held=[],
+        held_asks=[],
         clock=datetime(2026, 11, 3, tzinfo=UTC))
 
     def tick() -> datetime:
@@ -157,7 +160,12 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
             live_version=r["live_version"], created_at=r["created"], updated_at=r["updated"],
             manifest_id=r["manifest"]["id"]) for r in rows]
 
-    async def create_package(db, member, manifest):
+    async def create_package(db, member, manifest, *, author, open_keys=None):
+        # STU-LAND (task 5554): the route passes the flags of the session org (``_dark_keys_open``).
+        store.dark_key_errors(manifest, None, open_keys)
+        # G17: the author is the session member, or Mira on a chat stamp. Never a body field.
+        assert author in (store.member_author(member), store.MIRA_AUTHOR)
+        w.authors.append(("create", author))
         store.check_manifest(manifest)
         pid = str(uuid.uuid4())
         now = tick()
@@ -167,7 +175,10 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
             "live_version": None, "created": now, "updated": now}
         return _package(w.packages[pid])
 
-    async def update_manifest(db, member, pid, manifest, *, expected_hash=None):
+    async def update_manifest(db, member, pid, manifest, *, author, expected_hash=None, open_keys=None):
+        # G17: the author is the session member, or Mira on a chat stamp. Never a body field.
+        assert author in (store.member_author(member), store.MIRA_AUTHOR)
+        w.authors.append(("save", author))
         row = db.mine(member, pid)
         store.check_manifest(manifest)
         if row is None:
@@ -180,15 +191,19 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
         row["updated"] = tick()
         return _package(row)
 
-    async def publish_version(db, member, pid, notes, *, catalog, expected_hash=None):
+    async def publish_version(db, member, pid, notes, *, catalog, expected_hash=None,
+                              files_expected_hash=None, studio_held=None, via=""):
         w.log.append("publish")
         w.publish_catalogs.append(dict(catalog))
         w.expected.append(expected_hash)
+        w.held.append((files_expected_hash, studio_held))
         row = db.mine(member, pid)
         if row is None:
             return None
         note = store._notes(notes)
         store._expect(row["manifest"], expected_hash)
+        if row.get("files") and files_expected_hash is None:  # G8b review, P2
+            raise store.DraftFilesUnnamed(store.DRAFT_FILES_UNNAMED_TEXT)
         encoded = store._check_publishable(row["manifest"], catalog)
         number = 1 + max((v["version"] for v in w.versions if v["app"] == pid), default=0)
         entry = {"app": pid, "version": number, "manifest": copy.deepcopy(row["manifest"]),
@@ -206,7 +221,13 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
                       key=lambda v: -v["version"])
         return [_version(pid, v, manifest=False) for v in rows[:limit]]
 
-    async def sync_objects(db, actor, *, package_id, objects):
+    async def get_version(db, member, pid, version):
+        if db.mine(member, pid) is None:
+            return None
+        found = [v for v in w.versions if v["app"] == pid and v["version"] == version]
+        return _version(pid, found[0]) if found else None
+
+    async def sync_objects(db, actor, *, package_id, objects, reads, held):
         w.log.append("sync")
         w.sync_calls.append({"actor": actor, "package_id": package_id,
                              "objects": copy.deepcopy(objects)})
@@ -226,21 +247,34 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
             fields=tuple(objects_store.parse_field_spec(f) for f in o.get("fields", [])))
             for o in w.objects.get(package_id, {}).values()]
 
-    async def catalog_rows():
+    async def catalog_rows(**_k):
         w.log.append("catalog")
         if w.catalog_fail:
             raise RuntimeError("the catalog is down")
         return [{"id": i, "class": "A"} for i in w.catalog_ids]
 
+    async def version_files_sha256(db: Any, member: str, pid: str, version: int) -> Any:
+        return None  # a version with no files
+
     async def audit(**kw: Any) -> None:
         w.audits.append(kw)
 
+    async def holding(members: Any, org: str) -> dict[str, bool]:
+        # G8b: the publish asks the resolver before its session (J7a).
+        w.log.append("held")
+        asked = [str(m).strip().lower() for m in members]
+        w.held_asks.append((asked, org, w.sessions))
+        return {who: True for who in asked}
+
     monkeypatch.setattr(packages, "_tenant_session", _session)
     monkeypatch.setattr(packages, "record_app_audit_bound", audit)
+    monkeypatch.setattr(packages, "members_holding_studio", holding)
     monkeypatch.setattr(actions, "catalog_rows", catalog_rows)
     for name, fn in (("get_package", get_package), ("list_summaries", list_summaries),
                      ("create_package", create_package), ("update_manifest", update_manifest),
-                     ("publish_version", publish_version), ("list_versions", list_versions)):
+                     ("publish_version", publish_version), ("list_versions", list_versions),
+                     ("get_version", get_version),
+                     ("version_files_sha256", version_files_sha256)):
         monkeypatch.setattr(store, name, fn)
     monkeypatch.setattr(objects_store, "sync_objects", sync_objects)
     monkeypatch.setattr(objects_store, "list_objects", list_objects)
@@ -279,6 +313,13 @@ def _create(c: TestClient, manifest: dict[str, Any] | None = None) -> str:
     return str(r.json()["package"]["id"])
 
 
+def _done(manifest: dict[str, Any]) -> dict[str, Any]:
+    """What a draft save stores: the manifest with the record actions of its objects (STU-G3c)."""
+    from acb_skills.studio_tools import complete_record_actions
+
+    return complete_record_actions(manifest)[0]
+
+
 _JSON = {"content-type": "application/json"}
 _BAD = b"{not json"
 
@@ -298,7 +339,8 @@ def _six(c: TestClient, pid: str, body: bytes = _BAD) -> list[Any]:
 # ── The switch ─────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("value", ["", "other-org-id", f"{OTHER}"])
+@pytest.mark.parametrize("value", ["", "other-org-id", f"{OTHER}"],
+                         ids=["empty", "a-word", "other-org-id"])
 def test_a_org_outside_the_switch_is_404_on_each_route(world, monkeypatch, value):
     pid = _create(_client(world))
     monkeypatch.setattr(get_settings(), "studio_orgs", value)
@@ -465,7 +507,53 @@ def test_a_get_returns_the_manifest_and_the_object_rows(world):
     assert got["objects"][0]["rules"] == []
 
 
-@pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)])
+def test_a_get_returns_the_parts_of_the_new_field_types(world):
+    """STU-C14 P0: `_object_out` dropped `min`, `max`, `units` and `format`, so an installed
+    app drew an empty unit picker and refused a rating above 5.
+
+    Mutation: drop the four keys from `_object_out`. This test turns red.
+    """
+    fields = [
+        {"key": "load", "type": "quantity", "units": ["kg", "t"]},
+        {"key": "score", "type": "rating", "min": 0, "max": 10},
+        {"key": "serial", "type": "barcode", "format": "ean13"},
+        {"key": "site", "type": "text"},
+    ]
+    manifest = _manifest()
+    manifest["objects"] = [{"name": "visit", "fields": fields}]
+    c = _client(world)
+    pid = _create(c, manifest)
+    assert c.post(f"/studio/packages/{pid}/versions", json={}).status_code == 201
+    out = {f["key"]: f for f in c.get(f"/studio/packages/{pid}").json()["objects"][0]["fields"]}
+    assert out["load"]["units"] == ["kg", "t"]
+    assert (out["score"]["min"], out["score"]["max"]) == (0, 10)
+    assert out["serial"]["format"] == "ean13"
+    assert out["site"]["units"] is None and out["site"]["format"] is None
+
+
+def test_a_get_gives_the_hash_of_the_draft_that_a_save_needs(world):
+    """STU-G3a fix 1 (the IDE puts ``based_on`` in the page facts). The GET answer holds
+    ``manifest_hash``: the one hash of the stored draft. A save changes it, and the list holds none.
+
+    Mutation 1: drop ``manifest_hash`` from ``_package_out``. This test turns red.
+    Mutation 2: hash the request body and not the stored draft. The second assert turns red.
+    """
+    from acb_common.studio_manifest import manifest_hash
+
+    c = _client(world)
+    pid = _create(c)
+    first = c.get(f"/studio/packages/{pid}").json()["package"]
+    assert first["manifest_hash"] == manifest_hash(first["manifest"])
+    changed = _manifest()
+    changed["name"] = "Renamed"
+    assert c.put(f"/studio/packages/{pid}/draft?based_on={first['manifest_hash']}", json=changed).status_code == 200
+    second = c.get(f"/studio/packages/{pid}").json()["package"]
+    assert second["manifest_hash"] == manifest_hash(_done(changed)) != first["manifest_hash"]
+    assert all("manifest_hash" not in p for p in c.get("/studio/packages").json()["packages"])
+
+
+@pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)],
+                         ids=["same-org-other-member", "other-org"])
 def test_a_package_of_another_member_or_org_is_404_on_each_route(world, org, email):
     theirs = _create(_client(world, org=org, email=email))
     before = copy.deepcopy(world.packages[theirs])
@@ -507,10 +595,30 @@ def test_a_draft_save_replaces_the_manifest_and_writes_no_object(world):
                                  {"id": "find", "uses": "object:visit.list"}])
     r = c.put(f"/studio/packages/{pid}/draft", json=changed)
     assert r.status_code == 200, r.text
-    assert world.packages[pid]["manifest"] == changed
+    assert world.packages[pid]["manifest"] == _done(changed)
     assert world.sync_calls == [] and world.objects == {} and world.versions == []
     # A draft save writes no audit row.
     assert len(world.audits) == 1
+
+
+@pytest.mark.parametrize(("stamp", "mira"), [
+    (None, False), ("chat:studio", True), (" Chat:Studio ", True), ("chat studio!", False),
+    ("web", False), ("x" * 80, False)])
+def test_the_author_of_a_draft_write_follows_the_bound_stamp(world, stamp, mira):
+    """G17 review P1. ``capture_actor_via`` binds ``X-Actor-Via``. A ``chat:``
+    stamp makes Mira the author of the create and the save. No stamp, or a
+    malformed one, keeps the session member. The member argument is the
+    session member in each case. Mutation: drop the dependency on a route,
+    or read the raw header -> red."""
+    c = _client(world)
+    headers = {} if stamp is None else {"X-Actor-Via": stamp}
+    r = c.post("/studio/packages", json=_manifest(), headers=headers)
+    assert r.status_code == 201, r.text
+    pid = str(r.json()["package"]["id"])
+    assert c.put(f"/studio/packages/{pid}/draft", json=_manifest(name="Two"),
+                 headers=headers).status_code == 200
+    want = store.MIRA_AUTHOR if mira else store.member_author(ANA)
+    assert world.authors == [("create", want), ("save", want)]
 
 
 def test_a_draft_with_a_new_manifest_id_is_422(world):
@@ -539,6 +647,23 @@ def test_a_non_owner_is_404_before_the_body_is_parsed(world):
     assert r.status_code == 404
     assert _client(world).put(f"/studio/packages/{pid}/draft", content=_BAD,
                               headers=_JSON).status_code == 422
+
+
+def test_a_file_body_past_the_cap_is_413_with_its_own_sentence(world):
+    """G8a. ``PUT .../files`` keeps the code ``body_too_large`` and gives a
+    sentence about files, not the manifest sentence. No session opens."""
+    pid = _create(_client(world))
+    opened = world.sessions
+    r = _client(world).put(f"/studio/packages/{pid}/files",
+                           content=b"x" * (packages.MAX_FILES_BODY_BYTES + 1), headers=_JSON)
+    assert r.status_code == 413, r.text
+    assert r.json()["detail"] == {"code": "body_too_large",
+                                  "message": packages.FILES_BODY_OVER_CAP}
+    assert "manifest" not in packages.FILES_BODY_OVER_CAP
+    assert world.sessions == opened
+    big = _client(world).put(f"/studio/packages/{pid}/draft",
+                             content=b"x" * (packages.MAX_BODY_BYTES + 1), headers=_JSON)
+    assert big.json()["detail"]["message"] == packages.BODY_OVER_CAP
 
 
 def _body_route(c: TestClient, route: str, pid: str, body: bytes) -> Any:
@@ -587,9 +712,35 @@ def test_a_publish_runs_the_publish_and_the_sync_in_one_session(world):
     pid = _create(c)
     world.log.clear()
     assert c.post(f"/studio/packages/{pid}/versions", json={}).status_code == 201
-    # owner read, catalog read, then ONE store session with both calls in it.
-    assert world.log == ["store-open", "store-close", "catalog",
+    # owner read, catalog read, the resolver of J7a outside any session (G8b),
+    # then ONE store session with both calls in it.
+    assert world.log == ["store-open", "store-close", "catalog", "held",
                          "store-open", "publish", "sync", "store-close"]
+
+
+def test_a_publish_passes_studio_held_and_files_based_on_to_the_store(world):
+    """G8b: ``_publish_draft`` asks the resolver for the caller BEFORE it opens
+    its session, and passes the answer as ``studio_held``. The body key
+    ``files_based_on`` reaches the store as ``files_expected_hash``. A value
+    that is not 64 hex digits is 422 at ``$.files_based_on``, before any
+    session. Mutation: drop either keyword in the call -> red."""
+    c = _client(world)
+    pid = _create(c)
+    sha = "c" * 64
+    assert c.post(f"/studio/packages/{pid}/versions",
+                  json={"files_based_on": sha.upper()}).status_code == 201
+    assert world.held[-1] == (sha, True)
+    assert world.held_asks[-1][:2] == ([ANA.lower()], ORG)
+    # The ask comes after the owner read closed and before the store session.
+    tail = world.log[world.log.index("held") - 1:world.log.index("held") + 2]
+    assert tail == ["catalog", "held", "store-open"]
+    assert c.post(f"/studio/packages/{pid}/versions", json={}).status_code == 201
+    assert world.held[-1] == (None, True)
+    before = list(world.log)
+    bad = c.post(f"/studio/packages/{pid}/versions", json={"files_based_on": "nope"})
+    assert bad.status_code == 422
+    assert bad.json()["detail"]["errors"][0]["path"] == "$.files_based_on"
+    assert "publish" not in world.log[len(before):]
 
 
 def test_the_catalog_is_passed_to_the_publish(world):
@@ -804,6 +955,48 @@ def test_a_cursor_does_not_open_the_versions_of_a_stranger(world, monkeypatch):
     assert (r.status_code, r.json()) == (404, NOT_FOUND)
 
 
+def test_one_version_reads_with_its_manifest_and_hash(world):
+    from acb_common.studio_manifest import manifest_hash
+
+    c = _client(world)
+    pid = _create(c)
+    c.post(f"/studio/packages/{pid}/versions", json={"notes": "first"})
+    r = c.get(f"/studio/packages/{pid}/versions/1")
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert got["version"]["version"] == 1 and got["version"]["notes"] == "first"
+    assert got["version"]["manifest"]["id"] == "visits"
+    assert got["manifest_hash"] == manifest_hash(got["version"]["manifest"])
+    # STU-RUN-2: the IDE compares it with the hash of the draft files. NULL is "no files".
+    assert got["files_sha256"] is None
+    assert world.log.count("publish") == 1  # the read published and synced nothing
+
+
+def test_a_missing_version_and_a_stranger_get_404(world, monkeypatch):
+    pid = _create(_client(world))
+    _client(world).post(f"/studio/packages/{pid}/versions", json={})
+    assert _client(world).get(f"/studio/packages/{pid}/versions/2").status_code == 404
+    for c in (_client(world, email=BEN), _client(world, org=OTHER)):
+        r = c.get(f"/studio/packages/{pid}/versions/1")
+        assert (r.status_code, r.json()) == (404, NOT_FOUND)
+    assert _client(world).get(f"/studio/packages/{uuid.uuid4()}/versions/1").status_code == 404
+    monkeypatch.setattr(get_settings(), "studio_orgs", "")
+    r = _client(world).get(f"/studio/packages/{pid}/versions/1")
+    assert (r.status_code, r.json()) == (404, NOT_FOUND)
+
+
+@pytest.mark.parametrize("bad", ["0", "x", "1.5", "-1", str(2**31), "9" * 40])
+def test_a_bad_version_is_422_and_reads_nothing(world, bad):
+    c = _client(world)
+    pid = _create(c)
+    opened = world.sessions
+    r = c.get(f"/studio/packages/{pid}/versions/{bad}")
+    assert r.status_code in (404, 422), r.text
+    if r.status_code == 422:
+        assert r.json()["detail"]["errors"][0]["path"] == "version"
+        assert world.sessions == opened
+
+
 # ── The fences (R7) ────────────────────────────────────────────────────────
 
 
@@ -822,11 +1015,51 @@ def _handlers(tree: ast.Module) -> list[ast.AsyncFunctionDef]:
     return out
 
 
-def test_there_are_eight_handlers():
-    """A5 holds six, and A5c-1 adds the delete preview and the delete."""
+def test_there_are_thirty_three_handlers():
+    """A5 holds six, A5c-1 adds the delete preview and the delete, WS-PKG PKG-8b
+    adds the org and group install, and G5 adds one version read. STU-K1a adds the
+    template list and the one-step create from a template. WS-PKG PKG-10d adds Keep
+    and Restore. WS-PKG PKG-10e-1 adds the lifetime read. WS-PKG PKG-8e adds the org
+    and group uninstall. WS-STU J2b-1 adds the ask, the list, the approve and the
+    reject of the approval for the org. WS-STU J2b-2 adds the share with people.
+    WS-STU B6a adds the member of a run with no viewer. WS-STU J2b-5 adds the
+    per-person unshare. WS-STU J6b-1 adds the consent read of an install. WS-STU
+    G8a adds the read and the save of the draft files. SBX-6c adds the
+    approver's read of one pending version. WS-STU B6c-2 adds the consent of
+    the member of a run with no viewer, and its withdraw. STU-B6c-3b adds the
+    list of the installs that name the session member. WS-STU I9b-2 adds the
+    approval of the org account. WS-STU G16c-1 adds the save and the read of
+    the compile results of the draft screens. STU-L1b adds the viewer read of
+    the screen files (``get_screen_files``). WS-STU LOOK-4c-1 adds the save
+    and the read of the layout report. WS-STU ONE-3 adds the read and the save
+    of the draft as a folder. The G17 routes (task 5293) add the revisions
+    list, the read of one revision and the revert. STU-ONE-5 (task 5277) adds
+    the two checks of a folder and the new draft from a folder. SHARE-1a (task
+    6550) adds the read and the write of the role map of an install. SHARE-3a-1
+    (task 6699) adds the read of who can use an app."""
     names = sorted(h.name for h in _handlers(_tree()))
-    assert names == ["create_package", "delete_package", "delete_preview", "get_package",
-                     "list_packages", "list_versions", "publish", "save_draft"]
+    assert names == ["approve_account_approval", "approve_approval", "check_draft_tree", "check_folder",
+                     "consent_run_as", "create_from_template",
+                     "create_package", "create_package_from_folder",
+                     "delete_package", "delete_preview", "get_draft_files", "get_draft_revision",
+                     "get_draft_tree",
+                     "get_layout_report", "get_package",
+                     "get_screen_checks", "get_screen_files", "get_version",
+                     "install_consent", "install_package", "keep_package",
+                     "list_app_templates",
+                     "list_approvals", "list_draft_revisions", "list_packages",
+                     "list_run_as_consent", "list_versions",
+                     "package_audience",
+                     "package_lifetime", "publish", "read_approval", "read_install_roles",
+                     "reject_approval",
+                     "remove_my_pin", "request_approval",
+                     "restore_package", "revert_draft_revision",
+                     "save_draft", "save_draft_files", "save_draft_tree",
+                     "save_layout_report",
+                     "save_screen_check",
+                     "set_install_roles", "set_install_run_as",
+                     "share_package", "uninstall_package", "unshare_package",
+                     "withdraw_run_as_consent"]
 
 
 def test_each_handler_checks_the_switch_first():
@@ -843,6 +1076,67 @@ def test_each_handler_checks_the_switch_first():
         assert test == "not flags.studio_allowed(user.organization_id)", handler.name
         assert isinstance(first.body[0], ast.Raise), handler.name
         assert "404" in ast.unparse(first.body[0]), handler.name
+
+
+def _pin_world(world, monkeypatch, outcome=7):
+    """The pin route over the fake world: the store call is a fake that
+    records the member and the id, and answers *outcome* or raises it."""
+    calls: list[tuple[Any, str, str]] = []
+
+    async def remove_member_pin(db, member, package_id):
+        calls.append((db.org, member, package_id))
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(store, "remove_member_pin", remove_member_pin)
+    monkeypatch.setattr(packages, "package_host_allowed", lambda org: True)
+    return calls
+
+
+def test_the_pin_removal_route_takes_the_member_from_the_session(world, monkeypatch):
+    """SBX-12d D8 (``agent_sandbox.md`` §12.12). The route reads no body and no
+    query. A key such as ``organization_id`` or ``email`` changes nothing. The
+    route never reads ``user_tool_repair_others`` (answer q2b), so the answer
+    is 200 while that setting is off.
+
+    Mutation: read ``user_tool_repair_others`` in the route, or take the
+    member from the body -> red."""
+    calls = _pin_world(world, monkeypatch)
+    pid = str(uuid.uuid4())
+    assert not get_settings().user_tool_repair_others
+    c = _client(world, email=BEN)
+    r = c.request("DELETE", f"/studio/packages/{pid}/pin?organization_id={OTHER}&email={ANA}",
+                  json={"organization_id": OTHER, "email": ANA})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"package_id": pid, "removed": True, "version": 7}
+    assert calls == [(ORG, BEN, pid)]
+    handler = next(h for h in _handlers(_tree()) if h.name == "remove_my_pin")
+    code = "\n".join(ast.unparse(stmt) for stmt in handler.body[1:])  # no docstring
+    assert "user_tool_repair_others" not in code
+    assert [arg.arg for arg in handler.args.args] == ["package_id", "user"]
+
+
+def test_the_pin_removal_route_refusals(world, monkeypatch):
+    """A package that the caller cannot see, and a caller with no pin, give
+    404 ``Not found``. The owner gives 409 ``owner_path``. A bad id is 404 with
+    no session. A switch that is off is 404 with no session."""
+    pid = str(uuid.uuid4())
+    _pin_world(world, monkeypatch, store.ToolPersistRefused("not_found"))
+    r = _client(world).delete(f"/studio/packages/{pid}/pin")
+    assert (r.status_code, r.json()) == (404, NOT_FOUND)
+    _pin_world(world, monkeypatch, store.ToolPersistRefused("owner_path"))
+    r = _client(world).delete(f"/studio/packages/{pid}/pin")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "owner_path"
+    calls = _pin_world(world, monkeypatch)
+    opened = world.sessions
+    assert _client(world).delete("/studio/packages/not-an-id/pin").status_code == 404
+    monkeypatch.setattr(packages, "package_host_allowed", lambda org: False)
+    assert _client(world).delete(f"/studio/packages/{pid}/pin").status_code == 404
+    monkeypatch.setattr(packages, "package_host_allowed", lambda org: True)
+    monkeypatch.setattr(get_settings(), "studio_orgs", "")
+    assert _client(world).delete(f"/studio/packages/{pid}/pin").status_code == 404
+    assert world.sessions == opened and calls == []
 
 
 def test_packages_module_runs_no_sql():
@@ -889,6 +1183,8 @@ def test_each_publish_or_rollback_is_followed_by_a_sync():
                 assert syncs, f"{fn.name}: {name} with no sync_objects"
                 assert any((s.lineno, s.col_offset) > (call.lineno, call.col_offset)
                            for s in syncs), f"{fn.name}: sync_objects before {name}"
+                # SHARE-2c-2: the sync checks the views and names what the version opens.
+                assert all("reads" in {k.arg for k in s.keywords} for s in syncs), f"{fn.name}: no reads="
     assert seen >= 1
 
 
@@ -974,11 +1270,8 @@ def test_sync_objects_has_one_route_caller():
 def test_the_r8_suite_is_named_in_the_ci_skip_guard():
     """A fence that never runs is no fence. The ``--must-run`` list names the
     pytest ARGUMENT, so a mention in a comment does not count."""
-    workflow = (_ROOT / ".github/workflows/pr-check.yml").read_text(encoding="utf-8")
-    block = re.search(r"--must-run \\\n((?:[ \t]+tests/unit/\S+(?: \\)?\n)+)", workflow)
-    assert block, "the --must-run argument list is missing"
-    assert re.search(r"^[ \t]+tests/unit/test_studio_package_routes_r8\.py(?: \\)?$",
-                     block.group(1), re.M)
+    must_run = r8_lists.must_run()
+    assert "tests/unit/test_studio_package_routes_r8.py" in must_run
 
 
 # ── The expected hash of a draft (G1c review round 1, P1) ─────────────────
@@ -1016,6 +1309,22 @@ def test_a_publish_with_a_stale_based_on_is_409_draft_changed_and_writes_nothing
     assert world.versions == [] and world.sync_calls == [] and world.audits[1:] == []
 
 
+def test_a_publish_of_draft_files_with_no_hash_is_409_with_its_reason(world):
+    """G16a, task 4887. The 409 ``draft_changed`` of a draft with files and no
+    ``files_based_on`` names the reason ``files_unnamed``, so a chat tool can
+    tell it from a race. Mutation: drop the ``isinstance`` branch of
+    ``_store_errors`` -> no reason -> red."""
+    c = _client(world)
+    pid = _create(c)
+    world.packages[pid]["files"] = True
+    r = c.post(f"/studio/packages/{pid}/versions", json={})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == {"code": packages.DRAFT_CHANGED,
+                                  "reason": packages.FILES_UNNAMED,
+                                  "message": store.DRAFT_FILES_UNNAMED_TEXT}
+    assert world.versions == [] and world.sync_calls == []
+
+
 def test_a_draft_save_with_a_stale_based_on_is_409_and_keeps_the_draft(world):
     """Mutation: drop ``expected_hash`` from the call of ``update_manifest`` -> red."""
     c = _client(world)
@@ -1025,7 +1334,7 @@ def test_a_draft_save_with_a_stale_based_on_is_409_and_keeps_the_draft(world):
                  json=_two_fields()).status_code == 200
     r = c.put(f"/studio/packages/{pid}/draft?based_on={first}", json=_manifest())
     assert r.status_code == 409 and r.json()["detail"]["code"] == packages.DRAFT_CHANGED, r.text
-    assert world.packages[pid]["manifest"] == _two_fields()
+    assert world.packages[pid]["manifest"] == _done(_two_fields())
 
 
 @pytest.mark.parametrize("bad", ["", "abc", "g" * 64, "a" * 65])
@@ -1049,3 +1358,45 @@ def test_the_store_compares_the_hash_under_its_row_lock() -> None:
     for fn in (store.publish_version, store.update_manifest):
         src = inspect.getsource(fn)
         assert src.index("for_update=True") < src.index("_expect(current.manifest, expected_hash)")
+
+
+# ── Record actions on a draft save (STU-G3c) ───────────────────────────────
+
+
+def test_a_draft_save_gives_a_new_object_its_record_actions(world):
+    """The IDE saves a manifest with a new object and no action. The server adds the five.
+
+    Mutation 1: drop the ``complete_record_actions`` call from ``save_draft``. This test goes red.
+    """
+    c = _client(world)
+    pid = _create(c)
+    grown = _manifest(objects=[{"name": "visit", "fields": _FIELDS},
+                               {"name": "site", "fields": [{"key": "city", "type": "text"}]}])
+    r = c.put(f"/studio/packages/{pid}/draft", json=grown)
+    assert r.status_code == 200, r.text
+    uses = {a["uses"] for a in world.packages[pid]["manifest"]["actions"]}
+    assert {f"object:site.{v}" for v in ("list", "get", "create", "update", "delete")} <= uses
+    added = r.json()["record_actions"]["added"]
+    assert added and r.json()["record_actions"]["skipped"] == []
+    # The answer holds the hash of what was stored, so the next save can name it.
+    assert r.json()["package"]["manifest_hash"] == _h(world.packages[pid]["manifest"])
+
+
+def test_a_second_draft_save_of_the_same_manifest_adds_nothing(world):
+    """Mira's save and the IDE's save meet: a complete manifest passes unchanged (idempotent)."""
+    c = _client(world)
+    pid = _create(c)
+    first = c.put(f"/studio/packages/{pid}/draft", json=_manifest()).json()
+    again = c.put(f"/studio/packages/{pid}/draft", json=first["package"]["manifest"]).json()
+    assert again["record_actions"] == {"added": [], "skipped": []}
+    assert again["package"]["manifest_hash"] == first["package"]["manifest_hash"]
+
+
+def test_a_stale_hash_is_checked_against_the_stored_draft_not_the_completed_one(world):
+    """The addition happens to the body. The hash compare reads the stored draft only."""
+    c = _client(world)
+    pid = _create(c)
+    h0 = _h(world.packages[pid]["manifest"])
+    assert c.put(f"/studio/packages/{pid}/draft?based_on={h0}", json=_two_fields()).status_code == 200
+    r = c.put(f"/studio/packages/{pid}/draft?based_on={h0}", json=_two_fields())
+    assert r.status_code == 409 and r.json()["detail"]["code"] == packages.DRAFT_CHANGED

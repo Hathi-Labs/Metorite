@@ -1,0 +1,29 @@
+[
+  {
+    "id": "integrations.connect-tally",
+    "app": "integrations",
+    "feature": null,
+    "admin_only": true,
+    "title": "Connect Tally",
+    "asks": [
+      "connect tally",
+      "link my tally",
+      "tally books",
+      "set up tally",
+      "connect business central"
+    ],
+    "steps": [
+      {
+        "kind": "open",
+        "path": "/integrations?view=connections",
+        "say": "Open Connections."
+      },
+      {
+        "kind": "open",
+        "path": "/integrations?view=connections&do=connect-tally",
+        "say": "Connect Tally opens. Do its steps on the computer that runs TallyPrime."
+      }
+    ],
+    "do_tool": null
+  }
+]

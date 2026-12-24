@@ -10,10 +10,11 @@
 // offers are derived from the entity, and the query is built from the chips.
 
 import { orderStageList } from "./board";
+import { placeQuery } from "./places";
 import { pickable } from "./emptyStages";
 import type { CrmMode } from "./connect";
 import type { CardSort } from "./nextActivity";
-import { RANGE_KEYS, type CrmView } from "./urlState";
+import { CLOSED_KEYS, LINKED_PARAMS, RANGE_KEYS, listOnly, type CrmView, type DealState } from "./urlState";
 import type { EntitySlug, Status } from "./types";
 
 /** Entities with a status pipeline. Sending `status_id` for any other is a
@@ -39,7 +40,7 @@ export type ListQuery = {
   owner?: string;
   source?: string;
   include_converted?: boolean;
-  /** Deals only (CRM-Q2). Sent only when the org has two pipelines or more. */
+  /** Deals (CRM-Q2), sent only with two pipelines or more. Leads (CRM-M4b). */
   pipeline_id?: string;
   /** Related lists (CRM-Q3): the contacts and deals of one company. */
   company_id?: string;
@@ -53,6 +54,10 @@ export type ListQuery = {
   /** Deals only. */
   close_from?: string;
   close_to?: string;
+  /** Deals only (AH-5): the deal filters of a CRM Home link. */
+  state?: DealState;
+  closed_from?: string;
+  closed_to?: string;
   /** CRM-X3, the board only: the order of the cards in a deal lane. */
   card_sort?: CardSort;
   /** The board only: read ONE lane from `lane_offset` ("Show more"). */
@@ -60,6 +65,9 @@ export type ListQuery = {
   lane_offset?: number;
   /** CRM-Q8: `custom.<key>.in` = the chosen options, joined by commas. */
   [custom: `custom.${string}`]: string | undefined;
+  /** CRX 11a: `place.country`, `place.state`, `place.city`, and `place=none`. */
+  [place: `place.${string}`]: string | undefined;
+  place?: string;
 };
 
 /**
@@ -97,6 +105,9 @@ export function extraQuery(entity: EntitySlug, view: CrmView): ListQuery {
   for (const [key, items] of Object.entries(view.custom)) {
     if (items.length > 0) query[`custom.${key}.in`] = items.join(",");
   }
+  // CRX 11a: the place filter, by the gateway's own names. The list, the board
+  // and the export all read this one builder.
+  Object.assign(query, placeQuery(view.place));
   return query;
 }
 
@@ -127,7 +138,28 @@ export function listQuery(
   if (view.statusId && hasPipeline(entity)) query.status_id = view.statusId;
   if (view.owner) query.owner = view.owner;
   Object.assign(query, extraQuery(entity, view));
-  if (entity === "deals" && view.pipelineId) query.pipeline_id = view.pipelineId;
+  // CRM-UI-4: the relation filters. A related list covers every pipeline, so
+  // the remembered pipeline does not narrow the list of it.
+  for (const key of LINKED_PARAMS) {
+    const value = view.linked?.[key];
+    if (value) query[key] = value;
+  }
+  // AH-5: the deal filters of a CRM Home link. The tile counts every
+  // pipeline, so the list of its link does too (`listOnly`).
+  if (entity === "deals") {
+    if (view.state) query.state = view.state;
+    for (const key of CLOSED_KEYS) {
+      const value = view.closed?.[key];
+      if (value) query[key] = value;
+    }
+  }
+  if (entity === "deals" && view.pipelineId && !listOnly(view)) {
+    query.pipeline_id = view.pipelineId;
+  }
+  // CRM-M4b: the page gives a lead pipeline, or `none` for the default list.
+  if (entity === "leads" && view.pipelineId && !listOnly(view)) {
+    query.pipeline_id = view.pipelineId;
+  }
   if (entity === "leads" && view.includeConverted) {
     query.include_converted = true;
   }
@@ -173,6 +205,11 @@ export function appendPage<T extends { id?: unknown }>(shown: readonly T[], next
  */
 export function exportQuery(entity: EntitySlug, view: CrmView): ListQuery {
   const query = { ...listQuery(entity, view) };
+  // The export keeps the default order: the gateway reads no `best_first` there (CRX 10c).
+  if (query.sort === POINTS_SORT) {
+    delete query.sort;
+    delete query.dir;
+  }
   delete query.page;
   delete query.page_size;
   return query;
@@ -186,6 +223,10 @@ export function exportQuery(entity: EntitySlug, view: CrmView): ListQuery {
  * shared URL — `?tab=leads&sort=amount` is one paste away.
  */
 export function canSortBy(entity: EntitySlug, key: string): boolean {
+  // CRX 10c: "Best first" is not in `SORTS`, because the gateway allows it only
+  // for an org on CRM_LEAD_POINTS_ORGS. It passes only while the mode says so,
+  // so a shared URL or a saved view of another org is dropped, not a 422.
+  if (entity === "leads" && key === POINTS_SORT) return pointsSortOn;
   return SORTS[entity].some((option) => option.key === key);
 }
 
@@ -250,6 +291,29 @@ export function applyChip(view: CrmView, chipId: string): CrmView {
   return { ...view, statusId: chipId };
 }
 
+let pointsSortOn = false;
+
+/**
+ * Says whether `GET /crm/mode` named `lead_points` (CRX 10c). The mode read sets it, so
+ * each caller of `listQuery` agrees, with no flag argument. It is a module value, as
+ * the one mode of a signed-in member does not change within a page.
+ */
+export function setPointsSort(on: boolean): void {
+  pointsSortOn = on;
+}
+
+/**
+ * The key that the load effect of the page watches for "Best first" (CRX 10c). It is true only
+ * when the view asks for the sort AND the mode allows it, so a late mode read makes ONE new
+ * read of the list, and a view with another sort makes none.
+ */
+export function pointsLoadKey(flag: boolean, sort: string | null | undefined): boolean {
+  return flag && sort === POINTS_SORT;
+}
+
+/** The sort of the points of a lead (CRX 10c). Not an entry of `SORTS`: it is behind a flag. */
+export const POINTS_SORT = "best_first";
+
 /** Sort keys the gateway allowlists per entity (an unknown one is a 422, not
  *  a silent fall back to the default), mirrored so the column headers can
  *  only offer real ones. */
@@ -258,6 +322,7 @@ export const SORTS: Record<EntitySlug, { key: string; label: string }[]> = {
     { key: "name", label: "Deal" },
     { key: "amount", label: "Amount" },
     { key: "expected_close_date", label: "Closing" },
+    { key: "owner_email", label: "Owner" },
     { key: "status_changed_at", label: "Stage age" },
     { key: "last_activity_at", label: "Last touched" },
   ],

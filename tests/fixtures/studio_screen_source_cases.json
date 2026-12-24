@@ -1,0 +1,311 @@
+{
+  "about": "L1b-2 D9 (ai_studio_rows/L1.md). One row for each input. source is packages_store.is_source_file and isSourceFile of filePaths.ts: the approve takes such a file. screen is packages_store.is_screen_source and isScreenSource of draftScreens.ts: the viewer read and each compile map hold such a file. tests/unit/test_studio_screen_source_cases.py and filePaths.test.ts read this file.",
+  "cases": [
+    {
+      "name": "the Mira screen",
+      "path": "screens/App.tsx",
+      "source": true,
+      "screen": true
+    },
+    {
+      "name": "a helper file",
+      "path": "lib/helpers.ts",
+      "source": true,
+      "screen": true
+    },
+    {
+      "name": "a file at the top",
+      "path": "Main.tsx",
+      "source": true,
+      "screen": true
+    },
+    {
+      "name": "the old shape",
+      "path": "screens/kiosk/index.tsx",
+      "source": true,
+      "screen": true
+    },
+    {
+      "name": "a deep old shape file",
+      "path": "screens/kiosk/parts/Tile.tsx",
+      "source": true,
+      "screen": true
+    },
+    {
+      "name": "a name with _ and -",
+      "path": "screens/k_1-a/util.ts",
+      "source": true,
+      "screen": true
+    },
+    {
+      "name": "Screens in another case",
+      "path": "Screens/kiosk/index.tsx",
+      "source": true,
+      "screen": true
+    },
+    {
+      "name": "a name with two dots",
+      "path": "lib/x..ts",
+      "source": true,
+      "screen": true
+    },
+    {
+      "name": "depth 8",
+      "path": "a/a/a/a/a/a/a/x.tsx",
+      "source": true,
+      "screen": true
+    },
+    {
+      "name": "depth 9",
+      "path": "a/a/a/a/a/a/a/a/x.tsx",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "200 characters",
+      "path": "lib/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.ts",
+      "source": true,
+      "screen": true
+    },
+    {
+      "name": "201 characters",
+      "path": "lib/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.ts",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a dot file in a folder",
+      "path": "lib/.helpers.ts",
+      "source": true,
+      "screen": false
+    },
+    {
+      "name": "a dot folder",
+      "path": ".hidden/App.tsx",
+      "source": true,
+      "screen": false
+    },
+    {
+      "name": "a dot file at the top",
+      "path": ".App.tsx",
+      "source": true,
+      "screen": false
+    },
+    {
+      "name": "a dot screen",
+      "path": "screens/.App.tsx",
+      "source": true,
+      "screen": false
+    },
+    {
+      "name": "AGENTS.md",
+      "path": "AGENTS.md",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "AGENTS.md in a folder",
+      "path": "docs/AGENTS.md",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a module file",
+      "path": "modules/count/main.py",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a TS file under modules",
+      "path": "modules/count/x.ts",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "Modules in another case",
+      "path": "Modules/count/x.ts",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "MODULES with a tsx",
+      "path": "MODULES/x.tsx",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "only an extension",
+      "path": "screens/kiosk/.tsx",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a .js file",
+      "path": "screens/kiosk/index.js",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a .css file",
+      "path": "screens/kiosk/kit.css",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "no extension",
+      "path": "screens/kiosk/index",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a ./ segment",
+      "path": "screens/./App.tsx",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a ../ segment",
+      "path": "screens/kiosk/../x.tsx",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a leading ./",
+      "path": "./App.tsx",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "an empty segment",
+      "path": "screens/kiosk//x.tsx",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a trailing slash",
+      "path": "screens/App.tsx/",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a leading slash",
+      "path": "/screens/kiosk/index.tsx",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a backslash",
+      "path": "screens/kiosk/a\\b.tsx",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a colon",
+      "path": "screens/kiosk/a:b.tsx",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a control character",
+      "path": "screens/a\u0001.tsx",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a DEL character",
+      "path": "screens/a\u007f.tsx",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a letter that is not ASCII",
+      "path": "screens/Caf\u00e9.tsx",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a space",
+      "path": "screens/My App.tsx",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a leading -",
+      "path": "screens/-a.tsx",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a segment that ends with a dot",
+      "path": "lib./a.ts",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "the Windows name CON",
+      "path": "screens/kiosk/con.tsx",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "the Windows name COM1 as a folder",
+      "path": "COM1/App.tsx",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "the Windows name lpt9 with two dots",
+      "path": "lib/lpt9.x.ts",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "the empty path",
+      "path": "",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "null",
+      "path": null,
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "a number",
+      "path": 7,
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "listing.json (PUB-2a)",
+      "path": "listing.json",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "Listing.json in another case (PUB-2a)",
+      "path": "Listing.json",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "listing.json in a folder (PUB-2a)",
+      "path": "docs/listing.json",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "listing.json under screens (PUB-2a)",
+      "path": "screens/listing.json",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "listing.json.ts (PUB-2a)",
+      "path": "listing.json.ts",
+      "source": true,
+      "screen": true
+    }
+  ]
+}

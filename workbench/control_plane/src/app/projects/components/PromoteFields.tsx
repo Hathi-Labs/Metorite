@@ -511,6 +511,7 @@ export function PromoteFields({
                 commitOnBlur={false}
                 disabled={busy}
                 due={due ?? null}
+                projectId={destinationId}
                 className="mt-0.5"
               />
             </div>

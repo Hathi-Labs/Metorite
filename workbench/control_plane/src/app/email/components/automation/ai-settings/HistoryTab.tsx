@@ -6,24 +6,44 @@
 // emails" job runs. Extracted from AISettingsView.tsx.
 
 import Icon from "@/components/Icon";
+import Button from "@/components/ui/Button";
 import { useCallback, useEffect, useState } from "react";
 import { getRulesHistory } from "../../../lib/api";
 import type { ExecutedRule, RuleAction } from "../../../lib/types";
 import { EmailPreviewModal } from "../../EmailPreviewModal";
-import { ActionChip } from "./actionFormat";
+import { ActionChip, isGoneMailSkip, isNoMatchRow } from "./actionFormat";
 import { INPUT_CLS, RuleResultPill, Spinner } from "./common";
 import { FixButton } from "./fixDialog";
+
+/** The most rows that one read asks for. */
+const HISTORY_LIMIT = 200;
+
+/** "Showing the changes since 10:42". A run of another day names the date. */
+export function historySinceLine(since: string, full: boolean, now = new Date(), locale?: string): string {
+  const d = new Date(since);
+  const time = d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+  const day = d.toDateString() === now.toDateString()
+    ? ""
+    : `${d.toLocaleDateString(locale, { month: "short", day: "numeric" })}, `;
+  const what = full ? `the newest ${HISTORY_LIMIT} changes` : "the changes";
+  return `Showing ${what} since ${day}${time}.`;
+}
 
 export function HistoryTab({
   accountId,
   initialRuleFilter = "all",
   live = false,
   onViewRule,
+  since = null,
+  onShowAll,
 }: {
   accountId: string | null;
   initialRuleFilter?: string;
   live?: boolean;
   onViewRule?: (ruleId: string) => void;
+  /** EM-S11b: show only the rows written from this time, newest act first. */
+  since?: string | null;
+  onShowAll?: () => void;
 }) {
   const [history, setHistory] = useState<ExecutedRule[]>([]);
   const [loading, setLoading] = useState(true);
@@ -36,12 +56,12 @@ export function HistoryTab({
   const load = useCallback(
     (silent = false) => {
       if (!silent) setLoading(true);
-      getRulesHistory(accountId ?? undefined, 200)
+      getRulesHistory(accountId ?? undefined, HISTORY_LIMIT, since)
         .then(setHistory)
         .catch(() => setHistory([]))
         .finally(() => setLoading(false));
     },
-    [accountId]
+    [accountId, since]
   );
 
   useEffect(() => load(), [load]);
@@ -71,15 +91,17 @@ export function HistoryTab({
     ruleFilter === "all"
       ? true
       : ruleFilter === "skipped"
-        ? h.status === "SKIPPED"
+        ? isNoMatchRow(h)
         : h.rule_name === ruleFilter
   );
   // Newest mail first (by the email's received date, falling back to when the
-  // rule ran). The backend orders this way too; sorting here keeps it robust.
-  const ts = (h: ExecutedRule) =>
-    new Date(h.received_at ?? h.created_at ?? 0).getTime();
+  // rule ran). With `since`, newest ACT first, by when the run wrote the row.
+  // The backend orders this way too. Sorting here keeps it robust.
+  const stampOf = (h: ExecutedRule) =>
+    since ? h.created_at : (h.received_at ?? h.created_at);
+  const ts = (h: ExecutedRule) => new Date(stampOf(h) ?? 0).getTime();
   const sorted = [...filtered].sort((a, b) => ts(b) - ts(a));
-  const groups = groupHistoryByDate(sorted);
+  const groups = groupHistoryByDate(sorted, stampOf);
 
   return (
     <div className="h-full overflow-y-auto px-3 sm:px-5 py-3">
@@ -110,10 +132,23 @@ export function HistoryTab({
         </button>
       </div>
 
+      {since ? (
+        <div data-history-since className="flex items-center gap-2 mb-3 flex-wrap text-xs text-muted-foreground">
+          <span>{historySinceLine(since, history.length >= HISTORY_LIMIT)}</span>
+          {onShowAll ? (
+            <Button variant="text" size="none" className="text-xs underline" onClick={onShowAll}>
+              Show all
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
       {filtered.length === 0 ? (
         <div className="text-center text-sm text-muted-foreground py-10">
           {log.length === 0
-            ? "No emails have been processed yet."
+            ? since
+              ? "No changes since then."
+              : "No emails have been processed yet."
             : "No entries match this filter."}
         </div>
       ) : (
@@ -149,7 +184,10 @@ export function HistoryTab({
   );
 }
 
-function groupHistoryByDate(items: ExecutedRule[]) {
+function groupHistoryByDate(
+  items: ExecutedRule[],
+  stampOf: (h: ExecutedRule) => string | null | undefined,
+) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const yest = new Date(today);
@@ -157,7 +195,7 @@ function groupHistoryByDate(items: ExecutedRule[]) {
   const groups: { key: string; label: string; items: ExecutedRule[] }[] = [];
   const byKey: Record<string, (typeof groups)[number]> = {};
   for (const h of items) {
-    const stamp = h.received_at ?? h.created_at;
+    const stamp = stampOf(h);
     const d = stamp ? new Date(stamp) : null;
     let key = "unknown";
     let label = "Earlier";
@@ -196,6 +234,8 @@ function HistoryRow({
   onPreview?: (messageId: string) => void;
   onReran?: () => void;
 }) {
+  // A gone-mail skip is not a "no match": its rule was chosen. The pill shows
+  // its own neutral label, so `matched` stays false only for a plain skip.
   const matched = h.status !== "SKIPPED";
   // Show ALL actions the rule applied (label, move to folder, draft, …), not
   // just the label — prefer the matched rule's specs (with args), fall back to
@@ -249,12 +289,18 @@ function HistoryRow({
           matchSource={h.match_source}
           actionErrors={h.action_errors}
           draftPreview={h.draft_preview}
+          mailGone={h.mail_gone}
         />
         {accountId && (
           <FixButton
             accountId={accountId}
             email={{ subject: h.subject || "", from: h.from || "" }}
-            current={{ matched, ruleName: h.rule_name, ruleId: h.rule_id ?? null }}
+            current={{
+              matched,
+              ruleName: h.rule_name,
+              ruleId: h.rule_id ?? null,
+              mailGone: isGoneMailSkip(h),
+            }}
             messageId={h.message_id ?? null}
             onReran={onReran}
           />

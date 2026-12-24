@@ -161,7 +161,7 @@ async def member_runs(
             continue
         # The #797 rule: a run is live only while a process holds it. A dead
         # or ended run frees its slot at once.
-        if await run_liveness(tid) != "live":
+        if await run_liveness(tid, organization_id=organization_id) != "live":
             continue
         held.append(tid)
 

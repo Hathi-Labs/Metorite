@@ -1,0 +1,62 @@
+{
+  "studio": 1,
+  "id": "expenses",
+  "name": "Expense claims",
+  "purpose": "Claim the money you spent on work, with its receipts. Another person approves it, and finance pays it.",
+  "team": "finance",
+  "objects": [
+    {
+      "name": "claim",
+      "label": "Expense claim",
+      "fields": [
+        {"key": "number", "type": "text", "label": "Claim number", "required": true, "hot": true},
+        {"key": "title", "type": "text", "label": "What the claim is for", "required": true},
+        {"key": "claimant", "type": "text", "label": "Filed by"},
+        {"key": "claimant_email", "type": "email", "label": "Email of the person who filed it"},
+        {"key": "team", "type": "text", "label": "Team"},
+        {"key": "note", "type": "longText", "label": "Note to the approver"},
+        {"key": "status", "type": "select", "label": "Status", "options": ["draft", "submitted", "approved", "rejected", "paid"]},
+        {"key": "submitted_on", "type": "date", "label": "Sent for approval on"},
+        {"key": "total", "type": "money", "label": "Total"},
+        {"key": "line_count", "type": "number", "label": "Expenses"},
+        {"key": "receipts", "type": "file", "label": "Receipts", "many": true},
+        {"key": "decided_by", "type": "text", "label": "Decided by"},
+        {"key": "decided_by_email", "type": "email", "label": "Email of the approver"},
+        {"key": "decided_on", "type": "date", "label": "Decided on"},
+        {"key": "rejection_reason", "type": "longText", "label": "Why it was rejected"},
+        {"key": "paid_on", "type": "date", "label": "Paid on"},
+        {"key": "payment_ref", "type": "text", "label": "Payment reference"},
+        {"key": "paid_by", "type": "text", "label": "Marked paid by"},
+        {"key": "lines", "type": "relation", "label": "Expenses", "to": "expense_line", "lines": "claim"}
+      ]
+    },
+    {
+      "name": "expense_line",
+      "label": "Expense",
+      "fields": [
+        {"key": "claim", "type": "relation", "label": "Expense claim", "to": "claim", "hot": true},
+        {"key": "spent_on", "type": "date", "label": "Day"},
+        {"key": "category", "type": "select", "label": "Category", "options": ["travel", "local", "meals", "lodging", "fuel", "phone", "supplies", "other"]},
+        {"key": "amount", "type": "money", "label": "Amount"},
+        {"key": "reason", "type": "text", "label": "What it was for", "required": true},
+        {"key": "position", "type": "number", "label": "Order"},
+        {"key": "removed", "type": "checkbox", "label": "Removed from the claim"}
+      ]
+    }
+  ],
+  "actions": [
+    {"id": "find_claims", "uses": "object:claim.list"},
+    {"id": "claim_get", "uses": "object:claim.get"},
+    {"id": "claim_create", "uses": "object:claim.create"},
+    {"id": "claim_update", "uses": "object:claim.update"},
+    {"id": "find_lines", "uses": "object:expense_line.list"}
+  ],
+  "views": [
+    {"id": "main", "block": "code", "screen": "claims"}
+  ],
+  "skill": {
+    "description": "Use for expense claims: find a claim, and see its status and payment.",
+    "instructions": "To file a new claim, tell the member to open the Expense claims app, because a claim takes the name and email of the session there. Never approve, reject or mark a claim paid for the member.",
+    "actions": ["find_claims"]
+  }
+}

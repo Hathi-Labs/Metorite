@@ -3,18 +3,38 @@ hydration, and the full-body endpoint."""
 
 from __future__ import annotations
 
+import functools
 import json
 import time
+import uuid
+from datetime import datetime
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
-from acb_common import db_busy
+from acb_common import db_busy, member_actions
 from acb_common.tenant_redis import get_tenant_redis, key, organization_scope
+from acb_common.tool_refusals import strip_id_label
 from email_ingestion import html_tier
 from email_ingestion import storage as ingest_storage
-from email_ingestion.body_backfill import _html_to_text
-from email_ingestion.providers.base import local_folder_after_move
+from email_ingestion.body_backfill import _html_to_text, still_the_mail
+from email_ingestion.persist import (
+    ATTACHMENT_UPSERT_BY_ID,
+    attachment_params,
+    strip_nul,
+)
+from email_ingestion.providers.base import (
+    ProviderFileRefused,
+    StoredMail,
+    canonical_folder,
+    local_folder_after_move,
+    read_stored_mail,
+    reads_check_stored_mail,
+    trash_checked,
+    trash_checks_message_id,
+)
 from fastapi import Depends, HTTPException, Query, status
+from fastapi.responses import JSONResponse
+from gateway.routes.email import act_features
 from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.core import (
     ATTACHMENT_CACHE_TTL_SECS,
@@ -38,10 +58,18 @@ from gateway.routes.email.core import (
     _provider_for_message,
     _row_to_message,
     _savepoint,
+    _stored_mail,
+    _stored_message_id_before_trash,
     _tenant_session,
     _truncate_body,
     folder_scope,
     router,
+)
+from gateway.routes.email.draft_body import (
+    draft_live_body_on,
+    draft_stale_body_on,
+    is_draft,
+    live_html_text,
 )
 from gateway.routes.email.mailbox_access import mailbox_ids_sql, mailbox_predicate
 from gateway.routes.email.provider_errors import (
@@ -59,8 +87,18 @@ from gateway.routes.email.provider_errors import (
 )
 from gateway.routes.email.quoting import strip_for_reading
 from gateway.routes.email.transport.attachments import _canonical_uuid
+from gateway.routes.email.transport.fts_index import narrow_to_index
+from gateway.routes.email.transport.recipient_filters import (
+    attachment_name_clause,
+    recipient_clause,
+)
+from gateway.routes.email.transport.windows import read_windowed, windows_allowed
 from pydantic import BaseModel, Field
 from sqlalchemy import text
+
+#: The tsquery of the keyword match of :func:`list_messages` (FS-5b gives it
+#: to ``email_search_ids``). The page SQL writes the same call.
+_LIST_TSQUERY = "websearch_to_tsquery('english', :query)"
 
 
 class MessageUpdateModel(BaseModel):
@@ -184,7 +222,7 @@ async def message_facets(
                  WHERE {where_sql}"""
         ), params)).fetchone()
 
-        return {
+        out: dict[str, Any] = {
             "folder": folder,
             "total": int(getattr(totals, "total", 0) or 0),
             "unread": int(getattr(totals, "unread", 0) or 0),
@@ -194,6 +232,56 @@ async def message_facets(
             # still lights up the Newsletter chip.
             "labels": {r.label: int(r.n or 0) for r in rows},
         }
+        # APR-4 (§26.4 item 5): the mail of the marked Needs Reply threads of
+        # the view, only while EMAIL_APPROVAL_ASK_ORGS lists the org. For any
+        # other org no statement runs and the key is absent, so the answer is
+        # main's, and the Approval chip stays hidden.
+        from gateway.routes.email.automation import approval_ask
+
+        if approval_ask.approval_ask_on():
+            out[approval_ask.FACET_KEY] = int((await db.execute(
+                text(approval_ask.facet_sql(where_sql)), params)).scalar() or 0)
+        return out
+
+
+#: EMR-1 (task 4678): the member sent a message in the thread of ``em`` after
+#: ``em``. It reads the index ``idx_email_messages_thread``.
+_ANSWERED_LATER_SQL = (
+    "EXISTS (SELECT 1 FROM email_messages sm"
+    " WHERE sm.account_id = em.account_id AND sm.thread_id = em.thread_id"
+    " AND LOWER(sm.folder) = 'sent' AND sm.received_at > em.received_at)")
+
+
+async def _reply_states(
+    db: Any, convs: list[tuple[str, str]],
+) -> dict[tuple[str, str], str]:
+    """The stored Reply Zero status of each ``(account_id, thread_id)``.
+
+    The pairs come from rows that the mailbox predicate already let through,
+    so the read names no mailbox that the member cannot read."""
+    if not convs:
+        return {}
+    rows = (await db.execute(text(
+        "SELECT ts.account_id, ts.thread_id, ts.status"
+        " FROM email_thread_status ts"
+        " JOIN unnest(CAST(:aids AS uuid[]), CAST(:tids AS text[]))"
+        "   AS p(aid, tid) ON ts.account_id = p.aid AND ts.thread_id = p.tid"
+    ), {"aids": [a for a, _ in convs], "tids": [t for _, t in convs]})).fetchall()
+    return {(str(r.account_id), r.thread_id): r.status for r in rows}
+
+
+def _answered_after(last_sent: Any, m: Any) -> bool:
+    """True when the member sent a message in the thread after ``m``. A sent
+    message is never answered by itself."""
+    if last_sent is None or (m.folder or "").lower() == "sent":
+        return False
+    received = getattr(m, "received_at", None)
+    if not received:
+        return False
+    try:
+        return last_sent > datetime.fromisoformat(received)
+    except (TypeError, ValueError):
+        return False
 
 
 @router.get("/messages")
@@ -215,12 +303,31 @@ async def list_messages(
     has_attachments: bool | None = Query(None),
     importance: str | None = Query(None),       # high | normal | low
     from_email: str | None = Query(None),       # substring match on sender address
+    to_addr: str | None = Query(None),          # substring on any To/Cc recipient (LOOP-19)
+    attachment_name: str | None = Query(None),  # substring on a file name (LOOP-19)
     sender_category: str | None = Query(None),  # email_senders category
     sort: str = Query("newest"),                # newest | oldest | importance
     collapse: bool = Query(False),              # one row per conversation
+    # EMR-1 (task 4678): leave out a mail that the member answered later in
+    # its thread. Only the chat's "urgent" list sends it.
+    unanswered: bool = Query(False),
+    # Task 6176: leave out mail of bulk senders (newsletter, marketing, cold
+    # email, notification), the same set as /priority. The urgent list sends it.
+    exclude_bulk: bool = Query(False),
+    # APR-4 (task 6427): only the mail of marked Needs Reply threads. For an
+    # org that EMAIL_APPROVAL_ASK_ORGS does not list, the read is empty. A
+    # plain default, so a direct call that leaves it out gets False.
+    approval: bool = False,
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     user: UserContext = Depends(get_current_user),
+    # HRD-18b. A plain default, so a direct call that leaves it out gets False.
+    # Only the chat's `query_inbox` sends it. The Mail UI never does, so its
+    # list keeps the exact sender filter.
+    near_sender: bool = False,
+    # FS-2 (task 5829). A plain default again. Only the chat's `query_inbox`
+    # sends it, and only an org of MAIL_SEARCH_WINDOWS_ORGS takes the path.
+    newest_first_budget_ms: int = 0,
 ):
     """List/search emails across accounts.
 
@@ -238,6 +345,16 @@ async def list_messages(
     level, matching the one-classification-per-conversation invariant); the
     assistant's inbox-query tools leave it off so their counts stay per-message.
     Ignored when ``thread_id`` is set (the conversation view wants every message).
+
+    ``near_sender`` (HRD-18b) opts in to the near spelling of a sender filter
+    that finds no mail. It acts only when ``FIND_ORGS`` holds the org too.
+
+    ``newest_first_budget_ms`` (FS-2, task 5829) reads a full-text query in
+    windows of ``received_at``, newest first, within that time budget
+    (``transport/windows.py``). It acts only for a chat read (the parameter is
+    set), a ``query``, ``sort=newest``, no collapse and no thread, and only
+    when ``MAIL_SEARCH_WINDOWS_ORGS`` holds the org. The answer then carries
+    ``total_exact`` and ``searched_back_to``. Any other read is unchanged.
     """
     # Chat speed (2026-10-25): the assistant's `query_inbox` waited a median
     # 7.5 s on this route, and the page itself reads in about 0.1 s. One log
@@ -261,6 +378,9 @@ async def list_messages(
         mailbox_sql = _mailbox_clause(account_id, thread_id, params)
         if mailbox_sql:
             where_clauses.append(mailbox_sql)
+        # HRD-18b: the mailboxes of the read and nothing else. The near retry
+        # of a sender asks them whether the sender has any mail at all.
+        scope = list(where_clauses)
         if thread_id:
             # Conversation view: every message in the thread, ignore the folder
             # filter (a thread spans inbox/sent/etc.).
@@ -327,10 +447,16 @@ async def list_messages(
         if has_attachments is not None:
             where_clauses.append("em.has_attachments = :has_attachments")
             params["has_attachments"] = has_attachments
+        for clause in (recipient_clause(params, to_addr),
+                       attachment_name_clause(params, attachment_name)):
+            if clause:
+                where_clauses.append(clause)
         if importance:
             where_clauses.append("LOWER(em.importance) = LOWER(:importance)")
             params["importance"] = importance
+        from_at: int | None = None
         if from_email:
+            from_at = len(where_clauses)
             where_clauses.append(
                 "LOWER(em.from_address->>'email') LIKE :from_email")
             params["from_email"] = f"%{from_email.strip().lower()}%"
@@ -343,6 +469,40 @@ async def list_messages(
                 "AND LOWER(se.email) = LOWER(em.from_address->>'email') "
                 "AND LOWER(se.category) = LOWER(:sender_category))")
             params["sender_category"] = sender_category
+        if exclude_bulk and not thread_id:
+            where_clauses.append(
+                "NOT EXISTS (SELECT 1 FROM email_senders xb "
+                "WHERE xb.account_id = em.account_id "
+                "AND LOWER(xb.email) = LOWER(em.from_address->>'email') "
+                "AND LOWER(xb.category) = ANY(:bulk_categories))")
+            params["bulk_categories"] = list(_PRIORITY_EXCLUDE_CATEGORIES)
+        if unanswered and not thread_id:
+            # EMR-1: a later message of the member in the same thread is a
+            # FACT. The stored thread status is a classification, and it can
+            # read AWAITING before any reply, so the filter does not use it.
+            where_clauses.append(f"NOT {_ANSWERED_LATER_SQL}")
+        if approval and not thread_id:
+            # APR-4 (§26.4 item 5): the mail of marked Needs Reply threads,
+            # or no mail for an org that the flag does not list. A thread
+            # load keeps every message, as for the other thread filters.
+            from gateway.routes.email.automation.approval_ask import filter_clause
+
+            where_clauses.append(filter_clause())
+        # FS-5b (task 5873, D264): with MAIL_SEARCH_INDEX_ORGS, a keyword read
+        # takes its candidates from the GIN index of migration 671, through
+        # the one SECURITY DEFINER function of 670. The page SQL below stays
+        # as it is, with one more clause, so RLS and the mailbox predicate
+        # check each row again. A cut or failed list keeps the old read. The
+        # clause goes LAST: the near retry rewrites the clause at `from_at`.
+        # The scope is the one of `_mailbox_clause`: a thread load with no
+        # mailbox keeps the owner scope only.
+        indexed = await narrow_to_index(
+            db, where_clauses, params,
+            organization_id=getattr(user, "organization_id", None),
+            uid=user.email or "anonymous", account_id=account_id,
+            pooled_only=not thread_id,
+            tsquery_sql=_LIST_TSQUERY if query else None,
+            received_after=dt_after, received_before=dt_before)
 
         where_sql = " AND ".join(where_clauses)
         # Collapse to one row per conversation for the mailbox browse, but never
@@ -360,32 +520,54 @@ async def list_messages(
         # Every order ends on the id, so two mails at one instant keep one
         # order across pages. Without it OFFSET may repeat or skip one
         # (review of #1014: the chat pages this route).
+        # DIG-3 (task 5254): a DESC order says NULLS LAST. Postgres puts NULL
+        # first in a plain DESC, so a mail with no date took the top of each
+        # folder (incident 5248). Migration 635 holds the matching index.
+        # tests/unit/test_order_nulls_last.py is the fence.
         if thread_id or sort == "oldest":
             order_sql, order_plain = "em.received_at ASC, em.id ASC", "received_at ASC, id ASC"
         elif sort == "importance":
             # Most-important first: high → normal → low, then unread, then recent.
             imp = ("CASE LOWER(COALESCE({p}importance, 'normal')) "
                    "WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, "
-                   "{p}is_read ASC, {p}received_at DESC, {p}id DESC")
+                   "{p}is_read ASC, {p}received_at DESC NULLS LAST, {p}id DESC")
             order_sql = imp.format(p="em.")
             order_plain = imp.format(p="")
         else:
-            order_sql, order_plain = "em.received_at DESC, em.id DESC", "received_at DESC, id DESC"
+            order_sql = "em.received_at DESC NULLS LAST, em.id DESC"
+            order_plain = "received_at DESC NULLS LAST, id DESC"
 
         # Count total — conversations when collapsing, else messages.
-        count_sql = (
-            f"""SELECT COUNT(DISTINCT {conv_key})
-                FROM email_messages em
-                JOIN email_accounts ea ON em.account_id = ea.id
-                WHERE {where_sql}"""
-            if do_collapse else
-            f"""SELECT COUNT(*)
-                FROM email_messages em
-                JOIN email_accounts ea ON em.account_id = ea.id
-                WHERE {where_sql}"""
-        )
-        count_result = await db.execute(text(count_sql), params)
-        total = count_result.scalar() or 0
+        count_sql = functools.partial(_count_sql, conv_key=conv_key, collapse=do_collapse)
+        # Task 5808: a full-text read tests every row of the mailbox, because
+        # FORCE RLS gives the app role no index for `@@`. On a mailbox of 56k
+        # mails the COUNT and the page took about 20 s each, and the chat's
+        # query_inbox timed out at 30 s. So a full-text read pages first, and
+        # it counts only when the page cannot give the total. The near retry
+        # of a sender needs the count first, so it keeps the old order.
+        listing = near_sender is True and not thread_id
+        page_first = bool(query) and not (listing and from_email)
+        # FS-2: the windows serve a chat read that is a plain newest-first
+        # full-text query. The near retry of a sender keeps the count first.
+        # FS-5b: a read with the full list of index ids needs no windows.
+        windowed = (
+            page_first and newest_first_budget_ms > 0 and not thread_id
+            and not do_collapse and sort not in ("oldest", "importance")
+            and not indexed
+            and windows_allowed(getattr(user, "organization_id", None)))
+        total: int | None = None
+        near: dict[str, Any] = {}
+        if not page_first:
+            count_result = await db.execute(text(count_sql(where_sql)), params)
+            total = count_result.scalar() or 0
+            # HRD-18b: a sender filter that found no mail tries the near
+            # spelling of the sender, when the caller asks (`near_sender`) and
+            # FIND_ORGS is on. The answer names the spelling.
+            where_sql, total, near = await _near_sender_retry(
+                db, user, from_email, account_id, clauses=where_clauses, at=from_at,
+                params=params, where_sql=where_sql, total=total, count_sql=count_sql,
+                listing=listing, scope=scope,
+            )
         _counted = time.monotonic()
 
         _COLS = """em.id, em.provider_message_id, em.thread_id,
@@ -397,30 +579,43 @@ async def list_messages(
                    em.is_read, em.is_starred, em.is_flagged,
                    em.importance, em.categories,
                    em.received_at, em.synced_at, em.snoozed_until"""
-        if do_collapse:
-            # DISTINCT ON keeps the newest message per conversation IN THIS VIEW
-            # (so a thread appears represented by its latest matching message);
-            # the outer query then paginates/orders those representatives.
-            page_sql = (
-                f"""SELECT * FROM (
-                        SELECT DISTINCT ON ({conv_key}) {_COLS}
+        window_meta: dict[str, Any] = {}
+        if windowed:
+            # FS-2 (task 5829): the full-text read goes in windows of
+            # received_at, newest first, so each window uses the index.
+            rows, total, window_meta = await _read_windowed(
+                db, cols=_COLS, where_sql=where_sql, order_sql=order_sql,
+                params=params, offset=params["offset"], page_size=page_size,
+                budget_ms=newest_first_budget_ms)
+        else:
+            if do_collapse:
+                # DISTINCT ON keeps the newest message per conversation IN THIS VIEW
+                # (so a thread appears represented by its latest matching message);
+                # the outer query then paginates/orders those representatives.
+                page_sql = (
+                    f"""SELECT * FROM (
+                            SELECT DISTINCT ON ({conv_key}) {_COLS}
+                            FROM email_messages em
+                            JOIN email_accounts ea ON em.account_id = ea.id
+                            WHERE {where_sql}
+                            ORDER BY {conv_key}, em.received_at DESC NULLS LAST
+                        ) conv
+                        ORDER BY {order_plain}
+                        LIMIT :limit OFFSET :offset""")
+            else:
+                page_sql = (
+                    f"""SELECT {_COLS}
                         FROM email_messages em
                         JOIN email_accounts ea ON em.account_id = ea.id
                         WHERE {where_sql}
-                        ORDER BY {conv_key}, em.received_at DESC
-                    ) conv
-                    ORDER BY {order_plain}
-                    LIMIT :limit OFFSET :offset""")
-        else:
-            page_sql = (
-                f"""SELECT {_COLS}
-                    FROM email_messages em
-                    JOIN email_accounts ea ON em.account_id = ea.id
-                    WHERE {where_sql}
-                    ORDER BY {order_sql}
-                    LIMIT :limit OFFSET :offset""")
-        result = await db.execute(text(page_sql), params)
-        rows = result.fetchall()
+                        ORDER BY {order_sql}
+                        LIMIT :limit OFFSET :offset""")
+            result = await db.execute(text(page_sql), params)
+            rows = result.fetchall()
+            if total is None:
+                total = total_from_page(params["offset"], page_size, len(rows))
+            if total is None:
+                total = (await db.execute(text(count_sql(where_sql)), params)).scalar() or 0
         _paged = time.monotonic()
 
         messages = [_row_to_message(row) for row in rows]
@@ -442,11 +637,17 @@ async def list_messages(
         # mailboxes share never adds their counts together (EM-T8d, MB-12).
         thread_ids = list({m.thread_id for m in messages if m.thread_id})
         thread_counts: dict[tuple[str, str], int] = {}
+        last_sent: dict[tuple[str, str], Any] = {}
+        reply_states: dict[tuple[str, str], str] = {}
         if thread_ids:
             cnt_params: dict[str, Any] = {
                 "tids": thread_ids, "user_id": user.email or "anonymous"}
+            # EMR-1: the same read gives the newest sent message of each
+            # thread, so a row can say that the member answered after it.
             cnt_sql = (
-                "SELECT em.account_id, em.thread_id, COUNT(*) AS c "
+                "SELECT em.account_id, em.thread_id, COUNT(*) AS c, "
+                "MAX(CASE WHEN LOWER(em.folder) = 'sent' "
+                "THEN em.received_at END) AS last_sent "
                 "FROM email_messages em "
                 "JOIN email_accounts ea ON em.account_id = ea.id "
                 "WHERE " + mailbox_predicate("ea", uid="user_id", level="read")
@@ -457,8 +658,12 @@ async def list_messages(
                 cnt_params["account_id"] = account_id
             cnt_sql += " GROUP BY em.account_id, em.thread_id"
             cnt_res = await db.execute(text(cnt_sql), cnt_params)
-            thread_counts = {
-                (str(r.account_id), r.thread_id): r.c for r in cnt_res.fetchall()}
+            for r in cnt_res.fetchall():
+                thread_counts[(str(r.account_id), r.thread_id)] = r.c
+                last_sent[(str(r.account_id), r.thread_id)] = r.last_sent
+            reply_states = await _reply_states(
+                db, [(str(m.account_id), m.thread_id)
+                     for m in messages if m.thread_id])
 
         # "Also in" (EM-T8g-3 item 1, D-EM-22): the paired mailboxes that hold
         # a copy of each row. One read serves the page, never one per row.
@@ -471,6 +676,12 @@ async def list_messages(
             d["thread_count"] = thread_counts.get(
                 (str(m.account_id), m.thread_id), 1)
             d["also_in"] = also_in.get(str(m.id), [])
+            # EMR-1: the Reply Zero status of the thread (NEEDS_REPLY,
+            # AWAITING, DONE, FYI or None), and whether the member sent a
+            # message in the thread after this one.
+            conv = (str(m.account_id), m.thread_id)
+            d["reply_status"] = reply_states.get(conv)
+            d["answered_later"] = _answered_after(last_sent.get(conv), m)
             emails_out.append(d)
 
         _done = time.monotonic()
@@ -482,13 +693,172 @@ async def list_messages(
             # Thread counts, "also in" and the row models.
             rest_ms=round((_done - _paged) * 1000),
             total_ms=round((_done - _started) * 1000),
+            windows=window_meta.pop("windows_run", None),
         )
         return {
             "emails": emails_out,
             "total": total,
             "page": page,
             "page_size": page_size,
+            **near,
+            **window_meta,
         }
+
+
+async def _read_windowed(
+    db: Any, *, cols: str, where_sql: str, order_sql: str, params: dict[str, Any],
+    offset: int, page_size: int, budget_ms: int,
+) -> tuple[list[Any], int, dict[str, Any]]:
+    """The page of a full-text read, read in windows of ``received_at`` (FS-2).
+
+    The loop, the time limit and the meta of the answer live in
+    :func:`windows.read_windowed`. This builds the SQL of one window.
+    """
+    def sql_for(extra: str) -> str:
+        return (f"SELECT {cols} FROM email_messages em "
+                f"JOIN email_accounts ea ON em.account_id = ea.id "
+                f"WHERE {where_sql} AND {extra} "
+                f"ORDER BY {order_sql} LIMIT :limit OFFSET :offset")
+
+    return await read_windowed(
+        db, sql_for=sql_for, params=params, offset=offset,
+        page_size=page_size, budget_ms=budget_ms)
+
+
+def total_from_page(offset: int, limit: int, rows: int) -> int | None:
+    """The total of a list read that its page alone gives, else None (task 5808).
+
+    A page that holds fewer rows than *limit* is the last page, so the total
+    is *offset* plus its rows. An empty first page is a total of 0. A full
+    page, or an empty page after the first, cannot say the total, so the
+    caller runs the COUNT.
+    """
+    if 0 < rows < limit or (rows == 0 and offset == 0):
+        return offset + rows
+    return None
+
+
+def _count_sql(where_sql: str, *, conv_key: str, collapse: bool) -> str:
+    """The COUNT of :func:`list_messages`: conversations when it collapses,
+    else messages."""
+    if collapse:
+        return f"""SELECT COUNT(DISTINCT {conv_key})
+                FROM email_messages em
+                JOIN email_accounts ea ON em.account_id = ea.id
+                WHERE {where_sql}"""
+    return f"""SELECT COUNT(*)
+                FROM email_messages em
+                JOIN email_accounts ea ON em.account_id = ea.id
+                WHERE {where_sql}"""
+
+
+#: The names that the near retry of ``from_email`` weighs, and the most
+#: sender addresses that it reads (HRD-18b).
+NEAR_FROM_NAMES = 5
+NEAR_FROM_MAX = 20
+
+
+async def _near_sender_retry(
+    db: Any, user: UserContext, from_email: str | None, account_id: str | None, *,
+    clauses: list[str], at: int | None, params: dict[str, Any], where_sql: str,
+    total: int, count_sql: Any, listing: bool, scope: list[str],
+) -> tuple[str, int, dict[str, Any]]:
+    """The list's WHERE and total after the near retry of a sender filter.
+
+    It runs only when *listing* is true: the caller sent ``near_sender`` and
+    the read is no thread load. The whole read must have found no mail, and
+    then the sender ALONE must have no mail either (:func:`_sender_has_mail`,
+    review of 2026-11-16). So "unread mail from Vijay" with Vijay's mail all
+    read tries no near spelling, and a sender whose name holds the word is
+    never replaced by another. An exact total of 0 is 0 on each page, so each
+    page retries, and the pages agree. With a near spelling
+    (:func:`_near_from`), the filter's clause becomes the addresses of the
+    near senders, and the count runs again. The third value is
+    ``{"near": ...}`` for the answer, else ``{}``: a closed shape of the
+    filter as the member gave it and one token of a sender that the member
+    may read.
+    """
+    if total or at is None or not listing or not _near_wanted(user, from_email or ""):
+        return where_sql, total, {}
+    if await _sender_has_mail(db, scope, params, from_email or ""):
+        return where_sql, total, {}
+    found = await _near_from(db, user, from_email or "", account_id)
+    if found is None:
+        return where_sql, total, {}
+    clauses[at] = "LOWER(em.from_address->>'email') = ANY(:from_near)"
+    params.pop("from_email", None)
+    params["from_near"] = found[1]
+    where_sql = " AND ".join(clauses)
+    total = (await db.execute(text(count_sql(where_sql)), params)).scalar() or 0
+    return where_sql, total, {"near": {"word": (from_email or "").strip()[:80], "as": found[0]}}
+
+
+def _near_wanted(user: UserContext, wanted: str) -> bool:
+    """True when ``FIND_ORGS`` holds the member's org and the sender filter
+    is one word of 4 letters or more, so a near spelling may be tried."""
+    from acb_common import name_match
+    from gateway.retrieval.find import find_allowed
+
+    if not find_allowed(getattr(user, "organization_id", None)):
+        return False
+    asked = name_match.words(wanted)
+    return len(asked) == 1 and name_match.near_eligible(asked[0])
+
+
+#: A sender whose address or name holds the filter (HRD-18b review, P1-a).
+_HELD_SENDER = (
+    "(LOWER(em.from_address->>'email') LIKE :held_sender"
+    " OR LOWER(em.from_address->>'name') LIKE :held_sender)"
+)
+
+
+async def _sender_has_mail(db: Any, scope: list[str], params: dict[str, Any],
+                           wanted: str) -> bool:
+    """True when a mail of the read's mailboxes (*scope*) comes from a sender
+    whose address or name holds *wanted*, in any folder and with no other
+    filter: no folder, no read state, no date and no words. Then the word has
+    mail of its own, and no near spelling stands in for it."""
+    sql = (
+        "SELECT 1 FROM email_messages em JOIN email_accounts ea ON em.account_id = ea.id "
+        "WHERE " + " AND ".join([*scope, _HELD_SENDER]) + " LIMIT 1"
+    )
+    held = {**params, "held_sender": f"%{wanted.strip().lower()}%"}
+    return (await db.execute(text(sql), held)).first() is not None
+
+
+async def _near_from(
+    db: Any, user: UserContext, wanted: str, account_id: str | None,
+) -> tuple[str, list[str]] | None:
+    """The near spelling of a sender filter that found no mail, and the
+    addresses of the senders that hold it (HRD-18b, ``find_engine.md`` §5.3).
+
+    ``None`` unless ``FIND_ORGS`` holds the member's org, the filter is one
+    word of 4 letters or more, and a sender of the mailboxes of the read is
+    near it. The senders come from ``contacts.sender_rows``, the reader of
+    the company search, and ``acb_common.name_match`` judges them. So a
+    sender of another member's mailbox never gives a spelling.
+    """
+    import asyncio
+
+    from acb_common import name_match
+    from gateway.routes.email.transport.contacts import sender_names, sender_rows
+
+    if not _near_wanted(user, wanted):
+        return None
+    asked = name_match.words(wanted)
+    rows = await sender_rows(db, user.email or "anonymous", account_id)
+    found = await asyncio.to_thread(
+        name_match.near_names, asked[0], sender_names(rows), NEAR_FROM_NAMES,
+        deadline=name_match.scoring_deadline())
+    best = name_match.best_spelling(asked[0], found)
+    if best is None:
+        return None
+    spelt = name_match.words(best.spelling)[0]
+    addresses = [
+        address for name, address in rows
+        if spelt in name_match.words(name) or spelt in name_match.words(address)
+    ][:NEAR_FROM_MAX]
+    return (best.spelling, addresses) if addresses else None
 
 
 # Sender categories that are bulk/automated and never "important to check".
@@ -496,11 +866,17 @@ _PRIORITY_EXCLUDE_CATEGORIES = ("newsletter", "marketing", "cold email",
                                 "notification")
 
 
+#: CAPS-3 (task 5430): the most rows of one /priority page. It was 100.
+PRIORITY_MAX_LIMIT = 1000
+
+
 @router.get("/priority")
 async def priority_inbox(
     account_id: str = Query(...),
     days: int = Query(30, ge=1, le=365),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(20, ge=1, le=PRIORITY_MAX_LIMIT),
+    # CAPS-3: the page starts here. Zero keeps the old answer.
+    offset: int = Query(0, ge=0),
     user: UserContext = Depends(get_current_user),
 ):
     """The emails that most need the user's attention — answers "what are the most
@@ -512,6 +888,8 @@ async def priority_inbox(
     Bulk/automated senders (Newsletter / Marketing / Cold Email / Notification)
     are excluded so the list stays high-signal. Returns one row per thread with
     the reason it ranked, newest-first within score."""
+    # A direct call that leaves offset out holds the Query default (an object).
+    offset = offset if isinstance(offset, int) else 0
     async with _tenant_session() as db:
         account_id = await resolve_account_filter(
             db, account_id, user.email or "anonymous", required=True)
@@ -535,7 +913,7 @@ async def priority_inbox(
                    AND COALESCE(LOWER(se.category), '') NOT IN
                        ('newsletter', 'marketing', 'cold email', 'notification')
                  -- The id chooses one message when two share the instant.
-                 ORDER BY em.thread_id, em.received_at DESC, em.id DESC
+                 ORDER BY em.thread_id, em.received_at DESC NULLS LAST, em.id DESC
                )
                SELECT *, (
                    (CASE WHEN reply_status = 'NEEDS_REPLY' THEN 100 ELSE 0 END)
@@ -552,9 +930,9 @@ async def priority_inbox(
                FROM latest
                -- The id breaks a tie, so a bigger LIMIT begins with the
                -- smaller one (the chat pages by a bigger LIMIT).
-               ORDER BY score DESC, received_at DESC, id DESC
-               LIMIT :limit"""
-        ), {"aid": account_id, "days": days, "limit": limit,
+               ORDER BY score DESC, received_at DESC NULLS LAST, id DESC
+               LIMIT :limit OFFSET :offset"""
+        ), {"aid": account_id, "days": days, "limit": limit, "offset": offset,
             "human_cats": HUMAN_SENDER_CATEGORIES_LOWER})).fetchall()
 
         out = []
@@ -588,25 +966,15 @@ async def priority_inbox(
 
 
 async def _insert_attachments(db: Any, message_id: str, attachments: Any) -> None:
-    """Store the attachment metadata of one fetched message. A repeat is a no-op."""
+    """Store the attachment metadata of one fetched message. A repeat is a no-op.
+
+    Task 5779: the one upsert of ``email_ingestion.persist`` keys on the part
+    of the mail, so a Gmail re-fetch with a new ``attachmentId`` keeps ONE row
+    and refreshes its download handle."""
     for att in attachments:
         await db.execute(
-            text(
-                """INSERT INTO email_attachments
-                   (message_id, filename, mime_type, size_bytes,
-                    provider_attachment_id)
-                   VALUES (:mid, :filename, :mime_type, :size_bytes,
-                           :provider_attachment_id)
-                   ON CONFLICT (message_id, provider_attachment_id)
-                       DO NOTHING"""
-            ),
-            {
-                "mid": message_id,
-                "filename": att.filename,
-                "mime_type": att.mime_type,
-                "size_bytes": att.size_bytes,
-                "provider_attachment_id": att.provider_attachment_id,
-            },
+            text(ATTACHMENT_UPSERT_BY_ID),
+            {"message_id": message_id, **attachment_params(att)},
         )
 
 
@@ -638,7 +1006,9 @@ async def _rekey(db: Any, message_id: str, old: str, new: str) -> None:
                      reason="row_changed")
 
 
-async def _hydrate_attachments(message_id: str, user_email: str) -> list[AttachmentModel]:
+async def _hydrate_attachments(
+    message_id: str, user_email: str
+) -> tuple[list[AttachmentModel], bool]:
     """Fetch a message from its provider and persist its attachment metadata,
     then return it.
 
@@ -649,6 +1019,10 @@ async def _hydrate_attachments(message_id: str, user_email: str) -> list[Attachm
     gap: when a message advertises attachments but none are stored, fetch and
     store them regardless of the body state.
 
+    Returns ``(files, ok)``. ``ok`` is False only when the provider call
+    failed (an expired token, a rate limit), so the reader can say so. An
+    empty list with ``ok`` True is a mail whose parts are all inline pictures.
+
     ⚠️ No session is open across the provider call (2026-10-28). Block A
     builds the provider and closes. Block B writes the rows after the fetch.
     """
@@ -657,23 +1031,60 @@ async def _hydrate_attachments(message_id: str, user_email: str) -> list[Attachm
             provider, provider_msg_id, account_id, store = await _provider_for_message(
                 db, message_id, user_email
             )
+            stored = await _stored_mail(db, provider, message_id)
         if not await provider.authenticate():
-            return []
-        full = await provider.get_message(provider_msg_id)
+            return [], False
+        full = await read_stored_mail(provider, provider_msg_id, stored)
         async with _tenant_session() as db:
-            await _insert_attachments(db, message_id, full.attachments)
+            if await still_the_mail(db, message_id, stored):
+                await _insert_attachments(db, message_id, full.attachments)
             await _persist_rotated_creds(db, store, account_id, provider)
-            return await _fetch_attachments(db, message_id)
+            return await _fetch_attachments(db, message_id), True
     except Exception as exc:  # noqa: BLE001
         _log.warning(
             "get_message.attach_hydrate_failed",
             message_id=message_id, error=str(exc)[:200],
         )
-        return []
+        return [], False
 
 
 class MessageSummariesRequest(BaseModel):
     ids: list[str]
+
+
+def summary_ids(raw: list[str] | None) -> list[str]:
+    """The valid message ids of a summaries request, canonical, in order.
+
+    A client may send ``id=<uuid>``, the label that the list tools print, so
+    the label drops first. An id that is not a UUID drops out. One bad id
+    must never fail the batch: asyncpg raised ``DataError`` for it, and the
+    route answered 500 for every row (task 3863).
+    """
+    out: list[str] = []
+    for item in raw or []:
+        try:
+            out.append(str(uuid.UUID(strip_id_label(item))))
+        except ValueError:
+            continue
+    return out
+
+
+def _summary_extra(row: Any) -> dict[str, Any]:
+    """The mailbox, the folder, the To addresses and the snippet of one
+    summaries row (task 3977). A row without a column gives an empty value."""
+    to = getattr(row, "to_addresses", None)
+    if isinstance(to, str):
+        try:
+            to = json.loads(to or "[]")
+        except ValueError:
+            to = []
+    account = getattr(row, "account_id", None)
+    return {
+        "account_id": str(account) if account else None,
+        "folder": getattr(row, "folder", None),
+        "to_addresses": to if isinstance(to, list) else [],
+        "snippet": getattr(row, "snippet", None) or "",
+    }
 
 
 @router.post("/messages/summaries")
@@ -689,14 +1100,15 @@ async def message_summaries(
     server-side, so the card is self-contained regardless of which list tool
     (or none) surfaced the id. Owner-scoped; unknown/foreign ids are omitted.
     Order follows the input ``ids`` so the agent's grouping is preserved."""
-    ids = [i for i in (req.ids or []) if i]
+    ids = summary_ids(req.ids)
     if not ids:
         return {"summaries": []}
     async with _tenant_session() as db:
         rows = (await db.execute(
             text(
                 """SELECT em.id, em.thread_id, em.subject, em.from_address,
-                          em.received_at, em.is_read, em.has_attachments
+                          em.received_at, em.is_read, em.has_attachments,
+                          em.account_id, em.folder, em.to_addresses, em.snippet
                    FROM email_messages em
                    JOIN email_accounts ea ON em.account_id = ea.id
                    WHERE """
@@ -718,6 +1130,9 @@ async def message_summaries(
                 "received_at": r.received_at.isoformat() if r.received_at else None,
                 "is_read": r.is_read,
                 "has_attachments": r.has_attachments,
+                # Task 3977 (§18.13): the chat trash tells a draft from a
+                # mail, and matches drafts, with no read of each message.
+                **_summary_extra(r),
             }
         # Preserve caller order (and drop ids the user doesn't own).
         summaries = [by_id[i] for i in ids if i in by_id]
@@ -727,6 +1142,8 @@ async def message_summaries(
 async def _hydrate_opened_body(
     msg: EmailMessageModel, row: Any, built: tuple[Any, str, str, Any],
     message_id: str, store_body: bool, org_id: Any,
+    stored: StoredMail | None = None, *, live_draft: bool = False,
+    text_from_html: bool = False,
 ) -> None:
     """Fetch the body of an opened mail that synced headers only, and store it.
 
@@ -734,14 +1151,27 @@ async def _hydrate_opened_body(
     opens after the fetch. It writes the body, the attachment rows and a
     token that the provider rotated. A failure is logged, and the open
     answers with what it has.
+
+    🔴 Task 6066: an IMAP UID can name another mail. With no proof the open
+    stores nothing, and ``body_notice`` tells the member what happened.
+
+    Task 6224 PR 2 (``draft_body.py``). ``live_draft`` is the read of a draft
+    that may hold a stored body. It reads the body alone, and it writes no
+    ``has_attachments`` and no file row, because ``get_message_body`` reads no
+    files. ``text_from_html`` makes the text from the HTML for a hot row too.
     """
     provider, provider_msg_id, account_id, store = built
     try:
         if not await provider.authenticate():
             return
-        full = await provider.get_message(provider_msg_id)
+        full = await read_stored_mail(provider, provider_msg_id, stored,
+                                      body_only=live_draft)
     except HTTPException:
         raise
+    except ProviderFileRefused as exc:
+        _log.warning("get_message.hydrate_refused", message_id=message_id, reason=exc.code)
+        msg.body_notice, msg.body_retry = exc.reason, exc.status == 503
+        return
     except Exception as exc:  # noqa: BLE001
         _log.warning("get_message.hydrate_failed", message_id=message_id, error=str(exc)[:200])
         return
@@ -758,12 +1188,41 @@ async def _hydrate_opened_body(
     # as the upsert does. Else the row stays empty, and each
     # open fetches it again (fix round 1).
     cold = html_tier.drops_html(row.received_at)
-    if cold and full.body_html and not body_text.strip():
-        body_text = _truncate_body(
-            _html_to_text(full.body_html), MAX_BODY_TEXT_BYTES)
+    if (cold or text_from_html) and full.body_html and not body_text.strip():
+        # Task 6457: the text of a draft goes on a card and into a send, so it
+        # holds no CSS of Outlook and no spacing that a card refuses. Dark
+        # behind EMAIL_DRAFT_STALE_BODY_ORGS too: only a send with that flag
+        # finds a signature in this spacing.
+        if live_draft and draft_stale_body_on(org_id):
+            body_text = live_html_text(full.body_html)
+        else:
+            body_text = _html_to_text(full.body_html)
+        body_text = _truncate_body(body_text, MAX_BODY_TEXT_BYTES)
     try:
         async with _tenant_session() as db:
-            if store_body:
+            same = await still_the_mail(db, message_id, stored)
+            if store_body and same and live_draft:
+                # The body alone: the files and the flag stay as they are.
+                # Only over the body that the open read (review round 1): a
+                # save of the draft meanwhile wrote a newer body, and this
+                # read of the provider is older than that save.
+                await db.execute(
+                    text(
+                        f"""UPDATE email_messages
+                           SET body_text = :bt, {html_tier.COLD_SAFE_HTML_SET},
+                               updated_at = now()
+                           WHERE id = :id
+                             AND COALESCE(body_text, '') = :seen"""
+                    ),
+                    {
+                        "id": message_id,
+                        "bt": strip_nul(body_text),
+                        "bh": strip_nul(body_html),
+                        "html_cold_before": html_tier.cold_before(),
+                        "seen": getattr(row, "body_text", None) or "",
+                    },
+                )
+            elif store_body and same:
                 await db.execute(
                     text(
                         f"""UPDATE email_messages
@@ -773,30 +1232,65 @@ async def _hydrate_opened_body(
                     ),
                     {
                         "id": message_id,
-                        "bt": body_text,
-                        "bh": body_html,
+                        "bt": strip_nul(body_text),
+                        "bh": strip_nul(body_html),
                         "html_cold_before": html_tier.cold_before(),
                         "ha": full.has_attachments,
                     },
                 )
-            else:
+            elif same:
                 _log.info("get_message.body_not_stored_at_limit",
                           message_id=message_id)
             # Persist attachment metadata fetched with the full message.
-            await _insert_attachments(db, message_id, full.attachments)
+            if same and not live_draft:
+                await _insert_attachments(db, message_id, full.attachments)
             await _persist_rotated_creds(db, store, account_id, provider)
-        if cold:
+        if cold and same:
             await _remember_html(org_id, row.id, body_html)
     except Exception as exc:  # noqa: BLE001
         _log.warning("get_message.hydrate_failed", message_id=message_id, error=str(exc)[:200])
     msg.body_text = body_text
     msg.body_html = body_html
-    msg.has_attachments = full.has_attachments
+    if not live_draft:
+        msg.has_attachments = full.has_attachments
     # The answer now holds the HTML, so it is not remote
     # (EM-S1 fix round 1). `_row_to_message` read the row
     # before the fetch. Under EM-S3 a cold row stores no HTML,
     # and this answer still carries the HTML that it fetched.
     msg.html_remote = _html_remote(msg.body_html, row.received_at)
+
+
+class _SkipDraftRead(Exception):
+    """A draft with a stored body in a mailbox whose reads are checked (IMAP).
+    The open keeps the stored body (task 6224 PR 2)."""
+
+
+async def _open_provider(
+    db: Any, message_id: str, owner: str, *, empty: bool, draft_read: bool,
+) -> tuple[tuple[Any, str, str, Any] | None, StoredMail | None, bool]:
+    """The provider of an open that reads the body: ``(built, stored,
+    live_draft)``, or ``(None, None, False)`` when the open keeps the stored
+    body. The build makes no network call.
+
+    *empty* is a row with no body. *draft_read* is a draft that the open reads
+    live (task 6224 PR 2). A lookup refusal re-raises only for an empty row
+    (review round 1): the lookup checks the ``manage`` level, and a member with
+    a ``read`` grant on a shared mailbox must still open a draft with a body.
+    """
+    try:
+        found = await _provider_for_message(db, message_id, owner)
+        if not empty and reads_check_stored_mail(found[0]):
+            raise _SkipDraftRead
+        stored = await _stored_mail(db, found[0], message_id)
+        return found, stored, draft_read
+    except HTTPException:
+        if empty:
+            raise
+    except _SkipDraftRead:
+        pass
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("get_message.hydrate_failed", message_id=message_id, error=str(exc)[:200])
+    return None, None, False
 
 
 @router.get("/messages/{message_id}", response_model=EmailMessageModel)
@@ -825,6 +1319,10 @@ async def get_message(
     """
     owner = user.email or "anonymous"
     built: tuple[Any, str, str, Any] | None = None
+    stored: StoredMail | None = None
+    # Task 6224 PR 2: dark behind EMAIL_DRAFT_LIVE_BODY_ORGS (draft_body.py).
+    draft_fix = draft_live_body_on(user.organization_id)
+    live_draft = False
     # Block A: the owner read and the mark-read. It commits BEFORE any
     # provider call (2026-10-28). Held across a Graph fetch, its row lock
     # made each other write of this mail wait, up to the statement timeout,
@@ -873,25 +1371,31 @@ async def get_message(
         # the stored body is empty.  When the user opens such a message, fetch the
         # full body from the provider once and persist it so subsequent opens are
         # instant. The build reads the credentials and makes no network call.
-        if not msg.body_text and not msg.body_html:
-            try:
-                built = await _provider_for_message(db, message_id, owner)
-            except HTTPException:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                _log.warning("get_message.hydrate_failed", message_id=message_id, error=str(exc)[:200])
+        empty = not msg.body_text and not msg.body_html
+        # A draft is read live at each open: a stored draft body goes stale
+        # (draft_body.py). Not for IMAP, whose read of a UID is checked.
+        draft_read = draft_fix and is_draft(row.folder)
+        if empty or draft_read:
+            built, stored, live_draft = await _open_provider(
+                db, message_id, owner, empty=empty, draft_read=draft_read)
 
     if built is not None:
         await _hydrate_opened_body(msg, row, built, message_id, store_body,
-                                   user.organization_id)
+                                   user.organization_id, stored,
+                                   live_draft=live_draft, text_from_html=draft_fix)
 
     if msg.has_attachments:
         async with _tenant_session() as db:
             msg.attachments = await _fetch_attachments(db, message_id)
         # Body came from sync (so the hydration block above didn't run) but
         # the attachments were never stored — fetch + store them now.
-        if not msg.attachments:
-            msg.attachments = await _hydrate_attachments(message_id, owner)
+        # A refused mail was searched for already (task 6066).
+        if msg.body_notice and not msg.attachments:
+            msg.attachments_status = "failed"
+        elif not msg.attachments:
+            msg.attachments, ok = await _hydrate_attachments(message_id, owner)
+            if not ok:
+                msg.attachments_status = "failed"
     # After the hydration and its write, so the store keeps the whole
     # body (WS-17, 2026-10-09). `is True`, as `mark_read` above, holds the
     # default for a direct Python call.
@@ -976,15 +1480,17 @@ async def update_message(
         # Verify ownership
         result = await db.execute(
             text(
-                """SELECT em.id FROM email_messages em
+                """SELECT em.id, em.account_id FROM email_messages em
                    JOIN email_accounts ea ON em.account_id = ea.id
                    WHERE em.id = :id AND """
                 + mailbox_predicate("ea", uid="user_id", level="send")
             ),
             {"id": message_id, "user_id": user.email or "anonymous"},
         )
-        if not result.fetchone():
+        owned = result.fetchone()
+        if not owned:
             raise HTTPException(status_code=404, detail="Message not found")
+        acted_mailbox = str(getattr(owned, "account_id", "") or "") or None
 
         # A move asks the provider for its folder BEFORE any write, so a
         # refused move answers 400 and writes nothing (EM-G3b item 8).
@@ -1038,6 +1544,27 @@ async def update_message(
                 ),
                 {"id": message_id, "cats": cats},
             )
+
+        # WS-PZ MM-1: the member's own moves, in the act record. An archive and
+        # each added label are acts. A label name is a short word, never mail
+        # text. Dark behind MEMBER_ACTIONS_ORGS, and never a failure of the
+        # update (acb_common.member_actions.record_act).
+        # The test reads the NAME the member sent. The stored folder of a Gmail
+        # move to a user label is also "archive" (O-GM-1), so it cannot tell.
+        acted_features: dict[str, Any] | None = None
+        if (target is not None and canonical_folder(target) == "archive") or updates.add_labels:
+            acted_features = await act_features.of_message(db, member_actions.org_of(user), message_id)
+        if target is not None and canonical_folder(target) == "archive":
+            await member_actions.record_act(
+                db, org=member_actions.org_of(user), member=user.email or "",
+                app="email", act="archive", via="app", item_kind="email",
+                item_id=message_id, mailbox_id=acted_mailbox, features=acted_features)
+        for name in (updates.add_labels or [])[:5]:
+            await member_actions.record_act(
+                db, org=member_actions.org_of(user), member=user.email or "",
+                app="email", act="label", via="app", item_kind="email",
+                item_id=message_id, mailbox_id=acted_mailbox,
+                features={**(acted_features or {}), "triage_label": name})
 
         # The provider for the push. The build makes no network call. A failed
         # build keeps the push best-effort, as a failed push does.
@@ -1158,6 +1685,12 @@ async def snooze_message(
             f"""UPDATE email_messages SET snoozed_until = :until, updated_at = now()
                 WHERE account_id = :acc AND {scope}"""
         ), params)
+        if until is not None:  # WS-PZ MM-1: a snooze is an act, an un-snooze is not
+            await member_actions.record_act(
+                db, org=member_actions.org_of(user), member=user.email or "",
+                app="email", act="snooze", via="app", item_kind="email",
+                item_id=message_id, mailbox_id=str(row.account_id),
+                features=await act_features.of_message(db, member_actions.org_of(user), message_id))
         return {
             "ok": True,
             "message_id": message_id,
@@ -1167,13 +1700,32 @@ async def snooze_message(
         }
 
 
+#: The values of ``provider`` in the answer of ``DELETE ...?report=true``
+#: (task 3977, ``email_app_master_plan.md`` §18.13).
+TRASH_CONFIRMED = "confirmed"
+TRASH_NOT_CONFIRMED = "not_confirmed"
+
+
 @router.delete("/messages/{message_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_message(
     message_id: str,
     user: UserContext = Depends(get_current_user),
+    report: bool = False,
 ):
-    """Move email to trash (locally and on the provider)."""
+    """Move email to trash (locally and on the provider).
+
+    The answer is 204 with no body, as before. Task 3977 (§18.13): with
+    ``?report=true`` the answer is 200 and says what the provider did.
+    ``provider`` is ``confirmed`` only when the provider accepted the trash.
+    It is ``not_confirmed`` when no provider loads, when it does not
+    authenticate, or when its trash raises. The local row then reads Trash,
+    and the next sync can bring the message back. ``reason`` is one fixed
+    word, and never the text of an error."""
     async with _tenant_session() as db:
+        # Task 4100 (review P2): read the stored Message-ID BEFORE the UPDATE
+        # below writes ``trash``, so the folder gate of the read still sees a
+        # Drafts or Sent row. It is used only for an IMAP trash.
+        pre_mid = await _stored_message_id_before_trash(db, message_id)
         result = await db.execute(
             text(
                 """UPDATE email_messages SET folder = 'trash', updated_at = now()
@@ -1192,26 +1744,32 @@ async def delete_message(
         # The provider for the push. The build makes no network call.
         built: tuple[Any, str, str, Any] | None = None
         push_error: Exception | None = None
+        stored_mid: str | None = None  # task 4095: the IMAP trash checks it
         try:
             built = await _provider_for_message(
                 db, message_id, user.email or "anonymous"
             )
+            stored_mid = pre_mid if trash_checks_message_id(built[0]) else None
         except Exception as exc:  # noqa: BLE001
             push_error = exc
 
     # ── Two-way sync: trash on the provider too (best-effort) ──
     # The local trash committed with the block above, BEFORE the push
     # (2026-10-28). No session is open across the provider call.
+    confirmed = False
+    reason = "no_provider" if built is None else "not_authenticated"
+    discarded = False
     if built is not None:
         provider, provider_msg_id, account_id, store = built
         new_pid = None
-        discarded = False
         try:
             if await provider.authenticate():
-                new_pid = await provider.trash_message(provider_msg_id)
+                new_pid = await trash_checked(provider, provider_msg_id, stored_mid)
+                confirmed = True
                 discarded = provider_msg_id in getattr(provider, "discarded_drafts", ())
         except Exception as exc:  # noqa: BLE001
             push_error = exc
+            reason = "provider_error"
         rekeyed = bool(new_pid) and new_pid != provider_msg_id
         if discarded or rekeyed or provider.credentials_dirty():
             try:
@@ -1237,6 +1795,16 @@ async def delete_message(
             "delete_message.provider_sync_failed",
             message_id=message_id, error=str(push_error)[:200],
         )
+    if not report:
+        return None
+    # A failure AFTER the provider accepted (the local re-key or the saved
+    # tokens) does not undo the trash, so it stays confirmed.
+    return JSONResponse({
+        "id": message_id,
+        "provider": TRASH_CONFIRMED if confirmed else TRASH_NOT_CONFIRMED,
+        "reason": "" if confirmed else reason,
+        "discarded": discarded,
+    })
 
 
 @router.get("/messages/{message_id}/full-body")
@@ -1275,6 +1843,7 @@ async def get_full_body(
             ),
             {"mid": mid, "user_id": user.email or "anonymous"},
         )).fetchone()
+        stored = await _stored_mail(db, row.provider, mid) if row else None
     if not row:
         raise HTTPException(status_code=404, detail="Message not found")
 
@@ -1291,7 +1860,7 @@ async def get_full_body(
         # sets this (H-352).
         if hasattr(provider, "read_retry_429"):
             provider.read_retry_429 = True
-        msg = await provider.get_message(row.provider_message_id)
+        msg = await read_stored_mail(provider, row.provider_message_id, stored)
     except HTTPException:
         raise
     except Exception as exc:  # mapped below, after the token write
@@ -1451,6 +2020,8 @@ async def get_message_html(
             ),
             {"mid": mid, "user_id": user.email or "anonymous"},
         )).fetchone()
+        stored = (await _stored_mail(db, row.provider, mid)
+                  if row is not None and not row.body_html else None)
     if row is None:
         raise HTTPException(status_code=404, detail="Message not found")
     row_id = str(row.id)
@@ -1478,7 +2049,8 @@ async def get_message_html(
             raise sign_in_unchecked()
         # The body only. `get_message` of Outlook expands each attachment,
         # and Graph then sends the bytes of each file (EM-S1 fix round 1).
-        full = await provider.get_message_body(row.provider_message_id)
+        full = await read_stored_mail(
+            provider, row.provider_message_id, stored, body_only=True)
         raw_html = getattr(full, "body_html", None) or ""
         html = _truncate_body(raw_html, MAX_BODY_HTML_BYTES) if raw_html.strip() else None
     except HTTPException:

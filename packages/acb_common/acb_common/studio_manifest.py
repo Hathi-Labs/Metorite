@@ -21,13 +21,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -41,7 +43,9 @@ from pydantic_core import PydanticCustomError
 from acb_common.app_manifests.base import APP_ID_PATTERN, CLASSES, OP_PATTERN, UUID_PATTERN
 from acb_common.app_manifests.shell_manifest import _CONTRIBUTES_KEYS as _P0_POINTS
 from acb_common.app_manifests.shell_manifest import SHELL_DIR
-from acb_common.secret_shapes import SECRET_SHAPES, is_secret_key
+from acb_common.connector_list import connector as _connector
+from acb_common.secret_shapes import SECRET_SHAPES, is_secret_field_key, is_secret_key
+from acb_common.studio_access import AccessError, check_access_fit, parse_access, parse_roles
 from acb_common.studio_fields import (
     FIELD_TYPES,
     MAX_FIELDS_PER_OBJECT,
@@ -50,8 +54,15 @@ from acb_common.studio_fields import (
     MAX_LABEL_CHARS,
     MAX_OBJECTS_PER_PACKAGE,
     NAME_PATTERN,
+    RESTRICTED,
+    SENSITIVITIES,
     FieldError,
     FieldSpec,
+    check_value,
+    is_blank,
+    lines_problem,
+    notes_problem,
+    off_list_target,
     parse_field_spec,
     validate_field_spec,
 )
@@ -61,6 +72,13 @@ from acb_common.studio_rules import (
     check_rules_fit,
     parse_rules,
 )
+from acb_common.studio_sensitivity import (
+    LevelObject,
+    field_reads,
+    level_problems,
+    package_levels,
+    read_problems,
+)
 
 STUDIO_VERSION = 1
 
@@ -69,22 +87,42 @@ STUDIO_VERSION = 1
 
 BLOCKS: tuple[str, ...] = (
     "table", "form", "detail", "board", "chart", "stat", "calendar",
-    "timeline", "mindMap", "processFlow", "checklist", "map", "markdown",
+    "timeline", "mindMap", "processFlow", "checklist", "map", "markdown", "tree",
+    "recordPdf", "code",
 )  # fmt: skip
 
-OBJECT_OPS: tuple[str, ...] = ("list", "get", "create", "update", "delete")
+#: The five record verbs of an object. ``studio_tools.complete_record_actions``
+#: adds an action for each of them, and ``manifestDiff.ts`` folds them.
+RECORD_OPS: tuple[str, ...] = ("list", "get", "create", "update", "delete")
+
+#: Each verb of an ``object:<name>.<op>`` action: the record verbs, the
+#: aggregate of C2b (STU-D4b), the tree read of C18 (STU-D18-2a), the change
+#: history of one record (C4a-2), the render of one record into a PDF in its
+#: ``file`` field (STU-D13c) and the workflow runs of one record (STU-D22c-1).
+#: No action is added for the aggregate, the tree, the history, the render or
+#: the runs by itself, so a package declares it.
+#: :data:`RENDER_OP` names the render, so the door and the catalog read one name.
+RENDER_OP = "render"
+OBJECT_OPS: tuple[str, ...] = (*RECORD_OPS, "aggregate", "tree", "history", RENDER_OP, "runs")
 
 #: The class of each object verb (STU-B2a, ``ai_studio.md`` §3.2). It is the
 #: one source of the class of an ``object:<name>.<op>`` action. The B1 catalog
-#: (``catalog_rows``) gives the class of each other source. A read is A. A
-#: create or an update is B, because the app can undo it. A delete is C.
-#: ``test_studio_action_door.py`` holds these keys equal to :data:`OBJECT_OPS`.
+#: (``catalog_rows``) gives the class of each other source. A read is A, and an
+#: aggregate, a tree, a history and the runs (D22c-1) are reads. A create or an update is B, because the app can undo
+#: it. A delete is C. A render (D13c) is B: it reads one record and writes one
+#: field of that record. ``test_studio_action_door.py`` holds these keys equal to
+#: :data:`OBJECT_OPS`.
 OBJECT_OP_CLASSES: dict[str, str] = {
     "list": "A",
     "get": "A",
     "create": "B",
     "update": "B",
     "delete": "C",
+    "aggregate": "A",
+    "tree": "A",
+    "history": "A",
+    "render": "B",
+    "runs": "A",
 }
 
 #: The head of the refusal of a view source that writes (STU-B2c-1, fix round 1).
@@ -93,6 +131,14 @@ OBJECT_OP_CLASSES: dict[str, str] = {
 #: or an action of class A in the catalog. `_check_view_source` refuses each
 #: other source. A test reads this text, so keep it stable.
 SOURCE_NOT_A_READ = "A view source must read data."
+
+#: STU-I11a-f1: the value that a member's catalog gives an ``mcp:`` action of a
+#: server that the member may not use. It is no class. `_check_uses` answers it
+#: with :data:`CONNECTION_NOT_ALLOWED`, and names no tool and no server.
+CONNECTION_REFUSED = "connection_refused"
+#: The sentence of that refusal. The skill route uses it too, so keep it stable.
+CONNECTION_NOT_ALLOWED = (
+    "You may not use the connection of that action. Ask an admin to give you access to it.")
 
 #: The 13 contribution points of package_host.md section 4.
 CONTRIBUTION_POINTS: tuple[str, ...] = (
@@ -103,6 +149,23 @@ CONTRIBUTION_POINTS: tuple[str, ...] = (
 #: A `contributes` key is a point of section 4 or a P0-only key that the shell loader reads.
 #: The loader owns the second list (`_CONTRIBUTES_KEYS`), so this module keeps no copy of it.
 ALLOWED_POINTS: frozenset[str] = frozenset(CONTRIBUTION_POINTS) | frozenset(_P0_POINTS)
+
+#: The host records that a package may extend (package_host.md section 8.3, PKG-14a-2).
+#: A copy of `HOST_RECORD_KINDS` in `gateway/package_host/field_values.py`, because this
+#: package cannot import the gateway. `tests/unit/test_studio_field_claims.py` holds the
+#: two equal, so a change to one without the other fails there.
+HOST_RECORD_KINDS: tuple[str, ...] = ("task", "crm.lead", "crm.contact", "crm.company", "crm.deal")
+#: The most entries of `contributes.fields` in one manifest (PKG-14a-2).
+MAX_HOST_FIELDS = 20
+#: The keys of one entry of `contributes.fields`: the record kind and a field spec of
+#: `studio_fields` without `required`, `hot` and `to`.
+HOST_FIELD_KEYS: frozenset[str] = frozenset({"record", "key", "type", "label", "many", "options"})
+#: The parts of a field spec that an extension field cannot set. The same set as
+#: `REFUSED_SPEC_KEYS` of `field_values.py`, and the same test holds the two equal.
+HOST_FIELD_REFUSED_KEYS: frozenset[str] = frozenset({"required", "hot", "to", "sensitivity"})
+#: The types that an extension field cannot have. The same set as `REFUSED_TYPES`
+#: of `field_values.py`.
+HOST_FIELD_REFUSED_TYPES: frozenset[str] = frozenset({"relation", "file", "autonumber"})
 
 #: Points that only a shipped `system` file holds. An anchor is the guide's contract with the
 #: shipped shell code (assistant_guide.md section 5.7), so a package never declares one.
@@ -116,6 +179,12 @@ MAX_DOC_BYTES = 256 * 1024
 MAX_STRING_CHARS = 20_000
 MAX_LIST_ITEMS = 500
 MAX_DEPTH = 20  # the same bound as `_GENUI_MAX_DEPTH` in `acb_skills/write_artifact.py`
+
+#: STU-CF-R3. The sample rows that an object may carry for the preview of the Studio IDE: at most this
+#: many rows for each object, and at most this many bytes of JSON for each object. The live door never
+#: reads them, and publish never writes them to the object store.
+MAX_SAMPLE_ROWS = 8
+MAX_SAMPLE_BYTES = 8 * 1024
 
 #: A key that v1 refuses, and the slice that lifts the refusal.
 # `rules` is an object key since C6 (a list beside `fields`). `state_machine` and `states`
@@ -140,20 +209,66 @@ _FORMULA_TYPE_MESSAGE = (
     "Field type `formula` is not a field type. Fill a field with a rule of kind `formula` "
     "in the `rules` of its object."
 )
-RESERVED_BLOCKS: dict[str, str] = {"code": "L1", "custom": "L1", "customUi": "L1"}
+#: L1b D1 lifts `code` into `BLOCKS`. `custom` and `customUi` stay reserved.
+RESERVED_BLOCKS: dict[str, str] = {"custom": "L1", "customUi": "L1"}
 
 #: Subtrees that hold member data, not structure. The reserved-key scan skips them.
-_DATA_KEYS = frozenset({"set", "where", "when", "args"})
+_DATA_KEYS = frozenset({"set", "where", "when", "args", "fixed"})
 
 _NAME = NAME_PATTERN
+#: OPM-1a. The name of one logic module, as ``logic:<name>`` and the object
+#: option ``writer`` name it. ``gateway.studio.logic.MODULES`` holds modules by
+#: this name. The CHECK ``studio_objects_writer_name`` (migration 562) holds
+#: the same shape.
+LOGIC_NAME = _NAME
 _DASHED = r"[a-z][a-z0-9_-]{0,47}"
+#: L1b D1. The name of one custom screen: the `screen` of a `code` view. It names
+#: the file `screens/<Name>.tsx` of the files of a version, with the case of the
+#: letters ignored, or the old folder `screens/<name>/` (L1b-2 D9).
+SCREEN_NAME = _DASHED
 _OPS = "|".join(OBJECT_OPS)
+
+#: STU-I1a. The name of one MCP server of the registry. It equals ``NAME_RE``
+#: of ``gateway/connections/mcp.py``. This package cannot import the gateway,
+#: so ``test_package_host_resolve.py`` holds the two equal.
+MCP_SERVER_NAME = r"[a-z0-9][a-z0-9-]{0,48}[a-z0-9]"
+#: STU-B1b-1. The name of one MCP tool in ``mcp:<server>.<tool>``. MCP lets a
+#: tool name hold letters of both cases, digits, ``_`` and ``-``. This grammar
+#: refuses a dot (the dot ends the server key), a colon, a slash, a space and
+#: each character outside ASCII. A name is at most 64 characters, the cap of a
+#: model tool name. A tool whose name this refuses gives no catalog row.
+MCP_TOOL_NAME = r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}"
+
 # `fullmatch` everywhere: Python `$` also matches before a final newline.
 _USES_RE = re.compile(
     rf"(?:object:(?P<obj>{_NAME})\.(?P<op>{_OPS})"
     rf"|integration:(?P<integ>{_NAME}(?:\.{_NAME})?)"
     rf"|workflow:(?P<wf>{UUID_PATTERN})"
+    rf"|logic:(?P<logic>{LOGIC_NAME})"
+    rf"|mcp:(?P<mcp_server>{MCP_SERVER_NAME})\.(?P<mcp_tool>{MCP_TOOL_NAME})"
     rf"|(?P<app>{APP_ID_PATTERN})\.(?P<appop>{OP_PATTERN}))"
+)
+
+#: STU-I1a. The most connections that one package names.
+MAX_CONNECTIONS = 32
+#: STU-I1a. The grammar of one name of ``connections``: an MCP server of the
+#: registry (``mcp:<server>``), or a provider id such as ``zoho``. I1 checks
+#: the grammar only. IN-11 adds the check that the connector list holds it.
+#: API-5 adds an API connection of a template (``api:<template>``), such as
+#: ``api:zoho_books`` (``api_connections.md`` §2.2). The connector list holds
+#: that id, and each id of the list matches this grammar.
+CONNECTION_NAME_RE = re.compile(rf"mcp:{MCP_SERVER_NAME}|api:{_NAME}|{_NAME}")
+#: STU-I9a. The two whose-account values of a connection need.
+CONNECTION_AS = ("org", "member")
+#: STU-I9a. The most scopes, and the longest scope, of one connection need.
+MAX_CONNECTION_SCOPES = 16
+MAX_CONNECTION_SCOPE_CHARS = 200
+#: STU-I1a. The refusal of a field whose key names a secret
+#: (``secret_shapes.is_secret_field_key``: a whole secret name, so
+#: ``token_number`` passes). A test reads this text, so keep it stable.
+SECRET_FIELD = (
+    "A field must not hold a secret. Name the provider in `connections`, "
+    "and the registry keeps its key."
 )
 
 _COLOR_KEYS = frozenset({"color", "colour", "font", "fontsize", "font_size", "font-size"})
@@ -182,13 +297,23 @@ class UsesRef:
     """The parts of one ``uses`` value of the A2 grammar (STU-B2a).
 
     ``source`` is ``object``, ``manifest`` (an ``<app>.<op>`` door op),
-    ``integration`` or ``workflow``, the source names of the B1 catalog.
-    ``object`` and ``op`` are set for an ``object:`` value only.
+    ``integration``, ``workflow``, ``logic`` (STU-B4a) or ``mcp``
+    (STU-B1b-1), the source names of the B1 catalog. ``logic`` is a
+    first-party logic module: ``logic`` holds its name. ``mcp`` is one tool of
+    an MCP server of the org: ``server`` holds the registry key of the server,
+    and ``tool`` holds the tool name.
+    ``object`` and ``op`` are set for an ``object:`` value. ``app`` and
+    ``op`` are set for a door op (STU-B2b-2b): ``op`` then holds the door op
+    name of that app. An integration and a workflow set none of them.
     """
 
-    source: Literal["object", "manifest", "integration", "workflow"]
+    source: Literal["object", "manifest", "integration", "workflow", "logic", "mcp"]
     object: str | None = None
     op: str | None = None
+    app: str | None = None
+    logic: str | None = None
+    server: str | None = None
+    tool: str | None = None
 
 
 def parse_uses(uses: object) -> UsesRef | None:
@@ -204,7 +329,41 @@ def parse_uses(uses: object) -> UsesRef | None:
         return UsesRef(source="integration")
     if m.group("wf"):
         return UsesRef(source="workflow")
-    return UsesRef(source="manifest")
+    if m.group("logic"):
+        return UsesRef(source="logic", logic=m.group("logic"))
+    if m.group("mcp_server"):
+        return UsesRef(source="mcp", server=m.group("mcp_server"), tool=m.group("mcp_tool"))
+    return UsesRef(source="manifest", app=m.group("app"), op=m.group("appop"))
+
+
+def reads_core(manifest: object) -> bool:
+    """True when an action of *manifest* reads a CRM record or a project task
+    (BRAIN-8a, ``app_manifests.STUDIO_APPS``). Such an app saves no record for
+    a member who is not its owner (owner answer of 2026-12-23, task 6541). Each
+    route that saves a record for a viewer asks this first."""
+    from acb_common.app_manifests import studio_read_op
+
+    actions = manifest.get("actions") if isinstance(manifest, Mapping) else None
+    refs = (parse_uses(a.get("uses")) for a in (actions or ()) if isinstance(a, Mapping))
+    return any(r is not None and r.source == "manifest"
+               and studio_read_op(r.app, r.op) is not None for r in refs)
+
+
+def action_class(uses: object, catalog: Mapping[str, str]) -> str | None:
+    """The class letter of one ``uses`` value, or None when it has no class.
+
+    THE one rule (STU-J2b-3c). An ``object:<o>.<op>`` value takes its class
+    from :data:`OBJECT_OP_CLASSES`. Each other value takes the class of its
+    row in *catalog*, a map of action id to class letter. A value outside the
+    A2 grammar, a value that the catalog does not hold, and a class that is
+    not of :data:`CLASSES` give None. Pure. The gateway (``_named_row``) and
+    the approve card of the chat call it. ``_check_view_source`` keeps its own
+    shape, and ``test_studio_manifest.py`` holds the two equal."""
+    ref = parse_uses(uses)
+    if ref is None:
+        return None
+    cls = OBJECT_OP_CLASSES.get(str(ref.op)) if ref.source == "object" else catalog.get(str(uses))
+    return cls if cls in CLASSES else None
 
 
 # --- the schema ------------------------------------------------------------
@@ -212,6 +371,20 @@ def parse_uses(uses: object) -> UsesRef | None:
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class ConnectionNeed(_Strict):
+    """STU-I9a. One connection that the app needs, with the account it uses.
+
+    ``as_`` (written ``as`` in the manifest) is ``org`` or ``member``. With
+    none, :func:`connection_as` gives the default of the connector list.
+    ``scopes`` are the scopes that the app asks for. They are a declaration
+    only: no credential is read from them."""
+
+    name: str
+    as_: Literal["org", "member"] | None = Field(default=None, alias="as")
+    scopes: list[str] | None = None
+    model_config = ConfigDict(extra="forbid", strict=True, populate_by_name=False)
 
 
 class FieldDef(_Strict):
@@ -226,6 +399,46 @@ class FieldDef(_Strict):
     to: str | None = None
     #: The field gets a row in the index side table of C1 (`studio_record_hot`).
     hot: bool = False
+    #: C14. The bounds of a `rating`, the units of a `quantity` and the format of a
+    #: `barcode`. `studio_fields._check_extras` holds the rules of each.
+    min: int | None = None
+    max: int | None = None
+    units: list[str] | None = None
+    #: C24a. The ranges of a `quantity` in its base unit, and the conversions to it.
+    #: `studio_fields._check_ranges` holds the rules. The flag is computed on read.
+    normal: dict[str, Any] | None = None
+    critical: dict[str, Any] | None = None
+    conversions: list[dict[str, Any]] | None = None
+    format: str | None = None
+    #: C13. A lines relation: the field of the object `to` that names this one.
+    #: `studio_fields.lines_problem` holds the rule of the object it names.
+    lines: str | None = None
+    #: C15a. The parts of an `autonumber`: the text before the number, the pad
+    #: width and `never` or `day`. `studio_fields._check_extras` holds the rules.
+    prefix: str | None = None
+    pad: int | None = None
+    reset: str | None = None
+    #: C23a. The code system of a `coded` field, as `ICD-10`.
+    system: str | None = None
+    #: D22b-1. The store fills the field on a create: a `person` with the author,
+    #: a `datetime` with the database clock. `studio_fields._check_fill` holds the rule.
+    fill: Literal["author", "created"] | None = None
+    #: SHARE-2a. How sensitive the value is. None says nothing, so the stored level
+    #: stays. `studio_sensitivity.level_problems` holds the rules.
+    sensitivity: Literal[SENSITIVITIES] | None = None  # type: ignore[valid-type]
+
+
+#: The cap of the tabs of a record page (STU-AF5b, §5.5). `lib/studio/manifest.ts` holds the same
+#: number as `MAX_RECORD_TABS`, and `recordCaps.test.ts` checks it against the schema file.
+MAX_RECORD_TABS = 6
+
+
+class RecordDef(_Strict):
+    #: The tab ids, in order. `_check_record` refuses a duplicate. Without `record`, rule 3 of
+    #: §5.5 gives the default tabs.
+    tabs: list[Literal["details", "lines", "related", "files"]] = Field(
+        min_length=1, max_length=MAX_RECORD_TABS
+    )
 
 
 class ObjectDef(_Strict):
@@ -236,6 +449,26 @@ class ObjectDef(_Strict):
     #: The constraints and state machines of the object (C6). The one parser is
     #: `studio_rules.parse_rules`, and `_check_objects` calls it.
     rules: list[dict[str, Any]] = Field(default_factory=list)
+    #: C8a. The grant of each role on this object. None means an open object. The
+    #: one parser is `studio_access.parse_access`, and `_check_access` calls it.
+    access: list[dict[str, Any]] | None = None
+    #: The tabs of the record page of this object (STU-AF5b). None means the defaults.
+    record: RecordDef | None = None
+    #: OPM-1a. A record of the object never changes and never goes. The store
+    #: and a database trigger refuse an update and a delete. A publish cannot
+    #: turn it off again.
+    append_only: bool = False
+    #: OPM-1a. The one logic module that may create, change and delete records
+    #: of the object. None means any path. The store checks it, and the
+    #: database does not.
+    writer: str | None = Field(default=None, pattern=rf"^{LOGIC_NAME}$")
+    #: D22b-1. The object holds the comments of the object that it names.
+    #: `_check_notes` holds the rules, with `studio_fields.notes_problem`.
+    notes_of: str | None = Field(default=None, pattern=rf"^{_NAME}$")
+    #: STU-CF-R3. The rows that the preview of the Studio IDE shows for this object. A row holds field
+    #: keys only, and the preview gives each row the id of its place (`s1`, `s2`, ...). Only the
+    #: preview reads them: publish and the live door never do. `_check_samples` holds the rules.
+    samples: list[dict[str, Any]] = Field(default_factory=list, max_length=MAX_SAMPLE_ROWS)
 
 
 class ActionDef(_Strict):
@@ -256,11 +489,145 @@ class Card(_Strict):
     meta: list[str] = Field(default_factory=list)
 
 
+#: The icon names of the icon list as a type (the same 42 names as `NAV_ICONS`, which is the tuple that the tests read).
+NavIconName = Literal[
+    "Home", "LayoutDashboard", "LayoutGrid", "List", "ListChecks", "Table",
+    "Kanban", "Calendar", "CalendarDays", "Clock", "Users", "User",
+    "Briefcase", "Handshake", "Inbox", "Mail", "Phone", "MessageCircle",
+    "FileText", "Files", "FolderOpen", "Tag", "Star", "Flag",
+    "Bell", "Bookmark", "Wallet", "Receipt", "Package", "Truck",
+    "MapPin", "Wrench", "Settings", "ClipboardList", "CheckSquare", "Target",
+    "Trophy", "Lightbulb", "BookOpen", "Layers", "Activity", "Sparkles",
+]  # fmt: skip
+
+
+#: STU task 4848. The field types that a form of a logic action may declare as
+#: its own inputs. Each one has a control in the Form block and a plain JSON
+#: value. `manifest.ts` holds the same list as `FORM_INPUT_TYPES`.
+FORM_INPUT_TYPES: tuple[str, ...] = (
+    "text", "longText", "number", "money", "date", "datetime", "checkbox",
+    "select", "relation", "url", "email", "phone",
+)  # fmt: skip
+#: STU task 4848. The caps of a form of a logic action. `manifest.ts` holds the
+#: same numbers. The most lines is the write cap of one logic batch
+#: (`gateway.studio.logic.MAX_WRITES_PER_BATCH`).
+MAX_FORM_INPUTS = 16
+MAX_LINE_FIELDS = 12
+MAX_FORM_LINES = 50
+MAX_WHEN_VALUES = 16
+#: STU task 4848. The body key of the client idempotency key. No input and no
+#: lines group may take it.
+FORM_KEY = "key"
+
+
+class FormWhen(_Strict):
+    """STU task 4848. The input shows only when the select input ``field``
+    holds one of ``values``. `_check_form_inputs` holds the rules."""
+
+    field: str = Field(pattern=rf"^{_NAME}$")
+    values: list[str] = Field(min_length=1, max_length=MAX_WHEN_VALUES)
+
+
+class FormInputDef(_Strict):
+    """STU task 4848. One input that a form of a logic action declares itself.
+    `studio_fields.validate_field_spec` checks it as a field, so a select needs
+    its options and a relation names its target object."""
+
+    key: str = Field(pattern=rf"^{_NAME}$")
+    type: Literal[FORM_INPUT_TYPES]  # type: ignore[valid-type]
+    label: str | None = Field(default=None, max_length=MAX_LABEL_CHARS)
+    required: bool = False
+    options: list[str] | None = None
+    to: str | None = None
+    when: FormWhen | None = None
+
+
+class LinesDef(_Strict):
+    """STU task 4848. The lines group of a form of a logic action: a list of
+    rows with their own inputs. The body sends it as ``<key>: [{...}]``, at
+    most ``max`` rows."""
+
+    key: str = Field(default="lines", pattern=rf"^{_NAME}$")
+    label: str | None = Field(default=None, max_length=MAX_LABEL_CHARS)
+    fields: list[FormInputDef] = Field(min_length=1, max_length=MAX_LINE_FIELDS)
+    max: int = Field(ge=1, le=MAX_FORM_LINES)
+
+
+#: STU task 4849. The caps of the row actions of a table view. `manifest.ts`
+#: holds the same numbers.
+MAX_ROW_ACTIONS = 3
+MAX_ROW_ARGS = 8
+#: STU task 4849. The most constant body values of one row action, and the
+#: longest text constant. `manifest.ts` holds the same numbers.
+MAX_ROW_FIXED = 4
+MAX_FIXED_CHARS = 80
+#: STU task 4849. Body names that no row action sends, in `args` or `fixed`.
+#: The door takes the tenant and the member from the session, never the body,
+#: and `key` is the client key of a logic form.
+ROW_RESERVED_NAMES: frozenset[str] = frozenset({
+    FORM_KEY, "org", "org_id", "organization_id", "tenant", "tenant_id",
+    "member", "member_email", "user", "user_id", "actor", "email",
+})
+#: STU task 4849. The one shape of a row action arg: ``row.<field>``. The
+#: button sends the value of that field of the row that the member sees.
+ROW_BINDING_RE = re.compile(rf"row\.({_NAME})")
+#: OPM-1e-4. The longest question text of a row action. `manifest.ts` holds
+#: the same number.
+MAX_CONFIRM_TEXT_CHARS = 160
+
+
+class RowActionDef(_Strict):
+    """STU task 4849. A button on each row of a table view. It runs the declared
+    action ``action`` with each arg bound to a field of the row.
+    `_check_row_actions` holds the rules."""
+
+    action: str = Field(pattern=rf"^{OP_PATTERN}$")
+    label: str = Field(min_length=1, max_length=MAX_LABEL_CHARS, pattern=r"\S")
+    #: Arg name to ``row.<field>``. `_check_row_actions` checks each one.
+    args: dict[str, str] = Field(default_factory=dict, max_length=MAX_ROW_ARGS)
+    #: STU task 4849. Constant body values, such as ``kind: "reversal"``. The
+    #: body is these values with the bound args over them.
+    fixed: dict[str, Annotated[str, Field(max_length=MAX_FIXED_CHARS)] | bool | int | float] = Field(
+        default_factory=dict, max_length=MAX_ROW_FIXED)
+    #: The button asks before it runs. An action that writes must set it.
+    confirm: bool = False
+    #: OPM-1e-4. The field that names the row in the question, as
+    #: ``row.<field>``. A relation names its record by its title, never its id.
+    subject: str | None = None
+    #: OPM-1e-4. The question text, in place of the default sentence. It says
+    #: what the act changes, such as the whole posting of a row. Plain text.
+    confirm_text: str | None = Field(default=None, min_length=1,
+                                     max_length=MAX_CONFIRM_TEXT_CHARS, pattern=r"\S")
+
+
+def _plain_text(v: str) -> str:
+    """Text for a person: not blank, and no control character (the NUL, the tab, the escape)."""
+    if not v.strip():
+        raise ValueError("Write some text. A blank value is not allowed.")
+    if any(ord(c) < 32 or 127 <= ord(c) < 160 for c in v):
+        raise ValueError("Write plain text with no control character.")
+    return v
+
+
+#: STU-LY-5a. The caps of the steps of a form view. `manifest.ts` holds the same numbers.
+MAX_FORM_STEPS = 10
+MAX_STEP_TITLE = 60
+
+
+class StepDef(_Strict):
+    """STU-LY-5a. One step of a form view: a title and the fields that it asks for.
+    `_check_form_steps` holds the rules."""
+
+    title: Annotated[str, AfterValidator(_plain_text)] = Field(max_length=MAX_STEP_TITLE)
+    fields: list[str] = Field(min_length=1)
+
+
 class ViewDef(_Strict):
     id: str = Field(pattern=rf"^{_DASHED}$")
     block: Literal[
         "table", "form", "detail", "board", "chart", "stat", "calendar",
-        "timeline", "mindMap", "processFlow", "checklist", "map", "markdown",
+        "timeline", "mindMap", "processFlow", "checklist", "map", "markdown", "tree",
+        "recordPdf", "code",
     ]  # fmt: skip
     title: str | None = None
     source: Source | None = None
@@ -275,6 +642,28 @@ class ViewDef(_Strict):
     sort: str | None = None
     actions: list[str] = Field(default_factory=list)
     text: str | None = None
+    #: STU-LOOK-2: an icon of the icon list before the title of a stat tile. `_check_view` allows it on a stat view only.
+    icon: NavIconName | None = None
+    #: STU-LOOK-2b: a target for a stat tile. The tile draws the share of it as a bar. A stat view only.
+    target: float | None = Field(default=None, gt=0, le=1_000_000_000_000, strict=True)
+    #: STU-LOOK-2c: a table view draws its rows as cards (the Gallery block of D19a). A table view only.
+    emphasis: Literal["card"] | None = None
+    #: STU-LOOK-2c: the file field of the view's object that gives the image at the top of a card.
+    #: `_check_card` allows it with `emphasis: "card"` only.
+    cover: str | None = None
+    #: STU task 4848. The own inputs and the lines group of a form whose `submit`
+    #: is a logic action. `_check_form_inputs` allows them on such a form only.
+    inputs: list[FormInputDef] = Field(default_factory=list, max_length=MAX_FORM_INPUTS)
+    lines: LinesDef | None = None
+    #: STU task 4849. A button on each row of a table view. `actions` stays a
+    #: list of action ids, so this key is new and optional.
+    row_actions: list[RowActionDef] = Field(default_factory=list, max_length=MAX_ROW_ACTIONS)
+    #: L1b D1. The custom screen of a `code` view: the file `screens/<Name>.tsx` of the
+    #: files of the version (L1b-2 D9). `_check_view` needs it on a `code` view and refuses it on each other.
+    screen: str | None = Field(default=None, pattern=rf"^{SCREEN_NAME}$")
+    #: STU-LY-5a: the steps of a form of an object. Each field of the form sits in one step.
+    #: None is a form with no steps. `_check_form_steps` allows them on such a form only.
+    steps: list[StepDef] | None = Field(default=None, min_length=1, max_length=MAX_FORM_STEPS)
 
 
 #: The caps of the page shape (STU-D11a). `pageModel.ts` holds the same numbers, and
@@ -283,6 +672,13 @@ MAX_PAGES = 8
 MAX_TABS_PER_PAGE = 8
 MAX_CELLS_PER_PAGE = 12
 MAX_COLS = 4
+#: STU-AF7. `sections` group the cells of a page. The cells of all sections together
+#: still obey `MAX_CELLS_PER_PAGE`, which `_check_pages` holds.
+MAX_SECTIONS_PER_PAGE = 6
+MAX_CELLS_PER_SECTION = 6
+MAX_HEADER_TEXT = 160
+MAX_SECTION_TITLE = 60
+MAX_COUNT_LABEL = 40
 
 
 class CellDef(_Strict):
@@ -302,13 +698,126 @@ class TabDef(_Strict):
     cells: list[CellDef] = Field(max_length=MAX_CELLS_PER_PAGE)
 
 
+#: The page presets (STU-LY-0, ``specs/studio_layouts.md`` section 6). The enum is closed: a later
+#: preset joins it in the slice of its block. ``PRESET_REGIONS`` gives the regions of each:
+#: region -> (block type, most views, required). ``manifest.ts`` holds the same table.
+LAYOUTS: tuple[str, ...] = (
+    "table_workspace", "list_detail", "board", "dashboard", "work_queue", "approval_queue",
+    "app_home",
+)  # fmt: skip
+_LIST_DETAIL = {"list": ("table", 1, True), "detail": ("detail", 1, True)}
+PRESET_REGIONS: dict[str, dict[str, tuple[str, int, bool]]] = {
+    "table_workspace": {"main": ("table", 1, True)},
+    "list_detail": _LIST_DETAIL,
+    "board": {"main": ("board", 1, True)},
+    "dashboard": {
+        "kpis": ("stat", 6, True),
+        "charts": ("chart", 4, False),
+        "worklist": ("table", 1, False),
+    },
+    "work_queue": _LIST_DETAIL,
+    "approval_queue": _LIST_DETAIL,
+    # LOOK-1: the first screen of an app. No region is required, so an app can start with the
+    # greeting alone. `recent` is the only region name that is new.
+    "app_home": {
+        "kpis": ("stat", 4, False),
+        "worklist": ("table", 1, False),
+        "recent": ("table", 1, False),
+    },
+}
+REGION_NAMES: tuple[str, ...] = ("list", "main", "detail", "kpis", "charts", "worklist", "recent")
+MAX_REGION_VIEWS = 6
+#: STU-LY-2b. The most actions that the bulk bar of a table workspace offers.
+#: `manifest.ts` holds the same number.
+MAX_BULK_ACTIONS = 3
+
+
+class HeaderCount(_Strict):
+    #: An object of `objects`. The page counts its records through the door, so the
+    #: app must declare `object:<name>.list` for the count to show. A2 does not refuse a
+    #: count with no such action (STU-AF7b): publish and rollback run A2 on stored
+    #: manifests, so a new refusal could fail one. `checkDraft` (`draftProblems.ts`)
+    #: warns the author in the Problems panel of the IDE.
+    object: str = Field(pattern=rf"^{_NAME}$")
+    #: What the count names, such as "visits". The label of the object when it is missing.
+    label: Annotated[str, AfterValidator(_plain_text)] | None = Field(
+        default=None, max_length=MAX_COUNT_LABEL
+    )
+
+
+class HeaderDef(_Strict):
+    #: One sentence, as text. The renderer never reads it as markup.
+    text: Annotated[str, AfterValidator(_plain_text)] = Field(max_length=MAX_HEADER_TEXT)
+    count: HeaderCount | None = None
+
+
+class SectionDef(_Strict):
+    #: The key of the folded state that a viewer keeps, so it stays the same on a rename.
+    id: str = Field(pattern=rf"^{_DASHED}$")
+    title: Annotated[str, AfterValidator(_plain_text)] = Field(max_length=MAX_SECTION_TITLE)
+    cells: list[CellDef] = Field(min_length=1, max_length=MAX_CELLS_PER_SECTION)
+
+
 class PageDef(_Strict):
     id: str = Field(pattern=rf"^{_DASHED}$")
     title: str | None = None
+    #: STU-AF7. One sentence and a count, drawn by `PageHeader`. None draws no header.
+    header: HeaderDef | None = None
     cols: int = Field(default=2, ge=1, le=MAX_COLS)
     tabs: list[TabDef] = Field(default_factory=list, max_length=MAX_TABS_PER_PAGE)
     cells: list[CellDef] = Field(default_factory=list, max_length=MAX_CELLS_PER_PAGE)
+    #: STU-AF7. Groups of cells that fold. A page holds tabs, cells or sections, and one only.
+    sections: list[SectionDef] = Field(default_factory=list, max_length=MAX_SECTIONS_PER_PAGE)
     side: SideDef | None = None
+    #: A preset replaces the grid (owner, 2026-11-14). A page with a `layout` has `regions`
+    #: and no tabs, cells or side. `_check_pages` holds the rest.
+    layout: Literal[
+        "table_workspace", "list_detail", "board", "dashboard", "work_queue", "approval_queue",
+        "app_home",
+    ] | None = None
+    regions: dict[str, list[str]] = Field(default_factory=dict, max_length=len(REGION_NAMES))
+    #: STU-LY-2b. The ids of the actions that the bulk bar of a table workspace runs once for each
+    #: selected record. `_check_bulk` holds the rules. With none, the page draws no bar.
+    bulk: list[str] = Field(default_factory=list, max_length=MAX_BULK_ACTIONS)
+
+#: The caps of the rail (STU-AF2a, D219). `lib/studio/manifest.ts` holds the same numbers, and
+#: `navCaps.test.ts` checks them against the `maxItems` of the schema file.
+#: This `nav` is not the `nav` contribution point of `CONTRIBUTION_POINTS`. That point
+#: (`contributes.nav`) adds a row to the shell sidebar. This `nav` lays out the rail of one app.
+MAX_NAV_SECTIONS = 4
+MAX_NAV_ROWS = 12
+#: A rail shows at most this many counts (STU-AF3a). `navCaps.test.ts` holds the TS twin equal.
+MAX_NAV_COUNTS = 8
+
+#: The icons of a rail row (STU-AF2a). Each name is a Lucide name that `lib/icons.tsx` draws.
+#: The names come from the icons of the built-in app rails (`lib/nav.ts`, the CRM rail, the
+#: Knowledge rail and the Projects tree) and from the common names of a business app.
+#: `NAV_ICONS` in `lib/studio/manifest.ts` is the twin. `test_studio_manifest_ts_parity.py`
+#: holds the two equal.
+NAV_ICONS: tuple[str, ...] = (
+    "Home", "LayoutDashboard", "LayoutGrid", "List", "ListChecks", "Table",
+    "Kanban", "Calendar", "CalendarDays", "Clock", "Users", "User",
+    "Briefcase", "Handshake", "Inbox", "Mail", "Phone", "MessageCircle",
+    "FileText", "Files", "FolderOpen", "Tag", "Star", "Flag",
+    "Bell", "Bookmark", "Wallet", "Receipt", "Package", "Truck",
+    "MapPin", "Wrench", "Settings", "ClipboardList", "CheckSquare", "Target",
+    "Trophy", "Lightbulb", "BookOpen", "Layers", "Activity", "Sparkles",
+)  # fmt: skip
+
+
+class NavRow(_Strict):
+    #: A page of `pages`. The check that it exists is `_check_nav`.
+    page: str = Field(pattern=rf"^{_DASHED}$")
+    icon: NavIconName | None = None
+    label: str | None = Field(default=None, min_length=1, pattern=r"\S")
+    #: `true` asks the client to show a count of the rows of the page. `_check_nav` needs a
+    #: table or board view on the page. The filter and the sort stay on that view, never here.
+    count: bool | None = None
+
+
+class NavSection(_Strict):
+    title: str = Field(min_length=1, pattern=r"\S")
+    rows: list[NavRow] = Field(max_length=MAX_NAV_ROWS)
 
 
 class Trigger(_Strict):
@@ -354,6 +863,43 @@ class Shell(_Strict):
     search: list[str] = Field(default_factory=list)
 
 
+MAX_RUNTIME_PACKAGES = 20
+_PKG_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_PKG_VERSION_RE = re.compile(r"^[0-9][0-9A-Za-z.+!_-]{0,31}$")
+
+
+class RuntimeDef(_Strict):
+    """Where member code runs (STU-B7a, ai_studio.md 19.3). Four kinds. It has no
+    `hosts` key on purpose, so `_Strict` refuses one."""
+
+    kind: Literal["none", "browser", "sandbox", "packages"] = "none"
+    #: Package name to exact version. Only kind `packages` reads it.
+    packages: dict[str, str] = Field(default_factory=dict, max_length=MAX_RUNTIME_PACKAGES)
+
+    @field_validator("packages")
+    @classmethod
+    def _packages_are_pinned(cls, v: dict[str, str]) -> dict[str, str]:
+        for name, version in v.items():
+            if not _PKG_NAME_RE.fullmatch(name) or not _PKG_VERSION_RE.fullmatch(version):
+                raise ValueError("a package is a name and an exact version")
+        return v
+
+
+def runtime_kind(manifest: Any) -> str:
+    """The runtime kind of a manifest (model or dict). No key means `none`."""
+    rt = manifest.get("runtime") if isinstance(manifest, dict) else getattr(manifest, "runtime", None)
+    kind = rt.get("kind") if isinstance(rt, dict) else getattr(rt, "kind", None)
+    return kind if isinstance(kind, str) and kind else "none"
+
+
+class AssetRef(_Strict):
+    """One graphic of an app (WS-STU STU-ART, task 6523). The bytes live in `studio_app_assets`."""
+
+    #: The 64 hex digits of the SHA-256 of the stored picture. Never a URL and never data.
+    stamp: str = Field(pattern=r"^[0-9a-f]{64}$")
+    kind: Literal["icon", "illustration", "banner", "cover"]
+
+
 class Manifest(_Strict):
     studio: Literal[1]
 
@@ -371,12 +917,30 @@ class Manifest(_Strict):
     name: str | None = None
     purpose: str | None = None
     team: str | None = None
-    connections: list[str] = Field(default_factory=list)
+    #: STU-LOGO (task 5588). The stamp of the app logo: the first 12 hex digits of the SHA-256
+    #: of the 256 px PNG. The bytes live in `studio_package_logos`, never in the manifest, so
+    #: the stamp is no URL and no data. The route that writes the logo writes the stamp, and a
+    #: manifest with no `logo` shows the glyph that the UI draws today.
+    logo: str | None = Field(default=None, pattern=r"^[0-9a-f]{12}$")
+    #: STU-ART (task 6523). The graphics of the app, by name. An absent key keeps the stored map,
+    #: and `{}` means no graphics. `manifest_hash` leaves the key out, as it leaves `logo` out.
+    assets: dict[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")], AssetRef] | None = Field(
+        default=None, max_length=40)
+    #: STU-I1a. The registry connections that the app needs. `_check_connections`
+    #: holds the grammar, and an unmet name makes the install `needs_setup`.
+    #: STU-I9a: an item is a name, or ``{name, as, scopes}``. A plain name is
+    #: as before, and :func:`connection_as` gives its default account.
+    connections: list[str | ConnectionNeed] = Field(default_factory=list)
+    #: C8a. The roles of the app. An install maps each one to members (C8b).
+    #: `studio_access.parse_roles` is the one check.
+    roles: list[str] = Field(default_factory=list)
     objects: list[ObjectDef] = Field(default_factory=list)
     actions: list[ActionDef] = Field(default_factory=list)
     views: list[ViewDef] = Field(default_factory=list)
     #: How the views sit on a page (STU-D11a). A view stays one block.
     pages: list[PageDef] = Field(default_factory=list, max_length=MAX_PAGES)
+    #: The rail of the app (STU-AF2a). Each row names a page of `pages`.
+    nav: list[NavSection] = Field(default_factory=list, max_length=MAX_NAV_SECTIONS)
     workflows: list[WorkflowDef] = Field(default_factory=list)
     skill: Skill | None = None
     # The old `shell` block stays as it is. Its job shape (`verb`, `view`) differs from the
@@ -384,11 +948,14 @@ class Manifest(_Strict):
     shell: Shell | None = None
     # PKG-5a: package_host.md sections 3.1, 4, 5.4 and 8. Loose by design.
     # PKG-14 to PKG-16 give `slots`, `needs` and `overrides` their meaning.
+    # PKG-14a-2: `_check_host_fields` checks `contributes.fields`. The schema stays loose.
     contributes: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     extends: str | None = Field(default=None, pattern=rf"^{_DASHED}$")
     slots: list[dict[str, Any]] = Field(default_factory=list)
     needs: list[dict[str, Any]] = Field(default_factory=list)
     overrides: list[dict[str, Any]] = Field(default_factory=list)
+    #: STU-B7a. Where member code runs. No key means kind `none`. B4 and B5 move it onto `logic[]`.
+    runtime: RuntimeDef | None = None
 
     @field_validator("contributes")
     @classmethod
@@ -510,11 +1077,14 @@ def _scan(
             here = [*loc, k]
             lk = str(k).lower()
             in_object = k == "rules" and len(loc) == 2 and loc[0] == "objects"
+            # STU-CF-R3: a key of a sample row is a field key of its object, such as `colour`. `_check_samples`
+            # holds it to the declared fields, so this scan skips the key and the style names of its value.
+            in_sample = len(loc) == 4 and loc[0] == "objects" and loc[2] == "samples"
             if (isinstance(k, str) and k in RESERVED_KEYS and key not in _DATA_KEYS
                     and not in_object):
                 out.append(_err(_path(here), _reserved(k, RESERVED_KEYS[k], "Key ")))
                 continue
-            if lk in _COLOR_KEYS:
+            if lk in _COLOR_KEYS and not in_sample:
                 out.append(
                     _err(
                         _path(here),
@@ -523,7 +1093,7 @@ def _scan(
                     )
                 )
                 continue
-            sub_key = key if key in _DATA_KEYS else lk
+            sub_key = "" if in_sample else key if key in _DATA_KEYS else lk
             _scan(v, here, out, sub_key, secret or is_secret_key(k), depth + 1)
     elif isinstance(node, list):
         for i, v in enumerate(node):
@@ -547,10 +1117,69 @@ def _scan(
             )
 
 
+def _connection_union_error(loc: list[Any], typ: str, out: list[ManifestError]) -> bool:
+    """STU-I9a. True when the error is the noise of the ``connections`` union:
+    the text branch (dropped), or a whole item of the wrong type (one sentence)."""
+    if loc[:1] != ["connections"]:
+        return False
+    if len(loc) == 3 and loc[2] == "str":
+        return True
+    if len(loc) == 2 and typ == "model_type":
+        out.append(_err(_path(loc), "A connection is a name, or an object with `name`, "
+                                    "`as` and `scopes`."))
+        return True
+    return False
+
+
+_FIXED_TYPE_MESSAGE = (f"A constant is text of at most {MAX_FIXED_CHARS} characters, "
+                       "a number, true or false.")
+
+
+def _fixed_union_error(loc: list[Any], out: list[ManifestError]) -> bool:
+    """STU task 4849. A value of ``row_actions[].fixed`` is a union. Pydantic
+    gives one error for each branch, with the branch tag in the path. This gives
+    one error for the value, at ``fixed.<name>``."""
+    if len(loc) < 6 or loc[0] != "views" or loc[2] != "row_actions" or loc[4] != "fixed":
+        return False
+    path = _path(loc[:6])
+    if not any(e.path == path for e in out):
+        out.append(_err(path, _FIXED_TYPE_MESSAGE))
+    return True
+
+
+def _type_message(loc: list[Any], val: Any) -> tuple[str, int]:
+    """The refusal of an unknown ``type``, and its word cap. STU task 4848: an own
+    input of a logic form (``views[].inputs`` or ``views[].lines``) takes the
+    shorter list :data:`FORM_INPUT_TYPES`."""
+    if loc[:1] == ["views"] and ("inputs" in loc or "lines" in loc):
+        return (
+            "A form input takes one of these types: "
+            f"{', '.join(FORM_INPUT_TYPES[:-1])} or {FORM_INPUT_TYPES[-1]}.{_got(val)}",
+            25 + len(FORM_INPUT_TYPES),
+        )
+    if val == "formula":
+        return _FORMULA_TYPE_MESSAGE, 25
+    if val == "rollup":
+        return _ROLLUP_TYPE_MESSAGE, 25
+    if isinstance(val, str) and val in RESERVED_FIELD_TYPES:
+        return _reserved(val, RESERVED_FIELD_TYPES[val], "Field type "), 25
+    return (
+        "Field type is unknown. "
+        f"Use {', '.join(FIELD_TYPES[:-1])} or {FIELD_TYPES[-1]}.{_got(val)}",
+        25 + len(FIELD_TYPES),
+    )
+
+
 def _structure_errors(exc: ValidationError, skip: set[str]) -> list[ManifestError]:
     out: list[ManifestError] = []
     for e in exc.errors():
-        loc = list(e["loc"])
+        # STU-I9a: an item of `connections` is a union. The tag of a branch is
+        # not part of the path, and the text branch adds no second error.
+        loc = [x for x in e["loc"] if x != "ConnectionNeed"]
+        if _connection_union_error(loc, e["type"], out):
+            continue
+        if _fixed_union_error(loc, out):
+            continue
         path = _path(loc)
         last = loc[-1] if loc else ""
         typ = e["type"]
@@ -578,19 +1207,10 @@ def _structure_errors(exc: ValidationError, skip: set[str]) -> list[ManifestErro
             else:
                 msg = f"Block is unknown. Use {', '.join(BLOCKS[:-1])} or {BLOCKS[-1]}.{_got(val)}"
                 limit = 25 + len(BLOCKS)
+        elif last == "icon" and typ == "literal_error":
+            msg = f"Icon is not in the icon list. Use a name of `NAV_ICONS`.{_got(val)}"
         elif last == "type" and typ == "literal_error":
-            if val == "formula":
-                msg = _FORMULA_TYPE_MESSAGE
-            elif val == "rollup":
-                msg = _ROLLUP_TYPE_MESSAGE
-            elif isinstance(val, str) and val in RESERVED_FIELD_TYPES:
-                msg = _reserved(val, RESERVED_FIELD_TYPES[val], "Field type ")
-            else:
-                msg = (
-                    "Field type is unknown. "
-                    f"Use {', '.join(FIELD_TYPES[:-1])} or {FIELD_TYPES[-1]}.{_got(val)}"
-                )
-                limit = 25 + len(FIELD_TYPES)
+            msg, limit = _type_message(loc, val)
         elif typ == "too_long" and "max_length" in (e.get("ctx") or {}):
             msg = f"This list holds at most {e['ctx']['max_length']} items. Remove the extra ones."
         elif typ == "missing":
@@ -626,7 +1246,8 @@ def _check_uses(
         return _err(
             path,
             "Not an action id. Use object:<name>.<op>, <app>.<op>, "
-            f"integration:<action> or workflow:<uuid>.{_got(a.uses)}",
+            "integration:<action>, workflow:<uuid>, logic:<name> "
+            f"or mcp:<server>.<tool>.{_got(a.uses)}",
         )
     if m.group("obj"):
         if m.group("obj") not in objects:
@@ -642,6 +1263,8 @@ def _check_uses(
             path,
             "That action is not in the catalog. Pick one that the catalog serves." + _got(a.uses),
         )
+    if cls == CONNECTION_REFUSED:
+        return _err(path, CONNECTION_NOT_ALLOWED)
     if cls not in CLASSES:
         return _err(path, f"That action has the unknown class `{_short(cls)}`.{_got(a.uses)}")
     if cls == "X":
@@ -652,14 +1275,108 @@ def _check_uses(
     return None
 
 
+def _check_record_pdf(
+    p: str,
+    v: ViewDef,
+    src_obj: str | None,
+    specs: Mapping[str, Mapping[str, FieldDef]],
+    uses: Collection[str],
+    out: list[ManifestError],
+) -> None:
+    """A `recordPdf` view (STU-D13d) names its object, one `file` field with no `many`, and the
+    object has a declared `object:<object>.render` action. ``viewBlocks.mapView`` and
+    ``draftProblems.ts`` give the same problems in the browser. An object or a field that the
+    manifest does not declare gets the refusal of `_check_view`, so this check skips it. A view of
+    another block passes with no check."""
+    if v.block != "recordPdf" or (v.object and src_obj and v.object != src_obj):
+        return
+    obj = v.object or src_obj
+    if obj is None:
+        out.append(_err(f"{p}.object", "A recordPdf view names the object of its record. Add `object`."))
+        return
+    if obj not in specs:
+        return
+    if not v.fields:
+        out.append(_err(f"{p}.fields", "A recordPdf view names one file field in `fields`."))
+    elif len(v.fields) > 1:
+        out.append(_err(f"{p}.fields", "A recordPdf view names exactly one field. Keep the file field only."))
+    else:
+        spec = specs[obj].get(v.fields[0])
+        if spec is not None and spec.type != "file":
+            out.append(_err(f"{p}.fields[0]", f"Field `{_short(spec.key)}` is not a file field. Name a file field."))
+        elif spec is not None and spec.many:
+            out.append(_err(f"{p}.fields[0]",
+                            f"Field `{_short(spec.key)}` holds many files. Name a file field with no `many`."))
+    if f"object:{obj}.render" not in uses:
+        out.append(_err(p, f"Declare an action that uses `object:{_short(obj)}.render`, so the view can make the PDF."))
+
+
+def _check_code_view(p: str, v: ViewDef, out: list[ManifestError]) -> None:
+    """L1b D1. A `code` view names its `screen`, and reads no `source`, `object` or
+    `fields`: the screen reads through the door itself. Each other block takes no `screen`."""
+    if v.block != "code":
+        if v.screen is not None:
+            out.append(_err(f"{p}.screen", "A screen sits on a code view. Remove it, or use a code view."))
+        return
+    if v.screen is None:
+        out.append(_err(f"{p}.screen", "A code view names its screen, the file screens/<Name>.tsx of the files."))
+    for key, bad in (("source", v.source is not None), ("object", v.object is not None),
+                     ("fields", bool(v.fields))):
+        if bad:
+            out.append(_err(f"{p}.{key}", f"A code view takes no `{key}`. The screen reads through the door itself."))
+
+
+def _check_card(
+    p: str,
+    v: ViewDef,
+    src_obj: str | None,
+    specs: Mapping[str, Mapping[str, FieldDef]],
+    out: list[ManifestError],
+) -> None:
+    """STU-LOOK-2c. `emphasis: "card"` sits on a table view. `cover` sits with it, and names a
+    file field of the view's object. An object that the manifest does not declare, and two
+    objects that differ, get the refusal of `_check_view`, so this check skips them.
+    ``draftProblems.ts`` is the twin."""
+    if v.emphasis is not None and v.block != "table":
+        out.append(_err(f"{p}.emphasis", "A card list is a table view. Remove `emphasis`, or use a table view."))
+    if v.cover is None:
+        return
+    if v.emphasis != "card":
+        out.append(_err(f"{p}.cover", 'A cover sits on a card list. Add `emphasis: "card"`, or remove `cover`.'))
+        return
+    if v.object and src_obj and v.object != src_obj:
+        return
+    obj = v.object or src_obj
+    if obj is None:
+        out.append(_err(f"{p}.object", "A cover names a field of the view's object. Add `object`."))
+        return
+    if obj not in specs:
+        return
+    spec = specs[obj].get(v.cover)
+    if spec is None:
+        out.append(_err(f"{p}.cover", f"Field `{_short(v.cover)}` is not a field of object `{_short(obj)}`."))
+    elif spec.type != "file":
+        out.append(_err(f"{p}.cover", f"Field `{_short(spec.key)}` is not a file field. Name a file field for the cover."))
+
+
 def _check_view(
     vi: int,
     v: ViewDef,
     objects: dict[str, set[str]],
     action_ids: set[str],
     out: list[ManifestError],
+    *,
+    specs: Mapping[str, Mapping[str, FieldDef]],
+    uses: Collection[str],
 ) -> None:
+    """The refusals of one view. *specs* holds the field of each key of each object, and *uses*
+    holds the `uses` of each declared action. Only the `recordPdf` check reads them (STU-D13d)."""
     p = f"$.views[{vi}]"
+    _check_code_view(p, v, out)
+    if v.icon is not None and v.block != "stat":
+        out.append(_err(f"{p}.icon", "An icon sits on a stat view. Remove it, or use a stat view."))
+    if v.target is not None and v.block != "stat":
+        out.append(_err(f"{p}.target", "A target sits on a stat view. Remove it, or use a stat view."))
     src_obj = v.source.object if v.source else None
     obj = v.object or src_obj
     if v.source and v.source.action and v.source.action not in action_ids:
@@ -695,6 +1412,267 @@ def _check_view(
     for i, name in enumerate(v.actions):
         if name not in action_ids:
             _undeclared(f"{p}.actions[{i}]", "Action", name, "`actions`", out)
+    _check_record_pdf(p, v, src_obj, specs, uses, out)
+    _check_card(p, v, src_obj, specs, out)
+
+
+def _submits_logic(v: ViewDef, uses_by_id: Mapping[str, str]) -> bool:
+    """STU task 4848. True for a form whose ``submit`` is a declared action that
+    runs a logic module (``logic:<name>``)."""
+    if v.block != "form" or not v.submit:
+        return False
+    ref = parse_uses(uses_by_id.get(v.submit))
+    return ref is not None and ref.source == "logic"
+
+
+def _check_when(path: str, f: FormInputDef, own: Sequence[FormInputDef],
+                top: Sequence[FormInputDef], out: list[ManifestError]) -> None:
+    """STU task 4848. ``when`` names a select input other than *f*: of the same
+    group *own* first, else of the form *top*. That select has no ``when`` of its
+    own, so no chain can show an input under a hidden select. Each value is an
+    option of it."""
+    if f.when is None:
+        return
+    name = f.when.field
+    target = next((x for x in own if x.key == name), None) or next(
+        (x for x in top if x.key == name), None)
+    if target is None or target is f or target.type != "select":
+        out.append(_err(f"{path}.when.field",
+                        "A `when` names another select input of this form." + _got(name)))
+        return
+    if target.when is not None:
+        # Verifier finding P3: a chained `when` would show an input whose select is hidden.
+        out.append(_err(f"{path}.when.field",
+                        "A `when` names a select input that has no `when` of its own." + _got(name)))
+        return
+    options = set(target.options or [])
+    for i, value in enumerate(f.when.values):
+        if value not in options:
+            out.append(_err(f"{path}.when.values[{i}]",
+                            f"This value is not an option of `{_short(name)}`." + _got(value)))
+
+
+def _check_input_group(base: str, inputs: Sequence[FormInputDef], top: Sequence[FormInputDef],
+                       objects: dict[str, set[str]], out: list[ManifestError]) -> None:
+    """STU task 4848. One group of own inputs: the form, or its lines. Each input
+    is checked as a field by the one field parser of the store."""
+    _dupes([f.key for f in inputs], base, "input key", out)
+    for i, f in enumerate(inputs):
+        path = f"{base}[{i}]"
+        raw = f.model_dump(exclude={"when"}, exclude_none=True)
+        problems = validate_field_spec(raw, objects=objects)
+        for problem in problems:
+            tail = "" if problem.got is None else _got(problem.got)
+            out.append(_err(f"{path}.{problem.path}", problem.message + tail))
+        if (f.type == "relation" and f.to is not None and f.to not in objects
+                and not any(p.path == "to" for p in problems)):
+            # Review should-fix: consent reads `links` from the objects only, so an
+            # input may not link outside the app (a core or system target).
+            out.append(_err(f"{path}.to", "A form input links to an object of this app only. "
+                            "Name one of its objects." + _got(f.to)))
+        if is_secret_field_key(f.key):
+            out.append(_err(f"{path}.key", SECRET_FIELD + _got(f.key)))
+        _check_when(path, f, inputs, top, out)
+
+
+def _check_form_inputs(vi: int, v: ViewDef, uses_by_id: Mapping[str, str],
+                       objects: dict[str, set[str]], out: list[ManifestError]) -> None:
+    """STU task 4848. A form whose ``submit`` runs a logic module declares its own
+    ``inputs`` and an optional ``lines`` group, and reads no object. Each other
+    view takes neither key. The body of a submit is the inputs, the rows of the
+    lines group and the client key ``key``, so no input takes that name."""
+    p = f"$.views[{vi}]"
+    if not _submits_logic(v, uses_by_id):
+        if v.inputs:
+            out.append(_err(f"{p}.inputs", "Own inputs sit on a form whose `submit` is a "
+                            "logic action. Remove them, or submit to a logic action."))
+        if v.lines is not None:
+            out.append(_err(f"{p}.lines", "A lines group sits on a form whose `submit` is a "
+                            "logic action. Remove it, or submit to a logic action."))
+        return
+    for attr in ("object", "source", "fields"):
+        if getattr(v, attr):
+            out.append(_err(f"{p}.{attr}", f"A form of a logic action reads no object. "
+                            f"Remove `{attr}`, and declare its own `inputs`."))
+    if not v.inputs and v.lines is None:
+        out.append(_err(p, "A form of a logic action needs its own `inputs`, a `lines` "
+                        "group, or both."))
+    _check_input_group(f"{p}.inputs", v.inputs, v.inputs, objects, out)
+    for i, f in enumerate(v.inputs):
+        if f.key == FORM_KEY:
+            out.append(_err(f"{p}.inputs[{i}].key", f"The body key `{FORM_KEY}` holds the "
+                            "client key of the submit. Use another input key."))
+    if v.lines is not None:
+        lk = v.lines.key
+        if lk == FORM_KEY or any(f.key == lk for f in v.inputs):
+            out.append(_err(f"{p}.lines.key", "A lines group key must differ from each input "
+                            f"key and from `{FORM_KEY}`." + _got(lk)))
+        _check_input_group(f"{p}.lines.fields", v.lines.fields, v.inputs, objects, out)
+
+
+def _form_object(v: ViewDef, uses_by_id: Mapping[str, str]) -> str | None:
+    """STU-LY-5a. The object of a form view, as ``pageModel.viewObjectName`` reads it:
+    ``object``, else ``source.object``, else the object of the action that
+    ``source.action`` or ``submit`` names."""
+    if v.object:
+        return v.object
+    if v.source and v.source.object:
+        return v.source.object
+    for ref_id in (v.source.action if v.source else None, v.submit):
+        ref = parse_uses(uses_by_id.get(ref_id)) if ref_id else None
+        if ref is not None and ref.source == "object":
+            return ref.object
+    return None
+
+
+def _check_form_steps(vi: int, v: ViewDef, objects: Mapping[str, ObjectDef],
+                      uses_by_id: Mapping[str, str], out: list[ManifestError]) -> None:
+    """STU-LY-5a. ``steps`` sit on a form of an object, and put each field of the
+    form in one step. The fields of the form are those of
+    ``packagePreview.formFields``: ``fields`` of the view, else each field of the
+    object. An autonumber, a lines relation and the target of a `formula` or a
+    `rollup` rule are left out, because no form writes them."""
+    if v.steps is None:
+        return
+    p = f"$.views[{vi}].steps"
+    if v.block != "form":
+        out.append(_err(p, "Steps sit on a form view. Remove them, or use a form view."))
+        return
+    if _submits_logic(v, uses_by_id) or v.inputs or v.lines is not None:
+        out.append(_err(p, "A form with own `inputs`, `lines` or a logic `submit` takes "
+                           "no steps. Remove them."))
+        return
+    name = _form_object(v, uses_by_id)
+    if name is None:
+        out.append(_err(p, "A form with steps names its object. Add `object`."))
+        return
+    obj = objects.get(name)
+    if obj is None:
+        return  # `_check_view` or `_check_uses` refuses an object that is not declared.
+    specs = {f.key: f for f in obj.fields}
+    computed = {r.get("target") for r in obj.rules
+                if r.get("kind") in ("formula", "rollup") and isinstance(r.get("target"), str)}
+    shown = list(dict.fromkeys(k for k in v.fields if k in specs)) or list(specs)
+    wanted = [k for k in shown if k not in computed
+              and specs[k].type != "autonumber" and specs[k].lines is None]
+    seen: set[str] = set()
+    for si, step in enumerate(v.steps):
+        for fi, key in enumerate(step.fields):
+            where = f"{p}[{si}].fields[{fi}]"
+            if key not in wanted:
+                out.append(_err(where, "This is not a field that the form asks for. "
+                                       "Remove it from the step." + _got(key)))
+            elif key in seen:
+                out.append(_err(where, "A field sits in one step only. Remove this second "
+                                       "use." + _got(key)))
+            seen.add(key)
+    for key in wanted:
+        if key not in seen:
+            out.append(_err(p, f"No step holds the field `{_short(key)}`. Add it to one step."))
+
+
+def _row_action_writes(uses: str, catalog: Mapping[str, str] | None) -> bool:
+    """STU task 4849. True unless the action is known to be a read (class A). A
+    logic module writes. With no catalog, the class of a door op is unknown, so
+    it counts as a write."""
+    ref = parse_uses(uses)
+    if ref is not None and ref.source == "logic":
+        return True
+    return action_class(uses, catalog or {}) != "A"
+
+
+def _row_name_ok(path: str, name: str, out: list[ManifestError]) -> bool:
+    """STU task 4849. A body name of a row action: the name grammar, and not a
+    name of :data:`ROW_RESERVED_NAMES`."""
+    if not re.fullmatch(_NAME, name):
+        out.append(_err(path, "A body name is lower case letters, digits and underscores."
+                        + _got(name)))
+        return False
+    if name in ROW_RESERVED_NAMES:
+        out.append(_err(path, "The door takes this name from the session or the form. "
+                        "A row action cannot send it." + _got(name)))
+        return False
+    return True
+
+
+def _check_row_fixed(rp: str, ra: RowActionDef, out: list[ManifestError]) -> None:
+    """STU task 4849. Each constant of ``fixed`` has a good name that ``args``
+    does not also bind. A float must be finite."""
+    for name, value in ra.fixed.items():
+        fp = f"{rp}.fixed"
+        if not _row_name_ok(fp, name, out):
+            continue
+        if name in ra.args:
+            out.append(_err(f"{fp}.{name}", "This name is in `args` and in `fixed`. "
+                            "Keep it in one of them."))
+        elif isinstance(value, float) and not math.isfinite(value):
+            out.append(_err(f"{fp}.{name}", "A constant number must be finite."))
+
+
+def _check_row_words(rp: str, ra: RowActionDef, fields: set[str] | None, obj: str,
+                     asks: bool, out: list[ManifestError]) -> None:
+    """OPM-1e-4. ``subject`` is ``row.<field>`` of the object. ``confirm_text``
+    is one line of plain text, on a button that asks first."""
+    if ra.subject is not None:
+        m = ROW_BINDING_RE.fullmatch(ra.subject)
+        if m is None:
+            out.append(_err(f"{rp}.subject", "The subject of a row action is row.<field>, a "
+                            "field of the row." + _got(ra.subject)))
+        elif fields is not None and m.group(1) != "id" and m.group(1) not in fields:
+            out.append(_err(f"{rp}.subject", f"Field `{_short(m.group(1))}` is not a field "
+                            f"of object `{_short(obj)}`."))
+    if ra.confirm_text is not None:
+        if not ra.confirm_text.isprintable():
+            out.append(_err(f"{rp}.confirm_text", "The question text is one line of plain "
+                            "text. Remove the line breaks and the control characters."))
+        elif not asks:
+            out.append(_err(f"{rp}.confirm_text", "Only a button that asks first shows a "
+                            "question. Set `confirm` to true, or remove the text."))
+
+
+def _check_row_actions(vi: int, v: ViewDef, objects: dict[str, set[str]],
+                       uses_by_id: Mapping[str, str], catalog: Mapping[str, str] | None,
+                       out: list[ManifestError]) -> None:
+    """STU task 4849. A row action sits on a table view of an object. It names a
+    declared action, binds each arg to ``row.<field>`` of that object, and asks
+    first when its action writes. The client sends the value from the row that
+    the member sees, and the door still checks each run."""
+    if not v.row_actions:
+        return
+    p = f"$.views[{vi}].row_actions"
+    if v.block != "table":
+        out.append(_err(p, "Row actions sit on a table view. Remove them, or use a table view."))
+        return
+    obj = v.object or (v.source.object if v.source else None)
+    if obj is None:
+        out.append(_err(p, "A row action needs a table that names an object of this app."))
+        return
+    fields = objects.get(obj)
+    for i, ra in enumerate(v.row_actions):
+        rp = f"{p}[{i}]"
+        uses = uses_by_id.get(ra.action)
+        if uses is None:
+            _undeclared(f"{rp}.action", "Action", ra.action, "`actions`", out)
+        elif not ra.confirm and _row_action_writes(uses, catalog):
+            out.append(_err(f"{rp}.confirm", "This action can write, so its row button asks "
+                            "first. Set `confirm` to true." + _got(ra.action)))
+        _check_row_fixed(rp, ra, out)
+        if not ra.args:
+            out.append(_err(f"{rp}.args", "A row action binds at least one arg to a field "
+                            "of the row, as row.<field>."))
+        asks = ra.confirm or uses is None or _row_action_writes(uses, catalog)
+        _check_row_words(rp, ra, fields, obj, asks, out)
+        for arg, binding in ra.args.items():
+            ap = f"{rp}.args"
+            if not _row_name_ok(ap, arg, out):
+                continue
+            m = ROW_BINDING_RE.fullmatch(binding)
+            if m is None:
+                out.append(_err(f"{ap}.{arg}", "An arg of a row action is row.<field>, a field "
+                                "of the row." + _got(binding)))
+            elif fields is not None and m.group(1) != "id" and m.group(1) not in fields:
+                out.append(_err(f"{ap}.{arg}", f"Field `{_short(m.group(1))}` is not a field "
+                                f"of object `{_short(obj)}`."))
 
 
 def _check_view_source(
@@ -717,7 +1695,11 @@ def _check_view_source(
     ref = parse_uses(uses)
     if uses is None or ref is None:
         return
-    if ref.source == "object":
+    if ref.source == "logic":
+        # STU task 4848: a logic module writes, with or without a catalog. A form
+        # names it as its `submit`, and never as a source.
+        cls: str | None = None
+    elif ref.source == "object":
         cls = OBJECT_OP_CLASSES.get(str(ref.op))
     elif catalog is None or catalog.get(uses) not in set(CLASSES) - {"X"}:
         return
@@ -734,7 +1716,7 @@ def _check_view_source(
 
 
 def _check_pages(m: Manifest, view_ids: set[str], out: list[ManifestError]) -> None:
-    """A page lays out declared views. A page has tabs or cells, never both."""
+    """A page lays out declared views. A page has tabs, cells or sections, and one only."""
     _dupes([p.id for p in m.pages], "$.pages", "page id", out)
 
     def cell_errors(cells: list[CellDef], base: str, cols: int) -> None:
@@ -744,75 +1726,571 @@ def _check_pages(m: Manifest, view_ids: set[str], out: list[ManifestError]) -> N
             if c.span is not None and c.span > cols:
                 out.append(_err(f"{base}[{ci}].span", f"A cell spans at most {cols} columns."))
 
+    blocks = {v.id: v.block for v in m.views}
+    objects = {o.name for o in m.objects}
     for pi, pg in enumerate(m.pages):
         p = f"$.pages[{pi}]"
-        if pg.tabs and pg.cells:
-            out.append(_err(p, "A page has tabs or cells, not both. Remove one."))
-        elif not pg.tabs and not pg.cells:
-            out.append(_err(p, "A page needs tabs or cells. Add one."))
+        # STU-AF7: a header sits on any page, a page with a preset too.
+        if pg.header and pg.header.count and pg.header.count.object not in objects:
+            _undeclared(f"{p}.header.count.object", "Object", pg.header.count.object, "`objects`", out)
+        _check_bulk(m, pg, p, out)
+        if pg.layout or pg.regions:
+            _check_layout_page(pg, p, view_ids, blocks, out)
+            continue
+        kinds = sum(bool(x) for x in (pg.tabs, pg.cells, pg.sections))
+        if kinds > 1:
+            out.append(_err(p, "A page has tabs, cells or sections, only one of them. Remove the others."))
+        elif kinds == 0:
+            out.append(_err(p, "A page needs tabs, cells or sections. Add one."))
         _dupes([t.id for t in pg.tabs], f"{p}.tabs", "tab id", out)
         for ti, t in enumerate(pg.tabs):
             cell_errors(t.cells, f"{p}.tabs[{ti}].cells", pg.cols)
         cell_errors(pg.cells, f"{p}.cells", pg.cols)
+        _dupes([s.id for s in pg.sections], f"{p}.sections", "section id", out)
+        for si, sec in enumerate(pg.sections):
+            cell_errors(sec.cells, f"{p}.sections[{si}].cells", pg.cols)
+        if sum(len(s.cells) for s in pg.sections) > MAX_CELLS_PER_PAGE:
+            out.append(_err(f"{p}.sections", f"A page holds at most {MAX_CELLS_PER_PAGE} cells in all sections."))
         if pg.side and pg.side.view not in view_ids:
             _undeclared(f"{p}.side.view", "View", pg.side.view, "`views`", out)
 
 
-def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[ManifestError]) -> None:
+def _check_layout_page(
+    pg: PageDef, p: str, view_ids: set[str], blocks: dict[str, str], out: list[ManifestError]
+) -> None:
+    """A page with a preset: regions of declared views, and no grid (STU-LY-0)."""
+    if not pg.layout:
+        out.append(_err(f"{p}.regions", "`regions` needs a `layout`. Add one, or remove `regions`."))
+        return
+    if pg.tabs or pg.cells or pg.side:
+        out.append(_err(p, "A page with a `layout` has no tabs, cells or side. Remove them."))
+    if pg.sections:
+        out.append(_err(f"{p}.sections", "A page with a `layout` has no sections. Remove them."))
+    table = PRESET_REGIONS[pg.layout]
+    for name, ids in pg.regions.items():
+        rp = f"{p}.regions.{name}"
+        if name not in table:
+            out.append(_err(rp, f"Layout `{pg.layout}` has no region `{name}`. Use {', '.join(table)}."))
+            continue
+        block, cap, _ = table[name]
+        if len(ids) > cap:
+            out.append(_err(rp, f"Region `{name}` holds at most {cap} view{'s' if cap > 1 else ''}."))
+        for i, vid in enumerate(ids):
+            if vid not in view_ids:
+                _undeclared(f"{rp}[{i}]", "View", vid, "`views`", out)
+            elif blocks.get(vid) != block:
+                out.append(_err(f"{rp}[{i}]", f"Region `{name}` takes a {block} view."))
+    for name, (_block, _cap, required) in table.items():
+        if required and not pg.regions.get(name):
+            out.append(_err(f"{p}.regions.{name}", f"Layout `{pg.layout}` needs region `{name}`."))
+
+
+def _main_object(v: ViewDef, actions: Mapping[str, ActionDef]) -> str | None:
+    """STU-LY-2b. The object that the table *v* reads: its `object`, else `source.object`, else the
+    object of the action that `source.action` or `submit` names. ``viewObjectName`` of
+    ``pageModel.ts`` reads the same parts in the same order."""
+    named = v.object or (v.source.object if v.source else None)
+    if named:
+        return named
+    for ident in (v.source.action if v.source else None, v.submit):
+        a = actions.get(ident) if ident else None
+        ref = parse_uses(a.uses) if a else None
+        if ref is not None and ref.source == "object":
+            return ref.object
+    return None
+
+
+def _runs_in_bulk(a: ActionDef, obj: str) -> bool:
+    """STU-LY-2b. True for an action that one record id is enough to run: an update of *obj*
+    that sets its own fields, or the delete of *obj*. The body of one run is ``{id}``."""
+    ref = parse_uses(a.uses)
+    if ref is None or ref.source != "object" or ref.object != obj:
+        return False
+    if ref.op == "update":
+        return bool(a.set)
+    return ref.op == "delete" and not a.set
+
+
+def _check_bulk(m: Manifest, pg: PageDef, p: str, out: list[ManifestError]) -> None:
+    """STU-LY-2b. `bulk` sits on a table workspace. Each id is a declared action that runs on one
+    record of the object of the `main` table. The owner chose declared actions only (task 3356)."""
+    if not pg.bulk:
+        return
+    base = f"{p}.bulk"
+    if pg.layout != "table_workspace":
+        out.append(_err(base, "`bulk` needs the layout `table_workspace`. Remove it, or use that layout."))
+        return
+    _dupes(pg.bulk, base, "bulk action", out)
+    main = (pg.regions.get("main") or [None])[0]
+    view = next((v for v in m.views if v.id == main), None)
+    # The door runs the first action of an id, so the first one wins here too.
+    actions: dict[str, ActionDef] = {}
+    for a in m.actions:
+        actions.setdefault(a.id, a)
+    # A missing or unknown `main` view has its own refusal from `_check_layout_page`.
+    obj = _main_object(view, actions) if view else None
+    if view is not None and obj is None:
+        out.append(_err(base, "A bulk action needs a `main` table that names an object of this app."))
+    for i, name in enumerate(pg.bulk):
+        action = actions.get(name)
+        if action is None:
+            _undeclared(f"{base}[{i}]", "Action", name, "`actions`", out)
+        elif obj is not None and not _runs_in_bulk(action, obj):
+            out.append(_err(f"{base}[{i}]", "A bulk action updates the `main` object with a `set`, "
+                            "or deletes it. Pick another." + _got(name)))
+
+
+#: The views that read the rows of an object. Only these can give a count.
+_COUNT_BLOCKS = frozenset({"table", "board"})
+
+
+def _check_nav(m: Manifest, out: list[ManifestError]) -> None:
+    """A rail row names a declared page. A `nav` needs `pages`, because the default
+    pages of an app with none are drawn in the client, and no row can name them."""
+    page_ids = {p.id for p in m.pages}
+    _dupes([sec.title for sec in m.nav], "$.nav", "section title", out)
+    blocks = {v.id: v.block for v in m.views}
+    pages = {p.id: p for p in m.pages}
+
+    def countable(page_id: str) -> bool:
+        pg = pages[page_id]
+        cells = [*pg.cells, *(c for t in pg.tabs for c in t.cells), *(c for s in pg.sections for c in s.cells)]
+        ids = [c.view for c in cells] + ([pg.side.view] if pg.side else [])
+        ids += [v for region in pg.regions.values() for v in region]
+        return any(blocks.get(i) in _COUNT_BLOCKS for i in ids)
+
+    counted = 0
+    for si, sec in enumerate(m.nav):
+        for ri, row in enumerate(sec.rows):
+            if row.page not in page_ids:
+                _undeclared(f"$.nav[{si}].rows[{ri}].page", "Page", row.page, "`pages`", out)
+            if row.count:
+                counted += 1
+                if row.page in page_ids and not countable(row.page):
+                    out.append(
+                        _err(
+                            f"$.nav[{si}].rows[{ri}].count",
+                            f"Page `{_short(row.page)}` has no table or board view to count.",
+                        )
+                    )
+    if counted > MAX_NAV_COUNTS:
+        out.append(_err("$.nav", f"A rail shows at most {MAX_NAV_COUNTS} counts."))
+
+
+def held_target_of(object_name: str, key: Any, to: Any,
+                   held: Collection[tuple[str, str, str]]) -> str | None:
+    """REL-R4a. The ``to`` that A2 takes as held at the field *key* of the
+    object *object_name*, or None. It is *to* only when *held* holds the triple
+    ``(object, key, to)``. *held* comes from the stored app
+    (:func:`held_targets`), never from the manifest under check. So a new field
+    or a changed ``to`` gets None, and the target check refuses it."""
+    if isinstance(to, str) and isinstance(key, str) and (object_name, key, to) in held:
+        return to
+    return None
+
+
+#: The parsed fields of each object of a manifest, in the order of
+#: ``objects``. None stands for an object with a field refusal in the list.
+_Parsed = list[list[FieldSpec] | None]
+
+
+def _object_fields(oi: int, o: ObjectDef, objects: dict[str, set[str]],
+                   out: list[ManifestError],
+                   held: Collection[tuple[str, str, str]]) -> list[FieldSpec] | None:
+    """The field checks of one object, and its parsed fields (REL-R4a repair
+    round 2). This is THE one place where A2 parses a field of an object. It
+    answers None only when it put a refusal of a field in *out*. So
+    a later check that skips an object with no parsed fields
+    (:func:`_check_rules`, :func:`_rollup_sources`, :func:`_check_lines`,
+    :func:`_check_access`) skips only when its refusal is in the list. Each of
+    them reads the same held targets as the field check."""
+    base = f"$.objects[{oi}].fields"
+    _dupes([f.key for f in o.fields], base, "field key", out)
+    if len(o.fields) > MAX_FIELDS_PER_OBJECT:
+        out.append(_err(base, f"An object holds at most {MAX_FIELDS_PER_OBJECT} fields."))
+    if sum(f.hot for f in o.fields) > MAX_HOT_PER_OBJECT:
+        out.append(_err(base, f"An object holds at most {MAX_HOT_PER_OBJECT} hot fields."))
+    specs: list[FieldSpec] | None = []
+    for fi, f in enumerate(o.fields):
+        raw = f.model_dump()
+        kept = held_target_of(o.name, f.key, f.to, held)
+        problems = validate_field_spec(raw, objects=objects, held=kept)
+        for problem in problems:
+            tail = "" if problem.got is None else _got(problem.got)
+            out.append(_err(f"{base}[{fi}].{problem.path}", problem.message + tail))
+        if specs is None:
+            pass
+        elif not problems:
+            specs.append(parse_field_spec(raw, objects=objects, held=kept))
+        else:
+            # The parse takes no `objects`, so a bare `to` passes on its shape,
+            # as before. The later checks still run on such an object. With
+            # the same held target, this parse fails only where the check
+            # above found a problem, so the None has its refusal in `out`.
+            try:
+                specs.append(parse_field_spec(raw, held=kept))
+            except FieldError:
+                specs = None
+        if is_secret_field_key(f.key):
+            # STU-I1a: a key goes to the registry through a connection,
+            # never into a form of the app. The narrow rule, because a
+            # field such as `token_number` holds member data.
+            out.append(_err(f"{base}[{fi}].key", SECRET_FIELD + _got(f.key)))
+    return specs
+
+
+def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[ManifestError],
+                   held: Collection[tuple[str, str, str]] = ()) -> None:
     """The field rules are `studio_fields.validate_field_spec`, the one check
-    that the object store runs too. This adds the JSON path and the caps."""
+    that the object store runs too. This adds the JSON path and the caps.
+    *held* is as for :func:`validate_manifest` (REL-R4a). The fields parse
+    once, in :func:`_object_fields`, and the rules, the lines and the access
+    read that one result."""
     if len(m.objects) > MAX_OBJECTS_PER_PACKAGE:
         out.append(_err("$.objects", f"A package holds at most {MAX_OBJECTS_PER_PACKAGE} objects."))
     # An org holds this many hot fields in all, so a package with more installs nowhere.
     if sum(f.hot for o in m.objects for f in o.fields) > MAX_HOT_PER_ORG:
         out.append(_err(
             "$.objects", f"A package holds at most {MAX_HOT_PER_ORG} hot fields, the budget of an org."))
+    parsed: _Parsed = [_object_fields(oi, o, objects, out, held) for oi, o in enumerate(m.objects)]
+    pairs = list(zip(m.objects, parsed, strict=True))
     for oi, o in enumerate(m.objects):
-        base = f"$.objects[{oi}].fields"
-        _dupes([f.key for f in o.fields], base, "field key", out)
-        if len(o.fields) > MAX_FIELDS_PER_OBJECT:
-            out.append(_err(base, f"An object holds at most {MAX_FIELDS_PER_OBJECT} fields."))
-        if sum(f.hot for f in o.fields) > MAX_HOT_PER_OBJECT:
-            out.append(_err(base, f"An object holds at most {MAX_HOT_PER_OBJECT} hot fields."))
+        if o.record is not None:
+            _dupes(list(o.record.tabs), f"$.objects[{oi}].record.tabs", "record tab", out)
+        _check_rules(o, f"$.objects[{oi}].rules", out, parsed[oi], pairs)
+    _check_lines(m, parsed, out)
+    _check_access(m, parsed, out)
+    _check_levels(m, parsed, out)
+    _check_notes(m, parsed, out)
+    _check_samples(m, out, parsed)
+
+
+def _check_samples(m: Manifest, out: list[ManifestError],
+                   parsed: _Parsed | None = None) -> None:
+    """STU-CF-R3. A sample row names fields of its own object, never `id`, and the rows of one object
+    fit :data:`MAX_SAMPLE_BYTES`. STU-CF-R4: each value meets the rule of its field type, the one that the
+    store and the preview (`fieldCheck.ts`) hold. A file field takes no sample value. A bad value is a
+    refusal with one line for each value, and never a row that the preview swaps in silence."""
+    for oi, o in enumerate(m.objects):
+        if not o.samples:
+            continue
+        base = f"$.objects[{oi}].samples"
+        keys = {f.key for f in o.fields}
+        for si, row in enumerate(o.samples):
+            for k in row:
+                if k == "id":
+                    out.append(_err(f"{base}[{si}].id", "A sample row has no `id`. The preview gives each row its own id."))
+                elif k not in keys:
+                    out.append(_err(f"{base}[{si}].{_short(k)}",
+                                    "A sample row names only fields of its object." + _got(k)))
+        specs = parsed[oi] if parsed is not None and oi < len(parsed) else None
+        if specs:
+            _check_sample_values(o.name, specs, o.samples, base, out)
+        size = len(json.dumps(o.samples, ensure_ascii=False).encode("utf-8"))
+        if size > MAX_SAMPLE_BYTES:
+            out.append(_err(base, f"The sample rows of one object hold at most {MAX_SAMPLE_BYTES // 1024} KiB. Shorten them."))
+
+
+#: What Mira reads for a phone that fails: the rule says E.164, and a sample is easy to write with spaces.
+_SAMPLE_PHONE_HINT = "use the international form with no spaces, such as +919876543210"
+
+
+def _check_sample_values(name: str, specs: list[FieldSpec], rows: list[dict[str, Any]],
+                         base: str, out: list[ManifestError]) -> None:
+    """One refusal for each bad value of a sample row, in the order of the fields (STU-CF-R4).
+    It never echoes a value. A key that is not a field has its own refusal in :func:`_check_samples`."""
+    for si, row in enumerate(rows):
+        for f in specs:
+            where = f"samples of {_short(name)}, row {si + 1}, {f.key}"
+            path = f"{base}[{si}].{f.key}"
+            value = row.get(f.key)
+            if f.lines is not None:
+                continue
+            if f.type == "file":
+                # No valid sample of a file exists, so a required file field is never a fault of a sample row.
+                if f.key in row and value is not None:
+                    out.append(_err(path, f"{where}: a file field takes no sample value. Leave `{f.key}` out."))
+                continue
+            # The order of `studio_fields.validate_record`, and of `validateRecord` in `fieldCheck.ts`: a blank
+            # required value fails, a missing value (None) is skipped, and any other value meets its type.
+            if is_blank(value):
+                if f.required:
+                    out.append(_err(path, f"{where}: this field is required. Give it a value."))
+                    continue
+                if value is None:
+                    continue
+            try:
+                check_value(f, value)
+            except FieldError as e:
+                why = _SAMPLE_PHONE_HINT if f.type == "phone" else e.message
+                out.append(_err(path, f"{where}: {why}"))
+
+
+def _check_notes(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> None:
+    """D22b-1. A notes object names another object of the app in `notes_of`.
+    It is append-only, it holds no rules, and neither it nor its parent holds
+    `access` (owner answer 744a80e5). Its four fields have the one shape of
+    `studio_fields.notes_problem`. Only a notes object holds a filled field.
+    *parsed* is the result of :func:`_object_fields`."""
+    index = {o.name: i for i, o in enumerate(m.objects)}
+    for oi, o in enumerate(m.objects):
+        base = f"$.objects[{oi}]"
+        if o.notes_of is None:
+            for fi, f in enumerate(o.fields):
+                if f.fill is not None:
+                    out.append(_err(f"{base}.fields[{fi}].fill",
+                                    "Only a notes object takes `fill`. Add `notes_of`, or remove it."))
+            continue
+        parent = index.get(o.notes_of)
+        if parent is None or o.notes_of == o.name:
+            out.append(_err(f"{base}.notes_of",
+                            "A notes object names another object of this app." + _got(o.notes_of)))
+            continue
+        if o.access is not None or m.objects[parent].access is not None:
+            out.append(_err(f"{base}.notes_of",
+                            "A notes object and its parent take no `access` yet. Remove the access."))
+        if not o.append_only:
+            out.append(_err(f"{base}.append_only",
+                            'A notes object is append-only. Set `"append_only": true`.'))
+        if o.rules:
+            out.append(_err(f"{base}.rules", "A notes object takes no rules. Remove them."))
+        specs = parsed[oi]
+        problem = notes_problem(o.notes_of, specs) if specs is not None else None
+        if problem is not None:
+            out.append(_err(f"{base}.fields", problem))
+
+
+def _check_notes_actions(m: Manifest, out: list[ManifestError]) -> None:
+    """D22b-1. A note never changes and never goes, so no action updates or
+    deletes a record of a notes object. A `set` names no filled field, because
+    the store fills it and refuses a sent value."""
+    notes = {o.name for o in m.objects if o.notes_of is not None}
+    filled = {o.name: {f.key for f in o.fields if f.fill is not None} for o in m.objects}
+    for ai, a in enumerate(m.actions):
+        ref = parse_uses(a.uses)
+        if ref is None or ref.source != "object" or ref.object is None:
+            continue
+        if ref.object in notes and ref.op in ("update", "delete"):
+            out.append(_err(f"$.actions[{ai}].uses",
+                            f"Records of notes object `{ref.object}` never change or go. "
+                            "Remove this action."))
+        for key in a.set or {}:
+            if key in filled.get(ref.object, ()):
+                out.append(_err(f"$.actions[{ai}].set.{key}",
+                                f"Field `{key}` is filled by the store. Remove it from `set`."))
+
+
+def _check_writers(m: Manifest, out: list[ManifestError]) -> None:
+    """OPM-1a repair round 1. The ``writer`` of an object names a logic module
+    that an action of this manifest runs (``logic:<name>``). Else no path could
+    ever write a record of the object. OPM-1c repair rounds 1 and 2: such an
+    object takes no ``access`` grant with a row filter or a ``hide``."""
+    runs: set[str] = set()
+    for a in m.actions:
+        ref = parse_uses(a.uses)
+        if ref is not None and ref.logic is not None:
+            runs.add(ref.logic)
+    for oi, o in enumerate(m.objects):
+        if o.writer is not None and o.writer not in runs:
+            out.append(_err(
+                f"$.objects[{oi}].writer",
+                "A writer names a logic module that an action of this app runs, as "
+                f"`logic:{o.writer}`." + _got(o.writer)))
+        if o.writer is not None and isinstance(o.access, list):
+            # OPM-1c repair rounds 1 and 2: the module reads as the caller, so a
+            # row filter (`where`) or a field filter (`hide`) could hide data from
+            # it, and its sums would be wrong. A grant that reads all rows of all
+            # fields hides nothing, so it stays allowed.
+            for gi, grant in enumerate(o.access):
+                if isinstance(grant, dict) and (grant.get("read") != "all" or grant.get("hide")):
+                    out.append(_err(
+                        f"$.objects[{oi}].access[{gi}]",
+                        "An object with a writer takes only grants that read all rows and "
+                        f"hide no field, because the logic module `{o.writer}` reads each "
+                        'record as the caller. Use "read": "all" and no `hide`.'))
+
+
+def _check_access(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> None:
+    """C8a. The roles and the grants run through the one parser of the object
+    store (`studio_access`). A grant names a declared role, a `where` names a
+    hot person field, and `hide` names fields of the object. *parsed* is the
+    result of :func:`_object_fields`, in the order of the objects."""
+    try:
+        roles = parse_roles(m.roles)
+    except AccessError as exc:
+        out.append(_err(f"$.roles{exc.path}", exc.message))
+        return
+    # Fix round 4 (rule 19): the field of each line object that links a line to
+    # its record. A grant of the line object cannot hide it.
+    vias: dict[str, set[str]] = {}
+    for o in m.objects:
+        for f in o.fields:
+            if isinstance(f.lines, str) and isinstance(f.to, str):
+                vias.setdefault(f.to, set()).add(f.lines)
+    for oi, o in enumerate(m.objects):
+        if o.access is None:
+            continue
+        path = f"$.objects[{oi}].access"
+        try:
+            grants = parse_access(o.access, roles)
+            specs = parsed[oi]
+            if specs is not None:  # None: a field refusal of `o` is in the list
+                check_access_fit(grants, specs, vias.get(o.name, set()))
+        except AccessError as exc:
+            out.append(_err(f"{path}{exc.path}", exc.message))
+    _check_open_lines(m, out)
+
+
+def _check_levels(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> None:
+    """SHARE-2a. The levels of the fields of the package, through the one check
+    that the store runs too. Rules or an access that do not parse count as none
+    here, because their own refusal is in the list."""
+    objects: list[LevelObject] = []
+    for o, specs in zip(m.objects, parsed, strict=True):
+        try:
+            rules = parse_rules(o.rules) if o.rules else ()
+        except ConstraintError:
+            rules = ()
+        try:
+            grants = parse_access(o.access)
+        except AccessError:
+            grants = ()
+        objects.append(LevelObject(o.name, tuple(specs or ()), rules, grants))
+    at = {(o.name, f.key): f"$.objects[{oi}].fields[{fi}].sensitivity"
+          for oi, o in enumerate(m.objects) for fi, f in enumerate(o.fields)}
+    out.extend(_err(at[p.object, p.field], p.message) for p in level_problems(objects))
+    # SHARE-2c-2. The store checks the views too, for a stored level that this manifest leaves out.
+    if any(s.sensitivity == RESTRICTED for o in objects for s in o.fields):
+        views = [v.model_dump(include={"id", "block", "object", "source", "sort", "group_by", "start"}) for v in m.views]
+        reads = field_reads(views, [a.model_dump(include={"id", "uses"}) for a in m.actions])
+        out.extend(_err(r.path, said) for r, said in read_problems(reads, package_levels(objects)))
+
+
+def _check_open_lines(m: Manifest, out: list[ManifestError]) -> None:
+    """C8a fix round 1. The lines of a table with `access` hold its data too, so
+    an object that is the lines of such a table needs its own `access`. Else
+    each member would read the lines of a record that the row rule hides."""
+    index = {o.name: i for i, o in enumerate(m.objects)}
+    flagged: set[str] = set()
+    for o in m.objects:
+        if o.access is None:
+            continue
+        for f in o.fields:
+            child = f.to if f.lines is not None and isinstance(f.to, str) else None
+            if child is None or child not in index or child in flagged:
+                continue
+            if m.objects[index[child]].access is None:
+                flagged.add(child)
+                out.append(_err(f"$.objects[{index[child]}]",
+                                f"Object `{child}` is the lines of `{o.name}`, which has `access`. "
+                                "Give it `access` too."))
+
+
+def _check_lines(m: Manifest, parsed_list: _Parsed, out: list[ManifestError]) -> None:
+    """Each lines relation (C13) names an object of this app whose field points
+    back, and each object is the lines of one parent at most. The rule is
+    `studio_fields.lines_problem`, which the store runs too. *parsed_list* is
+    the result of :func:`_object_fields`."""
+    parsed = {o.name: specs for o, specs in zip(m.objects, parsed_list, strict=True)}
+    owners: dict[str, str] = {}
+    for oi, o in enumerate(m.objects):
         for fi, f in enumerate(o.fields):
-            for problem in validate_field_spec(f.model_dump(), objects=objects):
-                tail = "" if problem.got is None else _got(problem.got)
-                out.append(_err(f"{base}[{fi}].{problem.path}", problem.message + tail))
-        _check_rules(o, f"$.objects[{oi}].rules", out, m.objects)
+            if f.lines is None or f.type != "relation" or not isinstance(f.to, str):
+                continue
+            path = f"$.objects[{oi}].fields[{fi}].lines"
+            spec = next((s for s in parsed[o.name] or () if s.key == f.key), None)
+            if spec is None or spec.lines is None or (f.to in parsed and parsed[f.to] is None):
+                continue  # a field refusal is in the list already
+            problem = lines_problem(o.name, spec, f.to if f.to in parsed else None,
+                                    parsed.get(f.to))
+            if problem is None and f.to in owners:
+                problem = (f"`{f.to}` is the lines of `{owners[f.to]}` already. "
+                           "An object is the lines of one parent.")
+            if problem is not None:
+                out.append(_err(path, problem))
+            else:
+                owners[f.to] = o.name
 
 
-def _rollup_sources(others: Sequence[ObjectDef], own: str) -> dict[str, RollupSource]:
-    """The other objects of the package, as the sources of a roll-up (C7b). An
-    object whose fields or rules do not parse is left out, and its own refusal
-    is in the list already."""
+def _check_host_fields(m: Manifest, out: list[ManifestError]) -> None:
+    """The extension fields of `contributes.fields` (package_host.md section 8.3,
+    PKG-14a-2). Each entry names a host record kind and holds a field spec of
+    `studio_fields` without its three refused parts. The field rules are
+    `studio_fields.validate_field_spec`, the one check. This adds the record
+    kind, the refused parts and types, the duplicates and the count cap."""
+    entries = m.contributes.get("fields")
+    if not entries:
+        return
+    base = "$.contributes.fields"
+    if len(entries) > MAX_HOST_FIELDS:
+        out.append(_err(base, f"A package declares at most {MAX_HOST_FIELDS} extension fields."))
+    seen: set[tuple[str, str]] = set()
+    for i, entry in enumerate(entries):
+        path = f"{base}[{i}]"
+        for extra in sorted(str(k) for k in entry if k not in HOST_FIELD_KEYS):
+            message = (f"An extension field cannot set `{extra}`. Remove it."
+                       if extra in HOST_FIELD_REFUSED_KEYS
+                       else "This is not a key of an extension field. Remove it.")
+            out.append(_err(f"{path}.{_short(extra)}", message))
+        record = entry.get("record")
+        if not isinstance(record, str) or record not in HOST_RECORD_KINDS:
+            out.append(_err(
+                f"{path}.record",
+                f"The record kind is one of {', '.join(HOST_RECORD_KINDS)}.{_got(record)}"))
+        spec = {k: v for k, v in entry.items() if k in HOST_FIELD_KEYS and k != "record"}
+        for problem in validate_field_spec(spec):
+            tail = "" if problem.got is None else _got(problem.got)
+            where = f"{path}.{problem.path}" if problem.path else path
+            out.append(_err(where, problem.message + tail))
+        kind = entry.get("type")
+        if isinstance(kind, str) and kind in HOST_FIELD_REFUSED_TYPES:
+            out.append(_err(f"{path}.type", f"An extension field cannot have the type `{kind}`."))
+        key = entry.get("key")
+        if isinstance(record, str) and isinstance(key, str):
+            if (record, key) in seen:
+                out.append(_err(
+                    f"{path}.key",
+                    f"The field `{_short(key)}` of `{_short(record)}` is declared twice. "
+                    "Each must be unique."))
+            seen.add((record, key))
+
+
+def _rollup_sources(others: Sequence[tuple[ObjectDef, list[FieldSpec] | None]],
+                    own: str) -> dict[str, RollupSource]:
+    """The other objects of the package, as the sources of a roll-up (C7b).
+    *others* pairs each object with its parsed fields from
+    :func:`_object_fields`. An object with no parsed fields is left out, and
+    its field refusal is in the list. An object whose rules do not parse is
+    left out, and :func:`_check_rules` of that object puts its refusal in the
+    list."""
     out: dict[str, RollupSource] = {}
-    for other in others:
-        if other.name == own:
+    for other, fields in others:
+        if other.name == own or fields is None:
             continue
         try:
-            fields = tuple(parse_field_spec(f.model_dump()) for f in other.fields)
             rules = parse_rules(other.rules) if other.rules else ()
-        except (ConstraintError, FieldError):
+        except ConstraintError:
             continue
-        out[other.name] = RollupSource(other.name, fields, rules)
+        out[other.name] = RollupSource(other.name, tuple(fields), rules)
     return out
 
 
 def _check_rules(o: ObjectDef, path: str, out: list[ManifestError],
-                 others: Sequence[ObjectDef] = ()) -> None:
+                 specs: list[FieldSpec] | None,
+                 others: Sequence[tuple[ObjectDef, list[FieldSpec] | None]] = ()) -> None:
     """The rules of an object run through the one parser of the object store.
-    The fit check needs fields that passed their own check. A roll-up reads the
-    other objects of the package."""
+    The fit check needs fields that passed their own check: *specs* from
+    :func:`_object_fields`. It is None only when a field refusal of *o* is in
+    the list. A roll-up reads the other objects of the package."""
     if not o.rules:
         return
     try:
         rules = parse_rules(o.rules)
-        specs: list[FieldSpec] = [parse_field_spec(f.model_dump()) for f in o.fields]
-        check_rules_fit(rules, specs, object_name=o.name, sources=_rollup_sources(others, o.name))
+        if specs is not None:
+            check_rules_fit(rules, specs, object_name=o.name,
+                            sources=_rollup_sources(others, o.name))
     except ConstraintError as exc:
         out.append(_err(path, exc.message))
-    except FieldError:
-        pass  # the field refusal is in the list already
 
 
 def _check_skill_ref(
@@ -834,8 +2312,21 @@ def _check_skill_ref(
 def _check_set_keys(
     ai: int, a: ActionDef, objects: dict[str, set[str]], out: list[ManifestError]
 ) -> None:
-    """A create or update action sets only fields of its target object."""
+    """A create or update action sets only fields of its target object.
+
+    STU-F10b-2a (decision 4): a ``set`` binds a create or an update only. A
+    ``set`` with a key on another verb of an object, such as a delete or a
+    read, is an error at ``$.actions[i].set`` that names the verb. The door
+    refuses it at run time too (``invoke.BAD_SET``)."""
     m = _USES_RE.fullmatch(a.uses)
+    if m and m.group("obj") and a.set and m.group("op") not in ("create", "update"):
+        out.append(
+            _err(
+                f"$.actions[{ai}].set",
+                f"Only a create or an update can set fields, and this action is `{m.group('op')}`.",
+            )
+        )
+        return
     if not (m and m.group("obj") in objects and m.group("op") in ("create", "update")):
         return
     for key in a.set or {}:
@@ -895,16 +2386,94 @@ def _check_links(
                 _undeclared(f"$.shell.search[{i}]", "Object", name, "this manifest", out)
 
 
-def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None) -> list[ManifestError]:
+def connection_as(name: str, declared: Any = None) -> str:
+    """STU-I9a. The account that a connection need uses: ``org`` or ``member``.
+
+    A declared ``org`` or ``member`` wins. Else a known connector gives the
+    ``scope`` of its row in the connector list (IN-11, the one seam), and an
+    unknown name is ``org``. Pure."""
+    if declared in CONNECTION_AS:
+        return str(declared)
+    row = _connector(name) if isinstance(name, str) else None
+    return "member" if row is not None and row.get("scope") == "member" else "org"
+
+
+def connection_item(raw: Any) -> tuple[str, str] | None:
+    """STU-I9a. ``(name, as)`` of one item of ``connections``, as written in a
+    stored manifest (a text, or an object), or None when it has no name or its `as` is invalid. Pure."""
+    if isinstance(raw, str):
+        return raw, connection_as(raw)
+    if isinstance(raw, Mapping) and isinstance(raw.get("name"), str):
+        declared = raw.get("as")
+        if declared is not None and declared not in CONNECTION_AS:
+            return None  # a stored `as` that the schema refuses fails closed
+        return raw["name"], connection_as(raw["name"], declared)
+    return None
+
+
+def connection_scopes(raw: Any) -> tuple[str, ...] | None:
+    """STU-I9b-1. The scopes that one item of ``connections`` asks, as written
+    in a stored manifest, in order. A text or an object with no ``scopes`` gives
+    ``()``. A ``scopes`` that is not a list of text, or is ``null``, gives None,
+    and a caller treats None as unmet (fail closed). The strings are kept exactly: no folding of case and
+    no trimming. Pure."""
+    if not isinstance(raw, Mapping) or "scopes" not in raw:
+        return ()
+    found = raw["scopes"]
+    if not isinstance(found, list) or not all(isinstance(x, str) for x in found):
+        return None
+    return tuple(found)
+
+
+def _check_connection_scopes(path: str, scopes: list[str], out: list[ManifestError]) -> None:
+    if len(scopes) > MAX_CONNECTION_SCOPES:
+        out.append(_err(path, f"A connection names at most {MAX_CONNECTION_SCOPES} scopes. "
+                              "Remove the extra ones."))
+        return
+    for j, scope in enumerate(scopes):
+        if not scope or len(scope) > MAX_CONNECTION_SCOPE_CHARS or scope != "".join(scope.split()):
+            out.append(_err(f"{path}[{j}]", "A scope is text with no space, and at most "
+                                            f"{MAX_CONNECTION_SCOPE_CHARS} characters." + _got(scope)))
+    _dupes(scopes, path, "scope", out)
+
+
+def _check_connections(m: Manifest, out: list[ManifestError]) -> None:
+    """STU-I1a. Each name of ``connections`` is ``mcp:<server>`` or a provider
+    id (:data:`CONNECTION_NAME_RE`), once each, and at most
+    :data:`MAX_CONNECTIONS` of them. The grammar only: IN-11 adds the check
+    that the connector list holds the provider.
+
+    STU-I9a: an item can be ``{name, as, scopes}``. ``as`` is checked by the
+    schema. ``scopes`` are at most :data:`MAX_CONNECTION_SCOPES` words with no
+    space, once each."""
+    if len(m.connections) > MAX_CONNECTIONS:
+        out.append(_err("$.connections", f"A package names at most {MAX_CONNECTIONS} "
+                                         "connections. Remove the extra ones."))
+    names = [c if isinstance(c, str) else c.name for c in m.connections]
+    for i, name in enumerate(names):
+        if not CONNECTION_NAME_RE.fullmatch(name):
+            out.append(_err(f"$.connections[{i}]", "A connection is mcp:<server> or a "
+                                                    "provider id, such as zoho." + _got(name)))
+        item = m.connections[i]
+        if not isinstance(item, str) and item.scopes is not None:
+            _check_connection_scopes(f"$.connections[{i}].scopes", item.scopes, out)
+    _dupes(names, "$.connections", "connection", out)
+
+
+def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None,
+                     held: Collection[tuple[str, str, str]] = ()) -> list[ManifestError]:
     out: list[ManifestError] = []
     objects = {o.name: {f.key for f in o.fields} for o in m.objects}
     action_ids = {a.id for a in m.actions}
 
+    _check_connections(m, out)
     _dupes([o.name for o in m.objects], "$.objects", "object", out)
     _dupes([a.id for a in m.actions], "$.actions", "action id", out)
     _dupes([v.id for v in m.views], "$.views", "view id", out)
     _dupes([w.id for w in m.workflows], "$.workflows", "workflow id", out)
-    _check_objects(m, objects, out)
+    _check_objects(m, objects, out, held)
+    _check_writers(m, out)
+    _check_notes_actions(m, out)
     for ai, a in enumerate(m.actions):
         bad = _check_uses(a, f"$.actions[{ai}].uses", objects, catalog)
         if bad:
@@ -914,20 +2483,38 @@ def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None) -> list[Man
     uses_by_id: dict[str, str] = {}
     for a in m.actions:
         uses_by_id.setdefault(a.id, a.uses)
+    specs = {o.name: {f.key: f for f in o.fields} for o in m.objects}
+    all_uses = {a.uses for a in m.actions}
+    object_defs = {o.name: o for o in m.objects}
     for vi, v in enumerate(m.views):
-        _check_view(vi, v, objects, action_ids, out)
+        _check_view(vi, v, objects, action_ids, out, specs=specs, uses=all_uses)
         _check_view_source(vi, v, uses_by_id, catalog, out)
+        _check_form_inputs(vi, v, uses_by_id, objects, out)
+        _check_form_steps(vi, v, object_defs, uses_by_id, out)
+        _check_row_actions(vi, v, objects, uses_by_id, catalog, out)
     _check_pages(m, {v.id for v in m.views}, out)
+    _check_nav(m, out)
     _check_links(m, objects, catalog, out)
+    _check_host_fields(m, out)
+    if m.extends is not None and m.extends == m.id:
+        out.append(_err("$.extends", "A package cannot extend itself. Name the host package."
+                        + _got(m.extends)))
     return out
 
 
-def validate_manifest(doc: Any, *, catalog: Mapping[str, str] | None = None) -> list[ManifestError]:
+def validate_manifest(doc: Any, *, catalog: Mapping[str, str] | None = None,
+                      held: Collection[tuple[str, str, str]] = ()) -> list[ManifestError]:
     """Return every refusal for ``doc``. An empty list means the manifest is valid.
 
     ``catalog`` maps an action id to its class letter. With ``None``, the
     unknown-action and class X checks do not run. An ``object:`` action is
     checked against the manifest's own objects and is never looked up.
+
+    ``held`` (REL-R4a) holds the ``(object, field key, to)`` triples of the
+    stored app whose ``to`` is outside the closed list of targets
+    (:func:`held_targets`). A field with the same triple passes the target
+    check. A new field or a changed ``to`` gets the refusal. With no
+    ``held``, each such target is refused. The caller reads the stored app.
     """
     if not isinstance(doc, dict):
         return [_err("$", "A manifest is a JSON object.")]
@@ -942,7 +2529,7 @@ def validate_manifest(doc: Any, *, catalog: Mapping[str, str] | None = None) -> 
     except ValidationError as exc:
         errors = scanned + _structure_errors(exc, skip)
     else:
-        errors = scanned + _semantic_errors(model, catalog)
+        errors = scanned + _semantic_errors(model, catalog, held)
     seen: set[tuple[str, str]] = set()
     unique: list[ManifestError] = []
     for e in errors:
@@ -950,6 +2537,27 @@ def validate_manifest(doc: Any, *, catalog: Mapping[str, str] | None = None) -> 
             seen.add((e.path, e.message))
             unique.append(e)
     return sorted(unique, key=lambda e: e.path)
+
+
+def held_targets(doc: Any) -> frozenset[tuple[str, str, str]]:
+    """REL-R4a. The ``(object, field key, to)`` triples of the relation fields
+    of *doc* whose ``to`` is outside the closed list of targets
+    (``studio_fields.off_list_target``). A2 took such a target before REL-R4a.
+    The store and the chat tools give the triples of the STORED app to
+    :func:`validate_manifest` as ``held``. Pure, and it never raises: a part
+    of *doc* with the wrong shape gives no triple."""
+    found: set[tuple[str, str, str]] = set()
+    objects = doc.get("objects") if isinstance(doc, Mapping) else None
+    for o in objects if isinstance(objects, list) else ():
+        name = o.get("name") if isinstance(o, Mapping) else None
+        fields = o.get("fields") if isinstance(o, Mapping) else None
+        if not isinstance(name, str) or not isinstance(fields, list):
+            continue
+        for f in fields:
+            if (isinstance(f, Mapping) and f.get("type") == "relation"
+                    and isinstance(f.get("key"), str) and off_list_target(f.get("to"))):
+                found.add((name, f["key"], f["to"]))
+    return frozenset(found)
 
 
 def _canonical(value: Any) -> Any:
@@ -979,7 +2587,19 @@ def manifest_hash(manifest: Any) -> str:
     zero. The sorted keys and the written zero cover both. A float keeps its
     shortest decimal text, and the store refuses an exponent, a NaN and a
     float of 10^15 or more (``packages_store.first_bad_value``). Fences: the
-    R8 tests a and g of ``test_studio_chat_build_r8.py``."""
+    R8 tests a and g of ``test_studio_chat_build_r8.py``.
+
+    **The key ``logo`` is left out (STU-LOGO).** The stamp of the app logo is
+    set by the logo route, after a plan card was approved, and by no manifest
+    edit. A hash that counted it would void the approved plan and the
+    ``based_on`` of an open save each time a logo was made. A manifest with no
+    ``logo`` hashes as it did before.
+
+    **The key ``assets`` is left out too (STU-ART)**, for the same reason. The
+    places that ask "did anything change" compare ``assets`` themselves
+    (``packages_store._same_pictures``)."""
+    if isinstance(manifest, dict) and ("logo" in manifest or "assets" in manifest):
+        manifest = {k: v for k, v in manifest.items() if k not in ("logo", "assets")}
     text = json.dumps(_canonical(manifest), sort_keys=True, separators=(",", ":"),
                       ensure_ascii=False, default=repr)
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()

@@ -125,7 +125,14 @@ def _addendum_for_scope(scope: frozenset[str] | None) -> str:
     from orchestrator._tool_injection import (  # noqa: PLC0415
         _build_injected_tools_addendum,
     )
-    return _build_injected_tools_addendum(effective_scope=scope)
+    from acb_common.assistant_profile import image_analysis_for  # noqa: PLC0415
+    from acb_common.db import current_tenant  # noqa: PLC0415
+
+    # WS-VOX VOX-3: the text depends on the org flag, so the key says it.
+    return _build_injected_tools_addendum(
+        effective_scope=scope,
+        image_org_on=bool(image_analysis_for(current_tenant())),
+    )
 
 
 def _count_tokens(text: str) -> int:
@@ -230,7 +237,7 @@ async def skills_catalog(
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """The read-only skills catalog + per-agent family matrix (S1)."""
-    from acb_skills import skill_families  # noqa: PLC0415
+    from acb_skills import skill_families, tool_packs  # noqa: PLC0415
     from orchestrator._tool_injection import (  # noqa: PLC0415
         _resolve_injected_scope,
     )
@@ -244,6 +251,10 @@ async def skills_catalog(
         count_tokens=_count_tokens,
         core_tool_names=_core_tool_names(),
     )
+
+    # FORGE-W4: a pack that this org must not see yet has no row.
+    hidden = tool_packs.hidden_packs(user.organization_id)
+    catalog["families"] = [f for f in catalog["families"] if f["slug"] not in hidden]
 
     disabled_map = _disabled_families_by_agent(user.organization_id)
 

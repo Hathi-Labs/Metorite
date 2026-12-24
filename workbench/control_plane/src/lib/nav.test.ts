@@ -12,7 +12,7 @@
  * assertions fails and names what changed.
  */
 
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -25,6 +25,7 @@ import {
   LIVE_PANES,
   NAV_SECTIONS,
   PANES,
+  paneOpenHref,
   previewAppsVisible,
   visibleSections,
   type NavPane,
@@ -56,12 +57,12 @@ const LIVE_SET: ReadonlyArray<[string, string]> = [
   // taking the live set from TEN to ELEVEN. Email sits after `/people/me`
   // because `/dashboard` between them is still `preview`.
   ["personal", "/email"],
-  // Added 2026-10-08 by owner decision (WS-20 WA-C6), taking the live set from
-  // TEN to ELEVEN. "My WhatsApp" sits after "My Email", in nav order.
-  ["personal", "/whatsapp"],
+  // `["personal", "/whatsapp"]` was here from 2026-10-08 (WS-20 WA-C6) until
+  // 2026-11-30. The owner decided that no app connects the WhatsApp of a person
+  // (D241.14, QW-4). Fifteen live panes became FOURTEEN.
   // Added 2026-10-13 by owner direction (D99, NS-6 slice 6c: "do whatever it
   // takes to go live"), taking the live set from THIRTEEN to FOURTEEN. The
-  // files of each chat. It sits after My WhatsApp, in nav order.
+  // files of each chat. It sits after My Email, in nav order.
   ["personal", "/artifacts"],
   ["apps", "/projects"],
   // Added 2026-10-11 by owner decision in chat (WS-53 CRM-L2), taking the live
@@ -77,6 +78,14 @@ const LIVE_SET: ReadonlyArray<[string, string]> = [
   // the live set from FOURTEEN to FIFTEEN. Knowledge sits after People, in
   // nav order.
   ["apps", "/knowledge"],
+  // Added 2026-12-11 by owner decision on task 6039 (TC-L1, task 6161), taking
+  // the live set from FOURTEEN to FIFTEEN. Team chats sits after Knowledge, in
+  // nav order.
+  ["apps", "/team-chats"],
+  // Added 2026-12-12 by owner decision on task 5811 (MAP-2), taking the live
+  // set from FIFTEEN to SIXTEEN. The Company map sits after Team chats, in
+  // nav order. The gateway answers only for an org on `COMPANY_MAP_ORGS`.
+  ["apps", "/company-map"],
   ["ai-studio", "/chat"],
   // Added 2026-11-05 by owner decision in chat (D179, task 1795), taking
   // the live set from FOURTEEN to FIFTEEN. Studio sits after Chat, in nav
@@ -138,7 +147,7 @@ describe("chromeless onboarding routes (CP-2c onboarding UX)", () => {
 });
 
 describe("the launch allowlist (LS-1)", () => {
-  it("ships exactly the fifteen panes launch_surface.md §2 names", () => {
+  it("ships exactly the sixteen panes launch_surface.md §2 names", () => {
     const live = panesWithSection()
       .filter(([, p]) => p.launch === "live")
       .map(([section, p]): [string, string] => [section, p.href]);
@@ -157,6 +166,58 @@ describe("the launch allowlist (LS-1)", () => {
   it("calls the personal lens My Tasks — D73, the mirror of launch_surface.md §2", () => {
     const pane = panesWithSection().find(([, p]) => p.href === "/tasks");
     expect(pane?.[1].label).toBe("My Tasks");
+  });
+
+  it("keeps Waiting a preview pane, first in Personal Center (WS-AP AP-2a)", () => {
+    // `waiting_on_me.md` §5.1. The pane stays `preview` until AP-2c, which
+    // moves it into LIVE_SET with launch_surface.md §2. Team `personal`, so `byTeam` never puts it in "Across teams".
+    const personal = NAV_SECTIONS.find((s) => s.id === "personal")!;
+    const pane = personal.items[0];
+    expect(pane.href).toBe("/waiting");
+    expect(pane.launch).toBe("preview");
+    expect(pane.team).toBe("personal");
+    expect(pane.feature).toBeUndefined();
+    expect(pane.adminOnly).toBeUndefined();
+    expect((pane.blurb ?? "").length).toBeGreaterThan(0);
+    expect((pane.blurb ?? "").length).toBeLessThanOrEqual(60);
+    expect(LIVE_SET.some(([, href]) => href === "/waiting")).toBe(false);
+    expect(featureForPath("/waiting")).toBeNull();
+  });
+
+  it("keeps My WhatsApp a preview pane with its feature (D241.14, QW-4)", () => {
+    // `preview` is not a permission. The route stays behind the same grant.
+    const pane = PANES.find((p) => p.href === "/whatsapp");
+    expect(pane?.launch).toBe("preview");
+    expect(pane?.feature).toBe("whatsapp");
+    expect(featureForPath("/whatsapp")).toBe("whatsapp");
+  });
+
+  it("keeps Team chats a live pane of the feature chat (TC-L1, team_chats.md §8)", () => {
+    const pane = panesWithSection().find(([, p]) => p.href === "/team-chats")!;
+    expect(pane[0]).toBe("apps");
+    expect(pane[1].launch).toBe("live");
+    expect(pane[1].team).toBe("across");
+    expect(pane[1].feature).toBe("chat");
+    expect(pane[1].blurb).toBe("Read the company's group chats in one place");
+    expect(featureForPath("/team-chats")).toBe("chat");
+    expect(featureForPath("/team-chats/3f2a9c1e-0000-4000-8000-000000000000")).toBe("chat");
+  });
+
+  it("makes the Company map a live pane of the feature crm, in the nav (MAP-2, task 5811)", () => {
+    const pane = panesWithSection().find(([, p]) => p.href === "/company-map")!;
+    expect(pane[0]).toBe("apps");
+    expect(pane[1].launch).toBe("live");
+    expect(pane[1].team).toBe("across");
+    expect(pane[1].feature).toBe("crm");
+    expect(featureForPath("/company-map")).toBe("crm");
+    // A member with the CRM sees it with the preview flag off. A member
+    // without the CRM does not.
+    const hrefs = visibleSections(["crm"], true, false).flatMap((s) => s.items.map((p) => p.href));
+    expect(hrefs).toContain("/crm");
+    expect(hrefs).toContain("/company-map");
+    expect(LIVE_PANES.map((p) => p.href)).toContain("/company-map");
+    const none = visibleSections(["tasks"], true, false).flatMap((s) => s.items.map((p) => p.href));
+    expect(none).not.toContain("/company-map");
   });
 
   it("has no Centers section — D49 withdrew the surface", () => {
@@ -372,7 +433,9 @@ describe("every live app has a job (NS-2 done-when 1)", () => {
   // and to the coordinator's `intent.JOBS`, and slice J1-1 is moving the
   // Studio gate at the same time. A later slice adds the job and drops this
   // line. No other app belongs here.
-  const NO_JOB_YET = ["/studio"];
+  // The Company map (MAP-2, task 5811) went live with no job too. It is a
+  // read-only map, and a job for it waits on a later slice.
+  const NO_JOB_YET = ["/studio", "/company-map"];
 
   it.each(LIVE_PANES.filter((p) => !NO_JOB_YET.includes(p.href)).map((p) => [p.label, p.href] as const))(
     "%s (%s) has one job or more",
@@ -381,8 +444,8 @@ describe("every live app has a job (NS-2 done-when 1)", () => {
     },
   );
 
-  it("the no-job list holds only Studio, and an app with a job leaves it", () => {
-    expect(NO_JOB_YET).toEqual(["/studio"]);
+  it("the no-job list holds only Studio and the Company map, and an app with a job leaves it", () => {
+    expect(NO_JOB_YET).toEqual(["/studio", "/company-map"]);
     for (const href of NO_JOB_YET) {
       expect(JOBS.some((j) => j.app === href), `${href} has a job now: drop it from NO_JOB_YET`).toBe(false);
     }
@@ -403,5 +466,70 @@ describe("the Studio library pane (ai_studio.md §14 A1)", () => {
     expect(studio?.feature).toBe("studio");
     expect(featureForPath("/studio")).toBe("studio");
     expect(featureForPath("/studio/skills/new")).toBe("studio");
+  });
+});
+
+describe("App Home: the home field and the href the sidebar opens (AH-1, navigation_shell.md §4.6)", () => {
+  // A fixture pane, for the rules of `paneOpenHref`. AH-3 sets the real
+  // `home` on Projects, and the next case holds it.
+  const PANE: Pick<NavPane, "href" | "home"> = {
+    href: "/projects",
+    home: { href: "/projects/home", regions: { places: "SpaceTile" } },
+  };
+
+  it("Projects names its Home, /projects/home, and keeps its own route (AH-3, R6)", () => {
+    const projects = PANES.find((p) => p.href === "/projects");
+    expect(projects?.home?.href).toBe("/projects/home");
+    expect(routeHasPage("/projects")).toBe(true);
+    expect(featureForPath("/projects/home")).toBe(featureForPath("/projects"));
+    // No pane is a Home, and no Home is a pane.
+    expect(PANES.some((p) => p.href === "/projects/home")).toBe(false);
+  });
+
+  it("every home.href is a route (the check refuses a path with no page, so the fence is not empty)", () => {
+    expect(routeHasPage("/projects/no-such-home")).toBe(false);
+    expect(PANES.filter((p) => p.home).length).toBeGreaterThan(0);
+    for (const p of PANES) {
+      if (!p.home) continue;
+      expect(routeHasPage(p.home.href), `${p.href}: home.href ${p.home.href} has no src/app page`).toBe(true);
+      expect(p.home.href.startsWith(`${p.href}/`), `${p.href}: the Home lives under its app`).toBe(true);
+    }
+  });
+
+  it("with the flag off, the sidebar opens pane.href, whatever the member chose", () => {
+    for (const openOn of ["home", "last", null] as const) {
+      expect(paneOpenHref(PANE, { appHome: false, openOn, lastRoute: "/projects/list" })).toBe("/projects");
+    }
+  });
+
+  it("a pane with no home opens pane.href with the flag on", () => {
+    expect(paneOpenHref({ href: "/tasks" }, { appHome: true, openOn: "home" })).toBe("/tasks");
+  });
+
+  it("with the flag on, Home is the default and opens home.href", () => {
+    expect(paneOpenHref(PANE, { appHome: true })).toBe("/projects/home");
+    expect(paneOpenHref(PANE, { appHome: true, openOn: "home", lastRoute: "/projects/list" })).toBe("/projects/home");
+  });
+
+  it("Where I left off opens the last route of the app, and never home.href", () => {
+    expect(paneOpenHref(PANE, { appHome: true, openOn: "last", lastRoute: "/projects/list" })).toBe("/projects/list");
+    for (const lastRoute of [null, undefined, "/projects/home", "/projects/home/x", "/tasks/x", "//evil.test/projects", "https://evil.test/projects/x", "projects/x"]) {
+      const opened = paneOpenHref(PANE, { appHome: true, openOn: "last", lastRoute });
+      expect(opened, String(lastRoute)).not.toBe("/projects/home");
+      expect(opened, String(lastRoute)).toBe("/projects");
+    }
+  });
+
+  it("both links of NavLink open the one helper's href, and the sidebar passes the shell read's flag", () => {
+    const src = readFileSync(path.join(__dirname, "..", "components", "Sidebar.tsx"), "utf8");
+    const navLink = src.slice(src.indexOf("export function NavLink("), src.indexOf("export function NeedsCount("));
+    expect(navLink.match(/href=\{opens\}/g)?.length).toBe(2);
+    expect(navLink).not.toMatch(/href=\{pane\.href\}/);
+    expect(src).toMatch(/paneOpenHref\(pane, \{\s*appHome: appHomeOn,/);
+    expect(src).toContain("const appHomeOn = useAppHomeOn();");
+    expect(src.match(/href=\{openHref\?\.\(p\)\}/g)?.length).toBe(2);
+    // AH-3: with App Home off, the sidebar keeps no last route.
+    const keepAt = src.indexOf("const keep = routeToKeep(pathname, PANES);");
+    expect(src.lastIndexOf("if (!appHomeOn) return;", keepAt)).toBeGreaterThan(keepAt - 200);
   });
 });

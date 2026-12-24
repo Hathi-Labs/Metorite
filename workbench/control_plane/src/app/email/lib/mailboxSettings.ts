@@ -23,6 +23,7 @@
 import { chatMailboxName, type PersonaAccount } from "./emailAssistantPersona";
 import { mailboxLabel } from "./mailbox";
 import type { AutomationRule, EmailAccount, RuleCopyResult } from "./types";
+import { productName } from "@/lib/brand";
 
 /** One option of a mailbox picker. It has the shape of `SelectOption` in
  *  `components/ui/SelectButton.tsx`, and it does not import it. */
@@ -198,7 +199,7 @@ export function rulesStepCopyChoices(
 export const COPY_STEP = {
   /** The text of each copy button. */
   copyFrom: (label: string) => `Copy the rules of ${label}`,
-  failed: "Metorite could not copy the rules. Try again.",
+  failed: `${productName()} could not copy the rules. Try again.`,
 } as const;
 
 /**
@@ -216,13 +217,13 @@ export const LEFT_OUT_WORDS: Readonly<Record<string, (source: string) => string>
   folder_not_in_target: () => "This mailbox cannot move mail to the folder that the rule names.",
   // EM-S10 fix round 1: an IMAP mailbox makes no folder and adds no label.
   not_supported_by_target: () =>
-    "It moves mail to a folder or adds a label, and Metorite cannot do that in this mailbox.",
+    `It moves mail to a folder or adds a label, and ${productName()} cannot do that in this mailbox.`,
   // P1-b: the dialog read the target and sent the name in `skip_names`.
   already_in_target: () => "This mailbox has a rule with this name already, or a copy of it.",
 };
 
 /** The words for a reason that this UI does not know. */
-export const LEFT_OUT_UNKNOWN = "Metorite did not copy it.";
+export const LEFT_OUT_UNKNOWN = `${productName()} did not copy it.`;
 
 /**
  * The line for `willCreate` (EM-S10, D-EM-60). Metorite knows only the
@@ -235,9 +236,9 @@ export function willCreateLine(names: ReadonlyArray<string>): string | null {
   if (names.length === 0) return null;
   const listed = names.map((n) => `"${n}"`).join(", ");
   return names.length === 1
-    ? `Metorite has no record of the folder or label ${listed} in this mailbox. ` +
+    ? `${productName()} has no record of the folder or label ${listed} in this mailbox. ` +
         "If the mailbox does not have it, the mailbox makes it the first time a rule uses it."
-    : `Metorite has no record of these folders and labels in this mailbox: ${listed}. ` +
+    : `${productName()} has no record of these folders and labels in this mailbox: ${listed}. ` +
         "If the mailbox does not have one, the mailbox makes it the first time a rule uses it.";
 }
 
@@ -274,8 +275,8 @@ export function copyReport(result: RuleCopyResult, source: string): CopyReport {
     n === 0 && result.leftOut.length === 0
       ? `${source} has no rules to copy.`
       : n === 0
-        ? `Metorite copied no rules from ${source}.`
-        : `Metorite copied ${n} ${n === 1 ? "rule" : "rules"} from ${source}.`;
+        ? `${productName()} copied no rules from ${source}.`
+        : `${productName()} copied ${n} ${n === 1 ? "rule" : "rules"} from ${source}.`;
   const lines: string[] = [];
   if (n > 0) lines.push(`Copied: ${result.copied.join(", ")}.`);
   for (const r of result.renamed) {

@@ -1,0 +1,138 @@
+{
+  "_note": "The Support desk of the owner (STU-UX-1). The Python install-tool fence and installWords.test.ts both read this file, so the twin plain-row builders cannot drift. Each term in shows_* must stay visible on the install card with the flag on.",
+  "core_reads": {
+    "consent": {"sends": {"door_ops": ["crm.get_contact", "crm.get_deal", "crm.get_lead", "crm.get_organization", "crm.list_contacts", "crm.list_deals", "crm.list_leads", "crm.list_organizations", "projects.get_task", "projects.list_tasks", "knowledge.get_page"]}},
+    "reads": ["With the access of the person who uses it: CRM contacts, CRM deals, CRM leads, CRM companies, project tasks."],
+    "sends": ["Uses actions of other apps: knowledge.get page."]
+  },
+  "support_desk": {
+    "reads": [{"object": "ticket", "ops": ["get", "list"]}, {"object": "ticket_reply", "ops": ["list"]}],
+    "writes": [{"object": "ticket", "ops": ["create", "update"]}, {"object": "ticket_reply", "ops": ["create"]}],
+    "links": [],
+    "sends": {"integrations": ["gmail"], "mcp_tools": [], "workflows": [], "logic": [], "door_ops": [], "unknown": [], "app_workflows": []},
+    "connections": {"providers": ["gmail"], "mcp_servers": [], "needs": [{"name": "gmail", "as": "member", "scopes": ["mail.send"]}], "unknown": []},
+    "viewers": {"roles": ["agent", "admin"], "restricted": [], "open": ["ticket", "ticket_reply"], "access": {"ticket": "[{\"read\":\"all\",\"role\":\"supervisor\",\"write\":\"all\"},{\"hide\":[\"customer_email\"],\"read\":{\"where\":\"owner = $me\"},\"role\":\"agent\"}]"}},
+    "knowledge": [],
+    "hooks": {"extends": null, "contributes": [], "slots": [], "needs": [], "overrides": ["{\"slot\":\"crmpane\"}"]},
+    "runtime": {"kind": "none", "packages": {"numpy": "1.26"}},
+    "sensitive_fields": [{"object": "ticket", "field": "customer_email"}],
+    "unclassified": {},
+    "shapes": {
+      "app": {"kind": "null", "id": "\"support_desk\"", "team": "\"support\"", "logo": "\"0a1b2c3d4e5f\""},
+      "rules": {
+        "ticket": {
+          "?": ["{\"after\":\"2h\",\"kind\":\"escalate\"}"],
+          "range": ["{\"field\":\"priority\",\"kind\":\"range\",\"max\":12345678901234567890,\"min\":1.0}"],
+          "timer": ["{\"every\":\"1d\",\"kind\":\"timer\"}"]
+        },
+        "ticket_reply": {}
+      },
+      "action_sets": {"close_ticket": "{\"status\":\"closed\"}", "list_open": "null", "legacy": "not json"},
+      "fields": {
+        "ticket.customer": "{\"hot\":true,\"lines\":null,\"many\":null,\"to\":\"crm.company\",\"type\":\"relation\"}",
+        "ticket.priority": "{\"hot\":false,\"lines\":null,\"many\":null,\"to\":null,\"type\":\"number\"}",
+        "ticket.replies": "{\"hot\":null,\"lines\":\"ticket\",\"many\":null,\"to\":\"ticket_reply\",\"type\":\"relation\"}",
+        "ticket.subject": "{\"hot\":null,\"lines\":null,\"many\":null,\"to\":null,\"type\":\"text\"}",
+        "ticket.tags": "{\"hot\":null,\"lines\":null,\"many\":true,\"to\":null,\"type\":\"multiSelect\"}",
+        "ticket_reply.author": "{\"fill\":\"author\",\"hot\":null,\"lines\":null,\"many\":null,\"to\":null,\"type\":\"person\"}",
+        "ticket_reply.ticket": "{\"hot\":null,\"lines\":null,\"many\":null,\"to\":\"ticket\",\"type\":\"relation\"}"
+      },
+      "records": {"ticket": "{\"tabs\":[\"details\",\"lines\",\"files\"]}"},
+      "view_sources": {
+        "new_ticket": "null",
+        "open_tickets": "{\"action\":\"list_open\",\"args\":{\"status\":\"open\"},\"object\":\"ticket\"}"
+      },
+      "shell_needs": ["{\"object\":\"ticket\",\"where\":{\"status\":\"open\"}}"]
+    },
+    "run_as": null
+  },
+  "support_desk_rows": {
+    "does": ["Keeps your tickets and replies."],
+    "reads": ["Tickets and Ticket replies."],
+    "changes": ["Adds and edits tickets.", "Adds replies.", "Adds parts to the shell or to other apps."],
+    "sees": ["Everyone who opens the app sees: Tickets and Ticket replies.", "Marked private: customer email in tickets."],
+    "sends": ["Sends through: Gmail."],
+    "runs": ["In each person's browser, with their own access."]
+  },
+  "shows_web": {
+    "a connection scope": "mail send",
+    "an object access role": "supervisor",
+    "a runtime package": "numpy",
+    "an override": "crmpane",
+    "a timer rule": "timer rule"
+  },
+  "shows_chat": {
+    "a connection scope": "mail send",
+    "an object access role": "supervisor",
+    "a runtime package": "numpy",
+    "an override": "crmpane",
+    "a timer rule": "timer rule"
+  },
+  "support_desk_detail": {
+    "reads": ["Opens and looks through ticket records.", "Looks through ticket reply records."],
+    "writes": ["Adds and edits ticket records.", "Adds ticket reply records."],
+    "links": [],
+    "sends": ["Sends through Gmail."],
+    "connections": ["Connects to Gmail.", "Uses the own account of each person for Gmail, with the permission mail send."],
+    "viewers": ["Has the roles agent and admin.", "Everyone who opens the app sees ticket and ticket reply records.", "On ticket records, the role supervisor reads all of them and changes all of them.", "On ticket records, the role agent reads those where owner = $me and does not see customer email."],
+    "knowledge": [],
+    "hooks": ["Replaces a part of another app: slot crmpane."],
+    "runtime": ["Runs no extra code.", "Uses the library numpy at version 1.26."],
+    "sensitive_fields": ["Customer email in ticket records is private."],
+    "unclassified": [],
+    "shapes": ["The app has no type.", "The id of the app is support desk.", "The team of the app is support.", "The logo of the app is 0a1b2c3d4e5f.", "A rule that this screen cannot describe, on ticket records: after 2h, kind escalate.", "A range rule on ticket records is a guard on the writes: field priority, max 12345678901234567890, min 1.0.", "A timer rule on ticket records runs with no member: every 1d.", "Ticket reply records have no rule.", "This action sets no field: list open.", "The action close ticket sets status to closed.", "The action legacy sets not json.", "Ticket records hold the fields customer (relation, links to company records of the crm app, fast to filter), priority (number, not fast to filter), replies (relation, links to ticket reply records, by the field ticket), subject (text) and tags (multi select, many values).", "Ticket reply records hold the fields author (person, filled with its author) and ticket (relation, links to ticket records).", "Ticket records show the tabs details, lines and files.", "This view has no source: new ticket.", "The view open tickets reads ticket records and runs the action list open, with the values status open.", "Shows ticket records in the needs list of the shell, where status open."],
+    "run_as": []
+  },
+  "support_desk_card_off": [
+    "Reads: «ticket ops: get, list»",
+    "Reads: «ticket_reply ops: list»",
+    "Writes: «ticket ops: create, update»",
+    "Writes: «ticket_reply ops: create»",
+    "Reads from other apps: None",
+    "Sends: «Integrations: gmail»",
+    "Connections: «Providers: gmail»",
+    "Connections: «Needs: name: gmail, as: member, scopes: mail.send»",
+    "Who sees it: «Roles: agent, admin»",
+    "Who sees it: «Open: ticket, ticket_reply»",
+    "Who sees it: «Access: ticket: [{\"read\":\"all\",\"role\":\"supervisor\",\"write\":\"all\"},{\"hide\":[\"customer_email\"],\"read\":{\"where\":\"owner = $me\"},\"role\":\"agent\"}]»",
+    "Knowledge it reads: None",
+    "Hooks: «Overrides: {\"slot\":\"crmpane\"}»",
+    "Runtime: «Kind: none»",
+    "Runtime: «Packages: numpy: 1.26»",
+    "Sensitive fields: «ticket field: customer_email»",
+    "Other parts: None",
+    "Rules and shapes: «App: 4»",
+    "Rules and shapes: «Rules: 1»",
+    "Rules and shapes: «Action sets: 3»",
+    "Rules and shapes: «Fields: 7»",
+    "Rules and shapes: «Records: 1»",
+    "Rules and shapes: «View sources: 2»",
+    "Rules and shapes: «Shell needs: 1»",
+    "Rules and shapes show as a count for each part, as on the install screen. The hash binds each part.",
+    "Runs as: No member is named. A run uses the member who starts it."
+  ],
+  "support_desk_screen_off": [
+    ["Reads", "ticket", "ops: get, list"],
+    ["Reads", "ticket_reply", "ops: list"],
+    ["Writes", "ticket", "ops: create, update"],
+    ["Writes", "ticket_reply", "ops: create"],
+    ["Sends", "Integrations", "gmail"],
+    ["Connections", "Providers", "gmail"],
+    ["Connections", "Needs", "name: gmail, as: member, scopes: mail.send"],
+    ["Who sees it", "Roles", "agent, admin"],
+    ["Who sees it", "Open", "ticket, ticket_reply"],
+    ["Who sees it", "Access", "ticket: [{\"read\":\"all\",\"role\":\"supervisor\",\"write\":\"all\"},{\"hide\":[\"customer_email\"],\"read\":{\"where\":\"owner = $me\"},\"role\":\"agent\"}]"],
+    ["Hooks", "Overrides", "{\"slot\":\"crmpane\"}"],
+    ["Runtime", "Kind", "none"],
+    ["Runtime", "Packages", "numpy: 1.26"],
+    ["Sensitive fields", "ticket", "field: customer_email"],
+    ["Rules and shapes", null, "App: 4"],
+    ["Rules and shapes", null, "Rules: 1"],
+    ["Rules and shapes", null, "Action sets: 3"],
+    ["Rules and shapes", null, "Fields: 7"],
+    ["Rules and shapes", null, "Records: 1"],
+    ["Rules and shapes", null, "View sources: 2"],
+    ["Rules and shapes", null, "Shell needs: 1"],
+    ["Rules and shapes", "detail", "App kind: null, id: \"support_desk\", team: \"support\", logo: \"0a1b2c3d4e5f\"\nRules ticket: (?: {\"after\":\"2h\",\"kind\":\"escalate\"}, range: {\"field\":\"priority\",\"kind\":\"range\",\"max\":12345678901234567890,\"min\":1.0}, timer: {\"every\":\"1d\",\"kind\":\"timer\"})\nAction sets close_ticket: {\"status\":\"closed\"}, list_open: null, legacy: not json\nFields ticket.customer: {\"hot\":true,\"lines\":null,\"many\":null,\"to\":\"crm.company\",\"type\":\"relation\"}, ticket.priority: {\"hot\":false,\"lines\":null,\"many\":null,\"to\":null,\"type\":\"number\"}, ticket.replies: {\"hot\":null,\"lines\":\"ticket\",\"many\":null,\"to\":\"ticket_reply\",\"type\":\"relation\"}, ticket.subject: {\"hot\":null,\"lines\":null,\"many\":null,\"to\":null,\"type\":\"text\"}, ticket.tags: {\"hot\":null,\"lines\":null,\"many\":true,\"to\":null,\"type\":\"multiSelect\"}, ticket_reply.author: {\"fill\":\"author\",\"hot\":null,\"lines\":null,\"many\":null,\"to\":null,\"type\":\"person\"}, ticket_reply.ticket: {\"hot\":null,\"lines\":null,\"many\":null,\"to\":\"ticket\",\"type\":\"relation\"}\nRecords ticket: {\"tabs\":[\"details\",\"lines\",\"files\"]}\nView sources new_ticket: null, open_tickets: {\"action\":\"list_open\",\"args\":{\"status\":\"open\"},\"object\":\"ticket\"}\nShell needs {\"object\":\"ticket\",\"where\":{\"status\":\"open\"}}"]
+  ]
+}

@@ -1,0 +1,552 @@
+/**
+ * STU-D23a fence: the floor view of the app frame.
+ *
+ * The frame draws with `renderToStaticMarkup` from a fixed URL. The heavy children are stand-ins
+ * that draw one marker, so the test sees which part the frame mounts and which it drops.
+ *
+ * Mutation 1: draw the rail in the floor view (`rail={railed ? …}` in `AppFrame.tsx`).
+ * "drops the rail, the owner verbs, the end-date bar, the setup card and the list bar" turns red.
+ * Mutation 2: pass `floor` to `StudioAppFrame` as `true`. "has no data-floor and no signed-in line" turns red.
+ * Mutation 3: pass `opened.full` as `full`. "opens a record as the full page, with no way to the
+ * side panel" turns red.
+ * Mutation 4 (STU-D23a-2): draw the page picker in the usual view too (`floorView(false)` with
+ * `pagePicker: true`). "draws no picker in the usual view" turns red.
+ * Mutation 5 (LOOK-4b-3): pass `liveDoor` and not `door` to the cells. "reads through the empty door" turns red.
+  * Mutation 6 (LOOK-4b-3): mark the views when the empty pass is off. "marks no view" turns red.
+ * Mutation 7 (LOOK-4b-3): make `framedNow` always true. "framedNow is false at the top of the window" turns red.
+ */
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const nav = vi.hoisted(() => ({ query: "", pushed: [] as string[] }));
+/** The props of each `SelectButton` that the frame drew, in order (STU-D23a-2). */
+const picks = vi.hoisted(() => [] as Array<{ label: string; value: string; options: unknown[]; onChange: (v: string) => void }>);
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: (url: string) => { nav.pushed.push(url); }, replace: () => {} }),
+  usePathname: () => "/studio/package-preview",
+  useSearchParams: () => new URLSearchParams(nav.query),
+}));
+vi.mock("next-auth/react", () => ({
+  useSession: () => ({ data: { user: { name: "Asha Rao", email: "asha@example.com" } }, status: "authenticated" }),
+}));
+vi.mock("@/components/AppShell", () => ({ useMobileDrawer: () => ({ open: () => {}, close: () => {} }) }));
+vi.mock("@/lib/studio/useRailCounts", () => ({ useRailCounts: () => new Map() }));
+/**
+ * The server render always says "not in a frame". This switch stands for the hidden frame of the
+ * layout probe (LOOK-4b-3). The real `emptyProbeOn` still reads the key.
+ */
+const frame = vi.hoisted(() => ({ framed: false }));
+vi.mock("@/lib/studio/layoutProbe", async (orig) => {
+  const real = await orig<typeof import("@/lib/studio/layoutProbe")>();
+  return { ...real, emptyProbeOn: (search: string, framed: boolean) => real.emptyProbeOn(search, framed || frame.framed) };
+});
+
+/** A stand-in component that draws one marker attribute. */
+const stub = vi.hoisted(() => (marker: string) => async () => {
+  const react = await import("react");
+  return { default: () => react.createElement("i", { [marker]: "" }) };
+});
+/** The spec of each genUI node that the frame drew, in order (STU-LY-6). */
+const nodes = vi.hoisted(() => [] as Array<{ props: Record<string, unknown> }>);
+vi.mock("@/components/GenerativeUINode", async () => {
+  const react = await import("react");
+  const { GridCurrentRow } = await import("@/components/genUITemplates");
+  return {
+    default: ({ spec }: { spec: (typeof nodes)[number] }) => {
+      nodes.push(spec);
+      // The row that the list marks (STU-LY-6c), from the real context.
+      const current = react.useContext(GridCurrentRow);
+      return react.createElement("i", { "data-stub-node": "", "data-stub-current": current ?? undefined });
+    },
+  };
+});
+vi.mock("@/components/studio/PackageLifetimeBar", stub("data-stub-lifetime"));
+vi.mock("@/components/studio/StudioFilterBar", stub("data-stub-filter-bar"));
+vi.mock("@/components/studio/DeletePackageButton", stub("data-stub-delete-app"));
+vi.mock("@/components/studio/StudioRecord", stub("data-stub-record"));
+vi.mock("@/components/studio/StudioNewButton", stub("data-stub-new"));
+vi.mock("@/components/studio/StudioForm", stub("data-stub-form"));
+/** The props of each code cell that the frame drew (L1b). */
+const codeCells = vi.hoisted(() => [] as Array<Record<string, unknown>>);
+/** The client flag of the code view, as `CodeScreenCell.CODE_SCREENS_ON` reads it at build time. */
+const codeFlag = vi.hoisted(() => ({ on: false }));
+vi.mock("@/components/studio/CodeScreenCell", async () => {
+  const react = await import("react");
+  return {
+    // The real module reads `NEXT_PUBLIC_STUDIO_CODE_SCREENS` once (`CodeScreenCell.tsx`).
+    get CODE_SCREENS_ON() {
+      return codeFlag.on;
+    },
+    default: (props: Record<string, unknown>) => {
+      codeCells.push(props);
+      return react.createElement("i", { "data-stub-code": String(props.screen) });
+    },
+  };
+});
+vi.mock("@/components/ui/SelectButton", async () => {
+  const react = await import("react");
+  return {
+    default: (props: (typeof picks)[number]) => {
+      picks.push(props);
+      return react.createElement("i", { "data-stub-select": props.label, "data-value": props.value });
+    },
+  };
+});
+
+import AppFrame, { framedNow } from "./AppFrame";
+import type { StudioDataDoor } from "@/lib/studio/dataDoor";
+import type { PackageDetail } from "@/lib/studio/realDoor";
+import { sourceKey, withMeta } from "@/lib/studio/dataDoor";
+import { clearAll as clearCache, put as putCache } from "@/lib/dataCache";
+
+const ACTIONS = [
+  { id: "find", uses: "object:job.list" },
+  { id: "peek", uses: "object:job.get" },
+  { id: "add", uses: "object:job.create" },
+];
+
+const DETAIL: PackageDetail = {
+  id: "p1",
+  name: "Shop jobs",
+  access: "owner",
+  actions: ACTIONS,
+  objects: [{
+    id: "o1", name: "job", label: "Job", rules: [],
+    fields: [
+      { key: "title", type: "text", label: "Title", required: true, many: false, options: null, to: null, hot: false },
+      { key: "status", type: "select", label: "Status", required: false, many: false, options: ["Open", "Done"], to: null, hot: false },
+    ],
+  }],
+  views: [
+    { id: "jobs", block: "table", object: "job", title: "Jobs" },
+    { id: "log", block: "form", object: "job", title: "Log a job" },
+  ],
+  pages: [
+    { id: "today", title: "Today", cells: [{ view: "jobs" }, { view: "log" }] },
+    { id: "done", title: "Done", cells: [{ view: "jobs" }] },
+  ],
+  nav: [],
+};
+
+const DOOR: StudioDataDoor = {
+  scope: "p1:live",
+  read: async () => [],
+  run: async () => ({ ok: true }),
+} as unknown as StudioDataDoor;
+
+function draw(query: string, owner = true, detail: PackageDetail = DETAIL): string {
+  nav.query = query;
+  return renderToStaticMarkup(createElement(AppFrame, {
+    pkg: "p1",
+    detail: owner ? detail : { ...detail, access: "viewer" },
+    door: DOOR,
+    controls: { owner, actions: owner ? ACTIONS : ACTIONS.slice(0, 2) },
+    onDeleted: () => {},
+    above: createElement("i", { "data-stub-setup": "" }),
+  }));
+}
+
+beforeEach(() => {
+  frame.framed = false;
+  codeCells.length = 0;
+  nav.query = "";
+  nav.pushed.length = 0;
+  picks.length = 0;
+  nodes.length = 0;
+});
+
+describe("the usual view", () => {
+  it("draws the rail, the owner verbs, the end-date bar, the setup card and the list bar", () => {
+    const html = draw("pkg=p1");
+    expect(html).toMatch(/aria-label="(Hide|Show) the pages"/);
+    expect(html).toContain("Open in Studio IDE");
+    expect(html).toContain("data-stub-delete-app");
+    expect(html).toContain("data-stub-lifetime");
+    expect(html).toContain("data-stub-setup");
+    expect(html).toContain("data-stub-filter-bar");
+  });
+
+  it("has no data-floor and no signed-in line", () => {
+    const html = draw("pkg=p1");
+    expect(html).not.toContain("data-floor");
+    expect(html).not.toContain("Signed in as");
+  });
+
+  it("opens a record in the side panel, with the way to the full page", () => {
+    const html = draw("pkg=p1&ro=job&rec=r1");
+    expect(html).toContain('data-record-page="panel"');
+    expect(html).toContain('aria-label="Open full page"');
+  });
+});
+
+describe("the floor view (?floor=1)", () => {
+  it("drops the rail, the owner verbs, the end-date bar, the setup card and the list bar", () => {
+    const html = draw("pkg=p1&floor=1");
+    expect(html).not.toMatch(/aria-label="(Hide|Show) the pages"/);
+    expect(html).not.toContain('aria-label="Pages"');
+    expect(html).not.toContain("Open in Studio IDE");
+    expect(html).not.toContain("data-stub-delete-app");
+    expect(html).not.toContain("data-stub-lifetime");
+    expect(html).not.toContain("data-stub-setup");
+    expect(html).not.toContain("data-stub-filter-bar");
+  });
+
+  it("keeps the cells of the page and the New button", () => {
+    const html = draw("pkg=p1&floor=1");
+    expect(html).toContain("data-stub-node");
+    expect(html).toContain("data-stub-form");
+    expect(html).toContain("data-stub-new");
+  });
+
+  it("puts data-floor on the root of the frame, once", () => {
+    const html = draw("pkg=p1&floor=1");
+    expect(html.match(/data-floor=""/g)).toHaveLength(1);
+    expect(html.indexOf('data-floor=""')).toBeLessThan(html.indexOf('data-app-bar='));
+  });
+
+  it("names the member who is signed in, and says nothing of a shared device", () => {
+    const html = draw("pkg=p1&floor=1");
+    expect(html).toContain("Signed in as Asha Rao");
+    expect(html.toLowerCase()).not.toContain("shared device");
+  });
+
+  it("drops the read-only line of a viewer from the app bar, with the rest of the owner bar", () => {
+    expect(draw("pkg=p1", false)).toContain("data-app-bar-actions");
+    expect(draw("pkg=p1&floor=1", false)).not.toContain("data-app-bar-actions");
+    expect(draw("pkg=p1&floor=1")).not.toContain("data-app-bar-actions");
+  });
+
+  it("opens a record as the full page, with no way to the side panel", () => {
+    const html = draw("pkg=p1&floor=1&ro=job&rec=r1");
+    expect(html).toContain('data-record-page="full"');
+    expect(html).not.toContain('data-record-page="panel"');
+    expect(html).not.toContain('aria-label="Show in the side panel"');
+    expect(html).not.toContain('aria-label="Open full page"');
+    expect(html).toContain("data-stub-record");
+    expect(html).toContain("Back to Today");
+  });
+
+  it("is off for any value but 1", () => {
+    for (const q of ["floor=0", "floor=true", "floor=", "floor=11", "f.floor=1"]) {
+      expect(draw(`pkg=p1&${q}`), q).not.toContain("data-floor");
+    }
+  });
+});
+
+describe("the page picker of the floor view (STU-D23a-2)", () => {
+  const pagePick = () => picks.filter((p) => p.label === "Page").at(-1);
+
+  it("draws in the floor view, with the rows of the rail and the page on screen", () => {
+    const html = draw("pkg=p1&floor=1&page=done");
+    expect(html).toContain('data-stub-select="Page"');
+    expect(pagePick()?.value).toBe("done");
+    expect(pagePick()?.options).toEqual([{ value: "today", label: "Today" }, { value: "done", label: "Done" }]);
+  });
+
+  it("draws for a viewer too, who reads the same pages", () => {
+    expect(draw("pkg=p1&floor=1", false)).toContain('data-stub-select="Page"');
+  });
+
+  it("draws no picker in the usual view, where the rail picks", () => {
+    expect(draw("pkg=p1")).not.toContain('data-stub-select="Page"');
+    expect(picks.some((p) => p.label === "Page")).toBe(false);
+  });
+
+  it("draws no picker for an app with one page", () => {
+    const one = { ...DETAIL, pages: [DETAIL.pages[0]] };
+    expect(draw("pkg=p1&floor=1", true, one)).not.toContain('data-stub-select="Page"');
+  });
+
+  it("picks through setPage, as a row of the rail does, and keeps the floor view", () => {
+    draw("pkg=p1&floor=1");
+    pagePick()?.onChange("done");
+    expect(nav.pushed).toHaveLength(1);
+    const url = new URL(nav.pushed[0], "http://localhost");
+    expect(url.pathname).toBe("/studio/package-preview");
+    expect(url.searchParams.get("page")).toBe("done");
+    expect(url.searchParams.get("floor")).toBe("1");
+    expect(url.searchParams.get("pkg")).toBe("p1");
+  });
+});
+
+describe("the queue (STU-LY-6)", () => {
+  // The list read of the queue: the list view's own source with an empty bar. The pane reads the same key.
+  const LIST = { action: "object:job.list", args: { limit: 100 } };
+  const ROWS = [{ id: "r1", title: "Fix the press", status: "Open" }, { id: "r2", title: "Oil the belt", status: "Open" }];
+  const QUEUE: PackageDetail = {
+    ...DETAIL,
+    // A hot text field is the search field of the bar (`searchKeyOf`).
+    objects: DETAIL.objects.map((o) => ({ ...o, fields: o.fields.map((f) => (f.key === "title" ? { ...f, hot: true } : f)) })),
+    views: [...DETAIL.views, { id: "item", block: "detail", object: "job", title: "The job" }],
+    pages: [{ id: "q", title: "Queue", layout: "work_queue", regions: { list: ["jobs"], detail: ["item"] }, cells: [] }],
+  };
+  const drawQueue = (query: string, rows: unknown[] | null, actions = ACTIONS) => {
+    if (rows) putCache(sourceKey(DOOR, LIST), rows);
+    nav.query = query;
+    return renderToStaticMarkup(createElement(AppFrame, {
+      pkg: "p1", detail: { ...QUEUE, actions }, door: DOOR, controls: { owner: true, actions },
+      onDeleted: () => {}, above: null,
+    }));
+  };
+  beforeEach(() => clearCache());
+
+  it("shows the chosen row in the pane, and opens no record panel", () => {
+    const html = drawQueue("pkg=p1&page=q&sel=r2", ROWS);
+    expect(html).toContain('data-queue-item="r2"');
+    expect(html).toContain("Oil the belt");
+    expect(html).not.toContain('data-record-page="panel"');
+  });
+
+  it("marks in the list the row that the pane shows (STU-LY-6c)", () => {
+    expect(drawQueue("pkg=p1&page=q&sel=r2", ROWS)).toContain('data-stub-current="r2"');
+    clearCache();
+    // With no choice the pane shows the first row, so the list marks it.
+    expect(drawQueue("pkg=p1&page=q", ROWS)).toContain('data-stub-current="r1"');
+    clearCache();
+    expect(drawQueue("pkg=p1&page=q&sel=gone", ROWS)).not.toContain("data-stub-current");
+  });
+
+  it("marks no row when the item view reads another object, so the pane shows no item", () => {
+    putCache(sourceKey(DOOR, LIST), ROWS);
+    nav.query = "pkg=p1&page=q";
+    const views = QUEUE.views.map((v) => (v.id === "item" ? { ...v, object: "part" } : v));
+    const objects = [...QUEUE.objects, { ...QUEUE.objects[0], id: "o2", name: "part", label: "Part" }];
+    const actions = [...ACTIONS, { id: "parts", uses: "object:part.list" }, { id: "onePart", uses: "object:part.get" }];
+    const html = renderToStaticMarkup(createElement(AppFrame, {
+      pkg: "p1", detail: { ...QUEUE, views, objects, actions }, door: DOOR, controls: { owner: true, actions },
+      onDeleted: () => {}, above: null,
+    }));
+    expect(html).toContain("The item and the list show different objects.");
+    expect(html).toContain("data-stub-node");
+    expect(html).not.toContain("data-stub-current");
+  });
+
+  it("shows no other record when the choice is not in the list, and says so", () => {
+    const html = drawQueue("pkg=p1&page=q&sel=gone", ROWS);
+    expect(html).not.toContain("data-queue-item");
+    expect(html).toContain("That item is not in this list.");
+  });
+
+  it("says when the list holds only the first rows of the store", () => {
+    const html = drawQueue("pkg=p1&page=q", withMeta([...ROWS], { total: 240 }));
+    expect(html).toContain("Showing the first 2 of 240 records.");
+  });
+
+  it("shows no item beside All clear", () => {
+    const html = drawQueue("pkg=p1&page=q", []);
+    expect(html).toContain("All clear.");
+    expect(html).not.toContain("data-queue-item");
+  });
+
+  it("links a list row to a choice, not to the record panel, with and without a get", () => {
+    for (const actions of [ACTIONS, ACTIONS.filter((a) => a.id !== "peek")]) {
+      nodes.length = 0;
+      drawQueue("pkg=p1&page=q", ROWS, actions);
+      const data = nodes[0]?.props.data as { openBase?: string; filterable?: boolean; sortable?: boolean };
+      expect(data.openBase).toBe("?pkg=p1&page=q&sel=");
+      expect(data.filterable).toBe(false);
+      expect(data.sortable).toBe(false);
+    }
+  });
+
+  it("reads the pane from the list source, so the bar search reaches both", () => {
+    // The cache holds the list with no search. With a search the list reads another key and still loads,
+    // so the pane loads too. A pane with its own read would show r1 from the unsearched rows.
+    const html = drawQueue("pkg=p1&page=q&q=belt&sel=r1", ROWS);
+    expect(html).not.toContain("data-queue-item");
+    expect(html).toContain('aria-label="Loading the item"');
+    expect(drawQueue("pkg=p1&page=q&sel=r1", null)).toContain('data-queue-item="r1"');
+  });
+});
+
+describe("Previous and Next of the queue item (STU-LY-6b)", () => {
+  const LIST = { action: "object:job.list", args: { limit: 100 } };
+  const ROWS = [
+    { id: "r1", title: "Fix the press" }, { id: "r2", title: "Oil the belt" }, { id: "r3", title: "Sweep the bay" },
+  ];
+  const QUEUE: PackageDetail = {
+    ...DETAIL,
+    objects: DETAIL.objects.map((o) => ({ ...o, fields: o.fields.map((f) => (f.key === "title" ? { ...f, hot: true } : f)) })),
+    views: [...DETAIL.views, { id: "item", block: "detail", object: "job", title: "The job" }],
+    pages: [{ id: "q", title: "Queue", layout: "work_queue", regions: { list: ["jobs"], detail: ["item"] }, cells: [] }],
+  };
+  const drawQueue = (query: string, rows: unknown[] | null) => {
+    if (rows) putCache(sourceKey(DOOR, LIST), rows);
+    nav.query = query;
+    return renderToStaticMarkup(createElement(AppFrame, {
+      pkg: "p1", detail: { ...QUEUE, actions: ACTIONS }, door: DOOR, controls: { owner: true, actions: ACTIONS },
+      onDeleted: () => {}, above: null,
+    }));
+  };
+  const button = (html: string, label: RegExp) => html.match(new RegExp(`<button[^>]*${label.source}[^>]*>`))?.[0] ?? "";
+  // The open tag of the Next button: the word comes first, and the arrow after it.
+  const nextTag = (html: string) => html.match(/(<button[^>]*>)Next<svg[^>]*lucide-chevron-right/)?.[1] ?? "";
+  beforeEach(() => clearCache());
+
+  it("says the place of the open item, and offers both steps in the middle", () => {
+    const html = drawQueue("pkg=p1&page=q&sel=r2", ROWS);
+    expect(html).toMatch(/data-queue-position="">2 of 3</);
+    expect(button(html, /aria-label="Previous item"/)).not.toContain('disabled=""');
+    expect(nextTag(html)).toMatch(/^<button/);
+    expect(nextTag(html)).not.toContain('disabled=""');
+  });
+
+  it("stops at the ends: no Previous on the first item, no Next on the last", () => {
+    expect(button(drawQueue("pkg=p1&page=q", ROWS), /aria-label="Previous item"/)).toContain('disabled=""');
+    expect(drawQueue("pkg=p1&page=q", ROWS)).toMatch(/data-queue-position="">1 of 3</);
+    const last = drawQueue("pkg=p1&page=q&sel=r3", ROWS);
+    expect(last).toMatch(/data-queue-position="">3 of 3</);
+    expect(nextTag(last)).toContain('disabled=""');
+    expect(button(last, /aria-label="Previous item"/)).not.toContain('disabled=""');
+  });
+
+  it("says of the first N when the list holds only the first rows of the store", () => {
+    const html = drawQueue("pkg=p1&page=q&sel=r2", withMeta([...ROWS], { total: 240 }));
+    expect(html).toMatch(/data-queue-position="">2 of the first 3</);
+  });
+
+  it("draws no step when the item is not in the list, while the list loads, or beside All clear", () => {
+    expect(drawQueue("pkg=p1&page=q&sel=gone", ROWS)).not.toContain("data-queue-position");
+    // With a search the list reads another key, which is not in the cache, so the list and the item load.
+    expect(drawQueue("pkg=p1&page=q&q=belt", ROWS)).not.toContain("data-queue-position");
+    expect(drawQueue("pkg=p1&page=q", [])).not.toContain("data-queue-position");
+  });
+});
+
+
+// L1b (task 4877): the code view. Mutations, each turns a named case red:
+//   - drop `if (!CODE_SCREENS_ON) return null` -> "with the client flag off, the code cell is the not built card".
+//   - pass `access="owner"` to the cell -> "passes the access of the package answer".
+//   - draw `CustomScreen` or a frame in AppFrame -> "draws through CodeScreenCell, with no second compile".
+describe("the code view (L1b)", () => {
+  const CODE: PackageDetail = {
+    ...DETAIL,
+    views: [...DETAIL.views, { id: "kiosk", block: "code", screen: "kiosk", title: "Kiosk" }],
+    pages: [{ id: "today", title: "Today", cells: [{ view: "jobs" }, { view: "kiosk" }] }],
+  };
+
+  function drawFlagged(owner: boolean): string {
+    codeFlag.on = true;
+    try {
+      return draw("", owner, CODE);
+    } finally {
+      codeFlag.on = false;
+    }
+  }
+
+  it("with the client flag off, the code cell is the not built card, and the other cells draw", () => {
+    const html = draw("", true, CODE);
+    expect(codeCells).toEqual([]);
+    expect(html).toContain("This block is not built yet");
+    expect(html).toContain("data-stub-node");
+  });
+
+  it("passes the access of the package answer, the screen, the package and the door of the app", () => {
+    const owned = drawFlagged(true);
+    expect(owned).toContain('data-stub-code="kiosk"');
+    expect(owned).not.toContain("This block is not built yet");
+    expect(codeCells).toHaveLength(1);
+    expect(codeCells[0]).toMatchObject({ pkg: "p1", access: "owner", screen: "kiosk" });
+    expect(codeCells[0].door).toBe(DOOR);
+    codeCells.length = 0;
+    drawFlagged(false);
+    expect(codeCells).toHaveLength(1);
+    expect(codeCells[0]).toMatchObject({ pkg: "p1", access: "viewer", screen: "kiosk" });
+  });
+
+  // The owner's report of 2026-12-10: after a publish, an open app page kept the old screen. Mutation: pass
+  // `version={draft ? filesKey : null}` again -> red.
+  it("keys the screen of a live app by the published version, so a publish reads it again", () => {
+    const versionOf = (liveVersion: number | undefined, draftHash: string) => {
+      codeCells.length = 0;
+      codeFlag.on = true;
+      try {
+        draw("", true, { ...CODE, liveVersion, draftHash });
+      } finally {
+        codeFlag.on = false;
+      }
+      return codeCells[0].version;
+    };
+    expect(versionOf(2, "a")).not.toBeNull();
+    expect(versionOf(3, "a")).not.toBe(versionOf(2, "a"));
+    // A save of the draft moves the hash of the draft and no version, so the screen does not restart.
+    expect(versionOf(2, "b")).toBe(versionOf(2, "a"));
+    expect(versionOf(undefined, "a")).toBeNull();
+  });
+
+  it("draws through CodeScreenCell, with no second compile, bridge, door or frame", async () => {
+    const { readFileSync } = await import("node:fs");
+    const path = await import("node:path");
+    const src = (rel: string) => readFileSync(path.resolve(__dirname, "../../..", rel), "utf8");
+    const frame = src("app/studio/package-preview/AppFrame.tsx");
+    const cell = src("components/studio/CodeScreenCell.tsx");
+    expect(frame).toMatch(/case "code":[\s\S]*<CodeScreenCell pkg=\{pkg\} access=\{detail\.access\} from=\{draft \|\| detail\.draft \? "draft" : "live"\} screen=\{model\.screen\} door=\{door\} version=\{draft \? filesKey : liveScreenVersion\(detail\.liveVersion\)\}\s+stay=\{inside\} pickWords=\{pickWordsOf\(detail\.name, detail\.objects\)\} \/>/);
+    // STU-RUN-2: inside the editor, in Draft and in Live, a link of a screen does not leave. Else it loses unsaved code.
+    expect(frame).toContain("const inside = draft || embedded;");
+    for (const text of [frame, cell]) {
+      expect(text).not.toMatch(/SandboxedHtml|<iframe|srcDoc|useCcBridge|screenDispatcher|screenCompile"|esbuild|createRealDoor|createDoorKeeper/);
+    }
+    expect(cell).toMatch(/<ScreenCellBoundary>[\s\S]*<ScreenRead/);
+    expect(cell).toMatch(/<CustomScreen screenId=/);
+    expect(cell).toContain('export const CODE_SCREENS_ON = process.env.NEXT_PUBLIC_STUDIO_CODE_SCREENS === "1";');
+    expect(frame).toContain("if (!CODE_SCREENS_ON) return null;");
+    expect(frame).not.toMatch(/<CustomScreen\b/);
+  });
+});
+
+describe("the empty pass of the layout probe (LOOK-4b-3)", () => {
+  const CODE: PackageDetail = {
+    ...DETAIL,
+    views: [...DETAIL.views, { id: "kiosk", block: "code", screen: "kiosk", title: "Kiosk" }],
+    pages: [{ id: "today", title: "Today", cells: [{ view: "jobs" }, { view: "log" }, { view: "kiosk" }] }],
+  };
+  function drawCode(query: string): string {
+    codeFlag.on = true;
+    try {
+      return draw(query, true, CODE);
+    } finally {
+      codeFlag.on = false;
+    }
+  }
+
+  it("in the probe frame, marks each view and reads through the empty door", async () => {
+    frame.framed = true;
+    const html = drawCode("pkg=p1&layout_probe=empty");
+    for (const id of ["jobs", "log", "kiosk"]) expect(html).toContain(`data-probe-view="${id}"`);
+    expect(codeCells).toHaveLength(1);
+    const door = codeCells[0].door as StudioDataDoor;
+    expect(door).not.toBe(DOOR);
+    expect(door.scope).not.toBe(DOOR.scope);
+    expect(await door.read({ action: "object:job.list" })).toEqual([]);
+  });
+
+  it("marks no view and keeps the real door without the key, even in a frame", () => {
+    frame.framed = true;
+    const html = drawCode("pkg=p1");
+    expect(html).not.toContain("data-probe-view");
+    expect(codeCells[0].door).toBe(DOOR);
+  });
+
+  it("a page at the top of the window ignores the key", () => {
+    const html = drawCode("pkg=p1&layout_probe=empty");
+    expect(html).not.toContain("data-probe-view");
+    expect(codeCells[0].door).toBe(DOOR);
+  });
+});
+
+describe("framedNow (LOOK-4b-3)", () => {
+  it("framedNow is false at the top of the window and true inside a frame", () => {
+    const top: { top?: unknown } = {};
+    top.top = top;
+    vi.stubGlobal("window", top);
+    try {
+      expect(framedNow()).toBe(false);
+      vi.stubGlobal("window", { top: {} });
+      expect(framedNow()).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

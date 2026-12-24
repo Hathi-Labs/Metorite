@@ -56,6 +56,10 @@ export interface AgentEntry {
    *  platform picks its tier and the chat shows no model picker. The gateway
    *  stamps it. Absent reads as not covered (`lib/tierRouting.ts`). */
   tier_routed?: boolean;
+  /** Task 5883: the context ring's window, in tokens, for a covered agent.
+   *  The least window over every tier the AI Router serves. The gateway
+   *  stamps it only on a covered entry (`_stamp_ring_window`). */
+  context_window?: number;
   /** Number of commits the local clone is behind origin (0 = up-to-date) */
   behind_by?: number;
   /** Dependency-install health for this agent's clone. */

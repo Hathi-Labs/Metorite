@@ -28,7 +28,6 @@ quietly widen the clause onto the past without a test turning red.
 
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
@@ -42,9 +41,10 @@ from gateway.routes.projects.core import (
 )
 from sqlalchemy import create_engine, text
 
-from tests.unit._tenant_ladder import apply_ladder
+from tests.unit._projects_clone import clone_url, module_clone
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+_TENANT_URL = clone_url("reportable_reports")
+_projects_clone = module_clone("reportable_reports")
 
 pytestmark = pytest.mark.skipif(
     not _TENANT_URL,
@@ -61,8 +61,6 @@ _PARAMS = {"reportable_states": sorted(REPORTABLE_STATUSES)}
 @pytest.fixture(scope="module")
 def db():
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     yield eng
     eng.dispose()
 

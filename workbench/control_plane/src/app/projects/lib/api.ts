@@ -1,6 +1,10 @@
 import { describeFailure, detailText, readJsonBody } from "@/lib/apiError";
+import type { MemberRole, MembersRead } from "./projectMembers";
+import type { AgentSteerBody } from "./agentReach";
 import { cacheKey, invalidate } from "@/lib/dataCache";
 import type { ParentFact, PullRequestFact } from "@/lib/taskCard";
+
+import type { AgentReadyFacts } from "./agentReady";
 
 import {
   type AgentActivity,
@@ -10,14 +14,30 @@ import {
   type AgentStartBody,
   type AgentStartResult,
   type AgentState,
+  type AgentPlanSummary,
+  type AgentWaiting, PausedLimit,
+  type AgentStrandFacts,
   type ArchiveApprovalBody,
   type ArchiveApprovalResult,
   type AgentSummary,
+  type ReplaceBody,
   type WithdrawBody,
   agentRunRows,
+  agentRunRowsOrNull,
   normalizeRunDetail,
+  stampStrands,
 } from "./agentRuns";
+import { type AskBody } from "./askPerson";
 import { type TaskDecisions, answerBody, readTaskDecisions } from "./decisions";
+import {
+  type QuestionScope,
+  type QuestionSort,
+  type QuestionsPage,
+  questionsPage,
+  questionsQuery,
+} from "./agentQuestions";
+import type { TaskHeldBy } from "./agentHolder";
+import type { EpicRollup } from "./epicRollup";
 import {
   ATTENTION_LIMIT,
   type AttentionPage,
@@ -25,7 +45,10 @@ import {
   attentionPage,
   resumeBody,
 } from "./needsAttention";
+import { type AgentRuns, type AgentsOverview, parseAgentRuns, parseOverview } from "./agentsAtWork";
+import { type AgentMap, parseAgentMap } from "./agentMap";
 import type { Rule as RecurrenceRule } from "./recurrence";
+import type { TemplateApplyResult, TemplateRow } from "./templates";
 import { taskVersions } from "./taskUndo";
 
 /**
@@ -43,6 +66,8 @@ export interface ArchiveResult {
   projects: number;
   /** Open tasks in the subtree. Reported, never acted on (D-PM-26). */
   open_tasks: number;
+  /** The root row's new `updated_at`, when an archive stamped the root (WT-6a). */
+  updated_at?: string | null;
 }
 
 /**
@@ -117,8 +142,11 @@ export interface MoveMapRow<T> {
 export interface MovePlan {
   source_project_id: string;
   destination_project_id: string;
-  source_root_id: string;
-  destination_root_id: string;
+  /** Null with the flag true: a space that this member cannot see (task 6656). */
+  source_root_id: string | null;
+  source_root_hidden?: boolean;
+  destination_root_id: string | null;
+  destination_root_hidden?: boolean;
   crosses_status_set: boolean;
   crosses_root: boolean;
   task_count: number;
@@ -161,6 +189,16 @@ export interface MoveResult extends CascadeReport {
   task_ids: string[];
   destination_project_id: string;
   dropped_fields: string[];
+  /** A task went to another space. The ids of a hidden root cannot tell (task 6656). */
+  crosses_root?: boolean;
+}
+
+/** SF-7a: the repository that links to one project (`ProjectRepoOut`). */
+export interface ProjectGitHubRepo {
+  project_id: string;
+  /** The org has a live installation of the GitHub App. */
+  connected: boolean;
+  repository: { repo_id: number; full_name: string; issues_enabled: boolean } | null;
 }
 
 export interface ProjectRow {
@@ -168,6 +206,8 @@ export interface ProjectRow {
   name: string;
   description?: string | null;
   parent_project_id?: string | null;
+  /** Task 3852. The parent is hidden from the member. Read a root through `tree.isTrueRoot`. */
+  parent_hidden?: boolean | null;
   /**
    * WS-64 OP-8 (D-OP-12). False when the server will refuse this member's
    * delete. `/tree` and `/nodes/{id}` carry it, from `authority.py`, the
@@ -182,6 +222,13 @@ export interface ProjectRow {
    * menu offers them no access item. Absent on a team node.
    */
   personal?: boolean;
+  /**
+   * WS-64 PJM-3 (D-OP-18). My role in the project, by a grant on it or above
+   * it, or null. Absent with the flag off. The sidebar draws the ones with a role.
+   */
+  my_role?: "member" | "admin" | null;
+  /** PJM-3 — everyone in the company can open it, so I can join it. */
+  open_to_all?: boolean;
   /** OP-3 — always false on a personal node, with the server's reason beside it. */
   can_write_grants?: boolean;
   grant_refusal?: string | null;
@@ -238,14 +285,60 @@ export interface ProjectRow {
   close_after_months?: number | null;
   timezone?: string | null;
   /**
+   * WS-39 SP-3a (migration 505) — how the team of this node works. One key of
+   * `lib/workStyle.ts`. Absent from an older gateway, and read as `flow`.
+   */
+  work_style?: string | null;
+  /**
    * WS-27bg — the ARCHIVE axis, which is not a run state (D-PM-25). Set means
    * filed out of the default surfaces; `archived_root_id` names which project's
    * archive filed it, so a subproject archived on its own survives its parent's
    * restore.
+   *
+   * Task 6484: when the member cannot see that project, the id is null and
+   * `archived_root_hidden` is true. The server then refuses a restore, so no
+   * surface offers one (`archiveBar.ts`, `projectMenu.ts`).
    */
   archived_at?: string | null;
   archived_root_id?: string | null;
+  archived_root_hidden?: boolean | null;
   children?: ProjectRow[];
+}
+
+/**
+ * WS-39 SP-1 — one cycle (a sprint) of a node, as `GET /nodes/{id}/cycles`
+ * gives it. `tasks` counts the member tasks the reader sees, and `hidden` the
+ * rest (§13.7).
+ */
+export interface CycleRow {
+  id: string;
+  project_id: string;
+  name: string;
+  goal: string | null;
+  starts_on: string | null;
+  ends_on: string | null;
+  state: "planned" | "active" | "closed";
+  updated_at: string | null;
+  tasks?: number;
+  hidden?: number;
+}
+
+/** One member task of a cycle, as `GET /cycles/{id}` gives it. */
+export interface CycleTask {
+  id: string;
+  task_number: number | null;
+  title: string;
+  status_id: string | null;
+  status_name: string | null;
+  status_category: string | null;
+  estimate_mins: number | null;
+  archived: boolean;
+}
+
+export interface CycleDetail {
+  cycle: CycleRow;
+  tasks: CycleTask[];
+  hidden: number;
 }
 
 /** One direct child in a node's roll-up. */
@@ -301,6 +394,13 @@ export interface NodeSummary {
     by_category: Record<string, number>;
   };
   /**
+   * WS-39 LP-1a — the newest live update of a project or a subproject, or
+   * null when it has none. The key is there only while
+   * `PROJECTS_UPDATES_ORGS` holds the org, so the Overview draws the line
+   * with the roll-up, in one read, and nothing moves when it arrives.
+   */
+  latest_update?: ProjectUpdate | null;
+  /**
    * WS-64 OP-11 — the My tasks summary only (`GET /projects/my/summary`).
    * `due_soon` is open work due in the next `due_soon_days`. `by_disposition`
    * holds the chip counts, by the rules of `mine.fold_dispositions`. `today`
@@ -314,6 +414,63 @@ export interface NodeSummary {
   >;
   today?: string;
   time_zone?: string;
+  /**
+   * WS-MDC CC-2: present only with `TODAY_RULE_ORGS` on. `today_ids` is the
+   * set of the one Today predicate, so the Today chip lists what it counts.
+   */
+  today_rule?: boolean;
+  today_ids?: string[];
+  /**
+   * AH-2 (task 5129): the portfolio summary only (`GET /projects/summary`).
+   * One row for each project of the visible forest, rolled up over its
+   * subtree, for the Projects Home. Absent on a node summary.
+   */
+  project_rows?: PortfolioProjectRow[];
+  /**
+   * AH-3 (task 5130): the portfolio summary only. The Projects Home's
+   * figures over ONE set: the tasks of the old totals plus the tasks under a
+   * project row whose parent the member cannot see. So no row shows an
+   * overdue task that these leave out. Absent on an older gateway.
+   */
+  home_totals?: { projects_active: number; overdue: number; due_next_7d: number };
+}
+
+/**
+ * AH-2: one project of the portfolio. `due_next_7d` is open work due from
+ * the reader's today to six days later. `latest_update` is absent when the
+ * project has no live update, or while project updates are off. `space_id`
+ * is null for a project that the member sees under a hidden parent.
+ */
+export interface PortfolioProjectRow {
+  id: string;
+  name: string;
+  space_id: string | null;
+  parent_id: string | null;
+  status: string;
+  lead: string | null;
+  tasks: number;
+  overdue: number;
+  due_next_7d: number;
+  by_category: Record<string, number>;
+  latest_update?: { health: "on_track" | "at_risk" | "off_track"; posted_at: string };
+}
+
+/** WS-MDC CC-2: one row of the Today set. `why` names the arms that hold. */
+export interface MyTodayRow {
+  task: TaskRow;
+  block: { start: string; end: string | null } | null;
+  why: Array<"one_thing" | "focus" | "scheduled" | "due">;
+}
+
+/** WS-MDC CC-2: `GET /projects/my/today?with_tasks=true`. */
+export interface MyTodaySet {
+  today: string;
+  timezone: string;
+  rows: MyTodayRow[];
+  total: number;
+  to_fit: string[];
+  focus_cap: number;
+  focus_count: number;
 }
 
 /**
@@ -1699,6 +1856,8 @@ export interface TaskTypeRow {
   id: string;
   /** `null` means ORG-WIDE — see `TagRow.project_id` (WS-27bj / D-PM-16). */
   project_id?: string | null;
+  /** See `TagRow.owner_hidden` (task 6484). */
+  owner_hidden?: boolean;
   name: string;
   icon?: string | null;
   color?: string | null;
@@ -1718,10 +1877,33 @@ export interface SubtreeRow {
   archived: boolean;
 }
 
+/** WS-MCP SW-23 — the three results of a run of a Check. */
+export type CheckResult = "open" | "passed" | "cannot_run";
+
+/**
+ * WS-MCP SW-23 — the Check of a task, as `checks.attach_check` sends it. The
+ * text and the evidence are words that a person or an agent wrote.
+ */
+export interface TaskCheck {
+  text: string;
+  /** The instant of the last reported run, or `null` when none ran yet. */
+  last_run_at: string | null;
+  last_result: CheckResult | null;
+  last_evidence: string | null;
+  /** Never run, or not run for seven days. The gateway decides it. */
+  due: boolean;
+}
+
 export interface TaskRow {
   id: string;
   project_id: string;
-  root_project_id: string;
+  /**
+   * The space of the task. Null when this member cannot see that space, and
+   * then `root_hidden` is true (task 6656). Read lanes, fields and tags with
+   * `useTaskById.rootOf`, which falls back to `project_id`.
+   */
+  root_project_id: string | null;
+  root_hidden?: boolean;
   /**
    * WS-64 OP-8 (D-OP-12). False when the server will refuse this member's
    * delete. The list, the delta feed and the task read carry it, from
@@ -1812,6 +1994,12 @@ export interface TaskRow {
    */
   time_spent_mins?: number;
   /**
+   * SP-9 — the roll-up of an EPIC over every descendant the reader can see.
+   * Only the single read carries it, and only for a task whose type is an
+   * epic type. `subtasks` above still counts the direct children.
+   */
+  rollup?: EpicRollup;
+  /**
    * WS-55 EA-12c — the derived state of the newest open agent run, or null
    * when the task has none (`external_agent_access.md` §12.1, EA12-10).
    * The run types live in `agentRuns.ts`, with the two optional run facts
@@ -1821,10 +2009,50 @@ export interface TaskRow {
   agent_client_via?: string | null;
   agent_member_email?: string | null;
   /**
+   * WS-MCP SW-7b — the name that the agent gave its session, such as
+   * "backend-worker-3". Display data only. The card shows it beside the client.
+   */
+  agent_label?: string | null;
+  /**
+   * SW-5 — who holds the task now: the member, the client, since when. The
+   * gateway sets it for an open run (`filters.held_by_of`). Null for a free task.
+   */
+  held_by?: TaskHeldBy | null;
+  /**
+   * FLEET-4 (task 5084) — the Claude limit that holds the open run, and the
+   * future reset of a subscription limit. The gateway sends both keys only
+   * while `AGENT_LIMIT_ALERTS_ORGS` holds the organization.
+   */
+  paused_limit?: PausedLimit | null;
+  paused_resets_at?: string | null;
+  /**
    * WS-55 EA-13d (EA3-41) — the first line of the newest thing the agent said
    * on its open run, at most 140 characters. The pill shows it on hover.
    */
   agent_note?: string | null;
+  /**
+   * Task 1045a (`agent_coordination.md` §3.2) — the wait of a run that reads
+   * `waiting`: what it waits on and when the wait ends. Null in any other state.
+   */
+  agent_waiting?: Pick<AgentWaiting, "on" | "until"> | null;
+  /**
+   * FORGE-W8 (task 6065, `metorite_forge.md` §11.6a) — the newest run of the
+   * task ended, and the viewer did not open the task since. The list read and
+   * the delta feed send it only while `AGENT_READY_ORGS` holds the org. The
+   * key is then absent, and `AgentReady` draws nothing.
+   */
+  agent_ready?: AgentReadyFacts | null;
+  /**
+   * Task 1045c — the open strand of the run (`stranded` of the runs wire).
+   * The gateway fills it from the open run of the task (task 1045d,
+   * `filters.stranded_of`). Null when the run has no open strand.
+   */
+  agent_stranded?: AgentStrandFacts | null;
+  /**
+   * SW-32 (task 1049) — the plan of the open run, as a count and the step in
+   * progress. Null while the run has no plan.
+   */
+  agent_plan?: AgentPlanSummary | null;
   /**
    * WS-55 EA-13d (EA3-48) — the ONE pull request that the gateway picked for
    * the task, with its CI. `lib/taskCard.pullRequestChip` draws it.
@@ -1835,6 +2063,12 @@ export interface TaskRow {
    * `agent_worked.py`. The "Agent work" filter reads it.
    */
   agent_worked?: boolean | null;
+  /**
+   * WS-MCP SW-23 — the Check of the task: a read-only command that an agent
+   * runs, with its last result. Absent while the gateway's Check flag is off,
+   * and `null` for a task with no Check. `TaskCheckBlock` draws it.
+   */
+  check?: TaskCheck | null;
   /**
    * WS-64 OP-11 — the CALLER's overlay, on a read with `with_overlay=1`
    * (`mine.attach_my_overlay`). `disposition` is the effective one (D77).
@@ -1857,7 +2091,8 @@ export interface TaskRow {
 
 export interface StatusRow {
   id: string;
-  project_id: string;
+  /** The status-set owner. `null` when the member cannot see it (task 3885). */
+  project_id: string | null;
   name: string;
   color: string;
   position: number;
@@ -1897,9 +2132,14 @@ export interface StatusSetInfo {
   project_id: string;
   /** Does this node carry its own set, rather than using an ancestor's? */
   owns: boolean;
-  /** Where the lanes come from TODAY. Equals this node when `owns`. */
-  owner_id: string;
+  /**
+   * Where the lanes come from TODAY. Equals this node when `owns`. Task 3885:
+   * `null` when the owner is a space that the member cannot see, and then
+   * `owner_name` is "a space you cannot see" and `owner_hidden` is true.
+   */
+  owner_id: string | null;
   owner_name: string;
+  owner_hidden?: boolean;
   /**
    * Where inheriting would take it — the status owner of the PARENT.
    *
@@ -1914,6 +2154,8 @@ export interface StatusSetInfo {
    */
   inherit_from_id: string | null;
   inherit_from_name: string | null;
+  /** Task 3885: the inherit target is a space that the member cannot see. Its id is then `null`. */
+  inherit_from_hidden?: boolean;
   /*
    * ⚠️ The PST-1 fields below are optional for the release window. For a few
    * minutes an old gateway sends none of them, and the screen then draws the
@@ -1956,8 +2198,14 @@ export interface StatusSetInfo {
   can_inherit: boolean;
   /** A set it owned before, kept so switching back restores those lanes. */
   has_dormant_set: boolean;
-  /** Does the caller hold `projects:settings:write`? */
+  /** May the caller change these lanes? The server's own rule. */
   may_edit: boolean;
+  /**
+   * WS-64 PJM-2 — may the caller give THIS project its own set, or take the
+   * parent's? A member of a sub-project may, also when the lanes belong to a
+   * space above. Absent while projects have no members: then `may_edit` rules.
+   */
+  may_switch?: boolean;
 }
 
 export interface StatusSetChange {
@@ -1994,7 +2242,9 @@ export interface StatusSetPreview {
 export interface StatusSetResult {
   project_id: string;
   owns: boolean;
-  owner_id: string;
+  /** `null` when the new owner is a space that the member cannot see (task 6484). */
+  owner_id: string | null;
+  owner_hidden?: boolean;
   moved: number;
   completed: number;
   reopened: number;
@@ -2064,6 +2314,12 @@ export interface TagRow {
    * re-exports this type, so both import paths still resolve here.
    */
   project_id: string | null;
+  /**
+   * Task 6484. True for a row of a root that the member cannot see. Then
+   * `project_id` is null too, and the row is NOT org-wide. Read both through
+   * `lib/vocabOwner.ts`, never `project_id === null` alone.
+   */
+  owner_hidden?: boolean;
   name: string;
   color: string;
   description?: string | null;
@@ -2077,6 +2333,8 @@ export interface FieldRow {
   id: string;
   /** `null` means ORG-WIDE — see `TagRow.project_id` (WS-27bj / D-PM-16). */
   project_id: string | null;
+  /** See `TagRow.owner_hidden` (task 6484). */
+  owner_hidden?: boolean;
   field_key: string;
   name: string;
   description?: string | null;
@@ -2141,6 +2399,31 @@ export function refusedFields(err: unknown): FieldRow[] {
   const fields = (detail as { fields?: unknown } | undefined)?.fields;
   return Array.isArray(fields) ? (fields as FieldRow[]) : [];
 }
+
+/**
+ * WS-39 LP-1a — one update of a project (`GET /projects/nodes/{id}/updates`).
+ * The author picks the health by hand. `body` is the text a person wrote.
+ */
+export type ProjectHealthValue = "on_track" | "at_risk" | "off_track";
+
+export type ProjectUpdate = {
+  id: string;
+  project_id: string;
+  author: string;
+  health: ProjectHealthValue;
+  body: string;
+  posted_at: string | null;
+  drafted_by_ai: boolean;
+  via: string | null;
+  /** This reader's right to delete it (`authority.may_delete_update`). */
+  can_delete?: boolean;
+  delete_refusal?: string | null;
+};
+
+export type ProjectUpdatesPage = {
+  rows: ProjectUpdate[];
+  next_before: string | null;
+};
 
 /**
  * The one request seam for `/api/projects/*`.
@@ -2241,6 +2524,9 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     );
   }
 
+  // Task 1045c: fix the time of each strand now, before a cache keeps it.
+  stampStrands(body, Date.now());
+
   /**
    * ⚠️ A WRITE DROPS EVERY CACHED PROJECTS READ.
    *
@@ -2281,20 +2567,47 @@ export function isReadOnlyPost(method: string, path: string): boolean {
 export { call as projectsCall };
 
 export const projectsApi = {
+  // ── SF-7a (task 4380): the GitHub repository of a project ────────────────
+  // Dark behind GITHUB_APP_ENABLED and GITHUB_APP_ORGS: the read answers 404.
+  githubRepo: (projectId: string) =>
+    call<ProjectGitHubRepo>(`nodes/${projectId}/github-repo`),
+  linkGithubRepo: (projectId: string, repoId: number) =>
+    call<ProjectGitHubRepo>(`nodes/${projectId}/github-repo`, {
+      method: "PUT",
+      body: JSON.stringify({ repo_id: repoId }),
+    }),
+  unlinkGithubRepo: (projectId: string) =>
+    call<ProjectGitHubRepo>(`nodes/${projectId}/github-repo`, { method: "DELETE" }),
+
   tree: () =>
     call<{
       rows: ProjectRow[];
       total: number;
       /** OP-3 — the caller's own personal tree, nested at every depth. Absent from an older gateway. */
       personal?: ProjectRow[];
+      /** WS-64 PJM-2 — projects have members here (`PROJECT_MEMBERS_ORGS`). */
+      members_on?: boolean;
+      /** WS-64 PJM-3 — "My projects" or "All projects". Only a person who sees each project gets it. */
+      scope?: "mine" | "all";
     }>("tree"),
+
+  /** WS-64 PJM-3 — keep "My projects" or "All projects" for me, on each device. */
+  setScope: (scope: "mine" | "all") =>
+    call<{ scope: "mine" | "all" }>("my/scope", {
+      method: "PUT",
+      body: JSON.stringify({ scope }),
+    }),
 
   /** The subtree roll-up behind every dashboard and every aggregate view. */
   summary: (nodeId: string) =>
     call<NodeSummary>(`nodes/${nodeId}/summary`),
 
+  /** One node the caller can see, or a 404. SF-4 reads a suggested project's name. */
+  node: (nodeId: string) => call<ProjectRow>(`nodes/${nodeId}`),
+
   /** The same shape one level up — every space the caller can see. */
   portfolio: () => call<NodeSummary>("summary"),
+
 
   /**
    * §9.12.7 analytics. `nodeId` omitted means the PORTFOLIO.
@@ -2318,6 +2631,13 @@ export const projectsApi = {
    * no parameter: the member is the session's.
    */
   mySummary: () => call<NodeSummary>("my/summary"),
+  /**
+   * WS-MDC CC-2: the Today set of the one predicate,
+   * `GET /projects/my/today?with_tasks=true`. Each task has the shape of a
+   * row of the mine list. With `TODAY_RULE_ORGS` on, the Today chip of My
+   * work reads it for each task of the set that the mine list does not hold.
+   */
+  myTodaySet: () => call<MyTodaySet>("my/today?with_tasks=true"),
   outlook: (nodeId?: string) =>
     call<OutlookReport>(`analytics/outlook${scopeQuery(nodeId)}`),
   /** WS-27bm S7a. The server's default horizon (14 days) unless one is named. */
@@ -2407,6 +2727,65 @@ export const projectsApi = {
   grants: (projectId: string) =>
     call<{ rows: GrantRow[]; total: number }>(`nodes/${projectId}/grants`),
 
+  /** WS-64 PJM-2 (D-OP-18) — who is a member, and who may change that. */
+  members: (projectId: string) => call<MembersRead>(`nodes/${projectId}/members`),
+
+  /**
+   * WS-64 PJM-2 — add a person, a `group:` or `org`, or change a role. No role
+   * keeps the stored one. The server decides who may (`authority.py`).
+   */
+  grantAccess: (projectId: string, subject: string, role?: MemberRole) =>
+    call<GrantRow>(`nodes/${projectId}/grants`, {
+      method: "POST",
+      body: JSON.stringify(role ? { subject, role } : { subject }),
+    }),
+
+  /** WS-64 PJM-2 — remove one grant. */
+  revokeAccess: (projectId: string, grantId: string, opts?: { onlyIfUnused?: boolean }) =>
+    // `only_if_unused` is for the Undo of an assign (PJM-4): 409 when the
+    // person got another task or the admin role since.
+    call<{ deleted: string; subject: string }>(`nodes/${projectId}/grants/${grantId}` +
+      (opts?.onlyIfUnused ? "?only_if_unused=true" : ""), {
+      method: "DELETE",
+    }),
+
+  /**
+   * WS-39 SP-3a — the cycles of one node, newest first (`cycles.py`, SP-1).
+   * Each carries `tasks` (the ones the reader sees) and `hidden`. A 404 means
+   * `PROJECTS_SPRINTS_ORGS` does not hold the org: the page hides the Backlog
+   * tab (`lib/backlogCanvas.ts::sprintsProbe`).
+   */
+  cycles: (projectId: string) =>
+    call<{ project_id: string; cycles: CycleRow[] }>(`nodes/${projectId}/cycles`),
+
+  /** One cycle with the member tasks the reader sees. */
+  cycle: (cycleId: string) =>
+    call<CycleDetail>(`cycles/${cycleId}`),
+
+  /** Plan a cycle: a name and two dates. It starts `planned`. */
+  createCycle: (
+    projectId: string,
+    body: { name: string; starts_on: string; ends_on: string },
+  ) =>
+    call<{ cycle: CycleRow }>(`nodes/${projectId}/cycles`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  /** Add one task to a planned or an active cycle. A task in another open cycle is 409. */
+  addCycleTask: (cycleId: string, taskId: string) =>
+    call<{ cycle_id: string; task_id: string; added: boolean }>(`cycles/${cycleId}/tasks`, {
+      method: "POST",
+      body: JSON.stringify({ task_id: taskId }),
+    }),
+
+  /** Take one task out of a planned or an active cycle. It goes back to the backlog. */
+  removeCycleTask: (cycleId: string, taskId: string) =>
+    call<{ cycle_id: string; task_id: string; removed: boolean }>(
+      `cycles/${cycleId}/tasks/${taskId}`,
+      { method: "DELETE" },
+    ),
+
   /**
    * The lanes this node USES, plus how many tasks sit in each.
    *
@@ -2420,7 +2799,9 @@ export const projectsApi = {
       rows: StatusRow[];
       total: number;
       counts: Record<string, number>;
-      owner_id: string;
+      /** `null` when the owner is a space that the member cannot see (task 3885). */
+      owner_id: string | null;
+      owner_hidden?: boolean;
     }>(`nodes/${projectId}/statuses`),
 
   /**
@@ -2706,9 +3087,10 @@ export const projectsApi = {
    * field is. Warnings are shown, never enforced — the picker warns and still
    * lets you assign.
    */
-  suggestAssignees: (q: string, due?: string | null) =>
+  suggestAssignees: (q: string, due?: string | null, projectId?: string | null) =>
     call<import("./assignees").PickerResponse>(
-      `assignees?q=${encodeURIComponent(q)}${due ? `&due=${due}` : ""}`
+      `assignees?q=${encodeURIComponent(q)}${due ? `&due=${due}` : ""}${
+        projectId ? `&project_id=${encodeURIComponent(projectId)}` : ""}`
     ),
 
   /**
@@ -2831,7 +3213,12 @@ export const projectsApi = {
    * means the old request exactly. UNDO-1 sends it on an undo.
    */
   setAssignees: (taskId: string, assignees: string[], opts?: { ifMatch?: string | null }) =>
-    call<{ task_id: string; assignees: string[] }>(`tasks/${taskId}/assignees`, {
+    call<{
+      task_id: string;
+      assignees: string[];
+      /** PJM-4: the people whom this assign made members, for Undo. */
+      members_added?: import("./assignees").MemberAdded[];
+    }>(`tasks/${taskId}/assignees`, {
       method: "PUT",
       body: JSON.stringify({ assignees }),
       ...(opts?.ifMatch ? { headers: { "If-Match": opts.ifMatch } } : {}),
@@ -2922,7 +3309,12 @@ export const projectsApi = {
       {
         requested: number;
         applied: number;
-        results: Array<{ task_id: string; changed: string[]; status?: string | null }>;
+        results: Array<{
+          task_id: string;
+          changed: string[];
+          status?: string | null;
+          members_added?: import("./assignees").MemberAdded[];
+        }>;
         skipped: Array<{ task_id: string; reason: string }>;
         failed: Array<{ task_id: string; reason: string }>;
       } & CascadeReport
@@ -3141,7 +3533,9 @@ export type TaskRefKind =
   | "branch"
   | "comment"
   | "doc"
-  | "url";
+  | "url"
+  /** A record of the CRM (CRX 8a, task 6141). */
+  | "crm_record";
 
 /**
  * One link on a task: a pull request, an issue, a commit, a doc or a plain
@@ -3170,7 +3564,8 @@ export interface TaskRefRow {
 
 /** Task references (WS-57 TR-1). A second add of one URL returns its row. */
 export const refsApi = {
-  list: (taskId: string) => call<{ rows: TaskRefRow[] }>(`tasks/${taskId}/refs`),
+  /** `crm` is true when this member may link a CRM record (CRX 8a). */
+  list: (taskId: string) => call<{ rows: TaskRefRow[]; crm?: boolean }>(`tasks/${taskId}/refs`),
 
   add: (taskId: string, url: string, title?: string) =>
     call<TaskRefRow>(`tasks/${taskId}/refs`, {
@@ -3180,6 +3575,42 @@ export const refsApi = {
 
   remove: (taskId: string, refId: string) =>
     call<{ deleted: string }>(`tasks/${taskId}/refs/${refId}`, { method: "DELETE" }),
+};
+
+/**
+ * WS-39 TPL-1b: project templates (`routes/projects/templates.py`).
+ * `list` gives `null` while `PROJECTS_TEMPLATES_ORGS` does not hold the org.
+ * Every route then answers 404, and the page draws neither the menu item nor
+ * the picker.
+ */
+export const templatesApi = {
+  list: async (): Promise<TemplateRow[] | null> => {
+    try {
+      const res = await call<{ rows: TemplateRow[] }>("templates");
+      return (res.rows ?? []).filter((t) => t.kind === "project");
+    } catch (err) {
+      if (err instanceof ProjectsApiError && err.status === 404) return null;
+      throw err;
+    }
+  },
+
+  save: (body: { project_id: string; name: string; description?: string | null }) =>
+    call<TemplateRow>("templates", { method: "POST", body: JSON.stringify(body) }),
+
+  apply: (
+    templateId: string,
+    body: {
+      idempotency_key: string;
+      parent_project_id: string;
+      name?: string | null;
+      description?: string | null;
+      start_date: string;
+    },
+  ) =>
+    call<TemplateApplyResult>(`templates/${encodeURIComponent(templateId)}/apply`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 };
 
 /**
@@ -3204,22 +3635,43 @@ export const decisionsApi = {
       method: "POST",
       body: JSON.stringify(answerBody(key, reason)),
     }),
+
+  /** WS-AP AP-9a — "Wait on someone". The asker is the session. */
+  askPerson: (taskId: string, body: AskBody) =>
+    call<{ decision: unknown }>(`tasks/${encodeURIComponent(taskId)}/asks`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  /** WS-AP AP-9a — the asker withdraws an open ask. */
+  withdrawAsk: (askId: string) =>
+    call<{ decision: unknown }>(`asks/${encodeURIComponent(askId)}/withdraw`, {
+      method: "POST",
+    }),
 };
 
 /**
  * WS-55 EA-12c — agent runs on a task (`external_agent_access.md` §12.1).
  * The wire types and the pure rules are in `agentRuns.ts`.
  */
+/** SW-62 item 4: what the release of a session did. */
+export interface SessionReleaseResult {
+  released: number;
+  skipped: number;
+  waiting: number;
+}
+
 export const agentRunsApi = {
   /**
    * The runs of a task, newest first. `null` means the routes are OFF: the
    * flag `agent_runs_enabled` makes every route answer 404, and then the
-   * task detail draws nothing at all.
+   * task detail draws nothing at all. With `proof` (FORGE-9a), an answer that
+   * holds no list is `null` too. Without it, that answer reads as no runs.
    */
-  list: async (taskId: string): Promise<AgentRun[] | null> => {
+  list: async (taskId: string, proof = false): Promise<AgentRun[] | null> => {
     try {
       const raw = await call<unknown>(`tasks/${encodeURIComponent(taskId)}/agent-runs`);
-      return agentRunRows<AgentRun>(raw);
+      return proof ? agentRunRowsOrNull<AgentRun>(raw) : agentRunRows<AgentRun>(raw);
     } catch (err) {
       if (err instanceof ProjectsApiError && err.status === 404) return null;
       throw err;
@@ -3227,11 +3679,23 @@ export const agentRunsApi = {
   },
 
   /** One run, with the activities after the cursor `after` (a `seq`). */
-  get: async (runId: string, after?: number): Promise<AgentRunDetail> => {
-    const query = after !== undefined ? `?after=${after}` : "";
+  get: async (runId: string, after?: number, order?: "newest"): Promise<AgentRunDetail> => {
+    const parts = [
+      after !== undefined ? `after=${after}` : "",
+      // A closed session is read once: the newest page holds its summary.
+      order ? `order=${order}` : "",
+    ].filter(Boolean);
+    const query = parts.length ? `?${parts.join("&")}` : "";
     const raw = await call<unknown>(`agent-runs/${encodeURIComponent(runId)}${query}`);
     return normalizeRunDetail(raw);
   },
+
+  /** FORGE-STEER: a member steers the running agent (SW-64b). */
+  steer: (runId: string, body: AgentSteerBody) =>
+    call<unknown>(`agent-runs/${encodeURIComponent(runId)}/notices`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 
   /** A member writes one `prompt`: an answer, a reply or a Stop. */
   post: (runId: string, body: AgentPromptBody) =>
@@ -3263,6 +3727,25 @@ export const agentRunsApi = {
     ),
 
   /**
+   * SW-62 item 4 (task 4137). Release each open run of one session node of the
+   * Agents map. A run that the caller may not end, and a working run, are
+   * skipped. Without `confirm`, a run that waits on a person or on a wait
+   * makes it answer 409 with `detail.waiting`, and it releases nothing. 404
+   * while `AGENT_BULK_RELEASE_ORGS` is off. `projectId` keeps the scope of the map.
+   */
+  releaseSession: (nodeId: string, opts: { confirm?: boolean; projectId?: string } = {}) =>
+    call<SessionReleaseResult>(
+      `agents/sessions/${encodeURIComponent(nodeId)}/release`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          confirm: opts.confirm === true,
+          ...(opts.projectId ? { project_id: opts.projectId } : {}),
+        }),
+      },
+    ),
+
+  /**
    * WS-55 SW-11a. Hand a stalled run back to an agent: one member prompt with
    * the server's text, so the run reads `needs_agent` `answered`. The rule
    * of Release decides who may. 409 when no open recovery record fits the
@@ -3275,6 +3758,31 @@ export const agentRunsApi = {
     ),
 
   /**
+   * Task 5284 ("Send to me"). The session member takes an open question that
+   * names nobody. The request has no body: the server reads the person from
+   * the session. 201 on the first send, 200 on a repeat. 409 when the
+   * question is not open or names a person now, 403 for a person outside the
+   * circle with no role owner, admin or manager, and 404 while the flag is off.
+   */
+  takeQuestion: (runId: string, questionId: string) =>
+    call<{ run: AgentRun; activity: AgentActivity; created: boolean }>(
+      `agent-runs/${encodeURIComponent(runId)}/questions/${encodeURIComponent(questionId)}/take`,
+      { method: "POST" },
+    ),
+
+  /**
+   * FORGE-W8 (task 6065). The signed member opened the task of an ended run,
+   * so the card stops saying Ready for that member. The request has no body:
+   * the server reads the member from the session. 200 `{run_id, seen}`, 404
+   * while `AGENT_READY_ORGS` is off or for a hidden run, 403 for an agent.
+   */
+  markSeen: (runId: string) =>
+    call<{ run_id: string; seen: boolean }>(
+      `agent-runs/${encodeURIComponent(runId)}/seen`,
+      { method: "POST" },
+    ),
+
+  /**
    * SW-43. The run's member takes back an answer that no agent has read.
    * 404 while the gateway flag is off, 403 for any other caller, 409 when the
    * agent already has the answer. A retry with the same key writes once.
@@ -3282,6 +3790,17 @@ export const agentRunsApi = {
   withdrawAnswer: (runId: string, body: WithdrawBody) =>
     call<{ run: AgentRun; activity: AgentActivity; withdrawn: boolean }>(
       `agent-runs/${encodeURIComponent(runId)}/answer/withdraw`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+
+  /**
+   * SW-43b. The run's member swaps an answer that no agent has read for a new
+   * one, in one write. The same 404, 403 and 409 as the withdraw, and 422 for
+   * an id that is not an option. A retry with the same key writes once.
+   */
+  replaceAnswer: (runId: string, body: ReplaceBody) =>
+    call<{ run: AgentRun; activity: AgentActivity; replaced: boolean }>(
+      `agent-runs/${encodeURIComponent(runId)}/answer/replace`,
       { method: "POST", body: JSON.stringify(body) },
     ),
 
@@ -3333,6 +3852,104 @@ export const agentRunsApi = {
 };
 
 /**
+ * WS-AGA AGA-8 — Agents at work. One read of every agent the member may see
+ * (`GET /projects/agents/overview`, AGA-7). `null` means the feature is dark
+ * for this member (404, 401 or 403), and the section then draws nothing.
+ */
+export const agentsOverviewApi = {
+  read: async (): Promise<AgentsOverview | null> => {
+    try {
+      const overview = parseOverview(await call<unknown>("agents/overview"));
+      if (!overview) {
+        throw new ProjectsApiError("The agents answer could not be read.", 200);
+      }
+      return overview;
+    } catch (err) {
+      if (err instanceof ProjectsApiError && [401, 403, 404].includes(err.status)) return null;
+      throw err;
+    }
+  },
+};
+
+/** The options of one map read. */
+export interface AgentMapQuery {
+  showQuiet?: boolean;
+  projectId?: string;
+  /** AMR-4: one lead run for each session and a count of its sub-agents. */
+  summary?: boolean;
+  /** AMR-4: the runs and the sub-agents of one session node. */
+  session?: string;
+  /** AMR-7: the summary and the sub-agent rows of each session (`detail=tree`). */
+  tree?: boolean;
+}
+
+/** The query string of one map read. `project_id` is present only for a project. */
+export function agentMapQuery(opts: AgentMapQuery = {}): string {
+  let query = "shape=map";
+  if (opts.projectId) query += `&project_id=${encodeURIComponent(opts.projectId)}`;
+  if (opts.session) return `${query}&session=${encodeURIComponent(opts.session)}`;
+  if (opts.tree) return `${query}&detail=tree`;
+  if (opts.summary) return `${query}&detail=summary`;
+  if (opts.showQuiet) query += "&show_quiet=true";
+  return query;
+}
+
+/** Which map read one refresh makes: the plain map, the summary (Active) or the tree (All). */
+export type MapDetail = "plain" | "summary" | "tree";
+
+/**
+ * AMR-7 and AMR-23. The one read of a refresh of the Agents canvas. With the
+ * lenses on, Active and All both read the tree, because both draw the whole
+ * map. The tree holds the whole summary, so no refresh reads the summary too.
+ */
+export function mapDetail(lenses: boolean): MapDetail {
+  return lenses ? "tree" : "plain";
+}
+
+/** The query of one read of `detail`. Exactly one query, so one call for each refresh. */
+export function mapReadQuery(detail: MapDetail, opts: { showQuiet?: boolean; projectId?: string } = {}): AgentMapQuery {
+  if (detail === "tree") return { projectId: opts.projectId, tree: true };
+  if (detail === "summary") return { projectId: opts.projectId, summary: true };
+  return { projectId: opts.projectId, showQuiet: opts.showQuiet };
+}
+
+/**
+ * WS-MCP SW-103: the orchestration map (`GET /projects/agents/overview?shape=map`).
+ * `null` means the map is dark for this member (404, 401 or 403).
+ */
+export const agentMapApi = {
+  read: async (opts: AgentMapQuery = {}): Promise<AgentMap | null> => {
+    try {
+      // SW-112: a project id scopes the map to that project's subtree. Without it the map is the fleet.
+      const query = agentMapQuery(opts);
+      const map = parseAgentMap(await call<unknown>(`agents/overview?${query}`));
+      if (!map) throw new ProjectsApiError("The map answer could not be read.", 200);
+      return map;
+    } catch (err) {
+      if (err instanceof ProjectsApiError && [401, 403, 404].includes(err.status)) return null;
+      throw err;
+    }
+  },
+};
+
+/**
+ * WS-AGA AGA-9: the last runs of one agent (`GET /projects/agents/{key}/runs`).
+ * `null` means the member may not see this agent (404, 401 or 403).
+ */
+export const agentRecentRunsApi = {
+  read: async (agentKey: string): Promise<AgentRuns | null> => {
+    try {
+      const runs = parseAgentRuns(await call<unknown>(`agents/${encodeURIComponent(agentKey)}/runs`));
+      if (!runs) throw new ProjectsApiError("The runs answer could not be read.", 200);
+      return runs;
+    } catch (err) {
+      if (err instanceof ProjectsApiError && [401, 403, 404].includes(err.status)) return null;
+      throw err;
+    }
+  },
+};
+
+/**
  * WS-55 SW-11a — Needs attention (`external_agent_access.md` §12.7). The
  * stalled runs, the open runs of closed tasks and the tasks blocked by parked
  * work of one project and its subprojects, over the tasks the caller can see.
@@ -3354,11 +3971,65 @@ export const attentionApi = {
     attentionPage(await call<unknown>(`needs-attention?mine=true&limit=${ATTENTION_LIMIT}`)),
 };
 
+/**
+ * WS-55 EA-18b — Questions for me (`external_agent_access.md` §12.8). The open
+ * agent questions that wait on a person. One route feeds the Projects pane,
+ * and later the My Day card and the Approvals tab. The words are in
+ * `agentQuestions.ts`.
+ */
+/**
+ * The routes of "Who answers for me" (SW-121). `lib/answerStandIns.ts` reads
+ * the replies. The calls sit here, so the UI action fence holds them.
+ */
+export const answerStandInsApi = {
+  list: () => call<unknown>("answer-stand-ins"),
+  candidates: () =>
+    call<{ rows?: { email?: unknown; display_name?: unknown }[] }>("answer-stand-ins/candidates"),
+  add: (body: Record<string, unknown>) =>
+    call<unknown>("answer-stand-ins", { method: "POST", body: JSON.stringify(body) }),
+  remove: (id: string) =>
+    call<unknown>(`answer-stand-ins/${encodeURIComponent(id)}`, { method: "DELETE" }),
+};
+
+export const questionsApi = {
+  /**
+   * One page. `null` means the route is OFF: `AGENT_QUESTIONS_ORGS` does not
+   * hold the org, the route answers 404, and the sidebar draws no entry.
+   */
+  list: async (opts: {
+    scope?: QuestionScope;
+    project?: string | null;
+    sort?: QuestionSort;
+    limit?: number;
+  }): Promise<QuestionsPage | null> => {
+    try {
+      return questionsPage(await call<unknown>(`agent-questions?${questionsQuery(opts)}`));
+    } catch (err) {
+      if (err instanceof ProjectsApiError && err.status === 404) return null;
+      // A member without the Projects feature gets 403 on "For me": the door is
+      // off for them, not broken. "Everyone" keeps its 403 (the reader is not a
+      // reviewer), which the list handles itself.
+      if (err instanceof ProjectsApiError && err.status === 403 && (opts.scope ?? "mine") === "mine") {
+        return null;
+      }
+      throw err;
+    }
+  },
+};
+
 export interface NotificationRow {
   id: string;
   /** `agent_question`: an outside agent asks on a task (WS-55 EA-12c).
    *  `decision`: one person decides (WS-ALN ALN-2a). */
-  kind: "assigned" | "mention" | "comment" | "nudge" | "agent_question" | "decision";
+  kind:
+    | "assigned"
+    | "mention"
+    | "comment"
+    | "nudge"
+    | "agent_question"
+    | "decision"
+    // SW-18c: an agent's done waits for this member to review it.
+    | "agent_review";
   task_id: string;
   actor: string;
   excerpt?: string | null;
@@ -3508,14 +4179,40 @@ export const intakeApi = {
       { method: "POST", body: "{}" }
     ),
 
-  /** Duplicate: records WHICH task this repeats, then archives the capture. */
-  duplicate: (taskId: string, duplicateOfTaskId: string) =>
-    call<{ task: TaskRow; intake: import("./intake").IntakeInfo }>(
-      `intake/${taskId}/duplicate`,
-      {
-        method: "POST",
-        body: JSON.stringify({ duplicate_of_task_id: duplicateOfTaskId }),
-      }
+  /**
+   * Duplicate: records WHICH task this repeats, then archives the capture.
+   * SF-4: `attach` also writes the `duplicates` link to the known bug and
+   * answers its report count. Without it the body is the old one.
+   */
+  duplicate: (taskId: string, duplicateOfTaskId: string, attach = false) =>
+    call<{
+      task: TaskRow;
+      intake: import("./intake").IntakeInfo;
+      report_count?: number;
+      link_id?: string;
+    }>(`intake/${taskId}/duplicate`, {
+      method: "POST",
+      body: JSON.stringify(
+        attach
+          ? { duplicate_of_task_id: duplicateOfTaskId, attach: true }
+          : { duplicate_of_task_id: duplicateOfTaskId }
+      ),
+    }),
+
+  /** SF-4: undo a duplicate ruling. The link goes, and the item is back in the queue. */
+  undoDuplicate: (taskId: string) =>
+    call<{ task: TaskRow; intake: import("./intake").IntakeInfo; link_removed: boolean }>(
+      `intake/${taskId}/undo-duplicate`,
+      { method: "POST", body: "{}" }
+    ),
+
+  /**
+   * SF-4d (task 4649): the stored triage verdicts of the queue of one
+   * project. With `TRIAGE_VERDICT_ORGS` off, the gateway answers no rows.
+   */
+  verdicts: (projectId: string) =>
+    call<{ rows: import("./triageVerdict").TriageVerdictRow[] }>(
+      `intake/verdicts?${new URLSearchParams({ project_id: projectId }).toString()}`
     ),
 
   /** Snooze: hidden from the queue until `until`, then reappears on its own. */

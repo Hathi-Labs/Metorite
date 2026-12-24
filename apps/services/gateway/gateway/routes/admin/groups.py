@@ -21,9 +21,11 @@ from typing import Any
 
 from acb_auth import UserContext, require_permission
 from fastapi import Depends, HTTPException
+from gateway.routes.admin import _run_as
 from gateway.routes.admin._common import (
     _log,
     _tenant_session,
+    assert_group_rule_gate,
     get_member,
     get_org_id,
     invalidate_for,
@@ -31,6 +33,7 @@ from gateway.routes.admin._common import (
     require_admin_user,
     router,
 )
+from gateway.routes.projects.authority import drop_group_grants
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -44,6 +47,18 @@ CENTER_GROUP_SLUGS: tuple[str, ...] = (
 
 MEMBER_ROLES = ("lead", "member")
 _SLUG_MAX = 48
+
+#: The slugs that no group may take (task 2886). The team scope holds a team
+#: slug or the word ``all``, and ``all`` means every team of the member
+#: (``project_management_app.md`` §14.9, ``navigation_shell.md`` §4.2a). A
+#: group with the slug ``all`` would make that value mean two things. The T-1
+#: team filter must import this set and keep no copy of the word. It must
+#: import the set inside a function, because a module-level import makes an
+#: import cycle (see ``authorities.py``). ``_clean_slug`` compares a slug after
+#: it normalises it. A row that a release before this check wrote stays, and
+#: its routes still read, edit and delete it, because they look a group up by
+#: the path slug as it is. Fence: ``tests/unit/test_admin_groups.py``.
+RESERVED_GROUP_SLUGS: frozenset[str] = frozenset({"all"})
 
 
 # ── Models ──────────────────────────────────────────────────────────────────
@@ -106,6 +121,14 @@ def _clean_slug(raw: str) -> str:
             status_code=400,
             detail="slug may contain only letters, digits, '_' and '-'.",
         )
+    if slug in RESERVED_GROUP_SLUGS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"The slug '{slug}' is reserved, because it means every team. "
+                "Give the team another name."
+            ),
+        )
     return slug
 
 
@@ -161,8 +184,9 @@ async def active_memberships(
     to expand a team subject and to find the teams a reader leads. A second
     reader of `org_group_member` for reports is a defect.
 
-    ⚠️ **The organization is stated in the SQL.** `org_group` carries no row
-    security, so `g.organization_id = :org` is the tenant bound, not a hint.
+    ⚠️ **The organization is stated in the SQL.** `org_group` has row level
+    security since migration 776, and a role that bypasses it reads every
+    company. So `g.organization_id = :org` is the tenant bound, not a hint.
     A NULL ``org_id`` matches nothing.
 
     ⚠️ **Active members only.** `_members_of` above lists every member for
@@ -301,10 +325,10 @@ async def update_group(
                 "  display_name = COALESCE(:name, display_name), "
                 "  description  = COALESCE(:desc, description), "
                 "  updated_at   = now() "
-                " WHERE id = CAST(:gid AS uuid)"
+                " WHERE id = CAST(:gid AS uuid) AND organization_id = CAST(:org AS uuid)"
             ),
             {"name": patch.display_name, "desc": patch.description,
-             "gid": group["id"]},
+             "gid": group["id"], "org": org_id},
         )
         group = await _get_group(db, org_id, slug)
         entry = await _entry(db, group)
@@ -356,9 +380,19 @@ async def delete_group(
                     "Remove them first."
                 ),
             )
+        # ACC-1 (integrations_console.md §3.9.2): nobody deletes a group that
+        # a rule of who can use an integration names.
+        await assert_group_rule_gate(db, org_id, slug, admin, deleting=True)
+        # SHARE-1d: a new group with this slug gets no old app role. The order
+        # of the locks: the org row and the group row (both in the gate above),
+        # then the org lock of `package_install`.
+        await _run_as.drop_app_roles(db, subject=f"group:{slug}", actor_email=admin.email)
+        # WS-64 PJM-6: a new group with this slug gets no old project role.
+        await drop_group_grants(db, org_id, slug, actor_email=admin.email)
         await db.execute(
-            text("DELETE FROM org_group WHERE id = CAST(:gid AS uuid)"),
-            {"gid": group["id"]},
+            text("DELETE FROM org_group "
+                 "WHERE id = CAST(:gid AS uuid) AND organization_id = CAST(:org AS uuid)"),
+            {"gid": group["id"], "org": org_id},
         )
 
     _log.info("group_deleted", slug=slug, by=admin.email)
@@ -404,8 +438,15 @@ async def add_group_member(
     async with _tenant_session() as db:
         org_id = await get_org_id(db, admin)
         group = await _get_group(db, org_id, slug)
+        # ACC-1 (integrations_console.md §3.9.2): a team that a rule names
+        # decides who keeps an integration, so its member writes also need
+        # `admin:access:manage`. The chat tool of the org-admin pack calls
+        # this route, so the gate covers it too.
+        await assert_group_rule_gate(db, org_id, slug, admin)
         member = await get_member(db, org_id, req.email)
 
+        # SHARE-4: the org lock and an old consent, before the write.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
         await db.execute(
             text(
                 # H6 slice 4 (D48) DUAL-WRITE: shadow `user_identity_id` via the
@@ -441,6 +482,8 @@ async def add_group_member(
                  "reason": f"group membership: {slug}", "by": admin.email},
             )
             granted = bool(getattr(result, "rowcount", 0))
+        # SHARE-4: the run-as consent ends when the access ends.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
 
     invalidate_for(member["email"])
     _log.info("group_member_added", group=slug, email=member["email"],
@@ -479,7 +522,11 @@ async def remove_group_member(
     async with _tenant_session() as db:
         org_id = await get_org_id(db, admin)
         group = await _get_group(db, org_id, slug)
+        # ACC-1: the same gate as the add (integrations_console.md §3.9.2).
+        await assert_group_rule_gate(db, org_id, slug, admin)
         member = await get_member(db, org_id, email)
+        # SHARE-4: the org lock and an old consent, before the write.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
         result = await db.execute(
             text(
                 "DELETE FROM org_group_member "
@@ -493,6 +540,8 @@ async def remove_group_member(
                 status_code=404,
                 detail=f"'{email}' is not a member of '{slug}'.",
             )
+        # SHARE-4: the run-as consent ends when the access ends.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
 
     invalidate_for(member["email"])
     _log.info("group_member_removed", group=slug, email=member["email"],

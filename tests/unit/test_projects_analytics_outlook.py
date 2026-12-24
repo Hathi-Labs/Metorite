@@ -27,7 +27,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
-import os
 import uuid
 from datetime import UTC, date, timedelta
 from types import SimpleNamespace
@@ -424,12 +423,13 @@ class TestS11TheScheduleRate:
 
 # ── R8: the queries run, against a real Postgres ────────────────────────────
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+from tests.unit._projects_clone import clone_url, module_clone  # noqa: E402
+
+_TENANT_URL = clone_url("analytics_outlook")
+_projects_clone = module_clone("analytics_outlook")
 
 pytest.importorskip("sqlalchemy")
 from sqlalchemy import create_engine, text  # noqa: E402
-
-from tests.unit._tenant_ladder import apply_ladder  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -437,8 +437,6 @@ def db():
     if not _TENANT_URL:
         pytest.skip("TENANT_LADDER_DATABASE_URL unset — R8 needs a real Postgres")
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     yield eng
     eng.dispose()
 

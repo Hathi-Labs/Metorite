@@ -8,19 +8,34 @@ import type { FileEntry } from "@/components/ArtifactSidebar";
 import { parseStoredRunError } from "@/lib/runErrors";
 import MarkdownMessage, { MarkdownBody } from "@/components/MarkdownMessage";
 import MessageActionBar from "@/components/MessageActionBar";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { isHelloRow } from "@/lib/shell/buddyHello";
 import GenerativeUIPanel from "@/components/GenerativeUIPanel";
-import ArtifactCard, { type ArtifactMeta } from "@/components/ArtifactCard";
+import ArtifactCard, { type ArtifactMeta, artifactEntry, isPictureArtifact } from "@/components/ArtifactCard";
 import { fileCardsOf } from "@/lib/artifactCards";
 import { ArtifactOpenContext, type ArtifactOpeners } from "@/components/ArtifactLink";
 import EmailToolCards, { emailEvidence } from "@/components/email/EmailToolCards";
 import { EMAIL_AGENT, delegatedSteps, withEmailSteps } from "@/lib/delegatedSteps";
 import TaskToolCards, { taskEvidence } from "@/components/tasks/TaskToolCards";
-import ProjectToolCards, { projectEvidence } from "@/components/projects/ProjectToolCards";
+import ProjectToolCards, {
+  PROJECT_CARD_TOOLS,
+  projectEvidence,
+} from "@/components/projects/ProjectToolCards";
 import ProfileToolCards from "@/components/profile/ProfileToolCards";
+import StudioToolCards from "@/components/studio/StudioToolCards";
+import dynamic from "next/dynamic";
+import { hasMapCard, MAP_CARD_SLOT_PX } from "@/lib/maps/card";
+import { Skeleton } from "@/components/ui/Skeleton";
+import SkillOfferCard from "@/components/studio/SkillOfferCard";
 import { crmEvidence } from "@/components/crm/CrmEvidence";
 import type { ToolEvent } from "@/components/MarkdownMessage";
-import { genUiFlow, genUiPlacement, genUiTitle, type FlowBlock } from "@/lib/chatPlacement";
+import ConfirmationReceipts from "@/components/ConfirmationReceipts";
+import { collapsedReceipts, type ConfirmationReceipt } from "@/lib/confirmationQueue";
+import { recordCutoff, textCount, textSegments, turnRecords } from "@/lib/receiptPlace";
+import { splitStepLines, stepAnswer, stepNarrationOn, turnIsLive, withStepCutoffs } from "@/lib/stepNarration";
+import { genUiFlow, placementOf, genUiPlacement, genUiTitle, type FlowBlock } from "@/lib/chatPlacement";
+import { answerStart, stepOfAnswer, type TrailInsert } from "@/lib/studio/codingTrail";
+import { CodingTrailContext } from "@/lib/studio/codingTrailContext";
 import { unfenced } from "@/lib/fencedText";
 import RollupCard from "@/components/RollupCard";
 import { answersFromTools } from "@/lib/askAnswers";
@@ -33,15 +48,19 @@ import { DismissableCard } from "@/components/ToolCardShell";
 import { useDismissedToolCards, dismissToolCard, noticeDismissKey } from "@/lib/dismissedTools";
 import { openDoc, openGenUI } from "@/lib/sidePanelStore";
 import { useSidePanelFits } from "@/lib/sidePanelFit";
+import { genUiPanelId, genUiPanelTitle, isPanelView, useGenUiPanelHost } from "@/lib/genUiPanel";
 import { AgentAvatar, useAgentAvatars } from "@/components/AgentAvatar";
 import { capabilityLabel, type RoomParticipant } from "@/lib/rooms";
 import { EntityIndexContext } from "@/components/ChatEntityPill";
 import { buildEntityIndex } from "@/lib/entityIndex";
+import { turnIndex } from "@/lib/turnTasks";
 import { buildLinkChipIndex } from "@/lib/linkChips";
 import { pillsForTurn, taskRefModeForTurn } from "@/lib/projectsAgent";
 import { useRevalidateOnTools } from "@/lib/taskRefs";
 import AnswerDetails from "@/components/AnswerDetails";
 import { profileMarkShown, ranByViewer } from "@/lib/profileMark";
+import { offerPrompt } from "@/lib/studio/skillOffer";
+import { useSkillOfferOn } from "@/lib/shell/shellPrefs";
 import { tierRouteLabel, tierRoutingUiOn } from "@/lib/tierRouting";
 import { isEdited } from "@/lib/chatEdit";
 import { cardAnswerOf, cardAnswerText } from "@/lib/cardAnswer";
@@ -54,11 +73,39 @@ import type { PendingFile } from "@/lib/chatAttachments";
 import { parseUploadNote, wordsOfMessage } from "@/lib/chatUpload";
 import Button from "@/components/ui/Button";
 
+/**
+ * The map card of the chat (STU-MAPS MAPS-1b-i). It loads on first use, so a chat with no map
+ * loads no code of the map part, no map stylesheet and no map style.
+ */
+const MapToolCards = dynamic(() => import("@/components/maps/MapToolCard"), {
+  ssr: false,
+  // The space of the card while its code loads, so the turn does not jump (fix round 1, P2-8). Fix
+  // round 2: the height of a real card, not 384 px.
+  loading: () => (
+    <div className="mt-3 min-w-0" data-map-card-loading="" style={{ height: MAP_CARD_SLOT_PX }}>
+      <Skeleton className="h-full w-full" />
+    </div>
+  ),
+});
+
 /** The only part of a room participant a message bubble needs: a face. */
 export type BubbleParticipant = Pick<
   RoomParticipant,
   "subject" | "displayName" | "avatarUrl"
 >;
+
+/** An answered question card that draws inside its reply (task 5538). */
+export interface TurnCard {
+  /** Names the card and its answer. */
+  key: string;
+  /** The text segments of the turn at the answer (`cardInTurn`). */
+  at: number;
+  /** ASK-1b: the step of the turn that asked it. The coding trail draws the card after that step. */
+  step?: string;
+  /** ASK-1b: when the member answered, for the order of two records at one place. */
+  answeredAt?: number;
+  node: React.ReactNode;
+}
 
 /** Initials for a person with no avatar image — two letters at most. */
 function initialsOf(name: string): string {
@@ -146,6 +193,7 @@ function MessageBubble({
   askAnswers,
   onFileOpen,
   onEditLast,
+  onMoveToNewChat,
   onRetryMessage,
   emailContext,
   viewerEmail,
@@ -153,6 +201,12 @@ function MessageBubble({
   sessionAgentName,
   entityPills = false,
   taskRefAgent,
+  skillOfferOf,
+  receipts,
+  turnCards,
+  onUndo,
+  onUndoArchive,
+  trailWaiting,
 }: {
   message: ChatMessage;
   sessionId: string;
@@ -167,11 +221,15 @@ function MessageBubble({
   /** The answers this session sent to blocking cards, by `request_id`
    *  (`lib/askAnswers.ts`). A card that has one stays locked on a remount. */
   askAnswers?: ReadonlyMap<string, string>;
-  onFileOpen?: (entry: FileEntry) => void;
+  onFileOpen?: (entry: FileEntry, pictures?: readonly FileEntry[]) => void;
   /** Present on the member's LAST user message only (`lib/chatEdit.ts`).
    *  The edit replaces that message and every reply after it. An earlier
    *  message offers no Edit, because editing it would fork the thread. */
   onEditLast?: (messageId: string, content: string) => Promise<string | null>;
+  /** CO-19a: present on the member's newest message only, while its reply
+   *  made no write (`lib/chatMove.ts`, `moveOffered`). It moves the words to
+   *  a new chat. */
+  onMoveToNewChat?: (m: ChatMessage) => void;
   onRetryMessage?: (m: ChatMessage) => void;
   emailContext?: { accountId?: string | null; emailId?: string | null };
   /** Who is reading. Absent in a solo thread, where every human turn is yours. */
@@ -187,9 +245,29 @@ function MessageBubble({
   /** The thread's agent, for the bare `#171` task links (owner report,
    *  2026-10-13). `taskRefsForTurn` decides, by the agent of each turn. */
   taskRefAgent?: string;
+  /** The skill offer of an assistant turn (STU-F6a): the member's message
+   *  just before it (`promptBefore`), and whether the chat is solo on
+   *  positive evidence (`provenSolo`). `AgentChat` passes it, and
+   *  `lib/studio/skillOffer.ts` decides. */
+  skillOfferOf?: { prompt: ChatMessage | null; solo: boolean };
+  /** The answered approval lines of this turn (task 5553). Each draws at its
+   *  place in the turn, never after the final text. */
+  receipts?: readonly ConfirmationReceipt[];
+  /** Task 5538: the answered question cards that draw inside this turn. */
+  turnCards?: readonly TurnCard[];
+  onUndo?: (key: string) => void;
+  onUndoArchive?: (key: string) => void;
+  /**
+   * STU-CHAT (task 5842): the approval cards that wait on the member, when the coding trail of a
+   * build thread holds them (`codingTrail.confirmInTrail`). Absent: AgentChat draws them after the turn.
+   */
+  trailWaiting?: { key: string; node: React.ReactNode };
 }) {
   // Whether a document may open in the side panel here (`lib/sidePanelFit.ts`).
   const panelFits = useSidePanelFits();
+  // Whether a side panel draws beside this chat. The phone sheet has none,
+  // so a panel view draws inline there (task 6442).
+  const panelHost = useGenUiPanelHost();
   // A link to a file in the reply opens these viewers, as the file card does
   // (owner report, 2026-10-16, `components/ArtifactLink.tsx`). The report
   // card opens its report through the same openers (`ReportTemplate`).
@@ -272,6 +350,30 @@ function MessageBubble({
     });
   }, [message.toolEvents]);
 
+  // Task 5843 (`projects_ai_chat.md` §24.13): the step lines of a turn with
+  // the step-line mark. While the turn works they draw in the flow. After it,
+  // they draw in the trail. The body keeps each segment index, with a step
+  // line's text blank. With no mark, `steps.body` is `message.segments`.
+  const stepsLive = turnIsLive(message);
+  const steps = useMemo(
+    () => splitStepLines(
+      { segments: message.segments, customEvents: message.customEvents },
+      stepsLive,
+    ),
+    [message.segments, message.customEvents, stepsLive],
+  );
+  const stepTrail = !stepsLive && steps.trail.length > 0 ? steps.trail : undefined;
+  // Fix round 3: the flat text of a labelled turn, with no marked line and no
+  // half mark. The body falls back to it, and Copy takes it, so no raw mark
+  // ever draws or leaves the bubble. Any other turn keeps `message.content`.
+  const answerContent = stepNarrationOn(message.customEvents)
+    ? stepAnswer(message.content, stepsLive)
+    : message.content;
+  const trailToolEvents = useMemo(
+    () => (stepTrail ? withStepCutoffs(dedupedToolEvents) : dedupedToolEvents),
+    [stepTrail, dedupedToolEvents],
+  );
+
   // The names this turn's tools printed (WS-27bm S9), built once. The answer
   // gets it as a prop, and a generative-UI `markdown` node reads it through
   // the context. Only a Projects turn builds it: another agent's tools hold
@@ -280,10 +382,19 @@ function MessageBubble({
   // An orchestrator turn links every bare #N only when it asked a task agent
   // (review of PR #1156). Otherwise only a number followed by its title.
   const refs = taskRefModeForTurn(taskRefAgent, message, dedupedToolEvents);
+  // What this turn's Projects tool results hold. A `task 171` in the reply
+  // links to one of its tasks, or by the title after it (task 1595). Absent
+  // for a turn that links no task number.
+  const usedTasks = useMemo(
+    () => (refs ? turnIndex(dedupedToolEvents, PROJECT_CARD_TOOLS) : undefined),
+    [refs, dedupedToolEvents],
+  );
   // A tool of this turn may have created the #234 that its answer, or a card,
   // names next. Ask the task lookup again, so a miss read before the write
   // does not stay text (owner report, 2026-10-19). Only this chat's answers
   // and the cards (`""`) are asked again, never another session's numbers.
+  // TOF-1d: the shell read says whether the org of the member has the offer.
+  const skillOfferShown = useSkillOfferOn();
   useRevalidateOnTools(
     dedupedToolEvents.filter((t) => t.status === "done").length,
     !!message.streaming,
@@ -345,6 +456,8 @@ function MessageBubble({
   // — the same follow-up contract as the ```choices``` MCQ block.
   // The answers the run itself recorded, so a reload keeps a card answered.
   const toolAnswers = useMemo(() => answersFromTools(dedupedToolEvents), [dedupedToolEvents]);
+  // STU-CHAT (task 5842): in a build thread the coding trail owns the turn (below). Null: main's layout.
+  const codingTrail = React.useContext(CodingTrailContext);
   const genUiRaw = (message.customEvents ?? [])
     .filter((e) => e.name === "generative_ui" && e.value != null);
   const genUiEvents = genUiRaw.map((e) => e.value);
@@ -352,16 +465,54 @@ function MessageBubble({
   // 2026-10-09: the run's answer to a picked option drew above the picker,
   // so the click looked dead). `null` keeps the old order: all the text,
   // then all the cards. `genUiFlow` in lib/chatPlacement.ts is the rule.
-  const flow = genUiFlow(message.segments, genUiRaw.map((e) => e.segmentCutoff));
+  //
+  // Task 5553: the receipts of the turn (answered approvals, saved writes)
+  // draw at their place among the text, and the final text is last
+  // (`lib/receiptPlace.ts`, spec §24.12).
+  const cutoffs = genUiRaw.map((e) => e.segmentCutoff);
+  const live = !!message.streaming;
+  // The card components below are ALWAYS mounted: a day plan, an email board
+  // and a delegated draft are not writes. `writes` only sets their place.
+  const writes = [...dedupedToolEvents, ...emailCardEvents].filter(
+    (e) => placementOf(e.name) === "write" || e.status === "error");
+  const hasRecords = writes.length > 0 || !!receipts?.length || !!turnCards?.length;
+  const segs = hasRecords ? textSegments(steps.body, answerContent) : (steps.body ?? []);
+  const lines = receipts ?? [];
+  const stamps = writes.flatMap((e) => {
+    const stamp = (e as { segmentCutoff?: number }).segmentCutoff;
+    return typeof stamp === "number" ? [stamp] : [];
+  });
+  // A finished turn can end on an empty segment. It is no text.
+  const said = live ? segs.length : textCount(segs);
+  // The answered question cards and the receipt lines, then one entry for the
+  // write cards. At one place, the first answer stands first (`turnRecords`).
+  const records: { at: number; lines?: ConfirmationReceipt[]; card?: TurnCard }[] = [
+    ...turnRecords(
+      (turnCards ?? []).map((card) => ({ at: recordCutoff(card.at, said, live), card })),
+      lines.map((line) => ({ at: recordCutoff(line.cutoff, said, live), line })),
+    ),
+    ...(writes.length
+      ? [{ at: recordCutoff(stamps.length ? Math.max(...stamps) : undefined, said, live) }]
+      : []),
+  ];
+  const flow = genUiFlow(segs, message.segments?.length ? cutoffs : cutoffs.map(() => undefined),
+    records.map((r) => r.at));
   const head = flow && flow[0]?.kind === "text" ? flow[0].text : "";
   // ONE slot for the cards in both layouts, so a card keeps its place in
   // the tree when the turn's first text arrives after it, and never
   // remounts: its block is the first after the head in both (`cards-0`).
-  const blocks: FlowBlock[] = flow
+  const ordered: FlowBlock[] = flow
     ? (head ? flow.slice(1) : flow)
-    : genUiEvents.length > 0
-      ? [{ kind: "cards", indexes: genUiEvents.map((_, i) => i) }]
-      : [];
+    : [
+        ...(records.length ? [{ kind: "records" as const, indexes: records.map((_, i) => i) }] : []),
+        ...(genUiEvents.length > 0
+          ? [{ kind: "cards" as const, indexes: genUiEvents.map((_, i) => i) }]
+          : []),
+      ];
+  // With no write in the turn, the card components keep their old place, last.
+  const blocks: FlowBlock[] = writes.length
+    ? ordered
+    : [...ordered, { kind: "records", indexes: [records.length] }];
   const lastTextIdx = flow ? flow.map((b) => b.kind).lastIndexOf("text") : -1;
 
   // The tiers that served this answer (WS-45 S3, D90 Q4), for every member.
@@ -633,6 +784,7 @@ function MessageBubble({
           <div className="max-w-[88%] sm:max-w-[78%]">
             <div
               onDoubleClick={startEdit}
+              {...(DESIGN_REFRESH ? { "data-chat-turn": "user" } : {})}
               className={`px-4 py-2.5 text-[13px] sm:text-sm leading-relaxed bg-primary/15 text-foreground rounded-2xl rounded-tr-md tech-transition ${cardAnswer ? "" : "glass:bg-primary glass:text-primary-foreground "}glass:text-body glass:sm:text-body glass:leading-normal glass:rounded-[16px] glass:rounded-br-[6px] ${startEdit ? `cursor-pointer select-none hover:bg-primary/20${cardAnswer ? "" : " glass:hover:bg-primary"}` : ""}`}
               title={startEdit ? "Double-click to edit" : undefined}
             >
@@ -649,12 +801,13 @@ function MessageBubble({
                   messageId={message.id}
                   role="user"
                   onEdit={startEdit}
+                  onMove={onMoveToNewChat && !cardAnswer ? () => onMoveToNewChat(message) : undefined}
                 />
               )}
               {isEdited(message) && (
                 <span className="text-[10px] text-muted-foreground">Edited</span>
               )}
-              <div className="text-[10px] text-muted-foreground">{timestamp}</div>
+              <div className="whitespace-nowrap text-[10px] text-muted-foreground">{timestamp}</div>
             </div>
           </div>
         )}
@@ -683,9 +836,11 @@ function MessageBubble({
     // the composer can find it and scroll to it (§24 rule 1).
     const ask = genUiPlacement(spec) === "ask";
     const askAttr = ask ? { "data-chat-ask": genUiTarget(message.id, i, spec) } : {};
-    if (rec.surface === "panel") {
-      const title = typeof rec.title === "string" && rec.title
-        ? rec.title : "Interactive view";
+    if (panelHost && isPanelView(spec)) {
+      // The chip names the view (task 6442): its title, else a heading in
+      // it. Its id is the live stream's id, so a click focuses the tab that
+      // the stream opened, and never opens a second one.
+      const title = genUiPanelTitle(spec);
       return (
         <Button
           key={i}
@@ -693,15 +848,16 @@ function MessageBubble({
           variant="secondary"
           size="sm"
           icon="AppWindow"
+          data-genui-panel-chip=""
           onClick={() => openGenUI({
-            id: `${message.id}:${i}`,
+            id: genUiPanelId(spec),
             title,
             sessionId,
             spec,
           })}
         >
           <span className="font-medium text-foreground">{title}</span>
-          <span>· Open in the side panel</span>
+          <span>· Open beside the chat</span>
         </Button>
       );
     }
@@ -735,10 +891,117 @@ function MessageBubble({
     );
   };
 
+  // One receipt record of the turn: the answered approval lines of one place,
+  // or the write cards. Its key is stable, so a record that moves keeps its
+  // state (an email draft keeps the member's edits).
+  const renderRecord = (record: { lines?: ConfirmationReceipt[]; card?: TurnCard }) =>
+    record.card ? (
+      <div key={record.card.key} className="mt-3">{record.card.node}</div>
+    ) : record.lines ? (
+      <ConfirmationReceipts
+        key={`lines-${record.lines[0].key}`}
+        receipts={collapsedReceipts(record.lines)}
+        onUndo={onUndo}
+        onUndoArchive={onUndoArchive}
+      />
+    ) : (
+      <EntityIndexContext.Provider key="writes" value={null}>
+        <div className="min-w-0">
+          {/* Inline email-assistant cards (editable draft, rule disable/delete).
+              Inert unless the message holds email-assistant tool calls. */}
+          <EmailToolCards
+            toolEvents={emailCardEvents}
+            accountId={emailContext?.accountId}
+            emailId={emailContext?.emailId}
+          />
+          {/* Inline task-manager cards. Inert unless the message holds
+              my_tasks_* tool calls. */}
+          <TaskToolCards toolEvents={dedupedToolEvents} />
+          {/* Inline projects-assistant cards (WS-27bm). */}
+          <ProjectToolCards toolEvents={dedupedToolEvents} mine={ranByViewer(message, viewerEmail)} />
+          {/* The receipts of the assistant profile writes, each with Undo
+              (WS-63 PZ-6a). */}
+          <ProfileToolCards toolEvents={dedupedToolEvents} />
+        </div>
+      </EntityIndexContext.Provider>
+    );
+
+  // ═══ STU-CHAT (task 5842): the coding trail owns the turn of a build thread ═══
+  // The steps, the words between them, and each card at its place: one timeline, as in Copilot. A
+  // card keeps the place that `genUiFlow` gives it among the words. An approval line goes right after
+  // the step that asked for it (`stepOfAnswer`). A card that waits goes to the foot of the trail. The
+  // cards that came after the last step draw after the answer, in their order. Off the gate, none of
+  // this runs, and the turn is main's (`trailOffArm.test.tsx`).
+  const codingTurn = codingTrail && dedupedToolEvents.length > 0 ? (() => {
+    const words = steps.body ?? [];
+    const cut = answerStart(words.length, dedupedToolEvents);
+    const clamp = (at: number | undefined) => Math.min(Math.max(at ?? words.length, 0), words.length);
+    const inserts: TrailInsert[] = [];
+    const late: { at: number; key: string; node: React.ReactNode }[] = [];
+    const place = (key: string, at: number, node: React.ReactNode) => {
+      if (at <= cut) inserts.push({ key, node, place: { kind: "segment", at } });
+      else late.push({ at, key, node });
+    };
+    const byStep = new Map<string, ConfirmationReceipt[]>();
+    const byWords = new Map<number, ConfirmationReceipt[]>();
+    for (const r of receipts ?? []) {
+      const step = r.cutoff === undefined || r.cutoff <= cut ? stepOfAnswer(dedupedToolEvents, r.cutoff, r.at) : null;
+      if (step) byStep.set(step, [...(byStep.get(step) ?? []), r]);
+      else byWords.set(clamp(r.cutoff), [...(byWords.get(clamp(r.cutoff)) ?? []), r]);
+    }
+    // ASK-1b: the answered cards and the approval lines, in the order of the answers, so the first
+    // one stands first at one place. A question card draws right after the step that asked it, when
+    // no words came between. Without a step it draws among the words, as before.
+    const answered: { time: number; add: () => void }[] = [];
+    for (const card of turnCards ?? []) {
+      const at = clamp(card.at);
+      const asked = dedupedToolEvents.find((e) => e.id === card.step && (e.segmentCutoff ?? at) >= at);
+      answered.push({ time: card.answeredAt ?? 0, add: () => (asked
+        ? inserts.push({ key: `turn:${card.key}`, node: renderRecord({ card }), place: { kind: "step", id: asked.id } })
+        : place(`turn:${card.key}`, at, renderRecord({ card }))) });
+    }
+    for (const [id, lines] of byStep) {
+      answered.push({ time: lines[0].at ?? Number.MAX_SAFE_INTEGER, add: () =>
+        inserts.push({ key: `rcpt:${id}`, node: renderRecord({ lines }), place: { kind: "step", id } }) });
+    }
+    for (const [at, lines] of byWords) {
+      answered.push({ time: lines[0].at ?? Number.MAX_SAFE_INTEGER, add: () => place(`rcpt@${at}`, at, renderRecord({ lines })) });
+    }
+    answered.sort((a, b) => a.time - b.time).forEach((a) => a.add());
+    // A card reads the names of the turn, as in main's flow.
+    const ui = (i: number) => <EntityIndexContext.Provider value={entityIndex}>{renderGenUi(i)}</EntityIndexContext.Provider>;
+    genUiEvents.forEach((spec, i) => {
+      const c = cutoffs[i];
+      const stamped = typeof c === "number" && Number.isInteger(c) && c >= 0;
+      const rec = (spec && typeof spec === "object" ? spec : {}) as Record<string, unknown>;
+      const requestId = typeof rec.request_id === "string" ? rec.request_id : null;
+      const answered = requestId ? (askAnswers?.get(requestId) ?? toolAnswers.get(requestId)) : undefined;
+      // Only a BLOCKING ask waits at the foot, as `askPin.genUiAsk` decides: it has a request id,
+      // nobody answered it, the run is live, and the side panel does not hold it. Every other card,
+      // a button card with no request id too, sits at its cutoff (review of PR 4185).
+      const blocking = genUiPlacement(spec) === "ask" && !!requestId && answered === undefined
+        && !!message.isThinkingActive && rec.surface !== "panel";
+      if (blocking) {
+        inserts.push({ key: `ui:${i}`, node: ui(i), place: { kind: "wait" } });
+      } else if (stamped) {
+        place(`ui:${i}`, c, ui(i));
+      } else {
+        late.push({ at: Number.POSITIVE_INFINITY, key: `ui:${i}`, node: ui(i) });
+      }
+    });
+    // The write cards (email, tasks, projects, profile) are inert unless the turn holds their tools.
+    if (writes.length) place("writes", clamp(stamps.length ? Math.max(...stamps) : undefined), renderRecord({}));
+    else late.push({ at: Number.POSITIVE_INFINITY, key: "writes", node: renderRecord({}) });
+    if (trailWaiting) inserts.push({ key: trailWaiting.key, node: trailWaiting.node, place: { kind: "wait" } });
+    // A stable sort: at one place, the order above (approvals, question cards, cards, writes).
+    late.sort((a, b) => a.at - b.at);
+    return { inserts, late };
+  })() : null;
+
   // ═══ Assistant message — no bubble, renders directly ═══
   return (
     <ArtifactOpenContext.Provider value={artifactOpeners}>
-    <div className="group">
+    <div className="group" {...(DESIGN_REFRESH ? { "data-chat-turn": "assistant" } : {})}>
       {/* Which agent is speaking — only in a thread where that is a real
           question (see showAgentLabel). The turn's layout is otherwise
           untouched. */}
@@ -747,22 +1010,33 @@ function MessageBubble({
           ThinkingContainer, code blocks, and artifact cards have their own
           visual containers. Only the timestamp and action bar are added. */}
       <MarkdownMessage
-        content={flow ? head : message.content}
+        content={flow && !codingTurn ? head : answerContent}
         // In flow order the caret sits on the LAST text block, wherever it is.
-        streaming={flow ? message.streaming && !!head && lastTextIdx === 0 : message.streaming}
-        toolEvents={dedupedToolEvents}
+        streaming={flow && !codingTurn ? message.streaming && !!head && lastTextIdx === 0 : message.streaming}
+        toolEvents={trailToolEvents}
         progressLines={message.progressLines}
+        progressNotice={message.progressNotice?.text}
         isThinkingActive={message.isThinkingActive}
+        firstLine={message.firstLine}
+        phaseWord={message.phaseWord}
+        quietStep={message.quietStep}
         reasoningBlocks={message.reasoningBlocks}
-        segments={flow ? (head ? [{ id: "flow-head", text: head }] : undefined) : message.segments}
+        segments={flow && !codingTurn ? (head ? [{ id: "flow-head", text: head }] : undefined) : steps.body}
         onChoice={onChoice}
         sessionId={sessionId}
         entityPills={pills}
         entityIndex={entityIndex ?? undefined}
         fences
         taskRefs={refs}
+        // The chat reply links `task 171` too, for a task it used (task
+        // 1595). The reply only: a card, the task card and the saved links
+        // keep the bare `#171`.
+        wordForm={usedTasks}
         linkChips={linkChips}
         evidenceFor={evidenceFor}
+        trailInserts={codingTurn?.inserts}
+        stepLines={stepsLive && steps.lines.length > 0 ? steps.lines : undefined}
+        stepTrail={stepTrail}
       />
       {/* Inline artifact cards — dismissable (persisted), keyed by sha/path. */}
       {(() => {
@@ -770,6 +1044,8 @@ function MessageBubble({
           (a) => !dismissed.has(a.sha256 ?? a.path),
         );
         if (visible.length === 0) return null;
+        // The pictures of this message, in order, for Back and Next in the viewer.
+        const pictureEntries = visible.filter(isPictureArtifact).map(artifactEntry);
         return (
           <div className="mt-3 space-y-2">
             {visible.map((a) => {
@@ -780,6 +1056,7 @@ function MessageBubble({
                     artifact={a}
                     sessionId={sessionId}
                     onOpen={onFileOpen}
+                    pictures={pictureEntries}
                     // Absent where the board would lose its minimum width
                     // (`lib/sidePanelFit.ts`): the card then opens the
                     // full-screen viewer instead.
@@ -800,15 +1077,25 @@ function MessageBubble({
           surface:"panel" specs render as a compact open-chip (the immersive
           view lives in the side panel); specs carrying a request_id route
           interactions through the blocking HITL resume path. */}
-      {blocks.length > 0 && (
+      {/* STU-CHAT: the cards that came after the last step, after the answer, in their order. */}
+      {codingTurn && codingTurn.late.length > 0 && (
         <EntityIndexContext.Provider value={entityIndex}>
-          {blocks.map((b, k) =>
-            b.kind === "cards" ? (
-              <div key={`cards-${k}`} className="mt-3 space-y-2">
+          {codingTurn.late.map((l) => <div key={`late:${l.key}`} data-turn-late="" className="mt-3">{l.node}</div>)}
+        </EntityIndexContext.Provider>
+      )}
+      {!codingTurn && blocks.length > 0 && (
+        <EntityIndexContext.Provider value={entityIndex}>
+          {blocks.flatMap((b, k) => {
+            // The key counts the blocks of its own kind, so a receipt that
+            // arrives never renumbers a card or a text block.
+            const nth = blocks.slice(0, k).filter((x) => x.kind === b.kind).length;
+            if (b.kind === "records") return b.indexes.map((i) => renderRecord(records[i] ?? {}));
+            return b.kind === "cards" ? (
+              <div key={`cards-${nth}`} className="mt-3 space-y-2">
                 {b.indexes.map((i) => renderGenUi(i))}
               </div>
             ) : (
-              <div key={`text-${k}`} className="mt-3 text-[12px] sm:text-[13px] text-foreground leading-relaxed min-w-0 glass:text-body glass:sm:text-body glass:leading-normal glass:glass-prose">
+              <div key={`text-${nth}`} className="mt-3 text-[12px] sm:text-[13px] text-foreground leading-relaxed min-w-0 glass:text-body glass:sm:text-body glass:leading-normal glass:glass-prose">
                 <MarkdownBody
                   content={b.text}
                   onChoice={onChoice}
@@ -817,34 +1104,21 @@ function MessageBubble({
                   entityIndex={entityIndex ?? undefined}
                   fences
                   taskRefs={refs}
+                  wordForm={usedTasks}
                   linkChips={linkChips}
                   caret={!!message.streaming && flow!.indexOf(b) === lastTextIdx}
                 />
               </div>
-            ),
-          )}
+            );
+          })}
         </EntityIndexContext.Provider>
       )}
-      {/* Inline email-assistant cards (editable draft, rule disable/delete).
-          Inert unless the message contains email-assistant tool calls, so this
-          renders in both the chat app and the email app. */}
-      <EmailToolCards
-        toolEvents={emailCardEvents}
-        accountId={emailContext?.accountId}
-        emailId={emailContext?.emailId}
-      />
-      {/* Inline task-manager cards (clickable task lists, plan Apply, action
-          confirmations). Inert unless the message contains my_tasks_* tool calls,
-          so this renders in both the chat app and the Tasks assistant rail. */}
-      <TaskToolCards toolEvents={dedupedToolEvents} />
-      {/* Inline projects-assistant cards (task lists that open in Projects,
-          titled reads). Inert unless the message contains skill-projects tool
-          calls, so this renders in both the chat app and the Projects app's
-          AI chat (WS-27bm). */}
-      <ProjectToolCards toolEvents={dedupedToolEvents} mine={ranByViewer(message, viewerEmail)} />
-      {/* The receipts of the assistant profile writes, each with Undo (WS-63
-          PZ-6a). Inert unless the message holds a profile_* tool call. */}
-      <ProfileToolCards toolEvents={dedupedToolEvents} />
+      {/* The approval card of a Studio record change (STU-B2c-2c). Inert
+          unless the message holds an ask of a studio_record_* write tool. */}
+      <StudioToolCards toolEvents={dedupedToolEvents} sessionId={sessionId} />
+      {/* The map card of the chat (STU-MAPS MAPS-1b-i). Inert unless the message holds a
+          `map_card` event of show_map. Its code loads only then (`MapToolCards` above). */}
+      {hasMapCard(message.customEvents) ? <MapToolCards customEvents={message.customEvents} /> : null}
       <GenerativeUIPanel
         agentState={message.agentState}
         customEvents={message.customEvents}
@@ -853,9 +1127,9 @@ function MessageBubble({
         <div className="flex items-center gap-2 mt-1.5 opacity-100 transition-opacity">
           {/* The hello is words that code wrote, not a model answer: no Copy
               and no feedback under it (BUD-1). */}
-          {message.content.trim() && !isHelloRow(message.id) && (
+          {answerContent.trim() && !isHelloRow(message.id) && (
             <MessageActionBar
-              content={message.content}
+              content={answerContent}
               messageId={message.id}
               role="assistant"
               sessionId={sessionId}
@@ -879,6 +1153,23 @@ function MessageBubble({
           {tierLabel && <AnswerDetails tierLabel={tierLabel} />}
           <div className="text-[10px] text-muted-foreground">{timestamp}</div>
         </div>
+      )}
+      {/* Last, the skill offer of the turn (STU-F6a), dark behind
+          STUDIO_SKILL_OFFER_ORGS (the shell read serves it). It comes after the turn ends, so it sits
+          under the action bar and its arrival moves no part of the turn. It
+          reads only the typed words and the catalog, never a tool argument
+          or a tool result. The ONE mount of the card. */}
+      {skillOfferOf && skillOfferShown && (
+        <SkillOfferCard
+          turn={{
+            messageId: message.id,
+            streaming: !!message.streaming,
+            solo: skillOfferOf.solo,
+            ranByViewer: ranByViewer(message, viewerEmail),
+            prompt: offerPrompt(skillOfferOf.prompt, viewerEmail),
+            calls: dedupedToolEvents,
+          }}
+        />
       )}
     </div>
     </ArtifactOpenContext.Provider>
@@ -923,6 +1214,7 @@ export default React.memo(MessageBubble, (a, b) =>
   a.onHitlDecline === b.onHitlDecline &&
   a.askAnswers === b.askAnswers &&
   a.onEditLast === b.onEditLast &&
+  a.onMoveToNewChat === b.onMoveToNewChat &&
   a.onRetryMessage === b.onRetryMessage &&
   a.onFileOpen === b.onFileOpen &&
   a.emailContext?.accountId === b.emailContext?.accountId &&
@@ -931,5 +1223,19 @@ export default React.memo(MessageBubble, (a, b) =>
   a.sessionAgentName === b.sessionAgentName &&
   a.entityPills === b.entityPills &&
   a.taskRefAgent === b.taskRefAgent &&
+  // The skill offer (STU-F6a): AgentChat derives the object inline, so it
+  // is compared field-wise. The prompt is a store message, kept by identity.
+  a.skillOfferOf?.prompt === b.skillOfferOf?.prompt &&
+  a.skillOfferOf?.solo === b.skillOfferOf?.solo &&
+  // The receipt lines (task 5553): AgentChat filters them inline, so they are
+  // compared one by one. A line that changes is a new object.
+  (a.receipts?.length ?? 0) === (b.receipts?.length ?? 0) &&
+  (a.receipts ?? []).every((r, i) => r === b.receipts?.[i]) &&
+  // The question cards of the turn (task 5538): the key names the card and its
+  // answer, and a folded card has nothing else that changes.
+  (a.turnCards?.length ?? 0) === (b.turnCards?.length ?? 0) &&
+  (a.turnCards ?? []).every((c, i) => c.key === b.turnCards?.[i].key && c.at === b.turnCards?.[i].at
+    && c.step === b.turnCards?.[i].step) &&
+  a.trailWaiting === b.trailWaiting &&
   sameParticipants(a.participants, b.participants),
 );

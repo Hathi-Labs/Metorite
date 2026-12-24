@@ -12,6 +12,7 @@
  * entry and streams independently.
  */
 
+import type { CardPicks } from "@/lib/typedAnswer";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import {
@@ -24,6 +25,7 @@ import {
   releaseLoading,
   setSessionAgent,
   dispatchRun,
+  approvalsMoved,
   noteCardEvent,
   noteRunMoved,
   clearCardLog,
@@ -37,31 +39,46 @@ import {
   wantLiveSteps,
   type LiveRun,
 } from "@/lib/liveRuns";
+import { foldFailedTurns, isFailedTurn } from "@/lib/chatRunFailed";
 import { isLivePhase, isRestingPhase, restConfirmed, serverHoldsRun, type RunStatus } from "@/lib/runStatus";
-import { stepOfMessage } from "@/lib/runStep";
-import { fetchMessagesFromDb } from "@/lib/sessions";
-import { planReplay, rejectFor } from "@/lib/runReplay";
+import { phaseWordOf, QUIET_STEP_WORDS, stepOfMessage } from "@/lib/runStep";
+import { fetchMessagesFromDb, onSaveRefused, saveBlockedBy, unblockSave } from "@/lib/sessions";
+import { planReplay, rejectFor, replayIdOf } from "@/lib/runReplay";
+import { mergePolledRows, placeReplayRows } from "@/lib/chatOrder";
+import { REPLAY_OPEN, RUN_RESUMED_FRAME, attachPickOf, replayEndAfter, type ReplayEnd } from "@/lib/chatResume";
 import type { ChatMessage, ToolEvent } from "@/lib/chatStore";
+import { APPROVAL_MOVED, QUESTION_MOVED } from "@/lib/cardReplay";
+import { turnPlaceOf } from "@/lib/cardSlots";
 import { activeContextSlice, isCompactionCheckpoint } from "@/lib/tokenCount";
 import { emitAgentEvent } from "@/lib/agentEvents";
 import { noteToolEnd, noteToolStart } from "@/lib/assistantWrites";
 import { agentAuthor } from "@/lib/projectsAgent";
 import { applyStateSnapshot, applyStateDelta } from "@/hooks/useAgentState";
-import { applyStreamEvent, applySubAgentEvent, nanoid, parseReasoning, withCustomEvent, type StreamFold } from "@/lib/chatStream";
+import { applyStreamEvent, applySubAgentEvent, nanoid, parseReasoning, PROGRESS_EVENT, QUIET_STEP_EVENT, quietStepOf, RUN_PHASE_EVENT, withCustomEvent, withProgressNotice, type StreamFold } from "@/lib/chatStream";
+import { STEP_NARRATION_EVENT } from "@/lib/stepNarration";
 import { isInterruptedReply } from "@/lib/chatInterrupted";
 import {
+  CHAT_SYNC_REFUSAL_ID,
   RUN_CAP_NOTICE_ID,
+  clearSyncRefusal,
+  refusalViewOf,
+  refusedTurnOf,
   settleFailedTurn,
+  settleReplayedCap,
+  showSyncRefusal,
   type SessionRefusedHandler,
 } from "@/lib/chatTurnFailure";
-import { ChatRunError } from "@/lib/runErrors";
+import { ChatRunError, refusalShowsRow, roomCheckRetryAfter } from "@/lib/runErrors";
 import {
   holdForUpdate,
   idleAfterStaleRecovery,
   isStaleRecovery,
   isUpdateOutage,
+  mayHold,
+  noteSend,
   planSend,
   registerSender,
+  resetResends,
   retryHeldNow,
   type SendOptions,
   type SendOutcome,
@@ -70,7 +87,7 @@ import { chatModelField } from "@/lib/tierRouting";
 import { surfaceField } from "@/lib/shell/surface";
 import { typedField } from "@/lib/typedMark";
 import {
-  cancelFollowUp, followUpDue, owedAfterSteer, scheduleFollowUpRetry, sendSteer,
+  cancelFollowUp, followUpAfterOutage, followUpDue, owedAfterSteer, scheduleFollowUpRetry, sendSteer,
   settleFollowUpAnswer, type SteerOutcome,
 } from "@/lib/chatSteer";
 import {
@@ -79,7 +96,7 @@ import {
 import { cardAnswerFrom, cardAnswerMarker, CARD_ANSWER_EVENT, type CardAnswer } from "@/lib/cardAnswer";
 import type { CardDraft } from "@/lib/redraftCard";
 import { isQuietArtifact } from "@/lib/artifactCards";
-import { cancelRun, stopConfirmed, stopFailed, stopStarted } from "@/lib/chatStop";
+import { cancelRun, stopConfirmed, stopFailed, stopStarted, withStoppedLine, withWaitingLine, withoutWaitingLine, type CancelSource } from "@/lib/chatStop";
 
 // Re-export types for backward compatibility with AgentChat.tsx imports.
 export type { ChatMessage, ToolEvent };
@@ -104,10 +121,25 @@ const HITL_CONTROL_EVENTS = new Set([
   // A card the server closed (`lib/confirmationQueue.ts`). It drives the
   // queue, and is no data to draw.
   "confirmation_resolved",
+  // ASK-1: a question card the server closed (`lib/typedAnswer.ts`). It
+  // folds the card, and is no data to draw.
+  "question_resolved",
+  // A refused approve (task 3827). It turns a receipt line into "Not done",
+  // and is no data to draw.
+  "confirmation_not_done",
+  // WT-6a: the Undo of an approved archive card (`lib/archiveUndo.ts`). It
+  // drives the receipt line, and is no data to draw or to keep.
+  "confirmation_undo",
+  // SBX-3b: the result of each row of a held sandbox card. It drives the
+  // receipt line, and is no data to draw.
+  "confirmation_row_results",
   // A dispatched browser action (H-164): a side effect, never a view. Kept
   // off the message so it neither draws a raw-JSON fold nor is saved.
   "frontend_tool",
 ]);
+
+/** The events of a question card (ASK-1b): each carries its place in the reply. */
+const QUESTION_EVENTS: ReadonlySet<string> = new Set(["elicitation_requested", "user_input_requested"]);
 
 /**
  * The server opened a page (`show_in_app`, WS-62 CF-3). The live loop emits
@@ -247,6 +279,12 @@ interface UseAgentChatOptions {
    * as `cardDraft`. A send that starts a run never carries it.
    */
   cardDraft?: () => CardDraft[];
+  /**
+   * ASK-1 (task 5887): the picks made so far on a waiting question card
+   * (`lib/typedAnswer.ts` `cardPicksOf`). Each steer asks it once, and
+   * carries the answer as `cardPicks`. A send that starts a run never does.
+   */
+  cardPicks?: () => CardPicks | null;
 }
 
 interface UseAgentChatReturn {
@@ -269,7 +307,7 @@ interface UseAgentChatReturn {
   /** Resolves when the server has answered the cancel, so an edit can wait
    *  for the old run to stop before it starts the new one. It resolves with
    *  the reason of a failed cancel, else null (UXD-4). */
-  stopGeneration: () => Promise<string | null>;
+  stopGeneration: (source?: CancelSource) => Promise<string | null>;
   /** A Stop waits for the server's answer (UXD-4). */
   stopping: boolean;
   /** Why the last Stop did not stop the run, or null. */
@@ -286,6 +324,9 @@ interface UseAgentChatReturn {
   outage: boolean;
   /** The "Metorite is updating" notice's Retry: try the held sends now. */
   retryHeld: () => void;
+  /** Retry a refused request by its card id (task 5635). False when the
+   *  card is no refusal, so the chat's one retry path takes it. */
+  retryRefused: (cardId: string) => boolean;
   /** The ONE run state (`lib/runStatus.ts`). Every run indicator reads it. */
   run: RunStatus;
 }
@@ -307,11 +348,14 @@ export function useAgentChat({
   onSessionRefused,
   onRunCapped,
   cardDraft,
+  cardPicks,
 }: UseAgentChatOptions): UseAgentChatReturn {
   const onArtifactRef = useRef(onArtifact);
   useEffect(() => { onArtifactRef.current = onArtifact; }, [onArtifact]);
   const cardDraftRef = useRef(cardDraft);
   useEffect(() => { cardDraftRef.current = cardDraft; }, [cardDraft]);
+  const cardPicksRef = useRef(cardPicks);
+  useEffect(() => { cardPicksRef.current = cardPicks; }, [cardPicks]);
   const onSessionRefusedRef = useRef(onSessionRefused);
   useEffect(() => { onSessionRefusedRef.current = onSessionRefused; }, [onSessionRefused]);
   const onRunCappedRef = useRef(onRunCapped);
@@ -367,6 +411,10 @@ export function useAgentChat({
     },
     [threadId],
   );
+
+  // The Retry of a refused request (task 5635). Set below, after
+  // `sendMessage`, and read by the one automatic retry of a 503.
+  const retryRefusedRef = useRef<((cardId: string) => boolean) | null>(null);
 
   const sendMessage = useCallback(
     async (content: string, opts?: SendOptions) => {
@@ -447,6 +495,8 @@ export function useAgentChat({
           id: nanoid(), role: "user", content: text, timestamp: Date.now(), pendingDelivery: true,
           // A card answer keeps its answered card while it waits.
           ...(opts?.cardAnswer ? { customEvents: [cardAnswerMarker(opts.cardAnswer)] } : {}),
+          // The typed mark, live only, for the skill offer (STU-F6a).
+          ...(opts?.typed === true && !opts?.cardAnswer ? { typed: true } : {}),
           // A held send has not reached the server either, so it carries the
           // same mark: a later run-cap refusal must leave no row (review of
           // #821). The retry spreads the bubble, so the mark travels with it.
@@ -458,10 +508,14 @@ export function useAgentChat({
         return;
       }
       if (plan === "requeue") {
+        resetResends(threadId); // no request went out, so none was refused
         holdForUpdate(threadId, text, { front: true, resume: opts?.resume, typed: opts?.typed });
         settleSend("held");
         return;
       }
+
+      // A send of the member's own lets a held send go out by itself again.
+      if (!followUp) noteSend(threadId);
 
       const controller = adopt?.controller ?? new AbortController();
       // Stamp the assistant 1ms after the user so the pair never shares a
@@ -481,6 +535,9 @@ export function useAgentChat({
           // envelope the model reads, and the bubble draws this marker. It
           // persists in `custom_events`, so a reload draws it too.
           ...(opts?.cardAnswer ? { customEvents: [cardAnswerMarker(opts.cardAnswer)] } : {}),
+          // The typed mark, live only (never saved), for the skill offer
+          // (STU-F6a, `lib/studio/skillOffer.ts`). A card answer is never typed.
+          ...(opts?.typed === true && !opts?.cardAnswer ? { typed: true } : {}),
           // WS-51 D-3: on the gateway path the server saves this turn at run
           // start (S4). The chat saves it only once the server answers, so a
           // send the run cap refuses leaves no row behind.
@@ -491,7 +548,7 @@ export function useAgentChat({
       const assistantId = adopt?.assistantId ?? nanoid();
       const assistantMsg: ChatMessage = {
         id: assistantId, role: "assistant", content: "", timestamp: turnTs + 1,
-        streaming: true, toolEvents: [], progressLines: [], isThinkingActive: true,
+        streaming: true, toolEvents: [], progressLines: [], isThinkingActive: true, firstLine: true,
         // Who this turn is from: the agent it was sent to (S9 fix round 3).
         ...agentAuthor(agentNameRef.current),
       };
@@ -542,6 +599,8 @@ export function useAgentChat({
       // The HTTP status of a refused request, so the failure below can tell a
       // refused SESSION from a failed turn. Null for an error inside a stream.
       let failedStatus: number | null = null;
+      // The Retry-After of that refusal, if it named one (task 5635).
+      let failedRetryAfter: string | null = null;
       // Did any response arrive? With none, the app never took the send.
       let gotResponse = false;
       // The run cap refused the send (WS-51 D-3): the turn left the thread.
@@ -554,6 +613,8 @@ export function useAgentChat({
       // gateway steered the words into a run already going.
       let streamRead = false;
       let sawDone = false;
+      // The `done` was a park (RESUME-3a): the run waits on its card.
+      let sawPark = false;
       let runFailed = false;
       let steeredLive = false;
       // The server answered with anything but the run cap, so the chat may
@@ -595,6 +656,8 @@ export function useAgentChat({
         const active = activeContextSlice(prior);
         const history = active
           .filter((m, idx) => m.role !== "system" || (idx === 0 && isCompactionCheckpoint(m)))
+          // A saved failure row holds no words (AO-3b).
+          .filter((m) => !isFailedTurn(m))
           .map((m) => ({ role: m.role, content: m.content }));
 
         // A steer that started a new run has its response already: follow
@@ -645,13 +708,17 @@ export function useAgentChat({
           }),
         });
         gotResponse = true;
+        // Only a room-check 503 names its wait here (task 5635). The deploy
+        // page and `db_busy` send a Retry-After too, and stay an app update.
+        const resRetryAfter = roomCheckRetryAfter(res.headers);
         // Only a 429 can be the run cap, and an update outage is no answer.
         // Any other answer confirms the turn.
-        if (res.status !== 429 && !isUpdateOutage({ status: res.status, gotResponse: true })) confirmTurn();
+        if (res.status !== 429 && !isUpdateOutage({ status: res.status, gotResponse: true, retryAfter: resRetryAfter })) confirmTurn();
         // A stream, or a 202 that steered the words into a live run.
         // A stream: the server took the turn. A 202 is settled below, by
         // what the server did with it.
         if (res.ok && res.status !== 202) settleSend("sent");
+        if (res.ok) resetResends(threadId);
 
         // ── Stand down: this message was folded into a run already going ──
         // docs/multiplayer/README.md §4.6. A 202 means the gateway steered our
@@ -670,7 +737,7 @@ export function useAgentChat({
           const accepted = res.status !== 202 && res.ok && !!res.body;
           // The app is updating: the gateway never saw the edit. Hold it,
           // target and answer included, and change nothing in the thread.
-          if (!accepted && isUpdateOutage({ status: res.status, gotResponse: true })) {
+          if (!accepted && isUpdateOutage({ status: res.status, gotResponse: true, retryAfter: resRetryAfter }) && mayHold(threadId)) {
             if (getSessionState(threadId).abortController === controller) {
               setSessionState(threadId, (prev) => ({ ...prev, isLoading: false, abortController: null }));
             }
@@ -728,6 +795,7 @@ export function useAgentChat({
         if (!res.ok || !res.body) {
           const text = await res.text().catch(() => `status ${res.status}`);
           failedStatus = res.status;
+          failedRetryAfter = resRetryAfter;
           throw new Error(text);
         }
 
@@ -800,6 +868,17 @@ export function useAgentChat({
                 sawDone = true;
                 clearCardLog(threadId);
                 upd((m) => applyStreamEvent(m, evt, fold));
+                // RESUME-3a: a park settles the reply, and its card stays on
+                // screen. A remount takes the card from the pending asks only.
+                // A slot of a redraft still ends (C3).
+                if (evt.parked === true) {
+                  sawPark = true;
+                  // Task 6226: a parked reply with no answer text says that it
+                  // waits, with the words of the saved row (`lib/chatStop.ts`).
+                  upd(withWaitingLine);
+                  emitAgentEvent("onRunRested", { threadId });
+                  break;
+                }
                 emitAgentEvent("onRunFinalized", { runId: String(evt.run_id ?? ""), threadId });
                 break;
               case "state":
@@ -813,9 +892,13 @@ export function useAgentChat({
                 break;
               case "custom": {
                 const evtName = String(evt.name ?? "");
+                // ASK-1b: a question card stands where it was asked.
+                const place = QUESTION_EVENTS.has(evtName)
+                  ? turnPlaceOf(getSessionState(threadId).messages.find((x) => x.id === assistantId))
+                  : undefined;
                 // A chat that mounts again draws the card of the run again.
-                noteCardEvent(threadId, evtName, evt.value ?? evt.data);
-                emitAgentEvent("onCustomEvent", { name: evtName, value: evt.value ?? evt.data, threadId });
+                noteCardEvent(threadId, evtName, evt.value ?? evt.data, place);
+                emitAgentEvent("onCustomEvent", { name: evtName, value: evt.value ?? evt.data, threadId, place });
                 if ((evtName === "artifact_created" || evtName === "artifact_updated") && onArtifactRef.current) {
                   const data = (evt.value ?? evt.data) as Record<string, unknown> | undefined;
                   onArtifactRef.current({
@@ -840,13 +923,48 @@ export function useAgentChat({
                   const data = (evt.value ?? evt.data) as Record<string, unknown> | undefined;
                   emitAgentEvent("onGuide", { guideId: String(data?.guide_id ?? ""), threadId });
                 }
+                // CS-3b: the phase of the run shows as fixed words, until the
+                // first real step. An unknown name draws nothing. Never kept.
+                if (evtName === RUN_PHASE_EVENT) {
+                  const word = phaseWordOf(evt.value ?? evt.data);
+                  if (word) {
+                    dispatchRun(threadId, { type: "phase", at: Date.now(), word });
+                    upd((m) => (m.content.trim() || (m.toolEvents?.length ?? 0) > 0 ? m : { ...m, phaseWord: word }));
+                  }
+                  // A phase proves nothing moved: no run event follows it.
+                  continue;
+                }
+                // Task 5843: the step-line mark stays on the message, so the
+                // turn splits its step lines. It proves nothing moved, so no
+                // run event follows it, and a later phase still shows.
+                if (evtName === STEP_NARRATION_EVENT) {
+                  upd((m) => withCustomEvent(m, evtName, evt.value ?? evt.data));
+                  continue;
+                }
+                // SBX-21c: a quiet step shows fixed words on the run row. Only
+                // the boolean `on` is read, and the event is never kept.
+                if (evtName === QUIET_STEP_EVENT) {
+                  const on = quietStepOf(evt.value ?? evt.data);
+                  if (on !== null) {
+                    dispatchRun(threadId, { type: "quiet", at: Date.now(), word: on ? QUIET_STEP_WORDS : null });
+                    upd((m) => (!!m.quietStep === on ? m : { ...m, quietStep: on }));
+                  }
+                  break;
+                }
+                // HRD-6: the line of a slow step shows under that step. Live
+                // loop ONLY, and never kept on the message's custom events.
+                if (evtName === PROGRESS_EVENT) {
+                  upd((m) => withProgressNotice(m, evt.value ?? evt.data));
+                  break;
+                }
                 // HITL control events (ask_questions / ask_user / confirm) are
                 // rendered by the inline ElicitationCard — they are NOT data to
                 // display.  Storing them in customEvents made them surface in the
                 // generic "Interactive view" AG-UI panel too, a duplicate that
                 // never cleared after the user answered.  Skip persisting them;
                 // the asking already shows in the thinking stream as a tool call.
-                if (!HITL_CONTROL_EVENTS.has(evtName) && evtName !== NAVIGATE_EVENT && evtName !== GUIDE_EVENT) {
+                // CS-3a: the phase of the run is never kept either.
+                if (!HITL_CONTROL_EVENTS.has(evtName) && evtName !== RUN_PHASE_EVENT && evtName !== NAVIGATE_EVENT && evtName !== GUIDE_EVENT && evtName !== PROGRESS_EVENT) {
                   upd((m) => withCustomEvent(m, evtName, evt.value ?? evt.data));
                 }
                 break;
@@ -857,7 +975,11 @@ export function useAgentChat({
             }
             // The step after this event, for the one run state.
             // An event that proves the run moved on settles its question.
-            noteRunMoved(threadId, String(evt.type ?? ""));
+            // ASK-1b: the chat asks the server whether each moved question still waits.
+            {
+              const moved = noteRunMoved(threadId, String(evt.type ?? ""));
+              if (moved.length) emitAgentEvent("onCustomEvent", { name: QUESTION_MOVED, value: { request_ids: moved }, threadId });
+            }
             if (evt.type !== "done" && ownsStream(threadId, assistantId, streamToken)) {
               const tail = getSessionState(threadId).messages;
               let m: ChatMessage | undefined;
@@ -879,7 +1001,7 @@ export function useAgentChat({
           if (getSessionState(threadId).abortController === controller) {
             setSessionState(threadId, (prev) => ({ ...prev, isLoading: false, abortController: null }));
           }
-          if (isUpdateOutage({ status: failedStatus, gotResponse, err })) holdEdit(!!opts?.fromHold);
+          if (isUpdateOutage({ status: failedStatus, gotResponse, err, retryAfter: failedRetryAfter }) && mayHold(threadId)) holdEdit(!!opts?.fromHold);
           else answerEdit({ ok: false, reason: EDIT_UNSENT });
           return;
         }
@@ -896,15 +1018,17 @@ export function useAgentChat({
         // The app is updating: the gateway did not take this send. Hold it
         // once, show ONE notice, and send it when the gateway is back. The
         // composer stays live (lib/chatRecovery.ts, incident 2026-10-09).
-        if (isUpdateOutage({ status: failedStatus, gotResponse, err })) {
+        // It goes out by itself three times at the most (`mayHold`, task
+        // 6025). After that it is a refusal, with its error card and Retry.
+        const outage = isUpdateOutage({ status: failedStatus, gotResponse, err, retryAfter: failedRetryAfter });
+        if (outage && (followUp || mayHold(threadId))) {
           setSessionState(threadId, (prev) => ({
             ...prev,
             messages: prev.messages.filter((m) => m.id !== assistantId),
-            // A follow-up is asked again once the app is back. It holds no
-            // words, so it never goes in the held sends.
-            ...(followUp ? { steerOwed: true } : {}),
           }));
-          if (followUp) { heldAgain = true; return; }
+          // A follow-up holds no words, so it never goes in the held sends.
+          // It asks again later, with a growing wait (`lib/chatSteer.ts`).
+          if (followUp) { heldAgain = true; followUpAfterOutage(threadId); return; }
           holdForUpdate(threadId, userMsg.content, {
             userMsgId: userMsg.id, front: !!held, resume: opts?.resume, typed: opts?.typed,
           });
@@ -929,7 +1053,7 @@ export function useAgentChat({
         const isBrowserNetworkError =
           err instanceof TypeError || err instanceof DOMException;
         const isDisconnect =
-          isBrowserNetworkError && (
+          isBrowserNetworkError && !outage && (
             err instanceof DOMException && err.name === "AbortError" ||
             lc.includes("failed to fetch") ||
             lc.includes("fetch") ||
@@ -971,6 +1095,10 @@ export function useAgentChat({
           onRunCapped: opts?.cardAnswer || !onRunCappedRef.current
             ? undefined
             : (words: string) => onRunCappedRef.current?.(words, opts?.typed === true),
+          // Task 5635: a 503 with a Retry-After goes again ONCE, after that
+          // wait. Its card shows while it waits. A 403 never goes again.
+          retryAfter: failedRetryAfter,
+          autoRetry: (cardId: string) => { retryRefusedRef.current?.(cardId); },
         });
         capped = outcome === "capped";
         settleSend("refused");
@@ -999,7 +1127,7 @@ export function useAgentChat({
           // while it ran. `finishing` asks the server (`lib/runStatus.ts`).
           const at = Date.now();
           if (runFailed) dispatchRun(threadId, { type: "failed", at });
-          else if (sawDone) dispatchRun(threadId, { type: "stream_end", at, terminal: true });
+          else if (sawDone) dispatchRun(threadId, { type: "stream_end", at, terminal: true, ...(sawPark ? { parked: true } : {}) });
           else if (streamRead || steeredLive) dispatchRun(threadId, { type: "stream_end", at, terminal: false });
           else dispatchRun(threadId, { type: "abandon", at });
         }
@@ -1011,6 +1139,47 @@ export function useAgentChat({
 
   // The held sends of an app update go out through the latest sender.
   useEffect(() => { registerSender(threadId, sendMessage); }, [threadId, sendMessage]);
+
+  // ── Retry of a refused request (task 5635) ─────────────────────────────
+  // A refused turn goes again as the SAME turn: its bubble and its id stay,
+  // so the server saves no second row (the held-send path, `heldId`). The
+  // row of a refused load or save goes, and the save line sends again.
+  // Returns false for a card that is not a refusal, so the caller uses the
+  // chat's one retry path (`lib/chatRetry.ts`).
+  const retryRefused = useCallback((cardId: string): boolean => {
+    const st = getSessionState(threadId);
+    if (cardId === CHAT_SYNC_REFUSAL_ID) {
+      unblockSave(threadId);
+      clearSyncRefusal(threadId);
+      return true;
+    }
+    const plan = refusedTurnOf(st.messages, cardId);
+    if (!plan) return false;
+    resetResends(threadId);
+    setSessionState(threadId, (prev) => ({
+      ...prev,
+      error: null,
+      messages: prev.messages.filter((m) => m.id !== cardId),
+    }));
+    void sendMessage(plan.content, { heldId: plan.turnId });
+    return true;
+  }, [threadId, sendMessage]);
+  useEffect(() => { retryRefusedRef.current = retryRefused; }, [retryRefused]);
+
+  // A save or a load of this thread that the server refused shows its row
+  // (task 5635). A refused load may go again once, after its Retry-After:
+  // the poll below asks at that time. A save that worked clears the row.
+  useEffect(() => {
+    // A save that a refusal blocked while this chat was not mounted emitted
+    // to nobody. Show its row now, so the member gets Retry (task 5635).
+    const blocked = saveBlockedBy(threadId);
+    if (blocked) showSyncRefusal(threadId, blocked, { autoRetry: false });
+    return onSaveRefused((r) => {
+      if (r.sessionId !== threadId) return;
+      if (r.status < 300) clearSyncRefusal(threadId);
+      else showSyncRefusal(threadId, r, { autoRetry: !!r.load });
+    });
+  }, [threadId]);
   // The nav's run badge names the app of a run by its agent (WS-51 S1).
   useEffect(() => { setSessionAgent(threadId, agentName); }, [threadId, agentName]);
   const retryHeld = useCallback(() => { void retryHeldNow(threadId); }, [threadId]);
@@ -1027,6 +1196,8 @@ export function useAgentChat({
     const card = opts?.cardAnswer ?? null;
     // §18.11 step 1: the member's own version of an open new-mail card.
     const draft = cardDraftRef.current?.() ?? [];
+    // ASK-1: a card answer is no steer past the card, so it sends no picks.
+    const picks = card ? null : (cardPicksRef.current?.() ?? null);
     const out = await sendSteer({
       threadId,
       text: content,
@@ -1050,6 +1221,8 @@ export function useAgentChat({
         userMessageTs,
         ...(card ? { cardAnswer: card } : {}),
         ...(draft.length ? { cardDraft: draft } : {}),
+        // ASK-1: the picks of a waiting question card, made before the words.
+        ...(picks ? { cardPicks: picks } : {}),
         // WS-63 D-PZ-37: a steer carries the typed mark the same way a send
         // does. Only the composer sets it (`lib/typedMark.ts`).
         ...typedField(opts?.typed),
@@ -1071,12 +1244,15 @@ export function useAgentChat({
   const steerOwed = !!sessionState.steerOwed;
   const outageNow = sessionState.outage;
   const recoveringNow = sessionState.recovering;
+  // Task 6228: a Stop in flight holds the follow-up (`followUpDue`). A failed
+  // Stop clears `stopping`, so the effect runs again then.
+  const stoppingNow = !!sessionState.stopping;
   useEffect(() => {
     const st = getSessionState(threadId);
     if (!followUpDue(st, modeRef.current)) return;
     setSessionState(threadId, (prev) => ({ ...prev, steerOwed: false }));
     void sendMessage("", { steerFollowUp: true });
-  }, [threadId, steerOwed, isLoading, outageNow, recoveringNow, sendMessage]);
+  }, [threadId, steerOwed, isLoading, outageNow, recoveringNow, stoppingNow, sendMessage]);
 
   const clearMessages = useCallback(() => {
     setSessionState(threadId, (prev) => ({ ...prev, messages: [], error: null }));
@@ -1118,10 +1294,10 @@ export function useAgentChat({
     // is a NEW run (another tab, a phone, a room member): the run state
     // holds no message for it, and a finished reply is never its target
     // (review of #1171, P1).
-    const last = st0.messages[st0.messages.length - 1];
-    const known = st0.run.messageId
-      ? st0.messages.find((m) => m.id === st0.run.messageId && m.role === "assistant")
-      : undefined;
+    // RESUME-3d: a live continuation that the list names with its reply row
+    // replays into that row, with no read of the saved rows
+    // (`attachPickOf`).
+    const pick = attachPickOf(st0.run, st0.messages, isInterruptedReply);
     // The server named ANOTHER run than the one this chat streamed (its
     // identity differs, re-review of #1171). A reply still marked streaming
     // is the old run's: it settles, and the new run never replays into it.
@@ -1134,8 +1310,8 @@ export function useAgentChat({
           : m)),
       }));
     }
-    let target = known ?? (!stale && isInterruptedReply(last) ? last : undefined);
-    if (!target) {
+    let target = pick.target ?? undefined;
+    if (pick.readSaved) {
       // The server saved the run's rows under THEIR ids: the member's turn
       // at run start (WS-51 S4), and the reply at each checkpoint of
       // `api/agent/chat/route.ts`. A run started elsewhere draws its prompt
@@ -1147,11 +1323,11 @@ export function useAgentChat({
         const now = getSessionState(threadId).messages;
         const plan = planReplay(saved, now, reject(now));
         if (plan.target) target = plan.target;
+        // The rows go in by the server's order (task 4146,
+        // `lib/chatOrder.ts`), never appended after the chat's own rows.
         setSessionState(threadId, (prev) => {
-          const add = planReplay(saved, prev.messages, reject(prev.messages));
-          const t = add.target && !prev.messages.some((m) => m.id === add.target!.id) ? [add.target] : [];
-          const rows = [...add.missing, ...t];
-          return rows.length ? { ...prev, messages: [...prev.messages, ...rows] } : prev;
+          const next = placeReplayRows(prev.messages, saved, planReplay(saved, prev.messages, reject(prev.messages)));
+          return next === prev.messages ? prev : { ...prev, messages: next };
         });
       }
     }
@@ -1163,7 +1339,10 @@ export function useAgentChat({
       dispatchRun(threadId, { type: "attach_skipped", at: Date.now() });
       return;
     }
-    const lastId = target?.id ?? nanoid();
+    // RESUME-3a (C2): a continuation whose reply row the server named replays
+    // into that row, so the fold at its end draws no second bubble. The 200
+    // names it (RESUME-3a), or the list does (RESUME-3d).
+    const lastId = replayIdOf(target, pick.resumeId, nanoid);
     const lastContent = target?.content || "";
     const placeholder = !target;
     // No thinking flag yet: the status row says the run works, and the
@@ -1188,7 +1367,12 @@ export function useAgentChat({
     dispatchRun(threadId, { type: "attach", at: Date.now(), messageId: lastId });
 
     let reconToken: string | null = null;
-    let terminal = false;
+    // How the replay ends: `terminal` after a `done`, `parked` when that
+    // `done` was a park (RESUME-3a). RESUME-3b: a `run_resumed` opens it
+    // again, so only the last `done` after it ends the replay.
+    let end: ReplayEnd = REPLAY_OPEN;
+    // RESUME-2d: the server kept this run from this reader (`withheld`).
+    let withheldEnd = false;
     let streamed = false;
     try {
       const curState = getSessionState(threadId);
@@ -1243,6 +1427,12 @@ export function useAgentChat({
         progressLines: [],
         customEvents: [],
         isThinkingActive: true,
+        // CS-1: a run that this tab joins again has no first line, even in the tab that sent it.
+        firstLine: undefined,
+        // CS-3b: nor a phase. A joined run has none until a new one arrives.
+        phaseWord: undefined,
+        // SBX-21c: nor a quiet step. The replay sets it again, in order.
+        quietStep: undefined,
         streaming: true,
       } : null;
       const hasBody = (m: ChatMessage | null | undefined) =>
@@ -1310,6 +1500,9 @@ export function useAgentChat({
         for await (const evt of readSSEEvents(
           res.body, threadId, () => !!reconToken && ownsStream(threadId, lastId, reconToken),
         )) {
+            // RESUME-3b: the end of the replay is the last `done` after the
+            // last `run_resumed` (`lib/chatResume.ts`). Every frame passes.
+            end = replayEndAfter(end, evt);
             switch (evt.type) {
               // Common message-state events — same handling as the live loop
               // (see applyStreamEvent).  A replayed stream never carries todos,
@@ -1340,9 +1533,15 @@ export function useAgentChat({
                 // ElicitationCard via the subscriber and are NOT stored as
                 // displayable customEvents (no duplicate "Interactive view").
                 const evtName = String(evt.name ?? "");
+                // ASK-1b: a question card stands where it was asked. The place
+                // comes from the copy that the replay builds, never from the
+                // saved reply, which may hold what came after the question.
+                const place = QUESTION_EVENTS.has(evtName)
+                  ? turnPlaceOf(shadow ?? getSessionState(threadId).messages.find((x) => x.id === lastId))
+                  : undefined;
                 // A chat that mounts again draws the card of the run again.
-                noteCardEvent(threadId, evtName, evt.value ?? evt.data);
-                emitAgentEvent("onCustomEvent", { name: evtName, value: evt.value ?? evt.data, threadId });
+                noteCardEvent(threadId, evtName, evt.value ?? evt.data, place);
+                emitAgentEvent("onCustomEvent", { name: evtName, value: evt.value ?? evt.data, threadId, place });
                 if ((evtName === "artifact_created" || evtName === "artifact_updated") && onArtifactRef.current) {
                   const data = (evt.value ?? evt.data) as Record<string, unknown> | undefined;
                   onArtifactRef.current({
@@ -1353,22 +1552,78 @@ export function useAgentChat({
                     quiet: isQuietArtifact(data),
                   });
                 }
+                // HRD-6: this loop replays the run, then follows it LIVE. The
+                // replay brings each line and its clear in order, so the end
+                // state is the true one: a line that still runs shows, and a
+                // line that ended or went to a card is gone. Never saved.
+                if (evtName === PROGRESS_EVENT) {
+                  updLast((m) => withProgressNotice(m, evt.value ?? evt.data));
+                }
+                // CS-3b: a run phase that arrives on a joined run shows as fixed words, and
+                // only until the first real event. The replay never keeps it on the message.
+                if (evtName === RUN_PHASE_EVENT) {
+                  const word = phaseWordOf(evt.value ?? evt.data);
+                  if (word) {
+                    dispatchRun(threadId, { type: "phase", at: Date.now(), word });
+                    updLast((m) => (m.content.trim() || (m.toolEvents?.length ?? 0) > 0 ? m : { ...m, phaseWord: word }));
+                  }
+                  // A phase proves nothing moved: no run event follows it.
+                  continue;
+                }
+                // Task 5843: the step-line mark, as in the live loop: kept, and
+                // no run event follows it.
+                if (evtName === STEP_NARRATION_EVENT) {
+                  updLast((m) => withCustomEvent(m, evtName, evt.value ?? evt.data));
+                  continue;
+                }
+                // SBX-21c: the replay brings each quiet "on" and "off" in order,
+                // so the row ends in the true state. Never kept on the message.
+                if (evtName === QUIET_STEP_EVENT) {
+                  const on = quietStepOf(evt.value ?? evt.data);
+                  if (on !== null) {
+                    dispatchRun(threadId, { type: "quiet", at: Date.now(), word: on ? QUIET_STEP_WORDS : null });
+                    updLast((m) => (!!m.quietStep === on ? m : { ...m, quietStep: on }));
+                  }
+                  break;
+                }
                 // A replayed `navigate` moves no page (WS-62 CF-3 done-when 6),
-                // and it draws nothing either.
-                if (!HITL_CONTROL_EVENTS.has(evtName) && evtName !== NAVIGATE_EVENT && evtName !== GUIDE_EVENT) {
+                // and it draws nothing either. CS-3a: nor does a run phase.
+                if (!HITL_CONTROL_EVENTS.has(evtName) && evtName !== RUN_PHASE_EVENT && evtName !== NAVIGATE_EVENT && evtName !== GUIDE_EVENT && evtName !== PROGRESS_EVENT) {
                   updLast((m) => withCustomEvent(m, evtName, evt.value ?? evt.data));
                 }
                 break;
               }
               case "done":
-                terminal = true;
                 clearCardLog(threadId);
                 // Restore a trailing answer folded into the timeline (turn ended
                 // on a tool call) and mark the message settled — the shared
                 // reducer does the un-fold + streaming:false in one update.
                 updLast((m) => applyStreamEvent(m, evt, fold));
+                // RESUME-3a: a park, as in the live loop. The card stays, and
+                // a slot of a redraft ends (C3).
+                // Task 6226: the waiting line, as in the live loop.
+                if (end.parked) updLast(withWaitingLine);
+                if (end.parked) emitAgentEvent("onRunRested", { threadId });
+                withheldEnd = evt.withheld === true;
+                break;
+              case RUN_RESUMED_FRAME:
+                // RESUME-3b, case A: the parked run goes on in this reply, so
+                // the reply streams again after a `done` in the middle.
+                // Task 6226: the waiting line of the park goes, so the
+                // resumed reply never shows it.
+                updLast(withoutWaitingLine);
+                updLast((m) => ({ ...m, streaming: true, isThinkingActive: true }));
                 break;
               case "error":
+                // RUN-CEIL-1 (task 4718): the one failure that a joined run
+                // shows with a notice. The replay commits first, so the reply
+                // that stays above the notice is whole.
+                if (evt.code === "answer_cap" && reconToken && ownsStream(threadId, lastId, reconToken)) {
+                  if (shadow && hasBody(shadow)) commit();
+                  shadow = null;
+                  settleReplayedCap(threadId, lastId, evt);
+                  break;
+                }
                 // The agent emitted an error during its run (e.g. Copilot
                 // SDK "Load failed" during model warmup).  Don't abort the
                 // entire reconnection — the agent may have recovered and
@@ -1383,7 +1638,14 @@ export function useAgentChat({
                 }));
                 break;
             }
-            noteRunMoved(threadId, String(evt.type ?? ""));
+            // ASK-1b: the chat asks the server whether each moved question still waits.
+            {
+              const moved = noteRunMoved(threadId, String(evt.type ?? ""));
+              if (moved.length) emitAgentEvent("onCustomEvent", { name: QUESTION_MOVED, value: { request_ids: moved }, threadId });
+              // The same for an approval card, in a replay only.
+              const approvals = approvalsMoved(threadId, String(evt.type ?? ""));
+              if (approvals.length) emitAgentEvent("onCustomEvent", { name: APPROVAL_MOVED, value: { request_ids: approvals }, threadId });
+            }
             if (evt.type !== "done" && evt.type !== "error") noteEvent();
         }
       } finally {
@@ -1394,7 +1656,7 @@ export function useAgentChat({
         if (shadow && hasBody(shadow)) commit();
         else shadow = null;
       }
-      if (!terminal) updLast((m) => ({ ...m, streaming: false, isThinkingActive: false }));
+      if (!end.terminal) updLast((m) => ({ ...m, streaming: false, isThinkingActive: false }));
       else updLast((m) => applyStreamEvent(m, { type: "done" }, fold));
     } catch {
       // Reconnect failed (network error, timeout, etc.) — polling handles it.
@@ -1419,14 +1681,18 @@ export function useAgentChat({
         setSessionState(threadId, (prev) => ({
           ...prev,
           // Nothing came back: polling fills the reply from the saved row.
-          recovering: !recovered,
-          runStatus: recovered ? "idle" : "recovering",
+          // A withheld run is not this reader's: nothing to recover.
+          recovering: !recovered && !withheldEnd,
+          runStatus: recovered || withheldEnd ? "idle" : "recovering",
         }));
         // The run state hears how the stream ended. With no terminal event
         // the server answers whether the run goes on.
         // No stream: the next attach waits longer (`attach_failed`), so a run
         // that cannot replay is never asked in a loop.
-        if (streamed) dispatchRun(threadId, { type: "stream_end", at: Date.now(), terminal });
+        // RESUME-2d: a withheld end is no "Done". The chat rests and does not
+        // attach to that run again while the server lists it.
+        if (streamed && withheldEnd) dispatchRun(threadId, { type: "attach_withheld", at: Date.now() });
+        else if (streamed) dispatchRun(threadId, { type: "stream_end", at: Date.now(), terminal: end.terminal, ...(end.terminal && end.parked ? { parked: true } : {}) });
         else dispatchRun(threadId, { type: "attach_failed", at: Date.now() });
       }
     }
@@ -1588,7 +1854,7 @@ export function useAgentChat({
     void attach(ctrl, () => ctrl.signal.aborted);
   }, [wantAttach, attach]);
 
-  const stopGeneration = useCallback((): Promise<string | null> => {
+  const stopGeneration = useCallback((source?: CancelSource): Promise<string | null> => {
     // 1. Tell the backend to ACTUALLY cancel the run.  Without this the agent
     //    keeps executing detached server-side (burning tokens, writing files)
     //    because it's decoupled from the HTTP response lifecycle. The chat
@@ -1600,7 +1866,7 @@ export function useAgentChat({
     // and a new send after it, must not be stopped by this late answer.
     const stoppedStream = getSessionState(threadId).abortController;
     setSessionState(threadId, stopStarted);
-    return cancelRun(threadId).then((out) => {
+    return cancelRun(threadId, undefined, source).then((out) => {
       if (!out.ok) {
         // The run stays live: its stream keeps reading, and Stop tries again.
         setSessionState(threadId, (prev) => stopFailed(prev, out.reason));
@@ -1617,6 +1883,16 @@ export function useAgentChat({
       //    for the next polling tick to clear the stale flag).
       setSessionState(threadId, stopConfirmed);
       cancelFollowUp(threadId);
+      // Task 6228: a reply with no answer text says that it stopped, with
+      // the words that the server saves (`lib/chatStop.ts` stoppedLine).
+      // Only when the gateway stopped a run: a run that had already ended
+      // keeps its reply as it is.
+      if (out.cancelled) {
+        setSessionState(threadId, (prev) => {
+          const messages = withStoppedLine(prev.messages);
+          return messages === prev.messages ? prev : { ...prev, messages };
+        });
+      }
       dispatchRun(threadId, { type: "stop", at: Date.now() });
       clearCardLog(threadId);
       return null;
@@ -1654,6 +1930,13 @@ export function useAgentChat({
       }
       // Regardless, still poll so we don't miss messages.
     }
+
+    // A refused load or save shows its row, and nothing polls in silence
+    // behind it (task 5635). Only the member's Retry, or the one automatic
+    // retry of a 503, asks again.
+    const refusalRow = messages.find((m) => m.id === CHAT_SYNC_REFUSAL_ID);
+    const refusal = refusalRow ? refusalViewOf(refusalRow) : null;
+    if (refusalRow && !refusal?.retryAt) return;
 
     let cancelled = false;
     let pollTimer: ReturnType<typeof setTimeout>;
@@ -1702,7 +1985,24 @@ export function useAgentChat({
         );
         // A failed poll used to end the polling for good, and a recovery
         // then stayed "Reconnecting…" with a Stop button until a reload.
+        // A 403, a room-check 503 or another 5xx shows its row and
+        // stops here (task 5635): the poll asked again every 10 s in silence.
+        // An app update (502, 504, a bare 503) keeps the poll alive, so the
+        // recovery fallback can fire, and the shell's outage notice shows.
+        const pollRetryAfter = res.ok ? null : roomCheckRetryAfter(res.headers);
+        const refusedPoll = !res.ok && refusalShowsRow(res.status, pollRetryAfter);
+        if (refusedPoll) {
+          const text = await res.text().catch(() => "");
+          showSyncRefusal(threadId, { status: res.status, text, retryAfter: pollRetryAfter }, { autoRetry: true });
+          return;
+        }
+        // A 401 says the session ended (task 6025). Only a recovery asks on,
+        // until it falls back to idle.
+        if (res.status === 401 && !getSessionState(threadId).recovering) return;
         if (!res.ok) { pollAgain(10000); return; }
+        // A load that works says nothing about a blocked save line: its row
+        // stays until Retry, so the line never stops in silence (task 5635).
+        if (!saveBlockedBy(threadId)) clearSyncRefusal(threadId);
         // The gateway serves this endpoint in camelCase (chat.py
         // _render_message) and always has. This mapper read snake_case, so
         // every recovery poll rebuilt messages with an empty tool timeline, no
@@ -1726,7 +2026,7 @@ export function useAgentChat({
         // Map remote format to ChatMessage.  Drop stale __ERROR__ system
         // messages persisted by older builds — transient errors must never
         // resurface via polling.
-        const remoteMsgs: ChatMessage[] = remote
+        const remoteMsgs: ChatMessage[] = foldFailedTurns(remote
           .filter((r) => !(r.role === "system" && (r.content ?? "").startsWith("__ERROR__")))
           .map((r) => ({
           id: r.id,
@@ -1762,7 +2062,7 @@ export function useAgentChat({
           authorKind: r.authorKind ?? undefined,
           redacted: r.redacted || undefined,
           redactedCaps: r.redactedCaps,
-        }));
+        })));
 
         // Content-aware merge.  Handles two recovery cases:
         //   (a) New messages appended on the server (count grew).
@@ -1776,112 +2076,18 @@ export function useAgentChat({
           return;
         }
 
-        const localById = new Map(cur.messages.map((m) => [m.id, m]));
-        let changed = false;
-
-        // Find the longest local assistant content (to detect server growth
-        // even when ids differ, e.g. local nanoid vs server assistant-<tid>).
-        const localAssistantContents = cur.messages
-          .filter((m) => m.role === "assistant")
-          .map((m) => m.content);
-
-        const merged: ChatMessage[] = [...cur.messages];
-
+        const fresh: ChatMessage[] = [];
         for (const rm of remoteMsgs) {
           // An edit removed this row. A read from before the gateway's
           // delete must not bring it back (lib/chatEdit.ts tombstones).
           if (isSuperseded(threadId, rm.id)) continue;
-          const localMatch = localById.get(rm.id);
-          if (localMatch) {
-            // Same id — update if the server has more content/tool events/
-            // reasoning/custom events.  Custom events count: the run-boundary
-            // fold persists generative_ui + artifact cards this client may
-            // never have seen (dropped SSE), and they are the whole payload of
-            // an inline AG-UI card.
-            if (
-              rm.content.length > localMatch.content.length ||
-              (rm.toolEvents?.length ?? 0) > (localMatch.toolEvents?.length ?? 0) ||
-              (rm.reasoningBlocks?.length ?? 0) > (localMatch.reasoningBlocks?.length ?? 0) ||
-              (rm.customEvents?.length ?? 0) > (localMatch.customEvents?.length ?? 0) ||
-              // Authorship arriving for the first time is itself news: an
-              // optimistic local turn has no author until the server stamps
-              // one, and without this the name never appears until the next
-              // token grows the row.
-              (!!rm.authorKind && !localMatch.authorKind)
-            ) {
-              const idx = merged.findIndex((m) => m.id === rm.id);
-              if (idx >= 0) {
-                // Spreading `rm` wholesale used to REPLACE the local stream
-                // artifacts with the server's — so a poll that fired only
-                // because the server content had grown also blanked the
-                // generative_ui cards this client had already rendered live
-                // (the "my UI card closed when I sent the next message" bug).
-                // Each artifact list is monotonic: keep whichever side has more.
-                const richer = <T,>(a?: T[], b?: T[]): T[] | undefined =>
-                  (a?.length ?? 0) >= (b?.length ?? 0) ? a : b;
-                merged[idx] = {
-                  ...localMatch,
-                  ...rm,
-                  // A poll can now fire for authorship alone, so the content
-                  // must not shrink just because the server row is a beat
-                  // behind.  A redacted row is the exception: its notice is
-                  // the whole point and always wins.
-                  content: rm.redacted || rm.content.length >= localMatch.content.length
-                    ? rm.content
-                    : localMatch.content,
-                  toolEvents: richer(rm.toolEvents, localMatch.toolEvents),
-                  customEvents: richer(rm.customEvents, localMatch.customEvents),
-                  reasoningBlocks: richer(rm.reasoningBlocks, localMatch.reasoningBlocks),
-                  progressLines: richer(rm.progressLines, localMatch.progressLines),
-                  segments: richer(rm.segments, localMatch.segments),
-                  // Authorship only ever GROWS, same as the lists above: a poll
-                  // that answers from a pre-authorship row (or an older
-                  // gateway) carries `undefined`, and spreading that over a
-                  // name we already know would silently un-attribute the turn.
-                  authorEmail: rm.authorEmail ?? localMatch.authorEmail,
-                  authorKind: rm.authorKind ?? localMatch.authorKind,
-                  redacted: rm.redacted ?? localMatch.redacted,
-                  redactedCaps: rm.redactedCaps ?? localMatch.redactedCaps,
-                  streaming: false,
-                };
-                changed = true;
-              }
-            }
-            continue;
-          }
-
-          // No id match.  If this is an assistant message whose content is a
-          // superset of a local partial assistant message, replace that local
-          // partial (refresh recovery — server has the fuller version).
-          if (rm.role === "assistant" && rm.content) {
-            const supersedesIdx = merged.findIndex(
-              (m) =>
-                m.role === "assistant" &&
-                m.content &&
-                rm.content.startsWith(m.content) &&
-                rm.content.length >= m.content.length,
-            );
-            if (supersedesIdx >= 0) {
-              const superseded = merged[supersedesIdx];
-              merged[supersedesIdx] = {
-                ...rm,
-                // Same "only grows" rule — the local partial may already know
-                // which agent spoke even when this server row does not.
-                authorEmail: rm.authorEmail ?? superseded.authorEmail,
-                authorKind: rm.authorKind ?? superseded.authorKind,
-                streaming: false,
-              };
-              changed = true;
-              continue;
-            }
-            // Skip if identical content already present anywhere.
-            if (localAssistantContents.includes(rm.content)) continue;
-          }
-
-          // Genuinely new message.
-          merged.push(rm);
-          changed = true;
+          fresh.push(rm);
         }
+        // The one merge of server rows (task 4146, `lib/chatOrder.ts`): a
+        // row of the same id only grows, and a new row takes its place by
+        // the server's order. Appending one put a prompt after its reply.
+        const merged = mergePolledRows(cur.messages, fresh);
+        const changed = merged !== cur.messages;
 
         if (changed) {
           lastKnownCount = merged.length;
@@ -1935,7 +2141,8 @@ export function useAgentChat({
     // let the poll function dynamically adjust based on recovering/incomplete state.
     const hasMessages = messages.length > 0;
     const initialInterval = hasMessages ? 2000 : 30000;
-    pollTimer = setTimeout(poll, initialInterval);
+    // The one automatic retry of a 503 waits for its Retry-After.
+    pollTimer = setTimeout(poll, refusal?.retryAt ? Math.max(0, refusal.retryAt - Date.now()) : initialInterval);
 
     return () => { cancelled = true; clearTimeout(pollTimer); };
   }, [threadId, messages, isLoading]);
@@ -1946,7 +2153,7 @@ export function useAgentChat({
 
   return {
     messages, isLoading, error, sendMessage, steerMessage, clearMessages, stopGeneration, setMessages,
-    recovering, runStatus, outage, retryHeld, run: sessionState.run,
+    recovering, runStatus, outage, retryHeld, retryRefused, run: sessionState.run,
     stopping: !!sessionState.stopping, stopError: sessionState.stopError ?? null,
   };
 }

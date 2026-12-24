@@ -568,8 +568,10 @@ def _live_refusals(
     """The refusal statuses that still count.
 
     Every status: inside the window. 401 and 402: not cleared by a healthy
-    probe after them. 403 and 429: at least ``repeat`` of them inside the
-    window, and no SERVED call on this vendor since the latest one.
+    probe after them. For a vendor with no probe (``probe_status`` None or
+    ``not_exposed``), a SERVED call after them clears them too (AO-1).
+    403 and 429: at least ``repeat`` of them inside the window, and no SERVED
+    call on this vendor since the latest one.
     """
     healthy_probe_at = (
         h.balance_checked_at
@@ -587,6 +589,15 @@ def _live_refusals(
             status in _SUPERSEDED_BY_PROBE
             and healthy_probe_at is not None
             and healthy_probe_at > at
+        ):
+            continue
+        # A vendor with no probe (Anthropic, OpenAI) cannot clear a 402 by a
+        # probe. A call that it SERVED after the 402 proves the top-up worked.
+        if (
+            status in _SUPERSEDED_BY_PROBE
+            and h.probe_status in (None, "not_exposed")
+            and h.last_success_at is not None
+            and h.last_success_at > at
         ):
             continue
         if status in _NEEDS_REPEAT:
@@ -643,8 +654,10 @@ def assess(
 
       * ``out`` (cause ``payment``) — the vendor says the account cannot
         serve, or the balance is zero or less, or ONE recent 402 with no
-        healthy probe after it.
-      * ``refusing`` (cause ``key``) — ONE recent 401, or ``repeat`` 403s in
+        healthy probe after it. A vendor with no probe clears it with a
+        served call after it instead.
+      * ``refusing`` (cause ``key``) — ONE recent 401 (cleared as a 402 is),
+        or ``repeat`` 403s in
         the window with no served call since, or the balance probe itself was
         refused with 401.
       * ``rate_limited`` (cause ``rate_limit``, amber) — ``repeat`` 429s in
@@ -800,17 +813,37 @@ def probe_all(engine: Any, *, client: httpx.Client | None = None) -> int:
     return len(results)
 
 
+#: The reason of a ``key`` verdict for a vendor that signs with the machine's
+#: identity. It has no key to reject: the token step failed, or Google refused
+#: the identity (``vertex_identity.TOKEN_FAILED_STATUS``).
+_SIGNED_KEY_REASON = (
+    "The platform's Google identity got no token, or Google refused it, on "
+    "recent calls. Check the service account of the machine and its role."
+)
+
+
 def health_report(
     conn: Any,
     *,
     now: datetime | None = None,
     env: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """One row per LIVE PLATFORM credential, judged by :func:`assess`."""
-    from customer_console import store
+    """One row per LIVE PLATFORM credential, judged by :func:`assess`.
+
+    ⚠️ **And one row per vendor that signs with the machine's identity**
+    (AROH-4c, task 4812). Vertex holds no key row, and the platform pays for
+    its calls, so its outage must show here too. It exposes no balance, so it
+    reads as a vendor with no probe, and its refusals and served calls decide
+    it. While the setting is off the set is empty, and the report is the same
+    as before.
+    """
+    from customer_console import store, vertex_identity
 
     now = now or datetime.now(UTC)
     names = store.provider_platform_names(conn)
+    signed = vertex_identity.machine_identity_vendors()
+    if signed:
+        names = sorted(set(names) | signed)
     health = store.provider_health_rows(conn)
     low_usd = low_line_usd(env)
     window = _refusing_window(env)
@@ -824,6 +857,11 @@ def health_report(
     for name in names:
         h = health.get(name, {})
         seen = refusals.get(name, {})
+        # A vendor with no key has no probe. "Not checked yet" would wait for
+        # a probe that never comes, so it reads as a vendor with no balance.
+        probe_status = h.get("probe_status")
+        if probe_status is None and name in signed:
+            probe_status = "not_exposed"
         verdict = assess(
             HealthInput(
                 provider=name,
@@ -831,7 +869,7 @@ def health_report(
                 currency=h.get("currency"),
                 available=h.get("available"),
                 balance_checked_at=h.get("balance_checked_at"),
-                probe_status=h.get("probe_status"),
+                probe_status=probe_status,
                 probe_http=h.get("probe_http"),
                 low_threshold=h.get("low_threshold"),
                 last_refusal_by_status=seen.get("by_status", {}),
@@ -848,7 +886,11 @@ def health_report(
             {
                 "provider": name,
                 "status": verdict.status,
-                "reason": verdict.reason,
+                "reason": (
+                    _SIGNED_KEY_REASON
+                    if name in signed and verdict.cause == "key"
+                    else verdict.reason
+                ),
                 # Why, so the console's headline names the real cause:
                 # payment, key, rate_limit, balance, probe or invisible.
                 "cause": verdict.cause,
@@ -868,6 +910,87 @@ def health_report(
                 "last_refusal_at": _iso(seen.get("last_at")),
                 "refusals_24h": seen.get("refusals", 0),
                 "server_errors_24h": seen.get("server_errors", 0),
+                # AROH-4c (review P2-c): the console words a failure of this
+                # row as the identity's, not a key's. Only on such a row, so
+                # the off state keeps its bytes.
+                **({"machine_identity": True} if name in signed else {}),
+            }
+        )
+    return out
+
+
+# ── The alert signal for a box (AO-2, customer_console.md §6A.17b) ──────────
+#
+# The gateway tells the admins of the operator org when a vendor runs out. It
+# reads ONE word per vendor, and this module judges the word. So the gateway
+# never reads a status rule or a reason, and no vendor text leaves this plane.
+
+#: The words the box may read, and nothing else.
+#:
+#: * ``out`` and ``low`` — the status of the same name.
+#: * ``serving`` — the vendor serves, with evidence: status ``ok``, or a vendor
+#:   with no balance probe whose latest served call is newer than its latest
+#:   refusal.
+#: * ``clear`` — no refusal counts now, and nothing proves that the vendor
+#:   serves. A 402 that aged out of the window with no call reads so.
+#: * ``other`` — ``refusing``, ``rate_limited`` or ``probe_failed``. The
+#:   alert of AO-2 has no word for these.
+ALERT_SIGNALS = ("out", "low", "serving", "clear", "other")
+
+
+def _instant(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+def alert_signal(row: Mapping[str, Any]) -> str:
+    """The one word of :data:`ALERT_SIGNALS` for one :func:`health_report` row.
+
+    ⚠️ A vendor with no probe (Anthropic, OpenAI) never reads ``ok``. Its
+    healthy status is ``unknown``. So ``unknown`` is ``serving`` only when a
+    served call is newer than every refusal, and ``clear`` otherwise.
+    """
+    status = row.get("status")
+    if status in ("out", "low"):
+        return str(status)
+    if status == "ok":
+        return "serving"
+    if status == "unknown":
+        served = _instant(row.get("last_success_at"))
+        refused = _instant(row.get("last_refusal_at"))
+        if served is not None and (refused is None or served > refused):
+            return "serving"
+        return "clear"
+    return "other"
+
+
+def alert_rows(report: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows of ``POST /registry/providers/health``: a closed set of keys.
+
+    Each row is the provider id, the display name from the ONE vendor list
+    (``provider_registry``), the signal and the days left. 🔴 No reason, no
+    probe error and no balance: nothing a vendor wrote, and no number that the
+    alert does not print.
+    """
+    from customer_console import provider_registry
+
+    out: list[dict[str, Any]] = []
+    for row in report:
+        name = str(row["provider"])
+        entry = provider_registry.provider(name)
+        out.append(
+            {
+                "provider": name,
+                # A vendor with no registry row keeps its id. The id is ours.
+                "label": entry.label if entry is not None else name,
+                "signal": alert_signal(row),
+                "days_left": row.get("days_left"),
             }
         )
     return out

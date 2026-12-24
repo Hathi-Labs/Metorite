@@ -21,7 +21,9 @@
  * name, exactly as `/people/me` is.
  *
  * Nothing here grants anything or asks for anything. It renders the answer
- * `/auth/me` already gave.
+ * `/auth/me` already gave. The Integrations section (ACC-3b) reads
+ * `/auth/me/integrations` through its relay, and draws nothing when the org
+ * is off `INTEGRATION_ACCESS_ORGS`.
  */
 
 import Link from "next/link";
@@ -37,6 +39,7 @@ import {
 } from "@/lib/accessReport";
 
 import { installFeatureSlugs, usePackageManifest } from "@/lib/shell/packageManifest";
+import { IntegrationsSection } from "../components/IntegrationsSection";
 import { PAGE_FRAME } from "../lib/frame";
 
 export default function AccessPage() {
@@ -114,6 +117,8 @@ export default function AccessPage() {
           </p>
         </div>
       ) : null}
+
+      <IntegrationsSection />
     </main>
   );
 }

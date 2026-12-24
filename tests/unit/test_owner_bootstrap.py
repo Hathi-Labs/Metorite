@@ -73,17 +73,14 @@ from acb_auth.access import _BOOTSTRAP_ORG_SLUG
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 
-from tests.unit._tenant_ladder import apply_ladder
+from tests.unit import _r8_lists as r8_lists
+from tests.unit._projects_clone import clone_url, module_clone
 
 #: The launch snapshot (``tests/conftest.py``), not the live variable:
 #: ``import litellm`` calls ``load_dotenv()`` mid-collection, and a dev
 #: machine's ``.env`` must not be able to aim an R8 gate at a local database.
-_SNAPSHOT = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
-_URL = (
-    _SNAPSHOT
-    if _SNAPSHOT is not None
-    else os.environ.get("TENANT_LADDER_DATABASE_URL", "")
-).strip()
+_URL = clone_url("owner_boot")
+_owner_boot_clone = module_clone("owner_boot")
 
 #: The async half of the suite drives the SAME driver production drives.
 #: ``acb_common.db.async_database_url():59-60`` rewrites ``postgresql+psycopg``
@@ -114,12 +111,8 @@ _PREEXISTING = "pytest-bootstrap-existing@fracktal.in"
 
 @pytest.fixture(scope="module")
 def replayed():
-    """Build the tenant schema from ``infra/postgres/``, then replay it."""
+    """The engine on this suite's H3-template clone (the schema is already built)."""
     eng = create_engine(_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     yield eng
     eng.dispose()
 
@@ -237,8 +230,9 @@ def ownerless(monkeypatch, replayed):
     for user_id, role_id, assigned_by in saved:
         _exec(
             replayed,
-            "INSERT INTO user_role (user_id, role_id, assigned_by) "
-            "VALUES (CAST(:u AS uuid), CAST(:r AS uuid), :b) "
+            "INSERT INTO user_role (user_id, role_id, assigned_by, organization_id) "
+            "SELECT CAST(:u AS uuid), r.id, :b, r.organization_id "
+            "FROM org_role r WHERE r.id = CAST(:r AS uuid) "
             "ON CONFLICT DO NOTHING",
             u=user_id, r=role_id, b=assigned_by,
         )
@@ -286,8 +280,8 @@ async def test_an_existing_owner_makes_it_a_noop(ownerless, monkeypatch) -> None
     )
     _exec(
         ownerless,
-        "INSERT INTO user_role (user_id, role_id, assigned_by) "
-        "SELECT u.id, r.id, 'pytest' FROM app_user u, org_role r "
+        "INSERT INTO user_role (user_id, role_id, assigned_by, organization_id) "
+        "SELECT u.id, r.id, 'pytest', r.organization_id FROM app_user u, org_role r "
         "JOIN organization o ON o.id = r.organization_id AND o.slug = :s "
         "WHERE u.email = :e AND r.slug = 'owner' ON CONFLICT DO NOTHING",
         e=_PREEXISTING, s=_BOOTSTRAP_ORG_SLUG,
@@ -362,9 +356,5 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     Structural, so it runs with no database — the property being pinned is
     that CI *notices* when this suite stops executing.
     """
-    from pathlib import Path
 
-    workflow = (
-        Path(__file__).resolve().parents[2] / ".github/workflows/pr-check.yml"
-    ).read_text(encoding="utf-8")
-    assert "tests/unit/test_owner_bootstrap.py" in workflow
+    assert "tests/unit/test_owner_bootstrap.py" in r8_lists.must_run()

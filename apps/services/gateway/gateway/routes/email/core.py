@@ -16,14 +16,26 @@ from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from acb_auth import require_feature_router
 from acb_common import get_logger
+from acb_common.db import current_tenant
 from email_ingestion import html_tier
 from email_ingestion import storage as ingest_storage
-from email_ingestion.body_backfill import _html_to_text
+from email_ingestion.body_backfill import _html_to_text, still_the_mail
+from email_ingestion.persist import strip_nul
+from email_ingestion.providers.base import (
+    STORED_MAIL_COLUMNS,
+    STORED_MESSAGE_ID_EXPR,
+    ProviderFileRefused,
+    ProviderSignInUnchecked,
+    StoredMail,
+    read_stored_mail,
+    reads_check_stored_mail,
+    trash_checks_message_id,
+)
 from fastapi import APIRouter, HTTPException
 
 # The shared gateway engine (BO-10) — see the DB section below.
@@ -71,8 +83,14 @@ router = APIRouter(
     #   webhook/microsoft— Graph change notification. It echoes the
     #                      validationToken, verifies the signed `org` in its
     #                      own URL, then checks clientState inside that tenant.
+    #   signature-image  — WS-17 SG-1 (D-EM-68). A mail reader fetches a
+    #                      signature logo with no session. The 256-bit token in
+    #                      the URL is the capability, and the route reads it
+    #                      under tenant_session(org) and RLS. Never gated, so a
+    #                      mail that went out keeps its logo.
     dependencies=[require_feature_router("email", exempt=[
         "/email/webhook/microsoft",
+        "/email/signature-image/{org}/{token}.{ext}",
     ])],
 )
 
@@ -118,6 +136,12 @@ class EmailMessageModel(BaseModel):
     # is always false. :func:`_html_remote` is the one rule.
     html_remote: bool = False
     body_truncated: bool = False
+    # Set when the body is empty because nothing proved which mail the mailbox
+    # holds at the stored id (task 6066). A sentence for the member, shown in
+    # place of the body. It is never the body, so no reply quotes it.
+    body_notice: str | None = None
+    # True when a later try can read the text, so the pane keeps its button.
+    body_retry: bool = False
     # True when ``GET /email/messages/{id}?trim=true`` cut the quoted thread,
     # the signature or a legal footer from ``body_text`` (WS-17, 2026-10-09,
     # ``quoting.strip_for_reading``). Without ``trim`` it is always false.
@@ -125,6 +149,10 @@ class EmailMessageModel(BaseModel):
     snippet: str = ""
     has_attachments: bool = False
     attachments: list[AttachmentModel] = []
+    # "failed" only when the provider call for the files failed, so the
+    # reader can offer a retry. An empty list with "ok" is a mail whose parts
+    # are all inline pictures (Graph sets ``hasAttachments`` for those).
+    attachments_status: Literal["ok", "failed"] = "ok"
     is_read: bool = False
     is_starred: bool = False
     is_flagged: bool = False
@@ -172,6 +200,12 @@ def _instantiate_provider(provider_name: str, creds: dict[str, Any]):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _scope_provider(provider: Any, account_id: str) -> None:
+    """Name the mailbox on a provider that keeps a shared folder-id cache."""
+    if hasattr(provider, "folder_cache_scope"):
+        provider.folder_cache_scope = account_id
+
+
 def _decrypt_credentials(blob: str) -> tuple[dict, Any]:
     """Decrypt a stored credential blob. Returns the credentials and the store.
 
@@ -210,7 +244,84 @@ async def _provider_for_message(db: Any, message_id: str, user_email: str):
         raise HTTPException(status_code=404, detail="Message not found")
     creds, store = _decrypt_credentials(row.credentials_encrypted)
     provider = _instantiate_provider(row.provider, creds)
+    _scope_provider(provider, str(row.account_id))
     return provider, row.provider_message_id, str(row.account_id), store
+
+
+#: The rule and its reasons live beside ``StoredMail`` (task 6066).
+_STORED_MESSAGE_ID_EXPR = STORED_MESSAGE_ID_EXPR
+_STORED_MESSAGE_ID_SQL = (
+    f"SELECT {_STORED_MESSAGE_ID_EXPR} AS message_id"
+    " FROM email_messages WHERE id = CAST(:id AS uuid)")
+_STORED_MESSAGE_IDS_SQL = (
+    f"SELECT provider_message_id, {_STORED_MESSAGE_ID_EXPR} AS message_id"
+    " FROM email_messages"
+    " WHERE account_id = CAST(:aid AS uuid) AND provider_message_id = ANY(:pmids)")
+
+
+_STORED_MAIL_SQL = (
+    f"SELECT {STORED_MAIL_COLUMNS} FROM email_messages WHERE id = CAST(:id AS uuid)")
+
+
+async def _stored_mail(db: Any, provider: Any, message_id: str) -> StoredMail | None:
+    """The proof that a read of the stored mail needs (``read_stored_mail``,
+    task 6066). ``provider`` is the provider, or its name. Gmail and Outlook
+    need none, so they cost no query."""
+    if isinstance(provider, str):
+        checks = provider.lower() == "imap"
+    else:
+        checks = reads_check_stored_mail(provider)
+    if not checks:
+        return None
+    return StoredMail.of((await db.execute(
+        text(_STORED_MAIL_SQL), {"id": message_id})).fetchone())
+
+
+async def _trash_message_id(db: Any, provider: Any, message_id: str) -> str | None:
+    """The stored Message-ID of row ``message_id``, for the trash of
+    ``provider`` (``base.trash_checked``), or None.
+
+    It reads only for a provider whose trash checks it (IMAP), so a Gmail or
+    an Outlook trash makes no extra read. A row with no value gives None, and
+    the IMAP trash then raises and moves nothing."""
+    if not trash_checks_message_id(provider):
+        return None
+    row = (await db.execute(text(_STORED_MESSAGE_ID_SQL),
+                            {"id": message_id})).fetchone()
+    return (getattr(row, "message_id", None) or None) if row else None
+
+
+async def _stored_message_id_before_trash(db: Any, message_id: str) -> str | None:
+    """The stored Message-ID of row ``message_id``, read BEFORE a write that
+    sets its folder to ``trash`` (task 4100, review P2).
+
+    ``_STORED_MESSAGE_ID_EXPR`` gates on the folder, so a read after that
+    write sees ``trash`` and loses the gate of a Drafts or Sent row. The
+    caller keeps this value and uses it only for a provider whose trash
+    checks it (``trash_checks_message_id``). An id that is no uuid gives
+    None, and the read sends nothing to the database."""
+    try:
+        UUID(str(message_id))
+    except ValueError:
+        return None
+    row = (await db.execute(text(_STORED_MESSAGE_ID_SQL),
+                            {"id": message_id})).fetchone()
+    return (getattr(row, "message_id", None) or None) if row else None
+
+
+async def _trash_message_ids(
+    db: Any, provider: Any, account_id: str, provider_message_ids: list[str],
+) -> dict[str, str | None] | None:
+    """The stored Message-ID of each provider id of one mailbox, for the
+    ``message_ids`` of ``bulk_apply``. None when the trash of ``provider``
+    does not check it, so the caller passes nothing new."""
+    if not trash_checks_message_id(provider):
+        return None
+    if not provider_message_ids:
+        return {}
+    rows = (await db.execute(text(_STORED_MESSAGE_IDS_SQL), {
+        "aid": account_id, "pmids": list(provider_message_ids)})).fetchall()
+    return {r.provider_message_id: r.message_id for r in rows}
 
 
 async def _provider_for_account(db: Any, account_id: str, user_email: str):
@@ -233,6 +344,7 @@ async def _provider_for_account(db: Any, account_id: str, user_email: str):
         raise HTTPException(status_code=404, detail="Account not found")
     creds, store = _decrypt_credentials(row.credentials_encrypted)
     provider = _instantiate_provider(row.provider, creds)
+    _scope_provider(provider, str(account_id))
     return provider, store, row.email_address
 
 
@@ -254,6 +366,7 @@ async def _provider_for_account_any(db: Any, account_id: str):
         raise HTTPException(status_code=404, detail="Account not found")
     creds, store = _decrypt_credentials(row.credentials_encrypted)
     provider = _instantiate_provider(row.provider, creds)
+    _scope_provider(provider, str(account_id))
     return provider, store, row.email_address
 
 
@@ -352,7 +465,15 @@ async def provider_session(
     else:
         raise ValueError("provider_session needs account_id or message_id")
 
-    sess.authed = await provider.authenticate()
+    try:
+        sess.authed = await provider.authenticate()
+    except ProviderSignInUnchecked:
+        # Task 4211: the check got no answer. A route that needs the sign-in
+        # lets it go up (the gateway answers 503). A best-effort reader gets
+        # ``authed=False``, as before.
+        if require_auth:
+            raise
+        sess.authed = False
     if require_auth and not sess.authed:
         raise HTTPException(
             status_code=401, detail="Email account authentication failed",
@@ -412,6 +533,11 @@ def _note_body_fetch(started: float) -> None:
         times.append(int((time.monotonic() - started) * 1000))
 
 
+def mail_refused(exc: ProviderFileRefused) -> HTTPException:
+    """The answer for a mail whose text cannot be proved (task 6066)."""
+    return HTTPException(status_code=exc.status, detail=exc.reason)
+
+
 # ── The write rules of a hydrate (one seam, two callers) ────────────────────
 # `hydrate_message_body` runs the three steps in one session. `BodyFetch` runs
 # them with no session across the provider (WS-17 EM-T17 PR-A1, §17.3.7). Both
@@ -456,9 +582,11 @@ def _hydrated_columns(full: Any, received_at: Any) -> tuple[str, str | None]:
 
 async def _store_hydrated_body(
     db: Any, message_id: str, body_text: str, body_html: str | None,
-    *, stored_bytes: Any,
+    *, stored_bytes: Any, stored: StoredMail | None = None,
 ) -> None:
     """Write a fetched body. At the storage limit, write none (EM-T6c G2)."""
+    if not await still_the_mail(db, message_id, stored):
+        return
     if ingest_storage.at_limit(stored_bytes):
         _log.info("hydrate_message_body.not_stored_at_limit",
                   message_id=message_id)
@@ -470,7 +598,8 @@ async def _store_hydrated_body(
                    updated_at = now()
                WHERE id = :id"""
         ),
-        {"id": message_id, "bt": body_text, "bh": body_html,
+        {"id": message_id, "bt": strip_nul(body_text),
+         "bh": strip_nul(body_html),
          "html_cold_before": html_tier.cold_before()},
     )
 
@@ -487,7 +616,8 @@ class BodyFetch:
     3. :meth:`store` runs in a later block. It writes the body and the rotated
        creds (the EM-T4c idiom), each in its own savepoint.
 
-    Only ``_compose_assist_run`` uses it. Each other caller keeps
+    ``_compose_assist_run`` and the follow-up nudge
+    (``automation/followups.py``) use it. Each other caller keeps
     ``hydrate_message_body(db, message_id, user_email)``.
     """
 
@@ -499,6 +629,9 @@ class BodyFetch:
     store_handle: Any
     body_text: str | None = None
     body_html: str | None = None
+    stored: StoredMail | None = None
+    #: Set when nothing proved that the mailbox holds this mail (task 6066).
+    refused: ProviderFileRefused | None = None
 
     @classmethod
     async def load(cls, db: Any, message_id: str, user_email: str) -> BodyFetch | None:
@@ -515,6 +648,7 @@ class BodyFetch:
                     return None
                 provider, pmid, account_id, store = await _provider_for_message(
                     db, message_id, user_email)
+                stored = await _stored_mail(db, provider, message_id)
         except HTTPException:
             raise
         except Exception as exc:  # a draft goes on without it
@@ -523,7 +657,7 @@ class BodyFetch:
             return None
         return cls(message_id=message_id, row=row, provider=provider,
                    provider_message_id=pmid, account_id=account_id,
-                   store_handle=store)
+                   store_handle=store, stored=stored)
 
     async def fetch(self, *, bound_s: float) -> None:
         """Step 2, with NO session open. It sets :attr:`body_text` and
@@ -536,8 +670,14 @@ class BodyFetch:
                 if not await self.provider.authenticate():
                     return
                 # The body only, never `get_message` (EM-T17 PR-A).
-                full = await self.provider.get_message_body(
-                    self.provider_message_id)
+                full = await read_stored_mail(
+                    self.provider, self.provider_message_id, self.stored,
+                    body_only=True)
+        except ProviderFileRefused as exc:  # the mailbox holds another mail there
+            self.refused = exc
+            _log.warning("hydrate_message_body.refused",
+                         message_id=self.message_id, reason=exc.code)
+            return
         except TimeoutError:
             _log.warning("hydrate_message_body.timeout",
                          message_id=self.message_id, bound_s=bound_s)
@@ -563,7 +703,8 @@ class BodyFetch:
                 async with _savepoint(db):
                     await _store_hydrated_body(
                         db, self.message_id, self.body_text, self.body_html,
-                        stored_bytes=getattr(self.row, "stored_bytes", None))
+                        stored_bytes=getattr(self.row, "stored_bytes", None),
+                        stored=self.stored)
             except Exception as exc:  # a cache write
                 _log.warning("hydrate_message_body.store_failed",
                              message_id=self.message_id, error=str(exc)[:200])
@@ -589,8 +730,12 @@ async def hydrate_message_body(db: Any, message_id: str, user_email: str) -> str
 
     Returns the full ``body_text`` (possibly still empty if the provider has no
     text body, e.g. a pure-HTML or attachment-only message).  Best-effort: a
-    provider/auth failure logs and returns whatever is already stored — never
-    raises, so it can't break a draft/classify call.
+    provider/auth failure logs and returns whatever is already stored — it
+    does not raise, so it can't break a draft/classify call.
+
+    One failure raises (task 6066): nothing proves that the mailbox still holds
+    this mail at the stored id. An ``HTTPException`` with words for the member
+    then stops the draft, which has no text to answer.
 
     At the storage limit of the mailbox it returns the body and writes none
     (WS-17 EM-T6c gap G2, owner answer Q4). The reply drafter and the
@@ -599,10 +744,11 @@ async def hydrate_message_body(db: Any, message_id: str, user_email: str) -> str
 
     The fetch reads the body alone (``get_message_body``), and it ends at
     ``BODY_FETCH_TIMEOUT_S`` (WS-17 EM-T17 PR-A, §17.3.7). Each caller gets
-    this: the reply drafter, the rule draft and the follow-up nudge.
+    this: the reply drafter and the rule draft.
 
-    Compose-assist holds no session across the provider, so it runs the same
-    steps through :class:`BodyFetch` (EM-T17 PR-A1). Both write through
+    Compose-assist and the follow-up nudge hold no session across the provider,
+    so they run the same steps through :class:`BodyFetch` (EM-T17 PR-A1,
+    EM-T4a-3 PR 1). Both write through
     ``_hydrated_columns`` and ``_store_hydrated_body``.
     """
     row = await _hydrate_row(db, message_id)
@@ -623,9 +769,11 @@ async def hydrate_message_body(db: Any, message_id: str, user_email: str) -> str
                 return row.body_text or ""
             # EM-T17 PR-A (§17.3.7): the body only, never `get_message`, which
             # makes Graph send each file in base64. One bound for the fetch.
+            stored = await _stored_mail(db, sess.provider, message_id)
             try:
                 full = await asyncio.wait_for(
-                    sess.provider.get_message_body(sess.provider_message_id),
+                    read_stored_mail(sess.provider, sess.provider_message_id,
+                                     stored, body_only=True),
                     timeout=BODY_FETCH_TIMEOUT_S)
             except TimeoutError:
                 _log.warning("hydrate_message_body.timeout",
@@ -635,7 +783,7 @@ async def hydrate_message_body(db: Any, message_id: str, user_email: str) -> str
                 full, getattr(row, "received_at", None))
             await _store_hydrated_body(
                 db, message_id, body_text, body_html,
-                stored_bytes=getattr(row, "stored_bytes", None))
+                stored_bytes=getattr(row, "stored_bytes", None), stored=stored)
         # No commit here: the CALLER owns the transaction boundary. Converted
         # request handlers pass a `_tenant_session` session, and a mid-block
         # commit would end that transaction and silently drop the tenant GUC
@@ -645,6 +793,10 @@ async def hydrate_message_body(db: Any, message_id: str, user_email: str) -> str
         return body_text
     except HTTPException:
         raise
+    except ProviderFileRefused as exc:
+        _log.warning("hydrate_message_body.refused", message_id=message_id,
+                     reason=exc.code)
+        raise mail_refused(exc) from None
     except Exception as exc:  # noqa: BLE001 — never break the caller on a hydrate miss
         import structlog  # noqa: PLC0415
         structlog.get_logger("email.core").warning(
@@ -1005,6 +1157,7 @@ EMAIL_AI_FEATURES: frozenset[str] = frozenset({
     "rule_match", "thread_status", "cold_check", "sender_pin", "draft",
     "compose_assist", "draft_consult", "reply_memory", "voice_profile",
     "digest", "template_fill", "rules_generate", "insights_screen",
+    "insights_extract",
 })
 
 
@@ -1111,7 +1264,8 @@ async def _attachment_summaries(db: Any, message_ids: Any) -> dict[str, str]:
         return {}
     try:
         rows = (await db.execute(text(
-            "SELECT message_id, filename, mime_type FROM email_attachments "
+            # DISTINCT: a copy that a sync left names the file once (task 5779).
+            "SELECT DISTINCT message_id, filename, mime_type FROM email_attachments "
             "WHERE message_id::text = ANY(:ids) ORDER BY filename"
         ), {"ids": ids})).fetchall()
     except Exception:  # noqa: BLE001 — table optional / DB hiccup
@@ -1355,16 +1509,45 @@ async def _upsert_message(
     ``REKEYS_MESSAGE_IDS`` attribute of its provider (WS-17 EM-G1, D-EM-34).
     """
     from email_ingestion.persist import upsert_message
+    from gateway.calendar_sync.flags import invites_allowed
 
-    await upsert_message(db, account_id, msg, reclaim=reclaim)
+    # CE-16b: a mail that "Load older" stores first is read for its invite too.
+    marked = {"mark_invite": True} if invites_allowed(current_tenant()) else {}
+    await upsert_message(db, account_id, msg, reclaim=reclaim, **marked)
+
+
+#: Task 5779, the read guard: two rows of a mail with one name, size, type and
+#: this key are copies, and the oldest shows. IMAP and Outlook keep each row:
+#: their key holds. In a Gmail mailbox a sync once left copies, and at most one
+#: of them has a part id. Two part ids are two files, an inline one and an
+#: attached one, so both show (task 6040). A draft can move a file to another
+#: part, so its rows stay copies.
+_ATTACHMENT_COPY = (
+    "CASE WHEN ac.provider <> 'gmail' THEN ea.id::text"
+    " WHEN LOWER(COALESCE(em.folder, '')) IN ('drafts', 'draft') THEN NULL"
+    " ELSE COALESCE(ea.provider_part_id, (SELECT MIN(c.provider_part_id)"
+    "  FROM email_attachments c WHERE c.message_id = ea.message_id"
+    "  AND c.filename = ea.filename AND c.size_bytes IS NOT DISTINCT FROM ea.size_bytes"
+    "  AND c.mime_type IS NOT DISTINCT FROM ea.mime_type)) END")
 
 
 async def _fetch_attachments(db: Any, message_id: str) -> list[AttachmentModel]:
     """Fetch attachment metadata for a message."""
     result = await db.execute(
         text(
-            "SELECT id, filename, mime_type, size_bytes, download_url "
-            "FROM email_attachments WHERE message_id = :mid ORDER BY filename"
+            # Task 5779, the read guard (``_ATTACHMENT_COPY``).
+            "SELECT * FROM ("
+            " SELECT DISTINCT ON (ea.filename, ea.size_bytes, ea.mime_type,"
+            f"  {_ATTACHMENT_COPY})"
+            "  ea.id, ea.filename, ea.mime_type, ea.size_bytes, ea.download_url"
+            " FROM email_attachments ea"
+            " JOIN email_messages em ON em.id = ea.message_id"
+            " JOIN email_accounts ac ON ac.id = em.account_id"
+            " WHERE ea.message_id = :mid"
+            " ORDER BY ea.filename, ea.size_bytes, ea.mime_type,"
+            f"  {_ATTACHMENT_COPY},"
+            "  ea.created_at ASC NULLS LAST, ea.id"
+            ") a ORDER BY filename"
         ),
         {"mid": message_id},
     )
@@ -1395,9 +1578,19 @@ async def _fetch_attachments_batch(
         return out
     result = await db.execute(
         text(
-            "SELECT message_id, id, filename, mime_type, size_bytes "
-            "FROM email_attachments WHERE message_id::text = ANY(:mids) "
-            "ORDER BY message_id, filename"
+            # Task 5779, the read guard, as in _fetch_attachments.
+            "SELECT * FROM ("
+            " SELECT DISTINCT ON (ea.message_id, ea.filename, ea.size_bytes,"
+            f"  ea.mime_type, {_ATTACHMENT_COPY})"
+            "  ea.message_id, ea.id, ea.filename, ea.mime_type, ea.size_bytes"
+            " FROM email_attachments ea"
+            " JOIN email_messages em ON em.id = ea.message_id"
+            " JOIN email_accounts ac ON ac.id = em.account_id"
+            " WHERE ea.message_id::text = ANY(:mids)"
+            " ORDER BY ea.message_id, ea.filename, ea.size_bytes, ea.mime_type,"
+            f"  {_ATTACHMENT_COPY},"
+            "  ea.created_at ASC NULLS LAST, ea.id"
+            ") a ORDER BY message_id, filename"
         ),
         {"mids": [str(m) for m in message_ids]},
     )

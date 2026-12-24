@@ -1,0 +1,12 @@
+{
+  "_provenance": {
+    "source": "repo",
+    "ref": "tests/unit/test_email_imap_trash.py:103 ; tests/unit/test_email_imap_import.py:765 ; apps/services/email_ingestion/email_ingestion/providers/imap.py:1376 ; tests/unit/test_email_imap_folder_ids.py:244"
+  },
+  "list": [
+    "(\\HasNoChildren) \"/\" INBOX",
+    "(\\HasNoChildren \\Sent) \"/\" Sent",
+    "(\\HasNoChildren) \"/\" \"[Gmail]/Sent Mail\"",
+    "(\\HasNoChildren) \"/\" \"Work:2024\""
+  ]
+}

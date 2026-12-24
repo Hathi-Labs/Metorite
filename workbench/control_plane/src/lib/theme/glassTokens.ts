@@ -31,8 +31,10 @@ export const GLASS_CC_SOURCE: Readonly<Record<string, string>> = {
   "--cc-muted": "--muted-foreground",
   "--cc-border": "--border",
   "--cc-secondary": "--secondary",
+  // A sandbox uses `--cc-primary` as link text and as a fill, so it keeps the
+  // raw tint, with the ink that reads on that tint (task 4788).
   "--cc-primary": "--primary",
-  "--cc-primary-fg": "--primary-foreground",
+  "--cc-primary-fg": "--primary-tint-foreground",
   // `--accent` IS the tint in glass (`--accent: var(--primary)`).
   "--cc-accent": "--primary",
   "--cc-success": "--success",
@@ -41,6 +43,10 @@ export const GLASS_CC_SOURCE: Readonly<Record<string, string>> = {
   "--cc-warning-fg": "--warning-foreground",
   "--cc-danger": "--destructive",
   "--cc-danger-fg": "--destructive-foreground",
+  "--cc-info": "--info",
+  "--cc-info-fg": "--info-foreground",
+  "--cc-violet": "--violet",
+  "--cc-violet-fg": "--violet-foreground",
   "--cc-shadow": "--card-shadow",
 };
 
@@ -62,6 +68,10 @@ export const GLASS_CC_COLOURS: Readonly<Record<ThemeMode, Readonly<Record<string
     "--cc-warning-fg": "#000000",
     "--cc-danger": "#ff7b72",
     "--cc-danger-fg": "#000000",
+    "--cc-info": "#5eb0ff",
+    "--cc-info-fg": "#000000",
+    "--cc-violet": "#da8fff",
+    "--cc-violet-fg": "#000000",
     "--cc-shadow": "0 0 0 0.5px rgb(255 255 255 / 0.06)",
   },
   light: {
@@ -80,6 +90,10 @@ export const GLASS_CC_COLOURS: Readonly<Record<ThemeMode, Readonly<Record<string
     "--cc-warning-fg": "#ffffff",
     "--cc-danger": "#c0001a",
     "--cc-danger-fg": "#ffffff",
+    "--cc-info": "#0059b8",
+    "--cc-info-fg": "#ffffff",
+    "--cc-violet": "#8944ab",
+    "--cc-violet-fg": "#ffffff",
     "--cc-shadow": "0 0 0 0.5px rgb(0 0 0 / 0.07), 0 1px 2px rgb(0 0 0 / 0.04), 0 4px 14px rgb(0 0 0 / 0.035)",
   },
 };

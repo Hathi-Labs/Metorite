@@ -19,12 +19,12 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from acb_skills.ask_tools import CARD_DECLINED, card_outcome_text
 
 pytest.importorskip("skill_projects", reason="skill-projects not installed")
 
 import skill_projects
 from skill_projects import manifest as m
-from skill_projects import writes as W
 
 from tests.unit._projects_agent_fakes import approve, deny, fake_gateway, writes
 
@@ -120,10 +120,63 @@ async def test_add_refuses_a_non_http_link_before_any_call(url: str, monkeypatch
     assert "link" in out.lower()
 
 
+RECORD_ID = "11111111-0000-4000-8000-000000000001"
+RECORD_URL = f"/crm?tab=deals&deal={RECORD_ID}"
+
+
+def _crm_gateway(on: bool) -> Any:
+    """The gateway of an org on ``CRM_TASK_LINKS_ORGS``, or off it."""
+    inner = _gateway(rows=[{**ROWS[0], "kind": "crm_record", "provider": "other",
+                            "ref": f"crm.deal:{RECORD_ID}", "url": RECORD_URL,
+                            "label": "CRM deal", "title": "Pump order", "state": None}])
+
+    def responder(call: dict) -> Any:
+        got = inner(call)
+        listed = call["method"] == "GET" and call["path"].endswith("/refs")
+        return {**got, "crm": True} if on and listed else got
+
+    return responder
+
+
+async def test_add_links_a_crm_record_with_no_typed_name(monkeypatch) -> None:
+    """CRX 8a (task 6141): the CRM gives a record its name."""
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, _crm_gateway(True))
+    await skill_projects.add_task_ref(TASK_ID, f"/crm?deal={RECORD_ID}", "A wrong name")
+    assert [c["json"] for c in writes(calls)] == [{"url": f"/crm?deal={RECORD_ID}"}]
+    assert len(asked) == 1 and "A wrong name" not in str(asked)
+
+
+async def test_off_the_flag_a_crm_record_is_refused_as_before(monkeypatch) -> None:
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, _crm_gateway(False))
+    out = await skill_projects.add_task_ref(TASK_ID, RECORD_URL)
+    assert out == "Only http and https links can be added to a task."
+    assert writes(calls) == [] and asked == []
+
+
+@pytest.mark.parametrize("given", [
+    f"/crm?deal={RECORD_ID}", RECORD_URL, f"crm.deal:{RECORD_ID}", f"CRM.deal:{RECORD_ID}"])
+async def test_remove_finds_a_crm_record_in_each_form(given: str, monkeypatch) -> None:
+    approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, _crm_gateway(True))
+    await skill_projects.remove_task_ref(TASK_ID, given)
+    assert [c["method"] for c in writes(calls)] == ["DELETE"]
+
+
+@pytest.mark.parametrize("given", [
+    f"/crm?lead={RECORD_ID}", f"/crm?deal={RECORD_ID[:-1]}2", f"/crm?deal={RECORD_ID}9"])
+async def test_remove_takes_no_other_record(given: str, monkeypatch) -> None:
+    approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, _crm_gateway(True))
+    await skill_projects.remove_task_ref(TASK_ID, given)
+    assert writes(calls) == []
+
+
 async def test_a_declined_add_writes_nothing(monkeypatch) -> None:
     deny(monkeypatch)
     calls = fake_gateway(monkeypatch, _gateway())
-    assert await skill_projects.add_task_ref(TASK_ID, PR_URL) == W.CANCELLED
+    assert await skill_projects.add_task_ref(TASK_ID, PR_URL) == card_outcome_text(CARD_DECLINED)
     assert writes(calls) == []
 
 
@@ -170,7 +223,7 @@ async def test_remove_with_two_matches_asks_for_the_ref_id(monkeypatch) -> None:
 async def test_a_declined_remove_writes_nothing(monkeypatch) -> None:
     deny(monkeypatch)
     calls = fake_gateway(monkeypatch, _gateway())
-    assert await skill_projects.remove_task_ref(TASK_ID, PR_URL) == W.CANCELLED
+    assert await skill_projects.remove_task_ref(TASK_ID, PR_URL) == card_outcome_text(CARD_DECLINED)
     assert writes(calls) == []
 
 

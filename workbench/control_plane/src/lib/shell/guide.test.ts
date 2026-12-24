@@ -13,7 +13,8 @@ import { describe, expect, it } from "vitest";
 
 import { guideAct } from "./assistant";
 import { assistantFor } from "./GuideHost";
-import { GuideCardBody, OWN_PART, bindAnchorClick, bindEscape, pickVisible } from "./GuideSpotlight";
+import { GuideCardBody, OWN_PART, bindAnchorClick, bindAnchorValue, bindEscape, pickVisible } from "./GuideSpotlight";
+import { bindDialogEscape } from "./guideAnchor";
 import {
   ANCHOR_MISSING_NOTE,
   GUIDE_STORAGE_KEY,
@@ -21,8 +22,10 @@ import {
   TOUR_GUIDE_ID,
   createGuideRunner,
   guideFromSearch,
+  namesJob,
   nextLabel,
   parseStored,
+  queryHeld,
   tourChips,
   withoutGuideParam,
   type GuideSource,
@@ -169,6 +172,116 @@ describe("the states and moves", () => {
     expect(runner.get().push).toBeNull();
   });
 
+  it("open: a job link is pushed in place, so the page runs the job (LCJ-1e)", () => {
+    const JOB: Guide = {
+      ...TOUR,
+      id: "t.job",
+      steps: [
+        { kind: "open", say: "Open Connections.", path: "/integrations?view=connections" },
+        { kind: "open", say: "The dialog opens.", path: "/integrations?view=connections&do=connect-tally" },
+      ],
+    };
+    const { runner } = rig([JOB]);
+    runner.routeChanged("/integrations");
+    runner.start("t.job", "agent");
+    // The first step has no job: a member already there gets no push.
+    expect(runner.get()).toMatchObject({ phase: "pointing", push: null });
+    runner.next();
+    // The pathname stays the same, so the step points at once and pushes the job link.
+    expect(runner.get()).toMatchObject({
+      phase: "pointing",
+      step: 1,
+      push: "/integrations?view=connections&do=connect-tally",
+    });
+    runner.pushed();
+    expect(runner.get().push).toBeNull();
+    // From another page, the job link waits for its route as any open step does.
+    const other = rig([JOB]).runner;
+    other.routeChanged("/crm");
+    other.start("t.job", "agent");
+    other.routeChanged("/integrations");
+    other.next();
+    expect(other.get().push).toBe("/integrations?view=connections&do=connect-tally");
+  });
+
+  it("namesJob reads only a non-empty do parameter", () => {
+    expect(namesJob("/integrations?do=connect-tally")).toBe(true);
+    expect(namesJob("/integrations?view=connections&do=connect-tally#x")).toBe(true);
+    expect(namesJob("/integrations?view=connections")).toBe(false);
+    expect(namesJob("/integrations?do=")).toBe(false);
+    expect(namesJob("/integrations")).toBe(false);
+  });
+
+  it("queryHeld compares only the keys that the path names (GD-10b-2)", () => {
+    expect(queryHeld("/crm?tab=deals", "tab=deals")).toBe(true);
+    expect(queryHeld("/crm?tab=deals", "tab=deals&view=abc")).toBe(true);
+    expect(queryHeld("/crm?tab=deals", "tab=leads")).toBe(false);
+    expect(queryHeld("/crm?tab=deals", "")).toBe(false);
+    expect(queryHeld("/crm?tab=settings&section=stages", "tab=settings")).toBe(false);
+    expect(queryHeld("/crm", "tab=leads")).toBe(true);
+    // The host removes `guide`, and `do` runs a job: neither counts.
+    expect(queryHeld("/crm?tab=deals&guide=x&do=y", "tab=deals")).toBe(true);
+    // A caller that did not say what the query is leaves the step as it was.
+    expect(queryHeld("/crm?tab=deals", null)).toBe(true);
+  });
+
+  it("open: the same pathname with another tab is pushed in place, and the step points at once", () => {
+    const g: Guide = {
+      ...TOUR,
+      id: "t.crm",
+      steps: [
+        { kind: "open", say: "Open Deals.", path: "/crm?tab=deals" },
+        { kind: "point", say: "New.", anchor: "crm.new" },
+      ],
+    };
+    const { runner } = rig([g]);
+    runner.routeChanged("/crm", "tab=leads");
+    runner.start("t.crm", "agent");
+    expect(runner.get()).toMatchObject({ phase: "pointing", step: 0, push: "/crm?tab=deals" });
+    runner.pushed();
+    expect(runner.get().push).toBeNull();
+  });
+
+  it("open: the same pathname with the right tab pushes nothing", () => {
+    const g: Guide = {
+      ...TOUR,
+      id: "t.crm",
+      steps: [
+        { kind: "open", say: "Open Deals.", path: "/crm?tab=deals" },
+        { kind: "point", say: "New.", anchor: "crm.new" },
+      ],
+    };
+    const { runner } = rig([g]);
+    runner.routeChanged("/crm", "tab=deals&view=x");
+    runner.start("t.crm", "agent");
+    expect(runner.get()).toMatchObject({ phase: "pointing", push: null });
+  });
+
+  it("open: a host that gives no query keeps the old rule, so no push", () => {
+    const g: Guide = { ...TOUR, id: "t.crm", steps: [{ kind: "open", say: "Open Deals.", path: "/crm?tab=deals" }] };
+    const { runner } = rig([g]);
+    runner.routeChanged("/crm");
+    runner.start("t.crm", "agent");
+    expect(runner.get()).toMatchObject({ phase: "pointing", push: null });
+  });
+
+  it("a member on another tab does not skip an open step of this one", () => {
+    const g: Guide = {
+      ...TOUR,
+      id: "t.crm",
+      steps: [
+        { kind: "say", say: "Hello." },
+        { kind: "open", say: "Open Deals.", path: "/crm?tab=deals" },
+      ],
+    };
+    const { runner } = rig([g]);
+    runner.start("t.crm", "agent");
+    runner.routeChanged("/crm", "tab=leads");
+    expect(runner.get().step).toBe(0);
+    runner.routeChanged("/crm", "tab=deals");
+    expect(runner.get().step).toBe(1);
+  });
+
   it("open: a path that is not an app path is a missing step and is never pushed", () => {
     const { runner, logs } = rig();
     runner.start("t.bad", "button");
@@ -278,7 +391,7 @@ describe("F4: Escape removes the ring in the same frame", () => {
 
   it("the host binds Escape once, with no timer", () => {
     const host = readFileSync(join(__dirname, "GuideHost.tsx"), "utf-8");
-    expect(host).toContain('bindEscape(document, () => endGuide("escape"))');
+    expect(host).toContain('bindEscape(document, () => endGuide("escape"), dialogOpen)');
     expect(host).not.toMatch(/setTimeout|requestAnimationFrame/);
   });
 
@@ -431,6 +544,166 @@ describe("a press on the ringed part moves on, but not a press on the guide's ow
     handler!({ target: { closest: () => null } } as unknown as Event);
     expect(n).toBe(1);
     expect(OWN_PART).toContain("[data-guide-card]");
+  });
+});
+
+describe("a text box moves on when it gets a value, not when the member clicks into it (GD-10b-2)", () => {
+  function box() {
+    const on = new Map<string, (e?: Event) => void>();
+    return {
+      on,
+      el: {
+        addEventListener: (t: string, h: (e?: Event) => void) => void on.set(t, h),
+        removeEventListener: (t: string) => void on.delete(t),
+      },
+    };
+  }
+  const ev = (value: string, relatedTarget: unknown = null) =>
+    ({ target: { value }, relatedTarget }) as unknown as Event;
+  const CARD = { closest: (s: string) => (s === OWN_PART ? {} : null) };
+  const inDialog = new Set<unknown>();
+  const scope = { contains: (n: unknown) => inDialog.has(n) };
+  const nextField = { closest: () => null };
+  inDialog.add(nextField);
+
+  it("moves on at focus out with a value, and never at a click, a key or a change", () => {
+    const { on, el } = box();
+    let n = 0;
+    const off = bindAnchorValue(el as unknown as HTMLElement, () => void n++);
+    // No `click`, no `input` (the first key must not move the ring) and no
+    // `change` (it fires just before the focus moves to the card).
+    expect([...on.keys()].sort()).toEqual(["focusout", "keydown"]);
+    on.get("focusout")!(ev("Acme, 50 pumps"));
+    expect(n).toBe(1);
+    off();
+    expect(on.size).toBe(0);
+  });
+
+  it("stays on the step when the value is empty or only spaces", () => {
+    const { on, el } = box();
+    let n = 0;
+    bindAnchorValue(el as unknown as HTMLElement, () => void n++);
+    on.get("focusout")!(ev(""));
+    on.get("focusout")!(ev("   "));
+    expect(n).toBe(0);
+  });
+
+  it("one press on Next moves one step: a move of the focus to the card is no answer", () => {
+    const { on, el } = box();
+    let n = 0;
+    bindAnchorValue(el as unknown as HTMLElement, () => void n++, scope, null);
+    on.get("focusout")!(ev("Acme, 50 pumps", CARD));
+    on.get("focusout")!(ev("", CARD));
+    expect(n).toBe(0);
+  });
+
+  it("a blur with no related target after a press on the card moves nothing (Safari, Firefox on a Mac)", () => {
+    const { on, el } = box();
+    const d = box();
+    let t = 1000;
+    let n = 0;
+    bindAnchorValue(el as unknown as HTMLElement, () => void n++, scope, null, d.el as unknown as Document, () => t);
+    d.on.get("pointerdown")!({ target: CARD } as unknown as Event);
+    t += 5;
+    on.get("focusout")!(ev("Acme, 50 pumps", null));
+    expect(n).toBe(0);
+    // The click of that press moves one step by itself. A later blur counts again.
+    t += 2000;
+    on.get("focusout")!(ev("Acme, 50 pumps", null));
+    expect(n).toBe(1);
+  });
+
+  it("only a Tab from the keyboard skips an empty box: a mouse into another field does nothing", () => {
+    const { on, el } = box();
+    const d = box();
+    let n = 0;
+    bindAnchorValue(el as unknown as HTMLElement, () => void n++, scope, null, d.el as unknown as Document);
+    // The mouse: a press, then the blur toward another field of the dialog.
+    d.on.get("pointerdown")!({ target: { closest: () => null } } as unknown as Event);
+    on.get("focusout")!(ev("", nextField));
+    expect(n).toBe(0);
+    // Shift+Tab is a key too.
+    on.get("keydown")!({ key: "Tab", shiftKey: true } as unknown as Event);
+    on.get("focusout")!(ev("", nextField));
+    expect(n).toBe(1);
+    // A key that is not Tab, then a mouse blur: nothing.
+    on.get("keydown")!({ key: "a" } as unknown as Event);
+    on.get("focusout")!(ev("", nextField));
+    // Tab, then a pointer press, then the blur: the pointer wins.
+    on.get("keydown")!({ key: "Tab" } as unknown as Event);
+    d.on.get("pointerdown")!({ target: { closest: () => null } } as unknown as Event);
+    on.get("focusout")!(ev("", nextField));
+    expect(n).toBe(1);
+  });
+
+  it("a Tab out of an empty box into the same dialog is a skip", () => {
+    const { on, el } = box();
+    let n = 0;
+    bindAnchorValue(el as unknown as HTMLElement, () => void n++, scope, null);
+    on.get("keydown")!({ key: "Tab" } as unknown as Event);
+    on.get("focusout")!(ev("", nextField));
+    expect(n).toBe(1);
+    // A move out of the dialog, or to nowhere, is not.
+    on.get("keydown")!({ key: "Tab" } as unknown as Event);
+    on.get("focusout")!(ev("", { closest: () => null }));
+    on.get("keydown")!({ key: "Tab" } as unknown as Event);
+    on.get("focusout")!(ev("", null));
+    expect(n).toBe(1);
+    // Without a dialog (no scope) an empty box never skips.
+    const other = box();
+    bindAnchorValue(other.el as unknown as HTMLElement, () => void n++);
+    other.on.get("keydown")!({ key: "Tab" } as unknown as Event);
+    other.on.get("focusout")!(ev("", nextField));
+    expect(n).toBe(1);
+  });
+
+  it("Escape is stopped in the capture phase while the ring sits in a dialog", () => {
+    const seen: { type: string; cap: unknown; h: (e: Event) => void }[] = [];
+    const doc = {
+      addEventListener: (type: string, h: (e: Event) => void, cap?: unknown) => void seen.push({ type, cap, h }),
+      removeEventListener: () => {},
+    };
+    let ended = 0;
+    let dlg = true;
+    bindDialogEscape(doc, () => dlg, () => void ended++);
+    expect(seen[0]).toMatchObject({ type: "keydown", cap: true });
+    let stopped = 0;
+    const key = (k: string) =>
+      ({ key: k, stopImmediatePropagation: () => void stopped++, preventDefault: () => {} }) as unknown as Event;
+    seen[0].h(key("Enter"));
+    expect([ended, stopped]).toEqual([0, 0]);
+    seen[0].h(key("Escape"));
+    expect([ended, stopped]).toEqual([1, 1]);
+    // Outside a dialog it leaves the key to the host's own Escape.
+    dlg = false;
+    seen[0].h(key("Escape"));
+    expect([ended, stopped]).toEqual([1, 1]);
+  });
+
+  it("a list that is open in the form gets the Escape first, and the tour stays", () => {
+    const seen: ((e: Event) => void)[] = [];
+    const doc = { addEventListener: (_t: string, h: (e: Event) => void) => void seen.push(h), removeEventListener: () => {} };
+    let ended = 0;
+    let stopped = 0;
+    let open = true;
+    bindDialogEscape(doc, () => true, () => void ended++, () => open);
+    const esc = { key: "Escape", stopImmediatePropagation: () => void stopped++, preventDefault: () => {} } as unknown as Event;
+    seen[0](esc);
+    expect([ended, stopped]).toEqual([0, 0]);
+    open = false;
+    seen[0](esc);
+    expect([ended, stopped]).toEqual([1, 1]);
+  });
+
+  it("the host catches Escape for any step kind while a dialog is open, and yields it to a list", () => {
+    const host = readFileSync(join(__dirname, "GuideHost.tsx"), "utf-8");
+    // `say` steps have no anchor: the test is the open dialog, not the anchor.
+    expect(host).toContain("isActive(guideState()) && dialogOpen()");
+    expect(host).toContain("popupOpenInDialog");
+    expect(host).not.toMatch(/guideView\(\)\?\.anchor/);
+    // The generic Escape and the spotlight's own both yield while a dialog is open.
+    const spot = readFileSync(join(__dirname, "GuideSpotlight.tsx"), "utf-8");
+    expect(spot).toContain("onEnd(), dialogOpen)");
   });
 });
 
@@ -674,7 +947,7 @@ describe("GD-4 repair 2", () => {
 
   it("the card sits on the top layer, above a dialog, whatever the dock does", () => {
     const src = readFileSync(join(__dirname, "GuideSpotlight.tsx"), "utf-8");
-    expect(src).toMatch(/data-guide-card=""[\s\S]*?\$\{PANEL_LAYERS\.top\}/);
+    expect(src).toMatch(/data-guide-card=""[\s\S]*?\$\{PANEL_LAYERS\.guide\}/);
     const host = readFileSync(join(__dirname, "GuideHost.tsx"), "utf-8");
     expect(host).not.toMatch(/showsPopover|anchorInDialog/);
   });

@@ -23,8 +23,10 @@ import {
   useState,
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useMonacoTheme } from "@/lib/theme/surfaces";
-import Editor from "@monaco-editor/react";
+import CodeEditor from "@/components/CodeEditor";
+import { buildFileTree, type FileTreeDir as CodeFileTreeDir } from "@/lib/code/fileTree";
+import { monacoLanguage } from "@/lib/code/monacoLanguage";
+import UnsavedMark from "@/components/UnsavedMark";
 import AgentChat from "@/components/AgentChat";
 import SandboxedHtml from "@/components/SandboxedHtml";
 import Tabs from "@/components/Tabs";
@@ -41,16 +43,18 @@ import {
   type ChatSession,
 } from "@/lib/sessions";
 import { useChatScope } from "@/hooks/useChatSessions";
+import AppLeftState from "../../components/AppLeftState";
 import {
-  buildAppSrcDoc,
   extractCcIconNames,
-  useCcBridge,
+  useAppFrame,
   type CcConsoleEvent,
   type CcToolConfirmDecision,
   type CcToolConfirmRequest,
 } from "../../lib/ccBridge";
 import { runAllScenarios, type TestResult, type TestScenario } from "../../lib/testRunner";
 import type { AppFile, AppMeta, Checkpoint, GrantEntry } from "../../lib/types";
+import { productName } from "@/lib/brand";
+import { teamName } from "@/lib/brandText";
 
 /** A pending `cc.tools.call()` confirm, waiting on the builder's decision. */
 type PendingToolConfirm = CcToolConfirmRequest & {
@@ -195,64 +199,8 @@ function isBuildBasedApp(manifest: Record<string, unknown> | undefined): boolean
   return manifestEntry(manifest).startsWith("dist/");
 }
 
-/** Monaco's language id for a workspace file, by extension. Falls back to
- * plaintext for anything unrecognized rather than guessing. */
-function monacoLanguage(path: string): string {
-  const ext = path.split(".").pop()?.toLowerCase() ?? "";
-  switch (ext) {
-    case "tsx":
-    case "ts":
-      return "typescript";
-    case "jsx":
-    case "js":
-    case "mjs":
-      return "javascript";
-    case "json":
-      return "json";
-    case "html":
-    case "htm":
-      return "html";
-    case "css":
-      return "css";
-    case "md":
-      return "markdown";
-    default:
-      return "plaintext";
-  }
-}
-
-/** One directory level of the Advanced view's file tree — `files` are leaf
- * paths at this level, `dirs` are nested subtrees keyed by directory name. */
-interface FileTreeDir {
-  dirs: Map<string, FileTreeDir>;
-  files: AppFile[];
-}
-
-function emptyTreeDir(): FileTreeDir {
-  return { dirs: new Map(), files: [] };
-}
-
-/** Groups a flat file list into a tree by path segments — today's apps are
- * shallow (index.html, src/*.tsx), but this scales correctly to any depth
- * without revisiting the grouping logic later. */
-function buildFileTree(files: AppFile[]): FileTreeDir {
-  const root = emptyTreeDir();
-  for (const f of files) {
-    const segments = f.path.split("/").filter(Boolean);
-    let node = root;
-    for (let i = 0; i < segments.length - 1; i++) {
-      const name = segments[i];
-      let child = node.dirs.get(name);
-      if (!child) {
-        child = emptyTreeDir();
-        node.dirs.set(name, child);
-      }
-      node = child;
-    }
-    node.files.push(f);
-  }
-  return root;
-}
+/** One directory level of the Advanced view's file tree (`lib/code/fileTree.ts`). */
+type FileTreeDir = CodeFileTreeDir<AppFile>;
 
 const ADVANCED_VIEW_STORAGE_KEY = "cc-app-workshop-advanced-view";
 
@@ -698,7 +646,7 @@ function PublishModal({
                 ],
                 [
                   "org",
-                  "Everyone at Fracktal",
+                  `Everyone at ${teamName()}`,
                   "Listed in Custom Apps for the whole team",
                 ],
               ] as const
@@ -816,7 +764,6 @@ function PublishModal({
 function Workshop({ slug }: { slug: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const monacoTheme = useMonacoTheme();
 
   const [app, setApp] = useState<AppMeta | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -1002,7 +949,16 @@ function Workshop({ slug }: { slug: string }) {
   const onConsoleEvent = useCallback((e: CcConsoleEvent) => {
     setConsoleEvents((prev) => [e, ...prev].slice(0, CONSOLE_EVENT_CAP));
   }, []);
-  useCcBridge(slug, { mode: "draft", onConsoleEvent, onToolConfirm });
+  // Only THIS page's preview frame, holding its nonce, reaches the broker
+  // (task 2433). The test runner's hidden frame has a broker of its own. A
+  // frame that leaves its document dies, and the page unmounts it (task 4899).
+  // The device switch moves the frame in the tree, so it gets a new nonce.
+  const preview = useAppFrame(slug, draftBundle, {
+    mode: "draft",
+    remountKey: previewDevice,
+    onConsoleEvent,
+    onToolConfirm,
+  });
 
   // ── App meta + files ────────────────────────────────────────────────
   // Fetch-on-mount wiring: same pattern (and lint carve-out) as
@@ -1595,17 +1551,13 @@ function Workshop({ slug }: { slug: string }) {
         ? files.map((f) => f.path).join(", ")
         : "(empty workspace)";
     return [
-      `You are the app-builder for the Metorite custom app "${app.name}" (slug: ${app.slug}).`,
+      `You are the app-builder for the ${productName()} custom app "${app.name}" (slug: ${app.slug}).`,
       `You are building the app in this workspace. Entry file: ${manifestEntry(app.manifest)}.`,
       `Workspace files: ${fileList}.`,
     ].join("\n");
   }, [app, files]);
 
-  const srcDoc = useMemo(
-    () =>
-      draftBundle ? buildAppSrcDoc(draftBundle, { slug, mode: "draft" }) : null,
-    [draftBundle, slug]
-  );
+  const srcDoc = preview.srcDoc;
   // The sandboxed frame can't fetch its own icons (no network) — pre-resolve
   // whatever `ccIcon(...)`/`data-cc-icon` names the app's own HTML asks for
   // into inline SVG here, same mechanism the chat-artifacts renderer already
@@ -1857,13 +1809,29 @@ function Workshop({ slug }: { slug: string }) {
                   previewDevice === "mobile" ? "items-center bg-secondary/30 overflow-y-auto py-3" : ""
                 }`}
               >
-                {srcDoc ? (
+                {srcDoc && preview.left ? (
+                  <AppLeftState onReload={preview.reload} />
+                ) : srcDoc ? (
                   previewDevice === "mobile" ? (
                     <div className="w-[390px] max-w-full shrink-0 h-[780px] max-h-full rounded-[2rem] border-4 border-border overflow-hidden shadow-lg bg-background">
-                      <SandboxedHtml chromeless html={srcDoc} iconNames={previewIcons} />
+                      <SandboxedHtml
+                        key={srcDoc}
+                        chromeless
+                        html={srcDoc}
+                        iconNames={previewIcons}
+                        iframeRef={preview.frameRef}
+                        onFrameLoad={preview.onFrameLoad}
+                      />
                     </div>
                   ) : (
-                    <SandboxedHtml chromeless html={srcDoc} iconNames={previewIcons} />
+                    <SandboxedHtml
+                      key={srcDoc}
+                      chromeless
+                      html={srcDoc}
+                      iconNames={previewIcons}
+                      iframeRef={preview.frameRef}
+                      onFrameLoad={preview.onFrameLoad}
+                    />
                   )
                 ) : (
                   <div className="flex flex-col items-center justify-center flex-1 gap-3 text-center px-6">
@@ -2027,12 +1995,7 @@ function Workshop({ slug }: { slug: string }) {
                       <span className="font-mono text-[11.5px] text-foreground truncate">
                         {selectedPath}
                       </span>
-                      {fileDirty && (
-                        <span
-                          title="Unsaved changes"
-                          className="w-1.5 h-1.5 rounded-full bg-warning shrink-0"
-                        />
-                      )}
+                      {fileDirty && <UnsavedMark />}
                     </>
                   ) : (
                     <span className="text-xs text-muted-foreground">
@@ -2072,19 +2035,10 @@ function Workshop({ slug }: { slug: string }) {
                       <Icon name="Loader2" className="w-4 h-4 animate-spin text-muted-foreground" />
                     </div>
                   ) : (
-                    <Editor
-                      height="100%"
+                    <CodeEditor
                       language={monacoLanguage(selectedPath)}
-                      theme={monacoTheme}
                       value={editedContent}
-                      onChange={(v) => setEditedContent(v ?? "")}
-                      options={{
-                        minimap: { enabled: false },
-                        fontSize: 12.5,
-                        wordWrap: "on",
-                        scrollBeyondLastLine: false,
-                        automaticLayout: true,
-                      }}
+                      onChange={setEditedContent}
                     />
                   )}
                 </div>

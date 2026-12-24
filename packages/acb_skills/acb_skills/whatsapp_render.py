@@ -25,6 +25,7 @@ from contextvars import ContextVar
 from typing import Any
 from xml.sax.saxutils import escape
 
+from acb_common.brand import branded
 from acb_common.number_system import big_band, compact_number
 
 # ── The look (light values of globals.css) ──────────────────────────────────
@@ -128,7 +129,7 @@ def _header(title: str, subtitle: str | None) -> tuple[list[str], float]:
 
 
 def _footer(height: float) -> str:
-    return _t(WIDTH - PAD, height - 14, "Metorite", size=12, fill=MUTED,
+    return _t(WIDTH - PAD, height - 14, branded("Metorite"), size=12, fill=MUTED,
               anchor="end")
 
 

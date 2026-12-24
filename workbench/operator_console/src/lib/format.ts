@@ -1,3 +1,4 @@
+import { productName } from "@/lib/brand";
 // Pure display helpers for the operator console.
 //
 // ⚠️ NO money arithmetic happens here beyond formatting. MRR and prices arrive
@@ -427,7 +428,7 @@ export function statusHelp(status: string): string {
     case "active":
       return "Fully operational — members can sign in and use the app.";
     case "trial":
-      return "Trying Metorite for free. Activate a paid plan once they subscribe.";
+      return `Trying ${productName()} for free. Activate a paid plan once they subscribe.`;
     case "suspended":
       // ⚠️ Matches lifecycle.py's truth table: suspended keeps LOGIN working
       // (so they can pay) while locking features. "Blocks sign-in" was the

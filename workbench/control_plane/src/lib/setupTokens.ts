@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * The `<<<SETUP:service:KEY=value>>>` tokens of a model answer (WS-54 fix
  * round 1, item 8). The same rule as `orchestrator/setup_tokens.py`.
@@ -15,11 +17,11 @@
 export const GITHUB_TOKEN_KEY = "GITHUB_TOKEN";
 
 export const APP_CONNECTED_NOTE =
-  "Metorite did not save the GitHub token, because the Metorite GitHub App is connected and a token " +
+  `${productName()} did not save the GitHub token, because the ${productName()} GitHub App is connected and a token ` +
   "replaces it. To use a token, paste it in Integrations, under Advanced.";
 
 export const UNREACHABLE_NOTE =
-  "Metorite could not reach its server to save the GitHub token. Paste it in Integrations, under Advanced.";
+  `${productName()} could not reach its server to save the GitHub token. Paste it in Integrations, under Advanced.`;
 
 const MAX_DETAIL = 120;
 
@@ -56,5 +58,5 @@ export function githubSetupNote(status: number, detail: unknown, token: string):
   if (typeof detail === "string" && detail && detail.length <= MAX_DETAIL && !detail.includes(token)) {
     words = detail.endsWith(".") ? detail : `${detail}.`;
   }
-  return `Metorite did not save the GitHub token: ${words} Paste it in Integrations, under Advanced.`;
+  return `${productName()} did not save the GitHub token: ${words} Paste it in Integrations, under Advanced.`;
 }

@@ -79,8 +79,11 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
+from acb_common.brand import branded
 from fastapi import APIRouter, Depends, HTTPException, Response, status
+from gateway import chat_deleted
 from gateway.brief import flags as brief_flags
+from gateway.brief import gather as brief_gather
 from gateway.brief import store as brief_store
 from gateway.reach import loop, plan
 from gateway.rooms import resolve_room_access
@@ -150,12 +153,16 @@ def stored_parts(run: brief_store.Run,
     """The lead and the parts of a stored run, or None when the run has
     no lead or no claim. Pure.
 
-    The lines are the claims' text in position order. The title and the
-    count come from the template lead, so ``rest`` counts the brief items
+    The lines are the claims' text in position order. A count of the
+    ``numbers`` section (BR-4c) is not a line, so it makes no pill. The title
+    and the count come from the template lead, so ``rest`` counts the brief items
     that the claims do not show, as ``plan.brief_parts`` counts them.
+    Since BR-4f the lead counts the line claims, so ``rest`` is 0 for a new run.
+    The branch reads only runs stored before BR-4f.
     """
     lead = (run.lead or "").strip()
-    lines = [c.text for c in sorted(claims, key=lambda c: c.position)]
+    lines = [c.text for c in sorted(brief_gather.line_claims(claims),
+                                    key=lambda c: c.position)]
     if not lead or not lines:
         return None
     match = _TEMPLATE_LEAD.match(lead)
@@ -273,6 +280,7 @@ async def _mark(uid: str, key: str, value: str) -> None:
 def _post_row(
     session_id: str, message_id: str, *, member: str, agent_name: str,
     organization_id: str, lead: str, event: dict[str, Any], now_ms: int,
+    make_chat: bool = True,
 ) -> bool:
     """Mint the agent row, fill it, and set the session's preview. True when
     the row holds the brief after the write."""
@@ -285,7 +293,7 @@ def _post_row(
     # own upsert has not landed, and it never raises.
     _mint_run_row(
         session_id, message_id, member=member, agent_name=agent_name,
-        organization_id=organization_id,
+        organization_id=organization_id, make_chat=make_chat,
     )
     declined = _upsert_messages(
         session_id,
@@ -294,6 +302,9 @@ def _post_row(
             custom_events=[event], author_email=agent_name, author_kind="agent",
         )],
         actor_email=member, agent_name=agent_name,
+        # HRD-17e-1: the server fill. It takes the plain upsert in every
+        # mode, so a client text in the minted row never outlives the lead.
+        server_write=True,
         organization_id=organization_id,
     )
     if message_id in declined:
@@ -355,6 +366,7 @@ async def post_brief(
         raise HTTPException(status_code=404, detail="Session not found")
     if not room.can_send:
         raise HTTPException(status_code=room.refusal_status, detail=room.denied("post the brief"))
+    await chat_deleted.refuse_if_deleted(room, session_id, org)  # task 6075
     if room.is_shared:
         return _nothing(response)
 
@@ -405,6 +417,7 @@ async def post_brief(
         _post_row, session_id, message_id, member=email, agent_name=agent,
         organization_id=org, lead=lead, event=brief_event(parts),
         now_ms=int(now.timestamp() * 1000),
+        make_chat=room.unknown_session,
     )
     if not posted:
         raise HTTPException(status_code=503, detail="The brief could not be posted. Try again.")
@@ -421,12 +434,13 @@ HELLO_MESSAGE_ID = "buddy-hello"
 HELLO_TEMPLATE = "buddyHello"
 #: The chat's name. The hello is the first thing a new member sees there.
 HELLO_TITLE = "Welcome"
-#: The words of the hello: ONE constant, with the member's first name as
-#: ``{name}``. It names no model and no inner service.
+#: The words of the hello: ONE constant. ``{opener}`` is the greeting for the
+#: member's time of day, with the first name when there is one: "Good morning,
+#: Vijay." or "Good morning." (PZ-39). It names no model and no inner service.
 HELLO_COPY = (
-    "Hi {name}, welcome to Metorite. It can look like a lot at first, and "
+    branded("{opener} Welcome to Metorite. It can look like a lot at first, and "
     "that's okay. You don't have to learn it all today. I'm here whenever "
-    "you need me. Ask me anything, and I'll show you where it is."
+    "you need me. Ask me anything, and I'll show you where it is.")
 )
 #: The chips, as ids the client maps to an action (``buddyHello`` in
 #: ``genUITemplates.tsx``). The ids are the contract with the client.
@@ -442,13 +456,20 @@ _NAME_SQL = (
 )
 
 
-def hello_text(display_name: str | None) -> str:
-    """The hello for a member: the first word of the display name, or
-    "there". Pure, so a unit test holds it."""
+def hello_text(
+    display_name: str | None, zone: str | None = None, now: datetime | None = None,
+) -> str:
+    """The hello for a member: the greeting for the hour of *zone*, then the
+    first word of the display name when there is one. Pure, so a unit test
+    holds it. The greeting comes from ``acb_common.today.greeting_for``, the
+    one table (PZ-39)."""
+    from acb_common.today import greeting_for
     from gateway.reach.plan import first_name
 
-    # One first-name rule for the product. An empty email gives "there".
-    return HELLO_COPY.format(name=first_name(display_name, ""))
+    word = greeting_for(zone, now)
+    # One first-name rule for the product. No name gives a greeting alone.
+    name = first_name(display_name, "") if str(display_name or "").split() else ""
+    return HELLO_COPY.format(opener=f"{word}, {name}." if name else f"{word}.")
 
 
 def hello_event() -> dict[str, Any]:
@@ -473,6 +494,34 @@ def _display_name(org: str, email: str) -> str | None:
     return None if row is None or row[0] is None else str(row[0])
 
 
+_ZONES_SQL = (
+    "SELECT (SELECT timezone FROM user_settings "
+    "WHERE organization_id = CAST(:org AS uuid) AND lower(user_id) = lower(:m) "
+    "ORDER BY updated_at DESC LIMIT 1), "
+    "(SELECT NULLIF(btrim(timezone), '') FROM people "
+    "WHERE organization_id = CAST(:org AS uuid) AND lower(email) = lower(:m) LIMIT 1)"
+)
+
+
+def _member_zone(org: str, email: str) -> str:
+    """The member's zone for the hello: ``user_settings.timezone``, then
+    ``people.timezone``, through ``resolve_zone``. Read from the member's own
+    rows in the bound tenant, never from the request (R5). A failed read gives
+    the defaults of ``resolve_zone()`` and never fails the hello."""
+    from acb_common.today import resolve_zone
+
+    try:
+        from acb_graph import tenant_session
+        from sqlalchemy import text
+
+        with tenant_session(org) as s:
+            row = s.execute(text(_ZONES_SQL), {"org": org, "m": email}).first()
+        return resolve_zone(*(str(v or "") for v in (row or ())))
+    except Exception as exc:
+        _log.warning("chat_brief.hello_zone_failed", error=type(exc).__name__)
+        return resolve_zone()
+
+
 def _set_title(org: str, session_id: str, title: str) -> None:
     from acb_graph import tenant_session
     from sqlalchemy import text
@@ -486,14 +535,14 @@ def _set_title(org: str, session_id: str, title: str) -> None:
 
 async def _claim_hello(email: str) -> bool:
     """Claim ``buddy_hello_at`` first-write-wins, in ONE statement
-    (``stamp-first``). True when this call's time is the stored one. The
-    loser sees the winner's time and posts nothing."""
+    (``me._claim_first_mark``). True when this call took the mark. The
+    database decides, never a compare of times: two tabs in the same
+    millisecond carry the same time (task 3537). The loser posts nothing."""
     from gateway.routes.admin import me
 
-    stamp = me._server_stamp()
     async with me._tenant_session() as db:
-        stored = await me._write_shell(db, email, {"buddy_hello_at": stamp}, "stamp-first")
-    return me.stored_shell(stored).get("buddy_hello_at") == stamp
+        won = await me._claim_first_mark(db, email, "buddy_hello_at")
+    return won
 
 
 async def _release_hello(email: str) -> None:
@@ -534,6 +583,7 @@ async def post_buddy_hello(
         raise HTTPException(status_code=404, detail="Session not found")
     if not room.can_send:
         raise HTTPException(status_code=room.refusal_status, detail=room.denied("say hello"))
+    await chat_deleted.refuse_if_deleted(room, session_id, org)  # task 6075
     if room.is_shared:
         return _nothing(response)
 
@@ -547,7 +597,8 @@ async def post_buddy_hello(
         return _nothing(response)
 
     name = await asyncio.to_thread(_display_name, org, email)
-    lead = hello_text(name)
+    zone = await asyncio.to_thread(_member_zone, org, email)
+    lead = hello_text(name, zone, _now())
     agent = (room.agent_name or "").strip() or DEFAULT_AGENT
     posted = False
     try:
@@ -555,6 +606,7 @@ async def post_buddy_hello(
             _post_row, session_id, HELLO_MESSAGE_ID, member=email, agent_name=agent,
             organization_id=org, lead=lead, event=hello_event(),
             now_ms=int(_now().timestamp() * 1000),
+            make_chat=room.unknown_session,
         )
     except Exception as exc:
         _log.warning("chat_brief.hello_post_failed", error=str(exc)[:160])

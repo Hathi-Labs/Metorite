@@ -38,9 +38,15 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
+from acb_common.brand import BRANDS, product_name
+
 #: The heading that opens the agent block. The injection reads it as its
-#: idempotency marker, so a second injection adds nothing.
-VOICE_HEADING = "## How Metorite writes"
+#: idempotency marker, so a second injection adds nothing. AROH-3d (task
+#: 4272): the heading names the product of this process.
+VOICE_HEADING = f"## How {product_name()} writes"
+#: The heading of each brand. The injection accepts each one as the marker,
+#: so a text that holds the block of another brand gets no second block.
+VOICE_HEADINGS = tuple(f"## How {b.product_name} writes" for b in BRANDS.values())
 
 #: The contract (owner's list, refined 2026-10-10). Keep it at about 300
 #: tokens or fewer: ``test_agent_voice.py`` measures it.
@@ -109,7 +115,7 @@ CHIEF_OF_STAFF_WORD_CAP = 100
 #: One rule set for each agent ROLE (owner, 2026-10-13). A surface says what
 #: kind of text it is. A role says what one agent is for, so it reaches that
 #: agent only, through :data:`AGENT_ROLES`. Spec §11. Keep each role at about
-#: 300 tokens or fewer: ``test_orchestrator_voice.py`` measures it.
+#: 400 tokens or fewer: ``test_orchestrator_voice.py`` measures it.
 ROLES: dict[str, str] = {
     "chief_of_staff": "\n".join((
         CHIEF_OF_STAFF_HEADING,
@@ -132,6 +138,11 @@ ROLES: dict[str, str] = {
         "and no headings or labels. Stop after the last point: no summary, no "
         "menu of choices, one short offer at most. A fact gets a sentence. When "
         "the member asks for the detail or the data, give all of it.",
+        "- Answer first, clarify later. When one fact is missing, or a read "
+        "fails, still give a short useful answer at a stated assumption (such as "
+        "a typical budget). Mark the assumption plainly, and ask for the missing "
+        "fact in one line at the end. Never state a guess as fact, and never "
+        "send, book or write on an assumption.",
     )),
 }
 
@@ -145,6 +156,28 @@ AGENT_ROLES: dict[str, str] = {
 def role_for(agent_name: str | None) -> str | None:
     """The role of the agent *agent_name*, or ``None`` for no role."""
     return AGENT_ROLES.get(agent_name or "")
+
+
+#: The step lines of a long chat turn (task 5843, spec §12). It is the one
+#: exception to core rule 1, and it is dark: only a web chat run of the
+#: orchestrator with ``CHAT_STEP_NARRATION_ORGS`` on reads it, in the per-turn
+#: context (``executor._step_narration_block``). It is not part of the core
+#: or of an overlay, so the agent block and its hash stay the same.
+#: ``agent_writing_voice.md`` §12 copies it, and ``test_step_narration.py``
+#: fails when the two differ. Fix round 2 (2026-12-10): a step line carries
+#: the mark ``acb_skills.step_narration.STEP_LINE_PREFIX``, and text with no
+#: mark is always the answer.
+STEP_NARRATION_RULE = (
+    "In a request that needs three or more steps, write one step line after "
+    "each step, in the same response as your next tool call. A step line is one "
+    "short line that starts with [step] and says what the step found (a number "
+    "or a name) and what you do next. Example: '[step] Found 4 purchase orders "
+    "from Lutz for S14446. Now opening the newest one for the price.' Never put "
+    "the answer, a list or a table in a step line. No tool names, no step line "
+    "before the first step, no repeat, and never quote mail or file text beyond "
+    "a name, a number or a date. A one-step question gets no step line. The "
+    "answer is your normal text at the end, with no mark."
+)
 
 
 #: The line a JSON drafting call adds, so the rules bind the prose values
@@ -309,6 +342,6 @@ def voice_lint(text: str, surface: str | None = None) -> list[Finding]:
 __all__ = [
     "AGENT", "AGENT_ROLES", "CHIEF_OF_STAFF_HEADING", "CORE", "CORPORATE_STEMS",
     "FILLER_WORDS", "Finding", "JSON_NOTE", "OVERLAYS", "ROLES",
-    "core_prompt", "role_for",
-    "SURFACES", "VOICE_HEADING", "voice_lint", "voice_prompt",
+    "STEP_NARRATION_RULE", "core_prompt", "role_for",
+    "SURFACES", "VOICE_HEADING", "VOICE_HEADINGS", "voice_lint", "voice_prompt",
 ]

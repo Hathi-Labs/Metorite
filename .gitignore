@@ -9,6 +9,8 @@ build/
 # Re-include Next.js app route directories named "build" inside src/app
 !workbench/control_plane/src/app/build/
 !workbench/control_plane/src/app/build/**
+!workbench/control_plane/src/app/studio/build/
+!workbench/control_plane/src/app/studio/build/**
 # Re-include the App Workshop's platform-owned T2 build script (not a build
 # artifact — versioned source the app-builder agent shells out to)
 !apps/agents/agent-app-builder/build/
@@ -68,6 +70,11 @@ out/
 # Data / runtime
 *.log
 data/
+# PUB-2a-3: the golden release folder holds data/ as app source, not runtime data.
+!tests/fixtures/app_release/folder/data/
+# STU-MAPS 11c (task 6242): the built boundary files of the map part are app source, and the
+# deploy ships them by git. scripts/maps/build_boundaries.py writes them.
+!apps/services/gateway/gateway/maps/data/
 logs/
 .tmp/
 tmp/
@@ -165,6 +172,19 @@ dump.rdb
 evals/coding_engine/results/
 # WS-46 P3: the results of the Projects operations eval (evals/projects_ops/run.py)
 evals/projects_ops/results/
+# Task 2976: the results of the email-to-Projects eval (evals/email_to_projects/run.py)
+evals/email_to_projects/results/
+# Task 6522: the builds, captures and spend of the Studio build eval (evals/studio_builds/run.sh)
+evals/studio_builds/results/
 
 # scripts/dev_up.sh: per-worktree state, logs and the local token
 .dev_up/
+
+# AROH-3d (task 4272): build.ps1 -Brand writes this file and removes it.
+# A stale copy must never reach a commit.
+apps/connectors/tally_bridge/tally_bridge/brand_default.txt
+apps/connectors/tally_bridge/tally_bridge/link_url_default.txt
+
+# FO-70d deleted this folder, with its own .gitignore. An old checkout can still
+# hold a session store there, and that is a secret.
+/apps/services/whatsapp_bridge/

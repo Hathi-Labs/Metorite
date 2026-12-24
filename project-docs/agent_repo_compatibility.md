@@ -65,7 +65,7 @@ agent-<name>/
 │           └── scripts/         # Python scripts that execute the skill
 │
 ├── .tmp/                        # Non-durable working space — TRACKED in git
-│   ├── scripts/                 # Shared utilities on PYTHONPATH — TRACKED
+│   ├── scripts/                 # Shared utilities, found by sys.path — TRACKED
 │   ├── search_cache/            # API response cache (contents gitignored)
 │   ├── web_cache/               # Web scraping cache (contents gitignored)
 │   └── *.py                     # One-off fix-up scripts (ephemeral)
@@ -96,7 +96,7 @@ agent-<name>/
 | Folder            | Durable?        | Committed?        | Purpose                               |
 | ----------------- | --------------- | ----------------- | ------------------------------------- |
 | `.github/skills/` | ✅ Permanent    | ✅ Always         | Skill instructions + feature scripts  |
-| `.tmp/scripts/`   | ✅ Durable      | ✅ Always         | Shared Python utilities on PYTHONPATH |
+| `.tmp/scripts/`   | ✅ Durable      | ✅ Always         | Shared Python utilities, found by a sys.path line |
 | `.tmp/` (rest)    | ❌ Ephemeral    | ⚠️ Structure only | Caches, scratch, intermediate files   |
 | `agent-data/`     | ✅ Permanent    | ✅ Always         | Read-only reference assets            |
 | `inputs/`         | ✅ Per-project  | ✅ Optionally     | User-uploaded files                   |
@@ -302,22 +302,28 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 
 # ── Subprocess helpers ────────────────────────────────────────────────────────
-
-def _run_env() -> dict[str, str]:
-    """Add .tmp/scripts/ to PYTHONPATH so skill scripts can import shared utilities."""
-    env = os.environ.copy()
-    existing = env.get("PYTHONPATH", "")
-    scripts = str(SCRIPTS_DIR)
-    env["PYTHONPATH"] = f"{scripts}{os.pathsep}{existing}" if existing else scripts
-    return env
-
+#
+# WS-49 BH-1: a script gets the one allowlisted env, never the gateway's. The
+# env is child_env() WRITTEN AT THE SPAWN: the import gate of the loader
+# turns off any other env (task 691, AGENT_ENV_GATE=enforce). A script finds
+# the shared code of .tmp/scripts/ with a sys.path line of its own, never
+# with PYTHONPATH:
+#
+#   sys.path.insert(0, str(Path(__file__).resolve().parents[4] / ".tmp" / "scripts"))
+#
+# The cwd of each script is the agent dir, so a relative path reads from it.
 
 async def _run(args: list[str]) -> str:
     """Run a script as a subprocess. Raises RuntimeError on non-zero exit."""
+    # Import the seam here, as the auto-sync template does: agents.py runs in
+    # the gateway, so acb_common imports there, and a local test of the
+    # module itself does not need it.
+    from acb_common.child_env import child_env
+
     result = await asyncio.to_thread(
         subprocess.run, args,
         capture_output=True, text=True,
-        cwd=str(AGENT_DIR), env=_run_env(),
+        cwd=str(AGENT_DIR), env=child_env(),
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr or f"Script exited {result.returncode}")
@@ -422,6 +428,8 @@ __all__ = ["build_agents", "build_agent", "SYSTEM_PROMPT"]
 - `tools=[...]` must not be empty — an agent with no tools only apologises.
 - Every tool must be `async def` and return `str`. Raise `RuntimeError` on failure.
 - Use `sys.executable`, not `"python"`, in all subprocess calls.
+- Pass `env=child_env()` at each subprocess call. Import it inside the function that spawns (`from acb_common.child_env import child_env`), as the auto-sync template does. You may use a name for the env only when the code sets it once from `child_env(...)` and uses it for nothing but `env=`. An extra name goes in `child_env(extra={"NAME": "value"})`, with a string constant or one read of a constant name from `os.environ`. The loader turns off any other env (task 691).
+- A script finds `.tmp/scripts/` with a `sys.path` line of its own. Do not set `PYTHONPATH`.
 - Import `GitHubCopilotAgent` and `PermissionHandler` **inside** `build_agent()` — they are injected at runtime by Metorite and not available during local import/testing.
 - `on_permission_request` must be `PermissionHandler.approve_all`.
 - Never instantiate `GitHubCopilotAgent` outside of `build_agents()`.
@@ -452,7 +460,7 @@ This file is read by both humans and AI coding agents to understand what the age
 ## File Organization
 
 - `.github/skills/` — Skill instructions + feature scripts
-- `.tmp/scripts/` — Shared utilities (on PYTHONPATH)
+- `.tmp/scripts/` — Shared utilities (found by a sys.path line)
 - `agent-data/` — Reference data: catalogs, templates, PDFs, images
 - `inputs/` — User-provided files (subfolders per project)
 - `outputs/` — Campaign results (subfolders per campaign slug)
@@ -591,9 +599,14 @@ Updating a `SKILL.md` takes effect on the next Metorite run — no changes to `a
 
 Scripts used by 2+ skills live here, not inside any skill folder. `.tmp/scripts/` is **tracked in git**.
 
-`agents.py` adds it to `PYTHONPATH` via `_run_env()`, so any skill script can do:
+A skill script finds it with a `sys.path` line of its own. The env of each script is `child_env()`, so no `PYTHONPATH` reaches it (task 691):
 
 ```python
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / ".tmp" / "scripts"))
+
 from retry_utils import retry_with_backoff, safe_api_call
 from campaign_data_manager import create_campaign, save_step
 ```

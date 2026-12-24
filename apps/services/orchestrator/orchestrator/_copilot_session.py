@@ -18,6 +18,7 @@ import os
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import branded
 from acb_llm.attribution import attributed_copilot_provider
 
 _log = get_logger("orchestrator.copilot_session")
@@ -34,8 +35,8 @@ def _refuse_every_request(request: Any, invocation: Any) -> Any:
     from copilot.generated.rpc import PermissionDecisionReject
     return PermissionDecisionReject(
         feedback=(
-            "Blocked by Metorite: the permission policy did not load, so this "
-            "run may do nothing that needs a permission."
+            branded("Blocked by Metorite: the permission policy did not load, so this "
+            "run may do nothing that needs a permission.")
         ),
     )
 
@@ -51,7 +52,8 @@ def _copilot_permission_handler(existing: Any = None, *, tools: Any = None) -> A
 
     *existing* is a handler that the agent's own factory set (its
     ``on_permission_request``). It stays the agent's handler, and B6 does not
-    replace it (H-211 owns that).
+    replace it. No first-party factory sets one since task 560 (H-211), and
+    ``tests/unit/test_no_first_party_approve_all.py`` fails if one does.
 
     D85: whichever handler it picks, it returns it inside
     ``permission_policy.guard_shared_agent_shell``. So a shared agent's

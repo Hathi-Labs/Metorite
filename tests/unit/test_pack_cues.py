@@ -39,21 +39,134 @@ WHEN = {
     "crm-records": (
         "Load to change deals, leads and contacts, or to read a timeline or CRM change history. "
         "Plain reads of the pipeline need no load."),
+    # CRM-FORMS WF-6a (task 5905): the web forms, of the same owner. WF-4 (task
+    # 5900): a landing page is a form with parts around it.
+    "crm-forms": (
+        "Load to make, change, publish, embed or read a web form or a landing page that "
+        "captures leads, or its submissions."),
     "projects": (
         "Load for tasks, projects and my work: find, create, update, assign and complete. "
         "Also for a question on a named project or task."),
-    "projects-plan": "Load for team load, capacity, a timeline, a plan from a goal, task links, repeats or new projects.",
-    "projects-structure": "Load to change statuses, task types, custom fields, tags, project access or saved views.",
+    # SW-43c: the plan pack holds the change of an answer to an agent.
+    "projects-plan": "Load for team load, capacity, a timeline, a plan from a goal, task links, repeats, new projects or to change an unread answer.",
+    "projects-structure": "Load to change statuses, task types, custom fields, tags, project access, saved views or project templates.",
     "projects-bulk": "Load for many tasks at once, and to archive, delete, move, merge, attach a file, watch, nudge or undo a change.",
     "projects-reminders": (
         'Load for "remind me", or to list, move, snooze or resolve a reminder (not a task). '
         "Also my areas, task inbox and notifications."),
     "projects-reports": "Load for a status report, saved reports, who gets a report and when, or to export tasks.",
-    "projects-authority": "Load for the authority page of a project: to read it, pin a page as the authority, or remove a pin.",
-    # STU-G1: the Studio builder pack.
+    # SP-8a and WS-39 LP-1a share the authority pack.
+    # SF-2: a known bug. AGA-11: the agents at work and their runs.
+    "projects-authority": "Load for agents at work, their runs and questions, a project's authority page or update, an epic contract or a known bug.",
+    # WS-39 SP-5a: the cycles pack.
+    "projects-cycles": "Load for cycles (sprints): to list them, plan one, add or remove tasks, start one or close one.",
+    # SW-18d: the waiting pack holds approve_agent_work, so its line names it.
+    "projects-waiting": "Load to ask a member about a task, wait on someone, withdraw an ask, or approve or send back agent work that waits for review.",
+    # FORGE-W4: the coding agents of the member. Hidden off AGENT_CHAT_START_ORGS.
+    "projects-agents": "Load to start a coding agent on a machine of the member, to see the agents that work, or to stop one.",
+    # CAL-1a: the day planner pack.
+    "calendar-day": (
+        "Load to rebuild the day, start or close it, block time, set the One Thing, roll over, or change calendar settings and day rules."),
+    # P-1b (task 3922): the task from a mail.
+    "mail-tasks": "Load to make a task from an email, or from a reply that the member sent.",
+    # CAL-6a (task 1680): the two reads of the saved day.
+    "calendar-day-state": "Load to read the saved day (the One Thing and the seeded tasks) or the roll-over log.",
+    # STU-G1: the Studio builder pack. STU-B2c-2b adds the record write tools,
+    # so the line says "read and change". STB-6a adds the workflow reads.
+    # WS-67 TS-1b: the core builds an app, and studio-more holds the rest.
     "studio": (
-        "Load for AI Studio: build an app (manifest, actions), manage your skills, "
-        "or read the records of a package."),
+        "Load for AI Studio, or a new tracker, register, log or approval flow: offer a small app first, then build and publish it."),
+    "studio-more": (
+        "Load for AI Studio: manage skills, ready apps, delete an app, read workflows, "
+        "or read and change the records of a package."),
+    # STU-J2b-3a: the dark approval pack of the studio owner. It loads by its own words.
+    "studio-approvals": "Load to ask for, list, approve or reject the approval of an AI Studio app version for the organization.",
+    # STB-6b: the small pack of the workflow writes, of the studio owner.
+    # PAR-8a: the pack holds each act of the Workflows app.
+    "studio-workflows": (
+        "Load to run a workflow, read its runs, make, change or delete it, its code modules, or to publish or pause it."),
+    # STU-AF10b-3 (task 3292): the one-tool pack of the saved views, of the studio owner.
+    "studio-views": (
+        "Load to list, save, rename, share or delete the saved views of a Studio app."),
+    # WS-STU G16a (task 4787): the two-tool pack of the code files, of the studio owner.
+    "studio-code": "Load to read or change the code files of a custom screen of a Studio app.",
+    # WS-STU LOOK-4c-1 (task 5074): the one-tool pack of the look check, of the studio owner.
+    "studio-look": (
+        "Load to check the look of the first page of a Studio app against the look rubric."),
+    # WS-STU STU-LOGO (task 5588): the one-tool pack of the app logo, of the studio owner.
+    "studio-logo": "Load to make or replace the logo of a Studio app.",
+    "studio-art": "Load to make an icon, a banner or a picture of a Studio app.",
+    # WS-STU BRAIN-4a (task 6662): the one-tool pack of the saved versions, of the studio owner.
+    "studio-history": (
+        "Load to list the saved versions of the draft of a Studio app, or to restore one."),
+    # TOF-3a F12c: the small pack of the repair of a skill, of the studio owner.
+    "studio-repair": "Load to fix a skill that failed, or to undo the newest version of a skill.",
+    # WS-STU J2d: the small pack of the share of a skill, of the studio owner.
+    "studio-share": (
+        "Load to share a skill with the organization, end its share, or approve or reject "
+        "a skill share."),
+    # PAR-5 (task 3108): the member's settings, of the pack-only owner settings-keeper.
+    # SW-31c (task 1531): the agent guidance joined the settings pack. Task 4662: the read of my access and of the AI tiers.
+    "settings": (
+        "Load to read or change your look, time zone, starred apps, number system, "
+        "profile, logo, access, AI tiers or agent guidance."),
+    # PAR-9 (task 3950): the small pack of the Custom Apps, of the studio owner.
+    "studio-apps": (
+        "Load to read, change, publish, share or pin a Custom App of the App Workshop, its "
+        "files or its stored data."),
+    # PAR-2a (task 3102): the members of the org. PAR-4a (task 3107): the groups,
+    # the roles, the overrides and the name of the org. PAR-6a (task 3109): the
+    # Integrations. PAR-4d (task 3936): the seats.
+    "org-admin": (
+        "Load for org members, seats, sign-in requests, groups, roles, overrides or name, or "
+        "integrations, MCP servers, plugins, GitHub."),
+    # P-5b-1 (task 3114): the dark people pack of the same owner. P-5b-2 (task
+    # 3943) added the changes of your own row and your absences. P-5b-5 (task
+    # 3946) added the send of my brief. ACC-3c (task 5235) added my integrations.
+    "people": (
+        "Load for the people directory, your row, changes or absences, a colleague's "
+        "work, Reach preview, my brief or my integrations."),
+    # P-1c (task 3923): the dark calendar-connections pack of the same owner.
+    "calendar-connections": (
+        "Load to sync a connected Google or Outlook calendar now, or to show or hide "
+        "your tasks in it."),
+    # Task 3963: the notes pack of the same owner. Task 4271 added the reads of one meeting.
+    "notes": (
+        "Load for your meetings, transcripts, notes, actions, agenda or notetaker, "
+        "or Note Taker settings, copilot instructions, glossary."),
+    # TC-3b (task 6037): the team-chats pack of the same owner.
+    "team-chats": (
+        "Load for what people said, promised, asked or decided in a WhatsApp group or "
+        "team chat, or for the daily summary of the groups."),
+    # PAR-11 part a (task 4012): the dark chat-threads pack of the same owner.
+    # PAR-11 part b (task 4013): and who is in a chat.
+    "chat-threads": (
+        "Load to list, rename, archive, restore, delete or move a chat, make a topic, "
+        "or see or change who is in a chat."),
+    # PAR-11c (task 4014): the dark chat-files pack of the same owner.
+    "chat-files": (
+        "Load to list the files of this chat, see the history of a file, or save, delete or "
+        "move a file."),
+    # Task 3970: the agent-registry pack of the same owner.
+    "agent-registry": (
+        "Load for the Agent Registry, the mutation queue, the office roster, the AI cost, "
+        "the run history, the machines or an agent avatar."),
+    # CRX-1b (task 2734): the dark pack of the modules that a company makes. The catalog
+    # names it only to an org on CRM_MODULES_ORGS (``hidden_packs``, ``packs_on``).
+    "crm-modules": "Load to make a module of the company's own in the CRM, or to add a record to one.",
+    "crm-funnel": "Load to read where leads or deals drop off in the CRM, step by step.",
+    # WF-3c (task 6092): dark, off CRM_FORM_DRAFT_ORGS.
+    "crm-form-drafts": (
+        "Load to publish the changes of a live web form, or to go back to an old version of one."),
+    # CRX 10f-1 (task 6199): dark, off CRM_PRICES_ORGS.
+    "crm-prices": "Load to read the catalog products, or to read, add or change the price of one.",
+    # STU-MAPS MAPS-1b-i (task 6256): dark, off MAPS_ORGS. No route words (task 6297).
+    # Task 6440: a map of India loads the pack, and no file draws a border by hand.
+    "maps": "Load for a map: places, figures by region, or India, its states and districts. Never draw a border in a file.",
+    # TC-WA-3b (task 6231): hidden off TEAM_CHATS_CONNECT_ORGS.
+    "whatsapp-groups": (
+        "Load for an admin who wants to link or unlink a WhatsApp group of the company, or to "
+        "see which groups can be linked."),
 }
 
 

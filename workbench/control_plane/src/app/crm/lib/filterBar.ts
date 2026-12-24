@@ -3,7 +3,8 @@
 // Pure, so the vitest setup (no DOM) tests every rule. `components/FilterBar.tsx`
 // draws what this file decides.
 
-import { coalesce } from "@/lib/useCachedResource";
+import { hasPlaceFilter } from "./places";
+import { ANY, setCustom, setRange, toggleCustom } from "@/lib/filterModel";
 
 import { isDateValue, toWire } from "./fieldLayout";
 import type { FieldDef } from "./fields";
@@ -11,7 +12,22 @@ import { fieldOptions, pickable } from "./fields";
 import type { EntitySlug } from "./types";
 import { RANGE_KEYS, type CrmView, type RangeKey } from "./urlState";
 
-export const ANY = "";
+// The pure model lives in `@/lib/filterModel` (AF-4). The CRM re-exports the
+// names its components and tests import, so no import line changes.
+export {
+  ANY,
+  SEARCH_DELAY_MS,
+  searchBoxStart,
+  searchBoxSync,
+  searchBoxWrote,
+  searchChanges,
+  searchCommitter,
+  setCustom,
+  setRange,
+  toggleCustom,
+} from "@/lib/filterModel";
+export type { SearchBoxState } from "@/lib/filterModel";
+
 /** The owner option that means the caller. The gateway resolves it from the session. */
 export const ME = "me";
 
@@ -37,6 +53,88 @@ export function dateFilters(entity: EntitySlug | null, mirror = false): DateFilt
   ];
   if (entity === "deals") out.push({ label: "Closing", from: "close_from", to: "close_to" });
   return out;
+}
+
+// ── The order of the values of a picklist filter (task 4638) ───────────────
+//
+// `toggleCustom` puts a new value at the end. A saved view compares its
+// arrays in order, so an untick and a tick again made the view read
+// "changed". The CRM editor keeps the values in option order instead.
+// `toggleCustom` and `stableJson` stay as they are, because AI Studio shares
+// them.
+
+/**
+ * Tick or untick one option, then put the values in the order of `options`.
+ * A value that the field no longer lists goes last, in its old order.
+ */
+export function pickInOptionOrder(
+  view: CrmView,
+  key: string,
+  value: string,
+  options: readonly string[],
+): CrmView {
+  const next = toggleCustom(view, key, value);
+  const items = next.custom[key];
+  if (next === view || !items) return next;
+  const listed = options.filter((o) => items.includes(o));
+  const unlisted = items.filter((v) => !options.includes(v));
+  return { ...next, custom: { ...next.custom, [key]: [...listed, ...unlisted] } };
+}
+
+// ── The date presets of a range filter (CRM-UI-1a) ─────────────────────────
+//
+// A preset fills From and To with fixed days. A saved view keeps those days,
+// so no name may say that the range moves with the clock. The days are the
+// member's local date, and the week starts on Monday, as `startOfWeek` of the
+// Calendar app does.
+
+export type DatePresetId = "today" | "week" | "month" | "last30";
+
+/** The presets of the date editor, in the order of the buttons. */
+export const DATE_PRESETS: ReadonlyArray<{ id: DatePresetId; label: string }> = [
+  { id: "today", label: "Today" },
+  { id: "week", label: "This week" },
+  { id: "month", label: "This month" },
+  { id: "last30", label: "Last 30 days" },
+];
+
+/** A local date as `YYYY-MM-DD`. `toISOString` would give the UTC day. */
+function localDayText(d: Date): string {
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${m}-${day}`;
+}
+
+/** The first and the last day of a preset, on the member's local calendar. */
+export function datePresetRange(id: DatePresetId, now: Date = new Date()): { from: string; to: string } {
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  const d = now.getDate();
+  const today = new Date(y, m, d);
+  if (id === "week") {
+    const sinceMonday = (today.getDay() + 6) % 7;
+    return {
+      from: localDayText(new Date(y, m, d - sinceMonday)),
+      to: localDayText(new Date(y, m, d - sinceMonday + 6)),
+    };
+  }
+  if (id === "month") {
+    return { from: localDayText(new Date(y, m, 1)), to: localDayText(new Date(y, m + 1, 0)) };
+  }
+  if (id === "last30") return { from: localDayText(new Date(y, m, d - 29)), to: localDayText(today) };
+  return { from: localDayText(today), to: localDayText(today) };
+}
+
+/** The view with both ends of one range set by a preset. */
+export function applyDatePreset(
+  view: CrmView,
+  from: RangeKey,
+  to: RangeKey,
+  id: DatePresetId,
+  now: Date = new Date(),
+): CrmView {
+  const range = datePresetRange(id, now);
+  return setRange(setRange(view, from, range.from), to, range.to);
 }
 
 /** One owner that `GET /crm/owners` names (CRM-X1). */
@@ -75,65 +173,6 @@ export function ownerOptions(
 }
 
 /**
- * The search box's text, and what it knows about the URL (CRM-X1).
- *
- * `seen` is the last `?q=` the box reconciled. `mine` is the last query the
- * box wrote itself, as the URL holds it, or null.
- */
-export type SearchBoxState = { draft: string; seen: string; mine: string | null };
-
-export function searchBoxStart(value: string): SearchBoxState {
-  return { draft: value, seen: value, mine: null };
-}
-
-/**
- * The URL's `?q=` is now `value`. A value that the box did not write (Back,
- * Clear, a saved view) replaces the text. The box's own write does not, so a
- * key typed while the URL catches up is never lost.
- */
-export function searchBoxSync(state: SearchBoxState, value: string): SearchBoxState {
-  if (value === state.seen) return state;
-  return { draft: value === state.mine ? state.draft : value, seen: value, mine: null };
-}
-
-/**
- * The box wrote `q`. It remembers the write trimmed, because the URL holds it
- * trimmed (`serializeView`). Untrimmed, a pause after a space read as a write
- * from outside and ate the space: "printer order" became "printerorder".
- */
-export function searchBoxWrote(state: SearchBoxState, q: string): SearchBoxState {
-  return { ...state, mine: q.trim() };
-}
-
-/** Does writing `q` change the URL, which holds `current`? */
-export function searchChanges(q: string, current: string): boolean {
-  return q.trim() !== current.trim();
-}
-
-/** How long the search box waits after the last key before it writes `?q=`. */
-export const SEARCH_DELAY_MS = 300;
-
-/**
- * The search box's timer (CRM-X1). Each key calls `type`, and `commit` runs
- * once, with the last text, `ms` after the last key. It is the shared
- * trailing coalescer, so the box adds no second debounce.
- */
-export function searchCommitter(
-  commit: (q: string) => void,
-  ms = SEARCH_DELAY_MS,
-): { type: (q: string) => void; cancel: () => void } {
-  let latest = "";
-  const timer = coalesce(() => commit(latest), ms);
-  return {
-    type(q: string) {
-      latest = q;
-      timer.trigger();
-    },
-    cancel: timer.cancel,
-  };
-}
-
-/**
  * The active options of a picklist definition. `fieldOptions` is the one
  * reader of the options (CRM-C4p). A retired option is left out, because no
  * picker offers it.
@@ -158,7 +197,8 @@ export function picklistDefs(defs: FieldDef[] | null | undefined): FieldDef[] {
 // matches it the same way as `custom.<key>=` (`core.py`, the custom filter):
 // the text of the stored value, or an item of a stored array. So each filter
 // is equality only. A range needs a new gateway operator, and it is a
-// follow-up.
+// follow-up. Since CRM-UI-1a a picklist filter can hold several options
+// (`toggleCustom`), and the gateway matches any one of them.
 
 /** How the bar draws the filter of one custom field. */
 export type CustomFilterKind = "options" | "boolean" | "number" | "date";
@@ -230,29 +270,15 @@ export function dateFilterValue(text: string): string | null {
   return isDateValue(day) ? day : null;
 }
 
-/** Choose one option of a picklist, or none. Other fields stay as they are. */
-export function setCustom(view: CrmView, key: string, value: string): CrmView {
-  const custom = { ...view.custom };
-  if (value) custom[key] = [value];
-  else delete custom[key];
-  return { ...view, custom };
-}
-
-/** Set or clear one end of a date range. An empty or invalid value clears it. */
-export function setRange(view: CrmView, key: RangeKey, value: string): CrmView {
-  const ranges = { ...view.ranges };
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) ranges[key] = value;
-  else delete ranges[key];
-  return { ...view, ranges };
-}
-
 /** How many of the bar's filters are in force. */
 export function activeCount(view: CrmView): number {
   return (
     (view.owner ? 1 : 0) +
     (view.source ? 1 : 0) +
     RANGE_KEYS.filter((k) => view.ranges[k]).length +
-    Object.values(view.custom).filter((items) => items.length > 0).length
+    Object.values(view.custom).filter((items) => items.length > 0).length +
+    // CRX 11a: the place filter is one filter.
+    (hasPlaceFilter(view.place) ? 1 : 0)
   );
 }
 
@@ -295,7 +321,8 @@ export function pruneFilters(
     if (defs === null || known.has(key)) continue;
     if (custom === view.custom) custom = { ...view.custom };
     delete custom[key];
-    removed.push(labels.get(key) ?? key);
+    // CRX 6e: the tag filter is no custom field, so no definition names it.
+    removed.push(labels.get(key) ?? (key === "~tag" ? "Tag" : key));
   }
   let ranges = view.ranges;
   if (mirror) {
@@ -306,6 +333,13 @@ export function pruneFilters(
       if (!removed.includes("Created")) removed.push("Created");
     }
   }
+  // AH-5: the sync writes no `closed_at`, and the gateway refuses the range
+  // (422 `closed_range_mirror`). The Home draws no such link in Mirror mode.
+  let closed = view.closed;
+  if (mirror && (closed?.closed_from || closed?.closed_to)) {
+    closed = {};
+    removed.push("Closed");
+  }
   if (removed.length === 0) return { view, removed, unchecked };
-  return { view: { ...view, custom, ranges }, removed, unchecked };
+  return { view: { ...view, custom, ranges, closed }, removed, unchecked };
 }

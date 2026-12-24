@@ -31,6 +31,7 @@
 | 3.1 — CACHE BREAK sentinel | ✅ done | `executor.py` memory-merge (MAF `instructions` + Copilot `system_message`); `agents.py::enrich_instructions_with_memory` |
 | 3.2 — sentinel → cached system blocks | ✅ done (as the transform, not a proxy hook) | `apply_prompt_caching` splits the system message at the sentinel; stable block → `cache_control: ephemeral`, dynamic memory → uncached |
 | 3.3 — tool-array `cache_control` | ✅ done | `apply_prompt_caching` marks the LAST tool for Anthropic tiers (caches the whole tools prefix — the first, highest-value block) |
+| 3.4 — last-message `cache_control` (task 4962) | ✅ done | `apply_prompt_caching` marks the last message for Anthropic tiers, so a step of a tool loop reads the steps before it. A request with no tools gets no such mark. The Router holds the same rule (`customer_console/prompt_cache.py`), and `chat_failure_modes.md` CS-2b records it |
 | 4 — session-scoped memory | ✅ done | `acb_memory/session_cache.py` (injected-redis, layering-safe); wired into `agent.py` + `enrich_instructions_with_memory`; keyed on `thread_id`, 10-min TTL, `SESSION_MEMORY_CACHE=1` |
 | 4.2 — Graphiti episode worthiness gate | ✅ done | `graphiti_client.py::_is_episode_worthy` (tier1, opt-in `GRAPHITI_EPISODE_FILTER=1`, conservative) |
 | 5 — LiteLLM Redis exact-match cache | ✅ done (SDK-side) | `client.py::_init_litellm_cache` installs `litellm.cache` gated on `LITELLM_REDIS_CACHE=1`; per-call opt-in via `enable_litellm_cache=True` |

@@ -23,6 +23,9 @@
  * "Continue" calls `onConnect` with the chosen range. "Back" shows the list
  * again. Both places get the step, because both draw this component.
  *
+ * Task 5225: IMAP gets the same step. "Continue" there opens the IMAP form
+ * with the range, and "Back" in the form shows the step again.
+ *
  * Fix round 1:
  * - The step opens with the range the member chose last in this tab
  *   (`storedImportMonths`), or 1. "Continue" keeps the range
@@ -47,12 +50,13 @@ import {
   type ConnectProvider,
   type ConnectProviderId,
   type ProviderAvailability,
+  type RangeStepProvider,
 } from "../lib/connect";
 import { ImapConnectForm } from "./ImapConnectForm";
 import { ImportRangeStep } from "./ImportRangeStep";
 import { WorkspaceAdminHelp } from "./WorkspaceAdminHelp";
 
-type Step = { provider: ConnectProviderId; months: number };
+type Step = { provider: RangeStepProvider; months: number };
 
 export function ConnectChoices({
   onConnect,
@@ -101,9 +105,10 @@ function ChoiceList({
   choices: readonly ConnectProvider[];
   onDone?: () => void;
 }) {
-  // The IMAP/SMTP form is a step of its own. It needs no capability read,
-  // because the route is open to any signed-in member (multi-inbox UI, item 4).
-  const [imapOpen, setImapOpen] = useState(false);
+  // The IMAP/SMTP form is a step of its own, after the range step. It needs
+  // no capability read, because the route is open to any signed-in member
+  // (multi-inbox UI, item 4). It holds the chosen range while it shows.
+  const [imapMonths, setImapMonths] = useState<number | null>(null);
   // This component mounts only on the client, after the account read and
   // the capability read settle, so the storage read in the initializer
   // cannot differ from a server render. A provider that the read does not
@@ -114,7 +119,7 @@ function ChoiceList({
       : null,
   );
   const listRef = useRef<HTMLUListElement>(null);
-  const backFrom = useRef<ConnectProviderId | null>(null);
+  const backFrom = useRef<RangeStepProvider | null>(null);
 
   // After "Back", put focus on the provider that opened the step.
   useEffect(() => {
@@ -125,8 +130,8 @@ function ChoiceList({
     backFrom.current = null;
   }, [step]);
 
-  if (imapOpen) {
-    return <ImapConnectForm onBack={() => setImapOpen(false)} onDone={onDone} />;
+  if (imapMonths !== null) {
+    return <ImapConnectForm importMonths={imapMonths} onBack={() => setImapMonths(null)} onDone={onDone} />;
   }
 
   if (step) {
@@ -141,7 +146,8 @@ function ChoiceList({
         }}
         onContinue={() => {
           rememberImportMonths(step.months);
-          onConnect(step.provider, step.months);
+          if (step.provider === "imap") setImapMonths(step.months);
+          else onConnect(step.provider, step.months);
         }}
       />
     );
@@ -192,7 +198,7 @@ function ChoiceList({
           size="none"
           layout="flex w-full items-center text-left"
           data-provider="imap"
-          onClick={() => setImapOpen(true)}
+          onClick={() => setStep({ provider: "imap", months: storedImportMonths() })}
           className="gap-3 bg-card px-3 py-2.5 hover:bg-primary/5"
         >
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">

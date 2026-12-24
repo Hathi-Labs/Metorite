@@ -23,8 +23,9 @@ This module is the ONE owner of the rules below. Do not copy them:
   (``STORAGE_RESUME_GAP_SECS``).
 * **The meter (D-EM-14).** :func:`measure_stored_bytes` sums
   ``pg_column_size`` of each column of variable length in the
-  ``email_messages`` rows of the mailbox, its ``email_attachments`` rows and
-  its ``email_embeddings`` rows. It writes ``stored_bytes`` and
+  ``email_messages`` rows of the mailbox, its ``email_attachments`` rows, its
+  ``email_embeddings`` rows and its ``email_attachment_texts`` rows (WS-MIQ
+  MIQ-2). It writes ``stored_bytes`` and
   ``stored_bytes_at``. ``pg_column_size`` reads the size of a stored value
   from its header, so the meter fetches no body. Do not use
   ``octet_length``, and do not take the size of a whole row.
@@ -42,8 +43,9 @@ This module is the ONE owner of the rules below. Do not copy them:
   first, before any delete (G3). :func:`remove_older_chunk` then deletes the
   ``email_executed_rules`` rows of up to 1,000 messages, and then those
   messages. It returns the threads of the messages that it deleted. The
-  attachment rows and the embeddings cascade. The rules, the learned
-  patterns, the rule guidance, the senders, the contacts and the Mem0
+  attachment rows, the file texts, the embeddings and the ``email_insights`` rows cascade
+  (migration 231 gives ``message_id`` ``ON DELETE CASCADE``). The rules,
+  the learned patterns, the rule guidance, the senders, the contacts and the Mem0
   memories stay. No Mem0 key names one mail. The last steps are
   :func:`delete_empty_thread_status`, :func:`delete_orphan_ai_drafts` (G5),
   the meter and :func:`end_limit_phase` (G4).
@@ -77,6 +79,7 @@ from sqlalchemy import text
 
 __all__ = [
     "ATTACHMENT_COLUMNS",
+    "ATTACHMENT_TEXT_COLUMNS",
     "BATCH_ROWS_SQL",
     "BYTES_PER_MB",
     "EMBEDDING_COLUMNS",
@@ -143,6 +146,8 @@ MESSAGE_COLUMNS: tuple[str, ...] = (
     "internet_message_id",
     # WS-65 SM-1: the author of a local draft of a shared mailbox.
     "drafted_by",
+    # SG-5b (migration 801): the kind of a local draft. Other mail holds NULL.
+    "draft_kind",
 )
 #: The columns of variable length that the meter does NOT count. Each one is
 #: derived search data, like an index, and the meter counts no index. KG-3a
@@ -150,13 +155,24 @@ MESSAGE_COLUMNS: tuple[str, ...] = (
 #: count of it would grow each mailbox after the backfill, and a mailbox near
 #: its limit would lose older mail with no change by the member. The R8 fence
 #: reads this tuple too, so a new column must go in one of the two lists.
-MESSAGE_DERIVED_COLUMNS: tuple[str, ...] = ("fts",)
+#: LOOP-19 (migration 496) added ``attachment_names``, a copy of the file names
+#: that ``email_attachments`` holds and the meter counts there already.
+#: Task 5648 (migration 786) added ``thread_refs``, a copy of the ids of the
+#: References header. The re-thread job fills it for stored mail, so a count
+#: of it would grow a mailbox with no choice by the member.
+MESSAGE_DERIVED_COLUMNS: tuple[str, ...] = ("fts", "attachment_names", "thread_refs")
+#: Task 5779 (migration 660) added ``provider_part_id``, the dedupe key.
 ATTACHMENT_COLUMNS: tuple[str, ...] = (
     "filename", "mime_type", "provider_attachment_id", "download_url",
-    "storage_path",
+    "storage_path", "provider_part_id",
 )
 EMBEDDING_COLUMNS: tuple[str, ...] = (
     "embedding", "model", "content_hash",
+)
+#: WS-MIQ MIQ-2 (migration 796): the stored text of a file. It counts, because
+#: a member frees it with a removal of older mail (R-MIQ-3).
+ATTACHMENT_TEXT_COLUMNS: tuple[str, ...] = (
+    "status", "kind", "text", "page_offsets", "reason", "error_class",
 )
 
 
@@ -168,8 +184,8 @@ def _sizes(alias: str, columns: tuple[str, ...]) -> str:
 
 def _bytes_cte(scope_filter: str) -> str:
     """Two CTEs: ``scope`` (the messages and their own bytes) and ``total``
-    (their count, and their bytes plus those of their attachments and
-    embeddings). The meter and the preview share them."""
+    (their count, and their bytes plus those of their attachments, their
+    embeddings and the stored text of their files). The meter and the preview share them."""
     return f"""WITH scope AS (
            SELECT em.id, ({_sizes("em", MESSAGE_COLUMNS)}) AS bytes
              FROM email_messages em
@@ -184,6 +200,9 @@ def _bytes_cte(scope_filter: str) -> str:
                     + (SELECT COALESCE(SUM({_sizes("ee", EMBEDDING_COLUMNS)}), 0)
                          FROM email_embeddings ee
                          JOIN scope s ON s.id = ee.message_id)
+                    + (SELECT COALESCE(SUM({_sizes("et", ATTACHMENT_TEXT_COLUMNS)}), 0)
+                         FROM email_attachment_texts et
+                         JOIN scope s ON s.id = et.message_id)
                   AS bigint) AS bytes
        )"""
 
@@ -306,12 +325,18 @@ _DELETE_ORPHAN_AI_DRAFTS = text(
 #: step of EM-T6d again. Each SET expression reads the old row, so the
 #: ``CASE`` sees the old ``import_since``. A mailbox in its guided setup
 #: already has ``import_since``, and it keeps ``onboarding_done_at`` as it is.
+#: WS-17 HIST-2 (§14.4.5b end 4): a removal ends a history run. The same
+#: UPDATE writes ``import_phase = 'done'`` when the phase is ``history``, so
+#: the run reads no mail below the new floor. Each other phase stays.
 _ADVANCE_IMPORT_SINCE = text(
     """UPDATE email_accounts
           SET import_since = GREATEST(import_since, CAST(:before AS timestamptz)),
               onboarding_done_at = CASE
                   WHEN import_since IS NULL THEN COALESCE(onboarding_done_at, now())
                   ELSE onboarding_done_at END,
+              import_phase = CASE
+                  WHEN import_phase = 'history' THEN 'done'
+                  ELSE import_phase END,
               updated_at = now()
         WHERE id = :aid"""
 )
@@ -377,7 +402,8 @@ async def measure_stored_bytes(db: Any, account_id: str) -> int | None:
     """Measure the copy of one mailbox, write it, and return it.
 
     ONE statement. It sums ``pg_column_size`` of the columns of variable length
-    of the messages, their attachment rows and their embeddings. It writes
+    of the messages, their attachment rows, their embeddings and the stored
+    text of their files. It writes
     ``stored_bytes`` and ``stored_bytes_at``. It returns ``None`` when the
     account row is gone. Takes the caller's session, opens none and never
     commits."""
@@ -387,7 +413,7 @@ async def measure_stored_bytes(db: Any, account_id: str) -> int | None:
 
 async def batch_bytes(db: Any, account_id: str, pids: list[str]) -> int:
     """The bytes that the rows of ``pids`` hold now in the mailbox: their
-    messages, attachment rows and embeddings (EM-T6f review P1). A message
+    messages, attachment rows, embeddings and file texts (EM-T6f review P1). A message
     that is not stored counts 0. It reads those rows only, by the unique key,
     and writes nothing. Takes the caller's session, opens none and never
     commits."""
@@ -562,7 +588,8 @@ async def advance_import_since(db: Any, account_id: str, before: datetime) -> No
     The removal calls it in its first block, before any delete (G3). So a
     removal that fails part way still keeps a Resync from that mail. A
     mailbox with no ``import_since`` also gets ``onboarding_done_at``, so
-    the guided setup does not open for it (review round 1)."""
+    the guided setup does not open for it (review round 1). It ends a
+    history run too (WS-17 HIST-2)."""
     await db.execute(_ADVANCE_IMPORT_SINCE, {"aid": account_id, "before": before})
 
 

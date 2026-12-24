@@ -142,9 +142,9 @@ def test_the_executor_asks_the_offer_and_applies_the_answer_in_one_place() -> No
     executor = "apps/services/orchestrator/orchestrator/executor.py"
     assert _calls(executor, "_apply_turn_pack_items") == {"run_agent_stream"}
     # ``_ask_run_tier`` is nested in the stream run, so both names show.
-    # OA-8f: ``_log_pack_request_tools`` also reads it, to count the load tool.
-    assert _calls(executor, "_pack_loader_offer") == {
-        "_ask_run_tier", "run_agent_stream", "_log_pack_request_tools"}
+    # STL-3: ``_log_pack_request_tools`` counts the load tool by
+    # ``_pack_loader`` now, so it no longer reads the offer.
+    assert _calls(executor, "_pack_loader_offer") == {"_ask_run_tier", "run_agent_stream"}
     src = (REPO / executor).read_text(encoding="utf-8")
     start = src.index("async def _tier_policy_for_run")
     assert 'pack_offer' in src[start:start + 1500]
@@ -392,7 +392,8 @@ CRM_NINE = set(sf.SKILL_FAMILIES["crm-records"]["tools"])
 
 
 @pytest.mark.parametrize(("mode", "dropped"), [
-    ("mirror", {"create_lead", "update_deal_status", "convert_lead"}),
+    ("mirror", {"create_lead", "update_deal_status", "convert_lead",
+                "crm_update_record"}),
     ("live", set()),
 ])
 @pytest.mark.usefixtures("store")
@@ -408,6 +409,9 @@ async def test_layer_c_drops_the_mirror_record_writes_through_load_early(
         return mode
 
     monkeypatch.setattr("acb_skills.crm_tools.crm_mode", crm_mode)
+    # CRM-M3a: an org on CRM_PIPELINES_ORGS, so only the Mirror drop applies.
+    # The flag drop has its own fence (test_crm_pipelines_native.py).
+    monkeypatch.setattr(ti, "_crm_pipelines_open", lambda: True)
     loader = _loader(_record(), offered=("crm-records",))
     assert loader.set_early(["crm-records"]) == ("crm-records",)
     context = await _before_run(loader, _dummies(10))

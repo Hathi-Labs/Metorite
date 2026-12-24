@@ -4,8 +4,24 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/lib/gateway";
+import { refuseUnsafePath } from "@/lib/gatewayPath";
 
 export const dynamic = "force-dynamic";
+
+/**
+ * The gateway's `Retry-After` and its refusal marker, passed on (task 5635).
+ * Only a 503 with `X-Refusal: room_check` is a room check that
+ * could not answer, and the chat waits for its Retry-After before its one
+ * automatic retry. Any other 503 stays an app update.
+ */
+function retryAfterOf(res: Response): HeadersInit | undefined {
+  const out: Record<string, string> = {};
+  const v = res.headers.get("retry-after");
+  if (v) out["Retry-After"] = v;
+  const marker = res.headers.get("x-refusal");
+  if (marker) out["X-Refusal"] = marker;
+  return Object.keys(out).length ? out : undefined;
+}
 
 export async function GET(
   req: NextRequest,
@@ -15,6 +31,8 @@ export async function GET(
   if (me instanceof NextResponse) return me;
   try {
     const { sessionId } = await params;
+    const refused = refuseUnsafePath([sessionId]);
+    if (refused) return refused;
     // Forward pagination params for windowed lazy-loading:
     //   ?limit=N        — return only the most recent N messages
     //   ?before=<ms>    — return only messages older than this timestamp_ms
@@ -33,7 +51,7 @@ export async function GET(
       },
     );
     const data = await res.json();
-    return NextResponse.json(data, { status: res.status });
+    return NextResponse.json(data, { status: res.status, headers: retryAfterOf(res) });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 503 });
   }
@@ -47,6 +65,8 @@ export async function POST(
   if (me instanceof NextResponse) return me;
   try {
     const { sessionId } = await params;
+    const refused = refuseUnsafePath([sessionId]);
+    if (refused) return refused;
     const body = await req.json();
     const res = await gatewayFetch(`${GATEWAY_URL}/chat/sessions/${sessionId}/messages`, {
       method: "POST",
@@ -55,7 +75,7 @@ export async function POST(
       signal: AbortSignal.timeout(10_000),
     });
     const data = await res.json();
-    return NextResponse.json(data, { status: res.status });
+    return NextResponse.json(data, { status: res.status, headers: retryAfterOf(res) });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 503 });
   }

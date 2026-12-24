@@ -159,6 +159,10 @@ _INSERT_SQL = (
     "DO NOTHING RETURNING id"
 )
 
+_SEEN_SQL = (
+    "SELECT 1 FROM jobs WHERE kind = :kind AND dedupe_key = :dedupe_key LIMIT 1"
+)
+
 _LIVE_SQL = (
     "SELECT id FROM jobs WHERE kind = :kind AND dedupe_key = :dedupe_key "
     "AND state IN ('queued', 'running')"
@@ -295,6 +299,16 @@ async def enqueue(
         if live is not None:
             return Enqueued(str(live), False)
     raise JobError("the dedupe key changed state twice during the enqueue")
+
+
+async def seen_key(db: Any, kind: str, dedupe_key: str) -> bool:
+    """True when a job of *kind* with *dedupe_key* exists in the bound tenant,
+    in ANY state, until the retention prunes it. The dedupe key of
+    :func:`enqueue` holds a live job only, so a seed hook that must run once
+    a day asks this first (KG-20)."""
+    found = (await db.execute(text(_SEEN_SQL), {
+        "kind": check_kind(kind), "dedupe_key": dedupe_key})).first()
+    return found is not None
 
 
 async def get_job(db: Any, job_id: str) -> Any:

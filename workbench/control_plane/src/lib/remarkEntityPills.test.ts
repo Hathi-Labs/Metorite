@@ -6,11 +6,18 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { EMPTY_INDEX } from "@/lib/entityIndex";
+
 import remarkEntityPills, {
   PILL_ATTR,
   PILL_NUMBER_ATTR,
   PILL_GROUP_CLASS,
   PILL_TEXT_ATTR,
+  TASK_REF_ATTR,
+  TASK_WORD_ATTR,
+  TASK_WORD_COLON_ATTR,
+  TASK_WORD_TITLE_ATTR,
+  type WordFormOptions,
   spaceBeforeBold,
   splitCodeSpans,
   splitText,
@@ -37,6 +44,13 @@ const pills = (nodes: MdNode[]) =>
 
 const texts = (nodes: MdNode[]) =>
   flat(nodes).filter((n) => n.type === "text").map((n) => n.value).join("|");
+
+/** The word form's options with these numbers as used tasks, titled `T<n>`. */
+const usedTasks = (...ns: number[]): WordFormOptions => ({
+  used: { ...EMPTY_INDEX, tasks: ns.map((n) => ({ id: `id-${n}`, number: `#${n}`, title: `T${n}` })) },
+});
+/** The word form on, with nothing used. */
+const WORDS = usedTasks();
 
 describe("splitText", () => {
   it("turns a fenced name into a pill, with no marks left", () => {
@@ -81,6 +95,91 @@ describe("splitText", () => {
 
   it("drops a stray mark", () => {
     expect(texts(splitText("an «unclosed name"))).toBe("an unclosed name");
+  });
+
+  it("makes ONE node of `task 235 «Title»`, and no name pill (task 1595)", () => {
+    const nodes = flat(splitText("Made task 235 «Spec the tool» today", false, true, WORDS));
+    const word = nodes.filter((n) => n.type === "taskRef");
+    expect(word).toHaveLength(1);
+    expect(word[0].data?.hProperties?.[TASK_WORD_ATTR]).toBe("235");
+    expect(word[0].data?.hProperties?.[TASK_WORD_TITLE_ATTR]).toBe("Spec the tool");
+    expect(nodes.some((n) => n.type === "entityPill")).toBe(false);
+    expect(texts(splitText("Made task 235 «Spec the tool» today", false, true, WORDS))).toBe("Made task | today");
+    // A «name» that does not follow the number keeps its own pill.
+    const apart = flat(splitText("task 235 is in «Backlog»", false, true, WORDS));
+    expect(apart.some((n) => n.type === "entityPill")).toBe(true);
+    // With no `words`, the word form is no reference, and the name is a pill.
+    const off = flat(splitText("Made task 235 «Spec the tool»", false, true));
+    expect(off.some((n) => n.type === "taskRef")).toBe(false);
+    expect(off.some((n) => n.type === "entityPill")).toBe(true);
+  });
+
+  it("reads each `#N` the same with the word form on (task 1595)", () => {
+    const hashes = (value: string, words?: WordFormOptions) =>
+      flat(splitText(value, true, true, words))
+        .map((n) => n.data?.hProperties)
+        .filter((p) => p?.[TASK_REF_ATTR] !== undefined || p?.[PILL_NUMBER_ATTR] !== undefined);
+    for (const value of [
+      "#235 Review task 236 notes, then #237.",
+      "#235 «Spec the tool» and task 236 «Other»",
+      "task #235 «Spec the tool»",
+      "(#12) and task 5, #13«x» #14",
+      "task 1: #7 «Fix the extruder»",
+    ]) {
+      expect(hashes(value, usedTasks(5, 7, 12, 235, 236)), value).toEqual(hashes(value));
+    }
+    const none = "#235 «Spec the tool», #236 and «Done».";
+    expect(splitText(none, true, true, usedTasks(235, 236))).toEqual(splitText(none, true, true));
+  });
+
+  const wordProps = (value: string, words: WordFormOptions) =>
+    flat(splitText(value, true, true, words))
+      .map((n) => n.data?.hProperties)
+      .filter((p) => p?.[TASK_WORD_ATTR] !== undefined);
+  const pillNames = (value: string, words: WordFormOptions) =>
+    flat(splitText(value, true, true, words))
+      .filter((n) => n.type === "entityPill")
+      .map((n) => [n.data!.hProperties![PILL_TEXT_ATTR], n.data!.hProperties![PILL_NUMBER_ATTR]]);
+
+  it("never takes the «name» of a `#7 «X»` as the title of a `task 12` before it", () => {
+    for (const words of [WORDS, usedTasks(12)]) {
+      expect(pillNames("task 12 #7 «X»", words)).toEqual([["X", "#7"]]);
+      expect(wordProps("task 12 #7 «X»", words).map((p) => p?.[TASK_WORD_TITLE_ATTR])).toEqual([undefined]);
+    }
+  });
+
+  it("keeps the pill of a person, a status, a tag or a project after `task N` (task 1595)", () => {
+    const index = {
+      ...usedTasks(12).used,
+      statuses: new Map([["to do", { name: "To do" }]]),
+      tags: new Map([["urgent", "urgent"]]),
+      projects: [{ id: "p1", name: "Metorite", level: "project" as const }],
+    };
+    for (const name of ["asha@example.com", "To do", "urgent", "Metorite"]) {
+      for (const text of [`task 12 «${name}» now`, `Task 12: «${name}» now`]) {
+        const words = { used: index };
+        expect(pillNames(text, words), text).toEqual([[name, undefined]]);
+        expect(wordProps(text, words).map((p) => p?.[TASK_WORD_TITLE_ATTR]), text).toEqual([undefined]);
+      }
+    }
+    // A name that a task carries is a title, also when a status carries it.
+    const both = { used: { ...index, tasks: [...index.tasks, { id: "x", number: "#13", title: "To do" }] } };
+    expect(pillNames("task 12 «To do»", both)).toEqual([]);
+    expect(wordProps("task 12 «To do»", both)[0]?.[TASK_WORD_TITLE_ATTR]).toBe("To do");
+  });
+
+  it("binds a «title» after a colon only to a used task that carries it (task 1595)", () => {
+    const used = usedTasks(12);
+    const mine = wordProps("Task 12: «T12»", used);
+    expect(mine[0]?.[TASK_WORD_TITLE_ATTR]).toBe("T12");
+    expect(mine[0]?.[TASK_WORD_COLON_ATTR]).toBe("1");
+    expect(pillNames("Task 12: «T12»", used)).toEqual([]);
+    // Another title: no node, and the name draws as it did.
+    expect(wordProps("Task 12: «Buy milk»", used)).toEqual([]);
+    expect(pillNames("Task 12: «Buy milk»", used)).toEqual([["Buy milk", undefined]]);
+    // A task the reply did not use: no node at all.
+    expect(wordProps("Task 12: «T12»", WORDS)).toEqual([]);
+    expect(wordProps("task number 12 and Tasks 12 and 13", WORDS)).toEqual([]);
   });
 });
 

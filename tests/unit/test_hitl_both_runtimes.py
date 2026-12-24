@@ -184,3 +184,104 @@ def test_request_confirmation_blocks_on_copilot_thread_hop(monkeypatch) -> None:
     approved = asyncio.run(_run())
     _clear_relay_state()
     assert approved is True, "user approved via the card → must return True, not the deny default"
+
+
+# ---------------------------------------------------------------------------
+# MT-1e slice 2b-2b (task 4923): the native ask_user card from an EMPTY context
+# ---------------------------------------------------------------------------
+#
+# The Copilot SDK calls ``on_user_input_request`` from its JSON-RPC reader
+# thread (``run_coroutine_threadsafe``), so the handler runs in an empty
+# context. Since slice 2b-2b a relay write with no org writes nothing. The
+# card then never reached the member, and the run waited an hour. These tests
+# run the REAL handler and the REAL ``_push_sse_to_stream`` that way, with a
+# recording ``push_sse_event`` and ``touch_active`` that assert the org.
+
+_HITL_ORG = "0b2b2b2b-4923-4923-8923-00000000a5c0"
+
+
+def _recording_relay(monkeypatch) -> list[tuple[str, str, str | None]]:
+    from orchestrator import stream_relay
+
+    calls: list[tuple[str, str, str | None]] = []
+
+    async def _push(tid: str, line: str, *, organization_id: str | None) -> str:
+        calls.append(("push", tid, organization_id))
+        return "1-0"
+
+    async def _touch(tid: str, *, organization_id: str | None) -> None:
+        calls.append(("touch", tid, organization_id))
+
+    monkeypatch.setattr(stream_relay, "push_sse_event", _push)
+    monkeypatch.setattr(stream_relay, "touch_active", _touch)
+    return calls
+
+
+def test_the_native_ask_user_card_reaches_the_stream_from_an_empty_context(monkeypatch) -> None:
+    """The handler is built on the run's frame, as ``run_agent_stream``
+    builds it. The SDK then calls it from a plain thread with
+    ``run_coroutine_threadsafe``. The card goes to the stream of the run's
+    org, and the answer comes back. Red when the push reads the org from the
+    empty context alone."""
+    import contextvars
+    import threading
+
+    tid = "t-native-ask-4923"
+    calls = _recording_relay(monkeypatch)
+    monkeypatch.setitem(ex._RUN_ORG, tid, _HITL_ORG)
+
+    async def _run() -> dict:
+        ex._stream_relay_thread_id.set(tid)  # the run's own frame
+        handler = ex._make_user_input_handler(tid)
+        ex._stream_relay_thread_id.set(None)
+        loop = asyncio.get_running_loop()
+        box: dict = {}
+
+        def _sdk_reader_thread() -> None:
+            # A plain thread, like the SDK's JSON-RPC reader: empty context.
+            assert contextvars.copy_context().get(ex._stream_relay_thread_id) is None
+            box["fut"] = asyncio.run_coroutine_threadsafe(
+                handler({"question": "Which project?", "choices": ["A", "B"]},
+                        {"session_id": "s"}),
+                loop,
+            )
+
+        threading.Thread(target=_sdk_reader_thread).start()
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if calls:
+                break
+        rid = next(iter(ex._pending_user_input))
+        assert ex.resolve_user_input(rid, "A", was_freeform=False, thread_id=tid) is True
+        return await asyncio.wrap_future(box["fut"])
+
+    result = asyncio.run(_run())
+    assert result == {"answer": "A", "wasFreeform": False}
+    assert calls and calls[0] == ("push", tid, _HITL_ORG), calls
+    assert ex._pending_user_input == {}
+
+
+def test_the_wait_heartbeat_names_the_run_org_from_an_empty_context(monkeypatch) -> None:
+    """``wait_user_future`` in an empty context, as the SDK handler runs it:
+    each slice touches the flag of the run's org, read from the run's own
+    record of the thread. Red when the heartbeat reads the empty context."""
+    import contextvars
+
+    tid = "t-native-wait-4923"
+    calls = _recording_relay(monkeypatch)
+    monkeypatch.setitem(ex._RUN_ORG, tid, _HITL_ORG)
+
+    async def _wait() -> None:
+        import contextlib
+
+        fut = asyncio.get_running_loop().create_future()
+        with contextlib.suppress(TimeoutError):
+            await ex.wait_user_future(fut, 0.08, thread_id=tid, slice_seconds=0.02)
+
+    async def _run() -> None:
+        await asyncio.get_running_loop().create_task(_wait(), context=contextvars.Context())
+
+    asyncio.run(_run())
+    touches = [c for c in calls if c[0] == "touch"]
+    assert touches, calls
+    assert all(org == _HITL_ORG for _k, _t, org in touches), touches

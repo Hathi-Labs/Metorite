@@ -393,6 +393,63 @@ async def test_the_priority_inbox_breaks_a_tie_by_id(db) -> None:
     assert rows[11] == rows[30][:11], "a bigger LIMIT must begin with the smaller one"
 
 
+async def test_reply_zero_reads_past_the_old_cap_with_an_offset(db) -> None:
+    """CAPS-3 (R7): 260 threads, and the page past the old cap of 200."""
+    from fastapi import BackgroundTasks
+    from gateway.routes.email.automation import replyzero
+
+    assert replyzero.REPLY_ZERO_MAX_LIMIT == 2000
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    threads = [uuid.uuid4().hex for _ in range(260)]
+    with db.admin_engine.begin() as c:
+        ids = _messages(c, box, db.org_b, [(t, "x@y.io") for t in threads])
+        for thread, mid in zip(threads, ids, strict=True):
+            c.execute(text(
+                "INSERT INTO email_thread_status (account_id, thread_id, status, "
+                "last_message_id, last_message_at, organization_id) VALUES "
+                "(CAST(:a AS uuid), :t, 'NEEDS_REPLY', CAST(:m AS uuid), :at, "
+                "CAST(:o AS uuid))"),
+                {"a": box, "t": thread, "m": mid, "at": T0, "o": db.org_b})
+    user = _user(db.org_b, "feature:email")
+    async with _as_member(db, db.org_b):
+        whole = await _direct(replyzero.reply_zero, background=BackgroundTasks(),
+                              account_id=box, limit=2000, user=user)
+        rest = await _direct(replyzero.reply_zero, background=BackgroundTasks(),
+                             account_id=box, limit=200, offset=200, user=user)
+        old = await _direct(replyzero.reply_zero, background=BackgroundTasks(),
+                            account_id=box, limit=11, user=user)
+    ordered = sorted(threads, reverse=True)
+    assert [t["thread_id"] for t in whole["threads"]] == ordered
+    assert [t["thread_id"] for t in rest["threads"]] == ordered[200:]
+    assert len(rest["threads"]) == 60
+    assert [t["thread_id"] for t in old["threads"]] == ordered[:11]
+
+
+async def test_the_priority_inbox_reads_past_the_old_cap_with_an_offset(db) -> None:
+    """CAPS-3 (R7): 130 threads, and the page past the old cap of 100."""
+    from gateway.routes.email.transport import messages
+
+    assert messages.PRIORITY_MAX_LIMIT == 1000
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    threads = [uuid.uuid4().hex for _ in range(130)]
+    with db.admin_engine.begin() as c:
+        ids = _messages(c, box, db.org_b, [(t, "x@y.io") for t in threads],
+                        at="now() - interval '1 day'")
+    user = _user(db.org_b, "feature:email")
+    async with _as_member(db, db.org_b):
+        whole = await _direct(messages.priority_inbox, account_id=box, limit=1000,
+                              user=user)
+        rest = await _direct(messages.priority_inbox, account_id=box, limit=100,
+                             offset=100, user=user)
+        old = await _direct(messages.priority_inbox, account_id=box, limit=11,
+                            user=user)
+    order = _sorted_desc(ids)
+    assert [e["message_id"] for e in whole["emails"]] == order
+    assert [e["message_id"] for e in rest["emails"]] == order[100:]
+    assert len(rest["emails"]) == 30
+    assert [e["message_id"] for e in old["emails"]] == order[:11]
+
+
 async def test_the_whatsapp_search_breaks_a_tie_by_id(db) -> None:
     from gateway.routes.whatsapp.transport import messages
 
@@ -623,3 +680,66 @@ async def test_the_rule_history_holds_each_execution_once(db) -> None:
         got = await _direct(runner.rules_history, account_id=box, user=user)
     rows = [h for h in got["history"] if h["id"] == executed]
     assert len(rows) == 1 and rows[0]["draft_preview"] == "first"
+
+
+# ── EM-S11b: the History of one run, by the time of the act ─────────────────
+
+
+async def test_history_since_a_run_shows_its_rows_newest_act_first(db) -> None:
+    """A sweep labels OLD mail. The plain list sorts by the date of the mail,
+    so those rows fall under the limit. ``since`` filters and sorts on the time
+    of the act, inside one organization.
+
+    Mutations: no ``since`` filter, or the order of the mail date with
+    ``since``. Each one turns this red."""
+    from gateway.routes.email.automation import runner
+
+    p = db
+    box = _account(p.admin_engine, org=p.org_a, owner=ME)
+    other = _account(p.admin_engine, org=p.org_b, owner=ME)
+    start = T0 + timedelta(days=30)
+
+    def row(org: str, account: str, name: str, mail_day: int, act: datetime) -> None:
+        mid = str(uuid.uuid4())
+        with p.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO email_messages (id, account_id, provider_message_id, subject, "
+                "from_address, to_addresses, folder, received_at, organization_id) VALUES "
+                "(:id, :a, :p, :s, '{}'::jsonb, '[]'::jsonb, 'INBOX', :r, CAST(:o AS uuid))"
+            ), {"id": mid, "a": account, "p": mid, "s": name,
+                "r": T0 + timedelta(days=mail_day), "o": org})
+            c.execute(text(
+                "INSERT INTO email_executed_rules (account_id, message_id, "
+                "provider_message_id, subject, from_address, status, automated, "
+                "actions_taken, created_at, organization_id) VALUES "
+                "(:a, :id, :p, :s, '{}'::jsonb, 'APPLIED', true, '[\"LABEL\"]', :c, "
+                "CAST(:o AS uuid))"
+            ), {"a": account, "id": mid, "p": mid, "s": name, "c": act, "o": org})
+
+    # Before the run: 3 rows of NEW mail. The run: 2 rows of OLD mail.
+    for i in range(3):
+        row(p.org_a, box, f"before-{i}", 20 + i, T0 + timedelta(days=25, minutes=i))
+    row(p.org_a, box, "swept-first", 2, start + timedelta(minutes=1))
+    row(p.org_a, box, "swept-last", 1, start + timedelta(minutes=2))
+    row(p.org_b, other, "other-org", 1, start + timedelta(minutes=3))
+
+    user = _user(p.org_a, "feature:email")
+    async with _as_member(p, p.org_a):
+        plain = await _direct(runner.rules_history, account_id=box, limit=3, user=user)
+        run = await _direct(
+            runner.rules_history, account_id=box, limit=3, since=start, user=user)
+        every = await _direct(runner.rules_history, since=start, user=user)
+        foreign = await _direct(
+            runner.rules_history, account_id=other, since=start, user=user)
+
+    assert [h["subject"] for h in plain["history"]] == ["before-2", "before-1", "before-0"]
+    assert [h["subject"] for h in run["history"]] == ["swept-last", "swept-first"]
+    assert [h["subject"] for h in every["history"]] == ["swept-last", "swept-first"]
+    assert foreign["history"] == []
+    with p.admin_engine.begin() as c:
+        c.execute(text("SET LOCAL enable_seqscan = off"))
+        plan = "\n".join(r[0] for r in c.execute(text(
+            "EXPLAIN SELECT id FROM email_executed_rules WHERE account_id = CAST(:a AS uuid) "
+            "AND created_at >= :s ORDER BY created_at DESC, id DESC LIMIT 200"
+        ), {"a": box, "s": start}))
+    assert "idx_email_executed_rules_account" in plan, plan

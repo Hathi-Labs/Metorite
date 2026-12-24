@@ -36,7 +36,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.app_manifests.guide_manifest import Guide, load_guides
-from acb_common.guide_flags import guide_allowed
+from acb_common.guide_flags import connect_guide_allowed, guide_allowed
 
 from orchestrator import in_app_path as _iap
 
@@ -164,35 +164,98 @@ def rank(question: str, guides: tuple[Guide, ...]) -> list[Guide]:
     return [g for _s, _i, g in kept[:TOP]]
 
 
-async def member_is_admin() -> bool:
-    """True when the run's verified member holds the executor's admin right.
+#: The one right of an admin PAGE: the right of the sidebar entry and of the page
+#: (``routes/admin/me.py`` ``is_admin``, ``routes/shell/intent.py``
+#: ``ADMIN_PERMISSION``). It gates opening a page, never a write. PAR-1c, task 3677.
+ADMIN_PAGE_PERMISSION = "admin:members:read"
 
-    The right is ``executor._FIRST_PARTY_ADMIN_PERMISSION``, the one admin
-    check of the orchestrator.
+
+async def member_is_admin() -> bool:
+    """True when the run's verified member holds the admin PAGE right.
+
+    The right is :data:`ADMIN_PAGE_PERMISSION`, the one the sidebar and the page
+    use. A member who sees Organisation in the sidebar can open it from chat. The
+    executor's ``admin:members:manage`` still gates every admin write.
     """
     try:
         from acb_auth import resolve_access
 
-        from orchestrator.executor import _FIRST_PARTY_ADMIN_PERMISSION, _verified_run_member
+        from orchestrator.executor import _verified_run_member
 
         member = _verified_run_member()
         if not member:
             return False
         access = await resolve_access(member)
         return bool(getattr(access, "is_active", False)
-                    and access.has(_FIRST_PARTY_ADMIN_PERMISSION))
+                    and access.has(ADMIN_PAGE_PERMISSION))
     except Exception:
         return False
 
 
-def may_run(guide: Guide, features: frozenset[str] | None, admin: bool) -> bool:
-    """The rule in the module doc. *features* None means nobody is known."""
+def _tally_guide_open(organization_id: object) -> bool:
+    """The Add menu shows "Connect Tally" only when BOTH flags hold the org
+    (``connectGuide.ts`` ``guideEntries``). The page mounts the ``connect-tally``
+    job of the guide on the same gate (LCJ-1e), so the guide needs both."""
+    from acb_auth.connector_pairing import link_connector_allowed
+
+    return connect_guide_allowed(organization_id) and link_connector_allowed(organization_id)
+
+
+#: A guide that ships dark behind its own org-list flag (LCJ-1d). The key is
+#: the guide id, the value reads the flag for an org. The org is the run's,
+#: never the request's (R5), and it is read on each call so a reload applies.
+GUIDE_FLAGS = {"integrations.connect-tally": _tally_guide_open}
+
+
+def flag_open(guide: Guide) -> bool:
+    """True when the guide has no flag, or its flag holds the run's org."""
+    check = GUIDE_FLAGS.get(guide.id)
+    if check is None:
+        return True
+    try:
+        return bool(check(run_org()))
+    except Exception:
+        return False
+
+
+async def org_facts(guides: tuple[Guide, ...]) -> frozenset[str]:
+    """The facts of the run's org that these guides need (``Guide.needs``).
+
+    Only a fact that some guide needs is read. ``crm_native`` is the CRM mode,
+    read as the member (``acb_skills.crm_tools.crm_mode``, the read that run
+    assembly uses). A failed read leaves the fact out, so the guide stays hidden.
+    """
+    facts: set[str] = set()
+    if any("crm_native" in g.needs for g in guides):
+        try:
+            from acb_skills.crm_tools import crm_mode
+
+            if await crm_mode() == "native":
+                facts.add("crm_native")
+        except Exception:
+            pass
+    return frozenset(facts)
+
+
+def may_run(
+    guide: Guide,
+    features: frozenset[str] | None,
+    admin: bool,
+    facts: frozenset[str] = frozenset(),
+) -> bool:
+    """The rule in the module doc. *features* None means nobody is known.
+    A guide with its own flag (:data:`GUIDE_FLAGS`) also needs the flag open.
+    A guide that ``needs`` a fact of the org needs it in *facts*."""
+    if not flag_open(guide):
+        return False
+    if not set(guide.needs) <= facts:
+        return False
     if guide.feature is not None and (features is None or guide.feature not in features):
         return False
     if guide.admin_only and not admin:
         return False
     return all(
-        _iap.refusal(step.path or "", features) is None
+        _iap.refusal(step.path or "", features, admin) is None
         for step in guide.steps
         if step.kind == "open"
     )
@@ -202,7 +265,8 @@ async def runnable_guides() -> list[Guide]:
     """The guides that the run's member may run, in file order."""
     features = await _iap.member_features()
     admin = await member_is_admin()
-    return [g for g in all_guides() if may_run(g, features, admin)]
+    facts = await org_facts(all_guides())
+    return [g for g in all_guides() if may_run(g, features, admin, facts)]
 
 
 def steps_text(guide: Guide) -> str:
@@ -259,7 +323,7 @@ async def show(guide_id: str) -> dict[str, Any]:
     # not spend the move.
     queue._show_in_app_done = _iap.MOVE_PENDING  # type: ignore[attr-defined]
     features = await _iap.member_features()
-    if not may_run(guide, features, await member_is_admin()):
+    if not may_run(guide, features, await member_is_admin(), await org_facts((guide,))):
         queue._show_in_app_done = False  # type: ignore[attr-defined]
         return {"error": "the member may not run that guide"}
     queue._show_in_app_done = True  # type: ignore[attr-defined]

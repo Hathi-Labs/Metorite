@@ -72,6 +72,11 @@ from gateway.routes.email.core import (
 from pydantic import BaseModel
 from sqlalchemy import text
 
+#: The name of the sweep's log rows is "<this> · <category>". The preset seed
+#: leaves these rows out of its "ran rules before" read
+#: (``rules._CLEANER_LOG_PATTERNS``, task 5759). Change both together.
+CLEANER_LOG_NAME = "Email Cleaner"
+
 # Consensus bars. Deliberately conservative: a wrong bulk label is worse than an
 # uncategorized sender, because the cleaner offers destructive actions on top of
 # it. "dominance" = share of the sender's/domain's labelled mail carrying the
@@ -381,6 +386,16 @@ _CLEANUP_SCOPE = f"""
 """
 
 
+#: The automatic sweep of a sync cycle adds this to :data:`_CLEANUP_SCOPE`.
+#: WS-17 HIST-2b (D-EM-74, §14.4.5b): no automatic path acts on history, so
+#: the sweep skips each message that ``import_window.history_sql`` marks. A
+#: sweep that the member starts, and "Clean older mail", keep the full scope.
+#: The badge counts the full scope too, because the member sweep reaches it.
+#: Fence: ``tests/unit/test_email_history_consumers_r8.py``
+#: (``test_cleanup_skips_history_unless_member_starts``).
+_NOT_HISTORY = f"AND NOT {import_window.history_sql('em')}"
+
+
 def _cleanup_scope_params(
     account_id: str, internal_domains: frozenset[str],
 ) -> dict[str, Any]:
@@ -393,9 +408,12 @@ def _cleanup_scope_params(
 
 async def _uncategorized_inbox(
     db: Any, account_id: str, limit: int, offset: int = 0,
-    internal_domains: frozenset[str] = frozenset(),
+    internal_domains: frozenset[str] = frozenset(), *,
+    skip_history: bool = False,
 ) -> list[Any]:
     """One page of mail in :data:`_CLEANUP_SCOPE`, newest first.
+
+    ``skip_history`` adds :data:`_NOT_HISTORY`. The automatic sweep sets it.
 
     ``offset`` exists because the sweep pages through the whole mailbox and
     messages it categorizes drop OUT of this result set. Rows left behind — the
@@ -406,7 +424,7 @@ async def _uncategorized_inbox(
         f"""SELECT em.id, em.provider_message_id, em.subject,
                   em.from_address, em.received_at, em.unsubscribe_link
              FROM email_messages em
-            WHERE {_CLEANUP_SCOPE}
+            WHERE {_CLEANUP_SCOPE} {_NOT_HISTORY if skip_history else ""}
             ORDER BY em.received_at DESC
             LIMIT :limit OFFSET :offset"""
     ), {**_cleanup_scope_params(account_id, internal_domains),
@@ -540,6 +558,10 @@ async def sweep_uncategorized(
     member starts passes False, because the click is the member's choice.
     Fence: ``tests/unit/test_email_background_writes.py``.
 
+    WS-17 HIST-2b (D-EM-74): the same flag marks the automatic sweep, so with
+    ``obey_auto_run`` the sweep also skips history (:data:`_NOT_HISTORY`). A
+    member sweep and "Clean older mail" pass False and reach history.
+
     Pages through the mailbox until it runs out of uncategorized mail or hits
     ``limit`` messages scanned. It does NOT stop after one page: a cleaner that
     quietly handles the first N and reports success is worse than one that
@@ -571,7 +593,7 @@ async def sweep_uncategorized(
     in its own block. A last block persists rotated credentials.
     """
     summary: dict[str, Any] = {
-        "scanned": 0, "categorized": 0, "no_evidence": 0, "failed": 0,
+        "scanned": 0, "categorized": 0, "no_evidence": 0, "failed": 0, "gone": 0,
         "by_category": {}, "by_reason": {}, "dry_run": dry_run,
         "exhausted": False,
         # True when the run stopped because it hit max_apply, i.e. there is more
@@ -643,7 +665,8 @@ async def sweep_uncategorized(
             page_size = min(_SWEEP_PAGE, limit - summary["scanned"])
             async with _tenant_session() as db:
                 rows = await _uncategorized_inbox(
-                    db, account_id, page_size, offset, internal_domains)
+                    db, account_id, page_size, offset, internal_domains,
+                    skip_history=obey_auto_run)
             if not rows:
                 summary["exhausted"] = True
                 break
@@ -691,16 +714,35 @@ async def sweep_uncategorized(
                                            :frm, 'APPLIED', true, '["LABEL"]',
                                            :reason)"""
                             ), {"aid": account_id,
-                                "rname": f"Email Cleaner · {cat}",
+                                "rname": f"{CLEANER_LOG_NAME} · {cat}",
                                 "mid": str(r.id), "pmid": r.provider_message_id,
                                 "subj": r.subject or "",
                                 "frm": frm.get("email", ""),
                                 "reason": f"Categorized as {cat} from {reason}."})
                         applied += 1
                         page_applied += 1
+                        # Counted at once: an error later in the run must not
+                        # report 0 labelled (EM-S11b).
+                        summary["categorized"] = applied
                         _sweep_tick(account_id, applied, summary["scanned"],
                                     token=job_token)
                     except Exception as exc:  # noqa: BLE001 — one bad message
+                        if _provider_says_gone(exc):
+                            # Task 5395: a 404 means the mail is already gone
+                            # at the provider. Mark the local row and count
+                            # it as gone, never as a failure. The row leaves
+                            # the inbox, so it leaves the window as well.
+                            try:
+                                async with _tenant_session() as db:
+                                    await db.execute(text(
+                                        "UPDATE email_messages SET folder = "
+                                        "'TRASH', updated_at = now() "
+                                        "WHERE id = :id"), {"id": str(r.id)})
+                                summary["gone"] += 1
+                                page_applied += 1
+                                continue
+                            except Exception as mark_exc:
+                                exc = mark_exc
                         # must not abort the sweep; the rest still gets cleaned.
                         # But it must be COUNTED: `by_category` was incremented at
                         # decision time, `categorized` counts only successful
@@ -734,8 +776,20 @@ async def sweep_uncategorized(
         return summary
 
 
+def _provider_says_gone(exc: BaseException) -> bool:
+    """True when *exc* is a provider answer 404: the mail is gone there.
+    It reads the status of an HTTP error, and never the text. Task 5395."""
+    resp = getattr(exc, "response", None)
+    return getattr(resp, "status_code", None) == 404
+
+
 def _sweep_tick(account_id: str, applied: int, scanned: int = 0,
                 token: int | None = None) -> None:
+    # Only a run that a member started owns a row. The automatic sweep of a
+    # sync cycle passes no token, and it must not write its counts into the
+    # row of a member's run (EM-S11b).
+    if token is None:
+        return
     job = _SWEEP_JOBS.guarded(account_id, token)
     if job:
         job["applied"] = applied
@@ -988,9 +1042,12 @@ async def _backfill_and_clean_job(
 
         summary = await sweep_uncategorized(
             account_id, _MAX_SWEEP, dry_run=False, owner=owner, job_token=token)
+        # EM-S11b: a sweep that died keeps its error in the summary. The run
+        # must then read as failed, never as done.
+        status = "error" if summary.get("error") else "done"
         _SWEEP_JOBS.finish(
-            account_id, token, **summary, owner=owner, status="done",
-            phase="done", synced=fetched, held_back=held_back,
+            account_id, token, **summary, owner=owner, status=status,
+            phase=status, synced=fetched, held_back=held_back,
             finished_at=datetime.now(timezone.utc).isoformat())
     except Exception as exc:  # noqa: BLE001
         _SWEEP_JOBS.finish(
@@ -1103,6 +1160,40 @@ async def auto_categorize_inbox(
     return {"scheduled": True}
 
 
+def sweep_job_of(account_id: str, owner: str) -> dict[str, Any] | None:
+    """The sweep of *account_id* that a member started and that runs now.
+
+    EM-S11b (D-EM-73, §14.4.6b): ``GET /accounts`` puts it in ``sweep_job``.
+    The owner check is that of :func:`cleanup_status`.
+    It reads memory only. A preview (``dry_run``) starts no row, so it never
+    shows. A sweep has no known total, so ``total`` is 0, and ``processed``
+    counts the mail that got a label.
+    """
+    job = _SWEEP_JOBS.get(account_id)
+    if (not job or job.get("owner") != owner
+            or job.get("status") != "running"):
+        return None
+    phase = "downloading" if job.get("phase") == "downloading" else "processing"
+    return {"phase": phase, "processed": job.get("applied", 0), "total": 0}
+
+
+def _sweep_cause(error: str) -> tuple[str, str]:
+    """The member sentence and the code of a failed sweep (EM-S11b). The same
+    causes as a failed run of the rules, so ``error`` text never shows."""
+    from email_ingestion.auth_failure import is_auth_failure
+    from email_ingestion.scheduler import DOWNLOAD_BUSY_ERROR
+    from gateway.routes.email.automation import runner
+
+    if (error == DOWNLOAD_BUSY_ERROR
+            or error.startswith("The download of older mail")):
+        cause = runner._download_cause(error)
+    elif is_auth_failure(error):
+        cause = runner.PAST_CAUSE_SIGN_IN
+    else:
+        cause = runner.PAST_CAUSE_UNKNOWN
+    return cause, runner.PAST_CAUSE_CODES[cause]
+
+
 @router.get("/cleanup/status")
 async def cleanup_status(
     account_id: str = Query(...),
@@ -1114,7 +1205,11 @@ async def cleanup_status(
     job = _SWEEP_JOBS.get(account_id)
     if not job or job.get("owner") != (user.email or "anonymous"):
         return {"status": "idle"}
-    return {k: v for k, v in job.items() if k != "owner"}
+    out = {k: v for k, v in job.items() if k != "owner"}
+    if out.get("status") == "error":
+        out["error_cause"], out["error_code"] = _sweep_cause(
+            str(out.get("error") or ""))
+    return out
 
 
 @router.get("/cleanup/uncategorized")

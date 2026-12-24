@@ -35,7 +35,7 @@ settles the act with the member's NEXT message, before any run.
     pending act and writes nothing.
   - "Cancel": the act closes ``cancelled``.
   - Any other message: the act closes ``void``, and the message runs as a
-    normal message.
+    normal message. A forward is one (task 4715), with any words in it.
 
 * **The run of the stored call** (:func:`_run`). No model runs. The same tool
   gets the same arguments, as the link's member (``_bind_memory_user_id``),
@@ -89,6 +89,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from acb_common import get_logger
+from acb_common.brand import branded
 from acb_skills.whatsapp_acts import egress_tool, is_egress_act
 from gateway.db import tenant_session
 from sqlalchemy import text
@@ -113,13 +114,13 @@ REPLY_CHANGED = ("Something changed since I asked, so nothing was changed. Ask "
                  "again, and check the new summary.")
 REPLY_LINK = ("Your WhatsApp link changed since I asked, so nothing was changed. "
               "Ask again.")
-REPLY_FAILED = "Metorite could not make that change, so nothing was changed."
-REPLY_UNSURE = ("Metorite could not confirm that the change was made. Check in "
-                "the web app before you ask again.")
+REPLY_FAILED = branded("Metorite could not make that change, so nothing was changed.")
+REPLY_UNSURE = (branded("Metorite could not confirm that the change was made. Check in "
+                "the web app before you ask again."))
 REPLY_STALE = ("That Confirm does not match the latest request, so nothing was "
                "changed. Tap Confirm or Cancel on the latest summary.")
-REPLY_NOT_HELD = ("Metorite could not hold that change for your Confirm, so "
-                  "nothing was changed. Make it in the Metorite web app.")
+REPLY_NOT_HELD = (branded("Metorite could not hold that change for your Confirm, so "
+                  "nothing was changed. Make it in the Metorite web app."))
 
 # ── H-391: the replies of an email act that a code approves (spec §18) ──────
 #
@@ -157,6 +158,12 @@ REPLY_TOO_MANY_WRONG = ("That was the fifth wrong code, so this request is close
 REPLY_NO_ACT = ("No request waits for a code from this phone, so nothing was "
                 "sent or changed. The code works only from the phone that got "
                 "the summary.")
+#: Task 3854: the server secret is empty or public, so no code is made.
+REPLY_CODE_NOT_MADE = (branded("Metorite cannot make a reply code right now, so nothing "
+                               "was sent or changed. Do it in the Metorite web app."))
+#: Task 3854: the server secret is empty or public, so no code can be checked.
+REPLY_CODE_KEY = (branded("Metorite cannot check reply codes now, so nothing was sent or "
+                          "changed. Make the change in the Metorite web app."))
 
 #: The reply of each problem of ``whatsapp_acts.choice_problem``.
 _CHOICE_REPLIES = {
@@ -352,6 +359,28 @@ def new_code() -> str:
 #: The domain of the code hash, so the key signs nothing else with it.
 _CODE_DOMAIN = b"whatsapp-act-code:"
 
+#: The log reason when the key is not usable. It never holds the secret.
+_CODE_KEY_REASON = "gateway_session_secret is empty or a public default"
+
+
+class CodeKeyUnusable(RuntimeError):
+    """The server secret is empty or public, so no reply code is safe (task 3854)."""
+
+
+def _code_key() -> bytes | None:
+    """The key of the code hash, or None when the secret is empty or public.
+
+    ``acb_auth.member_proof._usable`` is the one test of the secret, as in
+    ``routes/email/transport/signing.py``. An HMAC under a public key is a
+    plain hash, and a table of 923 521 rows reverses it."""
+    from acb_auth.member_proof import _usable
+    from acb_common import get_settings
+
+    raw = str(getattr(get_settings(), "gateway_session_secret", "") or "")
+    if not _usable(raw):
+        return None
+    return raw.encode("utf-8")
+
 
 def code_hash(code: str) -> str:
     """The HMAC-SHA256 of *code* in upper case, in hex. The only form stored.
@@ -359,26 +388,42 @@ def code_hash(code: str) -> str:
     The key is ``gateway_session_secret``, read through the settings seam.
     A plain hash of 4 symbols is reversed by a table of 923 521 rows, so the
     record alone never gives the code (review P3). A rotated key ends each
-    live code, which lives 15 minutes at most."""
-    from acb_common import get_settings
+    live code, which lives 15 minutes at most.
 
-    key = str(get_settings().gateway_session_secret or "").encode("utf-8")
+    Raises :class:`CodeKeyUnusable` when the secret is empty or public. It
+    never falls back to a hash under a weak key (task 3854)."""
+    key = _code_key()
+    if key is None:
+        raise CodeKeyUnusable(_CODE_KEY_REASON)
     msg = _CODE_DOMAIN + str(code).strip().upper().encode("ascii", "replace")
     return hmac.new(key, msg, hashlib.sha256).hexdigest()
 
 
 def _code_matches(stored: Any, code: str) -> bool:
-    return bool(stored) and bool(code) and hmac.compare_digest(
-        str(stored), code_hash(code))
+    """True when *code* gives the stored hash. False with no usable key."""
+    if not stored or not code:
+        return False
+    try:
+        return hmac.compare_digest(str(stored), code_hash(code))
+    except CodeKeyUnusable:
+        return False
 
 
 async def park_code(req: RunRequest, act: ParkedAct) -> tuple[str, str] | None:
     """Store an email act for the member's reply code (H-391). Returns its id
     and the code, or None when the phone has no current link row.
 
+    Raises :class:`CodeKeyUnusable` when the server secret is empty or public
+    (task 3854). Then no code is made and nothing is stored. ``bot_run``
+    sends :data:`REPLY_CODE_NOT_MADE`.
+
     The row holds the hash of the code, never the code. ``bot_run`` puts the
     code in the summary, and the code lives :data:`CODE_TTL_S` after the
     last part of the summary went out (:func:`offered`)."""
+    if _code_key() is None:
+        _log.warning("whatsapp_channel.act.code_key_unusable", reason=_CODE_KEY_REASON,
+                     step="park", message_id=req.message_id)
+        raise CodeKeyUnusable(_CODE_KEY_REASON)
     link_id = await _current_link_id(req.wa_id, req.member_email)
     if link_id is None:
         _log.info("whatsapp_channel.act.no_link", message_id=req.message_id)
@@ -408,12 +453,18 @@ async def offered(act_id: str, out_wamid: str) -> None:
 # ── Settle ──────────────────────────────────────────────────────────────────
 
 
-async def settle(req: RunRequest, message: str) -> str | Approved | None:
+async def settle(req: RunRequest, message: str, *,
+                 forwarded: bool = False) -> str | Approved | None:
     """The reply to a Confirm or a Cancel of a pending act, or None.
 
     None: no pending act, or any other message, which voids the act and
     runs as a normal message (§14.3 item 4). :class:`Approved`: the Confirm
     of a WAC-P4 act passed every check, and ``bot_run`` runs the model.
+
+    *forwarded* (task 4715): another person wrote *message*, so it is never
+    the member's Confirm, Cancel, YES or NO. It is "any other message" and
+    voids the act. A forward that only skipped this settle would leave the
+    act live, and the member's next "Confirm" would then run a stale one.
     """
     from acb_skills.whatsapp_acts import CANCEL, CONFIRM, is_word
 
@@ -423,12 +474,14 @@ async def settle(req: RunRequest, message: str) -> str | Approved | None:
     act_id = str(act["id"])
     if act.get("confirm_code_hash"):
         # H-391: an email act. The member's reply code answers it.
-        return await _settle_code(req, act, message)
-    confirm, cancel = is_word(message, CONFIRM), is_word(message, CANCEL)
+        return await _settle_code(req, act, message, forwarded=forwarded)
+    confirm = not forwarded and is_word(message, CONFIRM)
+    cancel = not forwarded and is_word(message, CANCEL)
     if not act["offered"] or not (confirm or cancel):
         # The member never saw this card, or moved on: the act ends, and the
         # message runs as a normal message (§14.3 item 4).
-        reason = "unoffered" if not act["offered"] else "other"
+        reason = ("unoffered" if not act["offered"]
+                  else "forwarded" if forwarded else "other")
         await _close(act_id, "pending", "void" if act["live"] else "expired", reason)
         _log.info("whatsapp_channel.act.voided", act_id=act_id, reason=reason)
         return None
@@ -505,11 +558,11 @@ APPROVED_TURN = (
 #: own text holds the code and the numbers, and code already applied them,
 #: so the turn does not carry that text.
 EMAIL_APPROVED_TURN = (
-    "[Metorite: the member approved one email change with the code of its "
+    branded("[Metorite: the member approved one email change with the code of its "
     "summary. Ask the Email assistant to make this call once now, with "
     "exactly these arguments, and to change none of them. Metorite already "
     "applied the member's choice of people. Then tell the member in one line "
-    "what was done.]\n{tool} {arguments}"
+    "what was done.]\n{tool} {arguments}")
 )
 
 
@@ -534,8 +587,8 @@ def _no_act_reply(message: str) -> str | None:
     return REPLY_NO_ACT if answer is not None and answer.yes and answer.code else None
 
 
-async def _settle_code(req: RunRequest, act: dict[str, Any],
-                       message: str) -> str | Approved | None:
+async def _settle_code(req: RunRequest, act: dict[str, Any], message: str, *,
+                       forwarded: bool = False) -> str | Approved | None:
     """Settle an email act with the member's reply (spec §18.3).
 
     Only this phone's act in this thread is read, so a reply from another
@@ -543,7 +596,11 @@ async def _settle_code(req: RunRequest, act: dict[str, Any],
     code matches, the act lives, the link row is still current and each
     WITH or WITHOUT number names a line of the summary. A wrong code, a reply
     with no code, a quoted reply and a reply that is not plain write nothing
-    and leave the act. Any other message voids the act and runs as before."""
+    and leave the act. Any other message voids the act and runs as before.
+
+    A *forwarded* message (task 4715) is never a "YES" or a "NO". One that
+    holds the code still gets :data:`REPLY_NOT_PLAIN`, and any other one
+    voids the act."""
     from acb_skills.whatsapp_acts import (
         choice_problem,
         code_tokens,
@@ -552,7 +609,7 @@ async def _settle_code(req: RunRequest, act: dict[str, Any],
     )
 
     act_id, stored = str(act["id"]), act.get("confirm_code_hash")
-    answer = parse_code_answer(message)
+    answer = None if forwarded else parse_code_answer(message)
     if not act["offered"]:
         await _close(act_id, "pending", "void" if act["live"] else "expired", "unoffered")
         _log.info("whatsapp_channel.act.voided", act_id=act_id, reason="unoffered")
@@ -562,8 +619,9 @@ async def _settle_code(req: RunRequest, act: dict[str, Any],
             # The code in a longer text: a pasted or forwarded summary.
             _log.info("whatsapp_channel.act.code_refused", act_id=act_id, reason="not_plain")
             return REPLY_NOT_PLAIN
-        await _close(act_id, "pending", "void" if act["live"] else "expired", "other")
-        _log.info("whatsapp_channel.act.voided", act_id=act_id, reason="other")
+        reason = "forwarded" if forwarded else "other"
+        await _close(act_id, "pending", "void" if act["live"] else "expired", reason)
+        _log.info("whatsapp_channel.act.voided", act_id=act_id, reason=reason)
         return None
     if act.get("tap_of"):
         _log.info("whatsapp_channel.act.code_refused", act_id=act_id, reason="quoted")
@@ -581,14 +639,9 @@ async def _settle_code(req: RunRequest, act: dict[str, Any],
         await _close(act_id, "pending", "expired", None)
         _log.info("whatsapp_channel.act.expired", act_id=act_id)
         return REPLY_CODE_EXPIRED
-    if not _code_matches(stored, answer.code):
-        tries = await _wrong_code(act_id)
-        _log.info("whatsapp_channel.act.code_refused", act_id=act_id, reason="wrong_code",
-                  tries=tries)
-        if tries >= MAX_WRONG_CODES:
-            await _close(act_id, "pending", "void", "wrong_codes")
-            return REPLY_TOO_MANY_WRONG
-        return REPLY_WRONG_CODE
+    refused = await _refuse_code(act_id, stored, answer.code)
+    if refused is not None:
+        return refused
     if (str(act["member_email"]).strip().lower() != req.member_email
             or await _current_link_id(req.wa_id, req.member_email) != act["link_id"]):
         await _close(act_id, "pending", "void", "link")
@@ -614,6 +667,27 @@ async def _settle_code(req: RunRequest, act: dict[str, Any],
     return Approved(act_id=act_id, tool=tool, arguments=arguments,
                     card=str(act["card_text"]), kind="email",
                     without=answer.without, include=answer.include)
+
+
+async def _refuse_code(act_id: str, stored: Any, code: str) -> str | None:
+    """The reply that refuses *code*, or None when it matches the stored hash.
+
+    With no usable key (task 3854) no code can be checked, so the act ends.
+    A wrong-code reply would be false, and it would count a try."""
+    if _code_key() is None:
+        await _close(act_id, "pending", "void", "code_key")
+        _log.warning("whatsapp_channel.act.code_key_unusable", reason=_CODE_KEY_REASON,
+                     step="settle", act_id=act_id)
+        return REPLY_CODE_KEY
+    if _code_matches(stored, code):
+        return None
+    tries = await _wrong_code(act_id)
+    _log.info("whatsapp_channel.act.code_refused", act_id=act_id, reason="wrong_code",
+              tries=tries)
+    if tries >= MAX_WRONG_CODES:
+        await _close(act_id, "pending", "void", "wrong_codes")
+        return REPLY_TOO_MANY_WRONG
+    return REPLY_WRONG_CODE
 
 
 async def finish(approved: Approved, used: bool) -> None:

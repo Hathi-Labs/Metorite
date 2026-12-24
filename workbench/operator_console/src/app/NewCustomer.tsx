@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { slugProblem, suggestSlug } from "@/lib/slug";
 import { mintedKeyFrom, type MintedKey } from "@/lib/provision";
+import { brand, signInPlace } from "@/lib/brand";
 
 // The "create a new customer" ACTION on the customers list. Create-only: it
 // POSTs to the server-side `/api/operator/provision` BFF route, which holds the
@@ -151,7 +152,7 @@ export default function NewCustomer({
         <ul className="muted">
           <li>
             <strong>{ownerEmail.trim()}</strong> signs in at{" "}
-            <strong>https://app.metorite.com</strong> with Google — no invite
+            <strong>{brand().app_host ? `https://${brand().app_host}` : signInPlace()}</strong> with Google — no invite
             link needed.
           </li>
           <li>

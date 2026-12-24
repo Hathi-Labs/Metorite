@@ -1,0 +1,44 @@
+{
+  "_comment": "LOOK-4b. One fixture page for the browser half of the text layout report. The vitest of src/lib/studio/layoutReport.ts builds a report from `html` and the injected `measures`, and it must equal `report`. The pytest of acb_common.studio_look parses `report` as a LayoutReport and runs check_look on it with the manifest of check5_fail.json. Checks 2 and 5 must fail. A `measures` entry is keyed by the data-m attribute: left, right, scrollWidth, clientWidth. An element with no entry fills its parent.",
+  "html": "<main data-m=\"root\"><div data-m=\"box\"><table data-m=\"tbl\"><tbody><tr><td>Plant 4 visit</td></tr></tbody></table><p data-m=\"long\">A very long heading that runs past its box</p></div><section><div data-studio-stat=\"\"><span data-stat-value=\"\">12</span></div><div data-studio-stat=\"\"><span data-stat-value=\"\">3</span></div></section><div data-m=\"empty\"><p>No visits yet.</p><button>Add a visit</button></div></main>",
+  "empty_probe": [{"view_id": "visits", "selector": "[data-m=empty]"}],
+  "viewports": {
+    "mobile_390": {
+      "measures": {
+        "root": {"left": 0, "right": 390, "scrollWidth": 520, "clientWidth": 390},
+        "box": {"left": 0, "right": 390},
+        "tbl": {"left": 0, "right": 520},
+        "long": {"left": 0, "right": 520}
+      }
+    },
+    "desktop": {
+      "measures": {
+        "root": {"left": 0, "right": 1280, "scrollWidth": 1280, "clientWidth": 1280},
+        "box": {"left": 0, "right": 1280},
+        "tbl": {"left": 0, "right": 600},
+        "long": {"left": 0, "right": 400}
+      }
+    }
+  },
+  "report": {
+    "mobile_390": {
+      "overflow_nodes": 1,
+      "scroll_x": true,
+      "scroll_x_outside_table": true,
+      "stat_tiles": 2,
+      "first_element": {"kind": "table", "text": null},
+      "empty_states_probed": true,
+      "empty_states": [{"view_id": "visits", "sentences": 1, "actions": 1}]
+    },
+    "desktop": {
+      "overflow_nodes": 0,
+      "scroll_x": false,
+      "scroll_x_outside_table": false,
+      "stat_tiles": 2,
+      "first_element": {"kind": "table", "text": null},
+      "empty_states_probed": true,
+      "empty_states": [{"view_id": "visits", "sentences": 1, "actions": 1}]
+    }
+  },
+  "expect_failed": [2, 5]
+}

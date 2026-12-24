@@ -59,10 +59,47 @@ The fix round (2026-10-25):
 * A12. ``R`` ``person_may_end_sql``: no assignee arm.
   ``test_v7_can_act_is_the_rule_of_release`` and
   ``test_r3_an_assignee_and_an_admin_may_resume``.
+
+SW-62, the kind ``digest`` (task 5789):
+
+* G1. ``N`` ``digest_sql``: no ``person_may_end_sql`` arm (a reader who may
+  not end a run gets the row).
+  ``test_d2_a_reader_who_may_end_no_run_gets_no_row``.
+* G2. ``N`` ``digest_sql``: no ``_run_where`` (a hidden task is listed).
+  ``test_d3_a_restricted_admin_sees_only_the_runs_of_tasks_they_can_open``.
+* G3. ``N`` ``quiet_blocking_sql``: no ``NOT in_open_digest_sql`` (a run
+  shows twice). ``test_d5_a_run_in_the_digest_is_never_a_second_row``.
+* G4. ``F`` ``digest_entry_fits_sql``: no life clock test (a run that a
+  session took again stays listed).
+  ``test_d4_a_run_that_a_session_takes_again_leaves_the_row_at_once``.
+* G5. ``N`` ``digest_row``: no split of the epic holds.
+  ``test_d1_one_row_lists_the_runs_and_groups_the_epic_holds``.
+
+WS-MCP SW-44, the kind ``no_lead`` (``agent_coordination.md`` §3.10.1). ``A``
+is ``routes/projects/authority.py``:
+
+* L1. ``N`` ``no_lead_kind_sql``: no ``no_lead_sql`` (a led project shows).
+  ``test_l2_a_project_with_a_lead_gives_no_row``.
+* L2. ``N`` ``no_lead_kind_sql``: no ``open_tasks > 0``.
+  ``test_l3_a_project_with_no_open_task_gives_no_row``.
+* L3. ``N`` ``no_lead_kind_sql``: any descendant, not a direct child, of a
+  root. ``test_l4_a_project_outside_the_app_root_gives_no_row``.
+* L4. ``N`` ``_no_lead_hits``: no ``may_write_grant`` filter.
+  ``test_l5_only_a_member_who_may_write_a_grant_gets_the_row``.
+* L5. ``N`` ``app_roots_of``: ignore the org of a pair.
+  ``test_l6_another_org_sees_nothing``.
+* L6. ``N`` ``no_lead_kind_sql``: no ``vis.project_clause``.
+  ``test_l7_a_hidden_app_project_gives_no_row``. MALLORY leads the root and
+  is the assignee of one open task in the hidden app. The task clause lets
+  her see that task, so the count stays 1 and only the project clause hides
+  the row.
+* L7. ``A`` ``no_lead_sql``: ``lead IS NULL`` only (a blank lead hides the
+  row). ``test_l2_a_project_with_a_lead_gives_no_row``.
 """
 from __future__ import annotations
 
 import inspect
+import json
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -78,7 +115,12 @@ from gateway.routes.projects import agent_runs, filters, needs_attention
 from sqlalchemy import text
 
 from tests.unit import _agent_board_r8 as b
-from tests.unit.test_agent_run_sweep_r8 import _age_strand, _insert_run, _sweep_org
+from tests.unit.test_agent_run_sweep_r8 import (
+    _age_run,
+    _age_strand,
+    _insert_run,
+    _sweep_org,
+)
 from tests.unit.test_agent_runs_r8 import _key, _rows
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -181,6 +223,23 @@ class TestTheChatRead:
         assert "\nnow" not in out
         assert "Showing 1-3 of 30. Call again with offset=3 for the rest." in out
 
+    async def test_a_no_lead_row_names_the_project_and_its_open_tasks(self, monkeypatch):
+        """SW-44. The row names a project, not a task, and its name is fenced."""
+        import skill_projects
+
+        from tests.unit._projects_agent_fakes import fake_gateway
+
+        row = {"kind": "no_lead", "task_id": None, "project_id": _TASK,
+               "project_name": "CRM\nnow", "open_tasks": 3, "action": "open_project",
+               "can_act": True, "yours": False}
+        fake_gateway(monkeypatch, {"rows": [row], "counts": {"no_lead": 1}, "total": 1,
+                                   "listed": 1})
+        out = await skill_projects.needs_attention()
+        assert "app projects with no lead 1)" in out
+        assert "an app project has open tasks and no lead · 3 open tasks" in out
+        assert f"project_id: {_TASK}" in out and "full_id" not in out
+        assert "\nnow" not in out
+
     async def test_an_empty_list_says_so(self, monkeypatch):
         import skill_projects
 
@@ -223,9 +282,12 @@ def world(promoted):  # noqa: F811
     ns.bob = b._principal(BOB, ns.b)
     from acb_auth import UserContext, UserRole, build_access
 
+    # H-409 item 2 (task 748): the admin of a release is the holder of
+    # `admin:members:manage` (owner, Q5). A read permission does not give it.
     ns.carol_admin = UserContext(
         email=CAROL, role=UserRole.EMPLOYEE, organization_id=ns.a,
-        access=build_access(["feature:projects", "data:org:read", "admin:members:read"]))
+        access=build_access(["feature:projects", "data:org:read", "admin:members:read",
+                             "admin:members:manage"]))
     return ns
 
 
@@ -237,6 +299,8 @@ def w(world, monkeypatch):
     sweep._stopping.clear()
     with world.p.admin_engine.begin() as c:
         c.execute(text("DELETE FROM pm_agent_runs"))
+        # SW-62. A digest names no run, so no run delete cascades to it.
+        c.execute(text("DELETE FROM pm_agent_run_strands"))
         c.execute(text("DELETE FROM pm_task_links"))
         c.execute(text("DELETE FROM pm_notifications"))
     return world
@@ -245,11 +309,11 @@ def w(world, monkeypatch):
 def _project(w: Any, *, parent: dict | None = None, grant: str | None = None,
              org: str | None = None, owner: str = ALICE) -> dict[str, Any]:
     """A project with the lanes of every category the kinds read: `todo` and
-    `done` from the shared seed, and `backlog` and `cancelled` here."""
+    `done` from the shared seed, and `backlog`, `in_progress` and `cancelled` here."""
     proj = b.project(w.p, org or w.a, owner, parent=parent, grant=grant)
     if parent is None:
         with w.p.admin_engine.begin() as c:
-            for pos, category in ((5, "backlog"), (90, "cancelled")):
+            for pos, category in ((5, "backlog"), (50, "in_progress"), (90, "cancelled")):
                 sid = str(uuid.uuid4())
                 c.execute(text(
                     "INSERT INTO pm_task_statuses (id, organization_id, project_id, name,"
@@ -360,7 +424,7 @@ class TestTheKinds:
         assert row["can_act"] is True and row["yours"] is True
         assert row["connection_gone"] is False and row["can_resume"] is True
         assert row["age_hours"] >= 3 and row["run_status"] == "in_progress"
-        assert body["counts"] == {"stalled": 1, "dangling": 0, "blocked": 0}
+        assert body["counts"] == {"stalled": 1, "dangling": 0, "blocked": 0, "no_lead": 0}
         assert body["total"] == 1 and body["capped"] is False
 
     async def test_k1_near_misses_of_a_stalled_run(self, w):
@@ -505,6 +569,116 @@ def _snapshot(w: Any) -> tuple[Any, ...]:
     return counts, runs, strands
 
 
+def _parent(w: Any, child: str, parent: str) -> None:
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE pm_tasks SET parent_task_id = CAST(:p AS uuid)"
+                       " WHERE id = CAST(:c AS uuid)"), {"p": parent, "c": child})
+
+
+@_DB_GATE
+class TestTheBlockedGrouping:
+    """Tasks 2545 and 2817: one row for each blocked task, with all its parked
+    blockers. A link counts only when the blocked task is active or a sibling
+    of the blocker is in progress. A done sibling does not count."""
+
+    def _plan(self, w: Any, proj: dict, *, blockers: int, blocked: int,
+              category: str) -> tuple[str, list[str], list[str]]:
+        """Each blocked task has a link from every blocker."""
+        epic = _task(w, proj, category="backlog", title="Epic")
+        parked = []
+        for _ in range(blockers):
+            blocker = _task(w, proj, category="backlog")
+            _parent(w, blocker, epic)
+            parked.append(blocker)
+        tasks = [_task(w, proj, category=category) for _ in range(blocked)]
+        for t in tasks:
+            for p_ in parked:
+                _link(w, p_, t)
+        return epic, parked, tasks
+
+    async def test_g1_a_backlog_plan_raises_nothing_until_a_slice_starts(self, w):
+        proj = _project(w)
+        epic, parked, tasks = self._plan(w, proj, blockers=4, blocked=5,
+                                         category="backlog")
+        assert (await _list(w, w.alice, proj))["rows"] == []
+        done = _task(w, proj, category="done")
+        _parent(w, done, epic)
+        body = await _list(w, w.alice, proj)
+        assert body["rows"] == [] and body["counts"]["blocked"] == 0
+        started = _task(w, proj, category="in_progress")
+        _parent(w, started, epic)
+        body = await _list(w, w.alice, proj)
+        assert len(body["rows"]) == 5
+        assert body["counts"]["blocked"] == 5 and body["total"] == 5
+        assert {r["task_id"] for r in body["rows"]} == set(tasks)
+        for row in body["rows"]:
+            assert row["blocker_count"] == 4
+            assert {x["id"] for x in row["blockers"]} == set(parked)
+
+    async def test_g2_active_blocked_tasks_group_by_blocked_task(self, w):
+        proj = _project(w)
+        _, _parked, tasks = self._plan(w, proj, blockers=3, blocked=7, category="todo")
+        body = await _list(w, w.alice, proj)
+        assert len(body["rows"]) == 7 and body["counts"]["blocked"] == 7
+        assert len(body["rows"]) == body["listed"] == body["total"]
+        assert {r["task_id"] for r in body["rows"]} == set(tasks)
+
+    async def test_g2b_a_todo_task_with_two_parked_blockers_gives_one_row(self, w):
+        proj = _project(w)
+        blocked = _task(w, proj, category="todo", assignee=ERIN)
+        first = _task(w, proj, category="backlog", title="First")
+        second = _task(w, proj, category="backlog", title="Second")
+        _link(w, first, blocked)
+        _link(w, second, blocked)
+        body = await _list(w, w.alice, proj)
+        [row] = body["rows"]
+        assert row["task_id"] == blocked and row["blocker_count"] == 2
+        assert {x["id"] for x in row["blockers"]} == {first, second}
+        assert {x["title"] for x in row["blockers"]} == {"First", "Second"}
+        assert row["blocker_id"] == row["blockers"][0]["id"]
+        assert body["counts"]["blocked"] == body["total"] == len(body["rows"]) == 1
+
+    async def test_g3_a_blocker_a_member_starts_leaves_the_list(self, w):
+        proj = _project(w)
+        _, parked, _tasks = self._plan(w, proj, blockers=3, blocked=2, category="todo")
+        [r0, r1] = (await _list(w, w.alice, proj))["rows"]
+        assert r0["blocker_count"] == r1["blocker_count"] == 3
+        b.run(w.p, w.a, parked[0], ALICE, "in_progress")
+        _move(w, parked[1], proj, "in_progress")
+        body = await _list(w, w.alice, proj)
+        assert len(body["rows"]) == 2
+        for row in body["rows"]:
+            assert row["blocker_count"] == 1
+            assert [x["id"] for x in row["blockers"]] == [parked[2]]
+
+    async def test_g4_a_blocked_in_progress_task_still_raises_a_row(self, w):
+        proj = _project(w)
+        blocker = _task(w, proj, category="backlog")
+        blocked = _task(w, proj, category="in_progress", assignee=ERIN)
+        idle = _task(w, proj, category="backlog")
+        _link(w, blocker, idle)
+        _link(w, blocker, blocked)
+        body = await _list(w, w.alice, proj)
+        [row] = body["rows"]
+        assert (row["task_id"], row["blocker_id"]) == (blocked, blocker)
+        assert row["blocker_count"] == 1 and row["owner"] == ERIN
+        assert (await _list(w, w.erin, proj, mine=True))["counts"]["blocked"] == 1
+        assert (await _list(w, w.dave, proj, mine=True))["counts"]["blocked"] == 0
+
+    async def test_g5_yours_is_the_assignee_of_the_blocked_task(self, w):
+        proj = _project(w)
+        mine = _task(w, proj, category="todo", assignee=ERIN)
+        other = _task(w, proj, category="todo", assignee=DAVE)
+        blocker = _task(w, proj, category="backlog")
+        _link(w, blocker, mine)
+        _link(w, blocker, other)
+        body = await _list(w, w.erin, proj)
+        assert {r["task_id"]: r["yours"] for r in body["rows"]} == {mine: True, other: False}
+        only = await _list(w, w.erin, proj, mine=True)
+        assert [r["task_id"] for r in only["rows"]] == [mine]
+        assert only["counts"]["blocked"] == 1 == only["total"]
+
+
 @_DB_GATE
 class TestTheReadWritesNothing:
 
@@ -520,7 +694,7 @@ class TestTheReadWritesNothing:
         before = _snapshot(w)
         for user in (w.alice, w.erin, w.dave):
             body = await _list(w, user, proj)
-            assert body["counts"] == {"stalled": 1, "dangling": 1, "blocked": 1}
+            assert body["counts"] == {"stalled": 1, "dangling": 1, "blocked": 1, "no_lead": 0}
             await _list(w, user)
         assert _snapshot(w) == before
 
@@ -605,7 +779,7 @@ class TestTheScope:
         monkeypatch.setattr(get_settings(), "agent_runs_enabled", False)
         body = await _list(w, w.alice, proj)
         assert _kinds(body) == [("blocked", blocked)]
-        assert body["counts"] == {"stalled": 0, "dangling": 0, "blocked": 1}
+        assert body["counts"] == {"stalled": 0, "dangling": 0, "blocked": 1, "no_lead": 0}
 
     async def test_v6_the_order_the_counts_and_the_page(self, w):
         proj = _project(w)
@@ -621,7 +795,7 @@ class TestTheScope:
         body = await _list(w, w.alice, proj)
         assert _kinds(body) == [("stalled", stalled), ("dangling", old), ("dangling", new),
                                 ("blocked", blocked)]
-        assert body["counts"] == {"stalled": 1, "dangling": 2, "blocked": 1}
+        assert body["counts"] == {"stalled": 1, "dangling": 2, "blocked": 1, "no_lead": 0}
         assert (body["total"], body["listed"]) == (4, 4)
         page = await _list(w, w.alice, proj, offset=1, limit=2)
         assert _kinds(page) == [("dangling", old), ("dangling", new)]
@@ -810,3 +984,759 @@ class TestClose:
         assert got.status_code == 403, got.text
         [row] = (await _list(w, w.dave, proj))["rows"]
         assert row["can_act"] is False
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SW-48: the app lead acts on a teammate's run (agent_coordination.md §3.10.2)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _lead(w: Any, proj: dict, email: str | None) -> None:
+    """Name *email* the lead of *proj*, as the RLS-bypassing admin."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE pm_projects SET lead = :e WHERE id = CAST(:p AS uuid)"),
+                  {"e": email, "p": proj["id"]})
+
+
+def _lead_runs(monkeypatch: Any, value: str) -> None:
+    """Set ``APP_LEAD_RUNS_ORGS``. The one reader reads it on each call."""
+    monkeypatch.setattr(get_settings(), "app_lead_runs_orgs", value)
+
+
+@_DB_GATE
+class TestTheAppLead:
+    """SW-48. Dave leads the root, so he leads the subproject too (the walk of
+    ``authority.LED_SUBTREE_SQL``). Erin leads another app. Alice is the run's
+    member. With ``APP_LEAD_RUNS_ORGS`` on, the lead may Resume and Close, and
+    ``can_act`` agrees with the route. Off, nothing changes."""
+
+    def _apps(self, w: Any) -> tuple[dict, dict, dict]:
+        root = _project(w)
+        sub = _project(w, parent=root)
+        other = _project(w)
+        _lead(w, root, DAVE)
+        _lead(w, other, ERIN)
+        return root, sub, other
+
+    async def test_l1_flag_off_the_lead_is_refused_as_today(self, w, monkeypatch):
+        _lead_runs(monkeypatch, "")
+        root, sub, _ = self._apps(w)
+        task = _task(w, sub)
+        rid = await _stalled(w, task)
+        [row] = (await _list(w, w.dave, root))["rows"]
+        assert row["can_act"] is False and row["can_resume"] is False
+        got = await _post(w, w.dave, f"/projects/agent-runs/{rid}/resume",
+                          {"idempotency_key": _key()})
+        assert got.status_code == 403, got.text
+        got = await _post(w, w.dave, f"/projects/agent-runs/{rid}/release")
+        assert got.status_code == 403, got.text
+        # The flag of ANOTHER org does not open org A.
+        _lead_runs(monkeypatch, w.b)
+        got = await _post(w, w.dave, f"/projects/agent-runs/{rid}/release")
+        assert got.status_code == 403, got.text
+
+    async def test_l2_the_lead_of_an_ancestor_resumes_and_closes(self, w, monkeypatch):
+        _lead_runs(monkeypatch, w.a)
+        root, sub, _ = self._apps(w)
+        task = _task(w, sub)
+        rid = await _stalled(w, task)
+        [row] = (await _list(w, w.dave, root))["rows"]
+        assert row["can_act"] is True and row["can_resume"] is True
+        got = await _post(w, w.dave, f"/projects/agent-runs/{rid}/resume",
+                          {"idempotency_key": _key()})
+        assert got.status_code == 200, got.text
+        assert got.json()["resumed"] is True
+        got = await _post(w, w.dave, f"/projects/agent-runs/{rid}/release")
+        assert got.status_code == 200, got.text
+        assert got.json()["run"]["status"] == "released"
+
+    async def test_l3_the_lead_of_the_project_itself_closes(self, w, monkeypatch):
+        _lead_runs(monkeypatch, "*")
+        root, _, _ = self._apps(w)
+        task = _task(w, root)
+        _move(w, task, root, "done")
+        rid = b.run(w.p, w.a, task, ALICE, "in_progress")
+        [row] = (await _list(w, w.dave, root))["rows"]
+        assert row["can_act"] is True
+        got = await _post(w, w.dave, f"/projects/agent-runs/{rid}/release")
+        assert got.status_code == 200, got.text
+
+    async def test_l4_a_lead_of_another_app_and_a_plain_member_are_refused(
+        self, w, monkeypatch,
+    ):
+        _lead_runs(monkeypatch, w.a)
+        root, sub, _ = self._apps(w)
+        task = _task(w, sub)
+        rid = await _stalled(w, task)
+        # Erin leads another app, and that gives her nothing here.
+        [row] = (await _list(w, w.erin, root))["rows"]
+        assert row["can_act"] is False
+        for path, body in ((f"/projects/agent-runs/{rid}/resume", {"idempotency_key": _key()}),
+                           (f"/projects/agent-runs/{rid}/release", None)):
+            got = await _post(w, w.erin, path, body)
+            assert got.status_code == 403, (path, got.text)
+        # A plain member: Dave once the lead of the root is cleared.
+        _lead(w, root, None)
+        [row] = (await _list(w, w.dave, root))["rows"]
+        assert row["can_act"] is False
+        got = await _post(w, w.dave, f"/projects/agent-runs/{rid}/release")
+        assert got.status_code == 403, got.text
+        # The lead of a SUBPROJECT does not lead its parent's tasks.
+        _lead(w, sub, None)
+        parent_task = _task(w, root)
+        _move(w, parent_task, root, "done")
+        parent_run = b.run(w.p, w.a, parent_task, ALICE, "in_progress")
+        _lead(w, sub, DAVE)
+        got = await _post(w, w.dave, f"/projects/agent-runs/{parent_run}/release")
+        assert got.status_code == 403, got.text
+
+    async def test_l5_a_lead_in_organization_b_gets_nothing_of_a(self, w, monkeypatch):
+        _lead_runs(monkeypatch, "*")
+        root, sub, _ = self._apps(w)
+        task = _task(w, sub)
+        rid = await _stalled(w, task)
+        b_app = _project(w, org=w.b, owner=BOB)
+        _lead(w, b_app, BOB)
+        # Bob's address as the lead of org A's root is not a member of org A,
+        # and his session binds org B, so RLS hides the run.
+        _lead(w, root, BOB)
+        for path, body in ((f"/projects/agent-runs/{rid}/resume", {"idempotency_key": _key()}),
+                           (f"/projects/agent-runs/{rid}/release", None)):
+            got = await _post(w, w.bob, path, body)
+            assert got.status_code == 404, (path, got.text)
+        assert (await _list(w, w.bob))["rows"] == []
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# WS-MCP SW-44 — the kind `no_lead`: an app project with open work and no lead
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+class TestTheAppRootsFlag:
+    """``APP_OWNER_ROOT_ORGS``: the one reader, hermetic."""
+
+    ROOT = "11111111-2222-4333-8444-555555555555"
+    OTHER = "66666666-7777-4888-9999-aaaaaaaaaaaa"
+
+    def test_empty_names_no_root(self, monkeypatch) -> None:
+        monkeypatch.setattr(get_settings(), "app_owner_root_orgs", "")
+        assert needs_attention.app_roots_of("org-a") == ()
+
+    def test_a_pair_names_the_root_of_its_org_only(self, monkeypatch) -> None:
+        monkeypatch.setattr(
+            get_settings(), "app_owner_root_orgs",
+            f" ORG-A = {self.ROOT} ,org-b={self.OTHER},org-a={self.OTHER},org-a={self.ROOT}")
+        assert needs_attention.app_roots_of("org-a") == (self.ROOT, self.OTHER)
+        assert needs_attention.app_roots_of("org-b") == (self.OTHER,)
+        assert needs_attention.app_roots_of("org-c") == ()
+        assert needs_attention.app_roots_of(None) == ()
+
+    def test_a_bad_pair_names_nothing(self, monkeypatch) -> None:
+        monkeypatch.setattr(get_settings(), "app_owner_root_orgs",
+                            f"org-a,org-a=not-a-uuid,*={self.ROOT},={self.ROOT}")
+        assert needs_attention.app_roots_of("org-a") == ()
+        assert needs_attention.app_roots_of("*") == (self.ROOT,)
+
+    def test_the_kind_joins_the_rules_that_exist(self) -> None:
+        """No second copy: the lead test is ``authority.no_lead_sql`` and the
+        open work is Load's open-work predicate."""
+        from gateway.routes.projects import authority
+        from gateway.routes.projects.analytics import load_open_where
+
+        vis = SimpleNamespace(unrestricted=True, agent=None, params={},
+                              project_clause=lambda column="id": f"{column} IN (VISIBLE)")
+        sql = needs_attention.no_lead_kind_sql("TRUE", vis)
+        assert authority.no_lead_sql("p") in sql
+        assert load_open_where("TRUE", vis) in sql
+        assert "p.id IN (VISIBLE)" in sql
+        assert needs_attention.KINDS[-1] == "no_lead"
+        assert needs_attention.ACTIONS["no_lead"] == ("open_project",)
+
+
+APP_ADMIN = "sw44-admin@attention.test"
+
+
+def _set(w: Any, proj: dict, **values: Any) -> None:
+    """Write columns of one project as the admin role (the fixture's seed)."""
+    with w.p.admin_engine.begin() as c:
+        for column, value in values.items():
+            c.execute(text(f"UPDATE pm_projects SET {column} = :v WHERE id = CAST(:p AS uuid)"),
+                      {"v": value, "p": proj["id"]})
+
+
+@pytest.fixture
+def apps(w, monkeypatch):
+    """An app root that ALICE leads, with one app project under it that has
+    no lead and two open tasks (one in a sub-project). The flag names the
+    root for org A."""
+    from acb_auth import UserContext, UserRole, build_access
+
+    root = _project(w)
+    _set(w, root, name="Metorite Application", lead=ALICE)
+    app = _project(w, parent=root)
+    _set(w, app, name="CRM")
+    sub = _project(w, parent=app)
+    _set(w, sub, name="CRM import")
+    _task(w, app)
+    _task(w, sub)
+    _task(w, app, category="done")
+    monkeypatch.setattr(get_settings(), "app_owner_root_orgs", f"{w.a}={root['id']}")
+    with w.p.admin_engine.begin() as c:
+        _name(c, w.a, APP_ADMIN, "Pat Admin")
+    admin = UserContext(
+        email=APP_ADMIN, role=UserRole.EMPLOYEE, organization_id=w.a,
+        access=build_access(["feature:projects", "data:org:read", "projects:settings:write"]))
+    return SimpleNamespace(root=root, app=app, sub=sub, admin=admin)
+
+
+def _no_lead(body: dict[str, Any]) -> list[dict[str, Any]]:
+    return [r for r in body["rows"] if r["kind"] == "no_lead"]
+
+
+@_DB_GATE
+class TestTheAppProjectWithNoLead:
+
+    async def test_l1_an_app_project_with_open_tasks_and_no_lead_shows_the_row(self, w, apps):
+        for scope in (None, apps.root, apps.app):
+            body = await _list(w, w.alice, scope)
+            [row] = _no_lead(body)
+            assert (row["project_id"], row["project_name"], row["title"]) == (
+                apps.app["id"], "CRM", "CRM")
+            assert row["open_tasks"] == 2
+            assert row["task_id"] is None and row["run_id"] is None
+            assert (row["action"], row["actions"]) == ("open_project", ["open_project"])
+            assert row["can_act"] is True and row["yours"] is False
+            assert body["counts"]["no_lead"] == 1
+            assert body["total"] == sum(body["counts"].values())
+        # The row is no member's own work, so `mine` never lists it.
+        mine = await _list(w, w.alice, apps.root, mine=True)
+        assert _no_lead(mine) == [] and mine["counts"]["no_lead"] == 0
+
+    async def test_l2_a_project_with_a_lead_gives_no_row(self, w, apps):
+        _set(w, apps.app, lead=DAVE)
+        assert _no_lead(await _list(w, w.alice, apps.root)) == []
+        # A blank lead names nobody, as `authority.py` reads it.
+        _set(w, apps.app, lead="   ")
+        assert len(_no_lead(await _list(w, w.alice, apps.root))) == 1
+
+    async def test_l3_a_project_with_no_open_task_gives_no_row(self, w, apps):
+        empty = _project(w, parent=apps.root)
+        closed = _project(w, parent=apps.root)
+        _task(w, closed, category="done")
+        archived = _task(w, closed)
+        _archive(w, archived)
+        rows = _no_lead(await _list(w, w.alice, apps.root))
+        assert [r["project_id"] for r in rows] == [apps.app["id"]]
+        assert _no_lead(await _list(w, w.alice, empty)) == []
+
+    async def test_l4_a_project_outside_the_app_root_gives_no_row(self, w, apps):
+        """The sub-project of an app is not an app, and a project beside the
+        root is not one either. An archived app project is out too."""
+        beside = _project(w)
+        _task(w, beside)
+        gone = _project(w, parent=apps.root)
+        _task(w, gone)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_projects SET archived_at = now()"
+                           " WHERE id = CAST(:p AS uuid)"), {"p": gone["id"]})
+        body = await _list(w, w.alice)
+        assert [r["project_id"] for r in _no_lead(body)] == [apps.app["id"]]
+        assert _no_lead(await _list(w, w.alice, beside)) == []
+
+    async def test_l5_only_a_member_who_may_write_a_grant_gets_the_row(self, w, apps):
+        """ALICE leads the root and a Projects admin holds the setting, so both
+        may set the lead. DAVE sees every project and may not."""
+        assert len(_no_lead(await _list(w, w.alice, apps.root))) == 1
+        assert len(_no_lead(await _list(w, apps.admin, apps.root))) == 1
+        for user in (w.dave, w.erin):
+            body = await _list(w, user, apps.root)
+            assert _no_lead(body) == [] and body["counts"]["no_lead"] == 0
+        # A lead of the app project's own sub-project leads below it, not above.
+        _set(w, apps.sub, lead=ERIN)
+        assert _no_lead(await _list(w, w.erin, apps.root)) == []
+
+    async def test_l6_another_org_sees_nothing(self, w, apps, monkeypatch):
+        assert (await _list(w, w.bob))["rows"] == []
+        status, _ = await _get(w, w.bob, apps.root)
+        assert status == 404
+        # A pair of org B that names org A's root reads nothing for B.
+        monkeypatch.setattr(get_settings(), "app_owner_root_orgs", f"{w.b}={apps.root['id']}")
+        assert _no_lead(await _list(w, w.bob)) == []
+        # And then org A has no root of its own.
+        assert _no_lead(await _list(w, w.alice)) == []
+
+    async def test_l7_a_hidden_app_project_gives_no_row(self, w, apps):
+        """MALLORY leads the root, so she may write a grant on the app, but no
+        grant lets her see it. The row stays hidden (D12).
+
+        MALLORY is also the assignee of one open task in the app. The task
+        clause lets an assignee see her task, so only the project clause
+        keeps the hidden project's name out of her row."""
+        _set(w, apps.root, lead=MALLORY)
+        _task(w, apps.app, assignee=MALLORY, title="Fix the hidden import")
+        assert _no_lead(await _list(w, w.mallory)) == []
+        with w.p.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO pm_project_grants (organization_id, project_id, subject,"
+                " created_by) VALUES (:o, :p, :s, :e)"),
+                {"o": w.a, "p": apps.root["id"], "s": MALLORY, "e": ALICE})
+        [row] = _no_lead(await _list(w, w.mallory))
+        assert row["project_id"] == apps.app["id"]
+
+    async def test_l8_an_empty_or_bad_setting_gives_no_row(self, w, apps, monkeypatch):
+        for value in ("", f"{w.a}", f"{w.a}=not-a-uuid", f"*={apps.root['id']}"):
+            monkeypatch.setattr(get_settings(), "app_owner_root_orgs", value)
+            body = await _list(w, w.alice, apps.root)
+            assert _no_lead(body) == [] and body["counts"]["no_lead"] == 0, value
+
+    async def test_l9_the_read_writes_nothing(self, w, apps):
+        before = _snapshot(w)
+        leads = _rows(w.p, "SELECT id, lead FROM pm_projects ORDER BY id")
+        for user in (w.alice, apps.admin, w.dave):
+            await _list(w, user, apps.root)
+        assert _snapshot(w) == before
+        assert _rows(w.p, "SELECT id, lead FROM pm_projects ORDER BY id") == leads
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# EOS-5 (task 5465, agent_coordination.md §3.3): an early quiet blocking run
+# ═══════════════════════════════════════════════════════════════════════════
+
+QUIET_35 = 35 * 60
+
+
+class TestTheQuietBlockingShape:
+    """Hermetic. The list reads the one rule that the sweep reads."""
+
+    def test_the_stalled_kind_reads_the_one_rule(self) -> None:
+        quiet = needs_attention.quiet_blocking_sql("TRUE", _Vis(), skip_paused=False)
+        rule = filters.quiet_blocking_clause(
+            skip_paused=False, task_status="s",
+            blocked_where=needs_attention.task_visibility_clause(_Vis(), "bt"),
+            only_in_lease=False)
+        assert rule in quiet
+        # The list keeps a run after its lease. The bell of the sweep does not.
+        assert filters.holder_free_sql("r") not in quiet
+        assert filters.holder_free_sql("r") in filters.quiet_blocking_clause(skip_paused=False)
+        assert filters.open_recovery_sql("s3", "r") in quiet
+        whole = needs_attention.stalled_kind_sql("TRUE", _Vis(), blocks=True, skip_paused=False)
+        assert quiet in whole and "k.blocks_open DESC" in whole
+        # The sort comes before the cap.
+        assert whole.index("k.blocks_open DESC") < whole.index("LIMIT :cap")
+        off = needs_attention.stalled_kind_sql("TRUE", _Vis(), blocks=False, skip_paused=False)
+        assert off == needs_attention._capped(needs_attention.stalled_sql("TRUE", _Vis()))
+        assert "blocks_open" not in off
+
+    async def test_the_chat_read_names_a_quiet_blocking_row(self, monkeypatch):
+        import skill_projects
+
+        from tests.unit._projects_agent_fakes import fake_gateway
+
+        row = {**_chat_rows()[0], "reason": "quiet_blocking", "blocks_open": 2,
+               "action": "close_run"}
+        fake_gateway(monkeypatch, {"rows": [row], "counts": {"stalled": 1}, "total": 1,
+                                   "listed": 1})
+        out = await skill_projects.needs_attention()
+        assert "it blocks 2 open tasks, and no recovery record exists yet" in out
+        assert "next: Close the run" in out
+
+
+def _nudge_on(w: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(get_settings(), "agent_blocker_nudge_orgs", w.a)
+
+
+@_DB_GATE
+class TestTheQuietBlockingRow:
+    """R8. The mutations: Q1 no union of the quiet rows, Q2 no sort by
+    ``blocks_open`` (or the sort after the cap), Q3 no visibility on the
+    counted tasks, Q4 a quiet row offers Resume, Q5 no flag check, Q6 the
+    list keeps ``only_in_lease`` (a gap after the lease or a revoke), Q7 no
+    ``NOT EXISTS`` of the recovery record (two rows), Q8 ``needs_attention``
+    passes ``skip_paused=False``."""
+
+    async def test_q1_flag_on_lists_the_quiet_run_sorted_by_what_it_blocks(
+            self, w, monkeypatch):
+        proj = _project(w)
+        old_task = _task(w, proj)
+        old_run = await _stalled(w, old_task)  # quiet for 3 hours, blocks nothing
+        quiet_task = _task(w, proj)
+        for _ in range(2):
+            _link(w, quiet_task, _task(w, proj))
+        quiet_run = _insert_run(w, quiet_task, idle_s=QUIET_35, member=ALICE)
+        # Flag off: the list and the wire are as before.
+        off = await _list(w, w.alice, proj)
+        assert [(r["kind"], r["run_id"]) for r in off["rows"] if r["kind"] == "stalled"] == [
+            ("stalled", old_run)]
+        assert all("blocks_open" not in r for r in off["rows"])
+        _nudge_on(w, monkeypatch)
+        body = await _list(w, w.alice, proj)
+        stalled = [r for r in body["rows"] if r["kind"] == "stalled"]
+        assert [r["run_id"] for r in stalled] == [quiet_run, old_run]
+        first, second = stalled
+        assert (first["reason"], first["blocks_open"]) == ("quiet_blocking", 2)
+        assert (first["action"], first["actions"]) == ("close_run", ["close_run"])
+        assert first["can_resume"] is False and first["can_act"] is True
+        assert first["yours"] is True and first["owner"] == ALICE
+        assert (second["reason"], second["blocks_open"]) == ("agent_quiet", 0)
+        assert second["actions"] == ["resume", "close_run"]
+        assert body["counts"]["stalled"] == 2
+        assert all("blocks_open" in r for r in body["rows"])
+
+    async def test_q2_the_sort_comes_before_the_cap(self, w, monkeypatch):
+        proj = _project(w)
+        await _stalled(w, _task(w, proj))
+        quiet_task = _task(w, proj)
+        _link(w, quiet_task, _task(w, proj))
+        quiet_run = _insert_run(w, quiet_task, idle_s=QUIET_35, member=ALICE)
+        _nudge_on(w, monkeypatch)
+        monkeypatch.setattr(needs_attention, "MAX_PER_KIND", 1)
+        body = await _list(w, w.alice, proj)
+        stalled = [r for r in body["rows"] if r["kind"] == "stalled"]
+        assert [r["run_id"] for r in stalled] == [quiet_run]
+        assert body["counts"]["stalled"] == 2 and body["capped"] is True
+
+    async def test_q3_the_count_holds_only_tasks_the_reader_can_open(self, w, monkeypatch):
+        granted = _project(w, grant=MALLORY)
+        hidden = _project(w)
+        quiet_task = _task(w, granted)
+        _link(w, quiet_task, _task(w, granted))
+        _link(w, quiet_task, _task(w, hidden))
+        _insert_run(w, quiet_task, idle_s=QUIET_35, member=ALICE)
+        only_hidden = _task(w, granted)
+        _link(w, only_hidden, _task(w, hidden))
+        _insert_run(w, only_hidden, idle_s=QUIET_35, member=ALICE)
+        _nudge_on(w, monkeypatch)
+        hers = [r for r in (await _list(w, w.mallory, granted))["rows"]
+                if r["kind"] == "stalled"]
+        assert [(r["task_id"], r["blocks_open"]) for r in hers] == [(quiet_task, 1)]
+        alice = {r["task_id"]: r["blocks_open"]
+                 for r in (await _list(w, w.alice))["rows"] if r["kind"] == "stalled"}
+        assert alice == {quiet_task: 2, only_hidden: 1}
+
+    async def test_q4_the_offered_act_works_and_resume_is_not_offered(self, w, monkeypatch):
+        """Resume refuses a run with no recovery record, so the row does not
+        offer it. Close the run takes the row, and the row leaves the list."""
+        proj = _project(w)
+        quiet_task = _task(w, proj)
+        _link(w, quiet_task, _task(w, proj))
+        rid = _insert_run(w, quiet_task, idle_s=QUIET_35, member=ALICE)
+        _nudge_on(w, monkeypatch)
+        [row] = [r for r in (await _list(w, w.alice, proj))["rows"] if r["kind"] == "stalled"]
+        assert "resume" not in row["actions"]
+        refused = await _post(w, w.alice, f"/projects/agent-runs/{rid}/resume",
+                              {"idempotency_key": _key()})
+        assert refused.status_code == 409, refused.text
+        closed = await _post(w, w.alice, f"/projects/agent-runs/{rid}/release")
+        assert closed.status_code == 200, closed.text
+        assert [r for r in (await _list(w, w.alice, proj))["rows"]
+                if r["kind"] == "stalled"] == []
+
+    async def test_q5_the_read_writes_nothing_and_a_waiting_run_gives_no_row(
+            self, w, monkeypatch):
+        proj = _project(w)
+        quiet_task, waiting_task = _task(w, proj), _task(w, proj)
+        _link(w, quiet_task, _task(w, proj))
+        _link(w, waiting_task, _task(w, proj))
+        _insert_run(w, quiet_task, idle_s=QUIET_35, member=ALICE)
+        waiting = _insert_run(w, waiting_task, idle_s=QUIET_35, member=ALICE)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_runs SET waiting_on = 'ci',"
+                           " waiting_until = now() + interval '1 hour'"
+                           " WHERE id = CAST(:r AS uuid)"), {"r": waiting})
+        _nudge_on(w, monkeypatch)
+        before = _snapshot(w)
+        for user in (w.alice, w.erin, w.dave):
+            body = await _list(w, user, proj)
+            assert [r["task_id"] for r in body["rows"] if r["kind"] == "stalled"] == [
+                quiet_task]
+        assert _snapshot(w) == before
+
+    async def test_q6_no_gap_from_the_lease_end_to_the_recovery_record(
+            self, w, monkeypatch):
+        """The clock moves: 35 quiet minutes, the lease end, the first miss,
+        then the second miss. One stalled row of the run at each step."""
+        proj = _project(w)
+        quiet_task = _task(w, proj)
+        _link(w, quiet_task, _task(w, proj))
+        rid = _insert_run(w, quiet_task, idle_s=QUIET_35, member=ALICE)
+        _nudge_on(w, monkeypatch)
+
+        async def rows() -> list[tuple[str, str, list[str]]]:
+            body = await _list(w, w.alice, proj)
+            got = [(r["run_id"], r["reason"], r["actions"])
+                   for r in body["rows"] if r["kind"] == "stalled"]
+            assert body["counts"]["stalled"] == len(got)
+            return got
+
+        quiet = [(rid, "quiet_blocking", ["close_run"])]
+        assert await rows() == quiet
+        _age_run(w, rid, LEASE + 300)
+        assert await rows() == quiet  # past the lease, before any tick
+        assert (await _sweep_org(w)).nudged == 1
+        assert await rows() == quiet  # the first miss: no recovery record yet
+        _age_strand(w, rid, LEASE + 60)
+        assert (await _sweep_org(w)).recovered == 1
+        assert await rows() == [(rid, "agent_quiet", ["resume", "close_run"])]
+
+    async def test_q6_a_revoked_connection_keeps_the_row_and_close_takes_it(
+            self, w, monkeypatch):
+        proj = _project(w)
+        quiet_task = _task(w, proj)
+        _link(w, quiet_task, _task(w, proj))
+        conn = b._seed_connection(w.p, w.a, ALICE)
+        rid = _insert_run(w, quiet_task, idle_s=QUIET_35, member=ALICE, connection=conn)
+        _nudge_on(w, monkeypatch)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE agent_connection SET revoked_at = now()"
+                           " WHERE id = CAST(:i AS uuid)"), {"i": conn})
+        for ticked in (False, True):
+            if ticked:
+                assert (await _sweep_org(w)).nudged == 1  # the first miss
+            [row] = [r for r in (await _list(w, w.alice, proj))["rows"]
+                     if r["kind"] == "stalled"]
+            assert (row["run_id"], row["reason"]) == (rid, "quiet_blocking")
+            assert row["connection_gone"] is True and row["can_resume"] is False
+            assert row["actions"] == ["close_run"]
+        closed = await _post(w, w.alice, f"/projects/agent-runs/{rid}/release")
+        assert closed.status_code == 200, closed.text
+        assert [r for r in (await _list(w, w.alice, proj))["rows"]
+                if r["kind"] == "stalled"] == []
+
+    async def test_q7_a_run_past_its_lease_takes_close_the_run(self, w, monkeypatch):
+        proj = _project(w)
+        quiet_task = _task(w, proj)
+        _link(w, quiet_task, _task(w, proj))
+        rid = _insert_run(w, quiet_task, idle_s=LEASE + 300, member=ALICE)
+        _nudge_on(w, monkeypatch)
+        [row] = [r for r in (await _list(w, w.alice, proj))["rows"] if r["kind"] == "stalled"]
+        assert row["actions"] == ["close_run"]
+        closed = await _post(w, w.alice, f"/projects/agent-runs/{rid}/release")
+        assert closed.status_code == 200, closed.text
+        assert [r for r in (await _list(w, w.alice, proj))["rows"]
+                if r["kind"] == "stalled"] == []
+
+    async def test_q8_a_paused_run_is_not_listed(self, w, monkeypatch):
+        """LIMIT-1b on for the org: a run whose machine reported a limit is
+        not listed. The flag off is the positive control."""
+        proj = _project(w)
+        quiet_task = _task(w, proj)
+        _link(w, quiet_task, _task(w, proj))
+        conn = b._seed_connection(w.p, w.a, ALICE)
+        rid = _insert_run(w, quiet_task, idle_s=QUIET_35, member=ALICE, connection=conn)
+        limit = {"kind": "subscription", "since": None, "resets_at": None,
+                 "account_masked": None, "lanes": ["Lane-1"]}
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_runs SET agent_host = 'VJ PC',"
+                           " agent_label = 'lane-1' WHERE id = CAST(:r AS uuid)"), {"r": rid})
+            c.execute(text("DELETE FROM agent_box_health"))
+            c.execute(text(
+                "INSERT INTO agent_box_health (organization_id, connection_id, member_email,"
+                " host_label, limits, limits_at) VALUES (CAST(:o AS uuid), CAST(:c AS uuid),"
+                " :m, 'vj pc', CAST(:l AS jsonb), now())"),
+                {"o": w.a, "c": conn, "m": ALICE, "l": json.dumps([limit])})
+        _nudge_on(w, monkeypatch)
+
+        async def listed() -> list[str]:
+            return [r["run_id"] for r in (await _list(w, w.alice, proj))["rows"]
+                    if r["kind"] == "stalled"]
+
+        try:
+            monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", w.a)
+            assert await listed() == []
+            monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", "")
+            assert await listed() == [rid]
+        finally:
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM agent_box_health"))
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SW-62 items 1 to 3: the digest row (task 5789)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+class TestTheDigestShape:
+
+    def test_the_row_folds_the_runs_and_groups_the_epic_holds(self) -> None:
+        from datetime import UTC, datetime
+
+        clock = datetime(2026, 12, 10, 12, tzinfo=UTC)
+        opened = datetime(2026, 12, 10, 10, tzinfo=UTC)
+
+        def hit(n: int, *, epic: bool, yours: bool = False) -> Any:
+            return SimpleNamespace(
+                digest_id=_RUN, opened_at=opened, rolled_up_at=None,
+                task_id=_TASK, task_number=n, title=f"T{n}", project_id=_TASK,
+                parent_task_id=None, archived_at=None, project_name="Ops",
+                category="todo", run_id=_RUN, run_status="in_progress",
+                client_via=None, owner="a@x.io", owner_name=None, reason="agent_quiet",
+                since=opened, epic_hold=epic, yours=yours)
+
+        assert needs_attention.digest_row([], clock) is None
+        row = needs_attention.digest_row(
+            [hit(1, epic=False), hit(2, epic=True, yours=True), hit(3, epic=False)], clock)
+        assert row is not None
+        assert (row["kind"], row["title"], row["run_count"]) == (
+            "digest", "3 runs have no live session", 3)
+        assert [r["task_number"] for r in row["runs"]] == [1, 3]
+        assert [r["task_number"] for r in row["epic_holds"]] == [2]
+        assert row["task_id"] is None and row["can_act"] is True and row["yours"] is True
+        assert row["age_hours"] == 2.0 and row["rolled_up"] is False
+        assert needs_attention.digest_title(1) == "1 run has no live session"
+        assert needs_attention.KINDS[0] == "digest"
+
+    async def test_the_chat_read_prints_one_digest_row(self, monkeypatch):
+        import skill_projects
+
+        from tests.unit._projects_agent_fakes import fake_gateway
+
+        run = {"run_id": _RUN, "task_id": _TASK, "task_number": 4, "title": "Ship\nnow"}
+        row = {"kind": "digest", "task_id": None, "run_count": 2, "runs": [run],
+               "epic_holds": [{**run, "task_number": 5}], "action": "close_run",
+               "can_act": True, "yours": False}
+        fake_gateway(monkeypatch, {"rows": [row], "counts": {"digest": 1}, "total": 1,
+                                   "listed": 1})
+        out = await skill_projects.needs_attention()
+        assert "- 2 agent runs that no live session holds" in out
+        assert "#4 «Ship" in out and "#5" in out and "holds an epic" in out
+        assert f"run_id: {_RUN}" in out and "\nnow" not in out
+        assert "One row lists agent runs that no live session holds." in out
+
+
+def _digest_of(w: Any, runs: list[str]) -> None:
+    """The open digest of org A, as the REAL sweep writes it."""
+    with w.p.admin_engine.begin() as c:
+        assert c.execute(text("SELECT count(*) FROM pm_agent_run_strands"
+                              " WHERE reason = 'digest' AND cleared_at IS NULL")).scalar() == 1
+        held = c.execute(text("SELECT evidence FROM pm_agent_run_strands"
+                              " WHERE reason = 'digest' AND cleared_at IS NULL")).scalar()
+    assert sorted(e["run_id"] for e in held["runs"]) == sorted(runs)
+
+
+async def _backlog(w: Any, tasks: list[str], member: str = ALICE) -> list[str]:
+    runs = [_insert_run(w, t, member=member, idle_s=3 * 3600) for t in tasks]
+    result = await _sweep_org(w)
+    assert result.digested == len(runs) and result.nudged == 0
+    _digest_of(w, runs)
+    return runs
+
+
+def _digest_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
+    return [r for r in body["rows"] if r["kind"] == "digest"]
+
+
+def _restricted_admin(email: str, org: str) -> Any:
+    """An admin of Release who sees only what a grant shows them."""
+    from acb_auth import UserContext, UserRole, build_access
+
+    return UserContext(email=email, role=UserRole.EMPLOYEE, organization_id=org,
+                       access=build_access(["feature:projects", "admin:members:manage"]))
+
+
+@_DB_GATE
+class TestTheDigestRow:
+
+    async def test_d1_one_row_lists_the_runs_and_groups_the_epic_holds(self, w):
+        proj = _project(w)
+        tasks = [_task(w, proj, title=f"Slice {i} {uuid.uuid4().hex[:6]}") for i in range(7)]
+        child = _task(w, proj)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_tasks SET parent_task_id = CAST(:p AS uuid)"
+                           " WHERE id = CAST(:c AS uuid)"), {"p": tasks[0], "c": child})
+        runs = await _backlog(w, tasks)
+        body = await _list(w, w.alice)
+        [row] = _digest_rows(body)
+        assert body["rows"][0] is not None and body["rows"][0]["kind"] == "digest"
+        assert row["title"] == "7 runs have no live session" and row["run_count"] == 7
+        assert [r["run_id"] for r in row["epic_holds"]] == [runs[0]]
+        assert sorted(r["run_id"] for r in row["runs"]) == sorted(runs[1:])
+        assert row["can_act"] is True and row["yours"] is True
+        assert row["runs"][0]["owner_name"] == "Alice Archer"
+        assert body["counts"]["digest"] == 1 and body["counts"]["stalled"] == 0
+        # One lease later the digest rolls up, and it is still one row.
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_run_strands SET nudged_at = nudged_at"
+                           " - make_interval(secs => :s) WHERE reason = 'digest'"),
+                      {"s": LEASE + 60})
+        assert (await _sweep_org(w)).rolled_up == 1
+        later = await _list(w, w.alice)
+        [rolled] = _digest_rows(later)
+        assert rolled["rolled_up"] is True and rolled["run_count"] == 7
+        assert [r for r in later["rows"] if r["kind"] == "stalled"] == []
+
+    async def test_d2_a_reader_who_may_end_no_run_gets_no_row(self, w):
+        """DAVE sees every task, and he is neither the member, an assignee
+        nor an admin of Release. ERIN is an assignee of one task, so her row
+        holds that one run. The admin gets all of them."""
+        proj = _project(w)
+        tasks = [_task(w, proj) for _ in range(5)]
+        tasks.append(_task(w, proj, assignee=ERIN))
+        runs = await _backlog(w, tasks)
+        assert _digest_rows(await _list(w, w.dave)) == []
+        [erin] = _digest_rows(await _list(w, w.erin))
+        assert erin["run_count"] == 1 and erin["runs"][0]["run_id"] == runs[-1]
+        assert erin["yours"] is False and erin["title"] == "1 run has no live session"
+        [admin] = _digest_rows(await _list(w, w.carol_admin))
+        assert admin["run_count"] == 6 and admin["yours"] is False
+        # `mine` keeps the caller's own runs only: the admin owns none.
+        assert _digest_rows(await _list(w, w.carol_admin, mine=True)) == []
+        [own] = _digest_rows(await _list(w, w.alice, mine=True))
+        assert own["run_count"] == 6
+
+    async def test_d3_a_restricted_admin_sees_only_the_runs_of_tasks_they_can_open(self, w):
+        rita = f"sw62-rita-{uuid.uuid4().hex[:8]}@attention.test"
+        with w.p.admin_engine.begin() as c:
+            _name(c, w.a, rita, "Rita Reader")
+        granted = _project(w, grant=rita)
+        hidden = _project(w)
+        seen = [_task(w, granted) for _ in range(3)]
+        unseen = [_task(w, hidden) for _ in range(4)]
+        runs = await _backlog(w, seen + unseen)
+        admin = _restricted_admin(rita, w.a)
+        [row] = _digest_rows(await _list(w, admin))
+        listed = sorted(r["run_id"] for r in row["runs"] + row["epic_holds"])
+        assert listed == sorted(runs[:3]) and row["run_count"] == 3
+        assert all(r["project_id"] == granted["id"] for r in row["runs"])
+        # A project scope keeps the runs inside it.
+        [scoped] = _digest_rows(await _list(w, w.alice, granted))
+        assert scoped["run_count"] == 3
+        # Org B sees nothing of A's digest.
+        assert _digest_rows(await _list(w, w.bob)) == []
+
+    async def test_d4_a_run_that_a_session_takes_again_leaves_the_row_at_once(self, w):
+        proj = _project(w)
+        tasks = [_task(w, proj) for _ in range(6)]
+        runs = await _backlog(w, tasks)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_runs SET last_activity_at = now(),"
+                           " last_agent_activity_at = now() WHERE id = CAST(:r AS uuid)"),
+                      {"r": runs[0]})
+            c.execute(text("UPDATE pm_agent_runs SET status = 'released', ended_at = now()"
+                           " WHERE id = CAST(:r AS uuid)"), {"r": runs[1]})
+        _move(w, tasks[2], proj, "done")
+        # Before any tick: the read applies the fit itself.
+        [row] = _digest_rows(await _list(w, w.alice))
+        assert sorted(r["run_id"] for r in row["runs"]) == sorted(runs[3:])
+        assert row["run_count"] == 3
+
+    async def test_d5_a_run_in_the_digest_is_never_a_second_row(self, w, monkeypatch):
+        """EOS-5 on: a quiet run that blocks open work and that the digest
+        holds shows in the digest row only."""
+        _nudge_on(w, monkeypatch)
+        proj = _project(w)
+        tasks = [_task(w, proj) for _ in range(6)]
+        blocked = _task(w, proj)
+        _link(w, tasks[0], blocked)
+        runs = await _backlog(w, tasks)
+        body = await _list(w, w.alice)
+        assert [r for r in body["rows"] if r["kind"] == "stalled"] == []
+        [row] = _digest_rows(body)
+        assert runs[0] in [r["run_id"] for r in row["runs"]]
+
+    async def test_d6_the_read_writes_nothing(self, w):
+        proj = _project(w)
+        await _backlog(w, [_task(w, proj) for _ in range(6)])
+        before = _rows(w.p, "SELECT * FROM pm_agent_run_strands ORDER BY id")
+        await _list(w, w.alice)
+        await _list(w, w.carol_admin)
+        assert _rows(w.p, "SELECT * FROM pm_agent_run_strands ORDER BY id") == before

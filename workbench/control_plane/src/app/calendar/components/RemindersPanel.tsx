@@ -24,6 +24,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 import { capGroups, splitByState, whenText, type CalReminder } from "../lib/reminders";
 
@@ -188,7 +189,15 @@ export const PANEL_ROWS = 4;
  * The desktop column. `fill` is month mode: no rail under it, so the panel
  * takes the whole column and shows every row.
  */
-export function RemindersPanel({ rows, total, zone, onNew, fill = false, ...act }: ListProps & { fill?: boolean }) {
+export function RemindersPanel({
+  rows,
+  total,
+  zone,
+  onNew,
+  fill = false,
+  embedded = false,
+  ...act
+}: ListProps & { fill?: boolean; embedded?: boolean }) {
   const [all, setAll] = useState(false);
   // The rows that fit in the box, at most PANEL_ROWS.
   const [fit, setFit] = useState(PANEL_ROWS);
@@ -199,7 +208,7 @@ export function RemindersPanel({ rows, total, zone, onNew, fill = false, ...act 
     setFit(PANEL_ROWS);
   }
   const listRef = useRef<HTMLDivElement>(null);
-  const limit = fill || all ? null : fit;
+  const limit = fill || embedded || all ? null : fit;
   // A marked row that the cap hides opens the whole list (RX-2).
   if (act.marked && !fill && !all) {
     const shown = capGroups(splitByState(rows), limit).groups;
@@ -207,7 +216,7 @@ export function RemindersPanel({ rows, total, zone, onNew, fill = false, ...act 
     if (!seen && rows.some((r) => r.id === act.marked)) setAll(true);
   }
   const { hidden } = capGroups(splitByState(rows), limit);
-  const toggle = !fill && (all ? rows.length > fit : hidden > 0);
+  const toggle = !fill && !embedded && (all ? rows.length > fit : hidden > 0);
   const more = total - rows.length;
 
   // Fit the collapsed list to its box: while the list must scroll, show one
@@ -233,9 +242,27 @@ export function RemindersPanel({ rows, total, zone, onNew, fill = false, ...act 
     return () => watch.disconnect();
   }, []);
 
+  if (embedded) {
+    // In the side panel (CAL-UX-4): the tab holds the title, and the list fills the tab.
+    return (
+      <div aria-label="Reminders" className="flex min-h-0 flex-1 flex-col">
+        <div className="flex shrink-0 justify-end px-3 py-2">
+          <Button variant="secondary" size="sm" icon="Plus" onClick={onNew} className="shrink-0 whitespace-nowrap">
+            New reminder
+          </Button>
+        </div>
+        <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
+          <Lists rows={rows} zone={zone} limit={null} act={act} touch={false} />
+          <MoreLine more={more} />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <aside
       aria-label="Reminders"
+      {...(DESIGN_REFRESH ? { "data-rf-cal-rail": "reminders" } : {})}
       className={[
         "flex w-64 min-h-0 flex-col border-l border-border bg-card glass:w-72",
         fill ? "flex-1" : `shrink-0 border-b ${all ? "max-h-[70%]" : "max-h-[50%]"}`,
@@ -243,7 +270,7 @@ export function RemindersPanel({ rows, total, zone, onNew, fill = false, ...act 
     >
       <div className="flex shrink-0 items-center gap-1.5 border-b border-border px-3 py-2">
         <Icon name="Bell" className="h-3.5 w-3.5 text-primary" />
-        <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">Reminders</span>
+        <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground" {...(DESIGN_REFRESH ? { "data-rf-cal-title": "" } : {})}>Reminders</span>
         <Button variant="secondary" size="sm" icon="Plus" onClick={onNew} className="shrink-0 whitespace-nowrap">
           New reminder
         </Button>

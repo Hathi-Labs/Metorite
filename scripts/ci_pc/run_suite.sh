@@ -145,6 +145,16 @@ pg() {
   echo "Postgres $1 did not start"; return 1
 }
 
+# redis <name> <pod>: a Redis 7 in the network of a pod (task 5796), on 6379.
+# pr-check's `test` job starts one for the link suites. Without it the guard
+# reads "LINK_R8_REDIS_URL unset" as a disarmed R8 gate.
+redis() {
+  docker run -d --name "$1" --network "container:$2" --memory 256m redis:7-alpine >/dev/null || return 1
+  CONTAINERS+=("$1")
+  for _ in $(seq 1 30); do docker exec "$1" redis-cli ping >/dev/null 2>&1 && return 0; sleep 1; done
+  echo "Redis $1 did not start"; return 1
+}
+
 DOCKER_GID="$(stat -c %g /var/run/docker.sock)"
 # job <label> <pod or ""> <steps.py args...>
 job() {
@@ -160,9 +170,15 @@ job() {
   # (bodyLook.test.ts: "under 100 ms"), and two vitest runs at once broke it
   # (110 ms, 2026-11-04). The other jobs are not timed.
   [ "$label" = frontend ] && lk=(flock "$HOME/.ci-frontend.lock")
+  # Task 1304. `tsc --noEmit` of the control plane died at the default heap of
+  # about 2 GB in this container, so the vitest step never ran. The container
+  # has 4 GB, so the heap is 3 GB. GitHub's runner has more memory, and pr-check.yml
+  # stays as it is.
+  local env=()
+  case "$label" in frontend|operator-console) env=(-e NODE_OPTIONS=--max-old-space-size=3072);; esac
   (
     s=$(date +%s)
-    "${lk[@]}" docker run --rm --name "ci-job-$label-$TAG" -w "$PWD" "${net[@]}" --memory 4g --memory-swap 4g \
+    "${lk[@]}" docker run --rm --name "ci-job-$label-$TAG" -w "$PWD" "${net[@]}" --memory 4g --memory-swap 4g "${env[@]}" \
       -v "$HOME:$HOME" -v /var/run/docker.sock:/var/run/docker.sock --group-add "$DOCKER_GID" \
       "$IMAGE" bash "$RUN/$label.sh" > "$RUN/$label.log" 2>&1
     echo "$? $(( $(date +%s) - s ))" > "$RUN/$label.rc"
@@ -173,6 +189,7 @@ job() {
 for i in $(seq 1 "$SHARDS"); do
   pg "ci-cc-$i-$TAG" postgres:16 5433 cc cc cc_platform || exit 1
   pg "ci-tn-$i-$TAG" pgvector/pgvector:pg16 5434 acb acb acb_tenant "ci-cc-$i-$TAG" || exit 1
+  redis "ci-rd-$i-$TAG" "ci-cc-$i-$TAG" || exit 1
 done
 pg "ci-ladder-$TAG" pgvector/pgvector:pg16 5432 postgres ladder postgres || exit 1
 pg "ci-backup-$TAG" postgres:16 5432 postgres rehearsal postgres || exit 1
@@ -194,11 +211,26 @@ SHARD_CTX=("${FULL_RUN[@]}")
 if [ -n "$SELECT_FILE" ]; then
   SHARD_CTX=(--ctx needs.changes.result=success --ctx needs.changes.outputs.full=false
              --ctx "needs.changes.outputs.files=$(tr '\n' ' ' < "$SELECT_FILE")"
-             --ctx steps.pick.outputs.mode=selection
-             --ctx "steps.pick.outputs.paths=$(tr '\n' ' ' < "$SELECT_FILE")")
+             --ctx steps.pick.outputs.mode=selection --ctx steps.pick.outputs.splits=6
+             --ctx "steps.pick.outputs.paths=$(tr '\n' ' ' < "$SELECT_FILE")"
+             --ctx "needs.changes.outputs.shards=[1,2,3,4,5,6]")
 fi
+# CIV-4e-2 (task 4499). pr-check runs each shard under 4 pytest-xdist workers.
+# Here a shard container has a 4 GB cap, sized for ONE pytest process, and this
+# PC runs more shards instead. So `-n 0` turns the workers off: this lane is
+# SERIAL, and it cannot see a failure that only xdist shows. Two are known:
+#   * a test id made from a random value, so the workers collect different
+#     ids. tests/conftest.py fails each collection, serial too, on such an id.
+#     Fence: tests/unit/test_collection_ids_are_stable.py.
+#   * a file order that only xdist makes. A cached structlog logger hid its
+#     events from capture_logs. tests/conftest.py turns that cache off.
+#     Fence: tests/unit/test_structlog_cache_off.py.
+# Another order fault of the same kind stays possible. pr-check shows it.
 for i in $(seq 1 "$SHARDS"); do
-  job "shard-$i" "ci-cc-$i-$TAG" test --ctx matrix.shard=$i "${SHARD_CTX[@]}" "--replace=--splits 6=>--splits $SHARDS"
+  job "shard-$i" "ci-cc-$i-$TAG" test --ctx matrix.shard=$i "${SHARD_CTX[@]}" "--replace=--splits 6=>--splits $SHARDS" \
+    --set LINK_R8_REDIS_URL=redis://127.0.0.1:6379/0 \
+    --set R8_REDIS_URL=redis://127.0.0.1:6379/1 \
+    "--replace=-n 4 --dist loadfile=>-n 0"
 done
 job lint "" lint
 job migrations "ci-ladder-$TAG" migrations
@@ -209,12 +241,35 @@ job secret-scan "" secret-scan --ctx "github.event.pull_request.base.sha=$(git m
 # Caddy validates in its own image through the Docker socket: no pod needed,
 # and its `$PWD` mount must be a path the Docker engine sees (it is: /home/ci).
 job caddy "" caddy
+# The WhatsApp group trial is Go, in its own image (FO-70a). It downloads its
+# modules, so only a change to it runs it, as on GitHub.
+if ! git diff --quiet "$(git merge-base origin/main HEAD)" HEAD -- apps/services/wa_group_trial; then
+  job wa-group-trial "" wa-group-trial
+fi
 
 wait
 
+# CIV-22 (task 2288). A shard that failed ONLY on tests of box_known_env.txt (a
+# fault of this box, each with a reason and a task) counts as "expected". The
+# test still ran and its failure is in the log. Any other failure keeps the run
+# RED. GitHub's pr-check never reads the list.
+KNOWN_ENV=scripts/ci_pc/box_known_env.txt
+for i in $(seq 1 "$SHARDS"); do
+  # Only pytest exit code 1 ("tests failed") can be excused. 2 to 5 (interrupted, an
+  # internal error, a usage error, no test) are not a failure of a listed test.
+  if [ "$(cut -d' ' -f1 "$RUN/shard-$i.rc")" = 1 ] && [ -f "junit/shard-$i.xml" ] \
+     && .venv/bin/python scripts/ci_pc/box_verdict.py shard "$KNOWN_ENV" "junit/shard-$i.xml" > "$RUN/shard-$i.expected" 2>/dev/null; then
+    echo "expected" > "$RUN/shard-$i.state"
+  else
+    rm -f "$RUN/shard-$i.expected"
+  fi
+done
+
 # The guard reads every shard's junit, so it runs after them.
 shards_ok=success
-for i in $(seq 1 "$SHARDS"); do [ "$(cut -d' ' -f1 "$RUN/shard-$i.rc")" = 0 ] || shards_ok=failure; done
+for i in $(seq 1 "$SHARDS"); do
+  [ "$(cut -d' ' -f1 "$RUN/shard-$i.rc")" = 0 ] || [ -f "$RUN/shard-$i.state" ] || shards_ok=failure
+done
 if [ -z "$SELECT_FILE" ]; then
   job unit-tests "" unit-tests --ctx "needs.test.result=$shards_ok" "${FULL_RUN[@]}"
   wait
@@ -225,7 +280,7 @@ fi
 # 🔴 2026-10-20: one `next dev` for the whole suite grew past its 6 GB cap
 # (kernel log: "Killed process next-server ... anon-rss 5.5 GB"). Every test
 # after that read ERR_CONNECTION_REFUSED: 409 of 482 "failed" in four runs
-# that passed on GitHub. GitHub splits the suite three ways, each on its own
+# that passed on GitHub. GitHub splits the suite six ways, each on its own
 # 16 GB runner. So here:
 #   * three parts, one after the other. Each part starts a FRESH dev server
 #     and stops it, so the memory never piles up. Three at once would fight
@@ -248,13 +303,14 @@ cp -r junit "$RUN/junit" 2>/dev/null || true
 
 # ── Summary ───────────────────────────────────────────────────────────────
 ADVISORY=" secret-scan "   # continue-on-error in pr-check
-fail=0
+fail=0 expected=0 bad=()
 printf '\n%-18s %-8s %s\n' JOB RESULT SECONDS
 for f in "$RUN"/*.rc; do
   name="$(basename "$f" .rc)"; read -r rc secs < "$f"
   if [ "$rc" = 0 ]; then res=pass
+  elif [ -f "$RUN/$name.state" ]; then res=expected; expected=$(( expected + $(wc -l < "$RUN/$name.expected") ))
   elif [[ "$ADVISORY" == *" $name "* ]]; then res=warn
-  else res=FAIL; fail=1
+  else res=FAIL; fail=1; bad+=("$name")
   fi
   printf '%-18s %-8s %s\n' "$name" "$res" "$secs"
   if [ "$res" = FAIL ]; then
@@ -264,10 +320,18 @@ for f in "$RUN"/*.rc; do
     grep -hE " (FAILED|ERROR)( \[ *[0-9]+%\])?$|::error::|^ +[0-9]+ failed$" "$RUN/$name.log" 2>/dev/null \
       | grep -v RERUN | cut -c1-160 | head -4 | sed "s/^/    /"
   fi
+  if [ "$res" = expected ]; then
+    sed "s/^/    box-only failure (box_known_env.txt): /" "$RUN/$name.expected" | cut -c1-200
+  fi
   # Advisory steps inside a job (process fences) print ::warning:: and pass.
   grep -h "^::warning::" "$RUN/$name.log" 2>/dev/null | cut -c1-160 | head -2 | sed "s/^/    /"
 done
 echo
 echo "total $(( $(date +%s) - T0 ))s. Logs: $RUN"
-[ $fail = 0 ] && echo "local CI: PASS ($SHA)" || echo "local CI: FAIL ($SHA). Read the log of each FAIL job above."
+# CIV-22: one verdict line, also written to the run folder. lane_handover.sh reads
+# it: a hand-over needs a GREEN line for the full commit id of the PR head.
+mode=full; [ -n "$SELECT_FILE" ] && mode=selection
+verdict=GREEN; [ $fail = 0 ] || verdict=RED
+.venv/bin/python scripts/ci_pc/box_verdict.py line "$verdict" "$(git rev-parse HEAD)" "$mode" "$expected" "${bad[@]}" | tee "$RUN/verdict"
+[ $fail = 0 ] && echo "local CI: $verdict ($SHA), $expected expected box-only failure(s)" || echo "local CI: $verdict ($SHA). Read the log of each FAIL job above."
 exit $fail

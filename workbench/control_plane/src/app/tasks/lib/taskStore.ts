@@ -118,7 +118,6 @@ import {
   fetchPeople,
   fetchUntriaged,
   fetchOrgPeople,
-  createPerson,
   updatePerson,
   uploadResume,
   fetchProjects,
@@ -175,6 +174,69 @@ function sync(promise: Promise<unknown>): void {
 type Setter = (partial: Partial<TaskState> | ((s: TaskState) => Partial<TaskState>)) => void;
 type Getter = () => TaskState;
 
+/** `disposeLive`'s answer for a refused write. An empty answer alone does not
+ *  say that: the write can land and the read after it fail. */
+const REFUSED: MyTask[] = [];
+
+/** MW-1. The gateway refused a Done, so the toast must not say "Marked done"
+ *  beside the failure. Take this act's Undo down. A later act's Undo stays, and
+ *  it must not draw the refused Done again. */
+function withdrawDone(set: Setter, id: string, snap: UndoSnapshot | null): void {
+  if (!snap) return;
+  const before = snap.items.find((i) => i.id === id);
+  set((s) => {
+    // An Undo got there first, and it put the counts back.
+    if (!s.clarifiedThisSession.has(id)) return {};
+    const clarifiedThisSession = new Set(s.clarifiedThisSession);
+    clarifiedThisSession.delete(id);
+    const patch = {
+      clarifiedThisSession,
+      processedThisSession: Math.max(0, s.processedThisSession - 1),
+    };
+    const current = s.undoSnapshot;
+    if (current === snap) return { ...patch, undoSnapshot: null };
+    if (before && current?.items.find((i) => i.id === id)?.disposition === "DONE") {
+      // In place: the writes of that act know their snapshot by identity.
+      current.items = current.items.map((i) => (i.id === id ? before : i));
+      current.processed -= 1;
+    }
+    return patch;
+  });
+}
+
+// MW-1. A list read that started before a Done (or before its Undo) landed
+// holds the old row. These say which rows such a read may not draw over.
+let _reads = 0;
+const _held = new Map<string, { writing: number; landed: number }>();
+
+/** Hold the row of `id` until `write` answers, and against older reads. */
+function holdRow(id: string, write: Promise<unknown>): void {
+  const row = _held.get(id) ?? { writing: 0, landed: 0 };
+  row.writing += 1;
+  _held.set(id, row);
+  const land = () => {
+    row.writing -= 1;
+    row.landed = ++_reads;
+  };
+  void write.then(land, land);
+}
+
+/** The whole list, with each held row as the store has it now. A read that
+ *  starts after the write landed wins. */
+async function readItems(get: Getter): Promise<MyTask[]> {
+  const since = ++_reads;
+  const read = await fetchItems("all");
+  const held = new Set<string>();
+  for (const [id, row] of _held) if (row.writing > 0 || row.landed > since) held.add(id);
+  if (!held.size) return read;
+  const local = new Map(get().items.filter((i) => held.has(i.id)).map((i) => [i.id, i]));
+  const ids = new Set(read.map((i) => i.id));
+  return [
+    ...read.map((i) => local.get(i.id) ?? i),
+    ...[...local.values()].filter((i) => !ids.has(i.id)),
+  ];
+}
+
 /** After a live write is refused: read the truth back, best-effort. */
 async function refetchAfterFailure(set: Setter): Promise<void> {
   try {
@@ -217,7 +279,7 @@ function disposeLive(
           ? err.message
           : `Couldn't file ${ids.length === 1 ? "the item" : "the selection"}.`,
       );
-      return [] as MyTask[];
+      return REFUSED;
     },
   );
 }
@@ -959,7 +1021,16 @@ interface TaskState {
    *  `focusedItemId` (the task-detail modal). */
   focusSessionId: string | null;
   focusMinimized: boolean;
-  enterFocusSession: (id: string) => void;
+  /** `minimized` starts the session as the dock, for a start from My Day,
+   *  where the Now card shows the timer (CC-4). */
+  enterFocusSession: (id: string, opts?: { minimized?: boolean }) => void;
+  /** Put one task row into `items`, or replace the row it already holds. A
+   *  session started where the store never hydrated (My Day, a Projects
+   *  panel) reads its task by id and adopts it here (CC-4). */
+  adoptItem: (item: MyTask) => void;
+  /** Hydrate once when the store still holds the demo rows, so a write from a
+   *  page that never hydrated reaches the gateway (CC-4). */
+  ensureLive: () => Promise<void>;
   minimizeFocusSession: () => void;
   expandFocusSession: () => void;
   /** Remove the session UI. The component stops the remote timer (actualEnd)
@@ -994,6 +1065,8 @@ interface TaskState {
   quickCaptureSeed: string;
   /** The seed came from the AI, so the box says "Filled by AI" (§6.4 rule 2). */
   quickCaptureSeedFromAI: boolean;
+  /** The box opens on the AI split's review of the seed (My Day, CC-1). */
+  quickCaptureReview: boolean;
   /** the focused clarify overlay (keyboard-driven inbox processing). */
   clarifyModalOpen: boolean;
   // ⚠️ `workspacesModalOpen` / `openWorkspaces` / `closeWorkspaces` were
@@ -1412,9 +1485,9 @@ interface TaskState {
   confirmStagePrompt: (statusId: string) => void;
   /** Escape or a click outside: the card goes back, and nothing is written. */
   cancelStagePrompt: () => void;
-  /** People view: lazy roster load + create/edit + résumé ingestion. */
+  /** People view: lazy roster load + edit + résumé ingestion. A person enters only through Organisation (owner directive 2026-09-21), so there is no create. */
   loadPeople: (opts?: { q?: string; includeInactive?: boolean }) => Promise<void>;
-  savePerson: (id: string | null, body: OrgPersonWrite) => Promise<OrgPerson>;
+  savePerson: (id: string, body: OrgPersonWrite) => Promise<OrgPerson>;
   uploadPersonResume: (
     id: string,
     file: File
@@ -1472,12 +1545,13 @@ interface TaskState {
    *  placeholder "UTC", and no client may judge the saved zone by it (RX-7). */
   settingsLoaded: boolean;
   /** Patch settings (optimistic; persisted via PUT /tasks/settings). */
-  updateSettings: (patch: Partial<TaskSettings>) => Promise<void>;
+  /** False when the server did not take the change. The next hydrate reconciles. */
+  updateSettings: (patch: Partial<TaskSettings>) => Promise<boolean>;
   settingsModalOpen: boolean;
   openSettings: () => void;
   closeSettings: () => void;
   /** `seed` types words into the box first, for a member to check (NS-4b). */
-  openQuickCapture: (mode: "single" | "sweep", seed?: string, fromAI?: boolean) => void;
+  openQuickCapture: (mode: "single" | "sweep", seed?: string, fromAI?: boolean, review?: boolean) => void;
   closeQuickCapture: () => void;
   /** Open/close the clarify overlay for an item. */
   openClarify: (id: string) => void;
@@ -1525,6 +1599,9 @@ function applySelection(next: SelectionState): Pick<
     selectMode: selected.size > 0,
   };
 }
+
+/** The one in-flight `ensureLive` hydrate, shared by every caller. */
+let liveBoot: Promise<void> | null = null;
 
 export const useTaskStore = create<TaskState>((set, get) => ({
   // Start EMPTY + loading. hydrate() fills from the gateway (live) or, only if
@@ -1592,8 +1669,27 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   focusMinimized: false,
   // Entering the room also closes the task-detail modal (z-[80], which would
   // otherwise sit ON TOP of the z-[70] room it just launched).
-  enterFocusSession: (id) =>
-    set({ focusSessionId: id, focusMinimized: false, focusedItemId: null }),
+  enterFocusSession: (id, opts) =>
+    set({
+      focusSessionId: id,
+      focusMinimized: opts?.minimized ?? false,
+      focusedItemId: null,
+    }),
+  adoptItem: (item) =>
+    set((s) => ({
+      items: s.items.some((i) => i.id === item.id)
+        ? s.items.map((i) => (i.id === item.id ? item : i))
+        : [...s.items, item],
+    })),
+  ensureLive: async () => {
+    if (get().backend === "live") return;
+    liveBoot ??= get()
+      .hydrate()
+      .finally(() => {
+        liveBoot = null;
+      });
+    await liveBoot;
+  },
   minimizeFocusSession: () => set({ focusMinimized: true }),
   expandFocusSession: () => set({ focusMinimized: false }),
   clearFocusSession: () => set({ focusSessionId: null, focusMinimized: false }),
@@ -1860,6 +1956,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   quickCaptureMode: "single",
   quickCaptureSeed: "",
   quickCaptureSeedFromAI: false,
+  quickCaptureReview: false,
   clarifyModalOpen: false,
   processedThisSession: 0,
   clarifiedThisSession: new Set(),
@@ -2171,8 +2268,9 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     }
   },
 
-  openQuickCapture: (mode, seed = "", fromAI = false) =>
+  openQuickCapture: (mode, seed = "", fromAI = false, review = false) =>
     set({
+      quickCaptureReview: review && seed.trim() !== "",
       quickCaptureOpen: true,
       quickCaptureMode: mode,
       quickCaptureSeed: seed.slice(0, 500),
@@ -2493,8 +2591,8 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     const write = cascade
       ? cascade.then(
           (done) => {
-            set((s) => ({ items: s.items.map((i) => (i.id === id ? done.item : i)) }));
-            return [done.item];
+            set((s) => ({ items: s.items.map((i) => (i.id === id ? (done.item ?? i) : i)) }));
+            return done.item ? [done.item] : [];
           },
           async (err: unknown) => {
             await refetchAfterFailure(set);
@@ -2513,11 +2611,17 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       priorRead && write
         ? {
             id,
-            plan: Promise.all([priorRead, write]).then(([before, rows]) =>
-              before && (disposition === "DONE" || dispositionMovesStatus(before, disposition))
-                ? statusRevertPlan(before, rows.find((r) => r.id === id)?.statusId)
-                : null,
-            ),
+            plan: Promise.all([priorRead, write]).then(async ([before, rows]) => {
+              if (!before || !(disposition === "DONE" || dispositionMovesStatus(before, disposition)))
+                return null;
+              // MW-1. A Done can land and its read fail. Undo then asks again.
+              const after =
+                rows.find((r) => r.id === id) ??
+                (disposition === "DONE" && rows !== REFUSED
+                  ? await lensGetItem(id).catch(() => null)
+                  : null);
+              return statusRevertPlan(before, after?.statusId);
+            }),
             wasClosed: priorRead.then((before) => closesTask(before?.statusCategory ?? "")),
           }
         : undefined;
@@ -2547,6 +2651,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       };
     });
     if (write) {
+      if (disposition === "DONE") holdRow(id, write);
       get().markTriaged([id], write);
       const snap = get().undoSnapshot;
       if (cascade) {
@@ -2563,10 +2668,12 @@ export const useTaskStore = create<TaskState>((set, get) => ({
                 .map((c) => get().refreshItem(c.task_id)),
             );
           },
-          () => undefined,
+          () => withdrawDone(set, id, snap),
         );
       } else if (disposition === "DONE") {
-        void write.then(() => nameTheDoneStatus(set, get, id, snap));
+        void write.then((rows) =>
+          rows === REFUSED ? withdrawDone(set, id, snap) : nameTheDoneStatus(set, get, id, snap),
+        );
       }
     }
   },
@@ -2647,14 +2754,15 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       // hide that the rest completed. Undo puts each subtask's exact prior
       // status back (`cascadeRevert`).
       const write = cascade.then((done) => {
-        const byId = new Map(done.map((d) => [d.item.id, d.item]));
+        const rows = done.flatMap((d) => (d.item ? [d.item] : []));
+        const byId = new Map(rows.map((r) => [r.id, r]));
         set((s) => ({ items: s.items.map((i) => byId.get(i.id) ?? i) }));
         const closed = done.reduce((sum, d) => sum + d.cascaded, 0);
         const snap = get().undoSnapshot;
         if (snap?.cascadeRevert && closed) {
           set({ undoSnapshot: { ...snap, label: `${snap.label} · and ${closed} subtask${closed === 1 ? "" : "s"}` } });
         }
-        return done.map((d) => d.item);
+        return rows;
       });
       get().markTriaged(ids, write);
       return;
@@ -2978,8 +3086,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     // failed read on a wake leaves the real rows in place.
     if (get().backend !== "live") return;
     try {
-      const items = await fetchItems("all");
-      set({ items });
+      set({ items: await readItems(get) });
     } catch {
       /* keep current */
     }
@@ -3182,7 +3289,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   },
 
   savePerson: async (id, body) => {
-    const saved = id ? await updatePerson(id, body) : await createPerson(body);
+    const saved = await updatePerson(id, body);
     set((s) => {
       const exists = s.orgPeople.some((p) => p.id === saved.id);
       return {
@@ -3753,7 +3860,11 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       if (result === "blocked") blocked.add(statusRevert.id);
       if (result === "closed") closedAgain.add(statusRevert.id);
     });
-    const after = (write: () => Promise<unknown>) => sync(statusFirst.then(write));
+    const after = (write: () => Promise<unknown>) => {
+      const writes = statusFirst.then(write);
+      if (statusRevert) holdRow(statusRevert.id, writes);
+      sync(writes);
+    };
     // D-PM-38 (S5) — the subtasks a complete closed with the parent go back
     // too, each to its EXACT prior status, after the parent's own status and
     // only while each still holds the status the cascade set (If-Match).
@@ -3895,7 +4006,11 @@ export const useTaskStore = create<TaskState>((set, get) => ({
               if (prior && REOPENING.has(prior)) keptClosed.push(id);
               return get().refreshItem(id);
             }
-            return apiPatchItem(id, { disposition: prior ?? null }).catch(() => {});
+            // MW-1. An Undo can come before the write answers, and that late
+            // answer draws the closed row again. So a status write is read back.
+            return apiPatchItem(id, { disposition: prior ?? null })
+              .catch(() => {})
+              .then(() => (statusRevert ? get().refreshItem(id) : undefined));
           }),
         ).then(() => {
           if (keptClosed.length) get().reportSyncFailure(STAYS_CLOSED);
@@ -3934,7 +4049,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   hydrate: async () => {
     try {
       const [items, projects, orgPeople, myRoot] = await Promise.all([
-        fetchItems("all"),
+        readItems(get),
         fetchProjects(),
         fetchPeople().catch(() => [] as Person[]),
         // S6b repair. The personal root's id, so Clarify can tell a task
@@ -4035,13 +4150,15 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     // Optimistic: the modal reflects the change instantly; the server is the
     // source of truth on response (and on the next hydrate if the PUT fails).
     set((s) => ({ settings: { ...s.settings, ...patch } }));
-    if (get().backend !== "live") return;
+    if (get().backend !== "live") return true;
     try {
       set({ settings: await updateTaskSettings(patch) });
       // The page's one memory of the saved zone follows (`memberZone.ts`, RX-7).
       if (patch.timezone) rememberMemberZone(patch.timezone);
+      return true;
     } catch {
-      /* next hydrate reconciles */
+      // The next hydrate reconciles. The caller can say that it did not save.
+      return false;
     }
   },
 

@@ -1,0 +1,80 @@
+{
+  "_about": "Task 5843 fix round 3: the cases of the step-line mark. strip is the saved text after the marks go. The Python twin strip_step_lines (tests/unit/test_step_narration.py) and the TS twin stripStepLines (src/lib/stepNarration.test.ts) both run every case, so the two stay the same.",
+  "cases": [
+    {
+      "name": "marked line, then the answer",
+      "text": "[step] Found 4 orders.\n\nThe price is 4,250.",
+      "strip": "The price is 4,250."
+    },
+    {
+      "name": "the mark in any case, after spaces",
+      "text": "  [STEP] Found 4.\nThe price.",
+      "strip": "The price."
+    },
+    {
+      "name": "E4 every line marked keeps the last one",
+      "text": "[step] Found 4.\n[step] The price is 4,250.",
+      "strip": "The price is 4,250."
+    },
+    {
+      "name": "E9 a marked line and the answer in one segment",
+      "text": "[step] Found 4.\nThe price is 4,250.",
+      "strip": "The price is 4,250."
+    },
+    {
+      "name": "E2 a quoted example line",
+      "text": "Write each line like this:\n> [step] Found 4 orders.\nThat is all.",
+      "strip": "Write each line like this:\n> [step] Found 4 orders.\nThat is all."
+    },
+    {
+      "name": "E2 an example in quotes",
+      "text": "Write it like this:\n\"[step] Found 4 orders.\"",
+      "strip": "Write it like this:\n\"[step] Found 4 orders.\""
+    },
+    {
+      "name": "E7 a line in a code block",
+      "text": "```\n[step] Found 4 orders.\n```",
+      "strip": "```\n[step] Found 4 orders.\n```"
+    },
+    {
+      "name": "E7 a line in a tilde code block",
+      "text": "Example:\n~~~text\n[step] Found 4.\n~~~",
+      "strip": "Example:\n~~~text\n[step] Found 4.\n~~~"
+    },
+    {
+      "name": "E8 a link at the start of a line",
+      "text": "[Step](https://example.com/step) one opens the form.",
+      "strip": "[Step](https://example.com/step) one opens the form."
+    },
+    {
+      "name": "E8 a link with no words after it",
+      "text": "[step](https://example.com)",
+      "strip": "[step](https://example.com)"
+    },
+    {
+      "name": "a list item",
+      "text": "- [step] Found 4.",
+      "strip": "- [step] Found 4."
+    },
+    {
+      "name": "no space after the mark",
+      "text": "[step]Found 4.",
+      "strip": "[step]Found 4."
+    },
+    {
+      "name": "the mark in the middle of a line",
+      "text": "The tag [step] stays.",
+      "strip": "The tag [step] stays."
+    },
+    {
+      "name": "a mark after a code block closes",
+      "text": "```\ncode\n```\n[step] Found 4.\nDone.",
+      "strip": "```\ncode\n```\nDone."
+    },
+    {
+      "name": "no mark",
+      "text": "No mark here.\n",
+      "strip": "No mark here.\n"
+    }
+  ]
+}

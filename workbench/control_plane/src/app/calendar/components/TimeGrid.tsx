@@ -55,6 +55,13 @@ import {
   type CalReminder,
   type ZonedTime,
 } from "../lib/reminders";
+import { STRIP_SHARE_DAY, STRIP_SHARE_WEEK, allDayRow, laneSegments, entryLabel, segmentsForDay, splitByTasks, taskInset, type ExternalView } from "../lib/externalEntries";
+import { ExternalAllDayRow } from "./ExternalAllDayRow";
+import { MeetingActions } from "./MeetingActions";
+import { MEETING_DRAG_TYPE, canChange } from "../lib/meetingChange";
+import { externalLook } from "./externalLook";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { categoricalAccent } from "@/lib/categorical";
 
 
 // ── the card ─────────────────────────────────────────────────────────────────
@@ -141,6 +148,12 @@ export function TimeGrid({
   onMoveReminder,
   onPickReminderMove,
   onResolveReminder,
+  externals = [],
+  onOpenExternal,
+  onMeetingCopy,
+  onMeetingRetry,
+  onMoveMeeting,
+  reserveAllDay = false,
 }: {
   days: Date[];
   items: MyTask[];
@@ -192,7 +205,20 @@ export function TimeGrid({
   /** "Move to…" opens the date and time form. */
   onPickReminderMove?: (id: string) => void;
   onResolveReminder?: (id: string, action: "done" | "drop") => void;
+  /** Google and Outlook events (CE-5a). Read only: no handle, no lane of a task. */
+  externals?: ExternalView[];
+  onOpenExternal?: (id: string) => void;
+  /** Copy the call link of a meeting (MEET-2). */
+  onMeetingCopy?: (url: string) => void;
+  /** Try the send of a failed meeting again (MEET-2). */
+  onMeetingRetry?: (id: string) => void;
+  /** MEET-3: a drop moved a sent meeting. The parent asks the confirm before anything goes. */
+  onMoveMeeting?: (id: string, to: ZonedTime) => void;
+  /** Flag on: keep the all-day row's height, so the body does not jump on a load. */
+  reserveAllDay?: boolean;
 }) {
+  const allDay = allDayRow(externals, days);
+  const hasAllDay = allDay.bars.length > 0 || allDay.more.some(Boolean) || reserveAllDay;
   const hours = Array.from({ length: dayEnd - dayStart }, (_, i) => dayStart + i);
   const gridHeight = hours.length * HOUR_PX;
   // Where the time pill sits in the gutter: day view, today, inside the grid.
@@ -264,6 +290,12 @@ export function TimeGrid({
       dropReminder(e, day, pin);
       return;
     }
+    // MEET-3: a sent meeting has its own drag type too. It never reaches `reschedule`.
+    const meet = e.dataTransfer.getData(MEETING_DRAG_TYPE);
+    if (meet) {
+      dropMeeting(e, day, meet);
+      return;
+    }
     const raw = e.dataTransfer.getData(DRAG_TYPE);
     if (!raw) return;
     let p: DragPayload;
@@ -302,6 +334,26 @@ export function TimeGrid({
       dayStart * 60 + snap(((e.clientY - rect.top) / HOUR_PX) * 60 - p.grabOffsetMins);
     const to = dropTime(day, mins, reminderZone);
     if (to) onMoveReminder?.(p.id, to);
+  };
+
+  const dropMeeting = (e: React.DragEvent, day: Date, raw: string) => {
+    let p: { id: string; grabOffsetMins: number };
+    try {
+      p = JSON.parse(raw) as { id: string; grabOffsetMins: number };
+    } catch {
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const mins = dayStart * 60 + snap(((e.clientY - rect.top) / HOUR_PX) * 60 - p.grabOffsetMins);
+    const to = dropTime(day, mins, reminderZone);
+    if (to) onMoveMeeting?.(p.id, to);
+  };
+
+  const onMeetingDragStart = (e: React.DragEvent, id: string) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const grabOffsetMins = ((e.clientY - rect.top) / HOUR_PX) * 60;
+    e.dataTransfer.setData(MEETING_DRAG_TYPE, JSON.stringify({ id, grabOffsetMins }));
+    e.dataTransfer.effectAllowed = "move";
   };
 
   const onPinDragStart = (e: React.DragEvent, row: CalReminder) => {
@@ -377,18 +429,27 @@ export function TimeGrid({
   };
 
   return (
-    <div className="min-w-fit">
+    <>
+    {/* `isolate`: the whole grid is one stacking context. Its sticky header is
+        z-10, the same layer as the app top bar. Without this, the header and the
+        all-day row paint over the Calendar settings panel, which hangs from the
+        bar. The context menus stay OUTSIDE it, so their z-80 beats the rail
+        and the top bar. */}
+    <div className="isolate min-w-fit">
       {/* Column headers (week). The grid body below is its own stacking
           context (`relative z-0`), so no pin, now line or block in it can
           draw over this header when the grid scrolls under it. */}
+      {(days.length > 1 || hasAllDay) && (
+        <div className="sticky top-0 z-10 bg-background">
       {days.length > 1 && (
-        <div className="sticky top-0 z-10 flex border-b border-border bg-background">
+        <div className="flex border-b border-border">
           <div className="w-14 shrink-0" />
           {days.map((d) => {
             const today = sameDay(d, now);
             return (
               <div
                 key={d.toISOString()}
+                {...(DESIGN_REFRESH ? { "data-rf-cal-day": today ? "today" : "" } : {})}
                 style={{ minWidth: 96 }}
                 className="flex-1 border-l border-border px-2 py-1.5 text-center"
               >
@@ -408,6 +469,9 @@ export function TimeGrid({
           })}
         </div>
       )}
+      {hasAllDay && <ExternalAllDayRow days={days} externals={externals} onOpen={(id) => onOpenExternal?.(id)} />}
+        </div>
+      )}
 
       {/* `relative z-0`: one stacking context for the whole body. The z-20 of
           a pin stays inside it, under the sticky week header (z-10) above.
@@ -417,7 +481,7 @@ export function TimeGrid({
             lockstep with the day-column hour lines and the now-line (a per-row
             negative margin here used to compound, drifting the labels ~3h up by
             late evening). The label is centred on the hour line at the row top. */}
-        <div className="relative w-14 shrink-0">
+        <div className="relative w-14 shrink-0" {...(DESIGN_REFRESH ? { "data-rf-cal-hours": "" } : {})}>
           {hours.map((h) => (
             <div
               key={h}
@@ -476,12 +540,20 @@ export function TimeGrid({
             };
           });
           const dayKey = day.toISOString();
+          // An event that shares time with a task takes a strip on the right.
+          // The task cards give up the same share, so no text is under it.
+          const stripShare = days.length > 1 ? STRIP_SHARE_WEEK : STRIP_SHARE_DAY;
+          const { clear: clearExt, beside: besideExt } = splitByTasks(
+            segmentsForDay(externals, day, reminderZone),
+            spans,
+          );
           const nowTop =
             ((minutesInto(now) - dayStart * 60) / 60) * HOUR_PX;
           return (
             <div
               key={dayKey}
               ref={di === 0 ? measureCol : undefined}
+              {...(DESIGN_REFRESH ? { "data-rf-cal-col": "" } : {})}
               onDragOver={(e) => {
                 e.preventDefault();
                 e.dataTransfer.dropEffect = "move";
@@ -516,6 +588,7 @@ export function TimeGrid({
               {hours.map((h) => (
                 <div
                   key={h}
+                  {...(DESIGN_REFRESH ? { "data-rf-cal-hour": "" } : {})}
                   style={{ height: HOUR_PX }}
                   className="border-b border-border/60"
                 />
@@ -652,6 +725,102 @@ export function TimeGrid({
                 </div>
               )}
 
+              {/* external events (CE-5a) — hatched, read only, no handle. They
+                  take lanes among themselves and never join `blocksForDay`.
+                  They come before the task cards in the DOM, so a card draws
+                  over one. A click opens the sheet and stops here, so it does
+                  not open the schedule-here sheet. */}
+              {(() => {
+                // A task at the same time would cover an event, so an event that
+                // shares time with a task takes a strip on the right edge, above
+                // the cards (z-10, under the pins). The rest keep the column.
+                const clear = clearExt;
+                const beside = besideExt;
+                const draw = (laid: ReturnType<typeof laneSegments>, strip: boolean) =>
+                  laid.map(({ seg, lane, lanes }) => {
+                    const top = ((seg.startMin - dayStart * 60) / 60) * HOUR_PX;
+                    const height = Math.max(20, ((seg.endMin - seg.startMin) / 60) * HOUR_PX - 2);
+                    if (top + height < 0 || top > gridHeight) return null;
+                    const x = seg.entry;
+                    const span = strip ? stripShare * 100 : 100;
+                    const from = strip ? 100 - span : 0;
+                    // MEET-2: a meeting that Metorite sends. The block holds the title as a
+                    // button and, under it, the send state with Join, Copy link or Try again.
+                    if (x.meeting) {
+                      // MEET-3: a sent meeting moves by drag, after the confirm of the parent.
+                      const movable = !!onMoveMeeting && canChange(x);
+                      return (
+                        <div
+                          key={`ex-${x.id}-${seg.startMin}`}
+                          data-external-strip={strip ? "" : undefined}
+                          data-meeting-state={x.meeting.state}
+                          draggable={movable || undefined}
+                          onDragStart={movable ? (e) => onMeetingDragStart(e, x.id) : undefined}
+                          className={`absolute flex flex-col overflow-hidden rounded-md px-1.5 py-0.5 text-[11px] leading-tight ${strip ? "z-10" : ""} ${externalLook(x)}`}
+                          style={{
+                            top: Math.max(0, top) + 1,
+                            height,
+                            left: `calc(${from + (lane / lanes) * span}% + 2px)`,
+                            width: `calc(${span / lanes}% - 4px)`,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenExternal?.(x.id);
+                            }}
+                            title={x.title}
+                            aria-label={entryLabel(x)}
+                            className="min-w-0 rounded text-left focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <span className="line-clamp-2 break-words font-medium">{x.title}</span>
+                          </button>
+                          {height >= 40 && (
+                            <MeetingActions
+                              view={x}
+                              compact
+                              onCopy={(url) => onMeetingCopy?.(url)}
+                              onRetry={(id) => onMeetingRetry?.(id)}
+                            />
+                          )}
+                        </div>
+                      );
+                    }
+                    return (
+                      <button
+                        key={`ex-${x.id}-${seg.startMin}`}
+                        type="button"
+                        data-external-strip={strip ? "" : undefined}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenExternal?.(x.id);
+                        }}
+                        title={x.title}
+                        aria-label={entryLabel(x)}
+                        className={`absolute overflow-hidden rounded-md px-1.5 py-0.5 text-left text-[11px] leading-tight focus-visible:ring-2 focus-visible:ring-ring ${strip ? "z-10" : ""} ${externalLook(x)}`}
+                        style={{
+                          top: Math.max(0, top) + 1,
+                          height,
+                          left: `calc(${from + (lane / lanes) * span}% + 2px)`,
+                          width: `calc(${span / lanes}% - 4px)`,
+                        }}
+                      >
+                        {x.calendar && !x.declined && !x.cancelled && (
+                          <span aria-hidden data-calendar-colour="" className={`absolute inset-y-0 left-0 w-[3px] ${categoricalAccent(x.calendar).dot}`} />
+                        )}
+                        <span className="line-clamp-2 break-words font-medium">{x.title}</span>
+                      </button>
+                    );
+                  });
+                return (
+                  <>
+                    {draw(laneSegments(clear), false)}
+                    {draw(laneSegments(beside), true)}
+                  </>
+                );
+              })()}
+
               {/* reminder pins (WS-66 RM-5) — a line with no height at the
                   minute of the reminder. Not a block: no lane, no capacity.
                   The line is pointer-events-none. The button is the handle.
@@ -766,8 +935,13 @@ export function TimeGrid({
                         ),
                       )
                     : null;
-                const leftPct = (lane / lanes) * 100;
-                const widthPct = 100 / lanes;
+                const inset = taskInset(
+                  besideExt,
+                  { start: minutesInto(b.start), end: minutesInto(b.start) + Math.max(mins, (20 / HOUR_PX) * 60) },
+                  stripShare,
+                );
+                const leftPct = (lane / lanes) * 100 * (1 - inset);
+                const widthPct = (100 / lanes) * (1 - inset);
                 // The card's width in px: the column, split by its lanes.
                 const cardW = (colW || 600) * (widthPct / 100) - 4;
                 const layout = blockLayout(mins, cardW, Boolean(b.item.parent), {
@@ -862,6 +1036,7 @@ export function TimeGrid({
                 return (
                   <div
                     key={b.item.id}
+                    {...(DESIGN_REFRESH ? { "data-rf-cal-event": isDone ? "done" : isPast ? "past" : isNow ? "now" : "rest" } : {})}
                     draggable
                     onDragStart={(e) => onBlockDragStart(e, b)}
                     onClick={(e) => {
@@ -1150,6 +1325,7 @@ export function TimeGrid({
           );
         })}
       </div>
+    </div>
 
       {/* block context menu (right-click / long-press) */}
       {ctx &&
@@ -1289,6 +1465,6 @@ export function TimeGrid({
           ]}
         />
       )}
-    </div>
+    </>
   );
 }

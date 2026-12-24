@@ -553,3 +553,488 @@ def test_r8_a_publish_of_a_stored_hidden_character_is_422(world) -> None:
     moved = _run(world, move)
     assert moved[0] == 200 and moved[1]["skill"]["state"] == "published"
     assert _row(world, sid) == (world.org_a, ANA, "published", "private", 2, 2)
+
+
+# ── i. History and one-step undo (STU-F7a) ─────────────────────────────────
+#
+# **The mutations (R7).**
+#
+# * F1. In ``skills.undo_skill_version``, drop ``for_update=True`` from the
+#   first read. ``test_r8_two_undos_at_once_give_one_201_and_one_409`` goes red.
+# * F2. In ``skills.undo_skill_version``, drop the ``_precheck`` call. The
+#   store check still refuses a hidden character, so this suite stays green.
+#   ``test_an_undo_to_a_refused_version_is_422_and_writes_nothing`` of the
+#   hermetic suite goes red (a body with an action that the catalog refuses).
+# * F3. In ``skills_store._LIST_VERSIONS_SQL``, drop the owner filter. The
+#   route reads the skill first, so a 404 holds, but the SQL fence of the
+#   hermetic suite (``_mine`` in the fake) is the only one: advisory.
+# * F4. In ``skills.undo_skill_version``, pass the body of the newest version
+#   and not of ``N - 1``. ``test_r8_undo_writes_a_new_version_and_changes_no_old_row``
+#   goes red.
+
+
+def _versions(world: Any, sid: str) -> list[tuple[Any, ...]]:
+    with world.admin_engine.connect() as c:
+        return [tuple(r) for r in c.execute(text(
+            "SELECT version, body::text, content_hash, created_by "
+            "FROM studio_skill_versions WHERE skill_id = CAST(:id AS uuid) "
+            "ORDER BY version"), {"id": sid}).all()]
+
+
+async def _two(a: str) -> str:
+    sid = (await _create(a, body=_body([A1])))["skill"]["id"]
+    status, got = await _call(a, ANA, skills.add_skill_version, sid,
+                              payload={"body": _body([A2])})
+    assert status == 200, got
+    return sid
+
+
+def test_r8_a_new_version_with_no_tests_keeps_them_and_an_undo_copies_exactly(world) -> None:
+    """F4a. The route carries ``tests`` forward on a real database. An empty
+    list clears them. The undo copies the old body exactly."""
+    a = world.org_a
+    tests = [{"id": "t1", "input": "Quote", "expect": []}]
+
+    async def go() -> str:
+        sid = (await _create(a, body={**_body([A1]), "tests": tests}))["skill"]["id"]
+        for payload in ({"body": _body([A2])}, {"body": {**_body([A1]), "tests": []}}):
+            status, got = await _call(a, ANA, skills.add_skill_version, sid, payload=payload)
+            assert status == 200, got
+        status, got = await _call(a, ANA, skills.undo_skill_version, sid,
+                                  payload={"expected_version": 3})
+        assert status == 200, got
+        return sid
+
+    sid = _run(world, go)
+    bodies = [json.loads(r[1]) for r in _versions(world, sid)]
+    assert bodies[1]["tests"] == tests
+    assert bodies[2]["tests"] == []
+    assert bodies[3] == bodies[1]
+
+
+def test_r8_undo_writes_a_new_version_and_changes_no_old_row(world) -> None:
+    a = world.org_a
+
+    async def make() -> str:
+        return await _two(a)
+
+    sid = _run(world, make)
+    before = _versions(world, sid)
+
+    async def go() -> list[Any]:
+        undo = await _call(a, ANA, skills.undo_skill_version, sid,
+                           payload={"expected_version": 2})
+        hist = await _call(a, ANA, skills.list_skill_versions, sid)
+        return [undo, hist]
+
+    undo, hist = _run(world, go)
+    assert undo[0] == 200 and undo[1]["skill"]["current_version"] == 3
+    after = _versions(world, sid)
+    assert after[:2] == before and len(after) == 3
+    assert after[2][1:3] == before[0][1:3] and after[2][3] == ANA
+    assert [v["version"] for v in hist[1]["versions"]] == [3, 2, 1]
+    assert all(v["created_by"] == ANA and "body" not in v for v in hist[1]["versions"])
+    assert _row(world, sid) == (world.org_a, ANA, "draft", "private", 3, 3)
+
+
+def test_r8_a_stale_expected_version_writes_nothing(world) -> None:
+    a = world.org_a
+
+    async def go() -> tuple[str, tuple[int, Any]]:
+        sid = await _two(a)
+        return sid, await _call(a, ANA, skills.undo_skill_version, sid,
+                                payload={"expected_version": 1})
+
+    sid, got = _run(world, go)
+    assert got == (409, skills.CHANGED)
+    assert len(_versions(world, sid)) == 2
+
+
+def test_r8_two_undos_at_once_give_one_201_and_one_409(world, monkeypatch) -> None:
+    """Both undos send ``expected_version`` 2. The first holds the row until
+    the second has read it, or for one second. With the row lock, the second
+    read waits for the commit, reads version 3 and gets 409. Without the lock,
+    both pass and write versions 3 and 4."""
+    a = world.org_a
+    real_get, real_add = store.get_skill, store.add_version
+
+    async def go() -> tuple[str, list[tuple[int, Any]]]:
+        sid = await _two(a)
+        first_holds = asyncio.Event()
+        second_starts = asyncio.Event()
+        second_ends = asyncio.Event()
+
+        def _is(name: str) -> bool:
+            task = asyncio.current_task()
+            return task is not None and task.get_name() == name
+
+        async def get_skill(db: Any, member: str, skill_id: str, **kw: Any) -> Any:
+            if _is("second"):
+                second_starts.set()
+            found = await real_get(db, member, skill_id, **kw)
+            if _is("second"):
+                second_ends.set()
+            return found
+
+        async def add_version(db: Any, member: str, skill_id: str, body: Any) -> Any:
+            stored = await real_add(db, member, skill_id, body)
+            if _is("first"):
+                first_holds.set()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(second_starts.wait(), timeout=10)
+                    await asyncio.wait_for(second_ends.wait(), timeout=1)
+            return stored
+
+        monkeypatch.setattr(store, "get_skill", get_skill)
+        monkeypatch.setattr(store, "add_version", add_version)
+
+        async def second() -> tuple[int, Any]:
+            await first_holds.wait()
+            return await _call(a, ANA, skills.undo_skill_version, sid,
+                               payload={"expected_version": 2})
+
+        got = await asyncio.gather(
+            asyncio.create_task(_call(a, ANA, skills.undo_skill_version, sid,
+                                      payload={"expected_version": 2}), name="first"),
+            asyncio.create_task(second(), name="second"))
+        return sid, list(got)
+
+    sid, got = _run(world, go)
+    assert got[0][0] == 200 and got[1] == (409, skills.CHANGED)
+    assert [v[0] for v in _versions(world, sid)] == [1, 2, 3]
+
+
+def test_r8_an_undo_of_a_published_skill_leaves_it_a_draft(world) -> None:
+    a = world.org_a
+
+    async def go() -> tuple[str, list[tuple[int, Any]]]:
+        sid = await _two(a)
+        pub = await _call(a, ANA, skills.set_skill_state, sid, payload={"state": "published"})
+        undo = await _call(a, ANA, skills.undo_skill_version, sid,
+                           payload={"expected_version": 2})
+        return sid, [pub, undo]
+
+    sid, (pub, undo) = _run(world, go)
+    assert pub[0] == 200 and undo[0] == 200 and undo[1]["skill"]["state"] == "draft"
+    assert _row(world, sid) == (world.org_a, ANA, "draft", "private", 3, 3)
+
+
+def test_r8_org_b_and_member_2_get_404_on_history_and_undo(world) -> None:
+    a, b = world.org_a, world.org_b
+
+    async def go() -> tuple[str, list[tuple[int, Any]]]:
+        sid = await _two(a)
+        out = []
+        for org, email in ((a, BEN), (b, ANA), (b, BEN)):
+            out.append(await _call(org, email, skills.list_skill_versions, sid))
+            out.append(await _call(org, email, skills.undo_skill_version, sid,
+                                   payload={"expected_version": 2}))
+        return sid, out
+
+    sid, out = _run(world, go)
+    assert out == [(404, "Not found")] * 6
+    assert len(_versions(world, sid)) == 2
+
+
+def test_r8_an_org_outside_the_flag_gets_404(world, monkeypatch) -> None:
+    a = world.org_a
+
+    async def make() -> str:
+        return await _two(a)
+
+    sid = _run(world, make)
+    monkeypatch.setattr(get_settings(), "studio_orgs", world.org_b)
+
+    async def go() -> list[tuple[int, Any]]:
+        return [await _call(a, ANA, skills.list_skill_versions, sid),
+                await _call(a, ANA, skills.undo_skill_version, sid,
+                            payload={"expected_version": 2})]
+
+    assert _run(world, go) == [(404, "Not found")] * 2
+    assert len(_versions(world, sid)) == 2
+
+
+def test_r8_an_undo_to_a_refused_version_is_422_and_writes_nothing(world) -> None:
+    """A store before F1b could keep a hidden character. The table owner
+    plants it in version 1, with the trigger off for that one statement.
+    Then the undo of version 2 is 422."""
+    a = world.org_a
+
+    async def make() -> str:
+        return await _two(a)
+
+    sid = _run(world, make)
+    bad = {**_body([A1]), "instructions": "Read" + _ZWSP + " the list."}
+    with world.admin_engine.begin() as c:
+        c.execute(text("ALTER TABLE studio_skill_versions DISABLE TRIGGER USER"))
+        try:
+            c.execute(text("UPDATE studio_skill_versions SET body = CAST(:b AS jsonb) "
+                           "WHERE skill_id = CAST(:id AS uuid) AND version = 1"),
+                      {"b": json.dumps(bad, ensure_ascii=False), "id": sid})
+        finally:
+            c.execute(text("ALTER TABLE studio_skill_versions ENABLE TRIGGER USER"))
+
+    async def go() -> tuple[int, Any]:
+        return await _call(a, ANA, skills.undo_skill_version, sid,
+                           payload={"expected_version": 2})
+
+    status, detail = _run(world, go)
+    assert status == 422 and TAG not in str(detail)
+    assert len(_versions(world, sid)) == 2
+    assert _row(world, sid)[4] == 2
+
+
+# ── J3c-2. The stop by a holder, and the audit row ─────────────────────────
+#
+# Spec: ``ai_studio_rows/J3c.md`` decisions 6B and 6C. Code:
+# ``skills.set_skill_state`` over ``store.get_skill_to_stop``. Flag:
+# ``WORKFLOW_STOP_ORGS``.
+#
+# Mutations (R7):
+#
+# * J1. In ``store.get_skill_to_stop``, drop the ``visibility == "org"`` test.
+#   ``test_r8_j3c2_a_holder_gets_404_for_a_private_skill_and_cannot_archive``
+#   goes red: the holder pauses a private skill.
+# * J2. In ``skills.set_skill_state``, drop the ``record_app_audit_in`` call.
+#   ``test_r8_j3c2_a_holder_pauses_an_org_skill_for_every_member`` and
+#   ``test_r8_j3c2_the_owner_moves_write_one_row_and_a_no_op_none`` go red.
+# * J3. In ``skills.set_skill_state``, read ``store.get_skill_to_stop`` with
+#   the flag off too. ``test_r8_j3c2_with_the_org_off_the_flag_nothing_changes``
+#   goes red.
+
+CAL = f"cal.{TAG}@stuf2a.test"
+STOP_RIGHT = "studio:publish"
+
+
+@pytest.fixture
+def stop_world(world, monkeypatch):
+    monkeypatch.setattr(get_settings(), "workflow_stop_orgs",
+                        f"{world.org_a},{world.org_b}", raising=False)
+    yield world
+    with world.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM app_audit WHERE user_email LIKE :t"), {"t": _LIKE})
+
+
+async def _as(org: str, email: str, grants: list[str], route: Callable[..., Awaitable[Any]],
+              *args: Any, **kw: Any) -> tuple[int, Any]:
+    """:func:`_call` with the rights *grants* on top of ``feature:studio``."""
+    token = bind_tenant(org)
+    try:
+        user = UserContext(email=email, role=UserRole.EMPLOYEE, organization_id=org,
+                           access=build_access(["feature:studio", *grants]))
+        return 200, await route(*args, user=user, **kw)
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
+
+
+async def _move(org: str, email: str, sid: str, state: str,
+                grants: list[str] | None = None) -> tuple[int, Any]:
+    return await _as(org, email, grants or [], skills.set_skill_state, sid,
+                     payload={"state": state})
+
+
+async def _published_skill(org: str) -> str:
+    sid = (await _create(org, body=_body()))["skill"]["id"]
+    status, got = await _move(org, ANA, sid, "published")
+    assert status == 200, got
+    return sid
+
+
+def _share_with_org(world: Any, sid: str) -> None:
+    """Make the skill ``org``, as an approved share of version 1 makes it."""
+    with world.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE studio_skills SET visibility = 'org', shared_version = 1, "
+            "share_state = 'approved', share_version = 1, share_requested_by = owner_email, "
+            "share_requested_at = now(), share_decided_by = 'admin@stuf2a.test', "
+            "share_decided_at = now() WHERE id = CAST(:id AS uuid)"), {"id": sid})
+
+
+async def _loads(org: str, member: str, sid: str) -> bool:
+    token = bind_tenant(org)
+    try:
+        async with skills._tenant_session() as db:
+            return sid in [s.id for s in await store.list_loadable(db, member)]
+    finally:
+        release_tenant(token)
+
+
+def _audit_of(world: Any, sid: str) -> list[tuple[Any, ...]]:
+    with world.admin_engine.connect() as c:
+        rows = c.execute(text(
+            "SELECT organization_id::text, kind, user_email, detail->>'op', "
+            "detail->>'subject', app_version FROM app_audit "
+            "WHERE app_id = CAST(:id AS uuid) ORDER BY id"), {"id": sid}).all()
+    return [tuple(r) for r in rows]
+
+
+def test_r8_j3c2_a_holder_pauses_an_org_skill_for_every_member(stop_world) -> None:
+    world = stop_world
+    a = world.org_a
+
+    async def go() -> dict[str, Any]:
+        sid = await _published_skill(a)
+        _share_with_org(world, sid)
+        out: dict[str, Any] = {"sid": sid}
+        out["before"] = [await _loads(a, m, sid) for m in (ANA, CAL)]
+        out["pause"] = await _move(a, BEN, sid, "paused", [STOP_RIGHT])
+        out["paused"] = [await _loads(a, m, sid) for m in (ANA, BEN, CAL)]
+        out["resume"] = await _move(a, BEN, sid, "published", [STOP_RIGHT])
+        out["after"] = [await _loads(a, m, sid) for m in (ANA, CAL)]
+        return out
+
+    got = _run(world, go)
+    sid = got["sid"]
+    assert got["before"] == [True, True]
+    assert got["pause"][0] == 200 and got["pause"][1]["skill"]["state"] == "paused"
+    assert got["paused"] == [False, False, False]
+    assert got["resume"][0] == 200 and got["resume"][1]["skill"]["state"] == "published"
+    assert got["after"] == [True, True]
+    assert _row(world, sid)[:3] == (a, ANA, "published")
+    assert _audit_of(world, sid) == [
+        (a, "action", BEN, "skill.pause", "skill", 1),
+        (a, "action", BEN, "skill.resume", "skill", 1),
+    ]
+
+
+def test_r8_j3c2_a_holder_gets_404_for_a_private_skill_and_cannot_archive(stop_world) -> None:
+    world = stop_world
+    a = world.org_a
+
+    async def go() -> dict[str, Any]:
+        private = await _published_skill(a)
+        return {"private": private,
+                "pause": await _move(a, BEN, private, "paused", [STOP_RIGHT])}
+
+    got = _run(world, go)
+    assert got["pause"] == (404, "Not found")
+    assert _row(world, got["private"])[2] == "published"
+
+    # An org skill: the holder cannot archive it, and cannot send it to draft.
+    async def go2() -> dict[str, Any]:
+        sid = got["private"]
+        _share_with_org(world, sid)
+        return {"archive": await _move(a, BEN, sid, "archived", [STOP_RIGHT])}
+
+    got2 = _run(world, go2)
+    assert got2["archive"] == (403, skills.OWNER_ONLY)
+    assert _row(world, got["private"])[2] == "published"
+
+    # A group skill of another member is 404 too.
+    with world.admin_engine.begin() as c:
+        c.execute(text("UPDATE studio_skills SET visibility = 'private', shared_version = NULL "
+                       "WHERE id = CAST(:id AS uuid)"), {"id": got["private"]})
+        grouped = c.execute(text(
+            "UPDATE studio_skills SET visibility = 'group' WHERE id = CAST(:id AS uuid)"),
+            {"id": got["private"]}).rowcount
+
+    async def go3() -> tuple[int, Any]:
+        return await _move(a, BEN, got["private"], "paused", [STOP_RIGHT])
+
+    assert grouped == 1
+    assert _run(world, go3) == (404, "Not found")
+    assert _row(world, got["private"])[2] == "published"
+    assert _audit_of(world, got["private"]) == []
+
+
+def test_r8_j3c2_a_member_without_the_right_gets_404(stop_world) -> None:
+    world = stop_world
+    a = world.org_a
+
+    async def go() -> tuple[str, tuple[int, Any]]:
+        sid = await _published_skill(a)
+        _share_with_org(world, sid)
+        return sid, await _move(a, BEN, sid, "paused")
+
+    sid, got = _run(world, go)
+    assert got == (404, "Not found")
+    assert _row(world, sid)[2] == "published"
+    assert _audit_of(world, sid) == []
+
+
+def test_r8_j3c2_the_owner_moves_write_one_row_and_a_no_op_none(stop_world) -> None:
+    world = stop_world
+    a = world.org_a
+
+    async def go() -> tuple[str, list[int]]:
+        sid = await _published_skill(a)  # draft to published: no row
+        statuses = [(await _move(a, ANA, sid, s))[0]
+                    for s in ("paused", "paused", "published", "published")]
+        return sid, statuses
+
+    sid, statuses = _run(world, go)
+    assert statuses == [200, 200, 200, 200]
+    assert _audit_of(world, sid) == [
+        (a, "action", ANA, "skill.pause", "skill", 1),
+        (a, "action", ANA, "skill.resume", "skill", 1),
+    ]
+
+
+def test_r8_j3c2_with_the_org_off_the_flag_nothing_changes(stop_world, monkeypatch) -> None:
+    world = stop_world
+    a = world.org_a
+    monkeypatch.setattr(get_settings(), "workflow_stop_orgs", "", raising=False)
+
+    async def go() -> dict[str, Any]:
+        sid = await _published_skill(a)
+        _share_with_org(world, sid)
+        return {"sid": sid,
+                "holder": await _move(a, BEN, sid, "paused", [STOP_RIGHT]),
+                "owner": await _move(a, ANA, sid, "paused")}
+
+    got = _run(world, go)
+    assert got["holder"] == (404, "Not found")
+    assert got["owner"][0] == 200
+    assert _row(world, got["sid"])[2] == "paused"
+    assert _audit_of(world, got["sid"]) == []
+
+
+def test_r8_j3c2_a_failed_audit_insert_rolls_the_pause_back(stop_world, monkeypatch) -> None:
+    """A kind that the CHECK of migration 114 refuses fails the insert for
+    real, in the session of the move."""
+    from gateway.routes.apps import _common
+
+    world = stop_world
+    a = world.org_a
+
+    async def refused(db: Any, **kw: Any) -> None:
+        await _common.record_app_audit_in(db, **{**kw, "kind": "not-a-kind"})
+
+    async def make() -> str:
+        sid = await _published_skill(a)
+        _share_with_org(world, sid)
+        return sid
+
+    sid = _run(world, make)
+    monkeypatch.setattr(skills, "record_app_audit_in", refused)
+
+    async def go() -> tuple[int, Any]:
+        return await _move(a, BEN, sid, "paused", [STOP_RIGHT])
+
+    with pytest.raises(Exception) as exc:
+        _run(world, go)
+    assert not isinstance(exc.value, HTTPException)
+    assert _row(world, sid)[2] == "published"
+    assert _audit_of(world, sid) == []
+
+
+def test_r8_j3c2_org_b_gets_404_for_a_skill_of_org_a(stop_world) -> None:
+    world = stop_world
+    a, b = world.org_a, world.org_b
+
+    async def go() -> tuple[str, list[tuple[int, Any]]]:
+        sid = await _published_skill(a)
+        _share_with_org(world, sid)
+        answers = [await _move(b, BEN, sid, "paused", [STOP_RIGHT]),
+                   await _move(b, ANA, sid, "paused", [STOP_RIGHT])]
+        # Org A pauses it, then org B tries the resume.
+        assert (await _move(a, ANA, sid, "paused"))[0] == 200
+        answers.append(await _move(b, BEN, sid, "published", [STOP_RIGHT]))
+        return sid, answers
+
+    sid, answers = _run(world, go)
+    assert answers == [(404, "Not found")] * 3
+    assert _row(world, sid)[2] == "paused"
+    assert [r[3] for r in _audit_of(world, sid)] == ["skill.pause"]

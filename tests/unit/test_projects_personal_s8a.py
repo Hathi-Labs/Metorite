@@ -164,8 +164,10 @@ async def test_origin_rides_the_inbox_row_and_the_single_read(db: FakeProjectsDB
     )
     inbox = await pm_personal.my_inbox(user=ALICE, page=page())
     (row,) = inbox.rows
-    assert row["origin"]["kind"] == "email"
-    assert row["origin"]["from_name"] == "Sanjay Rao"
+    # Task 5134 (D-EM-4): the origin names no mailbox, so nobody owns it, and
+    # the row carries the kind alone. The owner case is R8:
+    # test_my_task_email_origin_r8.py.
+    assert row["origin"] == {"kind": "email"}
     single = await pm_personal.my_task(str(task.id), user=ALICE)
     assert single["origin"] == row["origin"]
     plain = await pm_personal.capture(pm_personal.CaptureIn(title="typed"), user=ALICE)

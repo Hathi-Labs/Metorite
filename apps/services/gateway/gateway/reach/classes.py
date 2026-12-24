@@ -12,11 +12,26 @@ A class says how far a card may reach the member:
 An unknown kind is ``none``, so a new provider reaches nobody until it adds
 its row here. ``tests/unit/test_reach_plan.py`` fails when a kind that a
 provider can give has no row.
+
+**The learner lowers a class, and never raises one** (LOOP-5,
+``proactive_loop.md`` §7.3 pins L2 to L5). A member's ``lowered`` set holds
+each kind with 3 or more "Not useful" in 30 days (``state.learned``). Each
+kind of the set moves one place down in :data:`RANK`, before
+:func:`reach_class` takes the strongest kind of the card. The kinds of
+:data:`NEVER_LOWERED` never move. A ``block_soon`` kind on a card with
+``facts.notify_me`` keeps its class too, because the member asked for that
+alert. A needs kind goes no lower than ``brief``, and a kind at ``none``
+stays at ``none``. :func:`reach_kind` takes no set, so the pair and the line
+of a card never change. Fence: ``TestTheLearnerLowers`` in
+``tests/unit/test_reach_plan.py``.
 """
 
 from __future__ import annotations
 
+from collections.abc import Set
 from typing import Any
+
+from gateway.reach.exceptions import BLOCK_SOON
 
 #: The class of each kind. The CRM and sales kinds of MD-3c to MD-3f are
 #: here before their providers land, so they reach WhatsApp on that day.
@@ -35,15 +50,25 @@ REACH_CLASS: dict[str, str] = {
     # The planned CRM and sales kinds.
     "crm_followup_due": "interrupt",
     "deal_quiet": "interrupt",
+    # CRM-M7 item 3: one row for the member, in the brief. It goes to nobody else.
+    "deals_waiting": "brief",
     "lead_replied": "interrupt",
     "deal_stage_changed": "brief",
     "deal_close_passed": "brief",
     # The MD-3 kinds, as the table of proactive_reach.md §4.2 gives them.
     "no_answer": "brief",
     "promise_due": "brief",
+    # PW-1 (proactive_agent.md §13.6): the offer "Draft follow-ups for me".
+    # An offer asks for a choice in the app, so it never leaves My Day.
+    "followup_offer": "none",
     "unblocked": "brief",
     "colleague_out": "brief",
     "agent_asks": "interrupt",
+    "agent_questions": "interrupt",
+    # IDLE-6d (agent_coordination.md §3.12.21 decision 7): the idle work of
+    # the machines waits for a person and needs no answer now. So it goes in
+    # the brief and never interrupts.
+    "idle_work": "brief",
     # §4.2 names no class for these three. Each one is a thing to know, not a
     # thing to act on now, so each one goes in the brief and interrupts nobody.
     "waiting_quiet": "brief",
@@ -85,6 +110,35 @@ REACH_CLASS: dict[str, str] = {
     # interrupts. The member's own request, and a rule at ``urgent``, are
     # ``urgent`` (below).
     "notify_me": "interrupt",
+    # AO-2 (customer_console.md §6A.17b): the AI vendor alert. `gateway.
+    # provider_alerts` sends its own push through the one sender, once an
+    # hour at most, so the Reach loop never sends it a second time.
+    "provider_alert": "none",
+    # WS-STU I8b-1b (ai_studio.md §8.2, "The reach"): a member asks an admin
+    # to connect a provider. The item stays in the app: no mail and no push.
+    # A wider class waits for an owner decision.
+    "connection_ask": "none",
+    # STU-E9c-1 (ai_studio_rows/E9c.md): a Studio record whose timer ends
+    # soon. The item stays in the bell: no mail and no push. A wider class
+    # waits for an owner decision.
+    "timer_soon": "none",
+    # WS-STU I10a-2b (ai_studio_rows/I10a.md, §8.2): an org connection that an
+    # app needs broke. The item stays in the app: no mail and no push.
+    "connection_broken": "none",
+    # LCJ-5 (integrations_console.md §3.11.5): a connection of the org that
+    # needs an admin. The item stays in the bell: no mail and no push. A
+    # wider class waits for an owner decision.
+    "connection_attention": "none",
+    # CSY-12 (chat_connected_systems.md §3.6): an MCP server that stopped
+    # answering the chat. The item stays in the bell: no mail and no push.
+    "server_down": "none",
+    # ORG-USAGE-4a (launch_surface.md §12.8): the weekly usage totals of the
+    # org, for an admin. The card stays in My Day: no brief, no mail, no push.
+    "usage_week": "none",
+    # CRM-FORMS S8 (crm_conversational.md "S8 build notes"): a record that
+    # holds an open form task of the member. The item stays in the bell: no
+    # mail and no push. A wider class waits for an owner decision.
+    "form_record": "none",
 }
 
 #: The kinds that never go on WhatsApp: no brief, no template parameter, no
@@ -103,6 +157,12 @@ REACHING = frozenset({"interrupt", "urgent"})
 
 #: The order of the classes, weakest first.
 RANK = ("none", "brief", "interrupt", "urgent")
+
+#: The kinds that the learner never lowers (LOOP-5, ``proactive_loop.md``
+#: §7.3 L3): the member's own request, and the reminder kinds. So
+#: ``push_channel.py``, which reads :data:`REACH_CLASS` for the reminders,
+#: does not change.
+NEVER_LOWERED = frozenset({"notify_me", *NOT_ON_WHATSAPP})
 
 
 def _kind_class(kind: str, facts: dict[str, Any]) -> str:
@@ -124,6 +184,40 @@ def reach_kind(card: dict[str, Any]) -> str:
     return max(kinds, key=lambda k: RANK.index(_kind_class(k, facts)))
 
 
-def reach_class(card: dict[str, Any]) -> str:
-    """The class of one card: the strongest of its main and folded kinds."""
-    return _kind_class(reach_kind(card), card.get("facts") or {})
+def step_down(kind: str, facts: dict[str, Any], cls: str) -> str:
+    """The class *cls* of *kind*, one place lower for a member who lowered
+    the kind (LOOP-5, ``proactive_loop.md`` §7.3 L2 to L4). It never raises a
+    class, and it moves one place at most.
+
+    The kinds of :data:`NEVER_LOWERED` keep *cls*. So does a ``block_soon``
+    kind when the card holds ``facts.notify_me``. A needs kind
+    (``feed_decide.NEEDS_KINDS``) goes no lower than ``brief``."""
+    if kind in NEVER_LOWERED or (kind == BLOCK_SOON and facts.get("notify_me") is True):
+        return cls
+    place = RANK.index(cls) if cls in RANK else 0
+    if place == 0:
+        return cls
+    lower = RANK[place - 1]
+    if lower == "none":
+        # feed_decide imports feed, and feed imports the shell state.
+        from gateway.routes.shell.feed_decide import NEEDS_KINDS
+
+        if kind in NEEDS_KINDS:
+            return cls
+    return lower
+
+
+def reach_class(card: dict[str, Any], lowered: Set[str] = frozenset()) -> str:
+    """The class of one card: the strongest of its main and folded kinds.
+
+    *lowered* holds the kinds that the member's learner lowered (LOOP-5).
+    The step applies to each kind of the card before the strongest is taken,
+    so a folded mention that is not lowered still interrupts. An empty set
+    gives the class of before."""
+    facts = card.get("facts") or {}
+    if not lowered:
+        return _kind_class(reach_kind(card), facts)
+    kinds = [str(card.get("kind") or ""), *(str(k) for k in card.get("folded") or ())]
+    found = [step_down(k, facts, _kind_class(k, facts)) if k in lowered
+             else _kind_class(k, facts) for k in kinds]
+    return max(found, key=RANK.index)

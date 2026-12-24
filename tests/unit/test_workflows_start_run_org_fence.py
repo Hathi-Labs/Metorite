@@ -9,8 +9,8 @@ review, so this file parses ``routes/workflows/`` and names every caller.
 **What fails.** Any function that is not in :data:`ALLOWED` and that passes an
 org keyword (``organization_id`` and its spellings) or a ``**`` expansion to
 ``start_run`` or ``resume_run``. A stale entry fails too, so the list cannot
-rot. Paths that part (c) owns (``triggers.py``, ``hooks.py``, the manual Run in
-``runs.py``) pass no org today, and they stay outside this list until part (c).
+rot. Part (c) added the three doors: the hook, the event and the manual Run.
+STU-E9a added the timer scan.
 
 Mutation (R7): add ``start_run(..., organization_id=x)`` to any other function
 under ``routes/workflows/`` and this test goes red.
@@ -25,6 +25,8 @@ from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[2]
 _WORKFLOWS = _ROOT / "apps" / "services" / "gateway" / "gateway" / "routes" / "workflows"
+
+_CONSUMER = _WORKFLOWS.parent / "whatsapp" / "org_handover.py"
 
 #: The functions that start or resume a run.
 _TARGETS = frozenset({"start_run", "resume_run"})
@@ -48,9 +50,39 @@ ALLOWED: dict[tuple[str, str, str], str] = {
         "that org's own session. Only the org loop of `scan_due_waits` calls it, "
         "after the allowlist check. It resumes only on a yes of the decider, "
         "read from the decision row.",
+    ("scheduler.py", "scan_done_tasks", "resume_run"):
+        "The human step scan (STU-E4). The org is the org of the RUN ROW, read in "
+        "that org's own session. Only the org loop of `scan_due_waits` calls it, "
+        "after the allowlist check. It resumes only when the task of the pause "
+        "row is done, read in that org, and it names the pause.",
+    ("scheduler.py", "scan_due_timers", "start_run"):
+        "The timer scan (STU-E9a). The org is the org of the WORKFLOW ROW, read "
+        "in that org's own session, and a row of another org is skipped. Only "
+        "the org loop of `scan_due_waits` calls it, after the allowlist check "
+        "and `STUDIO_ORGS`. It binds no tenant and never calls `dispatch_event`. "
+        "The author of the workflow must OWN the package, and a trigger is armed "
+        "only after each check passed. The delivery key holds one run for each "
+        "breach. The payload holds ids and names, and no field value: each member "
+        "who reads the runs reads it, past the row rules.",
     ("broker_handlers.py", "_resume_run_handler", "resume_run"):
         "The approval door. The org is the approver's bound tenant, which RLS "
         "makes equal to the org of the run row. A person approved the run.",
+    ("hooks.py", "workflow_hook", "start_run"):
+        "The hook door (H-328 part (c)). The org is the org of the WORKFLOW "
+        "ROW that the token names, read in that org's own session. The loop "
+        "skips an org that is not on the allowlist before it reads.",
+    ("triggers.py", "dispatch_event", "start_run"):
+        "The event door (H-328 part (c)). The org is `current_tenant()`, read "
+        "once at entry. Only a member request that emits binds it. No tenant "
+        "or an org that is not listed starts nothing. Never the payload.",
+    ("../whatsapp/org_handover.py", "_rule_5a_resume", "resume_run"):
+        "The WhatsApp consumer (WB-46b-2). The org is the org of the PASS, from "
+        "the org list, never from the message. It names the pause that the "
+        "claim read in that org, and it passes four ids and no text.",
+    ("runs.py", "run_workflow", "start_run"):
+        "The manual door (H-328 part (c)). The org is the org of the WORKFLOW "
+        "ROW that the member read in the member's own tenant. A person "
+        "pressed Run.",
 }
 
 
@@ -103,6 +135,10 @@ def _scan_package() -> set[tuple[str, str, str]]:
         rel = path.relative_to(_WORKFLOWS).as_posix()
         for fn, target in _callers(path.read_text(encoding="utf-8")):
             out.add((rel, fn, target))
+    # WB-46b: the WhatsApp hand-over consumer sits outside this package, and it
+    # may resume a conversation. So the fence reads it too.
+    for fn, target in _callers(_CONSUMER.read_text(encoding="utf-8")):
+        out.add(("../whatsapp/org_handover.py", fn, target))
     return out
 
 
@@ -137,9 +173,3 @@ def test_the_scanner_sees_a_forbidden_call() -> None:
     clean = "async def fine():\n    await start_run(workflow_id=w)\n    await resume_run(rid)\n"
     assert _callers(clean) == set()
 
-
-def test_part_c_paths_pass_no_org_yet() -> None:
-    """``triggers.py``, ``hooks.py`` and ``runs.py`` are part (c). They start
-    runs with no org today, so the scan finds no org call in them."""
-    found_files = {rel for rel, _fn, _t in _scan_package()}
-    assert not found_files & {"triggers.py", "hooks.py", "runs.py"}, found_files

@@ -1,5 +1,29 @@
 # CRM — the Metorite port, two modes, and the Zoho mirror
 
+> **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
+
+> **Built 2026-12-02, CRM-U17b-1 (task 1318), merged in PR 3496:** the shared parts `SaveMark`, `useAction` and `failureWords`, on branch `crm-u17b1-mt-6b2c2bd8` (§20.21). No screen used them in that PR. Frontend only.
+> **Built 2026-12-02, CRM-U17b-2a (task 4929), merged in PR 3511:** Access and Record names use `useAction` and `SaveMark`, on branch `crm-u17b2a-mt-5ff3692a` (§20.21). The two "saved" toasts are gone. Frontend only.
+> **Built 2026-12-04, CRM-U17b-2c (task 4931), merged in PR 3628:** the lead-conversion selects, the Sync health boxes and the field studio order and Restore use `useAction` and `SaveMark`, on branch `crm-u17b2c-mt-42b5f760` (§20.21). Frontend only.
+> **Built 2026-12-04, CRM-U17b-2b (task 4930), merged in PR 3603:** the controls of the pipeline settings that save on change use `useAction` and `SaveMark`, on branch `crm-u17b2b-mt-db408493` (§20.21). Frontend only.
+> **Built 2026-12-02, task 4909, not merged:** Tab reaches each toggle in the Board options panel, and Escape gives the focus back to its button (§21.9). Frontend only.
+> **Built 2026-12-01, CRM-UI-3 (task 3707), not merged:** each saved-view chip shows its record count, and a count that cannot be exact shows no number. Each read of the list or board on screen reads the counts again (§21.3). A related list (the address names a record) shows no chip number, because no chip is that list. Frontend only.
+> **Built 2026-12-01 on branch `crm-ui4-mt-b17cb141`, not merged, task 3708 (CRM-UI-4):** "View all" on a related list opens the CRM list of the same records (§21.3).
+> **Built 2026-12-01, task 4638 (follow-up of CRM-UI-1a):** the date editor says that a day counts in the CRM's time zone. A picklist filter keeps its values in option order. A ticked comma value can be removed, and its row shows the reason as text (§21.3).
+> **Built 2026-11-30, task 4377:** a text filter counts each value that the answer states (§18.16.6).
+> **Built 2026-11-29, task 4339:** a text filter decides a short form from every stored value, not from the 500 most frequent ones (§18.16.6).
+> **Built 2026-11-29, task 4282:** a filter value keeps "+", "#" and a leading minus, and a no-break space no longer hides a record (§18.16.6).
+> **Built 2026-11-29, task 4280:** a text or picklist filter of a module counts only the value that the member asked for, in every script (§18.16.6).
+> **Built 2026-11-29, task 4343:** a term answer decides only the word of its question (§18.16.4).
+> **Built 2026-11-18, CRM-Q34-12 (task 3761):** a module route takes the API name or the label of a module. `modules.resolve_module` is the one resolver. It tries the API name, the folded API name, then the label, plural label and singular label. It never guesses between two modules, and an unknown module answers a 404 that names up to 3 close ones. The list, record, timeline, field list, field search, term and aggregate paths use it. No flag, no new tool. Fence: `tests/unit/test_crm_module_resolver.py`.
+> **Built 2026-12-22, task 3726 (not merged):** a reply that reaches its budget of CRM reads lists the parts that are left and offers to go on (§18.16.3). It is behind `CRM_MODULE_FIND_ORGS`, which the production snapshot of 2026-12-15 reads as `*`, so it goes live with the release. No migration.
+> **Built 2026-11-18, CRM-Q34-6 (task 3699):** `crm_list_fields` finds a field by its words in one module or in each mirrored module. It is dark behind `CRM_MODULE_FIND_ORGS`, empty by default.
+> **Built 2026-11-22, task 3869 (not merged):** the mirror reads each generic module in full once in 7 days, and discovery queues one full read of a module whose stored pick-list values left the current options (§18.7, CRM-Q6a). It is dark behind `CRM_MODULE_REREAD_ORGS`, empty by default. No migration.
+> **Built 2026-11-22, task 3870 (not merged, round 3 on 2026-11-28):** the weekly read of a generic module is also its delete walk (§18.7, CRM-Q6a). A row that two complete weekly reads missed goes, by the rule and the guards of the core walk. Each walk counts Zoho at its start (owner choice, 2026-11-28). Migration 525 adds `crm_module_records.ext_seen_at`. The same flag gates it. Its R8 file ran on a real database on 2026-11-28: 7 passed, 0 skipped.
+> **Built 2026-12-22, task 4254 (not merged):** a delete walk asks Zoho about each record that two walks missed, before it deletes the row (§18.7, "The check before a delete"). So a record in an approval process stays. The 24-hour gap between two strikes now runs from the end of the last passing walk. The change only removes deletes. It has no new flag and no migration, so it is live for the core walk of each org when it merges.
+> **Built 2026-12-23, task 6467 (not merged):** the 20 % guard of a delete walk counts only the records that Zoho confirms gone (§18.7, "The 20 % guard and the check"). So records in an approval process no longer block the delete of a record that is gone. A generic walk with no credit left for the check waits for at most 3 runs, and not for a week. It has no new flag and no migration, so it is live when it ships.
+> **Built 2026-11-22, CRM-Q30c (task 3868), not merged:** the read tools say how old the Zoho mirror of a module is. `GET /crm/sync/mirror-age` gives the age of each module, and the note of the read tools adds one line when the module of the call is held, not available in Zoho, or read 2 hours ago or more. It is dark behind `CRM_MIRROR_AGE_ORGS`, empty by default. No migration. See §18.11.2.
+
 > **Board row:** WS-53 · **Created:** 2026-10-11 · **Owner directive:** 2026-10-11
 > **Status:** ✅ **APPROVED 2026-10-11 — verified against code and production** at
 > `origin/main` `7176fdf56` (#837). The owner approved the plan and told the
@@ -74,6 +98,10 @@
 > **Built later:** CRM-Q26, labels on CRM notes on the decide tier, dark
 > (2026-10-16, migration 278). See §18.11.
 >
+> **Built later, merged (`5a760b10b`):** CRM-Q25e, large reads (2026-11-13,
+> branch `mt-51634ef0-crm-large-reads`, no migration). Parts 1 to 4 are live.
+> The long read of part 5 is dark behind `CRM_LONG_READ_ORGS`. See §18.11.
+>
 > **Built later, merged (#1111, `d72f92184`):** Batch I, from the branch
 > `crm-batch-i` (2026-10-16, a fix round on 2026-10-17). CRM-Q24, a short read and the
 > lost activities on Sync health (§18.10, no migration). CRM-Q25b, one
@@ -140,6 +168,22 @@
 > member reads them, also with no client mode. The start over and "Change CRM
 > setup" each clear the names and the two stamps. The admin renames the record
 > types in Fields, "Record names". A list name alone is enough.
+
+> **Built: CRM-Q34-1 and CRM-Q34-2 (tasks 3693 and 3694, 2026-11-17).** A
+> number range and a lookup by the id of a core record answer. The refusals
+> of a module total name a step that works. Built on
+> `crm-rung0-mt-c18dfcf9`, not merged. No migration and no flag. §18.17 holds
+> the slices and their status.
+
+> **Built dark: CRM-Q34-7 (task 3700, 2026-11-17).** `q` on a module list and
+> a module total finds across the module, behind `CRM_MODULE_FIND_ORGS`
+> (empty). Built on `crm-q34-7-mt-66a5c0f2`, not merged. No migration.
+> §18.17.2 holds the slice.
+
+> **Built dark, not merged: CRM-Q34-8 (task 3702, 2026-12-22).** A business rule can
+> name one field, and the chat shows the rule in the field list, the total and
+> the refusal of that field. It is behind `CRM_RULE_FIELDS_ORGS` (empty), with
+> one migration. §18.17.3 holds the slice.
 
 > **Supersedes for new work:** `crm_app.md` (WS-26). That file stays the as-built
 > record of the CRM that exists. It keeps the data model (§3), the API (§4) and
@@ -346,6 +390,16 @@ The slices, in Metorite under sub-epic CRM-Z10 of epic #477:
 | CRM-Z10f | ✅ Decided 2026-10-27 (D133). A cutover org keeps its source labels. The admin can rename them. It amends D95.2 for cutover orgs | Recorded in `work_plan.md` §3 |
 
 The production runs for Fracktal and Shaurrya Tele are the owner's (CRM-Z10-run). Fracktal goes first. Shaurrya Tele goes second, because its custom modules also need CRM-Z10d (D133).
+
+**The names of the core records, and presets (D238.6, 2026-11-29).** D238.6 amends D133.1. A new Native org may start with the names of its preset, for example Contacts as "Patients" in a clinic. The names go in `crm_settings.labels` through `PUT /crm/settings/labels`, the route of CRM-Z10g. A preset adds no store. Mirror mode keeps the names of the source, as the route already enforces. The ids, the API slugs, the door ops and the tool names stay.
+
+The CRM screens already read the names (`GET /crm/mode`, `useSourceLabels`). The chat does not: `apps/agents/agent-crm/agents.py` holds the fixed `ENTITY_LABELS`.
+
+| Slice | Task | What | Tier | Fence |
+|---|---|---|---|---|
+| PRN-1 | 4358 | The CRM chat reads the org's names through the reader of `GET /crm/mode`. The headers, the answers and the rules block of the CRM pack use them | STANDARD | A test: an org that names contacts "Patients" gets "Patients" in the search header, and an org with no names still gets "Contacts" |
+| PRN-2 | 4359 | The record names card offers name sets by industry, and one function writes a set through the one route. A preset install calls the same function later | STANDARD | A vitest of the set fill, and an R8 test of one write with one change history row |
+| PRN-3 | 4360 | The names reach each surface outside the CRM screens: search results, the command palette, My Day cards, notifications and Needs you rows | STANDARD | A vitest renders each surface for an org that names contacts "Patients", and finds no "Contact" text |
 
 ### 3.4.1 The watermark of auto-lead at the switch
 
@@ -998,6 +1052,7 @@ must go through the meter before it ships, or it is free forever.
 | `search` | `crm`. A server provider that searches the four entities in the caller's tenant |
 | `needs` | `crm`. Stale deals, deals assigned to me, a connection that needs a reconnect (admins only) |
 | `cards` | Pipeline summary for Home (later) |
+| `home` | `/crm/home`, behind `APP_HOME_ORGS`. `navigation_shell.md` §4.6.9a owns the CRM Home. AH-4 built its read, `GET /crm/home`. AH-5 draws the page |
 | `agent` | `crm-assistant` |
 
 The jobs go into both lists, `src/lib/shell/registry.ts` and
@@ -1414,6 +1469,7 @@ has the tenant column and FORCE RLS (R5), and an R8 test on a real database.
 | **CRM-Q29** | 🔨 built 2026-10-17 in the batch branch `crm-batch-i2` (from `crm-answer-check`, with two fix rounds), merged as #1116, dark. Fix round 3 merged as #1120. Fix rounds 4 to 7 merged as #1133. Fix round 8 built 2026-10-20 on `crm-check-explain`, PR open, not merged. The CRM assistant never misquotes a number. One number check, shared with CRM-Q28. §18.11 | P0 |
 | **CRM-Q30** | 🔨 built 2026-10-17 in the batch branch `crm-batch-i2` (from `crm-founder-evals`), not merged. A founder question set for CRM insights: an eval of the assistant over CRM data. §18.11 | P1 |
 | **CRM-Q30b** | 🔨 built 2026-10-17 in the batch branch `crm-batch-i2` (from `crm-founder-evals`), not merged. The read tools say when Zoho holds more records than the connected Zoho user can read. §18.11 | P1 |
+| **CRM-Q30c** | 🔨 built 2026-11-22 (task 3868), not merged, dark behind `CRM_MIRROR_AGE_ORGS`. The read tools say how old the Zoho mirror of a module is: held, not available in Zoho, or read 2 hours ago or more. §18.11 | P1 |
 | **CRM-Q31** | The CRM catalogue for the AI: the purpose of each module, its key fields by meaning, and its links. Code first, then the decide tier. Q31-1 to Q31-3 merged as #1122, dark. Q31-4 is absorbed into CRM-Q32 (§18.14). §18.13 | P0 |
 | **CRM-Q32** | Open questions: the CRM asks the admin each question that Jev could not answer with confidence. Each answer is a fixed fact in the plan, and every app reads it through `org facts`. Ten slices (Q32-1 to Q32-9b). Q32-1 to Q32-6 merged as #1130, dark (2026-10-18). Q32-8, Q32-9a and Q32-9b are specified 2026-10-18, not built. §18.14 | P0 |
 | **CRM-Q33** | 🔨 built 2026-10-18 on `crm-q33-answer-first`, not merged, dark behind `CRM_ANSWER_FIRST_ORGS`. Answer first, clarify over time: the figure on the best assumption with a note, one question after it, business rules (migration 283), a WhatsApp answer by number, and the evidence of GST. §18.15 | P0 |
@@ -1609,11 +1665,205 @@ each of these on a real database:
 - The sync reads each module after the CRM-Q5 steps, with the cursor
   `zoho:module:<ApiName>` and the deleted list. The deleted list of a module
   starts before its first read.
-- The reconcile never walks a generic module, because the table has no
-  `ext_seen_at`. Its deletes come from the deleted list only.
+- The reconcile never walks a generic module. Until task 3870 its deletes
+  came from the deleted list only. Since task 3870, the weekly full read is
+  also its delete walk (below), behind the same flag.
 - A module that hides `Modified_Time` is read again in full once in each
   `RECONCILE_EVERY`. The door skips an unchanged record, so that read writes
   nothing.
+- **The weekly full read (task 3869, built 2026-11-22, dark behind
+  `CRM_MODULE_REREAD_ORGS`, default empty).** Zoho can change a status, or
+  rename a pick-list value, and keep `Modified_Time`. An incremental read
+  never lists such a record, so the mirror kept the old value for ever (task
+  3729, causes 3 and 4). For a listed org, `engine._module_reread` is still
+  the one rule of a full read of a generic module, and `_weekly_reread`
+  widens it. A module that a cursor reads (not by offset) is read in full
+  when its last full read (`last_reconciled_at`, which the first import and
+  each full read set) is 7 days old or more (`MODULE_REREAD_EVERY`). The
+  read uses the full-read path of the changed pass, so `MODULES_RESERVE` and
+  the run budget stop it page by page. The next run goes on from its cursor
+  with the mark `reread`. A read in progress goes on as the read that it is,
+  so no second full read starts. A held key is never read in full, also in
+  an "on its own" run. An offset-paged module keeps its 24 h rule.
+- **A weekly read that fails (task 3869, review F1 and F5).** An error that is
+  not fatal keeps the place of the read: the next try goes on at the page
+  that failed, with the mark `reread`, after `UNAVAILABLE_RETRY`. The state
+  counts the failures in a row (`reread_failures`), and a page that lands
+  begins the count again. A tie that is too wide counts too. At
+  `REREAD_MAX_FAILURES` (3) the read ends: the progress goes,
+  `last_reconciled_at` becomes now, so the module is not due for 7 days, and
+  it leaves the label list. One log line, `crm.sync.module_reread_ended`.
+  The read of changes goes on from its cursor. A weekly read in progress
+  stops when the flag goes off or the key is held, and the read of changes
+  goes on from the cursor. A stopped read of an offset-paged module keeps
+  its rule. Every other read keeps the failure rule of before.
+- **Known limits of the weekly read (review F3 and F4).** The first flip
+  of the flag makes each generic module due at once. The reserve and the
+  budget pace the reads, but the full read of an early module can delay
+  the reads of changes of the later modules for a run or more. The final
+  sync of the switch (CRM-Z10b) reads a module whose weekly read is due in
+  full, and a stopped weekly read starts again from page 1 there. So the
+  switch can wait for a full read.
+- **The pick-list drift check (task 3869, same flag).** After discovery
+  stores the profile, `engine._check_label_drift` takes the field rows that
+  it read now. For each select field of a mirrored generic module, one
+  statement (`_LABEL_DRIFT_SQL`) reads the DISTINCT stored values that no
+  current option label lists, at most `LABEL_DRIFT_CAP` (50), in a tenant
+  session under a LOCAL `statement_timeout` of 5 s. A v2 record carries the
+  label of a value, so the label is the test. A missing value queues ONE
+  full read: the module joins the label list of task 1096
+  (`LABEL_REREAD_KEY` in the rules cursor row), and `_weekly_reread` reads
+  it at once. The last page of any full read takes the module off the list.
+  The rules row keeps a hash of each missing value (`LABEL_DRIFT_KEY`, no
+  Zoho text). Only a value with no stored hash queues a read, so a value
+  that a full read cannot repair costs no second read. The check skips a
+  module that is held, that is still in its first import, or that has a
+  read in progress. After a refused discovery the check does nothing, and a
+  module whose fields Zoho refused is not checked. A failed statement, or
+  any other error of the check, queues nothing and never fails the run.
+  Fences: `tests/unit/test_crm_module_reread.py` (hermetic) and
+  `tests/unit/test_crm_label_drift_r8.py` (R8, `_LABEL_DRIFT_SQL` on
+  Postgres). The R8 file ran on a real database (3 passed, 2026-11-23).
+- **The delete walk of a generic module (task 3870, built 2026-11-22, same
+  flag).** Zoho lists a delete for 60 days only, and a refused read of the
+  deleted list only logs. So a record that Zoho deleted could stay in the
+  mirror for ever. The chat then said "Draft" for an invoice that Zoho no
+  longer held (task 3729, cause 1). Now the weekly full read is also a walk
+  (`engine._SeenWalk`). It reads no page of its own. It spends 1 credit, for
+  the Zoho count at its start, and the credits of the check before a delete.
+  - Migration 525 adds `crm_module_records.ext_seen_at`, nullable, with no
+    default and no backfill. NULL means that no complete read listed the
+    record yet.
+  - Each page of a weekly read stamps the records that it lists with the
+    start of the read, in the transaction of the page
+    (`core.mark_module_records_seen_from_source`). The stamp writes no other
+    column, so `updated_at` stays. The cursor keeps the walk of a read that
+    runs over several runs: its start, the records it listed and its start
+    count (`seen_start`, `seen_count`, `seen_known`).
+  - Only the last page of a complete weekly read decides a delete, with
+    `_drop_stale`, the one rule of the core walk. A row goes when its stamp
+    is older than `seen_prev`, the start of the last complete walk whose
+    check passed. So a row goes after two complete reads in a row missed it,
+    never after one. A row that a read lists again loses its strike. A row
+    with no stamp counts by its `created_at`, as in the core walk. Only a
+    complete walk writes `seen_prev`, so the first walk can only strike.
+  - **The count of the walk (owner choice, 2026-11-28: count at walk
+    start).** Each walk reads its own Zoho count before its first page,
+    through `_safe_count`, as the core walk does (`_start_seen_walk`). The
+    cursor keeps that count in `seen_known`, so a walk that pauses at the
+    reserve, or that a hold skips, ends with the count of its start. The
+    count of `_module_estimate` is for Sync health only. The walk never
+    reads it. Two earlier rules took that stored count, and both failed
+    review.
+  - A failed count, or one that Zoho does not give, is null in `seen_known`.
+    The walk goes on, stamps its rows, and refuses at its end with
+    `count_unknown`. A later good count does not save it. A cursor of a walk
+    in progress with no `seen_known` also refuses, so it fails closed.
+  - The count is 1 credit, and the first page must follow it. So a walk
+    starts only when the run holds more than 1 credit above `MODULES_RESERVE`,
+    by its own budget and by the count that Zoho reports above its floor.
+    Else the read does not start: no count, no page, and the cursor stays.
+    The next run that reaches the module starts the walk and counts then. So
+    a module that the step reaches only after a long walk of another module
+    still counts at its own start. A walk never takes an old count.
+  - A walk that cannot be a strike counts nothing: the final sync of the
+    switch, a gate that is shut, and a walk less than `MODULE_WALK_GAP`
+    after the last complete walk. A walk that starts again gets a new start
+    and a new count. That is a read that the flag stopped, or one that ended
+    after 3 failures. With the flag off the read is the read of before task
+    3870, and it makes no extra Zoho call.
+  - The guards of the core walk refuse each delete of a walk in four cases.
+    The start count is unknown. The read listed nothing while rows exist.
+    The read listed fewer records than the start count. The delete is more
+    than 20 % of more than 10 rows, and since task 6467 only a record that
+    Zoho confirms gone counts there. That last guard refuses each delete that
+    the guard of the task refuses (more than 20 % and more than 25 rows),
+    and more. A refusal deletes nothing, keeps `seen_prev`, sets
+    `delete_kept` in the counts of the run and logs one line of counts. A
+    module key keeps no `refused` count, and its refusal never sets
+    `walk_short`, so the switch does not wait for it.
+  - A read that stops deletes nothing. It stops at the reserve, on an error
+    or on a tie that is too wide. The next run goes on with the same walk.
+    A read that meets a record with no `Modified_Time` deletes nothing. A
+    read of changes, a first import and the 24 h read of an offset-paged
+    module stamp nothing and delete nothing. So does a weekly read in
+    progress from before task 3870. A held module and an org off the flag
+    get no walk. The final sync of the switch (CRM-Z10b) stamps rows but
+    deletes nothing, because no read of Zoho follows it to repair a wrong
+    delete. A weekly read that fails 3 times ends with no delete, and the
+    strikes start again. They start again too when a read marks the module
+    unavailable, as in the core walk. Two walks less than 24 hours apart
+    (`MODULE_WALK_GAP`) are one strike. So a label read minutes after a
+    weekly read cannot be strike two.
+    Task 4254: the 24 hours run from the END of the last passing walk to the
+    start of the next. The reserve can pace one walk over days. The cursor
+    keeps that end in `seen_prev_end`. A cursor from before has no end, so the
+    walk takes `last_reconciled_at`, the end of the last full read. That time
+    is the same or later, so it can only delay a strike.
+  - **The check before a delete (task 4254, core walk and generic walk).**
+    Zoho's v2 "Get Records" page says that `approved` defaults to `true`, "get
+    only approved records". So the list hides a Quote that an edit sent back
+    into approval, and two walks miss it. Now `engine._confirmed_gone` reads
+    each stale id before the last page lands: `list_by_ids(any_state=True)`,
+    which sends `approved=both`, and `converted=both` for a lead. It costs 1
+    credit for each 100 stale ids. An id that Zoho returns is not deleted, and
+    the read writes nothing to the mirror.
+    - The list and the count send no `approved`, as before. The list decides
+      what the mirror imports. The page of the count was not found, so nobody
+      knows whether the count takes the parameter. One rule for the list and
+      another for the count could hide a short read.
+    - Zoho refuses the read, or the budget ends: the walk refuses with
+      `unconfirmed`, deletes nothing and keeps `seen_prev`. An answer with no
+      list of records is a refusal too, never an empty answer.
+    - The check never spends `MODULES_RESERVE`. The walk then pauses before
+      its last page, and the next run reads that page again. A run that read
+      no earlier page of the walk made no progress, so its pause counts
+      (`seen_pauses` in the cursor, task 6467). After 3 of them
+      (`SEEN_MAX_PAUSES`) the walk refuses, so it never waits for ever. Before,
+      such a run refused at once and the walk waited a week. An org at the
+      reserve could lose it each week. The last page lands only when the walk
+      ends, so its changes wait too.
+    - ⚠️ Not proved: no Zoho test org exists here. The tests use a fake Zoho
+      that follows the documented default. If Zoho ignores `approved` on a
+      read with `ids`, the walk deletes as it did before.
+  - **The 20 % guard and the check (task 6467, core walk and generic walk).**
+    Before, the guard counted each stale row and ran before the check. With 3
+    of 12 Quotes in an approval process, each walk refused, and a Quote that
+    Zoho deleted stayed for ever. Now Zoho answers first, and the guard counts
+    the rows that are gone. ⚠️ So a walk with more than 20 % stale rows can
+    now delete, but never more than 20 % of the rows. When more than 20 % of
+    the rows are stale, three more rules apply. Each one refuses with
+    `large_delete` and deletes nothing.
+    - The check takes at most 10 calls (`WALK_CHECK_MAX_CALLS`), so 990 stale
+      ids. A larger set makes no call. A set of 20 % or less keeps no cap, as
+      before. The budget and the reserve bound it.
+    - Each call also asks for one control record, which the last page of this
+      walk listed. An answer that lacks it proves nothing. So an empty or a
+      cut answer cannot let a part of the rows go under the 20 %.
+    - The calls stop when more than 20 % of the rows are gone.
+    - `list_by_ids(any_state=True)` also refuses an answer that lacks a record
+      and says `more_records`.
+    - Not proved: an answer that holds the control and leaves out a record
+      that Zoho still has. The guard then limits the loss to 20 % of the rows.
+    - The core walk has no reserve and no pause. A run that spends its budget
+      at the check refuses, and the next daily walk asks again. The walk of
+      Salesforce makes no check at its source, so nothing changed there.
+  - The delete goes through `core.delete_module_records_from_source`, the
+    door of the deleted list. So the activities of a record go by the same
+    cascade (migration 275). The walk names the org in each statement, also
+    in the delete, beside the policy. A log line names the module and the
+    counts, never a record.
+  - Known limits. An offset-paged module still takes its deletes from the
+    deleted list only. When Zoho counts records that the user who connected
+    cannot see, each walk reads fewer than the count and refuses. When Zoho
+    deletes a record after the start count and before the walk reads its
+    page, that walk reads fewer than the count and refuses. The delete then
+    waits a week. The `short_by` of a generic module still takes the count
+    of `_module_estimate`.
+  - Fences: `tests/unit/test_crm_module_delete_walk.py` (hermetic, and a
+    static check of migration 525) and
+    `tests/unit/test_crm_module_delete_walk_r8.py` (R8). The R8 file ran on
+    a real database on 2026-11-28: 7 passed, 0 skipped.
 - After its first import, a module reads its changed list at most once an hour
   (`MODULE_READ_EVERY`), the same cadence as the deleted lists. During its first
   import it reads on each run, within the reserve.
@@ -2391,7 +2641,7 @@ branch.
 2. The state names each field by path (`` `fields.f7` ``). A question never
    copies a value.
 3. A value that looks like a person's email, phone or name sends its pattern
-   class only, also in step 5.
+   class only, also in step 5 (amended by D247, see `work_plan.md` §3).
 4. Confidence comes from the answer's `probabilities` (`acb_llm/decide.py`).
    No question asks for certainty.
 5. Each module keeps a hash of its schema. An unchanged schema makes no
@@ -3870,9 +4120,11 @@ each value. Embeddings help the model find text. They never make a number.
 | CRM-Q28 | A weekly digest on the powerful tier | AGENT-SAFE | M | CRM-Q25 |
 | CRM-Q25b | One time zone for each month bucket of the aggregate | AGENT-SAFE | S | CRM-Q25 |
 | CRM-Q25c | A NUL byte in a list query answers 422 | AGENT-SAFE | S | — |
+| CRM-Q25e | Large reads: one read of each record, a split in one statement, a lookup by a Metorite id, a note when one day holds most records, and the long read (tasks 3127, 3128, 3129, 2985 HRD-6) | AGENT-SAFE. Parts 1 to 4 go live at merge. Only part 5, the long read, is dark behind `CRM_LONG_READ_ORGS` | M | CRM-Q25, CRM-Q25c |
 | CRM-Q29 | The CRM assistant never misquotes a number | AGENT-SAFE | M | CRM-Q25 |
 | CRM-Q30 | A founder question set for CRM insights | AGENT-SAFE | M | CRM-Q25, CRM-Q27 |
 | CRM-Q30b | The read tools say when Zoho holds more than the connected user can read | AGENT-SAFE | S | CRM-Q24, CRM-Q30 |
+| CRM-Q30c | The read tools say how old the Zoho mirror of a module is (task 3868) | AGENT-SAFE. Dark behind `CRM_MIRROR_AGE_ORGS` | S | CRM-Q30b |
 
 CRM-Q25b, CRM-Q27 and CRM-Q28 have their done-when lists after CRM-Q26
 (2026-10-16). To build each ticket is AGENT-SAFE. For CRM-Q26, a mode other than
@@ -4181,6 +4433,127 @@ null. A group with no value beside groups with values still gives 0 for
 and `weighted`, because they read no field. The fence is
 `test_a_field_that_every_row_leaves_empty_has_no_total` in
 `test_crm_aggregate_fields_r8.py`.
+
+**CRM-Q25e · Large reads (2026-11-13, tasks 3127, 3128, 3129 and 2985
+HRD-6).** The production evidence is from DEWiN, a Zoho Mirror org, on
+2026-11-13. The module `Invoices` holds 31,590 records, and `fields` holds
+about 3 KB of TOASTed jsonb for each record. A member asked the chat for
+sales totals. `crm_aggregate` answered 503 `aggregate_timeout` 24 times and
+422 6 times. The run then spent its `AGGREGATE_BUDGET` of 8, and the chat
+stopped. Done when:
+
+1. **Each record is read once.** Postgres decompresses the jsonb again for
+   each `fields -> key` on the stored row. A total read it up to 17 times a
+   row. Every field expression of a module statement now reads the one
+   detoasted copy of `field_sql.DETOAST_JOIN`: the measure, the group key,
+   the date bucket and each filter. The value read of a text filter
+   (`value_counts`) reads each row once too. A core entity keeps its
+   `custom` column and its SQL of before, because that column is small.
+2. **A split in one statement.** `fields=a,b,c` names 2 to 5 number
+   fields. ONE statement gives the total of each. The answer carries
+   `split`, one `{field, label, type, total, values}` for each field. Each
+   group carries `split`, each field with its value. `field` and `total`
+   are those of the first field. A call gives `field` or `fields`, not both.
+   A core entity with an overlay refuses a split with 422, and names its
+   module.
+   The tool takes `fields` as a list, and its text tells the model to ask
+   for a split in one call.
+3. **A lookup filter by a Metorite id.** The chat finds a record with
+   `crm_list_module_records`, and it sends the Metorite id of that record.
+   The stored lookup holds the Zoho id, so the filter matched no record.
+   Now, when the value has the shape of a uuid, one read by primary key
+   finds the `ext_id` of that record. The module of that read comes from
+   `lookup_module` of the field definition, and the org from the session.
+   The filter then matches that Zoho id too. A Zoho id and a name match as
+   before. A uuid of another module or another org matches nothing.
+4. **A note when one day holds most records, and a display value.** The
+   rule lives in `acb_common/number_sense.py`, which is pure. Other apps
+   can use it for their own checks. A bucket concentrates the answer when
+   all of these hold:
+   - At least 4 OTHER buckets hold records (`CONCENTRATION_MIN_OTHERS`).
+   - The bucket holds 20 or more records (`CONCENTRATION_MIN_RECORDS`).
+   - It holds 30 % or more of the records (`CONCENTRATION_SHARE`).
+   - It holds more than 5 times the median records of the other buckets
+     (`CONCENTRATION_RATIO`).
+   - A day is not the first or the last day of its month
+     (`MONTH_EDGE_IS_NORMAL`), because rent bills on the first day and a
+     month, a quarter or a year closes on the last day.
+
+   So 95 rent invoices on 2026-10-01, a year-end batch of 400 of 550 on
+   2026-03-31, a year of 3 records beside a year of 60, and last month
+   beside the second day of this month give NO finding. DEWiN's 13,222 of
+   14,313 October records on 2026-10-17 give one. The check reads the
+   20,000 largest buckets at most (`CONCENTRATION_MAX_BUCKETS`), with one
+   sort, so 10,000 buckets take less than 50 ms on the event loop.
+
+   The route reads the days of one date field in the SAME scan, as a second
+   grouping set, and only when the statement reads the detoasted copy
+   already. A plain count, a count by owner and a fixed month read no field,
+   so they get no day set and no detoast. The date field is the field of
+   the group, else the field of the first date range filter, else `@date`.
+   An answer by a date bucket or a month also checks its own groups, and
+   its sentence names a bucket ("fall in 2026-10, one month of Invoice
+   Date"), never a day. Each finding carries `kind`, `key`, `records`,
+   `share`, `value_share` and one `sentence`. The tool puts each finding
+   first, as a line that starts with "FIRST".
+
+   The tool also adds a `Display` line to a total of one lakh (or one
+   million) and more. That line formats the total in the number system of
+   the run, through `acb_common.number_system`. Money is in whole rupees. A
+   total in two or more currencies gives one entry for each currency, and
+   the line says never to add them. The values of a split, and its "Other"
+   line, also follow the number system of the run, and each names its field.
+5. **The long read, dark.** For an org on `CRM_LONG_READ_ORGS`, the 503 of
+   a total past 10 s carries `long_read: true`. The tool then calls ONCE
+   more with `long_read=true`. Its httpx limit is 200 s. The route runs that
+   read with ONE deadline of up to 180 s for all its statements. Before each
+   heavy statement, the LOCAL `statement_timeout` takes the time left. A
+   guard holds one long read for each org, and 2 in the gateway process. A
+   second long read waits inside its own budget of 180 s, before it opens a
+   session. A wait past the budget, or a wait that leaves less than 30 s
+   (`LONG_READ_MIN_SECONDS`), answers 503 `aggregate_busy`. The pool of one
+   process is `db_pool_size` 7 and `db_max_overflow` 2, so 9 connections.
+   Background work may hold 4 of them. 2 long reads leave 3 connections for
+   pages.
+
+   Each call of a CRM read tool has ONE deadline of 260 s
+   (`TOOL_CALL_SECONDS`), under the tool limit of 300 s of the orchestrator.
+   Every read of the call ends by it. A call takes at most ONE long read,
+   only when 200 s or more are left, and never in a headless turn (the
+   holder of `acb_llm.attribution.run_ceiling_scope`). A WhatsApp or text
+   run takes none too, because its whole-run cap of 240 s (or 420 s) cannot
+   hold a read of 180 s and the model calls around it. A long read that runs
+   out of time keeps its count of `AGGREGATE_BUDGET`, and its text asks for
+   a shorter range, never for the same read again. A 10 s read that ran out
+   of time, in a call that took no long read and read nothing, spends no
+   count of `AGGREGATE_BUDGET`. Each read still counts against
+   `READ_BUDGET`. With the list empty, no 503 offers the long read, and the
+   tool calls once and counts as before. `CRM_LONG_READ_ORGS` is an `*_ORGS`
+   key, so a SIGHUP reload applies a flip (`docs/flag_reload.md`). A name in
+   the list spends nothing, so its flip is gate `enforcement-flip`.
+
+Not in scope: a typed key column or any migration (a later HIGH slice).
+The generic "please wait" notice of the chat is another slice of task 2985.
+
+Fences: `tests/unit/test_crm_large_reads.py`, `tests/unit/test_number_sense.py`,
+the large-read tests of `tests/unit/test_crm_aggregate_fields_r8.py` (R8),
+and `test_every_module_field_reads_the_detoasted_row_once` in
+`tests/unit/test_crm_aggregate.py`.
+
+**Built as (2026-11-13).** No migration. Measured on a private scratch
+database through the route, the best of three runs. The module held 31,000
+records of 3.1 KB each, and 40 % of them on one Invoice_Date.
+
+| Read | Before | After |
+|---|---|---|
+| A six-month total by month | 1.96 s | 0.65 s |
+| A one-month total | 1.26 s | 0.60 s |
+| A split of 4 fields | 5.11 s in 4 calls | 0.62 s in 1 call |
+
+The check of one day is in the "After" column. It cost 0.05 s on the
+six-month total and 0.14 s on the one-month total. Each total of "After" is
+the total of "Before", to the paisa. Each statement that reads a field
+joins the detoasted copy once.
 
 **CRM-Q27 · Search of note text by meaning.**
 
@@ -5325,6 +5698,91 @@ bars. The mutation that takes the line out of the tools fails Q31 only.
 **Not changed.** The Sync health card keeps its own copy of the rule of
 the two counts (`syncHealth.ts`). A later slice can make the card read
 `zoho_count` and `readable` from this route.
+
+**CRM-Q30c · The read tools say how old the mirror is (task 3868,
+2026-11-22).**
+
+**Why.** Task 3729 found that the CRM chat answered billing questions from
+the Zoho mirror, and did not know how old the mirror of the module was. A
+member could not tell a held or stale module from a fresh one.
+
+**The facts (code check of 2026-11-22).**
+
+- The sync reads each core entity on each run, every 10 minutes. A generic
+  module reads its changes at most once an hour (`MODULE_READ_EVERY`). A
+  module that hides `Modified_Time` reads only at its full re-read, once in
+  24 hours.
+- The end of each read writes `checked_at`, the start of its run, into the
+  changed cursor (`engine._changed_pass`). A page that is not the last page
+  writes a state with no `checked_at`. So a read in progress has no stamp.
+- `_mark_unavailable` writes `checked_at` too, as the time of the refused
+  ask. That stamp is not a read.
+- The sync holds a large first import (`crm_sync/holds.py`,
+  `crm_settings.sync_holds`). It skips a held generic module before any
+  write, so that module has no cursor row.
+
+Done when:
+
+1. One function in `routes/crm/sync.py`, `mirror_ages(db, org)`, gives each
+   core entity that is not an activity and each generic module: the count
+   key, the Zoho API name, `checked_at`, `held` and `unavailable`. It reads
+   the cursors through `runs.read_cursors` and the holds through
+   `holds.read`, and it writes no SQL of its own. `_cursor_key` is the one
+   key rule, and `_short_by_keys` uses it too.
+2. `checked_at` is None for an unavailable module and for a module with no
+   finished read on record. A held key with no cursor row is in the list.
+3. `GET /crm/sync/mirror-age` serves that list to each member that the CRM
+   access rule admits. It holds times and marks only. An org off
+   `CRM_MIRROR_AGE_ORGS` gets an empty list, and no session opens. A Native
+   org gets an empty list. The tenant comes from the session.
+4. `_short_note` adds the age line of each key of the call, after the
+   short-read lines. A call with no key (`crm_list_modules`) adds none.
+   `mirror_age_on` asks `flags.mirror_age_allowed` with the org of the run
+   first, so a dark org sends no request.
+5. The lines: "Invoices were last read from Zoho 3 hours ago.", "Invoices
+   are held, so they may be old.", "Invoices are not available in Zoho now,
+   so they may be old." and "Invoices have no finished read from Zoho on
+   record, so they may be old or partial." Unavailable wins over held, and
+   held wins over the age. Under 2 hours the module is fresh and adds
+   nothing. Hours count up to 48 hours, then days.
+6. A failed read adds no line. No tool argument and no docstring changes, so
+   the pinned contract of `test_tool_schema_diet.py` does not change.
+7. Unit tests cover the flag, the route states and the line of each state,
+   with a mutation for each.
+
+Files: `routes/crm/sync.py`, `routes/crm/flags.py`,
+`packages/acb_skills/acb_skills/crm_tools.py`,
+`packages/acb_common/acb_common/settings.py`, the CRM manifest,
+`env_guard.PLATFORM_ENV_NAMES`, `.env.example`,
+`docs/flag_reload.md`, `tests/unit/test_crm_mirror_age.py`,
+`tests/unit/test_crm_mirror_age_note.py`, `tests/unit/test_flag_reload.py`
+and this section. Gate: AGENT-SAFE. Size: S. Waits for: CRM-Q30b. No
+migration. The flag is `CRM_MIRROR_AGE_ORGS`, empty by default, and a name
+in it spends nothing, so its flip is `enforcement-flip`.
+
+Verify with:
+
+- `uv run pytest tests/unit/test_crm_mirror_age.py tests/unit/test_crm_mirror_age_note.py tests/unit/test_crm_short_read_note.py tests/unit/test_crm_agent.py tests/unit/test_tool_schema_diet.py tests/unit/test_crm_ui_actions.py -q`
+- `uv run pytest tests/unit/test_flag_reload.py -q`
+- ⚠️ On 2026-11-22, `main` serves `GET /crm/fields-search` (CRM-Q34-6) with
+  no row in the CRM manifest. So 3 tests of `test_crm_ui_actions.py` fail on
+  `main` too. The row of `/crm/sync/mirror-age` passes. The file is a
+  `process` fence, so it warns in build.
+
+**Built as (2026-11-22, task 3868, not merged).** Dark, no migration.
+
+- The route needs `require_crm_mirror`, and it asks `mirror_age_allowed`
+  before the session opens.
+- A read in progress after the first import also has no stamp, so it gets
+  the line of no finished read. The line says "old or partial", which is
+  true for a first import and for a read in progress.
+- No R8 test covers the route yet. The unit test proves the shape that the
+  route builds from the rows of the two readers.
+
+**Not changed.** The tools that read one record (`crm_get_record`,
+`crm_get_module_record`) call no `_short_note`, so they add no age line. An
+overlaid slot answers from its module, but the key of the note is the slot.
+So a held module that plays a slot adds no line.
 
 #### 18.11.3 Verification
 
@@ -8152,10 +8610,26 @@ round for one module. They also made 9 `crm_get_module_record` and 7
   keeps `RunReads`.
 - A second `crm_list_fields` of one module and one page reads nothing. It
   answers the first list and the line `FIELDS_CACHED_NOTE`.
-- The budget: 8 `crm_aggregate` calls (`AGGREGATE_BUDGET`) and 20 CRM reads
-  of all the read tools together (`READ_BUDGET`). A read past it reads
+- The budget: 50 `crm_aggregate` calls (`AGGREGATE_BUDGET`) and 200 CRM
+  reads of all the read tools together (`READ_BUDGET`). CAPS-4 (task 5431)
+  raised them from 8 and 20. A read past it reads
   nothing and answers "Answer with what you have, and state the
   assumption".
+- **A question of several parts** (built 2026-12-22, task 3726, not merged).
+  One call of `crm_aggregate` with `fields` gives up to 5 measures of one
+  breakdown (CRM-Q25e part 2). So 5 measures over 8 months spend 1 of the 50
+  totals. One call for each figure spends 40, and that fits too. This task
+  changed no limit, no parameter and no tool text.
+- For an org on `CRM_MODULE_FIND_ORGS`, the line at the budget
+  (`BUDGET_LEFT_LINE`) also tells the model to list the parts that it did
+  not read, and to offer to go on. The next message of the member opens a
+  new budget. Off the list, the line is the line of before, byte for byte.
+- Limits: a split takes one measure word for all its fields, on one module,
+  with one group field. Measures in two modules take two calls.
+- Fences: `test_five_measures_over_eight_months_take_one_total` and
+  `test_a_reply_at_the_cap_says_what_is_left` in `test_crm_large_reads.py`.
+  `test_five_measures_of_one_site_over_eight_months_in_one_call` in
+  `test_crm_two_group_r8.py` reads a real database.
 - A run with no holder (a batch run off the answer-first list) has no
   cache and no budget, as before.
 
@@ -8186,6 +8660,10 @@ total of each of the first 2 fields, with the call's filters.
 
 - On the web the question is a card (`ASK FIRST`). On WhatsApp the gateway
   asks it in numbered text, with each total (`text_asks.with_figures`).
+- One question id holds many words, such as "fee" and "fee %". So an answer
+  and a pick decide only the word of the question (`terms.same_term`). Another
+  word gets no card, and nothing is stored for it. When nothing decides and the
+  totals differ, the chat asks in its reply, once in a turn (task 4343).
 - The pick goes through `questions.reply_as`. An admin's pick is the org
   answer. Each other member's pick is the member's own preference, and the
   proposed org answer, so the next member is not asked.
@@ -8216,6 +8694,23 @@ total of each of the first 2 fields, with the call's filters.
 #### 18.16.6 Part 6: each spelling of a value
 
 - A filter on a text or a select field of a module matches in any case.
+- A value keeps the letters and digits of every script, with the combining
+  marks that follow them. An emoji selector, an enclosing mark and a mark
+  with no letter before it are dropped. A mark is no letter in the 3-letter
+  rule. A value with no letter and no digit matches only itself (task 4280, a
+  fault that counted every value of another script as one).
+- "+" and "#" stay part of a value, each as a word of its own, so "C++" is not
+  "C". A minus stays only when it leads a number with no letter or digit
+  before it, so "-5" is not "5". A short form never drops "+" or "#", and a
+  value with a mark still makes a short form ambiguous. Both sides of the
+  filter trim a no-break space (task 4282).
+- Postgres lowers and trims the stored value and each counted value. Each
+  value is bound as it is and in its Python form, so a value that the answer
+  states is a value that the total counts (task 4377).
+- The read takes **every** distinct value of the field, because a short form
+  is sure only when each value was seen. The guard is `ALIAS_VALUES`
+  (100,000). A read that passes it counts the values equal to the asked one,
+  and no short form (task 4339).
 - `field_sql.text_matches` reads the distinct values of the field, and
   `terms.value_matches` counts each spelling of the value and each short
   form of it.
@@ -8271,6 +8766,492 @@ incident's shape with synthetic values, in
   direction. HANDOFF lists the hardening.
 
 ---
+
+### 18.17 The chat reads every module (CRM-Q34, 2026-11-17)
+
+The production log of 2026-11-17 holds 61 `crm_aggregate` calls of one
+member. Nine got 422, although the fields existed. The typed total refused
+four common query shapes, and it answered one more shape with a silent zero.
+No refusal named a step that works. So the model guessed again, spent its
+budget, and gave up or answered with another figure.
+
+**Flags on rung 0.** None. Each change turns a refusal or a silent zero into
+an answer or better words, and no answer that was right changes. This is the
+precedent of CRM-Q25e parts 1 to 4.
+
+#### 18.17.1 Rung 0: one CRM builder, three slices
+
+**CRM-Q34-1 · A number range, and a lookup by the id of a core record.**
+Status: built 2026-11-17 on `crm-rung0-mt-c18dfcf9` (task 3693), not merged.
+
+- **Outcome.** A range on a number field of a module answers. A lookup filter
+  that carries the Metorite id of a core record counts that record's rows.
+- **Scope.**
+  - `field.<key>.from` and `.to` on a field of `MEASURE_TYPES` compare the
+    guarded number of `_amount` with `>=` and `<=`. Each end is inclusive.
+  - A value that is no plain number reads as NULL and matches nothing. A JSON
+    number and a plain decimal string are values. `Rs. 0.00`, `NA`, `-`, an
+    empty string, null, an object, an array, `1e999` and `12,50` are not.
+  - The bound value takes the guard of the equality filter (`_decimal`). A
+    `from` past its `to` gives no record, as a date range does.
+  - `lookup_targets` and `lookup_ids` also resolve an id whose lookup target
+    is a core entity. The table comes from `modules.KNOWN_TARGETS`, the one
+    map that `resolve_links` reads, never from the caller. The read names the
+    org, and RLS holds the session. It reads `ext_id` by `id`, one read for
+    each such filter.
+- **Limit.** A Native record has no Zoho id, so its id still matches nothing.
+- **Fences.** `tests/unit/test_crm_rung0_r8.py` (dirty values, a core
+  contact, an org B contact) and `tests/unit/test_crm_large_reads.py` (the
+  core target reads its core table).
+
+**CRM-Q34-2 · The route's refusals name a working field, module or filter.**
+Status: built 2026-11-17 on `crm-rung0-mt-c18dfcf9` (task 3694), not merged.
+
+1. `q` on a module total: the route checks it after `module_scope`. Its 422
+   names the step `field.<lookup>=<the exact name>` first. Then it names the
+   lookup fields of the module, each with its target module, and the text
+   fields. Rung 1 makes `q` work.
+2. `group_by=status` on a module reads `group_field=@status` when the
+   catalogue names a status field. Else its 422 names the select fields.
+3. `unknown_field` names the key without `.from` or `.to`. It names at most 3
+   close fields of the module, by key or label (`difflib`, cutoff 0.5). When
+   the key or label is on another mirrored module of the org, it names at
+   most 3 such modules. One read of `crm_field_defs` over the mirrored set,
+   on the 422 path only, in `field_sql.py`. Each name is cut to 60
+   characters and quoted.
+4. A range on a text field is a 422. It names the date and number fields of
+   the module, and the filter `field.<key>=<value>`.
+
+- **Fences.** `tests/unit/test_crm_rung0.py` (each refusal, and an AST fence
+  on the steps of `aggregate._read`) and `tests/unit/test_crm_rung0_r8.py`
+  (the field-home read never names a field of org B).
+
+**CRM-Q34-3 · The tool's text: a zero says it, and a refusal costs no total.**
+Status: a second builder takes it, in `crm_tools.py` only.
+
+- A total whose filters matched no record says "No record matches these
+  filters". A 422 spends no `AGGREGATE_BUDGET` count. `status=` on a module
+  names `field_filters {'@status': <value>}`.
+
+**CRM-Q34-11 · A text field that holds numbers gives a total.**
+Status: built 2026-11-18 on `crm-q34-11-mt-37c6f980` (task 3728), no flag.
+
+- **Why.** A member's module `Invoices` keeps a fiber length and a battery
+  fee in TEXT fields. The chat said "the field is free text" and gave no
+  month totals.
+- **The rule: strict, never a guess.** A wrong total that looks right is
+  worse than a refusal. A text value is a number only when its whole shape
+  is clearly a number. The route counts each other value and names it.
+- **Scope.** Module fields of type `text` only. The core custom fields of
+  contacts, leads, deals and companies are out of this slice. Nothing
+  changes the type in `crm_field_defs`, because the sync owns it.
+- **A number** (`field_sql.TEXT_NUMBER_PATTERN`):
+  - ASCII digits only. No leading zero, so `0` and `0.5` are numbers and
+    `007` is a code.
+  - An optional minus, only as the first character and before any
+    currency mark. `-₹500` and `-Rs 500` are -500. `Rs-5`, `RS-485`,
+    `₹-500` and `- 5` are not numbers, because a code such as `RS-232`
+    has that shape.
+  - Commas only in a Western (`1,234,567`) or an Indian (`12,34,567`)
+    grouping. `1,5`, `12,34` and `1,2,3` are not numbers.
+  - An optional `.` and 1 to 30 digits. At most 30 digits before it.
+  - One currency mark before or after it (`₹`, `Rs`, `Rs.`, `INR`, in any
+    case), or a `%` after it. Outer white space and U+00A0 are trimmed.
+  - At most 32 characters. A JSON number stays a number.
+- **Not a number.** Ranges, dates, any slash, exponents, `NaN` and
+  `Infinity` are not numbers. A unit word (`500 m`), two numbers, brackets
+  and a trailing minus are not numbers either. Nor is a digit of another
+  script, or a JSON list, object or boolean.
+- **No value.** A blank value, `-`, `—`, `NA`, `N/A`, `nil`, `none`,
+  `null` in any case, a JSON null and a missing key. Zero is a number.
+- **The gate** (`admit_text_numbers`). ONE statement reads three counts
+  over the whole module. It counts the numbers, the values with no value,
+  and the values that are not numbers. With no number, the read is a 422
+  with the three counts. Below half of the filled values, the field is a
+  code or free text. Then the 422 also names the most common shapes.
+- **The shapes.** The same statement reads the 2 most common shapes of
+  the values that are not numbers. A shape keeps the structure only: a
+  digit run is `9` and a letter run is `a`. So no stored value leaves the
+  database.
+- **One scan for every key** (`text_numbers_sql`). The statement reads
+  the module once, for all the text keys of the call. A LATERAL VALUES
+  list gives one row for each record and key. So a split of three text
+  keys detoasts the module once, and not three times.
+- **Three places read it.** A measure (`sum`, `avg`, `min`, `max`), a
+  split of `fields=` and a `.from` or `.to` range. They use the one
+  builder, `_amount`. A text equality filter stays a text filter, in a
+  call that also sums the field.
+- **What the model reads.** The answer names the three counts and the
+  shapes. The answer of a grouped total names them as well, also when no
+  matched value is a number. `crm_list_fields` names the use of a text field of a module.
+  No tool docstring changed.
+- **No flag.** Each call that this changes was a 422 before. A call that
+  names no text field sends the same statements, and its answer is the
+  same to the byte.
+- **Limit.** The count reads each record of the module once more, on each
+  call that names a text field. This is one scan, for any number of text
+  keys. The statement timeout of the read holds it. Nobody measured it
+  yet on a large module.
+- **Next (CRM-Q34-11b, planned).** A number with one unit word, then
+  negatives in brackets and lakh or crore words, when the data shows them.
+- **Fences.** `tests/unit/test_crm_text_numbers.py` is hermetic. It pins
+  the SQL of every other field to the byte, the pattern, the gate, the
+  equality filter, the wire and the tool text.
+  `tests/unit/test_crm_text_numbers_r8.py` runs on Postgres. Its matrix
+  reads each raw value back through the route. It also proves a month
+  sum against an independent SQL sum, the gate, org B, and a number field
+  as before.
+
+**SEM-6 · The scripted replay of the refusal shapes.** Status: built 2026-11-17
+(task 3723), no flag, no model. `evals/semantic/` sends the shapes of
+CRM-Q34-1 to CRM-Q34-3 to the real routes on a synthetic org, and asks 20 fixed
+questions. Its fence is `tests/unit/test_semantic_eval_scripted.py`.
+
+#### 18.17.2 Rung 1
+
+`q` on a module (CRM-Q34-7) is Rung 1, dark behind a new flag. One filter
+builder for a module list and a module total (CRM-Q34-4) is Rung 1 too.
+
+**CRM-Q34-7 · `q` finds across a module.**
+Status: built dark 2026-11-17 on `crm-q34-7-mt-66a5c0f2` (task 3700), not
+merged. Flag `CRM_MODULE_FIND_ORGS`, empty. A flip is `enforcement-flip`.
+
+- **Outcome.** `q` works on `GET /crm/modules/{module}/records`, and on
+  `GET /crm/aggregate` with `entity=module:<Name>`. It finds the records
+  that hold each word of `q` in the name, a lookup name or a text value.
+  Case does not matter.
+  The total counts exactly the rows that the list shows for the same `q`.
+- **The one predicate.** `field_sql.find_where`. The total (`aggregate._read`)
+  and the list (`modules._find_page`) both call it. Each row builds ONE text,
+  `concat_ws` of the name and each value, over the detoasted copy
+  (`DETOAST_JOIN`). Then `ILIKE ALL` takes one pattern for each word.
+- **The fields.** The fields of type `text`, `textarea`, `email`, `phone`,
+  `url` and `lookup` in the field definitions of the module, by position. A
+  lookup gives the name of an object or a string. A text field gives a
+  string, a number or the name of an object. An array and each other value
+  give nothing, so the JSON text of a value never matches. At most 40
+  fields (`FIND_KEYS_MAX`), because Postgres takes at most 100 arguments in
+  one call. A field past the cap is not searched, and the tool text says so.
+- **The words.** The words are the ones of `core.search_words`, the splitter
+  of the core lists. A word holds a letter or a digit, so `&`, `/` or `-`
+  between two words is no word. A `q` with no letter and no digit is no
+  `q`. A `q` of more than 8 words is one phrase. A `q` of more than 200
+  characters is the 422 of `search_words`, and a NUL is the 422 of
+  `refuse_nul`. `%`, `_` and `\` in `q` are literal: `like_pattern` escapes
+  them. The core lists do not escape them (`core.search_where`), and this
+  slice does not change them.
+- **The near pass.** Only when the exact pass counts no row. ONE read takes
+  at most 2,000 stored names (`NEAR_NAMES_SCAN`) under the same filters. A
+  stored name is the record name or a lookup name. The most frequent come
+  first, then the order is by name.
+  `acb_common.name_match` scores them in a thread, with the deadline of
+  HRD-18b. The words are the ones of `core.near_words`: a `q` of at most 3
+  words gets the pass, and each word of 4 letters or more. Such a word also
+  matches a row that holds one of its 10 nearest names (`NEAR_SCORE`). A
+  name that holds the word itself is no near name. The answer then carries
+  `near`: the names it counted. Each list row of the near pass carries `near: true` and its name
+  in `matched`.
+- **A zero.** When no row matches, the answer carries `nearest`: at most 3
+  stored names whose `name_score` against `q` reaches
+  `NEAR_CANDIDATE_SIMILARITY`. Each name is one line of at most 60
+  characters. The chat tools put each name between double quotes and keep
+  an apostrophe, so the next `q` with that name finds the record.
+- **Timeout.** The list reads run under the LOCAL statement timeout of the
+  total, 10 s, and a cancel is the same 503 `aggregate_timeout`.
+- **Visibility.** The reads run in the member's tenant session, so RLS keeps
+  them in the org. A module record has no visibility of its own: the CRM
+  access rule admits the member to every record of the org, or to none.
+- **Flag off.** `q` on a module total is the 422 of CRM-Q34-2, and the list
+  matches the record name only, byte for byte.
+- **Not in this slice.** `field.<key>` on the module list (CRM-Q34-4 below),
+  and an index of the row text (no migration).
+- **Fences.** `tests/unit/test_crm_module_find.py` holds the AST fence on
+  the one builder, the flag, the caps, the escape and the near bounds.
+  `tests/unit/test_crm_module_find_r8.py` proves that the list and the total
+  agree and that org B stays out. It also proves that 30,000 rows of 3 KB
+  answer inside the 10 s timeout.
+
+**CRM-Q34-4 · One filter builder for a module list and a module total.**
+Status: built dark 2026-11-19 on `crm-q34-4-v2-mt-3697` (task 3697), on
+main after CRM-Q34-7, and not merged. Flag `CRM_MODULE_FIND_ORGS`.
+
+- **Outcome.** `GET /crm/modules/{module}/records` takes `field.<key>` and its
+  `.from` and `.to` ends. A list and a total with the same filters hold the
+  same records. The route is the whole slice: the tool is not changed, so it costs no
+  token of the Studio budget. The tool arguments are the follow-up
+  (CRM-Q34-4c below).
+- **One builder.** The list calls `field_sql.module_field_where`. It makes the
+  same three calls as the total: `text_matches`, `lookup_ids` and
+  `module_where`. `custom.<key>` stays for the UI in this slice. A later slice
+  sends it through the same builder.
+- **Flag off.** A list with a `field.<key>` is a 422 that names `crm_aggregate`
+  with `field_filters`. The list never drops a filter in silence. A list with
+  no `field.<key>`, and `custom.<key>`, answer byte for byte as before.
+- **Token budget.** The Studio chat at the pack cap fits its found tools in
+  30,000 schema tokens. Each CRM tool text counts about three times, because
+  the request holds the CRM tools more than once. The texts of `crm_aggregate`
+  and `crm_list_module_records` are NOT changed here.
+- **Fences.** `tests/unit/test_crm_module_list_filters.py` holds the AST fence
+  on the one builder and the tool. `tests/unit/test_crm_module_list_filters_r8.py`
+  proves that a list and a total count the same records, that an unknown field
+  is a 422 on both, and that org B stays out.
+- **CRM-Q34-4c (follow-up row, not built).** `crm_list_module_records` takes
+  `field_filters` (sent as `field.<key>`), and `fields`: 1 to 5 distinct keys
+  that show each value on each row, cut at 80 characters. `field_filters`
+  alone costs about 49 tokens of the Studio budget (room 1186 against main
+  1235), and `fields` costs more. The owner choice is to raise
+  `FIND_SCHEMA_TOKENS` by about 60. Without that, another tool text must free
+  the tokens.
+
+**CRM-Q34-5 · The filter words that a member needs.**
+Status: built dark 2026-11-20 on `crm-q34-5-mt-963474b0` (task 3698), not
+merged. Flag `CRM_MODULE_FIND_ORGS` (`flags.module_find_allowed`).
+
+- **Outcome.** A module total and a module list take five filter words after
+  `field.<key>`. The Rung 4 filter sidebar sends the same words.
+  - `.has=<text>`: the value holds the text, in any case.
+  - `.starts=<text>`: the value starts with the text.
+  - `.not=<value>`: the exact negation of `=`. A record with no value matches.
+  - `.in=a,b`: one of the values. Each value matches as `=` matches it.
+  - `.empty=true|false`: the field holds no value, or a value.
+- **One parser, one builder.** `field_sql.filter_end` parses each word, and it
+  also parses `.from` and `.to`. A key of the module wins over a word. So a
+  field whose key is `Notes.has` stays that field. `_word_filter` builds each
+  clause, and `_filter` calls it. `module_where` serves the total and the
+  list, so both count the same records.
+- **The query grammar.** `lower_pair` lowers each word to the op of a query
+  leaf: `contains`, `starts`, `ne`, `in` and `is_empty`. A lowered leaf builds
+  the clause of its word through `_filter`. `starts` is no op of
+  `acb_common.studio_query`, and that module did not change. No native query
+  leaf takes a word yet (`QUERY_OPS` did not change). `lower_pair` has no
+  production caller: only tests call it, until SEM-1b-2.
+- **A trap for SEM-1b-2.** `_QUERY_ENDS` maps `ne`, `is_empty`, `contains` and
+  `in` to the word ends. The CRM `.not` holds the records with no value, and
+  the Studio `ne` does not. When SEM-1b-2 admits a native `ne`, it must not
+  reuse the end `.not` without a decision.
+- **The matrix.** A text field, a picklist, a lookup and each other type take
+  `=` and the five words. A text field takes a range only when it holds
+  numbers (CRM-Q34-11).
+
+  | Type | `=` | `.from` `.to` | `.has` `.starts` | `.not` | `.in` | `.empty` |
+  |---|---|---|---|---|---|---|
+  | number, decimal, currency, percent, a sum | yes | yes | 422 | yes | yes | yes |
+  | date, datetime | yes | yes | 422 | yes | yes | yes |
+  | boolean | yes | 422 | 422 | yes | 422 | yes |
+  | text, select, lookup, multiselect | yes | 422 | yes | yes | yes | yes |
+
+  Each 422 of a word names every word that the field takes.
+- **`.has` and `.starts`.** `ILIKE` with `like_pattern`, the escape of the
+  module find. So `%`, `_` and `\` are literal. Case folds in the collation of
+  the database, as `q` does. Nothing removes an accent. A lookup reads the
+  name of its target and never its id. A text field reads a string, a number
+  or the name of an object. In a list it reads each string, number and
+  object name. A name counts only when it is a JSON string or number
+  (`_name_text`), and `q` of CRM-Q34-7 reads the same guarded name. It never
+  reads an element that is a list. So the JSON text of
+  a value or of an element never matches. The text holds 1 to 200 characters.
+- **`.not`.** `NOT coalesce(<the clause of =>, false)`. A text value counts
+  its stored variants, as `=` does. A lookup by a Metorite id also matches its
+  Zoho id.
+- **`.in`.** The grammar of `custom.<key>.in`: `core.in_parts` splits on
+  commas, trims each part and drops an empty part. At most 50 values of at
+  most 200 characters. More is a 422 before any read. A comma cannot be
+  inside a value. `text_matches` reads the stored values of a key once, for
+  all the values of an `.in`.
+- **`.empty`.** No value is a missing key, a JSON null, a text that trims to
+  nothing, or an empty list. This is the one meaning on a text field, also
+  when the same call reads the field as numbers. `NA` and `-` are values for
+  `.empty`. The words of `NO_VALUE_WORDS` count only for the number read of
+  CRM-Q34-11. A number field reads each value that is no plain number as
+  empty, through `_amount`. A date that does not exist is a value.
+- **The answer.** The answer names the filters that the route read as words
+  (`filter_words`, absent with none). `filters_line` says only those in
+  words, so a real field `Notes.has` keeps its old text. `.not` reads "is not
+  X, or has no value". After a call with a word, the tool says how many
+  matching records hold no plain number in the measured field, from `values`
+  against `records`. The text of each older
+  call does not change. The field search (`FIELDS_SEARCH_HINT`) names the
+  words. No tool docstring and no parameter changed, so the Studio room did
+  not change.
+- **Flag off.** A word is the 422 `unknown_field` of before. Each other call
+  builds the SQL of before, to the byte, and its answer is the same.
+- **A range on a text field of numbers.** `.from` and `.to` on a CRM-Q34-11
+  text field work on the total only. The list never admits text numbers, so
+  there the range is the 422 of a text field. This is as before this slice.
+- **Limit of the filter line.** `=` writes each counted stored value as it
+  is stored, so a newline or a quote in it reaches the line. This is old
+  text on main, and a quoted form would change the text of each older call.
+  A word quotes each counted value, and it drops each quote of member text.
+- **Not in this slice.** The overlay of a core entity (`overlay_where`) and
+  `custom.<key>` of the core lists take no word. A native query leaf takes no
+  word. This slice adds no index for `.has`, and no migration.
+- **Cost.** `.has` reads the one detoasted copy of each row. The box measured
+  30,000 rows of 3 KB on 2026-11-20, and the statement ran in 89
+  milliseconds. A whole total answered in 0.11 seconds, and a list page in
+  0.20 seconds. The timeout of 10 seconds and the paging of 50 groups did not
+  change.
+- **Fences.** `tests/unit/test_crm_filter_words.py` is hermetic. It holds the
+  parser, a key over a word, the matrix and the flag off. It pins the SQL of
+  before as hashes from the base commit. It also holds the escape, the limits
+  of `.in` and the tool text. `tests/unit/test_crm_filter_words_r8.py` runs on Postgres with hostile
+  and dirty values. It proves each word against an independent SQL count, on
+  the total and the list. It also proves org B, the flag off and the time
+  over 30,000 rows.
+
+**CRM-Q34-10 · Two group fields, and pages of groups.**
+Status: built 2026-11-18 on `crm-q34-10-mt-a22ac1fb` (task 3727), not merged.
+Dark behind `CRM_MODULE_FIND_ORGS`. No migration.
+
+- **Need.** A member asked for each site by month, over several hundred sites.
+  The total took only one field as its group, and it kept only the 50
+  largest groups.
+- **Outcome.** A module total takes `group_field2`, a second group field. At
+  most one of the two fields is a date, and `bucket` goes to it. The route
+  pages such groups in SQL with `group_page` and `group_page_size` (1 to
+  200, default 50). A total of one field can go past its 50 largest groups
+  with `group_page=2` and on. A paged answer gives `group_count`,
+  `group_page` and `group_pages`.
+- **Scope.**
+  - A page of two fields is in the order of the value, largest first, then
+    each key. A key ends the order, so two pages never share a group.
+  - Page 1 of one field is the answer of today, byte for byte, with one
+    exception. On the list, a value group of a module with more than 50
+    groups cuts its 50 groups in the order of page 2 (`aggregate.cut_key`),
+    so page 2 continues it. With 50 groups or fewer, off the list, on a core
+    entity, and for a date group, a split, a key word or `q`, page 1 keeps
+    the order of today. When page 1 leaves groups out on the
+    list, it carries `next_group_page: 2`. The tool
+    then ends its "Other" line with "Ask for page 2 for the next groups." in
+    place of "Narrow the filter to see them."
+  - Page 2 on of one field takes the order in which page 1 cut its 50
+    groups: the value rounded to 2 places, largest first, then the label of
+    the group by code point, then the key by code point with a NULL key last
+    (`field_sql.one_group_order`). Page 1 breaks a tie the same way
+    (`aggregate.cut_key`). So page 2 starts where page 1 stops.
+  - A later page of one field holds 50 groups, as page 1 does. Another
+    `group_page_size` gives a 422. Two fields take 1 to 200.
+  - `total` and `records` stay the answer over every group. A group with no
+    value in a field is its own group, with the label "(none)".
+  - The filters are the ones of the module total of today, through one
+    helper (`aggregate._module_filters`). That covers the filter words of
+    CRM-Q34-5 and the `query` of SEM-1b, so a paged answer counts the same
+    records. A paged answer carries `filter_words` and `text_numbers` too.
+  - A core entity, two date fields, one field twice, a bucket on a value
+    field, and a split with two fields each give a 422.
+  - Off the list, `group_field2` gives a 422. It names the way without it:
+    group by one field, and filter by the other. The route ignores
+    `group_page` and `group_page_size`, so every other call gives the answer
+    of today. A `group_page` past 1,000,000 gives a 422 on the list.
+  - The tool `crm_aggregate` takes `group_field2` and always sends it. It
+    sends the page only with `group_field2`, or for page 2 on of one module
+    group.
+- **Limits.** A page past 1 of one date group gives the answer of page 1
+  again. So does a page past 1 with a split, a `group_by` key word or a `q`.
+  Those groups cannot continue in the order of the value, and that answer
+  says to narrow the filter. A paged answer has no findings of one day. Its
+  `other` is None, and its `omitted` counts the groups that are not on the
+  page. A `q` filters a two-field
+  answer by its exact words, with no near pass. On the list, page 1 of a
+  value group of a module with more than 50 groups rounds the exact numeric
+  of each group. It rounds
+  half away from zero, as page 2 does (`aggregate.cents`). There, two groups whose
+  values differ by under half a cent can change places on page 1. So can the
+  set of groups at the cut of 50, and `other`. The shown values and the
+  total do not change.
+- **Fences.** `tests/unit/test_crm_two_group.py` holds each refusal, the SQL
+  of one group field, both orders and the tool text.
+  `tests/unit/test_crm_two_group_r8.py` checks each group of each page
+  against an independent `GROUP BY`. It also checks the list count, org B,
+  the base answer byte for byte, the 503, and 30,000 records in 200 groups.
+  Through the tool, it checks a split, the near pass of `q`, and a date
+  group in time order. It walks 122 tied groups whose names sort the other
+  way from their ids.
+
+#### 18.17.3 Rung 2
+
+A rule can name the field that it is about, and the chat then sees the rule
+where it reads that field.
+
+**CRM-Q34-8 · A rule that names a field.**
+Status: built dark 2026-12-22 (task 3702) on `crm-field-rule-3702`, not merged.
+Dark behind `CRM_RULE_FIELDS_ORGS`, empty. A flip is `enforcement-flip`. Tier
+HIGH: a migration, a member write and a privacy line. Fences:
+`test_crm_rule_fields.py` and `test_crm_rule_fields_r8.py` (R8).
+
+- **Demo.** A member says "Rent Basic Amount is per month" in the chat. The
+  card names the field by its label, and the member saves the rule. Then the
+  member asks for a total of that field, and the answer shows the rule. A field
+  list and a refusal of that field show it too.
+- **The problem.** A business rule (CRM-Q33, §18.15) is free text for the whole
+  CRM. The chat reads it in the facts, far from the field that it is about. So
+  a total of the field can go out without it.
+- **The store.** `crm_business_rules` gets two nullable columns:
+  `about_entity` and `about_field`. One CHECK holds both or neither. The entity
+  is `leads`, `deals`, `contacts`, `organizations` or `module:<ApiName>`. The
+  field is the real key, never a label. No foreign key joins them, so a field
+  that goes breaks no read.
+- **The proposal.** `POST /crm/rules/propose` takes `module` and `field`, both
+  or neither. `modules.resolve_module` and `FieldScope.ref` with `by_label`
+  find the real names. A core record type reads its custom fields through
+  `core_scope`. An unknown name is the 404 or the 422 of today, and the route
+  holds nothing. The hold in tenant Redis carries the pair. The confirm reads
+  the pair from the hold only, never from the request.
+- **The three places.** One reader, `rules.rules_for_fields`, serves each one.
+  1. The field list. `GET /crm/fields/{entity}?rules=1` adds `rules` to a field
+     that has one. Only the tool asks for it.
+  2. The total. `GET /crm/aggregate?rules=1` adds `field_rules` for each field
+     that the call names: the measure, a split, a group and a filter. Only the
+     tool `crm_aggregate` asks for it. The run of a verified question in the
+     chat reads the same route and never asks. The weekly digest calls
+     `compute`, which adds no rule. A sandbox script gets none.
+  3. A field's refusal, defined below. With `rules=1`, the detail of the 422
+     gets the key `field_rules`, outside `message`.
+- **A field's refusal.** It is a 422 on a field that resolved to a real key.
+  Three refusals are of this kind: `unfit_field`, the refusal of a text field
+  that holds no numbers, and `ambiguous_value`. `unknown_field` names no real
+  key, so it shows no rule.
+- **The text.** Each rule goes through the data fence
+  (`tool_refusals.data`), because a member wrote it. One answer shows at most
+  10 rules and counts the rest. The rules come after the working step of a
+  refusal. A rule never changes a total, and the answer says so.
+- **Privacy.** A member reads the org's rules and their own rules, never the
+  rule of another member. An admin is no exception. Other people can read a
+  chat that is not solo, so there the tool shows the org's rules only
+  (`executor.run_is_solo`).
+- **The writers.** The admin check of an org rule runs at the proposal and at
+  the confirm. The check of the member's own words does not change. `PATCH`
+  keeps the pair. The Change history holds the pair, and Undo works for a new
+  rule and for a rule of before the migration.
+- **Flag off.** Each route answer and each tool answer is byte for byte the
+  one of before. The tool sends no `module` and no `field`.
+- **Not in this slice.** The settings screen, new arguments of
+  `crm_edit_rule` or `crm_list_rules`, the mapping prompts, a new tool, SEM-9
+  and a rule that changes a total by itself. The field search does not show a
+  rule.
+- **Done when.**
+  1. With the flag off, each answer is the one of before.
+  2. A label stores the real module and key. A call with one of the two, or
+     with an unknown field, holds nothing.
+  3. After the confirm, the rule shows on that field in the field list, the
+     total and the `unfit_field` refusal. It shows on no other field, and not
+     on the same key of another module.
+  4. The own rule of member A never shows to member B or to an admin. Org B
+     never reads a rule of org A.
+  5. A member who is no admin gets 403 `rule_admin_only` for an org rule, at
+     the proposal and at the confirm.
+  6. A hostile rule shows only inside the data fence. A long refusal keeps its
+     working step.
+  7. The digest, a verified question and a sandbox script carry no rule.
+  8. Undo works for a new rule and for an old one.
+  9. The migration runs twice, and the INSERT of before still works.
+  10. A field that is gone breaks no read.
+- **Verify.** Run `bash scripts/dev_db.sh` first.
+
+      uv run pytest tests/unit/test_crm_rule_fields.py
+      uv run pytest tests/unit/test_crm_rule_fields_r8.py
+      uv run pytest tests/unit/test_tool_schema_diet.py tests/unit/test_flag_reload.py
+
+**CRM-Q34-8a · Not chosen.** The audit of task 3702 named it, and no builder takes it.
 
 ## 19. The daily-use UX (2026-10-12)
 
@@ -8420,13 +9401,13 @@ means that the slice works in Mirror mode with no write-back (CRM-Z9).
 | **CRM-S1** Follow-ups in the one task store | A follow-up is a `pm_tasks` row with a link to its record. It shows in My Tasks and Calendar, and one tick completes it everywhere | AGENT-SAFE (the §6 row) | L | A shape of the entity link that the owners of the task store agree | Y |
 | **CRM-X5** Activities | A rail row with my overdue, today and upcoming activities, each with its record | AGENT-SAFE | M | CRM-S1, for Metorite tasks | Y |
 | **CRM-I1** Pipeline health and "Needs you" | A health strip: stale deals, slipped close dates, no next step, no touch in 14 days, closing this month. My stale deals reach "Needs you". An admin sets idle days for each stage in Mirror mode too (UX-Q5) | AGENT-SAFE in the app. A push or a mail waits for UX-Q4 | M | CRM-X3 | Y |
-| **CRM-X8** A board you can shape | Card fields, a choice of lane sum, "Load more" in a lane, a lane that folds, and one summary lane for won and lost deals | AGENT-SAFE | M | CRM-Q8 (built) | Y |
+| **CRM-X8** A board you can shape | Card fields, a choice of lane sum, "Load more" in a lane, a lane that folds, and one summary lane for won and lost deals. The choice of lane sum stays open (§21.6) | AGENT-SAFE | M | CRM-Q8 (built) | Y |
 | **CRM-U3 and CRM-U4** Fast, and one look | A revisit paints at once. Skeletons, empty states with a way out, the shared lane colours, a flash where a card lands, and undo after a Native move | AGENT-SAFE | M | Nothing | Y |
 | **CRM-X0** Setup, connection and start over (owner report, §19.11) | One setup hub. Reconnect keeps the records. A change that needs an empty CRM offers a download, then drops the records | AGENT-SAFE | M | CRM-Q6a | Y |
 | **CRM-I2** Targets and the forecast by month | A target for each member, the forecast by month against it, "₹X to go", and a Home card | AGENT-SAFE (UX-Q2 answered) | M to L | Nothing | Y |
 | **CRM-X6 and CRM-X7** Win moments and streaks | A calm toast and a flash when a deal is won. A private count of working days with a logged call, meeting or note | AGENT-SAFE (UX-Q1 answered) | S and M | CRM-I2 for "% of target". CRM-S1 or CRM-X5 for the counts | Y |
 | **CRM-I3** Deal brief | A "Brief" button that writes 4 to 6 lines about one deal and suggests the next step | OWNER-GATE: UX-Q3 | M | The AI meter (H-171) | Y |
-| **CRM-X9** Keyboard | A row cursor with `j` and `k`, Enter to open, keys that compose in the sheet, and a `?` sheet of shortcuts | AGENT-SAFE | S to M | CRM-X1, CRM-X4 | Y |
+| **CRM-X9** Keyboard | A row cursor with `j` and `k`, Enter to open, keys that compose in the sheet, and a `?` sheet of shortcuts. ✅ Built 2026-12-01 (task 4601): the row cursor, Enter and the `?` sheet. The keys that compose in the sheet stay open | AGENT-SAFE | S to M | CRM-X1, CRM-X4 | Y |
 | **CRM-X10** Mobile | One lane at a time with a lane picker, lists as cards on a phone, "Log this call" after a tap to call, and a composer that stays in view | AGENT-SAFE | M | CRM-X4 | Y |
 | **CRM-X11** Reports you can click | A period picker, a compare with the period before, charts on `LiveChart`, and a bar that opens the deals behind it | AGENT-SAFE. A scheduled send waits for UX-Q4 | M | CRM-X1 | Y |
 | **CRM-Q13** Tags, and Follow | Zoho tags as chips and as a filter. Follow a record, and its changes reach "Needs you" | AGENT-SAFE. A new Zoho scope is an owner act (§12) | M | CRM-I1 | Y |
@@ -8469,7 +9450,7 @@ names the question as the audit asked it.
 
 | Question | Answer | Effect |
 |---|---|---|
-| **UX-Q1.** Win moments and streaks. Is a win moment on by default? Does the team see a win, or only the owner of the deal? Is a streak private? | **Calm.** The deal owner sees a short toast and a card flash. The team sees a "wins this week" line. A streak is private to its member. No confetti by default | CRM-X6 and CRM-X7 become AGENT-SAFE. The gateway never sends one member's streak to another member |
+| **UX-Q1.** Win moments and streaks. Is a win moment on by default? Does the team see a win, or only the owner of the deal? Is a streak private? | **Calm.** The deal owner sees a short toast and a card flash. The team sees a "wins this week" line. A streak is private to its member. No confetti by default | CRM-X6 and CRM-X7 become AGENT-SAFE. The gateway never sends one member's streak to another member. ⚠️ *Amended by D240 (2026-11-30): the streak (CRM-X7) is dropped, and the win moment stays.* |
 | **UX-Q2.** Targets. Monthly or quarterly? For each member or each team? Who sets a target, and who sees the progress of the others? | **Monthly, for each member.** An admin sets a monthly ₹ target for each rep. Everyone sees the team total. Each rep sees their own progress | CRM-I2 becomes AGENT-SAFE. Its `crm_targets` row holds one member and one month. The report route gives a rep the team total and their own row only |
 | **UX-Q5.** Idle days for each stage in Mirror mode. May an admin set `max_dwell_days` while Zoho owns the stages? | **Yes, as a Metorite-only setting.** The limit lives only in Metorite and never writes to Zoho. A stale deal shows its colour and reaches "Needs you" | CRM-I1 builds it. It unlocks that one column in `components/PipelineSettings.tsx` and in the mirror write guard, and `test_crm_mirror_readonly.py` names the column. No Zoho write path reads it |
 | **UX-Q6.** Zoho write-back for Fracktal (CRM-Z9, §12) | **Build it, flag off.** The flag defaults to off. The owner checks write-back on a test deal, then turns it on for Fracktal | CRM-Z9 is AGENT-SAFE to build. Turning the flag on for an org stays the owner's act (§12). The consent note is §19.9. CRM-Z9 needs its own spec audit before dispatch |
@@ -8614,6 +9595,65 @@ pure rule is now in `lib/filterBar.ts` (`searchBoxSync`). On Leads, "Last
 touched" sits before the converted badge. Two findings stay open. The search
 box makes the Closing range wrap at 1440, and a `blue` stage follows the accent
 until CRM-U3.
+
+**HRD-18a: names as people say them (✅ built 2026-11-14, task 2997).** The
+spec is `chat_failure_modes.md` F1. Production showed the gap on 2026-11-14. A
+member asked for the order of "Sharath", and the deal named its contact
+«Sharat Satyanarayana». `search_crm("Sharath")` did not find that deal.
+
+- `core.search_where` splits `?q=` into words. Each word must match one search
+  column or one related name. The words join by AND, and the columns by OR.
+  The phone digits of the whole query stay one more alternative.
+- A deal also matches the names of its contacts and of its source lead. The
+  source lead converted into the deal, or the deal names it in `lead_id`.
+  `Entity.search_sql` is now `Entity.related_search`.
+- `core.related_hits` reads the companies, the contacts and the leads once
+  for a request, before the list query. The predicate then holds the hits as
+  bound `= ANY` values and no sub-select. The count, the page and each lane
+  of the board share that one read.
+- A `?q=` over 200 characters is a 422 on each reader of the predicate.
+- `?near=true` adds a near pass to a list read. The pass runs only when the
+  exact read finds no row, on page 1, for 1 to 3 words. It answers 20 rows at
+  most, nearest first, and `total` is 20 at most.
+- In that pass, a word of 4 to 40 letters can also match nearly. SQL only
+  finds candidates: `pg_trgm` `strict_word_similarity` at 0.3, 200 rows of
+  each table at most. Then `acb_common.name_match` judges each name, and a
+  near name scores 0.6 or more.
+- So the CRM search never calls near a name that the people lookups call
+  far. «Bharath Shah» is not near "Sharath", and «Sougata Maji» is near
+  "Swagata".
+- The reverse is not true yet. The CRM pass finds candidates by raw trigrams
+  first. So a pair whose raw letters differ a lot (Laxmi and Lakshmi) is near
+  in the people lookups and not yet in the CRM search. HRD-18b (task 3226)
+  closes that gap, and the cap of 200 candidates in the `also` mode too.
+- The command bar and the company search take a query of 300 characters.
+  `search_records` cuts it at a word bound to 200 (`core.clip_query`), so
+  the CRM is still searched. The 422 of the list routes stays.
+- Each row of the near pass carries `near: true`. When no row matches,
+  the answer of `search_crm` opens with "No record holds «…». Near spellings:".
+- `?near=also` does the same, and it also reads near rows when the exact read
+  finds rows. It adds 5 near rows at most that no exact arm holds. `total`
+  counts the exact rows only. Only `search_crm` asks for `also`.
+- A wrong exact hit must not hide the record that the member means. The
+  production case had two exact Sharaths and no «Sharat». So `search_crm`
+  lists the exact rows, then the section "Near spellings (may be the person
+  you mean):" with each id. A last line tells the model to ask the member
+  when the exact rows do not fit.
+- Cost: each `search_crm` call of a name runs one more near pass for each
+  record type. The seed of the verifier had 2,001 companies, 8,001 contacts,
+  5,001 deals and 4,000 leads. On it, the deal pass of `also` took 140 to
+  290 ms, against 2.7 to 8.7 s before repair round 2. The plans stay under
+  the JIT cost.
+- An exact deal read now reads three more tables, once each. On that seed it
+  took 40 to 90 ms, against 20 to 28 ms on `origin/main`. The lead and the
+  contact reads stay within 20% of `origin/main`.
+- The list screen, the export, the aggregate and the board stay exact, and
+  they get the word rule too. The command bar and the company search get no
+  near pass (HRD-18b). They now match a deal by the names of its contacts
+  and of its source lead, as the list does.
+
+Fences: `tests/unit/test_crm_near_search_r8.py` (R8),
+`tests/unit/test_crm_near_plan.py` and `tests/unit/test_name_variants.py`.
 
 ### 19.6 CRM-X2: The CRM joins the shell (✅ built 2026-10-12)
 
@@ -11506,7 +12546,17 @@ No agent gets SQL. `acb_skills/history_tools.py` records that rule.
    | `crm_stage_dwell` | `GET /crm/aggregate/stage-dwell` (new) | Item 2 |
 
 2. **One row cap.** A list tool takes `page` and `page_size`, and
-   `page_size` is 50 at most. A tool answer holds 50 rows at most. When
+   `page_size` is 500 at most (CAPS-4, task 5431, raised it from 50). The
+   tool reads route pages of 100, the route cap. A tool answer holds 500
+   rows and `TOOL_RESULT_SPILL_CHARS` (24,000) characters at most. A cut
+   answer ends with one CUT line, which names the rows shown and the file
+   path for every row. Only a tool with `page_size` takes the 24,000
+   bound. A tool with no `page_size` keeps its whole answer. A list that a
+   tool pages itself keeps pages of 50 (`LIST_PAGE`). The route pages by
+   offset, with no snapshot and no cursor. So a write between two route
+   reads can move a page edge by one row. Each route read runs its own
+   count. `READ_BUDGET` counts tool calls and not route reads, so a run
+   makes at most 200 x 6 = 1,200 route reads. When
    more rows exist, it ends with "More: page=N". `search_crm` and
    `get_pipeline` take the same cap of 50, in place of 25.
 3. **The aggregate routes.** New `routes/crm/aggregate.py`. Any member that
@@ -11660,7 +12710,7 @@ build follows the resolutions D1 to D11 of the dispatch.
 
 - **The tools.** `packages/acb_skills/acb_skills/crm_tools.py` holds the 12
   read tools. An answer holds 50 rows at most, and `page_size` goes up to 50
-  (D1). `search_crm` caps at 50. A 404 from the kill switch and a 403 from
+  (D1). CAPS-4 (task 5431) later raised `page_size` to 500 (item 2 above). `search_crm` caps at 50. A 404 from the kill switch and a 403 from
   the access rule each come back as a sentence (D3). A missing record is
   still an error.
 - **The family.** `crm` is `scope_governed` and in `DEFAULT_PROFILE` (D2).
@@ -12176,7 +13226,7 @@ Left out on purpose: the duplicate warning (CRM-S5), "Create another", and a com
 
 ### 20.21 CRM-U17: one way to save, one set of words, and three defects (2026-11-01)
 
-**Status.** CRM-U17a is built on branch `crm-ux-save-words-mt-6b2c2bd8` (2026-11-01), not merged. CRM-U17b is specified and not built. Owner choice, 2026-11-01: point 6 of the CRM UX brainstorm and the three defects come first. Metorite task #1318, under the CRM epic.
+**Status.** PR 1611 merged CRM-U17a on 2026-11-02. All five slices of CRM-U17b are merged: U17b-1 (PR 3496), U17b-2a (PR 3511), U17b-3 (PR 3575), U17b-2b (PR 3603) and U17b-2c (PR 3628). The last one merged on 2026-12-04. Owner choice, 2026-11-01: point 6 of the CRM UX brainstorm and the three defects come first. Metorite task #1318, under the CRM epic.
 
 **Gate.** AGENT-SAFE. No flag and no migration. One gateway change: the label of one system field (`routes/crm/core.py:706`). Everything else is frontend.
 
@@ -12188,6 +13238,16 @@ Left out on purpose: the duplicate warning (CRM-S5), "Create another", and a com
 |---|---|---|
 | CRM-U17a | The three defects, a refused edit keeps the input, no modal on a modal, one set of words | M |
 | CRM-U17b | `SaveMark` and `useAction` (UXD-5 items 1, 2 and 8, task #908), and the CRM settings use them | M to L |
+
+U17b sits on rung 3 "Work the deal" of §21.1. It has five slices. Each slice after U17b-1 changes only the screens of its row.
+
+| Slice | What | Task | Tier | Review |
+|---|---|---|---|---|
+| CRM-U17b-1 | The shared parts: `SaveMark`, `useAction` and `failureWords`. No screen used them in that PR. ✅ Merged, PR 3496 | 1318 | STANDARD, Opus builder | Nothing to see |
+| CRM-U17b-2a | Access and Record names use the parts. The two "saved" toasts go. ✅ Merged, PR 3511 | 4929 | STANDARD | The owner sees a preview first |
+| CRM-U17b-2b | PipelineSettings: the order of stages and lost reasons, the Hidden boxes, Column order "Custom", and the rename of a lost reason. ✅ Merged, PR 3603 | 4930 | STANDARD | D200, after 2a |
+| CRM-U17b-2c | The selects of "When a lead converts", the Sync health boxes, and the field studio order and Restore. ✅ Merged, PR 3628 | 4931 | STANDARD | D200, after 2a |
+| CRM-U17b-3 | Business rules: "Remove" offers Undo. ✅ Merged, PR 3575 | 4932 | STANDARD | D200 |
 
 #### CRM-U17a
 
@@ -12230,18 +13290,413 @@ Left out on purpose: the duplicate warning (CRM-S5), "Create another", and a com
 1. **The shared parts.** Build `SaveMark` (`src/components/ui/SaveMark.tsx`) and `useAction` (`src/lib/useAction.ts`) to the contract of `DESIGN_SYSTEM.md` §12, plus the one helper that turns a failure into words (UXD-5 item 8). They are UXD-5 items 1, 2 and 8. The rest of UXD-5 stays in task #908.
    - `SaveMark` shows "Saving…" after 300 ms, then "Saved ✓", and fades. A failure sits in its place with Retry.
    - A reversible change registers its undo in `lib/undo.ts`. Ctrl+Z undoes it, and the SaveMark shows "Undo" while "Saved ✓" shows. This puts Undo where the eye is (§12 beat 3), and no toast rises for a change that is on the screen.
+   - The failure helper is `failureWords` in `src/lib/failureWords.ts`. It never gives a status code, "Gateway error", `String(err)` or a stack. It never gives the message of an error that the platform made, such as a `SyntaxError` from `JSON.parse` or a browser `DOMException`. Its constructor is native code, and an app error such as `CrmError` is not. It never gives database text, a file path, a token or a bare address. Its default is "That did not work. Try again."
+   - The five old helpers. `ruleError` (`lib/rules.ts`) folds into `failureWords` at U17b-3, and it keeps its `CrmError` rule. A `CrmError` shows its message through `failureWords`. Any other error shows the fallback. The message of `errorPart` (`lib/fieldStudio.ts`) folds in at U17b-2c, and its place logic stays. `errorMessage` (`integrations/lib/connections.ts`) stays, because it reads a stored sync code. `describeError` (`src/lib/layoutBoundary.ts`) stays, because it words a page crash. `src/lib/chatTurnFailure.ts` stays, because chat takes its words from a server code. U17b-1 changes none of them.
+   - One label for a failed act: "Try again". Each failure sentence ends with it (`DESIGN_SYSTEM.md` §10), and the CRM uses it. "Retry" in this section means that act.
+   - The failed SaveMark grows with its reason. The reason can have 300 characters, so the mark clamps it to four lines, about 88 px with the button. The `title` and the live region keep the full words. Each screen of slices 2a to 3 lets the row grow, and never fixes its height.
+   - Each undo entry must be idempotent. The SaveMark Undo can run an older entry in place, and a later Ctrl+Z can run it again (`stepBackTo` in `lib/undo.ts`).
+   - `useAction` holds the 300 ms rule. `Button loading` still shows at once, because each caller of `Button` depends on it.
 2. **The CRM settings use them.** Each control that saves on change shows a SaveMark beside it. These are Access, the order of stages and lost reasons, the Hidden boxes, Column order "Custom", the selects of "When a lead converts", the Sync health boxes, the field studio order and Restore, and the rename of a lost reason.
    - A reversible change offers Undo.
    - A failure shows in the SaveMark and keeps the input.
    - The page banner shows only when a page fails to load.
    - The toasts "Access saved" and "Record names saved" go, because the SaveMark shows the result.
+   - Each CRM settings section has its own undo scope, `crm:settings:<section>`. Before U17b-2a no CRM file claimed a scope, so a stack from Projects or Email stayed alive in `/crm`. Slices 2a to 3 repair that.
+   - **Built, U17b-2a (2026-12-02).** The Access select and the Record names Save button each have a `SaveMark`. The write path is unchanged: `saveAccess` and `saveRecordNames`, with one `put` function that the Undo and the redo also call (`lib/saveUndo.ts`). Undo writes the stored value again, so it is safe to run twice. Undo has no conflict check: it overwrites a change that another admin made in between, as in Projects. A failed save shows its reason and keeps the typed names. The Access select shows the stored rule again, because that write is not optimistic. Try again repeats the write. `app/crm/page.tsx` claims one scope (`lib/undoScope.ts`). U17b-3 changed it: the scope is `crm:settings:<section>` on the settings tab and `crm` on every other tab. The section is the one that the page draws. A change of section or tab clears the entries. `UndoProvider` has no unmount effect, so the claim lives at the CRM root. A failed Ctrl+Z undo shows a toast from the root, because `useUndo().error` has no other reader. The two saved toasts and their failure toasts are gone. Fence: `crmU17b2a.test.ts`.
+   - **Built, U17b-2b (2026-12-04).** The stage order of deals and leads, "Column order" and the lost reason order have a `SaveMark`. So do each Hidden box and the rename of a lost reason. Each offers Undo. The specs are in `lib/saveUndo.ts`, and each goes through `keepInScope`.
+   - One mark sits under each list, and one sits under each lost reason row. So a mark stays when a row moves. The controls are off while a write runs.
+   - `settingsWrite` (`lib/store.ts`) runs each write and reads the lists again. A failed write sets no page banner. The store functions `orderStatuses`, `resetStatusOrder` and `reorderLostReasons` are gone.
+   - An order Undo reads the list first (`restoreOrder`). It drops a removed row and keeps a new row after the row that it follows. With no saved order before, Undo gives the Zoho order back. "Same as Zoho" still asks first, and it also offers Undo.
+   - Limits. The list mark is at the foot, so a move high in a long list can put it off the screen. A lost reason moves by drag only. The "Hide on the board" box of a stage sits in the Edit dialog, which has its own Save. Add and Delete stay as they were. Fences: `crmU17b2b.test.ts` and `crmU17b2bScreen.test.ts`.
+   - What each control decides is in `lib/pipelineSaves.ts`. After a failed re-read, the next Undo puts back what the screen wrote.
+   - A mark has its own line (`markLineClass`) and lies over nothing. An idle line has no height, so each row and header keeps its size from before this slice. The `SaveMark` stays mounted in that line, with its live region. A row grows while its mark shows, and the rows below it move back when the mark goes.
+   - A failed mark scrolls its line into view, once (`revealFailedMark`). A write that runs or succeeds scrolls nothing. The scroll does not animate, and it stops above the ask bar of the shell.
+   - **Built, U17b-2c (2026-12-04).** Each cell of "When a lead converts" has a `SaveMark`. So do each Sync box and "Pause syncing this". The field studio has one mark for the order, one for Restore, and one for retire and section delete. The specs are in `lib/saveUndo.ts`, and what each card decides is in `lib/cardSaves.ts`. The marks share `components/MarkLine.tsx`.
+     - A cell write reads the map first and changes its own cell only. So an Undo keeps a later change of another cell. A cell with a broken target offers no Undo, because the route refuses that target as a new row.
+     - An order Undo reads the layout first (`restoreLayout`). A Restore Undo retires the field again, and the records keep their values.
+     - A change of record type tab clears the undo entries, also those of Record names in the same section. A mark shows only on its own tab.
+     - The studio banner stays only for a refusal that comes after its dialog closed. Retire and section delete show their result in the mark, with no Undo.
+     - "Sync now" and "Sync only" start a run and save nothing, so they keep their toasts.
+     - A hold write offers Undo only when the key had a hold entry before it. With no entry, the mark shows "Saved ✓" alone, and Ctrl+Z writes nothing. So "Pause syncing this" never offers Undo. The reason: the route cannot remove an entry, and the auto-hold of the engine skips each key that has one. An Undo would turn off that protection, and the next run would import the module in full.
+     - Limits. A cell mark goes when its section closes. The studio marks are at the foot of a long list.
+     - Fence: `crmU17b2cScreen.test.ts`.
 3. **Business rules.** "Remove" deletes a rule at once with no way back (`BusinessRules.tsx:129`). It offers Undo, which writes the rule again.
+   - **Built, U17b-3 (2026-12-04).** "Remove" runs at once through `useAction` (`removeRuleSpec`, `lib/saveUndo.ts`). One `SaveMark` serves the card. It sits in the heading of the list that held the rule, so it stays when the last row goes. It shows the last removal only, and Ctrl+Z steps back through each removal, the newest first. The two Remove toasts are gone, and `ruleError` now cleans a `CrmError` through `failureWords`.
+   - The create route takes the words and the scope only. So the rule that comes back has a new id, a new by-line and a new time, and it goes to the end of its list. Its origin reads as the settings, so "in the chat" or "on WhatsApp" is lost. Its slug comes from the words again, so it can differ for a rule that changed after its create.
+   - A second Undo creates nothing, and a redo removes the new id. A failed create keeps the words and the scope for the next try. A full list (30 rules) refuses the Undo with its reason.
+   - Limits. A create that lands but loses its answer can make a second copy on Try again. A failed Undo from the mark also raises the root toast. U17b-2a shipped this with the approval of the owner, so it stays a known limit.
+   - The undo scope names the section, so Ctrl+Z on another section does nothing. The CRM root empties the stack when it unmounts (`leaveCrm`), so Ctrl+Z on People or Knowledge writes nothing. A write that lands after the member changed section or left records no Undo (`keepInScope`). One narrow case stays: an Undo that is running at that moment and then fails puts the old stack back (`createUndoRunner`). Fences: `crmU17b3.test.ts` and `crmU17b2a.test.ts`.
 
 Left out on purpose. The stage edit Modal and the field dialog stay. The pipeline editor on the board (brainstorm point 3) and the form designer (point 4) replace them later. The two steps of the Field map stay for CRM-U13c.
 
 **Done when (U17b).**
 1. Unit tests for each beat of `useAction`: the 300 ms pending, Saved, Undo through `lib/undo.ts`, the rollback, Retry, the kept input, and one submit for each intent (M3).
-2. Each control of item 2 shows "Saved ✓" after a save and its reason after a failure. Ctrl+Z undoes the last reversible change.
+2. Each control of item 2 shows "Saved ✓" after a save and its reason after a failure. Undo works through the SaveMark Undo button, and through Ctrl+Z when focus is not in a form control.
 3. The `visual-review` captures of the SaveMark in its three states, in the four contexts.
+4. These commands pass in `workbench/control_plane`:
+   - `npx tsc --noEmit -p tsconfig.json`
+   - `npx vitest run src/lib/useAction.test.ts src/components/ui/SaveMark.test.ts src/lib/failureWords.test.ts src/lib/undo.test.ts src/lib/uiGates.test.ts src/lib/theme/conformance.test.ts src/lib/theme/motion.test.ts`
+
+Why done-when 2 names a form control. `isTypingTarget` (`src/lib/keyboard.ts`) is true for each input and select, a checkbox too. After a click on a Hidden box or a select, the focus stays there, and `UndoProvider` ignores Ctrl+Z. We keep `isTypingTarget` as it is. It is a shared seam with 8 calls in 6 files.
 
 Fences (R7): the tests that hold each changed string and each beat. In build mode the slice adds no new fence file (`engineering_practice.md` §7a).
+
+## 21. The CRM UX plan (2026-11-30)
+
+**Status.** 📝 Planned 2026-11-30, task 4590. This section plans work. A slice
+is built only when its task says so.
+
+**Owner ask.** Make the CRM a better experience, with navigation and filters
+first. Compare it with Zoho, HubSpot and Odoo. Task 4590 holds the exact words.
+
+**Evidence.** One research pass read the CRM code at `c8ddca7f0d` and the help
+pages of the three products on 2026-11-30. Nobody ran the app. So each builder
+makes a defect red before the repair. Each "no such thing" claim rests on a
+narrow search, so check it again at dispatch.
+
+### 21.1 The ladder (D211)
+
+This ladder covers UX only. Its steps do not replace the rungs of the CRM
+project, so its slices take no `Rung N` tag.
+
+| Step | What a person can do after it | Slices (task) | Demo task |
+|---|---|---|---|
+| **0** Repair | The Leads board obeys its search. The phone sort works | UX-1 (4598), and the sort part of UX-2 (4599) | none |
+| **1** Find fast | Filter, save a view, see its count, move with the keys | UX-2 (4599), UI-1a (4600), UI-3 (3707), X9 (4601) | 4604 |
+| **2** Filter by anything | Filter by any field and operator, from a sidebar | Q34-4b (3711), UI-1g (4622), UI-1 (3705), UI-2 (3706) | 3704 |
+| **3** Work the deal | Related lists, a shaped board, a clear save, a phone | UI-4 (3708), UI-5 (3709), U17b (1318), X8b (4602), X10 (4603) | 4605 |
+
+**Later, one line each.**
+
+- An activities view, CRM-X5. It waits for follow-ups in the task store
+  (task 663).
+- Bulk select, owner change and stage change (task 2735). It is tier HIGH, and
+  it changes the gateway.
+- Reports that open the deals behind a bar, CRM-X11.
+- Pipeline health and idle days, CRM-I1 (task 1435).
+- Recent and favourite records, and counts on the rail.
+- Pipelines: tasks 2043 to 2046 already own them.
+
+### 21.2 The gaps, ranked
+
+The letters point to §21.5.
+
+| # | Gap | What the others do | What we do today | Slice |
+|---|---|---|---|---|
+| 1 | The Leads board drops search and "Converted" | Filters apply on a board (H4) | `loadLeadBoard` sends neither | UX-1 |
+| 2 | Filters take one value and a few shapes | Text, number, date and empty operators (Z1, H1). Operators by field type (O1) | One value, equals, and a date from and to | UI-1a, UI-1, UI-2 |
+| 3 | A saved view shows no count | Not verified | Chips with save, share and delete | UI-3 |
+| 4 | An empty list gives no way out | Not verified | One grey line | UX-2 |
+| 5 | Sort has two faults, and fixed mail and phone cells are plain text | Header sort (Z1), call and mail on a phone (H7) | "Default order" does nothing on a phone | UX-2 |
+| 6 | A list has no row cursor | Shortcut hints and a command key (O3, H5) | `j` and `k` work inside a record only | X9 |
+| 7 | A related list has no "View all" | Association cards (H8) | Counts and "Showing 50 of 73" | UI-4 |
+| 8 | A board cannot be shaped | Card fields (H4), folded stages (O5) | Lane counts. The Deals board also sorts cards and hides empty stages | X8b |
+| 9 | A phone board has no lane picker | Synced views and call actions (H7) | The phone list has two-line cards and a filter sheet | X10 |
+| 10 | No bulk change | Mass update and bulk edit (Z1, H3) | No row selection | Later (2735) |
+| 11 | No activities screen | Activities on a card and a list (O2) | The next activity shows on a card | Later (CRM-X5) |
+
+UI-5 and U17b close no gap of this table. They finish older slices.
+
+### 21.3 The slices
+
+Every slice is AGENT-SAFE. Every UI slice takes the captures of the visual
+review. A fence file below is new unless the row says so.
+
+| Slice | Task | Tier | Done when | Fence |
+|---|---|---|---|---|
+| **CRM-UX-1** Leads board | 4598 | LOW | The Leads board draws the search box. Each lead lane request carries the search and "Converted". A lane reads past 50 leads | `crmLeadBoard.test.ts` |
+| **CRM-UX-2** List polish | 4599 | LOW | An empty list offers a way out. "Default order" clears the sort. Deals sort by owner. Fixed mail and phone cells are links, as custom ones are | `crmListPolish.test.ts` |
+| **CRM-UX-3** Deals board rail | 4627 | STANDARD | ✅ Built 2026-12-01, the owner approved option A. On the Deals board the CRM rail starts folded, the title bar toggle opens it, and the browser keeps the choice for each member and organization | `crmUx3.test.ts` |
+| **CRM-UI-1a** Filter editors | 4600 | STANDARD | A member picks several picklist values. A date preset fills both ends | `crmUI1a.test.ts` |
+| **CRM-UI-3** View counts | 3707 | STANDARD | Each chip shows its filtered total. A failed count shows no number. The slice states its request cost first | `crmUI3.test.ts` |
+| **CRM-X9** Keyboard ✅ built 2026-12-01 on `crm-x9-mt-4ec80d84`, not merged | 4601 | STANDARD | `j`, `k`, Enter and `?` work in a list. Typing in a field moves nothing | `crmX9.test.ts` |
+| **CRM-Q34-4b** One filter builder | 3711 | HIGH | `custom.<key>` of a module list goes through the one filter builder (CRM-Q34-4, §18.17). It does not change a core list | The task names it |
+| **CRM-UI-1g** Core operators on custom fields | 4622 | HIGH | The core list, board, export and aggregate take `.has`, `.starts`, `.not`, `.empty`, `.from` and `.to` on `custom.<key>`, behind `CRM_CORE_FILTER_WORDS_ORGS`, with a real database test. The fixed columns are task 4639 | `test_crm_filter_ops_r8.py` |
+| **CRM-UI-1** Operator editors | 3705 | STANDARD | The panel offers contains, starts with, not, one of, empty, number compare and date range | `crmUI1.test.ts` |
+| **CRM-UI-2** Filter sidebar | 3706 | STANDARD | The sidebar and the chips write one view state | `crmUI2.test.ts` |
+| **CRM-UI-4** Related lists ✅ built 2026-12-01 on `crm-ui4-mt-b17cb141`, not merged | 3708 | STANDARD | "View all" opens the filtered list, and the address keeps the filter | `crmUI4.test.ts` |
+| **CRM-UI-5** Timeline and related filters ✅ built 2026-12-02 on `crm-ui5-mt-56431465`, not merged | 3709 | STANDARD | The builder first names the missing filter on the task. The type filter of the timeline is built (CRM-X4). Built: the task state filter (§21.3a) | `crmUI5.test.ts` |
+| **CRM-U17b** One save mark (✅ merged: PRs 3496, 3511, 3575, 3603 and 3628) | 1318 | STANDARD | §20.21 states it | §20.21 |
+| **CRM-X8b** Shape the board (built, §21.6) | 4602 | STANDARD | A member chooses card fields, folds a lane and sees one won and lost lane | `crmX8b.test.ts` |
+| **CRM-X10** Phone | 4603 (X10a merged, §21.7. X10b built 2026-12-02, not merged, §21.8) | STANDARD | One lane with a picker, a stage move from the lane card with no drag, and "Log this call" with its composer in view | `crmX10.test.ts` |
+
+**Order inside a step.** Build UX-1, UX-2 and UI-1a first, because they change
+no gateway code. Then build UI-3 and X9.
+
+**CRM-UI-3, as built (2026-12-01, task 3707, branch `crm-ui3-mt-314fabcd`).**
+🔨 BUILT, not merged. Frontend only, with no flag. Round 2 follows the owner's
+choice: the counts read again when the list or board reads.
+
+- **The rule.** A chip never shows a number that can disagree with the list
+  or board that the member just read. When the client cannot know that a
+  number is current, the chip shows none.
+- **The chips.** The default chip and each saved view of a core list or a module
+  list show the `total` of their records. Each is one `GET` of the list route
+  with `page_size=1`.
+- **The triggers.** These events read the counts of the chips on screen again:
+  - each read of the list, the deals board, the leads board or a module list,
+    with an answer, a near-spelling answer or a failure (`recountAfterListRead`)
+  - Load more of a list, because it shows the total of its own read
+  - a CRM write, also a refused one, a Refresh and an assistant write
+    (`dropCounts`)
+  - a new set of chips, for example on the first open of a list
+- **A save in a module card** reads the module list again, so its rows agree
+  with the counts.
+- **What shows during a read.** A trigger hides each number at once and starts
+  a new generation. A count read that started before it never paints. So a
+  chip shows no number until its new count comes. The page of one board lane
+  is no trigger, because no total changes.
+- **The request cost.** A round reads each count once: the default chip and
+  12 saved views at most, so 13 requests at most. Two run at once in the tab.
+  Chips with equal filters share one request. The triggers of one screen load
+  make one round, 250 ms after the last trigger. The leads board reads each
+  lane and then makes one trigger. A list has one round in flight and one
+  queued at most. A read of an old round that did not start sends nothing.
+  So one list read costs 13 requests at most. A list read 250 ms or more
+  after a write costs a second round. Before it, the first round sends the
+  reads that started, 13 at most. No timer polls.
+- **A failed count.** It shows no number. A list read does not read it again
+  for 30 seconds. A write and a Refresh read it at once. The client aborts a
+  read that takes more than 15 seconds. A sign-out (`clearAll`) hides each
+  number and refuses each answer from before it.
+- **After a sync.** No count reads, because the list on screen is as old as
+  the chips. The next list read reads both again.
+- **The room of the number.** The number has its own width, so the pill keeps
+  the normal gap of the button. A hidden count keeps the width of its last
+  number, or of "0" before the first one. So the chips do not move when the
+  counts read again. A first count of two or more digits widens its chip once.
+  A chip that can never have a count keeps no room. `ViewChips` with no
+  `counts` draws as before.
+- **No number.** A pending or failed count shows none. A view shows none when the
+  request cannot send each filter that it stores (`lib/viewCounts.ts`):
+  - the gateway left a filter out of the read (`skipped_filters`)
+  - the view stores `custom_words`, or a filter that the screen drops
+  - a value holds a comma or an outer space
+  - a stage on a board, on Contacts or on Companies
+  - Converted outside Leads, or a Closing range outside Deals
+  - a Created range in Mirror mode, a custom field that is gone, or a pipeline
+    that is gone
+  - a module view that stores more than a search
+  - a module search that answers near spellings only
+- **Found, not fixed.** `applyView` drops the owner, Updated and custom filters
+  of a module view. The comment there is older than CRM-U9.
+- Fence: `app/crm/components/crmUI3.test.ts`. A test fails when a trigger
+  leaves the store, `ModuleList`, `call`, `useViewCounts` or `useCrmViewCounts`.
+
+**The gateway limit of step 2.** A core list takes only equals, "one of" and the
+date ranges today. Each other operator needs gateway work. Build UI-1g (task
+4622) before UI-1 on a core list. Task 3711 covers `custom.<key>` of a module
+list only. A module list takes the operator words on `field.<key>` only, behind
+`CRM_MODULE_FIND_ORGS`. The CRM screen sends `custom.<key>`, which takes no
+word.
+
+**What CRM-UI-4 built.**
+
+- A company has "View all" on its contacts and on its deals. A contact has it
+  on its deals. The address holds `company_id` or `contact_id`.
+- The list sends the same filter as the related list. It sends no
+  `pipeline_id`, because a related list covers every pipeline.
+- The filter draws as a chip that the member can remove. While it is on, the
+  list has no board switch, no pipeline picker and no "Save view". A board
+  cannot filter by a relation, and a saved view cannot hold one.
+- Each related list shows "Last touched", from its newest `last_activity_at`.
+  A list with no activity shows no line.
+- The contacts of a deal have no "View all". The contact list route has no
+  filter for a deal, so that link needs gateway work.
+
+**What this table changes in section 19.2.**
+
+- CRM-X8: UI-1a takes several picklist values. UX-1 takes "Load more" in a lead
+  lane. The choice of lane sum stays open in section 19.2.
+- CRM-X9: the keys that compose in the sheet stay open in section 19.2.
+- CRM-X10: the phone list cards are built. X10 keeps the composer.
+- CRM-U4: UX-2 takes the empty state of the list. The skeletons stay in CRM-U4.
+
+### 21.3a CRM-UI-5 built note (2026-12-02, task 3709)
+
+**Built.** The Tasks filter of the record timeline takes a second row: Any
+state, Open and Done, each with its count. A filtered timeline shows "7 of 9
+entries hidden by the filter" with a "Clear filter" button that resets both
+rows. An empty filtered stream reads "No open tasks on this record", never
+"Nothing logged yet".
+
+**Why this filter.** CRM-X4 built the type filter (`Timeline.tsx`,
+`filterTimeline`). The gap was the state of a task, because a member who opens
+a deal asks what is still open.
+
+A filter by author or by date needs no gateway change either, but it helps less. Zoho maps the member email of an entry,
+so "Mine" would hide rows that the member owns. The related lists already hold
+counts, "Showing 50 of 73" and "View all" (CRM-UI-4). The "View all" list takes
+the filters of the list screen, so a related filter needs no second control.
+
+**Where.** `narrowTimeline`, `taskStateCounts`, `hiddenLine` and
+`filteredEmptyLine` in `app/crm/lib/timeline.ts`. `Timeline.tsx` draws them.
+The choice lives in the component and resets with the record. No browser
+storage, no gateway change, no migration and no flag. `page.tsx` does not change.
+
+**Open.** Filter by author and by date range. A saved timeline filter.
+
+### 21.4 Rules for each slice
+
+1. Use the shared parts: `src/lib/savedViews/`, `ViewChips`, `filterModel`,
+   `EmptyState`, `statusAccent` and the controls in `src/components/ui/`.
+2. AI Studio also imports `src/lib/filterModel.ts`. Add a function, and keep
+   `setCustom` as it is, because the CRM and its test use it.
+3. The CRM chat tools are outside this plan (task 3957 and wave P-3,
+   task 3678).
+4. Two tasks touch the same screens. Task 4593 captures and repairs them.
+   Task 2045 changes the Leads board.
+5. The CRM board uses its own drag code. CRM-U3 owns the move to
+   `src/lib/boardDrop.ts`. A slice that changes drag does that move first.
+6. Projects has a shortcut sheet,
+   `src/app/projects/components/ShortcutsSheet.tsx`. X9 moves it to a shared
+   place, and it adds no second sheet.
+
+**Owner question UX-Q7.** The first click on a name column sorts Z to A today,
+on purpose, and a test pins it. Should a text column start A to Z?
+*Recommendation:* yes, for text columns only. No slice changes it before the
+answer.
+
+### 21.5 Sources
+
+"Page" means that the research pass read the page. "Search" means that it read a
+search result only. Each was read on 2026-11-30.
+
+| Key | Read as | Address |
+|---|---|---|
+| Z1 | Page | https://help.zoho.com/portal/en/kb/articles/list-view |
+| H1 | Page | https://knowledge.hubspot.com/records/view-and-filter-records |
+| H3 | Page | https://knowledge.hubspot.com/records/bulk-edit-records |
+| H4 | Page | https://knowledge.hubspot.com/records/manage-records-in-board-view |
+| H5 | Search | https://knowledge.hubspot.com/account-management/search-within-your-hubspot-account |
+| H7 | Page | https://knowledge.hubspot.com/records/work-with-records-in-the-hubspot-mobile-app |
+| H8 | Search | https://knowledge.hubspot.com/records/work-with-records |
+| O1 | Page | https://www.odoo.com/documentation/19.0/applications/essentials/search.html |
+| O2 | Page | https://www.odoo.com/documentation/19.0/applications/essentials/activities.html |
+| O3 | Page | https://www.odoo.com/documentation/19.0/applications/essentials/keyboard_shortcuts.html |
+| O5 | Search | https://www.odoo.com/documentation/19.0/applications/essentials/stages.html |
+
+**Not verified.** Empty states and onboarding in all three products. Mobile in
+Zoho and Odoo. The record page of Odoo. A second read of Z1 failed, so the Z1
+claims rest on one read.
+
+### 21.6 CRM-X8b: a board that a member can shape (task 4602)
+
+**Status.** ✅ Built 2026-12-01 on `crm-x8b-mt-003fe88f`, not merged. The owner
+approves the look before the merge. The slice is frontend only. It has no
+migration, no gateway change and no flag.
+
+**The interaction.** A member changes the board from "Board options" or from a
+lane head. The board changes at once, and it keeps the change after a reload.
+
+**What was built before this slice.** "Sort cards", "Empty stages", the rule for
+a hidden stage, and "Show more" on both boards.
+
+- **Card fields.** "Board options" opens the "Card fields" dialog, on the Deals
+  board and on the Leads board. The standard fields are the card of before. A
+  deal can add the closing date and the next step note. A lead can add the email
+  and the phone. A card can add 4 custom fields at most. The name always shows.
+  An overdue activity and "needs reason" always show.
+  After review: the dialog returns focus to "Board options", a returned retired field cannot lift a card above 4, and the merged lane hides nothing on an empty board.
+- **A folded lane.** Each lane head has a fold button, on both boards. A folded
+  lane shows its name and its deal count, and no money. It still takes a drop.
+- **Won and lost in one lane.** A choice in "Board options", off by default, on
+  the Deals board only. One lane at the end holds a row for each won stage, then
+  for each lost stage. A row shows the count and the figures that the gateway
+  gave for that stage. The lane adds the counts, and it adds no money. A row
+  takes a drop, and "Show deals" opens its cards and its "Show more".
+- **A move to won or lost.** When cards can move, each won stage and each lost
+  stage keeps its row, with or without a deal. A hidden stage keeps its old
+  rule. An "On hold" stage stays a lane.
+- **Where the choice lives.** The browser keeps it, under the key
+  `metorite:crm:board-shape:<entity>:<email>|<organizationId>`. This is the seam
+  of `emptyStages.ts`, `nextActivity.ts` and `boardRail.ts`. So the choice does
+  not follow the member to a second browser. A saved view does not hold it.
+- **Drag.** The drag logic did not change, so rule 5 of §21.4 does not apply.
+  The three drop handlers moved into one function with the same body. A folded
+  lane and each row of the closed lane use it. CRM-U3 still owns the move to
+  `boardDrop.ts`.
+
+**Open.** The choice of lane sum of CRM-X8 is not built.
+
+**Fence.** `app/crm/components/crmX8b.test.ts`.
+
+### 21.7 CRM-X10a built note (2026-12-02, task 4603)
+
+**Built, not merged.** The phone part of CRM-X10. The lane picker and the stage
+move from the lane card wait for CRM-X8b (PR 3374), which changes the board.
+
+- A tap on a phone number still dials. The link holds digits only, as before.
+- The tap also tells the record page. The page shows one line, "Called
+  <number>?", with a **Log this call** button and a dismiss button.
+- The button logs nothing. It opens the Timeline tab with the Call composer in
+  focus. The member writes the note and logs it with a second tap.
+- The composer scrolls into place after it takes focus, and again when the
+  visual viewport resizes (the keyboard of a phone).
+- The pending call lives in the state of the record page. No browser store
+  holds it, and it ends when the page closes.
+- A list cell has no record page around it, so its link only dials.
+- No gateway change and no migration.
+
+Fence: `src/app/crm/components/crmX10.test.ts`.
+
+### 21.8 CRM-X10b built note (2026-12-02, task 4603)
+
+**Built, not merged.** The board part of CRM-X10. It is frontend only. It has
+no gateway change, no migration and no flag.
+
+**The interaction.** On a phone, a member picks a lane from a list, and the
+board shows that lane alone. The member opens "Move to…" on a card, picks a
+stage, and the card moves at once.
+
+- **Phone width** is `isMobile` of `ViewModeProvider` (under 768 px). The board
+  draws the picker and one lane only then. The tablet and the desktop board
+  draw as before, and a capture at 1440 px shows the same lanes.
+- **The lane picker** is the shared `SelectButton`, as in the Projects filter
+  row. It lists each lane with its name and its count. With "Won and lost in
+  one lane" on, the last choice is that lane, with the sum of its counts.
+- **The pick** lives in the state of the board. No browser store holds it. A
+  lane that leaves the board (a filter, a hidden empty stage) gives the first
+  lane.
+- **A lane on a phone** fills the width (`fullWidth` of `BoardColumn`). It does
+  not fold, and it has no fold button.
+- **"Move to…"** is a `SelectButton` at the foot of each card. It lists every
+  stage on the board except the current one and a hidden one. A won stage and a
+  lost stage are in the list, with their type.
+- **Same path as a drop.** A pick calls `onMove`, as a drop does. So the page
+  runs `moveCard`: the lost-reason dialog and the required-field gate still
+  run. A cancelled dialog moves nothing. A refusal by the gateway puts the card
+  back and shows the error of the board, as a refused drop does.
+- **Mirror mode and a record that Zoho owns** show no "Move to…". The rule is
+  the one that sets `draggable` on the card.
+- A tap on the list does not open the record.
+- The rules are in `app/crm/lib/phoneLane.ts`.
+
+**Open.** A stage that the board hides while it is empty is not in the list.
+The desktop drop has the same limit. Nobody tested touch drag.
+
+Fence: `src/app/crm/components/crmX10.test.ts`.
+
+### 21.9 Task 4909 built note (2026-12-02): Tab reaches the Board options
+
+**Built, not merged.** Frontend only. No gateway change and no migration.
+
+The fault: the Board options panel portals to the end of the page. So Tab
+went from the "Board options" button to "Export", and a keyboard member could
+not reach a toggle in the panel.
+
+- `AnchoredPanel` has a new prop, `containFocus`. It is off by default.
+- With the prop on, the panel takes the focus when it opens. The focus goes
+  to the first control, or to the panel when it has no control.
+- Tab and Shift+Tab move through the controls of the panel and wrap at
+  each end. The focus does not leave the panel while it is open.
+- Escape closes the panel, and the focus goes back to the button.
+- A click outside closes the panel, and the focus stays where the click
+  put it.
+- "Card fields" closes the panel and opens its dialog. The dialog keeps
+  the focus.
+- `src/lib/panelFocus.ts` holds the rules.
+- Only the CRM's Board options sets the prop. The other callers of the
+  panel move the focus themselves, so their behaviour does not change.
+
+Fences: `src/lib/panelFocus.test.ts` and `src/components/ui/AnchoredPanel.test.ts`.

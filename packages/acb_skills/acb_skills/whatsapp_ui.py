@@ -48,6 +48,8 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from acb_common.brand import branded, current_brand
+
 from acb_skills import whatsapp_cards as cards
 from acb_skills import whatsapp_engine as engine
 from acb_skills import whatsapp_render as render
@@ -74,16 +76,26 @@ WITHHELD_TOOLS: frozenset[str] = frozenset({
     "load_design_system", "load_artifact_kit",
     # a file shows as a web download card, and an upload is a web upload
     "write_artifact", "share_artifact", "read_attachment",
+    # WS-VOX VOX-3: it reads a web upload of this chat, and a WhatsApp chat
+    # gets no media until WAC-5.
+    "analyze_image",
     # a background run posts its answer into the web chat thread
     "call_agent_background",
     # the web chat's PDF card. WhatsApp sends the same PDF as a file through
     # whatsapp_ui kind "document" (WAC-12), so the function stays.
     "make_document",
+    # SBX-19: its files come as web cards (write_artifact), and it runs only for
+    # the web chat.
+    "compute_run",
     # WS-62 CF-3: the web chat moves the page. A phone on WhatsApp has no
     # page to move (owner rule 2026-10-10: a channel strips delivery tools).
     "show_in_app",
     # WS-OB GD-7: a guide runs on the web page. find_guide stays on both channels.
     "show_guide",
+    # STU-MAPS MAPS-1b-i: the map card draws on the web page only.
+    "show_map",
+    # STU-MAPS MAPS-2 slice B (task 6297): the route card draws on the web page only.
+    "map_route",
 })
 
 #: The WhatsApp form of each web delivery tool (WS-47 parity, 2026-10-19).
@@ -104,13 +116,19 @@ WHATSAPP_FORMS: dict[str, str] = {
     "write_artifact": "none: no file card. A PDF goes as whatsapp_ui kind document",
     "share_artifact": "whatsapp_ui kind link to a page of app.metorite.com",
     "read_attachment": "none: the bot reads text and taps only. Media is WAC-5",
+    "analyze_image": "none: media is WAC-5",
     "call_agent_background": "none: one reply a message. A long job sends whatsapp_ui "
                              "kind working first",
     "make_document": "whatsapp_ui kind document, the same PDF (WAC-12)",
+    "compute_run": "none: its files are web cards. A WhatsApp run holds no compute tool",
     "show_in_app": "none: WhatsApp has no page to open. The assistant says where the "
                    "record is in words, or sends whatsapp_ui kind link",
     "show_guide": "none: WhatsApp has no page to guide on. The assistant says the steps "
                   "from find_guide in words",
+    "show_map": "none: WhatsApp has no map card. The assistant gives the places as a text "
+                "list of their labels",
+    "map_route": "none: WhatsApp has no map card. The assistant says the road distance and the "
+                 "drive time in words",
 }
 
 #: The most elements one reply sends. More reads as spam on a phone.
@@ -126,10 +144,9 @@ SECTION_TITLE_MAX = 24
 MAX_ROWS = 10
 FOOTER_MAX = 60
 CAPTION_MAX = 1024
-#: A link button opens the Metorite app and nothing else, so a model that was
-#: talked into it cannot send the member to a phishing page. The host must be
-#: exactly this, with no port and no user part.
-LINK_HOST = "app.metorite.com"
+#: A link button opens the app of this brand and nothing else, so a model that
+#: was talked into it cannot send the member to a phishing page. The host must
+#: be exactly :func:`link_host`, with no port and no user part.
 #: A browser (WHATWG) and Python's ``urlsplit`` read a backslash or an ``@``
 #: differently: ``https://evil.com\@app.metorite.com`` is evil.com to a phone.
 #: So a URL that holds one, a space or a control character is refused.
@@ -388,14 +405,17 @@ def _list(data: dict[str, Any]) -> OutMessage:
 
 def _link(data: dict[str, Any]) -> OutMessage:
     body = _text(data, "body", limit=BODY_MAX)
-    label = _short(data.get("label") or "Open in Metorite", BUTTON_TITLE_MAX, "link")
+    label = _short(data.get("label") or branded("Open in Metorite"), BUTTON_TITLE_MAX, "link")
     raw = data.get("url")
     if not isinstance(raw, str) or not raw.strip():
         raise _Refused('"url" is required')
     run = _RUN.get()
     url = safe_link(raw, org=run.org if run is not None else None)
+    host = link_host()
+    if not host:
+        raise _Refused("this product has no web address yet, so a link button is refused")
     if url is None:
-        raise _Refused(f"a link must open a page of https://{LINK_HOST}. "
+        raise _Refused(f"a link must open a page of https://{host}. "
                        "Other sites are refused")
     interactive = {
         "type": "cta_url",
@@ -408,16 +428,30 @@ def _link(data: dict[str, Any]) -> OutMessage:
                       interactive=interactive)
 
 
+def link_host() -> str:
+    """The host of a link button: the ``app_host`` of this brand.
+
+    AROH-3d (task 4272). Metorite gives ``app.metorite.com``. A brand with no
+    host yet gives "", and then :func:`safe_link` refuses every link. A link
+    of one brand never goes to the host of another brand.
+    """
+    return current_brand().app_host.strip().lower()
+
+
 def safe_link(raw: str, *, org: str | None = None) -> str | None:
     """*raw* rebuilt from its checked parts, or None when it is not a page of
-    ``https://app.metorite.com``. The URL that goes out is the rebuilt one,
-    so a part that Python and a browser read differently cannot pass.
+    ``https://`` :func:`link_host`. The URL that goes out is the rebuilt one,
+    so a part that Python and a browser read differently cannot pass. A brand
+    with no host refuses every link.
 
     *org* is the run's org, from the phone's link row. It goes on the link as
     ``org=<id>``, and replaces any ``org`` the model wrote, so the web app can
     open the link in the member's account for that org (WAC-10d, owner
     2026-10-10). The model never chooses it.
     """
+    host = link_host()
+    if not host:
+        return None
     url = raw.strip()
     if len(url) > URL_MAX or _URL_REFUSED.search(url):
         return None
@@ -426,14 +460,14 @@ def safe_link(raw: str, *, org: str | None = None) -> str | None:
         port = parts.port
     except ValueError:
         return None
-    if (parts.scheme != "https" or parts.netloc.lower() != LINK_HOST
+    if (parts.scheme != "https" or parts.netloc.lower() != host
             or port is not None or parts.username or parts.password):
         return None
     query = parts.query
     if org:
         pairs = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k != "org"]
         query = urlencode([*pairs, ("org", org)])
-    return urlunsplit(("https", LINK_HOST, parts.path or "/", query, parts.fragment))
+    return urlunsplit(("https", host, parts.path or "/", query, parts.fragment))
 
 
 def _list_of(data: dict[str, Any], key: str, *, required: bool = True) -> list[Any] | None:

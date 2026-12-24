@@ -100,6 +100,26 @@ TOOL_MODULES: tuple[str, ...] = (
 #: ``"<path>::<function>::<slice source>"`` → why the cut is not a lost row.
 #: This list only shrinks. Fix the tool with ``paged`` and delete the line.
 ALLOWED: dict[str, str] = {
+    "apps/agents/agent-crm/agents.py::_journey_text::items[:_JOURNEY_HEAD]":
+        "A summary line, not the rows: it counts the steps between the first 2 and the "
+        "last 10, and the pages of the timeline under it hold each move (CRX 5a, task 6105).",
+    "apps/agents/agent-crm/agents.py::_cohort_text::rows[:_COHORT_ROWS]":
+        "the rows of one report of a chat answer. The next line says how many more there are, and "
+        "the total counts them all.",
+    "apps/agents/agent-crm/agents.py::_form_waiting_lines::items[:_FORM_VERSIONS_SHOWN]":
+        "The newest 5 versions of a form, then a line that counts the older ones and names "
+        "the oldest number. A restore takes each number (WF-3c, task 6092).",
+    "apps/agents/agent-crm/agents.py::crm_restore_form::items[:_FORM_VERSIONS_SHOWN]":
+        "A refusal, not the rows: it names the newest 5 versions as a hint (WF-3c, task 6092).",
+    "packages/acb_skills/acb_skills/crm_tools.py::find_line::near[:10]":
+        "Names, not rows: the line names at most 10 near spellings that a q counted. "
+        "The list under it holds every row, with its total (CRM-Q34-7).",
+    "packages/acb_skills/acb_skills/crm_tools.py::find_line::nearest[:3]":
+        "Names, not rows: a zero offers its 3 nearest stored names as a hint. "
+        "No row is behind a zero (CRM-Q34-7).",
+    "packages/acb_skills/acb_skills/crm_tools.py::field_rule_lines::shown[:FIELD_RULES_MAX]":
+        "The rules of one field in a CRM answer (CRM-Q34-8, task 3702). The next line counts "
+        "the rules that are not shown and says where the member reads each one.",
     'apps/agents/agent-email-assistant/agents.py::_reply_form::notices[:4]':
         "No notice is lost: the card shows four (clean_reply_form refuses more), "
         "and _reply_form puts notices[4:] into the card's note. Removing the cut "
@@ -120,6 +140,9 @@ ALLOWED: dict[str, str] = {
         'Text, not rows: the cut shortens one string.',
     'packages/acb_skills/acb_skills/ask_tools.py::clip_words::t[:room]':
         'Text, not rows: the cut shortens one string.',
+    'packages/acb_skills/acb_skills/ask_tools.py::skipped_call_line::entries[:SKIP_LINE_MAX]':
+        "PERM-1 (task 5527): the 'Not run' line names five calls. It ends with "
+        "'N more', and no call runs.",
     'apps/agents/agent-email-assistant/agents.py::_card_files::items[:cap]':
         "A confirm card's file line. It ends with '+N more', and the files are the member's own.",
     'apps/agents/agent-email-assistant/agents.py::_card_targets::addrs[:cap]':
@@ -144,6 +167,8 @@ ALLOWED: dict[str, str] = {
         'A digest. Each section prints its count, and query_inbox pages the mail.',
     'apps/agents/agent-email-assistant/agents.py::_one::(items or [])[:5]':
         'A digest. Each section prints its count, and query_inbox pages the mail.',
+    "apps/skills/skill-my-tasks/skill_my_tasks/core.py::_why::' '.join(str(exc).split())[:120]":
+        'A failed step of a day flow. It keeps the first 120 characters of the error text, no row is lost.',
     'apps/skills/skill-my-tasks/skill_my_tasks/core.py::_fmt_plan::evicted[:5]':
         "A plan receipt. It prints the count and '…', and my_tasks_list(view='next') lists the tasks.",
     'apps/skills/skill-my-tasks/skill_my_tasks/core.py::_fmt_plan::unplaced[:5]':
@@ -178,8 +203,8 @@ ALLOWED: dict[str, str] = {
         'Snippets inside one hit. Not rows.',
     "packages/acb_skills/acb_skills/web_tools.py::_serpapi_search::(data.get('organic_results') or [])[:max_results]":
         'The web, not company data. max_results asks for more.',
-    'apps/agents/agent-email-assistant/agents.py::search_emails::emails[:10]':
-        "Not a tool: it is not in _TOOLS, so no model calls it. It prints '… and N more'.",
+    'apps/agents/agent-email-assistant/agents.py::_offset_page::rows[:size]':
+        'CAPS-3: the route cut the page with OFFSET. The tool asked for one row more, to tell that a next page exists.',
     'apps/services/orchestrator/orchestrator/agents.py::spawn_copilot_agent::run_id[:8]':
         'Text, not rows: the cut shortens one string.',
     "apps/skills/skill-my-tasks/skill_my_tasks/core.py::my_tasks_people::(p.get('skills') or [])[:6]":
@@ -238,8 +263,6 @@ ALLOWED: dict[str, str] = {
     'packages/acb_skills/acb_skills/web_tools.py::_jina_read::body[:MAX_MARKDOWN_BYTES]':
         "Bytes of one web page, not rows: four bytes for each character of MAX_CHARS, so "
         "the text still fills the ceiling, and frame_page marks the cut (WEB-1 repair 2).",
-    'apps/agents/agent-email-assistant/agents.py::_inbox_card_parts::rows[:_CARD_MESSAGE_LINES]':
-        "A confirm card's message lines (#1019). It ends with '+N more', and the act takes every message.",
     'apps/agents/agent-email-assistant/agents.py::_card_name::\' \'.join(\'\'.join((ch for ch in text if ch not in \'"\\\'`()[]{}\')).split())[:80]':
         'Text: one string with its whitespace collapsed, then cut. A join of words, not of rows.',
     "apps/agents/agent-email-assistant/agents.py::_card_text::' '.join(kept.split())[:limit]":
@@ -251,6 +274,14 @@ ALLOWED: dict[str, str] = {
         "'and N more', the card states the full count, and the convert takes every child.",
     "packages/acb_skills/acb_skills/studio_tools.py::_clip::text[:limit - 3]":
         "Text, not rows: the cut shortens one string.",
+    "packages/acb_skills/acb_skills/studio_tools.py::_fields_problem::missing[:MAX_FIELD_NAMES]":
+        "Field names in one refusal sentence (STU-B2c-2b), not rows. The refusal "
+        "writes nothing and opens no request, and the next call names any key "
+        "left, so no field is lost.",
+    "packages/acb_skills/acb_skills/studio_tools.py::_fields_problem::unknown[:MAX_FIELD_NAMES]":
+        "Field names in one refusal sentence (STU-B2c-2b), not rows. The refusal "
+        "writes nothing and opens no request, and the next call names any key "
+        "left, so no field is lost.",
     "packages/acb_skills/acb_skills/studio_tools.py::_line_of::text[:limit * 4]":
         "Text, not rows: the cut shortens one string.",
     "packages/acb_skills/acb_skills/studio_tools.py::_skeleton::' '.join(text.split()[:5])[:MAX_NAME_CHARS]":
@@ -261,10 +292,11 @@ ALLOWED: dict[str, str] = {
         "Text, not rows: the cut shortens one string.",
     "packages/acb_skills/acb_skills/studio_tools.py::_skeleton::title[:1]":
         "Text: the first letter of a name, upper-cased. Not rows.",
-    "packages/acb_skills/acb_skills/studio_tools.py::_slug::re.sub('^[^a-z]+', '', words)[:40]":
-        "Text, not rows: the cut shortens one string.",
     "packages/acb_skills/acb_skills/studio_tools.py::_shown_diff::diff[:MAX_DIFF_LINES]":
         "The cut list ends with one line that counts the rest ('... N more'). Each patch call returns the diff again.",
+    "packages/acb_skills/acb_skills/studio_tools.py::_check_lines::lines[:MAX_CHECK_LINES - 1]":
+        "The cut list ends with one line that counts the rest ('and N more lines'). The cap of 20 "
+        "is G16c acceptance 9, and each check after a fix gives the errors again.",
     "packages/acb_skills/acb_skills/studio_tools.py::_shown_errors::errors[:MAX_ERRORS]":
         "The cut list ends with one line that counts the rest ('... N more'). The errors come back after each patch, so none is lost for good.",
     "packages/acb_skills/acb_skills/studio_tools.py::_looks_like_a_card::one_line(sent)[:40]":
@@ -279,6 +311,61 @@ ALLOWED: dict[str, str] = {
         "Text, not rows: one object name cut so that the action id fits the 48-character limit of the manifest (STU-BETA-2).",
     "packages/acb_skills/acb_skills/studio_tools.py::with_record_actions::base[:48 - len(str(n))]":
         "Text, not rows: one action id cut so that it fits the limit with its number (STU-BETA-2).",
+    "packages/acb_skills/acb_skills/studio_tools.py::_delete_rows::tables[:MAX_DELETE_CARD_TABLES]":
+        "No row is lost: the delete card names ten tables, counts the other tables in 'and N more "
+        "tables', and the totals row counts every table. The delete takes every table (STU-A5c-2).",
+    "packages/acb_skills/acb_skills/studio_tools.py::_name_block::list(known.items())[:MAX_NAMED_CELLS]":
+        "No record is lost: each row stays in the answer with the id of its linked record. The cut "
+        "drops names only, and more_names counts them (BRAIN-2).",
+    "packages/acb_skills/acb_skills/studio_tools.py::_one_record::whole[:MAX_RECORD_CHARS]":
+        "Text, not rows: the JSON of one record, and truncated says that it is cut (BRAIN-2).",
+    "packages/acb_skills/acb_skills/studio_tools.py::_query_parts::f['options'][:MAX_FIELD_OPTIONS]":
+        "The options of one select field, and more_options counts the rest (BRAIN-2).",
+    "packages/acb_skills/acb_skills/studio_tools.py::_describe_pieces::rows[:MAX_PIECE_CANDIDATES]":
+        "a ranked top-10 search: the model narrows the need to see other pieces",
+    "packages/acb_skills/acb_skills/studio_tools.py::pieces_card_lines::lines[:MAX_PIECE_CARD_LINES]":
+        "the card ends with 'And N more pieces.', and the plan holds every piece",
+    "packages/acb_skills/acb_skills/studio_tools.py::_frame_lines::names[:MAX_OUTLINE_PAGES_SHOWN]":
+        "No page is lost: the Pages line of the outline names four pages, says 'and N more', and "
+        "gives the total in the same line. The manifest keeps every page (STU-AF-8a).",
+    "packages/acb_skills/acb_skills/org_facts_tools.py::verified_lines::' '.join(_member_words().split())[:MATCH_WORDS_MAX]":
+        "One string, not rows: the member's own words, cut to MATCH_WORDS_MAX characters before "
+        "the match call. No row is behind the cut (SEM-8).",
+    "apps/agents/agent-email-assistant/agents.py::_rules_changed_text::rows[:12]":
+        "No row is lost: the text of a refused copy names at most 12 changed lines and says 'and N more lines'. The copy writes nothing, and the model reads the rules again (HRD-10d-4).",
+    "apps/skills/skill-projects/skill_projects/writes.py::_edit_note::new.who[:_NOTE_PEOPLE_MAX]":
+        "No person is lost: the note of an edited card names at most ten people and says 'and N more'. The write already took every person (EAC-1b).",
+    "apps/skills/skill-projects/skill_projects/writes.py::_note_item::flat[:_NOTE_ITEM_MAX - 1]":
+        "The member's words, cut as one string. It is not a list of rows (EAC-1b).",
+    "apps/agents/agent-email-assistant/agents.py::_capped_lines::lines[:cap]":
+        "No row is lost in silence: a cut list of card lines ends with '+N more' (task 3977).",
+    "apps/agents/agent-email-assistant/agents.py::_pick_drafts::plan.ordered[:rule.MAX_DRAFTS]":
+        "The card says 'The card lists N of M matching drafts'. A draft that it does not "
+        "list has no tick, so it stays in Drafts (task 3977).",
+    "apps/skills/skill-my-tasks/skill_my_tasks/core.py::_reply_rows::to[:MAIL_RECIPIENTS_SHOWN]":
+        "No recipient is lost in silence: the reply card names three addresses, gives the "
+        "count of all, and says 'and N more'. The write takes no recipient (task 4015).",
+    "packages/acb_skills/acb_skills/chat_thread_tools.py::edit_chat::' '.join(str(name or '').split())[:TITLE_MAX]":
+        "One string, not rows: the new name of a chat, cut to 120 characters as the dock "
+        "cuts it (SESSION_TITLE_MAX). No row is behind the cut (PAR-11).",
+    "packages/acb_skills/acb_skills/guidance_tools.py::_one_line::text[:cap - 1]":
+        "One string, not rows: the name of a scope or a writer on a card or in a read, "
+        "cut to NAME_MAX with an ellipsis. No row is behind the cut (SW-31c).",
+    "packages/acb_skills/acb_skills/integrations_admin_tools.py::_users_rows::names[:shown]":
+        "No row is lost to the model: this cut trims the names on the human disconnect card "
+        "to 1200 characters and adds 'and K more.' The tool result keeps the full framed used_by list (IN-10b).",
+    "packages/acb_skills/acb_skills/ask_tools.py::closed_question_text::' '.join(str(result.get('picks') or '').split())[:QUESTION_TEXT_MAX * 4]":
+        "One string, not rows: the picks that a member made on a question card before writing, "
+        "cut as one line of the tool result. The member's message itself reaches the model whole (ASK-1).",
+    "packages/acb_skills/acb_skills/team_chat_tools.py::_name::line[:NAME_CHARS]":
+        "One string, not rows: the name of a person or a group in a row, cut to 80 characters "
+        "with an ellipsis. No row is behind the cut (TC-3b).",
+    "packages/acb_skills/acb_skills/team_chat_tools.py::_text_lines::body[:most]":
+        "One string, not rows: the text of one message. The next line says how many characters "
+        "are left, and the link of the row shows all of it (TC-3b).",
+    "packages/acb_skills/acb_skills/team_chat_tools.py::_day_blocks::list(zip(parts, fixed, chats, strict=True))[:fits]":
+        "The groups of one day that fit the answer, busiest first. A line in the answer counts "
+        "the groups that are left out, and read_team_chat reads each of them (TC-9b).",
 }
 
 #: The size of :data:`ALLOWED`. Raising it is a deliberate edit of this file.
@@ -301,7 +388,39 @@ ALLOWED: dict[str, str] = {
 #: id as the route quotes it, and two 40-character prefixes that spot a card
 #: view (81). STU-BETA-2 added one: the plan card names six objects at most
 #: and says 'and N more', and two cuts keep a made action id in 48 characters (84).
-ALLOWED_CEILING = 84
+#: STU-B2c-2b added two: a refusal names at most two field keys, and it writes
+#: nothing, so the next call names the rest (86). CAL-4 added one: the error text
+#: of a failed day-flow step, cut to 120 characters (87). STU-A5c-2 added one: the
+#: delete card names ten tables and counts the rest, and the delete takes every
+#: table (88). STU-AF-8a added one: the outline's Pages line names four pages and
+#: says 'and N more' (89). SEM-8 added one: the member's words, cut as one string (91).
+#: HRD-10d-4 added one: the refused copy names 12 changed lines and says 'and N more lines' (92).
+#: EAC-1b added two: the note of an edited card names ten people and says 'and N more',
+#: and cuts one text of the member to 120 characters (94).
+#: Task 3977 added two: the shared cut of card lines ends with '+N more', and the
+#: draft pick card counts the drafts that it does not list (96). PAR-11 part a
+#: added one: the new name of a chat, cut as the dock cuts it. The real count
+#: of ALLOWED was then 96.
+#: Task 4015 added one: the reply card names three recipient addresses and
+#: counts the rest.
+#: Task 4791 added two: the ranked top-10 piece search, and the Pieces section
+#: of the plan card, which counts the pieces that it does not list (99).
+#: SW-31c added one: the name of a scope on a guidance card, cut as one string (100).
+#: Task 4902 (G16c-1) added one: the error lines of studio_check_screen, at most 20
+#: with a last line that counts the rest (101).
+#: IN-10b added one: the names on the disconnect card, with 'and K more.' (102).
+#: ASK-1 (task 5887) added one: the picks of a question card that a message
+#: closed, cut as one string. With the skipped-call line of PERM-1 (task 5527), 104.
+#: TC-3b (task 6037) added two: a name and the text of one message of a team chat,
+#: each cut as one string (106).
+#: CRX 5a (task 6105) added one: the journey line of a lead or a deal (107).
+#: TC-9b (task 6321) added one: the groups of one day that fit, with a line that
+#: counts the rest (111).
+#: CRM-Q34-8 (task 3702) added one: the rules of a field in a CRM answer, with a
+#: line that counts the rest (112).
+#: BRAIN-2 (task 6534) added three: the names of linked records and the options of
+#: a select, each with a count of the rest, and the text of one record (115).
+ALLOWED_CEILING = 115
 
 
 def _stringy(node: ast.AST) -> bool:
@@ -888,13 +1007,13 @@ def test_query_inbox_page_two_holds_items_31_to_35(monkeypatch, ea) -> None:
 def test_read_thread_pages_the_newest_messages_in(monkeypatch, ea) -> None:
     """The old read showed the oldest 25 of at most 50, and called the
     dropped NEWEST ones 'earlier'. Since 2026-10-22 the first page holds
-    the NEWEST 25, oldest first within the page, and offset pages back."""
+    the NEWEST 50, oldest first within the page, and offset pages back."""
     _gw(monkeypatch, ea, _paged_messages(_messages(60)))
     first = asyncio.run(ea.read_thread(thread_id="t1"))
     assert "60 message(s)" in first
-    assert "[36]" in first and "[60]" in first and "x60@y.io" in first
-    assert "[35]" not in first
-    assert ("Showing messages 36-60 of 60. Call again with offset=25 for the 25 "
+    assert "[11]" in first and "[60]" in first and "x60@y.io" in first
+    assert "[10]" not in first
+    assert ("Showing messages 11-60 of 60. Call again with offset=50 for the 10 "
             "messages before these.") in first
     last = asyncio.run(ea.read_thread(thread_id="t1", offset=50))
     assert "[1]" in last and "[10]" in last and "[11]" not in last
@@ -910,21 +1029,54 @@ def test_find_urgent_names_the_total(monkeypatch, ea) -> None:
 
 def test_find_needs_reply_pages_past_fifteen(monkeypatch, ea) -> None:
     rows = [{"message_id": f"m{k}", "from": "x", "subject": f"s{k}"} for k in range(1, 36)]
-    seen = _gw(monkeypatch, ea, lambda p, q: {"threads": rows[: int(q["limit"])]})
+    seen = _gw(monkeypatch, ea, lambda p, q: {
+        "threads": rows[int(q["offset"]): int(q["offset"]) + int(q["limit"])]})
     first = asyncio.run(ea.find_priority("a1"))
     assert "Call again with offset=15 for the rest." in first
     last = asyncio.run(ea.find_priority("a1", offset=30))
-    assert seen[-1][1]["limit"] == "46"
+    assert seen[-1][1]["limit"] == "16" and seen[-1][1]["offset"] == "30"
     assert "id=m31 " in last and "id=m35 " in last and "This is the last page." in last
 
 
 def test_important_emails_page(monkeypatch, ea) -> None:
     rows = [{"message_id": f"m{k}", "from": "x", "subject": "s", "reason": "r"}
             for k in range(1, 26)]
-    _gw(monkeypatch, ea, lambda p, q: {"emails": rows[: int(q["limit"])]})
+    _gw(monkeypatch, ea, lambda p, q: {
+        "emails": rows[int(q["offset"]): int(q["offset"]) + int(q["limit"])]})
     first = asyncio.run(ea.find_priority("a1", kind="important"))
     assert "Call again with offset=20 for the rest." in first
     assert "id=m25 " in asyncio.run(ea.find_priority("a1", kind="important", offset=20))
+
+
+def test_search_emails_pages_fifty_and_names_the_next_offset(monkeypatch, ea) -> None:
+    """CAPS-3 (R7): the page was 10, and it had no offset."""
+    rows = _messages(120)
+
+    def answer(path, q):
+        size, page = int(q["page_size"]), int(q["page"])
+        return {"emails": rows[(page - 1) * size: page * size], "total": 120}
+
+    async def labels():
+        return {}
+
+    monkeypatch.setattr(ea, "_account_labels", labels)
+    seen = _gw(monkeypatch, ea, answer)
+    first = asyncio.run(ea.search_emails("x"))
+    assert seen[-1][1]["page_size"] == "50" and "id=m50 " in first
+    assert "id=m51 " not in first and "Call again with offset=50 for the rest." in first
+    last = asyncio.run(ea.search_emails("x", offset=100))
+    assert seen[-1][1]["page"] == "3" and "id=m120 " in last
+    assert "This is the last page." in last
+
+
+def test_the_caps_of_caps_3_are_pinned(monkeypatch, ea) -> None:
+    from gateway.routes.email.automation import replyzero
+    from gateway.routes.email.transport import messages
+
+    assert replyzero.REPLY_ZERO_MAX_LIMIT == 2000
+    assert messages.PRIORITY_MAX_LIMIT == 1000
+    assert ea._INSIGHT_LIMIT_MAX == 500 and ea._LOAD_PAGES_MAX == 50
+    assert ea._SEARCH_PAGE == 50
 
 
 def test_list_senders_pages_through_the_route(monkeypatch, ea) -> None:
@@ -1114,7 +1266,9 @@ def test_crm_module_record_pages_its_fields(monkeypatch) -> None:
     _gw(monkeypatch, crm_tools, lambda p, q: record)
     first = asyncio.run(crm_tools.crm_get_module_record("Products", rid))
     assert "Call again with page=2 for the rest." in first
-    assert "Field 60: v60" in asyncio.run(crm_tools.crm_get_module_record("Products", rid, page=2))
+    # CRM-Q34-6: the key stands beside the label of a module field.
+    last = asyncio.run(crm_tools.crm_get_module_record("Products", rid, page=2))
+    assert "Field 60 (key f60): v60" in last
 
 
 def test_crm_owners_say_when_the_route_cap_is_hit(monkeypatch) -> None:
@@ -1180,6 +1334,73 @@ def _timeline_route(emails: int, notes: int):
     return answer
 
 
+def test_crm_field_map_pages_its_fields(monkeypatch, crm_agent) -> None:
+    """Task 3953: 70 fields, 30 a page. The last page holds 61 to 70, and the
+    columns show on each page."""
+    fields = [{"key": f"cf_{k:02d}", "label": f"Field {k:02d}", "type": "text",
+               "targets": ["next_step"]} for k in range(70)]
+    body = {"fields": fields, "rules": [], "targets": [
+        {"column": "next_step", "column_type": "text", "kind": "free", "open": True}]}
+    seen = _gw(monkeypatch, crm_agent, lambda p, q: body)
+    first = asyncio.run(crm_agent.crm_field_map("deals"))
+    assert "«Field 29»" in first and "«Field 30»" not in first
+    assert "Showing 1-30 of 70. Call again with offset=30 for the rest." in first
+    last = asyncio.run(crm_agent.crm_field_map("deals", offset=60))
+    assert "«Field 69»" in last and "«Field 59»" not in last
+    assert "Showing 61-70 of 70. This is the last page." in last
+    assert "«next_step» («text») · free · open" in last
+    assert seen[0] == ("/crm/field-rules", {"entity": "deals"})
+
+
+def test_crm_mapping_plans_page_the_versions_and_the_items(monkeypatch, crm_agent) -> None:
+    """Task 3953: 70 versions, 30 a page, and 70 rules of one version."""
+    versions = [{"version": 70 - k, "state": "superseded", "rule_count": 1,
+                 "created_by": "a@x.io"} for k in range(70)]
+    rules = [{"kind": "field", "entity": "deal", "field_api_name": f"cf_{k:02d}",
+              "target_column": "next_step"} for k in range(70)]
+
+    def answer(path, q):
+        if path == "/crm/mapping/plans":
+            return {"approved": 70, "versions": versions}
+        return {"version": 70, "state": "approved", "rules": rules}
+
+    _gw(monkeypatch, crm_agent, answer)
+    first = asyncio.run(crm_agent.crm_list_mapping_plans())
+    assert "has 70 versions" in first and "• version 41 ·" in first
+    assert "• version 40 ·" not in first
+    assert "Showing 1-30 of 70. Call again with offset=30 for the rest." in first
+    assert "• version 1 ·" in asyncio.run(crm_agent.crm_list_mapping_plans(offset=60))
+    one = asyncio.run(crm_agent.crm_list_mapping_plans(version=70, offset=30))
+    assert "«cf_30»" in one and "«cf_29»" not in one and "«cf_60»" not in one
+    assert "Showing 31-60 of 70. Call again with offset=60 for the rest." in one
+
+
+def test_crm_questions_page_the_questions(monkeypatch, crm_agent) -> None:
+    """Task 3955: 25 open questions, 10 a page. The route reads up to 200."""
+    shown = [{"id": f"purpose:M{k:02d}", "kind": "purpose", "label": f"Module {k:02d}",
+              "reason": "open", "records": 1, "why": "w", "choices": []} for k in range(25)]
+    seen = _gw(monkeypatch, crm_agent,
+               lambda p, q: {"open": 25, "more": 0, "shown": shown, "plan": 3})
+    first = asyncio.run(crm_agent.crm_list_questions())
+    assert "«Module 09»" in first and "«Module 10»" not in first
+    assert "Showing 1-10 of 25. Call again with offset=10 for the rest." in first
+    last = asyncio.run(crm_agent.crm_list_questions(offset=20))
+    assert "«Module 24»" in last and "«Module 19»" not in last
+    assert "Showing 21-25 of 25. This is the last page." in last
+    assert seen[0] == ("/crm/questions", {"limit": 200})
+
+
+def test_crm_my_question_picks_page_the_picks(monkeypatch, crm_agent) -> None:
+    """Task 3955: 15 picks of the member, 10 a page."""
+    picks = [{"id": f"purpose:M{k:02d}", "question": f"Q {k:02d}", "label": "Lead",
+              "at": "2026-11-27"} for k in range(15)]
+    _gw(monkeypatch, crm_agent, lambda p, q: {"choices": picks})
+    first = asyncio.run(crm_agent.crm_my_question_picks())
+    assert "«Q 09»" in first and "«Q 10»" not in first
+    assert "Showing 1-10 of 15. Call again with offset=10 for the rest." in first
+    assert "«Q 14»" in asyncio.run(crm_agent.crm_my_question_picks(offset=10))
+
+
 def test_crm_timeline_pages_with_no_repeat_and_no_gap(monkeypatch, crm_agent) -> None:
     """30 newer emails and 30 notes, 20 a page: 3 pages hold all 60 once."""
     pytest.importorskip("gateway.routes.crm.activities")
@@ -1187,7 +1408,9 @@ def test_crm_timeline_pages_with_no_repeat_and_no_gap(monkeypatch, crm_agent) ->
     rid = "0f8fad5b-d9cb-469f-a165-70867728950e"
     pages = [asyncio.run(crm_agent.get_timeline("deal", rid, offset=k)) for k in (0, 20, 40)]
     assert [q.get("offset") for _, q in seen] == [0, 20, 40]
-    subjects = [ln.split(": ", 1)[1] for page in pages for ln in page.splitlines()
+    # CRM-FORMS S3 (FX-62): a note shows its subject inside a « » fence.
+    subjects = [ln.split(": ", 1)[1].replace("«", "").replace("»", "")
+                for page in pages for ln in page.splitlines()
                 if ln.startswith("• ") and ": " in ln]
     want = [f"mail {k}" for k in range(30)] + [f"note {k}" for k in range(30)]
     assert len(subjects) == 60 and len(set(subjects)) == 60
@@ -1213,7 +1436,7 @@ def test_crm_timeline_clamps_a_deep_offset_and_says_so(monkeypatch, crm_agent) -
 # ── 9. The shared tools: the parallel join and the attachment listing ──────
 
 def test_call_agents_parallel_names_the_tasks_it_did_not_run(monkeypatch) -> None:
-    """Five run in one call. Tasks 6 and 7 used to vanish from the join."""
+    """Ten run in one call (CAPS-2). Tasks 11 and 12 used to vanish from the join."""
     import json
 
     executor = pytest.importorskip("orchestrator.executor")
@@ -1223,11 +1446,11 @@ def test_call_agents_parallel_names_the_tasks_it_did_not_run(monkeypatch) -> Non
         return f"done: {message}"
 
     monkeypatch.setattr(executor, "_run_sub_agent_streaming", fake_run)
-    tasks = [{"agent": f"agent-{k}", "message": f"task {k}"} for k in range(1, 8)]
+    tasks = [{"agent": f"agent-{k}", "message": f"task {k}"} for k in range(1, 13)]
     out = asyncio.run(agent_tools.call_agents_parallel(json.dumps(tasks)))
-    assert "done: task 5" in out and "done: task 6" not in out
-    assert "Ran 5 of 7 tasks" in out
-    assert "agent-6" in out and "agent-7" in out
+    assert "done: task 10" in out and "done: task 11" not in out
+    assert "Ran 10 of 12 tasks" in out
+    assert "agent-11" in out and "agent-12" in out
 
 
 def test_call_agents_parallel_counts_only_the_tasks_that_ran(monkeypatch) -> None:
@@ -1243,10 +1466,10 @@ def test_call_agents_parallel_counts_only_the_tasks_that_ran(monkeypatch) -> Non
 
     monkeypatch.setattr(executor, "_run_sub_agent_streaming", fake_run)
     tasks = [{"agent": "a", "message": "m"}, {"agent": "b"}, *(
-        {"agent": f"x{k}", "message": "m"} for k in range(3, 8))]
+        {"agent": f"x{k}", "message": "m"} for k in range(3, 13))]
     out = asyncio.run(agent_tools.call_agents_parallel(json.dumps(tasks)))
-    assert "Ran 4 of 7 tasks" in out and "x6, x7" in out
-    bad = [{"agent": f"b{k}"} for k in range(5)] + [{"agent": "late", "message": "m"}]
+    assert "Ran 9 of 12 tasks" in out and "x11, x12" in out
+    bad = [{"agent": f"b{k}"} for k in range(10)] + [{"agent": "late", "message": "m"}]
     out = asyncio.run(agent_tools.call_agents_parallel(json.dumps(bad)))
     assert "late" in out and "did not run" in out
 
@@ -1323,6 +1546,7 @@ def history(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             return _HistoryResult(sink["rows"][start:start + limit])
 
     monkeypatch.setattr(ht, "_acting_user", lambda: "alice@example.test")
+    monkeypatch.setattr(ht, "_own_chat", lambda: True)
     monkeypatch.setattr(executor, "_graph_session_opener_current", lambda: _Session)
     return sink
 
@@ -1362,6 +1586,73 @@ def test_query_history_says_the_last_page_and_past_the_end(history: dict[str, An
     # One page that holds everything stays a bare JSON array.
     history["rows"] = [_said(k) for k in range(3)]
     assert json.loads(run(query_history()))[2]["content"] == "message 2"
+
+
+def test_query_history_trims_a_page_to_the_whole_result_bound(history: dict[str, Any]) -> None:
+    """CTX-2 (task 5890): 50 messages of 2,000 characters, one answer, 56,000 or less."""
+    from acb_skills.history_tools import query_history
+
+    history["rows"] = [("user", "x" * 5000, "2026-10-01", "t1", "orchestrator", "T")
+                       for _ in range(60)]
+    out = run(query_history(limit=50))
+    rows, line = _history_rows(out)
+    assert 0 < len(rows) < 50 and len(out) <= 56_000
+    assert all(len(r["content"]) == 2003 for r in rows)
+    assert "More messages exist" in line and f"offset={len(rows)}" in line
+
+
+def test_query_history_bounds_a_page_of_forwards_and_closes_each_block(
+    history: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 4733 (WB-45): the note and the two marker lines of a forward count
+    in the bound of the whole answer, and each block that stays is whole."""
+    from acb_skills.history_tools import query_history
+    from acb_skills.untrusted import open_blocks
+
+    monkeypatch.setattr(_HistoryResult, "keys", lambda self: [
+        "role", "content", "created_at", "thread_id", "agent_name", "title", "forwarded"])
+    history["rows"] = [("user", "x" * 5000, "2026-10-01", "t1", "orchestrator", "T", k % 2 == 0)
+                       for k in range(60)]
+    out = run(query_history(limit=50))
+    rows, line = _history_rows(out)
+    assert 2 < len(rows) < 50 and len(out) <= 56_000
+    assert [r["role"] for r in rows] == ["forwarded" if k % 2 == 0 else "user"
+                                         for k in range(len(rows))]
+    for row in rows:
+        assert "forwarded" not in row
+        if row["role"] == "user":
+            assert len(row["content"]) == 2003 and "note" not in row
+        else:
+            assert row["content"].startswith("<<<FORWARDED MESSAGE ")
+            assert "x" * 2000 + "...\n<<<END FORWARDED MESSAGE " in row["content"]
+            assert list(row).index("note") < list(row).index("content")
+    assert open_blocks(out) == []
+    assert "More messages exist" in line and f"offset={len(rows)}" in line
+
+
+def test_the_injected_query_history_keeps_the_block_of_a_forward(
+    history: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 4733: through the REAL wrapper of an injected tool, the model
+    reads the block whole, and a page with no forward reads as before."""
+    import orchestrator._tool_injection as ti
+    from acb_skills.history_tools import query_history
+    from acb_skills.untrusted import open_blocks
+
+    tool = ti._gate_injected_tool(query_history)
+    history["rows"] = [_said(0)]
+    plain = run(tool())
+    assert plain == run(query_history()) and "<<<" not in plain
+
+    monkeypatch.setattr(_HistoryResult, "keys", lambda self: [
+        "role", "content", "created_at", "thread_id", "agent_name", "title", "forwarded"])
+    history["rows"] = [(*_said(0), True)]
+    out = run(tool())
+    (row,) = json.loads(out)
+    assert row["role"] == "forwarded"
+    assert row["content"].startswith("<<<FORWARDED MESSAGE ")
+    assert "\nmessage 0\n<<<END FORWARDED MESSAGE " in row["content"]
+    assert open_blocks(out) == []
 
 
 def _notes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str) -> Any:

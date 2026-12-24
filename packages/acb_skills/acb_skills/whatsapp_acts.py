@@ -50,6 +50,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
+from acb_common.brand import branded
+
+from acb_skills.egress import (
+    EGRESS_CARD_DETAIL,
+    EGRESS_CARD_DETAIL_PROGRAM,
+    egress_card_detail,
+    in_words_of_mark,
+    mark_is_program,
+)
 from acb_skills.whatsapp_ui import BODY_MAX, OutMessage, current_run
 
 #: The acts that may go by button: the tool name, and the module that
@@ -95,11 +104,11 @@ CANCEL = "Cancel"
 
 #: What a parked tool tells the model in place of "Cancelled".
 PARKED_TEXT = (
-    "Not done yet. Nothing is written until the member taps Confirm. After "
+    branded("Not done yet. Nothing is written until the member taps Confirm. After "
     "your reply, Metorite sends the member a summary with Confirm and Cancel "
     "buttons. Tell the member in one line that it is ready for their "
     "Confirm. Add no buttons of your own, do not say that it is done, and "
-    "stop."
+    "stop.")
 )
 
 #: The body of the Confirm and Cancel buttons. ``bot_run`` names the expiry.
@@ -211,13 +220,24 @@ def card_text(title: str, detail: str, context: str,
                       sort_keys=True, default=str)
 
 
+#: HRD-22: the facts of the next card of this frame, for the late-approve
+#: grant of the web card gate (``acb_skills.late_approve``). Only
+#: :func:`take_card_facts` reads it, and it clears it. ⚠️ The default is None,
+#: never a mutable object.
+_NEXT_FACTS: ContextVar[dict[str, Any] | None] = ContextVar(
+    "whatsapp_next_card_facts", default=None)
+
+
 def card_facts(**facts: Any) -> None:
     """Bind ids that the NEXT card of this call does not show (WAC-4).
 
     A tool calls it just before its card. At the ask it goes on the running
     call, and at Confirm on the "yes", so both card texts hold the same ids.
-    Anywhere else it does nothing, so a web run is unchanged.
+    HRD-22: it also holds them for the next card of this frame
+    (:func:`take_card_facts`), so the late-approve text of a web card holds
+    the same ids. That changes no card and no answer.
     """
+    _NEXT_FACTS.set(dict(facts))
     state = _CONFIRMING.get()
     if state is not None:
         state.facts = dict(facts)
@@ -225,6 +245,23 @@ def card_facts(**facts: Any) -> None:
     call = _CALL.get()
     if call is not None:
         call.facts = dict(facts)
+
+
+def drop_card_facts() -> None:
+    """Forget the facts that :func:`card_facts` bound for the next card. A tool
+    calls it when the card it bound them for is refused before it goes out
+    (HRD-22b item 5), so they never reach the digest of a later card."""
+    _NEXT_FACTS.set(None)
+
+
+def take_card_facts() -> dict[str, Any] | None:
+    """The facts that :func:`card_facts` bound for the next card of this
+    frame, or None. It clears them, so they never reach a later card.
+    ``ask_tools.request_confirmation`` calls it once for each card."""
+    facts = _NEXT_FACTS.get()
+    if facts is not None:
+        _NEXT_FACTS.set(None)
+    return facts
 
 
 def _stored_arguments(arguments: dict[str, Any]) -> dict[str, Any] | None:
@@ -380,32 +417,72 @@ EGRESS_PARKED = "parked"
 
 #: What a parked egress call tells the model.
 EGRESS_PARKED_TEXT = (
-    "Not done yet. This chat read an answer from the email assistant, so a "
+    branded("Not done yet. This chat read an answer from the email assistant, so a "
     "call that reaches outside Metorite waits for the member's Confirm. After "
     "your reply, Metorite sends the member a summary with Confirm and Cancel "
     "buttons. Tell the member in one line that it waits for their Confirm. "
-    "Add no buttons of your own, do not say that it ran, and stop."
+    "Add no buttons of your own, do not say that it ran, and stop.")
 )
 
-#: What an egress call tells the model when the member could not see it
-#: whole on WhatsApp (review P1-1): its recipients and attachments do not fit.
-EGRESS_TOO_LONG = "too_long"
-EGRESS_TOO_LONG_TEXT = (
-    "{tool} did not run. This chat read an answer from the email assistant, so "
-    "the member must approve this call, and its recipients and attachments are "
-    "too long to show on WhatsApp. Tell the member to make this change in the "
-    "Metorite web app. Do not ask again for the same call."
+#: :data:`EGRESS_PARKED_TEXT` for a chat whose mark came from a connected
+#: program only (LNK-OPEN-m2, task 5809). :func:`egress_parked_text` picks it.
+EGRESS_PARKED_TEXT_PROGRAM = (
+    branded("Not done yet. This chat read an answer from a connected program, so a "
+    "call that reaches outside Metorite waits for the member's Confirm. After "
+    "your reply, Metorite sends the member a summary with Confirm and Cancel "
+    "buttons. Tell the member in one line that it waits for their Confirm. "
+    "Add no buttons of your own, do not say that it ran, and stop.")
 )
+
+#: The answer of :func:`answer_egress` for a call that the member could not
+#: see whole on WhatsApp. Task 2126: the whole call must fit, not only its
+#: recipients and attachments. The model then reads
+#: ``egress.EGRESS_CALL_TOO_LONG_TEXT``, the one text of both channels.
+EGRESS_TOO_LONG = "too_long"
 
 #: The card of a parked egress call, as the web card says it.
-EGRESS_TITLE = "Run {tool}? It reaches outside Metorite"
-EGRESS_DETAIL = ("This chat read an answer from the email assistant, which reads "
-                 "mail from outside. A mail could ask for this call.")
+EGRESS_TITLE = branded("Run {tool}? It reaches outside Metorite")
+#: The detail of that card. It is the one pair of ``egress`` that the web card
+#: uses too, so both channels give the same reason (LNK-OPEN-m2):
+#: :data:`EGRESS_DETAIL` for an email mark, :data:`EGRESS_DETAIL_PROGRAM` for a
+#: mark from a connected program only. :func:`egress_detail` picks one.
+EGRESS_DETAIL = EGRESS_CARD_DETAIL
+EGRESS_DETAIL_PROGRAM = EGRESS_CARD_DETAIL_PROGRAM
+
+
+def egress_parked_text() -> str:
+    """What a parked egress call tells the model, in the words of the source
+    of the mark (``egress.mark_is_program``): :data:`EGRESS_PARKED_TEXT` or
+    :data:`EGRESS_PARKED_TEXT_PROGRAM`."""
+    return (EGRESS_PARKED_TEXT_PROGRAM if mark_is_program()
+            else in_words_of_mark(EGRESS_PARKED_TEXT))
+
+
+def egress_detail() -> str:
+    """The detail line of the card of a parked egress call, in the words of
+    the source of the mark (``egress.egress_card_detail``)."""
+    return egress_card_detail()
+
+
 #: The most characters of the call's view on WhatsApp: the body limit of an
 #: interactive message. The view comes from ``egress.egress_call_view``, the
 #: one builder that the web card uses too. The stored card text binds ALL
-#: the arguments.
+#: the arguments. Task 2126: the view is the whole call or nothing. With
+#: the title and the detail, it fits in ONE text message of ``bot_run``
+#: (4096 characters), so the member reads it whole above the buttons.
 EGRESS_VIEW_CHARS = BODY_MAX
+#: The fence of a monospace block on WhatsApp (task 2126, F4). Inside it the
+#: phone draws ``*``, ``_`` and ``~`` as text, never as a format mark that it
+#: takes away. The view escapes each backtick, so no value closes the block.
+EGRESS_VIEW_FENCE = "```"
+#: The room of the view itself: the body limit less the two fences.
+EGRESS_VIEW_ROOM = EGRESS_VIEW_CHARS - 2 * len(EGRESS_VIEW_FENCE)
+
+
+def egress_context(view: str) -> str:
+    """The context of a parked egress act: the whole view in one monospace
+    block, so the summary draws each character of the view as it is."""
+    return f"{EGRESS_VIEW_FENCE}{view}{EGRESS_VIEW_FENCE}"
 
 #: The tool name shape of ``whatsapp_pending_acts`` (migration 242).
 _ACT_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -453,33 +530,41 @@ def answer_egress(tool: str, arguments: dict[str, Any] | None) -> str | None:
       for the first call whose tool and arguments equal the stored act.
     * :data:`EGRESS_PARKED`: in a WhatsApp run with writes on and no act
       parked yet. The call is stored on the run, and it does not run.
-    * :data:`EGRESS_TOO_LONG`: the same run, but the recipients and the
-      attachments do not fit in one WhatsApp view. Nothing parks.
+    * :data:`EGRESS_TOO_LONG`: the same run, but the whole call does not fit
+      in one WhatsApp view (task 2126). Nothing parks. A yes that matches
+      such a call gives this too, so a yes never runs a call that the
+      member could not see whole, also an act stored before task 2126.
     * None: no WhatsApp form. The caller refuses, as before WAC-P4.
     """
     run = current_run()
     if run is None:
         return None
+    from acb_skills.egress import egress_call_view
+
     stored = _stored_arguments(dict(arguments or {}))
     state = _APPROVING.get()
     if (state is not None and not state.used and not state.closed
             and stored is not None and egress_card_text(tool, stored) == state.card):
+        if egress_call_view(tool, stored, EGRESS_VIEW_ROOM) is None:
+            # Nothing runs, so the act closes as unused (``acts.finish``),
+            # and the closed yes approves no later call.
+            state.closed = True
+            return EGRESS_TOO_LONG
         state.used = True
         return EGRESS_APPROVED
     name = egress_act_name(str(tool or ""))
     if not run.writes or run.parked is not None or stored is None or name is None:
         return None
-    from acb_skills.egress import egress_call_view
-
     # Review P1-1: the recipients, the subject and the attachments come
-    # first and whole. A model's argument order never hides them.
-    view = egress_call_view(tool, stored, EGRESS_VIEW_CHARS)
+    # first and whole. A model's argument order never hides them. Task
+    # 2126: the other arguments show whole too, or nothing parks.
+    view = egress_call_view(tool, stored, EGRESS_VIEW_ROOM)
     if view is None:
         return EGRESS_TOO_LONG
     run.parked = ParkedAct(tool=name, arguments=stored,
                            card=egress_card_text(tool, stored),
                            title=EGRESS_TITLE.format(tool=tool),
-                           detail=EGRESS_DETAIL, context=view)
+                           detail=egress_detail(), context=egress_context(view))
     return EGRESS_PARKED
 
 
@@ -544,11 +629,11 @@ EMAIL_ACTS: frozenset[str] = frozenset({
 
 #: What a parked email tool tells the model.
 EMAIL_PARKED_TEXT = (
-    "Not done yet. Nothing is sent or changed until the member replies with "
+    branded("Not done yet. Nothing is sent or changed until the member replies with "
     "the code that Metorite sends them. After your reply, Metorite sends the "
     "member the whole summary and the code. Tell the member in one line that "
     "it waits for their code. Do not repeat the summary, do not write a code, "
-    "do not say that it is done, and stop."
+    "do not say that it is done, and stop.")
 )
 
 #: The symbols of a reply code: no 0, O, 1, I or L, which a reader confuses.

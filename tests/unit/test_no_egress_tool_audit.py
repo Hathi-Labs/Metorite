@@ -85,6 +85,52 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         # RX-1 (D169): the four record writes stay, each behind its own card.
         "web_search", "fetch_page", "run_workflow",
         "save_memory", "save_note",
+        # Task 3953: the approve of a mapping plan is class C and approves the
+        # field map of the whole org. No owner decision keeps it in a held run.
+        "crm_approve_mapping_plan",
+        # Task 4001: a new AI analysis spends AI credits that nothing can undo
+        # (D169). It stays class B, but a held run drops it.
+        "crm_rerun_analysis",
+        # Task 3955: the batch of best guesses is a bulk act (D169.3).
+        "crm_accept_best_guesses",
+        # Task 3994: a delete of a stage or a lost reason is class C, and the
+        # order acts on every row of a kind. No owner decision keeps them.
+        "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
+        # P-3e (task 3955): two deletes (class C) and an org-wide PUT. No owner
+        # decision keeps them.
+        "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer",
+        # Task 3952: the retire of a field and the delete of a section are
+        # class C, and the order of a form and the lead conversion map act on a
+        # whole form or on the whole map. No owner decision keeps them.
+        "crm_retire_field", "crm_delete_field_section", "crm_order_fields",
+        "crm_map_conversion_field",
+        # P-3f (task 3956): a business rule steers each later answer of the AI,
+        # a view can be shared with each member, and a delete is class C. No
+        # owner decision keeps them.
+        "crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view",
+        # P-3g (task 3957): a record delete queues a Zoho delete, the removal of a
+        # deal contact is a DELETE, and no owner decision keeps the other two.
+        "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
+        "crm_remove_deal_contact",
+        # P-3h (task 3958): Sync now spends the Zoho API credits of the org,
+        # and no owner decision keeps the hold of a module.
+        "crm_sync_now", "crm_set_module_sync",
+        # P-3i (task 3959): no owner decision keeps the rename of a record type.
+        "crm_rename_records",
+        # CRM-M10 S10b (task 5352): no owner decision keeps a write of a web form.
+        "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
+        "crm_close_form", "crm_new_form_link", "crm_delete_form",
+        # CRX-1b (task 2734): no owner decision keeps a new module or a record of one.
+        "crm_create_module", "crm_add_module_record",
+        # WF-2d (task 5897): no owner decision keeps a module from a form.
+        "crm_module_from_form",
+        # WF-3c (task 6092): no owner decision keeps the changes of a live form.
+        "crm_publish_form_changes", "crm_restore_form",
+        # CRX 10f-1 (task 6199): no owner decision keeps a write of a price.
+        "crm_add_price", "crm_change_price",
+        # CRM-SET SET-1a (task 6263): a whole setup is a bulk act (D169.3), and
+        # no owner decision keeps it.
+        "crm_apply_setup",
     }),
     "projects-assistant": frozenset({
         "web_search", "fetch_page", "save_memory", "save_note",
@@ -101,10 +147,34 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         "pin_authority", "unpin_authority",
         # WS-ALN ALN-2a: a decision answer is class C, so a held run gets no card.
         "answer_decision",
+        # WS-39 LP-1a: the delete of a project update is class C.
+        "delete_project_update",
+        # WS-39 SP-5a: a start and a close of a cycle are class C.
+        "start_cycle", "close_cycle",
+        # WS-39 TPL-1a: a template save and an apply are class C, so a held
+        # run gets no card.
+        "save_as_template", "create_project_from_template",
+        # SW-43c: a change of the member's answer to an agent is class C, so a
+        # held run gets no card.
+        "change_agent_answer",
+        # SW-18c: the review of agent work is class C, so a held run gets no card.
+        "approve_agent_work",
+        # WS-AP AP-10a: an ask reaches a person, so a held run gets no card.
+        "ask_person", "withdraw_ask",
+        # SW-121c (task 5039): a stand-in is a grant, so its two writes are
+        # class C (D169), as grant_access and revoke_access are.
+        "add_answer_stand_in", "remove_answer_stand_in",
     }),
     "whatsapp-assistant": frozenset({
-        "web_search", "fetch_page", "code_task", "run_script", "run_workflow",
+        # D129 (task 808): an open run no longer holds code_task or run_script.
+        "web_search", "fetch_page", "run_workflow",
         "save_memory", "save_note",
+        # P-4b (task 3961): each card write of the inbox is off in a held run,
+        # by ``egress.HELD_OFF_OWN_WRITES``. The reads and the drafts stay.
+        "capture_whatsapp_task", "create_whatsapp_saved_reply",
+        "delete_whatsapp_saved_reply", "seed_whatsapp_categories",
+        "snooze_whatsapp_chat", "unsnooze_whatsapp_chat",
+        "update_whatsapp_category",
     }),
     "task-manager": frozenset({
         # (B) an assigned agent starts a run of its own, with no hold
@@ -203,6 +273,37 @@ def test_a_no_egress_run_withholds_exactly_the_pinned_tools(_hermetic, name: str
     )
     assert not held_run - open_run, "a held run holds no tool of its own"
     assert not {n for n in held_run if eg.is_egress_tool(n)} - eg.DELEGATION_TOOLS
+
+
+async def test_a_held_run_keeps_find_tools() -> None:
+    """WS-67 TS-2a PR 3. ``find_tools`` reads the pack index and adds tools
+    of the guarded build, so it sends nothing out. Its ``__tool_risk__`` is
+    read-only with ``open_world=False``, as ``load_skill_tools`` has. So a
+    held run (H-236) and a held chat (D169) keep it, and the request filter
+    of a held run leaves it in. Mutation: ``open_world=True`` on the tool ->
+    red."""
+    import types
+
+    from acb_skills import tool_packs as tp
+
+    item = tp.find_tool(("studio",))
+    assert item.func.__tool_risk__["open_world"] is False
+    assert item.func.__tool_risk__["read_only"] is True
+    assert not eg.is_egress_tool(item)
+    assert not eg.is_held_chat_off(item)
+    assert not eg.is_held_chat_off(item, owner="orchestrator")
+
+    async def web_search(query: str = "") -> str:
+        return ""
+
+    context = types.SimpleNamespace(options={"tools": [item, web_search]})
+
+    async def call_next() -> None:
+        return None
+
+    await eg.WithholdEgressTools(chat_hold=True, owner="orchestrator").process(
+        context, call_next)
+    assert [ti._tool_name(t) for t in context.options["tools"]] == [tp.FIND_TOOL]
 
 
 def test_the_in_space_email_tools_stay_and_the_sends_go(_hermetic) -> None:
@@ -613,6 +714,27 @@ async def test_a_held_run_cannot_forget_a_pin_that_narrows_a_forward_rule(gw, he
     assert gw.deletes == ["/email/rules/patterns/p-1"] * 2
 
 
+@pytest.mark.parametrize(("exclude", "approve"), [(False, True), (True, False)])
+async def test_a_held_run_cannot_review_a_pin_so_a_forward_rule_widens(
+    gw, held, exclude: bool, approve: bool,
+) -> None:
+    """P-2c (task 3919): to approve an "always match" pin, or to reject a
+    "never match" pin, widens its rule. A held run refuses that for a rule
+    that sends mail out, and for a rule that it cannot read. The review that
+    narrows a rule still runs behind its card."""
+    gw.rules = [LABEL_RULE, FORWARD_RULE]
+    gw.patterns = [_pin(exclude, "r-fwd")]
+    out = await agents.forget_pattern("p-1", action="review", approve=approve)
+    assert _is_held(out), out
+    gw.patterns = [_pin(exclude, "r-gone")]
+    assert _is_held(await agents.forget_pattern("p-1", action="review", approve=approve))
+    assert gw.cards == [] and gw.writes == []
+    for pin, ok in ((_pin(exclude, "r-lbl"), approve), (_pin(exclude, "r-fwd"), not approve)):
+        gw.patterns = [pin]
+        await agents.forget_pattern("p-1", action="review", approve=ok)
+    assert gw.writes == ["/email/rules/patterns/review"] * 2 and len(gw.cards) == 2
+
+
 async def test_an_open_run_forgets_a_pin_after_its_card(gw) -> None:
     from acb_skills.write_artifact import bind_artifact_context
 
@@ -627,7 +749,16 @@ async def test_an_open_run_forgets_a_pin_after_its_card(gw) -> None:
 
 #: Each text that a held run reads. None may claim what the code does not do.
 _HELD_TEXTS = ("EGRESS_HELD_MAIL_ANSWER", "EGRESS_HOLD_NOTE_MAIL",
-               "EGRESS_HOLD_NOTE_SANDBOX", "EGRESS_WITHHELD_ANSWER")
+               "EGRESS_HOLD_NOTE_SANDBOX", "EGRESS_WITHHELD_ANSWER",
+               "EGRESS_HELD_PROGRAM_ANSWER",
+               # LNK-OPEN-m2: the program forms of the notes and the pack texts.
+               "EGRESS_HOLD_NOTE_PROGRAM", "EGRESS_HOLD_NOTE_PROGRAM_CARDS",
+               "EGRESS_HELD_PROGRAM_PACK_ANSWER_NO_WRITES",
+               "EGRESS_HELD_PROGRAM_PACK_ANSWER_NO_WRITES_CONTINUE",
+               "EGRESS_HELD_PROGRAM_PACK_ANSWER_OTHER",
+               "EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES",
+               "EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES_CONTINUE",
+               "EGRESS_HOLD_NOTE_PROGRAM_PACK_OTHER")
 
 
 @pytest.mark.parametrize("name", _HELD_TEXTS)

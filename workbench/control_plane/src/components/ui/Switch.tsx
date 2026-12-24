@@ -115,6 +115,8 @@ export interface SwitchProps {
   classic?: SwitchClassic;
   /** Layout only, for example a margin. Never colour or size. */
   className?: string;
+  /** The id that a `<label htmlFor>` names. */
+  id?: string;
 }
 
 export function Switch({
@@ -125,11 +127,13 @@ export function Switch({
   title,
   classic = "default",
   className = "",
+  id,
 }: SwitchProps) {
   const cls = switchClasses(classic, checked);
   return (
     <button
       type="button"
+      id={id}
       role="switch"
       aria-checked={checked}
       aria-label={label || undefined}

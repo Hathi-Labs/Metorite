@@ -27,6 +27,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   OVERLAY_KEYS,
+  LensPartialFailure,
   TASK_KEYS,
   UNMAPPED,
   lensAddSubtasks,
@@ -34,6 +35,7 @@ import {
   lensBulkDispose,
   lensCapture,
   lensCaptureBatch,
+  lensCompleteCascade,
   lensCreateArea,
   lensDelegateItem,
   lensDeleteArea,
@@ -1246,5 +1248,56 @@ describe("D-PM-38 — the parent and the done count, off the wire", () => {
   it("maps no parent to null", () => {
     expect(mapLensItem({ id: "t", title: "x" }).parent).toBeNull();
     expect(mapLensItem({ id: "t", title: "x" }).subtaskDone).toBe(0);
+  });
+});
+
+// ── MW-1: a close that lands, and a read after it that fails ────────────────
+
+describe("the read after a /complete (MW-1)", () => {
+  /** Writes answer; each read of a task in `broken` answers 500. */
+  function halfDown(broken: string[], refused: string[] = []) {
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const read = (init?.method ?? "GET") === "GET";
+      const bad = read
+        ? broken.some((id) => url.endsWith(`/my/tasks/${id}`))
+        : refused.some((id) => url.includes(`/tasks/${id}/complete`));
+      const body = bad ? { detail: "down" } : read ? ROW : { subtasks_completed: 2 };
+      return {
+        ok: !bad,
+        status: bad ? 500 : 200,
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+      } as Response;
+    }) as Fetch;
+    return () => (globalThis.fetch = original);
+  }
+
+  it("does not turn a Done that landed into a refusal", async () => {
+    const restore = halfDown(["t1"]);
+    try {
+      await expect(lensBulkDispose(["t1"], "DONE")).resolves.toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("still names a refusal when another read also fails", async () => {
+    const restore = halfDown(["t1"], ["t2"]);
+    try {
+      await expect(lensBulkDispose(["t1", "t2"], "DONE")).rejects.toBeInstanceOf(LensPartialFailure);
+    } finally {
+      restore();
+    }
+  });
+
+  it("answers a Complete all with no row, not with a failure", async () => {
+    const restore = halfDown(["t1"]);
+    try {
+      await expect(lensCompleteCascade("t1")).resolves.toMatchObject({ item: null, cascaded: 2 });
+    } finally {
+      restore();
+    }
   });
 });

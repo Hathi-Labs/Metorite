@@ -94,6 +94,7 @@ pytest.importorskip("sqlalchemy")
 from acb_auth import UserContext, UserRole, build_access
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
+from acb_common.studio_access import Viewer
 from acb_common.studio_manifest import manifest_hash
 from fastapi import HTTPException
 from gateway.routes.studio import actions, invoke, packages
@@ -111,6 +112,9 @@ pytestmark = _DB_GATE
 
 TAG = uuid.uuid4().hex[:8]
 ANA = f"ana.{TAG}@stua5.test"
+#: C8a. The store takes a viewer. No object of this suite declares `access`,
+#: so each object is open and any member reads and writes it.
+_VIEWER = Viewer(ANA)
 BEN = f"ben.{TAG}@stua5.test"
 NOT_FOUND = "Not found"
 
@@ -145,7 +149,11 @@ def _manifest(mid: str, objects: list[dict[str, Any]] | None = None) -> dict[str
     return {
         "studio": 1, "id": mid, "name": "Visits", "purpose": "Track install visits.",
         "objects": objs,
-        "actions": [{"id": "find", "uses": f"object:{objs[0]['name']}.list"}] if objs else [],
+        # The five record actions of the first object, so a draft save (which adds the missing ones,
+        # STU-G3c) stores the manifest as written and the hash of a fixture stays the hash of the row.
+        "actions": [{"id": "find", "uses": f"object:{objs[0]['name']}.list"},
+                    *({"id": f"{objs[0]['name']}_{v}", "uses": f"object:{objs[0]['name']}.{v}"}
+                      for v in ("get", "create", "update", "delete"))] if objs else [],
     }
 
 
@@ -164,6 +172,8 @@ class _Request:
             b"" if payload is None else json.dumps(payload).encode("utf-8"))
         self.method, self.headers = "POST", {}
         self.url = SimpleNamespace(path="/studio/apps/x/actions/y")
+        # The door reads the query of each call: the preview marker (G4).
+        self.query_params: dict[str, str] = {}
         self.reads = 0
 
     async def stream(self) -> Any:
@@ -315,7 +325,7 @@ async def _record(org: str, pid: str, name: str = "visit", **data: Any) -> str:
         obj = await objects_store.get_object_by_name(db, name, package_id=pid)
         assert obj is not None
         rec = await objects_store.create_record(
-            db, ANA, obj.id, data or {"site": "Plant 4"}, package_id=pid)
+            db, ANA, obj.id, data or {"site": "Plant 4"}, package_id=pid, viewer=_VIEWER)
         assert rec is not None
     return rec.id
 
@@ -345,7 +355,8 @@ def test_r8_a_member_creates_publishes_and_the_object_rows_exist(world) -> None:
 
 def test_r8_the_door_lists_the_object_after_the_publish(world) -> None:
     """The live failure that A5 closes: a manifest that names an object with no
-    row answered 404 ``object_missing``."""
+    row answered 404 ``object_missing``. STU-RUN-2 (task 6019): a draft runs on
+    no real door, so the answer before the publish is 409 ``not_published``."""
     async def door(pid: str) -> tuple[int, Any]:
         token = bind_tenant(world.a)
         try:
@@ -364,8 +375,8 @@ def test_r8_the_door_lists_the_object_after_the_publish(world) -> None:
         return before, await door(pid)
 
     before, after = _run(world, go)
-    assert before == (404, {"code": "object_missing", "message": invoke.NO_OBJECT})
-    assert "publish the package" in invoke.NO_OBJECT
+    assert before == (409, {"code": "not_published", "message": invoke.NOT_PUBLISHED_TEXT})
+    assert "publish it first" in invoke.NOT_PUBLISHED_TEXT
     assert after[0] == 200, after
 
 
@@ -402,7 +413,33 @@ def test_r8_the_owner_succeeds_on_each_route(world) -> None:
     assert [p["manifest_id"] for p in got[1][1]["packages"]] == [mid]
     assert "manifest" not in got[1][1]["packages"][0]
     assert got[2][1]["package"]["manifest"]["id"] == mid and got[2][1]["objects"] == []
+    # STU-G3a fix 1: the read gives the hash of the stored draft, as a real database keeps it.
+    assert got[2][1]["package"]["manifest_hash"] == manifest_hash(got[2][1]["package"]["manifest"])
     assert [v["version"] for v in got[5][1]["versions"]] == [1]
+
+
+def test_r8_one_version_reads_with_its_manifest_and_only_for_its_owner(world) -> None:
+    """STU-G5: the owner reads v1 with its manifest and hash. Another member,
+    another org, a missing version and a bad version answer without it."""
+    mid = _mid()
+
+    async def go() -> list[tuple[int, Any]]:
+        pid = await _new(world.a, ANA, _manifest(mid))
+        assert (await _publish(world.a, ANA, pid, "first"))[0] == 200
+        return [
+            await _call("get_version", world.a, ANA, pid, version="1"),
+            await _call("get_version", world.a, BEN, pid, version="1"),
+            await _call("get_version", world.b, ANA, pid, version="1"),
+            await _call("get_version", world.a, ANA, pid, version="2"),
+            await _call("get_version", world.a, ANA, pid, version="0"),
+        ]
+
+    got = _run(world, go)
+    assert [s for s, _ in got] == [200, 404, 404, 404, 422]
+    v = got[0][1]["version"]
+    assert v["version"] == 1 and v["notes"] == "first" and v["manifest"]["id"] == mid
+    assert got[0][1]["manifest_hash"] == manifest_hash(v["manifest"])
+    assert got[1][1] == got[2][1] == got[3][1] == "Not found"
 
 
 def test_r8_another_member_of_the_org_gets_404_on_each_route(world) -> None:
@@ -507,7 +544,7 @@ def test_r8_a_publish_with_no_change_makes_and_moves_no_row(world) -> None:
     pid, (status, got) = _run(world, go)
     assert status == 200 and got["version"]["version"] == 2
     assert got["sync"] == {"objects_created": [], "fields_added": [], "hot_changed": [],
-                           "rules_set": []}
+                           "rules_set": [], "access_set": [], "options_set": []}
     assert _versions(world, pid) == [1, 2]
     assert len(_objects(world, pid)) == 1
 
@@ -694,6 +731,51 @@ def test_r8_a_refusal_names_each_problem_with_its_object_and_field(world) -> Non
     assert ("field_removed", "visit", "qty") in seen
 
 
+# ── STU-C14. The parts of the new field types are part of a field ──────────
+
+_C14_FIELDS: list[dict[str, Any]] = [
+    {"key": "title", "type": "text"},
+    {"key": "load", "type": "quantity", "units": ["kg", "t"]},
+    {"key": "score", "type": "rating", "min": 1, "max": 5},
+    {"key": "serial", "type": "barcode", "format": "ean13"},
+]
+
+
+def test_r8_a_change_of_units_or_max_is_refused_as_field_changed(world) -> None:
+    """A published quantity cannot change its `units`, and a rating cannot change its
+    `max`, because a stored value may no longer fit. `objects_store._FIELD_ATTRS` holds them.
+
+    Mutation: drop `min`, `max`, `units` and `format` from `_FIELD_ATTRS`. This test turns red.
+    """
+    mid = _mid()
+    pid = _run(world, lambda: _live(world.a, ANA, _manifest(mid, [_visit(_C14_FIELDS)])))
+    bad = _manifest(mid, [_visit([
+        _C14_FIELDS[0],
+        {"key": "load", "type": "quantity", "units": ["kg"]},
+        {"key": "score", "type": "rating", "min": 1, "max": 10},
+        {"key": "serial", "type": "barcode", "format": "code128"},
+    ])])
+    before = _snapshot(world, pid)
+    assert _run(world, lambda: _save(world.a, ANA, pid, bad))[0] == 200
+    status, got = _run(world, lambda: _publish(world.a, ANA, pid))
+    assert status == 409, got
+    said = {p["field"]: p["message"] for p in got["problems"] if p["kind"] == "field_changed"}
+    assert "(units)" in said["load"]
+    assert "(max)" in said["score"]
+    assert "(format)" in said["serial"]
+    assert _snapshot(world, pid) == before
+
+
+def test_r8_a_resync_of_the_same_c14_fields_writes_nothing(world) -> None:
+    pid = _run(world, lambda: _live(world.a, ANA, _manifest(_mid(), [_visit(_C14_FIELDS)])))
+    before = _snapshot(world, pid)
+    status, got = _run(world, lambda: _publish(world.a, ANA, pid))
+    assert status == 200, got
+    after = _snapshot(world, pid)
+    assert after["objects"] == before["objects"]
+    assert after["fields"] == before["fields"]
+
+
 # ── e. The rules ───────────────────────────────────────────────────────────
 
 
@@ -714,6 +796,129 @@ def test_r8_a_publish_that_adds_a_state_machine_stores_it(world) -> None:
     # The sync wrote an audit row that names the rules.
     syncs = [a for a in _audits(world, pid) if a[2].get("op") == "package.objects_sync"]
     assert syncs[-1][2]["rules"] == ["visit"]
+
+
+def _access(world: Any, pid: str) -> Any:
+    with world.p.admin_engine.connect() as c:
+        raw = c.execute(text("SELECT access FROM studio_objects WHERE package_id = CAST(:p AS uuid) "
+                             "AND name = 'visit'"), {"p": pid}).scalar_one()
+    return json.loads(raw) if isinstance(raw, str) else raw
+
+
+def test_r8_c8a_a_draft_writes_no_grant_and_the_publish_writes_and_audits_them(world) -> None:
+    """C8a: a row rule binds the published manifest, never the draft. A draft
+    save writes no grant. The publish writes them, its answer names the object,
+    and its audit row names it too."""
+    fields = [*_FIELDS, {"key": "engineer", "type": "person", "hot": True}]
+    access = [{"role": "lead", "read": "all", "write": "all"},
+              {"role": "engineer", "read": {"where": "engineer = $me"}, "hide": ["price"]}]
+
+    async def go() -> tuple[str, int, Any, int, Any]:
+        mid = _mid()
+        pid = await _live(world.a, ANA, _manifest(mid, [_visit(fields)]))
+        draft = {**_manifest(mid, [{**_visit(fields), "access": access}]),
+                 "roles": ["lead", "engineer"]}
+        saved, _ = await _save(world.a, ANA, pid, draft)
+        before = _access(world, pid)
+        status, got = await _publish(world.a, ANA, pid)
+        return pid, saved, before, status, got
+
+    pid, saved, before, status, got = _run(world, go)
+    assert saved == 200 and before is None
+    assert status == 200 and got["sync"]["access_set"] == ["visit"], got
+    assert _access(world, pid) == access
+    syncs = [a for a in _audits(world, pid) if a[2].get("op") == "package.objects_sync"]
+    assert syncs[-1][2]["access"] == ["visit"]
+
+
+def test_r8_share_2c2_the_route_names_a_reveal_and_checks_the_views_against_the_stored_level(
+        world, monkeypatch) -> None:
+    """The route passes the views of the manifest to the sync. Mutation: drop ``reads=`` in
+    ``_publish_draft`` -> the second publish answers 200 -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", str(world.a))
+    mid = _mid()
+
+    def app(level: str | None, views: list[dict[str, Any]], *reveal: str) -> dict[str, Any]:
+        fields = [f if f["key"] != "price" or level is None else {**f, "sensitivity": level, "hot": False}
+                  for f in _FIELDS]
+        grant = {"role": "lead", "read": "all", "write": "all", **({"reveal": list(reveal)} if reveal else {})}
+        return {**_manifest(mid, [{**_visit(fields), "access": [grant]}]), "roles": ["lead"], "views": views}
+    asks = [{"id": "dear", "block": "table", "object": "visit",
+             "source": {"args": {"filter": [{"field": "price", "op": "gte", "value": 771177}]}}}]
+
+    async def go() -> list[Any]:
+        pid = await _live(world.a, ANA, app("restricted", []))
+        out: list[Any] = [pid]
+        for doc in (app(None, asks), app("restricted", [], "price"), app("restricted", [], "price")):
+            assert (await _save(world.a, ANA, pid, doc))[0] == 200
+            out.append(await _publish(world.a, ANA, pid))
+        return out
+
+    pid, refused, shown, same = _run(world, go)
+    assert refused[0] == 409 and refused[1]["code"] == "objects_out_of_sync", refused
+    [problem] = refused[1]["problems"]
+    assert problem["field"] == "price" and "$.views[0].source.args.filter[0].field" in problem["message"]
+    assert "771177" not in json.dumps(refused[1])
+    assert shown[0] == 200 and shown[1]["sync"]["revealed"] == [["visit", "lead", "price"]], shown
+    assert same[0] == 200 and "revealed" not in same[1]["sync"]
+    syncs = [a for a in _audits(world, pid) if a[2].get("op") == "package.objects_sync"]
+    assert syncs[-1][2]["revealed"] == ["visit.lead.price"]
+
+
+def test_r8_share_2c2_an_open_object_opens_a_field_and_a_left_out_level_stays_known(
+        world, monkeypatch) -> None:
+    """v1 ``restricted``, v2 names no level, v3 opens the object as ``personal``. The live read gives the
+    stored level, and an install of v2 hears that the level went down. Mutations: drop ``levels`` in
+    ``get_version``, or ``declared_levels`` in ``_installed_consent`` -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", str(world.a))
+    mid = _mid()
+
+    def app(level: str | None, closed: bool = True) -> dict[str, Any]:
+        fields = [f if f["key"] != "price" or level is None else {**f, "sensitivity": level} for f in _FIELDS]
+        obj = _visit(fields)
+        if closed:
+            obj["access"] = [{"role": "lead", "read": "all", "write": "all"}]
+        return {**_manifest(mid, [obj]), "roles": ["lead"]}
+
+    async def lines(pid: str, version: int, live: dict[str, Any]) -> list[str]:
+        async def at(db: Any, **_kw: Any) -> Any:
+            return SimpleNamespace(version=version)
+        monkeypatch.setattr(packages.host_store, "install_at_scope", at)
+        token = bind_tenant(world.a)
+        try:
+            async with packages._tenant_session() as db:
+                return (await packages._installed_consent(db, _user(world.a, ANA), pid, "org", "", live))[1]
+        finally:
+            release_tenant(token)
+
+    async def go() -> list[Any]:
+        pid = await _live(world.a, ANA, app("restricted"))
+        assert (await _save(world.a, ANA, pid, app(None)))[0] == 200
+        assert (await _publish(world.a, ANA, pid))[0] == 200
+        live = await _call("get_version", world.a, ANA, pid, version="2")
+        old = await _call("get_version", world.a, ANA, pid, version="1")
+        assert (await _save(world.a, ANA, pid, app("personal", closed=False)))[0] == 200
+        done = await _publish(world.a, ANA, pid)
+        # F2. The levels come after the version of an install, and the live version leaves them out.
+        lid = _mid()
+        late = await _live(world.a, ANA, {**app(None), "id": lid})
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE studio_object_fields SET spec = spec || '{\"sensitivity\": \"personal\"}' "
+                           "WHERE key = 'price' AND object_id IN (SELECT id FROM studio_objects "
+                           "WHERE package_id = CAST(:p AS uuid))"), {"p": late})
+        return [live, old, done, await lines(pid, 2, app("personal", closed=False)), await lines(pid, 3, app(None, closed=False)),
+                await lines(late, 1, {**app(None, closed=False), "id": lid})]
+
+    live, old, done, moved, same, later = _run(world, go)
+    assert later[1:] == ["Adds the sensitive field `visit.price`.",
+                         "Shows the field `visit.price` to every member who reaches the app."]
+    assert live[1]["levels"] == {"visit": {"price": "restricted"}} and "levels" not in old[1]
+    assert done[0] == 200, done
+    assert done[1]["sync"]["revealed"] == [["visit", "*", "price"]]
+    assert done[1]["sync"]["lowered"] == [["visit", "price", "restricted", "personal"]]
+    assert "Lowers the level of the field `visit.price` from restricted to personal." in moved
+    assert "Shows the field `visit.price` to every member who reaches the app." in moved
+    assert not any("Adds the sensitive" in x for x in moved) and same == []
 
 
 def test_r8_a_new_object_with_rules_stores_them_with_its_fields(world) -> None:
@@ -962,7 +1167,7 @@ def test_r8_a_publish_and_a_draft_save_of_many_packages_never_deadlock(world) ->
 
 
 def test_r8_a_catalog_that_fails_is_503_and_writes_nothing(world, monkeypatch) -> None:
-    async def down() -> list[dict[str, Any]]:
+    async def down(**_k: Any) -> list[dict[str, Any]]:
         raise RuntimeError("the catalog is down")
 
     async def go() -> tuple[str, tuple[int, Any]]:
@@ -1045,7 +1250,7 @@ def test_r8_a_member_holds_at_most_100_packages(world) -> None:
     async def go() -> tuple[tuple[int, Any], tuple[int, Any]]:
         async with tenant_session(world.a) as db:
             for _ in range(packages.MAX_PACKAGES_PER_MEMBER):
-                await packages_store.create_package(db, ANA, _manifest(_mid("cap")))
+                await packages_store.create_package(db, ANA, _manifest(_mid("cap")), author=packages_store.NO_HISTORY)
         full = await _call("create_package", world.a, ANA, payload=_manifest(_mid("cap")))
         other = await _call("create_package", world.a, BEN, payload=_manifest(_mid("cap")))
         return full, other
@@ -1212,7 +1417,54 @@ def test_r8_pages_stay_in_the_manifest_and_make_no_row(world) -> None:
     assert _app(world, pid)[5]["pages"][0]["id"] == "home"
 
 
+def test_r8_a_manifest_with_nav_publishes_and_keeps_the_nav(world) -> None:
+    """``nav`` is manifest only (STU-AF2a). A publish through the route keeps it,
+    and the sync makes no row for it."""
+    mid = _mid()
+    manifest = _manifest(mid)
+    manifest["views"] = [{"id": "intro", "block": "markdown", "text": "Welcome."}]
+    manifest["pages"] = [{"id": "home", "title": "Home", "cells": [{"view": "intro"}]}]
+    manifest["nav"] = [{"title": "Work", "rows": [{"page": "home", "icon": "Home", "label": "Start"}]}]
+
+    async def go() -> tuple[str, tuple[int, Any]]:
+        pid = await _new(world.a, ANA, manifest)
+        return pid, await _publish(world.a, ANA, pid)
+
+    pid, (status, got) = _run(world, go)
+    assert status == 200, got
+    assert [o[0] for o in _objects(world, pid)] == ["visit"]
+    assert _app(world, pid)[5]["nav"][0]["rows"][0]["page"] == "home"
+
+    bad = dict(manifest, nav=[{"title": "Work", "rows": [{"page": "gone"}]}])
+    assert _run(world, lambda: _save(world.a, ANA, pid, bad))[0] == 422
+
+
+def test_r8_a_counted_rail_row_publishes_and_nine_counts_are_422(world) -> None:
+    """``count`` is manifest only (STU-AF3a). A publish keeps it. A draft with 9 counts is refused."""
+    mid = _mid()
+    manifest = _manifest(mid)
+    manifest["views"] = [{"id": "all", "block": "table", "source": {"object": "visit"}}]
+    manifest["pages"] = [{"id": "home", "title": "Home", "cells": [{"view": "all"}]}]
+    manifest["nav"] = [{"title": "Work", "rows": [{"page": "home", "count": True}]}]
+
+    async def go() -> tuple[str, tuple[int, Any]]:
+        pid = await _new(world.a, ANA, manifest)
+        return pid, await _publish(world.a, ANA, pid)
+
+    pid, (status, got) = _run(world, go)
+    assert status == 200, got
+    assert _app(world, pid)[5]["nav"][0]["rows"][0]["count"] is True
+
+    nine = [{"page": "home", "count": True}] * 9
+    bad = dict(manifest, nav=[{"title": "A", "rows": nine[:5]}, {"title": "B", "rows": nine[5:]}])
+    assert _run(world, lambda: _save(world.a, ANA, pid, bad))[0] == 422
+
+
 # ── j. The caps ────────────────────────────────────────────────────────────
+
+
+#: The last hot field of an object at its cap (C10c raised the cap to 16).
+_TOP = f"h{objects_store.MAX_HOT_PER_OBJECT}"
 
 
 def _hot_obj(name: str, hot: int, cold: int = 0) -> dict[str, Any]:
@@ -1252,7 +1504,7 @@ async def _fill_hot(world: Any, who: str, count: int) -> None:
 
 
 def test_r8_a_hot_swap_at_the_object_cap_passes(world) -> None:
-    """Eight hot fields: ``h8`` turns cold and ``c1`` turns hot in one publish.
+    """An object at its hot cap: the last hot field turns cold and ``c1`` turns hot in one publish.
     The cold flip runs first, so the hot budget of the object holds."""
     mid = _mid("swap")
     full = _hot_obj("inv", objects_store.MAX_HOT_PER_OBJECT, cold=1)
@@ -1260,15 +1512,16 @@ def test_r8_a_hot_swap_at_the_object_cap_passes(world) -> None:
     async def go() -> tuple[str, tuple[int, Any]]:
         pid = await _live(world.a, ANA, _manifest(mid, [full]))
         assert (await _save(world.a, ANA, pid, _manifest(
-            mid, [_heat(full, h8=False, c1=True)])))[0] == 200
+            mid, [_heat(full, **{_TOP: False}, c1=True)])))[0] == 200
         return pid, await _publish(world.a, ANA, pid)
 
     pid, (status, got) = _run(world, go)
     assert status == 200, got
     assert sorted(map(tuple, got["sync"]["hot_changed"])) == [
-        ("inv", "c1", True), ("inv", "h8", False)]
+        ("inv", "c1", True), ("inv", _TOP, False)]
     hot = _hot_map(world, pid, "inv")
-    assert (hot["h8"], hot["c1"], sum(hot.values())) == (False, True, 8)
+    assert (hot[_TOP], hot["c1"], sum(hot.values())) == (
+        False, True, objects_store.MAX_HOT_PER_OBJECT)
     assert _versions(world, pid) == [1, 2]
 
 
@@ -1278,7 +1531,7 @@ def test_r8_a_new_hot_field_and_a_cold_flip_at_the_object_cap_pass(world) -> Non
 
     async def go() -> tuple[str, tuple[int, Any]]:
         pid = await _live(world.a, ANA, _manifest(mid, [full]))
-        more = _heat(full, h8=False)
+        more = _heat(full, **{_TOP: False})
         more["fields"].append({"key": "b", "type": "text", "hot": True})
         assert (await _save(world.a, ANA, pid, _manifest(mid, [more])))[0] == 200
         return pid, await _publish(world.a, ANA, pid)
@@ -1286,9 +1539,10 @@ def test_r8_a_new_hot_field_and_a_cold_flip_at_the_object_cap_pass(world) -> Non
     pid, (status, got) = _run(world, go)
     assert status == 200, got
     assert got["sync"]["fields_added"] == [["inv", "b"]]
-    assert got["sync"]["hot_changed"] == [["inv", "h8", False]]
+    assert got["sync"]["hot_changed"] == [["inv", _TOP, False]]
     hot = _hot_map(world, pid, "inv")
-    assert (hot["h8"], hot["b"], sum(hot.values())) == (False, True, 8)
+    assert (hot[_TOP], hot["b"], sum(hot.values())) == (
+        False, True, objects_store.MAX_HOT_PER_OBJECT)
 
 
 def test_r8_a_hot_swap_at_the_org_cap_passes_when_another_member_fills_it(world) -> None:
@@ -1567,7 +1821,7 @@ def test_r8_a_publish_that_adds_a_roll_up_stores_it_and_it_computes(world) -> No
         async with tenant_session(world.a) as db:
             obj = await objects_store.get_object_by_name(db, "order", package_id=pid)
             assert obj is not None
-            rec = await objects_store.get_record(db, obj.id, order, package_id=pid)
+            rec = await objects_store.get_record(db, obj.id, order, package_id=pid, viewer=_VIEWER)
         return pid, got, rec
 
     pid, (status, got), rec = _run(world, go)
@@ -1625,22 +1879,24 @@ def _ruled(obj: dict[str, Any], *rules: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_r8_a_rule_that_moves_with_a_hot_swap_at_the_object_cap_passes(world) -> None:
-    """Eight hot fields, and ``unique`` reads ``h8``. The manifest moves the
-    rule to ``c1``, turns ``c1`` hot and ``h8`` cold, so the object ends with 8.
+    """An object at its hot cap, and ``unique`` reads its last hot field. The
+    manifest moves the rule to ``c1``, turns ``c1`` hot and the last field
+    cold, so the object ends at the cap.
     Pass 1 of the rules drops the old rule before the swap."""
     mid = _mid("moverule")
     full = _hot_obj("inv", objects_store.MAX_HOT_PER_OBJECT, cold=1)
 
     async def go() -> tuple[str, tuple[int, Any]]:
-        pid = await _live(world.a, ANA, _manifest(mid, [_ruled(full, _unique("h8"))]))
+        pid = await _live(world.a, ANA, _manifest(mid, [_ruled(full, _unique(_TOP))]))
         assert (await _save(world.a, ANA, pid, _manifest(
-            mid, [_ruled(_heat(full, h8=False, c1=True), _unique("c1"))])))[0] == 200
+            mid, [_ruled(_heat(full, **{_TOP: False}, c1=True), _unique("c1"))])))[0] == 200
         return pid, await _publish(world.a, ANA, pid)
 
     pid, (status, got) = _run(world, go)
     assert status == 200, got
     hot = _hot_map(world, pid, "inv")
-    assert (hot["h8"], hot["c1"], sum(hot.values())) == (False, True, 8)
+    assert (hot[_TOP], hot["c1"], sum(hot.values())) == (
+        False, True, objects_store.MAX_HOT_PER_OBJECT)
     assert [r["name"] for r in _objects(world, pid)[0][3]] == ["one_c1"]
     assert _versions(world, pid) == [1, 2]
 
@@ -1673,27 +1929,28 @@ def test_r8_a_rule_that_goes_with_a_hot_swap_at_the_object_cap_passes(world) -> 
     full = _hot_obj("inv", objects_store.MAX_HOT_PER_OBJECT, cold=1)
 
     async def go() -> tuple[str, tuple[int, Any]]:
-        pid = await _live(world.a, ANA, _manifest(mid, [_ruled(full, _unique("h8"))]))
+        pid = await _live(world.a, ANA, _manifest(mid, [_ruled(full, _unique(_TOP))]))
         assert (await _save(world.a, ANA, pid, _manifest(
-            mid, [_heat(full, h8=False, c1=True)])))[0] == 200
+            mid, [_heat(full, **{_TOP: False}, c1=True)])))[0] == 200
         return pid, await _publish(world.a, ANA, pid)
 
     pid, (status, got) = _run(world, go)
     assert status == 200, got
     hot = _hot_map(world, pid, "inv")
-    assert (hot["h8"], hot["c1"], sum(hot.values())) == (False, True, 8)
+    assert (hot[_TOP], hot["c1"], sum(hot.values())) == (
+        False, True, objects_store.MAX_HOT_PER_OBJECT)
     assert _objects(world, pid)[0][3] == []
 
 
 def test_r8_a_rule_that_goes_with_a_new_hot_field_at_the_object_cap_passes(world) -> None:
-    """The rule on ``h8`` goes, ``h8`` turns cold, and a NEW hot field ``b``
+    """The rule on the last hot field goes, that field turns cold, and a NEW hot field ``b``
     comes. The new field waits until the cold flip frees its room."""
     mid = _mid("droprulenew")
     full = _hot_obj("inv", objects_store.MAX_HOT_PER_OBJECT)
 
     async def go() -> tuple[str, tuple[int, Any]]:
-        pid = await _live(world.a, ANA, _manifest(mid, [_ruled(full, _unique("h8"))]))
-        more = _heat(full, h8=False)
+        pid = await _live(world.a, ANA, _manifest(mid, [_ruled(full, _unique(_TOP))]))
+        more = _heat(full, **{_TOP: False})
         more["fields"].append({"key": "b", "type": "text", "hot": True})
         assert (await _save(world.a, ANA, pid, _manifest(mid, [more])))[0] == 200
         return pid, await _publish(world.a, ANA, pid)
@@ -1702,34 +1959,36 @@ def test_r8_a_rule_that_goes_with_a_new_hot_field_at_the_object_cap_passes(world
     assert status == 200, got
     assert got["sync"]["fields_added"] == [["inv", "b"]]
     hot = _hot_map(world, pid, "inv")
-    assert (hot["h8"], hot["b"], sum(hot.values())) == (False, True, 8)
+    assert (hot[_TOP], hot["b"], sum(hot.values())) == (
+        False, True, objects_store.MAX_HOT_PER_OBJECT)
 
 
-def _line8(amount_hot: bool = True, c1_hot: bool = False) -> dict[str, Any]:
-    """A ``line`` with 8 hot fields: the relation, ``amount`` and ``h3`` to
-    ``h8``. ``c1`` is cold."""
+def _line_at_cap(amount_hot: bool = True, c1_hot: bool = False) -> dict[str, Any]:
+    """A ``line`` at the hot cap of an object: the relation, ``amount`` and
+    ``h3`` to the last. ``c1`` is cold."""
     fields: list[dict[str, Any]] = [
         {"key": "order_ref", "type": "relation", "to": "order", "hot": True},
         {"key": "amount", "type": "number", "hot": amount_hot}]
-    fields += [{"key": f"h{i}", "type": "text", "hot": True} for i in range(3, 9)]
+    fields += [{"key": f"h{i}", "type": "text", "hot": True} for i in range(3, objects_store.MAX_HOT_PER_OBJECT + 1)]
     fields.append({"key": "c1", "type": "text", "hot": c1_hot})
     return {"name": "line", "fields": fields}
 
 
 def test_r8_a_roll_up_that_goes_with_a_swap_of_its_read_field_at_the_cap_passes(world) -> None:
     """``order`` drops its roll-up of ``line.amount``, and ``line`` swaps
-    ``amount`` for ``c1`` at its cap of 8 hot fields."""
+    ``amount`` for ``c1`` at its hot cap."""
     mid = _mid("droproll")
 
     async def go() -> tuple[str, tuple[int, Any]]:
-        pid = await _live(world.a, ANA, _shop(mid, [_order([_ORDER_TOTAL]), _line8()]))
+        pid = await _live(world.a, ANA, _shop(mid, [_order([_ORDER_TOTAL]), _line_at_cap()]))
         return pid, await _republish(
-            world, mid, pid, [_order(), _line8(amount_hot=False, c1_hot=True)])
+            world, mid, pid, [_order(), _line_at_cap(amount_hot=False, c1_hot=True)])
 
     pid, (status, got) = _run(world, go)
     assert status == 200, got
     hot = _hot_map(world, pid, "line")
-    assert (hot["amount"], hot["c1"], sum(hot.values())) == (False, True, 8)
+    assert (hot["amount"], hot["c1"], sum(hot.values())) == (
+        False, True, objects_store.MAX_HOT_PER_OBJECT)
     assert _rule_names(world, pid) == {"line": [], "order": []}
 
 

@@ -145,8 +145,9 @@ def _link(target: Path, link: Path, *, is_dir: bool = False) -> None:
     ({"sections": [{"heading": "A", "image": "x.png"}]}, "text and numbers only"),
     ({"sections": [{"heading": str(i), "visual": CHART} for i in range(12)]},
      "at most 12 visuals, and the kpis count"),
-    ({"sections": [{"heading": "A", "visual": {**TABLE, "rows": [["a", "b", "c"]] * 21}}]},
-     "at most 20 rows"),
+    # CAPS-4 (task 5431): a table takes 500 rows.
+    ({"sections": [{"heading": "A", "visual": {**TABLE, "rows": [["a", "b", "c"]] * 501}}]},
+     "at most 500 rows"),
 ])
 async def test_a_bad_spec_writes_nothing_and_says_what_to_fix(
     chat: dict[str, Any], change: dict, says: str,

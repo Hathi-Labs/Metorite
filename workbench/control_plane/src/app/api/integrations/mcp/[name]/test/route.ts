@@ -26,7 +26,8 @@ export async function POST(
       {
         method: "POST",
         headers: await gatewayHeaders(),
-        signal: AbortSignal.timeout(20_000),
+        // Task 4625: an OAuth refresh (20 s) and the handshake (12 s) both fit.
+        signal: AbortSignal.timeout(35_000),
       },
     );
     const data = await res.json().catch(() => ({}));

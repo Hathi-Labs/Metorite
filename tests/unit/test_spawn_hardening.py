@@ -10,7 +10,7 @@ Hermetic: no database, no network. The sub-run seam is a fake, as in
 Mutations this file catches (each run red, then restored):
 
 * H1 the sub-run test leaves ``spawn_subagents`` -> ``test_a_sub_run_never_spawns``;
-* H2 the spawn lock leaves -> ``test_two_spawn_calls_of_one_step_run_five_children_at_once``;
+* H2 the spawn lock leaves -> ``test_two_spawn_calls_of_one_step_run_ten_children_at_once``;
 * H3 ``tier_routing_on`` ignores internal agents -> ``test_tier_routing_star_never_covers_the_worker``;
 * H4 the MAF budget equals the job clock -> ``test_the_loop_budget_is_below_the_job_clock``;
 * H5 ``decide`` is allowed in a job -> ``test_a_job_naming_decide_does_not_run``;
@@ -47,7 +47,7 @@ from tests.unit._subagent_harness import REPO_ROOT, WORKER_DIR
 from tests.unit.test_spawn_subagents import ORG, PARENT_TOOLS, FakeSub, _items, spawn  # noqa: F401
 
 JOB = json.dumps([{"job": "Find the plans.", "tools": ["web_search"]}])
-FIVE = json.dumps([{"job": f"Job {n}.", "tools": ["web_search"]} for n in range(1, 6)])
+TEN = json.dumps([{"job": f"Job {n}.", "tools": ["web_search"]} for n in range(1, 11)])
 
 
 # -- Item 2: nested spawns and two calls in one step --------------------------
@@ -90,7 +90,7 @@ def test_nested_orchestrators_start_no_children(spawn) -> None:  # noqa: F811
         async def _one() -> str:
             tok = at._delegation_chain.set(("orchestrator",))
             try:
-                return await at.spawn_subagents(FIVE)
+                return await at.spawn_subagents(TEN)
             finally:
                 at._delegation_chain.reset(tok)
         return list(await asyncio.gather(*[_one() for _ in range(5)]))
@@ -100,19 +100,19 @@ def test_nested_orchestrators_start_no_children(spawn) -> None:  # noqa: F811
     assert fake.calls == []
 
 
-def test_two_spawn_calls_of_one_step_run_five_children_at_once(spawn) -> None:  # noqa: F811
+def test_two_spawn_calls_of_one_step_run_ten_children_at_once(spawn) -> None:  # noqa: F811
     async def _slow(_fake, _job):
         await asyncio.sleep(0.05)
         return _items(1)
 
-    fake = spawn(FakeSub({n: _slow for n in range(1, 6)}))
+    fake = spawn(FakeSub({n: _slow for n in range(1, 11)}))
 
     async def _both() -> list[str]:
-        return list(await asyncio.gather(at.spawn_subagents(FIVE), at.spawn_subagents(FIVE)))
+        return list(await asyncio.gather(at.spawn_subagents(TEN), at.spawn_subagents(TEN)))
 
     outs = asyncio.run(_both())
-    assert fake.max_running == 5 == sc.MAX_JOBS
-    assert len(fake.calls) == 10  # both calls ran, one after the other
+    assert fake.max_running == 10 == sc.MAX_JOBS
+    assert len(fake.calls) == 20  # both calls ran, one after the other
     assert all("fact 1" in o for o in outs)
 
 
@@ -136,13 +136,16 @@ def test_tier_routing_star_never_covers_the_worker(monkeypatch) -> None:
 
 
 def test_the_loop_budget_is_below_the_job_clock() -> None:
-    assert sc.CHILD_LOOP_BUDGET_S < sc.JOB_TIMEOUT_S
+    assert sc.CHILD_LOOP_BUDGET_S < sc.JOB_TIMEOUT_S < sc.FANOUT_TIMEOUT_S
     assert sc.JOB_TIMEOUT_S - sc.CHILD_LOOP_BUDGET_S >= 20  # room for loads + final call
 
 
-def test_the_worker_uses_the_loop_budget() -> None:
+def test_the_worker_uses_the_loop_budget_of_its_job() -> None:
+    """CAPS-2: the worker reads the loop budget of the bound job, and the
+    spawn value only with no job. It never reads the job clock."""
     src = (REPO_ROOT / WORKER_DIR / "agents.py").read_text(encoding="utf-8")
-    assert '"max_duration_seconds": sc.CHILD_LOOP_BUDGET_S' in src
+    assert '"max_duration_seconds": loop_budget_s' in src
+    assert "job.loop_budget_s if job is not None else sc.CHILD_LOOP_BUDGET_S" in src
     assert "sc.JOB_TIMEOUT_S" not in src
 
 

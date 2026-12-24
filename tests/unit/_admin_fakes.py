@@ -20,6 +20,8 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
+from gateway.studio.skills_store import SHARED_WITH_ORG
+
 from tests.unit._sql_match import hits
 
 ORG = "00000000-0000-0000-0000-00000000000a"
@@ -63,6 +65,17 @@ _PERSON_VIS = re.compile(r"\b(visibility|scope_kind) (=|<>) 'private'")
 #: is told from its SYNCED half (`account_id`). Read from the statement like
 #: everything else here, so a clause that drops the filter changes the answer.
 _PERSON_NULL = re.compile(r"(\w+) IS (NOT )?NULL")
+#: ``shared`` / ``NOT shared`` first in a clause: how a private saved view of
+#: Studio is told from a shared one (WS-STU AF-10a, ``studio_saved_views``).
+#: A row with no ``shared`` key is private.
+_PERSON_SHARED = re.compile(r"\bWHERE (NOT )?shared AND ")
+#: ``[NOT] <the share term>``: how a Studio skill that the org shares is told
+#: from each other skill of the member (WS-STU J2d,
+#: ``skills_store.SHARED_WITH_ORG``). The regex is built from the term itself,
+#: so a new term no longer matches, and the purge tests fail. A row with no
+#: ``visibility`` key is private, and one with no ``shared_version`` is not
+#: shared.
+_PERSON_SKILL_SHARED = re.compile(r"(NOT )?" + re.escape(SHARED_WITH_ORG))
 #: ``[NOT] EXISTS (SELECT 1 FROM <t> AS <a> WHERE <tests>)``: does a row of
 #: ``<t>`` pass each test against this row? ``members._OTHERS_SEE_THE_APP``
 #: (WS-PKG PKG-4 and PKG-5b, ``package_host/sharing.py``) asks it of
@@ -139,6 +152,17 @@ class _Rows:
         if not self._rows:
             return None
         return next(iter(self._rows[0].values()))
+
+
+class _TupleRows:
+    """A result whose first row is a tuple, the way ``package_host/store``
+    reads the bound org and the isolation level (``bound[0], bound[1]``)."""
+
+    def __init__(self, row: tuple[Any, ...]) -> None:
+        self._row = row
+
+    def first(self) -> tuple[Any, ...]:
+        return self._row
 
 
 class _FakeDB:
@@ -242,6 +266,14 @@ class _FakeDB:
         self.groups: dict[str, dict[str, Any]] = {}
         #: ``org_group_member`` — (group_id, user_id) → row.
         self.group_members: dict[tuple[str, str], dict[str, Any]] = {}
+        #: FO-43b: the org that the caller's row bound, as the request binds
+        #: it. The channel case of the group gates reads in it.
+        self.bound_org: str | None = None
+        #: FO-43b: ``(org, group:<slug>)`` to the titles of the active team
+        #: channels whose policy binds it. Empty unless a test seeds one.
+        self.channel_bindings: dict[tuple[str | None, str], list[str]] = {}
+        #: Each row lock of the channel case, as its SQL text.
+        self.group_locks: list[str] = []
         #: ``user_permission_override`` — (user_id, permission) → row.
         self.overrides: dict[tuple[str, str], dict[str, Any]] = {}
         #: Does the deployment have an ``organization`` row at all? Only
@@ -273,9 +305,17 @@ class _FakeDB:
         #: WS-63 PZ-9: the statements that forget a removed member's
         #: assistant profile, in order, with the address each one names.
         self.profile_clears: list[tuple[str, str]] = []
+        #: TC-2a: the purge takes the member off each import of a team chat.
+        self.importer_clears: list[tuple[str, str]] = []
         #: WS-63 PZ-33a: the clears of the chat summaries by a purge, with
         #: the address each one names.
         self.summary_clears: list[tuple[str, str]] = []
+        #: WS-STU B6b: the reads of the installs that run as the leaver, with
+        #: the address each one names.
+        self.run_as_reads: list[tuple[str, str]] = []
+        #: STU-B6c-1: the keys of the org lock of ``package_install`` that a
+        #: purge took, in order.
+        self.install_locks: list[str] = []
         #: Audit calls, in order, as ``(action, target)``. Ordered because the
         #: purge must record BEFORE it commits, and a set cannot show that.
         self.audit: list[tuple[str, str]] = []
@@ -346,12 +386,25 @@ class _FakeDB:
             # Matching everything is exactly what a person-scoped DELETE must
             # not do, so an unreadable predicate is an error, not a pass.
             raise AssertionError(f"unscoped person clause in fake: {s}")
+        share = _PERSON_SKILL_SHARED.search(s)
+        if share:
+            wants_shared = not share.group(1)
+            found = [r for r in found
+                     if (r.get("visibility") == "org"
+                         and r.get("shared_version") is not None) is wants_shared]
+            # The term holds an IS NOT NULL. The NULL scan below must not read
+            # it again, because a NOT before the term turns its sense.
+            s = _PERSON_SKILL_SHARED.sub("", s)
         vis = _PERSON_VIS.search(s)
         if vis:
             vis_col, wants_private = vis.group(1), vis.group(2) == "="
             found = [
                 r for r in found if (r.get(vis_col, "private") == "private") is wants_private
             ]
+        flag = _PERSON_SHARED.search(s)
+        if flag:
+            wants_shared = not flag.group(1)
+            found = [r for r in found if bool(r.get("shared", False)) is wants_shared]
         for nul in _PERSON_NULL.finditer(s):
             col, negated = nul.group(1), bool(nul.group(2))
             found = [r for r in found if (r.get(col) is not None) is negated]
@@ -487,6 +540,11 @@ class _FakeDB:
         self.committed += 1
         self.audit_at_commit.append(len(self.audit))
 
+    def begin_nested(self) -> _FakeDB:
+        """A SAVEPOINT. ``provision_member`` holds its upsert in one (task
+        6348). The fake has no transaction, so the savepoint does nothing."""
+        return self
+
     async def execute(  # noqa: C901 — one branch per statement, by design
         self, sql: Any, params: dict | None = None
     ) -> _Rows:
@@ -510,10 +568,19 @@ class _FakeDB:
             if row is None or row.get("status") != "active":
                 return _Rows([])
             org = row.get("organization_id")
+            # The request binds the tenant from this same row (`acb_auth`), so
+            # the fake keeps it as the bound org of the session.
+            self.bound_org = org
             return _Rows([{"organization_id": org}] if org else [])
 
         if "FROM organization LIMIT 1" in s:
             return _Rows([{"one": 1}] if self.provisioned else [])
+
+        if "settings -> 'integration_access'" in s and "FROM organization WHERE id" in s:
+            # ACC-1: the rules that the group gates read (`_common`), for the
+            # org the statement names. No rule unless a test seeds one.
+            row = self.organizations.get(p["org"]) or {}
+            return _Rows([{"rules": row.get("integration_access")}] if row else [])
 
         if "FROM organization WHERE id" in s:
             # `/auth/me` naming the caller's org back to the browser. Answered
@@ -538,6 +605,26 @@ class _FakeDB:
                     for u in sorted(rows, key=lambda u: u["email"])
                 ]
             )
+
+        # FO-43b: the channel case of the group gates (`team_channels.policy`).
+        # The package names the BOUND org, never an argument, so the fake
+        # answers for the org that the caller's row bound above.
+        if s.startswith("SELECT id::text AS id FROM org_group WHERE organization_id = CAST("
+                        "NULLIF(current_setting('app.tenant_id', true)"):
+            self.group_locks.append(s)
+            row = next(
+                (
+                    g
+                    for g in self.groups.values()
+                    if g["slug"] == p["slug"] and g["organization_id"] == self.bound_org
+                ),
+                None,
+            )
+            return _Rows([{"id": row["id"]}] if row else [])
+
+        if "FROM team_channel_policies p JOIN team_channels c" in s:
+            titles = self.channel_bindings.get((self.bound_org, p["subject"]), [])
+            return _Rows([{"title": t} for t in titles])
 
         if "FROM org_group" in s and "AND slug = :slug" in s:
             # `groups._get_group` — by slug WITHIN one organization.
@@ -788,6 +875,13 @@ class _FakeDB:
             self.purge_rows.extend(str(r["user_id"]) for r in mine)
             return _Rows([], rowcount=len(mine))
 
+        # WS-64 PJM-6: a removal and a purge end the project roles of the
+        # member. What the statement does to real rows is proven on a real
+        # Postgres in `test_project_roles_end_r8.py` (R8).
+        if s.startswith(("DELETE FROM pm_project_grants WHERE lower(subject) = :who",
+                         "SELECT id FROM pm_projects WHERE organization_id")):
+            return _Rows([], rowcount=0)
+
         stmt = _PERSON_STMT.match(s)
         if stmt:
             table = stmt.group(2)
@@ -886,7 +980,7 @@ class _FakeDB:
         # and the rewrite of `zoho:questions`), so a test can assert that the
         # purge reaches it. What each statement does to real rows is proven
         # on a real Postgres in `test_crm_answer_first_r8.py` (R8).
-        if "crm_business_rules" in s or "crm_sync_cursors" in s:
+        if "crm_business_rules" in s or "crm_sync_cursors" in s or "pinned_by" in s:
             self.crm_purge.append(s)
             return _Rows([], rowcount=0)
 
@@ -902,6 +996,13 @@ class _FakeDB:
         # fake holds none. The real delete is proven in `test_kc_sources_r8.py`.
         if s.startswith("SELECT") and "FROM integration_connections" in s:
             self.registry_reads.append(s)
+            return _Rows([], rowcount=0)
+
+        # TC-2a (task 6036): a purge takes the member off each import of a team
+        # chat. What the statement does to real rows is proven on a real
+        # Postgres in `test_team_chats_r8.py` (R8).
+        if s.startswith("UPDATE team_channel_imports SET imported_by = NULL"):
+            self.importer_clears.append((s, str(p.get("email") or "")))
             return _Rows([], rowcount=0)
 
         # H-375: a removal cancels the member's queued sends, and a purge
@@ -925,6 +1026,28 @@ class _FakeDB:
         if s.startswith("UPDATE chat_session AS s SET member_summary"):
             self.summary_clears.append((s, str(p.get("member") or "")))
             return _Rows([], rowcount=0)
+
+        # STU-B6c-1: the clear takes the org lock of `package_install` before
+        # its first read, also when no install names the member. The fake
+        # answers the bound org (`ORG`) at read committed, and records the key.
+        if s.startswith("SELECT CAST(CAST(NULLIF(current_setting('app.tenant_id'"):
+            return _TupleRows((ORG, "read committed"))  # type: ignore[return-value]
+        if s.startswith("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"):
+            self.install_locks.append(str(p.get("key") or ""))
+            return _Rows([])
+        # WS-STU B6b and SHARE-1d: a purge or a removal reads the installs whose
+        # `run_as` or `role_map` names the member. The fake records the read and answers no install, so no
+        # clear runs here. The clear, its lock and its audit rows are proven
+        # on a real Postgres in `test_studio_run_as_r8.py` (R8).
+        if "FROM package_install" in s and "run_as = :subject" in s:
+            self.run_as_reads.append((s, str(p.get("subject") or "")))
+            return _Rows([])
+
+        # SHARE-4: a writer of access reads the installs that hold a consent.
+        # The fake holds none, so no consent ends. `test_studio_run_as_access_r8.py`
+        # proves the end on a real Postgres (R8).
+        if "FROM package_install" in s and "run_as_consented_at IS NOT NULL" in s:
+            return _Rows([])
 
         raise AssertionError(f"unhandled SQL in fake: {s}")
 

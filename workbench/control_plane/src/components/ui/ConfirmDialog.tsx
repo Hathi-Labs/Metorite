@@ -39,7 +39,10 @@ import Modal from "@/components/ui/Modal";
 export interface ConfirmDialogProps {
   open: boolean;
   title: string;
-  /** The task's title, quoted under the heading when there is one. */
+  /**
+   * The task's title, quoted under the heading when there is one. It wraps and
+   * is never cut, so a long name with no space shows whole at 390px (J2b-4b).
+   */
   subject?: string | null;
   /** What the act does, as it really happens. */
   body: string;
@@ -118,11 +121,11 @@ export default function ConfirmDialog({
     >
       <div className="space-y-2 px-3 py-3">
         {words.subject ? (
-          <p className="truncate text-xs text-muted-foreground">
+          <p className="max-h-24 overflow-y-auto break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
             &ldquo;{words.subject}&rdquo;
           </p>
         ) : null}
-        <p className="whitespace-pre-line text-xs text-foreground">{words.body}</p>
+        <p className="whitespace-pre-line break-words text-xs text-foreground [overflow-wrap:anywhere]">{words.body}</p>
         {words.note ? (
           <p className="flex items-start gap-1.5 rounded-md border border-border bg-secondary/50 glass:border-transparent glass:rounded-lg px-2.5 py-2 text-[11px] text-muted-foreground">
             <Icon name="Info" className="mt-0.5 h-3 w-3 shrink-0" />

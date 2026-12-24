@@ -7,6 +7,7 @@
  * and phone fields and the facts of the record header.
  */
 
+import { useCallTap } from "./CallOffer";
 import { fieldText, type FieldValue as Value } from "../lib/fields";
 
 /** The most chips a record page shows, and the most a list cell shows. */
@@ -21,6 +22,8 @@ export default function FieldValue({
   /** A list cell. It shows fewer chips. */
   compact?: boolean;
 }) {
+  // A tap on a phone number tells the record page, which offers "Log this call".
+  const onCallTap = useCallTap();
   switch (value.kind) {
     case "chips":
       // A list cell keeps its chips on one line (CRM-Q17a-2 item 3).
@@ -62,7 +65,11 @@ export default function FieldValue({
         <a
           href={value.href}
           className="break-all text-primary underline underline-offset-2"
-          onClick={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            // The link still dials. The tap only adds the offer (CRM-X10a).
+            if (value.kind === "tel") onCallTap?.(value.text);
+          }}
         >
           {value.text}
         </a>

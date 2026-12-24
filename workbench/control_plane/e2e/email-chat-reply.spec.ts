@@ -1,4 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import { RICH, RICH_LINE, richEditor, typeInWord, wordCentre } from "./email-rich-fixture";
 
 /**
  * EM-CR (`email_app_master_plan.md` §18): one email reply, done in the MAIN
@@ -21,6 +23,25 @@ import { expect, test, type Page } from "@playwright/test";
  * the edited body and the shown lists; the run goes on and its result shows;
  * the page stays on `/chat` and calls no `/api/email/*` route.
  */
+
+
+/**
+ * The text box of the card (task 5909). A text with no mark is the box
+ * itself. A text with marks opens the box on a click on its formatted view.
+ */
+/** The email routes that the page called, less the card's preview (task 5536):
+ *  a read of the send converter that reads no mailbox and acts on nothing. */
+async function actingEmailCalls(page: Page): Promise<string[]> {
+  return (await emailCalls(page)).filter((c) => c !== "POST /api/email/markdown/preview");
+}
+
+async function cardText(scope: Page | Locator, name: string): Promise<Locator> {
+  const body = scope.locator("[data-mail-body]").first();
+  await body.waitFor();
+  const view = body.locator('[role="textbox"]');
+  if (await view.isVisible()) await view.click();
+  return scope.getByRole("textbox", { name });
+}
 
 const RID = "5b1d0c2e8f6a4e0f9a3b7c1d2e4f6a8b";
 const DESCRIPTION =
@@ -183,8 +204,95 @@ function parsed(answer: unknown): Record<string, unknown> {
   return JSON.parse(text.slice("APPROVE ".length)).reply;
 }
 
+/** Task 5909: click in the middle of the card's text and type a word. The
+ *  text box itself takes the click: no "Edit text" first, no second copy.
+ *  Returns the text that Send must carry. */
+async function typeInTheMiddle(page: Page, scope: Page | Locator, name: string, before: string, word: string): Promise<string> {
+  const body = scope.locator("[data-mail-body]").first();
+  await body.waitFor();
+  await expect(body.getByRole("button", { name: "Edit text" })).toHaveCount(0);
+  await expect(body.locator("[data-mail-preview]")).toHaveCount(0);
+  const box = scope.getByRole("textbox", { name });
+  await expect(box).toHaveCount(1);
+  await expect(box).toHaveValue(before);
+  // The app's own type, not monospace, and no resize handle.
+  expect(await box.evaluate((el) => getComputedStyle(el).resize)).toBe("none");
+  expect(await box.evaluate((el) => getComputedStyle(el).fontFamily)).not.toMatch(/mono/i);
+  const bb = (await box.boundingBox())!;
+  await box.click({ position: { x: bb.width / 2, y: bb.height / 2 } });
+  const at = await box.evaluate((el) => (el as HTMLTextAreaElement).selectionStart);
+  expect(at).toBeGreaterThan(0);
+  expect(at).toBeLessThan(before.length);
+  await page.keyboard.type(word);
+  const want = before.slice(0, at) + word + before.slice(at);
+  await expect(box).toHaveValue(want);
+  return want;
+}
+
+/** True when *answer* carries *text*, as JSON or as JSON inside a string. */
+function carries(answer: unknown, text: string): boolean {
+  const s = JSON.stringify(answer);
+  const once = JSON.stringify(text).slice(1, -1);
+  return s.includes(once) || s.includes(JSON.stringify(once).slice(1, -1));
+}
+
 test.describe("the reply card in the main chat", () => {
   test.describe.configure({ timeout: 120_000 });
+
+  test("task 5909: click in the middle of the reply text, type a word, Send carries it there", async ({ page }) => {
+    await ask(page);
+    const card = page.locator("[data-reply-card]");
+    await expect(card).toBeVisible();
+    const want = await typeInTheMiddle(page, card, "Reply text", REPLY_FORM.body, " kindly ");
+    await card.locator("[data-reply-send]").click();
+    await expect.poll(() => answers(page)).toHaveLength(1);
+    const [a] = await answers(page);
+    expect(parsed(a.answer).body).toBe(want);
+  });
+
+  test("task 5909 PR 2: a formatted reply shows once, a click in a word and a key change that word, Send holds the other lines", async ({ page }) => {
+    await ask(page, { ...REPLY_FORM, body: RICH });
+    const card = page.locator("[data-reply-card]");
+    await expect(card).toBeVisible();
+    const body = card.locator("[data-mail-body]").first();
+    const editor = await richEditor(card, "Reply text");
+    const want = await typeInWord(page, body, editor, "plan", "X");
+    await card.locator("[data-reply-send]").click();
+    await expect.poll(() => answers(page)).toHaveLength(1);
+    const [a] = await answers(page);
+    expect(parsed(a.answer).body).toBe(want);
+  });
+
+  test("task 5909 PR 2: a link of a formatted reply opens on a click, and a click on the words puts the cursor there", async ({ page }) => {
+    await ask(page, { ...REPLY_FORM, body: "**Hi** Kim,\n\nSee the [plan](https://example.com/plan) for May." });
+    await page.evaluate(() => {
+      const w = window as unknown as { __opened: string[]; open: (u?: string) => null };
+      w.__opened = [];
+      w.open = (u?: string) => { w.__opened.push(String(u)); return null; };
+    });
+    const card = page.locator("[data-reply-card]");
+    const editor = card.locator("[data-mail-rich]");
+    await expect(editor).toBeVisible({ timeout: 20_000 });
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.waitForTimeout(300);
+    await editor.locator("a", { hasText: "plan" }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)).toEqual(["https://example.com/plan"]);
+    const at = await wordCentre(editor, "for May");
+    await page.mouse.click(at.x, at.y);
+    await expect(editor).toBeFocused();
+    await expect(card.locator("textarea")).toHaveCount(0);
+  });
+
+  test("task 5909 PR 2: `__init__` in a formatted reply takes the text box", async ({ page }) => {
+    const marked = "**Hi** Kim,\n\nUse __init__ in the code.\n\n- rates";
+    await ask(page, { ...REPLY_FORM, body: marked });
+    const card = page.locator("[data-reply-card]");
+    await expect(card).toBeVisible();
+    await page.waitForTimeout(1500);
+    await expect(card.locator("[data-mail-rich]")).toHaveCount(0);
+    const text = await cardText(card, "Reply text");
+    await expect(text).toHaveValue(marked);
+  });
 
   test("describe, card, every person ticked, edit, Send: the run goes on and says Sent", async ({ page }) => {
     await ask(page);
@@ -215,7 +323,7 @@ test.describe("the reply card in the main chat", () => {
     await page.screenshot({ path: "test-results/reply-one-list-sender.png" });
     await card.locator('[data-reply-mode="reply-all"]').click();
     await expect(card.locator("[data-reply-count]")).toContainText("Sends to 3 of 3");
-    const box = card.getByRole("textbox", { name: "Reply text" });
+    const box = (await cardText(card, "Reply text"));
     await expect(box).toHaveValue(REPLY_FORM.body);
     await box.fill("Hi all,\n\nConfirmed for June.\n\nJane");
     // The box holds the whole text: no inner scroll hides a line.
@@ -240,7 +348,7 @@ test.describe("the reply card in the main chat", () => {
     await expect(page.getByText(RESULTS.send).first()).toBeVisible({ timeout: 15_000 });
     // No Email app opened, and the page reached no email route itself.
     expect(new URL(page.url()).pathname).toBe("/chat");
-    expect(await emailCalls(page)).toEqual([]);
+    expect(await actingEmailCalls(page)).toEqual([]);
   });
 
   test("a Bcc row: the proposed Bcc starts ticked, and a typed Bcc joins it (21.15)", async ({ page }) => {
@@ -267,7 +375,7 @@ test.describe("the reply card in the main chat", () => {
     await expect.poll(() => answers(page)).toHaveLength(1);
     const reply = parsed((await answers(page))[0].answer);
     expect(reply.bcc).toEqual(["veena@acme.test", "geo@acme.test"]);
-    expect(await emailCalls(page)).toEqual(["POST /api/email/reply-card/bcc"]);
+    expect(await actingEmailCalls(page)).toEqual(["POST /api/email/reply-card/bcc"]);
   });
 
   test("a tick box takes a person off: the answer names only the ticked people", async ({ page }) => {
@@ -339,7 +447,7 @@ test.describe("the reply card in the main chat", () => {
       message_id: MAIL_ID,
     });
     await expect(page.getByText(RESULTS.save).first()).toBeVisible({ timeout: 15_000 });
-    expect(await emailCalls(page)).toEqual([]);
+    expect(await actingEmailCalls(page)).toEqual([]);
   });
 
   test("Discard answers REJECT, and nothing is sent", async ({ page }) => {
@@ -351,7 +459,7 @@ test.describe("the reply card in the main chat", () => {
     expect((await answers(page))[0]).toMatchObject({ request_id: RID, answer: "REJECT" });
     await expect(card).toHaveCount(0);
     await expect(page.getByText(RESULTS.REJECT).first()).toBeVisible({ timeout: 15_000 });
-    expect(await emailCalls(page)).toEqual([]);
+    expect(await actingEmailCalls(page)).toEqual([]);
   });
 
   test("an earlier Reply never wins: the ticks of the card are what goes", async ({ page }) => {
@@ -366,10 +474,38 @@ test.describe("the reply card in the main chat", () => {
     expect(reply.cc).toEqual(["ops@contoso.test"]);
   });
 
+  test("the Link field keeps the selection, holds the text, and gives focus back (task 5536)", async ({ page }) => {
+    await ask(page);
+    const card = page.locator("[data-reply-card]");
+    const box = await cardText(card, "Reply text");
+    await box.fill("See the terms.");
+    await box.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(8, 13));
+    const linkButton = card.getByRole("button", { name: "Link", exact: true });
+    await linkButton.click();
+    const field = card.getByRole("textbox", { name: "Link address" });
+    await expect(field).toBeFocused();
+    // The text cannot change under the kept selection (review P2-b).
+    await expect(box).toHaveAttribute("readonly", "");
+    await expect(card.getByRole("button", { name: "Bold" })).toBeDisabled();
+    // Escape closes the field, and focus goes back to the text box with its
+    // selection (review P2-c).
+    await field.press("Escape");
+    await expect(field).toHaveCount(0);
+    await expect(box).toBeFocused();
+    expect(await box.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd])).toEqual([8, 13]);
+    await expect(box).not.toHaveAttribute("readonly", "");
+    // Add link wraps the kept words, and focus comes back.
+    await linkButton.click();
+    await field.fill("example.com/terms");
+    await field.press("Enter");
+    await expect(box).toHaveValue("See the [terms](https://example.com/terms).");
+    await expect(box).toBeFocused();
+  });
+
   test("an empty body cannot be sent", async ({ page }) => {
     await ask(page);
     const card = page.locator("[data-reply-card]");
-    await card.getByRole("textbox", { name: "Reply text" }).fill("   ");
+    await (await cardText(card, "Reply text")).fill("   ");
     await expect(card.locator("[data-reply-send]")).toBeDisabled();
     await expect(card.locator("[data-reply-save]")).toBeDisabled();
     expect(await answers(page)).toEqual([]);

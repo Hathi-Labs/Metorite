@@ -40,19 +40,25 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_auth.roles import UserRole
-from acb_common import get_settings
+from acb_common import get_settings, member_actions
 from acb_common.db import bind_tenant, release_tenant, tenant_session
+from email_ingestion.providers.base import ProviderDidNotAnswer
 from fastapi import BackgroundTasks, Depends, HTTPException
 from gateway.routes.email.automation.drafting import (
+    DRAFT_FILES_CHANGED_DETAIL,
     DRAFT_HIDDEN_TEXT_DETAIL,
+    DRAFT_RECIPIENTS_CHANGED_DETAIL,
     DRAFT_TEXT_CHANGED_DETAIL,
     DraftExpect,
     DraftSendRequest,
     _assert_account_owner,
+    _draft_matches,
     _refuse_bad_draft_id,
+    check_draft_files,
     send_draft_endpoint,
 )
 from gateway.routes.email.core import _log, _savepoint, _tenant_session, router
+from gateway.routes.email.provider_errors import RECONNECT_DETAIL
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -147,12 +153,21 @@ async def schedule_draft(
     when = _when(req.send_at)
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
+        # Task 6226: the address columns only while the sent-mail mark is on,
+        # so with CHAT_LATE_PLAIN_SEND_ORGS off the statement is as before.
+        from gateway.routes.email.transport import sent_mark
+
+        people = (", to_addresses, cc_addresses, bcc_addresses"
+                  if sent_mark.mark_on(str(getattr(user, "organization_id", None) or ""))
+                  else "")
         draft = (await db.execute(text(
-            "SELECT id, subject FROM email_messages WHERE id = CAST(:id AS uuid) "
+            f"SELECT id, subject{people} FROM email_messages WHERE id = CAST(:id AS uuid) "
             "AND account_id = CAST(:aid AS uuid) AND LOWER(folder) IN ('drafts', 'draft')"
         ), {"id": req.draft_id, "aid": req.account_id})).fetchone()
         if draft is None:
             raise HTTPException(status_code=404, detail="Draft not found")
+        if req.expect.files_digest is not None:
+            await _refuse_changed(db, req.draft_id, req.expect)
         taken = (await db.execute(text(
             "SELECT 1 FROM email_scheduled_sends WHERE draft_id = CAST(:id AS uuid) "
             "AND status IN ('queued', 'sending')"), {"id": req.draft_id})).fetchone()
@@ -167,15 +182,49 @@ async def schedule_draft(
                     "CAST(:exp AS jsonb), :subject) RETURNING id, account_id, "
                     "draft_id, send_at, status, expect, error, subject"
                 ), {"aid": req.account_id, "did": req.draft_id, "owner": owner,
-                    "at": when, "exp": json.dumps(req.expect.model_dump()),
+                    "at": when, "exp": json.dumps(req.expect.stored()),
                     "subject": str(draft.subject or "")[:500]})).fetchone()
         except IntegrityError:
             # Two schedules of one draft at once: the unique index wins.
             raise HTTPException(
                 status_code=409, detail="This draft is already scheduled.") from None
+    # Task 6226: the sent-mail mark at the time of the schedule, because the
+    # send comes later. Off unless CHAT_LATE_PLAIN_SEND_ORGS names the org.
+    await _note_scheduled(user, owner, draft)
     out = _row(row)
     _log.info("email.send_later_scheduled", schedule_id=out.id)
     return out
+
+
+async def _note_scheduled(user: UserContext, owner: str, draft: Any) -> None:
+    """The sent-mail mark of a scheduled draft (task 6226). It never fails
+    the schedule: a column that does not read gives no mark."""
+    from gateway.routes.email.automation.drafting import _draft_addresses
+    from gateway.routes.email.transport import sent_mark
+
+    org = str(getattr(user, "organization_id", None) or "")
+    if not sent_mark.mark_on(org):
+        return
+    try:
+        people = {c: _draft_addresses(getattr(draft, f"{c}_addresses", None))
+                  for c in ("to", "cc", "bcc")}
+    except Exception as exc:  # the class only
+        _log.warning("email.sent_mark_failed", error=type(exc).__name__)
+        return
+    await sent_mark.note_send(org, owner, subject=str(draft.subject or ""), **people)
+
+
+async def _refuse_changed(db: Any, draft_id: str, expect: DraftExpect) -> None:
+    """409 before the insert when the draft no longer holds the people or the
+    files of the card (HRD-10d-2). Only an ``expect`` with ``files_digest``
+    runs it: the email assistant with ``CHAT_CARD_PRECONDITION_ORGS`` on. The
+    fire of the schedule checks the text too, and it checks all again."""
+    drow = (await db.execute(text(
+        "SELECT to_addresses, cc_addresses, bcc_addresses FROM email_messages "
+        "WHERE id = CAST(:id AS uuid)"), {"id": draft_id})).fetchone()
+    if drow is None or not _draft_matches(drow, expect):
+        raise HTTPException(status_code=409, detail=DRAFT_RECIPIENTS_CHANGED_DETAIL)
+    await check_draft_files(db, draft_id, expect)
 
 
 @router.get("/drafts/scheduled", response_model=list[ScheduleRow])
@@ -279,6 +328,11 @@ async def _finish(org: str, schedule_id: str, *, error: str | None) -> None:
 
 
 def _why(exc: BaseException) -> str:
+    if isinstance(exc, ProviderDidNotAnswer):
+        # The send may have gone out. The row stays failed and is never sent
+        # again (HRD-20).
+        return (f"{exc.provider} did not answer, and the mail may have gone "
+                "out. Check Sent before you schedule it again.")
     if isinstance(exc, HTTPException):
         if exc.status_code == 422 and exc.detail == DRAFT_HIDDEN_TEXT_DETAIL:
             # §21 fix round 2.
@@ -291,6 +345,12 @@ def _why(exc: BaseException) -> str:
             # §21 fix round 1 (P1-b): the text is sealed too.
             return ("The subject or the text of the draft changed after it was "
                     "scheduled, so it was not sent.")
+        if exc.status_code == 409 and exc.detail == DRAFT_FILES_CHANGED_DETAIL:
+            # HRD-10d-2: only a schedule with ``files_digest`` gives it.
+            return ("The files of the draft changed after it was scheduled, so "
+                    "it was not sent.")
+        if exc.status_code == 409 and exc.detail == RECONNECT_DETAIL:
+            return f"It was not sent. {RECONNECT_DETAIL}"
         if exc.status_code == 409:
             return ("The recipients of the draft changed after it was scheduled, "
                     "so it was not sent.")
@@ -357,10 +417,13 @@ async def _send_one(org: str, row: Any) -> tuple[str | None, BackgroundTasks | N
         return member, None
     background = BackgroundTasks()
     try:
-        await send_draft_endpoint(
-            DraftSendRequest(account_id=str(row.account_id), draft_id=str(row.draft_id),
-                             expect=DraftExpect(**exp)),
-            background, member)
+        # WS-PZ MM-1: the job sends, and the member pressed nothing now. So
+        # the act record takes no row for this send (personalization.md §19.4).
+        with member_actions.job_acts():
+            await send_draft_endpoint(
+                DraftSendRequest(account_id=str(row.account_id), draft_id=str(row.draft_id),
+                                 expect=DraftExpect(**exp)),
+                background, member)
     except Exception as exc:  # noqa: BLE001 - each row reports its own failure
         return _why(exc), None
     return None, background

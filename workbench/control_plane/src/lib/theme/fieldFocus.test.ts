@@ -23,6 +23,15 @@ describe("the field focus ring", () => {
     );
   });
 
+  it("gives a refused field the danger border and ring (STU-AF7f, task 4865)", () => {
+    expect(css).toMatch(
+      /\.cc-control:is\(input, textarea\)\[data-refused="true"\]\s*\{\s*border-color:\s*var\(--destructive\);/,
+    );
+    expect(css).toMatch(
+      /\.cc-control:is\(input, textarea\)\[data-refused="true"\]:focus-visible\s*\{\s*outline-color:\s*var\(--destructive\);/,
+    );
+  });
+
   it("keeps the outer ring for everything else", () => {
     expect(css).toMatch(/\.cc-control:focus-visible,\s*\.cc-link:focus-visible\s*\{[^}]*outline-offset:\s*2px;/);
   });

@@ -17,13 +17,14 @@
 
 import type { MetaChip } from "@/lib/taskCard";
 import { dueDay } from "./format";
-import type { Activity, TimelineEntry } from "./types";
+import type { Activity, Meeting, TimelineEntry } from "./types";
 
 /** Which renderer an entry belongs to, or `"unknown"` if nothing can render it. */
 export type TimelineBranch =
   | "activity"
   | "status_change"
   | "email_thread"
+  | "meeting"
   | "unknown";
 
 /**
@@ -38,6 +39,7 @@ export type TimelineBranch =
 export function timelineBranch(entry: TimelineEntry): TimelineBranch {
   if (entry.kind === "status_change" && entry.status_change) return "status_change";
   if (entry.kind === "email_thread" && entry.email_thread) return "email_thread";
+  if (entry.kind === "meeting" && entry.meeting) return "meeting";
   if (entry.kind === "activity" && entry.activity) return "activity";
   return "unknown";
 }
@@ -55,6 +57,7 @@ export function timelineKey(entry: TimelineEntry, index: number): string {
     entry.activity?.id ??
     entry.status_change?.id ??
     entry.email_thread?.thread_id ??
+    entry.meeting?.id ??
     index;
   return `${entry.kind}-${id}`;
 }
@@ -112,6 +115,8 @@ export function entryKind(entry: TimelineEntry): Exclude<TimelineFilter, "all"> 
       return "stage";
     case "email_thread":
       return "email";
+    case "meeting":
+      return "meeting";
     case "activity": {
       const type = entry.activity?.type;
       if (type === "status_change") return "stage";
@@ -127,6 +132,62 @@ export function entryKind(entry: TimelineEntry): Exclude<TimelineFilter, "all"> 
 export function filterTimeline(entries: TimelineEntry[], kind: TimelineFilter): TimelineEntry[] {
   if (kind === "all") return entries;
   return entries.filter((entry) => entryKind(entry) === kind);
+}
+
+// ── The task state filter (CRM-UI-5, crm_platform.md section 21.3) ─────────
+
+/** The states of a task a member can narrow the Tasks filter to. */
+export const TASK_STATES = [
+  { id: "any", label: "Any state" },
+  { id: "open", label: "Open" },
+  { id: "done", label: "Done" },
+] as const;
+
+export type TaskState = (typeof TASK_STATES)[number]["id"];
+
+/** True for a task entry with a completion time. Any other entry is false. */
+function isDoneTask(entry: TimelineEntry): boolean {
+  return entryKind(entry) === "task" && Boolean(entry.activity?.completed_at);
+}
+
+/**
+ * The entries that the type filter and the task state filter keep.
+ *
+ * The task state applies to the Tasks filter only. A note has no state, so
+ * "Open" beside "All" would hide nothing true. `hidden` counts the entries
+ * that the filters drop, so the screen can say what it hides.
+ */
+export function narrowTimeline(
+  entries: TimelineEntry[],
+  kind: TimelineFilter,
+  taskState: TaskState,
+): { shown: TimelineEntry[]; hidden: number } {
+  const byKind = filterTimeline(entries, kind);
+  const shown =
+    kind !== "task" || taskState === "any"
+      ? byKind
+      : byKind.filter((entry) => isDoneTask(entry) === (taskState === "done"));
+  return { shown, hidden: entries.length - shown.length };
+}
+
+/** The tasks in each state, for the counts on the state pills. */
+export function taskStateCounts(entries: TimelineEntry[]): Record<TaskState, number> {
+  const tasks = filterTimeline(entries, "task");
+  const done = tasks.filter(isDoneTask).length;
+  return { any: tasks.length, open: tasks.length - done, done };
+}
+
+/** "9 of 12 entries hidden by the filter", or null when nothing is hidden. */
+export function hiddenLine(hidden: number, total: number): string | null {
+  if (hidden <= 0) return null;
+  return `${hidden} of ${total} ${total === 1 ? "entry" : "entries"} hidden by the filter`;
+}
+
+/** The empty line of a filtered stream, which never reads as "nothing logged". */
+export function filteredEmptyLine(kind: TimelineFilter, taskState: TaskState): string {
+  const label = (TIMELINE_FILTERS.find((f) => f.id === kind)?.label ?? "").toLowerCase();
+  if (kind === "task" && taskState !== "any") return `No ${taskState} tasks on this record.`;
+  return `No ${label} on this record.`;
 }
 
 /** An instant as milliseconds, or NaN for no date and for a bad one. */
@@ -221,4 +282,53 @@ export function taskDueChips(activity: Activity, now: Date = new Date()): MetaCh
     });
   }
   return chips;
+}
+
+// ── The meeting of the Calendar (CRX 8c) ──────────────────────────────────
+
+/** The two digits of a number. */
+const two = (n: number) => String(n).padStart(2, "0");
+
+/**
+ * The link that opens a meeting in the Calendar: its day, and its hour for a
+ * timed one (`/calendar?date=YYYY-MM-DD&at=HH:MM`, `calendarLink.ts`). The day
+ * is the member's own, so a timed meeting reads its local date and clock. An
+ * all-day meeting opens its date as it is.
+ */
+export function meetingHref(meeting: Meeting): string {
+  if (meeting.start_date) return `/calendar?date=${meeting.start_date}`;
+  const start = new Date(meeting.starts_at ?? meeting.at);
+  if (Number.isNaN(start.getTime())) return "/calendar";
+  const day = `${start.getFullYear()}-${two(start.getMonth() + 1)}-${two(start.getDate())}`;
+  return `/calendar?date=${day}&at=${two(start.getHours())}:${two(start.getMinutes())}`;
+}
+
+/** The instant a meeting starts. */
+function meetingStart(meeting: Meeting): number {
+  return new Date(meeting.starts_at ?? meeting.start_date ?? meeting.at).getTime();
+}
+
+/** The id of the NEAREST meeting that has not started, or null when none is ahead. */
+export function nextMeetingId(entries: TimelineEntry[], now: Date = new Date()): string | null {
+  let best: Meeting | null = null;
+  for (const entry of entries) {
+    const meeting = entry.kind === "meeting" ? entry.meeting : null;
+    if (!meeting || !(meetingStart(meeting) > now.getTime())) continue;
+    if (!best || meetingStart(meeting) < meetingStart(best)) best = meeting;
+  }
+  return best?.id ?? null;
+}
+
+/**
+ * "Next" for the nearest meeting that has not started, "Later" for the other
+ * ones ahead of it, and "Past" for one that has started. `nextId` comes from
+ * `nextMeetingId`.
+ */
+export function meetingWhen(
+  meeting: Meeting,
+  nextId: string | null,
+  now: Date = new Date(),
+): "Next" | "Later" | "Past" {
+  if (!(meetingStart(meeting) > now.getTime())) return "Past";
+  return meeting.id === nextId ? "Next" : "Later";
 }

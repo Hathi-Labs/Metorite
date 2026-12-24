@@ -198,6 +198,28 @@ async def test_the_card_event_carries_the_registry_id(monkeypatch: pytest.Monkey
     queue: asyncio.Queue = asyncio.Queue()
     monkeypatch.setattr(executor, "resolve_run_queue", lambda _sid: queue)
 
+    # No real socket. A refused connect to 127.0.0.1:9 is instant on Linux and
+    # takes over 2 s on Windows, which broke the 2 s wait below on the PC.
+    import httpx
+
+    class _NoNetwork:
+        def __init__(self, *_a, **_k) -> None:
+            pass
+
+        async def __aenter__(self) -> "_NoNetwork":
+            return self
+
+        async def __aexit__(self, *_exc) -> None:
+            return None
+
+        async def patch(self, *_a, **_k) -> None:
+            return None
+
+        async def post(self, *_a, **_k) -> None:
+            return None
+
+    monkeypatch.setattr(httpx, "AsyncClient", _NoNetwork)
+
     async def _run(flag: bool, meta):
         monkeypatch.setattr(get_settings(), "artifact_registry_enabled", flag)
         fut = asyncio.get_running_loop().create_future()
@@ -515,5 +537,34 @@ class TestRegistryR8:
                 assert [r["id"] for r in found] == [mine]
                 assert await reg.list_artifacts(BOB, q="pelican", limit=200) == []
                 assert await reg.list_artifacts(ANN, kind="image", session_id="chat-1") == []
+        finally:
+            release_tenant(token)
+
+    async def test_the_by_filter_splits_member_files_from_agent_files(self, promoted) -> None:  # noqa: F811
+        """AM-2a: "Uploaded by me" is ``by=member``, "Made by Mira" is ``by=agent``."""
+        from acb_common.db import bind_tenant, release_tenant
+
+        from tests.unit._tenant_ladder import tenant_engine_scope
+
+        tag = uuid.uuid4().hex
+        eng, s = _session(promoted, promoted.org_a)
+        try:
+            agent_file = _put(s, path=f"outputs/{tag}/made.md", data=b"# Made", session_id=f"by-{tag}")
+            up = _put(s, path=f"outputs/{tag}/up.md", data=b"# Up", session_id=f"by-{tag}")
+            s.execute(text("UPDATE artifacts SET made_by = 'member' WHERE id = CAST(:i AS uuid)"), {"i": up})
+            s.commit()
+        finally:
+            s.close()
+            eng.dispose()
+        token = bind_tenant(promoted.org_a)
+        try:
+            async with tenant_engine_scope(promoted.app_url.render_as_string(hide_password=False)):
+                sid = f"by-{tag}"
+                by_member = await reg.list_artifacts(ANN, by="member", session_id=sid)
+                by_agent = await reg.list_artifacts(ANN, by="agent", session_id=sid)
+                everything = await reg.list_artifacts(ANN, by="other", session_id=sid)
+                assert [r["id"] for r in by_member] == [up]
+                assert [r["id"] for r in by_agent] == [agent_file]
+                assert {r["id"] for r in everything} == {up, agent_file}
         finally:
             release_tenant(token)

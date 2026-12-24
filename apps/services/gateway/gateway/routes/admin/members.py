@@ -22,7 +22,6 @@ from acb_auth import (
     InvalidPermission,
     UserContext,
     agent_run_permission,
-    build_access,
     feature_permission,
     integration_use_permission,
     require_permission,
@@ -32,21 +31,26 @@ from acb_auth.access import (
     mirror_identity_membership,
     mirror_membership_status,
     purge_identity_shadow,
+    read_integration_rules,
 )
 from acb_auth.console_resolve import (
     ConsoleMemberWriteUnavailable,
     invite_member_on_console,
     remove_member_on_console,
 )
+from acb_auth.integration_access import RULE_SOURCE, USE_ALL, USE_PREFIX
 from acb_auth.permissions import matched_by
 from acb_common.assistant_profile import CLEAR_FOR_MEMBER_SQL_TEMPLATE, mark_changed
 from fastapi import Depends, HTTPException
 from gateway.assistant_summaries import clear_for_member
 from gateway.package_host.sharing import OTHERS_SEE_THE_INSTALL
+from gateway.routes.admin import _run_as
 from gateway.routes.admin._common import (
     PURGE_OUTCOME,
     _iso,
+    _load_overrides,
     _log,
+    _role_permission_map,
     _tenant_session,
     assert_not_self_demotion,
     assert_not_self_lockout,
@@ -54,6 +58,7 @@ from gateway.routes.admin._common import (
     get_member,
     get_org_id,
     invalidate_for,
+    member_rule_access,
     provision_member,
     record_admin_change,
     require_admin_user,
@@ -80,6 +85,7 @@ from gateway.routes.email.teardown import (
 # lives there and this module calls it. Putting the SQL here would be a second
 # definition of "somebody's personal tree", and the two would drift the first
 # time Areas changed shape.
+from gateway.routes.projects.authority import end_person_roles
 from gateway.routes.projects.seal import (
     seal_counts,
     seal_personal_tree,
@@ -90,6 +96,7 @@ from gateway.routes.projects.seal import (
 # A member has one `user_settings` row for each organization (migration 239),
 # so each statement on that table names the org beside RLS, not instead of it.
 from gateway.routes.tasks.settings import _BOUND_ORG
+from gateway.studio.skills_store import SHARED_WITH_ORG
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -118,6 +125,23 @@ async def forget_member_profile(db: Any, email: str) -> None:
     # PZ-35: the chat summaries of the member go with the profile.
     await clear_for_member(db, email)
     mark_changed(email)
+
+
+async def drop_team_chat_reads(db: Any, user_id: str) -> None:
+    """Take the member off the reader list of each team chat (TC-2a, D271).
+
+    "Only people I name can read." So a member who stops being active loses
+    each naming, and a member who comes back must be named again. ONE helper
+    for every door that changes the status: the removal body and the
+    lifecycle PATCH. A purge deletes the same rows (``team_chat_readers``).
+
+    It runs AFTER the status write, in its transaction, because
+    ``store._people`` locks the member row while an admin names the member.
+    Fence: ``tests/unit/test_team_chats_r8.py``.
+    """
+    from gateway.team_channels.store import drop_reader
+
+    await drop_reader(db, user_id)
 
 
 # ── Models ──────────────────────────────────────────────────────────────────
@@ -386,6 +410,14 @@ async def update_member(
             await assert_owner_survives(db, org_id, excluding_user_id=member["id"])
 
         if patch.status is not None:
+            # SHARE-4: the org lock and an old consent, before the write.
+            # SHARE-1d: a removal also takes the app roles. A suspension keeps them.
+            if patch.status == "removed":
+                await _run_as.end_removed_member(
+                    db, member=member["email"], actor_email=admin.email)
+            else:
+                await _run_as.end_lost_run_as(
+                    db, member=member["email"], actor_email=admin.email)
             await db.execute(
                 text(
                     "UPDATE app_user SET status = :status, updated_at = now(), "
@@ -395,10 +427,20 @@ async def update_member(
                 ),
                 {"status": patch.status, "uid": member["id"]},
             )
+            # D271: a suspension, a removal and the way back each end the
+            # naming for a team chat. An active member who stays active keeps it.
+            if patch.status != "active" or member["status"] != "active":
+                await drop_team_chat_reads(db, member["id"])
+            # SHARE-4: the run-as consent ends when the access ends.
+            await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
             # WS-63 PZ-9: a removal by PATCH forgets the profile, as the
             # DELETE door does. A suspension keeps it (§7 point 6).
             if patch.status == "removed":
                 await forget_member_profile(db, member["email"])
+                # WS-64 PJM-6: a removal ends each project role, and a
+                # suspension keeps it, as the DELETE door does.
+                await end_person_roles(
+                    db, org_id, member["email"], actor_email=admin.email)
             # D63 (H-49) — the personal tree follows the member's standing.
             #
             # IN THE SAME TRANSACTION as the status write, deliberately. A
@@ -496,7 +538,8 @@ async def remove_member(
         # Invariant 1, the writes and the seal all live in the shared body.
         # The operator door (`routes/operator.py`) calls the same body, so the
         # two doors cannot come to disagree about what a removal IS.
-        tree_projects = await remove_member_rows(db, org_id, member)
+        tree_projects = await remove_member_rows(
+            db, org_id, member, actor_email=admin.email)
 
     # H6 slice 3a (WS-29, DARK, D48): propagate the off-boarding into the
     # RLS-EXEMPT shadow so `org_membership.status` is 'removed' too, or the H6
@@ -521,7 +564,7 @@ async def remove_member(
 
 
 async def remove_member_rows(
-    db: Any, org_id: str, member: dict[str, Any]
+    db: Any, org_id: str, member: dict[str, Any], *, actor_email: str | None
 ) -> int:
     """The in-transaction body of a removal. Returns the sealed project count.
 
@@ -542,6 +585,9 @@ async def remove_member_rows(
     """
     await assert_owner_survives(db, org_id, excluding_user_id=member["id"])
 
+    # SHARE-4 and SHARE-1d: the org lock, then the consents and the app roles of
+    # the leaver, before the write.
+    await _run_as.end_removed_member(db, member=member["email"], actor_email=actor_email)
     await db.execute(
         text("DELETE FROM user_role WHERE user_id = CAST(:uid AS uuid)"),
         {"uid": member["id"]},
@@ -553,6 +599,9 @@ async def remove_member_rows(
         ),
         {"uid": member["id"]},
     )
+    # D271: the member reads no team chat any more, and a new invitation gives
+    # none back.
+    await drop_team_chat_reads(db, member["id"])
     # H-375: a send that they scheduled would go out in their name after they
     # left. The job also refuses a member who is not active, so this is the
     # second of two locks (review of #1209, P1).
@@ -563,9 +612,13 @@ async def remove_member_rows(
         ),
         {"email": member["email"]},
     )
+    # SHARE-4: the run-as consent ends when the access ends.
+    await _run_as.end_lost_run_as(db, member=member["email"], actor_email=actor_email)
     # WS-63 PZ-9 (personalization.md §7 point 6): access ended, so the
     # assistant forgets the member at once. The settings row stays.
     await forget_member_profile(db, member["email"])
+    # WS-64 PJM-6: an invitation of the same address gives no old project role.
+    await end_person_roles(db, org_id, member["email"], actor_email=actor_email)
     # D63 (H-49) — the SECOND door, and it reaches the same seal.
     #
     # ⚠️ The remove route's own docstring records why: it "used to hold its
@@ -692,25 +745,34 @@ _CREDENTIAL_CASCADES: dict[str, tuple[str, ...]] = {
     # WS-65 SM-1 adds the four tables of a shared mailbox. A member purge
     # reaches a shared row only while its user_id is the leaver, until SM-8
     # leaves a shared row out of the member scope (shared_mailbox.md §4.2).
+    # WS-17 SG-2 adds `email_signature_settings`, the signature mode of the
+    # mailbox. WS-MIQ MIQ-2 adds `email_attachment_texts`, the stored text of
+    # each file. MIQ-9a adds `email_thread_counterparts`, the customer of
+    # each thread.
     "email_accounts": (
         "crm_auto_lead_cursors",
         "email_actions", "email_ai_drafts", "email_assistant_settings",
-        "email_attachments", "email_cold_senders", "email_contacts",
+        "email_attachment_texts", "email_attachments", "email_cold_senders",
+        "email_contacts",
         "email_embeddings", "email_executed_rules", "email_folders",
         "email_insights", "email_knowledge", "email_learned_patterns",
         "email_mailbox_grants", "email_mailbox_member_prefs", "email_messages",
         "email_newsletters", "email_rule_guidance", "email_rule_patterns",
         "email_rules", "email_scheduled_sends", "email_send_log", "email_senders",
-        "email_sync_log", "email_thread_assignments", "email_thread_status",
-        "email_voice_profiles",
+        "email_signature_settings", "email_sync_log", "email_thread_assignments",
+        "email_thread_counterparts", "email_thread_status", "email_voice_profiles",
     ),
-    # The whole WhatsApp mirror — 14 direct, 16 with transitives
+    # The whole WhatsApp mirror — 15 direct, 17 with transitives
     # (`wa_media` and `wa_message_embeddings` hang off `wa_messages`).
+    # WS-WB WB-1a adds `wa_event`, the event ledger. Only an org number
+    # writes it, and an org number has no `user_id`, so a member purge
+    # never reaches one.
     "wa_accounts": (
         "wa_ai_drafts", "wa_categories", "wa_chat_avatars", "wa_chat_labels",
         "wa_chat_status", "wa_chats", "wa_commitments", "wa_contacts",
-        "wa_group_summaries", "wa_labels", "wa_media", "wa_message_embeddings",
-        "wa_messages", "wa_saved_replies", "wa_sync_log", "wa_templates",
+        "wa_event", "wa_group_summaries", "wa_labels", "wa_media",
+        "wa_message_embeddings", "wa_messages", "wa_saved_replies",
+        "wa_sync_log", "wa_templates",
     ),
     # Nothing, since migration 217 (WS-39 S8 PR 2, 2026-09-23). The account
     # used to cascade the SYNCED half of the retired task store. That store
@@ -728,6 +790,11 @@ _CREDENTIAL_CASCADES: dict[str, tuple[str, ...]] = {
 #: which runs before every delete, and the delete of the installs, which runs
 #: after `_PURGE_DELETES` deletes her grants, read the same answer.
 _OTHERS_SEE_THE_APP = OTHERS_SEE_THE_INSTALL
+
+#: WS-STU J2d (TOF-4b): a skill that the org shares, the one test of
+#: `gateway/studio/skills_store.py`. Its parentheses let the delete side
+#: write `NOT` before it, so the delete and the keep split on it alone.
+_SHARED_SKILL = SHARED_WITH_ORG
 
 #: **Deleted.** Enumerated from `infra/postgres/` by grepping for every column
 #: that names a person — FKs to `app_user(id)` and the email-string columns
@@ -751,6 +818,11 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     _PersonRows("permission_overrides", "user_permission_override",
                 "user_id = CAST(:uid AS uuid)"),
     _PersonRows("group_memberships", "org_group_member",
+                "user_id = CAST(:uid AS uuid)"),
+    # TC-2a (team_chats.md §3): the team chats that an admin named the member
+    # for. The table cascades from `app_user` too. The messages stay, because
+    # the history of a group belongs to the org.
+    _PersonRows("team_chat_readers", "team_channel_readers",
                 "user_id = CAST(:uid AS uuid)"),
     # Access grants keyed by address. `chat_session_participant.subject` and
     # `app_grants.subject` share one vocabulary (email | group:<slug> | org),
@@ -779,6 +851,54 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     _PersonRows("email_accounts", "email_accounts", MEMBER_MAILBOXES_WHERE),
     _PersonRows("whatsapp_accounts", "wa_accounts", "lower(user_id) = :email"),
     _PersonRows("task_accounts", "task_accounts", "lower(user_id) = :email"),
+    # WS-CO CO-11: the member's own rows of THIS organization on each chat,
+    # the pins today and the topic of CO-2 later. A row is the member's only,
+    # so it goes with the member, on a shared room too, where the room stays.
+    # The clause names the bound org beside RLS, as `reminders` does. It runs
+    # before `private_chat_sessions`, whose cascade would take only the rows
+    # on her private chats. So the count is each row of the member.
+    _PersonRows("chat_member_rows", "chat_session_member",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # WS-CO CO-17: the cards that the member approved, one row each, with no
+    # card text. The rows are the member's only, so they go with the member.
+    # Same clause as the line above, and the same place: before the chats.
+    _PersonRows("chat_card_rows", "chat_card_record",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # WS-CO CO-4: the shadow rows of the join match of THIS organization. A
+    # row holds codes and ids of the member's own chats, and nobody else's,
+    # so it goes with the member. The clause names the bound org beside RLS,
+    # as `chat_member_rows` does. It runs before `private_chat_sessions`,
+    # whose cascade would take only the rows of her private chats. So the
+    # count is each row of the member.
+    _PersonRows("chat_join_rows", "chat_join_log",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # WS-TOF TOF-2b: the tool failure rows of THIS organization that name the
+    # member (``failure_events.member_email``, 30 days of retention). They go
+    # with the member. The clause names the bound org beside RLS. The platform
+    # tables hold no address and stay.
+    _PersonRows("failure_event_rows", "failure_events",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # SBX-1a (agent_sandbox.md §7.4): the tool gaps of the member in THIS
+    # organization. The need of a row is text about the member's work, so it
+    # goes with the member. The clause names the bound org beside RLS. It runs
+    # before `private_chat_sessions`, whose cascade would take only the rows of
+    # her private chats. So the count is each row of the member.
+    _PersonRows("tool_gaps", "tool_gaps",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # SBX-4b1 (agent_sandbox.md §7.3, §12.4 decision 10): the tool run rows
+    # of the member in THIS organization. A row holds her address. A Delete of
+    # a chat keeps the row (ON DELETE SET NULL), so no cascade takes it, and
+    # this entry deletes each row of hers. The clause names the bound org
+    # beside RLS. SBX-7 reviews this rule when credits land.
+    _PersonRows("user_tool_runs", "user_tool_runs",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # SBX-2 (agent_sandbox.md §12.2): the run capabilities of the member in
+    # THIS organization. A row holds her address and a token hash. The table
+    # is RLS-exempt, so the clause must name the bound org. The door already
+    # refuses a capability whose member has no seat (step 10). The delete
+    # removes the address at once, and does not wait for the daily sweep.
+    _PersonRows("sandbox_capabilities", "sandbox_capabilities",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
     # Their own private conversations. ⚠️ `visibility = 'private'` is
     # load-bearing and is the line the rejected "purge their content too"
     # option would have crossed: a `people`/`org` room they created has OTHER
@@ -801,9 +921,9 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # changes of a private saved view or of an own business rule. They hold
     # the text of a private view or an own rule, which only the member
     # reads, so they go with the member. This purge deletes the own rules
-    # (`crm_member_rules` above). It does not delete the saved views
-    # (`crm_views`). An Undo row has the same readers as the row it undoes
-    # (`change_log.log_change`), so the `ON DELETE CASCADE` key of
+    # (`crm_member_rules` above) and the private saved views
+    # (`crm_private_views` below). An Undo row has the same readers as the
+    # row it undoes (`change_log.log_change`), so the `ON DELETE CASCADE` key of
     # `undoes_id` takes only rows that this clause counts too, and no org
     # row goes with them. The clause names
     # the bound org beside RLS, as `reminders` does. The org's rows that the
@@ -815,6 +935,18 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # `private_to`.
     _PersonRows("crm_private_changes", "crm_change_log",
                 f"lower(private_to) = :email AND organization_id = {_BOUND_ORG}"),
+    # Task 1570 (D175.5, the owner's decision of 2026-11-04): the member's
+    # private CRM saved views of THIS organization. Only the owner reads a
+    # private view, so a purged member leaves none behind. The Change history
+    # rows that only the member reads went with `crm_private_changes` above.
+    # A shared view stays with the address. It is not counted as kept, as the
+    # org's rows of `crm_change_log` are not. The clause names the bound org
+    # beside RLS, as `studio_private_views` does, so the same address in
+    # another org keeps its views. No table hangs off `crm_views`, so the
+    # count is each row that goes.
+    _PersonRows("crm_private_views", "crm_views",
+                "NOT shared AND lower(owner_email) = :email"
+                f" AND organization_id = {_BOUND_ORG}"),
     # WS-61 KB-2f: the member's starred Knowledge pages. A star is the
     # member's own shortcut, so it goes with the member. The page stays.
     _PersonRows("knowledge_favorites", "kb_favorites", "lower(member_email) = :email"),
@@ -827,6 +959,24 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # stays: it is a `pm_tasks` row, and a purge deletes none (D63).
     _PersonRows("reminders", "reminders",
                 f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # WS-MDC CC-5a (D-MD-5): the member's focus sessions of THIS organization.
+    # Only the member reads their own minutes, so a purged member leaves none
+    # behind. The clause names the bound org beside RLS, as `reminders` does,
+    # so the same address in another org keeps its sessions. The task stays.
+    _PersonRows("focus_sessions", "focus_sessions",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # SW-77a (task 1923, migration 539): the last health report of each box
+    # that the member connected in THIS organization. It is telemetry about
+    # the member's own machine, so a purged member leaves none behind. The
+    # connection row stays (task 1993 sorts it), and its next heartbeat
+    # writes a new report. The clause names the bound org, as `reminders` does.
+    _PersonRows("box_health", "agent_box_health",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # CLD-3a: the member's cloud places. A row holds the address and the kind,
+    # and no other person reads it. No run points at it. The org clause keeps
+    # the row of the same address in another org.
+    _PersonRows("cloud_places", "agent_cloud_places",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
     # WS-BRIEF BR-4: the member's briefs and close-outs of THIS organization.
     # A brief is the member's own text, and only the member reads it, so a
     # purged member leaves none behind. The clause names the bound org beside
@@ -835,15 +985,40 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # key to `brief_runs`.
     _PersonRows("brief_runs", "brief_runs",
                 f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
-    # WS-STU F1: the member's AI Studio skills of THIS organization. In F1 a
-    # skill is private, and only its owner reads it, so a purged member
-    # leaves none behind. The clause names the bound org beside RLS, as
-    # `brief_runs` does, so the same address in another org keeps its
-    # skills. The versions, `studio_skill_versions`, go by their
-    # `ON DELETE CASCADE` key to `studio_skills`. J2 adds a shared skill, and
-    # J2 decides if a shared one stays.
+    # WS-TOF TOF-3a (F12a): the runs of a skill that the member made in THIS
+    # organization: live turns, tests and repair proposals. A row holds codes,
+    # names and a hash, and it is the member's own record, so it goes with the
+    # member. The clause names the bound org beside RLS, as `studio_skills`
+    # does. It runs before `studio_skills`, whose cascade takes the runs of a
+    # deleted skill. So the count is each row of the member.
+    _PersonRows("studio_skill_runs", "studio_skill_runs",
+                f"lower(created_by) = :email AND organization_id = {_BOUND_ORG}"),
+    # WS-STU F1 and J2d (TOF-4b): the member's AI Studio skills of THIS
+    # organization that the org does not share. Only the owner reads such a
+    # skill, so a purged member leaves none behind: a private skill, and a
+    # skill with only a pending or a rejected ask. The clause names the bound
+    # org beside RLS, as `brief_runs` does, so the same address in another
+    # org keeps its skills. The versions, `studio_skill_versions`, go by
+    # their `ON DELETE CASCADE` key to `studio_skills`. A skill that the org
+    # shares stays with the address: see `studio_shared_skills` below.
     _PersonRows("studio_skills", "studio_skills",
-                f"lower(owner_email) = :email AND organization_id = {_BOUND_ORG}"),
+                f"NOT {_SHARED_SKILL} AND lower(owner_email) = :email"
+                f" AND organization_id = {_BOUND_ORG}"),
+    # WS-STU AF-10a: the member's private saved views of THIS organization.
+    # Only the owner reads a private view, so a purged member leaves none
+    # behind. The clause names the bound org beside RLS, as `studio_skills`
+    # does. A shared view stays with the address: see `studio_shared_views`
+    # below.
+    _PersonRows("studio_private_views", "studio_saved_views",
+                "NOT shared AND lower(owner_email) = :email"
+                f" AND organization_id = {_BOUND_ORG}"),
+    # WS-STU C23c (task 3349): the member's favourite codes of THIS
+    # organization. Only the member reads a favourite, so a purged member
+    # leaves none behind. The code list stays with the org. The clause names
+    # the bound org beside RLS, as `studio_private_views` does, so the same
+    # address in another org keeps its favourites.
+    _PersonRows("studio_code_favourites", "studio_code_favourites",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
     # WS-PKG PKG-4 (package_host.md §5.1 decision 5): the member's private
     # installs of THIS organization that nobody else sees. `scope_subject` is
     # the owner's address on a private install, and the CHECK
@@ -897,6 +1072,37 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
                 "AND NOT EXISTS (SELECT 1 FROM calendar_entries AS e "
                 "WHERE e.id = calendar_entry_attendees.entry_id "
                 "AND lower(e.owner_email) = :email)"),
+    # WS-STU I8b-1a: the member's asks of an admin for a connection, in THIS
+    # organization. An ask is the member's own, and it waits on nothing after
+    # the member goes. The clause names the bound org beside RLS, as
+    # `goal_records` does. A `broken` row names no member, so it stays.
+    _PersonRows("connection_asks", "integration_attention",
+                "kind = 'ask' AND lower(member_email) = :email"
+                f" AND organization_id = {_BOUND_ORG}"),
+    # WS-CO CO-2a (D163.2): the member's private topics of THIS organization.
+    # Only the owner reads a member topic, so a purged member leaves none
+    # behind. A company topic names no owner, so it stays. The clause names
+    # the bound org beside RLS, as `connection_asks` does. No table hangs off
+    # `chat_topic` in CO-2a.
+    _PersonRows("chat_topics", "chat_topic",
+                "scope = 'member' AND lower(owner_email) = :email"
+                f" AND organization_id = {_BOUND_ORG}"),
+    # Task 3435 (chat_run_continuity.md §4.12.4 item 1): the chat cards that
+    # asked the member, in THIS organization. A row holds the card, the
+    # member's answer and, with RESUME, the arguments of a call. Only the
+    # member who was asked may answer a card, so a row waits on nothing after
+    # the member goes. The table has no key to `chat_session`, so the delete
+    # of the private chats above takes none of these rows. The clause names
+    # the bound org beside RLS, as `connection_asks` does. No table hangs off
+    # `chat_pending_ask`.
+    _PersonRows("chat_pending_asks", "chat_pending_ask",
+                f"lower(actor_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # WS-PZ MM-1 (personalization.md §19.4): the acts of the member in THIS
+    # organization. The act record is the member's own, and a habit reads it,
+    # so it goes with the member. The clause names the bound org beside RLS,
+    # as `connection_asks` does. No table hangs off `member_action`.
+    _PersonRows("member_actions", "member_action",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
     # The identity itself. LAST.
     _PersonRows("member_record", "app_user", "id = CAST(:uid AS uuid)"),
 )
@@ -943,6 +1149,25 @@ _PURGE_KEEPS: tuple[_PersonRows, ...] = (
     # whole, so the table is on one side only.
     _PersonRows("agent_run_strands", "pm_agent_run_strands",
                 "lower(member_email) = :email"),
+    # FORGE-3 (task 5956, metorite_forge.md §4.4): the start orders that the
+    # member gave to a machine. Kept and counted, not deleted: an order is
+    # part of the record of its run, the run stays, and a purge deletes no
+    # `pm_` row (D63). Kept whole, so the table is on one side only.
+    _PersonRows("agent_run_starts", "pm_agent_run_starts",
+                "lower(member_email) = :email"),
+    # FORGE-W8 (task 6065, metorite_forge.md §11.6a): the marks that say the
+    # member saw an ended agent run. Kept and counted, not deleted: a purge
+    # deletes no `pm_` row (D63), and a mark names one run that stays. Kept
+    # whole, so the table is on one side only.
+    _PersonRows("agent_run_seen", "pm_agent_run_seen",
+                "lower(member_email) = :email"),
+    # WS-39 SP-1 (project_management_app.md §13.2a): the member's review
+    # minutes in the capacity snapshot of a started cycle. Kept and counted,
+    # not deleted: a cycle's capacity snapshot is part of the record of the
+    # cycle, no UPDATE may change it, and a purge deletes no `pm_` row (D63).
+    # Kept whole, so the table is on one side only.
+    _PersonRows("cycle_capacity", "pm_cycle_capacity",
+                "lower(member_email) = :email"),
     # WS-PKG PKG-4 (package_host.md §5.1 decision 5): the group and org
     # installs that the member made. Other people use them, so they stay, as
     # a shared room does. `scope_kind <> 'private'` is load-bearing: it is the
@@ -962,6 +1187,31 @@ _PURGE_KEEPS: tuple[_PersonRows, ...] = (
                 "scope_kind = 'private' AND lower(scope_subject) = :email"
                 f" AND organization_id = {_BOUND_ORG}"
                 f" AND {_OTHERS_SEE_THE_APP}"),
+    # WS-STU AF-10a (D63): the shared saved views that the member made. Every
+    # member who reads the app reads them, so they stay with the address, as
+    # a shared room does. The clause is the delete side's
+    # `studio_private_views` with `shared` for `NOT shared`, so the two split
+    # the member's views with no overlap and no gap.
+    _PersonRows("studio_shared_views", "studio_saved_views",
+                "shared AND lower(owner_email) = :email"
+                f" AND organization_id = {_BOUND_ORG}"),
+    # WS-STU J2d (TOF-4b, the orchestrator's decision of 2026-11-19): the
+    # skills of the member that the org shares. A holder approved a version,
+    # and each member of the org loads it, so the skill stays with the org
+    # and keeps the address, as a shared view does. Known limit: only the raw
+    # DELETE share route unshares it. No surface lists the id of an approved
+    # skill, and the chat unshare sends the owner-only read first (J2d).
+    # The clause is the delete side's `studio_skills` with no `NOT`, so the
+    # two split the member's skills with no overlap and no gap.
+    _PersonRows("studio_shared_skills", "studio_skills",
+                f"{_SHARED_SKILL} AND lower(owner_email) = :email"
+                f" AND organization_id = {_BOUND_ORG}"),
+    # CRX 9c (task 6151): the targets of the member, in this organization. A
+    # target is a figure of the plan of the company, so it keeps the address,
+    # as a deal that the member owns does. The owner decides before the flip of
+    # `CRM_TARGETS_ORGS` whether a purge deletes them (`crm_complete.md` §8).
+    _PersonRows("crm_member_targets", "crm_targets",
+                f"lower(owner_email) = :email AND organization_id = {_BOUND_ORG}"),
 )
 
 
@@ -1114,13 +1364,16 @@ async def purge_crm_member(db: Any, org_id: str, email: str) -> None:
     """The CRM half of a purge (WS-53 CRM-Q33 fix round 1). The address
     leaves each org rule (``rules.scrub_member``), and the cursor row of the
     questions (``questions.purge_member_state``): the member's proposals go,
-    and the record of who set an answer keeps no address. Then the member's
+    and the record of who set an answer keeps no address. The address leaves
+    each pin of a saved funnel (``saved_funnels.scrub_member``, CRX 5e). Then the member's
     CRM keys leave tenant Redis (``questions.forget_member_keys``), best
     effort. The SQL runs in the caller's transaction."""
     from gateway.routes.crm import questions as crm_questions
     from gateway.routes.crm import rules as crm_rules
+    from gateway.routes.crm import saved_funnels
 
     await crm_rules.scrub_member(db, str(org_id), email)
+    await saved_funnels.scrub_member(db, str(org_id), email)
     await crm_questions.purge_member_state(db, str(org_id), email)
     await crm_questions.forget_member_keys(str(org_id), email)
 
@@ -1138,6 +1391,55 @@ async def purge_knowledge_member(db: Any, org_id: str, email: str) -> list[Any]:
 
     await kb_gaps.scrub_member(db, str(org_id), email)
     return await kb_sources.purge_member_sources(db, str(org_id), email)
+
+
+#: WS-STU B6b. Why the audit row of a clear of ``run_as`` by a purge exists.
+RUN_AS_PURGE_REASON = "member_purged"
+
+
+def run_as_purger(actor_email: str | None) -> str:
+    """The stamp of a clear of ``run_as`` by a purge (WS-STU B6b).
+
+    The admin door passes the address of the admin, and the stamp is that
+    address in lower case. The operator door passes ``operator``, which is no
+    address, so the stamp is ``system:operator``. The store takes a
+    ``system:`` actor for a clear only (``store._run_as_setter``)."""
+    actor = (actor_email or "").strip().lower()
+    if "@" in actor:
+        return actor
+    return f"system:{actor or 'purge'}"
+
+
+async def purge_package_run_as(db: Any, email: str, actor_email: str | None) -> int:
+    """The Studio half of a purge (WS-STU B6b). Each install of the bound org
+    whose ``run_as`` or ``role_map`` names *email* is cleared in one update
+    (``package_host/store.clear_run_as_of``). A map that changed writes one
+    ``package.roles`` row, with counts only (SHARE-1d).
+    Each clear of the name writes one ``app_audit`` row (op ``package.run_as``) with the
+    shape of the route ``PUT /studio/packages/{id}/install/run-as``. The row
+    names the install, the old member (``was``) and the actor. The SQL runs in
+    the caller's transaction, so a refused purge clears nothing. Answers the
+    number of installs that it cleared.
+
+    The same address in another org stays, because each read names the bound
+    org. An install that names another member stays. A ``run_as_set_by`` that
+    names the leaver on such an install stays too (D63)."""
+    from gateway.package_host import store as host_store
+    from gateway.routes.apps._common import record_app_audit_in
+
+    by = run_as_purger(actor_email)
+    cleared = await host_store.clear_run_as_of(db, member=email, set_by=by)
+    for one in cleared:
+        # The audit rows commit with the clear, or neither does.
+        await _run_as.record_roles_cleared(db, one, by)
+        if one.was is None:
+            continue
+        await record_app_audit_in(
+            db, app_id=one.app_id, user_email=by, kind="action", app_version=one.version,
+            detail={"op": "package.run_as", "scope_kind": one.scope_kind,
+                    "scope": one.scope_subject, "install_id": one.install_id,
+                    "run_as": None, "was": one.was, "reason": RUN_AS_PURGE_REASON})
+    return len(cleared)
 
 
 async def purge_member_rows(
@@ -1178,11 +1480,32 @@ async def purge_member_rows(
     its session block exits. A refusal of invariant 1 raises before the
     read, so it reaches no provider and stops no loop. More than
     ``TEARDOWN_MAX_MAILBOXES`` mailboxes raise a 409 before any delete.
+
+    ACC-1 fix round 1 (``integrations_console.md`` §3.9.2): the FIRST
+    statement takes the member's address off each integration access rule of
+    the org, under the row lock of the org (``_common.ORG_RULE_LOCKS``). It is
+    first because the lock must come before each row lock of the deletes
+    below. A refusal after it rolls it back with the rest. This body is the
+    one place that deletes an ``app_user`` row of a live org. The org purge
+    (``acb_auth.offboard``) deletes the org row, and the rules go with it.
+
+    WS-STU B6b: after invariant 1, each install of the org whose ``run_as``
+    names the member is cleared (:func:`purge_package_run_as`). Its org lock
+    of ``package_install`` comes AFTER the lock of the first statement, so
+    the order of the two locks is the same in each purge. WS-STU SHARE-1d: the
+    same update takes the member out of each ``role_map``.
     """
-    await assert_owner_survives(db, org_id, excluding_user_id=member["id"])
+    from gateway.routes.admin.integration_access import scrub_member_rules
 
     addr = (member["email"] or "").strip().lower()
     uid = member["id"]
+
+    await scrub_member_rules(db, org_id, addr)
+    await assert_owner_survives(db, org_id, excluding_user_id=member["id"])
+    # WS-STU B6b: no install of this org runs as the leaver any more, and
+    # SHARE-1d: no role map names them. It comes
+    # after the scrub, so the org rule lock stays the first lock.
+    await purge_package_run_as(db, addr, actor_email)
 
     # EM-G11f1b: the plans, then the purge rows, before any delete. The
     # cascade of `email_accounts` deletes the filter ids, and the purge row
@@ -1221,12 +1544,40 @@ async def purge_member_rows(
     # this transaction, through the one module of the column.
     await clear_for_member(db, addr)
 
+    # WS-64 PJM-6: their roles on the company's projects. The tasks and the
+    # personal tree stay (D63).
+    deleted["project_grants"] = await end_person_roles(
+        db, org_id, addr, actor_email=actor_email)
+
     # WS-53 CRM-Q33: the member's address in the CRM state that no delete
     # above reaches, in this transaction, and the member's CRM keys.
     await purge_crm_member(db, org_id, addr)
+    # Task 3639: the cached habits of the member hold the addresses of their
+    # acts, so a purge clears them at once, best effort, as the CRM keys do.
+    from acb_common import member_habits
+
+    await member_habits.forget_member(str(org_id), addr)
     # WS-61 KB-9a: the member's address in the Knowledge gaps. KC-1a: the
     # member's Drive sources, with their token and their tree.
     revokes = await purge_knowledge_member(db, org_id, addr)
+    # WS-CAL CE-10: the member's calendar connections go AFTER their entries
+    # (the list above), because calendar_entries.connection_id has no cascade.
+    from gateway.calendar_sync.connections import purge_calendar_member
+    await purge_calendar_member(db, org_id, addr)
+    # WS-DATA DATA-2a: the member's datasets, with their rows, through the one
+    # writer of the dataset store. It reads no flag.
+    from gateway.datasets import store as datasets_store
+    await datasets_store.purge_member(db, org_id, addr)
+    # TC-2a (team_chats.md §3): each import of a team chat that the member made
+    # stays, with its messages, and it names the member no more. The readers
+    # went above (`team_chat_readers`).
+    from gateway.team_channels import ingest as team_chats
+    await team_chats.forget_importer(db, addr)
+    # TC-WA-1 (team_chats.md §7.12.4 item 13): the device of the org and each
+    # link of a group stay, and they name the member no more. The member row
+    # goes last, and its key would clear them too.
+    from gateway.team_channels import wa_link
+    await wa_link.forget_member(db, uid)
     if knowledge_revokes is not None:
         knowledge_revokes.extend(revokes)
     # WS-63 PZ-9: the settings row went above, so the executor must read the
@@ -1235,8 +1586,9 @@ async def purge_member_rows(
 
     # Before the commit, on its own connection — see the admin route's
     # docstring.
+    # Task 2221: the org of this purge. The operator door binds no tenant.
     record_admin_change(actor_email, "org.member_purged", f"user:{addr}",
-                        deleted=deleted, kept=kept)
+                        organization_id=org_id, deleted=deleted, kept=kept)
     return deleted, kept, plans
 
 
@@ -1247,6 +1599,28 @@ async def purge_member_rows(
 # `set_roles`. They enforce invariant 2 ("nobody grants above themselves") and
 # are shared by BOTH provisioning callers via `provision_member`, so the leaf is
 # their home; a second copy is a second place for the invariant to be missed.
+
+async def sync_legacy_role(
+    db: Any, user_id: str, role_ids: list[tuple[str, str]]
+) -> None:
+    """Keep the legacy coarse ``app_user.role`` column truthful (spec §7).
+
+    ``require_role()`` and any route not yet on the role model read it. The
+    role write of ``PUT /admin/members/{email}/roles`` and the operator
+    make-owner door (task 6438) both call it after ``set_roles``, so the two
+    doors cannot disagree on the column.
+    """
+    legacy = "executive" if any(
+        s in ("owner", "admin") for _rid, s in role_ids
+    ) else "employee"
+    await db.execute(
+        text(
+            "UPDATE app_user SET role = :role, updated_at = now() "
+            " WHERE id = CAST(:uid AS uuid)"
+        ),
+        {"role": legacy, "uid": user_id},
+    )
+
 
 @router.put("/members/{email}/roles", summary="Set a member's roles",
             dependencies=[require_permission("admin:members:manage")])
@@ -1272,20 +1646,12 @@ async def set_member_roles(
         if "owner" not in req.roles:
             await assert_owner_survives(db, org_id, excluding_user_id=member["id"])
 
+        # SHARE-4: the org lock and an old consent, before the write.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
         await set_roles(db, member["id"], role_ids, admin.email)
-
-        # Keep the legacy coarse column truthful so require_role() and any
-        # not-yet-migrated route agree with the new model (spec §7).
-        legacy = "executive" if any(
-            s in ("owner", "admin") for _rid, s in role_ids
-        ) else "employee"
-        await db.execute(
-            text(
-                "UPDATE app_user SET role = :role, updated_at = now() "
-                " WHERE id = CAST(:uid AS uuid)"
-            ),
-            {"role": legacy, "uid": member["id"]},
-        )
+        await sync_legacy_role(db, member["id"], role_ids)
+        # SHARE-4: the run-as consent ends when the access ends.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
         roles = await roles_for_user(db, member["id"])
 
     invalidate_for(member["email"])
@@ -1302,38 +1668,9 @@ async def set_member_roles(
 
 # ── Per-user access + overrides ─────────────────────────────────────────────
 
-async def _load_overrides(db: Any, user_id: str) -> list[dict[str, Any]]:
-    rows = (
-        await db.execute(
-            text(
-                "SELECT permission, effect, reason, set_by, set_at "
-                "  FROM user_permission_override "
-                " WHERE user_id = CAST(:uid AS uuid) ORDER BY permission"
-            ),
-            {"uid": user_id},
-        )
-    ).mappings().all()
-    return [dict(r) for r in rows]
-
-
-async def _role_permission_map(db: Any, user_id: str) -> dict[str, list[str]]:
-    """``{role_slug: [permission, ...]}`` for the member's assigned roles."""
-    rows = (
-        await db.execute(
-            text(
-                "SELECT r.slug AS slug, rp.permission AS permission "
-                "  FROM user_role ur "
-                "  JOIN org_role r            ON r.id = ur.role_id "
-                "  JOIN org_role_permission rp ON rp.role_id = r.id "
-                " WHERE ur.user_id = CAST(:uid AS uuid)"
-            ),
-            {"uid": user_id},
-        )
-    ).mappings().all()
-    out: dict[str, list[str]] = {}
-    for r in rows:
-        out.setdefault(r["slug"], []).append(r["permission"])
-    return out
+# `_load_overrides` and `_role_permission_map` live in `_common` (ACC-3), so
+# `my_integrations.py` reads the same rows. They are imported above under the
+# same names.
 
 
 def _agent_names() -> list[str]:
@@ -1396,24 +1733,55 @@ def _explain(
     }
 
 
+def _explain_ruled(
+    base: EffectiveAccess, ruled: EffectiveAccess, permission: str,
+    role_perms: dict[str, list[str]], *, all_refused: bool,
+) -> dict[str, Any]:
+    """:func:`_explain` after the integration rules (ACC-1).
+
+    A permission that the member's roles and overrides allow and a rule
+    refuses shows the source ``integration-rule``, so the cause is named.
+    """
+    out = _explain(ruled, permission, role_perms)
+    if not out["allowed"] and base.has(permission):
+        out["source"] = RULE_SOURCE
+        out["via_role"] = ""
+        out["pattern"] = USE_ALL if all_refused else (
+            permission if permission.startswith(USE_PREFIX) else USE_ALL
+        )
+    return out
+
+
 @router.get("/members/{email}/access", summary="Resolved access for one member")
 async def get_member_access(
     email: str,
     admin: UserContext = Depends(require_admin_user),
 ) -> dict[str, Any]:
-    """The member's effective access, with provenance for every decision."""
+    """The member's effective access, with provenance for every decision.
+
+    ACC-1: the integration rules of the org apply here as in the resolver,
+    through the same function (``acb_auth.integration_access.narrow``), in
+    the one step ``_common.member_rule_access`` (ACC-3). The
+    list of integrations holds each ruled service too, so an MCP server or an
+    API connection with a rule shows here.
+    """
     async with _tenant_session() as db:
         org_id = await get_org_id(db, admin)
         member = await get_member(db, org_id, email)
         roles = await roles_for_user(db, member["id"])
         role_perms = await _role_permission_map(db, member["id"])
         overrides = await _load_overrides(db, member["id"])
+        rules = await read_integration_rules(db, org_id, member["id"])
 
-    access = build_access(
-        [p for perms in role_perms.values() for p in perms],
-        [(o["permission"], o["effect"]) for o in overrides],
-        roles=roles,
-        is_active=member["status"] == "active",
+    # ACC-3: the one base-and-narrow step, shared with `GET /auth/me/integrations`.
+    base, narrowed = member_rule_access(
+        role_perms, overrides, roles=roles,
+        is_active=member["status"] == "active", email=member["email"], rules=rules,
+    )
+    access = narrowed.access
+    explain = partial(
+        _explain_ruled, base, access, role_perms=role_perms,
+        all_refused=narrowed.all_refused,
     )
 
     return {
@@ -1421,25 +1789,26 @@ async def get_member_access(
         "display_name": member["display_name"] or "",
         "status": member["status"],
         "roles": roles,
-        "granted": sorted(access.granted),
-        "denied": sorted(access.denied),
+        # The member's own grants and overrides. A rule shows on its row below.
+        "granted": sorted(base.granted),
+        "denied": sorted(base.denied),
         "features": [
-            _explain(access, feature_permission(f), role_perms) | {"slug": f}
+            explain(feature_permission(f)) | {"slug": f}
             for f in FEATURES
         ],
         "capabilities": [
-            _explain(access, c, role_perms) for c in CAPABILITIES
+            explain(c) for c in CAPABILITIES
         ],
         "agents": [
-            _explain(access, agent_run_permission(n), role_perms) | {"name": n}
+            explain(agent_run_permission(n)) | {"name": n}
             for n in _agent_names()
         ],
         # Which third-party services an agent may use ON THIS MEMBER'S BEHALF.
         # Separate from `integrations:manage` (adding/rotating the credentials),
         # which appears under capabilities.
         "integrations": [
-            _explain(access, integration_use_permission(s), role_perms) | {"name": s}
-            for s in _integration_names()
+            explain(integration_use_permission(s)) | {"name": s}
+            for s in sorted(set(_integration_names()) | narrowed.ruled)
         ],
         "overrides": [
             {
@@ -1506,6 +1875,8 @@ async def set_member_overrides(
                     ),
                 )
 
+        # SHARE-4: the org lock and an old consent, before the write.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
         await db.execute(
             text(
                 "DELETE FROM user_permission_override WHERE user_id = CAST(:uid AS uuid)"
@@ -1528,6 +1899,8 @@ async def set_member_overrides(
                 {"uid": member["id"], "perm": perm, "effect": effect,
                  "reason": reason, "by": admin.email},
             )
+        # SHARE-4: the run-as consent ends when the access ends.
+        await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
 
     invalidate_for(member["email"])
     _log.info("member_overrides_set", email=member["email"], by=admin.email,

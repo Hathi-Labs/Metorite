@@ -7,6 +7,7 @@ import { AutomationFeature, EmailAccount } from "../../lib/types";
 import { settingsHeader } from "../../lib/mailboxSettings";
 import { MailboxChip } from "../MailboxChip";
 import { AISettingsView } from "./AISettingsView";
+import type { MailHistoryGate } from "../useMailHistory";
 import { DashboardView } from "./DashboardView";
 import { BulkUnsubscribeView } from "./BulkUnsubscribeView";
 import { AnalyticsView } from "./AnalyticsView";
@@ -44,6 +45,25 @@ interface AutomationViewProps {
   processPastFrom?: string | null;
   /** Called once the Rules tab opened that dialog, so the page clears the date. */
   onProcessPastOpened?: () => void;
+  /** HIST-3 (task 5264): opens Process past emails for a mailbox. With it,
+   *  AI settings draws "What your AI can read". */
+  onProcessPast?: (account: EmailAccount) => void;
+  /** HIST-3: the gate and the extend of the page, shared by both doors. */
+  mailHistory?: MailHistoryGate;
+  onExtendHistory?: (id: string, body: { months: number } | { since: string }) => Promise<string | null>;
+  /** EM-S11: AI settings opens on History, and reports that it did. */
+  openHistory?: boolean;
+  onHistoryOpened?: () => void;
+  /** EM-S11: a run of Process past emails started in AI settings. */
+  onPastRunStarted?: () => void;
+  /** EM-S11b: a sweep of the Email Cleaner started on this mailbox. */
+  onSweepStarted?: (accountId: string) => void;
+  /** EM-S11: the step after a refused sign-in of the mailbox in view. */
+  signInStep?: string;
+  /** EM-S11b: the same, for a sweep of the Email Cleaner. */
+  sweepSignInStep?: string;
+  /** EM-S11b: the start of the run that "See what changed" opens. */
+  historySince?: string | null;
 }
 
 const META: Record<
@@ -173,6 +193,16 @@ export function AutomationView({
   onNudge,
   processPastFrom = null,
   onProcessPastOpened,
+  onProcessPast,
+  mailHistory,
+  onExtendHistory,
+  openHistory,
+  onHistoryOpened,
+  onPastRunStarted,
+  onSweepStarted,
+  signInStep,
+  sweepSignInStep,
+  historySince,
 }: AutomationViewProps) {
   return (
     <div className="flex flex-col h-full w-full bg-background">
@@ -196,6 +226,15 @@ export function AutomationView({
             selectedEmailId={selectedEmailId}
             processPastFrom={processPastFrom}
             onProcessPastOpened={onProcessPastOpened}
+            onProcessPast={onProcessPast}
+            mailHistory={mailHistory}
+            onExtendHistory={onExtendHistory}
+            openHistory={openHistory}
+            historySince={historySince}
+            onHistoryOpened={onHistoryOpened}
+            onPastRunStarted={onPastRunStarted}
+            signInStep={signInStep}
+            onCleanOlder={onNavigate ? () => onNavigate("unsubscribe") : undefined}
           />
         )}
         {feature === "digest" && (
@@ -209,7 +248,7 @@ export function AutomationView({
           />
         )}
         {feature === "unsubscribe" && (
-          <BulkUnsubscribeView accountId={accountId} onArchived={onArchived} />
+          <BulkUnsubscribeView accountId={accountId} onArchived={onArchived} onSweepStarted={onSweepStarted} signInStep={sweepSignInStep} />
         )}
         {feature === "analytics" && (
           <AnalyticsView accountId={accountId} onNavigate={onNavigate} />

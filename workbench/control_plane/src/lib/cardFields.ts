@@ -62,23 +62,36 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "Note": { label: "Note" },
   "actual_end": { label: "Ended", kind: "date" },
   "actual_start": { label: "Started", kind: "date" },
+  "add task N": { label: "Add task", kind: "task" },
   "after": { label: "After" },
   "amount": { label: "Amount" },
   "answer": { label: "Your answer" },
+  // SP-8a: the appetite of an epic contract.
+  "appetite credits": { label: "Appetite (credits)" },
+  "appetite review hours": { label: "Appetite (review hours)" },
   "archive_after_months": { label: "Archive after (months)" },
   "archived": { label: "Archived", kind: "date" },
   "area": { label: "Area" },
   "assignees": { label: "Assignees", kind: "person", many: true },
+  // WS-39 LP-1a: who wrote a project update, on its delete card.
+  "author": { label: "Author", kind: "person" },
   "assignees_add": { label: "Assign", kind: "person", many: true },
   "assignees_remove": { label: "Unassign", kind: "person", many: true },
+  // WS-CRM CRM-M2h (task 3955): one answer of a batch of best guesses.
+  "best guess N": { label: "Best guess", plural: "Best guesses" },
   "body": { label: "Text" },
   // `file_tasks` (2026-10-18): a task the batch leaves out, and why.
   // `link_tasks_batch` (2026-10-19): a link the batch leaves out, and why.
   "cannot link N": { label: "Cannot link", plural: "Cannot link" },
   "cannot move N": { label: "Cannot move", plural: "Cannot move" },
   "cannot change N": { label: "Cannot change", plural: "Cannot change" },
+  "cannot open the task": { label: "Cannot open the task", kind: "person", many: true },
   "capacity": { label: "Capacity" },
+  "carry to": { label: "Carry over to" },
   "category": { label: "Category", kind: "category" },
+  // SP-8a: the checks of an epic contract that a save adds, changes or removes.
+  "changed check N": { label: "Changed check", plural: "Changed checks" },
+  "checks unchanged": { label: "Checks unchanged" },
   "close_after_months": { label: "Close after (months)" },
   "color": { label: "Colour", kind: "color" },
   "comment": { label: "Comment" },
@@ -88,7 +101,10 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "copied from": { label: "Copied from", kind: "project" },
   "covers": { label: "Covers" },
   "created_at": { label: "Created", kind: "date" },
+  // CRX 10f-1 (task 6199): the cards of `crm_add_price` and `crm_change_price`.
+  "currency": { label: "Currency" },
   "current triage": { label: "Your triage now" },
+  "cycle": { label: "Cycle" },
   "deal": { label: "Deal" },
   "decision": { label: "Decision", kind: "words" },
   "deep_work": { label: "Deep work", kind: "flag" },
@@ -104,26 +120,51 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "due_at": { label: "Due", kind: "date" },
   "duplicate of": { label: "Duplicate of", kind: "task" },
   "email": { label: "Email", kind: "person" },
+  // SW-121c: the end of a stand-in record, a day and its zone, or "No end date".
+  "ends": { label: "Ends" },
+  "ends_on": { label: "Ends", kind: "date" },
   "energy": { label: "Energy", kind: "words" },
   "estimate_mins": { label: "Estimate", kind: "minutes" },
   "expected_by": { label: "Expected by", kind: "date" },
   "expected_close_date": { label: "Expected close", kind: "date" },
+  // WS-CRM CRM-M4a: the deal pipeline that a new lead pipeline feeds.
+  "feeds deals into": { label: "Feeds deals into" },
   "field": { label: "Field" },
   "field *": { label: "Field" },
   "field_type": { label: "Field type", kind: "words" },
   "file": { label: "File" },
+  // IMG-2: the files that `create_task` attaches, with their sizes.
+  "files": { label: "Files" },
   "filters": { label: "Filters" },
+  "first day": { label: "First day" },
   "first due": { label: "First due" },
   "flexible": { label: "Flexible", kind: "flag" },
+  // WS-MDC CC-2: the member's mark of today's focus, a date or cleared.
+  "focus_on": { label: "Today's focus", kind: "date" },
   // WS-64 OP-10: the folder that `convert_folder_to_project` turns into a project.
   "folder": { label: "Folder" },
   "from": { label: "From", kind: "task" },
   "gives access to": { label: "Gives access to" },
+  // SW-121c: the member whose agent questions a stand-in answers.
+  "giver": { label: "Questions for" },
+  "goal": { label: "Goal" },
   "group by": { label: "Group by", kind: "words" },
+  // WS-39 LP-1a: the health of a project update, in words ("At risk").
+  "health": { label: "Health", kind: "words" },
   "icon": { label: "Icon" },
+  // WS-SF SF-5b: what Approve and Reject do on the card of a triage verdict.
+  "if you approve": { label: "If you approve" },
+  "if you reject": { label: "If you reject" },
   "icon_slot": { label: "Icon colour" },
   "impact": { label: "Impact" },
   "important": { label: "Important", kind: "flag" },
+  // WS-CRM P-3e (task 3955): the answer in use that a change replaces.
+  "in use now": { label: "In use now" },
+  // FORGE-W4: the card of `start_agent`. A task, a project or a status pill is one line and
+  // cuts a long name, so each row of this card is text and shows whole. `instruction N` is
+  // one line of the exact text that the agent gets.
+  "in project": { label: "Project" },
+  "instruction N": { label: "The agent gets", plural: "The agent gets" },
   "into": { label: "Into", kind: "tag" },
   "is_default": { label: "Default", kind: "flag" },
   "is_epic": { label: "Epic", kind: "flag" },
@@ -132,6 +173,7 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "kind": { label: "Kind", kind: "words" },
   "lands in": { label: "Lands in" },
   "lanes after": { label: "Lanes after", kind: "status", many: true },
+  "last day": { label: "Last day" },
   "last nudged": { label: "Last nudged" },
   "lead": { label: "Lead" },
   "lead_name": { label: "Lead" },
@@ -141,57 +183,122 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "link_type": { label: "Link type", kind: "words" },
   "links": { label: "Links" },
   "lost_reason_id": { label: "Lost reason" },
+  // FORGE-W4: the machine where an agent starts or stops.
+  "machine": { label: "Machine" },
   "mailbox": { label: "Mailbox" },
   "marks read": { label: "Marks read" },
   "mode": { label: "Mode", kind: "words" },
   "move to": { label: "Move to", kind: "status" },
   "moves": { label: "Moves" },
   "name": { label: "Name" },
+  // SP-8a: a check that a save adds to, or removes from, an epic contract.
+  "new check N": { label: "New check", plural: "New checks" },
+  // WS-CRM P-3e (task 3955): the answer that a change of an answer in use writes.
+  "new answer": { label: "New answer" },
+  // FORGE-W4: the task that the card of `start_agent` makes.
+  "new task": { label: "New task" },
+  // Task 6102 (CRM-M2j): the card of a pipeline rename.
+  "new name": { label: "New name" },
   "next copy": { label: "Next copy" },
   "next_action": { label: "Next action" },
+  // PJM-4: the tasks of a bulk assign that the server will refuse.
+  "will fail": { label: "Will fail" },
+  // PJM-4: the people whom an assign makes members of the project.
+  "joins the project": { label: "Joins the project", kind: "person", many: true },
   "no longer the default": { label: "No longer the default" },
   "not in the directory": { label: "Not in the directory", kind: "person", many: true },
   "note": { label: "Note" },
   "notes": { label: "Notes" },
   "options": { label: "Options", kind: "words", many: true },
+  // FORGE-W4: the task that the card of `start_agent` or of `stop_agent` names, whole.
+  "on task": { label: "Task" },
   "order": { label: "Order" },
   "organization": { label: "Organisation" },
   "organization_name": { label: "Organisation" },
+  // SP-8a: the parts of an epic contract.
+  "out of scope": { label: "Out of scope" },
+  "outcome": { label: "Outcome" },
   "owner_email": { label: "Owner", kind: "person" },
   "parent": { label: "Parent task", kind: "task" },
   "parent_id": { label: "Parent" },
   "parent_project_id": { label: "Parent project" },
   "parent_task_id": { label: "Parent task" },
   "place": { label: "Place" },
+  // WS-CRM CRM-M2i (task 3953): an item of the mapping plan that is not a
+  // field rule, such as the module that plays a slot, on an approve or a restore.
+  "plan item N": { label: "Plan item", plural: "Plan items" },
+  "price of today": { label: "Price of today" },
+  "product": { label: "Product" },
+  // The field rules of the same cards, one row each. The key is "rule N" and
+  // never "field N": `cardKey` reads `field <Name>` as a custom field.
+  "rule N": { label: "Rule", plural: "Rules" },
   "people on the list now": { label: "On the list now" },
+  // WS-CRM CRM-M2h (task 3955): the picks of members that an admin answer removes.
+  "picks that go": { label: "Picks that go" },
   "person": { label: "Person" },
+  // WS-CRM CRM-M3a: the card of `crm_create_pipeline`.
+  "pipeline": { label: "Pipeline" },
+  // CRM-SET SET-1a (task 6263): one row for each pipeline of `crm_apply_setup`,
+  // with its stages in order.
+  "pipeline N": { label: "Pipeline", plural: "Pipelines" },
+  // CRM-SET SET-1a (task 6263): one row for each change that the Undo of a
+  // setup reverses.
+  "setup change N": { label: "Change", plural: "Changes" },
   "position": { label: "Position" },
   "priority": { label: "Priority" },
   "project": { label: "Project", kind: "project" },
   "project_id": { label: "Project" },
   "question": { label: "Question" },
+  "remove task N": { label: "Remove task", kind: "task" },
   "reopens": { label: "Reopens" },
   "repeat day": { label: "Repeat day" },
   "repeats": { label: "Repeats" },
+  // WS-AP AP-9d: the words of a reply to a person ask (`answer_decision`).
+  "reply": { label: "Your reply" },
+  // WS-SF SF-5b: the short reason of a triage verdict.
+  "reason": { label: "Reason" },
   "recipient": { label: "Recipient" },
+  "removed check N": { label: "Removed check", plural: "Removed checks" },
   "report": { label: "Report" },
+  // WS-SF SF-7a: the GitHub repository of a project, as owner/name.
+  "repository": { label: "Repository" },
   "required": { label: "Required", kind: "flag" },
+  // SW-18c: the named reviewer of agent work on the card of `approve_agent_work`.
+  "reviewer": { label: "Reviewer", kind: "person" },
+  // SP-8a: the review depth of an epic, which the lead sets.
+  "risk tier": { label: "Risk tier", kind: "words" },
   "rule": { label: "Rule" },
   "schedule": { label: "Schedule" },
   "scheduled_end": { label: "Ends", kind: "date" },
   "scheduled_start": { label: "Starts", kind: "date" },
+  // WS-64 PJM-2: what a person may do in a project, on the access cards.
+  "role": { label: "Role" },
   "scope": { label: "Scope" },
   "seen by": { label: "Seen by" },
   "sent as": { label: "Sent as" },
   "sent to": { label: "Sent to" },
+  // FORGE-W4: the agent session that the card of `stop_agent` stops.
+  "session": { label: "Session" },
   "size": { label: "Size" },
   "source": { label: "Source", kind: "words" },
   "source N": { label: "Source", kind: "task" },
   "source_ref": { label: "Reference" },
+  // SP-8a: a Knowledge page or a repository file.
+  "spec link": { label: "Spec link" },
   "stage": { label: "Stage" },
+  // WS-CRM CRM-M3a: each stage of a new pipeline, in order.
+  "stage N": { label: "Stage", plural: "Stages" },
+  // SW-121c: the admin who answers agent questions for the member.
+  "stand_in": { label: "Answered by" },
   "start": { label: "Start", kind: "date" },
   "start_date": { label: "Start", kind: "date" },
+  // WS-CRM CRM-M3a: where a new pipeline starts, "new" or "a copy of X".
+  "starts from": { label: "Starts from" },
+  "starts_on": { label: "Starts", kind: "date" },
+  "state": { label: "State", kind: "words" },
   "status": { label: "Status", kind: "status" },
+  // WS-CRM CRM-M4a: each lead status of a new lead pipeline, in order.
+  "status N": { label: "Status", plural: "Statuses" },
   "status set": { label: "Status set", kind: "project" },
   "status_category": { label: "Status category", kind: "category" },
   "status_id": { label: "Status" },
@@ -210,6 +317,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "task": { label: "Task", kind: "task" },
   "task N": { label: "Task", kind: "task" },
   "task N check": { label: "Check" },
+  // FORGE-W4: the status of the task on the card of `start_agent`, whole.
+  "task status": { label: "Status" },
   "tasks": { label: "Tasks" },
   "tasks renamed": { label: "Tasks renamed" },
   "timezone": { label: "Time zone" },
@@ -218,8 +327,11 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "type": { label: "Type", kind: "words" },
   "under": { label: "Under", kind: "project" },
   "undo": { label: "Undo" },
+  "unfinished": { label: "Unfinished tasks" },
   "until": { label: "Until", kind: "date" },
   "updated_at": { label: "Updated", kind: "date" },
+  // WS-SF SF-5b: the word of a triage verdict.
+  "verdict": { label: "Verdict", kind: "words" },
   "view": { label: "View" },
   "view_type": { label: "View type", kind: "words" },
   "visible to": { label: "Visible to" },
@@ -227,8 +339,16 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "waiting_on": { label: "Waiting on" },
   // WS-66 RM-3: the time of a reminder, as the member reads it.
   "when": { label: "When" },
+  // WS-CRM CRM-M2h (task 3955): what an answer of a CRM question changes.
+  "what changes": { label: "What changes" },
   // `file_tasks`: a subtask that moves with its parent's row, not on its own.
   "with parent N": { label: "With parent", plural: "With parent" },
+  // SP-8a: the track that owns an epic.
+  // FORGE-W4: the card of `start_agent` says that the assistant wrote the text, never the member.
+  "who wrote it": { label: "Who wrote it" },
+  "workstream": { label: "Workstream" },
+  // WS-CRM P-3e (task 3955): the member's own pick that a clear removes.
+  "your pick": { label: "Your pick" },
 };
 
 /**

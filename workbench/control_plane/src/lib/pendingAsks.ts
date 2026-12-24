@@ -53,18 +53,12 @@ function asAsk(raw: unknown): PendingAsk | null {
   };
 }
 
-/** The thread's questions that still wait. `[]` on any failure. */
-export async function fetchPendingAsks(
-  threadId: string,
-  fetchFn: typeof fetch = fetch,
-): Promise<PendingAsk[]> {
-  return (await fetchPendingAsksOrNull(threadId, fetchFn)) ?? [];
-}
-
 /**
- * The same list, or null when the server did not answer. A caller that
- * settles a card the list leaves out must tell "no card waits" from "no
- * answer" (review of #1171): only a real list settles anything.
+ * The thread's questions that still wait, or null when the server did not
+ * answer. `[]` means "no card waits" and null means "unknown": a 4xx, a 5xx,
+ * a timeout, a thrown fetch and a body that is no list are all null. Only a
+ * real list settles a card (RESUME-0a). There is no read that folds a
+ * failure into `[]`, so no caller can make that error.
  */
 export async function fetchPendingAsksOrNull(
   threadId: string,
@@ -80,6 +74,36 @@ export async function fetchPendingAsksOrNull(
     return data.map(asAsk).filter((a): a is PendingAsk => a !== null);
   } catch {
     return null;
+  }
+}
+
+/**
+ * ASK-1b (task 5887, review P1-2): the ids, of the cards that the chat shows as
+ * waiting, whose row on the server PROVES that they wait no more. The server
+ * says so for each id (`state: "settled"`). An id that is missing proves
+ * nothing: the row of a live card can fail to write or come late, and a read
+ * can fail. So a failed read, an older gateway and a missing id all give
+ * nothing, and the card stays.
+ */
+export async function fetchSettledAsks(
+  threadId: string,
+  ids: readonly string[],
+  fetchFn: typeof fetch = fetch,
+): Promise<string[]> {
+  if (ids.length === 0) return [];
+  try {
+    const res = await fetchFn(
+      `/api/chat/pending-asks?threadId=${encodeURIComponent(threadId)}&ids=${encodeURIComponent(ids.join(","))}`,
+      { cache: "no-store" },
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as unknown;
+    if (!Array.isArray(data)) return [];
+    const settled = new Set(data.flatMap((r) =>
+      (r && typeof r === "object" && (r as { state?: unknown }).state === "settled" ? [String((r as { requestId?: unknown }).requestId)] : [])));
+    return ids.filter((id) => settled.has(id));
+  } catch {
+    return [];
   }
 }
 
@@ -108,10 +132,14 @@ export function cardsToSettle(
 export function cardsToRestore(
   asks: readonly PendingAsk[],
   shown: ReadonlySet<string> = new Set(),
+  /** Task 5535 item 7: also a card whose run still waits live. The chat
+   *  asks for this only when its status waits and no card shows, so the
+   *  live stream missed the card event. */
+  live = false,
 ): { name: string; value: Record<string, unknown> }[] {
   const out: { name: string; value: Record<string, unknown> }[] = [];
   for (const ask of asks) {
-    if (ask.answerBy !== "new_run") continue;
+    if (ask.answerBy !== "new_run" && !(live && ask.answerBy === "run")) continue;
     if (!RESTORED_EVENTS.has(ask.event)) continue;
     if (String(ask.payload.request_id ?? "") !== ask.requestId) continue;
     if (shown.has(ask.requestId)) continue;

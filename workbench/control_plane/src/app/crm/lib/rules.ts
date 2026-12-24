@@ -10,6 +10,8 @@
 // as pure functions, so the test holds them without a browser. Say "the AI"
 // on screen. `components/crmQ33.test.ts` fails if a string names the engine.
 
+import { failureWords } from "@/lib/failureWords";
+
 import { CrmError } from "./api";
 import { whenLabel } from "./questions";
 
@@ -81,7 +83,6 @@ export const CANCEL_LABEL = "Cancel";
 export const NO_ORG_RULES = "No rule for everyone yet.";
 export const NO_MY_RULES = "No rule of your own yet.";
 export const SAVED_LINE = "Rule saved.";
-export const REMOVED_LINE = "Rule removed.";
 export const RULES_UNREAD = "Could not load the business rules. Try again.";
 export const CHOICES_HEADING = "Your choices in the chat";
 export const CHOICES_NOTE =
@@ -130,7 +131,10 @@ export function scopeOptions(canAdmin: boolean): { value: RuleScope; label: stri
   return canAdmin ? SCOPE_OPTIONS : SCOPE_OPTIONS.filter((o) => o.value === "me");
 }
 
-/** The words of an error of a write. */
+/**
+ * The words of an error of a write. Only a `CrmError` shows its message, and
+ * `failureWords` cleans it. Any other error shows the fallback.
+ */
 export function ruleError(err: unknown, fallback: string): string {
-  return err instanceof CrmError && err.message ? err.message : fallback;
+  return err instanceof CrmError ? failureWords(err, fallback) : fallback;
 }

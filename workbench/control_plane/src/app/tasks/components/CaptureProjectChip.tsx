@@ -111,6 +111,7 @@ export function CaptureProjectChip({
             ? "border-primary/40 bg-primary/10 text-primary"
             : "border-border text-muted-foreground hover:border-primary/40 hover:text-foreground",
         ].join(" ")}
+        data-capture-btn
       >
         <Icon
           name={value ? (value.kind === "area" ? "Lock" : "FolderKanban") : "Inbox"}

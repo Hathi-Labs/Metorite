@@ -301,7 +301,7 @@ class TestReapplyTheSameSha:
             " && '1' || '0' }}" in wf
         )
         assert (
-            '"DEPLOY_REF=${GITHUB_SHA} DEPLOY_FORCE=${DEPLOY_FORCE:-0} '
+            '"DEPLOY_REF=${RELEASE_SHA} DEPLOY_FORCE=${DEPLOY_FORCE:-0} '
             'DEPLOY_REINSTALL=${DEPLOY_REINSTALL:-0} bash -s"'
             " < /tmp/deploy_remote.sh" in wf
         )
@@ -1262,6 +1262,8 @@ class TestEveryCaddyHostIsProved:
             "www.metorite.com", "operator.metorite.com",
             # WS-55 EA-10b: the MCP edge (external_agent_access.md §15.3).
             "mcp.metorite.com",
+            # CRM-FORMS S5 B (task 4938): the public forms.
+            "forms.metorite.com",
         }, res.stdout
 
     def test_every_host_answering_passes(self, tmp_path: pathlib.Path) -> None:

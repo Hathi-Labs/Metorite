@@ -26,6 +26,8 @@
 --      deletes every web push subscription (WS-66 RE-9b). It blanks the
 --      plugin auth (in both columns that hold it) and the hashes of the
 --      WhatsApp link and reply codes. It closes each open WhatsApp act (LD-8c).
+--      It deletes the messages, the imports and the readers of each team
+--      chat (TC-2a).
 --   6. Refuses when any credential-shaped column still holds a value. A new
 --      credential column fails the export until it is blanked here.
 --   7. Refuses when any JSON value looks like a live token (a bearer header,
@@ -57,11 +59,16 @@ DECLARE
   --   user_identity         filtered to the members of the kept organizations
   --   agent_client          emptied: OAuth client registrations of outside agents
   --   auth_email_otp_token  emptied: one-time sign-in codes
+  --   failure_fingerprints, failure_daily, failure_config  emptied: the cross-tenant
+  --                         tool failure counts and the internal org id (TOF-2b,
+  --                         tool_failure_log.md §5.2). Staging holds no count of
+  --                         another org.
   --   email_detached_purges emptied: purge records of deleted organizations,
   --                         with the email address of each mailbox owner
   global_ok text[] := ARRAY['organization', 'schema_migrations', 'feature_catalog',
                             'user_identity', 'agent_client', 'auth_email_otp_token',
-                            'email_detached_purges'];
+                            'email_detached_purges', 'failure_fingerprints',
+                            'failure_daily', 'failure_config'];
 BEGIN
   IF slugs IS NULL OR cardinality(slugs) = 0 OR slugs = ARRAY[''] THEN
     RAISE EXCEPTION 'keep_slugs is empty: refusing to export';
@@ -109,8 +116,14 @@ BEGIN
      AND NOT EXISTS (SELECT 1 FROM public.app_user u WHERE lower(u.email) = lower(ui.email));
 
   -- 5. Credentials, in the kept organizations too.
-  TRUNCATE public.agent_client, public.auth_email_otp_token, public.email_detached_purges;
+  TRUNCATE public.agent_client, public.auth_email_otp_token, public.email_detached_purges,
+           public.failure_fingerprints, public.failure_daily, public.failure_config;
   DELETE FROM public.agent_token;
+  -- A sandbox run capability holds a token hash (SBX-2). The CHECK and the key refuse a blank, so delete the rows.
+  DELETE FROM public.sandbox_capabilities;
+  -- A local connector pairing holds two code hashes, and a link credential row a credential hash (LNK-2, 582).
+  DELETE FROM public.connector_pairing;
+  DELETE FROM public.connector_link_credential;
   DELETE FROM public.provider_keys;
   -- A push subscription is a device credential. Staging must not push to a real phone (WS-66 RE-9b).
   DELETE FROM public.push_subscriptions;
@@ -122,6 +135,13 @@ BEGIN
   -- The legacy plaintext MCP auth (gateway/connections/mcp.py clears it only
   -- when a server moves to the encrypted registry, one org at a time).
   UPDATE public.mcp_servers             SET headers = '{}'::jsonb, env_vars = '{}'::jsonb;
+  -- An MCP server URL can hold a key, such as a Zoho key in the path
+  -- (INT-SEC-1, integrations_console.md §3.4). No URL of an MCP server
+  -- leaves: not the meta URL, not the OAuth resource, not the old row's URL.
+  -- '' and not NULL: the check of mcp_servers needs a URL on an http-sse row.
+  UPDATE public.integration_connections SET provider_meta = provider_meta - 'url' - 'resource'
+   WHERE left(provider, 4) = 'mcp:';
+  UPDATE public.mcp_servers             SET url = '' WHERE url IS NOT NULL;
   -- Names of env vars, not values. Blanked so that step 6 never stops the export on them.
   UPDATE public.custom_api_definitions  SET env_vars = '{}'::jsonb;
   -- The member's own words to the assistant (WS-63 PZ-9, personalization.md
@@ -148,6 +168,22 @@ BEGIN
   -- The summary of a chat is the member's own words, shortened (WS-63 PZ-35,
   -- personalization.md §15.5). No copy of it leaves production.
   UPDATE public.chat_session            SET member_summary = NULL;
+  -- The messages of a company's WhatsApp groups (TC-2a, team_chats.md §3), who
+  -- may read them and who imported them. The copy goes to a developer's PC.
+  -- What happened in one (TC-5a) goes too, with the marks of the members.
+  -- So does the hash of each person whose messages an admin removed (TC-L3).
+  DELETE FROM public.team_channel_forgotten_senders;
+  DELETE FROM public.team_channel_insight_marks;
+  DELETE FROM public.team_channel_insights;
+  DELETE FROM public.team_channel_messages;
+  DELETE FROM public.team_channel_imports;
+  DELETE FROM public.team_channel_readers;
+  -- The linked WhatsApp device of an org, the links of its groups and the
+  -- holes of the record (TC-WA-1, team_chats.md §7.12). A device row holds the
+  -- JID of a company number.
+  DELETE FROM public.team_channel_gaps;
+  DELETE FROM public.team_chat_wa_links;
+  DELETE FROM public.team_chat_wa_devices;
 
   -- 6. Nothing credential-shaped is left. Counters (`*_tokens`, `token_cost`)
   --    are numbers, so the text and binary types alone are checked, by type

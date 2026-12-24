@@ -20,6 +20,9 @@ R7 fences named here:
   gets the failure reply with no lookup.
 * ``wac-ws20-unchanged``: in a mixed batch, only the other numbers reach
   ``_ingest_number``.
+* ``wb45-forwarded-link-code`` (task 4733): a forwarded "Link me:" message
+  redeems nothing, for a linked and an unlinked phone. No lookup runs, no
+  failure counts, and no turn holds the code.
 """
 from __future__ import annotations
 
@@ -57,6 +60,8 @@ FAILED_TEXT = ("That link code did not work. Open My Profile in Metorite and "
                "get a new link.")
 OTHER_PERSON_TEXT = ("This phone is already linked to another Metorite "
                      "account. Unlink it there first.")
+FORWARDED_LINK_TEXT = ("A forwarded message cannot link this phone. Open My Profile "
+                       "in Metorite and get your own link.")
 
 
 class _Result:
@@ -158,6 +163,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(inbound, "tenant_session", w.session())
     monkeypatch.setattr(inbound, "_FAILED", {})
     monkeypatch.setattr(inbound, "_HANDLED", OrderedDict())
+    monkeypatch.setattr(inbound, "_UNREAD_SENT", {})
 
     from whatsapp_ingestion.providers import factory
 
@@ -285,6 +291,84 @@ def test_a_linked_phone_without_a_code_gets_no_fixed_reply_and_goes_to_the_run(
     assert res.status_code == 200
     assert world.sent == [] and world.sessions == 0
     assert recorded == [(world.phone_links, PHONE, "What is due today?")]
+
+
+# ── FILES-5: a photo, a file or a voice note is never met with silence ──────
+
+UNREAD_TEXT = ("I cannot read photos, files or voice notes on WhatsApp yet. "
+               "Type your question here, or add the photo or file to a chat in "
+               "Metorite.")
+
+
+def _file_message(mtype: str, *, sender: str = PHONE, **obj: Any) -> dict[str, Any]:
+    change = _message("", mtype=mtype, sender=sender)
+    change["value"]["messages"][0][mtype] = {
+        "id": "123", "mime_type": "application/octet-stream", **obj}
+    return change
+
+
+def _linked(world: _World, org: str = ORG_A) -> None:
+    world.phone_links = [{"organization_id": org, "member_email": MEMBER,
+                          "is_current": True}]
+
+
+@pytest.mark.parametrize(("mtype", "obj"), [
+    ("image", {}), ("image", {"caption": "What does this say?"}),
+    ("document", {"filename": "quote.pdf"}), ("audio", {"voice": True}),
+    ("audio", {}), ("video", {}),
+])
+def test_a_linked_phone_that_sends_a_file_gets_a_plain_answer(
+    world: _World, monkeypatch: pytest.MonkeyPatch, mtype: str, obj: dict[str, Any],
+) -> None:
+    _linked(world)
+
+    async def _record(*_a, **_kw):
+        raise AssertionError("a file started a run")
+
+    monkeypatch.setattr(inbound.bot_run, "record_inbound", _record)
+    assert _post(_file_message(mtype, **obj)).status_code == 200
+    assert world.sent == [(PHONE, UNREAD_TEXT)]
+    assert world.sessions == 0
+
+
+def test_an_album_gets_one_answer_and_a_later_photo_gets_one_more(
+    world: _World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _linked(world)
+    _post(*[_file_message("image") for _ in range(3)])
+    _post(_file_message("image"))
+    assert world.sent == [(PHONE, UNREAD_TEXT)]
+
+    monkeypatch.setattr(inbound, "_UNREAD_SENT", {
+        PHONE: inbound._UNREAD_SENT[PHONE] - inbound.UNREAD_QUIET_S - 1})
+    _post(_file_message("image"))
+    assert len(world.sent) == 2
+
+
+async def test_a_failed_answer_does_not_keep_the_next_one_back(
+    world: _World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reply = inbound.Reply(PHONE, UNREAD_TEXT, "unread")
+
+    async def _fail(self, to: str, body: str) -> str:
+        raise RuntimeError("no network")
+
+    with monkeypatch.context() as m:
+        m.setattr(_Provider, "send_text", _fail)
+        await inbound.send_replies([reply])
+    await inbound.send_replies([reply])
+    assert world.sent == [(PHONE, UNREAD_TEXT)]
+
+
+def test_a_file_gets_no_answer_when_the_org_is_off_the_list(world: _World) -> None:
+    _linked(world, org="99999999-9999-4999-8999-999999999999")
+    assert _post(_file_message("image")).status_code == 200
+    assert world.sent == []
+
+
+def test_a_file_from_an_unlinked_phone_gets_the_fixed_reply(world: _World) -> None:
+    _post(_file_message("image"))
+    assert world.sent == [(PHONE, UNKNOWN_TEXT)]
 
 
 def test_a_button_tap_gets_no_action(world: _World) -> None:
@@ -440,6 +524,57 @@ def test_the_redelivery_record_is_bounded(monkeypatch) -> None:
     assert list(inbound._HANDLED) == [(PHONE, "w2"), (PHONE, "w3"), (PHONE, "w4")]
     assert inbound.handled_reply(PHONE, "w0") is None
     assert inbound.handled_reply("919990000009", "w4") is None
+
+
+# ── wb45-forwarded-link-code (task 4733) ────────────────────────────────────
+
+def _forwarded_link(mark: str = "forwarded", **kw: Any) -> dict[str, Any]:
+    change = _message(f"Link me: {CODE}", **kw)
+    change["value"]["messages"][0]["context"] = {mark: True}
+    return change
+
+
+@pytest.mark.parametrize("mark", ["forwarded", "frequently_forwarded"])
+@pytest.mark.parametrize("linked", [False, True], ids=["unlinked", "linked"])
+def test_a_forwarded_link_code_links_nothing_and_goes_to_no_run(
+    world: _World, monkeypatch: pytest.MonkeyPatch, linked: bool, mark: str,
+) -> None:
+    """Another person wrote a forward, so its code is not the member's to
+    redeem. A live code in the thread would also reach the model, so no turn
+    holds it. No per-org flag gates this, because no link names the org yet."""
+    world.code_rows = [_pending()]
+    if linked:
+        world.phone_links = [{"organization_id": ORG_B, "member_email": MEMBER,
+                              "is_current": True}]
+    recorded: list[str] = []
+
+    async def _record(links, wa_id, wamid, body, **_kw):
+        recorded.append(body)
+        return None
+
+    monkeypatch.setattr(inbound.bot_run, "record_inbound", _record)
+    for _ in range(6):
+        assert _post(_forwarded_link(mark)).status_code == 200
+
+    assert world.code_reads == [], "a forwarded code was looked up"
+    assert world.writes() == [] and world.sessions == 0, "a forwarded code linked the phone"
+    assert recorded == [], "a forwarded code went into the thread"
+    assert inbound._FAILED == {} and not inbound.is_limited(PHONE), "a forward counted as a failure"
+    assert world.sent == [(PHONE, FORWARDED_LINK_TEXT)] * 6
+
+    # The control: the member's own message still redeems the code.
+    _post(_message(f"Link me: {CODE}"))
+    assert world.code_reads == [(link.code_hash(CODE), PHONE)]
+    assert world.sent[-1][1].startswith("Linked to Fracktal Works as Alice Rao.")
+
+
+def test_a_link_message_that_only_quotes_is_not_a_forward(world: _World) -> None:
+    """Meta gives a swipe reply a ``context`` too. It holds no forward mark."""
+    world.code_rows = [_pending()]
+    change = _message(f"Link me: {CODE}")
+    change["value"]["messages"][0]["context"] = {"from": BOT, "id": "wamid.q"}
+    _post(change)
+    assert world.sent[-1][1].startswith("Linked to Fracktal Works as Alice Rao.")
 
 
 # ── wac-sender-limit ────────────────────────────────────────────────────────

@@ -117,6 +117,25 @@ export function resolveContextLimit(
 }
 
 /**
+ * The server window of the context ring, or undefined for the static table.
+ *
+ * Task 5883. A covered agent fetches no model list (`composerModelPlan`), so
+ * the selected model carries no window. Its window then comes from the agent
+ * list entry, which the gateway stamps from the AI Router's tiers. Any other
+ * chat reads the window of the selected model. The server value always wins
+ * over the static substring table (`resolveContextLimit`), so `tier-balanced`
+ * and `auto` stop at 128,000 tokens only when the server sends nothing.
+ */
+export function ringContextWindow(
+  covered: boolean,
+  entryWindow: number | undefined,
+  modelWindow: number | undefined,
+): number | undefined {
+  const pick = covered ? entryWindow : modelWindow;
+  return pick && pick > 0 ? pick : undefined;
+}
+
+/**
  * Estimate token usage from the conversation messages and optional system
  * context.  Returns {usedTokens, totalTokens, pct}.
  *

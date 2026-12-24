@@ -1,5 +1,7 @@
 "use client";
 
+import { useCloseOnBarTap } from "@/lib/phoneBarTap";
+import { useClampedMenu } from "@/lib/menuClamp";
 import Button from "@/components/ui/Button";
 import AppIcon, { themedIcon } from "@/components/Icon";
 import { useState, useRef, useEffect, useCallback } from "react";
@@ -7,6 +9,12 @@ import type { Email, EmailAccount } from "../lib/types";
 import { timeLabel } from "../lib/utils";
 import { useEmailStore, isRealFolder, foldersInScope, scopeBusy, checkedRows } from "../lib/emailStore";
 import { MailboxChip } from "./MailboxChip";
+import { broadenedNote, keywordRowCount, moreToLoad, msgsLabel } from "../lib/relatedHits";
+import { useMarkDone } from "./useMarkDone";
+import { markDoneItemLabel } from "../lib/markDone";
+import { APPROVAL_OFF_TEXT } from "../lib/searchFilters";
+import { UnreadBar, UnreadLabel, ReadToggle, readTone, rowButtonClass } from "./UnreadMark";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { LabelChip, ColorSwatch, LabelColorGrid } from "./LabelChip";
 import { presetForLabel } from "../lib/labelColors";
 import { FixDialog } from "./automation/ai-settings/fixDialog";
@@ -162,12 +170,13 @@ export function EmailList({
     selectedIds, toggleEmailSelected, setSelectedEmails, clearEmailSelection,
     bulkUpdateSelected, bulkDeleteSelected, captureEmailToTasks,
     runTestOnMessage, testRunningIds, snoozeEmail,
-    viewAll, accounts, searchQuery, searchScope, searchFilters,
+    viewAll, accounts, searchQuery, searchScope, searchFilters, searchBroadened, approvalOff,
   } = useEmailStore();
   // In All inboxes each row names its mailbox (EM-T8d, D-EM-22, §11.4).
   const mailboxOfRow = (accountId: string) =>
     viewAll && accounts.length > 1 ? accounts.find((a) => a.id === accountId) ?? null : null;
   const { isMobile } = useViewMode();
+  const { enabled: canMarkDone, markDone } = useMarkDone();
   // Treat the post-sync "processing" window (background rules/labels pipeline)
   // as busy too, so the pull-to-refresh spinner keeps turning until it settles.
   const syncing = scopeBusy({ viewAll, selectedAccountId, accounts, syncStatus });
@@ -206,6 +215,11 @@ export function EmailList({
   const clearSelection = clearEmailSelection;
   const bulkUpdate = bulkUpdateSelected;
   const bulkDelete = bulkDeleteSelected;
+  // Mark done acts on the conversations of the checked rows (task 3995).
+  const markCheckedDone = () => {
+    void markDone(emails.filter((e) => checked.includes(e.id)));
+    clearEmailSelection();
+  };
 
   const openContextAt = (px: number, py: number, email: Email) => {
     // Clamp so the menu stays on-screen.
@@ -248,7 +262,8 @@ export function EmailList({
     }
   };
 
-  const hasMore = total !== undefined && emails.length < total;
+  // MIQ-5a: `total` counts keyword hits only, so related rows do not count.
+  const hasMore = total !== undefined && moreToLoad(emails, total);
   const canPageProvider = !hasMore && canBackfill && !!onBackfill;
 
   // ── Auto-load on scroll ──
@@ -359,7 +374,7 @@ export function EmailList({
   }, [emails, listKey, schedulePrefetch, still]);
 
   return (
-    <div className="flex flex-col h-full overflow-hidden">
+    <div className="flex flex-col h-full overflow-hidden" {...(DESIGN_REFRESH ? { "data-rf-mail-list": "" } : {})}>
       {/* Contextual toolbar row — MOBILE ONLY. On desktop the single
           EmailToolbar below the page top bar (spanning both columns) provides
           these actions instead.
@@ -372,6 +387,11 @@ export function EmailList({
             {checked.length} selected
           </span>
           <div className="flex-1" />
+          {canMarkDone && (
+            <Button variant="ghost" size="sm" icon="Check" onClick={markCheckedDone} className="flex-shrink-0">
+              Mark done
+            </Button>
+          )}
           <ToolbarBtn icon={themedIcon("MailOpen")} label="Mark read" onClick={() => bulkUpdate({ isRead: true })} />
           <ToolbarBtn icon={themedIcon("Mail")} label="Mark unread" onClick={() => bulkUpdate({ isRead: false })} />
           <ToolbarBtn icon={themedIcon("Flag")} label="Flag" onClick={() => bulkUpdate({ isFlagged: true })} />
@@ -383,11 +403,14 @@ export function EmailList({
         </div>
       ) : (
         <div className="flex items-center gap-0.5 px-2 py-1.5 border-b border-border flex-shrink-0 overflow-x-auto scrollbar-hide">
-          {/* Compose — always available, even with nothing selected */}
-          <Button size="none" radius="keep" layout="flex items-center" title="New Email" onClick={onCompose} className="gap-1 px-2.5 py-1.5 rounded-md flex-shrink-0">
-            <AppIcon name="Pencil" size={12} />
-            <span className="text-[10px] font-medium">New</span>
-          </Button>
+          {/* Compose — always available, even with nothing selected. On a
+              phone the bar's Write tab holds it (MOB-12). */}
+          {!isMobile && (
+            <Button size="none" radius="keep" layout="flex items-center" title="New Email" onClick={onCompose} className="gap-1 px-2.5 py-1.5 rounded-md flex-shrink-0">
+              <AppIcon name="Pencil" size={12} />
+              <span className="text-[10px] font-medium">New</span>
+            </Button>
+          )}
 
           {selectedEmail ? (
             <>
@@ -416,8 +439,7 @@ export function EmailList({
             <>
               <div className="flex-1" />
               <span className="text-[10px] text-muted-foreground pr-1 whitespace-nowrap flex-shrink-0">
-                {emails.length}
-                {total !== undefined && total > emails.length ? ` of ${total}` : ""} msgs
+                {msgsLabel(emails, total)}
               </span>
             </>
           )}
@@ -435,6 +457,17 @@ export function EmailList({
             <AppIcon name="X" size={11} /> Clear
           </Button>
         </div>
+      )}
+
+      {/* No mail held every word, so these hold at least one (server `broadened`).
+          Related rows alone do not hold one, so they show no line. */}
+      {broadenedNote(searchBroadened, emails) && (
+        <p
+          data-testid="email-search-broadened"
+          className="px-3 py-1.5 border-b border-border flex-shrink-0 text-[11px] text-muted-foreground"
+        >
+          No email holds every word. These hold at least one.
+        </p>
       )}
 
       {/* Persistent select-all header — aligned with the per-row checkboxes. */}
@@ -485,6 +518,9 @@ export function EmailList({
           <div className="flex flex-col items-center justify-center h-full text-muted-foreground gap-2">
             <AppIcon name="MailOpen" size={24} className="opacity-40" />
             <p className="text-xs">No emails to show</p>
+            {approvalOff && searchFilters.some((f) => f.kind === "approval") && (
+              <p className="text-xs">{APPROVAL_OFF_TEXT}</p>
+            )}
             {/* §6.7 rule 3: a filter that finds nothing offers the one search. */}
             {shellBarOn() && searchQuery.trim() ? (
               <Button
@@ -505,11 +541,13 @@ export function EmailList({
           <>
             {emails.map((email) => {
               const isSel = selected.has(email.id);
+              const tone = readTone(email.isRead, selectedId === email.id);
               return (
               <div
                 key={email.id}
                 data-email-row={email.id}
-                className={`group flex items-stretch border-b border-border ${
+                {...(DESIGN_REFRESH ? { "data-rf-mail-row": email.isRead ? "read" : "unread" } : {})}
+                className={`group relative flex items-stretch border-b border-border ${
                   isSel ? "bg-primary/5" : ""
                 }`}
               >
@@ -536,23 +574,14 @@ export function EmailList({
                 onTouchMove={cancelLongPress}
                 onTouchEnd={cancelLongPress}
                 onTouchCancel={cancelLongPress}
-                className={`flex-1 min-w-0 text-left pr-3 pl-1 py-3 transition-colors flex flex-col gap-1 select-none ${
-                  selectedId === email.id
-                    ? "bg-primary/10 border-l-2 border-l-primary"
-                    : "hover:bg-secondary/50"
-                }`}
+                className={rowButtonClass(selectedId === email.id)}
+                {...(DESIGN_REFRESH ? { "data-rf-mail-open": selectedId === email.id ? "on" : "off" } : {})}
               >
+                <UnreadLabel isRead={email.isRead} />
                 {/* Sender + indicators + time */}
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    {!email.isRead && (
-                      <div className="w-1.5 h-1.5 rounded-full bg-primary flex-shrink-0 mt-0.5" />
-                    )}
-                    <span
-                      className={`text-xs truncate ${
-                        email.isRead ? "text-foreground/70" : "text-foreground font-medium"
-                      }`}
-                    >
+                    <span className={`text-xs truncate ${tone.sender}`} {...(DESIGN_REFRESH ? { "data-rf-mail-sender": "" } : {})}>
                       {email.from.name}
                     </span>
                     {(() => {
@@ -561,6 +590,16 @@ export function EmailList({
                     })()}
                   </div>
                   <div className="flex items-center gap-1.5 flex-shrink-0">
+                    {/* MIQ-5a: a hit that does not match all the words of the query. */}
+                    {email.related && (
+                      <span
+                        className="inline-flex items-center gap-0.5 text-[9px] px-1 py-0.5 rounded-full bg-secondary text-muted-foreground"
+                        title="This mail does not match all the words. Its meaning is near."
+                        data-email-related=""
+                      >
+                        Related
+                      </span>
+                    )}
                     {(email.threadCount ?? 1) > 1 && (
                       <span
                         className="inline-flex items-center gap-0.5 text-[9px] px-1 py-0.5 rounded-full bg-secondary text-muted-foreground"
@@ -582,7 +621,7 @@ export function EmailList({
                     {email.isStarred && (
                       <AppIcon name="Star" size={10} className="text-warning fill-warning" />
                     )}
-                    <span className="text-[10px] text-muted-foreground whitespace-nowrap">
+                    <span className={`text-[10px] whitespace-nowrap ${tone.time}`} {...(DESIGN_REFRESH ? { "data-rf-mail-time": "" } : {})}>
                       {timeLabel(email.receivedAt)}
                     </span>
                   </div>
@@ -590,9 +629,8 @@ export function EmailList({
 
                 {/* Subject */}
                 <div
-                  className={`text-xs truncate ${
-                    email.isRead ? "text-foreground/60" : "text-foreground"
-                  }`}
+                  className={`text-xs truncate ${tone.subject}`}
+                  {...(DESIGN_REFRESH ? { "data-rf-mail-subject": "" } : {})}
                 >
                   {email.subject}
                 </div>
@@ -602,10 +640,11 @@ export function EmailList({
                 {email.highlight ? (
                   <div
                     className="text-[11px] text-muted-foreground truncate leading-relaxed"
+                    {...(DESIGN_REFRESH ? { "data-rf-mail-snippet": "" } : {})}
                     dangerouslySetInnerHTML={renderHighlight(email.highlight)}
                   />
                 ) : (
-                  <div className="text-[11px] text-muted-foreground truncate leading-relaxed">
+                  <div className="text-[11px] text-muted-foreground truncate leading-relaxed" {...(DESIGN_REFRESH ? { "data-rf-mail-snippet": "" } : {})}>
                     {email.snippet}
                   </div>
                 )}
@@ -666,6 +705,8 @@ export function EmailList({
                   </div>
                 )}
               </button>
+              <UnreadBar isRead={email.isRead} />
+              <ReadToggle email={email} update={updateEmail} />
               </div>
               );
             })}
@@ -683,7 +724,7 @@ export function EmailList({
                     : loadingMore
                       ? "Loading…"
                       : hasMore
-                        ? `Load more (${emails.length} of ${total})`
+                        ? `Load more (${keywordRowCount(emails)} of ${total})`
                         : "Load older messages from server"}
                 </Button>
               </div>
@@ -715,6 +756,11 @@ export function EmailList({
             clearCategories(ctx.bulk ? checked : [ctx.email.id])
           }
           onClose={() => setCtx(null)}
+          onMarkDone={
+            !canMarkDone || (!ctx.bulk && !ctx.email.threadId)
+              ? undefined
+              : ctx.bulk ? markCheckedDone : () => void markDone([ctx.email])
+          }
           snoozedView={selectedFolder === "snoozed"}
           onSnooze={(until) =>
             (ctx.bulk ? checked : [ctx.email.id]).forEach((id) =>
@@ -755,7 +801,8 @@ export function EmailList({
   );
 }
 
-function ContextMenu({
+export function ContextMenu({
+  onMarkDone,
   ctx,
   folders,
   colorAccountId,
@@ -774,6 +821,8 @@ function ContextMenu({
   onBulkDelete,
   onFix,
 }: {
+  /** Mark done (task 3995), or undefined when the app does not offer it. */
+  onMarkDone?: () => void;
   ctx: CtxState;
   folders: { key: string; label: string }[];
   /** The mailbox whose label colours this menu may change, or null for none. */
@@ -799,6 +848,8 @@ function ContextMenu({
   onFix: () => void;
 }) {
   const { email, bulk, count = 1 } = ctx;
+  // The foot of the menu stays above the phone's bar (MOB-9 fix round).
+  const { ref: menuRef, pos: menuPos, maxHeight: menuMax } = useClampedMenu(ctx.x, ctx.y);
   const hasCategories = bulk || (email.categories?.length ?? 0) > 0;
   const run = (fn: () => void) => {
     fn();
@@ -810,6 +861,8 @@ function ContextMenu({
   const moveTargets = folders.filter(
     (f) => isRealFolder(f.key) && (bulk || f.key !== email.folder)
   );
+  // A bar tap closes the menu (MOB-9).
+  useCloseOnBarTap(onClose);
   // Open submenu flyouts to the LEFT when the menu sits near the right edge.
   const flipLeft =
     typeof window !== "undefined" && ctx.x > window.innerWidth - 460;
@@ -826,14 +879,27 @@ function ContextMenu({
         }}
       />
       <div
+        ref={menuRef}
         className="fixed z-[81] w-52 bg-popover border border-border rounded-lg shadow-xl py-1 text-xs"
-        style={{ left: ctx.x, top: ctx.y }}
+        style={{ left: menuPos.x, top: menuPos.y, ...(menuMax ? { maxHeight: menuMax, overflowY: "auto" as const } : {}) }}
       >
-        {bulk ? (
+        {bulk && (
           <div className="px-3 py-1.5 text-[10px] uppercase tracking-wide text-muted-foreground border-b border-border mb-1">
             {count} selected
           </div>
-        ) : (
+        )}
+        {/* Mark done is the FIRST item, for one mail and for a selection. */}
+        {onMarkDone && (
+          <>
+            <CtxItem
+              icon={themedIcon("Check")}
+              label={markDoneItemLabel(Boolean(bulk), count)}
+              onClick={() => run(onMarkDone)}
+            />
+            <CtxDivider />
+          </>
+        )}
+        {!bulk && (
           <>
             <CtxItem icon={themedIcon("Reply")} label="Reply" onClick={() => run(() => onReply("reply"))} />
             <CtxItem icon={themedIcon("ReplyAll")} label="Reply All" onClick={() => run(() => onReply("reply-all"))} />

@@ -58,13 +58,29 @@ function code(src: string): string {
 const CHAT_CARDS: Record<string, { seam: true } | { exempt: string }> = {
   "components/ElicitationCard.tsx": { seam: true },
   "components/ConfirmationCard.tsx": { seam: true },
-  // MCP-P1b-1: the one card of an app request. Integrations mounts it now,
-  // and the chat mounts it in B2c, so it keeps the look of a chat card.
+  // MCP-P1b-1: the one card of an app request. Integrations mounts it, and
+  // the chat mounts it through StudioToolCards (STU-B2c-2c).
   "components/AppRequestCard.tsx": { seam: true },
+  // STU-B2c-2c: the approval card of a Studio record change. It draws
+  // AppRequestCard, and its own RollupHeader when the read fails.
+  "components/studio/StudioToolCards.tsx": { seam: true },
+  // STU-F5a: the live records card of a Studio read. The table template draws
+  // its head, and the card draws RollupHeader while it has no rows.
+  "components/studio/StudioRecordsCard.tsx": { seam: true },
+  // STU-I8d: the Connect card of a saved draft. It draws RollupHeader and the lines of I8a.
+  "components/studio/StudioConnectCard.tsx": { seam: true },
+  // STU-F6a: the skill offer of a finished turn. It draws RollupHeader.
+  "components/studio/SkillOfferCard.tsx": { seam: true },
+  // STU-MAPS MAPS-1b-i: the map card of show_map. It draws RollupHeader over the one MapView.
+  "components/maps/MapToolCard.tsx": { seam: true },
   "components/ChatErrorCard.tsx": { seam: true },
   "components/ToolCardShell.tsx": { seam: true },
   "components/GenerativeUINode.tsx": { seam: true },
   "components/genUITemplates.tsx": { seam: true },
+  // Task 4883: the grid and the template frame left genUITemplates. The grid
+  // draws TemplateHead, and TemplateHead draws the shared fold header.
+  "components/genui/DataGrid.tsx": { seam: true },
+  "components/genui/templateFrame.tsx": { seam: true },
   "components/GenerativeUIPanel.tsx": { seam: true },
   "components/projects/ProjectToolCards.tsx": { seam: true },
   "components/tasks/TaskToolCards.tsx": { seam: true },
@@ -77,7 +93,9 @@ const CHAT_CARDS: Record<string, { seam: true } | { exempt: string }> = {
   "components/Readout.tsx": { exempt: "the body of a read card, under the card's own header" },
   "components/RecommendedBadge.tsx": { exempt: "a badge inside an option row" },
   "components/TodoPanel.tsx": { exempt: "the plan above the composer, not a card of the transcript" },
-  "components/PlanCardBody.tsx": { exempt: "the body of the plan card, under its TemplateHead in genUITemplates" },
+  "components/PlanCardBody.tsx": { exempt: "the body of the plan card, under its TemplateHead (genui/templateFrame)" },
+  // AO-3: the picture of the resting card. ChatErrorCard draws its title row.
+  "components/AiRestingArt.tsx": { exempt: "the picture in the body of the resting card, under ChatErrorCard's RollupHeader" },
 };
 
 const SEAM = /<(?:RollupHeader|CollapsibleCardHeader|TemplateHead|ToolCardShell)\b/;
@@ -290,7 +308,7 @@ const CONTROL_DEBT: Record<string, { count: number; why: string }> = {
   },
   "components/projects/ProjectToolCards.tsx": { count: 1, why: "the task row's open button" },
   "components/tasks/TaskToolCards.tsx": { count: 3, why: "the row, Apply plan and Open in My work. The Tasks pass" },
-  "components/ArtifactCard.tsx": { count: 1, why: "the file card's open row" },
+  "components/ArtifactCard.tsx": { count: 1, why: "the picture that wraps the inline image and opens the viewer" },
   "components/TodoPanel.tsx": { count: 1, why: "the plan's fold" },
 };
 
@@ -308,7 +326,8 @@ describe("rule 4: a chat card draws no hand-rolled control (follow-up of #945)",
 });
 
 describe("a template with its own head draws it as the card's one header", () => {
-  const templates = code(read("components/genUITemplates.tsx"));
+  // The grid is in its own file (task 4883). The rest are in genUITemplates.
+  const templates = code(`${read("components/genUITemplates.tsx")}\n${read("components/genui/DataGrid.tsx")}`);
   const NAMES: Record<string, string> = {
     timeline: "Timeline",
     taskBoard: "TaskBoard",
@@ -338,8 +357,23 @@ describe("a template with its own head draws it as the card's one header", () =>
   // is in OWN_HEAD_TEMPLATES only so the frame adds no generic header.
   const HEADLESS_TEMPLATES: ReadonlySet<string> = new Set(["buddyHello"]);
 
+  // WF-6b: the form card lives in its own file, and the next test reads that file.
+  const OWN_FILE_TEMPLATES: Readonly<Record<string, string>> = {
+    formPreview: "components/FormPreviewCard.tsx",
+    crmSetupUnderstood: "components/genui/CrmSetupCards.tsx",
+    crmSetupPath: "components/genui/CrmSetupCards.tsx",
+  };
+
+  it("a template in its own file draws TemplateHead and TemplateBody there", () => {
+    for (const [name, file] of Object.entries(OWN_FILE_TEMPLATES)) {
+      const src = read(file);
+      expect(src, name).toContain("<TemplateHead");
+      expect(src, name).toContain("<TemplateBody>");
+    }
+  });
+
   it("names every chat template", () => {
-    expect([...OWN_HEAD_TEMPLATES].filter((n) => !HEADLESS_TEMPLATES.has(n)).sort()).toEqual(Object.keys(NAMES).sort());
+    expect([...OWN_HEAD_TEMPLATES].filter((n) => !HEADLESS_TEMPLATES.has(n) && !(n in OWN_FILE_TEMPLATES)).sort()).toEqual(Object.keys(NAMES).sort());
   });
 
   it("every template in the registry draws its own head, so no title draws twice", () => {
@@ -386,10 +420,13 @@ describe("a card inside a card keeps a visible border (task 1651)", () => {
   // visual review of a report card with a table.
   const templates = read("components/genUITemplates.tsx");
   it("G_NESTED names a visible border and never a transparent one", () => {
-    const line = templates.match(/const G_NESTED = "([^"]*)"/)?.[1];
+    const line = read("components/genui/templateFrame.tsx").match(/const G_NESTED = "([^"]*)"/)?.[1];
     expect(line, "G_NESTED moved").toBeTruthy();
     expect(line).toContain("glass:border-border!");
     expect(line).not.toContain("transparent");
+  });
+  it("a nested grid takes G_NESTED", () => {
+    expect(read("components/genui/DataGrid.tsx")).toContain("${nested ? G_NESTED : G_FRAME} ${T_BLUE}");
   });
   it("the report card and the report view draw their tables as nested", () => {
     expect(templates).toMatch(/<DataGrid key=\{i\} nested=\{fold != null\}/);

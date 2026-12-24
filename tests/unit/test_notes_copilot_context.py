@@ -170,7 +170,65 @@ def test_the_copilot_fan_out_names_no_crm_agent() -> None:
 
 def test_pack_is_cached_and_forgettable() -> None:
     mid = "ctx-cache"
-    cc._CACHE[mid] = cc.ContextPack(brief="cached")
+    # Task 3966: the key holds the bound tenant. No tenant is bound here.
+    cc._CACHE[("", mid)] = (cc.ContextPack(brief="cached"), False)
     assert asyncio.run(cc.get(mid)).brief == "cached"
     cc.forget(mid)
-    assert mid not in cc._CACHE
+    assert ("", mid) not in cc._CACHE
+
+
+def test_an_unbound_pack_never_answers_or_replaces_a_bound_read(monkeypatch) -> None:
+    """Task 3966 (F6): the copilot task builds on an unbound session, which
+    reads nothing under FORCE RLS. A later bound GET /context must not get
+    that empty pack, and an unbound build must not replace a bound one."""
+    mid = "ctx-bound"
+    built: list[bool] = []
+
+    async def build(meeting_id, *, deep=False, db=None):
+        built.append(db is not None)
+        return cc.ContextPack(brief="bound" if db is not None else "")
+
+    monkeypatch.setattr(cc, "build", build)
+    monkeypatch.setattr(cc, "_CACHE", {})
+    session = object()
+    assert asyncio.run(cc.get(mid)).brief == ""            # the copilot task
+    assert asyncio.run(cc.get(mid, db=session)).brief == "bound"  # the route
+    assert asyncio.run(cc.get(mid)).brief == "bound"       # the task reuses it
+    assert asyncio.run(cc.get(mid, db=session)).brief == "bound"
+    assert built == [False, True]
+    assert cc._CACHE[("", mid)][1] is True
+
+
+# ── the route answer (task 5061) ─────────────────────────────────────────────
+
+def _route_answer(monkeypatch, pack: cc.ContextPack) -> dict:
+    """Run ``get_context`` with a fake session and a fake pack."""
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _session():
+        yield object()
+
+    async def _owned(*_a, **_kw):
+        return object()
+
+    async def _get(meeting_id, *, deep=False, db=None):
+        return pack
+
+    monkeypatch.setattr(cc, "_tenant_session", _session)
+    monkeypatch.setattr(cc, "load_owned_meeting", _owned)
+    monkeypatch.setattr(cc, "get", _get)
+    user = type("U", (), {"email": "o@c.test"})()
+    return asyncio.run(cc.get_context("m1", user=user))
+
+
+def test_the_route_answers_failed_for_a_failed_build(monkeypatch) -> None:
+    got = _route_answer(monkeypatch, cc.ContextPack(failed=True))
+    assert got["failed"] is True
+    assert got["is_empty"] is True
+
+
+def test_the_route_answers_not_failed_for_a_real_pack(monkeypatch) -> None:
+    got = _route_answer(monkeypatch, cc.ContextPack(brief="b"))
+    assert got["failed"] is False
+    assert got["is_empty"] is False

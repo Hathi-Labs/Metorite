@@ -32,6 +32,8 @@ from gateway.routes.projects import analytics_capacity as cap_mod
 from gateway.routes.projects import analytics_conflicts as conf_mod
 from gateway.routes.projects import reports as rep
 
+from tests.unit._projects_clone import module_clone
+
 # The fixtures of R5a: one organization, two teams, a second organization.
 from tests.unit.test_projects_report_scope_r5 import (  # noqa: F401
     _ladder,
@@ -42,6 +44,11 @@ from tests.unit.test_projects_report_scope_r5 import (  # noqa: F401
     seeded,
     wired,
 )
+
+# The R8 fixtures of test_projects_report_scope_r5 (imported above) connect to the clone named
+# "rep_scope_r5". That module makes it only while its own tests run, so this
+# module makes the same clone too (AROH-1i 2d-3, task 5147).
+_rep_scope_r5_clone = module_clone("rep_scope_r5")
 
 #: ``overviewState()`` as ``configFor`` sends it (§8 R5f rules 3 and 4).
 OVERVIEW_CONFIG: dict[str, Any] = {

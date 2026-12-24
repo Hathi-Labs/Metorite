@@ -29,6 +29,7 @@
 
 import { ParentCrumb, TaskMeta } from "@/components/TaskMeta";
 import { AgentPill } from "./AgentPill";
+import { AgentReady } from "./AgentReady";
 import Button from "@/components/ui/Button";
 import { useMemo, useState } from "react";
 
@@ -312,7 +313,10 @@ export function CalendarView({
                         clientVia={task.agent_client_via}
                         memberEmail={task.agent_member_email}
                         note={task.agent_note}
+                        waiting={task.agent_waiting}
                       />
+                      {/* FORGE-W8: the run ended and the viewer did not open the task since. */}
+                      <AgentReady state={task.agent_state} ready={task.agent_ready} />
                       <TaskMeta
                         chips={visibleChips(
                           task,

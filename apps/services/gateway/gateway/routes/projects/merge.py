@@ -56,24 +56,28 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
+from gateway.db import current_tenant
+from gateway.routes.projects.agent_review import close_review_bells_many
 from gateway.routes.projects.bulk import MAX_BULK
 from gateway.routes.projects.core import (
     MAX_DEPTH,
-    TaskModel,
     _tenant_session,
     actor,
+    assert_task_project_open,
     emit,
     load_visible_task,
     now,
     record_activity,
     resolve_visibility,
     router,
-    row_to_dict,
+    task_row,
     touch_task,
+    transient_as_409,
     update_row,
 )
 from gateway.routes.projects.filters import attach_agent_state
-from gateway.routes.projects.relations import assert_no_block_cycle
+from gateway.routes.projects.relations import assert_no_block_cycle, lock_block_graph
+from gateway.routes.projects.task_vectors import enqueue_embed
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -134,6 +138,7 @@ async def _load_mergeable(db: Any, vis: Any, task_id: str, target: Any) -> Any:
     downstream knows how to draw.
     """
     source = await load_visible_task(db, vis, task_id)
+    await assert_task_project_open(db, source)
     if str(source.id) == str(target.id):
         raise HTTPException(
             status_code=422, detail="A task cannot be merged into itself.",
@@ -437,6 +442,7 @@ async def _reparent_children(db: Any, source_id: str, target: Any) -> list[str]:
 
 
 @router.post("/tasks/{task_id}/merge")
+@transient_as_409
 async def merge_tasks(
     task_id: str, payload: MergeIn,
     user: UserContext = Depends(get_current_user),
@@ -460,6 +466,7 @@ async def merge_tasks(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         target = await load_visible_task(db, vis, task_id)
+        await assert_task_project_open(db, target)
         # ⚠️ Merging INTO a stub would chain two redirects, and every reader
         # would have to walk the chain. Refused with the end of it named, so
         # the answer is one click away rather than a puzzle.
@@ -473,7 +480,16 @@ async def merge_tasks(
             )
         sources = [await _load_mergeable(db, vis, t, target) for t in wanted]
 
+        # SW-16a: `_move_links` takes this lock through the loop check. Taken
+        # here too, before the first row write, so that one lock order holds.
+        await lock_block_graph(db)
         bumped: list[str] = []
+        # SW-18h (task 6006). Each source is archived below, so it asks for no
+        # more review. An unread bell would move to the survivor, which may not
+        # wait: a card whose approve is refused. So the bells of ALL sources
+        # close ONCE, before the first move, in one lock order (SW-18f). The
+        # survivor keeps its own bell.
+        bells = await close_review_bells_many(db, [str(s.id) for s in sources])
         for source in sources:
             await _move_links(db, str(source.id), task_id)
             bumped += await _reparent_children(db, str(source.id), target)
@@ -508,12 +524,15 @@ async def merge_tasks(
             # ⚠️ Archived in the SAME statement as the pointer. Migration
             # 210's CHECK refuses one without the other, which is what keeps
             # a merged task reachable from the Archived shelf.
-            await update_row(db, "pm_tasks", str(source.id), {
+            merged = await update_row(db, "pm_tasks", str(source.id), {
                 "merged_into_task_id": task_id,
                 "merged_at": stamp,
                 "merged_by": actor(user),
                 "archived_at": getattr(source, "archived_at", None) or stamp,
             })
+            # WS-SF SF-1. The merged stub is archived, so its vector row
+            # closes. Fence: `test_task_vectors.py`.
+            await enqueue_embed(db, str(source.id), current_tenant(), row=merged)
             # On the stub. Its own history has moved, so without this its
             # timeline would be empty and say nothing about where it went.
             await record_activity(
@@ -537,11 +556,24 @@ async def merge_tasks(
         # failure there.
         for child in dict.fromkeys(bumped):
             await touch_task(db, child)
-        result = row_to_dict(row, TaskModel)
+        result = await task_row(db, vis, row)
         # WS-55 EA-12c — the kept task keeps its agent pill (EA12-10).
         await attach_agent_state(db, [result])
         result["merged"] = [str(s.id) for s in sources]
 
+    # WS-MCP EOS-4. A merge that rewrites the description of the survivor is an
+    # edit of it, so the open run hears of it, AFTER the commit. Imported here
+    # because `agent_notices` imports `agent_runs`, and that module imports
+    # this router.
+    from gateway.routes.projects import agent_notices
+
+    if bells:
+        # SW-18h. Move the My Day of each member whose bell closed.
+        from gateway.routes.projects.agent_runs import bump_cleared
+
+        await bump_cleared(user, sorted(set(bells)))
+    await agent_notices.notify_task_changed(
+        user, [(task_id, [f for f in ("description",) if f in values])])
     for source in sources:
         await emit("pm.task.merged", {
             "task_id": str(source.id), "into": task_id,

@@ -24,13 +24,18 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from acb_common import get_settings
 from fastapi import Depends, HTTPException
+from gateway.routes.projects.authority import (
+    assert_may_edit_statuses,
+    may_edit_statuses,
+    members_on,
+    status_edit_refusal,
+)
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
     COMPLETED_CATEGORY,
     EPIC_TYPE_NAME,
     LAST_DONE_REFUSAL,
     MAX_DEPTH,
-    SETTINGS_REFUSAL,
     STATUS_CATEGORIES,
     TRIAGE_CATEGORY,
     StatusModel,
@@ -38,11 +43,16 @@ from gateway.routes.projects.core import (
     _tenant_session,
     actor,
     assert_can_manage_settings,
-    can_manage_settings,
+    assert_goal_type_has_no_links,
+    attach_owner_hidden,
     clean_payload,
+    clear_goals_of_type,
     count_where,
+    hidden_project_ids,
     holds_lanes,
     hue_values,
+    is_epic_type,
+    is_goal_type,
     is_org_wide,
     load_visible_project,
     org_wide_exists,
@@ -51,6 +61,7 @@ from gateway.routes.projects.core import (
     refuse_org_wide_write,
     remap_task_statuses,
     require_done_status,
+    require_goals,
     require_known_tenant,
     require_org_vocabulary_edit,
     require_org_vocabulary_write,
@@ -109,6 +120,34 @@ class TypeIn(BaseModel):
     #: about its own vocabulary. `is_system` stays a hard-coded literal below,
     #: because that one grants an exemption rather than accepting a rule.
     is_epic: bool | None = None
+    #: WS-39 WM-5 (migration 516). A task of this type is a Goal. 422 while
+    #: ``PROJECTS_GOALS_ORGS`` does not hold the org. A type is never both a
+    #: Goal and an epic (:func:`_refuse_goal_and_epic`).
+    is_goal: bool | None = None
+
+
+def _refuse_goal_and_epic(user: UserContext, values: dict, existing: Any = None) -> None:
+    """WM-5. The flag first, then one level for each type: a Goal is not an
+    epic, because an epic points at its Goal and a type cannot be both ends."""
+    if "is_goal" not in values:
+        if values.get("is_epic") and existing is not None and getattr(
+            existing, "is_goal", False,
+        ):
+            raise HTTPException(
+                status_code=422, detail="A task type cannot be a Goal and an Epic.",
+            )
+        return
+    require_goals(getattr(user, "organization_id", None))
+    goal = bool(values.get("is_goal"))
+    epic = (
+        bool(values.get("is_epic")) if "is_epic" in values
+        else existing is not None and is_epic_type(existing)
+    )
+    if goal and epic:
+        raise HTTPException(
+            status_code=422, detail="A task type cannot be a Goal and an Epic.",
+        )
+    values["is_goal"] = goal
 
 
 async def _root_for(db: Any, vis: Any, project_id: str) -> str:
@@ -126,6 +165,29 @@ async def _root_for(db: Any, vis: Any, project_id: str) -> str:
     """
     await load_visible_project(db, vis, project_id)
     return await root_project_id(db, project_id)
+
+
+#: Task 3885 (``project_management_app.md`` §14.9 rule 4). The name of a
+#: status-set owner, or of an inherit target, that the member cannot see. The
+#: id goes null, and ``owner_hidden`` or ``inherit_from_hidden`` says so.
+HIDDEN_SPACE_NAME = "a space you cannot see"
+
+
+async def _shown_lanes(db: Any, vis: Any, project_id: str, lanes: list[Any]) -> list[dict]:
+    """Lane rows as the member may see them (task 3885, review P1 of PR 4794).
+
+    A lane carries the id of the node that owns its set. When that node is a
+    space that the member cannot see, the lane goes out with ``project_id:
+    null``. The preview of a switch and the echo of a new lane use it.
+    """
+    shown = [row_to_dict(lane, StatusModel) for lane in lanes]
+    hidden = await hidden_project_ids(
+        db, vis, project_id, *{str(lane["project_id"]) for lane in shown},
+    )
+    for lane in shown:
+        if str(lane["project_id"]) in hidden:
+            lane["project_id"] = None
+    return shown
 
 
 async def _status_owner_for(db: Any, vis: Any, project_id: str) -> str:
@@ -164,6 +226,18 @@ async def _clear_other_defaults(
 
 
 # ── Statuses ────────────────────────────────────────────────────────────────
+
+def _assert_settings_first(user: UserContext) -> None:
+    """The settings check of a status write, before any read. (Flag off.)
+
+    With ``PROJECT_MEMBERS_ORGS`` on, a member of the project may write too
+    (D-OP-18), and only a read can say who is a member. So the check then
+    waits for :func:`authority.assert_may_edit_statuses`, after the project
+    loads through the visibility. A hidden project answers 404 there.
+    """
+    if not members_on(user):
+        assert_can_manage_settings(user)
+
 
 #: Gap between two lanes after a renumber, so a later hand edit has room.
 _SLOT_STEP = 10
@@ -328,11 +402,20 @@ async def list_statuses(
                 {"scope": scope},
             )).fetchall()
         }
+        # Task 3885. The lanes of a node can come from a space above it that
+        # the member cannot see. The lanes show, and the owner's id does not:
+        # each lane row carries it too.
+        owner_hidden = bool(await hidden_project_ids(db, vis, project_id, root))
+        shown = [row_to_dict(r, StatusModel) for r in rows]
+        if owner_hidden:
+            for lane in shown:
+                lane["project_id"] = None
         return {
-            "rows": [row_to_dict(r, StatusModel) for r in rows],
+            "rows": shown,
             "total": len(rows),
             "counts": counts,
-            "owner_id": root,
+            "owner_id": None if owner_hidden else root,
+            "owner_hidden": owner_hidden,
         }
 
 
@@ -341,7 +424,7 @@ async def create_status(
     project_id: str, payload: StatusIn,
     user: UserContext = Depends(get_current_user),
 ) -> dict:
-    assert_can_manage_settings(user)
+    _assert_settings_first(user)
     values = hue_values(clean_payload(payload))
     slot, after = values.pop("slot", None), values.pop("after", None)
     name = str(values.get("name") or "").strip()
@@ -354,6 +437,7 @@ async def create_status(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         root = await _status_owner_for(db, vis, project_id)
+        await assert_may_edit_statuses(db, user, root)
         if slot is not None or after:
             values["position"] = await _renumber_stage(
                 db, root, category, None, slot=slot, after=after,
@@ -372,7 +456,8 @@ async def create_status(
                 "category": category,
             },
         )).fetchone()
-        return row_to_dict(row, StatusModel)
+        # Task 3885: the set can belong to a space that the writer cannot see.
+        return (await _shown_lanes(db, vis, project_id, [row]))[0]
 
 
 @router.patch("/statuses/{status_id}")
@@ -380,7 +465,7 @@ async def patch_status(
     status_id: str, payload: StatusIn,
     user: UserContext = Depends(get_current_user),
 ) -> dict:
-    assert_can_manage_settings(user)
+    _assert_settings_first(user)
     values = hue_values(clean_payload(payload))
     slot, after = values.pop("slot", None), values.pop("after", None)
     validate_choice(values.get("category"), STATUS_CATEGORIES, "status category")
@@ -389,6 +474,7 @@ async def patch_status(
         existing = await require_row(db, "pm_task_statuses", status_id, "Status")
         vis = await resolve_visibility(db, user)
         await load_visible_project(db, vis, str(existing.project_id))
+        await assert_may_edit_statuses(db, user, existing.project_id)
         if slot is not None or after:
             # The lane keeps its stage unless the same body moves it.
             stage = str(values.get("category") or existing.category)
@@ -501,11 +587,12 @@ async def delete_status(
       exactly the kind this refuses rather than warns about. Since D79 it can
       only fire on a set that already had no Done status.
     """
-    assert_can_manage_settings(user)
+    _assert_settings_first(user)
     async with _tenant_session() as db:
         existing = await require_row(db, "pm_task_statuses", status_id, "Status")
         vis = await resolve_visibility(db, user)
         await load_visible_project(db, vis, str(existing.project_id))
+        await assert_may_edit_statuses(db, user, existing.project_id)
 
         # The rows themselves, counted here rather than by the database. A
         # status set is a handful of lanes — the aggregate saved nothing and
@@ -545,6 +632,7 @@ async def delete_status(
                     "Say which status they move to."
                 ),
             )
+        handed: list[str] = []
         if in_use:
             target = await require_row(db, "pm_task_statuses", move_to, "Status")
             if str(target.project_id) != str(existing.project_id):
@@ -557,13 +645,13 @@ async def delete_status(
                     status_code=422,
                     detail="A status cannot hand its tasks to itself.",
                 )
-            await db.execute(
+            handed = [str(r.id) for r in (await db.execute(
                 text(
                     "UPDATE pm_tasks SET status_id = CAST(:new AS uuid) "
-                    " WHERE status_id = CAST(:old AS uuid)"
+                    " WHERE status_id = CAST(:old AS uuid) RETURNING id"
                 ),
                 {"new": str(target.id), "old": status_id},
-            )
+            )).fetchall()]
             # The lane they land in may close a task when the one they left did
             # not, or the other way round. Same correction the switch makes, and
             # for the same reason: `completed_at` is derived from the category.
@@ -583,6 +671,14 @@ async def delete_status(
             text("DELETE FROM pm_task_statuses WHERE id = CAST(:sid AS uuid)"),
             {"sid": status_id},
         )
+        if handed:
+            # WS-MCP SW-18e (task 5932). The hand-over skips
+            # `apply_status_transition`. AFTER the DELETE, so the review lane
+            # is the lane that stays: a wait that lands out of it ends, with
+            # its bells, and a wait that lands in it holds.
+            from gateway.routes.projects.agent_review import end_waits_out_of_lane
+
+            await end_waits_out_of_lane(db, handed)
         return {"deleted": status_id, "tasks_affected": in_use}
 
 
@@ -613,12 +709,16 @@ class StatusSetIn(BaseModel):
 
 
 async def _resolve_set_choice(
-    db: Any, project_id: str, payload: StatusSetIn,
+    db: Any, vis: Any, project_id: str, payload: StatusSetIn,
 ) -> tuple[str | None, list[Any]]:
     """What the node would use, and the lanes it would have.
 
     Returns ``(source_project_id, lanes)``. ``source_project_id`` is ``None``
     for a dormant set, which is already this node's own rows.
+
+    Task 6484 (§14.9 rule 4): ``copy_from`` must be a node that the member
+    can see. Any other id is 404, as a direct link is, so the preview never
+    shows the lanes of a hidden project.
     """
     mode = (payload.mode or "").strip().lower()
     if mode not in ("inherit", "own"):
@@ -646,6 +746,7 @@ async def _resolve_set_choice(
         return source, await _lanes_of(db, source)
 
     if payload.copy_from:
+        await load_visible_project(db, vis, payload.copy_from)
         source = await status_owner_id(db, payload.copy_from)
         return source, await _lanes_of(db, source)
 
@@ -923,7 +1024,12 @@ async def describe_status_set(
         dormant = [] if getattr(node, "owns_statuses", False) else await _lanes_of(
             db, project_id,
         )
-        may_edit = can_manage_settings(user)
+        # The write's own rule (`authority.may_edit_statuses`). A lane is
+        # the owner's, and a switch of the set is this node's.
+        may_edit = await may_edit_statuses(db, user, owner)
+        may_switch = may_edit if owner == str(node.id) else (
+            await may_edit_statuses(db, user, str(node.id))
+        )
         # ⚠️ Asked of the OWNER, not of this node. The question the reader
         # has is "I am about to edit these lanes — who sees the change?",
         # and the answer is the owner's scope. A project that inherits is
@@ -931,11 +1037,18 @@ async def describe_status_set(
         # ones that broke away from THAT. PST-1 (projects_settings.md §9.4)
         # adds the counts, the paths and the hidden count.
         reach = await _status_set_reach(db, vis, owner)
+        # Task 3885 (§14.9 rule 4). The owner, or the node that inheriting
+        # takes the lanes from, can be a space above that the member cannot
+        # see. Neither is named, by id or by name.
+        hidden = await hidden_project_ids(db, vis, project_id, owner, inherit_from)
+        owner_hidden = owner in hidden
+        inherit_hidden = inherit_from in hidden
         return {
             "project_id": project_id,
             "owns": bool(getattr(node, "owns_statuses", False)),
-            "owner_id": owner,
-            "owner_name": owner_row.name,
+            "owner_id": None if owner_hidden else owner,
+            "owner_name": HIDDEN_SPACE_NAME if owner_hidden else owner_row.name,
+            "owner_hidden": owner_hidden,
             # A space is a root. Migration 196's CHECK makes it own its set.
             "owner_kind": (
                 "space" if owner_row.parent_project_id is None else "project"
@@ -946,8 +1059,9 @@ async def describe_status_set(
             # its own board shows lanes (`core.holds_lanes`). A team space
             # shows none. The N of "A change here changes the lanes of N".
             "reach": reach["used_by"] + (1 if holds_lanes(owner_row) else 0),
-            "inherit_from_id": inherit_from,
-            "inherit_from_name": inherit_name,
+            "inherit_from_id": None if inherit_hidden else inherit_from,
+            "inherit_from_name": HIDDEN_SPACE_NAME if inherit_hidden else inherit_name,
+            "inherit_from_hidden": inherit_hidden,
             "overrides": reach["overrides"],
             "hidden_overrides": reach["hidden_overrides"],
             # A space has nothing above it, so "inherit" is not a choice it can
@@ -960,11 +1074,16 @@ async def describe_status_set(
             "guard_on": status_set_guard_allowed(
                 getattr(user, "organization_id", None)
             ),
-            # The write's own predicate (`core.can_manage_settings`), and the
-            # write's own words when it says no. A chat tool reads both before
-            # its card and quotes them (owner directive 2026-10-07).
+            # The write's own predicate, and the write's own words when it
+            # says no. A chat tool reads both before its card and quotes them
+            # (owner directive 2026-10-07). `may_edit` is the right to change
+            # a lane. `may_switch` is the right to give this project a set of
+            # its own, or to take the parent's (PJM-1). With
+            # PROJECT_MEMBERS_ORGS off, the two are one answer, so the read
+            # keeps its shape of before.
             "may_edit": may_edit,
-            "edit_refusal": "" if may_edit else SETTINGS_REFUSAL,
+            "edit_refusal": "" if may_edit else status_edit_refusal(user),
+            **({"may_switch": may_switch} if members_on(user) else {}),
         }
 
 
@@ -982,10 +1101,12 @@ async def preview_status_set(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         await load_visible_project(db, vis, project_id)
-        _source, lanes = await _resolve_set_choice(db, project_id, payload)
+        _source, lanes = await _resolve_set_choice(db, vis, project_id, payload)
         moves = await _moves_for(db, project_id, lanes)
         return {
-            "lanes": [row_to_dict(lane, StatusModel) for lane in lanes],
+            # Task 3885: "inherit" shows the lanes of the space above, which
+            # the member may not see. The lanes show, and its id does not.
+            "lanes": await _shown_lanes(db, vis, project_id, lanes),
             "moves": moves,
             "moving": sum(m["tasks"] for m in moves if not m["unchanged"]),
             "completing": sum(
@@ -1010,12 +1131,13 @@ async def set_status_set(
     already resolves to the new set, so there is no sweep to run afterwards and
     no half-switched state to recover from.
     """
-    assert_can_manage_settings(user)
+    _assert_settings_first(user)
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         node = await load_visible_project(db, vis, project_id)
+        await assert_may_edit_statuses(db, user, str(node.id))
         mode = (payload.mode or "").strip().lower()
-        source, lanes = await _resolve_set_choice(db, project_id, payload)
+        source, lanes = await _resolve_set_choice(db, vis, project_id, payload)
         if not lanes:
             raise HTTPException(
                 status_code=422,
@@ -1135,9 +1257,13 @@ async def set_status_set(
                 if mode == "inherit" else "Statuses are now this project's own"
             ),
         )
+        # Task 6484: "inherit" can take the lanes of a space above that the
+        # writer cannot see. The echo names it by no id, as the status set does.
+        owner_hidden = bool(await hidden_project_ids(db, vis, project_id, owner))
         return {
             "project_id": project_id, "owns": mode == "own",
-            "owner_id": owner, **result,
+            "owner_id": None if owner_hidden else owner,
+            "owner_hidden": owner_hidden, **result,
         }
 
 
@@ -1212,9 +1338,11 @@ async def list_types(
             {"root": root},
         )).fetchall()
         rows = shadowed(rows, lambda r: r.name)
-        return {
-            "rows": [row_to_dict(r, TypeModel) for r in rows], "total": len(rows),
-        }
+        # Task 6484: a hidden root is never named, also as the owner of a type.
+        shown = await attach_owner_hidden(
+            db, vis, project_id, [row_to_dict(r, TypeModel) for r in rows],
+        )
+        return {"rows": shown, "total": len(shown)}
 
 
 @router.post("/nodes/{project_id}/types", status_code=201)
@@ -1226,6 +1354,7 @@ async def create_type(
     name = str(values.get("name") or "").strip()
     if not name:
         raise HTTPException(status_code=422, detail="A task type needs a name.")
+    _refuse_goal_and_epic(user, values)
     org_wide = values.get("scope") == "org"
     if org_wide:
         require_org_vocabulary_write(user)
@@ -1269,9 +1398,9 @@ async def create_type(
                 text(
                     "INSERT INTO pm_task_types "
                     "(project_id, organization_id, name, icon, color, is_default, "
-                    " is_epic, is_system) "
+                    " is_epic, is_goal, is_system) "
                     "VALUES (CAST(:root AS uuid), CAST(:org AS uuid), :name, :icon, "
-                    "        :color, :is_default, :is_epic, false) RETURNING *"
+                    "        :color, :is_default, :is_epic, :is_goal, false) RETURNING *"
                 ),
                 {
                     "root": None if org_wide else root,
@@ -1280,6 +1409,7 @@ async def create_type(
                     "icon": values.get("icon"), "color": values.get("color"),
                     "is_default": bool(values.get("is_default")),
                     "is_epic": bool(values.get("is_epic")),
+                    "is_goal": bool(values.get("is_goal")),
                 },
             )).fetchone()
         except IntegrityError as exc:
@@ -1294,7 +1424,9 @@ async def create_type(
         # second root-only type — or, worse, a type that claims Epic's exemption.
         if row.is_default:
             await _clear_other_defaults(db, "pm_task_types", root, str(row.id))
-        return row_to_dict(row, TypeModel)
+        return (await attach_owner_hidden(
+            db, vis, project_id, [row_to_dict(row, TypeModel)],
+        ))[0]
 
 
 @router.patch("/types/{type_id}")
@@ -1360,6 +1492,20 @@ async def patch_type(
                     "level; the hierarchy rule keys off it."
                 ),
             )
+        # WM-5. The flag, and one level for each type.
+        _refuse_goal_and_epic(user, values, existing)
+        if values.get("is_goal") is False and is_goal_type(existing):
+            # WM-5. A Goal that epics point at keeps a Goal type, so no epic
+            # links to a task that is not a Goal. 409 names the count.
+            await assert_goal_type_has_no_links(
+                db, getattr(existing, "organization_id", None), type_id,
+            )
+        if values.get("is_epic") is False and is_epic_type(existing):
+            # WM-5. Only an epic carries a Goal. The tasks of a type that
+            # stops being an epic type lose their Goal in this same write.
+            await clear_goals_of_type(
+                db, getattr(existing, "organization_id", None), type_id,
+            )
         if not values:
             return row_to_dict(existing, TypeModel)
         try:
@@ -1405,6 +1551,15 @@ async def delete_type(
                 detail=f"'{EPIC_TYPE_NAME}' is a system type and cannot be deleted.",
             )
         affected = await count_where(db, "pm_tasks", "type_id", type_id)
+        org = getattr(existing, "organization_id", None)
+        if is_goal_type(existing):
+            # WM-5. The delete leaves each Goal of the type with no type. A
+            # Goal that epics point at keeps a Goal type, so 409 names them.
+            await assert_goal_type_has_no_links(db, org, type_id)
+        elif is_epic_type(existing):
+            # WM-5. Only an epic carries a Goal. The tasks of the type lose
+            # their type here, so they lose their Goal in the same write.
+            await clear_goals_of_type(db, org, type_id)
         await db.execute(
             text("DELETE FROM pm_task_types WHERE id = CAST(:tid AS uuid)"),
             {"tid": type_id},

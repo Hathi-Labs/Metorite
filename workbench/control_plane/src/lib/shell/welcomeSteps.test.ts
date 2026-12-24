@@ -68,4 +68,14 @@ describe("the dialog says when it is open", () => {
     setWelcomeOpen(false);
     expect(welcomeOpen()).toBe(false);
   });
+
+  it("THEME-1: the mode question holds it too, and it shuts only when both let go", () => {
+    setWelcomeOpen(true, "mode");
+    expect(welcomeOpen()).toBe(true);
+    setWelcomeOpen(true);
+    setWelcomeOpen(false);
+    expect(welcomeOpen()).toBe(true);
+    setWelcomeOpen(false, "mode");
+    expect(welcomeOpen()).toBe(false);
+  });
 });

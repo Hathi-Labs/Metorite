@@ -1,0 +1,11 @@
+{
+  "@odata.context": "SYNTHETIC hand-written, not recorded",
+  "company_id": "1b2c3d4e-0001-4a5b-8c6d-000000000001",
+  "value": [
+    {"entryNumber": 1, "postingDate": "2026-04-01", "documentType": "Invoice", "documentNumber": "SI-1001", "accountNumber": "40100", "description": "SYNTHETIC sale", "debitAmount": 0, "creditAmount": 1000},
+    {"entryNumber": 2, "postingDate": "2026-04-01", "documentType": "Invoice", "documentNumber": "SI-1001", "accountNumber": "13100", "description": "SYNTHETIC sale", "debitAmount": 1000, "creditAmount": 0},
+    {"entryNumber": 3, "postingDate": "2026-05-15", "documentType": "Payment", "documentNumber": "PAY-2001", "accountNumber": "13100", "description": "SYNTHETIC receipt", "debitAmount": 0, "creditAmount": 750.25},
+    {"entryNumber": 4, "postingDate": "2026-05-15", "documentType": "Payment", "documentNumber": "PAY-2001", "accountNumber": "20100", "description": "SYNTHETIC receipt", "debitAmount": 750.25, "creditAmount": 0},
+    {"entryNumber": 5, "postingDate": "2026-08-01", "documentType": " ", "documentNumber": "GJ-3001", "accountNumber": "61100", "description": "SYNTHETIC rent", "debitAmount": 300, "creditAmount": 0}
+  ]
+}

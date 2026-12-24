@@ -29,13 +29,13 @@ import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
 import RailRow from "@/components/ui/RailRow";
 import { PROJECT_STATES, projectStateAccent } from "@/lib/statusAccent";
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import type { ProjectRow } from "../lib/api";
 import { type ProjectMenuHandlers, projectMenuItems } from "../lib/projectMenu";
 import { accentForSlot } from "@/lib/categorical";
 import { openFolds, toggleFold, useFoldOpen } from "../lib/treeFold";
-import { type TreeDropTarget, planTreeDrop } from "../lib/treeDrop";
+import { type DropNode, type TreeDropTarget, planTreeDrop } from "../lib/treeDrop";
 
 import {
   childCreationOptions,
@@ -296,7 +296,9 @@ interface Props {
    * WS-27bk §9.12.4 slice 2 — a completed drag. Absent makes the tree
    * read-only for dragging, and no row becomes draggable.
    */
-  onDropNode?: (movingId: string, target: TreeDropTarget) => void;
+  onDropNode?: DropNode;
+  /** The line of an empty tree, when the caller knows a better next step. */
+  emptyText?: string;
   /** The node being named, drawn in place. Null = nothing is being created. */
   creating?: CreatingDraft | null;
   onCommitCreate?: (name: string) => void;
@@ -315,6 +317,8 @@ interface Props {
   onManageFields?: (space: ProjectRow) => void;
   onManageTags?: (space: ProjectRow) => void;
   onManageLifecycle?: (space: ProjectRow) => void;
+  /** WS-39 SP-3a — "How this team works", on the row it opened from. */
+  onWorkStyle?: (node: ProjectRow) => void;
   /**
    * Project generations above a ROOT row. Absent = 0, which is right for the
    * live tree. The Archived section lists heads that sit deeper in the full
@@ -340,6 +344,7 @@ interface TreeManageValue {
   onManageFields?: (space: ProjectRow) => void;
   onManageTags?: (space: ProjectRow) => void;
   onManageLifecycle?: (space: ProjectRow) => void;
+  onWorkStyle?: (node: ProjectRow) => void;
 }
 
 const TreeManage = createContext<TreeManageValue>({});
@@ -439,7 +444,7 @@ function Node({
    * WS-27bk §9.12.4 slice 2 — a completed drag. Absent makes the tree
    * read-only for dragging, and no row becomes draggable.
    */
-  onDropNode?: (movingId: string, target: TreeDropTarget) => void;
+  onDropNode?: DropNode;
   creating?: CreatingDraft | null;
   onCommitCreate?: (name: string) => void;
   onCancelCreate?: () => void;
@@ -478,7 +483,9 @@ function Node({
   const run = hasRunState(level)
     ? effectiveState(node, inheritedState)
     : { state: inheritedState ?? "active", inherited: Boolean(inheritedState) };
-  const addOptions = onAddChild ? childCreationOptions(kind, gen) : [];
+  const addOptions = onAddChild
+    ? childCreationOptions(kind, gen, Boolean(actions?.onNewFromTemplate))
+    : [];
   // Is the row being named a child of THIS node? If so this node opens,
   // whatever its own fold state said — you cannot name what you cannot see.
   const draftHere = creating != null && creating.parentId === node.id;
@@ -558,6 +565,8 @@ function Node({
         depth={depth}
         guides
         tree
+        // A space shows its chevron at rest, so a member sees it holds projects.
+        chevronColumn={level === "space"}
         tier={level === "space" ? "group" : "item"}
         selected={isSelected && !litInto}
         onSelect={() => {
@@ -764,7 +773,9 @@ function Node({
           items={addOptions.map((option) => ({
             kind: "item" as const,
             label: option.label,
-            icon: themedIcon(option.kind === "folder" ? "Folder" : "Plus"),
+            icon: themedIcon(
+              option.kind === "folder" ? "Folder" : option.template ? "LayoutTemplate" : "Plus"
+            ),
             onSelect: () => onAddChild(node, option),
           }))}
           onClose={() => setAddMenu(null)}
@@ -806,6 +817,9 @@ function Node({
                 : undefined,
               onManageLifecycle: manage.onManageLifecycle
                 ? () => manage.onManageLifecycle?.(node)
+                : undefined,
+              onWorkStyle: manage.onWorkStyle
+                ? () => manage.onWorkStyle?.(node)
                 : undefined,
             },
             level
@@ -876,6 +890,7 @@ export function ProjectTree({
   onOpenSettings,
   onMove,
   onDropNode,
+  emptyText,
   creating,
   onCommitCreate,
   onCancelCreate,
@@ -884,16 +899,22 @@ export function ProjectTree({
   onManageFields,
   onManageTags,
   onManageLifecycle,
+  onWorkStyle,
   rootParentGen,
 }: Props) {
   const draftAtRoot = creating != null && creating.parentId === null;
 
   // A selected row is never hidden in a closed parent: a deep link to a
-  // subproject opens the path to it. Only the ANCESTORS: the space the page
-  // lands on is not the member's pick, so the rail still starts closed. A
-  // pick opens its own row in the row's click (`Node`), not here. On the
-  // selection CHANGING only, so a member who then closes a row keeps it shut.
+  // subproject opens the path to it. The ACTIVE space opens too, so a member
+  // sees the projects under it (owner, 2026-12-10, task 5923). It opens once
+  // for each time it becomes active: a close by the member wins, and a
+  // refetch does not re-open it. Its children may arrive after the page does,
+  // so the open waits for them (`pendingSpace`).
+  const pendingSpace = useRef<string | null>(null);
+  const activeSpace = roots.find((r) => r.id === selectedId);
+  const activeKids = activeSpace?.children?.length ?? 0;
   useEffect(() => {
+    pendingSpace.current = selectedId ?? null;
     if (!selectedId) return;
     const ids = pathTo(roots, selectedId).slice(0, -1).map((n) => n.id);
     if (ids.length) openFolds(ids);
@@ -901,11 +922,16 @@ export function ProjectTree({
     // member closed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId]);
+  useEffect(() => {
+    if (!activeSpace || activeKids === 0 || pendingSpace.current !== activeSpace.id) return;
+    pendingSpace.current = null;
+    openFolds([activeSpace.id]);
+  }, [activeSpace, activeKids]);
 
   /** One object for the whole tree, so a re-render does not re-key every row. */
   const manageValue = useMemo<TreeManageValue>(
-    () => ({ onManageStatuses, onManageFields, onManageTags, onManageLifecycle }),
-    [onManageStatuses, onManageFields, onManageTags, onManageLifecycle]
+    () => ({ onManageStatuses, onManageFields, onManageTags, onManageLifecycle, onWorkStyle }),
+    [onManageStatuses, onManageFields, onManageTags, onManageLifecycle, onWorkStyle]
   );
 
   /**
@@ -932,7 +958,7 @@ export function ProjectTree({
           const moving = draggingId;
           setDraggingId(null);
           setOver(null);
-          if (moving) onDropNode(moving, target);
+          if (moving) onDropNode(moving, target, roots);
         },
         end: () => {
           setDraggingId(null);
@@ -949,7 +975,7 @@ export function ProjectTree({
     return (
       <div className="px-2 py-6">
         <p className="text-sm text-muted-foreground">
-          No spaces yet. Create one with the + above.
+          {emptyText ?? "No spaces yet. Create one with the + above."}
         </p>
       </div>
     );

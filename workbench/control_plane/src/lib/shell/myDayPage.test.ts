@@ -483,3 +483,41 @@ describe("/ with the My Day feed flag", () => {
     expect(flag).not.toMatch(/^import /m);
   });
 });
+
+describe("From your team chats (TC-6)", () => {
+  // The block is empty until its read answers, so a mark stands in for it.
+  const mark = () =>
+    vi.doMock("./TeamChatsCard", () => ({ default: () => createElement("i", { "data-testid": "team-chats-card" }) }));
+  afterEach(() => vi.doUnmock("./TeamChatsCard"));
+
+  it.each([["", "needs-you"], ["1", "today"]])("shows above the cards, with the feed flag %j", async (feed, next) => {
+    vi.stubEnv("NEXT_PUBLIC_MY_DAY", "1");
+    vi.stubEnv("NEXT_PUBLIC_MY_DAY_FEED", feed);
+    access.features = ["tasks", "projects", "email", "chat"];
+    mark();
+    const html = await renderHome();
+    expect(html.split('data-testid="team-chats-card"').length).toBe(2);
+    expect(html.indexOf('data-testid="team-chats-card"')).toBeLessThan(html.indexOf(`data-testid="${next}"`));
+  });
+
+  it("leaves the page as it is with no item", async () => {
+    vi.stubEnv("NEXT_PUBLIC_MY_DAY", "1");
+    access.features = ["tasks", "projects", "email", "chat"];
+    const html = await renderHome();
+    expect(html).toContain('data-testid="my-day"');
+    expect(html).not.toContain("team chats");
+  });
+
+  it("asks nothing for a member with no chat", async () => {
+    vi.stubEnv("NEXT_PUBLIC_MY_DAY", "1");
+    mark();
+    expect(await renderHome()).not.toContain("team-chats-card");
+  });
+
+  it("adds nothing to a count of the page", () => {
+    const code = readFileSync(new URL("./MyDayPage.tsx", import.meta.url), "utf-8");
+    expect(code.match(/TeamChatsCard/g)?.length).toBe(3); // the import (twice) and the block
+    const count = code.slice(code.indexOf("const pageCount"), code.indexOf("publishMyDayCount(pageCount)"));
+    expect(count).not.toMatch(/team/i);
+  });
+});

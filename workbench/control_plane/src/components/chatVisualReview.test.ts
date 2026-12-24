@@ -260,7 +260,10 @@ describe("narrow surfaces", () => {
     }
     // Row lines on every body cell, the last column included.
     for (const cls of cells.slice(2)) expect(cls).toContain("border-t");
-    expect(read("components/MarkdownMessage.tsx")).not.toMatch(/className="[^"]*wrap-anywhere/);
+    // The table cells are in the shared token map (task 4884).
+    for (const file of ["components/MarkdownMessage.tsx", "components/markdownComponents.tsx"]) {
+      expect(read(file), file).not.toMatch(/className="[^"]*wrap-anywhere/);
+    }
   });
 });
 

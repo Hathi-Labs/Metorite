@@ -35,6 +35,7 @@ import { useSyncExternalStore } from "react";
 import { onClear } from "@/lib/dataCache";
 
 import type { AssistantFacts } from "./assistant";
+import { productName } from "@/lib/brand";
 
 // ── The link ─────────────────────────────────────────────────────────────────
 
@@ -127,7 +128,7 @@ export interface ReminderOpenFailed {
 export function openFailureWords(failure: ReminderOpenFailed): string {
   return failure.gone
     ? "This reminder is not yours, or it no longer exists."
-    : "Metorite could not open this reminder. Tap the link again.";
+    : `${productName()} could not open this reminder. Tap the link again.`;
 }
 
 /**
@@ -401,7 +402,7 @@ export function actRequest(
 export type ActResult = { ok: true; row: ReminderRow } | { ok: false; words: string };
 
 /** The words of a write that did not reach the server. */
-export const UNREACHABLE_WORDS = "Metorite could not reach the server. Check the connection, then try again.";
+export const UNREACHABLE_WORDS = `${productName()} could not reach the server. Check the connection, then try again.`;
 
 /**
  * The words of a refused reminder write. Never a raw status, and never an
@@ -412,11 +413,11 @@ export const UNREACHABLE_WORDS = "Metorite could not reach the server. Check the
 export function refusalWords(
   status: number,
   body: unknown,
-  fallback = "Metorite could not save your answer. Try again.",
+  fallback = `${productName()} could not save your answer. Try again.`,
 ): string {
   const detail = body && typeof body === "object" ? str((body as Record<string, unknown>).detail) : null;
   if (status === 409 && detail) return detail;
-  if (status === 404) return "Metorite could not find this reminder. It may be gone.";
+  if (status === 404) return `${productName()} could not find this reminder. It may be gone.`;
   return fallback;
 }
 

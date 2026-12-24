@@ -43,13 +43,14 @@ import { chatKey, truncateAtWord, type ChatSession } from "@/lib/sessions";
 import { onClear } from "@/lib/dataCache";
 import { GENERATED_ALSO_SERVES } from "@/lib/shell/gates.generated";
 import { isLivePhase, type RunPhase } from "@/lib/runStatus";
+import { productName } from "@/lib/brand";
 
 // ── The agent ────────────────────────────────────────────────────────────────
 
 /** The one agent the member talks to (D99). */
 export const ASSISTANT_AGENT = "orchestrator";
 /** Its name in the product. */
-export const ASSISTANT_NAME = "Metorite";
+export const ASSISTANT_NAME = productName();
 
 /**
  * The standing words of every chat with the one assistant. Sent as system
@@ -57,7 +58,7 @@ export const ASSISTANT_NAME = "Metorite";
  * organization: a tenant's chat must never carry another tenant's name.
  */
 export const ASSISTANT_PERSONA = [
-  `You are ${ASSISTANT_NAME}, the member's AI assistant inside their Metorite workspace.`,
+  `You are ${ASSISTANT_NAME}, the member's AI assistant inside their ${productName()} workspace.`,
   "You act for the member, through the member's own access.",
   "Each app has a specialist, and you call it as a tool.",
   "Use the app the member is in to choose the workflow. It is a hint, not a limit.",
@@ -82,7 +83,7 @@ export const CHAT_FIRST_PERSONA_LINE =
  * so `ASSISTANT_PERSONA` stays what every other build sends.
  */
 export const GUIDE_PERSONA_LINE =
-  "When the member asks how to do something in Metorite, call find_guide. Answer in at most three short steps from its result, then offer Show me (show_guide) or Open. Never invent a button.";
+  `When the member asks how to do something in ${productName()}, call find_guide. Answer in at most three short steps from its result, then offer Show me (show_guide) or Open. Never invent a button.`;
 
 // ── The forms ────────────────────────────────────────────────────────────────
 
@@ -279,9 +280,12 @@ export function navigateAct(a: {
   const pane = paneAt(pathname, a.sections);
   if (pathname !== "/") {
     // The allowlist is the control, as `PANES` is on the server: a LIVE pane
-    // the member holds, and never an admin page or a settings page.
-    if (!pane || pane.launch !== "live" || pane.adminOnly) return none;
-    if (pathname === "/settings" || pathname.startsWith("/settings/")) return none;
+    // the member holds. `sections` is the member's visible set, so an
+    // `adminOnly` pane (Organisation) is in it for an admin and absent for any
+    // other member, and `paneAt` finds Appearance and Organisation as panes.
+    // `/settings` itself and any `/settings/...` that is no pane have no match
+    // and move nothing (PAR-1, task 3101).
+    if (!pane || pane.launch !== "live") return none;
   }
   return { push: runMovesPage(a), pane };
 }
@@ -344,6 +348,29 @@ function subscribeWidth(listener: () => void): () => void {
 const getWidth = () => window.innerWidth;
 const getServerWidth = () => 1440;
 
+/**
+ * The width that the assistant holds at the right of the page: a dock BESIDE
+ * the page only. A dock that floats, a full view and a phone sheet are overlays
+ * themselves, so a page overlay keeps the whole width there (task 5611).
+ */
+export function assistantRoom(
+  s: { open: boolean; mode: AssistantMode; width: number },
+  viewportWidth: number,
+  isMobile: boolean,
+): number {
+  if (!s.open || isMobile || dockFloats(viewportWidth, isMobile)) return 0;
+  return effectiveMode(s.mode, viewportWidth, isMobile) === "dock" ? s.width : 0;
+}
+
+/**
+ * Whether the full view covers the page on a desktop. The page column is then
+ * `inert`, so a fixed overlay of the page hides: it would paint over the chat
+ * and take no input (task 5646).
+ */
+export function assistantCovers(s: { open: boolean; mode: AssistantMode }): boolean {
+  return s.open && effectiveMode(s.mode, 0, false) === "full";
+}
+
 /** The window's width, live. The server answers a desktop width. */
 export function useViewportWidth(): number {
   return useSyncExternalStore(subscribeWidth, getWidth, getServerWidth);
@@ -373,6 +400,13 @@ export interface AssistantAsk {
    * (`lib/typedMark.ts`). A start pill and "Get to know me" leave it unset.
    */
   typed?: boolean;
+  /**
+   * STU-B2c-2c fix round 1: the words go into the chat that the open names, or
+   * into no chat. The dock never opens a fresh chat for them: a room, an
+   * archived chat and a chat of another member mark the ask `lost`
+   * (`joinOnlyTakes`). The answer of an approval card in the chat sets it.
+   */
+  joinOnly?: boolean;
 }
 
 export interface AssistantState {
@@ -406,6 +440,20 @@ export interface AssistantState {
   focusSeq: number;
   /** The side panel's width. */
   width: number;
+  /**
+   * STU-CF-R2: the Studio app that the page builds, or null. While it is set, the dock shows ONE
+   * build thread of that app and lists only that app's threads, and its header reads "Building · name".
+   * The IDE page sets it (`useAssistantBuild`) and clears it when it unmounts.
+   */
+  build?: StudioBuild | null;
+  /** STU-CF-R2: the regular chat to show again when the build ends. Null: the newest regular chat. */
+  returnTo?: string | null;
+}
+
+/** The Studio app that the dock builds: the package id, and the app name for the header. */
+export interface StudioBuild {
+  pkg: string;
+  name: string;
 }
 
 const PREFS_KIND = "assistant" as const;
@@ -450,6 +498,8 @@ const CLOSED: AssistantState = {
   hello: false,
   focusSeq: 0,
   width: DOCK_DEFAULT,
+  build: null,
+  returnTo: null,
 };
 
 let _state: AssistantState = CLOSED;
@@ -484,6 +534,8 @@ export interface OpenOptions {
   /** WS-63 D-PZ-37: the member typed `text` or `draft` in a box of the
    *  shell. Leave it unset for words that a click sends. */
   typed?: boolean;
+  /** STU-B2c-2c: `text` joins the named chat or no chat (`AssistantAsk.joinOnly`). */
+  joinOnly?: boolean;
 }
 
 /**
@@ -514,8 +566,11 @@ export function modeOnOpen(a: { phone: boolean; open: boolean; current: Assistan
  *
  * The form: an open from closed is the side panel, unless `mode` asks for the
  * full view. An open while it is open keeps the form it has.
+ *
+ * Returns the `seq` of the ask that `text` made, or null with no `text`. A
+ * card reads what became of its ask with `useAskOutcome(seq)` (STU-B2c-2c).
  */
-export function openAssistant(opts: OpenOptions = {}): void {
+export function openAssistant(opts: OpenOptions = {}): number | null {
   const base = withPrefs(_state);
   const text = opts.text?.trim();
   const draft = opts.draft?.trim();
@@ -523,13 +578,19 @@ export function openAssistant(opts: OpenOptions = {}): void {
   // Only a phone stores `peek` (the handle, the chevron, and `onChatLink` on
   // a phone), so a stored `peek` is the phone. The store reads no viewport.
   const phone = base.mode === "peek";
+  // New words take the place of an ask that no chat took yet: that one is lost.
+  if (text && base.ask) _noteOutcome(base.ask.seq, "lost");
+  const askSeq = text ? ++_askSeq : null;
   _set({
     ...base,
     open: true,
     mode: modeOnOpen({ phone, open: base.open, current: base.mode, opts }),
     sessionId: opts.sessionId !== undefined ? opts.sessionId : base.sessionId,
-    ask: text
-      ? { seq: ++_askSeq, text, join: base.open, ...(opts.typed === true ? { typed: true } : {}) }
+    ask: text && askSeq !== null
+      ? {
+        seq: askSeq, text, join: base.open && opts.fresh !== true, ...(opts.typed === true ? { typed: true } : {}),
+        ...(opts.joinOnly === true ? { joinOnly: true } : {}),
+      }
       : base.ask,
     draft: draft
       ? {
@@ -542,11 +603,14 @@ export function openAssistant(opts: OpenOptions = {}): void {
     hello: opts.hello === true ? true : base.hello,
     focusSeq: base.focusSeq + 1,
   });
+  return askSeq;
 }
 
 /** Close the assistant. The chat it showed stays its chat for next time. */
 export function closeAssistant(): void {
   if (!_state.open) return;
+  // An ask that no chat took yet goes with the close.
+  if (_state.ask) _noteOutcome(_state.ask.seq, "lost");
   _set({ ..._state, open: false, ask: null, draft: null, reminder: null, hello: false });
 }
 
@@ -600,15 +664,121 @@ export function setAssistantSession(sessionId: string | null): void {
   _set({ ..._state, sessionId });
 }
 
+/**
+ * Point the dock at a Studio app, or back at the regular chat (STU-CF-R2). Entering a build keeps
+ * the chat on screen as `returnTo` and clears the choice, so the dock picks the build thread of the
+ * app (`useAssistantChat`). Leaving gives the member their regular chat back. A move from one app
+ * to another keeps the first `returnTo`.
+ */
+export function setAssistantBuild(build: StudioBuild | null): void {
+  const cur = _state.build ?? null;
+  if (cur === build || (cur && build && cur.pkg === build.pkg && cur.name === build.name)) return;
+  if (build && cur && cur.pkg === build.pkg) {
+    // Only the name moved (a rename of the app): the thread stays.
+    _set({ ..._state, build });
+    return;
+  }
+  if (build) {
+    _set({ ..._state, build, sessionId: null, returnTo: cur ? (_state.returnTo ?? null) : _state.sessionId });
+    return;
+  }
+  _set({ ..._state, build: null, sessionId: _state.returnTo ?? null, returnTo: null });
+}
+
+/**
+ * The page builds a Studio app: the assistant is for that app until the page leaves. Call it with
+ * null to say nothing. It sits beside `useAssistantFacts`, and the IDE calls it BEFORE the facts,
+ * so a held brief that asks for a fresh chat makes the build thread and no second one.
+ */
+export function useAssistantBuild(build: StudioBuild | null): void {
+  const pkg = build?.pkg ?? "";
+  const name = build?.name ?? "";
+  useEffect(() => {
+    if (!pkg) return;
+    setAssistantBuild({ pkg, name });
+  }, [pkg, name]);
+  useEffect(() => {
+    if (!pkg) return;
+    return () => setAssistantBuild(null);
+  }, [pkg]);
+}
+
 /** Ask for the cursor in the assistant's composer. */
 export function focusAssistant(): void {
   _set({ ..._state, focusSeq: _state.focusSeq + 1 });
 }
 
-/** The chat took the ask: drop it, so a remount never sends it twice. */
-export function consumeAsk(seq: number): void {
+/**
+ * The chat took the ask: drop it, so a remount never sends it twice. With an
+ * `outcome`, the store also keeps what became of the words (STU-B2c-2c):
+ * `sent`, or `kept` when the chat refused the send and the words wait in the
+ * composer. A steer that the server refuses later calls this again with
+ * `kept`. That call only changes the outcome.
+ */
+export function consumeAsk(seq: number, outcome?: AskOutcome): void {
+  if (outcome) _noteOutcome(seq, outcome);
   if (_state.ask?.seq !== seq) return;
   _set({ ..._state, ask: null });
+}
+
+// ── What became of an ask (STU-B2c-2c) ──────────────────────────────────────
+
+/**
+ * What became of the words of one ask. `sent`: the chat sent them as the
+ * member's turn. `kept`: the chat refused the send, and the words wait in the
+ * composer for the member to press Send. `lost`: no chat took them, because
+ * the assistant closed or newer words took their place.
+ */
+export type AskOutcome = "sent" | "kept" | "lost";
+
+/**
+ * The most outcomes the store keeps. The oldest goes first. Memory only. A
+ * page makes far fewer asks than this, so a card never loses its outcome.
+ */
+export const MAX_ASK_OUTCOMES = 500;
+
+/**
+ * Whether a join-only ask (`AssistantAsk.joinOnly`) may go into `chat`: the
+ * member's own private chat that is not archived. Its age does not count,
+ * because the member pressed a control inside that chat. Else the ask is lost.
+ */
+export function joinOnlyTakes(
+  chat: Pick<ChatSession, "archivedAt" | "isOwner" | "participantCount"> | null | undefined,
+): boolean {
+  return Boolean(chat && !chat.archivedAt && chat.isOwner !== false && (chat.participantCount ?? 0) <= 1);
+}
+
+const _outcomes = new Map<number, AskOutcome>();
+const _outcomeListeners = new Set<() => void>();
+
+function _noteOutcome(seq: number, outcome: AskOutcome): void {
+  if (_outcomes.get(seq) === outcome) return;
+  _outcomes.delete(seq);
+  _outcomes.set(seq, outcome);
+  while (_outcomes.size > MAX_ASK_OUTCOMES) {
+    const oldest = _outcomes.keys().next().value;
+    if (oldest === undefined) break;
+    _outcomes.delete(oldest);
+  }
+  _outcomeListeners.forEach((l) => l());
+}
+
+/** What became of the ask `seq`, or null while no chat answered it. */
+export function askOutcome(seq: number | null | undefined): AskOutcome | null {
+  if (seq === null || seq === undefined) return null;
+  return _outcomes.get(seq) ?? null;
+}
+
+function subscribeOutcomes(listener: () => void): () => void {
+  _outcomeListeners.add(listener);
+  return () => {
+    _outcomeListeners.delete(listener);
+  };
+}
+
+/** What became of the ask `seq`, live. */
+export function useAskOutcome(seq: number | null): AskOutcome | null {
+  return useSyncExternalStore(subscribeOutcomes, () => askOutcome(seq), () => null);
 }
 
 function subscribe(listener: () => void): () => void {
@@ -625,6 +795,19 @@ export function useAssistant(): AssistantState {
   return useSyncExternalStore(subscribe, getState, getServerState);
 }
 
+/** True when the state shows the sheet open in its full form. The strip and the side dock are not full. */
+export function sheetIsFull(s: AssistantState): boolean {
+  return s.open && s.mode === "full";
+}
+
+const getSheetFull = (): boolean => sheetIsFull(_state);
+const getServerSheetFull = (): boolean => false;
+
+/** True while the sheet is open in its full form. It re-renders only when that boolean changes. */
+export function useSheetFull(): boolean {
+  return useSyncExternalStore(subscribe, getSheetFull, getServerSheetFull);
+}
+
 /** Read once, for a key handler that must not subscribe. */
 export function assistantState(): AssistantState {
   return _state;
@@ -635,6 +818,7 @@ export function __resetAssistantForTests(): void {
   _state = CLOSED;
   _prefsRead = false;
   _askSeq = 0;
+  _outcomes.clear();
   _facts.clear();
   _factsSnapshot = NO_FACTS;
   _listeners.clear();
@@ -763,6 +947,18 @@ onClear(() => {
 export interface AssistantFacts {
   /** A short name for the chip, such as a project's name. Data. */
   label?: string;
+  /**
+   * The name of the app the member is in, when it is more specific than the
+   * pane. The Studio IDE sets it to the app it builds. The phone sheet's back
+   * row (ONE-1d) shows it. Without it, the row shows the pane's name. Data.
+   */
+  app?: string;
+  /**
+   * The surface of the turn when a part of the app has a tool pack of its own,
+   * such as `crm-forms` on the Forms tab of the CRM. It is a hint, and the
+   * server drops a name that no pack has (`tool_packs.clean_surface`).
+   */
+  surface?: string;
   /** Sentences of fact: the open record, its id, the view. Data. */
   facts: string[];
 }

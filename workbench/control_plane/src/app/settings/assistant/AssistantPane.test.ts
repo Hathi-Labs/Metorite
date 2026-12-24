@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { AssistantPaneView, BLOCK_EMPTY, NO_HANDLERS, type AssistantPaneViewProps } from "./AssistantPane";
+import { AssistantPaneView, BLOCK_EMPTY, LANGUAGES_HELP, NO_HANDLERS, type AssistantPaneViewProps } from "./AssistantPane";
 import { CAPS, EMPTY_PROFILE, type Profile } from "./lib/profile";
 
 const base: AssistantPaneViewProps = {
@@ -33,7 +33,135 @@ const full: Profile = {
     { id: "f1", text: "I work in Bengaluru", kind: "work", source: "chat", at: "2026-10-23T11:00:00Z" },
     { id: "f2", text: "I run on Mondays", kind: "routine", source: "settings", at: "2026-10-20T08:00:00Z" },
   ],
+  concerns: [],
 };
+
+describe("What I watch (PZ-55)", () => {
+  const watching: Profile = {
+    ...full,
+    concerns: [
+      { id: "fc1", text: "Overdue invoices from Acme", kind: "concern", source: "chat", at: "2026-11-28T09:00:00Z" },
+    ],
+  };
+
+  it("draws nothing of the section while the flag is off and no topic is stored", () => {
+    for (const html of [draw({ profile: full }), draw({ profile: full, concernsOn: false })]) {
+      expect(html).not.toContain("What I watch");
+      expect(html).not.toContain("assistant-watch");
+    }
+  });
+
+  it("flag off with a stored topic: the section draws with Delete and no Edit", () => {
+    for (const html of [draw({ profile: watching }), draw({ profile: watching, concernsOn: false })]) {
+      expect(html).toContain('id="assistant-watch"');
+      expect(html).toContain("Overdue invoices from Acme");
+      expect(html).toContain('aria-label="Delete topic"');
+      expect(html).not.toContain('aria-label="Edit topic"');
+      expect(html).toContain("watch-edit-off");
+      expect(html).toContain("you cannot edit a topic now");
+      // The jump link comes with the section.
+      expect(html).toMatch(/>What I watch<\/button>/);
+      // The topic is never in the list of facts, so no kind Select draws for it.
+      const facts = html.slice(html.indexOf('id="assistant-facts"'), html.indexOf('id="assistant-watch"'));
+      expect(facts).not.toContain("Overdue invoices from Acme");
+    }
+  });
+
+  it("flag on: no line says editing is off", () => {
+    const html = draw({ profile: watching, concernsOn: true });
+    expect(html).toContain('aria-label="Edit topic"');
+    expect(html).not.toContain("watch-edit-off");
+  });
+
+  it("the count of the facts matches what the member sees, with the flag off too", () => {
+    const many: Profile = {
+      ...full,
+      facts: Array.from({ length: CAPS.facts - 1 }, (_, i) => ({ id: `f${i}`, text: `fact ${i}`, kind: "about" as const })),
+      concerns: watching.concerns,
+    };
+    for (const concernsOn of [true, false]) {
+      const html = draw({ profile: many, concernsOn });
+      // The cap counts the topic, and the topic shows on the page, so the member can delete it.
+      expect(html).toContain(`You have ${CAPS.facts} facts. Delete one to add another.`);
+      expect(html).toContain("Overdue invoices from Acme");
+      expect(html).toContain('aria-label="Delete topic"');
+    }
+  });
+
+  it("shows the date as a readable day", () => {
+    const html = draw({ profile: watching, concernsOn: true });
+    expect(html).toContain("Watching since 28 Nov 2026");
+    expect(html).not.toContain("Watching since 2026-11-28");
+  });
+
+  it("lists the member's own topics with Edit and Delete, and a jump link", () => {
+    const html = draw({ profile: watching, concernsOn: true });
+    expect(html).toContain('id="assistant-watch"');
+    expect(html).toContain("What I watch");
+    expect(html).toContain("Overdue invoices from Acme");
+    expect(html).toContain("Watching since");
+    expect(html).toContain('aria-label="Edit topic"');
+    expect(html).toContain('aria-label="Delete topic"');
+    // The topic sits in the section, not in the list of facts.
+    const facts = html.slice(html.indexOf('id="assistant-facts"'), html.indexOf('id="assistant-watch"'));
+    expect(facts).not.toContain("Overdue invoices from Acme");
+    expect(facts).toContain("I work in Bengaluru");
+    // One kind Select for each plain fact, and none for the topic.
+    expect(html.match(/aria-label="Fact kind"/g)?.length).toBe(full.facts.length);
+  });
+
+  it("says what to do when the member watches nothing", () => {
+    const html = draw({ profile: full, concernsOn: true });
+    expect(html).toContain("watch-empty");
+    expect(html).toContain("ask the assistant to watch a topic");
+  });
+
+  it("counts a topic in the cap of the facts", () => {
+    const many: Profile = {
+      ...full,
+      facts: Array.from({ length: CAPS.facts - 1 }, (_, i) => ({ id: `f${i}`, text: `fact ${i}`, kind: "about" as const })),
+      concerns: watching.concerns,
+    };
+    const html = draw({ profile: many, concernsOn: true });
+    expect(html).toContain(`You have ${CAPS.facts} facts. Delete one to add another.`);
+  });
+
+  it("asks before a delete, because Settings cannot add a topic back", () => {
+    // The dialog draws in a portal, so the static markup cannot hold it. Read the wiring.
+    const pane = readFileSync(new URL("./AssistantPane.tsx", import.meta.url), "utf8");
+    expect(pane).toContain("onDeleteConcern: (id) => setConfirmDeleteConcernId(id)");
+    expect(pane).toMatch(/open=\{!!v\.confirmDeleteConcernId\}\s*title="Stop watching this topic\?"/);
+    expect(pane).toContain("onClick={() => v.onDeleteConcern?.(c.id)}");
+  });
+
+  it("edits through the text PATCH, and deletes through the one delete of a fact", () => {
+    const lib = readFileSync(new URL("./lib/profile.ts", import.meta.url), "utf8");
+    expect(lib).toMatch(/patchConcern = \(id: string, text: string\) =>\s*call<Concern>\(`\/facts\/\$\{encodeURIComponent\(id\)\}`, "PATCH", \{ text \}\)/);
+    expect(lib).toContain("export const deleteConcern = deleteFact;");
+    const pane = readFileSync(new URL("./AssistantPane.tsx", import.meta.url), "utf8");
+    expect(pane).toContain("await patchConcern(id, text)");
+    expect(pane).toContain("await deleteConcern(id)");
+  });
+});
+
+describe("Voice input language (VLANG-1)", () => {
+  it("draws the row with Auto as the default, and no flag hides it", () => {
+    const html = draw({});
+    expect(html).toContain("Voice input language");
+    expect(html).toContain("Auto: detect it for me");
+  });
+
+  it("shows the saved language by its plain label", () => {
+    expect(draw({ voiceLanguage: "hi-IN" })).toContain("Hindi (हिंदी)");
+    expect(draw({ voiceLanguage: "hinglish" })).toContain("Hinglish (Hindi in English letters)");
+  });
+
+  it("saves through the handler of the view, with the code", () => {
+    const src = readFileSync(new URL("./AssistantPane.tsx", import.meta.url), "utf8");
+    expect(src).toContain("onVoiceLanguage");
+    expect(src).toContain("saveVoiceLanguage(value)");
+  });
+});
 
 describe("AssistantPaneView", () => {
   it("draws a skeleton while loading", () => {
@@ -258,7 +386,9 @@ describe("the page says what the assistant does with this data", () => {
   it("has jump links to the sections", () => {
     const html = draw({});
     expect(html).toContain('aria-label="Sections on this page"');
-    for (const id of ["memory", "address", "style", "facts", "interview", "names", "download", "forget"]) {
+    for (const id of [
+      "memory", "address", "style", "facts", "interview", "names", "download", "forget",
+    ]) {
       expect(html).toContain(`id="assistant-${id}"`);
     }
   });
@@ -456,5 +586,73 @@ describe("Delete asks first, and Forget names the summaries (PZ-35 repair)", () 
 
   it("the date line uses the same size token as the other text of the section", () => {
     expect(src).not.toMatch(/gap-2 text-\[11px\] text-muted-foreground">\s*<Link/);
+  });
+});
+
+describe("Languages I speak (PZ-53)", () => {
+  const withList = (languages: string[]) =>
+    draw({ profile: { ...EMPTY_PROFILE, style: { language: languages[0], languages } } });
+
+  it("draws ranked rows, with Preferred on the first only", () => {
+    const html = withList(["en", "hi", "kn"]);
+    expect(html).toContain("Languages I speak");
+    expect(html).toContain("English");
+    expect(html).toContain("Kannada");
+    expect(html.match(/Preferred/g)).toHaveLength(1);
+    expect(html).toContain('aria-label="Move Hindi up"');
+    expect(html).toContain('aria-label="Move Hindi down"');
+    expect(html).toContain('aria-label="Remove Hindi"');
+  });
+
+  it("disables Up on the first row and Down on the last", () => {
+    const html = withList(["en", "hi"]);
+    expect(html).toMatch(/<button[^>]*aria-label="Move English up"[^>]*disabled=""/);
+    expect(html).toMatch(/<button[^>]*aria-label="Move Hindi down"[^>]*disabled=""/);
+    expect(html).not.toMatch(/<button[^>]*aria-label="Move Hindi up"[^>]*disabled=""/);
+  });
+
+  it("makes every row button 44 px, and draws the help line", () => {
+    const html = withList(["en", "hi"]);
+    expect(html).toContain("h-11 w-11");
+    expect(html).toContain(LANGUAGES_HELP);
+    expect(LANGUAGES_HELP).toBe(
+      "The assistant understands any of these, and answers in the language you write or speak. Your records are always saved in English.",
+    );
+  });
+
+  it("reads an old profile with only language as a list of one", () => {
+    const html = draw({ profile: { ...EMPTY_PROFILE, style: { language: "kn" } } });
+    expect(html).toContain("Kannada");
+    expect(html.match(/Preferred/g)).toHaveLength(1);
+  });
+
+  it("shows the English hint, and stores nothing, for an empty list", () => {
+    const html = draw({});
+    expect(html).toContain("The assistant follows the language of your message.");
+    expect(html).not.toContain("Preferred");
+  });
+
+  it("saves the whole new order through the style handler, from the keyboard buttons", () => {
+    const src = readFileSync(new URL("./AssistantPane.tsx", import.meta.url), "utf-8");
+    expect(src).toContain("onChange(moveLanguage(languages, from, to))");
+    expect(src).toContain('onClick={() => move(i, i - 1, "up")}');
+    expect(src).toContain('onClick={() => move(i, i + 1, "down")}');
+    expect(src).toContain('e.key === "ArrowUp"');
+    expect(src).toContain("onChange={(languages) => v.onStyle({ languages })}");
+  });
+
+  // vitest has no DOM, so this pins the wiring. A browser rig proved the focus.
+  it("keeps the focus through a save, for Alt and arrow, Remove, Add and drag", () => {
+    const src = readFileSync(new URL("./AssistantPane.tsx", import.meta.url), "utf-8");
+    // Each move names the button that takes the focus back.
+    expect(src).not.toMatch(/move\((i|from), (i - 1|i \+ 1|i)\);/);
+    expect(src).toContain('void move(i, i - 1, held ?? "up")');
+    expect(src).toContain('void move(i, i + 1, held ?? "down")');
+    expect(src).toContain('void move(from, i, "up")');
+    expect(src).toContain("refocus.current = focusAfterRemove(languages, i)");
+    expect(src).toContain('refocus.current = [{ tag: x, act: "up" }]');
+    // A disabled button cannot take the focus, so the effect waits for the end of the save.
+    expect(src).toMatch(/if \(busy\) return;\s+const wants = refocus\.current;/);
+    expect(src).toContain("}, [order, busy]);");
   });
 });

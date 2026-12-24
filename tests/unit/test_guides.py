@@ -6,7 +6,8 @@ bind each guide:
 * an ``open`` step names a live in-app path (``orchestrator.in_app_path``, the
   same check as ``show_in_app``, and the live pane set it holds);
 * a ``point`` step names an anchor of the shell manifests;
-* a ``do_tool`` is a chat tool that ``chat_parity.COVERED`` names;
+* a ``do_tool`` is a chat tool that ``chat_parity.COVERED`` or the tool row of
+  an app manifest names (CRM-M2a moved the CRM rows to ``app_manifests/crm.py``);
 * the ``feature`` of a guide equals the feature of its app's pane.
 
 The loader checks the shape (unknown keys, step kinds, counts). Each mutation
@@ -23,10 +24,13 @@ import json
 import re
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from acb_common.app_manifests import guide_manifest
+from acb_common.app_manifests.crm import CRM
 from acb_common.app_manifests.guide_manifest import Guide, GuideStep, load_guides
+from acb_common.app_manifests.knowledge import KNOWLEDGE
 from acb_common.app_manifests.shell_manifest import ShellManifestError, load_anchors
 from acb_skills.chat_parity import COVERED
 from orchestrator.in_app_path import is_in_app_path, pane_of
@@ -38,7 +42,15 @@ _INTERNAL_NAMES = re.compile(r"\bjev\b", re.I)
 
 
 def _covered_tools() -> set[str]:
-    return {v if isinstance(v, str) else v[0] for v in COVERED.values()}
+    """Each chat tool that reaches a UI action: a ``COVERED`` row of chat_parity,
+    or the tool row of an app manifest that holds its app's parity rows."""
+    tools = {v if isinstance(v, str) else v[0] for v in COVERED.values()}
+    for app in (CRM, KNOWLEDGE):
+        for row in app.routes:
+            if row.tool:
+                tools.add(row.tool)
+                tools.update(row.also)
+    return tools
 
 
 def _app_pane_feature(app: str) -> tuple[bool, str | None]:
@@ -63,7 +75,7 @@ def problems(
         elif g.feature != feature:
             out.append(f"{g.id}: feature {g.feature!r} does not match the pane's {feature!r}")
         if g.do_tool is not None and g.do_tool not in tools:
-            out.append(f"{g.id}: do_tool {g.do_tool!r} is not COVERED in chat_parity")
+            out.append(f"{g.id}: do_tool {g.do_tool!r} is not COVERED in chat_parity or an app manifest")
         texts = [g.title, *g.asks, *(s.say for s in g.steps)]
         if any(_INTERNAL_NAMES.search(t) for t in texts):
             out.append(f"{g.id}: the copy names an internal agent")
@@ -222,6 +234,8 @@ def test_loader_rejects_bad_files(tmp_path):
     _bad(tmp_path, lambda r: r.update(id="deal.add"), "must start with the app")
     _bad(tmp_path, lambda r: r.update(steps=[]), "non-empty list")
     _bad(tmp_path, lambda r: r.update(admin_only="no"), "true or false")
+    _bad(tmp_path, lambda r: r.update(needs=["a_fact_nobody_reads"]), "needs must be")
+    _bad(tmp_path, lambda r: r.update(needs="crm_native"), "needs must be")
     _bad(tmp_path, lambda r: r.update(steps=[{"kind": "click", "say": "x"}]), "step kind")
     _bad(tmp_path, lambda r: r.update(steps=[{"kind": "open", "say": "x"}]), "must hold exactly")
     _bad(
@@ -255,3 +269,24 @@ def test_loader_rejects_a_repeated_id(tmp_path):
 
 def test_the_module_lists_the_four_step_kinds():
     assert set(guide_manifest.STEP_KINDS) == {"open", "point", "fill", "say"}
+
+
+# ── LCJ-1d: the Connect Tally guide ─────────────────────────────────────────
+
+
+def test_the_connect_tally_guide_opens_connections_then_the_dialog():
+    """LCJ-1e (task 5838): the second step opens the dialog through the page's
+    ``connect-tally`` job, and no longer points at the Add button."""
+    g = {x.id: x for x in load_guides()}["integrations.connect-tally"]
+    assert g.admin_only is True and g.app == "integrations" and 3 <= len(g.asks) <= 6
+    assert [s.kind for s in g.steps] == ["open", "open"]
+    for step in g.steps:
+        assert is_in_app_path(step.path) and pane_of(step.path) is not None
+    assert g.steps[0].path == "/integrations?view=connections"
+    job = dict(parse_qsl(urlsplit(g.steps[1].path).query)).get("do")
+    assert job == "connect-tally"
+    # The page mounts the job with the same id, through the one const.
+    guide_ts = (ROOT / "workbench/control_plane/src/app/integrations/lib/connectGuide.ts").read_text(encoding="utf-8")
+    assert f'export const TALLY_JOB = "{job}";' in guide_ts
+    page = (ROOT / "workbench/control_plane/src/app/integrations/page.tsx").read_text(encoding="utf-8")
+    assert "<ShellJob id={TALLY_JOB}" in page

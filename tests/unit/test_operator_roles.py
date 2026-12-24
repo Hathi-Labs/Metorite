@@ -27,6 +27,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
+from tests.unit import _r8_lists as r8_lists
 from tests.unit._customer_console_ladder import apply_ladder
 
 _URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
@@ -136,10 +137,17 @@ _PROBES: dict[tuple[str, str], dict] = {
     # above. An unknown org answers 404 past the gate, so nothing is written.
     ("POST", "/registry/members/remove"): {"json": {"org_slug": "nope",
                                                     "member_email": "a@b.c"}},
+    # Task 6438 — the make-owner door. EDITOR. An unknown org answers 404
+    # past the gate, so nothing is written, and a viewer gets 403.
+    ("POST", "/registry/members/make-owner"): {"json": {"org_slug": "nope",
+                                                        "member_email": "a@b.c"}},
     # CP-8, 2026-10-27 — the org-rename door. EDITOR. An unknown org answers
     # 404 past the gate, so nothing is written, and a viewer gets 403.
     ("POST", "/registry/orgs/rename"): {"json": {"org_slug": "nope",
                                                  "name": "X"}},
+    # Task 5900 — the record of taking a public form down. ADMIN.
+    ("POST", "/orgs/forms/takedown"): {"json": {"org_slug": "nope", "form_id": "f-1",
+                                                "reason": "phishing", "step": "asked"}},
     ("POST", "/credits/grant"): {"json": {"org_slug": "nope", "credits": "1",
                                           "reason": "manual"}},
     ("POST", "/keys"): {"json": {"org_slug": "nope", "label": "t"}},
@@ -147,6 +155,15 @@ _PROBES: dict[tuple[str, str], dict] = {
     # CP-13b. No questions, so an admin meets clause 13's 400 before the
     # chain resolves. No vendor is ever called from this probe.
     ("POST", "/catalog/decide/try"): {"json": {"state": "x", "questions": {}}},
+    # VOX-4. A body that is no clip and no image, so an admin meets the
+    # route's own refusal before any vendor is called.
+    ("POST", "/catalog/transcribe/try"): {"files": {"file": ("x.wav", b"x")}},
+    ("POST", "/catalog/vision/try"): {"files": {"file": ("x.png", b"x")}},
+    # MS-1. Two reads, and a fix whose empty list an admin meets as a 422
+    # before any chain is read.
+    ("GET", "/catalog/providers"): {},
+    ("GET", "/catalog/health"): {},
+    ("POST", "/catalog/health/fix"): {"json": {"entries": []}},
 }
 
 _CELLS = [
@@ -354,6 +371,44 @@ def test_the_shared_token_still_bypasses_the_matrix(client):
     assert r.status_code != 403, "the shared token lost its break-glass reach"
 
 
+def test_a_takedown_names_the_person_and_the_reason(client, eng):
+    """Task 5900. The gateway closes a public form, and these rows say who asked
+    and what came of it. An editor writes none, and a body that says no reason
+    writes none. Mutations: an actor of "operator" -> red. EDITOR -> red."""
+    slug = _org(eng)
+    body = {"org_slug": slug, "form_id": "f-1", "form": "Launch", "reason": "a fake bank page",
+            "step": "asked"}
+
+    def rows() -> list:
+        with eng.begin() as conn:
+            return list(conn.execute(text(
+                "SELECT a.actor, a.action, a.detail FROM control_audit a JOIN organization o "
+                "ON o.id = a.organization_id WHERE o.slug = :s AND a.action LIKE 'org.form%' "
+                "ORDER BY a.created_at"), {"s": slug}))
+
+    for role in ("viewer", "editor"):
+        assert client.post("/orgs/forms/takedown", headers=_auth(_token(eng, role)),
+                           json=body).status_code == 403
+    token = _token(eng, "admin")
+    for bad in ({**body, "reason": ""}, {**body, "organization_id": "x"}, {**body, "form_id": ""},
+                {**body, "step": "x"}, {k: v for k, v in body.items() if k != "step"}):
+        assert client.post("/orgs/forms/takedown", headers=_auth(token), json=bad).status_code == 422
+    assert rows() == []
+    for step in ("asked", "closed", "not_closed", "unconfirmed"):
+        r = client.post("/orgs/forms/takedown", headers=_auth(token), json={**body, "step": step})
+        assert (r.status_code, r.json()) == (200, {"slug": slug, "recorded": True})
+    got = rows()
+    assert [action for _a, action, _d in got] == [
+        "org.form_close_asked", "org.form_closed", "org.form_close_failed",
+        "org.form_close_unconfirmed"]
+    for actor, _action, detail in got:
+        assert actor.startswith("admin-") and actor.endswith("@fracktal.in")
+        assert detail == {"form_id": "f-1", "form": "Launch", "reason": "a fake bank page"}
+    # The team reads it in the Activity page.
+    seen = client.get("/activity", headers=_auth(token), params={"action": "org.form_closed"}).json()
+    assert any(a["actor"] == got[0][0] for a in seen["activity"])
+
+
 def test_an_unknown_role_ranks_below_viewer(client, eng):
     """A role this module does not know is refused everywhere, never admitted."""
     from customer_console import operator_roles
@@ -375,10 +430,7 @@ def test_an_unmapped_route_fails_closed():
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
-    workflow = (_ROOT / ".github" / "workflows" / "pr-check.yml").read_text(
-        encoding="utf-8"
-    )
-    assert "tests/unit/test_operator_roles.py" in workflow
+    assert "tests/unit/test_operator_roles.py" in r8_lists.must_run()
 
 
 def test_this_suite_is_named_in_the_spec_verification_block() -> None:

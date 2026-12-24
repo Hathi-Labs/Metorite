@@ -7,7 +7,9 @@
  * One table for each target entity: Contact, Company and Deal. Each row is a
  * custom lead field and a `SelectButton` with Auto, Skip and the target fields
  * that the gateway says can take its value. A choice writes the whole map
- * through `PUT /crm/conversion-mapping`, then the card reads it again.
+ * through `PUT /crm/conversion-mapping`, and the answer goes into the cache.
+ * Each cell saves through `useAction` and shows a `SaveMark` with Undo
+ * (CRM-U17b-2c). The write is `mappingSpec` of `../lib/saveUndo.ts`.
  *
  * The page draws this card only for an admin of a Native org whose layout
  * says `studio_admin` (`settingsSections.ts`). The Mirror Field map
@@ -20,6 +22,8 @@ import { useState } from "react";
 import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
 import { SkeletonRows } from "@/components/ui/Skeleton";
+import { put as cachePut } from "@/lib/dataCache";
+import { useAction, type ActionSpec } from "@/lib/useAction";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import {
@@ -35,40 +39,94 @@ import {
   choiceOptions,
   getConversionMapping,
   putConversionMapping,
-  rowsWith,
   tableRows,
   type ConversionMapping,
+  type LeadFieldMapping,
   type MapEntity,
+  type MappingCell,
+  type TargetField,
 } from "../lib/convertMapping";
+import { restorableChoice } from "../lib/cardSaves";
 import { typeLabel } from "../lib/fieldStudio";
+import { writeBusy } from "../lib/pipelineSaves";
+import { mappingSpec, type CardWrite } from "../lib/saveUndo";
+import MarkLine from "./MarkLine";
 import { Card } from "./SettingsCards";
 
 /** The card title. The Mirror Field map keeps "Field mapping". */
 export const CONVERT_MAPPING_TITLE = "When a lead converts";
 
-/** The tables, drawn from a served map. Pure, so the test renders it. */
+/** The save of one cell, to the choice that the admin picked. */
+export type CellSave = (field: LeadFieldMapping, entity: MapEntity, choice: string) => ActionSpec<void>;
+
+/** One cell: its lead field, "Set to Auto", the select and the mark. */
+function CellRow({
+  field,
+  cell,
+  entity,
+  label,
+  targets,
+  saving,
+  save,
+}: {
+  field: LeadFieldMapping;
+  cell: MappingCell;
+  entity: MapEntity;
+  label: string;
+  targets: readonly TargetField[];
+  saving: boolean;
+  save: CellSave;
+}) {
+  const action = useAction();
+  const busy = writeBusy(saving, action.phase);
+  const change = (choice: string) => {
+    if (busy || choice === choiceOf(cell)) return;
+    void action.run(save(field, entity, choice));
+  };
+  return (
+    <li>
+      <div className="grid grid-cols-1 items-center gap-1 sm:grid-cols-[minmax(0,1fr)_auto]">
+        <span className="min-w-0 text-xs text-foreground">
+          <span className="truncate">{field.label}</span>
+          <span className="ml-1.5 text-[10px] text-muted-foreground">{typeLabel(field.type)}</span>
+          {cell.problem && (
+            <span className="block text-[10px] text-warning">{problemText(cell, targets)}</span>
+          )}
+        </span>
+        <span className="flex flex-wrap items-center gap-1.5">
+          {offersSetToAuto(cell) && (
+            <Button variant="secondary" size="sm" disabled={busy} onClick={() => change(AUTO)}>
+              Set to Auto
+            </Button>
+          )}
+          <SelectButton
+            label={`${field.label} to ${label}`}
+            value={choiceOf(cell)}
+            options={choiceOptions(cell, targets)}
+            onChange={change}
+            disabled={busy}
+            widthClass="w-full sm:w-56"
+          />
+        </span>
+      </div>
+      <MarkLine action={action} at="bare" className="sm:justify-end" />
+    </li>
+  );
+}
+
+/** The tables, drawn from a served map. */
 export function ConvertMappingView({
   mapping,
   saving,
-  error,
-  onChange,
+  save,
 }: {
   mapping: ConversionMapping;
+  /** A write of this card runs. */
   saving: boolean;
-  /** The message of the last refused write, or null. */
-  error: string | null;
-  onChange: (source: string, entity: MapEntity, choice: string) => void;
+  save: CellSave;
 }) {
   return (
     <Card title={CONVERT_MAPPING_TITLE} note={CONVERT_MAPPING_NOTE}>
-      {error && (
-        <p
-          role="alert"
-          className="border-b border-border px-4 py-2 text-xs text-destructive"
-        >
-          {error}
-        </p>
-      )}
       {mapping.fields.length === 0 ? (
         <p className="px-4 py-3 text-xs text-muted-foreground">
           {NO_LEAD_FIELDS}
@@ -82,44 +140,16 @@ export function ConvertMappingView({
               </h3>
               <ul className="space-y-1.5" aria-label={`Lead to ${label}`}>
                 {tableRows(mapping, entity).map(({ field, cell }) => (
-                  <li
+                  <CellRow
                     key={field.key}
-                    className="grid grid-cols-1 items-center gap-1 sm:grid-cols-[minmax(0,1fr)_auto]"
-                  >
-                    <span className="min-w-0 text-xs text-foreground">
-                      <span className="truncate">{field.label}</span>
-                      <span className="ml-1.5 text-[10px] text-muted-foreground">
-                        {typeLabel(field.type)}
-                      </span>
-                      {cell.problem && (
-                        <span className="block text-[10px] text-warning">
-                          {problemText(cell, mapping.targets[entity])}
-                        </span>
-                      )}
-                    </span>
-                    <span className="flex flex-wrap items-center gap-1.5">
-                      {offersSetToAuto(cell) && (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={saving}
-                          onClick={() => onChange(field.key, entity, AUTO)}
-                        >
-                          Set to Auto
-                        </Button>
-                      )}
-                      <SelectButton
-                        label={`${field.label} to ${label}`}
-                        value={choiceOf(cell)}
-                        options={choiceOptions(cell, mapping.targets[entity])}
-                        onChange={(choice) =>
-                          onChange(field.key, entity, choice)
-                        }
-                        disabled={saving}
-                        widthClass="w-full sm:w-56"
-                      />
-                    </span>
-                  </li>
+                    field={field}
+                    cell={cell}
+                    entity={entity}
+                    label={label}
+                    targets={mapping.targets[entity]}
+                    saving={saving}
+                    save={save}
+                  />
                 ))}
               </ul>
             </div>
@@ -136,29 +166,33 @@ export default function ConvertMappingCard() {
     CONVERT_MAPPING_KEY,
     getConversionMapping,
   );
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [writes, setWrites] = useState(0);
 
-  async function change(
-    source: string,
-    entity: MapEntity,
-    choice: string,
-  ): Promise<void> {
-    if (!res.data || saving) return;
-    setSaving(true);
-    setError(null);
+  // A refused write reads the map again: another admin may have changed it.
+  const write: CardWrite = async (work) => {
+    setWrites((n) => n + 1);
     try {
-      await putConversionMapping(
-        rowsWith(res.data, { source, entity, choice }),
-      );
+      await work();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-      // Also after a refusal: another admin may have changed the map.
       res.refresh();
+      throw err;
+    } finally {
+      setWrites((n) => n - 1);
     }
-  }
+  };
+
+  const save: CellSave = (field, entity, choice) =>
+    mappingSpec({
+      api: { get: getConversionMapping, put: putConversionMapping },
+      write,
+      source: field.key,
+      label: field.label,
+      entity,
+      before: restorableChoice(field.mapping[entity]),
+      after: choice,
+      // The answer of the write is the stored map, so no re-read can fail.
+      onMap: (map) => cachePut(CONVERT_MAPPING_KEY, map),
+    });
 
   if (res.data === undefined && res.error === null) {
     return (
@@ -189,12 +223,5 @@ export default function ConvertMappingCard() {
       </Card>
     );
   }
-  return (
-    <ConvertMappingView
-      mapping={res.data}
-      saving={saving}
-      error={error}
-      onChange={(source, entity, choice) => void change(source, entity, choice)}
-    />
-  );
+  return <ConvertMappingView mapping={res.data} saving={writes > 0} save={save} />;
 }

@@ -1,4 +1,4 @@
-"""The action door of AI Studio on a real database (STU-B2a, B2b-1, B2c-1 and B2c-2a, R8).
+"""The action door of AI Studio on a real database (STU-B2a, B2b-1, B2c-1, B2c-2a and D4b, R8).
 
 Spec: ``project-docs/specs/ai_studio.md`` §3.2, and §14 B2a, B2b-1, B2c-1 and B2c-2a. Code:
 ``gateway/routes/studio/invoke.py`` over ``gateway/studio/packages_store.py``
@@ -62,6 +62,22 @@ t. A body past the cap gets 413 and one audit row. A non-owner and an org
 u. A change during the read is seen. A package that goes and an owner that
    changes get 404. A declaration that changes gets 403. Neither reads a
    record.
+
+**Acceptance (WS-STU I1a).** The section "I1a" at the end of this file.
+
+v. A draft that names a connection with no ``connected`` row gets 409
+   ``needs_connection`` for each action, and nothing reads or changes. Each
+   call writes one row with the code. An org row of the bound org opens each
+   action. A ``preview=1`` object action stays open.
+w. A row of org B, a member row of Ben, and a ``needs_reconnect`` row each
+   meet nothing for Ana in org A. Her own member row meets it.
+
+**Acceptance (WS-STU F10b-2a).** The section "F10b-2a" at the end of this
+file. The door merges the declared ``set`` of an action into the write input
+for a direct call, an ask, a preview and a workflow write. A spend runs the
+stored call. A key in both the ``set`` and the body is 422 ``set_conflict``. A
+stored ``set`` on a delete is 422 ``bad_set``. The actions ``add`` and
+``change`` of this suite are plain, and ``close_visit`` is the set-action.
 
 **The mutations (R7).** Commit before each, and restore with git after.
 Each result below was run on 2026-11-01, with both B2a suites.
@@ -217,6 +233,7 @@ pytest.importorskip("sqlalchemy")
 from acb_auth import UserContext, UserRole, build_access
 from acb_common import get_settings, studio_query
 from acb_common.db import bind_tenant, release_tenant, tenant_session
+from acb_common.studio_access import Viewer
 from acb_common.studio_query import QueryError
 from fastapi import HTTPException
 from gateway.routes.studio import invoke
@@ -225,6 +242,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.test_studio_draft_live_r8 import go_live
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -235,6 +253,9 @@ pytestmark = _DB_GATE
 
 TAG = uuid.uuid4().hex[:8]
 ANA = f"ana.{TAG}@stub2a.test"
+#: C8a. The store takes a viewer. No object of this suite declares `access`,
+#: so each object is open and any member reads and writes it.
+_VIEWER = Viewer(ANA)
 BEN = f"ben.{TAG}@stub2a.test"
 NOT_FOUND = "Not found"
 
@@ -242,6 +263,9 @@ _FIELDS: list[dict[str, Any]] = [
     {"key": "site", "type": "text"},
     {"key": "status", "type": "select", "options": ["planned", "done"], "hot": True},
     {"key": "notes", "type": "text"},
+    # STU-D4b: the hot fields that an aggregate sums and averages.
+    {"key": "fee", "type": "money", "hot": True},
+    {"key": "hours", "type": "number", "hot": True},
 ]
 _DATA = {"site": "Plant 4, Hosur", "status": "planned", "notes": "Bring the nozzle kit"}
 
@@ -256,9 +280,14 @@ def _manifest(mid: str, wf_a: str, wf_b: str) -> dict[str, Any]:
         "actions": [
             {"id": "peek", "uses": "object:visit.get"},
             {"id": "find", "uses": "object:visit.list"},
-            {"id": "add", "uses": "object:visit.create", "set": {"status": "planned"}},
-            {"id": "change", "uses": "object:visit.update", "set": {"status": "done"}},
+            {"id": "tally", "uses": "object:visit.aggregate"},
+            # F10b-2a: the door applies a set now, so the writes of the older
+            # tests are plain. `close_visit` is the one set-action.
+            {"id": "add", "uses": "object:visit.create"},
+            {"id": "change", "uses": "object:visit.update"},
             {"id": "remove", "uses": "object:visit.delete"},
+            {"id": "close_visit", "uses": "object:visit.update", "set": {"status": "done"}},
+            {"id": "visit_update", "uses": "object:visit.update"},
             {"id": "flow", "uses": f"workflow:{wf_a}"},
             {"id": "flow_b", "uses": f"workflow:{wf_b}"},
             {"id": "pages", "uses": "knowledge.list_pages"},
@@ -340,7 +369,8 @@ def _run(world: Any, fn: Callable[[], Awaitable[Any]]) -> Any:
 
 async def _package(org: str, member: str, manifest: dict[str, Any]) -> str:
     async with tenant_session(org) as db:
-        made = await packages_store.create_package(db, member, manifest)
+        made = await packages_store.create_package(db, member, manifest, author=packages_store.NO_HISTORY)
+        await go_live(db, member, made.id)
     return made.id
 
 
@@ -349,7 +379,7 @@ async def _object_with_record(org: str, pid: str) -> tuple[str, str]:
         obj = await objects_store.define_object(db, ANA, package_id=pid, name="visit",
                                                 fields=_FIELDS)
         assert obj is not None
-        rec = await objects_store.create_record(db, ANA, obj.id, _DATA, package_id=pid)
+        rec = await objects_store.create_record(db, ANA, obj.id, _DATA, package_id=pid, viewer=_VIEWER)
         assert rec is not None
     return obj.id, rec.id
 
@@ -434,7 +464,7 @@ def _record_count(world: Any, oid: str) -> int:
             {"o": oid}).scalar_one())
 
 
-_EVERY_ACTION = ("peek", "find", "add", "change", "remove", "flow", "flow_b", "pages",
+_EVERY_ACTION = ("peek", "find", "tally", "add", "change", "remove", "flow", "flow_b", "pages",
                  "propose", "no_such_action")
 
 
@@ -548,7 +578,7 @@ def test_r8_a_source_that_is_not_an_object_never_runs(world) -> None:
 def test_r8_a_class_a_row_of_another_source_is_source_not_open(world, monkeypatch) -> None:
     """A workflow row is class B today. If a row ever reads class A, the door
     still stops, because the list opens one verb of one source."""
-    async def _rows() -> list[dict[str, Any]]:
+    async def _rows(**_k: Any) -> list[dict[str, Any]]:
         return [{"id": f"workflow:{world.wf_a}", "class": "A"}]
 
     monkeypatch.setattr(invoke.actions, "catalog_rows", _rows)
@@ -589,7 +619,7 @@ def test_r8_an_object_that_the_package_lacks_is_object_missing(world) -> None:
 
 
 def test_r8_a_catalog_that_fails_is_503_and_audited(world, monkeypatch) -> None:
-    async def _fails() -> list[dict[str, Any]]:
+    async def _fails(**_k: Any) -> list[dict[str, Any]]:
         raise RuntimeError("the catalog session failed")
 
     monkeypatch.setattr(invoke.actions, "catalog_rows", _fails)
@@ -654,7 +684,7 @@ async def _add_records(org: str, oid: str, pid: str, rows: list[tuple[str, str]]
     async with tenant_session(org) as db:
         for site, status in rows:
             rec = await objects_store.create_record(
-                db, ANA, oid, {"site": site, "status": status, "notes": "x"}, package_id=pid)
+                db, ANA, oid, {"site": site, "status": status, "notes": "x"}, package_id=pid, viewer=_VIEWER)
             assert rec is not None
             ids.append(rec.id)
     return ids
@@ -840,7 +870,7 @@ def _connections_in_a_transaction(world: Any) -> int:
             {"role": world.p.app_url.username}).scalar_one())
 
 
-@pytest.mark.parametrize("action", ["find", "peek"])
+@pytest.mark.parametrize("action", ["find", "peek", "tally"])
 def test_r8_no_connection_is_in_a_transaction_during_the_read(world, action) -> None:
     held: list[int] = []
     body = {"id": world.rec} if action == "peek" else {}
@@ -879,15 +909,16 @@ def test_r8_the_switch_off_reads_no_byte(world, monkeypatch) -> None:
 
 
 async def _set_action(world: Any, action: str, uses: str | None) -> None:
-    """Replace or remove *action* in the draft manifest, through the store, in
-    a session of its own."""
+    """Replace or remove *action* in the manifest, through the store, and put it
+    live, in a session of its own."""
     async with tenant_session(world.a) as db:
         package = await packages_store.get_package(db, ANA, world.pkg)
         assert package is not None
         manifest = dict(package.manifest)
         kept = [a for a in manifest["actions"] if a["id"] != action]
         manifest["actions"] = kept + ([{"id": action, "uses": uses}] if uses else [])
-        assert await packages_store.update_manifest(db, ANA, world.pkg, manifest) is not None
+        assert await packages_store.update_manifest(db, ANA, world.pkg, manifest, author=packages_store.NO_HISTORY) is not None
+        await go_live(db, ANA, world.pkg)
 
 
 async def _change(world: Any, change: str, action: str) -> None:
@@ -907,7 +938,7 @@ async def _change(world: Any, change: str, action: str) -> None:
         }[change])
 
 
-@pytest.mark.parametrize("action", ["find", "peek"])
+@pytest.mark.parametrize("action", ["find", "peek", "tally"])
 @pytest.mark.parametrize("change,answer,row", [
     ("package_gone", (404, NOT_FOUND), None),
     ("owner_changed", (404, NOT_FOUND), None),
@@ -922,7 +953,7 @@ def test_r8_a_change_during_the_read_is_seen_and_reads_no_record(
     def _no_read(*_: Any, **__: Any) -> Any:
         raise AssertionError("the door read a record after the change")
 
-    for name in ("get_object_by_name", "get_record", "query_records"):
+    for name in ("get_object_by_name", "get_record", "query_records", "aggregate_records"):
         monkeypatch.setattr(objects_store, name, _no_read)
     request = _Request({"id": world.rec} if action == "peek" else {},
                        on_read=lambda: _change(world, change, action))
@@ -1234,7 +1265,7 @@ async def _with_rules(w: Any, formula: bool = False) -> None:
         await objects_store.set_field_hot(db, w.obj, "site", True)
         if formula:
             # A formula is declared before the first record (C7a).
-            assert await objects_store.delete_record(db, ANA, w.obj, w.rec, package_id=w.pkg)
+            assert await objects_store.delete_record(db, ANA, w.obj, w.rec, package_id=w.pkg, viewer=_VIEWER)
         rules = _RULES if formula else _RULES[:3]
         await objects_store.set_constraints(db, w.obj, rules, package_id=w.pkg)
 
@@ -1565,6 +1596,13 @@ def test_r8_a_delegated_write_runs_only_after_the_card_and_runs_the_stored_call(
     assert got["again"][0] == 409 and got["again"][1][0]["code"] == "request_spent"
     assert _record_count(w, w.obj) == got["after_ran"]
     assert got["final"] == "done"
+    # C4a-1: one history row for the one write. It names an agent and the request.
+    rec = ran["record"]["id"] if action != "remove" else w.rec
+    with w.p.admin_engine.connect() as c:
+        history = c.execute(text(
+            "SELECT actor, via_kind, via_id FROM studio_record_changes "
+            "WHERE record_id = CAST(:r AS uuid) AND via_kind IS NOT NULL"), {"r": rec}).all()
+    assert [tuple(h) for h in history] == [(ANA, "agent", rid)]
     rows = _ran(w, w.pkg, action)
     assert [(r["outcome"], r.get("reason"), r.get("request_id"), r["class"]) for r in rows] == [
         ("asked", None, rid, cls), ("refused", "request_awaiting", rid, cls),
@@ -1649,26 +1687,59 @@ def test_r8_a_failed_audit_rolls_the_spend_and_the_write_back(
     assert [r["outcome"] for r in _ran(w, w.pkg, action)] == ["asked", "ran"]
 
 
-def test_r8_a_refused_write_rolls_the_spend_back(rworld) -> None:
-    """The store checks a field at the write, not at the ask. The refused write
-    keeps its audit row, and the request stays approved."""
+def test_r8_a_refused_write_rolls_the_spend_back_and_closes_the_request(rworld) -> None:
+    """Task 5937. The store checks a field at the write, not at the ask. The
+    refused write keeps its audit row and writes nothing. A second try gives
+    the same 422, so the request closes. The next ask of the same change opens
+    a NEW request, never the approved one that has no Approve."""
+    w = rworld
+    count = _record_count(w, w.obj)
+    bad = {"data": {"status": "no such option"}}
+
+    async def go() -> tuple[Any, Any, Any, Any]:
+        asked = await _delegated(w.a, ANA, w.pkg, "add", bad)
+        rid = asked[1]["request_id"]
+        await _decide(w, rid, "approve")
+        refused = await _delegated(w.a, ANA, w.pkg, "add", None, rid)
+        state = await _state(w, rid)
+        again = await _delegated(w.a, ANA, w.pkg, "add", bad)
+        spent_again = await _delegated(w.a, ANA, w.pkg, "add", None, rid)
+        return rid, (refused, state), again, spent_again
+
+    rid, (refused, state), again, spent_again = _run(w, go)
+    status, (detail, _) = refused
+    assert (status, detail["code"]) == (422, "field_invalid")
+    assert detail["fieldErrors"][0]["field"] == "status"
+    assert state == "refused", "a refused write must read as not saved, never as done"
+    assert again[0] == 202 and again[1]["state"] == "awaiting"
+    assert again[1]["request_id"] != rid, "the next try drew the dead request"
+    assert spent_again[0] == 409 and spent_again[1][0]["code"] == "request_closed"
+    assert _record_count(w, w.obj) == count
+    rows = _ran(w, w.pkg, "add")
+    assert [(r["outcome"], r.get("reason")) for r in rows][:2] == [
+        ("asked", None), ("refused", "field_invalid")]
+
+
+def test_r8_a_request_runs_once_when_two_try_agains_race(rworld) -> None:
+    """Task 5937. Two presses of "Try again" spend ONE request. One wins and
+    writes one record. The other gets 409 ``request_spent``, and a press after
+    the success gets it too."""
     w = rworld
     count = _record_count(w, w.obj)
 
-    async def go() -> tuple[Any, Any]:
-        asked = await _delegated(w.a, ANA, w.pkg, "add", {"data": {"status": "no such option"}})
-        rid = asked[1]["request_id"]
+    async def go() -> tuple[Any, Any, Any]:
+        rid = (await _delegated(w.a, ANA, w.pkg, "add", {"data": _DATA}))[1]["request_id"]
         await _decide(w, rid, "approve")
-        return await _delegated(w.a, ANA, w.pkg, "add", None, rid), await _state(w, rid)
+        pair = await asyncio.gather(
+            _delegated(w.a, ANA, w.pkg, "add", None, rid),
+            _delegated(w.a, ANA, w.pkg, "add", None, rid))
+        return pair, await _delegated(w.a, ANA, w.pkg, "add", None, rid), await _state(w, rid)
 
-    (status, (detail, _)), state = _run(w, go)
-    assert (status, detail["code"]) == (422, "field_invalid")
-    assert detail["fieldErrors"][0]["field"] == "status"
-    assert state == "approved", "a write that did not run spent the request"
-    assert _record_count(w, w.obj) == count
-    rows = _ran(w, w.pkg, "add")
-    assert [(r["outcome"], r.get("reason")) for r in rows] == [
-        ("asked", None), ("refused", "field_invalid")]
+    pair, late, state = _run(w, go)
+    assert sorted(p[0] for p in pair) == [200, 409], pair
+    assert late[0] == 409 and late[1][0]["code"] == "request_spent"
+    assert state == "done"
+    assert _record_count(w, w.obj) == count + 1
 
 
 def test_r8_a_busy_store_rolls_the_spend_back_and_a_retry_runs(rworld) -> None:
@@ -1690,6 +1761,10 @@ def test_r8_a_busy_store_rolls_the_spend_back_and_a_retry_runs(rworld) -> None:
     assert (status, detail["code"], headers) == (503, "store_busy", {"Retry-After": "1"})
     assert _run(w, lambda: _state(w, rid)) == "approved"
     assert _record_row(w, w.rec) is not None
+    # Task 5937. The same change asked again gives the same request, in the state
+    # "approved". The card draws "Try again" for it, and a 503 never closes it.
+    again = _run(w, lambda: _delegated(w.a, ANA, w.pkg, "remove", {"id": w.rec}))
+    assert again[0] == 202 and again[1]["request_id"] == rid and again[1]["state"] == "approved"
     status, ran = _run(w, lambda: _delegated(w.a, ANA, w.pkg, "remove", None, rid))
     assert (status, ran) == (200, {"deleted": True, "id": w.rec})
     assert _run(w, lambda: _state(w, rid)) == "done" and invoke._IN_FLIGHT == {}
@@ -1951,22 +2026,1545 @@ def test_r8_three_runs_of_one_change_each_open_a_new_request_at_a_constant_cost(
 
 
 def test_r8_the_read_of_the_open_request_is_a_bounded_index_scan(rworld) -> None:
-    """With the plain scan off, the planner reads ``pm_agent_runs`` through
-    ``pm_agent_runs_app_member``, and the window of a live request on
+    """``pm_agent_runs_app_member`` can serve the read as a bounded range scan:
+    with it the only index to choose, and the plain scan off, the planner reads
+    ``pm_agent_runs`` through it, and the window of a live request on
     ``created_at`` is part of the index condition. So the read never walks the
     whole history of the member. ``clock_timestamp()`` is volatile and cannot
-    bound an index, so the window reads ``now()``."""
+    bound an index, so the window reads ``now()``.
+
+    Task 3293. The plan check is now a tree walk of ``EXPLAIN (FORMAT JSON)``, and the
+    constraint indexes are dropped too (inside the same rolled-back transaction), so the
+    index under test is the only way into the table. The test no longer depends on the
+    join shape or on the statistics. Mutations: keep no index (a seq scan, red), or take
+    the window out of the SQL (an index read with no ``created_at`` bound, red).
+
+    Task 2229. The test used to leave every index of the table in place and
+    expect the planner to pick this one. On a table of a few rows the cost of
+    ``pm_agent_runs_app_open_connection`` (organization, connection) wins as
+    often as this one, and the pick followed the statistics that earlier tests
+    left. So the other indexes are dropped INSIDE a transaction that rolls back
+    (DDL is transactional in Postgres), and the plan is read in that state. The
+    test then stands for the capability of the index and no longer for the whim
+    of a planner on tiny statistics."""
     w = rworld
-    params = {"org": w.a, "me": ANA, "app": "studio",
-              "binding": f"session:{ANA}:studio:{w.pkg}", "digest": "0" * 64,
-              "window": app_requests.OPEN_WINDOW_SECONDS}
+    params = {
+        "org": w.a,
+        "me": ANA,
+        "app": "studio",
+        "binding": f"session:{ANA}:studio:{w.pkg}",
+        "digest": "0" * 64,
+        "window": app_requests.OPEN_WINDOW_SECONDS,
+    }
+    keep = "pm_agent_runs_app_member"
+    with w.p.admin_engine.connect() as c:
+        trans = c.begin()
+        try:
+            c.execute(text("SET LOCAL lock_timeout = '10s'"))
+            # Every index of the table that no constraint owns, except the one
+            # under test. A constraint index (the key, a unique) cannot be dropped.
+            others = [
+                r[0]
+                for r in c.execute(
+                    text(
+                        "SELECT i.indexname FROM pg_indexes i"
+                        " WHERE i.schemaname = current_schema() AND i.tablename = 'pm_agent_runs'"
+                        "   AND i.indexname <> :keep"
+                        "   AND NOT EXISTS (SELECT 1 FROM pg_constraint k"
+                        "                   JOIN pg_class ic ON ic.oid = k.conindid"
+                        "                   WHERE ic.relname = i.indexname)"
+                    ),
+                    {"keep": keep},
+                )
+            ]
+            assert others, (
+                "the table lost its other indexes: this test then proves nothing about the choice"
+            )
+            for name in others:
+                c.execute(text(f'DROP INDEX "{name}"'))
+            # Task 3293. The constraint indexes (the key and each unique) are the ones that a
+            # DROP INDEX cannot reach. They gave the planner a second way to read the table
+            # (a full walk of the key, or a point lookup in a nested loop), and the pick
+            # moved with the statistics and the join shape (tasks 3049 and 3293). DDL is
+            # transactional, so drop each such constraint here (CASCADE drops the foreign
+            # keys that name it) and the rollback restores them. Then the one index left on
+            # pm_agent_runs is the one under test, and no join shape has another way in.
+            owned = [
+                r[0]
+                for r in c.execute(
+                    text(
+                        "SELECT conname FROM pg_constraint"
+                        " WHERE conrelid = 'pm_agent_runs'::regclass AND contype IN ('p', 'u', 'x')"
+                    )
+                )
+            ]
+            assert owned, "the table lost its key: this test then proves nothing about the choice"
+            for name in owned:
+                c.execute(text(f'ALTER TABLE pm_agent_runs DROP CONSTRAINT "{name}" CASCADE'))
+            c.execute(text("SET LOCAL enable_seqscan = off"))
+            raw = c.execute(
+                text(f"EXPLAIN (FORMAT JSON) {app_requests._OPEN_OF_CHANGE_SQL}"), params
+            ).scalar()
+        finally:
+            trans.rollback()
+    doc = json.loads(raw) if isinstance(raw, str) else raw
+    plan = json.dumps(doc, indent=1)
+    reads = _reads_of_table(doc[0]["Plan"], "pm_agent_runs")
+    assert reads, plan
+    for index, cond in reads:
+        # Never a walk of the whole table, whatever the join shape.
+        assert index == keep, (f"pm_agent_runs is read through {index!r}, not through {keep}", plan)
+        # The window of a live request is part of the index condition: the range is bounded.
+        assert "created_at >" in cond, ("the index read has no bound on created_at", plan)
+
+
+def _reads_of_table(node: dict, table: str) -> list[tuple]:
+    """Each read of *table* in a JSON plan: ``(index name or None, index condition)``.
+    A seq scan has no index. A bitmap heap scan takes the index and the condition from
+    its bitmap index scan child."""
+    out: list[tuple] = []
+    if node.get("Relation Name") == table:
+        index, cond = node.get("Index Name"), str(node.get("Index Cond", ""))
+        if node.get("Node Type") == "Bitmap Heap Scan":
+            for child in node.get("Plans", []):
+                if child.get("Node Type") == "Bitmap Index Scan":
+                    index, cond = child.get("Index Name"), str(child.get("Index Cond", ""))
+        out.append((index, cond))
+    for child in node.get("Plans", []):
+        out.extend(_reads_of_table(child, table))
+    return out
+
+
+# ── ap. The chat tools of B2c-2b on the real door ──────────────────────────
+#
+# Acceptance (spec row B2c-2b). The three write tools of Mira call the door
+# over HTTP as the member, with no proof, as a chat does. An ``httpx``
+# transport carries each request into a FastAPI app that holds the REAL Studio
+# router, and it records the method, the path, the query and the body.
+#
+# ap. A create from chat asks ONCE: one request, nothing written, and the
+#     result says not saved. The member's list of open requests (``list_open``,
+#     the list of Integrations, AI agents, Waiting for you) holds that Studio
+#     request. A resend before the approval writes nothing. After the member
+#     approves, the resend runs the stored change once, with no body. A second
+#     resend writes nothing.
+# aq. An update that the member declines writes nothing, and the tool says so.
+#     A delete after the approval deletes the record once.
+# ar. With ``APP_REQUESTS_ORGS`` off, a write from chat opens no request and
+#     says that record changes from chat are not open yet.
+# as. Fix round 1: on the real package read, a key that is no field opens no
+#     request, and the tool says so before any ask.
+#
+# **The mutations (R7).** Each ran on 2026-11-06 on a committed tree, and was
+# restored with git. See the docstring of ``test_studio_record_writes.py``.
+
+import httpx  # noqa: E402
+from acb_auth import get_current_user  # noqa: E402
+from acb_skills import studio_tools as st  # noqa: E402
+from fastapi import FastAPI  # noqa: E402
+from fastapi import Request as _HttpRequest  # noqa: E402
+from gateway.routes import agent_requests  # noqa: E402
+from gateway.routes.studio import router as studio_router  # noqa: E402
+
+#: The plain record actions of the package of the tools: no ``set``, so the
+#: tools may use each one.
+_PLAIN_ACTIONS: list[dict[str, Any]] = [
+    {"id": "find", "uses": "object:visit.list"},
+    {"id": "peek", "uses": "object:visit.get"},
+    {"id": "add", "uses": "object:visit.create"},
+    {"id": "change", "uses": "object:visit.update"},
+    {"id": "remove", "uses": "object:visit.delete"},
+]
+
+
+class _Seen(httpx.AsyncBaseTransport):
+    """The ASGI transport into *app*, which records each request first."""
+
+    def __init__(self, app: FastAPI, seen: list[tuple[str, str, str, bytes]]) -> None:
+        self.inner = httpx.ASGITransport(app=app)
+        self.seen = seen
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.seen.append((request.method, request.url.path, request.url.query.decode(),
+                          request.content))
+        return await self.inner.handle_async_request(request)
+
+
+@pytest.fixture
+def tworld(rworld, monkeypatch):
+    """The request world, with a package of Ana whose record actions are
+    plain, and the chat tools wired to the real Studio router."""
+    w = rworld
+    mid = f"door-{TAG}-tools{uuid.uuid4().hex[:6]}"
+    manifest = {"studio": 1, "id": mid, "name": "Visits", "purpose": "Track install visits.",
+                "objects": [{"name": "visit", "fields": _FIELDS}], "actions": _PLAIN_ACTIONS}
+
+    async def setup() -> None:
+        w.tpkg = await _package(w.a, ANA, manifest)
+        w.tobj, w.trec = await _object_with_record(w.a, w.tpkg)
+
+    _run(w, setup)
+    app = FastAPI()
+    app.include_router(studio_router)
+    # B2c-2c fix round 1: the resend by the request_id alone reads the request.
+    app.include_router(agent_requests.router)
+
+    async def as_member(request: _HttpRequest) -> UserContext:
+        return _user(w.a, request.headers.get("X-User-Email", ""))
+
+    app.dependency_overrides[get_current_user] = as_member
+    w.seen = []
+    real = httpx.AsyncClient
+    monkeypatch.setattr(st.httpx, "AsyncClient",
+                        lambda **kw: real(transport=_Seen(app, w.seen), **kw))
+    monkeypatch.setattr(st, "_current_user_email", lambda: ANA)
+    yield w
     with w.p.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL enable_seqscan = off"))
-        lines = [r[0] for r in c.execute(
-            text(f"EXPLAIN {app_requests._OPEN_OF_CHANGE_SQL}"), params)]
-    plan = "\n".join(lines)
-    assert "Seq Scan on pm_agent_runs" not in plan, plan
-    at = next(i for i, line in enumerate(lines) if "on pm_agent_runs r" in line)
-    assert "pm_agent_runs_app_member" in lines[at], plan
-    cond = lines[at + 1]
-    assert "Index Cond" in cond and "created_at >" in cond, plan
+        c.execute(text("DELETE FROM app_audit WHERE app_id = CAST(:p AS uuid)"), {"p": w.tpkg})
+        c.execute(text("DELETE FROM studio_objects WHERE package_id = CAST(:p AS uuid)"),
+                  {"p": w.tpkg})
+        c.execute(text("DELETE FROM apps WHERE id = CAST(:p AS uuid)"), {"p": w.tpkg})
+
+
+def _chat(w: Any, fn: Callable[[], Awaitable[Any]]) -> Any:
+    """Run ``fn()`` as a chat runs a tool: the org of the run is bound, as
+    the gateway binds it for the member of the internal bearer."""
+    async def go() -> Any:
+        token = bind_tenant(w.a)
+        try:
+            return await fn()
+        finally:
+            release_tenant(token)
+    return _run(w, go)
+
+
+async def _open_rows(w: Any) -> list[dict[str, Any]]:
+    """The open requests of Ana: the store read of the list route."""
+    async with tenant_session(w.a) as db:
+        return (await app_requests.list_open(db, org=w.a, member=ANA)).rows
+
+
+def _door_posts(w: Any) -> list[tuple[str, str, bytes]]:
+    return [(path.rsplit("/", 1)[-1], query, body) for method, path, query, body in w.seen
+            if method == "POST"]
+
+
+def test_r8_ap_a_chat_create_asks_once_and_the_resend_after_the_approval_runs_once(
+        tworld, monkeypatch) -> None:
+    w = tworld
+    count = _record_count(w, w.tobj)
+    data = {**_DATA, "site": "Chat site"}
+    monkeypatch.setattr(get_settings(), "agent_access_enabled", True)
+
+    async def go() -> dict[str, Any]:
+        got: dict[str, Any] = {"asked": await st.studio_record_create(w.tpkg, "visit", data=data)}
+        rid = got["asked"]["request_id"]
+        got["after_ask"] = _record_count(w, w.tobj)
+        got["open"] = await _open_rows(w)
+        # The list route of Integrations, AI agents, Waiting for you, as Ana.
+        await agent_requests._require_access(user=_user(w.a, ANA))
+        got["route"] = await agent_requests.list_app_requests(user=_user(w.a, ANA))
+        got["early"] = await st.studio_record_create(w.tpkg, "visit", request_id=rid)
+        got["after_early"] = _record_count(w, w.tobj)
+        await _decide(w, rid, "approve")
+        got["open_after"] = await _open_rows(w)
+        got["ran"] = await st.studio_record_create(w.tpkg, "visit", request_id=rid)
+        got["after_ran"] = _record_count(w, w.tobj)
+        got["again"] = await st.studio_record_create(w.tpkg, "visit", request_id=rid)
+        return got
+
+    got = _chat(w, go)
+    asked = got["asked"]
+    assert (asked["ok"], asked["saved"], asked["state"]) == (False, False, "awaiting"), asked
+    assert asked["note"] == st._ASKED_NOTE and asked["expires_at"]
+    rid = asked["request_id"]
+    assert got["after_ask"] == count, "an ask writes nothing"
+    # The member sees the one Studio request in the list of Integrations.
+    mine = [r for r in got["open"] if r["request_id"] == rid]
+    assert len(mine) == 1 and len(got["open"]) == 1, got["open"]
+    row = mine[0]
+    assert (row["app"], row["client_via"], row["state"], row["class"]) == (
+        "studio", "studio:door", "awaiting", "B")
+    assert row["card"]["client"] == "Studio" and row["card"]["title"] == "Add a record to visit."
+    assert row["call"]["body"] == {"data": data} and row["subject"] == w.tpkg
+    assert [r["request_id"] for r in got["route"]["rows"]] == [rid]
+    # Before the approval, nothing runs.
+    assert got["early"]["saved"] is False and got["early"]["code"] == "request_awaiting"
+    assert got["after_early"] == count
+    assert got["open_after"] == [], "an answered request leaves the list"
+    # After it, the resend runs the stored change once.
+    ran = got["ran"]
+    assert (ran["ok"], ran["saved"]) == (True, True), ran
+    assert got["after_ran"] == count + 1
+    assert _data_of(w, ran["record_id"])["site"] == "Chat site"
+    again = got["again"]
+    assert (again["saved"], again["code"]) == (False, "request_spent"), again
+    assert _record_count(w, w.tobj) == count + 1
+    # The wire: one ask with the marker and the body, then three resends with
+    # the request and NO body. No call names a decision.
+    posts = _door_posts(w)
+    assert posts[0][:2] == ("add", "ask=1") and json.loads(posts[0][2]) == {"data": data}
+    assert posts[1:] == [("add", f"request_id={rid}", b"")] * 3
+    assert all("decision" not in path for _m, path, _q, _b in w.seen)
+    rows = _ran(w, w.tpkg, "add")
+    assert [(r["outcome"], r.get("reason"), r.get("request_id")) for r in rows] == [
+        ("asked", None, rid), ("refused", "request_awaiting", rid), ("ran", None, rid),
+        ("refused", "request_spent", rid)]
+
+
+def test_r8_aq_a_declined_update_writes_nothing_and_an_approved_delete_runs_once(
+        tworld) -> None:
+    w = tworld
+    before = _record_row(w, w.trec)
+
+    async def go() -> dict[str, Any]:
+        got: dict[str, Any] = {}
+        asked = await st.studio_record_update(w.tpkg, "visit", w.trec, {"notes": "From chat"})
+        got["asked"] = asked
+        await _decide(w, asked["request_id"], "decline")
+        got["declined"] = await st.studio_record_update(
+            w.tpkg, "visit", request_id=asked["request_id"])
+        got["after_decline"] = _record_row(w, w.trec)
+        gone = await st.studio_record_delete(w.tpkg, "visit", w.trec)
+        got["gone_asked"] = gone
+        got["after_gone_ask"] = _record_row(w, w.trec)
+        await _decide(w, gone["request_id"], "approve")
+        got["deleted"] = await st.studio_record_delete(
+            w.tpkg, "visit", request_id=gone["request_id"])
+        return got
+
+    got = _chat(w, go)
+    assert got["asked"]["saved"] is False and got["asked"]["state"] == "awaiting"
+    declined = got["declined"]
+    assert (declined["saved"], declined["code"]) == (False, "request_declined")
+    assert "nothing was written" in declined["errors"][0]["message"]
+    assert got["after_decline"] == before, "a declined card writes nothing"
+    assert got["gone_asked"]["saved"] is False and got["after_gone_ask"] == before
+    deleted = got["deleted"]
+    assert (deleted["ok"], deleted["saved"], deleted["record_id"]) == (True, True, w.trec)
+    assert _record_row(w, w.trec) is None
+    assert [q for _a, q, b in _door_posts(w) if b == b""] == [
+        f"request_id={got['asked']['request_id']}",
+        f"request_id={got['gone_asked']['request_id']}"]
+
+
+def test_r8_ar_with_the_org_flag_off_a_chat_write_opens_no_request(tworld, monkeypatch) -> None:
+    w = tworld
+    monkeypatch.setattr(get_settings(), "app_requests_orgs", "")
+    runs = _studio_runs(w)
+
+    async def go() -> dict[str, Any]:
+        return await st.studio_record_create(w.tpkg, "visit", data=dict(_DATA))
+
+    out = _chat(w, go)
+    assert (out["ok"], out["saved"], out["code"], out["status"]) == (
+        False, False, "approval_required", 403)
+    assert out["errors"][0]["message"] == st.WRITE_REFUSALS["approval_required"]
+    assert _studio_runs(w) == runs
+    assert [r["outcome"] for r in _ran(w, w.tpkg, "add")] == ["refused"]
+
+
+def test_r8_as_a_key_that_is_no_field_opens_no_request_on_the_real_package_read(
+        tworld) -> None:
+    """Fix round 1 (P2), on the real package read: its ``objects`` hold the
+    fields that the tool checks. A key that is no field gets its sentence
+    before an ask, so no card waits for a change that the store refuses."""
+    w = tworld
+    runs = _studio_runs(w)
+
+    async def go() -> dict[str, Any]:
+        return await st.studio_record_create(w.tpkg, "visit", data={"site": "A", "sight": "B"})
+
+    out = _chat(w, go)
+    assert out["saved"] is False and out["errors"][0]["message"] == st._UNKNOWN_FIELD.format(
+        object="visit", keys="sight")
+    assert _studio_runs(w) == runs and _door_posts(w) == []
+    assert _ran(w, w.tpkg, "add") == []
+
+
+# ── at to av. The card in the chat of B2c-2c on the real routes ────────────
+#
+# Acceptance (spec row B2c-2c). The card in the chat reads its request
+# through ``GET /agent-access/requests/{id}`` and answers through
+# ``POST /agent-access/requests/{id}/decision``, as the member, with the BFF
+# in front. Its follow-up message names the request id, and Mira's next turn
+# sends the change again with it (the resend of B2c-2b). Here the routes run
+# as their handlers, with the org bound as the auth layer binds it.
+#
+# at. An ask, then the approval on the decision route, then the resend: the
+#     write runs ONCE. The read route gives the request as the card draws it:
+#     awaiting, then approved, then done. A second press with the same key
+#     gives the first answer. No tool of Mira calls the decision route.
+# au. An ask that the member declines on the decision route writes nothing,
+#     and the resend says so.
+# av. Org B, and Ben in org A, get 404 from the read route and from the
+#     decision route for the request of Ana in org A, also with Ana's email.
+#     The request stays as it was, and nothing is written.
+#
+# **The mutations (R7).** Each ran on 2026-11-08 on a committed tree, and was
+# restored with git. See the report of the slice for the tests that went red.
+
+
+def _as(org: str, fn: Callable[[], Awaitable[Any]]) -> Callable[[], Awaitable[Any]]:
+    """``fn`` with *org* bound, as the auth layer binds the org of a member."""
+    async def go() -> Any:
+        token = bind_tenant(org)
+        try:
+            return await fn()
+        finally:
+            release_tenant(token)
+    return go
+
+
+async def _read_route(org: str, email: str, rid: str) -> Any:
+    """The read route of the card, as *email* of *org*: the request, or the
+    status of a refusal."""
+    async def read() -> Any:
+        user = _user(org, email)
+        await agent_requests._require_access(user=user)
+        return await agent_requests.read_app_request(request_id=rid, user=user)
+    try:
+        return await _as(org, read)()
+    except HTTPException as exc:
+        return exc.status_code
+
+
+async def _decide_route(org: str, email: str, rid: str, decision: str, key: str) -> Any:
+    """The decision route of the card, as *email* of *org*."""
+    async def decide() -> Any:
+        user = _user(org, email)
+        await agent_requests._require_access(user=user)
+        return await agent_requests.decide_app_request(
+            payload=agent_requests.DecisionIn(decision=decision, idempotency_key=key),
+            request_id=rid, user=user)
+    try:
+        return await _as(org, decide)()
+    except HTTPException as exc:
+        return exc.status_code
+
+
+def test_r8_at_the_card_approves_on_the_real_routes_and_the_resend_runs_once(
+        tworld, monkeypatch) -> None:
+    w = tworld
+    monkeypatch.setattr(get_settings(), "agent_access_enabled", True)
+    count = _record_count(w, w.tobj)
+    data = {**_DATA, "site": "Card site"}
+
+    async def go() -> dict[str, Any]:
+        got: dict[str, Any] = {"asked": await st.studio_record_create(w.tpkg, "visit", data=data)}
+        rid = got["asked"]["request_id"]
+        got["read"] = await _read_route(w.a, ANA, rid)
+        got["decided"] = await _decide_route(w.a, ANA, rid, "approve", "card-press-1")
+        got["again"] = await _decide_route(w.a, ANA, rid, "approve", "card-press-1")
+        got["read_after"] = await _read_route(w.a, ANA, rid)
+        got["after_decision"] = _record_count(w, w.tobj)
+        # The member's follow-up names the request id. Mira sends the change again.
+        got["ran"] = await st.studio_record_create(w.tpkg, "visit", request_id=rid)
+        got["after_ran"] = _record_count(w, w.tobj)
+        got["read_done"] = await _read_route(w.a, ANA, rid)
+        got["second"] = await st.studio_record_create(w.tpkg, "visit", request_id=rid)
+        return got
+
+    got = _chat(w, go)
+    asked = got["asked"]
+    assert (asked["ok"], asked["saved"], asked["status"], asked["state"]) == (
+        False, False, 202, "awaiting"), asked
+    rid = asked["request_id"]
+    # What the card draws: the server's frame and the stored call.
+    read = got["read"]
+    assert isinstance(read, dict), read
+    assert (read["request_id"], read["state"], read["source"], read["app"], read["class"]) == (
+        rid, "awaiting", "studio", "studio", "B")
+    assert (read["card"]["client"], read["card"]["title"]) == ("Studio", "Add a record to visit.")
+    assert read["call"]["body"] == {"data": data} and read["subject"] == w.tpkg
+    # The card's press: one decision, and the same key again gives the first answer.
+    assert (got["decided"]["decision"], got["decided"]["state"], got["decided"]["created"]) == (
+        "approve", "approved", True)
+    assert (got["again"]["state"], got["again"]["created"]) == ("approved", False)
+    assert got["read_after"]["state"] == "approved"
+    assert got["after_decision"] == count, "an approval runs nothing"
+    # The resend after the follow-up runs the stored change once.
+    assert (got["ran"]["ok"], got["ran"]["saved"]) == (True, True), got["ran"]
+    assert got["after_ran"] == count + 1
+    assert _data_of(w, got["ran"]["record_id"])["site"] == "Card site"
+    assert got["read_done"]["state"] == "done"
+    assert (got["second"]["saved"], got["second"]["code"]) == (False, "request_spent")
+    assert _record_count(w, w.tobj) == count + 1
+    # Mira's tools sent one ask and two resends, and never the decision route.
+    assert [q for _a, q, _b in _door_posts(w)] == [
+        "ask=1", f"request_id={rid}", f"request_id={rid}"]
+    assert all("decision" not in path for _m, path, _q, _b in w.seen)
+
+
+def test_r8_au_a_change_that_the_card_declines_writes_nothing(tworld, monkeypatch) -> None:
+    w = tworld
+    monkeypatch.setattr(get_settings(), "agent_access_enabled", True)
+    before = _record_row(w, w.trec)
+
+    async def go() -> dict[str, Any]:
+        got: dict[str, Any] = {}
+        asked = await st.studio_record_update(w.tpkg, "visit", w.trec, {"notes": "From the card"})
+        got["asked"] = asked
+        rid = asked["request_id"]
+        got["declined"] = await _decide_route(w.a, ANA, rid, "decline", "card-press-2")
+        got["read"] = await _read_route(w.a, ANA, rid)
+        got["resend"] = await st.studio_record_update(w.tpkg, "visit", request_id=rid)
+        return got
+
+    got = _chat(w, go)
+    assert got["asked"]["state"] == "awaiting"
+    assert (got["declined"]["decision"], got["declined"]["state"]) == ("decline", "declined")
+    assert got["read"]["state"] == "declined"
+    resend = got["resend"]
+    assert (resend["saved"], resend["code"]) == (False, "request_declined"), resend
+    assert "nothing was written" in resend["errors"][0]["message"]
+    assert _record_row(w, w.trec) == before, "a declined card writes nothing"
+
+
+def test_r8_av_org_b_and_another_member_see_no_request_of_ana(tworld, monkeypatch) -> None:
+    w = tworld
+    monkeypatch.setattr(get_settings(), "agent_access_enabled", True)
+    count = _record_count(w, w.tobj)
+
+    async def go() -> dict[str, Any]:
+        got: dict[str, Any] = {}
+        asked = await st.studio_record_create(w.tpkg, "visit", data={**_DATA, "site": "Org A"})
+        rid = asked["request_id"]
+        # Org B, with Ana's own email, and Ben of org A.
+        got["b_read"] = await _read_route(w.b, ANA, rid)
+        got["b_decide"] = await _decide_route(w.b, ANA, rid, "approve", "org-b-press")
+        got["ben_read"] = await _read_route(w.a, BEN, rid)
+        got["ben_decide"] = await _decide_route(w.a, BEN, rid, "approve", "ben-press")
+        got["ana_read"] = await _read_route(w.a, ANA, rid)
+        got["resend"] = await st.studio_record_create(w.tpkg, "visit", request_id=rid)
+        return got
+
+    got = _chat(w, go)
+    assert (got["b_read"], got["b_decide"], got["ben_read"], got["ben_decide"]) == (
+        404, 404, 404, 404), got
+    # The request of Ana waits as it was. Nothing approved it, so nothing ran.
+    assert got["ana_read"]["state"] == "awaiting" and got["ana_read"]["decision"] is None
+    assert (got["resend"]["saved"], got["resend"]["code"]) == (False, "request_awaiting")
+    assert _record_count(w, w.tobj) == count
+    with w.p.admin_engine.connect() as c:
+        assert c.execute(text(
+            "SELECT count(*) FROM pm_agent_runs WHERE app = 'studio' "
+            "AND organization_id = CAST(:b AS uuid) AND member_email IN (:a, :n)"),
+            {"b": w.b, "a": ANA, "n": BEN}).scalar_one() == 0
+
+
+# ── aw and ax. The resend with only the request_id (B2c-2c fix round 1) ────
+#
+# The next turn of a chat may hold only text, so Mira may not know the package
+# id and the object name. The tool reads the request as the member (the read
+# route of the card) and sends the stored action with ``?request_id=``.
+#
+# aw. An ask, the approval on the decision route, then a resend with ONLY the
+#     request_id: the write runs once, and a second one is request_spent.
+# ax. A resend with ONLY the request_id of a declined request writes nothing.
+
+
+def test_r8_aw_a_resend_with_only_the_request_id_writes_once(tworld, monkeypatch) -> None:
+    w = tworld
+    monkeypatch.setattr(get_settings(), "agent_access_enabled", True)
+    count = _record_count(w, w.tobj)
+    data = {**_DATA, "site": "Id only"}
+
+    async def go() -> dict[str, Any]:
+        got: dict[str, Any] = {"asked": await st.studio_record_create(w.tpkg, "visit", data=data)}
+        rid = got["asked"]["request_id"]
+        got["decided"] = await _decide_route(w.a, ANA, rid, "approve", "id-only-press")
+        got["ran"] = await st.studio_record_create(request_id=rid)
+        got["after"] = _record_count(w, w.tobj)
+        got["again"] = await st.studio_record_create(request_id=rid)
+        return got
+
+    got = _chat(w, go)
+    rid = got["asked"]["request_id"]
+    assert got["decided"]["state"] == "approved"
+    assert (got["ran"]["ok"], got["ran"]["saved"]) == (True, True), got["ran"]
+    assert got["after"] == count + 1
+    assert _data_of(w, got["ran"]["record_id"])["site"] == "Id only"
+    assert (got["again"]["saved"], got["again"]["code"]) == (False, "request_spent")
+    assert _record_count(w, w.tobj) == count + 1
+    # The tool read the request, then sent the stored action. No call decided.
+    reads = [(m, p) for m, p, _q, _b in w.seen if m == "GET" and p.startswith("/agent-access/")]
+    assert reads == [("GET", f"/agent-access/requests/{rid}")] * 2
+    assert [q for _a, q, _b in _door_posts(w)] == [
+        "ask=1", f"request_id={rid}", f"request_id={rid}"]
+    assert all("decision" not in path for _m, path, _q, _b in w.seen)
+
+
+def test_r8_ax_a_resend_with_only_the_request_id_of_a_declined_change_writes_nothing(
+        tworld, monkeypatch) -> None:
+    w = tworld
+    monkeypatch.setattr(get_settings(), "agent_access_enabled", True)
+    before = _record_row(w, w.trec)
+
+    async def go() -> dict[str, Any]:
+        asked = await st.studio_record_update(w.tpkg, "visit", w.trec, {"notes": "Id only"})
+        rid = asked["request_id"]
+        await _decide_route(w.a, ANA, rid, "decline", "id-only-decline")
+        return {"rid": rid, "resend": await st.studio_record_update(request_id=rid)}
+
+    got = _chat(w, go)
+    resend = got["resend"]
+    assert (resend["saved"], resend["code"]) == (False, "request_declined"), resend
+    assert _record_row(w, w.trec) == before, "a declined change writes nothing"
+
+
+# ── ay to bf. The aggregate (STU-D4b) ──────────────────────────────────────
+#
+# Acceptance (D4b). ``object:<name>.aggregate`` is one more class A read of the
+# door. It takes the checks of the list and its reader path: the object by its
+# name in the package of the path, then the one reader of C2b.
+#
+# ay. The owner groups the records of the package, a money sum is an int of
+#     minor units with its currency, and one audit row lands. The count equals
+#     the total of the list for the same filter.
+# az. Another member and org B get 404 on the aggregate (in ``_EVERY_ACTION``
+#     too), and the aggregate of org B's own package never counts org A.
+# ba. Two packages with one object name each count their own records.
+# bb. An object that the package lacks is 404 ``object_missing``.
+# bc. A bad key or a bad op is 422 and reads no object and no record.
+# bd. An average of money is 422 ``query_op_not_allowed`` (finding F1), two
+#     currencies refuse a sum, and a field that is not hot is
+#     ``query_not_indexed``. The session stays usable after each.
+#
+# **The mutations of D4b (R7).** Each was run on 2026-11-11 and turned the named
+# tests red. ``TestTheAggregate`` of the hermetic half names the rest.
+#
+# * A1. ``_aggregate_input``: accept any key. Five cases of
+#   ``test_r8_ay_bc_a_bad_key_or_op_is_422_and_reads_nothing`` go red.
+# * A2. ``_aggregate_input``: drop the shape check. The other cases of that
+#   test go red, because the door reads the object first.
+# * A5. ``_wire``: send a ``Decimal`` as a float.
+#   ``test_r8_ay_the_owner_groups_the_records_and_one_audit_row`` goes red.
+# * A6. ``packages_store._GET_SQL`` (M2): drop ``AND owner_email = :m``.
+#   ``test_r8_az_another_member_and_org_b_get_404_on_an_aggregate`` goes red.
+# * F1. ``studio_query.MEASURE_TYPES``: open an average of money.
+#   ``test_r8_bd_an_average_of_money_is_refused_with_one_currency`` goes red.
+#   The first run of this mutation survived, because the old case seeded two
+#   currencies, so the refusal of a mixed sum hid it. The case now seeds one.
+# * F2. ``objects_store._aggregate_result``: send a currency for a sum only.
+#   ``test_r8_bd_an_opened_average_of_money_carries_its_currency`` goes red.
+
+_AGG_OUTCOME = {"action": "tally", "uses": "object:visit.aggregate", "class": "A"}
+_FEE = [{"op": "count"}, {"op": "sum", "field": "fee"}, {"op": "average", "field": "hours"}]
+
+
+async def _add_tallied(org: str, oid: str, pid: str,
+                       rows: list[tuple[str, int | None, str, int]]) -> list[str]:
+    """Records of (status, fee in minor units, currency, hours)."""
+    ids = []
+    async with tenant_session(org) as db:
+        for status, minor, currency, hours in rows:
+            data: dict[str, Any] = {"site": "Plant", "status": status, "hours": hours}
+            if minor is not None:
+                data["fee"] = {"minor": minor, "currency": currency}
+            rec = await objects_store.create_record(db, ANA, oid, data, package_id=pid,
+                                                  viewer=_VIEWER)
+            assert rec is not None
+            ids.append(rec.id)
+    return ids
+
+
+def test_r8_ay_the_owner_groups_the_records_and_one_audit_row(world) -> None:
+    async def go() -> dict[str, Any]:
+        await _add_tallied(world.a, world.obj, world.pkg, [
+            ("planned", 12550, "INR", 2), ("done", 7, "INR", 3), ("done", 100, "INR", 4)])
+        body = {"group_by": {"field": "status"}, "measures": _FEE}
+        planned = [{"field": "status", "op": "eq", "value": "planned"}]
+        return {
+            "grouped": await _call(world.a, ANA, world.pkg, "tally", body),
+            "one": await _call(world.a, ANA, world.pkg, "tally", {"filter": planned}),
+            "list": await _call(world.a, ANA, world.pkg, "find", {"filter": planned}),
+        }
+
+    got = _run(world, go)
+    status, agg = got["grouped"]
+    assert status == 200, agg
+    assert agg["measures"] == [{"op": "count", "field": None}, {"op": "sum", "field": "fee"},
+                               {"op": "average", "field": "hours"}]
+    assert agg["currencies"] == [None, "INR", None]
+    # A select comes in the order of its options. The seed record of the world
+    # is planned, with no fee and no hours.
+    assert [(g["key"], g["count"], g["values"]) for g in agg["groups"]] == [
+        ("planned", 2, [2, 12550, "2"]), ("done", 2, [2, 107, "3.5"])]
+    assert (agg["other"], agg["folded"]) == (None, 0)
+    assert agg["total"] == {"key": None, "count": 4, "values": [4, 12657, "3"]}
+    # A money sum is an int of minor units on the wire, never a float or text.
+    assert type(agg["total"]["values"][1]) is int
+    # The aggregate reads the records that the list reads, for the same filter.
+    status, one = got["one"]
+    assert status == 200, one
+    assert one["total"]["count"] == got["list"][1]["total"] == 2
+    assert one["groups"] == [] and one["measures"] == [{"op": "count", "field": None}]
+    rows = _audits(world, world.pkg)
+    assert [r[3] for r in rows] == [{**_AGG_OUTCOME, "outcome": "ran"}] * 2 + [
+        {**_LIST_OUTCOME, "outcome": "ran"}]
+    assert {(r[0], r[1]) for r in rows} == {(world.a, ANA)}
+    for value in ("Plant", "planned", "12550"):
+        assert value not in json.dumps(rows[0][3])
+
+
+def test_r8_az_another_member_and_org_b_get_404_on_an_aggregate(world) -> None:
+    async def go() -> list[tuple[int, Any]]:
+        await _add_tallied(world.b, world.obj_b, world.pkg_b, [("done", 999, "USD", 9)])
+        return [await _call(world.a, BEN, world.pkg, "tally", {}),
+                await _call(world.b, ANA, world.pkg, "tally", {}),
+                await _call(world.a, ANA, world.pkg_b, "tally", {}),
+                await _call(world.a, ANA, world.pkg_ben, "tally", {}),
+                await _call(world.b, ANA, world.pkg_b, "tally", {"measures": _FEE[:2]})]
+
+    *walls, own_b = _run(world, go)
+    assert walls == [(404, NOT_FOUND)] * 4
+    assert _audits(world, world.pkg) == [] and _audits(world, world.pkg_ben) == []
+    # Org B's own package counts its own two records, and none of org A.
+    assert own_b[0] == 200, own_b
+    assert own_b[1]["total"] == {"key": None, "count": 2, "values": [2, 999]}
+    assert own_b[1]["currencies"] == [None, "USD"]
+    # Ben reads the aggregate of his own package, so the wall is the owner.
+    status, got = _run(world, lambda: _call(world.a, BEN, world.pkg_ben, "tally", {}))
+    assert (status, got["total"]["count"]) == (200, 1)
+
+
+def test_r8_ba_two_packages_with_one_object_name_count_their_own_records(world) -> None:
+    async def go() -> list[tuple[int, Any]]:
+        await _add_tallied(world.a, world.obj2, world.pkg2, [("done", 1, "INR", 1)] * 3)
+        return [await _call(world.a, ANA, world.pkg, "tally", {}),
+                await _call(world.a, ANA, world.pkg2, "tally", {})]
+
+    (s1, mine), (s2, other) = _run(world, go)
+    assert (s1, s2) == (200, 200)
+    assert (mine["total"]["count"], other["total"]["count"]) == (1, 4)
+
+
+def test_r8_bb_an_object_that_the_package_lacks_is_object_missing(world) -> None:
+    status, detail = _run(world, lambda: _call(world.a, ANA, world.pkg_empty, "tally", {}))
+    assert (status, detail) == (404, {"code": "object_missing", "message": invoke.NO_OBJECT})
+    assert [r[3] for r in _audits(world, world.pkg_empty)] == [{
+        **_AGG_OUTCOME, "outcome": "not_found", "reason": "object_missing"}]
+
+
+@pytest.mark.parametrize("body,code", [
+    ({"sort": {"field": "status"}}, "query_value_invalid"),
+    ({"limit": 5}, "query_value_invalid"),
+    ({"package_id": str(uuid.uuid4())}, "query_value_invalid"),
+    ({"organization_id": str(uuid.uuid4())}, "query_value_invalid"),
+    ({"measures": [{"op": "median", "field": "hours"}]}, "query_op_not_allowed"),
+    ({"measures": [{"op": "count"}] * 5}, "query_too_big"),
+    ({"group_by": {"field": "status", "bucket": "year"}}, "query_value_invalid"),
+    ({"filter": [{"field": "status", "op": "matches"}]}, "query_op_not_allowed"),
+    ({"measures": [{"op": "sum", "field": "fee"}], "x": float("inf")}, "query_value_invalid"),
+], ids=["sort", "limit", "package", "org", "median", "five", "bucket", "filter_op", "inf"])
+def test_r8_ay_bc_a_bad_key_or_op_is_422_and_reads_nothing(world, monkeypatch, body, code) -> None:
+    def _no_read(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a refused body must read nothing")
+
+    monkeypatch.setattr(objects_store, "get_object_by_name", _no_read)
+    monkeypatch.setattr(objects_store, "aggregate_records", _no_read)
+    status, detail = _run(world, lambda: _call(world.a, ANA, world.pkg, "tally", body))
+    assert (status, detail["code"]) == (422, code), detail
+    assert set(detail) == {"code", "message", "field"}
+    assert [r[3] for r in _audits(world, world.pkg)] == [{
+        **_AGG_OUTCOME, "outcome": "refused", "reason": code}]
+
+
+def _watch_the_aggregate_session(monkeypatch) -> list[int]:
+    """After each refused aggregate, run one statement on the door's session."""
+    real = objects_store.aggregate_records
+    ran: list[int] = []
+
+    async def spy(db: Any, **kw: Any) -> Any:
+        try:
+            return await real(db, **kw)
+        except QueryError:
+            ran.append((await db.execute(text("SELECT 1"))).scalar_one())
+            raise
+
+    monkeypatch.setattr(objects_store, "aggregate_records", spy)
+    return ran
+
+
+def test_r8_bd_an_average_of_money_is_refused_with_one_currency(world) -> None:
+    """Finding F1. Each amount is INR, so only the rule of the grammar can
+    refuse the average. A refusal for two currencies cannot hide it."""
+    async def go() -> tuple[int, Any]:
+        await _add_tallied(world.a, world.obj, world.pkg, [("done", 500, "INR", 1)] * 2)
+        return await _call(world.a, ANA, world.pkg, "tally",
+                           {"measures": [{"op": "average", "field": "fee"}]})
+
+    status, detail = _run(world, go)
+    assert (status, detail["code"], detail["field"]) == (422, "query_op_not_allowed", "fee")
+    assert [r[3] for r in _audits(world, world.pkg)] == [{
+        **_AGG_OUTCOME, "outcome": "refused", "reason": "query_op_not_allowed"}]
+
+
+def test_r8_bd_an_opened_average_of_money_carries_its_currency(world, monkeypatch) -> None:
+    """Finding F1, the other half. Open the average of money in the grammar,
+    as a later slice may. The door then sends the currency with the average,
+    so the client scales it. The value stays in minor units."""
+    monkeypatch.setattr(studio_query, "MEASURE_TYPES", {
+        **studio_query.MEASURE_TYPES, "average": frozenset({"number", "money"})})
+
+    async def go() -> tuple[int, Any]:
+        await _add_tallied(world.a, world.obj, world.pkg,
+                           [("done", 500, "INR", 1), ("done", 1500, "INR", 1)])
+        return await _call(world.a, ANA, world.pkg, "tally",
+                           {"measures": [{"op": "average", "field": "fee"}]})
+
+    status, got = _run(world, go)
+    assert status == 200, got
+    assert got["currencies"] == ["INR"]
+    assert got["total"]["values"] == ["1000"]
+
+
+@pytest.mark.parametrize("body,code,field", [
+    ({"measures": [{"op": "average", "field": "fee"}]}, "query_op_not_allowed", "fee"),
+    ({"measures": [{"op": "sum", "field": "fee"}]}, "query_op_not_allowed", "fee"),
+    ({"group_by": {"field": "site"}}, "query_not_indexed", "site"),
+    ({"group_by": {"field": "fee"}}, "query_op_not_allowed", "fee"),
+    ({"measures": [{"op": "sum", "field": "nope"}]}, "query_field_unknown", "nope"),
+], ids=["average_of_money", "two_currencies", "not_hot", "group_money", "unknown"])
+def test_r8_bd_the_store_refuses_and_the_session_stays_usable(
+        world, monkeypatch, body, code, field) -> None:
+    """Finding F1: the grammar refuses an average of money, so no average of a
+    money field reaches the client without its unit. Two currencies refuse a
+    sum (H-333)."""
+    async def seed() -> None:
+        await _add_tallied(world.a, world.obj, world.pkg,
+                           [("done", 500, "INR", 1), ("done", 700, "USD", 1)])
+
+    _run(world, seed)
+    ran = _watch_the_aggregate_session(monkeypatch)
+    status, detail = _run(world, lambda: _call(world.a, ANA, world.pkg, "tally", body))
+    assert (status, detail["code"], detail["field"]) == (422, code, field), detail
+    assert "USD" not in detail["message"] and "INR" not in detail["message"]
+    assert ran == [1]
+    assert [r[3] for r in _audits(world, world.pkg)] == [{
+        **_AGG_OUTCOME, "outcome": "refused", "reason": code}]
+
+
+
+# ── I1a. A connection that the caller does not have (WS-STU I1a) ───────────
+#
+# R7. Mutations, run on 2026-11-14 on this section and its hermetic twin:
+# * I1-D1. ``invoke._check``: drop the call of ``_needs_connection``. Both
+#   refusal cases go red.
+# * I1-D2. ``connections/store._MET_SQL``: drop ``AND member_email = :member``.
+#   ``test_r8_only_the_callers_own_row_and_a_connected_row_meet_it`` goes red.
+# * I1-D3 (the review fix). ``invoke._needs_connection``: drop the check of
+#   ``connection_gate_on``. ``test_r8_the_gate_off_changes_nothing_off`` goes red.
+
+#: A provider of the registry that no other suite names.
+TALLY = f"mcp:tally-{TAG}"
+
+
+def _needs_tally(world: Any, pid: str) -> None:
+    """Add ``connections`` to the published version of *pid*, as the superuser.
+    The door runs that version for the owner (STU-RUN-2)."""
+    with world.p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE app_versions SET manifest = manifest || CAST(:m AS jsonb) "
+            "WHERE app_id = CAST(:p AS uuid)"), {"m": json.dumps({"connections": [{"name": TALLY, "as": "member"}]}), "p": pid})
+
+
+def _connect(world: Any, org: str, *, member: str | None = None,
+             status: str = "connected") -> str:
+    with world.p.admin_engine.begin() as c:
+        return str(c.execute(text(
+            "INSERT INTO integration_connections (organization_id, provider, owning_app, "
+            "scope_kind, member_email, status) VALUES (CAST(:o AS uuid), :p, 'integrations', "
+            ":k, :m, :s) RETURNING id"),
+            {"o": org, "p": TALLY, "k": "member" if member else "org", "m": member,
+             "s": status}).scalar_one())
+
+
+@pytest.fixture
+def tally(world, monkeypatch):
+    """The draft of Ana's package names ``TALLY``, and the gate is on for org A."""
+    _needs_tally(world, world.pkg)
+    monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", world.a)
+    yield world
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM integration_connections WHERE provider = :p"),
+                  {"p": TALLY})
+
+
+def test_r8_a_missing_connection_refuses_each_action_until_a_member_row_connects(tally) -> None:
+    world = tally
+    before = _record_row(world, world.rec)
+    count = _record_count(world, world.obj)
+    body = {"id": world.rec, "data": {"site": "Changed"}}
+
+    async def every() -> list[tuple[int, Any]]:
+        return [await _call(world.a, ANA, world.pkg, a, body) for a in _EVERY_ACTION]
+
+    for (status, detail), action in zip(_run(world, every), _EVERY_ACTION, strict=True):
+        assert (status, detail) == (409, {"code": invoke.NEEDS_CONNECTION,
+                                          "message": invoke.CONNECTION_TEXT,
+                                          "provider": TALLY, "as": "member",
+                                          "reason": "missing"}), action
+    assert (_record_row(world, world.rec), _record_count(world, world.obj)) == (before, count)
+    rows = _audits(world, world.pkg)
+    assert [r[3]["reason"] for r in rows] == [invoke.NEEDS_CONNECTION] * len(_EVERY_ACTION)
+    assert {(r[0], r[1], r[3]["outcome"], r[3]["uses"]) for r in rows} == {
+        (world.a, ANA, "refused", None)}
+
+    # A preview of an object action stays open, so the IDE works.
+    status, got = _run(world, lambda: _call(world.a, ANA, world.pkg, "peek", request=_Request(
+        {"id": world.rec}, query={"preview": "1"})))
+    assert status == 200 and got["record"]["id"] == world.rec, got
+
+    _connect(world, world.a)                     # an org row never meets a member need
+    status, detail = _run(world, lambda: _call(world.a, ANA, world.pkg, "peek",
+                                               {"id": world.rec}))
+    assert (status, detail["code"]) == (409, invoke.NEEDS_CONNECTION)
+    _connect(world, world.a, member=ANA)
+    status, got = _run(world, lambda: _call(world.a, ANA, world.pkg, "peek", {"id": world.rec}))
+    assert status == 200 and got["record"]["data"] == _DATA, got
+    status, got = _run(world, lambda: _call(world.a, ANA, world.pkg, "find", {}))
+    assert status == 200 and got["total"] == 1, got
+
+
+def test_r8_only_the_callers_own_row_and_a_connected_row_meet_it(tally) -> None:
+    world = tally
+
+    def peek() -> tuple[int, Any]:
+        return _run(world, lambda: _call(world.a, ANA, world.pkg, "peek", {"id": world.rec}))
+
+    _connect(world, world.b)                     # org B
+    _connect(world, world.b, member=ANA)         # Ana's address, in org B
+    _connect(world, world.a, member=BEN)         # another member of org A
+    rid = _connect(world, world.a, member=ANA, status="needs_reconnect")
+    status, detail = peek()
+    assert (status, detail["code"]) == (409, invoke.NEEDS_CONNECTION)
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE integration_connections SET status = 'connected' "
+                       "WHERE id = CAST(:i AS uuid)"), {"i": rid})
+    status, got = peek()
+    assert status == 200 and got["record"]["id"] == world.rec, got
+    # Ben's own package names no connection, so his row changes nothing there.
+    status, got = _run(world, lambda: _call(world.a, BEN, world.pkg_ben, "peek",
+                                            {"id": world.rec_ben}))
+    assert status == 200
+
+
+def test_r8_the_gate_off_changes_nothing_off(tally, monkeypatch) -> None:
+    """``STUDIO_CONNECTION_GATE_ORGS`` empty, or naming org B only: the door of
+    org A is as before I1a. No row exists, and each action answers as it did."""
+    world = tally
+    for listed in ("", world.b):
+        monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", listed)
+
+        async def go() -> list[tuple[int, Any]]:
+            return [await _call(world.a, ANA, world.pkg, a, {"id": world.rec})
+                    for a in ("peek", "add", "no_such_action")]
+
+        (peek_s, peek), (add_s, add), (none_s, none) = _run(world, go)
+        assert peek_s == 200 and peek["record"]["id"] == world.rec, (listed, peek)
+        assert (add_s, add["code"]) == (403, "approval_required"), listed
+        assert (none_s, none["code"]) == (403, "not_declared"), listed
+    reasons = [r[3].get("reason") for r in _audits(world, world.pkg)]
+    assert invoke.NEEDS_CONNECTION not in reasons
+
+
+# ── c2d. The aggregate of a viewer of an install (STU-C2d-a, J2a) ───────────
+#
+# A viewer of an install aggregates through the door. The door runs the one
+# grammar on the installed fields first, and the store reads what the list
+# reads for the viewer (C8a). Ana views the package of Ben.
+#
+# * The viewer counts and groups the records of the installed object.
+# * A field of a newer version is 422 ``query_field_unknown``.
+# * An object with a grant that names no role of the viewer gives a total of 0.
+#   The owner still reads all.
+# * A member with no install, and org B with the same email, get 404.
+#
+# **The mutations of C2d-a (R7).** Each was run on 2026-11-14.
+#
+# * G6. ``_run_object_aggregate``: leave out the ``parse_aggregate`` of the
+#   installed fields. ``test_r8_c2d_a_field_of_a_newer_version_is_422_for_a_viewer`` goes red.
+# * G7. ``_run_object_aggregate``: put the refusal ``SOURCE_NOT_OPEN`` back.
+#   ``test_r8_c2d_a_viewer_of_an_install_counts_and_groups_the_installed_object`` goes red.
+
+_CAROL = f"carol.{TAG}@stub2a.test"
+
+
+def _installed_by_ben(world: Any, monkeypatch, fields: list[dict[str, Any]] | None = None) -> None:
+    """Ana is a viewer of the install of the package of Ben. The installed
+    version declares *fields* of ``visit``, and no ``hours`` by default."""
+    kept = fields if fields is not None else [f for f in _FIELDS if f["key"] != "hours"]
+    manifest = _manifest(f"door-{TAG}-viewer", world.wf_a, world.wf_b)
+    manifest["objects"] = [{"name": "visit", "fields": kept}]
+
+    async def _installed(db: Any, *, viewer: str, app_id: str) -> Any:
+        from gateway.package_host import viewer as host_viewer
+        if viewer != ANA or app_id != world.pkg_ben:
+            return None
+        # The install shows only to a session that RLS lets read the package.
+        seen = await db.execute(text("SELECT 1 FROM apps WHERE id = CAST(:i AS uuid)"),
+                                {"i": app_id})
+        if seen.first() is None:
+            return None
+        return host_viewer.InstalledApp(id=app_id, version=1, manifest=manifest)
+
+    monkeypatch.setattr(invoke, "package_host_allowed", lambda org: True)
+    monkeypatch.setattr(invoke._viewer, "installed_app", _installed)
+
+
+def test_r8_c2d_a_viewer_of_an_install_counts_and_groups_the_installed_object(
+        world, monkeypatch) -> None:
+    _installed_by_ben(world, monkeypatch)
+
+    async def go() -> list[tuple[int, Any]]:
+        await _add_tallied(world.a, world.obj_ben, world.pkg_ben, [
+            ("done", 100, "INR", 4), ("done", 7, "INR", 3), ("planned", 5, "INR", 1)])
+        body = {"group_by": {"field": "status"},
+                "measures": [{"op": "count"}, {"op": "sum", "field": "fee"}]}
+        return [await _call(world.a, ANA, world.pkg_ben, "tally", body),
+                await _call(world.a, BEN, world.pkg_ben, "tally", body)]
+
+    (vs, viewer_got), (os_, owner_got) = _run(world, go)
+    assert (vs, os_) == (200, 200), (viewer_got, owner_got)
+    assert viewer_got["total"]["count"] == 4 and viewer_got["total"] == owner_got["total"]
+    assert [(g["key"], g["count"]) for g in viewer_got["groups"]] == [("planned", 2), ("done", 2)]
+
+
+def test_r8_c2d_a_field_of_a_newer_version_is_422_for_a_viewer(world, monkeypatch) -> None:
+    """``hours`` is a field of the object, and the installed version lacks it.
+    The owner sums it, and the viewer gets ``query_field_unknown``."""
+    _installed_by_ben(world, monkeypatch)
+    sums = {"measures": [{"op": "sum", "field": "hours"}]}
+
+    async def go() -> list[tuple[int, Any]]:
+        return [await _call(world.a, ANA, world.pkg_ben, "tally", sums),
+                await _call(world.a, ANA, world.pkg_ben, "tally",
+                            {"group_by": {"field": "status"}, "filter": [
+                                {"field": "hours", "op": "gt", "value": 1}]}),
+                await _call(world.a, BEN, world.pkg_ben, "tally", sums)]
+
+    (s1, d1), (s2, d2), (s3, _) = _run(world, go)
+    assert (s1, d1["code"]) == (422, "query_field_unknown")
+    assert (s2, d2["code"]) == (422, "query_field_unknown")
+    assert s3 == 200
+
+
+def test_r8_c2d_a_grant_that_names_no_role_of_the_viewer_gives_a_total_of_0(
+        world, monkeypatch) -> None:
+    _installed_by_ben(world, monkeypatch)
+
+    async def go() -> list[tuple[int, Any]]:
+        async with tenant_session(world.a) as db:
+            done = await objects_store.set_access(
+                db, world.obj_ben, [{"role": "boss", "read": "all"}], package_id=world.pkg_ben)
+            assert done is not None
+        body = {"group_by": {"field": "status"}, "measures": [{"op": "count"}]}
+        return [await _call(world.a, ANA, world.pkg_ben, "tally", body),
+                await _call(world.a, BEN, world.pkg_ben, "tally", body)]
+
+    (vs, viewer_got), (os_, owner_got) = _run(world, go)
+    assert (vs, os_) == (200, 200)
+    assert viewer_got["total"]["count"] == 0 and viewer_got["groups"] == []
+    assert owner_got["total"]["count"] == 1
+
+
+def test_r8_c2d_a_member_with_no_install_and_org_b_get_404(world, monkeypatch) -> None:
+    _installed_by_ben(world, monkeypatch)
+
+    async def go() -> list[tuple[int, Any]]:
+        return [await _call(world.a, _CAROL, world.pkg_ben, "tally", {}),
+                await _call(world.b, ANA, world.pkg_ben, "tally", {})]
+
+    assert _run(world, go) == [(404, NOT_FOUND)] * 2
+
+
+# ── c2d-b. The cells of a viewer of an install (STU-C2d-b, J2a) ─────────────
+#
+# ``group_by`` is a list of two groups, and the answer holds ``cells``. A viewer
+# of an install reads them as the owner does. A member with no install and org B
+# get 404. A column axis with more than 20 values is 422 ``query_too_big``.
+# The store half is ``test_studio_aggregate_cells_r8.py``.
+
+_TWO_KEYS = {"group_by": [{"field": "status"}, {"field": "hours"}], "measures": [{"op": "count"}]}
+
+
+def test_r8_c2d_b_a_viewer_of_an_install_gets_the_cells(world, monkeypatch) -> None:
+    _installed_by_ben(world, monkeypatch, _FIELDS)
+
+    async def go() -> list[tuple[int, Any]]:
+        await _add_tallied(world.a, world.obj_ben, world.pkg_ben, [
+            ("done", 100, "INR", 4), ("done", 7, "INR", 3), ("planned", 5, "INR", 1)])
+        return [await _call(world.a, ANA, world.pkg_ben, "tally", _TWO_KEYS),
+                await _call(world.a, BEN, world.pkg_ben, "tally", _TWO_KEYS),
+                await _call(world.a, ANA, world.pkg_ben, "tally",
+                            {"group_by": [{"field": "status"}], "measures": [{"op": "count"}]})]
+
+    (vs, viewer_got), (os_, owner_got), (ones, one) = _run(world, go)
+    assert (vs, os_, ones) == (200, 200, 200), (viewer_got, owner_got)
+    assert [(c["key"], c["key2"], c["count"]) for c in viewer_got["cells"]] == [
+        ("planned", "1", 1), ("planned", None, 1), ("done", "3", 1), ("done", "4", 1)]
+    assert viewer_got == owner_got
+    assert "cells" not in one, "one key has no cells"
+
+
+def test_r8_c2d_b_an_axis_past_20_values_is_422_and_org_b_gets_404(world, monkeypatch) -> None:
+    _installed_by_ben(world, monkeypatch, _FIELDS)
+
+    async def go() -> list[tuple[int, Any]]:
+        await _add_tallied(world.a, world.obj_ben, world.pkg_ben,
+                           [("done", 1, "INR", h) for h in range(21)])
+        return [await _call(world.a, ANA, world.pkg_ben, "tally", _TWO_KEYS),
+                await _call(world.a, ANA, world.pkg_ben, "tally",
+                            {"group_by": [{"field": "status"}, {"field": "status"}]}),
+                await _call(world.b, ANA, world.pkg_ben, "tally", _TWO_KEYS)]
+
+    (s1, big), (s2, same), walled = _run(world, go)
+    assert (s1, big["code"]) == (422, "query_too_big")
+    assert (s2, same["code"]) == (422, "query_value_invalid")
+    assert walled == (404, NOT_FOUND)
+
+
+# ── REL-R1. The names of a relation to an object of the same app ─────────────
+
+
+_REL_OBJECTS: dict[str, list[dict[str, Any]]] = {
+    "team": [{"key": "name", "type": "text"}],
+    "task": [{"key": "title", "type": "text"},
+             {"key": "team", "type": "relation", "to": "team"},
+             {"key": "company", "type": "relation", "to": "crm.company"}],
+}
+
+
+async def _rel_world(world: Any, reads_team: bool) -> SimpleNamespace:
+    """The objects `team` and `task` in the package of Ana, a team, two tasks,
+    and a manifest where `peek` and `find` read the task. With *reads_team*,
+    the action `see_team` declares a read of the team too."""
+    async with tenant_session(world.a) as db:
+        team = await objects_store.define_object(
+            db, ANA, package_id=world.pkg, name="team", fields=_REL_OBJECTS["team"])
+        task = await objects_store.define_object(
+            db, ANA, package_id=world.pkg, name="task", fields=_REL_OBJECTS["task"])
+        assert team is not None and task is not None
+        t1 = await objects_store.create_record(
+            db, ANA, team.id, {"name": "Plant 4"}, package_id=world.pkg, viewer=_VIEWER)
+        assert t1 is not None
+        core, gone = str(uuid.uuid4()), str(uuid.uuid4())
+        r1 = await objects_store.create_record(
+            db, ANA, task.id, {"title": "A", "team": {"id": t1.id}, "company": {"id": core}},
+            package_id=world.pkg, viewer=_VIEWER)
+        r2 = await objects_store.create_record(
+            db, ANA, task.id, {"title": "B", "team": {"id": gone}},
+            package_id=world.pkg, viewer=_VIEWER)
+        assert r1 is not None and r2 is not None
+    async with tenant_session(world.a) as db:
+        package = await packages_store.get_package(db, ANA, world.pkg)
+        assert package is not None
+        manifest = dict(package.manifest)
+        manifest["objects"] = [*manifest["objects"], *[
+            {"name": o.name, "fields": _REL_OBJECTS[o.name]} for o in (team, task)]]
+        reads = [{"id": "peek", "uses": "object:task.get"},
+                 {"id": "find", "uses": "object:task.list"}]
+        if reads_team:
+            reads.append({"id": "see_team", "uses": "object:team.get"})
+        manifest["actions"] = [a for a in manifest["actions"]
+                               if a["id"] not in ("peek", "find")] + reads
+        assert await packages_store.update_manifest(db, ANA, world.pkg, manifest, author=packages_store.NO_HISTORY) is not None
+        await go_live(db, ANA, world.pkg)
+    return SimpleNamespace(t1=t1.id, r1=r1.id, core=core, gone=gone)
+
+
+def test_r8_rel_a_get_and_a_list_carry_names_for_a_bare_target_and_none_for_a_core_target(
+        world) -> None:
+    """``names`` holds the title of each record that a relation to an object of
+    the same package names. A target of the form ``<app>.<object>`` has no entry.
+    A hidden id and a missing id are both null."""
+    async def go() -> Any:
+        rel = await _rel_world(world, reads_team=True)
+        got = await _call(world.a, ANA, world.pkg, "peek", {"id": rel.r1})
+        listed = await _call(world.a, ANA, world.pkg, "find", {})
+        plain = await _call(world.a, ANA, world.pkg2, "peek", {"id": world.rec2})
+        return rel, got, listed, plain
+
+    rel, got, listed, plain = _run(world, go)
+    assert got[0] == 200 and listed[0] == 200, (got, listed)
+    # The bare target has an entry, and the core target has none.
+    assert got[1]["names"] == {rel.t1: "Plant 4"}
+    assert rel.core not in json.dumps(got[1]["names"])
+    # The list names the one team, and the missing id as null.
+    assert listed[1]["names"] == {rel.t1: "Plant 4", rel.gone: None}
+    # An object with no relation answers no ``names`` key at all.
+    assert plain[0] == 200 and "names" not in plain[1]
+
+
+def test_r8_rel_no_name_when_the_manifest_declares_no_read_of_the_target(world) -> None:
+    """Fix round 1, P1-1. The manifest declares the object `team` and no read
+    action of it, so the door refuses a read of a team. The get and the list
+    of a task then name each team as null. The declared read is the only
+    reason: the team and its title are there."""
+    async def go() -> Any:
+        rel = await _rel_world(world, reads_team=False)
+        got = await _call(world.a, ANA, world.pkg, "peek", {"id": rel.r1})
+        listed = await _call(world.a, ANA, world.pkg, "find", {})
+        return rel, got, listed
+
+    rel, got, listed = _run(world, go)
+    assert got[0] == 200 and listed[0] == 200, (got, listed)
+    assert got[1]["names"] == {rel.t1: None}
+    assert listed[1]["names"] == {rel.t1: None, rel.gone: None}
+
+
+def test_r8_rel_a_database_error_in_the_names_read_keeps_the_page_and_the_audit_row(
+        world, monkeypatch) -> None:
+    """Fix round 1, P2-1. A database error in the names read (SQLSTATE 22012
+    here) gives null names. The SAVEPOINT rolls back, so the list answers 200
+    and the door writes its audit row as before."""
+    for name in ("_GET_RECORDS_SQL", "_GET_RECORDS_SCOPED_SQL"):
+        monkeypatch.setattr(objects_store, name, f"{getattr(objects_store, name)} AND 1 / 0 = 1")
+
+    async def go() -> Any:
+        rel = await _rel_world(world, reads_team=True)
+        return rel, await _call(world.a, ANA, world.pkg, "find", {})
+
+    rel, listed = _run(world, go)
+    assert listed[0] == 200, listed
+    assert len(listed[1]["records"]) == 2
+    assert listed[1]["names"] == {rel.t1: None, rel.gone: None}
+    assert _audits(world, world.pkg)[-1] == (world.a, ANA, "action", {
+        "action": "find", "uses": "object:task.list", "class": "A", "outcome": "ran"})
+
+
+# ── F10b-2a. The door applies the declared set ─────────────────────────────
+
+
+#: The set of the action `close_visit` of this suite.
+_CLOSE = {"status": "done"}
+
+
+def _preview_request(pid: str, action: str, payload: Any) -> _Request:
+    """A request with ``preview=1`` and the direct proof (G4, SHARE-2c)."""
+    return _Request(payload, path=f"/studio/apps/{pid}/actions/{action}",
+                    query={"preview": "1"}, headers=_headers(pid, action))
+
+
+async def _add_stored_action(w: Any, entry: dict[str, Any]) -> None:
+    """Add *entry* to the published version of ``w.pkg`` as the superuser. The
+    validator never sees it, as for a package that an older validator passed."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE app_versions SET manifest = jsonb_set(manifest, '{actions}', "
+            "(manifest->'actions') || CAST(:a AS jsonb)) WHERE app_id = CAST(:p AS uuid)"),
+            {"a": json.dumps([entry]), "p": w.pkg})
+
+
+async def _holds(member: str, org: str) -> bool:
+    return True
+
+
+def test_r8_f10b2a_a_direct_close_visit_writes_the_declared_status(dworld) -> None:
+    """Acceptance 1. A direct POST of `close_visit` with empty data writes
+    ``status=done``. Mutation: drop the ``_with_set`` call in
+    ``_run_object_write``, and this test goes red."""
+    w = dworld
+    assert _data_of(w, w.rec)["status"] == "planned"
+    status, got = _run(w, lambda: _dcall(w.a, ANA, w.pkg, "close_visit",
+                                         {"id": w.rec, "data": {}}))
+    assert status == 200, got
+    assert got["record"]["data"]["status"] == "done"
+    assert _data_of(w, w.rec) == {**_DATA, **_CLOSE}
+    row = _ran(w, w.pkg, "close_visit")
+    assert [(r["outcome"], r["uses"], r["class"]) for r in row] == [
+        ("ran", "object:visit.update", "B")]
+
+
+def test_r8_f10b2a_an_ask_stores_the_set_and_the_spend_writes_it_once(rworld) -> None:
+    """Acceptance 2. An ask of `close_visit` stores a call whose ``body.data``
+    holds ``status=done``. The card call shows it. The spend runs the stored
+    call as stored, with no second merge, and writes once."""
+    w = rworld
+
+    async def go() -> dict[str, Any]:
+        got: dict[str, Any] = {"asked": await _delegated(
+            w.a, ANA, w.pkg, "close_visit", {"id": w.rec, "data": {"notes": "Closed"}})}
+        rid = got["asked"][1]["request_id"]
+        got["stored"] = await _request(w, rid)
+        got["open"] = await _open_rows(w)
+        got["before"] = _data_of(w, w.rec)
+        await _decide(w, rid, "approve")
+        got["ran"] = await _delegated(w.a, ANA, w.pkg, "close_visit", {}, rid)
+        got["again"] = await _delegated(w.a, ANA, w.pkg, "close_visit", {}, rid)
+        return got
+
+    got = _run(w, go)
+    assert got["asked"][0] == 202, got["asked"]
+    rid = got["asked"][1]["request_id"]
+    body = got["stored"]["call"]["body"]
+    assert body == {"id": w.rec, "data": {"notes": "Closed", **_CLOSE}}
+    card = [r for r in got["open"] if r["request_id"] == rid]
+    assert len(card) == 1, got["open"]
+    assert card[0]["call"]["body"]["data"]["status"] == "done"
+    # Nothing changed before the approval.
+    assert got["before"]["status"] == "planned"
+    status, ran = got["ran"]
+    assert status == 200, ran
+    assert ran["record"]["data"]["status"] == "done"
+    assert _data_of(w, w.rec) == {**_DATA, "notes": "Closed", **_CLOSE}
+    assert got["again"][0] == 409 and got["again"][1][0]["code"] == "request_spent"
+    rows = _ran(w, w.pkg, "close_visit")
+    assert [r["outcome"] for r in rows] == ["asked", "ran", "refused"]
+
+
+def test_r8_f10b2a_a_body_that_sends_a_set_key_is_set_conflict(rworld) -> None:
+    """Acceptance 3. A body that sends ``status`` with `close_visit` gets 422
+    ``set_conflict``, which names ``status``. A direct call writes nothing,
+    and an ask opens no card."""
+    w = rworld
+    before, runs = _record_row(w, w.rec), _studio_runs(w)
+    payload = {"id": w.rec, "data": {"status": "planned", "notes": "Clash"}}
+
+    async def go() -> tuple[Any, Any]:
+        return (await _dcall(w.a, ANA, w.pkg, "close_visit", payload),
+                await _delegated(w.a, ANA, w.pkg, "close_visit", payload))
+
+    direct, asked = _run(w, go)
+    for status, (detail, _headers) in (direct, asked):
+        assert status == 422, detail
+        assert detail["code"] == "set_conflict"
+        assert "`status`" in detail["message"] and "planned" not in detail["message"]
+        assert [e["field"] for e in detail["fieldErrors"]] == ["status"]
+    assert _record_row(w, w.rec) == before
+    assert _studio_runs(w) == runs
+    assert "Clash" not in _all_data(w)
+    rows = _ran(w, w.pkg, "close_visit")
+    assert [(r["outcome"], r.get("reason")) for r in rows] == [
+        ("refused", "set_conflict"), ("refused", "set_conflict")]
+
+
+def test_r8_f10b2a_a_preview_shows_the_set_and_commits_nothing(dworld) -> None:
+    """Acceptance 4. A preview of `close_visit` answers ``status=done``, and
+    the record does not change."""
+    w = dworld
+    before = _record_row(w, w.rec)
+
+    async def go() -> Any:
+        token = bind_tenant(w.a)
+        try:
+            return await invoke.invoke_action(
+                w.pkg, "close_visit",
+                request=_preview_request(w.pkg, "close_visit", {"id": w.rec, "data": {}}),
+                user=_user(w.a, ANA))
+        finally:
+            release_tenant(token)
+
+    got = _run(w, go)
+    assert got["record"]["data"]["status"] == "done", got
+    assert _record_row(w, w.rec) == before
+    assert [r["outcome"] for r in _ran(w, w.pkg, "close_visit")] == ["simulated"]
+
+
+def test_r8_f10b2a_a_workflow_write_merges_the_set_at_the_park_and_the_write(
+        dworld, monkeypatch) -> None:
+    """Acceptance 5. The park and the write merge the set the same way, so
+    the digest at the park equals the digest at the write, and the write
+    stores ``status=done``. A node that also sends ``status`` parks nothing
+    and writes nothing."""
+    w = dworld
+    monkeypatch.setattr(invoke, "_holds_studio", _holds)
+    data = {"notes": "Flow"}
+
+    async def go() -> dict[str, Any]:
+        got: dict[str, Any] = {}
+        async with tenant_session(w.a) as db:
+            got["plan"] = await invoke.plan_workflow_write(
+                db, member=ANA, package_id=w.pkg, action="close_visit", data=data,
+                record_id=w.rec)
+            got["clash_plan"] = await invoke.plan_workflow_write(
+                db, member=ANA, package_id=w.pkg, action="close_visit",
+                data={"status": "planned"}, record_id=w.rec)
+        got["clash"] = await invoke.run_workflow_write(
+            organization_id=w.a, member=ANA, package_id=w.pkg, action="close_visit",
+            data={"status": "planned"}, record_id=w.rec, run_id=str(uuid.uuid4()),
+            node_id="write", expected_digest=got["plan"].digest, decision_id="d0")
+        got["clash_data"] = _data_of(w, w.rec)
+        got["wrote"] = await invoke.run_workflow_write(
+            organization_id=w.a, member=ANA, package_id=w.pkg, action="close_visit",
+            data=data, record_id=w.rec, run_id=str(uuid.uuid4()), node_id="write",
+            expected_digest=got["plan"].digest, decision_id="d1")
+        return got
+
+    got = _run(w, go)
+    merged = invoke.workflow_write_digest(
+        package_id=w.pkg, action="close_visit", uses="object:visit.update",
+        record_id=w.rec, data={**data, **_CLOSE})
+    assert got["plan"] is not None and got["plan"].digest == merged
+    assert got["clash_plan"] is None
+    assert got["clash"]["ok"] is False and got["clash"]["code"] == "set_conflict"
+    assert got["clash_data"]["status"] == "planned"
+    assert got["wrote"]["ok"] is True, got["wrote"]
+    assert _data_of(w, w.rec) == {**_DATA, **data, **_CLOSE}
+
+
+def test_r8_f10b2a_a_stored_set_on_a_delete_is_refused_at_the_door(
+        rworld, monkeypatch) -> None:
+    """Acceptance 6. A stored package with a set on a delete, which the
+    validator did not see, gets 422 ``bad_set`` at the door. A direct call,
+    an ask and a workflow write each write nothing."""
+    w = rworld
+    monkeypatch.setattr(invoke, "_holds_studio", _holds)
+    runs = _studio_runs(w)
+
+    async def go() -> dict[str, Any]:
+        await _add_stored_action(w, {"id": "wipe", "uses": "object:visit.delete",
+                                     "set": {"status": "done"}})
+        got: dict[str, Any] = {
+            "direct": await _dcall(w.a, ANA, w.pkg, "wipe", {"id": w.rec}),
+            "asked": await _delegated(w.a, ANA, w.pkg, "wipe", {"id": w.rec})}
+        async with tenant_session(w.a) as db:
+            got["plan"] = await invoke.plan_workflow_write(
+                db, member=ANA, package_id=w.pkg, action="wipe", data=None, record_id=w.rec)
+        got["flow"] = await invoke.run_workflow_write(
+            organization_id=w.a, member=ANA, package_id=w.pkg, action="wipe", data=None,
+            record_id=w.rec, run_id=str(uuid.uuid4()), node_id="write",
+            expected_digest="d", decision_id="d1")
+        return got
+
+    got = _run(w, go)
+    for status, (detail, _headers) in (got["direct"], got["asked"]):
+        assert status == 422, detail
+        assert detail == {"code": "bad_set", "message": invoke.BAD_SET_TEXT}
+    assert got["plan"] is None
+    assert got["flow"]["ok"] is False and got["flow"]["code"] == "bad_set"
+    assert _record_row(w, w.rec) is not None
+    assert _studio_runs(w) == runs
+    rows = _ran(w, w.pkg, "wipe")
+    assert [(r["outcome"], r.get("reason")) for r in rows] == [("refused", "bad_set")] * 3
+
+
+def test_r8_f10b2a_a_plain_update_behaves_as_before(dworld) -> None:
+    """Acceptance 7. `visit_update` declares no set. Its body sends
+    ``status``, and the door writes the body as sent."""
+    w = dworld
+
+    async def go() -> tuple[Any, Any]:
+        return (await _dcall(w.a, ANA, w.pkg, "visit_update",
+                             {"id": w.rec, "data": {"status": "done", "notes": "Plain"}}),
+                await _dcall(w.a, ANA, w.pkg, "visit_update",
+                             {"id": w.rec, "data": {"status": "planned"}}))
+
+    first, second = _run(w, go)
+    assert first[0] == 200 and second[0] == 200, (first, second)
+    assert first[1]["record"]["data"]["status"] == "done"
+    assert _data_of(w, w.rec) == {**_DATA, "notes": "Plain", "status": "planned"}
+
+
+def test_r8_f10b2a_an_update_body_with_no_data_runs_the_set_action(dworld) -> None:
+    """Review P3. A direct POST of `close_visit` with only the id merges the
+    set into empty data, and writes ``status=done``. A plain update with no
+    data is still 422 ``bad_input``, and writes nothing."""
+    w = dworld
+
+    async def go() -> tuple[Any, Any]:
+        return (await _dcall(w.a, ANA, w.pkg, "close_visit", {"id": w.rec}),
+                await _dcall(w.a, ANA, w.pkg, "visit_update", {"id": w.rec}))
+
+    closed, plain = _run(w, go)
+    assert closed[0] == 200, closed
+    assert closed[1]["record"]["data"]["status"] == "done"
+    assert _data_of(w, w.rec) == {**_DATA, **_CLOSE}
+    assert plain[0] == 422 and plain[1][0]["code"] == "bad_input", plain
+
+
+# ── STU-E3-2a: a record form submit emits one form event after the commit ──
+#
+# ae. With ``STUDIO_PRESS_ORGS`` open, a v2 proof that binds the form view
+#     ``new_visit`` commits one record, and then the door emits ONE
+#     ``studio.form.submitted``. At the emit the record is already visible to
+#     another connection, so the emit comes after the commit.
+# af. A form write whose audit row fails rolls back, and the door emits no
+#     event.
+
+_FORM_VIEW = {"id": "new_visit", "block": "form", "object": "visit",
+              "fields": ["site", "status", "notes"], "submit": "add"}
+
+
+def _form_headers(pid: str, action: str, view: str) -> dict[str, str]:
+    where = f"/studio/apps/{pid}/actions/{action}"
+    return {direct_proof.HEADER: direct_proof.sign(DIRECT_KEY, ANA, "POST", where, view=view),
+            direct_proof.VIEW_HEADER: view}
+
+
+@pytest.fixture
+def fworld(dworld, monkeypatch):
+    """A package of Ana with one form view and its object, and a spy on the
+    one emit path of the form event."""
+    w = dworld
+    monkeypatch.setattr(get_settings(), "studio_press_orgs", "*")
+    with w.p.admin_engine.connect() as c:
+        slug = c.execute(text("SELECT slug FROM apps WHERE id = CAST(:p AS uuid)"),
+                         {"p": w.pkg}).scalar_one()
+    manifest = {**_manifest(slug.rsplit("-", 1)[0], w.wf_a, w.wf_b), "views": [_FORM_VIEW]}
+
+    async def setup() -> None:
+        w.fpkg = await _package(w.a, ANA, manifest)
+        w.fobj, _ = await _object_with_record(w.a, w.fpkg)
+
+    _run(w, setup)
+    w.emitted = []
+
+    async def _spy(payload: dict[str, Any]) -> bool:
+        rid = payload.get("record_id")
+        w.emitted.append((payload, rid is not None and _record_row(w, rid) is not None))
+        return True
+
+    monkeypatch.setattr(invoke, "emit_form_event", _spy)
+    yield w
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM app_audit WHERE app_id = CAST(:p AS uuid)"), {"p": w.fpkg})
+        c.execute(text("DELETE FROM studio_objects WHERE package_id = CAST(:p AS uuid)"),
+                  {"p": w.fpkg})
+        c.execute(text("DELETE FROM apps WHERE id = CAST(:p AS uuid)"), {"p": w.fpkg})
+
+
+def test_r8_a_record_form_submit_commits_one_record_then_emits_one_form_event(fworld) -> None:
+    w = fworld
+    before = _record_count(w, w.fobj)
+    status, got = _run(w, lambda: _dcall(w.a, ANA, w.fpkg, "add", {"data": _DATA},
+                                         headers=_form_headers(w.fpkg, "add", "new_visit")))
+    assert status == 200, got
+    rid = got["record"]["id"]
+    assert _record_count(w, w.fobj) == before + 1
+    ((payload, committed),) = w.emitted
+    assert committed, "the form event went out before the record was committed"
+    assert payload == {"package_id": w.fpkg, "view": "new_visit", "action": "add",
+                       "actor": ANA, "record_id": rid}
+    assert [r[3]["outcome"] for r in _audits(w, w.fpkg)] == ["ran"]
+
+
+def test_r8_a_form_write_that_rolls_back_emits_no_event(fworld, monkeypatch) -> None:
+    w = fworld
+    count = _record_count(w, w.fobj)
+    monkeypatch.setattr(apps_common, "_APP_AUDIT_SQL",
+                        "INSERT INTO app_audit (no_such_column) VALUES (1)")
+
+    async def go() -> None:
+        with pytest.raises(Exception) as err:
+            await _dcall(w.a, ANA, w.fpkg, "add", {"data": {**_DATA, "site": "Rolled back"}},
+                         headers=_form_headers(w.fpkg, "add", "new_visit"))
+        assert not isinstance(err.value, HTTPException)
+
+    _run(w, go)
+    assert _record_count(w, w.fobj) == count
+    assert w.emitted == []
+
+
+def test_r8_a_form_body_off_the_view_is_422_and_writes_nothing(fworld) -> None:
+    w = fworld
+    count = _record_count(w, w.fobj)
+    status, (detail, _) = _run(w, lambda: _dcall(
+        w.a, ANA, w.fpkg, "add", {"data": {**_DATA, "fee": 5}},
+        headers=_form_headers(w.fpkg, "add", "new_visit")))
+    assert (status, detail["code"]) == (422, "view_mismatch")
+    assert _record_count(w, w.fobj) == count and w.emitted == []
+    assert [(r[3]["outcome"], r[3]["reason"]) for r in _audits(w, w.fpkg)] == [
+        ("refused", "view_mismatch")]

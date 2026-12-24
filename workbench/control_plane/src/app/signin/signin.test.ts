@@ -631,3 +631,65 @@ describe("the email OTP provider ships dark and rides the one session (CP-2d)", 
     expect(form).toContain('from "@/components/ui/Input"');
   });
 });
+
+// ── AROH-5 (task 4242): an unverified Google address is refused ─────────────
+//
+// The rule runs in `lib/googleEmailVerified.test.ts`. These pin that the
+// `signIn` callback calls it, before the resolve gate, with the provider of
+// THIS sign-in, and that the refusal has copy.
+describe("the Google email_verified check (AROH-5)", () => {
+  it("runs in signIn before the resolve gate", () => {
+    const signIn = callbackBody(authSrc, "signIn");
+    const check = signIn.indexOf(
+      "refusesUnverifiedGoogleEmail(process.env, account?.provider, profile)",
+    );
+    const gate = signIn.indexOf("process.env.CUSTOMER_CONSOLE_RESOLVE_ENABLED");
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(gate);
+    expect(signIn).toContain('return "/signin?error=EmailUnverified";');
+  });
+
+  it("has copy for its refusal", () => {
+    const copy = signInErrorMessage("EmailUnverified");
+    expect(copy).toBeTruthy();
+    expect(copy).toContain("Google");
+  });
+});
+
+// ── Task 6349: an Entra address of an unverified domain is refused ──────────
+//
+// The rule runs in `lib/entraEmailVerified.test.ts`. These pin that the
+// `signIn` callback calls it with the provider of THIS sign-in, after the
+// Google check and before the resolve gate and its early `return true`. A
+// refusal there stops the sign-in, so the `jwt` callback never stores the
+// address. The send leg of the email code returns earlier, and that is right:
+// it is not a Microsoft sign-in.
+describe("the Entra xms_edov check (task 6349)", () => {
+  it("runs in signIn before the resolve gate and its return true", () => {
+    const signIn = callbackBody(authSrc, "signIn");
+    const check = signIn.indexOf(
+      "refusesUnverifiedEntraEmail(process.env, account?.provider, profile)",
+    );
+    const google = signIn.indexOf("refusesUnverifiedGoogleEmail(");
+    const gate = signIn.indexOf(
+      'if (process.env.CUSTOMER_CONSOLE_RESOLVE_ENABLED !== "true") return true;',
+    );
+    const resolve = signIn.indexOf("/signin/resolve");
+    expect(check).toBeGreaterThan(-1);
+    expect(gate).toBeGreaterThan(-1);
+    expect(check).toBeGreaterThan(google);
+    expect(check).toBeLessThan(gate);
+    expect(check).toBeLessThan(resolve);
+    // The only `return true` before the check is the send leg of the code.
+    const before = signIn.slice(0, check).match(/return true;/g) ?? [];
+    expect(before.length).toBe(1);
+    expect(signIn).toContain('return "/signin?error=EntraDomainUnverified";');
+  });
+
+  it("has copy for its refusal that is not an authorization denial", () => {
+    const copy = signInErrorMessage("EntraDomainUnverified");
+    expect(copy).toBeTruthy();
+    expect(copy).toContain("Microsoft");
+    expect(copy).not.toMatch(/access denied|isn't authorized/i);
+  });
+});

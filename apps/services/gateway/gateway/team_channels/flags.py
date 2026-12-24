@@ -1,0 +1,95 @@
+"""The switches of team channels (FO-43b, task 5512) and of team chats (TC-2a).
+
+``TEAM_CHANNELS_ORGS`` is a comma list of organization ids. ``*`` opens every
+org. Empty opens none, and that is the default. :func:`team_channels_allowed`
+is the one reader. It reads the value on each call, so a reload of the
+settings (SIGHUP, ``docs/flag_reload.md``) applies with no restart.
+
+The flag gates the routes of ``routes/admin/team_channel_policy.py``. It
+also gates the run path: ``run_tools.open_channel_run`` opens no run, and
+``adapters.send_to_channel`` and the email adapter (``email_adapter.py``)
+send nothing, while the flag does not hold the org. The gate of a group
+write (``routes/admin/_common.assert_group_rule_gate``) reads a stored
+policy whatever the flag says. A flip on a box is gate
+``enforcement-flip``, after the owner approves it (D-CHT-6).
+
+``TEAM_CHATS_ORGS`` (task 6036, ``project-docs/specs/team_chats.md`` §7) is a
+second list of the same form. :func:`team_chats_allowed` is its one reader.
+It opens the history of a group, and the flip is the owner's only
+(``work_plan.md`` §6 D4).
+
+``TEAM_CHATS_OFF_ORGS`` (TC-L8, task 6174) turns Team chats off for one company
+while ``TEAM_CHATS_ORGS`` is ``*``. It wins over that list, also for Connect
+WhatsApp, and :func:`team_chats_allowed` is its one reader too.
+
+``TEAM_CHATS_CONNECT_ORGS`` (D272, TC-WA-1, ``team_chats.md`` §7.12.1) is a
+third list of the same form. :func:`team_chats_connect_allowed` is its one
+reader, and it also needs ``TEAM_CHATS_ORGS``. It gates Connect WhatsApp, its
+routes and the door of the link service. The flip is the owner's only.
+
+``TEAM_CHATS_VOICE_ORGS`` (TC-8b, task 6464, ``team_chats.md`` §7.11) is a
+fourth list of the same form. :func:`team_chats_voice_allowed` is its one
+reader, and it also needs the two lists above. It lets the gateway send the
+voice notes of a linked group to the speech service. The flip is the owner's
+only.
+
+``TEAM_CHATS_DAY_PUSH_ORGS`` (TC-9d, D-TCH-13, §7.13.5) is one more list of the
+same form. :func:`team_chats_day_push_allowed` is its one reader, and it also
+needs ``TEAM_CHATS_ORGS``. It gates the morning push of the groups, which
+reaches the phone of a person. The flip is the owner's only.
+"""
+
+from __future__ import annotations
+
+
+def _listed(setting: str, organization_id: str | None, *, on_fault: bool = False) -> bool:
+    """True when the comma list *setting* holds the org, or holds ``*``.
+
+    The org comes from the session, never from the request (R5). A fault
+    gives *on_fault*, which must be the value that closes the feature.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    try:
+        from acb_common import get_settings
+
+        raw = str(getattr(get_settings(), setting, "") or "")
+    except Exception:
+        return on_fault
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+def team_channels_allowed(organization_id: str | None) -> bool:
+    """True when ``TEAM_CHANNELS_ORGS`` opens the org."""
+    return _listed("team_channels_orgs", organization_id)
+
+
+def team_chats_allowed(organization_id: str | None) -> bool:
+    """True when ``TEAM_CHATS_ORGS`` opens the org and ``TEAM_CHATS_OFF_ORGS``
+    does not close it."""
+    return _listed("team_chats_orgs", organization_id) and not _listed(
+        "team_chats_off_orgs", organization_id, on_fault=True)
+
+
+def team_chats_connect_allowed(organization_id: str | None) -> bool:
+    """True when ``TEAM_CHATS_CONNECT_ORGS`` AND ``TEAM_CHATS_ORGS`` open the
+    org. The door of the link service and the routes of Connect WhatsApp ask
+    it (``team_chats.md`` §7.12.1)."""
+    return _listed("team_chats_connect_orgs", organization_id) and team_chats_allowed(
+        organization_id)
+
+
+def team_chats_voice_allowed(organization_id: str | None) -> bool:
+    """True when ``TEAM_CHATS_VOICE_ORGS`` opens the org, and Connect WhatsApp
+    is open for it too (``team_chats.md`` §7.11 item 10)."""
+    return _listed("team_chats_voice_orgs", organization_id) and team_chats_connect_allowed(
+        organization_id)
+
+
+def team_chats_day_push_allowed(organization_id: str | None) -> bool:
+    """True when ``TEAM_CHATS_DAY_PUSH_ORGS`` AND ``TEAM_CHATS_ORGS`` open the
+    org. The plan and the claim of the morning push ask it."""
+    return _listed("team_chats_day_push_orgs", organization_id) and team_chats_allowed(
+        organization_id)

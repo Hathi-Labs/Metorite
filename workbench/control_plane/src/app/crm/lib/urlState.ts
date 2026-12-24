@@ -9,6 +9,8 @@
 // All of it is parse/serialize over URLSearchParams, so it is pure and the
 // deep-link behaviour is testable without a browser.
 
+import { hasPlaceFilter, parsePlaceFilter, placeQuery, type PlaceFilter } from "./places";
+import { parseExplore, writeExplore, type ExploreChoice } from "./exploreUrl";
 import { isSettingsSection, type SettingsSectionId } from "./settingsSections";
 import { ENTITIES, type EntitySlug } from "./types";
 
@@ -73,6 +75,14 @@ export function shownRecordTab(entity: EntitySlug, tab: RecordTab): RecordTab {
  * `module` is the list of one generic Zoho module (WS-53 CRM-Q6b). `?module=`
  * names it, and a `module` tab with no valid name opens Deals.
  *
+ * `forms` is the lead capture forms (CRM-FORMS-UI, task 4934). `?form=` names
+ * one form (`new` makes one), and `?ftab=` picks its tab. The tab shows only
+ * for a Native org with `CRM_FORMS_ORGS` on, and `lib/forms/formsFlag.ts` owns
+ * that rule.
+ *
+ * `products` is the prices of the catalog products (CRX 10f-1, task 6199). The tab
+ * shows while `prices` of `GET /crm/mode` is true (`usePricesFlag`).
+ *
  * The old `board` tab is gone (CRM-Q3, spec section 18.4). The board is the
  * `board` LAYOUT of the Deals view, and `LEGACY_TABS` keeps the old links alive.
  *
@@ -80,11 +90,63 @@ export function shownRecordTab(entity: EntitySlug, tab: RecordTab): RecordTab {
  * load effect both have to learn it, or the tab parses, the row highlights
  * and the screen keeps showing whatever was there.
  */
-export const NON_ENTITY_TABS = ["settings", "reports", "module"] as const;
+export const NON_ENTITY_TABS = ["settings", "reports", "module", "forms", "products"] as const;
 export type NonEntityTab = (typeof NON_ENTITY_TABS)[number];
 
-/** How a Deals or Leads view draws its records. */
-export type CrmLayout = "list" | "board";
+/**
+ * The tabs inside the editor of one form (`?ftab=`). `embed` is the Share tab: the key stays, so old links work.
+ * `answers` is the Answers step of WF-3a. With `CRM_FORM_STUDIO_ORGS` off, the editor draws it as Edit. With it on,
+ * Edit is Design and `embed` is Publish.
+ */
+export const FORM_TABS = ["edit", "answers", "embed", "results"] as const;
+export type FormTab = (typeof FORM_TABS)[number];
+
+/** `?ftab=`. An unknown value opens Edit. */
+export function parseFormTab(value: string | null): FormTab {
+  return (FORM_TABS as readonly string[]).includes(value ?? "") ? (value as FormTab) : "edit";
+}
+
+/** The range of dates of the Results tab (`?fdays=`, task 6103). Only a range that is not "all" is in the link. */
+export const FORM_RANGES = ["all", "7", "30", "90"] as const;
+export type FormRange = (typeof FORM_RANGES)[number];
+
+/** A form that is not saved has no Share and no Results, so `?ftab=embed` and `?ftab=results` open Edit on it. */
+function parseNewTab(form: string | null, value: string | null): FormTab {
+  const tab = parseFormTab(value);
+  return form === "new" && (tab === "results" || tab === "embed") ? "edit" : tab;
+}
+
+/** The id that `?form=` uses for a form that is not saved yet. */
+export const NEW_FORM = "new";
+
+/**
+ * How a view draws its records. Leads and Deals have a board. The four lists of records have a
+ * map (CRX 11d, `crm_complete.md` §18.1 rule 1), for an org on `CRM_MAP_ORGS`.
+ */
+export type CrmLayout = "list" | "board" | "map";
+
+/** The view of the map in the address: `?mv=12.9716,77.5946,9.5` (CRX 11d). Rounded as `MapView` echoes. */
+export const MAP_VIEW_PARAM = "mv";
+/** The deepest zoom of the map part (`MapView`). */
+export const MAP_MAX_ZOOM = 18;
+export type MapViewValue = { lat: number; lng: number; zoom: number };
+
+/** `lat,lng,zoom`, or null for a value that is not a view on the earth. */
+export function parseMapView(raw: string | null): MapViewValue | null {
+  if (!raw) return null;
+  const parts = raw.split(",").map((p) => (p.trim() === "" ? Number.NaN : Number(p)));
+  if (parts.length !== 3 || !parts.every(Number.isFinite)) return null;
+  const [lat, lng, zoom] = parts;
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180 || zoom < 0 || zoom > 22) return null;
+  // The map part stops at MAP_MAX_ZOOM, so a link past it opens at its last zoom.
+  return { lat, lng, zoom: Math.min(zoom, MAP_MAX_ZOOM) };
+}
+
+/** The view as the address writes it: 4 decimals of a degree and 2 of a zoom. */
+export function formatMapView(view: MapViewValue): string {
+  const round = (n: number, d: number) => String(Math.round(n * 10 ** d) / 10 ** d);
+  return `${round(view.lat, 4)},${round(view.lng, 4)},${round(view.zoom, 2)}`;
+}
 
 /** The views that have a board. Leads columns are the Lead Status values. */
 export const BOARD_TABS = ["deals", "leads"] as const;
@@ -116,12 +178,51 @@ export const CUSTOM_PARAM = "cf.";
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
+/**
+ * The relation filters of a list (CRM-UI-4): "the records of this company" and
+ * "the records of this contact". The URL name is the wire name. `?contact=`
+ * is another parameter: it opens a record.
+ *
+ * The gateway decides which list takes which (`core.related_filters`), and it
+ * refuses the rest with a 422. So a value is sent as it is. A value dropped
+ * here would show the whole list under a link that named one record.
+ */
+export const LINKED_PARAMS = ["company_id", "contact_id"] as const;
+export type LinkedParam = (typeof LINKED_PARAMS)[number];
+export type Linked = Partial<Record<LinkedParam, string>>;
+
+/**
+ * The deal filters of a CRM Home link (AH-5, `navigation_shell.md` §4.6.9a).
+ * "Closing this month" opens the deal list with `?state=open`, and "Won this
+ * month" with `?state=won` and a `closed_*` range. The gateway applies each
+ * one (`core.deal_state_filter`, `core.extra_filters`), so the count of the
+ * list equals its tile.
+ *
+ * They are not `RANGE_KEYS`. A saved view refuses them (`views.FILTER_KEYS`),
+ * and the "+ Filter" panel offers no editor. Each one shows as a fixed chip
+ * that the member can only remove. A list with one draws no board, and it
+ * covers every pipeline, as the tile counts every pipeline.
+ */
+export const DEAL_STATES = ["open", "won"] as const;
+export type DealState = (typeof DEAL_STATES)[number];
+export const CLOSED_KEYS = ["closed_from", "closed_to"] as const;
+export type ClosedKey = (typeof CLOSED_KEYS)[number];
+export type ClosedRange = Partial<Record<ClosedKey, string>>;
+
 export type CrmView = {
   /** Which view is behind the sheet. `deals` is the landing tab. */
   tab: NonEntityTab | EntitySlug;
   /** List or board. Only Deals and Leads have a board; the rest are lists. */
   layout: CrmLayout;
-  /** The deal pipeline in view, or null for the remembered or default one. */
+  /**
+   * The centre and zoom of the Map layout (`?mv=`, CRX 11d). Null with no view in the address:
+   * the map fits its records. Optional, so a view built before the slice still type-checks.
+   */
+  mapView?: MapViewValue | null;
+  /**
+   * On Deals, the deal pipeline in view, or null for the remembered or default
+   * one. On Leads, a lead pipeline or `none` (CRM-M4b), or null for all leads.
+   */
   pipelineId: string | null;
   /** The record the sheet is showing, or null when it is closed. */
   record: OpenRecord | null;
@@ -157,8 +258,27 @@ export type CrmView = {
   ranges: Partial<Record<RangeKey, string>>;
   /** Custom picklist filters (CRM-Q8): field key to the chosen options. */
   custom: Record<string, string[]>;
+  /**
+   * The place filter (CRX 11a): `place.country`, `place.state`, `place.city`
+   * or `place=none`, the gateway's own names. Optional, so a view built before
+   * the slice still type-checks: absent reads as no filter.
+   */
+  place?: PlaceFilter;
   /** The saved view in effect (`?view=`), or null. */
   viewId: string | null;
+  /**
+   * The relation filters of a list (CRM-UI-4). A list only: a board reads none.
+   * A saved view never holds one. Optional, so an older view still
+   * type-checks: absent reads as none.
+   */
+  linked?: Linked;
+  /**
+   * The deal state of a CRM Home link (`?state=`, AH-5). Deals only. Optional,
+   * so an older view still type-checks: absent reads as none.
+   */
+  state?: DealState | null;
+  /** The `closed_at` range of a CRM Home link (`?closed_from=`, AH-5). Deals only. */
+  closed?: ClosedRange;
   /**
    * The generic module of a `module` tab (`?module=`, WS-53 CRM-Q6b). Optional,
    * so a view built before CRM-Q6b still type-checks: absent reads as none.
@@ -175,6 +295,24 @@ export type CrmView = {
    * the page opens the default section.
    */
   section?: SettingsSectionId | null;
+  /**
+   * The form open on the forms tab (`?form=<id>`, or `new`). Optional, so a view
+   * built before CRM-FORMS-UI still type-checks: absent reads as the list.
+   */
+  form?: string | null;
+  /** The tab inside the editor (`?ftab=`). Edit unless the URL says embed. */
+  formTab?: FormTab;
+  /** The range of the Results tab (`?fdays=`). All time unless the URL names one. */
+  formRange?: FormRange;
+  /** The saved funnel open on the Reports tab (`?funnel=<id>`, CRX 5e). Absent reads as none. */
+  funnelId?: string | null;
+  /**
+   * The Explore report open on the Reports tab (`?x=`, `xm`, `xf`, `xg`, `xgf`, `xb`, CRX 9a). Its
+   * filters are the filters of this view. Absent reads as no Explore.
+   */
+  explore?: ExploreChoice | null;
+  /** `?answers=failed` of the Results tab: the failed answers only (task 5568). The bell opens it. */
+  failedAnswers?: boolean;
 };
 
 export type OpenModuleRecord = { module: string; id: string };
@@ -195,9 +333,18 @@ export const DEFAULT_VIEW: CrmView = {
   ranges: {},
   custom: {},
   viewId: null,
+  linked: {},
+  state: null,
+  closed: {},
   module: null,
   moduleRecord: null,
   section: null,
+  form: null,
+  formTab: "edit",
+  formRange: "all",
+  failedAnswers: false,
+  funnelId: null,
+  explore: null,
 };
 
 export function isEntity(value: string | null): value is EntitySlug {
@@ -243,6 +390,7 @@ export function parseView(search: string | URLSearchParams): CrmView {
   return {
     tab,
     layout: parseLayout(tab, legacy?.layout, params.get("layout"), params),
+    ...(isEntity(tab) && params.get("layout") === "map" ? { mapView: parseMapView(params.get(MAP_VIEW_PARAM)) } : {}),
     pipelineId: params.get("pipeline") || null,
     record,
     // A tab of no record means nothing, so it reads as the default. A generic
@@ -260,12 +408,28 @@ export function parseView(search: string | URLSearchParams): CrmView {
     source: params.get("source") || null,
     ranges: parseRanges(params),
     custom: parseCustom(params),
+    // CRX 11a: only a list of the four entities takes a place filter. The key
+    // is absent with none, so a view of before reads the same.
+    ...placeEntry(isEntity(tab) ? parsePlaceFilter(params) : {}),
     viewId: params.get("view") || null,
+    linked: isEntity(tab) ? parseLinked(params) : {},
+    // AH-5: the deal filters of a Home link. Only the deal list takes them.
+    state: tab === "deals" ? parseDealState(params.get("state")) : null,
+    closed: tab === "deals" ? parseClosed(params) : {},
     module: tab === "module" ? moduleName : null,
     moduleRecord: record ? null : moduleRecord,
     // Only the settings tab has a section, as only a module tab has a module.
     // An unknown value parses as null, and the page opens the default.
     section: tab === "settings" ? parseSection(params.get("section")) : null,
+    // Only the forms tab has a form, and only an open form has a tab.
+    form: tab === "forms" ? params.get("form") || null : null,
+    // A new form has no Embed tab, so it always opens on Edit.
+    formTab: tab === "forms" && params.get("form") ? parseNewTab(params.get("form"), params.get("ftab")) : "edit",
+    formRange: tab === "forms" && params.get("form") ? (FORM_RANGES.find((r) => r === params.get("fdays")) ?? "all") : "all",
+    funnelId: tab === "reports" ? params.get("funnel") || null : null,
+    explore: tab === "reports" ? parseExplore(params) : null,
+    // Only the Results tab of an open form has answers.
+    failedAnswers: tab === "forms" && !!params.get("form") && params.get("ftab") === "results" && params.get("answers") === "failed",
   };
 }
 
@@ -285,6 +449,50 @@ export function parseModuleRecord(value: string | null): OpenModuleRecord | null
   return isModuleName(name) && id ? { module: name, id } : null;
 }
 
+function parseLinked(params: URLSearchParams): Linked {
+  const out: Linked = {};
+  for (const key of LINKED_PARAMS) {
+    const value = params.get(key);
+    if (value) out[key] = value;
+  }
+  return out;
+}
+
+/** Is the list narrowed to the records of one company or contact? */
+export function hasLinked(view: Pick<CrmView, "linked">): boolean {
+  return LINKED_PARAMS.some((key) => Boolean(view.linked?.[key]));
+}
+
+/** `?state=`, or null for a value that is not a deal state (AH-5). */
+function parseDealState(value: string | null): DealState | null {
+  return (DEAL_STATES as readonly string[]).includes(value ?? "") ? (value as DealState) : null;
+}
+
+function parseClosed(params: URLSearchParams): ClosedRange {
+  const out: ClosedRange = {};
+  for (const key of CLOSED_KEYS) {
+    const value = params.get(key);
+    // A hand-edited date would be a 422 that empties the list.
+    if (value && ISO_DATE.test(value)) out[key] = value;
+  }
+  return out;
+}
+
+/** Does the view carry a deal filter of a CRM Home link (AH-5)? */
+export function hasHomeFilter(view: Pick<CrmView, "state" | "closed">): boolean {
+  return Boolean(view.state) || CLOSED_KEYS.some((key) => Boolean(view.closed?.[key]));
+}
+
+/**
+ * A list that no board can draw, and that covers every pipeline: a relation
+ * filter (CRM-UI-4) or a deal filter of a Home link (AH-5). The board would
+ * drop the filter without a word, and the remembered pipeline would narrow
+ * the list below the count of its link.
+ */
+export function listOnly(view: Pick<CrmView, "linked" | "state" | "closed">): boolean {
+  return hasLinked(view) || hasHomeFilter(view);
+}
+
 function parseRanges(params: URLSearchParams): Partial<Record<RangeKey, string>> {
   const out: Partial<Record<RangeKey, string>> = {};
   for (const key of RANGE_KEYS) {
@@ -293,6 +501,11 @@ function parseRanges(params: URLSearchParams): Partial<Record<RangeKey, string>>
     if (value && ISO_DATE.test(value)) out[key] = value;
   }
   return out;
+}
+
+/** `{ place }` for a place filter, or nothing, so a view of before keeps its keys. */
+function placeEntry(filter: PlaceFilter): { place?: PlaceFilter } {
+  return hasPlaceFilter(filter) ? { place: filter } : {};
 }
 
 function parseCustom(params: URLSearchParams): Record<string, string[]> {
@@ -312,7 +525,15 @@ function parseLayout(
   raw: string | null,
   params: URLSearchParams,
 ): CrmLayout {
+  // CRX 11d: the map takes each filter of the list, so a relation or a Home filter keeps it.
+  if (raw === "map" && isEntity(tab)) return "map";
   if (!hasBoard(tab)) return "list";
+  // A board cannot filter by a relation (CRM-UI-4), whatever the URL says.
+  if (LINKED_PARAMS.some((key) => params.get(key))) return "list";
+  // Nor by a deal filter of a Home link (AH-5): the link names a list.
+  if (tab === "deals" && hasHomeFilter({ state: parseDealState(params.get("state")), closed: parseClosed(params) })) {
+    return "list";
+  }
   if (raw === "board" || raw === "list") return raw;
   if (legacy) return legacy;
   // An old list link such as `?tab=deals&status=X` carries a filter. The board
@@ -357,16 +578,31 @@ export function serializeView(view: CrmView): string {
   if (view.tab !== "deals") params.set("tab", view.tab);
   if (view.tab === "module" && view.module) params.set("module", view.module);
   if (view.tab === "settings" && view.section) params.set("section", view.section);
+  if (view.tab === "reports" && view.funnelId) params.set("funnel", view.funnelId);
+  if (view.tab === "reports" && view.explore) writeExplore(params, view.explore);
+  if (view.tab === "forms" && view.form) {
+    params.set("form", view.form);
+    if (view.formTab && view.formTab !== "edit" && (view.form !== NEW_FORM || view.formTab === "answers")) params.set("ftab", view.formTab);
+    if (view.formRange && view.formRange !== "all" && view.form !== NEW_FORM) params.set("fdays", view.formRange);
+    if (view.formTab === "results" && view.failedAnswers) params.set("answers", "failed");
+  }
   // A board that carries a filter says so, or the link would reopen as a list
   // (parseLayout): the filter is what the reader sent.
   const filtered = Boolean(view.q.trim() || view.statusId || view.sort);
   if (
-    hasBoard(view.tab) &&
+    (hasBoard(view.tab) || (isEntity(view.tab) && view.layout === "map")) &&
     (view.layout !== defaultLayout(view.tab) || (filtered && view.layout === "board"))
   ) {
     params.set("layout", view.layout);
   }
-  if (view.pipelineId && view.tab === "deals") params.set("pipeline", view.pipelineId);
+  if (isEntity(view.tab) && view.layout === "map" && view.mapView) {
+    params.set(MAP_VIEW_PARAM, formatMapView(view.mapView));
+  }
+  // A deal pipeline on Deals, a lead pipeline on Leads (CRM-M4b), and the
+  // pipeline of the Reports tab (CRM-M3f).
+  if (view.pipelineId && (view.tab === "deals" || view.tab === "leads" || view.tab === "reports")) {
+    params.set("pipeline", view.pipelineId);
+  }
   if (view.q.trim()) params.set("q", view.q.trim());
   if (view.statusId) params.set("status", view.statusId);
   if (view.includeConverted) params.set("converted", "1");
@@ -384,6 +620,22 @@ export function serializeView(view: CrmView): string {
   }
   for (const [key, items] of Object.entries(view.custom)) {
     if (items.length > 0) params.set(`${CUSTOM_PARAM}${key}`, items.join(","));
+  }
+  if (isEntity(view.tab)) {
+    for (const [key, value] of Object.entries(placeQuery(view.place))) params.set(key, value);
+  }
+  if (isEntity(view.tab)) {
+    for (const key of LINKED_PARAMS) {
+      const value = view.linked?.[key];
+      if (value) params.set(key, value);
+    }
+  }
+  if (view.tab === "deals") {
+    if (view.state) params.set("state", view.state);
+    for (const key of CLOSED_KEYS) {
+      const value = view.closed?.[key];
+      if (value) params.set(key, value);
+    }
   }
   if (view.viewId) params.set("view", view.viewId);
   if (view.record) {
@@ -454,21 +706,57 @@ export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
     ...view,
     tab,
     layout: defaultLayout(tab),
+    // The view of the map belongs to one list: a view with none keeps its shape.
+    ...(view.mapView ? { mapView: null } : {}),
     record: null,
     recordTab: "overview",
     statusId: null,
     includeConverted: false,
     sort: null,
     dir: "desc",
+    // CRM-M4b: a deal pipeline names no lead pipeline, and the other way round.
+    // The Reports tab starts on "All pipelines" and leaves no choice behind
+    // (CRM-M3f). The Deals board keeps its own remembered pipeline.
+    pipelineId: [tab, view.tab].some((t) => t === "leads" || t === "reports") ? null : view.pipelineId,
     // The new filters name fields of one entity, so none travels. `owner` does.
     source: null,
     ranges: {},
     custom: {},
+    place: undefined,
     viewId: null,
+    linked: {},
+    state: null,
+    closed: {},
     module: null,
     moduleRecord: null,
     section: null,
+    form: null,
+    formTab: "edit",
+    formRange: "all",
+    failedAnswers: false,
+    funnelId: null,
+    explore: null,
   };
+}
+
+/** Open one form on the forms tab (`new` for a form that is not saved). It starts on Edit. */
+export function openForm(view: CrmView, id: string, formTab: FormTab = "edit"): CrmView {
+  return { ...selectTab(view, "forms"), form: id, formTab, formRange: "all", failedAnswers: false };
+}
+
+/** Back to the list of forms. */
+export function closeForm(view: CrmView): CrmView {
+  return { ...view, form: null, formTab: "edit", formRange: "all", failedAnswers: false };
+}
+
+/** A tab inside the editor of one form. */
+export function selectFormTab(view: CrmView, formTab: FormTab): CrmView {
+  return { ...view, formTab, failedAnswers: false };
+}
+
+/** The range of dates of the Results tab. The link keeps it. */
+export function selectFormRange(view: CrmView, formRange: FormRange): CrmView {
+  return { ...view, formRange };
 }
 
 /**
@@ -491,6 +779,8 @@ export function selectSection(view: CrmView, section: SettingsSectionId): CrmVie
  * on the oldest and smallest rows.
  */
 export function applySort(view: CrmView, key: string): CrmView {
+  // The empty key is the default order of the phone choice (CRM-UX-2).
+  if (!key) return { ...view, sort: null, dir: "desc" };
   if (view.sort === key) {
     return { ...view, dir: view.dir === "asc" ? "desc" : "asc" };
   }
@@ -499,7 +789,13 @@ export function applySort(view: CrmView, key: string): CrmView {
 
 /** The list or board switch. A tab with no board stays a list. */
 export function selectLayout(view: CrmView, layout: CrmLayout): CrmView {
-  if (!hasBoard(view.tab) || layout === view.layout) return view;
+  if (layout === view.layout) return view;
+  // CRX 11d: the map of a list of records. It keeps every filter and the sheet.
+  if (layout === "map") return isEntity(view.tab) ? { ...view, layout } : view;
+  if (!hasBoard(view.tab)) return layout === "list" && view.layout === "map" ? { ...view, layout } : view;
+  // The board would drop the relation filter without a word (CRM-UI-4), and
+  // the deal filter of a Home link too (AH-5).
+  if (layout === "board" && listOnly(view)) return view;
   // A status lane is a list filter and a board column at once. Keep it off the
   // board, where the columns already are the statuses.
   return { ...view, layout, record: view.record, statusId: layout === "board" ? null : view.statusId };
@@ -508,4 +804,15 @@ export function selectLayout(view: CrmView, layout: CrmLayout): CrmView {
 /** The pipeline picker. It changes the lanes, so it closes no record. */
 export function selectPipeline(view: CrmView, pipelineId: string | null): CrmView {
   return { ...view, pipelineId, statusId: null };
+}
+
+/**
+ * The Map layout is for an org on `CRM_MAP_ORGS` (`map` of `GET /crm/mode`). Off the flag a
+ * `?layout=map` link opens the list, as `withPlaces` drops a place filter. `null` is "not known
+ * yet": the view stays, and the page waits for the answer.
+ */
+export function withMap<V extends { layout: CrmLayout; mapView?: MapViewValue | null }>(view: V, on: boolean | null): V {
+  if (on !== false || view.layout !== "map") return view;
+  const { mapView: _dropped, ...rest } = view;
+  return { ...rest, layout: "list" } as V;
 }

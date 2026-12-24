@@ -32,9 +32,10 @@ who may write a grant (D-OP-11). What is deliberately NOT here: a bulk
 
 from __future__ import annotations
 
+import contextlib
 import json
-import mimetypes
-from pathlib import Path
+import uuid
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
@@ -42,6 +43,7 @@ from acb_common.card_body import CardWontFit
 from acb_common.no_person import NO_PERSON_TEXT, no_person_present
 
 from skill_projects import client as _client
+from skill_projects import task_files
 from skill_projects.client import (
     GatewayRefusal,
     data,
@@ -52,7 +54,17 @@ from skill_projects.client import (
     post_file,
     uuid_of,
 )
-from skill_projects.inbox import DECISIONS_OFF, _area_key, _clean_area_name, _my_area, subject_words
+from skill_projects.inbox import (
+    DECISIONS_OFF,
+    TEMPLATES_OFF,
+    UPDATE_HEALTHS,
+    UPDATES_OFF,
+    UPDATES_PAGE_MAX,
+    _area_key,
+    _clean_area_name,
+    _my_area,
+    subject_words,
+)
 from skill_projects.priority import (
     Removed,
     card_view,
@@ -70,23 +82,31 @@ from skill_projects.reads import (
     _names_of,
     _task_line,
     for_the_model,
+    is_root,
 )
 from skill_projects.refusals import REFUSED
 from skill_projects.writes import (
     _REOPENING,
-    CANCELLED,
     CARD_CONTEXT_LIMIT,
     FORGED_BATCH_ROWS,
+    JOINS_KEY,
     MAX_BATCH,
     OVERLAY_ARGUMENTS,
     REPORT_CHANGE_REFUSED,
+    AssignRefused,
+    _assignee_rows,
     _clears,
     _confirm,
+    _date_arg,
     _field_of,
     _fields_block,
+    _held_chat,
+    _held_param_refusal,
     _int_or_none,
+    _join_rows,
     _my_reminder,
     _node,
+    _not_confirmed,
     _one_named,
     _org_wide,
     _overlay_values,
@@ -98,6 +118,7 @@ from skill_projects.writes import (
     _resolve_assignee,
     _resolve_assignee_name,
     _same_chase,
+    _space_of,
     _split,
     _subtask_counts,
     _subtask_receipt,
@@ -105,9 +126,12 @@ from skill_projects.writes import (
     _subtasks_wanted,
     _task,
     _vocab,
+    _with_line,
     agent_assignee_refusal_as_text,
     ask_about_subtasks,
+    owner_refusal,
     shared_set_line,
+    shared_vocab_line,
     status_edit_refusal,
 )
 
@@ -245,10 +269,33 @@ def _short_ref(task: dict[str, Any]) -> str:
     return f"#{number} {data(title)}" if number is not None else data(title)
 
 
+async def _offer_undo(kind: str, row_id: str, version: Any) -> None:
+    """Offer Undo on the receipt of the archive card just approved (WT-6a).
+
+    Only while ``HELD_CLASS_C_ORGS`` holds the org, so the receipt line stays
+    dark with the flag. The Undo line reads that flag only, and not
+    ``HELD_CARD_WRITES_ORGS``. So it shows in a held chat and in an open chat
+    alike. ``ask_tools.publish_card_undo`` sends the row and its
+    version on the card's own channel. The browser then calls the unarchive
+    route under the member's session, with ``If-Match``. Nothing here writes,
+    and no fault of it changes the answer of the tool."""
+    try:
+        from acb_skills.ask_tools import publish_card_undo
+        from acb_skills.egress import held_class_c_on
+    except ImportError:  # pragma: no cover — platform package absent in isolation
+        return
+    if held_class_c_on():
+        await publish_card_undo(kind, row_id, None if version is None else str(version))
+
+
 # ── Projects ─────────────────────────────────────────────────────────────────
 
 
-@_annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
+# WT-6a: ``card_write`` lets a held chat keep it while HELD_CARD_WRITES_ORGS
+# and HELD_CLASS_C_ORGS both hold the org (``egress.HELD_CLASS_C_TOOLS``). The
+# Undo line of its receipt is gated on HELD_CLASS_C_ORGS only (``_offer_undo``).
+@_annotate(read_only=False, destructive=True, idempotent=True, open_world=False,
+           card_write=True)
 async def archive_project(project_id: str) -> str:
     """File a project and its whole subtree out of the default surfaces.
     ONE project per call. The card leads with how many projects the archive
@@ -282,13 +329,30 @@ async def archive_project(project_id: str) -> str:
             },
         ),
     ):
-        return CANCELLED
+        return _not_confirmed()
     result = (await post(f"/projects/nodes/{pid}/archive")) or {}
+    if result.get("updated_at"):
+        # The stamp that THIS archive wrote on the root row. A read after the
+        # archive could see a later archive by another member, and its Undo
+        # would then clear that one. No stamp (an older gateway) means no Undo.
+        with contextlib.suppress(Exception):
+            await _offer_undo("project", pid, result.get("updated_at"))
     return (
         f"Archived {data(node.get('name'))}: {_plural(int(result.get('projects') or 0), 'project')} "
         f"filed, {_plural(int(result.get('open_tasks') or 0), 'open task')} out of view."
         f"\n  project_id: {pid}"
     )
+
+
+#: Task 6484 (row HP-3a, A3 and A5). The gateway's refusal
+#: (``tree.HIDDEN_ARCHIVE_ROOT_REFUSED``), said before the card. It says "not
+#: visible to you", as HP-2 does, because ``test_projects_agent_grants.py``
+#: allows no new permission claim in a tool. The skill imports no gateway code,
+#: and ``test_hidden_parent_flag.py`` pins the rest of the sentence.
+HIDDEN_ARCHIVE_REFUSAL = (
+    "This was archived together with a space or project that is not visible to you. "
+    "Ask a person who can open it to restore it."
+)
 
 
 @_annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
@@ -302,6 +366,8 @@ async def unarchive_project(project_id: str) -> str:
     pid, node = await _node(project_id)
     if not node.get("archived_at"):
         return f"{data(node.get('name'))} is not archived."
+    if node.get("archived_root_hidden") is True:
+        return HIDDEN_ARCHIVE_REFUSAL
     origin = node.get("archived_root_id")
     if origin and str(origin) != pid:
         # The route's 422 (tree.py `unarchive_node`), said before the card.
@@ -326,7 +392,7 @@ async def unarchive_project(project_id: str) -> str:
             },
         ),
     ):
-        return CANCELLED
+        return _not_confirmed()
     result = (await post(f"/projects/nodes/{pid}/unarchive")) or {}
     return (
         f"Restored {data(node.get('name'))}: {_plural(int(result.get('projects') or 0), 'project')} "
@@ -368,7 +434,7 @@ async def delete_project(project_id: str) -> str:
             },
         ),
     ):
-        return CANCELLED
+        return _not_confirmed()
     result = (await delete(f"/projects/nodes/{pid}")) or {}
     gone = result.get("cascaded") or {}
     return (
@@ -453,7 +519,7 @@ async def convert_folder_to_project(project_id: str) -> str:
         detail=f"{name} · the projects inside it become subprojects",
         context=_guard_card(impact, rest),
     ):
-        return CANCELLED
+        return _not_confirmed()
     await post(f"/projects/nodes/{pid}/convert", {"to": "project"})
     return (
         f"Converted {name} to a project. The {_plural(len(kids), 'project')} inside it "
@@ -620,16 +686,18 @@ async def delete_task(task_id: str, subtasks_to_delete: str = "none") -> str:
         # The task is the first row, so a yes always ticks it. A card where
         # the member cleared it is no yes to the delete.
         if not isinstance(answer, frozenset) or tid not in answer:
-            return CANCELLED
+            return _not_confirmed()
         if not answer <= {r["id"] for r in rows}:
             return FORGED_BATCH_ROWS
         chosen = frozenset(answer - {tid})
     elif not answer:
-        return CANCELLED
-    if len(chosen) > DELETE_QUERY_IDS:
-        # Only "all" gets here: a card with tick boxes holds under 100 rows,
-        # and a wider tree refuses any list above. A flag has no id list to
-        # overrun the URL.
+        return _not_confirmed()
+    if len(chosen) > DELETE_QUERY_IDS or (chosen and chosen == frozenset(offered)):
+        # "All" sends the flag, as the app does. A named list that holds a
+        # subtask of an archived project gets a 409 (ARC-2b), and "all" keeps
+        # that subtask. A flag has no id list to overrun the URL either: a card
+        # with tick boxes holds under 100 rows, and a wider tree refuses any
+        # list above.
         params: dict[str, Any] | None = {"delete_all_subtasks": "true"}
     else:
         params = {"delete_subtask_ids": sorted(chosen)} if chosen else None
@@ -705,6 +773,16 @@ def _spread(others: list[dict[str, Any]], moving: str, index: int) -> list[tuple
     return [(nid, step * (i + 1)) for i, nid in enumerate(order)]
 
 
+#: Task 3852. A node under a parent that the member cannot see. The gateway
+#: refuses its move to the top level with words of its own. The chat says
+#: so before the card, and it never names the parent (§14.9 rule 4).
+HIDDEN_PARENT_REFUSAL = (
+    "Its parent is not visible to you, so it cannot move to the top level, and "
+    "the order of its siblings cannot be read. Move it into a team space you "
+    "can see first, then move it to the top level."
+)
+
+
 def _plan_place(
     rows: list[dict[str, Any]], pid: str, parent_id: str | None, word: str, sibling: str
 ) -> tuple[float, list[tuple[str, float]], str] | str | None:
@@ -718,8 +796,8 @@ def _plan_place(
         # Only the true roots. The tree shows a node whose parent the member
         # cannot see as a root (tree.py `get_tree`). A spread that wrote
         # `parent_project_id: null` for it would make it a space (review
-        # round 1).
-        siblings = [n for n in rows if n.get("parent_project_id") is None]
+        # round 1). Task 3852: the flag marks it, also with no parent id.
+        siblings = [n for n in rows if is_root(n)]
     else:
         parent = _find_node(rows, parent_id)
         if parent is None:
@@ -803,7 +881,7 @@ async def move_project(
         return card
     title, detail, impact, rest = card
     if not await _confirm(title=title, detail=detail, context=_guard_card(impact, rest)):
-        return CANCELLED
+        return _not_confirmed()
     # The spread first, every row of it, as the tree drag writes it: the
     # node's own position means nothing until its siblings carry one.
     for sid, at in spread:
@@ -831,13 +909,18 @@ async def _move_target(
     the refusal. A reorder keeps the node's own parent."""
     parent: dict[str, Any] | None = None
     parent_id = ""
+    # Task 3852. A node under a hidden parent keeps that parent. A move to the
+    # top level and a reorder would both post `parent_project_id: null`, and
+    # the gateway reads that as a real re-parent to the top level.
+    if not parent_project_id.strip() and node.get("parent_hidden") is True:
+        return HIDDEN_PARENT_REFUSAL
     if parent_project_id.strip():
         parent_id, parent = await _node(parent_project_id)
         if parent_id == pid:
             return "A project cannot be moved under itself."
         if not word and str(parent.get("id")) == str(node.get("parent_project_id")):
             return f"{data(node.get('name'))} is already under {data(parent.get('name'))}."
-    elif not reorder and node.get("parent_project_id") is None:
+    elif not reorder and is_root(node):
         return f"{data(node.get('name'))} is already a space."
     rows = ((await get("/projects/tree")) or {}).get("rows") or []
     if not reorder:
@@ -908,7 +991,9 @@ async def _status_name(task: dict[str, Any]) -> str:
     return "(unknown)"
 
 
-@_annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
+# WT-6a: as ``archive_project``, behind HELD_CLASS_C_ORGS.
+@_annotate(read_only=False, destructive=True, idempotent=True, open_world=False,
+           card_write=True)
 async def archive_task(task_id: str, include_subtasks: str = "") -> str:
     """Shelve one task from every board, list, calendar and search. ONE
     task per call, from any status; archiving is a filing decision and
@@ -919,13 +1004,23 @@ async def archive_task(task_id: str, include_subtasks: str = "") -> str:
     unarchive_task is the undo, and it restores one task."""
     if _many(task_id):
         return f"archive_task {ONE_ACT}"
+    # WT-6a: a held chat archives ONE task, with Undo, and never a subtree.
+    # The Undo restores one row, so a cascade there would have none.
+    if str(include_subtasks or "").strip():
+        refused = await _held_param_refusal("archive_task", "include_subtasks")
+        if refused:
+            return refused
     wanted = _subtasks_wanted(include_subtasks)
     tid, task = await _task(task_id)
     if task.get("archived_at"):
         return f"{_ref(task)} is already archived."
     count = await _subtask_counts(tid)
     if wanted is None and count.total:
-        return ask_about_subtasks(task, count.total, "archive", count.capped)
+        if not await _held_chat():
+            return ask_about_subtasks(task, count.total, "archive", count.capped)
+        # A held chat cannot answer yes, so it does not ask. The card says
+        # that the subtasks stay on the board.
+        wanted = False
     lane = await _status_name(task)
     if wanted and count.total:
         tail = f"{_subtasks_phrase(count.total, 'archive', count.capped)} archived with it"
@@ -938,10 +1033,25 @@ async def archive_task(task_id: str, include_subtasks: str = "") -> str:
         detail=f"{_ref(task)} · {impact}",
         context=_guard_card(impact, rest),
     ):
-        return CANCELLED
+        return _not_confirmed()
     params = {"include_subtasks": True} if wanted else None
     row = await post(f"/projects/tasks/{tid}/archive", params=params)
     merged = {**task, **(row if isinstance(row, dict) else {})}
+    # Undo restores ONE task, as the unarchive route does. An archive that
+    # filed subtasks too offers no Undo, because the receipt could not put
+    # each of them back under its own version. Only an open chat can file
+    # them: a held chat refuses include_subtasks above.
+    # ``was_archived`` true: another member archived the task after the read
+    # above, and this call wrote nothing. Its ``updated_at`` is THAT archive's
+    # version, so an Undo would clear the other member's archive. A reply with
+    # no ``was_archived`` (an older gateway) offers none either, as
+    # ``archive_project`` reads a reply with no stamp.
+    if (
+        isinstance(row, dict)
+        and row.get("was_archived") is False
+        and not row.get("subtask_ids")
+    ):
+        await _offer_undo("task", tid, row.get("updated_at"))
     return "\n".join(
         ["Archived:", *_task_line(merged), *_subtask_receipt(row, "subtasks_archived", "archive")]
     )
@@ -986,7 +1096,7 @@ async def merge_tasks(target_task_id: str, source_task_ids: str) -> str:
         detail=impact,
         context=_guard_card(impact, rest),
     ):
-        return CANCELLED
+        return _not_confirmed()
     row = await post(f"/projects/tasks/{tid}/merge", {"sources": ids})
     merged = (row or {}).get("merged") or ids
     out = [f"Merged {len(merged)} into {_ref(target)}:", *_task_line({**target, **(row or {})})]
@@ -1129,6 +1239,33 @@ def _bulk_changes(body: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+async def _bulk_joins(tasks: list[dict[str, Any]], who: list[str]) -> dict[str, str]:
+    """Who a bulk assign adds, over each project of the selection (PJM-4).
+
+    The server answers for each task, so a project that refuses is one line of
+    the card. The tool refuses only when each project of the selection does. A
+    person who holds a task already is not new on it.
+    """
+    homes: dict[str, set[str]] = {}
+    for task in tasks if who else ():
+        held = {str(a).strip().lower() for a in task.get("assignees") or []}
+        homes.setdefault(str(task.get("project_id") or ""), set()).update(
+            a for a in who if a.lower() not in held)
+    joins: list[str] = []
+    refused: list[AssignRefused] = []
+    for home, new in homes.items():
+        try:
+            joins += (await _join_rows(home, sorted(new))).values()
+        except AssignRefused as exc:
+            refused.append(exc)
+    if refused and len(refused) == len(homes):
+        raise refused[0]
+    rows = {JOINS_KEY: ", ".join(dict.fromkeys(joins))} if joins else {}
+    if refused:
+        rows["will fail"] = f"{_plural(len(refused), 'project')}: {refused[0].reason}"
+    return rows
+
+
 @_annotate(read_only=False, destructive=True, idempotent=False, open_world=False)
 @takes_priority
 @agent_assignee_refusal_as_text
@@ -1204,6 +1341,13 @@ async def bulk_update(
     tasks = [(await _task(t))[1] for t in ids]
     impact = _bulk_impact(body, len(tasks))
     rest: dict[str, Any] = {**_bulk_changes(body), **subtasks}
+    # Task 3634 and 3636: an address to ADD that the people directory does not
+    # know, or whose person cannot open the task (not active, no login), is named
+    # on the card as the create cards name it (H-162), so the member sees it
+    # before the Approve. One lookup. A change with no address to add reads
+    # nothing. One fence round a comma list, and each address once.
+    rest.update(await _assignee_rows(list(dict.fromkeys(body.get("assignees_add") or []))))
+    rest.update(await _bulk_joins(tasks, body.get("assignees_add") or []))
     # Whole titles when the card holds them, and the UI cuts a long one with
     # its full title as the tooltip. Only a card too long for the limit clips
     # the titles, and the clip comes BEFORE the fence (owner, 2026-10-07).
@@ -1219,7 +1363,7 @@ async def bulk_update(
         detail=impact,
         context=_guard_card(impact, rest),
     ):
-        return CANCELLED
+        return _not_confirmed()
     result = (await post("/projects/tasks/bulk", body)) or {}
     out = [f"Applied to {result.get('applied', 0)} of {result.get('requested', len(ids))} tasks."]
     door = ("subtasks_archived", "archive") if body.get("action") else ("subtasks_completed", "complete")
@@ -1251,6 +1395,11 @@ def _overlay_shown(value: Any) -> str:
     return data(value)
 
 
+#: The arguments of ``personal``: set_my_overlay's, less ``todays_focus``. The cap of
+#: today's focus holds for one mark at a time, so the bulk route takes none.
+_BULK_OVERLAY_ARGUMENTS = tuple(a for a in OVERLAY_ARGUMENTS if a != "todays_focus")
+
+
 async def _bulk_personal(ids: list[str], personal: str) -> str:
     """``action: personal`` (``bulk.py`` ``validate_personal``): the member's
     own overlay on every task of the selection, under one class C card."""
@@ -1261,8 +1410,12 @@ async def _bulk_personal(ids: list[str], personal: str) -> str:
     if not isinstance(given, dict):
         return (
             "personal is a JSON object with set_my_overlay's arguments, for example "
-            f'{{"disposition": "someday"}}. The arguments are {", ".join(OVERLAY_ARGUMENTS)}.'
+            f'{{"disposition": "someday"}}. The arguments are {", ".join(_BULK_OVERLAY_ARGUMENTS)}.'
         )
+    if "todays_focus" in given:
+        # WS-MDC CC-2: the bulk route takes no mark, because the cap of
+        # today's focus holds for one mark at a time.
+        return "Mark today's focus on one task at a time, with set_my_overlay todays_focus."
     values = await _overlay_values(given, {})
     if isinstance(values, str):
         return values
@@ -1297,7 +1450,7 @@ async def _bulk_personal(ids: list[str], personal: str) -> str:
         detail=impact,
         context=_guard_card(impact, rest),
     ):
-        return CANCELLED
+        return _not_confirmed()
     applied, skipped, failed = 0, [], []
     for group_ids, group_values in groups:
         body = {"task_ids": group_ids, "action": "personal", "personal": group_values}
@@ -1378,7 +1531,7 @@ async def delete_comment(task_id: str, comment_id: str) -> str:
         detail=f"on {_ref(task)}",
         context=_guard_card(impact, {"task": _ref(task), "comment": data(row.get("body"))}),
     ):
-        return CANCELLED
+        return _not_confirmed()
     await delete(f"/projects/comments/{aid}")
     return f"Deleted your comment on {_ref(task)}.\n  full_id: {tid}"
 
@@ -1419,7 +1572,7 @@ async def revert_activity(task_id: str, activity_id: str) -> str:
         detail=impact,
         context=_guard_card(impact, {"task": _ref(task), **dict(lines)}),
     ):
-        return CANCELLED
+        return _not_confirmed()
     result = (await post(f"/projects/activities/{aid}/revert")) or {}
     reverted = ", ".join(result.get("reverted") or []) or "nothing"
     skipped = result.get("skipped") or []
@@ -1501,7 +1654,7 @@ async def delete_status(
             {"status": data(row.get("name")), "category": row.get("category"), "move to": where},
         ),
     ):
-        return CANCELLED
+        return _not_confirmed()
     params: dict[str, Any] = {}
     if target is not None:
         params["move_to"] = uuid_of(str(target.get("id")), "move_to")
@@ -1531,7 +1684,7 @@ async def set_status_set(project_id: str, mode: str, copy_from: str = "") -> str
         return "mode is inherit or own."
     pid, node = await _node(project_id)
     current = (await get(f"/projects/nodes/{pid}/status-set")) or {}
-    refused = status_edit_refusal(current, node.get("name"))
+    refused = status_edit_refusal(current, node.get("name"), switch=True)
     if refused:
         return refused
     if which == "inherit" and not current.get("can_inherit"):
@@ -1564,7 +1717,7 @@ async def set_status_set(project_id: str, mode: str, copy_from: str = "") -> str
         detail=f"{data(node.get('name'))} → {which} · {impact}",
         context=_guard_card(impact, rest),
     ):
-        return CANCELLED
+        return _not_confirmed()
     result = (await post(f"/projects/nodes/{pid}/status-set", payload)) or {}
     moved = result.get("moved", moving)
     return (
@@ -1583,21 +1736,28 @@ async def delete_type(project_id: str, type_name: str) -> str:
         return f"delete_type {ONE_ACT.replace('id', 'name')}"
     pid, node = await _node(project_id)
     row = _one_named(await _vocab(pid, "types"), type_name, "type")
+    refused = owner_refusal(row)
+    if refused:
+        return refused
     if _org_wide(row):
         return _shared_entry_text(row, "delete")
     if row.get("is_system"):
         return f"{data(row.get('name'))} is a system type and cannot be deleted."
     kid = uuid_of(str(row.get("id")), "type_id")
+    # HRD-9a: the type is the space's, so the card names the space and N.
+    space = await _space_of(pid, node)
     impact = (
-        f"1 type deleted · every task in {data(node.get('name'))}'s tree that carries it becomes "
+        f"1 type deleted · every task in the tree of {space.words} that carries it becomes "
         "untyped (the receipt carries the count)"
     )
     if not await _confirm(
         title="Delete this task type?",
-        detail=f"{data(row.get('name'))} in {data(node.get('name'))}",
+        detail=_with_line(
+            f"{data(row.get('name'))} in {space.words}", shared_vocab_line("types", space),
+        ),
         context=_guard_card(impact, {"type": data(row.get("name"))}),
     ):
-        return CANCELLED
+        return _not_confirmed()
     result = (await delete(f"/projects/types/{kid}")) or {}
     return (
         f"Deleted type {data(row.get('name'))}; {_plural(int(result.get('tasks_untyped') or 0), 'task')} "
@@ -1615,21 +1775,29 @@ async def delete_field(project_id: str, field: str) -> str:
         return f"delete_field {ONE_ACT.replace('id', 'name')}"
     pid, node = await _node(project_id)
     row = _field_of(await _vocab(pid, "fields"), field)
+    refused = owner_refusal(row)
+    if refused:
+        return refused
     if _org_wide(row):
         return _shared_entry_text(row, "delete")
     fid = uuid_of(str(row.get("id")), "field_id")
+    # HRD-9a: the field is the space's, so the card names the space and N.
+    space = await _space_of(pid, node)
     impact = (
         f"1 field deleted · every value under key {data(row.get('field_key'))} in "
-        f"{data(node.get('name'))}'s tree is cleared (the receipt carries the count)"
+        f"the tree of {space.words} is cleared (the receipt carries the count)"
     )
     if not await _confirm(
         title="Delete this custom field and its values?",
-        detail=f"{data(row.get('name'))} (key {data(row.get('field_key'))}) in {data(node.get('name'))}",
+        detail=_with_line(
+            f"{data(row.get('name'))} (key {data(row.get('field_key'))}) in {space.words}",
+            shared_vocab_line("fields", space),
+        ),
         context=_guard_card(
             impact, {"field": data(row.get("name")), "type": row.get("field_type")}
         ),
     ):
-        return CANCELLED
+        return _not_confirmed()
     result = (await delete(f"/projects/fields/{fid}")) or {}
     cleared = int(((result.get("cascaded") or {}).get("values_cleared")) or 0)
     return (
@@ -1647,18 +1815,26 @@ async def delete_tag(project_id: str, tag: str) -> str:
         return f"delete_tag {ONE_ACT.replace('id', 'name')}"
     pid, node = await _node(project_id)
     row = _one_named(await _vocab(pid, "tags"), tag, "tag")
+    refused = owner_refusal(row)
+    if refused:
+        return refused
     if _org_wide(row):
         return _shared_entry_text(row, "delete")
     gid = uuid_of(str(row.get("id")), "tag_id")
     hit = (await get(f"/projects/tags/{gid}/impact")) or {}
     tasks = int(hit.get("tasks") or 0)
     impact = f"1 tag deleted · {_plural(tasks, 'task')} untagged"
+    # HRD-9a: the tag is the space's, so the card names the space and N.
+    space = await _space_of(pid, node)
     if not await _confirm(
         title="Delete this tag?",
-        detail=f"{data(row.get('name'))} in {data(node.get('name'))} · {impact}",
+        detail=_with_line(
+            f"{data(row.get('name'))} in {space.words} · {impact}",
+            shared_vocab_line("tags", space),
+        ),
         context=_guard_card(impact, {"tag": data(row.get("name"))}),
     ):
-        return CANCELLED
+        return _not_confirmed()
     result = (await delete(f"/projects/tags/{gid}")) or {}
     stripped = int(((result.get("cascaded") or {}).get("tasks_untagged")) or 0)
     return f"Deleted tag {data(row.get('name'))}; {_plural(stripped, 'task')} untagged.\n  tag_id: {gid}"
@@ -1677,6 +1853,9 @@ async def merge_tags(project_id: str, tag: str, into: str) -> str:
     target = _one_named(rows, into, "tag")
     if source.get("id") == target.get("id"):
         return "A tag cannot be merged into itself."
+    refused = owner_refusal(source) or owner_refusal(target)
+    if refused:
+        return refused
     if _org_wide(source) or _org_wide(target):
         return _shared_entry_text(source if _org_wide(source) else target, "merge")
     sid = uuid_of(str(source.get("id")), "tag_id")
@@ -1689,14 +1868,19 @@ async def merge_tags(project_id: str, tag: str, into: str) -> str:
         f"{_plural(worn, 'task')} retagged {data(source.get('name'))} → "
         f"{data(target.get('name'))} · 1 tag deleted"
     )
+    # HRD-9a: both tags are the space's, so the card names the space and N.
+    space = await _space_of(pid, node)
     if not await _confirm(
         title="Merge these tags?",
-        detail=f"{data(source.get('name'))} into {data(target.get('name'))} in {data(node.get('name'))}",
+        detail=_with_line(
+            f"{data(source.get('name'))} into {data(target.get('name'))} in {space.words}",
+            shared_vocab_line("tags", space),
+        ),
         context=_guard_card(
             impact, {"from": data(source.get("name")), "into": data(target.get("name"))}
         ),
     ):
-        return CANCELLED
+        return _not_confirmed()
     result = (await post(f"/projects/tags/{sid}/merge", {"into_tag_id": tid})) or {}
     return (
         f"Merged {data(result.get('merged') or source.get('name'))} into "
@@ -1728,7 +1912,7 @@ async def delete_view(project_id: str, view_name: str) -> str:
         detail=f"{data(row.get('name'))} ({row.get('view_type')}) in {data(node.get('name'))}",
         context=_guard_card(impact, {"view": data(row.get("name")), "type": row.get("view_type")}),
     ):
-        return CANCELLED
+        return _not_confirmed()
     result = (await delete(f"/projects/views/{vid}")) or {}
     cascaded = result.get("cascaded") or {}
     return (
@@ -1759,7 +1943,7 @@ async def report_delete(report_id: str) -> str:
         detail=f"{data(row.get('name'))} · {scope}",
         context=_guard_card(impact, {"report": data(row.get("name")), "scope": scope}),
     ):
-        return CANCELLED
+        return _not_confirmed()
     await delete(f"/projects/reports/{rid}")
     return f"Deleted report {data(row.get('name'))}.\n  report_id: {rid}"
 
@@ -1783,7 +1967,7 @@ async def delete_attachment(task_id: str, attachment_id: str) -> str:
         detail=f"{data(row.get('name'))} from {_ref(task)}",
         context=_guard_card(impact, {"file": data(row.get("name")), "task": _ref(task)}),
     ):
-        return CANCELLED
+        return _not_confirmed()
     await delete(f"/projects/tasks/{tid}/attachments/{aid}")
     return f"Detached {data(row.get('name'))} from {_ref(task)}.\n  full_id: {tid}"
 
@@ -1825,7 +2009,7 @@ async def rename_area(area: str, new_name: str) -> str:
         detail=f"{data(row.get('name'))} → {data(clean)}",
         context=_guard_card(impact, {"area": data(row.get("name")), "name": data(clean)}),
     ):
-        return CANCELLED
+        return _not_confirmed()
     result = (await patch(f"/projects/my/areas/{aid}", {"name": clean})) or {}
     return f"Renamed the area to {data(result.get('name') or clean)}.\n  area_id: {aid}"
 
@@ -1853,7 +2037,7 @@ async def delete_area(area: str) -> str:
         detail=data(row.get("name")),
         context=_guard_card(impact, {"area": data(row.get("name"))}),
     ):
-        return CANCELLED
+        return _not_confirmed()
     result = (await delete(f"/projects/my/areas/{aid}")) or {}
     tasks = int(result.get("tasks") or 0)
     if result.get("outcome") == "archived":
@@ -1868,17 +2052,12 @@ async def delete_area(area: str) -> str:
 
 # ── Nudge and attach (WS-64 OP-6c, D-OP-9) ───────────────────────────────────
 
-#: What one task may hold in files, and the types the upload refuses. The
-#: route owns both (``attachments.py`` ``_TASK_ATTACHMENT_BUDGET``,
-#: ``tasks/attachments.py`` ``_BLOCKED_EXT``). The tool says them BEFORE the
-#: card, so a member never approves an upload that the route will refuse.
-#: ``test_projects_nudge_attach_tools.py`` pins each value to the route's.
-TASK_FILE_BUDGET = 10 * 1024 * 1024
-BLOCKED_FILE_TYPES = frozenset({".exe", ".dll", ".so", ".bat", ".cmd", ".sh", ".ps1", ".msi"})
-
-
-def _mb(size: int) -> str:
-    return f"{size / (1024 * 1024):.1f} MB"
+#: The budget, the blocked types and the checks of a task file are in
+#: ``task_files.py``, which ``create_task`` calls too (IMG-2). The names stay
+#: here for the tests and the callers that import them.
+TASK_FILE_BUDGET = task_files.TASK_FILE_BUDGET
+BLOCKED_FILE_TYPES = task_files.BLOCKED_FILE_TYPES
+_mb = task_files.mb
 
 
 def _nudge_refusal(task: dict[str, Any], mine: dict[str, Any]) -> str:
@@ -1939,7 +2118,7 @@ async def nudge_task(task_id: str) -> str:
         detail=f"{who} about {_ref(task)}",
         context=_guard_card(impact, rest),
     ):
-        return CANCELLED
+        return _not_confirmed()
     result = (await post(f"/projects/tasks/{tid}/nudge")) or {}
     if not result.get("notified"):
         skipped = ", ".join(data(x) for x in result.get("skipped") or []) or who
@@ -1963,29 +2142,16 @@ async def attach_to_task(task_id: str, file_name: str) -> str:
     if _many(task_id):
         return f"attach_to_task {ONE_ACT}"
     tid, task = await _task(task_id)
-    from acb_skills import attachment_tools
-
-    got = await attachment_tools.read_attachment_bytes(file_name)
+    got = await task_files.read_checked([file_name])
     if isinstance(got, str):
         return got
-    name, content = got
+    [(name, content)] = got
     size = len(content)
-    if not size:
-        return f"{data(name)} is empty, so there is nothing to attach."
-    if Path(name).suffix.lower() in BLOCKED_FILE_TYPES:
-        return f"File type not allowed: {data(name)}. Ask the member for another file."
-    if size > TASK_FILE_BUDGET:
-        return (
-            f"{data(name)} is {_mb(size)} and one task may hold {_mb(TASK_FILE_BUDGET)} "
-            "in total. Attach a smaller file."
-        )
     held = ((await get(f"/projects/tasks/{tid}/attachments")) or {}).get("rows") or []
     used = sum(int(f.get("size") or 0) for f in held)
-    if used + size > TASK_FILE_BUDGET:
-        return (
-            f"{_ref(task)} would hold {_mb(used + size)} with {data(name)}, and the limit is "
-            f"{_mb(TASK_FILE_BUDGET)}. It holds {_mb(used)} now. Detach a file first."
-        )
+    over = task_files.budget_refusal(got, used, _ref(task))
+    if over:
+        return over
     impact = (
         f"1 file of {_mb(size)} attached to {_ref(task)} · everyone who can open "
         "the task can open the file"
@@ -1999,9 +2165,12 @@ async def attach_to_task(task_id: str, file_name: str) -> str:
              "visible to": "everyone who can open the task"},
         ),
     ):
-        return CANCELLED
-    mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
-    row = (await post_file(f"/projects/tasks/{tid}/attachments", "file", name, content, mime)) or {}
+        return _not_confirmed()
+    row = (
+        await post_file(
+            f"/projects/tasks/{tid}/attachments", "file", name, content, task_files.mime_of(name)
+        )
+    ) or {}
     return (
         f"Attached {data(row.get('name') or name)} to {_ref(task)}."
         f"\n  full_id: {tid}\n  attachment_id: {row.get('attachment_id')}"
@@ -2056,6 +2225,47 @@ def _subject_or_refusal(tool: str, subject: str) -> tuple[str, str]:
         )
 
 
+def _me_as_subject(subject: str) -> str:
+    """The word ``me`` as the address of the member. The session gives it."""
+    if str(subject or "").strip().lower() == "me":
+        return _client.current_user_email()
+    return subject
+
+
+async def _join_or_refusal(
+    pid: str, node: dict[str, Any], subject: str, role: str, refused: str,
+) -> tuple[bool, str]:
+    """Is this write a Join, or what stops it? *refused* is the server's no to a
+    grant of a person who is not a project admin."""
+    if not refused:
+        return False, ""
+    joins, inside = await _may_join(pid, subject, role)
+    if inside:
+        return False, (
+            f"You are in {data(node.get('name'))} already. Nothing changed."
+            f"\n  project_id: {uuid_of(pid, 'project_id')}"
+        )
+    return joins, "" if joins else refused
+
+
+async def _may_join(pid: str, subject: str, role: str) -> tuple[bool, bool]:
+    """May the member join this project without a project admin, and are they in
+    it already? (PJM-3.)
+
+    The members read answers it: the project is open to everyone, and the
+    member is not in it. The route decides again (``assert_may_add_grant``).
+    """
+    if subject != _client.current_user_email().strip().lower():
+        return False, False
+    if str(role or "").strip().lower() not in ("", "member"):
+        return False, False
+    pid = uuid_of(pid, "project_id")
+    got = (await get(f"/projects/nodes/{pid}/members")) or {}
+    is_open = bool(got.get("open_here") or got.get("open_above"))
+    on, inside = bool(got.get("members_on")), bool(got.get("my_role"))
+    return on and is_open and not inside, on and inside
+
+
 def _unknown_group(subject: str, grants: dict[str, Any]) -> str:
     """A refusal when *subject* is ``group:<slug>`` and no such group exists.
 
@@ -2088,6 +2298,108 @@ def _unknown_group(subject: str, grants: dict[str, Any]) -> str:
             "an admin to make the group first."
         )
     return "\n".join(lines)
+
+
+#: The roles of a project member (WS-64 PJM-2, D-OP-18), as a card says them.
+_ROLE_WORDS = {"member": "Member", "admin": "Project admin"}
+_ROLE_IMPACT = {
+    "member": "they can create, change, move and delete any task, and change the statuses",
+    "admin": "they can also add and remove people, and archive or delete the project",
+}
+
+
+def _role_or_refusal(
+    role: str, subject: str, grants: dict[str, Any],
+) -> tuple[str, str]:
+    """``(role, "")``, or ``("", refusal)``. An empty *role* sends none.
+
+    ``admins`` is in the grants read only while the organization has project
+    members, so its absence is the server's answer that a role does nothing.
+    """
+    clean = str(role or "").strip().lower()
+    if not clean or (subject == "org" and clean == "member"):
+        return "", ""
+    if clean not in _ROLE_WORDS:
+        return "", f"{REFUSED} role is member or admin, so nothing was done."
+    if not isinstance(grants.get("admins"), list):
+        return "", (
+            f"{REFUSED} Project roles are not on for this organization yet, so nothing "
+            "was done.\nNext: To let them see the project, call the tool with no role."
+        )
+    if subject == "org":
+        return "", (
+            f"{REFUSED} Everyone in the company cannot be a project admin, so nothing was "
+            "done.\nNext: Ask the member which person or group gets the role."
+        )
+    return clean, ""
+
+
+#: The clauses of a change from project admin to member (PJM-2, review 1).
+LOWER_ROLE_IMPACT = (
+    "they can no longer add or remove people, or archive or delete the project, "
+    "unless they are an admin of the company. They still work on every task"
+)
+OWN_ROLE_CLAUSE = "This takes your own project admin role."
+
+
+async def _member_rows(pid: str) -> list[dict[str, Any]]:
+    """The rows of the members read, with ``last_admin`` and ``stays_admin``."""
+    pid = uuid_of(pid, "project_id")
+    return ((await get(f"/projects/nodes/{pid}/members")) or {}).get("rows") or []
+
+
+_STAYS_ADMIN = {
+    "lead": "this person leads the project. Choose another lead first",
+    "above": "of a role on a project above it. Change it there",
+    "group": "of a group that is a project admin here. Change the group",
+}
+
+
+def _stays_admin(pid: str, node: dict[str, Any], row: dict[str, Any]) -> str:
+    """Why a lower role here changes nothing for this person, or ``""``.
+
+    The members read says it (``members.stays_admin``), so the tool holds no
+    copy of rule 3. A card that says otherwise tells a lie.
+    """
+    why = _STAYS_ADMIN.get(str(row.get("stays_admin") or ""))
+    if not why:
+        return ""
+    return (
+        f"{subject_words(str(row.get('subject') or ''))} stays a project admin of "
+        f"{data(node.get('name'))}, because {why}. Nothing changed."
+        f"\n  project_id: {uuid_of(pid, 'project_id')}"
+    )
+
+
+async def _change_role(
+    pid: str, node: dict[str, Any], now: dict[str, Any], subject: str, role: str,
+) -> str:
+    """One card for a new role of a person or a group that has a grant."""
+    pid = uuid_of(pid, "project_id")
+    row = next((r for r in await _member_rows(pid)
+                if str(r.get("grant_id")) == str(now.get("id"))), {})
+    kept = _stays_admin(pid, node, row) if role == "member" else ""
+    if kept:
+        return kept
+    path, who = await _project_path(node), subject_words(subject)
+    impact = _ROLE_IMPACT[role] if role == "admin" else LOWER_ROLE_IMPACT
+    own = f"{OWN_ROLE_CLAUSE} " if role == "member" and row.get("last_admin") else ""
+    if not await _confirm(
+        title="Change the role of this member?",
+        detail=f"{path} · {who}: {_ROLE_WORDS[role]}",
+        context=_guard_card(
+            f"{own}the role changes: as a {_ROLE_WORDS[role].lower()}, {impact}",
+            {"project": path, "person": who,
+             "role": f"{_ROLE_WORDS[role]}, before {_ROLE_WORDS[now.get('role') or 'member']}",
+             "covers": "this project and every sub-project under it"},
+        ),
+    ):
+        return _not_confirmed()
+    made = (await post(f"/projects/nodes/{pid}/grants", {"subject": subject, "role": role})) or {}
+    return (
+        f"{who} is now a {_ROLE_WORDS[role].lower()} of {path}."
+        f"\n  project_id: {pid}\n  grant_id: {made.get('id')}"
+    )
 
 
 async def _sees_parent(node: dict[str, Any]) -> bool:
@@ -2126,7 +2438,7 @@ async def _revoke_warnings(
     rows = grants.get("rows") or []
     others = [g for g in rows if str(g.get("id")) != str(row.get("id"))]
     clauses = []
-    if not others and not node.get("parent_project_id"):
+    if not others and is_root(node):
         clauses.append(LAST_GRANT_CLAUSE)
     if (
         row.get("yours") is True
@@ -2158,48 +2470,72 @@ async def _project_path(node: dict[str, Any]) -> str:
 
 
 @_annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
-async def grant_access(project_id: str, subject: str) -> str:
+async def grant_access(project_id: str, subject: str, role: str = "") -> str:
     """Let more people see a project and every sub-project under it. subject
-    is org (everyone in the organization), group:<slug> (one group) or one
-    member's email address. ONE subject per call. The card names the project
-    path and who will see it. The server decides if the member may change who
-    can see the project, and a refusal comes back in its words."""
+    is org (everyone in the organization), group:<slug> (one group), one
+    member's email address, or me to join an open project. ONE subject per call. role is member or admin (a
+    project admin adds people). For a subject with access it changes the role.
+    The card names the project path and who will see it. The server decides if
+    the member may do it, and a refusal comes back in its words."""
     if _many(subject) or _many(project_id):
         return f"grant_access {ONE_ACT.replace('id', 'subject')}"
-    clean, refused = _subject_or_refusal("grant_access", subject)
+    clean, refused = _subject_or_refusal("grant_access", _me_as_subject(subject))
     if refused:
         return refused
     pid, node = await _node(project_id)
     refused = grant_refusal(node)
+    joins, refused = await _join_or_refusal(pid, node, clean, role, refused)
     if refused:
         return refused
     grants = (await get(f"/projects/nodes/{pid}/grants")) or {}
     refused = _unknown_group(clean, grants)
     if refused:
         return refused
+    wanted, refused = _role_or_refusal(role, clean, grants)
+    if refused:
+        return refused
     held = grants.get("rows") or []
-    if any(str(g.get("subject") or "").lower() == clean for g in held):
+    now = next((g for g in held if str(g.get("subject") or "").lower() == clean), None)
+    if now is not None and wanted and wanted != (now.get("role") or "member"):
+        return await _change_role(pid, node, now, clean, wanted)
+    if now is not None:
         return (
             f"{subject_words(clean)} can already see {data(node.get('name'))} through a "
             f"grant on it. Nothing changed.\n  project_id: {pid}"
         )
+    if not joins and isinstance(grants.get("admins"), list):
+        # A project admin or an org admin may join too, and the server refuses
+        # them nothing. The card must still say that they see it already.
+        joins, _ = await _may_join(pid, clean, role)
     path = await _project_path(node)
     who = subject_words(clean)
     impact = (
         f"access widens: {who} will see {path} and every sub-project under it, "
         "with their tasks"
     )
+    if joins:
+        impact = (
+            f"you join {path} and every sub-project under it. You can see it already, "
+            "because it is open to everyone"
+        )
+    body = {"subject": clean}
+    facts = {"project": path, "gives access to": who,
+             "covers": "this project and every sub-project under it"}
+    if wanted:
+        body["role"] = wanted
+    if clean != "org" and isinstance(grants.get("admins"), list):
+        # With project members on, a grant with no role makes a member. The
+        # card says what that person can do.
+        given = wanted or "member"
+        facts["role"] = _ROLE_WORDS[given]
+        impact += f". Role: {_ROLE_IMPACT[given]}"
     if not await _confirm(
-        title="Change who can see this project?",
+        title="Join this project?" if joins else "Change who can see this project?",
         detail=f"{path} · add {who}",
-        context=_guard_card(
-            impact,
-            {"project": path, "gives access to": who,
-             "covers": "this project and every sub-project under it"},
-        ),
+        context=_guard_card(impact, facts),
     ):
-        return CANCELLED
-    row = (await post(f"/projects/nodes/{pid}/grants", {"subject": clean})) or {}
+        return _not_confirmed()
+    row = (await post(f"/projects/nodes/{pid}/grants", body)) or {}
     return (
         f"{who} can now see {path} and every sub-project under it."
         f"\n  project_id: {pid}\n  grant_id: {row.get('id')}"
@@ -2211,7 +2547,7 @@ async def revoke_access(project_id: str, grant: str) -> str:
     """Remove one grant from a project. grant is a grant_id from
     project_access, or the grant's subject (org, group:<slug> or an email
     address). ONE grant per call. The card names the project path and whose
-    access goes. A person with another way in, such as another grant, keeps
+    access goes. grant me leaves the project. A person with another way in, such as another grant, keeps
     it. To change the audience, grant the new one with grant_access first, and
     then revoke the old one. The card warns when this is the last grant, or
     when the member loses sight of the project. The server decides if the
@@ -2220,11 +2556,9 @@ async def revoke_access(project_id: str, grant: str) -> str:
         return f"revoke_access {ONE_ACT.replace('id', 'grant')}"
     pid, node = await _node(project_id)
     refused = grant_refusal(node)
-    if refused:
-        return refused
     grants = (await get(f"/projects/nodes/{pid}/grants")) or {}
     rows = grants.get("rows") or []
-    wanted = str(grant or "").strip()
+    wanted = str(_me_as_subject(grant) or "").strip()
     row = next((g for g in rows if str(g.get("id") or "").lower() == wanted.lower()), None)
     if row is None:
         # Not a grant_id of this project, so read it as a subject. A value that
@@ -2233,6 +2567,25 @@ async def revoke_access(project_id: str, grant: str) -> str:
         row = next(
             (g for g in rows if clean and str(g.get("subject") or "").lower() == clean), None
         )
+    # PJM-3 (rule 9): Leave needs no project admin. `admins` is in the read of
+    # the grants only while projects have members.
+    mine = _client.current_user_email().strip().lower()
+    own = (
+        row is not None and str(row.get("subject") or "").lower() == mine
+        # The owner never leaves a personal project. The server says so.
+        and not node.get("personal")
+    )
+    members = isinstance(grants.get("admins"), list)
+    if members and row is None and wanted.lower() == mine and not node.get("personal"):
+        # A leave by a person whose way in is a group, or a project above.
+        why = ("You see every project of the company" if grants.get("you_see_all") else
+               "Your access comes another way, such as a group or a project above it")
+        return (
+            f"{data(node.get('name'))} has no grant for you by name, so there is nothing to "
+            f"leave here. {why}. project_access shows who can see it.\n  project_id: {pid}"
+        )
+    if refused and not (own and members):
+        return refused
     if row is None:
         return (
             f"{data(node.get('name'))} has no grant like that. project_access lists "
@@ -2242,6 +2595,10 @@ async def revoke_access(project_id: str, grant: str) -> str:
     path = await _project_path(node)
     who = subject_words(str(row.get("subject") or ""))
     warnings = await _revoke_warnings(node, row, grants)
+    if row.get("yours") is True and row.get("role") == "admin" and any(
+        str(r.get("grant_id")) == gid and r.get("last_admin") for r in await _member_rows(pid)
+    ):
+        warnings.append(OWN_ROLE_CLAUSE)
     impact = " ".join([*warnings, (
         f"access narrows: {who} loses the access this grant gives to {path} and every "
         "sub-project under it. Another grant can still let some of them see it"
@@ -2255,7 +2612,7 @@ async def revoke_access(project_id: str, grant: str) -> str:
              "covers": "this project and every sub-project under it"},
         ),
     ):
-        return CANCELLED
+        return _not_confirmed()
     await delete(f"/projects/nodes/{pid}/grants/{gid}")
     return (
         f"Removed the grant of {who} on {path}."
@@ -2345,7 +2702,7 @@ async def pin_authority(project_id: str, page_id: str) -> str:
              "covers": f"page {page} becomes the source of the rules of this project"},
         ),
     ):
-        return CANCELLED
+        return _not_confirmed()
     try:
         row = (await post(f"/projects/nodes/{pid}/authorities", {"page_id": page})) or {}
     except GatewayRefusal as exc:
@@ -2395,12 +2752,95 @@ async def unpin_authority(project_id: str, pin_id: str) -> str:
             {"project": path, "covers": f"{name} stops being the authority page of this project"},
         ),
     ):
-        return CANCELLED
+        return _not_confirmed()
     try:
         await delete(f"/projects/nodes/{pid}/authorities/{pin}")
     except GatewayRefusal as exc:
         return _pin_refusal(exc)
     return f"Removed {name} as the authority page of {path}.\n  project_id: {pid}\n  pin_id: {pin}"
+
+
+# ── WS-39 LP-1a: delete a project update ─────────────────────────────────────
+
+#: The pages of updates that the delete reads to find the named one. Each
+#: page holds :data:`inbox.UPDATES_PAGE_MAX` updates.
+UPDATE_DELETE_PAGES = 10
+
+
+async def _find_update(pid: str, wanted: str) -> tuple[dict[str, Any] | None, str]:
+    """The live update *wanted* of a project, read page by page.
+
+    Returns ``(row, "")``, or ``(None, "")`` when no page holds it, or
+    ``(None, UPDATES_OFF)`` while the flag is off. Every call is a read.
+    """
+    pid = uuid_of(pid, "project_id")
+    before = ""
+    for _ in range(UPDATE_DELETE_PAGES):
+        params: dict[str, Any] = {"limit": UPDATES_PAGE_MAX}
+        if before:
+            params["before"] = before
+        try:
+            got = (await get(f"/projects/nodes/{pid}/updates", params)) or {}
+        except GatewayRefusal as exc:
+            if getattr(exc, "status", None) == 404:
+                return None, UPDATES_OFF
+            raise
+        for row in got.get("rows") or []:
+            if str(row.get("id") or "").lower() == wanted:
+                return row, ""
+        before = str(got.get("next_before") or "")
+        if not before:
+            break
+    return None, ""
+
+
+@_annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
+async def delete_project_update(project_id: str, update_id: str) -> str:
+    """Delete one update of a project. update_id is an update_id from
+    list_project_updates. ONE update per call. The card names the project, the
+    health, the author and the text. The update leaves the project and its
+    list, and the app has no undo for it. The server decides if the member may
+    delete it, and a refusal comes back in one sentence."""
+    if _many(update_id) or _many(project_id):
+        return f"delete_project_update {ONE_ACT.replace('id', 'update_id')}"
+    pid, node = await _node(project_id)
+    uid = uuid_of(update_id, "update_id")
+    row, off = await _find_update(pid, uid)
+    if off:
+        return off
+    name = data(node.get("name"))
+    if row is None:
+        return (
+            f"{name} has no live update like that. list_project_updates lists its "
+            f"updates, each with an update_id.\n  project_id: {pid}"
+        )
+    health = UPDATE_HEALTHS.get(str(row.get("health")), str(row.get("health")))
+    refused = delete_refusal(row, "update of", name)
+    if refused:
+        return refused
+    impact = (
+        f"1 update ({health}) leaves {name} and its list of updates. The app has "
+        "no undo for it"
+    )
+    if not await _confirm(
+        title="Delete this project update?",
+        detail=f"{name} · {health}",
+        context=_guard_card(
+            impact,
+            {
+                "project": name,
+                "health": health,
+                "author": data(row.get("author")),
+                "body": str(row.get("body") or ""),
+            },
+        ),
+    ):
+        return _not_confirmed()
+    await delete(f"/projects/nodes/{pid}/updates/{uid}")
+    return (
+        f"Deleted the update ({health}) of {name}.\n  project_id: {pid}\n"
+        f"  update_id: {uid}"
+    )
 
 
 # ── One person decides (WS-ALN ALN-2a, D-OP-9) ──────────────────────────────
@@ -2410,6 +2850,10 @@ _DECISION_REFUSALS = {
     403: "The server says that a person must answer this decision.",
     404: "The decision was not found, or it does not name you.",
 }
+#: AP-9d: the key of a person ask whose answer is words (``decisions.REPLY_KEY``),
+#: and the most characters of those words (``decisions.REASON_MAX``).
+REPLY_KEY = "reply"
+REPLY_MAX = 500
 
 
 def _decision_refusal(exc: GatewayRefusal) -> str:
@@ -2423,18 +2867,20 @@ def _decision_refusal(exc: GatewayRefusal) -> str:
         why = "The decision expired." if late else "The decision already has an answer."
         return f"{REFUSED} {why} Nothing was changed."
     if status == 422:
-        return f"{REFUSED} The answer is not one of the options. Nothing was changed."
+        # AP-9d: the server's own words, never a guess of the cause.
+        said = " ".join(str(getattr(exc, "detail", "") or "").split())
+        return f"{REFUSED} {said or 'The server refused the answer.'} Nothing was changed."
     raise exc
 
 
 @_annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
-async def answer_decision(decision_id: str, answer_key: str) -> str:
+async def answer_decision(decision_id: str, answer_key: str, reply: str = "") -> str:
     """Answer one decision that names the member. decision_id and the option
-    keys come from my_decisions. ONE decision per call. A run that no person
-    watches cannot answer, and the tool refuses it before any card. The card
-    shows the question, the option and the task. The answer goes on the task
-    as a comment, and it runs no action. The server decides if the answer
-    stands, and a refusal comes back in one sentence."""
+    keys come from my_decisions. ONE decision per call. For the key reply,
+    reply holds the words. A run that no person watches cannot answer. The
+    card shows the question, the answer and the task. The answer goes on the
+    task as a comment, and runs no action. A refusal comes back in one
+    sentence."""
     if no_person_present():
         return f"{REFUSED} {NO_PERSON_TEXT} Nothing was changed."
     if _many(decision_id):
@@ -2459,6 +2905,18 @@ async def answer_decision(decision_id: str, answer_key: str) -> str:
     if label is None:
         keys = ", ".join(str(o.get("key")) for o in row.get("options") or [])
         return f"answer_key must be one of: {keys}. Nothing was done."
+    # AP-9d: the words of a reply as the card fences them (one line, no
+    # guillemets), so the route stores what the member read. Only the key reply
+    # carries words.
+    words = data(reply)[1:-1].strip()
+    if not any(ch.isprintable() and not ch.isspace() for ch in words):
+        words = ""  # invisible characters only are no words
+    if words and key != REPLY_KEY:
+        return f"reply holds words only for the answer_key {REPLY_KEY}. Nothing was done."
+    if key == REPLY_KEY and not words and row.get("source", "person") == "person":
+        return "A reply needs its words. Put them in reply. Nothing was done."
+    if len(words) > REPLY_MAX:
+        return f"reply is at most {REPLY_MAX} characters. Nothing was done."
     task = uuid_of(str(row.get("subject_id")), "task_id")
     try:
         title = data(((await get(f"/projects/tasks/{task}")) or {}).get("title"))
@@ -2473,15 +2931,709 @@ async def answer_decision(decision_id: str, answer_key: str) -> str:
         detail=f"{title} · {data(label)}",
         context=_guard_card(
             impact,
-            {"question": data(row.get("question")), "answer": data(label), "task": title},
+            {
+                "question": data(row.get("question")), "answer": data(label), "task": title,
+                **({"reply": data(words)} if words else {}),
+            },
         ),
     ):
-        return CANCELLED
+        return _not_confirmed()
+    body: dict[str, Any] = {"answer_key": key, **({"reason": words} if words else {})}
     try:
-        await post(f"/projects/decisions/{did}/answer", {"answer_key": key})
+        await post(f"/projects/decisions/{did}/answer", body)
     except GatewayRefusal as exc:
         return _decision_refusal(exc)
     return f"Answered {data(row.get('question'))} with {data(label)}.{chr(10)}  decision_id: {did}"
+
+
+# ── The member's own answer to an agent (SW-43c, agent_coordination.md §3.9) ─
+#
+# The member answered an outside agent's question on the task card. Until an
+# agent reads the answer or posts after it, the member may take it back or
+# change it. The two routes decide that window under the lock of the run
+# (`filters.answer_changeable_sql`), so these tools only name the answer on
+# the card and send the member's act. Neither tool answers an open question,
+# and neither touches the answer to an archive request (EA3-40, D-OP-13).
+
+#: The tool text while ``agent_answer_change_enabled`` is off. The gateway then
+#: sends no ``answer`` key on a run, and both routes answer 404.
+ANSWER_CHANGE_OFF = (
+    "Changing an answer to an agent is not on in this organization yet. Nothing was changed."
+)
+#: The tool text while agent runs are off (``require_agent_runs`` answers 404).
+ANSWER_RUNS_OFF = "Agent runs are off in this organization. Nothing was changed."
+#: The words of the routes when an agent already read the answer or posted
+#: after it (``agent_runs._ANSWER_STALE``). A pin test holds the copy.
+ANSWER_READ = "The agent already has your answer. Send a comment instead."
+#: SW-43b. The second step of a costly option on the run card (``agentRuns.ts``
+#: ``ARE_YOU_SURE``). A pin test holds the copy.
+ARE_YOU_SURE = "Are you sure?"
+#: SW-120. The tool text when the live answer is the answer of the person
+#: that the question named (``for``), not the member's.
+ANSWER_NOT_YOURS = (
+    "The answer on {name} came from the person that the question named, not from you."
+    " Only that person's answer stands."
+)
+#: The tool text when the new answer is the answer that already stands.
+ANSWER_SAME = "That is already your answer. Nothing was changed."
+#: The tool text when one call both takes the answer back and gives a new one.
+ANSWER_BOTH = (
+    "Take the answer back, or give a new answer. One call does one of the two. "
+    "Nothing was changed."
+)
+#: The most characters of the agent's question, and of the old answer, on a
+#: card. Both are context: neither route writes them. So each is cut with an
+#: ellipsis, and the card always fits under ``CARD_CLIP``. A long question of
+#: an agent never makes the card refuse (SW-43c review, P2). The new answer
+#: is the write, so it shows whole.
+ANSWER_CARD_CONTEXT_MAX = 600
+
+
+def _clip_context(text: Any) -> str:
+    """*text* as one line of at most :data:`ANSWER_CARD_CONTEXT_MAX`
+    characters, cut with an ellipsis when it is longer."""
+    flat = " ".join(str(text or "").split())
+    if len(flat) <= ANSWER_CARD_CONTEXT_MAX:
+        return flat
+    return f"{flat[: ANSWER_CARD_CONTEXT_MAX - 1]}…"
+
+
+@dataclass(frozen=True)
+class _LiveAnswer:
+    """The member's live answer on one task: the task, the run, the answer and
+    the question it answers, each as the gateway sent it."""
+
+    task_id: str
+    task: dict[str, Any]
+    run: dict[str, Any]
+    answer: dict[str, Any]
+    question: dict[str, Any]
+
+
+def _answer_words(activity: dict[str, Any]) -> str:
+    """The words of the old answer, fenced and cut to the context size: its
+    option labels, then its text."""
+    content = activity.get("content") or {}
+    parts = [str(label) for label in content.get("labels") or [] if str(label).strip()]
+    body = str(content.get("body") or "").strip()
+    if body:
+        parts.append(body)
+    return data(_clip_context(", ".join(parts))) if parts else "(no words)"
+
+
+def _question_words(question: dict[str, Any]) -> str:
+    """The agent's question, fenced and cut to the context size."""
+    return data(_clip_context((question.get("content") or {}).get("body") or ""))
+
+
+def _options_of(question: dict[str, Any]) -> list[dict[str, Any]]:
+    meta = question.get("signal_metadata") or {}
+    return [o for o in meta.get("options") or [] if isinstance(o, dict) and o.get("id")]
+
+
+def _option_list(options: list[dict[str, Any]]) -> str:
+    return ", ".join(f"{data(o.get('label'))} (id {data(o.get('id'))})" for o in options)
+
+
+async def _answered_by_another(run: dict[str, Any], me: str) -> bool:
+    """SW-120. True when the live answer of *run* is a prompt of another
+    person: the person that the question named in ``for``. That answer is the
+    run's answer, and only its author's words stand, so the member's tool
+    says so and never says "the agent already has your answer"."""
+    rid = uuid_of(run.get("id"), "run_id")
+    aid = str((run.get("answer") or {}).get("id") or "").lower()
+    got = (await get(f"/projects/agent-runs/{rid}")) or {}
+    for act in got.get("activities") or []:
+        if isinstance(act, dict) and str(act.get("id")).lower() == aid:
+            by = str(act.get("actor") or "").strip().lower()
+            return bool(by) and by != me
+    return False
+
+
+async def _live_answer(task_id: str) -> _LiveAnswer | str:
+    """The member's live answer on *task_id*, or the one sentence that says
+    why no change can go. Every call here is a read, and a read of a member
+    closes no window (``agent_runs._reads_for_member``)."""
+    tid, task = await _task(task_id)
+    name = _ref(task)
+    try:
+        page = (await get(f"/projects/tasks/{tid}/agent-runs")) or {}
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 404:
+            return ANSWER_RUNS_OFF
+        raise
+    rows = [r for r in page.get("rows") or [] if isinstance(r, dict)]
+    if rows and not any("answer" in r for r in rows):
+        return ANSWER_CHANGE_OFF
+    answered = [r for r in rows if isinstance(r.get("answer"), dict)]
+    if not answered:
+        return f"No answer of a member waits for an agent on {name}. Nothing was changed."
+    me = _client.current_user_email().strip().lower()
+    mine = [r for r in answered if str(r.get("member_email") or "").strip().lower() == me]
+    if not mine:
+        return (
+            f"{REFUSED} The answer on {name} is on the agent run of another member. Only "
+            "that member changes it. Nothing was changed."
+        )
+    run = next((r for r in mine if r["answer"].get("changeable") is True), None)
+    if run is None:
+        if await _answered_by_another(mine[0], me):
+            return f"{REFUSED} {ANSWER_NOT_YOURS.format(name=name)} Nothing was changed."
+        return f"{REFUSED} {ANSWER_READ} Nothing was changed."
+    rid = uuid_of(run.get("id"), "run_id")
+    aid = uuid_of(run["answer"].get("id"), "answer_id")
+    got = (await get(f"/projects/agent-runs/{rid}")) or {}
+    acts = {str(a.get("id")).lower(): a for a in got.get("activities") or []
+            if isinstance(a, dict)}
+    answer = acts.get(aid)
+    question = acts.get(str((answer or {}).get("in_reply_to") or "").lower())
+    if answer is None or question is None:
+        return (
+            f"{REFUSED} The agent run of {name} is too long to read here. Change the answer "
+            f"on the task card: /projects?task={tid}. Nothing was changed."
+        )
+    if (question.get("content_metadata") or {}).get("request"):
+        return (
+            f"{REFUSED} This answer is to a request to archive {name}. That answer changes "
+            f"on the task card only: /projects?task={tid}. Nothing was changed."
+        )
+    return _LiveAnswer(tid, task, run, answer, question)
+
+
+def _change_refusal(exc: GatewayRefusal) -> str:
+    """One plain sentence for a 403, 404, 409 or 422 of the two answer routes."""
+    status = getattr(exc, "status", None)
+    said = str(getattr(exc, "detail", "") or "")
+    if status == 404:
+        return f"{REFUSED} The server found no answer to change. Nothing was changed."
+    if status == 403:
+        return (
+            f"{REFUSED} The server says that only the member of this agent run changes "
+            "its answer. Nothing was changed."
+        )
+    if status == 409 and "already has your answer" in said:
+        return f"{REFUSED} {ANSWER_READ} Nothing was changed."
+    if status == 409:
+        return (
+            f"{REFUSED} This answer is no longer the live answer, and the question may "
+            "be open again. Read the task card. Nothing was changed."
+        )
+    if status == 422:
+        return f"{REFUSED} The new answer is not an option of the question. Nothing was changed."
+    raise exc
+
+
+def _new_answer(
+    question: dict[str, Any], option: str, text: str,
+) -> tuple[list[str], list[dict[str, Any]], str] | str:
+    """``(option ids, the options, text)`` of a new answer, or the refusal.
+
+    *option* is an id or a label of the question, matched whole and without
+    case. A question that takes many options also takes a comma list. Each
+    name must match one option, and never the first of two."""
+    options = _options_of(question)
+    wanted = " ".join(str(option or "").split())
+    body = str(text or "").strip()
+    if not wanted and not body:
+        listed = f" The options are: {_option_list(options)}." if options else ""
+        return (
+            f"Give the new answer: an option of the question, a text, or both.{listed} "
+            "Nothing was changed."
+        )
+    if not wanted:
+        return [], [], body
+    if not options:
+        return "This question has no options. Give the new answer as a text. Nothing was changed."
+
+    def named(name: str) -> list[dict[str, Any]]:
+        key = name.lower()
+        return [o for o in options if key in (
+            str(o.get("id")).lower(), " ".join(str(o.get("label") or "").split()).lower())]
+
+    many = bool((question.get("signal_metadata") or {}).get("allow_multiple"))
+    names = [wanted] if named(wanted) or not many else [
+        p.strip() for p in wanted.split(",") if p.strip()]
+    picked: list[dict[str, Any]] = []
+    for name in names:
+        found = named(name)
+        if len(found) != 1:
+            why = "matches no option" if not found else "matches two options"
+            return (
+                f"{data(name)} {why}. The options are: {_option_list(options)}. "
+                "Nothing was changed."
+            )
+        if found[0] not in picked:
+            picked.append(found[0])
+    if len(picked) > 1 and not many:
+        return "This question takes one option. Nothing was changed."
+    return [str(o["id"]) for o in picked], picked, body
+
+
+@dataclass(frozen=True)
+class _ChangeCard:
+    """One card of :func:`change_agent_answer`: what the member reads, what
+    goes on the wire after the approve, and the receipt."""
+
+    title: str
+    detail: str
+    context: str
+    body: dict[str, Any]
+    receipt: str
+
+
+def _withdraw_card(live: _LiveAnswer) -> _ChangeCard:
+    name, words = _ref(live.task), _answer_words(live.answer)
+    impact = (
+        "1 answer leaves the agent run. The question is open again on the task card, "
+        "and the agent sees that you took the answer back"
+    )
+    return _ChangeCard(
+        title="Take back your answer?",
+        detail=f"{name} · {words}",
+        context=_guard_card(impact, {
+            "task": name,
+            "question": _question_words(live.question),
+            "answer": words,
+            "undo": "answer the question again on the task card",
+        }),
+        body={},
+        receipt=(f"Took back your answer {words} on {name}. The question is open again "
+                 "on the task card."),
+    )
+
+
+def _replace_card(live: _LiveAnswer, option: str, text: str) -> _ChangeCard | str:
+    new = _new_answer(live.question, option, text)
+    if isinstance(new, str):
+        return new
+    selected, picked, body = new
+    old = live.answer.get("content") or {}
+    if selected == list(old.get("selected") or []) and body == str(old.get("body") or "").strip():
+        return ANSWER_SAME
+    name = _ref(live.task)
+    words = ", ".join([data(o.get("label")) for o in picked] + ([data(body)] if body else []))
+    rows: dict[str, Any] = {
+        "task": name, "question": _question_words(live.question), "answer": words}
+    costly = [data(o.get("label")) for o in picked if o.get("confirm") is True]
+    if costly:
+        rows["note"] = (
+            f"{ARE_YOU_SURE} The agent marked {', '.join(costly)} as a costly choice, such "
+            "as a stop or a restart. Approve only if you are sure."
+        )
+    impact = (
+        "1 answer changes. The agent reads the new answer and not the old one. You may "
+        "change it again until the agent reads it"
+    )
+    sent: dict[str, Any] = {}
+    if selected:
+        sent["selected"] = selected
+    if body:
+        sent["body"] = body
+    return _ChangeCard(
+        title=f"{ARE_YOU_SURE} Change your answer?" if costly else "Change your answer?",
+        detail=f"{name} · {words}",
+        context=_fields_block(rows, before={"answer": _answer_words(live.answer)},
+                              lead="impact: " + " ".join(impact.split())),
+        body=sent,
+        receipt=f"Changed your answer on {name} to {words}. The agent reads the new answer.",
+    )
+
+
+async def _send_change(live: _LiveAnswer, body: dict[str, Any], withdraw: bool) -> None:
+    """The one write of :func:`change_agent_answer`, after the card. The key is
+    new for each approve, so a second act needs a second card."""
+    rid = uuid_of(live.run.get("id"), "run_id")
+    sent = {"answer_id": uuid_of(live.answer.get("id"), "answer_id"),
+            "idempotency_key": uuid.uuid4().hex, **body}
+    if withdraw:
+        await post(f"/projects/agent-runs/{rid}/answer/withdraw", sent)
+    else:
+        await post(f"/projects/agent-runs/{rid}/answer/replace", sent)
+
+
+@_annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
+async def change_agent_answer(
+    task_id: str, option: str = "", answer: str = "", withdraw: bool = False,
+) -> str:
+    """Take back or change the member's own answer to an outside agent's
+    question on one task, before the agent reads it. ONE task per call. With
+    withdraw true, the answer goes back, and the question is open again on
+    the task card. Else option names an option of the question by its label
+    or id, and answer is a text that may go with it. With neither, the tool
+    lists the options and changes nothing. A run that no person watches
+    cannot do this, and the tool refuses it before any read. The card shows
+    the question and the answer. An option that the agent marked as costly
+    puts "Are you sure?" on the card. When the agent already read the answer,
+    the server refuses, and the member sends a comment instead."""
+    if no_person_present():
+        return f"{REFUSED} {NO_PERSON_TEXT} Nothing was changed."
+    if _many(task_id):
+        return f"change_agent_answer {ONE_ACT.replace('id', 'task_id')}"
+    if withdraw and (str(option or "").strip() or str(answer or "").strip()):
+        return ANSWER_BOTH
+    live = await _live_answer(task_id)
+    if isinstance(live, str):
+        return live
+    card = _withdraw_card(live) if withdraw else _replace_card(live, option, answer)
+    if isinstance(card, str):
+        return card
+    if not await _confirm(title=card.title, detail=card.detail, context=card.context):
+        return _not_confirmed()
+    try:
+        await _send_change(live, card.body, withdraw)
+    except GatewayRefusal as exc:
+        return _change_refusal(exc)
+    tid = uuid_of(live.task_id, "task_id")
+    return f"{card.receipt}\n  link: /projects?task={tid}\n  full_id: {tid}"
+
+
+# ── A person accepts agent work (SW-18c, agent_coordination.md SW-18c) ──────
+#
+# The route of SW-18a and SW-18b decides: `POST /projects/tasks/{id}/agent-review`.
+# The tool reads the wait from the task (`agent_review`, G1), refuses before
+# the card where the read says no, shows ONE card, and quotes the route after
+# it. No run input: the route picks the run. No key: the conditional clear of
+# the route lets one decision through, and a second gets 409 `not_waiting`.
+
+#: The two decisions of the route (``agent_review.AgentReviewIn``).
+REVIEW_APPROVE = "approve"
+REVIEW_REQUEST_CHANGES = "request_changes"
+#: The longest comment, after the trim (``agent_review.MAX_CHANGES_COMMENT``).
+#: A pin test holds the copy.
+REVIEW_COMMENT_MAX = 4_000
+#: The tool text while ``agent_review_enabled`` is off. The route then answers
+#: 404 "Not Found", and the task read has no ``agent_review`` key.
+REVIEW_OFF = "Agent review is not on in this organization. Nothing was changed."
+#: The words of the 403 of the route (``authority.AGENT_REVIEW_REFUSED``). A
+#: pin test holds the copy.
+REVIEW_REFUSED = "Only the reviewer of this task or the project lead can approve the agent's work."
+#: The run statuses that an approve closes while the agent still works (G5).
+_REVIEW_LIVE_RUN = frozenset({"in_progress", "awaiting"})
+#: One sentence for each plain 409 code of the route. A 409 of SW-18b carries
+#: its own ``message``, and the tool quotes it.
+_REVIEW_CODES = {
+    "not_waiting": (
+        "The task no longer waits for review. A person decided it, or moved it."
+    ),
+    "no_done_status": (
+        "The statuses of this task have no done status. Ask a project lead to add one."
+    ),
+}
+
+
+def _review_refusal(exc: GatewayRefusal) -> str:
+    """One plain sentence for each refusal of the review route, after the
+    card. A 5xx is raised again for the shared wrapper."""
+    status = getattr(exc, "status", None)
+    said = str(getattr(exc, "detail", "") or "").strip()
+    if status == 404 and said.lower() == "not found":
+        return REVIEW_OFF
+    if status == 404:
+        return f"{REFUSED} The server found no such task. Nothing was changed."
+    if status == 412:
+        return (f"{REFUSED} The task changed after the card. Read it again. "
+                "Nothing was changed.")
+    if status == 403:
+        why = data(said) if said else REVIEW_REFUSED
+        return f"{REFUSED} {why} Nothing was changed."
+    if status == 409:
+        why = _REVIEW_CODES.get(said) or (data(said) if said else "The server refused it.")
+        return f"{REFUSED} {why} Nothing was changed."
+    if status == 422:
+        return (f"{REFUSED} The server refused the decision or the comment. "
+                "Nothing was changed.")
+    raise exc
+
+
+def _review_args(decision: str, comment: str) -> tuple[str, str] | str:
+    """``(decision, comment)`` as the route takes them, or the refusal."""
+    chosen = str(decision or "").strip().lower().replace(" ", "_")
+    if chosen not in (REVIEW_APPROVE, REVIEW_REQUEST_CHANGES):
+        return "decision must be approve or request_changes. Nothing was changed."
+    words = str(comment or "").replace("\x00", "").strip()
+    if chosen == REVIEW_APPROVE and words:
+        return ("An approve takes no comment. To send the work back with a comment, "
+                "use request_changes. Nothing was changed.")
+    if chosen == REVIEW_REQUEST_CHANGES and not words:
+        return ("A request for changes needs a comment that tells the agent what to "
+                "change. Nothing was changed.")
+    if len(words) > REVIEW_COMMENT_MAX:
+        return (f"The comment holds at most {REVIEW_COMMENT_MAX} characters. "
+                "Nothing was changed.")
+    return chosen, words
+
+
+async def _live_review_run(task_id: str) -> bool:
+    """True when the open run of the task still works (G5). A 404 of the read
+    means that agent runs are off, so no run line shows."""
+    tid = uuid_of(task_id, "task_id")
+    try:
+        page = (await get(f"/projects/tasks/{tid}/agent-runs")) or {}
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 404:
+            return False
+        raise
+    return any(
+        isinstance(r, dict) and str(r.get("status") or "") in _REVIEW_LIVE_RUN
+        for r in page.get("rows") or []
+    )
+
+
+@_annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
+async def approve_agent_work(task_id: str, decision: str, comment: str = "") -> str:
+    """Decide the agent work that waits for review on ONE task: approve it, or
+    send it back with request_changes. decision is approve or
+    request_changes. comment is required for request_changes: it tells the
+    agent what to change. An approve takes no comment. Only the reviewer of
+    the task or a project lead decides. A run that no person watches cannot
+    decide, and the tool refuses it before any read. The card shows the task,
+    the decision and the comment. An approve closes the agent run, so the
+    card says "Are you sure?" while that run still works."""
+    if no_person_present():
+        return f"{REFUSED} {NO_PERSON_TEXT} Nothing was changed."
+    if _many(task_id):
+        return f"approve_agent_work {ONE_ACT.replace('id', 'task_id')}"
+    args = _review_args(decision, comment)
+    if isinstance(args, str):
+        return args
+    chosen, words = args
+    tid, task = await _task(task_id)
+    name = _ref(task)
+    wait = task.get("agent_review")
+    if not isinstance(wait, dict):
+        return (f"{name} does not wait for a person to review agent work, or agent "
+                "review is not on. Nothing was changed.")
+    if wait.get("can_decide") is not True:
+        return f"{REFUSED} {REVIEW_REFUSED} Nothing was changed."
+    live = chosen == REVIEW_APPROVE and await _live_review_run(tid)
+    rows: dict[str, Any] = {"task": name}
+    if chosen == REVIEW_APPROVE:
+        rows["decision"] = "approve"
+        # SW-18g (task 6005): "any open run", because the card cannot know which
+        # run states the route closes. The route closes each open run.
+        impact = ("1 task moves to done, and any open agent run of the task closes. "
+                  "The chat cannot undo it")
+        title = "Approve the agent's work?"
+        if live:
+            rows["note"] = (f"{ARE_YOU_SURE} The agent run of this task still works. "
+                            "Approve closes it.")
+            title = f"{ARE_YOU_SURE} {title}"
+    else:
+        rows["decision"] = "request changes"
+        rows["comment"] = data(words)
+        # SW-18g (task 6005): the card names no run effect. Whether a run wakes
+        # depends on the gateway, so the result text says it after the decision.
+        impact = "1 task goes back to a work status, with your comment"
+        title = "Send the work back to the agent?"
+    if wait.get("reviewer"):
+        rows["reviewer"] = data(wait.get("reviewer"))
+    if not await _confirm(title=title, detail=f"{name} · {rows['decision']}",
+                          context=_guard_card(impact, rows)):
+        return _not_confirmed()
+    body: dict[str, Any] = {"decision": chosen}
+    if chosen == REVIEW_REQUEST_CHANGES:
+        body["comment"] = words
+    version = str(task.get("updated_at") or "").strip()
+    try:
+        got = (await post(f"/projects/tasks/{tid}/agent-review", body,
+                          headers={"If-Match": version} if version else None)) or {}
+    except GatewayRefusal as exc:
+        return _review_refusal(exc)
+    if chosen == REVIEW_APPROVE:
+        said = f"Approved the agent's work on {name}. The task is done."
+    elif got.get("woken"):
+        said = (f"Sent the work on {name} back to the agent. The agent reads your "
+                "comment on its run.")
+    else:
+        said = (f"Sent the work on {name} back to a work status. No agent run woke, so "
+                "your comment is on the task.")
+    return f"{said}\n  link: /projects?task={tid}\n  full_id: {tid}"
+
+
+# ── One person asks one person (WS-AP AP-10a, waiting_on_me.md §7.2) ─────────
+
+#: What the member reads when either wait flag is off (the routes answer 404).
+WAITS_OFF = "Waiting asks are not on for this organization."
+
+
+def _ask_refusal(exc: GatewayRefusal) -> str:
+    """One plain sentence for a refused ask or withdraw. It holds no number
+    (V6, ALN-Q5). The tool reads the status and the route's words, because
+    the client keeps the message and not the error code."""
+    status = getattr(exc, "status", None)
+    said = str(getattr(exc, "detail", "") or "").lower()
+    if status == 404 and said.strip() == "not found":
+        return WAITS_OFF
+    if status == 403:
+        return f"{REFUSED} A person must ask. Nothing was changed."
+    if status == 404 and said.strip() == "ask not found":
+        return f"{REFUSED} The ask is not yours, or it is already gone. Nothing was changed."
+    if status == 404:
+        return f"{REFUSED} The task was not found, or it is hidden from you. Nothing was changed."
+    if status == 422 and "cannot open" in said:
+        return (
+            f"{REFUSED} This person cannot open the task. Share the project with "
+            "them first. Nothing was changed."
+        )
+    if status == 422 and "yourself" in said:
+        return f"{REFUSED} The addressee is you. Ask another person. Nothing was changed."
+    if status == 409 and "already wait" in said:
+        return f"{REFUSED} You already wait on this person here. Nothing was changed."
+    if status == 409:
+        return f"{REFUSED} The ask is already closed. Nothing was changed."
+    if status == 429:
+        return f"{REFUSED} You asked enough people today. Try again tomorrow. Nothing was changed."
+    if status == 422:
+        words = "".join(ch for ch in said if not ch.isdigit())
+        return f"{REFUSED} The server did not accept the ask: {data(words)}. Nothing was changed."
+    raise exc
+
+
+async def _asks_of_task(task: str) -> dict[str, Any] | str:
+    """The asks read of one task, or one sentence for the member. The flag
+    guards answer 404 "Not Found" and a missing task answers "Task not found".
+    No ``asks`` key means that WAITING_ORGS is off."""
+    try:
+        got = (await get("/projects/decisions", params={"task_id": task})) or {}
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) != 404:
+            raise
+        if str(getattr(exc, "detail", "") or "").strip().lower() == "task not found":
+            return f"{REFUSED} The task was not found, or it is hidden from you. Nothing was changed."
+        return WAITS_OFF
+    return got if "asks" in got else WAITS_OFF
+
+
+@_annotate(read_only=False, destructive=True, idempotent=False, open_world=False)
+async def ask_person(
+    task_id: str,
+    addressee: str,
+    question: str,
+    choices: list[dict[str, str]] | None = None,
+    due_at: str | None = None,
+) -> str:
+    """Ask one member a question about one task. ONE task per call. The
+    addressee is an email, never a name: find the email with people_for. The
+    question is plain words. choices is nothing, or two to three {key, label}
+    rows. due_at is an ISO time with a zone. A run that no person watches
+    cannot ask, and the tool refuses it before any card. The card shows the
+    addressee, the question, each choice, the due date and the task. Only the
+    addressee reads the question while the ask is open. Other readers of the
+    task see only that the member waits on that person. An answer puts the
+    question and the answer on the task as a comment. The server takes the
+    asker from the session, and it refuses a person who cannot open the task."""
+    if no_person_present():
+        return f"{REFUSED} {NO_PERSON_TEXT} Nothing was changed."
+    if _many(task_id):
+        return f"ask_person {ONE_ACT.replace('id', 'task_id')}"
+    task = uuid_of(task_id, "task_id")
+    who = str(addressee or "").strip()
+    words = str(question or "").strip()
+    if not who or not words:
+        return "ask_person needs an addressee and a question. Nothing was done."
+    if "@" not in who:
+        # AP-10a review: a name or a guess reaches the server as an address,
+        # and its refusal ("share the project") sends the member the wrong way.
+        return (
+            "ask_person needs the email of the addressee, not a name. Find the "
+            "email with people_for, then ask again. Nothing was done."
+        )
+    probe = await _asks_of_task(task)
+    if isinstance(probe, str):
+        return probe
+    try:
+        title = data(((await get(f"/projects/tasks/{task}")) or {}).get("title"))
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 404:
+            return f"{REFUSED} The task was not found, or it is hidden from you. Nothing was changed."
+        raise
+    # AP-Q5 (owner, 2026-11-29): the question stays with the two parties until
+    # an answer. The answer then puts the question and the answer on the task.
+    impact = (
+        "Only this person reads your question now. Other readers of the task see "
+        "that you wait on them. When they answer, the question and the answer go "
+        "on the task as a comment. The person gets 1 bell row and can answer or "
+        "say it is not them"
+    )
+    # AP-10a review: the card shows all that the addressee gets. A picked
+    # label goes on the task in the answer comment, so the member sees it here.
+    shown: dict[str, Any] = {"person": data(who), "question": data(words)}
+    if choices:
+        shown["options"] = ", ".join(
+            data(c.get("label") if isinstance(c, dict) else c) for c in choices
+        )
+    if due_at:
+        shown["due"] = data(due_at)
+    shown["task"] = title
+    if not await _confirm(
+        title="Ask this person?",
+        detail=f"{data(who)} · {title}",
+        context=_guard_card(impact, shown),
+    ):
+        return _not_confirmed()
+    body: dict[str, Any] = {"addressee": who, "question": words}
+    if choices:
+        body["choices"] = choices
+    if due_at:
+        body["due_at"] = str(due_at)
+    try:
+        await post(f"/projects/tasks/{task}/asks", body)
+    except GatewayRefusal as exc:
+        return _ask_refusal(exc)
+    return f"Asked {data(who)} about {title}.{chr(10)}  task_id: {task}"
+
+
+@_annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
+async def withdraw_ask(task_id: str, ask_id: str | None = None) -> str:
+    """Withdraw one open ask of the member on ONE task. The tool reads the
+    asks of the member on the task. With no ask_id and one open ask, it takes
+    that ask. With several, it lists them, and the member says which, so call
+    it again with an ask_id. A run that no person watches cannot withdraw, and
+    the tool refuses it before any card. The card shows the task and the
+    addressee. The server refuses an ask that is not yours or that is closed."""
+    if no_person_present():
+        return f"{REFUSED} {NO_PERSON_TEXT} Nothing was changed."
+    if _many(task_id) or (ask_id and _many(ask_id)):
+        return f"withdraw_ask {ONE_ACT.replace('id', 'task_id and ask_id')}"
+    task = uuid_of(task_id, "task_id")
+    aid = uuid_of(ask_id, "ask_id") if ask_id else ""
+    got = await _asks_of_task(task)
+    if isinstance(got, str):
+        return got
+    asks = got.get("asks") or []
+    if not aid:
+        if not asks:
+            return "You have no open ask on this task. Nothing was changed."
+        if len(asks) > 1:
+            rows = chr(10).join(
+                f"  ask_id: {a.get('id')} · {data(a.get('decider'))}" for a in asks
+            )
+            return f"You have {len(asks)} open asks on this task. Call again with one ask_id:{chr(10)}{rows}"
+        aid = str(asks[0].get("id") or "").lower()
+    row = next((a for a in asks if str(a.get("id") or "").lower() == aid), None)
+    if row is None:
+        return f"{REFUSED} The ask is not yours, or it is already gone. Nothing was changed."
+    try:
+        title = data(((await get(f"/projects/tasks/{task}")) or {}).get("title"))
+    except GatewayRefusal:
+        title = f"task {task}"
+    aid = uuid_of(row.get("id"), "ask_id")
+    person = data(row.get("decider"))
+    if not await _confirm(
+        title="Withdraw this ask?",
+        detail=f"{person} · {title}",
+        context=_guard_card(
+            "1 open ask closes. You no longer wait on this person. Their bell row "
+            "closes. Nothing goes on the task",
+            {"person": person, "task": title},
+        ),
+    ):
+        return _not_confirmed()
+    try:
+        await post(f"/projects/asks/{aid}/withdraw")
+    except GatewayRefusal as exc:
+        return _ask_refusal(exc)
+    return f"Withdrew the ask.{chr(10)}  ask_id: {aid}"
 
 
 # ── Who gets a report, and when (WS-64 OP-6d, D-OP-9) ───────────────────────
@@ -2567,7 +3719,7 @@ async def add_report_recipient(report_id: str, recipient: str) -> str:
              "schedule": when, "people on the list now": len(held)},
         ),
     ):
-        return CANCELLED
+        return _not_confirmed()
     await post(f"/projects/reports/{rid}/recipients", {"recipient": email})
     return (
         f"{who} is now on the list of {data(report.get('name'))}. {DELIVERY_MAY_BE_OFF}"
@@ -2619,7 +3771,7 @@ async def remove_report_recipient(report_id: str, recipient: str) -> str:
              "people on the list now": len(held)},
         ),
     ):
-        return CANCELLED
+        return _not_confirmed()
     tail = _path_address(email)
     await delete(f"/projects/reports/{rid}/recipients/{tail}")
     return (
@@ -2680,7 +3832,7 @@ async def set_report_schedule(report_id: str, enabled: bool) -> str:
         detail=f"{data(report.get('name'))} · {'every week' if enabled else 'off'}",
         context=_guard_card(impact, rest),
     ):
-        return CANCELLED
+        return _not_confirmed()
     row = (await patch(f"/projects/reports/{rid}/schedule", {"enabled": enabled})) or {}
     if not enabled:
         return f"The schedule of {data(report.get('name'))} is off.\n  report_id: {rid}"
@@ -2721,7 +3873,7 @@ async def promote_reminder(reminder_id: str) -> str:
     if not await _confirm(
         title="Make this reminder a task?", detail=_reminder_named(row), context=_guard_card(impact, rest),
     ):
-        return CANCELLED
+        return _not_confirmed()
     saved = (await post(f"{REMINDERS}/{rid}/promote")) or {}
     task_id = saved.get("promoted_task_id")
     if not task_id:
@@ -2764,9 +3916,196 @@ __all__ = [  # noqa: RUF022 — grouped by what they act on
     "revoke_access",
     "pin_authority",
     "unpin_authority",
+    "delete_project_update",
     "answer_decision",
+    "change_agent_answer",
+    "approve_agent_work",
+    "ask_person",
+    "withdraw_ask",
     "add_report_recipient",
     "remove_report_recipient",
     "set_report_schedule",
     "promote_reminder",
 ]
+
+
+# ── Templates (WS-39 TPL-1a, task 18) ───────────────────────────────────────
+
+#: The longest template name and description (``templates.NAME_MAX`` and
+#: ``templates.DESCRIPTION_MAX`` of the gateway). A pin test holds the copies.
+TEMPLATE_NAME_MAX = 120
+TEMPLATE_DESCRIPTION_MAX = 2000
+
+
+async def _templates_or_off(template_id: str = "") -> tuple[list[dict[str, Any]], str]:
+    """``(templates, "")``, or ``([], TEMPLATES_OFF)`` when the flag is off.
+    This read runs BEFORE any card. A 404 here is the flag. Any other
+    refusal is raised again for the shared wrapper. *template_id* reads that
+    one template, so a template past the first page of the list is found."""
+    params = {"template_id": template_id} if template_id else None
+    try:
+        got = (await get("/projects/templates", params)) or {}
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 404:
+            return [], TEMPLATES_OFF
+        raise
+    return list(got.get("rows") or []), ""
+
+
+def _template_refusal(exc: GatewayRefusal) -> str:
+    """One plain sentence for a refusal of a template route. The server's own
+    words say what happened and what to do next. A 5xx is raised again."""
+    status = getattr(exc, "status", None)
+    if status in (403, 404, 409, 422):
+        said = str(getattr(exc, "detail", "") or "").strip()
+        return (f"{REFUSED} {data(said) if said else 'The server refused the template.'} "
+                "Nothing was changed.")
+    raise exc
+
+
+def _counts_line(counts: dict[str, Any]) -> str:
+    return (
+        f"{int(counts.get('tasks') or 0)} starter tasks, "
+        f"{int(counts.get('statuses') or 0)} statuses, "
+        f"{int(counts.get('types') or 0)} task types, "
+        f"{int(counts.get('fields') or 0)} fields and "
+        f"{int(counts.get('tags') or 0)} tags"
+    )
+
+
+@_annotate(read_only=False, destructive=True, idempotent=False, open_world=False)
+async def save_as_template(
+    project_id: str, name: str, description: str = "", start_date: str = "",
+) -> str:
+    """Save one project as a template of the organization (WS-39 TPL-1a).
+    ONE project per call. The template copies the project's statuses, task
+    types, fields and tags, and its tasks and subtasks with their dates as
+    days from the start. It copies no person, no comment and no history. A
+    done task becomes an open starter task. Every member of the organization
+    can list the template, so the server takes only a project that the whole
+    organization can see. start_date (YYYY-MM-DD) is the day that the
+    offsets count from. Leave it out to count from the earliest task date."""
+    if _many(project_id):
+        return f"save_as_template {ONE_ACT}"
+    title = " ".join(str(name or "").split())
+    if not title:
+        return "A template needs a name. Nothing was changed."
+    if len(title) > TEMPLATE_NAME_MAX:
+        return f"A template name has {TEMPLATE_NAME_MAX} characters at most. Nothing was changed."
+    about = " ".join(str(description or "").split())
+    if len(about) > TEMPLATE_DESCRIPTION_MAX:
+        return (f"A template description has {TEMPLATE_DESCRIPTION_MAX} characters at most. "
+                "Nothing was changed.")
+    start = _date_arg(start_date, "start_date")
+    pid, node = await _node(project_id)
+    held, off = await _templates_or_off()
+    if off:
+        return off
+    taken = next((r for r in held if str(r.get("name") or "").strip().lower() == title.lower()), None)
+    if taken is not None:
+        return (f"A template called {data(taken.get('name'))} already exists. Pick another name. "
+                f"Nothing was changed.\n  template_id: {taken.get('id')}")
+    impact = (
+        "every member of the organization can list this template and make a project from it. "
+        f"It copies the statuses, types, fields, tags and tasks of {data(node.get('name'))}, "
+        "with no person, comment or history"
+    )
+    rest: dict[str, Any] = {"project": data(node.get("name")), "name": data(title)}
+    if about:
+        rest["description"] = data(about)
+    rest["starts from"] = start or "the earliest task date"
+    if not await _confirm(
+        title="Save this project as a template?",
+        detail=f"{data(node.get('name'))} · {data(title)}",
+        context=_guard_card(impact, rest),
+    ):
+        return _not_confirmed()
+    body: dict[str, Any] = {"project_id": pid, "name": title}
+    if about:
+        body["description"] = about
+    if start:
+        body["start_date"] = start
+    try:
+        row = (await post("/projects/templates", body)) or {}
+    except GatewayRefusal as exc:
+        return _template_refusal(exc)
+    return (
+        f"Saved the template {data(row.get('name'))}: {_counts_line(row.get('counts') or {})}."
+        f"\n  template_id: {row.get('id')}"
+    )
+
+
+@_annotate(read_only=False, destructive=True, idempotent=False, open_world=False)
+async def create_project_from_template(
+    template_id: str, parent_id: str, name: str = "", description: str = "",
+    start_date: str = "",
+) -> str:
+    """Make a new project from a template (WS-39 TPL-1a). ONE template per
+    call. template_id comes from list_templates. parent_id is the space, the
+    folder or the project to make the new project in. A space holds no
+    tasks, so the template always makes a project. When the statuses that
+    the new project inherits differ from the template's, a member who may
+    change status settings gets a copy of the template's statuses. Else each
+    task takes the inherited lane of its stage. The project gets the starter
+    tasks and subtasks with their dates: start_date (YYYY-MM-DD, today when
+    left out) plus the days of each task.
+    A task type, field or tag that the space lacks is added to the whole
+    space. name is the project name, the template's name when left out."""
+    if _many(template_id) or _many(parent_id):
+        return f"create_project_from_template {ONE_ACT}"
+    tid = uuid_of(template_id, "template_id")
+    title = " ".join(str(name or "").split())
+    about = " ".join(str(description or "").split())
+    start = _date_arg(start_date, "start_date")
+    held, off = await _templates_or_off(tid)
+    if off:
+        return off
+    template = next((r for r in held if str(r.get("id") or "").lower() == tid), None)
+    if template is None:
+        return "No template has that template_id. Call list_templates. Nothing was changed."
+    pid, node = await _node(parent_id)
+    path = await _project_path(node)
+    counts = template.get("counts") or {}
+    impact = (
+        f"a new project with {_counts_line(counts)} goes inside {path}. Each person who "
+        "can see it there sees the new project. A task type, field or tag that the space "
+        "lacks is added to the whole space"
+    )
+    rest = {
+        "from": data(template.get("name")),
+        "under": path,
+        "name": data(title or template.get("name")),
+        "start": start or "today",
+    }
+    if about:
+        rest["description"] = data(about)
+    if not await _confirm(
+        title="Make a project from this template?",
+        detail=f"{data(template.get('name'))} · inside {data(node.get('name'))}",
+        context=_guard_card(impact, rest),
+    ):
+        return _not_confirmed()
+    # One key for each approved card. A retry of this request makes no
+    # second project: the gateway returns the first one (TPL-1a).
+    body: dict[str, Any] = {
+        "idempotency_key": f"chat-{uuid.uuid4().hex}", "parent_project_id": pid,
+    }
+    if title:
+        body["name"] = title
+    if about:
+        body["description"] = about
+    if start:
+        body["start_date"] = start
+    try:
+        made = (await post(f"/projects/templates/{tid}/apply", body)) or {}
+    except GatewayRefusal as exc:
+        return _template_refusal(exc)
+    project = made.get("project") or {}
+    created = made.get("created") or {}
+    lanes = ("its own copy of the template's statuses" if made.get("own_statuses")
+             else "the statuses of the space")
+    return (
+        f"Made {data(project.get('name'))} from the template {data(template.get('name'))}: "
+        f"{int(created.get('tasks') or 0)} tasks, with {lanes}."
+        f"\n  project_id: {project.get('id')}"
+    )

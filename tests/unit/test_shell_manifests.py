@@ -40,7 +40,7 @@ ORDER = [
     "new-deal", "log-call", "find-record", "add-mcp", "review-integrations",
     "connect-agent", "find-person", "find-knowledge", "write-page", "add-product",
     "add-topic", "new-space", "edit-profile", "appearance", "whatsapp-reply", "find-chat-file",
-    "review-approvals",
+    "review-approvals", "add-group", "ask-group",
 ]
 
 #: (id, label, meaning, feature, href, fields, admin, (fallback_feature, fallback_href))
@@ -58,7 +58,8 @@ PRE_SLICE_PY = [
     ('log-call', 'Log a call', 'log a phone call with a lead, a contact or a customer in the CRM', 'crm', '/crm?do=log-call', {}, False, (None, None)),
     ('find-record', 'Find a record', 'find a lead, a deal, a contact or a company in the CRM', 'crm', '/crm?do=find-record', {}, False, (None, None)),
     ('add-mcp', 'Add an MCP server', 'connect a new MCP server, a tool source for the agents', 'integrations', '/integrations?do=add-mcp', {}, False, (None, None)),
-    ('review-integrations', 'Review connections', 'review the connections the company has made and their health', 'integrations', '/integrations', {}, False, (None, None)),
+    # INT-UX (task 4698): `?view=connections`, so the job lands on Connected when Browse is the home.
+    ('review-integrations', 'Review connections', 'review the connections the company has made and their health', 'integrations', '/integrations?view=connections', {}, False, (None, None)),
     ('connect-agent', 'Connect an AI agent', 'connect an outside AI agent such as Claude Code to Metorite, or see and revoke their agents', None, '/integrations?view=agents', {}, False, (None, None)),
     ('find-person', 'Find a colleague', 'find a colleague, or who knows or does something', 'people', '/people', {}, False, (None, None)),
     ('find-knowledge', 'Find in Knowledge', 'find a page, a policy, a handbook entry or a how-to the company wrote down', 'knowledge', '/knowledge/search', {}, False, (None, None)),
@@ -71,6 +72,9 @@ PRE_SLICE_PY = [
     ('whatsapp-reply', 'Reply on WhatsApp', 'answer the customers who wrote to the business on WhatsApp', 'whatsapp', '/whatsapp', {}, False, (None, None)),
     ('find-chat-file', 'Find a file from a chat', 'find a file, report or document the assistant made in a chat', 'artifacts', '/artifacts', {}, False, (None, None)),
     ('review-approvals', 'Review pending approvals', 'check and approve what the AI wants to send before it goes out', 'approvals', '/approvals', {}, False, (None, None)),
+    # TC-4 (task 6038): the two jobs of the page Team chats.
+    ('add-group', 'Add a group', 'add a group chat of the company to Team chats, so that the company can read it', 'chat', '/team-chats?do=add-group', {}, False, (None, None)),
+    ('ask-group', 'Ask about a group', "ask the assistant what happened in one of the company's group chats", 'chat', '/team-chats?do=ask-group', {}, False, (None, None)),
 ]
 
 #: (id, label, words, app, href, icon, own feature, fallback)
@@ -87,7 +91,7 @@ PRE_SLICE_TS = [
     ('log-call', 'Log a call', ['call', 'phone', 'rang', 'dial', 'spoke', 'log'], '/crm', '/crm?do=log-call', 'PhoneCall', None, None),
     ('find-record', 'Find a record', ['record', 'records', 'company', 'companies', 'account', 'lookup'], '/crm', '/crm?do=find-record', 'Search', None, None),
     ('add-mcp', 'Add an MCP server', ['mcp', 'server', 'tool', 'tools', 'connect', 'integration', 'integrations'], '/integrations', '/integrations?do=add-mcp', 'Server', 'integrations', None),
-    ('review-integrations', 'Review connections', ['connections', 'review', 'integrations', 'reconnect', 'health', 'status'], '/integrations', '/integrations', 'Plug', 'integrations', None),
+    ('review-integrations', 'Review connections', ['connections', 'review', 'integrations', 'reconnect', 'health', 'status'], '/integrations', '/integrations?view=connections', 'Plug', 'integrations', None),
     ('connect-agent', 'Connect an AI agent', ['agent', 'agents', 'claude', 'mcp', 'connect', 'cursor', 'ai', 'revoke'], '/integrations', '/integrations?view=agents', 'Bot', None, None),
     ('find-person', 'Find a colleague', ['people', 'person', 'colleague', 'directory', 'who', 'team', 'contact'], '/people', '/people', 'Users', None, None),
     ('find-knowledge', 'Find in Knowledge', ['knowledge', 'wiki', 'handbook', 'docs', 'manual', 'policy', 'policies', 'page'], '/knowledge', '/knowledge/search', 'FileSearch', None, None),
@@ -100,6 +104,8 @@ PRE_SLICE_TS = [
     ('whatsapp-reply', 'Reply on WhatsApp', ['whatsapp', 'wa', 'reply', 'customer', 'customers'], '/whatsapp', '/whatsapp', 'MessageCircle', None, None),
     ('find-chat-file', 'Find a file from a chat', ['file', 'files', 'artifact', 'artifacts', 'download', 'report', 'document', 'documents'], '/artifacts', '/artifacts', 'FolderOpen', None, None),
     ('review-approvals', 'Review pending approvals', ['approve', 'approval', 'approvals', 'pending', 'review', 'outgoing'], '/approvals', '/approvals', 'ShieldCheck', None, None),
+    ('add-group', 'Add a group', ['group', 'groups', 'chats', 'team-chats', 'add', 'new'], '/team-chats', '/team-chats?do=add-group', 'Plus', None, None),
+    ('ask-group', 'Ask about a group', ['group', 'groups', 'chats', 'team-chats', 'happened', 'summary', 'ask'], '/team-chats', '/team-chats?do=ask-group', 'MessagesSquare', None, None),
 ]
 
 
@@ -152,8 +158,9 @@ def test_ts_jobs_equal_the_pre_slice_values():
     got = []
     for chunk in re.split(r"\n  \{\n", text)[1:]:
         def one(key: str, chunk=chunk):
-            m = re.search(rf'^    {key}: "([^"]*)",$', chunk, re.M)
-            return m.group(1) if m else None
+            m = re.search(rf'^    {key}: (["`])([^"`]*)\1,$', chunk, re.M)
+            # AROH-3b: a branded word is a template. The pins read the default brand.
+            return m.group(2).replace("${productName()}", "Metorite") if m else None
         words = re.search(r"^    words: \[(.*)\],$", chunk, re.M).group(1)
         fb = re.search(r'fallback: \{ feature: "([^"]+)", href: "([^"]+)" \}', chunk)
         got.append((one("id"), one("label"), tuple(json.loads("[" + words + "]")), one("app"),
@@ -196,7 +203,7 @@ def test_manifest_files_ship():
     count = sum(
         len(json.loads(f.read_text(encoding="utf-8"))["contributes"].get("jobs", [])) for f in files
     )
-    assert count == len(ORDER) == 25
+    assert count == len(ORDER) == 27
     assert not (shell_manifest.SHELL_DIR / "__init__.py").exists()
 
 
@@ -213,7 +220,7 @@ def test_vocabulary_ts_is_current():
 
 def test_vocabulary_counts():
     vocab = load_vocabulary()
-    assert len(vocab.panes) == 21
+    assert len(vocab.panes) == 24  # WS-AP AP-2a added /waiting. TC-4 added /team-chats. MAP-2 added /company-map
     assert len(vocab.presets) == 8
     assert len(vocab.cards) == 5
     assert vocab.cards == ("needs", "today", "next", "team-pulse", "out-today")
@@ -391,6 +398,12 @@ FROZEN_HREF_FEATURES = {
     "/apis": "integrations",
     "/build/agents": "build.agents",
     "/build/apps": "build.apps",
+    "/apps": "studio",  # PKG-8a added this pair: the sidebar path of an installed Studio app
+    # WS-AGA AGA-6 added this pair: the member view of agents, a part of Projects
+    # with no nav entry. No role holds `agents_view` yet, so the route is dark.
+    "/projects/agents": "agents_view",
+    "/team-chats": "chat",  # TC-4 added this pair: the page Team chats
+    "/company-map": "crm",  # MAP-2 added this pair: the preview page Company map
 }
 #: ALWAYS_ALLOWED as it stood at acc5188d9, FROZEN. EXACT match. A wrong entry widens access.
 FROZEN_ALWAYS_ALLOWED = {
@@ -401,7 +414,7 @@ FROZEN_ALWAYS_ALLOWED = {
 
 def test_href_features_equal_the_pre_slice_pairs():
     gates = load_gates()
-    assert len(gates.href_features) == 24
+    assert len(gates.href_features) == 28
     assert dict(gates.href_features) == FROZEN_HREF_FEATURES
     assert set(gates.href_features) == set(FROZEN_HREF_FEATURES.items())
 
@@ -533,8 +546,13 @@ def test_anchors_are_the_shell_parts_and_the_crm_parts():
     got = load_anchors()
     assert [a.full_id for a in got] == [
         "chat.panel", "chat.message-field", "crm.new", "crm.pipeline", "crm.stage-column",
-        "crm.timeline-tab", "crm.add-note", "crm.search", "home.app-list", "home.ask",
-        "home.my-day", "home.account-menu",
+        "crm.timeline-tab", "crm.add-note", "crm.search",
+        "crm.form-name", "crm.form-amount", "crm.form-company", "crm.form-contact",
+        "crm.form-first-name", "crm.form-email", "crm.form-create", "crm.view-switch",
+        "crm.convert", "crm.new-pipeline", "crm.stage-list", "crm.add-stage",
+        "crm.win-chance", "crm.new-form", "crm.import", "crm.save-view", "crm.bulk-bar",
+        "home.app-list", "home.ask",
+        "home.my-day", "home.account-menu", "integrations.add", "integrations.onprem",
     ]
     assert all(a.route.startswith("/") and a.label and a.does for a in got)
 
@@ -559,3 +577,24 @@ def test_anchors_loader_rejects_bad_files(tmp_path):
         attempt(a={"anchors": [{**good, "route": "/a?x=1"}]})
     with pytest.raises(ShellManifestError, match="lower-case"):
         attempt(a={"anchors": [{**good, "id": "Bad Id"}]})
+
+
+# --- WS-AGA AGA-6: the member view of agents adds no nav entry -----------------
+
+
+def test_the_agents_view_is_a_projects_gate_and_no_nav_entry():
+    """AGA-6 (``agents_view.md`` §6.1). The member view of agents is a part of
+    Projects. ``projects.json`` holds its gate, and no file holds a nav entry
+    for it. ``agents.json`` keeps the one nav entry of the Agent Registry, as
+    it was. A second file or a nav entry turns this red."""
+    gated = dict(load_gates().href_features)
+    assert gated["/projects/agents"] == "agents_view"
+    nav = load_contributes()["nav"]
+    assert [(c.key, c.package, c.feature) for c in nav if c.package == "agents"] == [
+        ("/agents", "agents", "agents")
+    ]
+    assert not [c for c in nav if c.feature == "agents_view" or c.key.startswith("/projects/agents")]
+    assert "/projects/agents" not in load_vocabulary().panes
+    projects = json.loads((shell_manifest.SHELL_DIR / "projects.json").read_text(encoding="utf-8"))
+    assert projects["contributes"]["gates"] == [{"href": "/projects/agents", "feature": "agents_view"}]
+    assert not list(shell_manifest.SHELL_DIR.glob("agents_view*.json"))

@@ -12,6 +12,8 @@ import { shellChatOn } from "@/lib/shell/chatFlag";
 import { useAssistantFacts } from "@/lib/shell/assistant";
 import { calendarAssistantFacts } from "./lib/assistantFacts";
 import { SyncFailureToast } from "@/app/tasks/components/SyncFailureToast";
+import { JoinedToast } from "@/app/tasks/components/JoinedToast";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 /**
  * Calendar — the Personal Center app for *when* your work happens.
@@ -82,13 +84,14 @@ export default function CalendarPage() {
   useAssistantFacts(assistantFacts);
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-background">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-background" {...(DESIGN_REFRESH ? { "data-design-refresh": "calendar" } : {})}>
       <CalendarView />
       <TaskFocusModal />
       <SchedulePopup />
       <DeleteConfirmModal />
       <UndoToast />
       <SyncFailureToast />
+      <JoinedToast />
     </div>
   );
 }

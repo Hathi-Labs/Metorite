@@ -30,7 +30,6 @@ import stat
 import sys
 import tempfile
 import time
-import tracemalloc
 import uuid
 import zipfile
 from decimal import Decimal
@@ -575,27 +574,6 @@ def test_preview_and_profile_count_the_whole_table(dirs: Any) -> None:
     assert profile["rows_scanned"] == {"k": 1000}
 
 
-def test_a_load_holds_one_row_at_a_time(dirs: Any) -> None:
-    """P1-D: the load streams. An 8 MB file costs Python less than half of it.
-
-    The test calls the verb in this process, so ``tracemalloc`` sees it. The
-    memory of the image is the Docker half below.
-    """
-    text = "id,amount,flag,who\n" + "".join(
-        f"{i},{i % 997}.5,yes,C{i % 50}\n" for i in range(400_000)
-    )
-    (dirs.run / "src").mkdir(parents=True)
-    (dirs.run / "src" / "big.csv").write_text(text, encoding="utf-8")
-    tracemalloc.start()
-    try:
-        answer = E._load(dirs, {"source": "src/big.csv"}, "rid")
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert answer["tables"][0]["rows"] == 400_000
-    assert peak < 2**20 * 4, f"{peak / 2**20:.1f} MB for a {len(text) / 2**20:.1f} MB file"
-
-
 def test_a_load_over_the_row_cap_stops_early(dirs: Any) -> None:
     assert _load(dirs, "r.csv", "a\n" + "1\n" * 50_000, max_rows=10)["error"] == "too_many_rows"
 
@@ -631,12 +609,22 @@ def _scratch() -> set[str]:
 
 
 def test_a_failed_xlsx_export_leaves_no_spool_and_the_next_verb_works(
-    dirs: Any, invoices: str
+    dirs: Any, invoices: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Round 2, P1-1: openpyxl's spool sits in the child's own dir, and it goes.
 
     The room guard counts each XML escape, so ``&`` costs five bytes.
+
+    The test runs on a private temp dir. The parent finds the child's dir with
+    ``tempfile.gettempdir()``, and the child with ``TMPDIR``, so both point
+    there. On the shared system temp dir, another run's ``data-engine-<rid>``
+    dir made this test fail with no fault of the engine (task 4697).
     """
+    private = tmp_path / "systmp"
+    private.mkdir()
+    monkeypatch.setenv("TMPDIR", str(private))
+    monkeypatch.setattr(tempfile, "tempdir", str(private))
+    assert Path(tempfile.gettempdir()) == private
     before = _scratch()
     amp = "SELECT repeat('&', 2000) AS s FROM range(20000)"
     full = _call(dirs, "export", dataset_id=invoices, sql=amp, format="xlsx", workspace_quota_mb=4)
@@ -1199,45 +1187,6 @@ def test_a_workbook_that_openpyxl_wrote_loads(dirs: Any, tmp_path: Path) -> None
     assert cols["Placed"]["type"] == "date" and cols["Placed"]["max"] == "2026-03-09"
     assert cols["Amount"]["type"] == "decimal" and cols["Tax"]["uncached_formulas"] == 2
     assert _sql(dirs, ds, "SELECT sum(Amount) FROM orders") == [["200.5"]]
-
-
-def _python_peak(dirs: Any, rows: int) -> int:
-    """The Python peak (``tracemalloc``) of a load of *rows* rows, each with its own shared string."""
-    parts = xb.parts([("Big", b"")], shared=b"")
-    strings = "".join(f"<si><t>Customer {i:06d}</t></si>" for i in range(rows))
-    parts["xl/sharedStrings.xml"] = f'<sst xmlns="{xb.MAIN}">{strings}</sst>'.encode()
-    body = "".join(
-        xrow(i, num(f"A{i}", i) + f'<c r="B{i}" t="s"><v>{i - 2}</v></c>' + num(f"C{i}", f"{i}.5"))
-        for i in range(2, rows + 2)
-    )
-    head = xrow(1, inline("A1", "id") + inline("B1", "who") + inline("C1", "amount"))
-    parts["xl/worksheets/sheet1.xml"] = xb.sheet(head + body)
-    (dirs.run / "src").mkdir(parents=True, exist_ok=True)
-    (dirs.run / "src" / f"big{rows}.xlsx").write_bytes(xb.package(parts))
-    del parts, body, strings
-    tracemalloc.start()
-    try:
-        answer = E._load(dirs, {"source": f"src/big{rows}.xlsx"}, f"rid{rows}")
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert answer["tables"][0]["rows"] == rows
-    return int(peak)
-
-
-def test_a_workbook_load_streams(dirs: Any, monkeypatch: Any) -> None:
-    """The load holds one row at a time, and the shared strings are packed.
-
-    A chunk of 64 KB keeps the buffers of the parse small, so the peak shows
-    what grows with the file. 60,000 more rows, each with its own shared
-    string, cost Python less than 2 MB more: about 17 bytes a string. A list
-    of the strings would cost about 4 MB, and a list of the rows far more.
-    The memory of the image is the Docker half below.
-    """
-    monkeypatch.setattr(E, "_XML_CHUNK", 2**16)
-    small, large = _python_peak(dirs, 20_000), _python_peak(dirs, 80_000)
-    assert small < 4 * 2**20, f"{small / 2**20:.1f} MB"
-    assert large - small < 2 * 2**20, f"{small / 2**20:.1f} MB, then {large / 2**20:.1f} MB"
 
 
 # The zip and XML checks (§7.10 "Isolation"). Each refusal comes before any

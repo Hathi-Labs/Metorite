@@ -23,6 +23,7 @@ proved without the database.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import uuid
 
 import pytest
@@ -311,6 +312,32 @@ async def test_push_prompt_is_one_members_own(db) -> None:
     assert _stored(db, b_email) == []
 
 
+async def test_setup_is_one_members_own_and_keeps_the_other_keys(db) -> None:
+    """WS-OB OB-1b: ``setup`` merges as one key, is private to its member, and
+    ``setup_status`` reads the skip marks that the route wrote."""
+    from gateway.setup_status import setup_status
+
+    a_email, b_email = _address(), _address()
+    db.made.extend([a_email, b_email])
+    a, b = _member(a_email), _member(b_email)
+    state = {"hidden_at": "2026-11-02T10:00:00Z", "done_seen_at": None,
+             "skipped": {"first_project": "2026-11-02T10:05:00Z"}}
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _put(db.org_a, a, "mutes", ["overdue"])
+        saved = await _put(db.org_a, a, "setup", state)
+        assert saved == {"mutes": ["overdue"], "setup": state}
+        assert await _get(db.org_a, b) == {}
+        assert await _get(db.org_b, a) == {}
+        # A second write replaces the whole object and keeps the other keys.
+        again = await _put(db.org_a, a, "setup", {"hidden_at": None})
+        assert again["mutes"] == ["overdue"]
+        assert again["setup"] == {"hidden_at": None, "done_seen_at": None, "skipped": {}}
+        await _put(db.org_a, a, "setup", state)
+        steps = {s["id"]: s["status"] for s in await setup_status(db.org_a, a_email)}
+        assert steps["first_project"] in ("skipped", "done")
+    assert _stored(db, b_email) == []
+
+
 async def _muted(org: str, email: str) -> frozenset[str]:
     from acb_common.db import tenant_session
     from gateway.routes.shell.prefs import muted_rules
@@ -354,6 +381,59 @@ async def test_muted_rules_ignores_a_value_that_is_not_an_array(db) -> None:
         assert await _muted(db.org_a, email) == frozenset()
 
 
+async def _block_notify(org: str, email: str) -> bool:
+    from acb_common.db import tenant_session
+    from gateway.routes.shell.prefs import block_notify
+
+    async with tenant_session(org) as session:
+        return await block_notify(session, email)
+
+
+def _mixed(address: str) -> str:
+    return address.replace("prefs.", "Prefs.").upper().replace("@MD2D.TEST", "@md2d.test")
+
+
+async def test_block_notify_fails_closed_over_spellings_and_isolates_tenants(db) -> None:
+    """BR-5 slice 2b-2: the read FAILS CLOSED. The switch is on only when
+    each spelling of the address that holds the key holds ``true``. A member
+    who turned it on as ``Ravi.K@`` and off as ``ravi.k@`` gets no interrupt.
+    A value that is not ``true``, or no row, is off. Only the bound tenant
+    counts."""
+    split = _address()
+    on = _address()
+    off = _address()
+    db.made.extend([split, _mixed(split), on, _mixed(on), off])
+    with db.admin_engine.begin() as c:
+        for org, email, val in ((db.org_a, split, "false"),
+                                (db.org_a, _mixed(split), "true"),
+                                (db.org_a, _mixed(on), "true"),
+                                (db.org_b, on, "false"),
+                                (db.org_a, off, '"true"')):
+            c.execute(text(
+                "INSERT INTO user_settings (user_id, organization_id, my_day_prefs) "
+                "VALUES (:u, CAST(:o AS uuid), "
+                "jsonb_build_object('block_notify', CAST(:v AS jsonb)))"),
+                {"u": email, "o": org, "v": val})
+        # A spelling row with no block_notify key does not vote.
+        c.execute(text(
+            "INSERT INTO user_settings (user_id, organization_id, my_day_prefs) "
+            "VALUES (:u, CAST(:o AS uuid), CAST('{}' AS jsonb))"),
+            {"u": on, "o": db.org_a})
+    async with tenant_engine_scope(_app_dsn(db)):
+        # A true row and a false row disagree: off, under each spelling.
+        assert await _block_notify(db.org_a, split) is False
+        assert await _block_notify(db.org_a, _mixed(split)) is False
+        # Only true rows hold the key: on, under each spelling.
+        assert await _block_notify(db.org_a, on) is True
+        assert await _block_notify(db.org_a, _mixed(on)) is True
+        # The false row of org B does not reach org A, nor the reverse.
+        assert await _block_notify(db.org_b, on) is False
+        # A JSON string "true" is not true.
+        assert await _block_notify(db.org_a, off) is False
+        # No row: off.
+        assert await _block_notify(db.org_a, "nobody@md2d.test") is False
+
+
 async def _hidden(org: str, email: str) -> bool:
     from acb_common.db import tenant_session
     from gateway.routes.shell.prefs import hide_push_details
@@ -390,3 +470,66 @@ async def test_hide_can_be_turned_off_under_the_other_spelling(db) -> None:
         assert await _hidden(db.org_b, low) is True
     rows = dict(_stored(db, mixed))
     assert rows[db.org_a]["hide_push_details"] is False
+
+
+async def _lines_off(org: str, emails: list[str]) -> frozenset[str]:
+    from acb_common.db import tenant_session
+    from gateway.routes.shell.prefs import digest_lines_off
+
+    async with tenant_session(org) as session:
+        return await digest_lines_off(session, emails)
+
+
+async def test_the_digest_line_can_be_turned_on_under_the_other_spelling(db) -> None:
+    """CH-TEAM-3a, review P2-1: off as one spelling, on as the other, through
+    the PUT. The digest read says on, and so does ``GET /feed/prefs``. The
+    row of the other organization keeps its value."""
+    low = _address()
+    mixed = low.replace("prefs.", "Prefs.")
+    db.made.extend([low, mixed])
+    with db.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO user_settings (user_id, organization_id, my_day_prefs) "
+            "VALUES (:u, CAST(:o AS uuid), "
+            "jsonb_build_object('team_digest_line_off', true))"),
+            {"u": low, "o": db.org_b})
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _put(db.org_a, _member(mixed), "team_digest_line_off", True)
+        await _put(db.org_a, _member(low), "mutes", ["overdue"])
+        assert await _lines_off(db.org_a, [low]) == frozenset({low})
+        saved = await _put(db.org_a, _member(low), "team_digest_line_off", False)
+        assert saved["team_digest_line_off"] is False
+        assert await _lines_off(db.org_a, [low, mixed]) == frozenset()
+        assert (await _get(db.org_a, _member(mixed)))["team_digest_line_off"] is False
+        # The tenant wall: the row of org B still hides.
+        assert await _lines_off(db.org_b, [low]) == frozenset({low})
+    rows = dict(_stored(db, mixed))
+    assert rows[db.org_a]["team_digest_line_off"] is False
+
+
+async def test_the_read_opens_the_standup_switch_for_a_listed_org_only(
+    db, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CH-TEAM-3c-1. ``GET /feed/prefs`` in a listed org says that the switch
+    may show, and it reads the line as off under another spelling. An org that
+    is not listed gets neither."""
+    from acb_common import get_settings
+
+    for flag in ("team_channels_orgs", "decisions_orgs", "workflow_unattended_orgs"):
+        monkeypatch.setattr(get_settings(), flag, db.org_a, raising=False)
+    low = _address()
+    mixed = low.replace("prefs.", "Prefs.")
+    db.made.extend([low, mixed])
+    in_a = dataclasses.replace(_member(low), organization_id=db.org_a)
+    in_b = dataclasses.replace(_member(low), organization_id=db.org_b)
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _put(db.org_a, _member(mixed), "team_digest_line_off", True)
+        await _put(db.org_a, in_a, "mutes", ["overdue"])
+        # The member's own row under this spelling holds no line key.
+        assert await _get(db.org_a, in_a) == {
+            "mutes": ["overdue"], "team_digest_open": True, "team_digest_line_off": True}
+        await _put(db.org_a, in_a, "team_digest_line_off", False)
+        assert await _get(db.org_a, in_a) == {
+            "mutes": ["overdue"], "team_digest_open": True, "team_digest_line_off": False}
+        assert await _get(db.org_b, in_b) == {}
+

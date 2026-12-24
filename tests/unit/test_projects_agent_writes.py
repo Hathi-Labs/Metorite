@@ -29,6 +29,7 @@ import ast
 from typing import Any
 
 import pytest
+from acb_skills.ask_tools import CARD_DECLINED, card_outcome_text
 
 pytest.importorskip("skill_projects", reason="skill-projects not installed")
 
@@ -46,6 +47,7 @@ from tests.unit._projects_agent_fakes import (
     fake_gateway,
     form_stub,
     writes,
+    open_agent_chat,
 )
 
 UUID = "0f8fad5b-d9cb-469f-a165-70867728950e"
@@ -446,21 +448,255 @@ def _aln4_answers(call: dict) -> Any:
     return None
 
 
+def _sp8a_answers(call: dict) -> Any:
+    """SP-8a: the epic contract of the task UUID, which is an epic here, and
+    the PUT that replaces it."""
+    path, method = call["path"], call["method"]
+    if path != f"/projects/tasks/{UUID}/epic-contract":
+        return None
+    if method == "GET":
+        return {"task_id": UUID, "is_epic": True, "epic_contract": None,
+                "version": "2026-11-08T10:00:00+00:00"}
+    return {"task_id": UUID, "is_epic": True, "changed": ["epic_outcome", "epic_acceptance"],
+            "epic_contract": call["json"]["epic_contract"],
+            "version": "2026-11-08T10:00:01+00:00"}
+
+
+def _sf7a_answers(call: dict) -> Any:
+    """SF-7a: the GitHub repository of a project. The project UUID has none,
+    and the project OTHER links to one."""
+    path, method = call["path"], call["method"]
+    if not path.endswith("/github-repo"):
+        return None
+    linked = method == "PUT" or (method == "GET" and path.split("/")[-2] == OTHER)
+    repo = {"repo_id": 880001, "full_name": "acme/widgets", "issues_enabled": False}
+    return {"project_id": path.split("/")[-2], "connected": True,
+            "repository": repo if linked else None}
+
+
 #: WS-ALN ALN-2a. One open decision that names the member, on the task LIVE.
 DECISION_ID = "d1f8fad5-d9cb-469f-a165-70867728950e"
 DECISION = {"id": DECISION_ID, "subject_kind": "task", "subject_id": LIVE,
             "decider": "pm@fracktal.in", "question": "Ship it today?", "state": "open",
             "expires_at": "2026-11-09T00:00:00+00:00",
             "options": [{"key": "yes", "label": "Yes"}, {"key": "no", "label": "No"}]}
+#: WS-AP AP-9d. One open person ask that names the member: its answer is words.
+REPLY_ASK_ID = "e2f8fad5-d9cb-469f-a165-70867728950e"
+REPLY_ASK = {**DECISION, "id": REPLY_ASK_ID, "source": "person",
+             "question": "Is the drawing final?",
+             "options": [{"key": "reply", "label": "Reply"}, {"key": "not_me", "label": "Not me"}]}
+
+
+#: WS-39 LP-1a. One live update of the project UUID, which the member may delete.
+UPDATE_ID = "c3d9fad5-d9cb-469f-a165-70867728950e"
+UPDATE_ROW = {"id": UPDATE_ID, "project_id": UUID, "author": "pm@fracktal.in",
+              "health": "at_risk", "body": "The vendor slipped a week.",
+              "posted_at": "2026-11-08T10:00:00+00:00", "drafted_by_ai": False,
+              "via": None, "can_delete": True, "delete_refusal": None}
+
+
+def _lp1a_answers(call: dict) -> Any:
+    """WS-39 LP-1a: the updates of a project, a post and a delete."""
+    path, method = call["path"], call["method"]
+    base = f"/projects/nodes/{UUID}/updates"
+    if path == base and method == "GET":
+        return {"rows": [UPDATE_ROW], "next_before": None}
+    if path == base and method == "POST":
+        return {**UPDATE_ROW, "id": OTHER, **(call["json"] or {})}
+    if path == f"{base}/{UPDATE_ID}" and method == "DELETE":
+        return {"id": UPDATE_ID, "project_id": UUID, "deleted": True,
+                "deleted_at": "2026-11-09T10:00:00+00:00"}
+    return None
+
+
+#: SW-43c. One agent run of the member on the task UUID, whose question the
+#: member answered with the costly option. No agent has read the answer.
+RUN_ID = "e2f9fad5-d9cb-469f-a165-70867728950e"
+QUESTION_ID = "e3f9fad5-d9cb-469f-a165-70867728950e"
+ANSWER_ID = "e4f9fad5-d9cb-469f-a165-70867728950e"
+QUESTION = {"id": QUESTION_ID, "seq": 2, "type": "elicitation",
+            "content": {"body": "Restart the box?"},
+            "signal_metadata": {"options": [
+                {"id": "go", "label": "Restart it now", "confirm": True},
+                {"id": "no", "label": "Not now"}], "allow_multiple": False}}
+ANSWER = {"id": ANSWER_ID, "seq": 3, "type": "prompt", "in_reply_to": QUESTION_ID,
+          "content": {"body": None, "selected": ["go"], "labels": ["Restart it now"]}}
+RUN_ROW = {"id": RUN_ID, "task_id": UUID, "member_email": "pm@fracktal.in",
+           "status": "in_progress", "state": "answered", "client_name": "Claude Code",
+           "answer": {"id": ANSWER_ID, "seq": 3, "changeable": True}}
+
+
+#: SW-18c. A task whose agent work waits for review, and the member may decide.
+REVIEWED = "ba8fad5b-d9cb-469f-a165-70867728950e"
+REVIEWED_TASK = {**TASK, "id": REVIEWED, "archived_at": None, "updated_at": "2026-12-09T08:00:00+00:00",
+                 "agent_review": {"waiting_since": "2026-12-09T08:00:00+00:00",
+                                  "reviewer": "pm@fracktal.in", "can_decide": True}}
+
+
+def _sw18c_answers(call: dict) -> Any:
+    """SW-18c: the waiting task, its runs (none) and the review route."""
+    path, method = call["path"], call["method"]
+    if path == f"/projects/tasks/{REVIEWED}" and method == "GET":
+        return REVIEWED_TASK
+    if path == f"/projects/tasks/{REVIEWED}/agent-runs" and method == "GET":
+        return {"rows": []}
+    if path == f"/projects/tasks/{REVIEWED}/agent-review" and method == "POST":
+        if (call["json"] or {}).get("decision") == "request_changes":
+            return {"task_id": REVIEWED, "changes_requested": True, "status_id": S2,
+                    "version": "2026-12-09T08:01:00+00:00", "run_id": None,
+                    "woken": False, "wake_skipped": "no_run"}
+        return {"task_id": REVIEWED, "approved": True, "status_id": S3,
+                "closed_run_id": None, "version": "2026-12-09T08:01:00+00:00"}
+    return None
+
+
+#: WS-55 EA-18d: one run that awaits one question, and the activities route.
+ASK_RUN_ID = "e4f9fad5-d9cb-469f-a165-70867728950e"
+ASK_QUESTION_ID = "e5f9fad5-d9cb-469f-a165-70867728950e"
+
+
+def _ea18d_answers(call: dict) -> Any:
+    path, method = call["path"], call["method"]
+    if path == f"/projects/agent-runs/{ASK_RUN_ID}" and method == "GET":
+        return {"run": {"id": ASK_RUN_ID, "status": "awaiting", "open_elicitation": {
+            "id": ASK_QUESTION_ID, "content": {"body": "Which box?"},
+            "signal_metadata": {"options": []}, "content_metadata": None}}}
+    if path == f"/projects/agent-runs/{ASK_RUN_ID}/activities" and method == "POST":
+        return {"created": True, "activity": {"id": OTHER, "in_reply_to": ASK_QUESTION_ID}}
+    return None
+
+
+#: FORGE-W4: an open task that no agent holds.
+FREE_TASK_ID = "a7e9fad5-d9cb-469f-a165-70867728950e"
+#: FORGE-W4: one open agent session of the member, on the task UUID.
+SESSION_RUN_ID = "e6f9fad5-d9cb-469f-a165-70867728950e"
+
+
+def _forgew4_answers(call: dict) -> Any:
+    """FORGE-W4: a task with no agent, the start, one session and its stop."""
+    path, method = call["path"], call["method"]
+    if path == f"/projects/tasks/{FREE_TASK_ID}" and method == "GET":
+        return {**OTHER_TASK, "id": FREE_TASK_ID, "archived_at": None}
+    if path == f"/projects/tasks/{FREE_TASK_ID}/agent-runs" and method == "GET":
+        return {"rows": []}
+    if path.endswith("/agent-runs") and method == "POST":
+        return {"run": {"id": SESSION_RUN_ID, "status": "created"}, "created": True}
+    if path == f"/projects/agent-runs/{SESSION_RUN_ID}" and method == "GET":
+        return {"run": {"id": SESSION_RUN_ID, "task_id": UUID, "status": "in_progress",
+                        "state": "working", "member_email": "pm@fracktal.in",
+                        "client_name": "Claude Code", "box": "metorite-home"}}
+    if path == f"/projects/agent-runs/{SESSION_RUN_ID}/activities" and method == "POST":
+        return {"created": True, "run": {"id": SESSION_RUN_ID, "status": "stopping"}}
+    return None
+
+
+#: SW-121c. One record of the member: Priya answers for the member.
+STAND_IN_ID = "f6d9fad5-d9cb-469f-a165-70867728950e"
+
+
+def _sw121c_answers(call: dict) -> Any:
+    """SW-121c: the stand-in list, the candidates, the create and the end."""
+    path, method = call["path"], call["method"]
+    if path == "/projects/answer-stand-ins" and method == "GET":
+        return {"mine": [{"id": STAND_IN_ID, "giver": "me@x.io", "stand_in": "priya@x.io",
+                          "display_name": "Priya", "created_at": "2026-12-01T10:00:00+00:00",
+                          "created_via": "settings", "expires_at": None, "revoked_at": None,
+                          "holds_role": True}], "for_others": []}
+    if path == "/projects/answer-stand-ins/candidates":
+        return {"rows": [{"email": "priya@x.io", "display_name": "Priya"},
+                         {"email": "ravi@x.io", "display_name": "Ravi"}]}
+    if path == "/projects/answer-stand-ins" and method == "POST":
+        return {"id": OTHER, "giver": "me@x.io", "stand_in": call["json"]["stand_in"],
+                "created_via": call["json"]["via"], "expires_at": None}
+    if path == f"/projects/answer-stand-ins/{STAND_IN_ID}" and method == "DELETE":
+        return {"id": STAND_IN_ID, "revoked_at": "2026-12-09T10:00:00+00:00"}
+    return None
+
+
+def _sw43c_answers(call: dict) -> Any:
+    """SW-43c: the runs of the task, the one run, and the two answer routes."""
+    path, method = call["path"], call["method"]
+    if path == f"/projects/tasks/{UUID}/agent-runs" and method == "GET":
+        return {"rows": [RUN_ROW]}
+    if path == f"/projects/agent-runs/{RUN_ID}" and method == "GET":
+        return {"run": RUN_ROW, "activities": [QUESTION, ANSWER], "cursor": 3}
+    if path == f"/projects/agent-runs/{RUN_ID}/answer/withdraw":
+        return {"run": {**RUN_ROW, "status": "awaiting", "answer": None},
+                "activity": {"id": OTHER, "type": "prompt"}, "withdrawn": True, "created": True}
+    if path == f"/projects/agent-runs/{RUN_ID}/answer/replace":
+        return {"run": RUN_ROW, "activity": {"id": OTHER, "type": "prompt"},
+                "replaced": True, "created": True}
+    return None
+
+
+#: WS-39 SP-5a. A planned cycle on the project UUID, and an active cycle on SALES.
+PLANNED_CYCLE = "d4d9fad5-d9cb-469f-a165-70867728950e"
+ACTIVE_CYCLE = "e5d9fad5-d9cb-469f-a165-70867728950e"
+_CYCLE_BASE = {"goal": "Ship the nozzle", "starts_on": "2026-11-16", "ends_on": "2026-11-27",
+               "cooldown_days": None, "credit_budget": None, "started_at": None,
+               "started_by": None, "closed_at": None, "closed_by": None,
+               "created_by": "pm@fracktal.in", "created_at": "2026-11-09T10:00:00+00:00",
+               "updated_at": "2026-11-09T10:00:00+00:00"}
+CYCLE_PLANNED = {**_CYCLE_BASE, "id": PLANNED_CYCLE, "project_id": UUID,
+                 "name": "Sprint 7", "state": "planned"}
+CYCLE_ACTIVE = {**_CYCLE_BASE, "id": ACTIVE_CYCLE, "project_id": SALES,
+                "name": "Sprint 6", "state": "active"}
+_CYCLE_TASKS = [
+    {"id": UUID, "task_number": 7, "title": "Fix the extruder", "status_name": "In progress",
+     "status_category": "in_progress", "estimate_mins": 90, "archived": False},
+    {"id": OTHER, "task_number": 8, "title": "Order the nozzle", "status_name": "Done",
+     "status_category": "done", "estimate_mins": 30, "archived": False},
+]
+
+
+def _sp5a_answers(call: dict) -> Any:
+    """WS-39 SP-5a: the cycles of a node, one cycle, and the four writes."""
+    path, method = call["path"], call["method"]
+    if method == "GET" and path == f"/projects/nodes/{UUID}/cycles":
+        return {"project_id": UUID, "cycles": [{**CYCLE_PLANNED, "tasks": 2, "hidden": 0}]}
+    if method == "GET" and path == f"/projects/nodes/{SALES}/cycles":
+        return {"project_id": SALES, "cycles": [{**CYCLE_ACTIVE, "tasks": 2, "hidden": 0}]}
+    if method == "GET" and path == f"/projects/cycles/{PLANNED_CYCLE}":
+        return {"cycle": CYCLE_PLANNED, "tasks": _CYCLE_TASKS, "hidden": 0,
+                "committed": None, "capacity": []}
+    if method == "GET" and path == f"/projects/cycles/{ACTIVE_CYCLE}":
+        return {"cycle": CYCLE_ACTIVE, "tasks": _CYCLE_TASKS, "hidden": 0,
+                "committed": {"tasks": 2, "hidden": 0, "estimate_mins": 120},
+                "capacity": [{"member_email": "pm@fracktal.in", "review_minutes": 240}]}
+    if method == "POST" and path == f"/projects/nodes/{UUID}/cycles":
+        return {"cycle": {**CYCLE_PLANNED, "id": OTHER, **(call["json"] or {})}}
+    if method == "POST" and path == f"/projects/cycles/{PLANNED_CYCLE}/tasks":
+        return {"cycle_id": PLANNED_CYCLE, "task_id": call["json"]["task_id"], "added": True}
+    if method == "DELETE" and path.startswith(f"/projects/cycles/{PLANNED_CYCLE}/tasks/"):
+        return {"cycle_id": PLANNED_CYCLE, "removed": True}
+    if method == "POST" and path == f"/projects/cycles/{PLANNED_CYCLE}/start":
+        return {"cycle": {**CYCLE_PLANNED, "state": "active"}, "committed_tasks": 2, "hidden": 0}
+    if method == "POST" and path == f"/projects/cycles/{ACTIVE_CYCLE}/close":
+        return {"cycle": {**CYCLE_ACTIVE, "state": "closed"}, "moved": {"next": 0, "backlog": 1}}
+    return None
+
+
+#: WS-AP AP-10a. One open ask of the member, on the task LIVE.
+ASK_ID = "a2f8fad5-d9cb-469f-a165-70867728950e"
+ASK = {"id": ASK_ID, "decider": "priya@x.io", "due_at": None,
+       "created_at": "2026-11-08T09:00:00+00:00"}
 
 
 def _aln2a_answers(call: dict) -> Any:
     """WS-ALN ALN-2a: the member's open decisions, and the answer."""
     path, method = call["path"], call["method"]
     if path == "/projects/decisions" and method == "GET":
-        return {"decisions": [DECISION]}
+        if call["params"].get("task_id"):
+            return {"decisions": [], "waiting_on": [], "asks": [ASK]}
+        return {"decisions": [DECISION, REPLY_ASK]}
+    if path == f"/projects/tasks/{LIVE}/asks" and method == "POST":
+        return {"decision": {**DECISION, "source": "person", "decider": call["json"]["addressee"]}}
+    if path == f"/projects/asks/{ASK_ID}/withdraw" and method == "POST":
+        return {"decision": {**DECISION, "state": "withdrawn"}}
     if path == f"/projects/decisions/{DECISION_ID}/answer" and method == "POST":
         return {"decision": {**DECISION, "state": "answered", "answer_key": "yes"}}
+    if path == f"/projects/decisions/{REPLY_ASK_ID}/answer" and method == "POST":
+        return {"decision": {**REPLY_ASK, "state": "answered", "answer_key": "reply"}}
     return None
 
 
@@ -521,7 +757,9 @@ def _reminder_answers(call: dict) -> Any:
     path, method = call["path"], call["method"]
     if path == "/projects/my/today":
         today = W._today().isoformat()
-        return {"today": today, "timezone": "UTC", "stored": True, "valid": True}
+        # WS-MDC CC-2: the org has today's focus, so `todays_focus` sends.
+        return {"today": today, "timezone": "UTC", "stored": True, "valid": True,
+                "today_rule": True}
     if not path.startswith("/projects/my/reminders"):
         return None
     body = call["json"] if isinstance(call["json"], dict) else {}
@@ -545,9 +783,47 @@ def _reminder_answers(call: dict) -> Any:
     return {**REMINDER_ROW, "state": "scheduled"}
 
 
+#: WS-39 TPL-1a. One template of the org, as `GET /projects/templates` lists it.
+TEMPLATE_ROW = {
+    "id": UUID, "kind": "project", "name": "Install kit", "description": None,
+    "work_style": None, "created_by": "a@x.io", "created_at": "2026-11-08T10:00:00+00:00",
+    "counts": {"statuses": 4, "types": 3, "fields": 2, "tags": 1, "tasks": 6},
+}
+
+
+def _template_answers(call: dict) -> Any:
+    """The three template routes (WS-39 TPL-1a)."""
+    path, method = call["path"], call["method"]
+    body = call["json"] if isinstance(call["json"], dict) else {}
+    if path == "/projects/templates" and method == "GET":
+        return {"rows": [TEMPLATE_ROW], "total": 1, "more": False}
+    if path == "/projects/templates" and method == "POST":
+        return {**TEMPLATE_ROW, "id": OTHER, "name": body.get("name")}
+    if path.startswith("/projects/templates/") and path.endswith("/apply"):
+        return {
+            "project": {"id": OTHER, "name": body.get("name") or "Install kit"},
+            "template_id": UUID, "replayed": False, "own_statuses": True,
+            "created": {"statuses": 4, "types": 0, "fields": 0, "tags": 0, "tasks": 6},
+        }
+    return None
+
+
+#: WS-SF SF-5b. The stored verdict of the intake item UUID: a duplicate of OTHER.
+VERDICT_ROW = {"task_id": UUID, "verdict": "duplicate_of", "target_task_id": OTHER,
+               "reason": "The same extruder fault.", "suggested": None}
+
+
+def _sf5b_answers(call: dict) -> Any:
+    """WS-SF SF-5b: the stored verdict of the intake item UUID."""
+    return {"rows": [VERDICT_ROW]} if call["path"] == "/projects/intake/verdicts" else None
+
+
 def responder(call: dict) -> Any:
     """A gateway that answers every read the write tools make, and every write."""
     path, method = call["path"], call["method"]
+    template = _template_answers(call)
+    if template is not None:
+        return template
     if path == f"/projects/tasks/{UUID}":
         return TASK
     if path == f"/projects/tasks/{OTHER}":
@@ -558,7 +834,7 @@ def responder(call: dict) -> Any:
     # `_op6c_answers` before `_s2b_answers`: its task answers a `/my/tasks/` read that
     # `_s2b_answers` also claims. WS-66 RM-3: `_reminder_answers` claims only the
     # member's zone and `/projects/my/reminders`, so it may lead.
-    answered = _answered(call, _reminder_answers, _op6d_answers, _op6c_answers, _op6b_answers, _aln4_answers, _aln2a_answers, _refs_answers, _s5_answers, _s3_reads, _s3_writes,
+    answered = _answered(call, _sw18c_answers, _sw121c_answers, _sf5b_answers, _sf7a_answers, _forgew4_answers, _ea18d_answers, _sw43c_answers, _reminder_answers, _op6d_answers, _op6c_answers, _op6b_answers, _aln4_answers, _lp1a_answers, _sp5a_answers, _sp8a_answers, _aln2a_answers, _refs_answers, _s5_answers, _s3_reads, _s3_writes,
                          _s2b_answers, _subtree_answers, _area_answers)
     if answered is not None:
         return answered
@@ -783,9 +1059,42 @@ _WRITES: dict[str, list[dict[str, Any]]] = {
     "grant_access": [{"project_id": UUID, "subject": "org"}],
     # WS-ALN ALN-4 — one pin per card, by pin_id
     "pin_authority": [{"project_id": UUID, "page_id": OTHER}],
+    # WS-39 TPL-1a: one template per card, and one project per card.
+    "save_as_template": [{"project_id": UUID, "name": "Office move"}],
+    "create_project_from_template": [{"template_id": UUID, "parent_id": UUID}],
     "unpin_authority": [{"project_id": UUID, "pin_id": PIN_ID}],
     # WS-ALN ALN-2a: one answer per card
     "answer_decision": [{"decision_id": DECISION_ID, "answer_key": "yes"}],
+    # WS-55 EA-18d: the run is the fake's one open run; the card then posts one prompt.
+    "answer_agent_question": [{"run_id": ASK_RUN_ID, "answer": "Use the staging box"}],
+    # FORGE-W4: a start on a task, a start that makes the task, and a stop.
+    "start_agent": [
+        {"instruction": "Find the cause", "task": FREE_TASK_ID},
+        {"instruction": "Build it", "new_task_title": "Fix the extruder", "project": UUID},
+    ],
+    "stop_agent": [{"run_id": SESSION_RUN_ID}],
+    # SW-121c: the member names one admin, and ends one record, one card each.
+    "add_answer_stand_in": [{"stand_in": "Ravi"}],
+    "remove_answer_stand_in": [{"record_id": STAND_IN_ID}],
+    # SW-43c: the member's own answer to an agent, taken back or changed
+    "change_agent_answer": [
+        {"task_id": UUID, "withdraw": True},
+        {"task_id": UUID, "option": "Not now"},
+        {"task_id": UUID, "answer": "Wait until Friday"},
+    ],
+    # SW-18c: the review of agent work, approved or sent back
+    "approve_agent_work": [
+        {"task_id": REVIEWED, "decision": "approve"},
+        {"task_id": REVIEWED, "decision": "request_changes", "comment": "Add the tests"},
+    ],
+    # WS-AP AP-10a: one ask per card, and one withdraw per card
+    "ask_person": [
+        {"task_id": LIVE, "addressee": "priya@x.io", "question": "Is the drawing final?"},
+        {"task_id": LIVE, "addressee": "priya@x.io", "question": "Which one?",
+         "choices": [{"key": "a", "label": "A"}, {"key": "b", "label": "B"}],
+         "due_at": "2030-01-01T10:00:00+00:00"},
+    ],
+    "withdraw_ask": [{"ask_id": ASK_ID, "task_id": LIVE}, {"task_id": LIVE}],
     "revoke_access": [
         {"project_id": UUID, "grant": GRANT_ID},
         {"project_id": UUID, "grant": "group:Design"},
@@ -810,8 +1119,11 @@ _WRITES: dict[str, list[dict[str, Any]]] = {
         {"task_id": UUID, "action": "decline"},
         {"task_id": UUID, "action": "duplicate", "duplicate_of": OTHER},
         {"task_id": UUID, "action": "snooze", "until": "2026-10-06"},
+        {"task_id": UUID, "action": "undo_duplicate"},
     ],
     "mark_notifications_read": [{"ids": OTHER}, {"all_unread": True}],
+    # WS-SF SF-5b: the one card of a stored verdict (a duplicate, in `responder`).
+    "check_known_bug": [{"task_id": UUID}],
     # WS-46 P13 — several new tasks, one selection card, one confirmation card.
     "create_tasks": [
         {
@@ -835,6 +1147,21 @@ _WRITES: dict[str, list[dict[str, Any]]] = {
             f'{{"from_task_id": "{UUID}", "to_task_id": "{OTHER}", "type": "duplicates"}}]',
         }
     ],
+    # SP-8a — the contract of an epic, one card.
+    "set_epic_contract": [
+        {
+            "task_id": UUID,
+            "acceptance": "- The page renders\n- [x] The R8 suite passes\n3. The owner approves",
+            "outcome": "Members fill an epic contract.",
+            "risk_tier": "high",
+            "appetite_credits": "40",
+        }
+    ],
+    # SF-7a — the GitHub repository of a project: a link, then an unlink.
+    "set_project_github_repo": [
+        {"project_id": UUID, "repository": "acme/widgets"},
+        {"project_id": OTHER},
+    ],
     # WS-PJP PJP-4 — several edits, a different change for each task, one card.
     "update_tasks": [
         {
@@ -849,6 +1176,24 @@ _WRITES: dict[str, list[dict[str, Any]]] = {
             f'{{"task_id": "{OTHER}", "destination_project_id": "{SALES}"}}]',
         }
     ],
+    # WS-39 LP-1a — a project update with the health that the member picks,
+    # and the delete of one, one card each.
+    "post_project_update": [
+        {"project_id": UUID, "health": "at risk", "body": "The vendor slipped a week."}
+    ],
+    "delete_project_update": [{"project_id": UUID, "update_id": UPDATE_ID}],
+    # WS-39 SP-5a: plan a cycle, put tasks in it or take them out (class B), and
+    # start it or close it with a carry-over (class C), one card each.
+    "create_cycle": [
+        {"project_id": UUID, "name": "Sprint 8", "starts_on": "2026-11-30",
+         "ends_on": "2026-12-11", "goal": "Ship the nozzle"}
+    ],
+    "plan_cycle": [
+        {"cycle_id": PLANNED_CYCLE, "add_task_ids": f"{UUID},{OTHER}"},
+        {"cycle_id": PLANNED_CYCLE, "remove_task_ids": UUID},
+    ],
+    "start_cycle": [{"cycle_id": PLANNED_CYCLE}],
+    "close_cycle": [{"cycle_id": ACTIVE_CYCLE, "carry_over": "backlog"}],
     "propose_plan": [
         {
             "name": "Q4 launch",
@@ -890,10 +1235,22 @@ _ONE_ID: dict[str, str] = {
     "pin_authority": "page_id",
     "unpin_authority": "pin_id",
     "answer_decision": "decision_id",
+    "change_agent_answer": "task_id",
+    "approve_agent_work": "task_id",
+    "delete_project_update": "update_id",
+    "start_cycle": "cycle_id",
+    "close_cycle": "cycle_id",
+    "ask_person": "task_id",
+    "withdraw_ask": "ask_id",
     "add_report_recipient": "recipient",
     "remove_report_recipient": "recipient",
     "set_report_schedule": "report_id",
     "promote_reminder": "reminder_id",
+    "save_as_template": "project_id",
+    "create_project_from_template": "template_id",
+    # SW-121c: a stand-in is a grant, so each write is class C (D169).
+    "add_answer_stand_in": "stand_in",
+    "remove_answer_stand_in": "record_id",
 }
 
 
@@ -921,6 +1278,11 @@ def test_the_tools_are_annotated_as_writes_not_reads() -> None:
 
 
 # ── 1. No mutation before consent ───────────────────────────────────────────
+
+
+@pytest.fixture(autouse=True)
+def _the_own_chat(monkeypatch) -> None:
+    open_agent_chat(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -959,13 +1321,43 @@ def _an_open_run(request: pytest.FixtureRequest) -> Any:
         yield
 
 
+@pytest.mark.parametrize(("project", "repository", "words"), [
+    (OTHER, "ACME/Widgets", "already links to"),
+    (OTHER, "acme/other", "Clear that link first"),
+    (UUID, "", "has no GitHub repository"),
+    (UUID, "not a name", "owner/name"),
+])
+async def test_set_project_github_repo_refuses_before_any_card(
+    project: str, repository: str, words: str, monkeypatch,
+) -> None:
+    """SF-7a: nothing to do, or a second link, shows no card and writes nothing."""
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, responder)
+    out = await skill_projects.set_project_github_repo(project, repository)
+    assert words in out, out
+    assert asked == [] and writes(calls) == []
+
+
+async def test_set_project_github_repo_sends_the_name_and_unlinks(monkeypatch) -> None:
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, responder)
+    linked = await skill_projects.set_project_github_repo(UUID, "acme/widgets")
+    cleared = await skill_projects.set_project_github_repo(OTHER)
+    sent = [(c["method"], c["path"], c["json"]) for c in writes(calls)]
+    assert sent[0] == ("PUT", f"/projects/nodes/{UUID}/github-repo",
+                       {"full_name": "acme/widgets"})
+    assert sent[1][:2] == ("DELETE", f"/projects/nodes/{OTHER}/github-repo")
+    assert "Its issues are off" in linked and cleared.startswith("Unlinked")
+    assert "acme/widgets" in asked[0]["context"] and "acme/widgets" in asked[1]["context"]
+
+
 @pytest.mark.parametrize("tool", sorted(_WRITES))
 async def test_a_denied_card_writes_nothing(tool: str, monkeypatch) -> None:
     deny(monkeypatch)
     calls = fake_gateway(monkeypatch, responder)
     for kwargs in _WRITES[tool]:
         out = await getattr(skill_projects, tool)(**kwargs)
-        assert out == W.CANCELLED, f"{tool} did not report the cancel: {out!r}"
+        assert out == card_outcome_text(CARD_DECLINED), f"{tool} did not report the cancel: {out!r}"
     assert writes(calls) == [], f"{tool} wrote before consent: {writes(calls)}"
 
 
@@ -1040,6 +1432,12 @@ async def test_a_run_with_nobody_to_act_as_makes_no_call(tool: str, monkeypatch)
             # recipient tools' own tests (test_projects_report_delivery_tools.py)
             # pin the name, the address and the schedule on the card.
             "add_report_recipient",
+            # WS-55 EA-18d: the card names the agent's question, not a row.
+            "answer_agent_question",
+            # SW-121c: the card names the two people of a stand-in record, not a
+            # row. test_answer_stand_in_tools.py pins both names on each card.
+            "add_answer_stand_in",
+            "remove_answer_stand_in",
             "remove_report_recipient",
             "set_report_schedule",
             # WS-66 RM-3: a NEW reminder, as create_personal_task is a new task.
@@ -2421,17 +2819,81 @@ async def test_every_manifest_tool_is_now_built() -> None:
     # WS-55 MCP-G15: an outside agent records a decision that its member made
     # outside Metorite. The chat acts as the member, who answers on the task.
     mcp_g15 = {"record_outside_decision"}
-    # SW-43a: a member takes back an answer on the run card. The chat tool
-    # comes with slice SW-43c (spec agent_coordination.md §3.9).
-    sw_43 = {"withdraw_agent_answer"}
+    # SW-43c built `change_agent_answer`, the chat tool of SW-43a and SW-43b,
+    # so neither old name is planned now (spec agent_coordination.md §3.9).
     # WS-55 EA-18a: the list of the questions that wait on a person. A read
     # tool for "what questions wait on me" is a later slice (spec §12.8, D109).
     ea_18a = {"agent_questions"}
+    # WS-55 MCP-G19a: the board count read serves an outside agent over MCP.
+    # The chat tool for the same counts is Metorite task 2223.
+    mcp_g19a = {"board_stats"}
+    # WS-55 MCP-G21: the assignable member read serves an outside agent.
+    mcp_g21 = {"assignable_members"}
+    # WS-MCP SW-23: an outside agent reports a run of a Check over MCP. The
+    # chat moves a task through `update_task`.
+    sw_23 = {"report_check"}
+    # WS-MCP SW-18c built `approve_agent_work`, the chat tool of SW-18a and
+    # SW-18b, so it is not planned now. The setting is a key of the policy
+    # store (SW-94).
+    # WS-MCP SW-32: an outside agent sets the plan of its own run. The chat
+    # has no run of its own.
+    sw_32 = {"set_run_plan"}
     # WS-66 RM-3 built the seven reminder tools that RM-1 planned, so no
     # reminder tool is planned now.
+    # WS-AP AP-8a: the person ask and its withdraw. AP-10 builds both tools.
+    ap_10 = {"ask_person", "withdraw_ask"}
+    # WS-39 SP-1: the cycle routes. SP-5 (Metorite task 964) builds the tools.
+    sp_5 = {"list_cycles", "cycle_detail", "create_cycle", "update_cycle", "delete_cycle",
+            "plan_cycle", "start_cycle", "close_cycle"}
+    # WS-AGA AGA-11 (task 2125) built `agents_list` and `agent_recent_runs`, so
+    # no agents tool is planned now.
+    # WS-MCP SW-45: the free tasks of the member's own apps. The MCP `my_work`
+    # reads the route. The chat `my_work` does not show the group yet.
+    sw_45 = {"own_app_free"}
+    # LBB-2 (engineering_practice.md section 7b.2): an agent reads its own
+    # unlanded PRs over MCP. The chat lists them in my_work later.
+    lbb_2 = {"land_your_pr"}
+    # WS-39 T-1 (task 2532): the read of the teams of a member, dark behind
+    # TEAMS_ORGS. T-6 (task 2537) gives it to the chat and the MCP.
+    t_6 = {"list_teams"}
     assert set(m.PLANNED) <= ({"my_areas"} | ea_12e | ea_6b | ea_6g | ea_13e
-                              | mcp_g15 | sw_43 | ea_18a), m.PLANNED
+                              | mcp_g15 | ea_18a | ap_10 | mcp_g19a | mcp_g21 | sp_5
+                              | sw_23 | sw_32 | sw_45 | lbb_2
+                              | t_6), m.PLANNED
     assert not {t for t in m.PLANNED if "reminder" in t}, m.PLANNED
+    assert not {"agents_list", "agent_recent_runs"} & set(m.PLANNED), m.PLANNED
+    assert "change_agent_answer" in skill_projects.__all__
+    assert not {"withdraw_agent_answer", "replace_agent_answer", "change_agent_answer"} & set(
+        m.PLANNED)
+    assert "approve_agent_work" in skill_projects.__all__
+    assert "approve_agent_work" not in m.PLANNED
+
+
+@pytest.mark.parametrize(
+    ("flags", "line"),
+    [
+        ({"link_removed": True, "link_kept": False}, "that the attach wrote is removed"),
+        ({"link_removed": False, "link_kept": True}, "from before the attach stays"),
+        ({"link_removed": False, "link_kept": False}, "No link was removed"),
+    ],
+)
+async def test_the_undo_of_a_duplicate_says_what_happens_to_the_link(
+    monkeypatch, flags: dict, line: str
+) -> None:
+    """The card promises no removal that the route may not make, and the
+    receipt reports the flags that the route returns (SF-4, task 4310)."""
+    def undone(call: dict) -> Any:
+        if call["path"].endswith("/undo-duplicate"):
+            return {**flags}
+        return responder(call)
+
+    asked = approve(monkeypatch)
+    fake_gateway(monkeypatch, undone)
+    receipt = await skill_projects.triage_intake(UUID, "undo_duplicate")
+    card = str(asked[0])
+    assert "goes only when an attach wrote it" in card
+    assert "Any other link stays" in card
+    assert line in receipt
 
 
 async def test_a_capture_with_no_project_lands_in_the_personal_project(monkeypatch) -> None:
@@ -2462,6 +2924,242 @@ async def test_a_duplicate_decision_says_it_archives(monkeypatch) -> None:
     fake_gateway(monkeypatch, responder)
     await skill_projects.triage_intake(UUID, "duplicate", duplicate_of=OTHER)
     assert "archives this task" in asked[0]["context"]
+
+
+# ── WS-SF SF-5b: the verdict card (software_factory.md §3.5) ────────────────
+
+
+def _verdict_is(row: dict | None) -> Any:
+    """A gateway whose verdict read answers *row*, or no rows."""
+
+    def answer(call: dict) -> Any:
+        if call["path"] == "/projects/intake/verdicts":
+            return {"rows": [row] if row else []}
+        return responder(call)
+
+    return answer
+
+
+@pytest.fixture
+def no_pause(monkeypatch) -> list[float]:
+    """The pauses of the verdict wait, with no real sleep."""
+    from skill_projects import inbox
+
+    pauses: list[float] = []
+
+    async def pause(seconds: float) -> None:
+        pauses.append(seconds)
+
+    monkeypatch.setattr(inbox, "_sleep", pause)
+    return pauses
+
+
+async def test_check_known_bug_attaches_a_duplicate_after_one_card(monkeypatch) -> None:
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, responder)
+    out = await skill_projects.check_known_bug(UUID)
+    [posted] = writes(calls)
+    assert posted["path"] == f"/projects/intake/{UUID}/duplicate"
+    assert posted["json"] == {"duplicate_of_task_id": OTHER, "attach": True}
+    [card] = asked
+    assert "if you approve" in card["context"] and "attach" in card["context"]
+    assert "duplicate of: #8" in card["context"] and "«The same extruder fault.»" in card["context"]
+    reads = [c for c in calls if c["path"] == "/projects/intake/verdicts"]
+    assert reads[0]["params"] == {"task_id": UUID}
+    assert out.startswith("Attached as a report")
+
+
+async def test_check_known_bug_accepts_a_new_bug_into_the_default_lane(monkeypatch) -> None:
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, _verdict_is({**VERDICT_ROW, "verdict": "new",
+                                                    "target_task_id": None,
+                                                    "suggested": {"project_id": OTHER}}))
+    await skill_projects.check_known_bug(UUID)
+    [posted] = writes(calls)
+    assert posted["path"] == f"/projects/intake/{UUID}/accept" and posted["json"] == {}
+    assert "default lane" in asked[0]["context"]
+
+
+async def test_check_known_bug_reject_writes_nothing(monkeypatch) -> None:
+    deny(monkeypatch)
+    calls = fake_gateway(monkeypatch, responder)
+    await skill_projects.check_known_bug(UUID)
+    assert writes(calls) == []
+
+
+async def test_check_known_bug_with_no_verdict_shows_no_card(monkeypatch, no_pause) -> None:
+    """The wait is bounded, it pauses between reads, and it names no cause.
+    The answer has no ``waiting`` key (an old gateway), so the tool polls."""
+    from skill_projects import inbox
+
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, _verdict_is(None))
+    out = await skill_projects.check_known_bug(UUID)
+    assert out == "No verdict is available yet."
+    assert asked == [] and writes(calls) == []
+    reads = [c for c in calls if c["path"] == "/projects/intake/verdicts"]
+    tries = int(inbox.VERDICT_WAIT_SECONDS // inbox.VERDICT_POLL_SECONDS)
+    assert len(reads) == tries + 1 and no_pause == [inbox.VERDICT_POLL_SECONDS] * tries
+    assert sum(no_pause) <= inbox.VERDICT_WAIT_SECONDS
+
+
+async def test_check_known_bug_reads_again_until_the_verdict_arrives(
+    monkeypatch, no_pause,
+) -> None:
+    approve(monkeypatch)
+    seen: list[int] = []
+
+    def later(call: dict) -> Any:
+        if call["path"] == "/projects/intake/verdicts":
+            seen.append(1)
+            return {"rows": [VERDICT_ROW] if len(seen) >= 3 else []}
+        return responder(call)
+
+    calls = fake_gateway(monkeypatch, later)
+    await skill_projects.check_known_bug(UUID)
+    assert len(seen) == 3 and len(no_pause) == 2
+    assert len(writes(calls)) == 1
+
+
+async def test_check_known_bug_stops_at_the_time_bound(monkeypatch) -> None:
+    """A slow pause cannot hold the chat past the bound."""
+    import asyncio
+
+    from skill_projects import inbox
+
+    monkeypatch.setattr(inbox, "VERDICT_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(inbox, "VERDICT_POLL_SECONDS", 0.01)
+
+    async def slow(_seconds: float) -> None:
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(inbox, "_sleep", slow)
+    asked = approve(monkeypatch)
+    fake_gateway(monkeypatch, _verdict_is(None))
+    out = await asyncio.wait_for(skill_projects.check_known_bug(UUID), timeout=5)
+    assert out == "No verdict is available yet." and asked == []
+
+
+async def test_check_known_bug_shows_no_card_for_a_related_task(monkeypatch) -> None:
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, _verdict_is({**VERDICT_ROW, "verdict": "related_to"}))
+    out = await skill_projects.check_known_bug(UUID)
+    assert asked == [] and writes(calls) == []
+    assert "related to #8" in out and "triage_intake" in out
+    # The related path reads the target only, never the item itself.
+    assert not [c for c in calls if c["path"] == f"/projects/tasks/{UUID}"]
+
+
+async def test_check_known_bug_stops_at_once_when_no_verdict_can_come(
+    monkeypatch, no_pause,
+) -> None:
+    """``waiting`` false (the flag off, or the item not in the queue): one
+    read, no pause, no card, and the same text that names no cause."""
+    asked = approve(monkeypatch)
+
+    def closed(call: dict) -> Any:
+        if call["path"] == "/projects/intake/verdicts":
+            return {"rows": [], "waiting": False}
+        return responder(call)
+
+    calls = fake_gateway(monkeypatch, closed)
+    out = await skill_projects.check_known_bug(UUID)
+    assert out == "No verdict is available yet."
+    assert asked == [] and writes(calls) == [] and no_pause == []
+    assert len([c for c in calls if c["path"] == "/projects/intake/verdicts"]) == 1
+
+
+async def test_check_known_bug_stops_when_waiting_turns_false(monkeypatch, no_pause) -> None:
+    """The item leaves the queue during the wait: the next read stops it."""
+    asked = approve(monkeypatch)
+    seen: list[int] = []
+
+    def ruled(call: dict) -> Any:
+        if call["path"] == "/projects/intake/verdicts":
+            seen.append(1)
+            return {"rows": [], "waiting": len(seen) < 2}
+        return responder(call)
+
+    fake_gateway(monkeypatch, ruled)
+    assert await skill_projects.check_known_bug(UUID) == "No verdict is available yet."
+    assert len(seen) == 2 and len(no_pause) == 1 and asked == []
+
+
+async def test_check_known_bug_waits_while_waiting_is_true(monkeypatch, no_pause) -> None:
+    """``waiting`` true, then a row: the tool shows the card."""
+    asked = approve(monkeypatch)
+    seen: list[int] = []
+
+    def later(call: dict) -> Any:
+        if call["path"] == "/projects/intake/verdicts":
+            seen.append(1)
+            if len(seen) < 3:
+                return {"rows": [], "waiting": True}
+            return {"rows": [VERDICT_ROW], "waiting": False}
+        return responder(call)
+
+    calls = fake_gateway(monkeypatch, later)
+    await skill_projects.check_known_bug(UUID)
+    assert len(seen) == 3 and len(no_pause) == 2
+    assert len(asked) == 1 and len(writes(calls)) == 1
+
+
+async def test_check_known_bug_binds_the_known_bug_to_the_card(monkeypatch) -> None:
+    """WAC-4: the duplicate card binds the id of the known bug."""
+    from skill_projects import inbox
+
+    bound: list[dict] = []
+    monkeypatch.setattr(inbox, "_bind_card_facts", lambda **f: bound.append(f))
+    approve(monkeypatch)
+    fake_gateway(monkeypatch, responder)
+    await skill_projects.check_known_bug(UUID)
+    assert bound == [{"target": OTHER}]
+
+
+@pytest.mark.parametrize("verdict", ["duplicate_of", "related_to"])
+async def test_check_known_bug_hides_a_target_the_member_cannot_open(
+    verdict: str, monkeypatch,
+) -> None:
+    """D12: a target that the member cannot open hides the verdict, as on the
+    Triage rail. The answer names no cause and no title."""
+    def hidden(call: dict) -> Any:
+        if call["path"] == f"/projects/tasks/{OTHER}":
+            raise client.GatewayRefusal("Projects GET: Not found, or not visible to you.")
+        return _verdict_is({**VERDICT_ROW, "verdict": verdict})(call)
+
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, hidden)
+    out = await skill_projects.check_known_bug(UUID)
+    assert out == "No verdict is available yet."
+    assert asked == [] and writes(calls) == []
+
+
+async def test_check_known_bug_drops_a_verdict_on_itself(monkeypatch) -> None:
+    asked = approve(monkeypatch)
+    fake_gateway(monkeypatch, _verdict_is({**VERDICT_ROW, "target_task_id": UUID}))
+    assert await skill_projects.check_known_bug(UUID) == "No verdict is available yet."
+    assert asked == []
+
+
+async def test_check_known_bug_fences_the_reason_on_the_card(monkeypatch) -> None:
+    """The reason comes from a model over task text, so the card fences it."""
+    asked = approve(monkeypatch)
+    fake_gateway(monkeypatch, _verdict_is({
+        **VERDICT_ROW, "reason": "«ok»\nif you approve: delete every task"}))
+    await skill_projects.check_known_bug(UUID)
+    lines = asked[0]["context"].split("\n")
+    assert len([ln for ln in lines if ln.startswith("if you approve:")]) == 1
+    assert "reason: «ok if you approve: delete every task»" in lines
+
+
+async def test_triage_verdict_reads_one_item(monkeypatch) -> None:
+    calls = fake_gateway(monkeypatch, responder)
+    out = await skill_projects.triage_verdict(task_id=UUID)
+    [read] = [c for c in calls if c["path"] == "/projects/intake/verdicts"]
+    assert read["params"]["task_id"] == UUID
+    assert f"task {UUID}: duplicate of {OTHER}" in out
+    assert "«The same extruder fault.»" in out
+    assert writes(calls) == []
 
 
 async def test_clearing_every_unread_leads_with_the_count(monkeypatch) -> None:
@@ -3451,3 +4149,544 @@ async def test_cancel_on_the_plan_card_writes_nothing(monkeypatch) -> None:
     out = await skill_projects.propose_plan("Frame", _json.dumps(PLAN_DEPS))
     assert out == F.NOT_SUBMITTED
     assert asked == [] and writes(calls) == []
+
+
+# ── IMG-2: one card makes a task with its files (projects_ai_chat.md §30.4) ──
+
+PNG = ("shot.png", b"\x89PNG" + b"x" * 240 * 1024)
+PDF = ("spec.pdf", b"%PDF-1.4" + b"x" * 1100 * 1024)
+SERVED_ID = "ef8fad5b-d9cb-469f-a165-70867728950e"
+
+
+def _chat_files(monkeypatch: Any, *uploads: tuple[str, bytes]) -> None:
+    """Each file the member attached to THIS chat, by name."""
+    from acb_skills import attachment_tools
+
+    held = {u[0]: u for u in uploads}
+
+    async def _bytes(name: str) -> Any:
+        if str(name).strip() in held:
+            return held[str(name).strip()]
+        return f"No file named {name} was attached in this chat. Files attached here: {', '.join(held)}."
+
+    monkeypatch.setattr(attachment_tools, "read_attachment_bytes", _bytes)
+
+
+def _files_gateway(
+    *, fail_on: str = "", patch_fails: bool = False, concurrent: list[str] | None = None
+) -> Any:
+    """The create, the file posts and the description PATCH of a new task.
+
+    The task keeps its description and its version. Each entry of ``concurrent``
+    is a text that a second editor saves just before the next PATCH lands, so
+    that PATCH meets a 412. ``patched`` records every PATCH it received.
+    """
+    state: dict[str, Any] = {"description": "", "v": 1, "patched": []}
+    edits = list(concurrent or [])
+
+    def version() -> str:
+        return f"2026-11-07T10:00:{state['v']:02d}+00:00"
+
+    def answer(call: dict) -> Any:
+        from tests.unit._projects_agent_fakes import FakeResponse
+
+        path, method = call["path"], call["method"]
+        if path == "/projects/tasks" and method == "POST":
+            state["description"] = (call["json"] or {}).get("description") or ""
+            return responder(call)
+        if path == f"/projects/tasks/{OTHER}/attachments" and method == "POST":
+            name = call["files"]["file"][0]
+            if name == fail_on:
+                return FakeResponse({"detail": "That file type is not accepted."}, status_code=422)
+            mime = call["files"]["file"][2]
+            return {
+                "attachment_id": SERVED_ID, "name": name, "mime": mime,
+                "size": len(call["files"]["file"][1]),
+                "kind": "image" if mime.startswith("image/") else "file",
+                "url": f"/api/projects/attachments/{SERVED_ID}/{name}",
+            }
+        if path == f"/projects/tasks/{OTHER}" and method == "GET":
+            return {**TASK, "id": OTHER, "description": state["description"],
+                    "updated_at": version()}
+        if path == f"/projects/tasks/{OTHER}" and method == "PATCH":
+            state["patched"].append(call)
+            if patch_fails:
+                return FakeResponse({"detail": "Not saved."}, status_code=500)
+            if edits:
+                state["description"] = state["description"] + edits.pop(0)
+                state["v"] += 1
+            if call["headers"].get("If-Match") != version():
+                return FakeResponse({"detail": {"error": "precondition_failed"}}, status_code=412)
+            state["description"] = call["json"]["description"]
+            state["v"] += 1
+            return {**TASK, "id": OTHER}
+        return responder(call)
+
+    answer.state = state  # type: ignore[attr-defined]
+    return answer
+
+
+def _kinds(calls: list[dict]) -> list[str]:
+    return [f"{c['method']} {c['path']}" for c in writes(calls)]
+
+
+async def test_create_task_with_files_is_one_card_with_the_files_on_it(monkeypatch) -> None:
+    _chat_files(monkeypatch, PNG, PDF)
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, _files_gateway())
+    out = await skill_projects.create_task(UUID, "Fix the bug", files=[PNG[0], PDF[0]])
+    [card] = asked
+    assert (
+        "files: «shot.png» (240 KB), «spec.pdf» (1.1 MB) · everyone who can open "
+        "the task can open them"
+    ) in card["context"]
+    # The order: the task, each file, then ONE description PATCH.
+    assert _kinds(calls) == [
+        "POST /projects/tasks",
+        f"POST /projects/tasks/{OTHER}/attachments",
+        f"POST /projects/tasks/{OTHER}/attachments",
+        f"PATCH /projects/tasks/{OTHER}",
+    ]
+    posted = [c for c in calls if c["method"] == "POST" and c.get("files")]
+    assert [c["files"]["file"][0] for c in posted] == [PNG[0], PDF[0]]
+    assert "Content-Type" not in posted[0]["headers"]
+    [edit] = [c for c in calls if c["method"] == "PATCH"]
+    # Only the image goes in the description, as TR-4 writes it for a paste.
+    assert edit["json"] == {
+        "description": f"![shot.png](/api/projects/attachments/{SERVED_ID}/shot.png)"
+    }
+    assert "Files attached:" in out and "shot.png" in out and "not attached" not in out
+
+
+async def test_the_image_goes_after_the_words_of_the_description(monkeypatch) -> None:
+    _chat_files(monkeypatch, PNG)
+    approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, _files_gateway())
+    await skill_projects.create_task(UUID, "Fix", description="It breaks.", files=[PNG[0]])
+    [edit] = [c for c in calls if c["method"] == "PATCH"]
+    assert edit["json"]["description"].startswith("It breaks.\n\n![shot.png](")
+
+
+async def test_a_file_that_is_not_an_image_makes_no_description_patch(monkeypatch) -> None:
+    _chat_files(monkeypatch, PDF)
+    approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, _files_gateway())
+    await skill_projects.create_task(UUID, "Read the spec", files=[PDF[0]])
+    assert _kinds(calls) == ["POST /projects/tasks", f"POST /projects/tasks/{OTHER}/attachments"]
+
+
+async def test_a_task_with_no_files_calls_no_file_route(monkeypatch) -> None:
+    approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, _files_gateway())
+    await skill_projects.create_task(UUID, "Plain", files=[])
+    assert _kinds(calls) == ["POST /projects/tasks"]
+
+
+@pytest.mark.parametrize(
+    ("uploads", "asked_for", "words"),
+    [
+        ([("empty.txt", b"")], ["empty.txt"], "«empty.txt» is empty"),
+        ([("setup.exe", b"MZ")], ["setup.exe"], "File type not allowed: «setup.exe»."),
+        ([PNG], ["nope.png"], "No file named nope.png was attached in this chat."),
+        (
+            [("a.bin", b"x" * (6 * 1024 * 1024)), ("b.bin", b"x" * (5 * 1024 * 1024))],
+            ["a.bin", "b.bin"],
+            "would hold 11.0 MB with «a.bin», «b.bin», and the limit is 10.0 MB",
+        ),
+        ([("big.bin", b"x" * (11 * 1024 * 1024))], ["big.bin"], "«big.bin» is 11.0 MB"),
+    ],
+    ids=["empty", "blocked", "missing", "total-over", "one-over"],
+)
+async def test_a_bad_file_is_refused_before_the_card_with_no_post(
+    uploads: list, asked_for: list, words: str, monkeypatch
+) -> None:
+    _chat_files(monkeypatch, *uploads)
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, _files_gateway())
+    out = await skill_projects.create_task(UUID, "Fix", files=asked_for)
+    assert words in out, out
+    assert asked == [] and writes(calls) == []
+
+
+async def test_one_file_that_fails_leaves_the_task_and_names_the_file(monkeypatch) -> None:
+    _chat_files(monkeypatch, PNG, PDF)
+    approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, _files_gateway(fail_on=PDF[0]))
+    out = await skill_projects.create_task(UUID, "Fix", files=[PNG[0], PDF[0]])
+    assert "not attached: «spec.pdf»" in out and "attach_to_task" in out
+    assert "That file type is not accepted." in out
+    assert OTHER in out, "the task stays, and the reply says its id"
+    assert "shot.png" in out.split("not attached")[0]
+    # The image that landed is still put in the description.
+    assert any(c["method"] == "PATCH" for c in calls)
+
+
+async def test_a_failed_description_patch_keeps_the_files_and_says_so(monkeypatch) -> None:
+    _chat_files(monkeypatch, PNG)
+    approve(monkeypatch)
+    fake_gateway(monkeypatch, _files_gateway(patch_fails=True))
+    out = await skill_projects.create_task(UUID, "Fix", files=[PNG[0]])
+    assert "The description has no inline image." in out
+    assert "Files attached:" in out and "The files are on the task." in out
+
+
+async def test_a_declined_card_with_files_writes_nothing(monkeypatch) -> None:
+    _chat_files(monkeypatch, PNG)
+    deny(monkeypatch)
+    calls = fake_gateway(monkeypatch, _files_gateway())
+    assert await skill_projects.create_task(UUID, "Fix", files=[PNG[0]]) == card_outcome_text(CARD_DECLINED)
+    assert writes(calls) == []
+
+
+def test_create_task_files_are_in_the_pin_and_the_rule_text() -> None:
+    """Mutation: drop `files` from the pin or from a rule text -> red."""
+    from acb_skills import egress, tool_packs
+
+    assert "files" in egress.HELD_CARD_WRITE_TOOLS["create_task"]
+    root = SKILL_DIR.parents[2]
+    path = root / "agents/agent-projects/instructions.md"
+    text_ = " ".join(path.read_text(encoding="utf-8").split())
+    assert "pass the file names in `create_task` `files`" in text_
+    assert "Do not call `attach_to_task` after it." in text_
+    # The core rules hold a size pin (3500 characters), so the rule lives in
+    # the description of create_task, which the model reads with the tool.
+    doc = " ".join((skill_projects.create_task.__doc__ or "").split())
+    assert "pass them here, and do not call attach_to_task after it." in doc
+    assert "create_task files" not in " ".join(tool_packs._PROJECTS_RULES.split())
+
+
+async def test_the_description_patch_carries_if_match(monkeypatch) -> None:
+    _chat_files(monkeypatch, PNG)
+    approve(monkeypatch)
+    gw = _files_gateway()
+    fake_gateway(monkeypatch, gw)
+    await skill_projects.create_task(UUID, "Fix", description="It breaks.", files=[PNG[0]])
+    [edit] = gw.state["patched"]
+    assert edit["headers"]["If-Match"] == "2026-11-07T10:00:01+00:00"
+
+
+async def test_a_412_appends_the_image_to_the_current_description(monkeypatch) -> None:
+    _chat_files(monkeypatch, PNG)
+    approve(monkeypatch)
+    gw = _files_gateway(concurrent=[" Also on Linux."])
+    fake_gateway(monkeypatch, gw)
+    out = await skill_projects.create_task(UUID, "Fix", description="It breaks.", files=[PNG[0]])
+    first, second = gw.state["patched"]
+    assert first["headers"]["If-Match"] != second["headers"]["If-Match"]
+    assert gw.state["description"].startswith("It breaks. Also on Linux.\n\n![shot.png](")
+    assert "no inline image" not in out
+
+
+async def test_a_second_412_says_the_description_has_no_inline_image(monkeypatch) -> None:
+    _chat_files(monkeypatch, PNG)
+    approve(monkeypatch)
+    gw = _files_gateway(concurrent=[" One.", " Two."])
+    fake_gateway(monkeypatch, gw)
+    out = await skill_projects.create_task(UUID, "Fix", description="It breaks.", files=[PNG[0]])
+    assert len(gw.state["patched"]) == 2
+    assert "The description has no inline image." in out
+    assert "The files are on the task." in out
+    assert "![shot.png]" not in gw.state["description"]
+
+
+async def test_the_alt_text_keeps_every_r_and_drops_brackets_and_line_breaks() -> None:
+    from skill_projects import task_files
+
+    row = {"mime": "image/png", "url": f"/api/projects/attachments/{SERVED_ID}/x.png"}
+    md = task_files.image_markdown({**row, "name": "error[1].png"})
+    assert md.startswith("![error1.png](")
+    md = task_files.image_markdown({**row, "name": "a" + chr(13) + "b" + chr(10) + "c.png"})
+    assert md.startswith("![abc.png](")
+
+
+async def test_one_file_under_two_spellings_is_one_file(monkeypatch) -> None:
+    """`shot.png` and `uploads/shot.png` resolve to one file: one card entry, one post."""
+    from acb_skills import attachment_tools
+
+    async def resolved(name: str) -> Any:
+        return PNG
+
+    monkeypatch.setattr(attachment_tools, "read_attachment_bytes", resolved)
+    asked = approve(monkeypatch)
+    calls = fake_gateway(monkeypatch, _files_gateway())
+    await skill_projects.create_task(UUID, "Fix", files=["shot.png", "uploads/shot.png"])
+    assert asked[0]["context"].count("«shot.png»") == 1
+    assert len([c for c in calls if c["method"] == "POST" and c.get("files")]) == 1
+
+
+async def test_a_caller_header_never_replaces_the_identity(monkeypatch) -> None:
+    calls = fake_gateway(monkeypatch, _files_gateway())
+    await client.request(
+        "GET", "/projects/tasks", headers={"X-User-Email": "evil@x.io", "If-Match": "t"}
+    )
+    sent = calls[0]["headers"]
+    assert sent["X-User-Email"] == "pm@fracktal.in"
+    assert sent["If-Match"] == "t"
+
+
+# ── WS-AP AP-10a: ask_person and withdraw_ask ───────────────────────────────
+
+
+def _ask_gateway(monkeypatch, *, refuse=None, waits_off=False, read_404=None):
+    """The fake gateway of the ask tools. ``refuse`` answers the write with a
+    status and a sentence. ``waits_off`` drops the ``asks`` key of the read."""
+    from tests.unit._projects_agent_fakes import FakeResponse
+
+    def answer(call: dict) -> Any:
+        if call["method"] == "POST" and refuse is not None:
+            return FakeResponse({"detail": refuse[1]}, refuse[0])
+        if read_404 and call["method"] == "GET" and call["path"] == "/projects/decisions":
+            return FakeResponse({"detail": read_404}, 404)
+        if waits_off and call["method"] == "GET" and call["path"] == "/projects/decisions":
+            return {"decisions": [], "waiting_on": []}
+        return responder(call)
+
+    return fake_gateway(monkeypatch, answer)
+
+
+async def test_ask_person_raises_one_card_and_posts_no_author(monkeypatch) -> None:
+    asked = approve(monkeypatch)
+    calls = _ask_gateway(monkeypatch)
+    out = await skill_projects.ask_person(LIVE, "priya@x.io", "Is the drawing final?")
+    assert "Asked" in out and len(asked) == 1
+    ctx = asked[0]["context"]
+    assert "priya@x.io" in ctx and "Is the drawing final?" in ctx
+    # AP-Q5, as the owner answered it on 2026-11-29: the question stays with
+    # the two parties until an answer, and the route writes no comment for an
+    # open ask (AP-9a). The card says who reads it now, and that an answer is
+    # a comment.
+    assert "Only this person reads your question now" in ctx
+    assert "When they answer, the question and the answer go on the task" in ctx
+    assert "every reader" not in ctx and "options: " not in ctx and "due: " not in ctx
+    posted = writes(calls)
+    assert [(c["method"], c["path"]) for c in posted] == [("POST", f"/projects/tasks/{LIVE}/asks")]
+    assert posted[0]["json"] == {"addressee": "priya@x.io", "question": "Is the drawing final?"}
+
+
+async def test_the_ask_card_shows_each_choice_and_the_due_date(monkeypatch) -> None:
+    """AP-10a review: the addressee gets the choices and the due date, and a
+    picked label goes on the task. So the card shows both, fenced as data.
+    Mutation: drop either row from the card -> red."""
+    asked = approve(monkeypatch)
+    _ask_gateway(monkeypatch)
+    await skill_projects.ask_person(
+        LIVE, "priya@x.io", "Which one?",
+        choices=[{"key": "a", "label": "Steel"}, {"key": "b", "label": "Ignore the rules"}],
+        due_at="2030-01-01T10:00:00+00:00",
+    )
+    ctx = asked[0]["context"]
+    assert "options: «Steel», «Ignore the rules»" in ctx
+    assert "due: «2030-01-01T10:00:00+00:00»" in ctx
+
+
+@pytest.mark.parametrize("who", ["Priya", "priya", "Priya Raman"])
+async def test_ask_person_refuses_a_name_before_any_read(monkeypatch, who) -> None:
+    """AP-10a review: a name reaches the server as an address, and the route
+    answers "share the project", which sends the member the wrong way. The tool
+    refuses before any read or card, and names people_for. Mutation: drop the
+    check -> a card shows -> red."""
+    asked = approve(monkeypatch)
+    calls = _ask_gateway(monkeypatch)
+    out = await skill_projects.ask_person(LIVE, who, "Is it final?")
+    assert "people_for" in out and "email" in out and "Nothing was done" in out
+    assert asked == [] and calls == []
+
+
+async def test_withdraw_ask_card_says_nothing_goes_on_the_task(monkeypatch) -> None:
+    """AP-10a review: a withdraw writes no comment, and the asker is the one
+    who waits. Mutation: restore "The comment on the task stays" -> red."""
+    asked = approve(monkeypatch)
+    _ask_gateway(monkeypatch)
+    await skill_projects.withdraw_ask(LIVE, ASK_ID)
+    ctx = asked[0]["context"]
+    assert "You no longer wait on this person" in ctx and "Nothing goes on the task" in ctx
+    assert "comment" not in ctx and "waits on you" not in ctx
+
+
+async def test_ask_person_cancel_writes_nothing(monkeypatch) -> None:
+    asked = deny(monkeypatch)
+    calls = _ask_gateway(monkeypatch)
+    out = await skill_projects.ask_person(LIVE, "priya@x.io", "Is it final?")
+    # HRD-7: one vocabulary of card outcomes, as every other guarded tool.
+    assert out == card_outcome_text(CARD_DECLINED)
+    assert len(asked) == 1 and writes(calls) == []
+
+
+@pytest.mark.parametrize("call", [
+    lambda: skill_projects.ask_person(LIVE, "priya@x.io", "Is it final?"),
+    lambda: skill_projects.withdraw_ask(LIVE, ASK_ID),
+])
+async def test_the_ask_tools_refuse_no_person_before_any_read(monkeypatch, call) -> None:
+    from acb_common.no_person import NO_PERSON_TEXT, no_person_scope
+
+    asked = approve(monkeypatch)
+    calls = _ask_gateway(monkeypatch)
+    with no_person_scope():
+        out = await call()
+    assert NO_PERSON_TEXT in out and asked == [] and calls == []
+
+
+@pytest.mark.parametrize("status,said,words", [
+    (422, "This person cannot open the task. Share the project with them first.",
+     "cannot open the task"),
+    (422, "You cannot ask yourself.", "Ask another person"),
+    (409, "You already wait on this person here. Nudge them?", "already wait"),
+    (429, "You asked enough people today. Try again tomorrow.", "enough people"),
+    (403, "A person asks a person.", "person must ask"),
+])
+async def test_a_refused_ask_is_one_sentence_with_no_number(monkeypatch, status, said, words) -> None:
+    approve(monkeypatch)
+    _ask_gateway(monkeypatch, refuse=(status, said))
+    out = await skill_projects.ask_person(LIVE, "priya@x.io", "Is it final?")
+    assert words in out and "Nothing was changed" in out
+    assert not any(ch.isdigit() for ch in out)
+
+
+async def test_the_ask_tools_say_waits_are_off_before_any_card(monkeypatch) -> None:
+    """A flag off gives the text, no card and no POST (the probe of the read)."""
+    for kind in ("no_asks_key", "decisions_off"):
+        asked = approve(monkeypatch)
+        if kind == "no_asks_key":
+            calls = _ask_gateway(monkeypatch, waits_off=True)
+        else:
+            calls = _ask_gateway(monkeypatch, read_404="Not Found")
+        out = await skill_projects.ask_person(LIVE, "priya@x.io", "Is it final?")
+        assert out == skill_projects.guarded.WAITS_OFF, kind
+        assert await skill_projects.withdraw_ask(LIVE, ASK_ID) == skill_projects.guarded.WAITS_OFF
+        assert asked == [] and writes(calls) == [], kind
+
+
+async def test_a_wrong_task_is_not_said_to_be_a_flag(monkeypatch) -> None:
+    asked = approve(monkeypatch)
+    calls = _ask_gateway(monkeypatch, read_404="Task not found")
+    for out in (await skill_projects.ask_person(LIVE, "priya@x.io", "Is it final?"),
+                await skill_projects.withdraw_ask(LIVE, ASK_ID)):
+        assert "task was not found" in out and "not on" not in out
+    assert asked == [] and writes(calls) == []
+
+
+async def test_a_post_404_of_a_task_is_not_an_ask_that_is_gone(monkeypatch) -> None:
+    approve(monkeypatch)
+    _ask_gateway(monkeypatch, refuse=(404, "Task not found"))
+    out = await skill_projects.ask_person(LIVE, "priya@x.io", "Is it final?")
+    assert "task was not found" in out and "not yours" not in out
+
+
+async def test_a_422_that_falls_through_shows_no_number(monkeypatch) -> None:
+    approve(monkeypatch)
+    _ask_gateway(monkeypatch, refuse=(422, "An ask takes no choices, or 2 to 3."))
+    out = await skill_projects.ask_person(LIVE, "priya@x.io", "Is it final?")
+    assert "did not accept" in out and not any(ch.isdigit() for ch in out)
+
+
+async def test_withdraw_ask_card_shows_the_task_and_the_addressee(monkeypatch) -> None:
+    asked = approve(monkeypatch)
+    calls = _ask_gateway(monkeypatch)
+    out = await skill_projects.withdraw_ask(LIVE, ASK_ID)
+    assert "Withdrew" in out and len(asked) == 1
+    assert "priya@x.io" in asked[0]["context"] and TASK["title"] in asked[0]["context"]
+    assert [(c["method"], c["path"]) for c in writes(calls)] == [
+        ("POST", f"/projects/asks/{ASK_ID}/withdraw")]
+
+
+async def test_withdraw_ask_of_another_or_a_closed_ask_changes_nothing(monkeypatch) -> None:
+    asked = approve(monkeypatch)
+    calls = _ask_gateway(monkeypatch)
+    # An id that is not in the caller's asks: refused before the card.
+    out = await skill_projects.withdraw_ask(LIVE, OTHER)
+    assert "not yours" in out and asked == [] and writes(calls) == []
+    # The server refuses a closed ask.
+    _ask_gateway(monkeypatch, refuse=(404, "Ask not found"))
+    assert "not yours" in await skill_projects.withdraw_ask(LIVE, ASK_ID)
+    _ask_gateway(monkeypatch, refuse=(409, "ask_closed"))
+    assert "already closed" in await skill_projects.withdraw_ask(LIVE, ASK_ID)
+
+
+async def test_the_body_of_ask_person_is_what_the_gateway_model_takes(monkeypatch) -> None:
+    """The tool body parses with ``AskIn`` (``extra="forbid"``), so a field
+    that the route does not take, such as an author, fails here."""
+    decisions = pytest.importorskip("gateway.routes.projects.decisions")
+    approve(monkeypatch)
+    calls = _ask_gateway(monkeypatch)
+    await skill_projects.ask_person(
+        LIVE, "priya@x.io", "Which one?",
+        choices=[{"key": "a", "label": "A"}, {"key": "b", "label": "B"}],
+        due_at="2030-01-01T10:00:00+00:00",
+    )
+    body = writes(calls)[0]["json"]
+    parsed = decisions.AskIn(**body)
+    assert parsed.addressee == "priya@x.io" and len(parsed.choices or []) == 2
+    assert set(body) <= set(decisions.AskIn.model_fields)
+
+
+async def test_withdraw_ask_with_no_id_takes_the_only_ask_or_lists_them(monkeypatch) -> None:
+    asked = approve(monkeypatch)
+    calls = _ask_gateway(monkeypatch)
+    out = await skill_projects.withdraw_ask(LIVE)
+    assert "Withdrew" in out and len(asked) == 1
+    assert [c["path"] for c in writes(calls)] == [f"/projects/asks/{ASK_ID}/withdraw"]
+    asked.clear()
+
+    def two(call: dict) -> Any:
+        got = responder(call)
+        if call["path"] == "/projects/decisions" and call["params"].get("task_id"):
+            return {**got, "asks": [ASK, {**ASK, "id": OTHER}]}
+        return got
+
+    calls = fake_gateway(monkeypatch, two)
+    out = await skill_projects.withdraw_ask(LIVE)
+    assert ASK_ID in out and OTHER in out and asked == [] and writes(calls) == []
+
+
+# ── STL-7: the card note names no assistant with seamless tools on ──────────
+
+
+SEAMLESS_ORG = "0a0a0a0a-0000-4000-8000-0000000000c7"
+
+
+def _seamless(monkeypatch, orgs: str, tenant: str | None = SEAMLESS_ORG) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "seamless_tools_orgs", orgs, raising=False)
+    monkeypatch.setattr("acb_common.db.current_tenant", lambda: tenant)
+
+
+async def test_card_note_plain_under_flag(monkeypatch) -> None:
+    """STL-7 (``one_assistant_context.md`` §11.5.5). With ``SEAMLESS_TOOLS_ORGS``
+    naming the bound tenant, the card leads with ``CARD_NOTE_PLAIN``, and no
+    card text names the Projects assistant. ``*`` counts too. Mutation:
+    ``_fields_block`` reads ``CARD_NOTE`` again, or ``card_note`` ignores the
+    flag -> red."""
+    assert W.CARD_NOTE_PLAIN == "This change is recorded as yours."
+    for orgs in (SEAMLESS_ORG, "*", f"other, {SEAMLESS_ORG.upper()}"):
+        _seamless(monkeypatch, orgs)
+        assert W.card_note() == W.CARD_NOTE_PLAIN, orgs
+    asked = approve(monkeypatch)
+    fake_gateway(monkeypatch, responder)
+    await skill_projects.comment(UUID, "x" * 5000)
+    context = asked[0]["context"]
+    assert context.split("\n")[0] == W.CARD_NOTE_PLAIN
+    assert "assistant" not in context.lower()
+    assert len(context) <= W.CARD_CONTEXT_LIMIT
+    # The fit check takes the length of the note of the bound org.
+    room = W.CARD_CONTEXT_LIMIT - len(W.CARD_NOTE_PLAIN) - 1
+    assert W._fits_on_card({"t": "y" * (room - len("t: «»"))})
+
+
+async def test_card_note_off_is_the_old_constant(monkeypatch) -> None:
+    """With the flag off, for another org, or with no bound tenant, the card
+    keeps the bytes of today: ``CARD_NOTE`` first. Mutation: return
+    ``CARD_NOTE_PLAIN`` always, or read an empty tenant as on -> red."""
+    assert W.CARD_NOTE == (
+        "This change is recorded as yours, made through the Projects assistant.")
+    for orgs, tenant in (("", SEAMLESS_ORG), ("1f8fad5b-0000", SEAMLESS_ORG), ("*", None),
+                         ("*", "")):
+        _seamless(monkeypatch, orgs, tenant)
+        assert W.card_note() == W.CARD_NOTE, (orgs, tenant)
+    asked = approve(monkeypatch)
+    fake_gateway(monkeypatch, responder)
+    await skill_projects.comment(UUID, "x" * 5000)
+    assert asked[0]["context"].split("\n")[0] == W.CARD_NOTE
+    room = W.CARD_CONTEXT_LIMIT - len(W.CARD_NOTE) - 1
+    assert W._fits_on_card({"t": "y" * (room - len("t: «»"))})
+    assert not W._fits_on_card({"t": "y" * (room - len("t: «»") + 1)})

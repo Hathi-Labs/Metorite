@@ -1,0 +1,10 @@
+{
+  "@odata.context": "SYNTHETIC hand-written, not recorded",
+  "by_company": {
+    "SYNTHETIC Kay's Stores & Co": [
+      {"Entry_No": 301, "Vendor_No": "V00010", "Posting_Date": "2026-04-07", "Document_Type": "Invoice", "Document_No": "PI-0001", "Description": "SYNTHETIC bill", "Amount": -590.0, "Remaining_Amount": -90.0, "Due_Date": "2026-05-07", "Open": true},
+      {"Entry_No": 302, "Vendor_No": "V00010", "Posting_Date": "2026-04-30", "Document_Type": "Payment", "Document_No": "VP-0001", "Description": "SYNTHETIC payment", "Amount": 500.0, "Remaining_Amount": 0.0, "Due_Date": "2026-04-30", "Open": false},
+      {"Entry_No": 303, "Vendor_No": "V00020", "Posting_Date": "2026-06-12", "Document_Type": "Invoice", "Document_No": "PI-0002", "Description": "SYNTHETIC freight", "Amount": -88.8, "Remaining_Amount": -88.8, "Due_Date": "2026-07-12", "Open": true}
+    ]
+  }
+}

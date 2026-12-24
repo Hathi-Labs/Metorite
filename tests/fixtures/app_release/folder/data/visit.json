@@ -1,0 +1,37 @@
+{
+  "name": "visit",
+  "label": "Visit",
+  "fields": [
+    {
+      "key": "site",
+      "type": "text",
+      "label": "Site"
+    },
+    {
+      "key": "visited_on",
+      "type": "date",
+      "label": "Visited on"
+    }
+  ],
+  "views": [
+    {
+      "id": "visits",
+      "block": "table",
+      "source": {
+        "object": "visit",
+        "action": "visit_list"
+      },
+      "columns": []
+    }
+  ],
+  "actions": [
+    {
+      "id": "visit_list",
+      "uses": "object:visit.list"
+    },
+    {
+      "id": "visit_create",
+      "uses": "object:visit.create"
+    }
+  ]
+}

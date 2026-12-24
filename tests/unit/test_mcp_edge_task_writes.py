@@ -21,7 +21,7 @@ send the source ``mcp``, and the widened CHECK of the EA-6d migration.
 
 **A real Redis 7 (optional).** :class:`TestTheSlotOnARealRedis` runs the slot
 of ``agent_edge.idempotency`` on a real server when ``AGENT_WRITES_REDIS_URL``
-names one. CI has no Redis service, so it skips there. A skip is not a pass.
+names one, as CI does (task 1856). A skip is not a pass.
 
 Run::
 
@@ -88,6 +88,8 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 
 from acb_auth import access as access_module
@@ -109,8 +111,7 @@ _REDIS_GATE = pytest.mark.skipif(
     not _REDIS_URL,
     reason=(
         "AGENT_WRITES_REDIS_URL unset — this class runs the idempotency slot on "
-        "a REAL Redis 7. CI has no Redis service, so it skips there. A skip is "
-        "not a pass."
+        "a REAL Redis 7. A skip is not a pass."
     ),
 )
 
@@ -839,8 +840,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -1025,8 +1026,11 @@ class TestTheSourceAndTheToolsOnARealDatabase:
             "project_id": live.team, "title": "child", "parent_task_id": parent})
         row = _row(live, result["structuredContent"]["task"]["id"])
         assert str(row.parent_task_id) == parent
-        # The parent's open lane, through the one seam (D-PM-38).
-        assert str(row.status_id) == live.s.doing
+        # MCP-G20 (task 2212): an agent's subtask with no status_id starts in
+        # the default status, as `create_task` says, and not in the lane of
+        # an In progress parent. A member's subtask keeps the parent lane
+        # (D-PM-38), `test_mcp_edge_bulk_updates.py`.
+        assert str(row.status_id) == live.s.todo
 
     async def test_the_same_key_makes_one_row(self, live):
         args = {"project_id": live.team, "title": "once only", "idempotency_key": "r8-once-1"}

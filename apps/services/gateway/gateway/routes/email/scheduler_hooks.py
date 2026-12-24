@@ -9,10 +9,14 @@ once from the gateway lifespan, before background sync starts.
 from __future__ import annotations
 
 import functools
+from datetime import datetime
 from typing import Any
 
 from acb_common.db import mark_background, release_background
-from email_ingestion.post_sync import register_post_sync_hooks
+from email_ingestion.post_sync import (
+    classify_one_at_a_time,
+    register_post_sync_hooks,
+)
 from gateway.db import current_tenant
 from gateway.routes.email.core import _get_db, _log, _tenant_session
 
@@ -99,17 +103,37 @@ async def auto_run_rules_for_account(account_id: str) -> None:
     ONE helper ``rules.auto_run_on`` (WS-17 EM-G11c2, §12.3.13.7). A stored
     OFF stops the run. A missing row stops it for Gmail, so a new Gmail
     mailbox runs no rule action until the member chooses Auto-run. A missing
-    row keeps Outlook ON, as before. Moved here from
+    row keeps Outlook ON, as before.
+
+    Task 5636 (owner 2026-12-08): for an org that
+    ``EMAIL_DEFAULT_RULES_ORGS`` lists, the hook first gives the mailbox the
+    preset rules once, after its first sync (``rules.seed_default_rules_once``),
+    and a missing Gmail row reads ON. A quiet mailbox seeds at its next new
+    mail. With the flag off, nothing changes. Moved here from
     ``email_ingestion.scheduler`` as part of the layering inversion — it is
     gateway-domain logic (it needs the gateway DB helper + the rules worker).
     """
-    from gateway.routes.email.automation.rules import auto_run_on
+    from gateway.routes.email.automation.rules import (
+        auto_run_on,
+        seed_default_rules_once,
+    )
     from gateway.routes.email.automation.runner import _run_rules_job
     from sqlalchemy import text
 
     # EM-T1b-1: the sync loop binds the organization of the mailbox, and the
     # webhook and the request jobs run bound too. With no tenant bound this
     # raises TenantUnbound, and `process_new_mail` logs it.
+    # Task 5636: its own transaction, so a failed seed rolls back its claim
+    # and the rule run below still goes on.
+    try:
+        async with _tenant_session() as db:
+            seeded = await seed_default_rules_once(db, account_id)
+        if seeded:
+            _log.info("email.default_rules_seeded", account_id=account_id,
+                      rules=len(seeded))
+    except Exception as exc:
+        _log.warning("email.default_rules_seed_failed", account_id=account_id,
+                     error_type=type(exc).__name__)
     async with _tenant_session() as db:
         if not await auto_run_on(db, account_id):
             return
@@ -125,6 +149,39 @@ async def auto_run_rules_for_account(account_id: str) -> None:
         if not has_rule:
             return
     await _run_rules_job(account_id, 50, False, "scheduler")
+
+
+# H-285: mailboxes whose Reply Zero classify runs now. One gateway process
+# holds it, and the sync loop, the webhook and the manual sync all run there.
+# `hold_mailbox` does not fit. It queues a caller, it raises when the wait is
+# too long, and it makes a sync skip. This guard skips the second classify and
+# never blocks a sync.
+_classifying: set[str] = set()
+
+
+async def classify_threads_once(account_id: str) -> None:
+    """Run ``_maybe_classify_threads``, one run for a mailbox at a time.
+
+    With ``email_classify_one_at_a_time`` on, a call for a mailbox that
+    already runs returns at once. That skip loses no work. The running call
+    selects the rows that need a status, and each later cycle selects them
+    again, so a row that the running call misses waits for the next cycle.
+    A different mailbox runs. The guard clears on every exit, a raise and a
+    cancel included. With the flag off, every call runs.
+    """
+    from gateway.routes.email.automation.replyzero import _maybe_classify_threads
+
+    if not classify_one_at_a_time():
+        await _maybe_classify_threads(account_id)
+        return
+    if account_id in _classifying:
+        _log.info("sync.classify_threads_skipped_busy", account_id=account_id)
+        return
+    _classifying.add(account_id)
+    try:
+        await _maybe_classify_threads(account_id)
+    finally:
+        _classifying.discard(account_id)
 
 
 @as_mailbox_owner
@@ -154,7 +211,6 @@ async def process_new_mail(account_id: str) -> None:
     so new mail is processed identically however it arrived.
     """
     from gateway.routes.email.automation.cleanup import sweep_uncategorized
-    from gateway.routes.email.automation.replyzero import _maybe_classify_threads
     from gateway.routes.email.automation.senders import (
         _categorize_senders_job,
         _maybe_auto_archive,
@@ -183,11 +239,12 @@ async def process_new_mail(account_id: str) -> None:
         _log.warning("sync.cleanup_sweep_failed", account_id=account_id,
                      error=str(exc)[:200])
     try:
-        await _categorize_senders_job(account_id, 25)
+        # WS-17 HIST-2b: the automatic run leaves history out of its counts.
+        await _categorize_senders_job(account_id, 25, automatic=True)
     except Exception as exc:  # noqa: BLE001
         _log.warning("sync.categorize_failed", account_id=account_id, error=str(exc)[:200])
     try:
-        await _maybe_classify_threads(account_id)
+        await classify_threads_once(account_id)
     except Exception as exc:  # noqa: BLE001
         _log.warning("sync.classify_threads_failed", account_id=account_id,
                      error=str(exc)[:200])
@@ -255,7 +312,9 @@ async def bump_my_day_owner(account_id: str) -> None:
     await cache.bump_member(org, await mailbox_owner(account_id))
 
 
-async def learn_label_changes(account_id: str, changes: list) -> None:
+async def learn_label_changes(
+    account_id: str, changes: list, started_at: datetime | None = None,
+) -> None:
     """Post-sync hook: learn FROM-classification patterns from the manual label
     changes the scheduler captured during persist (``(message, old_categories)``
     pairs). Runs the SAME orchestration the manual-sync route uses, so the
@@ -264,13 +323,14 @@ async def learn_label_changes(account_id: str, changes: list) -> None:
 
     EM-T1b-1: the orchestration opens its own ``tenant_session()`` for the
     pattern writes, so it reads the organization the sync loop bound.
+    *started_at* is the start of the sync, by the database clock (task 6501).
     """
     from gateway.routes.email.transport.sync import (
         learn_from_label_change_events,
     )
 
     try:
-        await learn_from_label_change_events(account_id, changes)
+        await learn_from_label_change_events(account_id, changes, started_at)
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.label_learn_hook_failed", account_id=account_id,
                      error=str(exc)[:200])
@@ -320,20 +380,22 @@ def register_email_post_sync_hooks() -> None:
 
     EM-T5b-2 item 9: it also runs :func:`check_decide_wiring`, once.
     """
+    from gateway.calendar_sync.flags import invites_allowed
+    from gateway.calendar_sync.invites import apply_mail_invite
     from gateway.routes.email.automation.followups import (
         _maybe_send_follow_up_reminders,
     )
-    from gateway.routes.email.automation.replyzero import (
-        _maybe_classify_threads,
-    )
+    from gateway.routes.email.automation.insights_job import extract_insights
     from gateway.routes.email.digest import _maybe_send_digest
+    from gateway.routes.email.transport.attachment_texts import queue_new_mail
+    from gateway.routes.email.transport.imap_inline_files import fill_old_mail
     from gateway.routes.email.transport.sync import _ensure_subscription
 
     async def _classify_threads(account_id: str) -> None:
         # Registered separately from process_new_mail so it runs EVERY cycle.
         # It drains a backlog of unclassified threads, so gating it on new mail
         # arriving left a quiet mailbox permanently behind.
-        await _maybe_classify_threads(account_id)
+        await classify_threads_once(account_id)
 
     async def _follow_up(account_id: str) -> None:
         # Follow-up reminders return a small stats dict; the scheduler runs it
@@ -346,10 +408,21 @@ def register_email_post_sync_hooks() -> None:
     register_post_sync_hooks(
         on_new_mail=process_new_mail,
         classify_threads=as_mailbox_owner(_classify_threads),
+        # WS-17 EM-T14b-2: NOT wrapped here. It reads its flag first and wraps
+        # itself in as_mailbox_owner after, so with the flag off the hook
+        # opens no session (§13.5 item 1).
+        extract_insights=extract_insights,
+        # MIQ-2: it only queues jobs, and no model runs, so it needs no owner.
+        store_attachment_texts=queue_new_mail,
+        # Task 6040: no model runs, so it needs no owner.
+        fill_old_mail=fill_old_mail,
         send_digest=as_mailbox_owner(_maybe_send_digest),
         send_follow_up_reminders=as_mailbox_owner(_follow_up),
         ensure_subscription=as_mailbox_owner(_ensure_subscription),
         learn_label_changes=learn_label_changes,
+        # CE-16b: the calendar reads the invite of a mail. No model runs.
+        invites_wanted=invites_allowed,
+        apply_mail_invite=apply_mail_invite,
     )
     _log.info("email.post_sync_hooks_registered")
     check_decide_wiring()

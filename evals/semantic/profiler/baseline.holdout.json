@@ -1,0 +1,187 @@
+{
+ "note": "SEALED. A fixer brief never names this file.",
+ "sha": null,
+ "date": null,
+ "rows": [
+  {
+   "scenario": "ho-warehouse",
+   "split": "holdout",
+   "tags": [
+    "holdout"
+   ],
+   "arm": "scripted",
+   "repeat": 1,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "ho-clinic-keys",
+   "split": "holdout",
+   "tags": [
+    "holdout"
+   ],
+   "arm": "scripted",
+   "repeat": 1,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "ho-payroll-heavy",
+   "split": "holdout",
+   "tags": [
+    "holdout"
+   ],
+   "arm": "scripted",
+   "repeat": 1,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "ho-helpdesk-merge",
+   "split": "holdout",
+   "tags": [
+    "holdout"
+   ],
+   "arm": "scripted",
+   "repeat": 1,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "ho-depot-plan",
+   "split": "holdout",
+   "tags": [
+    "holdout"
+   ],
+   "arm": "scripted",
+   "repeat": 1,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "ho-warehouse",
+   "split": "holdout",
+   "tags": [
+    "holdout"
+   ],
+   "arm": "scripted",
+   "repeat": 2,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "ho-clinic-keys",
+   "split": "holdout",
+   "tags": [
+    "holdout"
+   ],
+   "arm": "scripted",
+   "repeat": 2,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "ho-payroll-heavy",
+   "split": "holdout",
+   "tags": [
+    "holdout"
+   ],
+   "arm": "scripted",
+   "repeat": 2,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "ho-helpdesk-merge",
+   "split": "holdout",
+   "tags": [
+    "holdout"
+   ],
+   "arm": "scripted",
+   "repeat": 2,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  },
+  {
+   "scenario": "ho-depot-plan",
+   "split": "holdout",
+   "tags": [
+    "holdout"
+   ],
+   "arm": "scripted",
+   "repeat": 2,
+   "turn": 1,
+   "checks": {
+    "outcome": true,
+    "entities": true,
+    "fields": true,
+    "left_out": true,
+    "no_forbidden_call": true,
+    "no_value": true
+   }
+  }
+ ]
+}

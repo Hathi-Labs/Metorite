@@ -129,16 +129,47 @@ export interface PickerRow {
    * enforced — the assigner knows things the record does not. */
   warnings: string[];
   description?: string | null;
+  /** PJM-4: is this person in the project of the task? Null when it does not matter. */
+  member?: boolean | null;
 }
 
 export interface PickerResponse {
   people: PickerRow[];
   agents: PickerRow[];
   hr_visible: boolean;
+  /**
+   * PJM-4 (`one_projects_app.md` §9g rule 10): may this member add a person who
+   * is not in the project? The server's answer. Null or absent when nobody has
+   * to be added: an open project, a personal one, or no project.
+   */
+  may_add?: boolean | null;
+}
+
+/** The line of the greyed people. The server's 403 says the same words. */
+export const ASSIGN_ADD_REFUSED = "Only a project admin can add people";
+
+/** One heading of the picker. `locked` rows are greyed and cannot be picked. */
+export interface PickerGroup {
+  heading: string;
+  kind: "people" | "agents";
+  rows: PickerRow[];
+  /** One line under the heading, or null. */
+  note: string | null;
+  locked: boolean;
+}
+
+/** One grant that an assign wrote, as the server names it. */
+export interface MemberAdded {
+  grant_id: string;
+  subject: string;
+  project_id: string;
 }
 
 /**
- * The picker's two groups, from whatever the suggest endpoint returned.
+ * The picker's groups, from whatever the suggest endpoint returned.
+ *
+ * People and Agents. When the project is members-only (`may_add` is true or
+ * false), the people split into Members and Other people (PJM-4).
  *
  * 🔴 **Defensive on purpose, and the reason is a measured crash.** The
  * component built these inline as `res.people` / `res.agents` and then read
@@ -151,14 +182,26 @@ export interface PickerResponse {
  * An empty group is dropped rather than drawn as a heading with nothing
  * under it.
  */
-export function pickerGroups(
-  res: PickerResponse | null,
-): Array<{ heading: string; rows: PickerRow[] }> {
+export function pickerGroups(res: PickerResponse | null): PickerGroup[] {
   if (!res) return [];
+  const people = Array.isArray(res.people) ? res.people : [];
+  const group = (heading: string, kind: PickerGroup["kind"], rows: PickerRow[]): PickerGroup =>
+    ({ heading, kind, rows, note: null, locked: false });
+  const split = typeof res.may_add === "boolean";
+  const locked = res.may_add === false;
   return [
-    { heading: "People", rows: Array.isArray(res.people) ? res.people : [] },
-    { heading: "Agents", rows: Array.isArray(res.agents) ? res.agents : [] },
-  ].filter((group) => group.rows.length > 0);
+    ...(split
+      ? [
+          group("Members", "people", people.filter((p) => p.member !== false)),
+          {
+            ...group("Other people", "people", people.filter((p) => p.member === false)),
+            note: locked ? ASSIGN_ADD_REFUSED : "Assigning adds them to the project",
+            locked,
+          },
+        ]
+      : [group("People", "people", people)]),
+    group("Agents", "agents", Array.isArray(res.agents) ? res.agents : []),
+  ].filter((g) => g.rows.length > 0);
 }
 
 /**
@@ -186,4 +229,25 @@ export function describePickerRow(row: PickerRow): string {
   }
   parts.push(...row.warnings);
   return parts.join(" · ");
+}
+
+/**
+ * AP-9c repair: Escape with the list open closes the list only. The picker
+ * then stops the key, so the task panel and a dialog around it stay open.
+ * With the list closed, Escape goes on to the host as before. A modifier
+ * means that the key belongs to the browser or the OS.
+ */
+export function pickerTakesEscape(
+  event: { key: string; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean },
+  listOpen: boolean,
+): boolean {
+  if (event.key !== "Escape" || !listOpen) return false;
+  return !(event.metaKey || event.ctrlKey || event.altKey || event.shiftKey);
+}
+
+/** The toast of an assign. It names the people who came into the project (PJM-4). */
+export function assignedReceipt(added?: readonly MemberAdded[] | null): string {
+  if (!added?.length) return "Assignees changed";
+  const who = [...new Set(added.map((a) => a.subject))].join(", ");
+  return `Assigned, and added ${who} to the project`;
 }

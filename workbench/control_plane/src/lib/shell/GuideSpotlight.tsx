@@ -47,7 +47,7 @@ import { revealWithin, type ScrollBox, type Span } from "@/lib/scrollWithin";
 
 import { ANCHOR_MISSING_NOTE, nextLabel, type TourChip } from "./guide";
 import { useAssistant } from "./assistant";
-import { WATCHED_ATTRIBUTES, isShown } from "./guideAnchor";
+import { WATCHED_ATTRIBUTES, dialogOpen, isShown, keepReachable } from "./guideAnchor";
 
 export type TourCardProps = {
   /** The step line. */
@@ -193,9 +193,9 @@ export function watchAnchor(o: {
 // is never built at run time either: Tailwind would not generate it. Rule 8
 // of `GuideSpotlight.test.ts` holds both.
 //
-// Layer: the dim, the ring and the card sit on the design system's `top` panel
-// layer (`PANEL_LAYERS`), above the phone Menu drawer (z-70) and a Modal
-// (z-50). They come in that order in ONE portal, so the card paints over the
+// Layer: the dim, the ring and the card sit on the design system's `guide` panel
+// layer (`PANEL_LAYERS`), above the phone Menu drawer (z-70), the phone's bottom
+// bar (z-96, which the tour dims and rings) and a Modal (z-50). They come in that order in ONE portal, so the card paints over the
 // ring and the ring over the dim. No z value is written here.
 
 export function prefersReducedMotion(win: { matchMedia?: (q: string) => { matches: boolean } } | undefined): boolean {
@@ -242,9 +242,11 @@ export function scrollAnchorIntoView(
 export function bindEscape(
   doc: Pick<Document, "addEventListener" | "removeEventListener">,
   onEnd: () => void,
+  /** True when the key is not this tour's: an open dialog (or a list in it) owns it (GD-10b-2). */
+  yields: () => boolean = () => false,
 ): () => void {
   const handler = (e: Event) => {
-    if ((e as KeyboardEvent).key === "Escape") onEnd();
+    if ((e as KeyboardEvent).key === "Escape" && !yields()) onEnd();
   };
   doc.addEventListener("keydown", handler, true);
   return () => doc.removeEventListener("keydown", handler, true);
@@ -270,6 +272,79 @@ export function bindAnchorClick(
   el.addEventListener("click", handler);
   return () => el.removeEventListener("click", handler);
 }
+
+/**
+ * The text box of an anchor, or null. A `point` step on a box that takes
+ * typing moves on when the box holds a value, and not when the member
+ * clicks into it: a click there only starts the typing (GD-10b-2). The
+ * anchor can be the box itself or a label that wraps it.
+ */
+// Built from parts: a ticked box is not a text box, and the tree allows no raw
+// checkbox literal outside the primitive (`conformance.test.ts`).
+const NOT_TEXT = ["checkbox", "radio", "button", "submit", "hidden"];
+const TEXT_BOX = `input${NOT_TEXT.map((t) => `:not([type=${t}])`).join("")}, textarea`;
+
+export function textBoxOf(el: Pick<HTMLElement, "matches" | "querySelector">): HTMLElement | null {
+  if (el.matches(TEXT_BOX)) return el as HTMLElement;
+  return el.querySelector<HTMLElement>(TEXT_BOX);
+}
+
+type Reach = { closest?(s: string): unknown; contains?(n: unknown): boolean };
+
+/**
+ * Tell the tour the member is done with the box. The member leaves it, and
+ * `focusout` says so. The step moves on when the box holds a value, and, when
+ * the member goes on to another part of the same dialog (`scope`, a Tab out),
+ * also when it is empty: that is a skip. The first key never moves the ring, so
+ * the member can finish typing.
+ *
+ * A press on the tour card also leaves the box, and the press has its own
+ * click on Next. So a move to the card is no answer here, or one press would
+ * skip two steps. `change` is not heard for the same reason: it fires just
+ * before the focus moves to the card.
+ */
+export function bindAnchorValue(
+  box: Pick<HTMLInputElement, "addEventListener" | "removeEventListener">,
+  onValue: () => void,
+  scope: Reach | null = null,
+  anchor: Reach | null = null,
+  doc: Pick<Document, "addEventListener" | "removeEventListener"> | null = null,
+  now: () => number = Date.now,
+): () => void {
+  /** When the member last pressed the card. Safari and Firefox on a Mac never focus a pressed button. */
+  let cardDownAt = -Infinity;
+  /** The last key that the member pressed in the box was Tab, and no pointer came after it. */
+  let tabbed = false;
+  const down = (e: Event) => {
+    tabbed = false;
+    const t = e.target as Reach | null;
+    if (t?.closest?.(OWN_PART)) cardDownAt = now();
+  };
+  const key = (e: Event) => {
+    tabbed = (e as KeyboardEvent).key === "Tab";
+  };
+  const handler = (e?: Event) => {
+    const t = e?.target as { value?: unknown } | null | undefined;
+    const to = (e as FocusEvent | undefined)?.relatedTarget as Reach | null | undefined;
+    const viaKey = tabbed;
+    tabbed = false;
+    if (to?.closest?.(OWN_PART) || now() - cardDownAt < CARD_PRESS_MS) return;
+    if (typeof t?.value === "string" && t.value.trim() !== "") return onValue();
+    // Only a Tab from the keyboard skips an empty box. A mouse into another field does nothing.
+    if (viaKey && scope && to && scope.contains?.(to) && !anchor?.contains?.(to)) onValue();
+  };
+  box.addEventListener("focusout", handler);
+  box.addEventListener("keydown", key);
+  doc?.addEventListener("pointerdown", down, true);
+  return () => {
+    box.removeEventListener("focusout", handler);
+    box.removeEventListener("keydown", key);
+    doc?.removeEventListener("pointerdown", down, true);
+  };
+}
+
+/** A press on the card and the blur that it causes come within this time. */
+const CARD_PRESS_MS = 600;
 
 // -------------------------------------------------------------- placement ---
 
@@ -420,12 +495,18 @@ export function placeCard(
   const lowHalf = rect ? rect.top + rect.height / 2 > viewport.height / 2 : true;
   const rawTop = !rect ? viewport.height - PHONE_GUTTER - size.height : lowHalf ? rect.bottom - size.height : rect.top;
   const maxTop = Math.max(PHONE_GUTTER, viewport.height - PHONE_GUTTER - size.height);
-  return {
-    left: Math.max(PHONE_GUTTER, panel.left - GAP - width),
-    top: Math.min(Math.max(PHONE_GUTTER, rawTop), maxTop),
-    width,
-    side: "left",
-  };
+  const left = Math.max(PHONE_GUTTER, panel.left - GAP - width);
+  const top = Math.min(Math.max(PHONE_GUTTER, rawTop), maxTop);
+  // GD-10b-2: the card never covers its own anchor. An anchor just left of the
+  // panel (New, at 1024 px) lies under a card that lines up with it, so the card
+  // goes below it, or above it, still left of the panel.
+  if (rect && left < rect.right && rect.left < left + width && top < rect.bottom && rect.top < top + size.height) {
+    const below = rect.bottom + GAP + size.height + MARGIN <= viewport.height;
+    const vTop = below ? rect.bottom + GAP : Math.max(MARGIN, rect.top - GAP - size.height);
+    const vLeft = Math.max(PHONE_GUTTER, Math.min(rect.left + rect.width / 2 - width / 2, panel.left - GAP - width));
+    return { left: vLeft, top: vTop, width, side: below ? "below" : "above" };
+  }
+  return { left, top, width, side: "left" };
 }
 
 function placeCardFirst(rect: Rect | null, size: { width: number; height: number }, viewport: Viewport): CardPlace {
@@ -579,6 +660,13 @@ export function TourCard(p: TourCardProps & { rect: Rect | null; missing?: boole
     return () => window.removeEventListener("resize", read);
   }, []);
 
+  // An open dialog hides the page behind it from a screen reader. The card is
+  // not part of that page (GD-10b-2).
+  useEffect(() => {
+    const el = ref.current;
+    return el ? keepReachable(el) : undefined;
+  });
+
   // After each draw: the height can change with the line, the chips and the width.
   useLayoutEffect(() => {
     const h = ref.current?.getBoundingClientRect().height ?? 0;
@@ -608,7 +696,7 @@ export function TourCard(p: TourCardProps & { rect: Rect | null; missing?: boole
       data-guide-card=""
       data-guide-side={at.side}
       style={{ left: at.left, width: at.width, ...edge }}
-      className={`fixed ${PANEL_LAYERS.top} p-3 outline outline-2 outline-primary ${PANEL_SURFACES.panel}`}
+      className={`fixed ${PANEL_LAYERS.guide} p-3 outline outline-2 outline-primary ${PANEL_SURFACES.panel}`}
     >
       <GuideCardBody {...p} />
     </div>
@@ -637,10 +725,17 @@ const ANCHOR_RADIUS = 8;
  * The holes of the dim layer: the anchor's, which has the ring's box (padded,
  * clamped to the window), or none when the anchor is missing. Pure.
  */
-export function dimHoles(anchor: Rect | null, viewport: Viewport): DimHole[] {
-  if (!anchor) return [];
-  const b = clampRing(ringBox(anchor), viewport);
-  return b.width > 0 && b.height > 0 ? [{ ...b, r: ANCHOR_RADIUS }] : [];
+export function dimHoles(anchor: Rect | null, viewport: Viewport, keep: Rect | null = null): DimHole[] {
+  const out: DimHole[] = [];
+  if (anchor) {
+    const b = clampRing(ringBox(anchor), viewport);
+    if (b.width > 0 && b.height > 0) out.push({ ...b, r: ANCHOR_RADIUS });
+  }
+  // GD-10b-2: the part that stays clear, the assistant dock beside the page.
+  if (keep && keep.width > 0 && keep.height > 0) {
+    out.push({ left: keep.left, top: keep.top, width: keep.width, height: keep.height, r: 0 });
+  }
+  return out;
 }
 
 const MASK_ID = "guide-dim-mask";
@@ -651,6 +746,11 @@ export type GuideDimProps = {
    * looks the anchor up itself, so its hole and the ring never disagree.
    */
   rect: Rect | null;
+  /**
+   * GD-10b-2: a second part that stays clear and usable, the assistant dock on
+   * a desktop. The host measures it. Null on a phone and when the dock is shut.
+   */
+  keep?: Rect | null;
 };
 
 /**
@@ -660,7 +760,7 @@ export type GuideDimProps = {
  * returns the layer and not a portal: `GuideHost` puts it FIRST in the one
  * guide portal, so the ring and the card come after it and paint over it.
  */
-export function GuideDim({ rect }: GuideDimProps) {
+export function GuideDim({ rect, keep = null }: GuideDimProps) {
   // The window size, read again on a resize. The hole follows `rect`.
   const [vp, setVp] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
   useLayoutEffect(() => {
@@ -673,12 +773,12 @@ export function GuideDim({ rect }: GuideDimProps) {
     window.addEventListener("resize", read);
     return () => window.removeEventListener("resize", read);
   }, []);
-  const holes = dimHoles(rect, vp);
+  const holes = dimHoles(rect, vp, keep);
   return (
     <svg
       aria-hidden="true"
       data-guide-dim=""
-      className={`pointer-events-none fixed inset-0 ${PANEL_LAYERS.top} h-full w-full`}
+      className={`pointer-events-none fixed inset-0 ${PANEL_LAYERS.guide} h-full w-full`}
     >
       <defs>
         <mask id={MASK_ID} maskUnits="userSpaceOnUse" x="0" y="0" width="100%" height="100%">
@@ -794,10 +894,14 @@ export function GuideSpotlight(props: GuideSpotlightProps) {
   }, [rect]);
   useEffect(() => () => latest.current.onRect?.(null), []);
 
-  useEffect(() => bindEscape(document, () => latest.current.onEnd()), []);
+  useEffect(() => bindEscape(document, () => latest.current.onEnd(), dialogOpen), []);
 
   useEffect(() => {
     if (!el) return;
+    const box = textBoxOf(el);
+    if (box) {
+      return bindAnchorValue(box, () => latest.current.onAnchorClick?.(), el.closest('[role="dialog"]'), el, document);
+    }
     return bindAnchorClick(el, () => latest.current.onAnchorClick?.());
   }, [el]);
 
@@ -810,7 +914,7 @@ export function GuideSpotlight(props: GuideSpotlightProps) {
         aria-hidden="true"
         data-guide-ring=""
         style={{ left: ring.left, top: ring.top, width: ring.width, height: ring.height }}
-        className={`pointer-events-none fixed ${PANEL_LAYERS.top} rounded-lg ring-2 ring-primary`}
+        className={`pointer-events-none fixed ${PANEL_LAYERS.guide} rounded-lg ring-2 ring-primary`}
       />
     </>
   );

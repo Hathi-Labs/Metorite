@@ -66,7 +66,9 @@ MEMBER = "jane@acme.test"
 SESSION = "chat-oa7i-1"
 ALL = frozenset({"email", "email-setup"})
 CRM = "crm-assistant"
-CRM_PACK = frozenset({"crm-records"})
+#: WF-6a (task 5905): the CRM assistant owns two packs, and the loader reaches an
+#: owner only when each of its packs is allowed.
+CRM_PACK = frozenset({"crm-records", "crm-forms"})
 CRM_TOOLS = tuple(sf.SKILL_FAMILIES["crm-records"]["tools"])
 EMAIL_TOOLS = tuple(sf.SKILL_FAMILIES["email"]["tools"])
 SETUP_TOOLS = tuple(sf.SKILL_FAMILIES["email-setup"]["tools"])
@@ -361,7 +363,7 @@ async def test_beside_an_mcp_server_the_specialist_stays(
         name="notion", enabled=True, agent_scope=("*",), transport="http-sse",
         url="https://notion.example/mcp")] if servers == "one" else []
 
-    async def list_servers(_org: str) -> list[Any]:
+    async def list_servers(_org: str, **_k: Any) -> list[Any]:
         if servers == "fault":
             raise RuntimeError("registry down")
         return rows
@@ -402,7 +404,7 @@ async def test_the_mcp_lookahead_reads_the_rule_of_the_injection(
     base = {"name": "notion", "enabled": True, "agent_scope": ("*",),
             "transport": "http-sse", "url": "https://notion.example/mcp"}
 
-    async def list_servers(_org: str) -> list[Any]:
+    async def list_servers(_org: str, **_k: Any) -> list[Any]:
         return [types.SimpleNamespace(**{**base, **row})]
 
     monkeypatch.setattr(mcp_registry, "enabled_meta", list_servers)
@@ -431,7 +433,7 @@ async def test_the_mcp_lookahead_is_false_where_the_injection_adds_no_server(
 
     monkeypatch.setattr(_maf_mcp, "maf_mcp_org_allowed", lambda _org: org_on)
 
-    async def boom(_org: str) -> list[Any]:
+    async def boom(_org: str, **_k: Any) -> list[Any]:
         raise AssertionError("the registry must not be read")
 
     monkeypatch.setattr(mcp_registry, "enabled_meta", boom)
@@ -759,13 +761,13 @@ async def test_crm_is_reached_with_no_pack_held_and_the_texts_agree(
     assert not _crm_tool_present(agents[0])
     assert agents[0].default_options["instructions"] == persona
     provider = _provider(agents[0])
-    assert provider is not None and provider.loader.offered == ("crm-records",)
+    assert provider is not None and provider.loader.offered == ("crm-records", "crm-forms")
     assert getattr(agents[0], ti.PACK_REFUSED_ATTR) == {CRM}
     with _in_run(applied):
         refused = await agent_tools.call_agent(CRM, "How is the pipeline?")
         background = await agent_tools.call_agent_background(CRM, "Sync the notes.")
         await asyncio.sleep(0.05)
-    assert refused == tp.LOADER_HANDOFF_REFUSED.format(owner=CRM, packs="crm-records")
+    assert refused == tp.LOADER_HANDOFF_REFUSED.format(owner=CRM, packs="crm-records, crm-forms")
     assert "load_skill_tools" in refused and "crm-records" in refused
     assert "No CRM agent exists" in tp.PACKS["crm-records"].rules
     assert "No CRM agent exists" in tp.PACKS["crm-records"].delegation_refusal
@@ -783,7 +785,8 @@ async def test_both_owners_are_reached_together(store, agents) -> None:
     assert "email_assistant" not in tools and "crm_assistant" not in tools
     assert agents[0].default_options["instructions"] == persona.replace(_bullet(), "", 1)
     provider = _provider(agents[0])
-    assert provider is not None and provider.loader.offered == ("email", "email-setup", "crm-records")
+    assert provider is not None and provider.loader.offered == (
+        "email", "email-setup", "crm-records", "crm-forms")
 
 
 @pytest.mark.parametrize(("base", "via"), [(60, True), (102, False)])

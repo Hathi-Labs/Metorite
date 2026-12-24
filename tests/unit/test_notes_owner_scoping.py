@@ -59,7 +59,9 @@ def _action(kind: str = "email", meeting_id: str = "m-alice") -> SimpleNamespace
         id="a1", meeting_id=meeting_id, description="send the quote",
         confidence=0.95, status="draft", due_hint=None, segment_ids=[],
         resulting_task_id=None, kind=kind,
-        payload={"email_to": "customer@acme.com"},
+        # Task 4829: the fake DB cannot serve the recheck, so this row carries regen False.
+        # Do not remove the flag as noise. The R8 tests cover the recheck.
+        payload={"email_to": "customer@acme.com", "regen": False},
         dispatch_ref=None, dispatch_error=None, created_at=None,
     )
 
@@ -206,6 +208,11 @@ class _FakeDb:
             return _FakeResult(self._meeting_rows(sql, params))
         if "FROM action_item" in sql:
             return _FakeResult(self._scope(self.actions, sql, params))
+        # Task 4778: the dispatch claim and the conditional marks are
+        # UPDATE ... RETURNING. A free row answers with its id.
+        if (sql.lstrip().upper().startswith("UPDATE ACTION_ITEM")
+                and "RETURNING" in sql):
+            return _FakeResult([SimpleNamespace(id=params.get("id"))])
         if "FROM meeting_recording" in sql:
             return _FakeResult(self._scope(self.recordings, sql, params))
         if "FROM transcript_segment" in sql:
@@ -451,8 +458,13 @@ def auto_dispatch_rig(monkeypatch):
     ``auto_dispatch_emails`` defaults to True in ``settings.load`` and a member
     with no ``copilot_config`` row gets the defaults, so this is the shipped
     configuration, not a contrived one.
+
+    Task 4778 slice B2: the meeting resolves to one org, and
+    ``NOTES_AUTO_DISPATCH_ORGS`` holds it, so the run acts.
     """
+    from acb_common import get_settings
     from gateway.routes.notes import dispatch as d
+    from gateway.routes.notes import live
     from gateway.routes.notes import settings as notes_settings
 
     _install_db(
@@ -460,18 +472,29 @@ def auto_dispatch_rig(monkeypatch):
         _FakeDb([_meeting("m-alice", ALICE)], actions=[_action("email")]),
     )
 
-    async def _load(_owner):
+    async def _org(_mid, _job):
+        return "org-alice"
+
+    monkeypatch.setattr(live, "job_meeting_org", _org)
+    monkeypatch.setattr(get_settings(), "notes_auto_dispatch_orgs", "*")
+
+    async def _load(_owner, _db=None):
         return SimpleNamespace(
             auto_dispatch_tasks=True, auto_dispatch_emails=True,
             auto_dispatch_docs=True,
         )
 
     monkeypatch.setattr(notes_settings, "load", _load)
+    # Task 4778 B2: auto_dispatch reads through the strict read.
+    monkeypatch.setattr(notes_settings, "load_strict", _load)
 
     sent: list[tuple] = []
 
-    async def _send(action, meeting, owner_email, actor, *, background=False):
-        # EM-G11c2 (G1): auto_dispatch passes background=True.
+    async def _send(action, meeting, owner_email, actor, *, background=False,
+                    bound=False, done=None):
+        # EM-G11c2 (G1): auto_dispatch passes background=True. Task 4778
+        # slice B2: auto_dispatch binds the tenant and passes `bound=True`.
+        assert bound is True
         sent.append((owner_email, actor))
         return "sent:msg-1"
 
@@ -583,7 +606,7 @@ async def test_summarizing_your_own_meeting_still_works(monkeypatch) -> None:
 
     queued: list[tuple] = []
 
-    async def _enqueue(meeting_id, triggered_by):
+    async def _enqueue(meeting_id, triggered_by, **_kw):
         queued.append((meeting_id, triggered_by))
         return "run-1"
 
@@ -1018,7 +1041,7 @@ async def test_minting_a_live_token_against_a_colleagues_meeting_is_404(
             provider="assemblyai", token="t", model="m", expires_in=60
         )
 
-    async def _wanted(_mid):
+    async def _wanted(_mid, _db=None):  # task 3966: the route passes its session
         return True, "wanted"
 
     monkeypatch.setattr(live, "_issue_live_token", _issue)
@@ -1051,14 +1074,12 @@ def test_the_two_bot_token_routes_stay_machine_authed() -> None:
     (``test_org_access_enforcement`` owns the other half — it fails on ANY
     userless route under a gated router that is not in its registry.)
 
-    ⚠️ Found while writing this, NOT fixed here (it is the opposite of this
-    PR's direction — it would *open* a route, and no acceptance criterion asks
-    for it): ``/notes/meetings/{meeting_id}/live/wanted`` is absent from BOTH
-    ``main.PUBLIC_ROUTES`` and ``core.router``'s ``exempt`` list, so the
-    app-wide ``require_authenticated`` and then the feature gate 401 the
-    worker before ``_check_bot_auth`` ever runs. Its two siblings
-    (``/live/segment``, ``/stt/bot-live-token``) are in both lists — the
-    assertion below pins that contrast rather than asserting the broken one.
+    Task 4126 opened ``/notes/meetings/{meeting_id}/live/wanted``. It is in
+    ``main.PUBLIC_ROUTES`` and in ``core.router``'s ``exempt`` list now, as its
+    two siblings (``/live/segment``, ``/stt/bot-live-token``) are. It binds
+    the tenant of the meeting through the SECURITY DEFINER
+    ``notes_meeting_org`` before it reads the setting. The assertion below
+    pins all three in both lists.
     """
     from gateway.routes.notes import core, live
 
@@ -1081,8 +1102,15 @@ def test_the_two_bot_token_routes_stay_machine_authed() -> None:
         value = cell.cell_contents
         if isinstance(value, frozenset):
             exempt |= set(value)
-    assert "/notes/stt/bot-live-token" in exempt
-    assert "/notes/meetings/{meeting_id}/live/segment" in exempt
+    from gateway import main
+
+    for path in (
+        "/notes/stt/bot-live-token",
+        "/notes/meetings/{meeting_id}/live/segment",
+        "/notes/meetings/{meeting_id}/live/wanted",
+    ):
+        assert path in exempt, path
+        assert path in main.PUBLIC_ROUTES, path
 
 
 # ── N2. Approve / reject a single action item ────────────────────────────────
@@ -1255,7 +1283,7 @@ async def test_approve_all_on_your_own_meeting_still_dispatches(
 
     seen: list = []
 
-    async def _dispatch(action, meeting, actor):
+    async def _dispatch(action, meeting, actor, **_kw):
         seen.append((str(action.id), actor))
         return "task:1", None
 

@@ -1,0 +1,707 @@
+{
+ "_doc": "STU-LY-7c-2. One group of a chart tile as list conditions. bucketFilter.test.ts checks the TS module against each case, and test_studio_chart_bucket_r8.py runs each case on a real database. conditions null: no link.",
+ "fields": [
+  {
+   "key": "name",
+   "type": "text",
+   "label": "Name",
+   "hot": true
+  },
+  {
+   "key": "mail",
+   "type": "email",
+   "label": "Mail",
+   "hot": true
+  },
+  {
+   "key": "stage",
+   "type": "select",
+   "label": "Stage",
+   "options": [
+    "new",
+    "won",
+    "lost"
+   ],
+   "hot": true
+  },
+  {
+   "key": "account",
+   "type": "relation",
+   "label": "Account",
+   "to": "account",
+   "hot": true
+  },
+  {
+   "key": "qty",
+   "type": "number",
+   "label": "Quantity",
+   "hot": true
+  },
+  {
+   "key": "paid",
+   "type": "checkbox",
+   "label": "Paid",
+   "hot": true
+  },
+  {
+   "key": "due",
+   "type": "date",
+   "label": "Due",
+   "hot": true
+  },
+  {
+   "key": "at",
+   "type": "datetime",
+   "label": "At",
+   "hot": true
+  },
+  {
+   "key": "region",
+   "type": "text",
+   "label": "Region",
+   "hot": true
+  },
+  {
+   "key": "on",
+   "type": "date",
+   "label": "On",
+   "hot": true
+  },
+  {
+   "key": "stamp",
+   "type": "datetime",
+   "label": "Stamp",
+   "hot": true
+  }
+ ],
+ "scenarios": [
+  {
+   "name": "no tile filter and no period",
+   "tile": [],
+   "period": []
+  },
+  {
+   "name": "a tile filter and a date period",
+   "tile": [
+    {
+     "field": "region",
+     "op": "eq",
+     "value": "north"
+    }
+   ],
+   "period": [
+    {
+     "field": "on",
+     "op": "gte",
+     "value": "2026-01-01"
+    },
+    {
+     "field": "on",
+     "op": "lte",
+     "value": "2026-03-31"
+    }
+   ]
+  },
+  {
+   "name": "a datetime period of an India day",
+   "tile": [],
+   "period": [
+    {
+     "field": "stamp",
+     "op": "gte",
+     "value": "2025-12-31T18:30:00.000Z"
+    },
+    {
+     "field": "stamp",
+     "op": "lt",
+     "value": "2026-03-31T18:30:00.000Z"
+    }
+   ]
+  }
+ ],
+ "groups": [
+  {
+   "field": "name"
+  },
+  {
+   "field": "mail"
+  },
+  {
+   "field": "stage"
+  },
+  {
+   "field": "account"
+  },
+  {
+   "field": "qty"
+  },
+  {
+   "field": "paid"
+  },
+  {
+   "field": "due",
+   "bucket": "day"
+  },
+  {
+   "field": "due",
+   "bucket": "month"
+  },
+  {
+   "field": "at",
+   "bucket": "day"
+  },
+  {
+   "field": "at",
+   "bucket": "month"
+  }
+ ],
+ "cases": [
+  {
+   "field": "name",
+   "grain": null,
+   "key": "Acme",
+   "bucket": "v.Acme",
+   "conditions": [
+    {
+     "field": "name",
+     "op": "eq",
+     "value": "Acme"
+    }
+   ]
+  },
+  {
+   "field": "name",
+   "grain": null,
+   "key": "acme",
+   "bucket": "v.acme",
+   "conditions": [
+    {
+     "field": "name",
+     "op": "eq",
+     "value": "acme"
+    }
+   ]
+  },
+  {
+   "field": "name",
+   "grain": null,
+   "key": "Beta",
+   "bucket": "v.Beta",
+   "conditions": [
+    {
+     "field": "name",
+     "op": "eq",
+     "value": "Beta"
+    }
+   ]
+  },
+  {
+   "field": "name",
+   "grain": null,
+   "key": null,
+   "bucket": "e",
+   "conditions": [
+    {
+     "field": "name",
+     "op": "is_empty",
+     "value": true
+    }
+   ]
+  },
+  {
+   "field": "mail",
+   "grain": null,
+   "key": "a@x.test",
+   "bucket": "v.a@x.test",
+   "conditions": [
+    {
+     "field": "mail",
+     "op": "eq",
+     "value": "a@x.test"
+    }
+   ]
+  },
+  {
+   "field": "mail",
+   "grain": null,
+   "key": "b@x.test",
+   "bucket": "v.b@x.test",
+   "conditions": [
+    {
+     "field": "mail",
+     "op": "eq",
+     "value": "b@x.test"
+    }
+   ]
+  },
+  {
+   "field": "mail",
+   "grain": null,
+   "key": null,
+   "bucket": "e",
+   "conditions": [
+    {
+     "field": "mail",
+     "op": "is_empty",
+     "value": true
+    }
+   ]
+  },
+  {
+   "field": "stage",
+   "grain": null,
+   "key": "new",
+   "bucket": "v.new",
+   "conditions": [
+    {
+     "field": "stage",
+     "op": "eq",
+     "value": "new"
+    }
+   ]
+  },
+  {
+   "field": "stage",
+   "grain": null,
+   "key": "won",
+   "bucket": "v.won",
+   "conditions": [
+    {
+     "field": "stage",
+     "op": "eq",
+     "value": "won"
+    }
+   ]
+  },
+  {
+   "field": "stage",
+   "grain": null,
+   "key": null,
+   "bucket": "e",
+   "conditions": [
+    {
+     "field": "stage",
+     "op": "is_empty",
+     "value": true
+    }
+   ]
+  },
+  {
+   "field": "account",
+   "grain": null,
+   "key": "acct-1",
+   "bucket": "v.acct-1",
+   "conditions": [
+    {
+     "field": "account",
+     "op": "eq",
+     "value": "acct-1"
+    }
+   ]
+  },
+  {
+   "field": "account",
+   "grain": null,
+   "key": "acct-2",
+   "bucket": "v.acct-2",
+   "conditions": [
+    {
+     "field": "account",
+     "op": "eq",
+     "value": "acct-2"
+    }
+   ]
+  },
+  {
+   "field": "account",
+   "grain": null,
+   "key": null,
+   "bucket": "e",
+   "conditions": [
+    {
+     "field": "account",
+     "op": "is_empty",
+     "value": true
+    }
+   ]
+  },
+  {
+   "field": "stage",
+   "grain": null,
+   "key": "gone",
+   "bucket": "v.gone",
+   "conditions": null
+  },
+  {
+   "field": "qty",
+   "grain": null,
+   "key": "3",
+   "bucket": "v.3",
+   "conditions": [
+    {
+     "field": "qty",
+     "op": "eq",
+     "value": 3
+    }
+   ]
+  },
+  {
+   "field": "qty",
+   "grain": null,
+   "key": "2.5",
+   "bucket": "v.2.5",
+   "conditions": [
+    {
+     "field": "qty",
+     "op": "eq",
+     "value": 2.5
+    }
+   ]
+  },
+  {
+   "field": "qty",
+   "grain": null,
+   "key": "0.25",
+   "bucket": "v.0.25",
+   "conditions": [
+    {
+     "field": "qty",
+     "op": "eq",
+     "value": 0.25
+    }
+   ]
+  },
+  {
+   "field": "qty",
+   "grain": null,
+   "key": "0.0000001",
+   "bucket": "v.0.0000001",
+   "conditions": null
+  },
+  {
+   "field": "qty",
+   "grain": null,
+   "key": null,
+   "bucket": "e",
+   "conditions": [
+    {
+     "field": "qty",
+     "op": "is_empty",
+     "value": true
+    }
+   ]
+  },
+  {
+   "field": "paid",
+   "grain": null,
+   "key": true,
+   "bucket": "v.true",
+   "conditions": [
+    {
+     "field": "paid",
+     "op": "eq",
+     "value": true
+    }
+   ]
+  },
+  {
+   "field": "paid",
+   "grain": null,
+   "key": false,
+   "bucket": "v.false",
+   "conditions": [
+    {
+     "field": "paid",
+     "op": "eq",
+     "value": false
+    }
+   ]
+  },
+  {
+   "field": "due",
+   "grain": "day",
+   "key": "2026-01-05",
+   "bucket": "v.2026-01-05",
+   "conditions": [
+    {
+     "field": "due",
+     "op": "gte",
+     "value": "2026-01-05"
+    },
+    {
+     "field": "due",
+     "op": "lte",
+     "value": "2026-01-05"
+    }
+   ]
+  },
+  {
+   "field": "due",
+   "grain": "day",
+   "key": "2026-01-20",
+   "bucket": "v.2026-01-20",
+   "conditions": [
+    {
+     "field": "due",
+     "op": "gte",
+     "value": "2026-01-20"
+    },
+    {
+     "field": "due",
+     "op": "lte",
+     "value": "2026-01-20"
+    }
+   ]
+  },
+  {
+   "field": "due",
+   "grain": "day",
+   "key": "2026-02-10",
+   "bucket": "v.2026-02-10",
+   "conditions": [
+    {
+     "field": "due",
+     "op": "gte",
+     "value": "2026-02-10"
+    },
+    {
+     "field": "due",
+     "op": "lte",
+     "value": "2026-02-10"
+    }
+   ]
+  },
+  {
+   "field": "due",
+   "grain": "day",
+   "key": "2026-02-28",
+   "bucket": "v.2026-02-28",
+   "conditions": [
+    {
+     "field": "due",
+     "op": "gte",
+     "value": "2026-02-28"
+    },
+    {
+     "field": "due",
+     "op": "lte",
+     "value": "2026-02-28"
+    }
+   ]
+  },
+  {
+   "field": "due",
+   "grain": "day",
+   "key": null,
+   "bucket": "e",
+   "conditions": [
+    {
+     "field": "due",
+     "op": "is_empty",
+     "value": true
+    }
+   ]
+  },
+  {
+   "field": "due",
+   "grain": "month",
+   "key": "2026-01",
+   "bucket": "v.2026-01",
+   "conditions": [
+    {
+     "field": "due",
+     "op": "gte",
+     "value": "2026-01-01"
+    },
+    {
+     "field": "due",
+     "op": "lte",
+     "value": "2026-01-31"
+    }
+   ]
+  },
+  {
+   "field": "due",
+   "grain": "month",
+   "key": "2026-02",
+   "bucket": "v.2026-02",
+   "conditions": [
+    {
+     "field": "due",
+     "op": "gte",
+     "value": "2026-02-01"
+    },
+    {
+     "field": "due",
+     "op": "lte",
+     "value": "2026-02-28"
+    }
+   ]
+  },
+  {
+   "field": "due",
+   "grain": "month",
+   "key": null,
+   "bucket": "e",
+   "conditions": [
+    {
+     "field": "due",
+     "op": "is_empty",
+     "value": true
+    }
+   ]
+  },
+  {
+   "field": "at",
+   "grain": "day",
+   "key": "2026-01-05",
+   "bucket": "v.2026-01-05",
+   "conditions": [
+    {
+     "field": "at",
+     "op": "gte",
+     "value": "2026-01-05"
+    },
+    {
+     "field": "at",
+     "op": "lte",
+     "value": "2026-01-05"
+    }
+   ]
+  },
+  {
+   "field": "at",
+   "grain": "day",
+   "key": "2026-01-06",
+   "bucket": "v.2026-01-06",
+   "conditions": [
+    {
+     "field": "at",
+     "op": "gte",
+     "value": "2026-01-06"
+    },
+    {
+     "field": "at",
+     "op": "lte",
+     "value": "2026-01-06"
+    }
+   ]
+  },
+  {
+   "field": "at",
+   "grain": "day",
+   "key": "2026-01-20",
+   "bucket": "v.2026-01-20",
+   "conditions": [
+    {
+     "field": "at",
+     "op": "gte",
+     "value": "2026-01-20"
+    },
+    {
+     "field": "at",
+     "op": "lte",
+     "value": "2026-01-20"
+    }
+   ]
+  },
+  {
+   "field": "at",
+   "grain": "day",
+   "key": "2026-02-01",
+   "bucket": "v.2026-02-01",
+   "conditions": [
+    {
+     "field": "at",
+     "op": "gte",
+     "value": "2026-02-01"
+    },
+    {
+     "field": "at",
+     "op": "lte",
+     "value": "2026-02-01"
+    }
+   ]
+  },
+  {
+   "field": "at",
+   "grain": "day",
+   "key": "2026-02-28",
+   "bucket": "v.2026-02-28",
+   "conditions": [
+    {
+     "field": "at",
+     "op": "gte",
+     "value": "2026-02-28"
+    },
+    {
+     "field": "at",
+     "op": "lte",
+     "value": "2026-02-28"
+    }
+   ]
+  },
+  {
+   "field": "at",
+   "grain": "day",
+   "key": null,
+   "bucket": "e",
+   "conditions": [
+    {
+     "field": "at",
+     "op": "is_empty",
+     "value": true
+    }
+   ]
+  },
+  {
+   "field": "at",
+   "grain": "month",
+   "key": "2026-01",
+   "bucket": "v.2026-01",
+   "conditions": [
+    {
+     "field": "at",
+     "op": "gte",
+     "value": "2026-01-01"
+    },
+    {
+     "field": "at",
+     "op": "lte",
+     "value": "2026-01-31"
+    }
+   ]
+  },
+  {
+   "field": "at",
+   "grain": "month",
+   "key": "2026-02",
+   "bucket": "v.2026-02",
+   "conditions": [
+    {
+     "field": "at",
+     "op": "gte",
+     "value": "2026-02-01"
+    },
+    {
+     "field": "at",
+     "op": "lte",
+     "value": "2026-02-28"
+    }
+   ]
+  },
+  {
+   "field": "at",
+   "grain": "month",
+   "key": null,
+   "bucket": "e",
+   "conditions": [
+    {
+     "field": "at",
+     "op": "is_empty",
+     "value": true
+    }
+   ]
+  }
+ ]
+}

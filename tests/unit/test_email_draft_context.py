@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from gateway.routes import email as m
+from gateway.routes.email.signature import SignatureForms
 
 from tests.unit._email_fakes import bind_db
 
@@ -167,6 +168,7 @@ async def test_resolve_draft_replace_when_unmodified() -> None:
     db = AsyncMock()
     db.execute.side_effect = [
         _one(SimpleNamespace(id="d1", provider_message_id="pd1",
+                             internet_message_id=None,  # task 4100
                              body_text="Hi there,\n\nThanks!\n\nBest")),
         _one(SimpleNamespace(draft_text="Hi there,\n\nThanks!\n\nBest")),
         MagicMock(),  # DELETE
@@ -252,7 +254,7 @@ async def test_compose_assist_reply_empty_body_uses_shared_reply_drafter() -> No
     with patch.object(_drafting, "_tenant_session", bind_db(AsyncMock())), \
             patch.object(_drafting, "_assert_account_owner", AsyncMock()), \
             patch.object(_drafting, "_load_assistant_about",
-                         AsyncMock(return_value=("about", "sig"))), \
+                         AsyncMock(return_value=("about", SignatureForms("sig", "sig")))), \
             patch.object(_drafting, "_build_reply_context",
                          AsyncMock(return_value=ctx)), \
             patch.object(_drafting, "_agent_draft_reply", fake_agent_draft), \
@@ -268,9 +270,9 @@ async def test_compose_assist_reply_empty_body_uses_shared_reply_drafter() -> No
     assert res["draft"] == "drafted from the template\n\nsig"
     assert "compose" not in calls
     assert calls["agent_email"]["body"] == "TEMPLATE_BODY"
-    # Manual "Draft with AI" is interactive → it runs on the account's COMPOSE
-    # model (fast by default), never the background draft model.
-    assert calls["agent_kwargs"]["model"] == "tier-fast"
+    # Manual "Draft with AI" runs on the COMPOSE tier, which the code picks
+    # (tier-powerful since 2026-11-16, task 3541).
+    assert calls["agent_kwargs"]["model"] == "tier-powerful"
 
 
 async def test_compose_assist_improve_passes_reply_to_body() -> None:
@@ -289,7 +291,7 @@ async def test_compose_assist_improve_passes_reply_to_body() -> None:
     with patch.object(_drafting, "_tenant_session", bind_db(AsyncMock())), \
             patch.object(_drafting, "_assert_account_owner", AsyncMock()), \
             patch.object(_drafting, "_load_assistant_about",
-                         AsyncMock(return_value=("about", "sig"))), \
+                         AsyncMock(return_value=("about", SignatureForms("sig", "sig")))), \
             patch.object(_drafting, "_build_reply_context",
                          AsyncMock(return_value=ctx)), \
             patch.object(_drafting, "_agent_draft_reply", fake_agent_draft), \
@@ -304,7 +306,7 @@ async def test_compose_assist_improve_passes_reply_to_body() -> None:
     assert calls["reply_to_body"] == "TEMPLATE_BODY"
     assert calls["current_body"] == "my rough draft"
     # Interactive improve runs on the compose model too.
-    assert calls["model"] == "tier-fast"
+    assert calls["model"] == "tier-powerful"
 
 
 async def test_compose_assist_reply_empty_body_passes_user_instruction() -> None:
@@ -322,7 +324,7 @@ async def test_compose_assist_reply_empty_body_passes_user_instruction() -> None
     with patch.object(_drafting, "_tenant_session", bind_db(AsyncMock())), \
             patch.object(_drafting, "_assert_account_owner", AsyncMock()), \
             patch.object(_drafting, "_load_assistant_about",
-                         AsyncMock(return_value=("about", "sig"))), \
+                         AsyncMock(return_value=("about", SignatureForms("sig", "sig")))), \
             patch.object(_drafting, "_build_reply_context",
                          AsyncMock(return_value=ctx)), \
             patch.object(_drafting, "_agent_draft_reply", fake_agent_draft):
@@ -377,7 +379,7 @@ async def test_compose_assist_signature_only_body_is_a_fresh_draft() -> None:
     with patch.object(_drafting, "_tenant_session", bind_db(AsyncMock())), \
             patch.object(_drafting, "_assert_account_owner", AsyncMock()), \
             patch.object(_drafting, "_load_assistant_about",
-                         AsyncMock(return_value=("about", "Best,\nVijay"))), \
+                         AsyncMock(return_value=("about", SignatureForms("Best,\nVijay", "Best,\nVijay")))), \
             patch.object(_drafting, "_build_reply_context",
                          AsyncMock(return_value=ctx)), \
             patch.object(_drafting, "_agent_draft_reply", fake_agent_draft), \
@@ -407,10 +409,23 @@ async def test_learn_from_sent_is_signature_insensitive() -> None:
         MagicMock(),  # DELETE of the consumed draft row
     ]
     with patch.object(_drafting, "_tenant_session", bind_db(db)), \
-            patch.object(_drafting, "_account_signature",
-                         AsyncMock(return_value="Best,\nVijay")), \
+            patch.object(_drafting, "_account_forms", AsyncMock(return_value=SignatureForms(
+                stored="Best,\nVijay", full="Best,\nVijay"))), \
             patch.object(_drafting, "_llm_extract_reply_memories", fake_extract):
         await _drafting._learn_from_sent(
             "acc", "t1", "Hi A,\n\nThanks!\n\nBest,\nVijay")
 
     assert called["extract"] is False  # signature-only diff → unchanged
+
+
+def test_a_long_thread_drops_the_oldest_messages_first() -> None:
+    """Task 5890: the thread reads oldest to newest, and the cap keeps the
+    NEWEST. Mutation: ``thread[:limit]`` (the old cut) keeps the oldest."""
+    assert _drafting._DRAFT_THREAD_MAX_CHARS == 240_000
+    sep = "\n\n---\n\n"
+    thread = sep.join(f"From: P{k:02d}\n" + "m" * 1000 for k in range(1, 21))
+    tail = _drafting._thread_tail(thread, 8_000)
+    assert len(tail) <= 8_000
+    assert "From: P20" in tail and "From: P01" not in tail
+    assert tail.startswith("From: P"), "the cut starts at a message boundary"
+    assert _drafting._thread_tail(thread, len(thread)) == thread

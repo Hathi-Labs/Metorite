@@ -66,7 +66,10 @@ import {
   initialChoice,
   isCheckView,
   isContinueView,
+  isReadOnly,
   OFFLINE_ACCESS,
+  offersReadOnly,
+  readOnlyChoice,
   grantedScopes,
   organizationName,
   refusalFor,
@@ -74,6 +77,7 @@ import {
   scopeRows,
   toggleScope,
 } from "./consent";
+import { productName } from "@/lib/brand";
 
 type Phase =
   | { kind: "checking" }
@@ -426,7 +430,7 @@ function ConsentForm({ request, view, onLeave, onRefused }: {
             {/* The headline names the VERIFIED host. The document's own name is
                 only a claim, so it shows second and in quotes (fix round 1). */}
             <h1 className="text-base font-semibold text-foreground">
-              Connect <span className="break-all">{view.client.host}</span> to Metorite?
+              Connect <span className="break-all">{view.client.host}</span> to {productName()}?
             </h1>
             {view.client.name && (
               <p className="mt-0.5 text-xs text-muted-foreground" data-testid="consent-claim">
@@ -458,7 +462,7 @@ function ConsentForm({ request, view, onLeave, onRefused }: {
               ) : accessLoading ? (
                 <Skeleton className="inline-block h-3 w-24 align-middle" />
               ) : (
-                <span className="text-warning">Metorite cannot name your organization. Reload the page.</span>
+                <span className="text-warning">{productName()} cannot name your organization. Reload the page.</span>
               )}
             </span>
           </Badge>
@@ -467,7 +471,22 @@ function ConsentForm({ request, view, onLeave, onRefused }: {
 
       <fieldset className="border-b border-border p-6">
         <legend className="sr-only">What the agent may do</legend>
-        <h2 className="text-sm font-semibold text-foreground">What it may do</h2>
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-sm font-semibold text-foreground">What it may do</h2>
+          {/* SW-34b: one click keeps the read permissions and turns each change off. A second click gives back what the agent asked for. */}
+          {offersReadOnly(view) && (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="Eye"
+              selected={isReadOnly(chosen)}
+              onClick={() => setChosen(isReadOnly(chosen) ? initialChoice(view) : readOnlyChoice(view))}
+              data-testid="consent-read-only"
+            >
+              Read only
+            </Button>
+          )}
+        </div>
         <ul className="mt-3 space-y-3">
           {rows.map((row) => (
             <li key={row.scope} className="flex items-start justify-between gap-3">
@@ -511,7 +530,7 @@ function ConsentForm({ request, view, onLeave, onRefused }: {
             )}
             {projectsFailed && (
               <p className="rounded-md border border-border p-3 text-xs text-muted-foreground">
-                Metorite cannot list your projects now. Choose All my projects, or reload the page.
+                {productName()} cannot list your projects now. Choose All my projects, or reload the page.
               </p>
             )}
             {tree !== null && <AccessTree tree={tree} selection={selection} onChange={setSelection} />}
@@ -561,7 +580,7 @@ function ConsentForm({ request, view, onLeave, onRefused }: {
           </Button>
         </div>
         <p className="text-xs text-muted-foreground">
-          Remove this access any time in <strong className="font-semibold">Integrations → AI agents</strong>.
+          Change or remove this access any time in <strong className="font-semibold">Integrations → AI agents</strong>.
         </p>
       </div>
     </Frame>

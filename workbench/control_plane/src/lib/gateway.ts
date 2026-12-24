@@ -99,6 +99,22 @@ export interface Identity {
 const DEV_IDENTITY: Identity = { email: "dev@fracktal.in", role: "employee" };
 
 /**
+ * The laptop's identity. `scripts/dev_up.sh --data prod --as <email>` sets
+ * `DEV_SIGNED_IN_EMAIL` to a real member of the production copy (LD-8b), and
+ * the role follows the same rule as a session. With no variable it is
+ * `DEV_IDENTITY`. Only the `!isAuthEnabled` branch of `currentIdentity` calls
+ * this, so a production box with the variable set still gets `null`.
+ */
+function devIdentity(): Identity {
+  const email = (process.env.DEV_SIGNED_IN_EMAIL ?? "").trim();
+  if (!email) return DEV_IDENTITY;
+  return {
+    email,
+    role: EXECUTIVE_EMAILS.has(email.toLowerCase()) ? "executive" : "employee",
+  };
+}
+
+/**
  * Thrown when a call needs a person and there is nobody signed in.
  *
  * Deliberately an exception rather than a null return: the previous helper
@@ -128,7 +144,7 @@ export async function currentIdentity(): Promise<Identity | null> {
     // auth() throws outside a request context (build-time evaluation, tests).
     // Fall through: no session is no session, however we failed to find one.
   }
-  return isAuthEnabled ? null : DEV_IDENTITY;
+  return isAuthEnabled ? null : devIdentity();
 }
 
 /**
@@ -206,6 +222,16 @@ export function serviceHeaders(
 /** The header that carries the proof. */
 export const STUDIO_DIRECT_HEADER = "X-Studio-Direct";
 
+/**
+ * STU-E3-2a. The header that carries the view id of a form submit. The browser sends it, and this
+ * server signs it into a `v2` proof and sends it on. No other header of the browser reaches the
+ * action door.
+ */
+export const STUDIO_VIEW_HEADER = "X-Studio-View";
+
+/** The view id grammar of the manifest (`studio_manifest._DASHED`, `direct_proof.VIEW_PATTERN`). */
+const STUDIO_VIEW_ID = /^[a-z][a-z0-9_-]{0,47}$/;
+
 const MIN_DIRECT_KEY_BYTES = 32;
 const STUDIO_APP_ID = /^[0-9a-fA-F-]{36}$/;
 const STUDIO_ACTION_ID = /^[a-z][a-z0-9_]{0,47}$/;
@@ -225,43 +251,75 @@ function studioDirectKey(): string | null {
 }
 
 /**
- * The gateway path of an action call, `/studio/apps/<id>/actions/<action>`, or
- * null for any other path. The segments are matched strictly, so the signed
- * path is byte-for-byte the path that the gateway receives.
+ * The gateway path of a call that needs the proof, or null for any other path.
+ * Two paths: an action call, `/studio/apps/<id>/actions/<action>`, and the CSV
+ * import of an object, `/studio/packages/<id>/objects/<name>/import` (STU-C11b).
+ * The preview of an import is no write, so it is not signed. The segments are
+ * matched strictly, so the signed path is byte-for-byte the path that the
+ * gateway receives.
  */
 export function studioActionPath(path: string[]): string | null {
-  if (path.length !== 4 || path[0] !== "apps" || path[2] !== "actions") return null;
-  if (!STUDIO_APP_ID.test(path[1]) || !STUDIO_ACTION_ID.test(path[3])) return null;
-  return `/studio/${path.join("/")}`;
+  if (path.length === 4 && path[0] === "apps" && path[2] === "actions") {
+    if (!STUDIO_APP_ID.test(path[1]) || !STUDIO_ACTION_ID.test(path[3])) return null;
+    return `/studio/${path.join("/")}`;
+  }
+  if (path.length === 5 && path[0] === "packages" && path[2] === "objects" && path[4] === "import") {
+    if (!STUDIO_APP_ID.test(path[1]) || !STUDIO_ACTION_ID.test(path[3])) return null;
+    return `/studio/${path.join("/")}`;
+  }
+  return null;
 }
 
-/** The proof for one call: `v1.<seconds>.<hex HMAC-SHA256>`. */
+/**
+ * The proof for one call: `v1.<seconds>.<hex HMAC-SHA256>`. With a `view` it is the `v2` proof of
+ * STU-E3-2a, and the HMAC also covers the view id: `v2.<seconds>.<hex>`.
+ */
 export function signStudioDirect(
   key: string,
   email: string,
   method: string,
   gatewayPath: string,
-  nowSeconds: number = Math.floor(Date.now() / 1000)
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+  view?: string
 ): string {
-  const msg = `v1\n${nowSeconds}\n${email.trim().toLowerCase()}\n${method.toUpperCase()}\n${gatewayPath}`;
-  return `v1.${nowSeconds}.${createHmac("sha256", key).update(msg, "utf8").digest("hex")}`;
+  const head = `${nowSeconds}\n${email.trim().toLowerCase()}\n${method.toUpperCase()}\n${gatewayPath}`;
+  const tag = view === undefined ? "v1" : "v2";
+  const msg = view === undefined ? `v1\n${head}` : `v2\n${head}\n${view}`;
+  return `${tag}.${nowSeconds}.${createHmac("sha256", key).update(msg, "utf8").digest("hex")}`;
+}
+
+/** STU-E3-2a. True for a view id of the manifest grammar. */
+export function isStudioViewId(value: unknown): value is string {
+  return typeof value === "string" && STUDIO_VIEW_ID.test(value);
 }
 
 /**
  * The proof header for a call, or an empty object. It signs a POST to the
- * action route only, for a member, and only with a usable key. With no key the
+ * action route and to the import route of an object only, for a member, and only with a usable key. With no key the
  * gateway refuses every direct write, so this slice stays dark.
+ *
+ * STU-E3-2a: `view` is the browser's `X-Studio-View`. For a POST to `apps/<id>/actions/<action>`
+ * with a view id of the manifest grammar, it signs `v2` and sends the view on. In each other case it
+ * signs `v1` as before and sends no view.
  */
 export function studioDirectHeaders(
   email: string,
   method: string,
   path: string[],
-  nowSeconds?: number
+  nowSeconds?: number,
+  view?: string | null
 ): Record<string, string> {
   const key = studioDirectKey();
   const where = studioActionPath(path);
   const who = (email ?? "").trim();
   if (!key || !where || !who || method.toUpperCase() !== "POST") return {};
+  const action = path.length === 4 && path[0] === "apps" && path[2] === "actions";
+  if (action && isStudioViewId(view)) {
+    return {
+      [STUDIO_DIRECT_HEADER]: signStudioDirect(key, who, "POST", where, nowSeconds, view),
+      [STUDIO_VIEW_HEADER]: view,
+    };
+  }
   return { [STUDIO_DIRECT_HEADER]: signStudioDirect(key, who, "POST", where, nowSeconds) };
 }
 

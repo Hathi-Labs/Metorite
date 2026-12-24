@@ -51,11 +51,13 @@
  * `tabIndex={0}` canvas holding WS-27y's cursor.
  */
 
+import Button from "@/components/ui/Button";
+import { useStartFocus } from "@/app/tasks/lib/focusStart";
 import Badge from "@/components/ui/Badge";
 import { useToast } from "@/components/ui/Toast";
 import { StatusChip } from "@/components/StatusChip";
 import { EditableTaskTitle, TaskHeaderRow, type TaskWhere } from "@/components/TaskPanelHeader";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { lensMyOverlay } from "@/app/tasks/lib/lens";
 import { filedByMe, focusPatch, lensPatchItem, overlayOf } from "@/app/tasks/lib/lens";
@@ -80,6 +82,12 @@ import { useAccess } from "@/components/AccessProvider";
 import { taskRefResolverFor } from "@/lib/taskRefs";
 
 interface Props {
+  /** WS-AP AP-9a — see `TaskBody`. The page owns the move card and the key `W`. */
+  personalTask?: boolean;
+  onMoveToProject?: () => void;
+  waitRequest?: number;
+  /** AP-9c: the decision block took request `n`. The page drops it. */
+  onWaitTaken?: (n: number) => void;
   task: TaskRow;
   statuses: StatusRow[];
   onClose: () => void;
@@ -146,6 +154,12 @@ interface Props {
    * the My tasks rows move to the new chip after a pick.
    */
   serverOverlay?: boolean;
+  /**
+   * PK-1 — the host's own icon buttons in the header, before the expand and
+   * the close (`TaskHeaderRow`'s `actions`). My Day puts "Open in Projects"
+   * here. The Projects page passes none.
+   */
+  actions?: ReactNode;
 }
 
 /** The viewer's own overlay on this task, or null when they hold none. */
@@ -168,6 +182,11 @@ export function TaskPanel({
   where,
   myWork = false,
   serverOverlay = false,
+  personalTask,
+  onMoveToProject,
+  waitRequest,
+  onWaitTaken,
+  actions,
 }: Props) {
   // A copied link names this organization, so it opens in the right account.
   const orgId = useAccess().access.organization?.id ?? null;
@@ -178,10 +197,14 @@ export function TaskPanel({
   const twoColumn = mode === "full";
 
   const toast = useToast();
+  const startFocus = useStartFocus();
   const taskUndo = useTaskUndo();
   // S6e — the way back (§4.8 point 4): what I filed this task as in My
   // Tasks. Null with the lens off, and null when I hold no overlay row.
   const [mine, setMine] = useState<MyOverlay>(null);
+  // SW-121e3: nobody can answer the open question of the run, for the pill.
+  // It lives here and not in the task row, so a save of the row keeps it.
+  const [gone, setGone] = useState<{ id: string; gone: boolean }>({ id: "", gone: false });
   const { current: currentStatus, tone: statusTone } = resolveStatus(task, statuses);
   // OP-2b — the store's row for this task, when the one task store holds it.
   // The strip writes through the store, so the My work list moves with it.
@@ -351,6 +374,7 @@ export function TaskPanel({
                 }
               : undefined
           }
+          actions={actions}
           onClose={onClose}
         />
         {/* Wraps rather than truncates: the title is the one thing on the
@@ -358,7 +382,7 @@ export function TaskPanel({
         {/* WS-57 TR-5 — a `#123` in it draws as the task pill, read in this
             task's root only. */}
         <EditableTaskTitle value={task.title} onSave={(t) => void rename(t)}
-          refResolver={taskRefResolverFor(task.root_project_id)} />
+          refResolver={taskRefResolverFor(task.root_project_id, task.id)} />
         {/* The chip row. The status is drawn through the shared `StatusChip`,
             in the accent `accentForStatus` resolves; the Details block in the
             body carries the CONTROL that changes it. */}
@@ -373,6 +397,8 @@ export function TaskPanel({
             clientVia={task.agent_client_via}
             memberEmail={task.agent_member_email}
             note={task.agent_note}
+            waiting={task.agent_waiting}
+            gone={gone.id === task.id && gone.gone}
             viewerEmail={me}
             labels={personLabels}
           />
@@ -394,6 +420,20 @@ export function TaskPanel({
               {shownMine.context ? ` · ${shownMine.context}` : ""}
             </Badge>
           ) : null}
+          {/* CC-4: start focus on this task. One session at a time, and a
+              to-do task moves to In progress with an Undo. */}
+          {task.archived_at || task.completed_at ? null : (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="Play"
+              className="ml-auto"
+              onClick={() => void startFocus(task.id)}
+              data-testid="task-start-focus"
+            >
+              Start focus
+            </Button>
+          )}
         </div>
         {/* My own focus on this task, private to me. Only when the task is
             in MY lens — `mine` is null for anybody else's task, so a
@@ -422,6 +462,7 @@ export function TaskPanel({
         task={task}
         statuses={statuses}
         onChanged={onChanged}
+        onRunGone={(id, g) => setGone({ id, gone: g })}
         onTaskAdded={onTaskAdded}
         fields={fields}
         tags={tags}
@@ -430,6 +471,10 @@ export function TaskPanel({
         onPeopleSeen={onPeopleSeen}
         twoColumn={twoColumn}
         above={strip ?? serverStrip}
+        personalTask={personalTask}
+        onMoveToProject={onMoveToProject}
+        waitRequest={waitRequest}
+        onWaitTaken={onWaitTaken}
       />
     </aside>
   );

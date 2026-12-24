@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 
+import { servingProviders } from "@/lib/providers";
 import { readAiCatalog } from "@/lib/read";
 import { staffSession } from "@/lib/session";
 import Shell, { Unconfigured } from "../Shell";
@@ -27,14 +28,13 @@ export default async function TiersPage() {
   const catalog = await readAiCatalog({ authToken: session.authToken });
 
   // Live AND platform, both. A revoked row and an org-scoped BYOK row each look
-  // like coverage in a list, and neither is coverage for everybody else.
-  const armed = [
-    ...new Set(
-      catalog.data.accounts
-        .filter((a) => !a.revokedAt && !a.orgSlug)
-        .map((a) => a.provider),
-    ),
-  ];
+  // like coverage in a list, and neither is coverage for everybody else. A
+  // vendor that signs with the platform's identity (Vertex on aroh) is armed
+  // with no row (AROH-4c).
+  const armed = servingProviders(
+    catalog.data.accounts,
+    catalog.data.machineIdentityVendors,
+  );
 
   return (
     <Shell

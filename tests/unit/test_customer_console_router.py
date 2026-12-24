@@ -14,6 +14,7 @@ on every run, which means in practice nobody runs it.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import uuid
@@ -131,6 +132,10 @@ def org_key(client, db, monkeypatch):
     token = client.post("/keys", headers=OP, json={"org_slug": slug}).json()["token"]
 
     with db.begin() as c:
+        # Other suites leave their own platform key in this shared database.
+        # ON CONFLICT DO NOTHING would keep it, so remove it first.
+        c.execute(text("DELETE FROM provider_credential "
+                       "WHERE provider = 'deepseek' AND label = 'platform'"))
         c.execute(
             text("INSERT INTO provider_credential (provider, secret_enc, label) "
                  "VALUES ('deepseek', :s, 'platform') "
@@ -327,6 +332,216 @@ class TestPassThrough:
         r = client.post("/v1/chat/completions", json={
             "model": "tier-balanced", "messages": [{"role": "user", "content": "hi"}]})
         assert r.status_code == 401
+
+
+# ── The schema budget (task 4367) ───────────────────────────────────────────
+
+class TestTheSchemaBudget:
+    """litellm copies each ``$ref`` of a tool schema with no size limit on the
+    Gemini, Vertex and Bedrock paths. A 3 KB chain grows as 2^30 on the
+    serving loop of every tenant. The door counts after the gates and
+    answers 400 before any provider work (spec §4.2)."""
+
+    SECRET = "SECRET-4367-NOT-IN-THE-ANSWER"
+
+    def _bomb(self) -> dict:
+        from tests.unit.test_router_schema_budget import chain_bomb
+
+        schema = chain_bomb(30)
+        schema["$defs"]["D0"]["description"] = self.SECRET
+        return schema
+
+    def _body(self, **extra) -> dict:
+        return {"model": "tier-balanced", "client_ref": f"r-{uuid.uuid4().hex}",
+                "messages": [{"role": "user", "content": self.SECRET}], **extra}
+
+    def _tools(self, schema: dict) -> list[dict]:
+        return [{"type": "function", "function": {
+            "name": "lookup", "description": self.SECRET, "parameters": schema}}]
+
+    def _assert_refused(self, r, steps: list[int]) -> None:
+        """400 with OUR rule, in a few hundred count steps.
+
+        Steps and not a clock: ``test_no_new_clock_flakes.py`` refuses a
+        wall-clock budget. On a dev box the refusal took 4 to 6 ms."""
+        import acb_schema_budget as schema_budget
+
+        assert r.status_code == 400, r.text
+        assert r.json() == {"detail": schema_budget.RULE}
+        # The answer quotes no part of the request.
+        for word in (self.SECRET, "lookup", "D0", "$defs/", "tier-balanced"):
+            assert word not in r.text
+        assert 0 < steps[0] < 500, steps[0]
+
+    def test_the_bomb_is_refused_on_the_buffered_call(
+            self, client, org_key, calls, db, monkeypatch):
+        from tests.unit.test_router_schema_budget import count_steps
+
+        slug, key = org_key
+        before = TestMetering._count(db, slug)
+        steps = count_steps(monkeypatch)
+        r = client.post("/v1/chat/completions", headers=key,
+                        json=self._body(tools=self._tools(self._bomb())))
+        self._assert_refused(r, steps)
+        assert calls == []
+        assert TestMetering._count(db, slug) == before
+
+    def test_the_bomb_is_refused_on_the_stream_call(
+            self, client, org_key, calls, db, monkeypatch):
+        from tests.unit.test_router_schema_budget import count_steps
+
+        slug, key = org_key
+        before = TestMetering._count(db, slug)
+        steps = count_steps(monkeypatch)
+        body = self._body(stream=True, tools=self._tools(self._bomb()))
+        with client.stream("POST", "/v1/chat/completions", headers=key, json=body) as r:
+            r.read()
+        self._assert_refused(r, steps)
+        assert calls == []
+        assert TestMetering._count(db, slug) == before
+
+    def test_the_bomb_as_a_response_format_is_refused(
+            self, client, org_key, calls, db, monkeypatch):
+        from tests.unit.test_router_schema_budget import count_steps
+
+        slug, key = org_key
+        before = TestMetering._count(db, slug)
+        steps = count_steps(monkeypatch)
+        form = {"type": "json_schema", "json_schema": {"name": "r", "schema": self._bomb()}}
+        r = client.post("/v1/chat/completions", headers=key,
+                        json=self._body(response_format=form))
+        self._assert_refused(r, steps)
+        assert calls == []
+        assert TestMetering._count(db, slug) == before
+
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_the_strict_bomb_is_refused_at_the_door(
+            self, client, org_key, calls, db, stream):
+        """Review P0, the exact schema. Bedrock fails on it, and Gemini
+        deletes each ``strict`` key first and then expands 2^30. The count
+        reads both views, so the door refuses it on both paths."""
+        import acb_schema_budget as schema_budget
+
+        from tests.unit.test_router_schema_budget import strict_bomb
+
+        slug, key = org_key
+        before = TestMetering._count(db, slug)
+        body = self._body(stream=stream, tools=self._tools(strict_bomb()))
+        with client.stream("POST", "/v1/chat/completions", headers=key, json=body) as r:
+            r.read()
+        assert r.status_code == 400, r.text
+        assert r.json() == {"detail": schema_budget.RULE}
+        assert calls == []
+        assert TestMetering._count(db, slug) == before
+
+    def test_an_org_that_a_gate_refuses_costs_no_count(
+            self, client, org_key, calls, gate_on, priced_card, monkeypatch):
+        """Review P1: the count runs after the gates. An org with no credit
+        gets the cheap 402, and the count never runs."""
+        from tests.unit.test_router_schema_budget import count_steps
+
+        _, key = org_key
+        steps = count_steps(monkeypatch)
+        r = client.post("/v1/chat/completions", headers=key,
+                        json=self._body(tools=self._tools(self._bomb())))
+        assert r.status_code == 402, r.text
+        assert steps[0] == 0
+        assert calls == []
+
+    def test_the_refusal_gives_the_credit_hold_back(
+            self, client, org_key, org_id, calls, db, gate_on, priced_card):
+        """The 400 comes after the hold is taken, so it gives the hold back.
+        The balance is whole, and no usage row is written."""
+        slug, key = org_key
+        _grant(client, slug, "100")
+        before = TestMetering._count(db, slug)
+        r = client.post("/v1/chat/completions", headers=key,
+                        json=self._body(tools=self._tools(self._bomb())))
+        assert r.status_code == 400, r.text
+        assert calls == []
+        assert TestMetering._count(db, slug) == before
+        with db.begin() as c:
+            rows = dict(c.execute(text(
+                "SELECT reason, SUM(delta) FROM credit_ledger "
+                "WHERE organization_id = :o GROUP BY reason"), {"o": org_id}).all())
+        assert rows.get("hold", Decimal(0)) < 0, rows
+        assert rows["hold"] + rows["release"] == 0, rows
+        assert Decimal(client.get("/me", headers=key).json()["credit_balance"]) == Decimal("100")
+
+    def test_a_count_that_crashes_gives_the_credit_hold_back(
+            self, client, org_key, org_id, calls, db, gate_on, priced_card, monkeypatch):
+        """Review of 24fd21d863: a crash in the count still gives the hold
+        back, and does not wait for the sweeper."""
+        import acb_schema_budget as schema_budget
+
+        def crash(*_args, **_kwargs):
+            raise RuntimeError("count crashed")
+
+        monkeypatch.setattr(schema_budget, "budget_rule", crash)
+        slug, key = org_key
+        _grant(client, slug, "100")
+        # The test client raises a server error, where a member gets a 500.
+        with pytest.raises(RuntimeError, match="count crashed"):
+            client.post("/v1/chat/completions", headers=key,
+                        json=self._body(tools=self._tools(self._bomb())))
+        assert calls == []
+        with db.begin() as c:
+            rows = dict(c.execute(text(
+                "SELECT reason, SUM(delta) FROM credit_ledger "
+                "WHERE organization_id = :o GROUP BY reason"), {"o": org_id}).all())
+        assert rows.get("hold", Decimal(0)) < 0, rows
+        assert rows["hold"] + rows["release"] == 0, rows
+
+    @staticmethod
+    def _normal_schemas() -> dict[str, dict]:
+        from tests.unit.test_router_schema_budget import pydantic_schema_100kb
+
+        return {
+            "diamond": {
+                "type": "object",
+                "properties": {"l": {"$ref": "#/$defs/L"}, "r": {"$ref": "#/$defs/R"}},
+                "$defs": {
+                    "L": {"properties": {"c": {"$ref": "#/$defs/C"}}},
+                    "R": {"properties": {"c": {"$ref": "#/$defs/C"}}},
+                    "C": {"type": "string"},
+                },
+            },
+            "tree": {
+                "$ref": "#/$defs/Node",
+                "$defs": {"Node": {"type": "object", "properties": {
+                    "children": {"type": "array", "items": {"$ref": "#/$defs/Node"}},
+                }}},
+            },
+            "pydantic": pydantic_schema_100kb(),
+        }
+
+    @pytest.mark.parametrize("name", ["diamond", "tree", "pydantic"])
+    def test_a_normal_schema_reaches_the_provider_unchanged(
+            self, client, org_key, monkeypatch, name):
+        """The same kwargs, byte for byte, as with no budget at all (main)."""
+        import acb_schema_budget as schema_budget
+
+        _, key = org_key
+        schema = self._normal_schemas()[name]
+        body = self._body(
+            tools=self._tools(schema),
+            response_format={"type": "json_schema", "json_schema": {"name": "r", "schema": schema}},
+        )
+        sent: list[dict] = []
+
+        async def _stub(**kwargs):
+            sent.append(kwargs)
+            return dict(PROVIDER_RESPONSE)
+
+        router_mod.set_provider_call(_stub)
+        assert client.post("/v1/chat/completions", headers=key, json=body).status_code == 200
+        monkeypatch.setattr(schema_budget, "budget_rule", lambda *_a: None)
+        assert client.post("/v1/chat/completions", headers=key, json=body).status_code == 200
+
+        with_budget, without_budget = sent
+        assert json.dumps(with_budget, sort_keys=True) == json.dumps(without_budget, sort_keys=True)
+        assert json.dumps(with_budget["tools"]) == json.dumps(body["tools"])
+        assert json.dumps(with_budget["response_format"]) == json.dumps(body["response_format"])
 
 
 # ── Metering ────────────────────────────────────────────────────────────────
@@ -772,14 +987,45 @@ class TestStreaming:
         before = TestMetering._count(db, slug)
         router_mod.set_provider_call(_streaming_provider(fail_before_first=True))
 
-        with client.stream("POST", "/v1/chat/completions", headers=key, json={
-                "model": "tier-balanced", "stream": True,
-                "messages": [{"role": "user", "content": "x"}]}) as r:
-            body = b"".join(r.iter_bytes())
+        r = client.post("/v1/chat/completions", headers=key, json={
+            "model": "tier-balanced", "stream": True,
+            "messages": [{"role": "user", "content": "x"}]})
 
         assert TestMetering._count(db, slug) == before
-        # The stream still closes cleanly, or the client waits for a timeout.
-        assert body == b"data: [DONE]\n\n"
+        # AO-3 (2026-11-17): a status, not a 200 with a lone `[DONE]`. The
+        # old sentinel read as an empty answer, and the member saw an empty
+        # reply. The body names our class and no vendor text.
+        assert r.status_code == 503, r.text
+        assert not r.headers["content-type"].startswith("text/event-stream")
+        assert r.json() == {"detail": {"reason": "unavailable"}}
+        # The wall was the vendor's, so the meter records no refusal (§8.1).
+        assert TestMetering._refusals(db, slug) == []
+
+    def test_a_vendor_refusal_of_the_stream_names_no_vendor_text(
+            self, client, org_key):
+        """AO-3. A vendor's own words can quote the request, so the 503
+        carries our reason only. Mutation: answer ``detail=str(failed)``, and
+        the secret word reaches the body.
+
+        The refusal is a 402, the empty-account shape. AO-1 lifts a billing
+        400 to 402 only for a vendor's own sentence, so a 400 here would be a
+        terminal refusal (the AO-3 fix round), not an outage."""
+        _, key = org_key
+
+        class _Billing(Exception):
+            status_code = 402
+
+        async def _stub(**kwargs):
+            raise _Billing("SECRETWORD9 Your credit balance is too low")
+
+        router_mod.set_provider_call(_stub)
+        r = client.post("/v1/chat/completions", headers=key, json={
+            "model": "tier-balanced", "stream": True,
+            "messages": [{"role": "user", "content": "x"}]})
+
+        assert r.status_code == 503, r.text
+        assert r.json() == {"detail": {"reason": "unavailable"}}
+        assert "SECRETWORD9" not in r.text
 
     def test_an_empty_stream_writes_no_usage_row(self, client, org_key, db):
         # A provider that opens the stream and sends nothing has delivered
@@ -962,16 +1208,41 @@ class TestAStreamFailsOverBeforeItsFirstFrame:
         router_mod.set_provider_call(
             self._provider(seen, primary_fails=_BadRequest("malformed")))
 
-        with client.stream("POST", "/v1/chat/completions", headers=key, json={
-                "model": tier, "stream": True,
-                "messages": [{"role": "user", "content": "x"}]}) as r:
-            body = b"".join(r.iter_bytes())
+        r = client.post("/v1/chat/completions", headers=key, json={
+            "model": tier, "stream": True,
+            "messages": [{"role": "user", "content": "x"}]})
 
         assert seen == [self.PRIMARY]
-        # Clause 5: a walk that ends with nothing still closes cleanly, and
-        # writes no row. `_REFUSAL_REASONS` stays closed — this wall was the
-        # vendor's, not the customer's.
-        assert body == b"data: [DONE]\n\n"
+        # AO-3 fix round: a terminal status means the request itself is
+        # wrong, so it stays a 400 (`model_refused` in the chat), never the
+        # 503 of an outage. No row is written: `_REFUSAL_REASONS` stays closed.
+        assert r.status_code == 400, r.text
+        assert "malformed" not in r.text
+        assert TestMetering._count(db, slug) == before
+
+    def test_a_stream_whose_only_step_answers_413_is_a_refusal_not_a_503(
+            self, client, org_key, db, bound_tier):
+        """Mutation: return `_stream_unavailable()` for every failure, and
+        this gets a 503 and fails."""
+        slug, key = org_key
+        before = TestMetering._count(db, slug)
+        tier = bound_tier([self.PRIMARY], reads_images=None)
+        seen: list[str] = []
+
+        class _TooLarge(Exception):
+            status_code = 413
+
+        router_mod.set_provider_call(
+            self._provider(seen, primary_fails=_TooLarge("too big")))
+
+        r = client.post("/v1/chat/completions", headers=key, json={
+            "model": tier, "stream": True,
+            "messages": [{"role": "user", "content": "x"}]})
+
+        assert seen == [self.PRIMARY]
+        assert r.status_code == 413, r.text
+        assert r.status_code != 503
+        assert "too big" not in r.text
         assert TestMetering._count(db, slug) == before
 
     # ── the other side of the boundary ──
@@ -1598,6 +1869,388 @@ class TestThePerRunCircuitBreaker:
 
         assert _complete(
             client, key, headers={"X-CC-Run": "run-hot"}).status_code == 200
+
+
+# ── AUTO-8b-2b: `X-CC-Run-Ceiling` can only LOWER the breaker ───────────────
+
+
+#: The malformed values of the spec row, each a 400 and never the default.
+_BAD_CEILINGS = ("abc", "-1", "NaN", "Infinity", "1e3", "5.00001", "")
+
+
+def _second_org(client, db) -> tuple[str, dict, str]:
+    """Org B on the same box: its slug, its key headers and its id."""
+    slug = f"router-b-{uuid.uuid4().hex[:8]}"
+    client.post("/orgs/provision", headers=OP, json={
+        "slug": slug, "name": "B", "owner_email": f"o@{slug}.com",
+        "deployment_label": DEFAULT_DEPLOYMENT_LABEL})
+    token = client.post("/keys", headers=OP, json={"org_slug": slug}).json()["token"]
+    with db.begin() as c:
+        org = str(c.execute(text("SELECT id FROM organization WHERE slug = :s"),
+                            {"s": slug}).scalar_one())
+    return slug, {"Authorization": f"Bearer {token}"}, org
+
+
+def _deployment_key(db) -> str:
+    """A real `serve` deployment key on the shared box (H-152)."""
+    from tests.unit.test_router_deployment_arm import _mint_deployment_key
+
+    return _mint_deployment_key(db, capabilities=["serve"])
+
+
+class TestTheTurnCeilingHeader:
+    """``proactive_agent.md`` §4.4, the §9 row AUTO-8b-2b (task 3081). R8.
+
+    Org A's run R stands at 7 credits. The header can only LOWER the fixed
+    500. A value that does not parse is a 400 and never the default. The
+    sum keys on the org of the CREDENTIAL, so org B with the same run id sees
+    none of A's spend.
+
+    Decision (documented in ``auth._run_ceiling_of``): a ceiling with no
+    ``X-CC-Run`` is a 400 too, because it has no run to bind.
+
+    Mutations (R7), each run by hand on 2026-11-13:
+
+    * ``credits.run_ceiling_for`` returns the header in place of the min:
+      ``test_a_header_of_900_passes_and_the_ceiling_stays_500`` goes red.
+    * ``auth._run_ceiling_of`` falls back to ``None`` (500) on a bad value:
+      ``test_a_malformed_header_is_400_and_never_the_default`` goes red.
+    """
+
+    RUN = "run-turn"
+
+    def _at_seven(self, client, slug, org_id):
+        _grant(client, slug, "10000")          # the BALANCE is not the issue
+        _charge(client, org_id, "7", run_id=self.RUN)
+
+    def test_a_header_of_5_on_a_run_at_7_is_403_naming_5(
+            self, client, org_key, org_id, calls, gate_on):
+        slug, key = org_key
+        self._at_seven(client, slug, org_id)
+        before = len(calls)
+
+        r = _complete(client, key, headers={
+            "X-CC-Run": self.RUN, "X-CC-Run-Ceiling": "5"})
+
+        assert r.status_code == 403, r.text
+        detail = r.json()["detail"]
+        assert detail["reason"] == "run_ceiling_exceeded"
+        assert detail["run_id"] == self.RUN
+        assert detail["ceiling_credits"] == "5"
+        assert Decimal(detail["spent_credits"]) == Decimal("7")
+        # A pre-flight: the provider never ran.
+        assert len(calls) == before
+
+    def test_the_403_writes_its_one_refusal_row(
+            self, client, org_key, org_id, db, gate_on):
+        slug, key = org_key
+        self._at_seven(client, slug, org_id)
+
+        _complete(client, key, headers={
+            "X-CC-Run": self.RUN, "X-CC-Run-Ceiling": "5"})
+
+        row = _refusal_row(db, org_id)
+        assert row is not None
+        assert row["refusal_reason"] == "run_ceiling_exceeded"
+        assert row["run_id"] == self.RUN
+
+    def test_a_header_of_900_passes_and_the_ceiling_stays_500(
+            self, client, org_key, org_id, gate_on):
+        slug, key = org_key
+        self._at_seven(client, slug, org_id)
+
+        assert _complete(client, key, headers={
+            "X-CC-Run": self.RUN, "X-CC-Run-Ceiling": "900"}).status_code == 200
+
+        # At 500 the breaker trips, and the header of 900 does not move it.
+        _charge(client, org_id, "493", run_id=self.RUN)
+        r = _complete(client, key, headers={
+            "X-CC-Run": self.RUN, "X-CC-Run-Ceiling": "900"})
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["ceiling_credits"] == "500"
+
+    def test_no_header_behaves_as_before(
+            self, client, org_key, org_id, gate_on):
+        slug, key = org_key
+        self._at_seven(client, slug, org_id)
+
+        assert _complete(
+            client, key, headers={"X-CC-Run": self.RUN}).status_code == 200
+
+    def test_org_B_with_the_same_run_id_sees_none_of_A_s_spend(
+            self, client, org_key, org_id, db, gate_on):
+        slug, key = org_key
+        self._at_seven(client, slug, org_id)
+        b_slug, b_key, b_org = _second_org(client, db)
+        _grant(client, b_slug, "10000")
+
+        # A is refused at 5.
+        assert _complete(client, key, headers={
+            "X-CC-Run": self.RUN, "X-CC-Run-Ceiling": "5"}).status_code == 403
+        # B, same run id, no header: not affected.
+        assert _complete(
+            client, b_key, headers={"X-CC-Run": self.RUN}).status_code == 200
+        # B, same run id, a ceiling of 5: B's run R stands at 0, so B passes.
+        # A sum that read A's 7 credits would refuse it.
+        assert _complete(client, b_key, headers={
+            "X-CC-Run": self.RUN, "X-CC-Run-Ceiling": "5"}).status_code == 200
+        assert _refusal_row(db, b_org) is None
+
+    @pytest.mark.parametrize("raw", _BAD_CEILINGS)
+    def test_a_malformed_header_is_400_and_never_the_default(
+            self, client, org_key, org_id, db, calls, gate_on, raw):
+        slug, key = org_key
+        self._at_seven(client, slug, org_id)
+        before = len(calls)
+
+        r = _complete(client, key, headers={
+            "X-CC-Run": self.RUN, "X-CC-Run-Ceiling": raw})
+
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"]["reason"] == "run_ceiling_invalid"
+        assert len(calls) == before
+        # The auth arm refused, so the meter holds no row for it.
+        assert _refusal_row(db, org_id) is None
+
+    def test_a_ceiling_with_no_run_is_400(
+            self, client, org_key, org_id, calls, gate_on):
+        slug, key = org_key
+        self._at_seven(client, slug, org_id)
+        before = len(calls)
+
+        r = _complete(client, key, headers={"X-CC-Run-Ceiling": "5"})
+
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"]["reason"] == "run_ceiling_invalid"
+        assert "X-CC-Run" in r.json()["detail"]["message"]
+        assert len(calls) == before
+
+    def test_the_ceiling_is_inert_with_the_gate_off(
+            self, client, org_key, org_id):
+        slug, key = org_key
+        self._at_seven(client, slug, org_id)
+
+        assert _complete(client, key, headers={
+            "X-CC-Run": self.RUN, "X-CC-Run-Ceiling": "5"}).status_code == 200
+
+    def test_a_malformed_header_is_400_with_the_gate_off_too(
+            self, client, org_key):
+        _, key = org_key
+        r = _complete(client, key, headers={
+            "X-CC-Run": self.RUN, "X-CC-Run-Ceiling": "abc"})
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"]["reason"] == "run_ceiling_invalid"
+
+    def test_a_body_cannot_carry_the_ceiling_or_an_org(self, client, org_key):
+        # The ceiling travels as a header only, and the body names no org.
+        # `CompletionRequest` forbids an extra field.
+        _, key = org_key
+        for extra in ({"run_ceiling": "5"}, {"org_slug": "other"},
+                      {"organization_id": str(uuid.uuid4())}):
+            r = _complete(client, key, headers={"X-CC-Run": self.RUN}, **extra)
+            assert r.status_code == 422, (extra, r.text)
+
+    def test_the_deployment_arm_lowers_the_ceiling_too(
+            self, client, org_key, org_id, db, gate_on):
+        slug, _ = org_key
+        self._at_seven(client, slug, org_id)
+        token = _deployment_key(db)
+        base = {"Authorization": f"Bearer {token}", "X-CC-Member": f"o@{slug}.com",
+                "X-CC-Member-Proven": "1", "X-CC-Run": self.RUN}
+
+        r = client.post("/v1/chat/completions", headers={
+            **base, "X-CC-Run-Ceiling": "5"}, json={
+                "model": "tier-balanced",
+                "messages": [{"role": "user", "content": "hi"}]})
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["ceiling_credits"] == "5"
+
+        r = client.post("/v1/chat/completions", headers={
+            **base, "X-CC-Run-Ceiling": "abc"}, json={
+                "model": "tier-balanced",
+                "messages": [{"role": "user", "content": "hi"}]})
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"]["reason"] == "run_ceiling_invalid"
+
+
+# ── STU-J3b-2a: the cap of one Studio build (`X-CC-Build`) ──────────────────
+
+
+class TestTheBuildCap:
+    """``ai_studio_rows/J3b.md``, "J3b-2", decisions 5 to 8 (task 1201). R8.
+
+    The gateway derives the key on the server. The Console sums the build
+    for the org of the CREDENTIAL and refuses at 500 credits, with the spend
+    gate on only. A bad key is a 400 on both sides of the gate.
+
+    Mutations (R7), each run by hand on 2026-12-02:
+
+    * ``store.build_spend`` drops ``organization_id = :org``:
+      ``test_org_B_with_the_same_build_id_sees_none_of_A_s_spend`` goes red.
+    * The chat route calls the build check with the gate off too (the
+      check split out of ``_spend_refusal`` and called on the ``else`` arm):
+      ``test_the_gate_off_records_only`` goes red.
+    * ``store.build_spend`` drops the org clause also turns
+      ``test_a_build_at_the_cap_is_403_and_the_provider_is_not_called`` red,
+      because the other orgs of this file share the key.
+    * ``_record_refusal`` drops ``build_id=``:
+      ``test_the_refusal_writes_one_row_with_its_build`` goes red.
+    """
+
+    KEY = "b-" + "5" * 32
+
+    def _seed(self, client, organization_id, credits, build_id=None):
+        """Draw spend into the build through the REAL metering path."""
+        r = client.post("/usage/record", headers=INT, json={
+            "organization_id": organization_id,
+            "request_id": f"seed-{uuid.uuid4().hex}",
+            "billed_credits": credits, "build_id": build_id or self.KEY,
+            "model": "m"})
+        assert r.status_code == 200, r.text
+
+    def _at(self, client, slug, org_id, credits):
+        _grant(client, slug, "10000")          # the BALANCE is not the issue
+        self._seed(client, org_id, credits)
+
+    def _rows(self, db, org_id):
+        with db.begin() as c:
+            return [dict(r._mapping) for r in c.execute(text(
+                "SELECT build_id, refusal_reason, billed_credits FROM usage_event "
+                "WHERE organization_id = :o AND request_id NOT LIKE 'seed-' || '%' "
+                "ORDER BY created_at"), {"o": org_id})]
+
+    def test_a_build_below_the_cap_passes(
+            self, client, org_key, org_id, gate_on):
+        slug, key = org_key
+        self._at(client, slug, org_id, "499.99")
+
+        r = _complete(client, key, headers={"X-CC-Build": self.KEY})
+        assert r.status_code == 200, r.text
+
+    def test_a_build_at_the_cap_is_403_and_the_provider_is_not_called(
+            self, client, org_key, org_id, calls, gate_on):
+        slug, key = org_key
+        self._at(client, slug, org_id, "500")
+        before = len(calls)
+
+        r = _complete(client, key, headers={"X-CC-Build": self.KEY})
+
+        assert r.status_code == 403, r.text
+        detail = r.json()["detail"]
+        assert detail["reason"] == "build_cap_exceeded"
+        assert detail["build_id"] == self.KEY
+        assert Decimal(detail["spent_credits"]) == Decimal("500")
+        assert Decimal(detail["cap_credits"]) == Decimal("500")
+        assert len(calls) == before
+
+    def test_the_refusal_writes_one_row_with_its_build(
+            self, client, org_key, org_id, db, gate_on):
+        slug, key = org_key
+        self._at(client, slug, org_id, "500")
+
+        _complete(client, key, headers={"X-CC-Build": self.KEY})
+
+        rows = self._rows(db, org_id)
+        assert len(rows) == 1, rows
+        assert rows[0]["refusal_reason"] == "build_cap_exceeded"
+        assert rows[0]["build_id"] == self.KEY
+        assert rows[0]["billed_credits"] == 0
+
+    def test_the_gate_off_records_only(
+            self, client, org_key, org_id, db):
+        slug, key = org_key
+        self._at(client, slug, org_id, "500")
+
+        r = _complete(client, key, headers={"X-CC-Build": self.KEY})
+
+        assert r.status_code == 200, r.text
+        rows = self._rows(db, org_id)
+        assert [(x["build_id"], x["refusal_reason"]) for x in rows] == [
+            (self.KEY, None)]
+
+    def test_a_call_with_no_key_writes_NULL(
+            self, client, org_key, org_id, db, gate_on):
+        slug, key = org_key
+        self._at(client, slug, org_id, "500")
+
+        assert _complete(client, key).status_code == 200
+        assert [x["build_id"] for x in self._rows(db, org_id)] == [None]
+
+    def test_org_B_with_the_same_build_id_sees_none_of_A_s_spend(
+            self, client, org_key, org_id, db, gate_on):
+        slug, key = org_key
+        self._at(client, slug, org_id, "500")
+        b_slug, b_key, b_org = _second_org(client, db)
+        _grant(client, b_slug, "10000")
+
+        assert _complete(client, key, headers={"X-CC-Build": self.KEY}).status_code == 403
+        r = _complete(client, b_key, headers={"X-CC-Build": self.KEY})
+        assert r.status_code == 200, r.text
+        assert [x["refusal_reason"] for x in self._rows(db, b_org)] == [None]
+
+    @pytest.mark.parametrize("raw", [
+        "", "abc", "b-" + "A" * 32, "b-" + "5" * 33, "b-" + "5" * 31])
+    def test_a_bad_key_is_400_and_writes_no_row(
+            self, client, org_key, org_id, db, calls, gate_on, raw):
+        slug, key = org_key
+        self._at(client, slug, org_id, "1")
+        before = len(calls)
+
+        r = _complete(client, key, headers={"X-CC-Build": raw})
+
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"]["reason"] == "build_id_invalid"
+        assert len(calls) == before
+        assert self._rows(db, org_id) == []
+
+    def test_a_bad_key_is_400_with_the_gate_off_too(self, client, org_key):
+        _, key = org_key
+        r = _complete(client, key, headers={"X-CC-Build": "abc"})
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"]["reason"] == "build_id_invalid"
+
+    def test_the_run_ceiling_is_asked_before_the_build_cap(
+            self, client, org_key, org_id, gate_on):
+        slug, key = org_key
+        _grant(client, slug, "10000")
+        _charge(client, org_id, "500", run_id="run-both")
+        self._seed(client, org_id, "500")
+
+        r = _complete(client, key, headers={
+            "X-CC-Run": "run-both", "X-CC-Build": self.KEY})
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["reason"] == "run_ceiling_exceeded"
+
+    def test_the_deployment_arm_reads_the_key_too(
+            self, client, org_key, org_id, db, gate_on):
+        slug, _ = org_key
+        self._at(client, slug, org_id, "500")
+        token = _deployment_key(db)
+        base = {"Authorization": f"Bearer {token}", "X-CC-Member": f"o@{slug}.com",
+                "X-CC-Member-Proven": "1"}
+        body = {"model": "tier-balanced",
+                "messages": [{"role": "user", "content": "hi"}]}
+
+        r = client.post("/v1/chat/completions",
+                        headers={**base, "X-CC-Build": self.KEY}, json=body)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["reason"] == "build_cap_exceeded"
+
+        r = client.post("/v1/chat/completions",
+                        headers={**base, "X-CC-Build": "abc"}, json=body)
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"]["reason"] == "build_id_invalid"
+
+    def test_the_meter_route_refuses_a_bad_key(self, client, org_key, org_id):
+        r = client.post("/usage/record", headers=INT, json={
+            "organization_id": org_id, "request_id": f"seed-{uuid.uuid4().hex}",
+            "billed_credits": "1", "build_id": "abc", "model": "m"})
+        assert r.status_code == 422, r.text
+
+    def test_a_body_cannot_carry_the_key(self, client, org_key):
+        _, key = org_key
+        r = _complete(client, key, build_id=self.KEY)
+        assert r.status_code == 422, r.text
 
 
 # ── A5 slice 5: the meter records the WALL (§8.1, migration 020) ────────────
@@ -2389,6 +3042,40 @@ class TestTheRouterImageRule:
         assert row.tier == "tier-vision"
         assert row.task == "vision"
 
+    def test_one_analyze_image_call_writes_ONE_vision_usage_row(
+            self, client, org_key, db, calls, vision_bound):
+        """WS-VOX VOX-3 (``projects_ai_chat.md`` §31.5): the shape that
+        ``acb_skills.attachment_tools.analyze_image`` sends. A system text,
+        then one text part and one ``image_url`` part as a data URL, on
+        ``tier-vision`` with ``task: vision``. One call is one bill row of the
+        pair (``tier-vision``, ``vision``), and never two."""
+        slug, key = org_key
+
+        def _rows() -> int:
+            with db.begin() as c:
+                return c.execute(text(
+                    "SELECT count(*) FROM usage_event u JOIN organization o "
+                    "ON o.id = u.organization_id WHERE o.slug = :s"),
+                    {"s": slug}).scalar_one()
+
+        before = _rows()
+        r = client.post("/v1/chat/completions", headers=key, json={
+            "model": "tier-vision", "task": "vision", "max_tokens": 1024,
+            "messages": [
+                {"role": "system", "content": "Describe only what the image shows."},
+                {"role": "user", "content": [
+                    {"type": "text", "text": "What does the error say?"},
+                    {"type": "image_url", "image_url": {
+                        "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="}},
+                ]},
+            ]})
+
+        assert r.status_code == 200, r.text
+        assert [c["model"] for c in calls] == [vision_bound]
+        assert _rows() == before + 1
+        row = _last_row(db, slug)
+        assert (row.tier, row.task, row.model) == ("tier-vision", "vision", vision_bound)
+
     def test_a_SECOND_vision_tier_serves_ITSELF_too(
             self, client, org_key, db, calls, bound_tier):
         """The rule reads the declared TASK, never a list of slugs.
@@ -2540,7 +3227,8 @@ class TestTheRouterImageRule:
         row = _refusal_row(db, org_id)
         assert row is not None
         assert row["refusal_reason"] == "tier_unknown"
-        assert len(_REFUSAL_REASONS) == 3
+        # STU-J3b-2a added `build_cap_exceeded`, so the closed set holds four.
+        assert len(_REFUSAL_REASONS) == 4
         # ⚠️ The MISSING binding, not the tier the caller named. `tier-vision`
         # is the thing an operator has to go and bind.
         assert row["tier"] == "tier-vision"
@@ -3008,3 +3696,149 @@ class TestTheAgentFrameworkShape:
                 "AND u.refusal_reason IS NULL "
                 "ORDER BY u.created_at DESC LIMIT 1"), {"s": slug}).first()
         assert tuple(row) == (0, 0, "usage_unreadable")
+
+
+# ── Sampling values per step (task 2450) ────────────────────────────────────
+
+
+class TestSamplingPerStep:
+    """A Claude 5.5 step refuses `temperature`. A Gemini step behind it keeps
+    it. The door builds each step's body on its own."""
+
+    CLAUDE = "anthropic/claude-haiku-5-5"
+    GEMINI = "gemini/gemini-3.1-flash-lite"
+
+    @pytest.fixture
+    def creds(self, db):
+        made: list[str] = []
+        with db.begin() as c:
+            for vendor in ("anthropic", "gemini"):
+                row = c.execute(
+                    text("INSERT INTO provider_credential (provider, secret_enc, "
+                         "label) VALUES (:p, :s, 'platform') "
+                         "ON CONFLICT DO NOTHING RETURNING id"),
+                    {"p": vendor, "s": router_mod.encrypt_secret("sk-x")},
+                ).scalar()
+                if row is not None:
+                    made.append(str(row))
+        yield
+        with db.begin() as c:
+            for cid in made:
+                c.execute(text("DELETE FROM provider_credential WHERE id = :i"),
+                          {"i": cid})
+
+    def test_each_step_builds_its_own_body(
+            self, client, org_key, bound_tier, creds):
+        _, key = org_key
+        tier = bound_tier([self.CLAUDE, self.GEMINI], reads_images=None)
+        seen: list[dict] = []
+
+        class _Overloaded(Exception):
+            status_code = 529
+
+        async def _provider(**kwargs):
+            seen.append(kwargs)
+            if kwargs["model"] == self.CLAUDE:
+                raise _Overloaded("busy")
+            return dict(PROVIDER_RESPONSE)
+
+        router_mod.set_provider_call(_provider)
+        r = client.post("/v1/chat/completions", headers=key, json={
+            "model": tier, "temperature": 0.2,
+            "messages": [{"role": "user", "content": "x"}]})
+        assert r.status_code == 200, r.text
+        assert [k["model"] for k in seen] == [self.CLAUDE, self.GEMINI]
+        assert "temperature" not in seen[0]
+        assert seen[1]["temperature"] == 0.2
+
+
+class TestPromptCachePerStep:
+    """Task 2875. An Anthropic step carries the cache marks and a DeepSeek step behind it does not.
+
+    The gateway cannot name the model of a routed call, so the Router marks each step itself
+    (`customer_console.prompt_cache`). Task 4961: the marks are ON by default, so a box with no
+    CUSTOMER_CONSOLE_PROMPT_CACHE line marks. Only an off value (`0`) sends the request as it came."""
+
+    CLAUDE = "anthropic/claude-haiku-5-5"
+    DEEPSEEK = "deepseek/deepseek-chat"
+    BREAK = "<!-- CACHE BREAK -->"
+    TOOL = {"type": "function", "function": {"name": "find_priority", "parameters": {"type": "object"}}}
+
+    @pytest.fixture
+    def creds(self, db):
+        made: list[str] = []
+        with db.begin() as c:
+            for vendor in ("anthropic", "deepseek"):
+                row = c.execute(
+                    text("INSERT INTO provider_credential (provider, secret_enc, "
+                         "label) VALUES (:p, :s, 'platform') "
+                         "ON CONFLICT DO NOTHING RETURNING id"),
+                    {"p": vendor, "s": router_mod.encrypt_secret("sk-x")},
+                ).scalar()
+                if row is not None:
+                    made.append(str(row))
+        yield
+        with db.begin() as c:
+            for cid in made:
+                c.execute(text("DELETE FROM provider_credential WHERE id = :i"),
+                          {"i": cid})
+
+    def _walk(self, client, key, tier, creds_unused=None):
+        seen: list[dict] = []
+
+        class _Overloaded(Exception):
+            status_code = 529
+
+        async def _provider(**kwargs):
+            seen.append(kwargs)
+            if kwargs["model"] == self.CLAUDE:
+                raise _Overloaded("busy")
+            return dict(PROVIDER_RESPONSE)
+
+        router_mod.set_provider_call(_provider)
+        r = client.post("/v1/chat/completions", headers=key, json={
+            "model": tier, "tools": [self.TOOL],
+            "messages": [
+                {"role": "system", "content": f"STABLE persona\n\n{self.BREAK}\n\nMEMORY of the member"},
+                {"role": "user", "content": "x"},
+            ]})
+        assert r.status_code == 200, r.text
+        assert [k["model"] for k in seen] == [self.CLAUDE, self.DEEPSEEK]
+        return seen
+
+    @pytest.mark.parametrize("switch", [None, "1"], ids=["unset-default-on", "on"])
+    def test_each_step_is_marked_for_its_own_vendor(
+            self, client, org_key, bound_tier, creds, monkeypatch, switch):
+        if switch is None:
+            monkeypatch.delenv("CUSTOMER_CONSOLE_PROMPT_CACHE", raising=False)
+        else:
+            monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", switch)
+        _, key = org_key
+        tier = bound_tier([self.CLAUDE, self.DEEPSEEK], reads_images=None)
+        claude, deepseek = self._walk(client, key, tier)
+        system = claude["messages"][0]["content"]
+        assert system[0] == {"type": "text", "text": "STABLE persona",
+                             "cache_control": {"type": "ephemeral"}}
+        assert system[1] == {"type": "text", "text": "MEMORY of the member"}
+        assert claude["tools"][-1]["function"]["cache_control"] == {"type": "ephemeral"}
+        # Task 4962: the last message too, so the next step of the turn reads this one.
+        assert claude["messages"][-1] == {"role": "user", "content": "x",
+                                          "cache_control": {"type": "ephemeral"}}
+        assert self.BREAK not in str(claude)
+        # The step behind it is a plain string with no sentinel and no mark on any message.
+        text_of_deepseek = deepseek["messages"][0]["content"]
+        assert isinstance(text_of_deepseek, str)
+        assert self.BREAK not in text_of_deepseek and "MEMORY of the member" in text_of_deepseek
+        assert "cache_control" not in str(deepseek)
+
+    def test_with_the_switch_off_the_request_goes_out_as_it_came(
+            self, client, org_key, bound_tier, creds, monkeypatch):
+        monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", "0")
+        _, key = org_key
+        tier = bound_tier([self.CLAUDE, self.DEEPSEEK], reads_images=None)
+        claude, deepseek = self._walk(client, key, tier)
+        for sent in (claude, deepseek):
+            assert isinstance(sent["messages"][0]["content"], str)
+            assert self.BREAK in sent["messages"][0]["content"]
+            assert "cache_control" not in str(sent)
+

@@ -252,14 +252,17 @@ export function hueOfHex(value: string): AccentHue | null {
  * The type is a closed CHECK vocabulary (`crm_*_statuses.type`), so it says
  * what a lane means even where nobody chose a colour. That matters most in
  * Mirror mode, where the sync never writes a colour and every row is `gray`.
- * `open` is not here: an open stage means only "not closed", so it falls
- * through to its name and its position.
+ * `open` is gray (CRM clean-up 3b, `crm_complete.md`): when a stage has a
+ * type, the KIND decides the hue and its words do not. "Discovery Meeting
+ * Done" is open, so it is not green. Only a colour that a member chose beats
+ * the kind. A stage with no type still falls through to its name.
  */
 const STAGE_TYPE_HUES: Record<string, AccentHue> = {
   won: "green",
   lost: "red",
   on_hold: "amber",
   ongoing: "blue",
+  open: "gray",
 };
 
 /**
@@ -472,6 +475,46 @@ export function projectStateAccent(value?: string | null): StatusAccent {
   return ACCENTS[state ? state.hue : "gray"];
 }
 
+/* ── Project health (WS-39 LP-1a, `project_management_app.md` §14.2a) ──────
+ *
+ * The health of a project UPDATE: how the lead says the project goes. A
+ * fourth axis, beside a task's status, a project's run state and an agent's
+ * state, and this is still the one module it becomes a colour in (rule 4).
+ * It is a CLOSED lookup, like `PROJECT_STATES`, and never goes through
+ * `resolveHue`, because "track" and "risk" are no keyword of that chain.
+ *
+ * The three values map onto existing hues of this palette, and add none:
+ * On track is green (`--success`), At risk is amber (`--warning`) and Off
+ * track is red (`--destructive`). Each also carries a glyph and its words, so
+ * the chip never depends on colour alone.
+ */
+
+export interface ProjectHealthVisual {
+  /** What a person reads. Never the stored value. */
+  label: string;
+  hue: AccentHue;
+  /** Lucide name for `<Icon name=… />`. */
+  icon: string;
+}
+
+export const PROJECT_HEALTHS: Record<string, ProjectHealthVisual> = {
+  on_track: { label: "On track", hue: "green", icon: "CircleCheck" },
+  at_risk: { label: "At risk", hue: "amber", icon: "TriangleAlert" },
+  off_track: { label: "Off track", hue: "red", icon: "CircleX" },
+};
+
+/** How a health draws, or `null` when the value is not one. */
+export function projectHealth(value?: string | null): ProjectHealthVisual | null {
+  const key = value?.trim().toLowerCase();
+  return (key && Object.hasOwn(PROJECT_HEALTHS, key) && PROJECT_HEALTHS[key]) || null;
+}
+
+/** The chip's class pair (fill and ink) for a health. Unknown is gray. */
+export function projectHealthChip(value?: string | null): string {
+  const visual = projectHealth(value);
+  return ACCENTS[visual ? visual.hue : "gray"].chip;
+}
+
 /* ── Agent run state (WS-55 EA-12c, `external_agent_access.md` §12.1) ──────
  *
  * The pill on a task that an outside agent works on. A third axis, beside a
@@ -495,15 +538,71 @@ export interface AgentStateVisual {
   icon: string;
 }
 
+/** The key of the Done state of the Agents view in `AGENT_STATES` and `AGENT_MARKS`. */
+export const AGENT_DONE_KEY = "lens_done";
+
 export const AGENT_STATES: Record<string, AgentStateVisual> = {
   awaiting: { hue: "amber", icon: "MessageCircleQuestion" },
   answered: { hue: "blue", icon: "CircleCheck" },
   working: { hue: "gray", icon: "Bot" },
+  // Task 1045a: neutral, as working is. The agent still holds the task.
+  waiting: { hue: "gray", icon: "Hourglass" },
   queued: { hue: "gray", icon: "CircleDashed" },
   stale: { hue: "gray", muted: true, icon: "CirclePause" },
   stopping: { hue: "gray", muted: true, icon: "CircleStop" },
   failed: { hue: "red", icon: "CircleAlert" },
+  // AMR-4: a session whose last run completed, drawn by the Agents view only.
+  // ⚠️ The key is not a state of the server. A `completed` run keeps the gray
+  // chip on every surface outside `AGENT_LENSES_ORGS`.
+  // FORGE-W8: the Ready chip of a card (`AgentReady.tsx`) uses this look too.
+  // Ready is a finished run, so it needs no new colour.
+  [AGENT_DONE_KEY]: { hue: "green", icon: "CircleCheck" },
 };
+
+/**
+ * AMR-4: the fill of the small mark of an agent state, the square of a session
+ * and the part of a sub-agent bar (`agent_coordination.md` §3.12.9). Tokens
+ * only. The Agents view draws it beside the word of the state, never in place
+ * of it: each mark carries a name.
+ */
+export const AGENT_MARKS: Record<string, string> = {
+  awaiting: "bg-warning",
+  failed: "bg-destructive",
+  working: "bg-primary",
+  waiting: "bg-primary/40",
+  stale: "bg-muted-foreground/35",
+  [AGENT_DONE_KEY]: "bg-success/50",
+};
+
+/**
+ * AMR-5c (task 4162): the border of a working card of the Agents map. It is
+ * still, and it takes the accent of the working mark (`AGENT_MARKS.working`).
+ * It is 2 px, as each agent edge is, so a change of state never moves a card.
+ */
+export const AGENT_WORKING_BORDER = "border-2 border-primary";
+
+/** The fill of the mark of a state. An unknown state reads as idle. */
+export function agentMarkFill(value?: string | null): string {
+  const key = value?.trim().toLowerCase();
+  return (key && Object.hasOwn(AGENT_MARKS, key) && AGENT_MARKS[key]) || AGENT_MARKS.stale;
+}
+
+/**
+ * AMR-9: the stroke of a baton line of the Agents map, by agent state. Tokens
+ * only. A late baton reads as `awaiting` (amber), a stuck one as `failed`
+ * (red). Any other state draws the neutral line of the map.
+ */
+export const AGENT_LINES: Record<string, string> = {
+  awaiting: "var(--warning)",
+  failed: "var(--destructive)",
+};
+
+/** The stroke of a baton line. An unknown or calm state is the neutral line. */
+export function agentLineStroke(value?: string | null): string {
+  const key = value?.trim().toLowerCase();
+  return (key && Object.hasOwn(AGENT_LINES, key) && AGENT_LINES[key]) ||
+    "color-mix(in srgb, var(--muted-foreground) 70%, transparent)";
+}
 
 /** How an agent state draws, or `null` when the value is not one. */
 export function agentStateVisual(value?: string | null): AgentStateVisual | null {
@@ -511,11 +610,60 @@ export function agentStateVisual(value?: string | null): AgentStateVisual | null
   return (key && AGENT_STATES[key]) || null;
 }
 
+/**
+ * LIMIT-1c (`agent_coordination.md` §3.12.20): a run or a session that waits
+ * on the Claude limit of its machine. It is a mark beside the agent state,
+ * never a state of `AGENT_STATES`. Red, because only a person can fix it. The
+ * glyph and the words say it too.
+ */
+export const AGENT_PAUSED_LIMIT: AgentStateVisual = { hue: "red", icon: "CirclePause" };
+
+/** The class pair (fill and ink) of the "Paused: limit" chip. */
+export function agentPausedLimitChip(): string {
+  return ACCENTS[AGENT_PAUSED_LIMIT.hue].chip;
+}
+
 /** The pill's class pair (fill and ink) for an agent state. Unknown is gray. */
 export function agentStateChip(value?: string | null): string {
   const visual = agentStateVisual(value);
   const accent = ACCENTS[visual ? visual.hue : "gray"];
   return visual?.muted ? `${accent.soft} ${accent.text}` : accent.chip;
+}
+
+/* ── Process flow state (STU-D8, `ai_studio.md` §5.1) ───────────────────────
+ *
+ * The Process flow block shows where a workflow run stands. A step and a run each
+ * read as one of these words, and this is the one place such a word becomes a hue.
+ * The glyph and the word say the state too, so colour is never the only signal.
+ */
+
+export type FlowState = "idle" | "queued" | "running" | "ok" | "failed" | "skipped" | "waiting";
+
+export interface FlowStateVisual {
+  hue: AccentHue;
+  /** The plain word for a person, never the raw status of the engine. */
+  word: string;
+  /** Lucide name for `<Icon name=… />`. */
+  icon: string;
+  /** Draw the gray `soft`+`text` pair, not the chip. */
+  muted?: boolean;
+}
+
+export const FLOW_STATES: Record<FlowState, FlowStateVisual> = {
+  idle: { hue: "gray", word: "Not run", icon: "Circle", muted: true },
+  queued: { hue: "gray", word: "Queued", icon: "CircleDashed" },
+  running: { hue: "blue", word: "Running", icon: "Loader2" },
+  ok: { hue: "green", word: "Done", icon: "CircleCheck" },
+  failed: { hue: "red", word: "Failed", icon: "CircleAlert" },
+  skipped: { hue: "gray", word: "Skipped", icon: "CircleSlash", muted: true },
+  waiting: { hue: "amber", word: "Waiting", icon: "CirclePause" },
+};
+
+/** The pill's class pair (fill and ink) for a flow state. */
+export function flowStateChip(state: FlowState): string {
+  const visual = FLOW_STATES[state];
+  const accent = ACCENTS[visual.hue];
+  return visual.muted ? `${accent.soft} ${accent.text}` : accent.chip;
 }
 
 /* ── Pull request chip (WS-55 EA-13d, `external_agent_access.md` §12.2 item 2) ──

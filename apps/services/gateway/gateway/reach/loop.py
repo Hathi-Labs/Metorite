@@ -80,7 +80,7 @@ from acb_common import get_logger
 
 from gateway.brief import flags as brief_flags
 from gateway.jobs import unattended
-from gateway.reach import flags, outbox, plan, requests
+from gateway.reach import exceptions, flags, outbox, plan, requests
 from gateway.reach import whatsapp as channel
 
 _log = get_logger("reach.loop")
@@ -134,6 +134,13 @@ class Snapshot:
     #: card reads as new and a missing card reads as gone, so nothing may be
     #: planned or logged from this read (review of RE-1a, P2).
     complete: bool = True
+    #: The kinds that the member's learner lowered by one class (LOOP-5,
+    #: ``proactive_loop.md`` §7.3 L6): ``state.Applied.lowered``. Empty with
+    #: ``MY_DAY_LEARN_ORGS`` off for the org, or after a learned fault (L7).
+    lowered: frozenset[str] = frozenset()
+    #: The feed sources whose cards are a floor: the feed cut the read, so
+    #: more records exist than the cards show (``brief.gather``, BR-4c).
+    capped: frozenset[str] = frozenset()
 
     @property
     def local_date(self) -> date:
@@ -150,7 +157,12 @@ async def snapshot(org: str, user: Any, now: datetime | None = None) -> Snapshot
     working = await feed._working_day(user, day.feed_day(run.now))
     complete = bool(run.joined.ok) and not any(
         v not in ("ok", "absent") for v in run.sources.values())
-    return Snapshot(list(run.cards), run.now, day, working, complete)
+    # A source is cut when it says so, or when its total is above its rows:
+    # the mail count past the cap sets the total and not ``capped``.
+    capped = frozenset(run.capped) | frozenset(
+        key for key, found in run.found.items() if found.total > len(found.rows))
+    return Snapshot(list(run.cards), run.now, day, working, complete,
+                    lowered=frozenset(run.joined.lowered), capped=capped)
 
 
 async def resolve(org: str, member: str) -> Any | str:
@@ -230,7 +242,7 @@ async def _send_now(org: str, member: str, *, kind: str, cards: list[dict[str, A
             # that surely did not reach Meta, or a 429, is tried again. A
             # timeout may have delivered, so it is logged and never resent.
             logs = [c for c in cards if not plan.is_request(c)]
-        await outbox.log(org, member, map(plan.pair, logs), outcome, outbox_id)
+        await outbox.log(org, member, map(plan.entry, logs), outcome, outbox_id)
     _log.info("reach.message", kind=kind, state=got.state, reason=got.reason,
               items=len(cards))
     return got.state if got.reason is None else f"{got.state}:{got.reason}"
@@ -405,9 +417,12 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
     logged = await outbox.logged_pairs(org, member)
     # WhatsApp only: a reminder never interrupts there, whatever its class
     # (D114.7, RM-9 lifts it).
-    candidates = plan.interrupt_candidates(plan.on_whatsapp(snap.cards), logged, snap.now,
+    cards = exceptions.with_notify(plan.on_whatsapp(snap.cards),
+                                   await block_notify(org, member))
+    candidates = plan.interrupt_candidates(cards, logged, snap.now,
                                            rules=brief_flags.exceptions(org),
-                                           muted=await muted_rules(org, member))
+                                           muted=await muted_rules(org, member),
+                                           lowered=snap.lowered)
 
     brief, how = await _brief_step(org, member, snap, reach)
     if brief is not None:
@@ -418,7 +433,7 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
         candidates = []
     if how == "free_text" and candidates:
         # The brief already named them. One message, not two.
-        await outbox.log(org, member, map(plan.pair, candidates), "deferred")
+        await outbox.log(org, member, map(plan.entry, candidates), "deferred")
         candidates = []
 
     # The requests of "Tell me on WhatsApp" (RE-5). A pass that sent a brief
@@ -436,6 +451,15 @@ async def muted_rules(org: str, member: str) -> frozenset[str]:
     if not brief_flags.exceptions(org):
         return frozenset()
     return await outbox.muted_rules(org, member)
+
+
+async def block_notify(org: str, member: str) -> bool:
+    """True when the member asked to be told before each block (BR-5 slice
+    2b-2, ``my_day_prefs`` key ``block_notify``). Dark, it reads nothing and
+    answers False, so rule 3 matches nothing."""
+    if not brief_flags.exceptions(org):
+        return False
+    return await outbox.block_notify(org, member)
 
 
 class _Budget:
@@ -539,10 +563,10 @@ async def _message_step(org: str, member: str, snap: Snapshot,
             # sends them, and the cap and the quiet hours apply then.
             did.append("held")
         elif quiet:
-            await outbox.log(org, member, map(plan.pair, candidates), "quiet")
+            await outbox.log(org, member, map(plan.entry, candidates), "quiet")
             did.append("quiet")
         elif await budget.sent() >= flags.daily_cap():
-            await outbox.log(org, member, map(plan.pair, candidates), "capped")
+            await outbox.log(org, member, map(plan.entry, candidates), "capped")
             did.append("capped")
         elif await budget.recent():
             # The batch window (D-RE-4): no plan and no log, so the first

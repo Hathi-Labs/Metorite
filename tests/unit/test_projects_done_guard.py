@@ -21,7 +21,6 @@ SQL it is handed.
 
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
@@ -180,7 +179,10 @@ def test_every_seed_that_creates_a_set_carries_a_done_status() -> None:
 
 # ── R8: the guard's SQL on a real Postgres ──────────────────────────────────
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+from tests.unit._projects_clone import clone_url, module_clone  # noqa: E402
+
+_TENANT_URL = clone_url("done_guard")
+_projects_clone = module_clone("done_guard")
 
 live = pytest.mark.skipif(
     not _TENANT_URL,
@@ -195,11 +197,8 @@ live = pytest.mark.skipif(
 def ladder():
     from sqlalchemy import create_engine
 
-    from tests.unit._tenant_ladder import apply_ladder
 
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     yield eng
     eng.dispose()
 

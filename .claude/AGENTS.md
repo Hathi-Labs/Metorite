@@ -10,6 +10,8 @@ Nothing here ships to the VPS.
 | Path | Kind | Purpose |
 |---|---|---|
 | `commands/next-ticket.md` | slash command | One supervisor cycle: select → tier → audit → build → verify → review (not for LOW) → PR → merge |
+| `commands/sweep.md` | slash command | Ask the peers for a close-out, then run `scripts/sweep.py` to remove finished worktrees and branches (task 6299) |
+| `hooks/worktree-notice.mjs` | SessionStart hook | Says if the session has its own worktree and current rules. Prints the one-line sweep count. Fails open |
 | `agents/spec-auditor.md` | subagent | Is this WS dispatchable at all? Gatekeeper, read-only |
 | `agents/ws-implementer.md` | subagent | Builds one cleared slice on a branch |
 | `agents/ws-verifier.md` | subagent | Re-runs acceptance on its own, read-only |
@@ -50,7 +52,7 @@ Nothing here ships to the VPS.
   `plan-guard.test.mjs` at the same time.
 - **The loop ends at a merge, a watched `deploy` run and a staging check.**
   Root `CLAUDE.md` §3a and §4 own that rule. A merge moves only the `staging`
-  ref, and production moves once a day. An agent cannot undo a production
+  ref, and production moves three times a day (D194). An agent cannot undo a production
   migration (R6), so do not add a step here that deploys to production.
 - **Subagents are one level deep.** A worker cannot dispatch workers, so all
   orchestration lives in `commands/next-ticket.md` or in the main session.

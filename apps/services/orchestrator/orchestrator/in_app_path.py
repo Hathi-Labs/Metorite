@@ -14,18 +14,23 @@ before the client hears of it.
    slash, a backslash, a control mark or another percent is refused (review
    of #1197, P0): ``router.push`` resolves ``/projects/../crm`` to ``/crm``.
 2. :func:`pane_of` finds the pane the path belongs to. ``PANES`` is the
-   allowlist: the LIVE panes of ``launch_surface.md`` §2, as ``nav.ts`` marks
-   them, without the admin pages. A first segment that is not a pane is
-   refused, so ``/connect``, ``/signup``, ``/settings`` and a Center (D49)
-   never open. ``test_show_in_app.py`` holds the list equal to ``nav.ts``.
+   allowlist: every LIVE pane of ``launch_surface.md`` §2, as ``nav.ts`` marks
+   them, the Admin section too (PAR-1, ``chat_parity.md`` §6). A first
+   segment that is not a pane is refused, so ``/connect``, ``/signup``,
+   ``/settings`` and a Center (D49) never open. ``test_show_in_app.py`` holds
+   the list equal to ``nav.ts``.
 3. :func:`member_features` says which features the member holds, and a path
-   to a pane the member does not hold is refused.
+   to a pane the member does not hold is refused. A pane that ``nav.ts`` marks
+   ``adminOnly`` opens only for an admin of the org. The right is the one
+   admin page right (``guide_tools.member_is_admin``), read for
+   the VERIFIED run member and never from a tool argument.
 
 The member comes from the run binding, never from the tool's arguments.
 """
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
@@ -105,28 +110,43 @@ class Pane:
     href: str
     #: The feature slug, or None for a pane every member holds.
     feature: str | None
+    #: True for a pane that ``nav.ts`` marks ``adminOnly``: only an admin of the org
+    #: opens it (PAR-1).
+    admin: bool = False
+    #: The name that the refusal of an admin pane gives to the member.
+    label: str = ""
 
 
 #: The allowlist: the LIVE panes of ``launch_surface.md`` §2 (``launch:
-#: "live"`` in ``nav.ts``), with the feature each one needs. The admin pages
-#: (``/settings/…``) are left out on purpose, and so is every preview pane.
-#: The order does not matter: :func:`pane_of` takes the longest match.
+#: "live"`` in ``nav.ts``), with the feature each one needs, the Admin section
+#: too (PAR-1). A preview pane is left out. An ``adminOnly`` pane carries
+#: ``admin=True``. The order does not matter: :func:`pane_of` takes the longest
+#: match.
 PANES: tuple[Pane, ...] = (
     Pane("/", None),
     Pane("/calendar", "tasks"),
     Pane("/people/me", None),
     Pane("/email", "email"),
-    Pane("/whatsapp", "whatsapp"),
     Pane("/artifacts", "artifacts"),
     Pane("/projects", "projects"),
     Pane("/crm", "crm"),
     Pane("/people", "people"),
     Pane("/knowledge", "knowledge"),
+    # Live since 2026-12-11 (task 6039). `/team-chats/<id>` opens too: the page
+    # itself enforces who reads a group.
+    Pane("/team-chats", "chat"),
+    # Live since 2026-12-12 (task 5811, MAP-2). The gateway also needs `COMPANY_MAP_ORGS`.
+    Pane("/company-map", "crm"),
     Pane("/chat", "chat"),
     # Live since 2026-11-05 (D179). Gated on `workflows` until slice J1-1 moves it.
     Pane("/studio", "studio"),
     Pane("/approvals", "approvals"),
     Pane("/integrations", None),
+    # PAR-1: the Admin pages of the sidebar. Appearance is a personal preference,
+    # so every member opens it. Organisation (members, roles, seats and brand)
+    # is for an admin of the org.
+    Pane("/settings/organization", None, admin=True, label="Organisation"),
+    Pane("/settings/appearance", None, label="Appearance"),
 )
 
 
@@ -152,6 +172,13 @@ def pane_of(path: str) -> Pane | None:
     return best
 
 
+#: A first segment that is no pane, and the pane that took its place. It adds
+#: no page to the allowlist: it only names the way on in the refusal.
+#: ``/tasks`` is a redirect into Projects (WS-64 OP-4), and ``nav.ts`` marks it
+#: ``preview``. Fence: ``test_show_in_app.py``.
+_MOVED = {"tasks": "/projects"}
+
+
 def chat_first_tools_enabled() -> bool:
     """True when ``CHAT_FIRST_TOOLS`` is on. Fails closed.
 
@@ -164,6 +191,27 @@ def chat_first_tools_enabled() -> bool:
         return getattr(get_settings(), "chat_first_tools", False) is True
     except Exception:
         return False
+
+
+async def member_permission_check() -> Callable[[str], bool] | None:
+    """The permission check of the run's VERIFIED member, for
+    ``actions.catalog_rows`` (STU-I11a-f1). The same member and the same
+    resolver as :func:`member_features`. None when nobody is known or the
+    read fails, and the catalog then holds no MCP row."""
+    try:
+        from orchestrator.executor import _verified_run_member
+
+        member = _verified_run_member()
+        if not member:
+            return None
+        from acb_auth import resolve_access
+
+        access = await resolve_access(member)
+    except Exception:
+        return None
+    if not getattr(access, "is_active", False):
+        return None
+    return access.has
 
 
 async def member_features() -> frozenset[str] | None:
@@ -193,17 +241,26 @@ async def member_features() -> frozenset[str] | None:
     return frozenset(access.allowed_features())
 
 
-def refusal(path: str, features: frozenset[str] | None) -> str | None:
+def refusal(path: str, features: frozenset[str] | None, admin: bool = False) -> str | None:
     """Why *path* may not open for a member with *features*, or None.
 
     The shape comes first, then the pane, then the member's hold on it. A
-    member nobody can name (``features`` is None) holds nothing.
+    member nobody can name (``features`` is None) holds nothing. An admin pane
+    opens only when *admin* is true, and the caller reads it for the verified
+    run member (``guide_tools.member_is_admin``), never from an argument.
     """
     if not is_in_app_path(path):
         return "not a path inside this app"
     pane = pane_of(path)
     if pane is None:
+        moved = _MOVED.get((path_segments(urlsplit(path).path) or [""])[0])
+        if moved:
+            # Task 3865: the model asked for /tasks in production. It is a
+            # redirect into Projects, and a preview pane, so it is no pane.
+            return f"no page of this app at that path. Open {moved} instead."
         return "no page of this app at that path"
+    if pane.admin and not (admin and features is not None):
+        return f"Only an admin of your organization opens {pane.label or pane.href}."
     if pane.feature is None:
         return None
     if features is None or pane.feature not in features:

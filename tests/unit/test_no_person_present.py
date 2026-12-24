@@ -20,7 +20,7 @@ model nor a tool argument can clear the mark.
   SDK reader thread. ``carry_run_context`` is verified here, and not by reading.
 * ``no-person-refusal``: each seam refuses a marked run by name, and writes
   nothing. A person still reaches each seam.
-* ``no-person-setter``: only the two listed modules name the setter.
+* ``no-person-setter``: only the three listed modules name the setter.
 * ``no-person-http``: no tool names a route that approves or answers. The mark
   does not cross HTTP, so that tool would pass as the member.
 
@@ -473,7 +473,7 @@ def _a_pending_row(monkeypatch) -> list[tuple[str, str | None]]:
     marks: list[tuple[str, str | None]] = []
     proposal = broker.propose("agent:x", "x.write", "t", {}, authority=broker.AuthorityTier.SUGGEST)
 
-    async def _execute(_p: Any) -> dict[str, Any]:
+    async def _execute(_p: Any, **_kw: Any) -> dict[str, Any]:
         return {"ok": True, "result": "written"}
 
     def _mark(_action_id: str, status: str, **kw: Any) -> int:
@@ -759,6 +759,34 @@ def test_the_mark_ends_when_a_handler_raises() -> None:
     assert asyncio.run(main()) is False
 
 
+def test_the_headless_turn_runs_marked_and_names_no_setter(monkeypatch) -> None:
+    """WS-AUTO AUTO-8a: the handler of ``auto.turn`` runs under the worker's
+    mark. Its round task copies the mark, so the runner of each round reads
+    it, and the loop of the worker stays unmarked. The module of the turn
+    names neither the setter nor the reader (``_SETTERS``, ``_READERS``)."""
+    from gateway.jobs import headless_turn as ht
+
+    from tests.unit import test_headless_turn as t
+
+    w = t.make_world(monkeypatch)
+    goal = w.goals.add()
+    runner = t.FakeRunner(w.meter)
+    monkeypatch.setattr(ht, "_DEFAULT", ht.HeadlessTurn(
+        runner=runner, meter=w.meter, candidates=w.checks))
+    payload = t._payload(goal)
+    claim = t._claim(payload)
+
+    async def main() -> bool:
+        await worker._call(lambda: ht.run_turn(t.ORG, payload, claim), worker._Attempt())
+        return no_person_present()
+
+    assert asyncio.run(main()) is False
+    assert [c["marked"] for c in runner.calls] == [True]
+    assert w.jobs.done == [claim.id]
+    named = _names_in(ast.parse(Path(ht.__file__).read_text(encoding="utf-8")))
+    assert not named & (_SETTER_NAMES | {"no_person_present"})
+
+
 # ── The injection fixture ───────────────────────────────────────────────────
 
 
@@ -873,6 +901,16 @@ _SETTERS: dict[str, int] = {
     "packages/acb_common/acb_common/no_person.py": 0,
     "apps/services/gateway/gateway/jobs/worker.py": 1,
     "apps/services/gateway/gateway/routes/workflows/service.py": 1,
+    # WS-STU B6a: `run_as_read` is the run boundary of a run with no viewer.
+    # Nobody watches it, so the whole run is marked. No tool reaches it.
+    "apps/services/gateway/gateway/routes/studio/invoke.py": 1,
+    # MCP-NC1 review (task 3603): `POST /agent/run/async` answers 202 and runs
+    # in the background. Nobody watches that run, so its whole run is marked,
+    # and an MCP write there is refused, never run with no card.
+    "apps/services/gateway/gateway/routes/agent.py": 1,
+    # TOF-3b F4b: `run_suite` runs each skill test as a dry run. Nobody
+    # watches it, so the whole run is marked and it can ask no card.
+    "apps/services/gateway/gateway/studio/skill_tests.py": 1,
 }
 #: Who may read the mark: the seams of the refusals. No tool reads it.
 _READERS = frozenset({
@@ -882,14 +920,33 @@ _READERS = frozenset({
     "apps/services/gateway/gateway/routes/projects/agent_runs.py",
     # WS-ALN ALN-2a: the answer of a decision.
     "apps/services/gateway/gateway/routes/projects/decisions.py",
+    # WS-MCP SW-18a: a person approves agent work. A run with no person
+    # present gets 403 before any read.
+    "apps/services/gateway/gateway/routes/projects/agent_review.py",
     # WS-ALN ALN-2a: the one tool that names a route that answers. See
     # `_NAMED_TOOL_EXEMPTIONS`.
     "apps/skills/skill-projects/skill_projects/guarded.py",
+    # WS-55 EA-18d: `answer_agent_question` refuses a marked run before any call.
+    "apps/skills/skill-projects/skill_projects/question_answers.py",
+    # FORGE-W4: the start and the stop of an agent refuse a marked run before any
+    # read. `test_start_agent_tool.py` holds it.
+    "apps/skills/skill-projects/skill_projects/agent_starts.py",
+    # SW-121c (task 5039): the two stand-in writes refuse a marked run before
+    # any read. `test_answer_stand_in_tools.py` holds it.
+    "apps/skills/skill-projects/skill_projects/stand_ins.py",
     "apps/services/gateway/gateway/routes/workflows/service.py",
     "apps/services/orchestrator/orchestrator/executor.py",
     # WS-STU B2c-2a: the Studio door refuses a delegated write of a marked run
     # before it opens a card or spends a request. Nobody sees that card.
     "apps/services/gateway/gateway/routes/studio/invoke.py",
+    # MCP-NC1 (task 3603): the MCP gate runs a member's tool with no card only
+    # when a person watches. A marked run counts as a run with no member, so
+    # the gate refuses a write there (`_maf_mcp._person_present`).
+    "apps/services/orchestrator/orchestrator/_maf_mcp.py",
+    # PERM-1b (task 5527): `egress.member_watches_run` opens a held read only
+    # when a person watches. A marked run keeps the hold and the card, so the
+    # read fails closed there.
+    "packages/acb_skills/acb_skills/egress.py",
 })
 
 
@@ -971,10 +1028,21 @@ def test_no_tool_or_request_field_names_the_mark() -> None:
 #: WS-STU B2c-2a adds the decision of an app request. It approves a Studio
 #: write that a member identity asked for, and Mira calls as the member. So a
 #: tool that posts to it would approve its own write.
+#: WS-55 EA-19c adds the box-token routes. A box token is a long-lived secret
+#: that acts as the member, so only a person makes, rotates or revokes one
+#: (``external_agent_access.md`` §10.9). A tool that names them would mint a
+#: secret with no person present.
+#: SW-43c adds the two routes of the member's own answer to an agent. A
+#: replace writes a new answer, and a withdraw opens the question again, each
+#: as the member.
+#: SW-18c adds the review of agent work. An approve closes the agent run and
+#: moves the task to done, as the member.
 _APPROVAL_ROUTES = ("/actions/pending", "/respond-input", "/archive-approval",
                     "/agent-runs/{}/activities", "/agent-runs/{}/resume",
                     "/decisions/{}/answer", "/agent-runs/{}/outside-decision",
-                    "/requests/{}/decision")
+                    "/requests/{}/decision", "/agent-access/box-tokens",
+                    "/agent-runs/{}/answer/withdraw", "/agent-runs/{}/answer/replace",
+                    "/tasks/{}/agent-review")
 _TOOL_ROOTS = ("apps/agents", "apps/skills", "packages/acb_skills", "skills")
 #: The route table of the Projects tools. It names each route, and it holds a
 #: decision for each. ``test_the_run_tools_stay_planned`` fences the two rows.
@@ -991,10 +1059,27 @@ _ROUTE_TABLES = frozenset({
 #: decision. That is safe because a person confirms a card first, and the tool
 #: refuses a run with no person present BEFORE any read and any card. The two
 #: tests `test_answer_decision_*` in `test_decisions_tool.py` hold both facts.
-#: The exemption names one file and one route. A second route in that file, or
+#: The exemption names one file and its routes. Another route in that file, or
 #: the same route in another file, still fails the scan.
+#: SW-43c: `change_agent_answer` in the same file posts the member's own
+#: change of an answer to an agent, after the member's card. It refuses a run
+#: with no person present BEFORE any read and any card.
+#: `test_agent_answer_tools.py` holds both facts.
+#: SW-18c: `approve_agent_work` in the same file posts the review of agent
+#: work, after the member's card. It refuses a run with no person present
+#: BEFORE any read and any card. `test_agent_review_tools.py` holds both facts.
 _NAMED_TOOL_EXEMPTIONS: dict[str, frozenset[str]] = {
-    "apps/skills/skill-projects/skill_projects/guarded.py": frozenset({"/decisions/{}/answer"}),
+    "apps/skills/skill-projects/skill_projects/guarded.py": frozenset({
+        "/decisions/{}/answer", "/agent-runs/{}/answer/withdraw",
+        "/agent-runs/{}/answer/replace", "/tasks/{}/agent-review"}),
+    # WS-55 EA-18d: one `prompt` on the activities route, after a card and after the
+    # no-person refusal. `may_answer_run` decides on the server.
+    "apps/skills/skill-projects/skill_projects/question_answers.py": frozenset(
+        {"/agent-runs/{}/activities"}),
+    # FORGE-W4: `stop_agent` posts one `prompt` with `signal: stop`, after a card
+    # and after the no-person refusal. A stop answers no question.
+    "apps/skills/skill-projects/skill_projects/agent_starts.py": frozenset(
+        {"/agent-runs/{}/activities"}),
 }
 
 
@@ -1057,6 +1142,18 @@ def test_the_route_scan_reads_an_f_string() -> None:
     assert _routes_in(decision) == ["/requests/{}/decision"]
     assert _routes_in('u = f"/api/agent-access/requests/{rid}/decision"') == [
         "/requests/{}/decision"]
+    # SW-43c: the member's own answer to an agent, taken back or changed.
+    assert _routes_in('u = f"/projects/agent-runs/{rid}/answer/withdraw"') == [
+        "/agent-runs/{}/answer/withdraw"]
+    assert _routes_in('u = f"/projects/agent-runs/{rid}/answer/replace"') == [
+        "/agent-runs/{}/answer/replace"]
+    # WS-55 EA-19c: the box-token routes mint a secret that acts as the member.
+    assert _routes_in('u = "/agent-access/box-tokens/check"') == ["/agent-access/box-tokens"]
+    assert _routes_in('u = "/api/agent-access/box-tokens/revoke-all"') == [
+        "/agent-access/box-tokens"]
+    # SW-18c: the review of agent work.
+    assert _routes_in('u = f"/projects/tasks/{tid}/agent-review"') == [
+        "/tasks/{}/agent-review"]
     # A plain string of each route still matches.
     assert _routes_in('u = "/api/actions/pending"') == ["/actions/pending"]
     assert _routes_in('u = "/agent/respond-input"') == ["/respond-input"]
@@ -1093,8 +1190,17 @@ def test_no_injected_tool_can_approve() -> None:
     assert len(names) > 50, "the walk found no tools, so it proves nothing"
     pattern = re.compile(r"approve|reject|resume|respond|settle|answer", re.I)
     # `answer_decision` (WS-ALN ALN-2a) refuses a marked run before it reads or
-    # raises a card. `test_decisions_tool.py` holds that.
-    assert {n for n in names if pattern.search(n)} == {"crm_answer_question", "answer_decision"}
+    # raises a card. `test_decisions_tool.py` holds that. SW-43c: the tool of the
+    # member's own answer to an agent refuses a marked run the same way, and
+    # `test_agent_answer_tools.py` holds that. WS-55 EA-18d: so does `answer_agent_question`.
+    # SW-18c: so does `approve_agent_work`, and `test_agent_review_tools.py` holds that.
+    # SW-121c: the three stand-in tools answer nothing. They name who may answer
+    # for the member, the writes refuse a marked run before any read, and
+    # `test_answer_stand_in_tools.py` holds that.
+    assert {n for n in names if pattern.search(n)} == {
+        "crm_answer_question", "answer_decision", "change_agent_answer",
+        "answer_agent_question", "approve_agent_work", "answer_stand_ins",
+        "add_answer_stand_in", "remove_answer_stand_in"}
 
 
 def test_a_new_module_keeps_the_import_graph_low() -> None:

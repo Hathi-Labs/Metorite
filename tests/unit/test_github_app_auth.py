@@ -33,7 +33,7 @@ R7, the mutations. Each one turns at least one test here red (run 2026-10-18):
 * M8 the key error names the path ->
   ``test_a_missing_key_raises_not_configured_with_no_path``.
 * M9 ``"pull_requests": "write"`` in ``PERMISSIONS`` ->
-  ``test_the_manifest_asks_for_read_only``.
+  ``test_the_manifest_asks_for_read_only_but_issues``.
 * M10 ``check_state`` returns at once -> ``test_a_wrong_state_is_refused``.
 * M11 ``refuse_existing`` returns at once ->
   ``test_the_script_never_overwrites_a_file``.
@@ -465,17 +465,20 @@ def test_the_manifest_matches_section_14(env_key: str) -> None:
     assert manifest["redirect_url"] == "http://127.0.0.1:5555/redirect"
     assert manifest["request_oauth_on_install"] is True
     assert "setup_url" not in manifest  # §4.2 fact 6: OAuth on install has none
-    assert set(manifest["default_events"]) == {"pull_request", "check_suite", "check_run", "status"}
+    assert set(manifest["default_events"]) == {
+        "pull_request", "check_suite", "check_run", "status", "issues"}
 
 
-def test_the_manifest_asks_for_read_only() -> None:
+def test_the_manifest_asks_for_read_only_but_issues() -> None:
     script = _script()
     manifest = script.build_manifest(script.ENVIRONMENTS["production"], "http://127.0.0.1:1/r")
     assert manifest["default_permissions"] == {
         "metadata": "read", "pull_requests": "read", "checks": "read",
         "statuses": "read", "members": "read",
+        "issues": "write", "vulnerability_alerts": "read",
     }
-    assert "write" not in json.dumps(manifest["default_permissions"])
+    writes = [k for k, v in manifest["default_permissions"].items() if v == "write"]
+    assert writes == ["issues"]
     assert "contents" not in manifest["default_permissions"]
 
 

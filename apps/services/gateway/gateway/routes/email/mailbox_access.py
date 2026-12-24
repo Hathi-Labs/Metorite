@@ -102,6 +102,7 @@ def _groups_sql(uid: str, row: str) -> str:
 
 def mailbox_predicate(
     alias: str | None = None, *, uid: str = "uid", level: str = "manage",
+    shared: bool | None = None,
 ) -> str:
     """The predicate "the member ``:<uid>`` may act on this mailbox at *level*".
 
@@ -111,11 +112,16 @@ def mailbox_predicate(
 
     With the flag off it is ``<alias>.user_id = :<uid>``, the text of before
     WS-65.
+
+    *shared* None reads the flag. True or False gives the text of that flag
+    state with no read. Only a check of a text that a caller built uses it,
+    such as ``import_history.owner_proof`` (WS-17 HIST-2b), so a flag reload
+    between two builds cannot make two texts differ.
     """
     allowed = levels_at_least(level)
     col = f"{alias}." if alias else ""
     private = f"{col}user_id = :{uid}"
-    if not shared_enabled():
+    if not (shared_enabled() if shared is None else shared):
         return private
     row = alias or "email_accounts"
     levels = ", ".join(f"'{lv}'" for lv in allowed)

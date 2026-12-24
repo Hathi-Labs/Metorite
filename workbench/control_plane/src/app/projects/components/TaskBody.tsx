@@ -58,10 +58,11 @@ import RecordTabBar from "@/components/RecordTabBar";
 import { TaskLinks } from "./TaskLinks";
 import { AgentRunPanel } from "./AgentRunPanel";
 import { DecisionPanel } from "./DecisionPanel";
+import { TaskCheckBlock } from "./TaskCheckBlock";
 import { activityAttribution, agentKindLabel, viaLabel } from "../lib/agentRuns";
 import { MarkdownBody } from "@/components/MarkdownMessage";
 import { taskRefResolverFor, type TaskRefResolver } from "@/lib/taskRefs";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 
 import { accentForStatus } from "../lib/accent";
@@ -72,6 +73,7 @@ import {
   type StatusRow,
   type TagRow,
   type TaskRow,
+  type TaskTypeRow,
   attachmentsApi,
   projectsApi,
   watchersApi,
@@ -83,6 +85,7 @@ import {
   writeFolded,
 } from "../lib/sectionFold";
 import { previewKind, readableSize } from "../lib/preview";
+import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { forView, keepLineBreaks, withoutImages } from "../lib/inlineUploads";
 import { type TextTarget, useInlineUploads } from "./useInlineUploads";
 import { isAutomated } from "../lib/lifecycle";
@@ -113,6 +116,8 @@ import {
   rollUp,
   threadComments,
 } from "../lib/activityStream";
+import { typeRefusal, typeSelectOptions } from "../lib/taskEpic";
+import { type EpicRollup, rollupLine } from "../lib/epicRollup";
 import { parseAssignees, withAssignee, withoutAssignee } from "../lib/assignees";
 import { insertMention, notDeliveredNotice } from "../lib/notifications";
 
@@ -120,6 +125,8 @@ export interface TaskBodyProps {
   task: TaskRow;
   statuses: StatusRow[];
   onChanged: (task: TaskRow) => void;
+  /** SW-121e3. Nobody can answer the open question of the run. Optional. */
+  onRunGone?: (taskId: string, gone: boolean) => void;
   /**
    * Fired when this body adds a row the surrounding list does not know
    * about. `onChanged` merges one task; a new subtask is a task the board
@@ -150,6 +157,14 @@ export interface TaskBodyProps {
    * also what the gateway's Priority sort uses.
    */
   urgentWindowHours?: number;
+  /** WS-AP AP-9a — the task is in a personal space, so "Wait on someone" says to move it. */
+  personalTask?: boolean;
+  /** WS-AP AP-9a — open the move card for this task. */
+  onMoveToProject?: () => void;
+  /** WS-AP AP-9a — a counter. Each new value opens "Wait on someone". */
+  waitRequest?: number;
+  /** AP-9c: the decision block took request `n` (`DecisionPanel`). */
+  onWaitTaken?: (n: number) => void;
 }
 
 /**
@@ -314,9 +329,10 @@ export function Entry({
         </span>
       </p>
       {/* WS-57 TR-4 — a comment is Markdown, so an image pasted into it
-          draws inline. Every other entry is a sentence the app wrote, and
-          stays plain text. The byline above is the same for both. */}
-      {activity.type === "comment" ? (
+          draws inline. An agent run's outcome is Markdown too (task 3031: a
+          bare URL or a local file path in it). Every other entry is a sentence
+          the app wrote, and stays plain text. The byline above is the same for both. */}
+      {activity.type === "comment" || (activity.type === "agent_run" && !attribution.reason) ? (
         <div className="min-w-0 break-words text-foreground">
           <MarkdownBody
             content={keepLineBreaks(describeActivity(activity, fields))}
@@ -358,6 +374,7 @@ export function TaskBody({
   task,
   statuses,
   onChanged,
+  onRunGone,
   onTaskAdded,
   fields = [],
   tags = [],
@@ -367,6 +384,10 @@ export function TaskBody({
   twoColumn = false,
   above,
   urgentWindowHours,
+  personalTask,
+  onMoveToProject,
+  waitRequest,
+  onWaitTaken,
 }: TaskBodyProps) {
   const toast = useToast();
   // RX-6 — "Remind me": a reminder at a time, linked to this task. The due
@@ -374,7 +395,7 @@ export function TaskBody({
   const [remindOpen, setRemindOpen] = useState(false);
   // WS-57 TR-5 — the `#123` pills in the description and the comments read
   // this task's root only, as the gateway's links from text do.
-  const refResolver = taskRefResolverFor(task.root_project_id);
+  const refResolver = taskRefResolverFor(task.root_project_id, task.id);
   // D-PM-38 decision 2 (S5) — completing a parent with open subtasks asks.
   const subtaskComplete = useSubtaskComplete();
   // UNDO-1 — every edit below offers Undo through the shared stack.
@@ -484,6 +505,12 @@ export function TaskBody({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [files, setFiles] = useState<AttachmentRow[]>([]);
+  // FORGE-W5 — the way to open "Wait on someone", or null while the form is off.
+  const [openWait, setOpenWaitState] = useState<{ open: (from: Element | null) => void } | null>(null);
+  const setOpenWait = useCallback(
+    (open: ((from: Element | null) => void) | null) => setOpenWaitState(open ? { open } : null),
+    [],
+  );
   // The Links section's row count, for its header (WS-57 TR-2).
   const [linkCount, setLinkCount] = useState(0);
   // ORC-3 — the subtasks and linked tasks, for the Related tab.
@@ -507,6 +534,35 @@ export function TaskBody({
   // D77 — every member's timed work on the task, summed by the gateway
   // (`GET /projects/tasks/{id}` → `time_spent_mins`). Null until read.
   const [spent, setSpent] = useState<number | null>(null);
+  // SP-9 — the roll-up of an epic, from the same single read. Absent for a
+  // task that is not an epic.
+  const [rollup, setRollup] = useState<EpicRollup | null>(null);
+  // SP-6 — the types of THIS task's project, read here so the host (the
+  // Projects panel or My Tasks' detail) need not pass them. A failed read
+  // leaves the list empty: the control then offers "No type" only.
+  // `typesFor` names the project the list belongs to, so the control stays
+  // disabled until the types of THIS task's project have loaded.
+  const [taskTypes, setTaskTypes] = useState<TaskTypeRow[]>([]);
+  const [typesFor, setTypesFor] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setTaskTypes([]);
+    setTypesFor(null);
+    projectsApi
+      .types(task.project_id)
+      .then((res) => {
+        if (!live) return;
+        setTaskTypes(res.rows);
+        setTypesFor(task.project_id);
+      })
+      .catch(() => {
+        if (live) setError("Couldn't load the task types. Close this task and open it again.");
+      });
+    return () => {
+      live = false;
+    };
+  }, [task.project_id]);
   const assignees = task.assignees ?? [];
   // Agents are excluded: an agent cannot receive a notification (migration
   // 152's CHECK), so offering to mention one would promise nothing.
@@ -541,6 +597,7 @@ export function TaskBody({
       .catch(() => undefined);
     setWatching(null);
     setSpent(null);
+    setRollup(null);
     watchersApi
       .get(task.id)
       .then((res) => {
@@ -551,7 +608,9 @@ export function TaskBody({
     projectsApi
       .task(task.id)
       .then((row) => {
-        if (live) setSpent(row.time_spent_mins ?? 0);
+        if (!live) return;
+        setSpent(row.time_spent_mins ?? 0);
+        setRollup(row.rollup ?? null);
       })
       .catch(() => undefined);
     return () => {
@@ -822,9 +881,28 @@ export function TaskBody({
     }
   }
 
+  /** SP-6 — set the type through the same save path as the other fields. */
+  async function changeType(next: string) {
+    const type = taskTypes.find((t) => t.id === next);
+    const refusal = typeRefusal(task, type);
+    if (refusal) {
+      setError(refusal);
+      return;
+    }
+    await patch(
+      { type_id: next === "" ? null : next },
+      "Couldn't change the type.",
+      "Check the task and try again.",
+    );
+  }
+
   /** One shared fact of the task — due date, priority, tags — patched and
    *  merged back. The board's cell editors write the same payloads. */
-  async function patch(payload: Record<string, unknown>) {
+  async function patch(
+    payload: Record<string, unknown>,
+    failure?: string,
+    nextStep?: string,
+  ) {
     setBusy(true);
     setError(null);
     try {
@@ -837,7 +915,8 @@ export function TaskBody({
         after: reload,
       });
     } catch (err) {
-      setError(String((err as Error).message));
+      const detail = String((err as Error).message);
+      setError(failure ? `${failure} ${detail} ${nextStep ?? ""}`.trim() : detail);
     } finally {
       setBusy(false);
     }
@@ -854,6 +933,7 @@ export function TaskBody({
       taskUndo.assigneesEdited(task.id, prior, saved.assignees ?? next, {
         label: `changed assignees of ${task.title}`,
         after: reload,
+        added: saved.members_added,
       });
       await reload();
     } catch (err) {
@@ -933,6 +1013,10 @@ export function TaskBody({
     });
   }
 
+  // FORGE-W5 — the status that "Looks good, close the task" moves to.
+  const currentStatus = statuses.find((x) => x.id === task.status_id);
+  const doneStatus = statuses.find((x) => x.category === "done");
+
   // ORC-3 — what each tab holds. `tabCount` draws nothing for none.
   const tabCounts: Record<TaskTab, number> = {
     overview: 0,
@@ -982,13 +1066,23 @@ export function TaskBody({
             then the Add row. Nothing that waits on the member hides behind
             a tab (D181, `specs/one_record_card.md` §3.3). */}
         <div className="px-3 py-3">
+          {/* WS-MCP SW-23 — the Check of the task, read only. It draws
+              nothing while the Check flag is off or the task has none. */}
+          <TaskCheckBlock check={task.check} />
           {/* WS-55 EA-12c — the open agent run. ORC-3 moved it from the
               discussion. It draws nothing while the routes are off. */}
           <AgentRunPanel
             task={task}
             personLabels={personLabels}
             onTaskChanged={onChanged}
+            onRunGone={onRunGone}
             onActivity={() => void reloadStreams()}
+            taskDone={currentStatus?.category === "done"}
+            onCloseTask={
+              doneStatus && currentStatus?.category !== "done"
+                ? () => void changeStatus(doneStatus.id)
+                : null
+            }
           />
           {/* WS-ALN ALN-2b — the decisions of the task. It draws nothing
               while DECISIONS_ORGS does not hold the org. */}
@@ -996,6 +1090,11 @@ export function TaskBody({
             task={task}
             personLabels={personLabels}
             onActivity={() => void reloadStreams()}
+            personalTask={personalTask}
+            onMoveToProject={onMoveToProject}
+            waitRequest={waitRequest}
+            onWaitTaken={onWaitTaken}
+            onAskReady={setOpenWait}
           />
           {/* The ADD row (owner, 2026-10-19: "all the main, commonly used
               features easily accessible"). Each button opens the tab of what
@@ -1037,6 +1136,20 @@ export function TaskBody({
             >
               Attach
             </Button>
+            {/* FORGE-W5 — "Wait on someone" is a button of this row. The panel
+                of decisions gives the way to open its form while the person
+                ask is on for the org, and a host with no wiring gives none. */}
+            {openWait ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="Hourglass"
+                data-wait-open=""
+                onClick={(e) => openWait.open(e.currentTarget)}
+              >
+                {BLOCK_COPY.waitOnSomeone}
+              </Button>
+            ) : null}
             {/* RX-6 — a reminder is a moment, a due date is a day. This sets a
                 reminder at a time, linked to the task, on the Calendar. */}
             <Button
@@ -1170,6 +1283,7 @@ export function TaskBody({
                     placeholder="Add a person or agent…"
                     disabled={busy}
                     due={task.due_at ?? null}
+                    projectId={task.project_id}
                     taskId={task.id}
                     assigned={assignees}
                     onChange={setAssignee}
@@ -1218,6 +1332,21 @@ export function TaskBody({
                   />
                 </FieldCell>
 
+                {/* SP-6 — the type. Epic is a type that only a top-level task
+                    may wear, so the epic option is disabled on a subtask. */}
+                <FieldCell label="Type" icon="Layers">
+                  <SelectButton
+                    label="Type"
+                    layer="top"
+                    align="end"
+                    widthClass="w-full"
+                    value={task.type_id ?? ""}
+                    disabled={busy || typesFor !== task.project_id}
+                    onChange={(next) => void changeType(next)}
+                    options={typeSelectOptions(taskTypes, task)}
+                  />
+                </FieldCell>
+
                 {/* D77 — when the work starts, shared. A DATE, so the value is
                     the day itself, never routed through `new Date()` (the
                     `start_date` note on `TaskRow`). My Tasks hides the task
@@ -1259,6 +1388,16 @@ export function TaskBody({
                     {spent === null ? "…" : spent > 0 ? durationLabel(spent) : "None yet"}
                   </span>
                 </FieldCell>
+
+                {/* SP-9 — an epic rolls up EVERY slice below it that the reader
+                    can see. The board card keeps its direct-child count. */}
+                {rollup ? (
+                  <FieldCell label="Progress" icon="GitBranch">
+                    <span className="text-sm text-foreground" data-testid="epic-rollup">
+                      {rollupLine(rollup)}
+                    </span>
+                  </FieldCell>
+                ) : null}
 
                 <FieldCell label="Repeats" icon="Repeat">
                   <RepeatEditor taskId={task.id} bare />

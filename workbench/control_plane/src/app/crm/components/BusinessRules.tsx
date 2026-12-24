@@ -12,6 +12,11 @@
  * - **For everyone.** The org's rules. An admin changes and removes them.
  * - **For you only.** The caller's own rules.
  * - **Add a rule.** The words, and for an admin, who the rule is for.
+ * - **Remove** (CRM-U17b-3). It runs at once and offers Undo, in a `SaveMark`
+ *   in the heading of the list that held the rule, and with Ctrl+Z. The mark
+ *   sits in the heading, so it stays when the row, or the last row, goes.
+ *   Undo writes the words again, so the rule has a new id and a new by-line.
+ *   One mark serves the card: it shows the last removal. No toast rises.
  * - **Your choices in the chat.** What the caller picked on a question in
  *   the chat, which waits for a CRM admin. Clear goes back to the AI's
  *   choice (CRM-Q33 part 4).
@@ -21,10 +26,12 @@
  */
 
 import Button from "@/components/ui/Button";
+import SaveMark, { type SaveMarkProps } from "@/components/ui/SaveMark";
 import { Textarea } from "@/components/ui/Input";
 import { SelectButton } from "@/components/ui/SelectButton";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
+import { IDLE_ACTION, useAction } from "@/lib/useAction";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { useState } from "react";
 
@@ -43,7 +50,6 @@ import {
   NO_MY_RULES,
   NO_ORG_RULES,
   ORG_HEADING,
-  REMOVED_LINE,
   REMOVE_LABEL,
   RULES_KEY,
   RULES_NOTE,
@@ -67,6 +73,7 @@ import {
   type RulesGate,
   type RulesRead,
 } from "../lib/rules";
+import { removeRuleSpec } from "../lib/saveUndo";
 import { Card } from "./SettingsCards";
 
 // ── The read ───────────────────────────────────────────────────────────────
@@ -158,16 +165,22 @@ function RuleList({
   rules,
   handlers,
   now,
+  mark,
 }: {
   heading: string;
   empty: string;
   rules: BusinessRule[];
   handlers: RuleHandlers;
   now?: Date;
+  /** The result of a removal from this list. */
+  mark: SaveMarkProps["action"];
 }) {
   return (
     <div className="border-b border-border/60">
-      <h3 className="px-4 pt-3 text-[11px] font-medium text-muted-foreground">{heading}</h3>
+      <div className="flex flex-wrap items-start justify-between gap-x-3 px-4 pt-3">
+        <h3 className="flex min-h-6 items-center text-[11px] font-medium text-muted-foreground">{heading}</h3>
+        <SaveMark action={mark} />
+      </div>
       {rules.length === 0 ? (
         <p className="px-4 py-3 text-xs text-muted-foreground">{empty}</p>
       ) : (
@@ -287,6 +300,7 @@ export function BusinessRulesView({
   choices,
   onClear,
   now,
+  removal,
 }: {
   read: RulesRead | undefined;
   failed: boolean;
@@ -296,7 +310,10 @@ export function BusinessRulesView({
   choices: MyChoice[];
   onClear: (choice: MyChoice) => void;
   now?: Date;
+  /** The last removal: the list that held the rule, and its mark. */
+  removal?: { scope: RuleScope; action: SaveMarkProps["action"] } | null;
 }) {
+  const markOf = (scope: RuleScope) => (removal?.scope === scope ? removal.action : IDLE_ACTION);
   if (read?.off) return null;
   if (read === undefined) {
     return (
@@ -320,8 +337,8 @@ export function BusinessRulesView({
   const { org, mine } = splitRules(read.body.rules);
   return (
     <Card title={RULES_TITLE} note={RULES_NOTE}>
-      <RuleList heading={ORG_HEADING} empty={NO_ORG_RULES} rules={org} handlers={handlers} now={now} />
-      <RuleList heading={MINE_HEADING} empty={NO_MY_RULES} rules={mine} handlers={handlers} now={now} />
+      <RuleList heading={ORG_HEADING} empty={NO_ORG_RULES} rules={org} handlers={handlers} now={now} mark={markOf("org")} />
+      <RuleList heading={MINE_HEADING} empty={NO_MY_RULES} rules={mine} handlers={handlers} now={now} mark={markOf("me")} />
       <AddRule canAdmin={read.body.can_admin} busy={handlers.busy === "add"} onAdd={onAdd} />
       <MyChoices choices={choices} busy={handlers.busy} onClear={onClear} now={now} />
     </Card>
@@ -334,6 +351,11 @@ export default function BusinessRulesCard() {
   const { read, failed, refresh } = useRules(true);
   const mine = useCachedResource<{ choices: MyChoice[] }>(MY_CHOICES_KEY, () => api.listMyChoices());
   const [busy, setBusy] = useState<string | null>(null);
+  // One mark for each removal of the card. `removed` names the last one.
+  const removal = useAction();
+  const [removed, setRemoved] = useState<{ id: string; scope: RuleScope } | null>(null);
+  // A second Remove waits for the first: `useAction` would skip it silently.
+  const removing = removal.phase === "running" ? (removed?.id ?? null) : null;
 
   async function run(key: string, work: () => Promise<unknown>, done: string, fallback: string) {
     setBusy(key);
@@ -355,13 +377,17 @@ export default function BusinessRulesCard() {
       failed={failed}
       onRetry={refresh}
       handlers={{
-        busy,
+        busy: busy ?? removing,
         onChange: (rule, body) =>
           run(rule.id, () => api.changeRule(rule.id, body), SAVED_LINE, "That change did not save."),
-        onRemove: (rule) =>
-          void run(rule.id, () => api.removeRule(rule.id), REMOVED_LINE, "That rule was not removed."),
+        onRemove: (rule) => {
+          if (removal.phase === "running") return;
+          setRemoved({ id: rule.id, scope: rule.scope });
+          void removal.run(removeRuleSpec({ api, rule }));
+        },
       }}
       onAdd={(body, scope) => run("add", () => api.addRule(body, scope), SAVED_LINE, "That rule did not save.")}
+      removal={removed ? { scope: removed.scope, action: removal } : null}
       choices={mine.data?.choices ?? []}
       onClear={(choice) =>
         void run(choice.id, () => api.clearMyChoice(choice.id), CLEARED_LINE, "That choice was not cleared.")

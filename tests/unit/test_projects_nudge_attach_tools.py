@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from acb_skills.ask_tools import CARD_DECLINED, card_outcome_text
 
 pytest.importorskip("skill_projects", reason="skill-projects not installed")
 
@@ -107,7 +108,7 @@ async def test_the_nudge_card_names_the_person_and_the_task(monkeypatch) -> None
 async def test_a_declined_nudge_writes_nothing(monkeypatch) -> None:
     deny(monkeypatch)
     calls = fake_gateway(monkeypatch, tw.responder)
-    assert await skill_projects.nudge_task(WAITER) == tw.W.CANCELLED
+    assert await skill_projects.nudge_task(WAITER) == card_outcome_text(CARD_DECLINED)
     assert writes(calls) == []
 
 
@@ -358,7 +359,7 @@ async def test_the_attach_card_names_the_file_its_size_and_the_task(monkeypatch)
 async def test_a_declined_attach_writes_nothing(monkeypatch) -> None:
     deny(monkeypatch)
     calls = fake_gateway(monkeypatch, tw.responder)
-    assert await skill_projects.attach_to_task(UUID, "brief.pdf") == tw.W.CANCELLED
+    assert await skill_projects.attach_to_task(UUID, "brief.pdf") == card_outcome_text(CARD_DECLINED)
     assert writes(calls) == []
 
 
@@ -506,4 +507,4 @@ def test_the_accessor_refuses_a_file_over_the_read_cap(ws, monkeypatch) -> None:
     monkeypatch.setattr(_real_tools, "MAX_FILE_BYTES", 8)
     _put(ws, SID_A, "big.bin", b"123456789")
     got = _bytes_of(ws, SID_A, "big.bin")
-    assert isinstance(got, str) and "at most 8 bytes" in got
+    assert isinstance(got, str) and "Attach a smaller file" in got

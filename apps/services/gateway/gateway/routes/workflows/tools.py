@@ -8,8 +8,9 @@ Action Broker**, so disposition/approval semantics are the broker's policy,
 not the engine's (fail closed: no handler → refused).
 
 The catalog is served from here + the integrations registry, so the palette
-can only ever offer what the platform actually has (spec D7): integrations
-without a registered action appear in the catalog as available-but-actionless.
+can only ever offer what the platform actually has (spec D7). An integration
+without a registered action is hidden from the palette and the search (owner
+Q7, WFC-2), and ``catalog._integration_entries`` still lists it.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import branded
 from gateway.routes.workflows.engine.handlers import NodeExecutionError
 from gateway.routes.workflows.engine.tool_args import check_args, parse_args_schema
 
@@ -274,7 +276,7 @@ register_tool(
     WorkflowToolSpec(
         action=NOTIFY_ACTIVITY,
         label="Post notification",
-        description="Post a message to the Metorite activity feed.",
+        description=branded("Post a message to the Metorite activity feed."),
         integration=None,
         read_only=False,
         destructive=False,

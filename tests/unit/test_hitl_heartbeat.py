@@ -27,7 +27,7 @@ def test_resolved_future_returns_answer():
 def test_heartbeat_touches_active_flag_between_slices(monkeypatch):
     touched: list[str] = []
 
-    async def _touch(tid: str) -> None:
+    async def _touch(tid: str, *, organization_id) -> None:
         touched.append(tid)
 
     monkeypatch.setattr(stream_relay, "touch_active", _touch)
@@ -45,7 +45,7 @@ def test_heartbeat_touches_active_flag_between_slices(monkeypatch):
 
 
 def test_answer_arriving_mid_slice_resolves(monkeypatch):
-    async def _touch(_tid: str) -> None:
+    async def _touch(_tid: str, *, organization_id) -> None:
         pass
 
     monkeypatch.setattr(stream_relay, "touch_active", _touch)
@@ -65,7 +65,7 @@ def test_slice_timeout_does_not_cancel_the_future(monkeypatch):
     """A slice expiry must not cancel the shared future — the next slice (or a
     late resolve_user_input) still needs it pending."""
 
-    async def _touch(_tid: str) -> None:
+    async def _touch(_tid: str, *, organization_id) -> None:
         pass
 
     monkeypatch.setattr(stream_relay, "touch_active", _touch)

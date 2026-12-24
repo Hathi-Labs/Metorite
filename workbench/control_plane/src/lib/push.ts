@@ -1,3 +1,5 @@
+import { brand, productName } from "@/lib/brand";
+
 /**
  * Web push in the browser (WS-66 PN-1).
  *
@@ -41,7 +43,7 @@
  */
 
 /** The service worker script, at the root so its scope can be `/`. */
-export const SERVICE_WORKER_URL = "/sw.js";
+export const SERVICE_WORKER_URL = brand().key === "metorite" ? "/sw.js" : `/sw.js?brand=${brand().key}`;
 
 /** The BFF of the gateway's `/push` routes (`app/api/push/[...path]`). */
 const API = "/api/push";
@@ -188,8 +190,12 @@ function sameKey(sub: PushSubscription, key: Uint8Array): boolean {
 
 /** The gateway's answer to `GET /push/public-key`. */
 export type KeyAnswer =
-  /** `prompt`: `PUSH_PROMPT_ORGS` holds the org (OB-8). Absent reads false. */
-  | { kind: "key"; key: string; prompt: boolean }
+  /**
+   * `prompt`: `PUSH_PROMPT_ORGS` holds the org (OB-8). `interrupts`:
+   * `PUSH_INTERRUPTS_ORGS` holds it (PUSH-ASK), which opens the desktop chat
+   * card and the push column of the account switcher. Absent reads false.
+   */
+  | { kind: "key"; key: string; prompt: boolean; interrupts: boolean }
   | { kind: "off" }
   | { kind: "not-configured" }
   | { kind: "error" };
@@ -200,9 +206,9 @@ export async function fetchPublicKey(): Promise<KeyAnswer> {
     if (res.status === 404) return { kind: "off" };
     if (res.status === 503) return { kind: "not-configured" };
     if (!res.ok) return { kind: "error" };
-    const body = (await res.json()) as { public_key?: unknown; prompt?: unknown };
+    const body = (await res.json()) as { public_key?: unknown; prompt?: unknown; interrupts?: unknown };
     return typeof body.public_key === "string" && body.public_key
-      ? { kind: "key", key: body.public_key, prompt: body.prompt === true }
+      ? { kind: "key", key: body.public_key, prompt: body.prompt === true, interrupts: body.interrupts === true }
       : { kind: "error" };
   } catch {
     return { kind: "error" };
@@ -211,7 +217,43 @@ export async function fetchPublicKey(): Promise<KeyAnswer> {
 
 export type EnableResult =
   | { ok: true }
-  | { ok: false; reason: "unsupported" | "denied" | "dismissed" | "unavailable" | "refused"; message: string };
+  | {
+      ok: false;
+      reason: "unsupported" | "denied" | "dismissed" | "unavailable" | "refused";
+      message: string;
+      /** An address that the member copies, because a page cannot link to it. */
+      copy?: string;
+    };
+
+/** Where Brave holds "Use Google services for push messaging". */
+export const BRAVE_PUSH_SETTINGS = "brave://settings/privacy";
+
+/** Brave adds `navigator.brave`. It ships with push messaging off. */
+function isBrave(): boolean {
+  return Boolean((navigator as Navigator & { brave?: { isBrave?: unknown } }).brave?.isBrave);
+}
+
+/** The browser made no subscription. A retry alone fails the same way, so the
+ * text names what the member changes first. */
+function subscribeFailed(): EnableResult {
+  if (isBrave()) {
+    return {
+      ok: false,
+      reason: "unavailable",
+      message:
+        `Brave has push messaging turned off. Open ${BRAVE_PUSH_SETTINGS}, turn on ` +
+        '"Use Google services for push messaging", restart Brave, then turn notifications on again.',
+      copy: BRAVE_PUSH_SETTINGS,
+    };
+  }
+  return {
+    ok: false,
+    reason: "unavailable",
+    message:
+      "This browser's push service did not accept the request. Allow push messaging in the browser " +
+      "settings, or use another browser. Then turn notifications on again.",
+  };
+}
 
 /**
  * True when another account of the switcher stays on this browser. Only then
@@ -224,6 +266,22 @@ export type OthersStay = () => Promise<boolean>;
 const NO_OTHERS: OthersStay = async () => false;
 
 /**
+ * Where `enablePush` sends the subscription: the body of
+ * `PushSubscription.toJSON()` and the user agent. The default saves it for the
+ * signed-in account (`POST /api/push/subscriptions`). The account switcher
+ * passes `saveForSlot` (`accountPush.ts`), so a tap saves it for another
+ * account of this browser, as that account (PUSH-ASK).
+ */
+export type SaveSubscription = (body: Record<string, unknown>) => Promise<Response>;
+
+const SAVE_FOR_ME: SaveSubscription = (body) =>
+  fetch(`${API}/subscriptions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+/**
  * Turn push on for this device. **Call it from a click handler only**: the
  * browser shows its permission prompt here, and only here.
  *
@@ -232,9 +290,12 @@ const NO_OTHERS: OthersStay = async () => false;
  * browser holds the subscription, and this member only needs a row, so it
  * POSTs the subscription that exists and shows no second prompt.
  */
-export async function enablePush(othersStay: OthersStay = NO_OTHERS): Promise<EnableResult> {
+export async function enablePush(
+  othersStay: OthersStay = NO_OTHERS,
+  save: SaveSubscription = SAVE_FOR_ME,
+): Promise<EnableResult> {
   if (pushSupport() !== "supported") {
-    return { ok: false, reason: "unsupported", message: "This browser cannot show notifications from Metorite." };
+    return { ok: false, reason: "unsupported", message: `This browser cannot show notifications from ${productName()}.` };
   }
   // FIRST, while the tap still counts (see the module note). A granted
   // permission needs no prompt, and a browser shows none for it.
@@ -247,26 +308,41 @@ export async function enablePush(othersStay: OthersStay = NO_OTHERS): Promise<En
     return { ok: false, reason: "dismissed", message: "Notifications stay off. Tap again to allow them." };
   }
   const answer = await fetchPublicKey();
+  if (answer.kind === "error") return { ok: false, reason: "unavailable", message: unreachable() };
   if (answer.kind !== "key") {
     return { ok: false, reason: "unavailable", message: "Notifications are not set up on this server yet." };
   }
+  // Each step fails for its own cause, so each one has its own text.
+  let reg: ServiceWorkerRegistration;
   try {
     await navigator.serviceWorker.register(SERVICE_WORKER_URL, { scope: "/" });
-    const reg = await navigator.serviceWorker.ready;
+    reg = await navigator.serviceWorker.ready;
+  } catch {
+    return {
+      ok: false,
+      reason: "unavailable",
+      message:
+        `${productName()} could not start its background service in this browser. Allow site data, ` +
+        "and leave private mode if it is on. Then reload the page and turn notifications on again.",
+    };
+  }
+  let sub: PushSubscription;
+  let reuse: boolean;
+  try {
     const key = base64UrlToBytes(answer.key);
     const held = await reg.pushManager.getSubscription();
     // A subscription made with an older key cannot receive a push signed
     // with the new one, for ANY account. Replace it.
     if (held && !sameKey(held, key)) await held.unsubscribe();
-    const reuse = held !== null && sameKey(held, key);
-    const sub = reuse
-      ? held
+    reuse = held !== null && sameKey(held, key);
+    sub = reuse
+      ? held!
       : await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-    const res = await fetch(`${API}/subscriptions`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...sub.toJSON(), user_agent: navigator.userAgent }),
-    });
+  } catch {
+    return subscribeFailed();
+  }
+  try {
+    const res = await save({ ...sub.toJSON(), user_agent: navigator.userAgent });
     if (!res.ok) {
       // The server did not keep it. Unsubscribe only a subscription this tap
       // made, and only when no other account of this browser needs it.
@@ -277,17 +353,22 @@ export async function enablePush(othersStay: OthersStay = NO_OTHERS): Promise<En
       return {
         ok: false,
         reason: "refused",
-        message: typeof detail === "string" ? detail : "Metorite could not save this device. Try again.",
+        message: typeof detail === "string" ? detail : `${productName()} could not save this device. Reload the page, then turn notifications on again.`,
       };
     }
     return { ok: true };
   } catch {
-    return { ok: false, reason: "unavailable", message: "This browser could not turn notifications on. Try again." };
+    return { ok: false, reason: "unavailable", message: unreachable() };
   }
 }
 
+/** The request did not reach the server. */
+function unreachable(): string {
+  return `${productName()} could not reach the server. Check your connection, then turn notifications on again.`;
+}
+
 export const BLOCKED_MESSAGE =
-  "Notifications are blocked for Metorite in this browser. Allow them in the site settings, then come back.";
+  `Notifications are blocked for ${productName()} in this browser. Allow them in the site settings, then come back.`;
 
 /**
  * Turn push off for this member on this device: delete the member's row.
@@ -396,6 +477,9 @@ export interface TestCounts {
 
 /** What the section says after "Send a test". */
 export function testMessage(status: number, counts: Partial<TestCounts> | null): { ok: boolean; message: string } {
+  if (status === 0) {
+    return { ok: false, message: `${productName()} could not reach the server. Check your connection, then send the test again.` };
+  }
   if (status === 429) return { ok: false, message: "A test notification is already on its way." };
   if (status === 503) return { ok: false, message: "Notifications are not set up on this server yet." };
   if (status < 200 || status >= 300 || !counts) {

@@ -30,6 +30,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { auth, isAuthEnabled, isAuthConfigured } from "@/auth";
 import { isSlotCookieName } from "@/lib/accountSlots";
+import { MACHINE_HEALTH_PATHS } from "@/lib/machineHealthNames";
 
 /** NextAuth's own endpoints, which must stay reachable to sign anybody in. */
 const AUTH_ROUTES = "/api/auth";
@@ -64,11 +65,31 @@ const PUBLIC_PAGES = new Set([
   "/favicon-reply.png",
   "/favicon-needs.svg",
   "/favicon-reply.svg",
+  // AROH-8 (task 4947): the two onboarding pictures. The sign-in page shows
+  // one to a person with no session, and the image optimizer fetches it with
+  // no cookie. They are fixed brand files with no member data.
+  "/onboarding/aroh.webp",
+  "/onboarding/metorite.webp",
+  // AROH-10f (task 6050): the four photographs of the Aroh onboarding frame.
+  // The sign-in page of an Aroh build shows one to a person with no session.
+  // They are fixed brand files with no member data. These exact paths only.
+  // Fences: `proxy.test.ts` and `components/onboarding/arohOnboarding.test.tsx`.
+  "/onboarding/aroh/sky.webp",
+  "/onboarding/aroh/meadow.webp",
+  "/onboarding/aroh/aura.webp",
+  "/onboarding/aroh/night.webp",
   // WS-66 PN-1: the service worker of web push. A browser fetches the script
   // again with no cookie to check for an update, and a redirect to /signin is
   // not a script, so the update fails. It is a fixed file with no member data
   // and no fetch handler (`public/sw.js`).
   "/sw.js",
+  // TC-L7: the worker of the Android share sheet, for the same reason. It is a
+  // fixed file, and it answers the POST of `/team-chats/share` only.
+  "/share-worker.js",
+  // TC-L7: the share sheet sends a file here as a POST. A redirect to /signin
+  // keeps the method, so it would send the file there. The route reads no body
+  // and opens `/team-chats`, which asks for the session.
+  "/team-chats/share",
   // WS-17 EM-T3c: where an IT admin lands after approving Metorite in
   // Microsoft. That admin has no Metorite session. The page reads one token
   // from a fixed set, makes no fetch and renders fixed copy only.
@@ -78,6 +99,16 @@ const PUBLIC_PAGES = new Set([
   // client id. It is the same public JSON for every caller and names nobody.
   // With MCP_OAUTH_ENABLED off the route answers 404.
   "/oauth/mcp-client.json",
+  // BOX-ON-0 (task 4779): the one command that connects a fresh box. That box
+  // has no session. It is fixed script text of this build, with no member data
+  // and no value of the request (`lib/connectBoxScripts.ts`). This exact path
+  // only. Fences: `proxy.test.ts` and `lib/connectBoxScripts.test.ts`.
+  "/connect-box.sh",
+  // MCAP-5a (task 5122): the five files that a box fetches to report its
+  // health. Fixed text of this build, with no member data and no value of the
+  // request (`lib/machineHealthFiles.ts`). These exact paths only, from the
+  // fixed allow-list. Fences: `proxy.test.ts` and `lib/machineHealthFiles.test.ts`.
+  ...MACHINE_HEALTH_PATHS,
 ]);
 
 /**

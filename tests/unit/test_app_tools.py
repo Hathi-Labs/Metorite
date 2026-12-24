@@ -8,8 +8,7 @@ publish-time admin review gate it adds to ``gateway.routes.apps.publish``:
 * ``merge_tool_args`` — the frozen-constraint security property (constraints
   always win over caller-supplied args).
 * The route (``call_app_tool``), called directly as a plain async function
-  (mirrors ``tests/unit/test_whatsapp_bridge.py``'s convention — this
-  codebase does not use TestClient+dependency_overrides for gateway routes;
+  (this file does not use TestClient+dependency_overrides for a gateway route;
   DB-touching helpers are monkeypatched instead so every test stays hermetic
   and fast): scope-not-declared → 403, unknown tool → 404, a read-only tool
   runs without confirm, a destructive tool 409s without confirm and executes
@@ -460,12 +459,17 @@ class _PublishFakeDB:
         self.closed = False
         self._next_version = next_version
         self._approved_hash = approved_hash
+        #: The app row that the row lock answers (task 3975). Set by
+        #: :func:`_patch_publish`.
+        self.app_row: Any = None
 
     async def execute(self, sql: Any, params: dict | None = None) -> _PublishResult:
         s = str(sql)
         self.executed.append((s, params))
         if "MAX(version)" in s:
             return _PublishResult(one=self._next_version)
+        if "FOR NO KEY UPDATE" in s:
+            return _PublishResult(one=self.app_row)
         if "review_status = 'approved'" in s:
             matched = (
                 self._approved_hash is not None
@@ -510,10 +514,11 @@ def _patch_publish(
     async def _noop(*_a: Any, **_k: Any) -> None:
         return None
 
+    fake_db.app_row = row
     monkeypatch.setattr(publish, "get_app_or_404", _fake_get_app_or_404)
     monkeypatch.setattr(publish, "_tenant_session", _tenant_session)
     monkeypatch.setattr(publish, "sync_workspace_best_effort", _noop)
-    monkeypatch.setattr(publish, "record_app_audit", _noop)
+    monkeypatch.setattr(publish, "record_app_audit_bound", _noop)
     monkeypatch.setattr(publish, "publish_app_activity", lambda *a, **k: None)
 
     proposed: list[dict[str, Any]] = []

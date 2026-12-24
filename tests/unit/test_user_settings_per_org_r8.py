@@ -39,6 +39,7 @@ from sqlalchemy.exc import DBAPIError
 
 # The two-org phase-4 fixture and its DB gate. Used by name for injection.
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.r8_roles import member_in_tx, rows_in_org
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -253,6 +254,12 @@ CREATE TABLE user_settings (
 );
 ALTER TABLE user_settings ADD CONSTRAINT gtd_settings_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+"""
+
+# The second half of the shape. The test writes its rows and makes the login
+# a member of h256_owner between the two halves: a login that is not a
+# superuser (Cloud SQL) could do neither after it (task 5379).
+_PROD_RLS = """
 ALTER TABLE user_settings OWNER TO h256_owner;
 ALTER TABLE user_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_settings FORCE ROW LEVEL SECURITY;
@@ -284,6 +291,8 @@ def test_239_replays_on_the_production_shape(db, orgs: int) -> None:
                 "INSERT INTO user_settings (user_id, timezone, organization_id) "
                 "VALUES (:u, 'UTC', CAST(:o AS uuid))"),
                 {"u": f"m{i}@h256.test", "o": org})
+        member_in_tx(conn, "h256_owner")
+        _run(conn, _PROD_RLS)
         assert _pk(conn) == ["PRIMARY KEY (user_id)"]
 
         conn.execute(text("SET LOCAL ROLE h256_owner"))
@@ -291,18 +300,26 @@ def test_239_replays_on_the_production_shape(db, orgs: int) -> None:
         _run(conn, _body())
         conn.execute(text("RESET ROLE"))
 
+        def _count(where: str = "") -> int:
+            # FORCE RLS binds a login that is not a superuser, so count each
+            # org with its tenant bound.
+            return sum(rows_in_org(
+                conn, org, "SELECT count(*) FROM user_settings "
+                f"WHERE organization_id = CAST(:org AS uuid){where}")[0][0]
+                for org in (db.org_a, db.org_b))
+
         assert _pk(conn) == ["PRIMARY KEY (organization_id, user_id)"]
-        assert conn.execute(text("SELECT count(*) FROM user_settings")).scalar() == orgs
+        assert _count() == orgs
         # The re-key is the point: one address now holds a row in each org.
         for org in (db.org_a, db.org_b):
-            conn.execute(text(
-                "INSERT INTO user_settings (user_id, timezone, organization_id) "
-                "VALUES ('m0@h256.test', 'UTC', CAST(:o AS uuid)) "
-                "ON CONFLICT (organization_id, user_id) DO NOTHING"), {"o": org})
-        both = conn.execute(text(
-            "SELECT count(*) FROM user_settings WHERE user_id = 'm0@h256.test'"
-        )).scalar()
-        assert both == 2
+            with conn.begin_nested():
+                conn.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
+                             {"o": org})
+                conn.execute(text(
+                    "INSERT INTO user_settings (user_id, timezone, organization_id) "
+                    "VALUES ('m0@h256.test', 'UTC', CAST(:o AS uuid)) "
+                    "ON CONFLICT (organization_id, user_id) DO NOTHING"), {"o": org})
+        assert _count(" AND user_id = 'm0@h256.test'") == 2
     finally:
         trans.rollback()
         conn.close()

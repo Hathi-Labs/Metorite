@@ -100,6 +100,7 @@ from gateway.routes.projects.core import (
     ACTOR_VIA,
     ListResponse,
     _tenant_session,
+    acting_task_source,
     actor,
     clean_payload,
     load_default_status,
@@ -378,7 +379,8 @@ def _source(user: Any) -> str:
     via = ACTOR_VIA.get("")
     if getattr(user, "agent", None) is not None or via.startswith("mcp:"):
         return "api"
-    if via.startswith("chat:"):
+    # H-444 gap 5: a dispatched run is the assistant at work, as a chat is.
+    if via.startswith(("chat:", "dispatch:")):
         return "chat"
     # No caller sends a WhatsApp stamp yet. RM-9 adds that arm, and the
     # CHECK of migration 307 already holds `whatsapp` for it.
@@ -951,7 +953,8 @@ async def promote_reminder(
             db, me, project_id, project_id, str(status.id), {
                 "title": row.title,
                 "description": row.notes,
-                "source": "manual",
+                # Task 6270: a dispatched run or a sandbox call stamps `agent`.
+                "source": acting_task_source(user, "manual"),
             })
         task_id = str(task.id)
         updated = await _close(db, reminder_id, me, "done", "promoted", task_id)

@@ -8,7 +8,13 @@ export type RunStatus =
 export type TriggerKind = "manual" | "api" | "schedule" | "webhook" | "event";
 export type NodeType =
   | "trigger" | "agent" | "tool" | "module" | "condition" | "set"
-  | "approval" | "wait" | "output";
+  | "approval" | "wait" | "output"
+  // WFC-4a-1: each node type of the engine (`graph.NODE_TYPES`), so a graph
+  // from the API or the Copilot draws. Only `human_step` has a palette item.
+  // `channel_post` (CH-TEAM-2b) draws only. The palette does not drop it.
+  | "human_step" | "studio_write" | "pm_task" | "pm_lifecycle" | "channel_post"
+  // WB-46b-1: a pause until the next WhatsApp message of the same person.
+  | "wait_for_message";
 
 export type WorkflowNodeData = {
   label: string;
@@ -126,12 +132,42 @@ export type RunEvent = {
   ts?: number;
 };
 
+/**
+ * An agent that the catalog OFFERS. Since WFC-2 (D223) the gateway
+ * offers one: Ask Mira. A graph from before may still name another agent, and
+ * the gateway still runs it, but the palette never offers it again.
+ */
 export type CatalogAgent = {
+  /** The runtime name that a node stores in `config.agent` ("orchestrator"). */
   name: string;
+  /** The member's name of the step ("Ask Mira"). Show this, never `name`. */
+  label?: string;
   description: string;
   tags: string[];
   integrations: string[];
 };
+
+/**
+ * The names of the old agent registry that a workflow no longer offers
+ * (WFC-2c, D223). The inspector says "retired" only for one of these names.
+ * An agent of the org, a typo, or an Ask Mira node when the catalog does not
+ * load is not retired. Fence: `tests/unit/test_workflows_catalog_offer.py`
+ * holds this list equal to `_AGENT_REGISTRY` less `catalog.OFFERED_AGENTS`.
+ */
+export const RETIRED_AGENT_NAMES: readonly string[] = [
+  "apis-config",
+  "app-builder",
+  "crm-assistant",
+  "email-assistant",
+  "projects-assistant",
+  "task-manager",
+  "whatsapp-assistant",
+];
+
+/** The member's name of an offered agent. */
+export function agentLabel(agent: CatalogAgent): string {
+  return agent.label || agent.name;
+}
 
 /** One declared argument of a tool action, parsed server-side. */
 export type ToolArg = {
@@ -187,6 +223,8 @@ export type ModuleDetail = ModuleSummary & {
 export type Catalog = {
   node_types: { type: NodeType; category: string; label: string; description: string }[];
   condition_ops: string[];
+  /** The event topics of the org. WhatsApp `channel.message` shows only on the flag. */
+  event_topics?: { source: string; event_type: string; label: string }[];
   agents: CatalogAgent[];
   integrations: CatalogIntegration[];
   tools: CatalogTool[];
@@ -276,9 +314,20 @@ export function categoryForType(type: NodeType): string {
     type === "condition" ||
     type === "set" ||
     type === "approval" ||
-    type === "wait"
+    type === "wait" ||
+    type === "human_step" ||
+    type === "wait_for_message"
   )
     return "logic";
+  // A write to an app of Metorite, or a post to a team channel, draws as an
+  // action, beside the tools.
+  if (
+    type === "studio_write" ||
+    type === "pm_task" ||
+    type === "pm_lifecycle" ||
+    type === "channel_post"
+  )
+    return "tool";
   return type;
 }
 

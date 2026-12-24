@@ -131,7 +131,9 @@ FILLED_SQL = (
 _CORE_ROWS = "SELECT * FROM {table} WHERE organization_id = CAST(:org AS uuid)"
 _MODULE_ROWS = (
     "SELECT * FROM crm_module_records "
-    "WHERE organization_id = CAST(:org AS uuid) AND module = :module"
+    "WHERE organization_id = CAST(:org AS uuid) AND module = :module "
+    # MIR-1b: the fill rank counts no row of the Salesforce mirror.
+    "AND ext_source IS DISTINCT FROM 'salesforce'"
 )
 
 
@@ -181,6 +183,7 @@ def _read_sql(rows: str, pairs: Callable[[str], str]) -> str:
         " UNION SELECT key FROM agg"
         " UNION SELECT :prefix || d.key FROM crm_field_defs d"
         " WHERE d.organization_id = CAST(:org AS uuid) AND d.entity = :entity"
+        " AND d.source IS DISTINCT FROM 'salesforce'"
         " AND d.key <> ALL(CAST(:std AS text[]))"
         "), "
         f"n AS (SELECT count(*) AS total FROM ({rows}) t) "
@@ -188,6 +191,9 @@ def _read_sql(rows: str, pairs: Callable[[str], str]) -> str:
         " COALESCE(s.distinct_count, 0) AS distinct_count, now() AS computed_at"
         " FROM keys k CROSS JOIN n"
         " LEFT JOIN agg a ON a.key = k.key LEFT JOIN sdist s ON s.key = k.key"
+        # The UNION of ``keys`` returns no fixed order, so the order of the
+        # keys could differ between two orgs with the same keys (task 5472).
+        " ORDER BY k.key"
     )
 
 

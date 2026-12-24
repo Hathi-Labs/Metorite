@@ -23,15 +23,32 @@
 import { AppTopBar } from "@/components/AppTopBar";
 import Button from "@/components/ui/Button";
 import ElicitationCard from "@/components/ElicitationCard";
+import { QuestionsView } from "@/app/projects/components/QuestionsView";
+import { useQuestionsBadge } from "@/app/projects/components/useQuestionsBadge";
 import { agentRunsApi } from "@/app/projects/lib/api";
+import { taskHref as questionTaskHref } from "@/app/projects/lib/agentQuestions";
 import { answerPayload, cardQuestion } from "@/app/projects/lib/agentRuns";
 import { relativeTime } from "@/lib/taskCard";
 import type { ElicitationAnswers } from "@/lib/elicitationAnswer";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 
 import type { PendingAction } from "@/app/api/actions/pending/route";
 
+import { rowTitle as actionRowTitle } from "./lib/approvalSummary";
+import { ApprovalTabs } from "./components/ApprovalTabs";
+import { KeptAction } from "./components/KeptAction";
+import { type Kept, keepAfter, listRows, outcomeOf } from "./lib/approvalOutcome";
+import {
+  FULL_LIST_HREF,
+  FULL_LIST_LABEL,
+  type ApprovalTab,
+  QUESTIONS_READ_FAILED,
+  activeTab,
+  tabsPending,
+  tabsShown,
+  waitingSectionOn,
+} from "./lib/approvalTabs";
 import {
   actionIdFromSearch,
   afterLoad,
@@ -49,7 +66,7 @@ import {
   waitingCount,
   waitingRuns,
   type WaitingRun,
-} from "./lib/waitingForYou";
+} from "@/app/waiting/lib/waitingForYou";
 
 /**
  * The reader of `?action=<id>`. `useSearchParams` needs a Suspense boundary,
@@ -64,22 +81,45 @@ function ActionParam({ onAction }: { onAction: (id: string | null) => void }) {
   return null;
 }
 
+/** A copy of the record with one id left out. */
+function without<T>(record: Record<string, T>, id: string): Record<string, T> {
+  const rest = { ...record };
+  delete rest[id];
+  return rest;
+}
+
 export default function ApprovalsPage() {
   // The queue and how its last load ended. A failed load keeps the rows the
   // member sees (`afterLoad`), and never reads as an empty queue.
   const [queue, setQueue] = useState<QueueState<PendingAction>>({ rows: [], load: "pending" });
-  const rows = queue.rows;
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<Record<string, "approve" | "reject">>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
+  // The actions that ended badly, with their words (task 6736). A read of the
+  // queue does not clear them. Only the person's Close does.
+  const [kept, setKept] = useState<Record<string, Kept<PendingAction>>>({});
+  // The rows whose approve or reject runs now. A read does not take them away.
+  const [running, setRunning] = useState<Record<string, PendingAction>>({});
+  const listed = listRows(queue.rows, kept, running);
+  const rows = listed.filter((x) => !x.kept).map((x) => x.row);
+  // WS-55 EA-18c. The "For me" list of Projects. While its route is on
+  // (`AGENT_QUESTIONS_ORGS`), it replaces the CIV-14k section below and the
+  // page draws two tabs. `on` is false when the route answers 404.
+  const router = useRouter();
+  const questions = useQuestionsBadge();
+  const tabs = tabsShown(questions.on);
+  const [picked, setPicked] = useState<ApprovalTab | null>(null);
   // CIV-14k. The open agent questions of the member, oldest first. `null`
-  // means the agent-run routes are off, and then no list draws.
+  // means the agent-run routes are off, and then no list draws. It reads only
+  // while the questions route is off (`waitingSectionOn`).
   const [waiting, setWaiting] = useState<WaitingRun[] | null>(null);
   const [waitingBusy, setWaitingBusy] = useState<Record<string, boolean>>({});
   const [waitingErrors, setWaitingErrors] = useState<Record<string, string>>({});
   // The proposal a link names (MD-3a), and the row it marks.
   const [actionId, setActionId] = useState<string | null>(null);
-  const { marked, gone } = markedRow(rows, actionId, queue.load);
+  const { marked, gone: left } = markedRow(rows, actionId, queue.load);
+  // A kept action says more than "no longer waiting", so that line stays away.
+  const gone = left && !listed.some((x) => x.row.id.toLowerCase() === actionId);
   // Scroll to the marked row once, when it first shows. The queue reloads
   // every 15 seconds, and a reload must not pull the page back to the row.
   const scrolledTo = useRef<string | null>(null);
@@ -117,13 +157,20 @@ export default function ApprovalsPage() {
 
   useEffect(() => {
     void load();
-    void loadWaiting();
-    const t = setInterval(() => {
-      void load();
-      void loadWaiting();
-    }, 15_000);
+    const t = setInterval(() => void load(), 15_000);
     return () => clearInterval(t);
-  }, [load, loadWaiting]);
+  }, [load]);
+
+  const waitingOn = waitingSectionOn(questions.on, questions.failed);
+  useEffect(() => {
+    if (!waitingOn) {
+      setWaiting(null);
+      return;
+    }
+    void loadWaiting();
+    const t = setInterval(() => void loadWaiting(), 15_000);
+    return () => clearInterval(t);
+  }, [waitingOn, loadWaiting]);
 
   const answerWaiting = async (run: WaitingRun, answers: ElicitationAnswers) => {
     const question = openQuestion(run);
@@ -151,37 +198,63 @@ export default function ApprovalsPage() {
     }
   };
 
-  const act = async (id: string, action: "approve" | "reject") => {
+  const closeKept = (id: string) => {
+    // An old read can still hold the row. Its buttons must not come back.
+    if (kept[id]?.final) setQueue((q) => ({ ...q, rows: q.rows.filter((r) => r.id !== id) }));
+    setKept((k) => without(k, id));
+  };
+
+  const act = async (row: PendingAction, action: "approve" | "reject") => {
+    const id = row.id;
+    const before = kept[id];
     setBusy((b) => ({ ...b, [id]: action }));
-    setErrors((e) => {
-      const n = { ...e };
-      delete n[id];
-      return n;
-    });
+    setRunning((r) => ({ ...r, [id]: row }));
+    setErrors((e) => without(e, id));
+    let status: number | null = null;
+    let body: unknown = null;
     try {
       const res = await fetch(
         `/api/actions/pending/${encodeURIComponent(id)}/${action}`,
         { method: "POST" }
       );
-      const body = await res.json().catch(() => ({}));
-      if (res.ok && body.ok !== false) {
-        setQueue((q) => ({ ...q, rows: q.rows.filter((r) => r.id !== id) }));
-      } else {
-        setErrors((e) => ({
-          ...e,
-          [id]: body.error || `Could not ${action} this action.`,
-        }));
+      status = res.status;
+      body = await res.json().catch(() => null);
+    } catch {
+      // The request did not arrive. `status` stays null.
+    }
+    try {
+      const outcome = outcomeOf(action, status, body);
+      if (outcome.kind === "retry") {
+        // The caution of an earlier lost answer stays in `kept`. If that first
+        // request takes the row later, the page shows it again.
+        setErrors((e) => ({ ...e, [id]: outcome.words }));
+        return;
       }
-    } catch (err) {
-      setErrors((e) => ({ ...e, [id]: String(err) }));
+      setQueue((q) => ({ ...q, rows: q.rows.filter((r) => r.id !== id) }));
+      if (outcome.kind === "kept") {
+        setKept((k) => ({ ...k, [id]: keepAfter(row, outcome, before) }));
+        // The next read says if the row still waits. Then it gets its buttons.
+        void load();
+      } else {
+        setKept((k) => without(k, id));
+      }
     } finally {
-      setBusy((b) => {
-        const n = { ...b };
-        delete n[id];
-        return n;
-      });
+      setBusy((b) => without(b, id));
+      setRunning((r) => without(r, id));
     }
   };
+
+  // One count in the title bar: the route's "For me" count with the tabs on,
+  // else the CIV-14k list. The Projects badge and the My Day card say the same.
+  const waitingLen = tabs ? (questions.count ?? 0) : (waiting?.length ?? 0);
+  // The default tab is decided ONCE, when the queue read first lands, and the
+  // page does not flip it afterwards. The member's own pick always wins.
+  const defaultTab = useRef<ApprovalTab | null>(null);
+  if (tabs && defaultTab.current === null && queue.load !== "pending") {
+    defaultTab.current = activeTab(null, queue.load === "closed");
+  }
+  // `null`: the body waits for the default, so nothing draws and then moves.
+  const shownTab: ApprovalTab | null = !tabs ? "actions" : (picked ?? defaultTab.current);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -193,8 +266,8 @@ export default function ApprovalsPage() {
       <AppTopBar
         title="Approvals"
         subtitle={
-          waitingCount(waiting?.length ?? 0, rows.length) > 0
-            ? `${waitingCount(waiting?.length ?? 0, rows.length)} waiting`
+          waitingCount(waitingLen, rows.length) > 0
+            ? `${waitingCount(waitingLen, rows.length)} waiting`
             : undefined
         }
         tools={
@@ -211,6 +284,34 @@ export default function ApprovalsPage() {
       />
       <div className="min-h-0 flex-1 overflow-auto">
     <div className="mx-auto max-w-3xl px-4 py-6">
+      {tabsPending(questions.on, questions.failed) && (
+        <div className="mb-4 h-7 glass:pointer-coarse:h-10" aria-hidden="true" data-approval-tabs-reserved="" />
+      )}
+      {tabs && (
+        <ApprovalTabs active={shownTab ?? "actions"} questionCount={questions.count} onPick={setPicked} />
+      )}
+      {tabs && shownTab === "questions" && (
+        <section aria-label="Agent questions" className="flex flex-col" data-approval-questions="">
+          <div className="flex min-h-[12rem] flex-col rounded-lg border border-border bg-card/50">
+            <QuestionsView
+              embedded
+              projects={[]}
+              onOpenTask={(id) => router.push(questionTaskHref(id))}
+              onOpenProject={(id) => router.push(`/projects?project=${encodeURIComponent(id)}`)}
+              onChanged={questions.refresh}
+            />
+          </div>
+          <a
+            href={FULL_LIST_HREF}
+            className="mt-3 text-xs text-primary hover:underline"
+            data-approval-full-list=""
+          >
+            {FULL_LIST_LABEL}
+          </a>
+        </section>
+      )}
+      {shownTab === "actions" && (
+      <>
       {waiting !== null && waiting.length > 0 && (
         <section aria-label="Waiting for you" className="mb-8">
           <h2 className="text-sm font-semibold text-foreground">
@@ -292,6 +393,11 @@ export default function ApprovalsPage() {
       {/* One live region, always mounted, so a screen reader announces the
           line when it arrives. It is empty when there is nothing to say. */}
       <div role="status">
+        {questions.failed && questions.on === null && (
+          <p className="mt-4 text-xs text-destructive" data-approval-questions-failed="">
+            {QUESTIONS_READ_FAILED}
+          </p>
+        )}
         {queue.load === "failed" && (
           <p className="mt-4 text-xs text-destructive">
             Could not load the queue. Refresh to try again.
@@ -310,7 +416,7 @@ export default function ApprovalsPage() {
       </div>
 
       <div className="mt-4 flex flex-col gap-2">
-        {queue.load === "ok" && rows.length === 0 && (waiting?.length ?? 0) === 0 && (
+        {queue.load === "ok" && listed.length === 0 && (waiting?.length ?? 0) === 0 && (
           <div className="rounded-lg border border-border bg-card/50 px-4 py-8 text-center">
             <p className="text-sm text-muted-foreground">
               Nothing awaiting approval.
@@ -323,7 +429,8 @@ export default function ApprovalsPage() {
           </div>
         )}
 
-        {rows.map((r) => {
+        {listed.map(({ row: r, kept: ended }) => {
+          if (ended) return <KeptAction key={r.id} kept={ended} onClose={() => closeKept(r.id)} />;
           const args =
             (r.payload?.args as Record<string, unknown> | undefined) ?? {};
           // The row a link names wears the house selected look, the cursor
@@ -343,8 +450,12 @@ export default function ApprovalsPage() {
                 <span className="shrink-0 rounded border border-primary/20 bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
                   Awaiting review
                 </span>
-                <span className="font-mono text-foreground line-clamp-1 flex-1">
-                  {r.action}
+                <span
+                  className={`${
+                    actionRowTitle(r.action, r.payload).mono ? "font-mono " : ""
+                  }text-foreground line-clamp-1 flex-1`}
+                >
+                  {actionRowTitle(r.action, r.payload).title}
                 </span>
                 {r.destructive && (
                   <span className="shrink-0 rounded border border-warning/20 bg-warning/10 px-1.5 py-0.5 text-[10px] text-warning">
@@ -370,21 +481,23 @@ export default function ApprovalsPage() {
                 </pre>
               )}
 
-              {errors[r.id] && (
-                <p className="mt-1.5 text-destructive">{errors[r.id]}</p>
+              {(errors[r.id] ?? kept[r.id]?.words) && (
+                <p className="mt-1.5 text-destructive" role="alert">
+                  {errors[r.id] ?? kept[r.id]?.words}
+                </p>
               )}
 
               <div className="mt-2 flex gap-1.5">
                 <button
                   disabled={!!busy[r.id]}
-                  onClick={() => act(r.id, "approve")}
+                  onClick={() => act(r, "approve")}
                   className="rounded bg-primary/10 px-2.5 py-1 text-primary hover:bg-primary/15 disabled:opacity-50 transition-colors"
                 >
                   {busy[r.id] === "approve" ? "Applying…" : "Approve & run"}
                 </button>
                 <button
                   disabled={!!busy[r.id]}
-                  onClick={() => act(r.id, "reject")}
+                  onClick={() => act(r, "reject")}
                   className="rounded bg-secondary/50 px-2.5 py-1 text-muted-foreground hover:bg-secondary disabled:opacity-50 transition-colors"
                 >
                   {busy[r.id] === "reject" ? "Rejecting…" : "Reject"}
@@ -394,6 +507,8 @@ export default function ApprovalsPage() {
           );
         })}
       </div>
+      </>
+      )}
     </div>
       </div>
     </div>

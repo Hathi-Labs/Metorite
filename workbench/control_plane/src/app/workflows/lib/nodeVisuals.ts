@@ -22,12 +22,19 @@ export const NODE_ICON: Record<NodeType, IconComponent> = {
   approval: themedIcon("UserCheck"),
   wait: themedIcon("Timer"),
   output: themedIcon("LogOut"),
+  human_step: themedIcon("ClipboardCheck"),
+  studio_write: themedIcon("SquarePen"),
+  pm_task: themedIcon("ListTodo"),
+  pm_lifecycle: themedIcon("Archive"),
+  channel_post: themedIcon("Send"),
+  wait_for_message: themedIcon("MessageSquare"),
 };
 
 /** The card's eyebrow — what kind of block this is, not what it is called. */
 export const NODE_KIND_LABEL: Record<NodeType, string> = {
   trigger: "Trigger",
-  agent: "Agent",
+  // One AI step (WFC-2): the card names the kind, and its label names the step.
+  agent: "AI step",
   tool: "Tool",
   module: "Module",
   condition: "Condition",
@@ -35,6 +42,12 @@ export const NODE_KIND_LABEL: Record<NodeType, string> = {
   approval: "Human approval",
   wait: "Wait",
   output: "Output",
+  human_step: "Human step",
+  studio_write: "Write a record",
+  pm_task: "Update task",
+  pm_lifecycle: "Task clean-up",
+  channel_post: "Post to a team channel",
+  wait_for_message: "Wait for a message",
 };
 
 export const CATEGORY_LABEL: Record<string, string> = {

@@ -11,17 +11,35 @@
  *   artifactUpdates  — new FileEntry objects pushed in from SSE (ST-AV-06); merged into tree
  */
 
+import { useCloseOnBarTap } from "@/lib/phoneBarTap";
+import { useClampedMenu } from "@/lib/menuClamp";
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { workspaceFileUrl } from "@/lib/artifactKind";
 import { useLiveRefresh } from "@/lib/liveRefresh";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { useLibraryOn } from "@/lib/artifactLibrary";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 /** Files in inputs/, outputs/, and agent-data/ are user/agent-generated
  *  and safe to delete from the Files Viewer.  Everything else (agent
  *  source, configs, skills) is hidden from the UI entirely. */
+/** The file menu's box. It stays above the phone's bar (MOB-9 fix round). */
+function ArtifactMenuBox({ x, y, children }: { x: number; y: number; children: React.ReactNode }) {
+  const { ref, pos, maxHeight } = useClampedMenu(x, y);
+  return (
+    <div
+      ref={ref}
+      className="fixed z-[81] min-w-[190px] overflow-hidden rounded-lg border border-border bg-popover py-1 shadow-2xl"
+      style={{ left: pos.x, top: pos.y, ...(maxHeight ? { maxHeight, overflowY: "auto" as const } : {}) }}
+    >
+      {children}
+    </div>
+  );
+}
+
 function isDeletable(entry: FileEntry): boolean {
   const p = entry.path;
   return (
@@ -150,6 +168,9 @@ function TreeNodeRow({
   // renders (rules-of-hooks): context-menu anchor + per-file history/promote state.
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [history, setHistory] = useState<FileHistoryRow[] | null>(null);
+  // A bar tap closes the menu and the history window (MOB-9).
+  useCloseOnBarTap(() => setMenu(null), menu !== null);
+  useCloseOnBarTap(() => setHistory(null), history !== null);
   const [promoting, setPromoting] = useState(false);
   const paddingLeft = 8 + depth * 12;
 
@@ -165,11 +186,12 @@ function TreeNodeRow({
         <button
           className="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left text-xs text-muted-foreground hover:bg-secondary transition-colors"
           style={{ paddingLeft }}
+          {...(DESIGN_REFRESH ? { "data-rf-art-folder": "" } : {})}
           onClick={() => setExpanded((e) => !e)}
         >
 
           {expanded ? <Icon name="ChevronDown" size={11} className="shrink-0" /> : <Icon name="ChevronRight" size={11} className="shrink-0" />}
-          <span className="truncate font-medium text-foreground">{node.name || "/"}</span>
+          <span className="truncate font-medium text-foreground" {...(DESIGN_REFRESH ? { "data-rf-art-name": "" } : {})}>{node.name || "/"}</span>
         </button>
         {expanded && children.map((child) => (
           <TreeNodeRow key={child.path} node={child} depth={depth + 1} onFileOpen={onFileOpen} sessionId={sessionId} onDeleteFile={onDeleteFile} onOpenInSidePanel={onOpenInSidePanel} />
@@ -245,13 +267,14 @@ function TreeNodeRow({
       <div
         className="group flex items-center gap-1.5 rounded px-1 py-0.5 text-xs text-muted-foreground hover:bg-secondary cursor-pointer transition-colors glass:rounded-[10px] glass:px-2 glass:py-1 glass:text-footnote"
         style={{ paddingLeft: paddingLeft + 14 }}
+        {...(DESIGN_REFRESH ? { "data-rf-art-file": "" } : {})}
         onClick={() => onFileOpen(entry)}
         onContextMenu={openContext}
         title={`${entry.path} · ${formatBytes(entry.size)}${deletable ? "\nClick 🗑 to delete" : "\nProtected file"}\nClick to open${onOpenInSidePanel ? " · Right-click for more" : ""}`}
       >
         {fileIcon(entry)}
-        <span className="flex-1 truncate">{entry.name}</span>
-        <span className="shrink-0 text-muted-foreground text-[10px]">{formatBytes(entry.size)}</span>
+        <span className="flex-1 truncate" {...(DESIGN_REFRESH ? { "data-rf-art-name": "" } : {})}>{entry.name}</span>
+        <span className="shrink-0 text-muted-foreground text-[10px]" {...(DESIGN_REFRESH ? { "data-rf-art-meta": "" } : {})}>{formatBytes(entry.size)}</span>
         <a
           href={downloadUrl}
           download={entry.name}
@@ -283,10 +306,7 @@ function TreeNodeRow({
               setMenu(null);
             }}
           />
-          <div
-            className="fixed z-[81] min-w-[190px] overflow-hidden rounded-lg border border-border bg-popover py-1 shadow-2xl"
-            style={{ left: menu.x, top: menu.y }}
-          >
+          <ArtifactMenuBox x={menu.x} y={menu.y}>
             {onOpenInSidePanel && (
               <button
                 className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-popover-foreground hover:bg-secondary transition-colors"
@@ -332,7 +352,7 @@ function TreeNodeRow({
               <Icon name="Download" size={13} className="shrink-0 text-muted-foreground" />
               Download
             </a>
-          </div>
+          </ArtifactMenuBox>
         </>
       )}
 
@@ -414,6 +434,8 @@ export default function ArtifactSidebar({
   const [loading, setLoading] = useState(false);
   const [offline, setOffline] = useState(false);
   const prevSessionRef = useRef<string>("");
+  // WS-60 AM-2a: with the registry on, the panel links to the same list in the library.
+  const libraryOn = useLibraryOn() === true;
 
   const fetchTree = useCallback(async () => {
     if (!sessionId) return;
@@ -488,6 +510,7 @@ export default function ArtifactSidebar({
   const edgeBorder = side === "left" ? "border-r" : "border-l";
   return (
     <aside
+      {...(DESIGN_REFRESH ? { "data-rf-art-files": "" } : {})}
       className={
         fullWidth
           ? "h-full w-full border-l border-border bg-card flex flex-col glass:border-transparent"
@@ -509,6 +532,20 @@ export default function ArtifactSidebar({
             )}
           </div>
           <div className="flex items-center gap-1">
+            {libraryOn && sessionId ? (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                radius="keep"
+                layout=""
+                href={`/artifacts?tab=library&session=${encodeURIComponent(sessionId)}`}
+                title="Open this chat's files in the library"
+                aria-label="Open this chat's files in the library"
+                className="rounded"
+              >
+                <Icon name="Library" size={12} />
+              </Button>
+            ) : null}
             <Button variant="ghost" size="icon-xs" radius="keep" layout="" onClick={fetchTree} title="Refresh file tree" className="rounded">
               <Icon name="RefreshCw" size={12} className={loading ? "animate-spin" : ""} />
             </Button>

@@ -44,6 +44,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+from acb_common import get_logger
 from fastapi import HTTPException
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
@@ -76,6 +77,8 @@ from gateway.routes.tasks.core import DEFAULT_CONTEXTS
 from gateway.routes.tasks.item_source import ItemSource, origin_key_sql
 from gateway.routes.tasks.priority import important_from_importance
 from sqlalchemy import text
+
+_log = get_logger("gateway.projects.item_lens")
 
 # ── Row shape ────────────────────────────────────────────────────────────────
 
@@ -389,12 +392,19 @@ class _PmLens(ItemSource):
 
     async def items_by_origin(
         self, db, uid, key, value, *, commitment=False, exclude_email_id=None,
-        limit=None,
+        limit=None, account_id=None,
     ):
         where = _PM_ALIVE + f" AND t.{origin_key_sql(key)} = :val"
         params: dict[str, Any] = {"val": str(value)}
         if commitment:
             where += " AND t.origin->>'commitment' = 'true'"
+        if account_id is not None:
+            # Task 5144: only the mailbox that the caller proved she owns. An
+            # empty id matches no row, so it fails closed.
+            # Fence: tests/unit/test_capture_from_reply_origin_r8.py.
+            where += (" AND lower(btrim(coalesce(t.origin->>'account_id', '')))"
+                      " = lower(btrim(:origin_aid)) AND btrim(:origin_aid) <> ''")
+            params["origin_aid"] = str(account_id)
         if exclude_email_id is not None:
             where += " AND coalesce(t.origin->>'email_id', '') <> :eid"
             params["eid"] = str(exclude_email_id)
@@ -443,7 +453,10 @@ class _PmLens(ItemSource):
         root_id = str(root.id)
         status = await load_default_status(db, root_id)
         kind = str((origin or {}).get("kind") or "")
-        source = "email" if kind == "email" else "manual"
+        # Task 6270. An email capture says `email`. Each other caller states
+        # the source in `task_source`: the stamp of its user, or `automation`
+        # for `notes/dispatch.auto_dispatch`. With none, the capture is manual.
+        source = "email" if kind == "email" else (fields.get("task_source") or "manual")
         disposition = pm_disposition(fields.get("disposition"))
         task_id = await self._new_task(db, who, root, root_id, str(status.id), {
             "title": fields["title"],
@@ -507,17 +520,30 @@ class _PmLens(ItemSource):
         ), {"id": str(item_id), "patch": json.dumps(patch),
             "vis_org": await resolve_organization_id(db, uid.lower())})
 
-    async def mark_done_by_thread(self, db, uid, thread_id):
+    async def mark_done_by_thread(self, db, uid, thread_id, *, account_id=None):
         if not thread_id:
             return []
         who = uid.lower()
         closed: list[str] = []
-        for item in await self.items_by_origin(db, uid, "thread_id", thread_id):
-            await complete_for_member(db, item, who)
+        # Task 5153: the mailbox condition is the one of items_by_origin. Only
+        # a bound call passes it, so each other call keeps its exact arguments.
+        # Fence: tests/unit/test_thread_done_mailbox_r8.py.
+        extra = {} if account_id is None else {"account_id": account_id}
+        for item in await self.items_by_origin(
+                db, uid, "thread_id", thread_id, **extra):
+            # Task 6520: the caller wrote DONE on the thread before this, so the
+            # hop finds nothing and hands back None. A caller that writes DONE
+            # after this gets a value here. It starts its own label job for
+            # the thread after its commit, so this one is dropped with a line.
+            _moved, marked = await complete_for_member(db, item, who)
+            if marked is not None:
+                _log.warning("projects.thread_label_step_left_to_caller",
+                             account_id=marked.account_id)
             closed.append(item.id)
         return closed
 
-    async def plan_apply(self, db, uid, plan, tasks):
+    async def plan_apply(self, db, uid, plan, tasks, *, source):
+        # Task 6270: *source* is the stamp of the request user.
         from gateway.routes.tasks.planning import _due_from_offset
 
         who = uid.lower()
@@ -570,7 +596,7 @@ class _PmLens(ItemSource):
                     "title": t.title,
                     "description": t.description,
                     "due_at": _due_from_offset(t.due_offset_days),
-                    "source": "manual",
+                    "source": source,
                 }, overlay)
             tasks_created += 1
             rank += 1000.0
@@ -579,7 +605,7 @@ class _PmLens(ItemSource):
                 await self._new_task(
                     db, who, project, root_id, str(status.id), {
                         "title": sub, "parent_task_id": task_id,
-                        "source": "manual",
+                        "source": source,
                     }, {
                         "disposition": "NEXT", "next_action": sub,
                         "sort_key": srank, "clarified_at": now(),

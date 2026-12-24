@@ -12,15 +12,16 @@
 // main, with no `keep_html` and no `allow_text_only`.
 
 import type { DraftHtmlState, SaveDraftParams } from "./api";
+import { productName } from "@/lib/brand";
 
 /** The words of the notice (E-D3 table of §12.3.12.5, item PR-C2 4). */
 export const FORMATTING_NOTICE =
   "This draft has formatting or images from Gmail. If you change the text here, " +
-  "Metorite saves the text only, and the formatting and images go.";
+  `${productName()} saves the text only, and the formatting and images go.`;
 
 /** The words after a stopped send (E-D3 table of §12.3.12.5, the stopped send). */
 export const SEND_STOPPED_NOTICE =
-  "Metorite could not keep the formatting and images of this draft. Press Send again to send the text only.";
+  `${productName()} could not keep the formatting and images of this draft. Press Send again to send the text only.`;
 
 /**
  * The words of the notice. After a stopped send (a 409 `html_unavailable`,
@@ -114,7 +115,7 @@ const HTML_UNAVAILABLE = "html_unavailable";
  * True for the 409 of a send that could not read the HTML of a Gmail draft
  * (D-G3a-f7-11). It reads the status as `statusOf` in `forward.ts` does. The
  * detail of this 409 is an object, so `gatewayFetch` keeps it in `detail`,
- * and the message reads "[object Object]".
+ * and the message holds no word of it.
  */
 export function isHtmlUnavailable(err: unknown): boolean {
   if (typeof err !== "object" || err === null) return false;

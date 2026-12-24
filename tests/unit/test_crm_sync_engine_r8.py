@@ -103,6 +103,16 @@ class ZohoTenant:
 
     # ── The wire ────────────────────────────────────────────────────────────
 
+    def visible(self, module: str, request: httpx.Request) -> list[dict[str, Any]]:
+        """The records that one request may see. Zoho's v2 "Get Records" page:
+        ``approved`` defaults to ``true``, and only ``both`` returns a record in
+        an approval process too (task 4254). The count hides it here as well,
+        which is the case that the page of the count does not settle."""
+        rows = self.data.get(module, [])
+        if request.url.params.get("approved") == "both":
+            return rows
+        return [r for r in rows if r.get("$approved") is not False]
+
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         path = request.url.path
@@ -123,7 +133,7 @@ class ZohoTenant:
             if self.no_count:
                 return httpx.Response(200, json={})
             return httpx.Response(
-                200, json={"count": len(self.data.get(count.group(1), []))})
+                200, json={"count": len(self.visible(count.group(1), request))})
         deleted = re.match(r"/crm/v2/(\w+)/deleted$", path)
         if deleted:
             return self._page(request, self.tombstones.get(deleted.group(1), []),
@@ -137,7 +147,7 @@ class ZohoTenant:
             self.ids_reads.append((module, wanted))
             if self.ids_fault is not None:
                 return httpx.Response(self.ids_fault[0], json=self.ids_fault[1])
-            found = [r for r in self.data.get(module, [])
+            found = [r for r in self.visible(module, request)
                      if r["id"] in wanted and r["id"] not in self.ids_missing]
             if not found:
                 return httpx.Response(204)
@@ -153,7 +163,7 @@ class ZohoTenant:
             # A module this tenant does not hold answers 204, as Zoho does for
             # an empty module (CRM-Q6a reads modules beyond the eight).
             response = self._page(
-                request, self.data.get(module, []), deleted=False, module=module)
+                request, self.visible(module, request), deleted=False, module=module)
             if module in self.low_credits:
                 response.headers["X-API-CREDITS-REMAINING"] = "500"
             return response
@@ -936,6 +946,53 @@ async def test_p2_4_a_run_stops_when_the_mode_changes_between_pages(ns) -> None:
     result = await engine.run_org(ns.org_a)
     assert (result.status, result.error) == ("stopped", "mode_changed")
     assert _count(ns, "crm_companies", ns.org_a) < 5
+
+
+async def test_a_core_walk_keeps_a_record_in_an_approval_process(ns) -> None:
+    """Task 4254 item 1. Zoho hides an unapproved company from the list and the
+    count. Two walks miss it, and it stays. A company that is gone still goes.
+    A check that Zoho refuses deletes nothing."""
+    from gateway.crm_sync import engine
+
+    await _import_hidden(ns, 5)
+    ZOHO_A.data["Accounts"][3]["$approved"] = False  # Aa4
+    ZOHO_A.drop("Accounts", "Aa5", tombstone=False)
+    ZOHO_A.ids_fault = (400, {"code": "INVALID_DATA", "message": "approved"})
+    for _ in range(2):
+        _make_due_for_reconcile(ns)
+        result = await engine.run_org(ns.org_a)
+    assert result.status == "ok"
+    assert result.counts["organizations"]["refused"] == 1
+    assert _count(ns, "crm_companies", ns.org_a) == 5, "a refused check deleted a row"
+    ZOHO_A.ids_fault = None
+    _make_due_for_reconcile(ns)
+    assert (await engine.run_org(ns.org_a)).status == "ok"
+    assert _count(ns, "crm_companies", ns.org_a, "ext_id = 'Aa4'") == 1
+    assert _count(ns, "crm_companies", ns.org_a) == 4
+
+
+async def test_a_core_walk_counts_only_the_gone_rows_toward_the_guard(ns) -> None:
+    """Task 6467. 3 of 12 companies are in an approval process and Zoho deleted
+    one. A check that answers with no record deletes nothing. A right answer
+    deletes the one."""
+    from gateway.crm_sync import engine
+
+    await _import_hidden(ns, 12)
+    for i in (1, 2, 3):
+        ZOHO_A.data["Accounts"][i - 1]["$approved"] = False
+    ZOHO_A.drop("Accounts", "Aa4", tombstone=False)
+    ZOHO_A.ids_missing = {f"Aa{i}" for i in range(1, 13)}
+    for _ in range(2):
+        _make_due_for_reconcile(ns)
+        result = await engine.run_org(ns.org_a)
+    assert result.counts["organizations"]["refused"] == 1
+    assert _count(ns, "crm_companies", ns.org_a) == 12
+    ZOHO_A.ids_missing = set()
+    _make_due_for_reconcile(ns)
+    result = await engine.run_org(ns.org_a)
+    assert result.counts["organizations"]["refused"] == 0
+    assert _count(ns, "crm_companies", ns.org_a) == 11
+    assert _count(ns, "crm_companies", ns.org_a, "ext_id = 'Aa4'") == 0
 
 
 # ── Review round 2 ───────────────────────────────────────────────────────────

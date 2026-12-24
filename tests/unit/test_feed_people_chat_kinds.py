@@ -865,7 +865,7 @@ class TestTheLateAnswerBumpsTheMember:
             row = s.rows.get(request_id)
             return dict(row) if row and row["state"] in pending_ask.WAITING else None
 
-        async def _resend(thread_id, row, answer):
+        async def _resend(thread_id, row, answer, *, organization_id):
             return "RESEND"
 
         async def _incr(org, op, event):

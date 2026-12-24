@@ -16,6 +16,8 @@ This file proves:
   listed org and ``*`` get 200 or 201;
 - the org and the member come from the session, never from the request;
 - the three body checks, in order, before the store session opens;
+- WS-STU I1c: a ``connections`` out of the grammar of I1a is 422, on each
+  writer of a version, and the store writes nothing;
 - the slug rule and the 409 of a slug that the member holds;
 - a slug, a name or a description that Postgres refuses is 422, and the
   store writes nothing;
@@ -26,7 +28,7 @@ This file proves:
 **The mutations (R7).**
 
 * In ``skills._check_body``, comment out the catalog check (the
-  ``_catalog_problem`` call). ``test_an_unknown_action_is_422_with_its_path``
+  ``_catalog_check`` call). ``test_an_unknown_action_is_422_with_its_path``
   goes red, and so does the R8 test of an unknown action.
 * In ``skills.set_skill_state``, drop ``for_update=True``.
   ``test_a_move_reads_the_skill_with_its_row_lock`` goes red, and so does the
@@ -47,7 +49,7 @@ from typing import Any
 import pytest
 from acb_auth import UserContext, UserRole, build_access, get_current_user
 from acb_common import get_settings
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from gateway.routes.studio import actions, skills
 from gateway.studio import skills_store as store
@@ -166,6 +168,13 @@ class _FakeDB:
                         and v["version"] == want:
                     return _Result([_version_row(v)])
             return _Result()
+        if sql == store._LIST_VERSIONS_SQL:
+            row = self._mine(p["m"], p["id"])
+            found = [v for v in t.versions
+                     if row and v["org"] == self.org and v["skill_id"] == row["id"]]
+            found.sort(key=lambda v: v["version"], reverse=True)
+            return _Result([(v["skill_id"], v["version"], v["content_hash"], v["created_by"],
+                             v["created_at"]) for v in found])
         raise AssertionError(f"an unexpected statement: {sql[:80]}")
 
 
@@ -271,6 +280,17 @@ def _six(c: TestClient, sid: str) -> list[Any]:
     ]
 
 
+def _eight(c: TestClient, sid: str) -> list[Any]:
+    """The six routes, the history and the undo of F7a, and the test run of
+    F4b (``test_studio_skill_tests_route.py`` holds the rest of its cases)."""
+    return [
+        *_six(c, sid),
+        c.get(f"/studio/skills/{sid}/versions"),
+        c.post(f"/studio/skills/{sid}/undo", json={"expected_version": 1}),
+        c.post(f"/studio/skills/{sid}/tests/run", json={}),
+    ]
+
+
 # ── The switch ─────────────────────────────────────────────────────────────
 
 
@@ -280,8 +300,8 @@ class TestTheSwitch:
         world.log.clear()
         world.store_calls.clear()
         _open(monkeypatch, OTHER)
-        answers = _six(_client(world), sid)
-        assert [r.status_code for r in answers] == [404] * 6
+        answers = _eight(_client(world), sid)
+        assert [r.status_code for r in answers] == [404] * 9
         assert all(r.json() == NOT_FOUND for r in answers)
         # The switch runs first: no session, no catalog read.
         assert world.log == [] and world.store_calls == []
@@ -293,7 +313,7 @@ class TestTheSwitch:
     def test_no_org_gets_404_even_with_star(self, world):
         assert _client(world, org=None).get("/studio/skills").status_code == 404
 
-    @pytest.mark.parametrize("listed", ["*", f"{OTHER}, {ORG.upper()}"])
+    @pytest.mark.parametrize("listed", ["*", f"{OTHER}, {ORG.upper()}"], ids=["star", "two-orgs"])
     def test_a_listed_org_and_star_get_200_or_201(self, monkeypatch, world, listed):
         _open(monkeypatch, listed)
         c = _client(world)
@@ -306,7 +326,10 @@ class TestTheSwitch:
                 ("GET", "/studio/skills/{skill_id}"),
                 ("GET", "/studio/skills/{skill_id}/versions/{version}"),
                 ("POST", "/studio/skills/{skill_id}/versions"),
-                ("PATCH", "/studio/skills/{skill_id}/state")} <= paths
+                ("PATCH", "/studio/skills/{skill_id}/state"),
+                ("GET", "/studio/skills/{skill_id}/versions"),
+                ("POST", "/studio/skills/{skill_id}/undo"),
+                ("POST", "/studio/skills/{skill_id}/tests/run")} <= paths
         assert skills.router is actions.router
         from pathlib import Path
 
@@ -345,7 +368,8 @@ class TestTheOrgAndTheMember:
                                params={"organization_id": OTHER, "owner_email": BEN})
         assert [s["id"] for s in r.json()["skills"]] == [mine]
 
-    @pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)])
+    @pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)],
+                             ids=["same-org-other-member", "other-org"])
     def test_a_skill_of_another_member_or_org_is_not_found(self, world, org, email):
         theirs = _create(_client(world, org=org, email=email), body=_body())["skill"]["id"]
         before = copy.deepcopy(world.tables.skills[theirs])
@@ -355,8 +379,10 @@ class TestTheOrgAndTheMember:
             c.get(f"/studio/skills/{theirs}/versions/1"),
             c.post(f"/studio/skills/{theirs}/versions", json={"body": _body()}),
             c.patch(f"/studio/skills/{theirs}/state", json={"state": "archived"}),
+            c.get(f"/studio/skills/{theirs}/versions"),
+            c.post(f"/studio/skills/{theirs}/undo", json={"expected_version": 1}),
         ]
-        assert [r.status_code for r in answers] == [404] * 4
+        assert [r.status_code for r in answers] == [404] * 6
         assert all(r.json() == NOT_FOUND for r in answers)
         assert c.get("/studio/skills").json()["skills"] == []
         assert world.tables.skills[theirs] == before
@@ -429,6 +455,24 @@ class TestTheBodyChecks:
         r = c.post(f"/studio/skills/{sid}/versions", json={"body": _body(["nope.op"])})
         assert r.status_code == 422 and r.json()["detail"].startswith("$.actions[0]:")
         assert world.tables.versions == []
+
+    def test_a_connection_out_of_the_grammar_is_422_and_writes_nothing(self, world):
+        """WS-STU I1c. The route refuses a ``connections`` that breaks the
+        grammar of I1a, on create and on a new version, and no row lands."""
+        c = _client(world)
+        r = c.post("/studio/skills", json={"name": "Quotes",
+                                           "body": _body(connections=["no space ok"])})
+        assert r.status_code == 422
+        assert r.json()["detail"].startswith("body.connections: connection 1 of the skill")
+        assert world.tables.skills == {}
+        sid = _create(c, name="Other")["skill"]["id"]
+        r = c.post(f"/studio/skills/{sid}/versions",
+                   json={"body": _body(connections=["zoho", "zoho"])})
+        assert r.status_code == 422 and "twice" in r.json()["detail"]
+        assert world.tables.versions == []
+        ok = c.post(f"/studio/skills/{sid}/versions", json={"body": _body(
+            connections=["zoho", {"name": "mcp:crm", "as": "member", "scopes": ["read"]}])})
+        assert ok.status_code == 201
 
     def test_a_duplicate_action_is_422_with_its_path(self, world):
         r = _client(world).post("/studio/skills", json={"name": "Quotes",
@@ -819,3 +863,244 @@ class TestTheHiddenCharacters:
                        json={"state": "published"}).status_code == 200
         read = c.get(f"/studio/skills/{sid}").json()
         assert read["skill"]["name"] == name and read["version"]["body"] == body
+
+
+# ── History and one-step undo (STU-F7a) ────────────────────────────────────
+#
+# **The mutations (R7).**
+#
+# * F1. In ``skills.undo_skill_version``,
+#   drop ``for_update=True`` from the first read.
+#   ``test_an_undo_reads_the_skill_with_its_row_lock`` goes red, and so does
+#   the R8 test of two undos at once.
+# * F2. In ``skills.undo_skill_version``, drop the ``_precheck`` call or the
+#   ``_catalog_check`` call. ``test_an_undo_to_a_refused_version_is_422_and_writes_nothing``
+#   goes red.
+# * F3. In ``skills.undo_skill_version``, write the row by any other path than
+#   ``store.add_version``. ``test_the_undo_route_writes_only_through_add_version``
+#   goes red.
+# * F4. In ``skills._history_out``, add ``body``.
+#   ``test_the_history_holds_no_body`` goes red.
+
+
+def _two(c: TestClient) -> str:
+    sid = _create(c, body=_body([A1]))["skill"]["id"]
+    assert c.post(f"/studio/skills/{sid}/versions", json={"body": _body([A2])}).status_code == 201
+    return sid
+
+
+class TestTheTestsCarryForward:
+    """F4a. The route of a new version keeps the ``tests`` of the newest
+    version when the new body omits the key. The undo copies exactly.
+
+    Mutation: remove the ``store.carry_tests`` call in
+    ``skills.add_skill_version``. ``test_a_body_with_no_tests_keeps_them`` goes red.
+    """
+
+    TESTS = [{"id": "t1", "input": "Quote for Acme",
+              "expect": [{"action": "tool:create_lead", "fields": {"company": "Acme"}}]}]
+
+    def _versions(self, world, sid):
+        return [v["body"] for v in world.tables.versions if str(v["skill_id"]) == sid]
+
+    def test_a_body_with_no_tests_keeps_them(self, world):
+        c = _client(world)
+        sid = _create(c, body=_body([A1], tests=self.TESTS))["skill"]["id"]
+        r = c.post(f"/studio/skills/{sid}/versions", json={"body": _body([A2])})
+        assert r.status_code == 201, r.text
+        assert r.json()["version"]["body"]["tests"] == self.TESTS
+        assert self._versions(world, sid)[-1]["tests"] == self.TESTS
+
+    def test_an_explicit_empty_list_clears_them(self, world):
+        c = _client(world)
+        sid = _create(c, body=_body([A1], tests=self.TESTS))["skill"]["id"]
+        assert c.post(f"/studio/skills/{sid}/versions",
+                      json={"body": _body([A2], tests=[])}).status_code == 201
+        assert self._versions(world, sid)[-1]["tests"] == []
+        # A later save with no key carries the empty list, so none come back.
+        assert c.post(f"/studio/skills/{sid}/versions",
+                      json={"body": _body([A1])}).status_code == 201
+        assert "tests" not in self._versions(world, sid)[-1]
+
+    def test_a_new_list_replaces_them(self, world):
+        c = _client(world)
+        sid = _create(c, body=_body([A1], tests=self.TESTS))["skill"]["id"]
+        new = [{"id": "z", "input": "Hi", "expect": []}]
+        assert c.post(f"/studio/skills/{sid}/versions",
+                      json={"body": _body([A2], tests=new)}).status_code == 201
+        assert self._versions(world, sid)[-1]["tests"] == new
+
+    def test_a_skill_with_no_tests_gains_none(self, world):
+        c = _client(world)
+        sid = _create(c, body=_body([A1]))["skill"]["id"]
+        assert c.post(f"/studio/skills/{sid}/versions",
+                      json={"body": _body([A2])}).status_code == 201
+        assert "tests" not in self._versions(world, sid)[-1]
+
+    def test_an_undo_copies_the_old_body_exactly(self, world):
+        c = _client(world)
+        sid = _create(c, body=_body([A1]))["skill"]["id"]  # version 1: no tests
+        assert c.post(f"/studio/skills/{sid}/versions",
+                      json={"body": _body([A2], tests=self.TESTS)}).status_code == 201
+        r = c.post(f"/studio/skills/{sid}/undo", json={"expected_version": 2})
+        assert r.status_code == 201, r.text
+        assert self._versions(world, sid)[-1] == self._versions(world, sid)[0]
+        assert "tests" not in self._versions(world, sid)[-1]
+
+    def test_carried_tests_that_pass_the_size_limit_are_the_normal_422(self, world):
+        """The route's own check counts the sent body. The carried tests grow
+        it, so the store check after the carry refuses it. The member gets
+        the same 422 text as for any body that is too large, and no version
+        is written."""
+        c = _client(world)
+        # F4b caps an input at 2000 characters.
+        fat = [{"id": f"t{i}", "input": "x" * 2_000, "expect": []} for i in range(20)]
+        sid = _create(c, body=_body([A1], tests=fat))["skill"]["id"]
+        room = store.MAX_BODY_BYTES - len(json.dumps(_body([A2]))) - 100
+        body = _body([A2], instructions="x" * room)
+        assert len(json.dumps(body)) < store.MAX_BODY_BYTES
+        before = len(world.tables.versions)
+        r = c.post(f"/studio/skills/{sid}/versions", json={"body": body})
+        assert r.status_code == 422 and "bytes" in r.json()["detail"], r.text
+        assert len(world.tables.versions) == before
+
+
+class TestHistoryAndUndo:
+    def test_the_history_lists_newest_first_with_no_body(self, world):
+        c = _client(world)
+        sid = _two(c)
+        r = c.get(f"/studio/skills/{sid}/versions")
+        assert r.status_code == 200
+        rows = r.json()["versions"]
+        assert [v["version"] for v in rows] == [2, 1]
+        assert all(set(v) == {"version", "created_by", "created_at", "content_hash"}
+                   for v in rows)
+        assert [v["created_by"] for v in rows] == [ANA, ANA]
+
+    def test_the_history_holds_no_body(self):
+        src = Path(skills.__file__).read_text(encoding="utf-8")
+        start = src.index("def _history_out")
+        assert "body" not in src[start: src.index("def _version_out")].split('"""')[2]
+
+    def test_an_undo_writes_a_copy_of_the_version_before(self, world):
+        c = _client(world)
+        sid = _two(c)
+        r = c.post(f"/studio/skills/{sid}/undo", json={"expected_version": 2})
+        assert r.status_code == 201, r.text
+        got = r.json()
+        assert got["skill"]["current_version"] == 3 and got["version"]["version"] == 3
+        v = {x["version"]: x for x in world.tables.versions}
+        assert v[3]["body"] == v[1]["body"] and v[3]["content_hash"] == v[1]["content_hash"]
+        assert v[2]["body"]["actions"] == [A2] and v[1]["body"]["actions"] == [A1]
+        # A second undo is a plain undo of the newest version: back to v2.
+        r = c.post(f"/studio/skills/{sid}/undo", json={"expected_version": 3})
+        assert r.status_code == 201 and r.json()["version"]["version"] == 4
+        assert {x["version"]: x for x in world.tables.versions}[4]["body"]["actions"] == [A2]
+
+    def test_a_stale_expected_version_is_409_and_writes_nothing(self, world):
+        c = _client(world)
+        sid = _two(c)
+        r = c.post(f"/studio/skills/{sid}/undo", json={"expected_version": 1})
+        assert r.status_code == 409 and r.json() == {"detail": skills.CHANGED}
+        assert len(world.tables.versions) == 2
+
+    @pytest.mark.parametrize("make", ["none", "one"])
+    def test_nothing_to_undo_is_409(self, world, make):
+        c = _client(world)
+        if make == "none":
+            sid = _create(c)["skill"]["id"]
+            want = {"expected_version": 0}
+        else:
+            sid = _create(c, body=_body())["skill"]["id"]
+            want = {"expected_version": 1}
+        r = c.post(f"/studio/skills/{sid}/undo", json=want)
+        assert r.status_code == 409 and r.json() == {"detail": "Nothing to undo"}
+
+    def test_an_undo_of_a_published_skill_leaves_it_a_draft(self, world):
+        c = _client(world)
+        sid = _two(c)
+        assert c.patch(f"/studio/skills/{sid}/state",
+                       json={"state": "published"}).status_code == 200
+        r = c.post(f"/studio/skills/{sid}/undo", json={"expected_version": 2})
+        assert r.status_code == 201 and r.json()["skill"]["state"] == "draft"
+
+    def test_an_undo_to_a_refused_version_is_422_and_writes_nothing(self, world):
+        c = _client(world)
+        sid = _two(c)
+        world.tables.versions[0]["body"]["actions"] = ["nope.op"]
+        r = c.post(f"/studio/skills/{sid}/undo", json={"expected_version": 2})
+        assert r.status_code == 422
+        assert len(world.tables.versions) == 2
+        assert world.tables.skills[sid]["current_version"] == 2
+
+    def test_an_undo_reads_the_skill_with_its_row_lock(self, world):
+        c = _client(world)
+        sid = _two(c)
+        world.tables.locks.clear()
+        c.post(f"/studio/skills/{sid}/undo", json={"expected_version": 2})
+        assert world.tables.locks == [sid]
+
+    def test_an_undo_names_the_caller_as_the_maker(self, world):
+        c = _client(world)
+        sid = _two(c)
+        c.post(f"/studio/skills/{sid}/undo",
+               json={"expected_version": 2, "created_by": BEN, "organization_id": OTHER})
+        assert world.tables.versions[-1]["created_by"] == ANA
+        assert world.tables.versions[-1]["org"] == ORG
+
+    def test_the_undo_route_writes_only_through_add_version(self):
+        src = Path(skills.__file__).read_text(encoding="utf-8")
+        start = src.index("async def undo_skill_version")
+        body = src[start: src.index('@router.patch("/skills/{skill_id}/state")')]
+        assert "store.add_version(" in body
+        for banned in ("INSERT", "UPDATE", "text(", "execute(", "create_skill"):
+            assert banned not in body
+
+
+# ── WS-STU I1c: the grammar of ``connections`` in a skill body ─────────────
+
+
+def _with_connections(value: Any) -> dict[str, Any]:
+    return _body(connections=value)
+
+
+@pytest.mark.parametrize("value, words", [
+    ("zoho", "must be a list"),
+    ({"name": "zoho"}, "must be a list"),
+    ([""], "connection 1 of the skill is not mcp:<server> or a provider id"),
+    (["zoho", "has space"], "connection 2 of the skill is not mcp:<server>"),
+    ([7], "connection 1 of the skill is not mcp:<server>"),
+    ([{"as": "org"}], "connection 1 of the skill is not mcp:<server>"),
+    ([{"name": "zoho", "token": "x"}], "has a key that is not name, as or scopes"),
+    ([{"name": "zoho", "as": "admin"}], "the as of connection 1 of the skill"),
+    ([{"name": "zoho", "scopes": "read"}], "the scopes of connection 1 of the skill"),
+    ([{"name": "zoho", "scopes": ["re ad"]}], "the scopes of connection 1 of the skill"),
+    ([{"name": "zoho", "scopes": ["read", "read"]}], "the scopes of connection 1"),
+    (["zoho", {"name": "zoho", "as": "org"}], "names a connection twice"),
+    ([f"mcp:s{i}" for i in range(33)], "at most 32 connections"),
+], ids=["text", "object", "empty", "space", "number", "no_name", "extra_key", "bad_as",
+        "scopes_text", "scope_space", "scope_twice", "twice", "too_many"])
+def test_precheck_refuses_connections_out_of_the_grammar(value: Any, words: str) -> None:
+    """WS-STU I1c. ``skills._precheck`` refuses each break of the grammar of
+    I1a with a 422 and the sentence of ``graph.trigger_connection_issues``.
+    The refusal says "skill", never "trigger", and never echoes a value.
+    Mutation: drop the ``_connections_problem`` call of ``_precheck``. Each
+    case goes red."""
+    with pytest.raises(HTTPException) as refused:
+        skills._precheck(_with_connections(value))
+    assert refused.value.status_code == 422
+    text_ = str(refused.value.detail)
+    assert text_.startswith("body.connections: ") and words in text_
+    assert "trigger" not in text_ and "has space" not in text_ and "token" not in text_
+
+
+@pytest.mark.parametrize("value", [
+    [], ["zoho"], ["mcp:crm", "api:tally"],
+    [{"name": "zoho", "as": "org"}, {"name": "mcp:crm", "as": "member", "scopes": ["read"]}],
+    [f"mcp:s{i}" for i in range(32)],
+], ids=["empty", "one", "two", "objects", "thirty_two"])
+def test_precheck_takes_connections_in_the_grammar(value: Any) -> None:
+    """WS-STU I1c. A body in the grammar passes, and its value stays."""
+    body = _with_connections(value)
+    skills._precheck(body)
+    assert body["connections"] == value

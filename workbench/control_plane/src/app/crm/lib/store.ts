@@ -12,9 +12,10 @@
 // a stale row after a 409 reads as success"). So every write path sets
 // `error` on failure and re-fetches on every response, refusals included.
 
+import type { ExportFormat } from "@/lib/export";
 import { create } from "zustand";
 import * as api from "./api";
-import { CrmError } from "./api";
+import { CrmError, TRY_AGAIN } from "./api";
 import {
   applyLeadMove,
   applyMove,
@@ -24,7 +25,9 @@ import {
   type DealMove,
   type LeadLane,
 } from "./board";
+import { recountAfterListRead } from "@/lib/savedViews/counts";
 import { MIRROR_REFUSALS } from "./connect";
+import { VIEW_COUNT_PREFIX } from "./viewCountPrefix";
 import { NO_RELATED, RELATED_PAGE, type RelatedLists } from "./related";
 import {
   LIST_PAGE_SIZE,
@@ -37,7 +40,16 @@ import {
   listQuery,
   queryString,
 } from "./filters";
+import type { NewPipelineDraft, PipelineKind } from "./newPipeline";
 import type { SettingsDraft, VocabularyState } from "./settings";
+
+/** The New pipeline dialog of CRM settings (CRM-M3a), and its kind (CRM-M4a). */
+export type NewPipelineState = {
+  open: boolean;
+  draft: NewPipelineDraft | null;
+  /** `lead` for a lead pipeline. Absent or `deal`: a deal pipeline. */
+  kind?: PipelineKind;
+};
 import { cardSortQuery, type CardSort } from "./nextActivity";
 import {
   applyPatches,
@@ -51,6 +63,7 @@ import type {
   CrmReports,
   Deal,
   DealContact,
+  DealPipeline,
   EntitySlug,
   Lead,
   LostReason,
@@ -60,6 +73,7 @@ import type {
   StatusKind,
   TimelineEntry,
 } from "./types";
+import { keepTouch } from "./touch";
 import type { ConvertResult } from "./types";
 
 type Rows = Record<string, unknown>[];
@@ -71,12 +85,51 @@ let latestRelated = "";
 // to the record on screen, not the one in the URL (ORC-1).
 let latestRecord = "";
 
+/** How many saves of each record began. A re-read that began before the newest save is old. */
+const saveCount = new Map<string, number>();
+const savesOf = (key: string) => saveCount.get(key) ?? 0;
+
+/** The name of a record, when the store holds it: the open one, or a row of the list. */
+function recordName(state: { record: Record<string, unknown> | null; rows: Rows }, entity: string, id: string): string | null {
+  const read = (row: Record<string, unknown> | null | undefined) => {
+    if (!row) return null;
+    for (const k of ["name", "lead_name", "full_name", "title"]) {
+      if (typeof row[k] === "string" && row[k]) return row[k] as string;
+    }
+    return null;
+  };
+  if (state.record && sameId(state.record.id, id)) return read(state.record);
+  return read(Array.isArray(state.rows) ? state.rows.find((r) => sameId(r.id, id)) : null);
+}
+
+/**
+ * The one guard of a late answer (CRM record race, task 6070). A write or a
+ * re-read that finishes after the member moved to another record must not
+ * touch the record on screen. Each such step asks this first. Only
+ * `loadRecord` changes `latestRecord`, and only a move of the member calls it.
+ */
+function isCurrentRecord(entity: string, id: string): boolean {
+  return latestRecord === recordKey(entity, id);
+}
+
+/** One form of a record id: an address in capitals or with no dashes names the same record. */
+export function sameId(a: unknown, b: unknown): boolean {
+  const form = (v: unknown) => String(v ?? "").toLowerCase().replace(/-/g, "");
+  return form(a) !== "" && form(a) === form(b);
+}
+
+export function recordKey(entity: string, id: string): string {
+  return `${entity}:${String(id).toLowerCase().replace(/-/g, "")}`;
+}
+
 /**
  * The list read asked for last (CRM-X1). `loadList` counts up, and an answer
  * for an older count is dropped, so a slow page of an old view never lands
  * on the new one. The same latest-wins rule as `latestRelated`.
  */
 let latestList = 0;
+/** The newest read of the Reports tab. An older answer is dropped (CRM-M3f, M17). */
+let latestReports = 0;
 
 /** One list view as a key: the entity and its request, page included. */
 function listKey(entity: EntitySlug, view: CrmView): string {
@@ -96,6 +149,15 @@ function boardQuery(view: CrmView & { cardSort?: CardSort }) {
 }
 
 /**
+ * One page of one Leads lane. `listQuery` is the list's own builder, so the
+ * board and the export send the same `q`, owner, filters and Converted flag.
+ */
+function leadLaneQuery(view: CrmView, statusId: string, page: number) {
+  return { ...listQuery("leads", view, page, LEAD_LANE_PAGE), status_id: statusId };
+}
+const LEAD_LANE_PAGE = 50;
+
+/**
  * What makes two Deals board reads the same view: the owner, the pipeline,
  * the filters, the search and the card sort. A re-read of the same view that
  * fails keeps the lanes on screen (CRM-U15).
@@ -112,6 +174,8 @@ type CrmState = {
   related: RelatedLists;
   rows: Rows;
   total: number;
+  /** CRX 10c: the cap of "Best first", when it bit. */
+  rankedCap: number | null;
   /** The last page of the list on screen (CRM-X1). `loadList` sets it to 1. */
   page: number;
   /** True while "Load more" reads the next page. The rows stay on screen. */
@@ -142,6 +206,10 @@ type CrmState = {
   dealContacts: DealContact[];
   /** The four WS-26g report blocks, or null before the tab has been opened. */
   reports: CrmReports | null;
+  /** The deal pipeline that `reports` reads, or null for every pipeline (CRM-M3f). A re-read after a write keeps it. */
+  reportsPipeline: string | null;
+  /** The last failed read of the Reports tab: its pipeline and its HTTP status. Null after a good read. */
+  reportsFailure: { pipelineId: string | null; status: number | null } | null;
   loading: boolean;
   saving: boolean;
   error: string | null;
@@ -152,12 +220,29 @@ type CrmState = {
    */
   refusal: CrmRefusal | null;
   /**
+   * The words of the last refused `patchRecord`, kept WITH the key of its
+   * record (`recordKey`). The card of that record draws them, and no other card
+   * does. The page banner does not show them, so they are not said twice. The
+   * next good save of that record clears them.
+   */
+  recordRefusal: { key: string; text: string } | null;
+  /** Dismiss the words of `recordRefusal`. */
+  dismissRecordRefusal: () => void;
+  /**
    * CRM-C1: the unsaved edits of the settings rows, by row key. A section
    * change unmounts the rows, and this keeps the edits (`draftOf`).
    */
   settingsDrafts: Record<string, SettingsDraft>;
   /** Keep a draft, or drop it with `null`. */
   setSettingsDraft: (key: string, draft: SettingsDraft | null) => void;
+  /**
+   * WS-CRM CRM-M3a: the New pipeline dialog, open or shut, and its draft. In
+   * the store, because the page mounts another tree at the phone width, and
+   * the dialog must stay open with what the member typed. CRM-M4a: `kind`
+   * says which pipeline the one dialog makes. Absent: a deal pipeline.
+   */
+  newPipeline: NewPipelineState;
+  setNewPipeline: (next: Partial<NewPipelineState>) => void;
   /**
    * The view the visible collection was loaded for.
    *
@@ -176,10 +261,17 @@ type CrmState = {
   /** `cardSort` orders the cards of each deal lane (CRM-X3). */
   loadBoard: (view: CrmView & { cardSort?: CardSort }) => Promise<void>;
   loadLeadBoard: (view: CrmView) => Promise<void>;
-  /** A lead dropped on a Lead Status lane. `move.dealId` holds the lead id. */
-  moveLead: (move: DealMove, extra?: Record<string, unknown>) => Promise<void>;
+  /** The next page of one Leads lane (CRM-UX-1). */
+  loadLeadLaneMore: (statusId: string) => Promise<void>;
+  /**
+   * A lead dropped on a Lead Status lane. `move.dealId` holds the lead id.
+   * Null when the move saved, else the refusal (CRX 9d: the move dialog
+   * stays open with it).
+   */
+  moveLead: (move: DealMove, extra?: Record<string, unknown>) => Promise<MoveRefusal | null>;
   /** WS-26g — the reports tab's read. All four blocks, in one pass. */
-  loadReports: (view: CrmView) => Promise<void>;
+  /** `pipelineId` narrows the forecast, funnel and win/loss to one deal pipeline (CRM-M3f). */
+  loadReports: (view: CrmView, pipelineId?: string | null, pick?: boolean) => Promise<void>;
   /**
    * Page 1 of a view. With `keepDepth`, and the same view as on screen, it
    * re-reads as many rows as the member loaded, up to `MAX_PAGE_SIZE`, so a
@@ -204,11 +296,18 @@ type CrmState = {
    * filter is wider than the export cap, and a download button that silently
    * did nothing would read as broken.
    */
-  exportList: (entity: EntitySlug, view: CrmView) => Promise<void>;
+  exportList: (entity: EntitySlug, view: CrmView, format?: ExportFormat) => Promise<void>;
   loadRecord: (entity: EntitySlug, id: string) => Promise<void>;
+  /**
+   * Re-read the record on screen after a write, with no blank in between, so
+   * the page stays mounted. It does nothing when the sheet names another
+   * record by now (`isCurrentRecord`).
+   */
+  refreshRecord: (entity: EntitySlug, id: string) => Promise<void>;
   loadRelated: (entity: EntitySlug, id: string) => Promise<void>;
   loadDirectories: () => Promise<void>;
-  moveDeal: (move: DealMove, extra?: Record<string, unknown>) => Promise<void>;
+  /** Null when the move saved, else the refusal (CRX 9d, as `moveLead`). */
+  moveDeal: (move: DealMove, extra?: Record<string, unknown>) => Promise<MoveRefusal | null>;
   patchRecord: (
     entity: EntitySlug,
     id: string,
@@ -255,10 +354,12 @@ type CrmState = {
     kind: StatusKind,
     patches: PositionPatch[]
   ) => Promise<void>;
-  /** CRM-C3: the Metorite order of a Mirror kind, every id in order, in one request. */
-  orderStatuses: (kind: StatusKind, ids: string[]) => Promise<boolean>;
-  /** CRM-C3: "Reset order to Zoho". CRM-U11: the "Same as Zoho" choice. */
-  resetStatusOrder: (kind: StatusKind) => Promise<boolean>;
+  /**
+   * CRM-U17b-2b: one write of a settings control, then the re-read. It throws
+   * on a failed write, and the SaveMark of the control shows the reason. A
+   * failed write sets no page banner, even when the re-read fails too.
+   */
+  settingsWrite: (work: () => Promise<unknown>) => Promise<void>;
   /**
    * CRM-U11, Native mode: "Add stage". One create, then one order call that
    * puts the stage before the first won or lost stage (D137 rule 4). The id
@@ -266,12 +367,19 @@ type CrmState = {
    * failed, the stage stays at the end and the error says so.
    */
   addStageBeforeClosed: (kind: StatusKind, body: Record<string, unknown>) => Promise<string | null>;
+  /**
+   * WS-CRM CRM-M3a: create a deal pipeline. Null when it is made, else the
+   * words of the refusal. The dialog shows them, so the page banner does not.
+   * The stages re-read, because a create can make new ones, and
+   * `usePipelines` wakes through the api call.
+   */
+  createPipeline: (body: Record<string, unknown>) => Promise<string | null>;
+  /** CRM-M4b: the deal pipeline that a lead pipeline feeds. Null: the default one. */
   saveLostReason: (
     reasonId: string | null,
     body: Record<string, unknown>
   ) => Promise<boolean>;
   removeLostReason: (reasonId: string) => Promise<boolean>;
-  reorderLostReasons: (patches: PositionPatch[]) => Promise<void>;
   /** `apply` is the owner gate — see api.importZohoStages. */
   pullZohoStages: (apply: boolean) => Promise<StageMetadataReport | null>;
 };
@@ -303,16 +411,38 @@ function message(err: unknown): string | null {
 }
 
 /**
+ * A refused move of a card (CRX 9d). `message` is the words of the gateway, or
+ * null when the toast said them already. `detail` is the object `detail` of the
+ * refusal: the move dialog reads `stage_needs_fields` from it.
+ */
+export type MoveRefusal = { message: string | null; detail?: Record<string, unknown> };
+
+function moveRefusal(err: unknown): MoveRefusal {
+  return { message: message(err), detail: err instanceof CrmError ? err.detail : undefined };
+}
+
+/**
  * A refused create or edit (CRM-C4b, the 422 rule). `field` is the key that
  * `detail.field` names, or null. A form shows the message beside that field,
  * or at its top when the field is null or not in the form.
  */
-export type CrmRefusal = { message: string; field: string | null };
+export type CrmRefusal = {
+  message: string;
+  field: string | null;
+  /**
+   * CRX 9d: the object `detail` of a move that a stage refused
+   * (`stage_needs_fields`). The move dialog of the record page reads its
+   * fields. Each other refusal has no `detail`, as before.
+   */
+  detail?: Record<string, unknown>;
+};
 
 /** The refusal of a create or an edit, or null when the toast said it already. */
 function refusalOf(err: unknown, text: string | null): CrmRefusal | null {
   if (text === null) return null;
-  return { message: text, field: err instanceof CrmError ? (err.field ?? null) : null };
+  if (!(err instanceof CrmError)) return { message: text, field: null };
+  const needs = err.detail?.code === "stage_needs_fields" ? { detail: err.detail } : {};
+  return { message: text, field: err.field ?? null, ...needs };
 }
 
 export const useCrmStore = create<CrmState>((set, get) => ({
@@ -321,6 +451,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
   related: NO_RELATED,
   rows: [],
   total: 0,
+  rankedCap: null,
   page: 1,
   loadingMore: false,
   moreLane: null,
@@ -337,14 +468,20 @@ export const useCrmStore = create<CrmState>((set, get) => ({
   timeline: [],
   dealContacts: [],
   reports: null,
+  reportsPipeline: null,
+  reportsFailure: null,
   loading: false,
   saving: false,
   error: null,
   refusal: null,
+  recordRefusal: null,
+  dismissRecordRefusal: () => set({ recordRefusal: null }),
   lastView: null,
   settingsDrafts: {},
+  newPipeline: { open: false, draft: null },
 
   setError: (error) => set({ error }),
+  setNewPipeline: (next) => set((state) => ({ newPipeline: { ...state.newPipeline, ...next } })),
   setSettingsDraft: (key, draft) =>
     set((state) => {
       const next = { ...state.settingsDrafts };
@@ -365,7 +502,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     // every number behind the sheet. The store's one rule — a write re-reads
     // what is on screen — does not stop applying because the surface is a
     // chart.
-    else if (view.tab === "reports") await get().loadReports(view);
+    else if (view.tab === "reports") await get().loadReports(view, get().reportsPipeline);
     // `settings` is a tab with no collection behind it — its own writes
     // re-read the vocabulary directly. Falling through to `loadList` would
     // request `/crm/settings`.
@@ -407,12 +544,17 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       // would be wrong under the banner. A failed re-read of the same view keeps them.
       set(sameView ? { error: message(err) } : { lanes: [], error: message(err) });
     } finally {
-      if (mine === latestBoard) set({ loading: false });
+      if (mine === latestBoard) {
+        set({ loading: false });
+        // CRM-UI-3: the chips count again after each read of the board.
+        recountAfterListRead(VIEW_COUNT_PREFIX);
+      }
     }
   },
 
   async loadLaneMore(statusId) {
     const { lastView: view, lanes, moreLane } = get();
+    if (view?.tab === "leads") return get().loadLeadLaneMore(statusId);
     const lane = lanes.find((l) => l.status.id === statusId);
     if (!view || !lane || moreLane || lane.rows.length >= lane.count) return;
     const asked = latestBoard;
@@ -437,7 +579,32 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     }
   },
 
+  async loadLeadLaneMore(statusId) {
+    const { lastView: view, leadLanes, moreLane } = get();
+    const lane = leadLanes.find((l) => l.status.id === statusId);
+    if (!view || !lane || moreLane || lane.rows.length >= lane.count) return;
+    const asked = latestBoard;
+    set({ moreLane: statusId });
+    try {
+      const page = Math.floor(lane.rows.length / LEAD_LANE_PAGE) + 1;
+      const res = await api.listRecords<Lead>("leads", leadLaneQuery(view, statusId, page));
+      if (asked !== latestBoard || get().lastView !== view) return;
+      set({
+        leadLanes: get().leadLanes.map((l) =>
+          l.status.id === statusId ? appendLaneRows(l, res.rows) : l,
+        ),
+        error: null,
+      });
+    } catch (err) {
+      if (asked === latestBoard) set({ error: message(err) });
+    } finally {
+      set({ moreLane: null });
+    }
+  },
+
   async loadLeadBoard(view) {
+    // As `loadBoard`: an old answer never replaces a newer pick (CRM-M4b).
+    const mine = ++latestBoard;
     set({ loading: true, lastView: view });
     try {
       // The statuses come from the vocabulary when it is loaded, and from the
@@ -447,23 +614,24 @@ export const useCrmStore = create<CrmState>((set, get) => ({
         get().leadStatuses.length > 0 ? get().leadStatuses : await api.listStatuses("lead");
       const pages = await Promise.all(
         statuses.map((status) =>
-          api.listRecords<Lead>("leads", {
-            status_id: status.id,
-            page_size: 50,
-            ...(view.owner ? { owner: view.owner } : {}),
-            ...extraQuery("leads", view),
-          }),
+          api.listRecords<Lead>("leads", leadLaneQuery(view, status.id, 1)),
         ),
       );
       const byStatus: Record<string, { rows: Lead[]; total: number }> = {};
       statuses.forEach((status, i) => {
         byStatus[status.id] = pages[i];
       });
+      if (mine !== latestBoard) return;
       set({ leadLanes: toLeadLanes(statuses, byStatus), error: null });
     } catch (err) {
+      if (mine !== latestBoard) return;
       set({ error: message(err), leadLanes: [] });
     } finally {
-      set({ loading: false });
+      if (mine === latestBoard) {
+        set({ loading: false });
+        // CRM-UI-3: one round for the board, after the read of each lane.
+        recountAfterListRead(VIEW_COUNT_PREFIX);
+      }
     }
   },
 
@@ -474,38 +642,57 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     try {
       await api.patchRecord("leads", move.dealId, { status_id: move.toStatusId, ...extra });
       await get().refreshCollection();
+      return null;
     } catch (err) {
       set({ leadLanes: previous, error: message(err) });
+      return moveRefusal(err);
     } finally {
       set({ saving: false });
     }
   },
 
-  async loadReports(view) {
+  async loadReports(view, pipelineId = null, pick = false) {
     // `lastView` like every other loader: `refreshCollection()` reads it to
     // decide what is on screen, and a tab that does not record itself there
     // is one a write silently fails to refresh.
-    set({ loading: true, lastView: view });
+    const asked = ++latestReports;
+    // A new pipeline choice re-reads the three deal reports only. The owners
+    // and the lead list read every pipeline, so the answer on screen stands.
+    // Only a pick in the picker keeps the owners and the lead list on screen:
+    // they read every pipeline, so the pick cannot change them. Any other read
+    // (a return to the tab, a Refresh, a write elsewhere) reads all of them.
+    const kept = pick && get().reports && get().reportsPipeline !== pipelineId ? get().reports : null;
+    set({ loading: true, lastView: view, reportsPipeline: pipelineId, reportsFailure: null });
     try {
       // All four together: they are four independent GETs and the tab shows
       // them on one screen, so serialising them would make the page assemble
       // itself in front of the reader. `Promise.all` also means a single
       // refusal surfaces once, with its own status, rather than four times.
-      const [pipeline, funnel, winLoss, owners] = await Promise.all([
-        api.getPipelineReport(),
-        api.getFunnelReport(),
-        api.getWinLossReport(),
-        api.getOwnerLeaderboard(),
+      const [pipeline, funnel, winLoss, owners, leadPipelines] = await Promise.all([
+        api.getPipelineReport(pipelineId),
+        api.getFunnelReport(pipelineId),
+        api.getWinLossReport(pipelineId),
+        kept ? Promise.resolve(kept.owners) : api.getOwnerLeaderboard(),
+        // The small lead list is a bonus read: a failure leaves it out and
+        // blanks nothing else (CRM-M3f).
+        kept ? Promise.resolve(kept.leadPipelines ?? null) : api.getLeadPipelineReport().catch(() => null),
       ]);
-      set({ reports: { pipeline, funnel, winLoss, owners }, error: null });
+      // A quick second choice in the picker wins: the older answer is dropped.
+      if (asked !== latestReports) return;
+      set({ reports: { pipeline, funnel, winLoss, owners, leadPipelines }, error: null });
     } catch (err) {
+      if (asked !== latestReports) return;
       // The stale payload is dropped rather than left on screen: a report that
       // keeps rendering last week's numbers under a failed refresh is the same
       // lie as a stale row after a 409, and it is worse here because nothing
       // about a chart says how old it is.
-      set({ error: message(err), reports: null });
+      set({
+        error: message(err),
+        reports: null,
+        reportsFailure: { pipelineId, status: err instanceof CrmError ? err.status : null },
+      });
     } finally {
-      set({ loading: false });
+      if (asked === latestReports) set({ loading: false });
     }
   },
 
@@ -530,6 +717,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       set({
         rows: page.rows,
         total: page.total,
+        rankedCap: page.ranked_cap ?? null,
         // The next "Load more" asks for the page after these rows.
         page: Math.max(1, Math.floor(size / LIST_PAGE_SIZE)),
         hasMore: page.rows.length >= size,
@@ -539,7 +727,11 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       if (asked !== latestList) return;
       set({ error: message(err), rows: [], total: 0, page: 1, hasMore: false });
     } finally {
-      if (asked === latestList) set({ loading: false });
+      if (asked === latestList) {
+        set({ loading: false });
+        // CRM-UI-3: the chips count again after each read of the list.
+        recountAfterListRead(VIEW_COUNT_PREFIX);
+      }
     }
   },
 
@@ -564,23 +756,29 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       if (asked !== latestList) return;
       set({ error: message(err) });
     } finally {
-      if (asked === latestList) set({ loadingMore: false });
+      if (asked === latestList) {
+        set({ loadingMore: false });
+        // CRM-UI-3: Load more shows the total of its own read, so the chips follow it.
+        recountAfterListRead(VIEW_COUNT_PREFIX);
+      }
     }
   },
 
-  async exportList(entity, view) {
+  async exportList(entity, view, format = "csv") {
     set({ error: null });
     try {
-      await api.exportRecords(entity, exportQuery(entity, view));
+      await api.exportRecords(entity, exportQuery(entity, view), format);
     } catch (err) {
       set({ error: message(err) });
     }
   },
 
   async loadRecord(entity, id) {
-    const asked = `${entity}:${id}`;
+    const asked = recordKey(entity, id);
     latestRecord = asked;
     set({ record: null, recordFailed: false, timeline: [], dealContacts: [], related: NO_RELATED });
+    // The words of a refusal belong to their own record. Another record starts clean.
+    if (get().recordRefusal?.key !== asked) set({ recordRefusal: null });
     try {
       const [record, timeline] = await Promise.all([
         api.getRecord<Record<string, unknown>>(entity, id),
@@ -602,6 +800,30 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       else set({ error: message(err) });
     }
     if (latestRecord === asked) await get().loadRelated(entity, id);
+  },
+
+  async refreshRecord(entity, id) {
+    if (!isCurrentRecord(entity, id)) return;
+    const began = savesOf(recordKey(entity, id));
+    try {
+      const [record, timeline] = await Promise.all([
+        api.getRecord<Record<string, unknown>>(entity, id),
+        api.getTimeline(entity, id),
+      ]);
+      // A save that began after this read began makes the answer old.
+      if (!isCurrentRecord(entity, id) || savesOf(recordKey(entity, id)) !== began) return;
+      set({ record, timeline: timeline.entries });
+      if (entity === "deals") {
+        const people = await api.listDealContacts(id);
+        if (!isCurrentRecord(entity, id)) return;
+        set({ dealContacts: people.rows });
+      }
+    } catch {
+      // The write already landed, or its refusal is on screen. A failed re-read
+      // keeps what the sheet shows, and the next open reads it again.
+      return;
+    }
+    if (isCurrentRecord(entity, id)) await get().loadRelated(entity, id);
   },
 
   async loadRelated(entity, id) {
@@ -682,15 +904,19 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       // which is why a failed RE-READ no longer reverts a move that the
       // server accepted; only a failed PATCH reaches the catch below.
       await get().refreshCollection();
+      return null;
     } catch (err) {
       // Put the card back where it was AND say why. Either alone is a lie.
       set({ lanes: previous, error: message(err) });
+      return moveRefusal(err);
     } finally {
       set({ saving: false });
     }
   },
 
   async patchRecord(entity, id, body) {
+    const key = recordKey(entity, id);
+    saveCount.set(key, savesOf(key) + 1);
     set({ saving: true, error: null, refusal: null });
     try {
       const record = await api.patchRecord<Record<string, unknown>>(
@@ -698,7 +924,11 @@ export const useCrmStore = create<CrmState>((set, get) => ({
         id,
         body
       );
-      set({ record });
+      // A late answer for another record never replaces the one on screen.
+      // CRX 2a: a PATCH answer holds no touch, so the touch of the read stays.
+      if (isCurrentRecord(entity, id)) set({ record: keepTouch(get().record, record) });
+      // A good save clears the words of an earlier refusal of this record.
+      if (get().recordRefusal?.key === key) set({ recordRefusal: null });
       // The sheet is open OVER a list, and the list is showing the row that
       // was just edited: renaming a deal and watching the card behind the
       // sheet keep the old name is the same class of lie as a stale row
@@ -707,10 +937,18 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       return true;
     } catch (err) {
       const text = message(err);
-      set({ error: text, refusal: refusalOf(err, text) });
       // Re-read on EVERY response, refusals included: a stale row after a 409
-      // reads as success.
-      await get().loadRecord(entity, id);
+      // reads as success. It reads only while the sheet still names this record.
+      await get().refreshRecord(entity, id);
+      // The words come AFTER the re-read, so nothing clears them. They go with the
+      // key of their record. The card of that record draws them. When the member
+      // moved on, the page banner says them, with the name of the record.
+      if (isCurrentRecord(entity, id)) {
+        set({ recordRefusal: { key, text: text ?? "That did not work. Try again." }, refusal: refusalOf(err, text) });
+      } else {
+        const name = recordName(get(), entity, id);
+        set({ error: name ? `${name}: ${text}` : text, refusal: refusalOf(err, text) });
+      }
       return false;
     } finally {
       set({ saving: false });
@@ -759,7 +997,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     } finally {
       set({ saving: false });
       const timeline = await api.getTimeline(entity, id).catch(() => null);
-      if (timeline) set({ timeline: timeline.entries });
+      if (timeline && isCurrentRecord(entity, id)) set({ timeline: timeline.entries });
     }
   },
 
@@ -770,7 +1008,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       set({ error: message(err) });
     }
     const timeline = await api.getTimeline(entity, id).catch(() => null);
-    if (timeline) set({ timeline: timeline.entries });
+    if (timeline && isCurrentRecord(entity, id)) set({ timeline: timeline.entries });
   },
 
   async convertLead(leadId, body) {
@@ -797,7 +1035,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     } finally {
       set({ saving: false });
       const people = await api.listDealContacts(dealId).catch(() => null);
-      if (people) set({ dealContacts: people.rows });
+      if (people && isCurrentRecord("deals", dealId)) set({ dealContacts: people.rows });
     }
   },
 
@@ -816,7 +1054,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     } finally {
       set({ saving: false });
       const people = await api.listDealContacts(dealId).catch(() => null);
-      if (people) set({ dealContacts: people.rows });
+      if (people && isCurrentRecord("deals", dealId)) set({ dealContacts: people.rows });
     }
   },
 
@@ -829,7 +1067,7 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     } finally {
       set({ saving: false });
       const people = await api.listDealContacts(dealId).catch(() => null);
-      if (people) set({ dealContacts: people.rows });
+      if (people && isCurrentRecord("deals", dealId)) set({ dealContacts: people.rows });
     }
   },
 
@@ -885,31 +1123,18 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     }
   },
 
-  async orderStatuses(kind, ids) {
-    set({ saving: true, error: null });
+  async settingsWrite(work) {
+    set({ saving: true });
+    let failed = true;
     try {
-      await api.orderStatuses(kind, ids);
-      return true;
-    } catch (err) {
-      set({ error: message(err) });
-      return false;
+      await work();
+      failed = false;
     } finally {
-      set({ saving: false });
+      const banner = get().error;
       await get().loadVocabulary();
-    }
-  },
-
-  async resetStatusOrder(kind) {
-    set({ saving: true, error: null });
-    try {
-      await api.resetStatusOrder(kind);
-      return true;
-    } catch (err) {
-      set({ error: message(err) });
-      return false;
-    } finally {
+      if (failed) set({ error: banner });
+      // After the re-read, so no second click reads the old rows.
       set({ saving: false });
-      await get().loadVocabulary();
     }
   },
 
@@ -943,6 +1168,19 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     return created.id;
   },
 
+  async createPipeline(body) {
+    set({ saving: true });
+    try {
+      await api.createPipeline(body);
+      return null;
+    } catch (err) {
+      return message(err) || TRY_AGAIN;
+    } finally {
+      set({ saving: false });
+      await get().loadVocabulary();
+    }
+  },
+
   async saveLostReason(reasonId, body) {
     set({ saving: true, error: null });
     try {
@@ -966,21 +1204,6 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     } catch (err) {
       set({ error: message(err) });
       return false;
-    } finally {
-      set({ saving: false });
-      await get().loadVocabulary();
-    }
-  },
-
-  async reorderLostReasons(patches) {
-    set({ saving: true, error: null });
-    try {
-      const failures = await applyPatches(patches, (patch) =>
-        api.patchLostReason(patch.id, { position: patch.position })
-      );
-      if (failures.length) {
-        set({ error: reorderFailureMessage(failures, patches.length) });
-      }
     } finally {
       set({ saving: false });
       await get().loadVocabulary();

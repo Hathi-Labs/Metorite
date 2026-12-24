@@ -63,22 +63,29 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from customer_console import operators
+from customer_console import operator_google, operators
 
 _log = logging.getLogger("platform.auth")
 
 __all__ = [
     "AZURE_PROVIDER",
     "DEFAULT_TIMEOUT_SECONDS",
+    "DEFAULT_TOKEN_SOURCE",
     "GOOGLE_PROVIDER",
+    "GOOGLE_SOURCE",
+    "SUPABASE_SOURCE",
+    "TOKEN_SOURCE_ENV",
     "SigninRejected",
     "SigninUnconfigured",
     "VerifiedIdentity",
     "extract_identity",
+    "identity_from_google_claims",
     "introspect",
     "safe_ip",
     "supabase_anon_key",
     "supabase_url",
+    "token_source",
+    "verify_signin_token",
 ]
 
 #: The provider vocabulary lives in :mod:`customer_console.operators`, beside
@@ -507,3 +514,132 @@ def introspect(
         raise _reject("body") from exc
 
     return extract_identity(payload, env=env)
+
+
+# ── The second token source: a Google ID token (AROH-5, task 4242) ──────────
+#
+# ⚠️ **Ships dark.** An unset `OPERATOR_TOKEN_SOURCE` reads `supabase`, and
+# :func:`verify_signin_token` then calls :func:`introspect` exactly as the
+# route did before. Aroh has no Supabase, so it sets `google`. The browser
+# never holds the Google token: the console's server swaps the OAuth code for
+# it and posts it here (`operator_console/src/lib/googleSignin.ts`).
+
+#: The env variable that picks where the sign-in token comes from.
+TOKEN_SOURCE_ENV = "OPERATOR_TOKEN_SOURCE"
+
+#: A Supabase access token, checked by asking Supabase (`introspect`).
+SUPABASE_SOURCE = "supabase"
+
+#: A Google ID token, checked against Google's keys (`operator_google`).
+GOOGLE_SOURCE = "google"
+
+DEFAULT_TOKEN_SOURCE = SUPABASE_SOURCE
+
+_TOKEN_SOURCES = frozenset({SUPABASE_SOURCE, GOOGLE_SOURCE})
+
+
+def token_source(env: dict[str, str] | None = None) -> str:
+    """Which token source this box reads. Raises on an unknown value.
+
+    ⚠️ **An unknown value is a 503, never a fall back to the default.** A box
+    that names a source we do not know was configured by somebody who meant
+    something else, and guessing would sign people in by a door nobody chose.
+    """
+    source = os.environ if env is None else env
+    value = (source.get(TOKEN_SOURCE_ENV) or "").strip().lower()
+    if not value:
+        return DEFAULT_TOKEN_SOURCE
+    if value not in _TOKEN_SOURCES:
+        raise SigninUnconfigured(
+            f"{TOKEN_SOURCE_ENV}={value!r} is not a known token source — "
+            f"use one of {sorted(_TOKEN_SOURCES)}"
+        )
+    return value
+
+
+def identity_from_google_claims(
+    claims: Any, *, env: dict[str, str] | None = None
+) -> VerifiedIdentity:
+    """Reduce the claims of a CHECKED Google ID token to the identity.
+
+    The caller has verified the signature, the issuer and the audience
+    (:func:`operator_google.verify`). This reads the three things that `admit`
+    needs, and it refuses an address that Google did not verify.
+
+    ⚠️ **``email_verified`` must be the boolean ``True``.** A string
+    ``"true"`` is refused. Google sends a boolean, so anything else is not a
+    claim that we know how to read, and an unknown fails closed.
+
+    ⚠️ **``hd`` is the directory claim, read from the ONE table**
+    (:data:`operators.DIRECTORY_CLAIM`). An account outside a Workspace
+    carries no ``hd``, so ``tid`` is ``None``, and ``operators.admit`` refuses
+    it in ``directory`` mode. That is the D70.3 rule, unchanged.
+    """
+    if not isinstance(claims, dict):
+        raise _reject("payload")
+
+    subject = claims.get("sub")
+    if not isinstance(subject, str) or not subject.strip():
+        raise _reject("subject")
+
+    email = claims.get("email")
+    if not isinstance(email, str) or "@" not in email:
+        raise _reject("email")
+
+    if claims.get("email_verified") is not True:
+        raise _reject("unverified")
+
+    hd = claims.get(_claim_name(GOOGLE_PROVIDER))
+    tid = hd.strip() if isinstance(hd, str) and hd.strip() else None
+
+    return VerifiedIdentity(
+        tid=tid,
+        email=email.strip().lower(),
+        subject=subject.strip(),
+        method=GOOGLE_PROVIDER,
+    )
+
+
+def verify_signin_token(
+    token: str | None,
+    *,
+    env: dict[str, str] | None = None,
+    get: Callable[..., Any] | None = None,
+) -> VerifiedIdentity:
+    """Turn the token of `POST /operators/session` into a verified identity.
+
+    The ONE entry of the route. It reads :func:`token_source`, and then either
+    asks Supabase (:func:`introspect`) or checks a Google ID token.
+
+    ⚠️ **On the Google path the box is checked BEFORE the token** — the same
+    order :func:`extract_identity` keeps. A box that is wrong answers 503, and
+    a person who is wrong answers 401 or 403. Three box errors come first:
+    no operator client id, an admission mode that `accepted_methods` refuses,
+    and a directory that is not ``google``. ⚠️ The last one matters: a Google
+    token carries an ``hd`` and no Entra ``tid``, so a box left on ``azure``
+    would refuse every operator with a message about the person.
+    """
+    if token_source(env) == SUPABASE_SOURCE:
+        return introspect(token, env=env, get=get)
+
+    try:
+        operator_google.client_id(env)
+    except operator_google.GoogleTokenUnconfigured as exc:
+        raise SigninUnconfigured(str(exc)) from exc
+    # Raises the 503 for a contradictory OPERATOR_ALLOW_EMAIL_OTP, as on the
+    # Supabase path. The set always holds the directory, which is checked next.
+    operators.accepted_methods(env)
+    if operators.signin_provider(env) != GOOGLE_PROVIDER:
+        raise SigninUnconfigured(
+            f"{TOKEN_SOURCE_ENV}=google needs "
+            f"{operators.SIGNIN_PROVIDER_ENV}=google — the Console reads the "
+            "Workspace hd claim off a Google token, and this box expects "
+            "another directory"
+        )
+
+    try:
+        claims = operator_google.verify(token, env=env, get=get)
+    except operator_google.GoogleTokenRejected as exc:
+        raise _reject(f"google:{exc.why}") from exc
+
+    return identity_from_google_claims(claims, env=env)

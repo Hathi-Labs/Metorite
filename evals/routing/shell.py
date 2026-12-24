@@ -43,7 +43,9 @@ class Pane:
 
 
 def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    # AROH-3b: the product name comes from the brand. The eval reads the default.
+    text = path.read_text(encoding="utf-8").replace("= productName();", '= "Metorite";')
+    return text.replace("${productName()}", "Metorite")
 
 
 def _strip_comments(text: str) -> str:
@@ -107,7 +109,7 @@ def guide_line() -> str:
     WS-OB GD-7 (``assistant_guide.md`` §5.4). The dock joins it to the persona
     with one space (``AssistantDock.tsx``, :func:`drift` checks that line).
     """
-    line = re.search(r'export const GUIDE_PERSONA_LINE\s*=\s*"((?:[^"\\]|\\.)*)";',
+    line = re.search(r'export const GUIDE_PERSONA_LINE\s*=\s*["`]((?:[^"`\\]|\\.)*)["`];',
                      _read(ASSISTANT_TS))
     if line is None:
         raise ValueError("assistant.ts: GUIDE_PERSONA_LINE moved")

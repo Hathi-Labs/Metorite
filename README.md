@@ -1,5 +1,7 @@
 # Metorite v2
 
+> **Start here:** run the whole app on your own machine, with your own model key, in about 15 minutes. Follow [docs/local_first.md](docs/local_first.md). A [dev container](docs/local_first.md#7-dev-container) holds all the tools.
+
 > **Fracktal Works** — a headless, self‑mutating multi‑agent orchestration platform. Specialist agents live in their own GitHub repositories; skills are pip‑installable Python packages. The Core engine dynamically clones agent and skill repos at runtime, executes tasks on the **Microsoft Agent Framework (MAF)** runtime, and — when a repo is structurally broken — spawns an isolated GitHub Copilot SDK mutation container that patches the failing agent's own repo and stages the fix for human review.
 
 ---

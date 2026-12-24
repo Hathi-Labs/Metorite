@@ -207,7 +207,25 @@ pytestmark_db = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(scope="module")
+def _console_schema():
+    """CIV-4e-2: build the Console ladder first. Each xdist worker starts with
+    an empty database, and this file used to pass only after another file
+    built the schema. Fence: test_r8_files_build_their_schema.py."""
+    from sqlalchemy import create_engine
+
+    from tests.unit._customer_console_ladder import apply_ladder
+
+    eng = create_engine(_URL, future=True)
+    try:
+        with eng.begin() as conn:
+            apply_ladder(conn)
+    finally:
+        eng.dispose()
+
+
 @pytestmark_db
+@pytest.mark.usefixtures("_console_schema")
 class TestTheSchemaAgrees:
     """The CHECK vocabularies and the writer must name the same words."""
 

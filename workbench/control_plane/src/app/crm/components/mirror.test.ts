@@ -165,7 +165,6 @@ describe("the pipeline settings in Mirror mode", () => {
         onRemoveStatus: async () => true,
         onSaveLostReason: async () => true,
         onRemoveLostReason: async () => true,
-        onReorderLostReasons: async () => undefined,
       }),
     );
   it("says where the stages come from, and shuts every control", () => {

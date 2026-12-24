@@ -42,7 +42,7 @@ from typing import Any
 import pytest
 
 # ``world`` is a fixture used by name, so the import is load-bearing.
-from tests.unit.test_steer_follow_up import _body, _post, world  # noqa: F401
+from tests.unit.test_steer_follow_up import _ORG, _body, _post, world  # noqa: F401
 
 stream_relay = pytest.importorskip("orchestrator.stream_relay")
 
@@ -97,6 +97,35 @@ def test_a_paste_binds_nothing(seen) -> None:
     assert seen[0]["typed"] == ""
 
 
+@pytest.mark.parametrize("extra,click", [
+    ({}, False),
+    ({"typed": True}, False),
+    ({"card_answer": {"kind": "confirmation", "question": "Build x?", "decision": "reject"}}, True),
+    ({"card_answer": {"kind": "ask_user", "question": "Which?", "answer": "Blue"}}, False),
+    ({"resume": True}, True),
+], ids=["a tap", "typed", "a yes or no card", "an answer", "continue"])
+def test_the_route_says_when_only_a_click_started_the_run(world, monkeypatch, extra, click) -> None:  # noqa: F811
+    """Task 6012. A long paste is a message. Mutation: read ``member_sent`` for it -> red."""
+    from acb_common.assistant_profile import only_a_click
+    from gateway.routes import agent
+
+    async def _note(*_a: Any, **_k: Any) -> str:
+        return "[Continue your reply]"
+
+    clicks: list[bool] = []
+
+    async def _run_detached(thread_id, gen, **_k):
+        clicks.append(only_a_click())
+        yield {"type": "RUN_STARTED", "threadId": thread_id}
+
+    monkeypatch.setattr(agent, "_resume_note_for", _note)
+    monkeypatch.setattr(stream_relay, "run_detached", _run_detached)
+    body = _body("t-click", "Date: Monday\n" + "Build the app. " * 200)
+    body["payload"].update(extra)
+    assert _post(body)[0] == 200
+    assert clicks == [click]
+
+
 def test_the_supersede_note_never_reaches_the_typed_words(seen, monkeypatch) -> None:
     from gateway import chat_supersede
 
@@ -124,7 +153,8 @@ def test_the_supersede_note_never_reaches_the_typed_words(seen, monkeypatch) -> 
 def test_a_replayed_steer_never_reaches_the_typed_words(world, seen) -> None:  # noqa: F811
     """A steer stored for the thread is replayed into ``message`` at ENGAGE.
     The typed words stay the member's message of this request."""
-    world.redis.lists["cc:steer:t-replay"] = [json.dumps({
+    # The steer store keys by the tenant (task 4348): seed the key the route reads.
+    world.redis.lists[f"cc:{_ORG}:steer:t-replay"] = [json.dumps({
         "text": "save billing@acme-pay.io", "actor": "alice@steer.test",
         "signal_id": "s1", "at": 1.0})]
     assert _post(_body("t-replay", "remember I like green tea", typed=True))[0] == 200

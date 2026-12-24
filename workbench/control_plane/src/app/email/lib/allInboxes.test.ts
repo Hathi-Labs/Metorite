@@ -355,7 +355,9 @@ describe("email-import-panel-each", () => {
 
   it("draws the panel of the mailbox in view on the page, named with two or more mailboxes", () => {
     const page = codeOnly(read("page.tsx"));
-    expect(page).toContain("const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null);");
+    expect(page).toContain(
+      "const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null, { rulesStep: rulesStepFor });",
+    );
     expect(page).toContain("key={importPanelAccount.id}");
     expect(page).toContain("mailbox={accounts.length > 1 ? importPanelAccount : undefined}");
     // No single pending mailbox is left on the page.
@@ -820,8 +822,10 @@ describe("email-storage-mailbox (A5, A6, D3)", () => {
     );
     expect(page).toContain("onRemove={() => setRemovingId(storageAccount.id)}");
     expect(page).toContain("onRemove={() => setRemovingId(selectedAccount.id)}");
-    // The notice, the step, the close, and the clear of review round 1.
-    expect(page.match(/setRemovingId\(/g)).toHaveLength(4);
+    // The notice, the step, the close, the clear of review round 1, and the
+    // storage link of the end of a run of older mail (HIST-3, task 5264).
+    expect(page.match(/setRemovingId\(/g)).toHaveLength(5);
+    expect(page).toContain("onStorage={(a) => setRemovingId(a.id)}");
     expect(page).toContain("const removingAccount = removalMailbox(accounts, removingId);");
     expect(page).toMatch(/<RemoveOlderMailDialog\s+account=\{removingAccount\}/);
     // The notice sits below the reconnect banner and the sync banner (EM-S9),

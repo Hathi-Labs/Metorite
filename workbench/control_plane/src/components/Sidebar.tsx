@@ -5,8 +5,9 @@ import { usePathname } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { useSession, signOut } from "next-auth/react";
 import { forgetThisDevice } from "@/lib/push";
-import { installNavPanes, mergeInstallNav, usePackageManifest } from "@/lib/shell/packageManifest";
-import { NAV_SECTIONS, visibleSections, type NavPane, type NavSection } from "@/lib/nav";
+import { clearOutbox } from "@/lib/chatOutbox";
+import { useHeldWithInstalls, useInstallNav } from "@/lib/shell/packageManifest";
+import { NAV_SECTIONS, PANES, paneOpenHref, visibleSections, type NavPane, type NavSection } from "@/lib/nav";
 import { useAccess } from "@/components/AccessProvider";
 import { shouldPollWorkspace } from "@/lib/access";
 import { autoFoldEnabled, floatingOpen, isWorkEvent, shouldFold } from "@/lib/sidebarFold";
@@ -23,6 +24,7 @@ import { shellBarOn } from "@/lib/shell/registry";
 import ThemeToggle from "@/components/ThemeToggle";
 import { AccountFoot, SidebarAccountFooter, useAccounts } from "@/components/AccountSwitcher";
 import AppLauncher from "@/lib/shell/AppLauncher";
+import { listenForAppStore } from "@/lib/shell/appStoreFlag";
 import {
   ADD_APPS_HINT,
   CHAT_PANE_HREF,
@@ -33,9 +35,12 @@ import {
   shellNavOn,
   shellSidebar,
 } from "@/lib/shell/shellNav";
+import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
+import { useMyUsageEnabled } from "@/lib/useMyUsage";
 import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
-import { latestShell, saveShellPrefs, useShellPending, useShellPrefs } from "@/lib/shell/shellPrefs";
-import { EMPTY_SHELL, toggleStar } from "@/lib/shell/presets";
+import { latestShell, openOnOf, saveShellPrefs, useAppHomeOn, useShellPending, useShellPrefs } from "@/lib/shell/shellPrefs";
+import { readLastRoutes, routeToKeep, writeLastRoute, type LastRoutes } from "@/lib/shell/lastRoute";
+import { EMPTY_SHELL, starBase, toggleStar } from "@/lib/shell/presets";
 import { foldHeading, isFolded, readFolds, writeFolds, type Folds } from "@/lib/shell/sidebarFolds";
 import { needsLabel, needsSuffix, rowMeta, rowName } from "@/lib/shell/navNeeds";
 import { useNavNeeds } from "@/lib/shell/useNavNeeds";
@@ -44,6 +49,8 @@ import { chatScope } from "@/lib/sessions";
 import { ContextMenu } from "@/components/ContextMenu";
 import { useToast } from "@/components/ui/Toast";
 import Button from "@/components/ui/Button";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { arohLook } from "@/lib/brand";
 
 /** Mirrors gateway/routes/apps/pins.py's PinnedApp — GET /api/apps/pins. */
 type PinnedApp = { slug: string; name: string; icon?: string };
@@ -121,8 +128,17 @@ export default function Sidebar() {
   // The shell nav (NS-2, `lib/shell/shellNav.ts`). Read once: the flag is
   // build-time, and the dev override must not flip mid-session.
   const [shellNav] = useState(() => shellNavOn());
+  // An Aroh build draws this same sidebar (AROH-11b, task 6220): Aroh is
+  // Metorite with a skin. The brand layer recolours it, and the open row
+  // takes the Aroh active tone (`AROH_ACTIVE_ROW`). No brand read changes
+  // which rows show, their order, or what they do.
+  const navOn = shellNav;
   // WS-63 PZ-25: the "Assistant settings" account row, only with the profile on for this org.
   const assistant = useAssistantProfileEnabled();
+  // WS-MCP SW-31b: the "Agents" account row, only with guidance on for this org.
+  const agents = useAgentGuidanceEnabled();
+  // ORG-USAGE-3a: "Your usage", only on a 200 of the own read.
+  const usage = useMyUsageEnabled();
   // "Home", or "My Day" with that flag on (NS-3). Read once, as above.
   // ⚠️ Read in `useState`, as `shellNavOn` is: with the dev-only
   // `localStorage` override the server and the browser can disagree, and
@@ -137,21 +153,35 @@ export default function Sidebar() {
     setLauncherHint(hint);
     setLauncherOpen(true);
   };
+  // STORE-1: a page (the Studio library) asks the one launcher to open as
+  // the store. It opens only while the store flag is on (`appStoreFlag.ts`).
+  const [launcherAt, setLauncherAt] = useState<string | undefined>(undefined);
+  useEffect(() => listenForAppStore((section) => {
+    setLauncherHint(undefined);
+    setLauncherAt(section);
+    setLauncherOpen(true);
+  }), []);
   // The member's stars (owner, 2026-10-11): each category lists only the
   // apps they starred. While the first read is out, with no browser copy,
   // the skeleton holds the place (`useShellPending`). A failed read, or a
   // read that takes longer than the proxy's timeout, draws every held app.
   const shell = useShellPrefs();
-  const shellPending = useShellPending(shellNav && shell.loading);
+  const shellPending = useShellPending(navOn && shell.loading);
   // PKG-6: the panes an install gives join "Apps" AFTER `visibleSections` and
   // the stars. With the package host off the list is empty and the SAME
-  // array comes back, so the rail is as it was.
-  const manifest = usePackageManifest();
-  const installPanes = installNavPanes(manifest, access.features);
+  // array comes back, so the rail is as it was. The phone drawer of `AppShell`
+  // calls the same hook (PKG-8a), so the two navs show the same installs.
   const railBase = shellNav
     ? shellSidebar(sections, shell.loading ? undefined : shell.layout)
     : sections;
-  const railSections = mergeInstallNav(railBase, installPanes);
+  const railSections = useInstallNav(
+    railBase,
+    access.features,
+    navOn ? { held: sections, layout: shell.loading ? undefined : shell.layout } : undefined,
+  );
+  // PKG-6c-2: the stars run over what the member holds WITH the installs, so a
+  // hide on an install row writes the install href.
+  const heldAll = useHeldWithInstalls(sections, access.features);
   useEffect(() => {
     window.clearTimeout(peekTimer.current);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the peek ends when the fold or the page changes
@@ -213,6 +243,32 @@ export default function Sidebar() {
   useEffect(() => {
     setFoldedSections(readFolds(foldScope));
   }, [foldScope]);
+  // App Home (AH-1, `navigation_shell.md` §4.6). A pane with a `home` opens
+  // on it while the shell read says `app_home`, unless the member chose
+  // "Where I left off". `paneOpenHref` is the one rule. The last route of
+  // each such app is kept per account on this device (`lastRoute.ts`).
+  // ⚠️ `home` above is the Home pane of the shell. These names differ on purpose.
+  const appHomeOn = useAppHomeOn();
+  const [lastRoutes, setLastRoutes] = useState<LastRoutes>({});
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the browser copy loads after the first frame, as the folds do
+    setLastRoutes(readLastRoutes(foldScope));
+  }, [foldScope]);
+  useEffect(() => {
+    // With App Home off, nothing opens a kept route, so nothing is kept (AH-3).
+    if (!appHomeOn) return;
+    const keep = routeToKeep(pathname, PANES);
+    if (!keep || !foldScope) return;
+    writeLastRoute(foldScope, keep.pane, keep.route);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the kept route follows the page
+    setLastRoutes((prev) => (prev[keep.pane] === keep.route ? prev : { ...prev, [keep.pane]: keep.route }));
+  }, [pathname, foldScope, appHomeOn]);
+  const openHrefOf = (pane: NavPane): string =>
+    paneOpenHref(pane, {
+      appHome: appHomeOn,
+      openOn: openOnOf(shell.stored, pane.href),
+      lastRoute: lastRoutes[pane.href] ?? null,
+    });
   const toggleSection = (id: string) =>
     setFoldedSections((prev) => {
       const next = { ...prev, [id]: !prev[id] };
@@ -224,10 +280,10 @@ export default function Sidebar() {
   // save as the star in All apps, built on the latest layout, and it goes
   // back when the server refuses it. The toast offers Undo.
   const toast = useToast();
-  const canHide = shellNav && shell.enabled && shell.stored !== undefined;
+  const canHide = navOn && shell.enabled && shell.stored !== undefined;
   const flipStar = (href: string) => {
-    const base = { ...EMPTY_SHELL, ...(latestShell() ?? shell.stored) };
-    return saveShellPrefs({ ...base, ...toggleStar(base, sections, href) });
+    const base = starBase({ ...EMPTY_SHELL, ...(latestShell() ?? shell.stored) }, shell.layout);
+    return saveShellPrefs({ ...base, ...toggleStar(base, heldAll, href) });
   };
   const hideFromSidebar = (pane: NavPane) => {
     // Undo puts back the layout from BEFORE the hide, exactly. A second
@@ -416,6 +472,8 @@ export default function Sidebar() {
     <aside
       ref={asideRef}
       data-collapsed={collapsed ? "true" : "false"}
+      // The design refresh (AROH-8 stage 8b): larger rows, scoped in globals.css.
+      data-design-refresh={DESIGN_REFRESH ? "" : undefined}
       data-peek={peekOpen ? "open" : peeking ? "closing" : undefined}
       onPointerEnter={storedCollapsed ? (e) => { if (e.pointerType !== "touch") openPeek(PEEK_OPEN_MS); } : undefined}
       onPointerLeave={storedCollapsed ? (e) => { if (e.pointerType !== "touch") closePeek(PEEK_CLOSE_MS); } : undefined}
@@ -493,7 +551,7 @@ export default function Sidebar() {
           <NavSkeleton collapsed={collapsed} />
         ) : (
           <>
-          {shellNav && (
+          {navOn && (
             // The same column as a group's items, so Home lines up with them.
             <div className={collapsed ? "flex flex-col gap-1 p-2 pb-0" : "flex flex-col gap-0.5 px-2 pt-2"}>
               {/* My Day holds what needs the member: one row, one page. */}
@@ -521,7 +579,7 @@ export default function Sidebar() {
               pathname={pathname}
               collapsed={collapsed}
               folded={isFolded(foldedSections, section.id, holdsCurrent)}
-              holdsCurrent={shellNav && holdsCurrent}
+              holdsCurrent={navOn && holdsCurrent}
               onRowMenu={rowMenuFor}
               menuHref={rowMenu?.pane.href ?? null}
               onToggle={() => toggleSection(section.id)}
@@ -534,10 +592,11 @@ export default function Sidebar() {
               appFloors={navNeeds.floors}
               pinnedApps={pinnedApps}
               shellNav={shellNav}
+              openHref={openHrefOf}
             />
             );
           })}
-          {shellNav && (
+          {navOn && (
             <AddAppsRow collapsed={collapsed} onOpen={() => openLauncher(ADD_APPS_HINT)} />
           )}
           </>
@@ -568,7 +627,7 @@ export default function Sidebar() {
       )}
 
       {/* All apps (NS-2): every app the member holds, each with its purpose. */}
-      {shellNav && !accessLoading && launcherGroups(sections).length > 0 && (
+      {navOn && !accessLoading && launcherGroups(sections).length > 0 && (
         <div className={`border-t border-sidebar-border ${collapsed ? "flex justify-center p-2" : "px-2 py-2"}`}>
           <button
             type="button"
@@ -590,10 +649,14 @@ export default function Sidebar() {
       {shellNav && (
         <AppLauncher
           open={launcherOpen}
-          onClose={() => setLauncherOpen(false)}
+          onClose={() => {
+          setLauncherOpen(false);
+          setLauncherAt(undefined);
+        }}
           sections={sections}
           pathname={pathname}
           hint={launcherHint}
+          startAt={launcherAt}
         />
       )}
 
@@ -610,7 +673,7 @@ export default function Sidebar() {
           collapsed={collapsed}
           accounts={accounts}
           reload={reloadAccounts}
-          you={shellNav ? accountLinks(sections, { assistant }) : undefined}
+          you={shellNav ? accountLinks(sections, { assistant, agents, usage }) : undefined}
         />
       )}
       {!barOn && !shellNav && !accounts.enabled && !collapsed && (
@@ -628,7 +691,10 @@ export default function Sidebar() {
               <button
                 // WS-66 PN-1: forget this device's push first. It never
                 // throws and gives up after a few seconds.
-                onClick={() => void forgetThisDevice().then(() => signOut({ callbackUrl: "/signin" }))}
+                onClick={() => {
+                  clearOutbox(); // HRD-17b: no waiting message outlives the member
+                  void forgetThisDevice().then(() => signOut({ callbackUrl: "/signin" }));
+                }}
                 className="ml-2 shrink-0 rounded-lg p-1.5 text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground tech-transition"
                 title="Sign out"
               >
@@ -647,6 +713,28 @@ export default function Sidebar() {
     </>
   );
 }
+
+// ---------------------------------------------------------------------------
+// The Aroh active row (skin only, AROH-11b, task 6220, `aroh_look.md` §8.1)
+// ---------------------------------------------------------------------------
+
+/**
+ * The tone of the OPEN row in an Aroh build: a soft fill of the accent, a
+ * 3 px bar of the accent on its left, and the active ink and weight of the
+ * brand layer (`--aroh-active-ink`, `--aroh-active-weight`, AROH-10b). It is
+ * skin only: the row, its place and its acts are the Metorite row's. A
+ * Metorite build never draws it. `NavLink`, `MyDayRow` and `ChatRow` read
+ * `arohLook()` for it alone.
+ * Every colour is a token, so a member's accent recolours it.
+ */
+export const AROH_ACTIVE_ROW =
+  "relative bg-gradient-to-r from-primary/25 to-primary/10 text-[color:var(--aroh-active-ink)] before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-primary before:content-['']";
+
+/** The icon ink of the open row in an Aroh build. */
+export const AROH_ACTIVE_ICON = "text-[color:var(--aroh-active-ink)]";
+
+/** The label weight of the open row in an Aroh build (decision 21). */
+export const AROH_ACTIVE_WEIGHT = "[font-weight:var(--aroh-active-weight)]";
 
 // ---------------------------------------------------------------------------
 // "Add apps" — the last item of the list (owner, 2026-10-11)
@@ -764,9 +852,9 @@ const PEEK_SETTLE_MS = 340;
  * expand"). The link's own name says it already, so it is hidden from
  * assistive tech.
  */
-function RailPeekLabel({ children }: { children: ReactNode }) {
+function RailPeekLabel({ children, weight = "font-medium" }: { children: ReactNode; weight?: string }) {
   return (
-    <span data-rail-label="" aria-hidden className="truncate text-[13px] font-medium glass:text-subhead">
+    <span data-rail-label="" aria-hidden className={`truncate text-[13px] ${weight} glass:text-subhead`}>
       {children}
     </span>
   );
@@ -790,22 +878,31 @@ function ChatRow({
   onNavigate: (e: MouseEvent) => void;
 }) {
   const rowLabel = running > 0 ? `Chat, ${running} running` : "Chat";
+  // Skin only (AROH-11b): the Aroh active tone on the open row.
+  const arohOpen = active && arohLook();
   return (
     <Link
       href={CHAT_PANE_HREF}
       onClick={onNavigate}
       aria-label={rowLabel}
+      aria-current={arohOpen ? "page" : undefined}
       title={collapsed ? rowLabel : undefined}
       data-nav-chat=""
       data-rail-row={collapsed ? "" : undefined}
       className={`rounded-lg glass:rounded-row tech-transition ${
-        active
-          ? "bg-primary/15 text-primary glass:bg-sidebar-accent glass:text-sidebar-foreground"
-          : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
-      } ${collapsed ? "relative flex items-center justify-center p-2.5" : "flex items-center gap-2.5 px-3 py-2 text-sm glass:text-sidebar-foreground/85"}`}
+        arohOpen
+          ? AROH_ACTIVE_ROW
+          : active
+            ? "bg-primary/15 text-primary glass:bg-sidebar-accent glass:text-sidebar-foreground"
+            : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
+      } ${collapsed ? "relative flex items-center justify-center p-2.5" : arohOpen ? "flex items-center gap-2.5 px-3 py-2 text-sm" : "flex items-center gap-2.5 px-3 py-2 text-sm glass:text-sidebar-foreground/85"}`}
     >
-      <Icon name="Sparkles" size={collapsed ? 18 : 16} className="shrink-0 glass:text-muted-foreground" />
-      {collapsed ? <RailPeekLabel>Chat</RailPeekLabel> : <span className="font-medium text-[13px] glass:text-subhead">Chat</span>}
+      <Icon name="Sparkles" size={collapsed ? 18 : 16} className={arohOpen ? `shrink-0 ${AROH_ACTIVE_ICON}` : "shrink-0 glass:text-muted-foreground"} />
+      {collapsed ? (
+        <RailPeekLabel weight={arohOpen ? AROH_ACTIVE_WEIGHT : undefined}>Chat</RailPeekLabel>
+      ) : (
+        <span className={`${arohOpen ? AROH_ACTIVE_WEIGHT : "font-medium"} text-[13px] glass:text-subhead`}>Chat</span>
+      )}
       {running > 0 ? (
         collapsed ? (
           <>
@@ -898,7 +995,7 @@ type RowMenuOpen = (
   at: { x: number; y: number; keyboard: boolean; trigger: HTMLElement | null },
 ) => void;
 
-function NavSectionBlock({
+export function NavSectionBlock({
   section,
   pathname,
   collapsed,
@@ -916,6 +1013,7 @@ function NavSectionBlock({
   onRowMenu,
   menuHref = null,
   holdsCurrent = false,
+  openHref,
 }: {
   section: NavSection;
   pathname: string | null;
@@ -948,6 +1046,8 @@ function NavSectionBlock({
    * row would stay in view).
    */
   holdsCurrent?: boolean;
+  /** The href each row opens (`paneOpenHref`, AH-1). Absent: `pane.href`. */
+  openHref?: (pane: NavPane) => string;
 }) {
   const badgeFor = (href: string) => paneBadge(href, agentUpdateCount, runCounts, needsCounts, unreadCounts);
   if (collapsed) {
@@ -977,6 +1077,7 @@ function NavSectionBlock({
               shellNav={shellNav}
               onRowMenu={onRowMenu}
               menuOpen={menuHref === p.href}
+              href={openHref?.(p)}
             />
           ))}
         </div>
@@ -988,8 +1089,16 @@ function NavSectionBlock({
   // A folded section keeps showing the item you are ON — the current location
   // must never vanish from the nav. With the shell nav, the category of the
   // current route is never folded at all (`isFolded`).
+  // A sub-entry (PKG-15b) stays in view while its host is current, and the
+  // host stays in view while a sub-entry is current.
+  const on = (href: string) => pathname?.startsWith(href) ?? false;
   const items = folded
-    ? section.items.filter((p) => pathname?.startsWith(p.href))
+    ? section.items.filter(
+        (p) =>
+          on(p.href) ||
+          (p.parent !== undefined && on(p.parent)) ||
+          section.items.some((c) => c.parent === p.href && on(c.href)),
+      )
     : section.items;
 
   return (
@@ -1022,21 +1131,35 @@ function NavSectionBlock({
       {/* Section items */}
       {items.length > 0 && (
         <div className="flex flex-col gap-0.5">
-          {items.map((p) => (
-            <NavLink
-              key={p.href}
-              pane={p}
-              pathname={pathname}
-              onNavigate={onNavigate}
-              {...badgeFor(p.href)}
-              needs={appNeeds[p.href]}
-              needsFloor={appFloors?.has(p.href)}
-              pinnedApps={p.href === "/studio" ? pinnedApps : undefined}
-              shellNav={shellNav}
-              onRowMenu={onRowMenu}
-              menuOpen={menuHref === p.href}
-            />
-          ))}
+          {items.map((p) => {
+            const link = (
+              <NavLink
+                key={p.href}
+                pane={p}
+                pathname={pathname}
+                onNavigate={onNavigate}
+                {...badgeFor(p.href)}
+                needs={appNeeds[p.href]}
+                needsFloor={appFloors?.has(p.href)}
+                pinnedApps={p.href === "/studio" ? pinnedApps : undefined}
+                shellNav={shellNav}
+                onRowMenu={onRowMenu}
+                menuOpen={menuHref === p.href}
+                href={openHref?.(p)}
+              />
+            );
+            // A sub-app sits under its host: the same row, one step in, with
+            // the house rule line (PKG-15b, `package_host.md` §8.2). The
+            // wrapper is a flex column, so the row is a flex item as in the
+            // section list. A plain block would leave the link inline.
+            return p.parent === undefined ? (
+              link
+            ) : (
+              <div key={p.href} data-nav-sub={p.parent} className="flex flex-col ml-4 border-l border-sidebar-border pl-1">
+                {link}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
@@ -1088,6 +1211,7 @@ export function NavLink({
   shellNav = false,
   onRowMenu,
   menuOpen = false,
+  href,
 }: {
   pane: NavPane;
   pathname: string | null;
@@ -1116,9 +1240,19 @@ export function NavLink({
   onRowMenu?: RowMenuOpen;
   /** This row's menu is open, so its "···" stays in view (`data-pinned`). */
   menuOpen?: boolean;
+  /**
+   * Where the row opens (`paneOpenHref`, AH-1): the app's Home, the route
+   * where the member left off, or `pane.href`. Absent: `pane.href`.
+   */
+  href?: string;
 }) {
+  const opens = href ?? pane.href;
   // The shell nav matches by segment, so Home ("/") is active on Home only.
   const active = shellNav ? isActive(pathname, pane.href) : pathname?.startsWith(pane.href);
+  // Skin only (AROH-11b): an Aroh build gives the OPEN row the Aroh active
+  // tone. Every other mark of the row is the Metorite row's. The brand is
+  // fixed at build time, so the server and the browser agree.
+  const arohOpen = !!active && arohLook();
   // ⚠️ The shell nav draws ONE line per item, and the purpose is the hover
   // text. Measured on 2026-10-09: a second line under every item made the
   // sidebar taller than a 900px screen. A member who opens it every day reads
@@ -1141,7 +1275,7 @@ export function NavLink({
     return (
       <Link
         key={pane.href}
-        href={pane.href}
+        href={opens}
         title={
           (shellNav ? `${pane.label}: ${purpose}` : pane.label) +
           (spoken && needs !== undefined ? ` (${needsLabel(needs, needsFloor)})` : "")
@@ -1158,15 +1292,18 @@ export function NavLink({
         data-nav-row={pane.href}
         data-rail-row=""
         aria-label={name}
+        aria-current={arohOpen ? "page" : undefined}
         className={`rounded-lg glass:rounded-row tech-transition flex items-center justify-center p-2.5 relative ${
-          active
-            ? "bg-primary/15 text-primary glass:bg-sidebar-accent glass:text-sidebar-foreground"
-            : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
+          arohOpen
+            ? AROH_ACTIVE_ROW
+            : active
+              ? "bg-primary/15 text-primary glass:bg-sidebar-accent glass:text-sidebar-foreground"
+              : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
         }`}
       >
         {/* `shrink-0`: a squeezed rail must not shrink the icon (task 998). */}
-        <Icon name={pane.icon} size={18} strokeWidth={active ? 2.5 : 2} className="shrink-0" />
-        <RailPeekLabel>{pane.label}</RailPeekLabel>
+        <Icon name={pane.icon} size={18} strokeWidth={active ? 2.5 : 2} className={arohOpen ? `shrink-0 ${AROH_ACTIVE_ICON}` : "shrink-0"} />
+        <RailPeekLabel weight={arohOpen ? AROH_ACTIVE_WEIGHT : undefined}>{pane.label}</RailPeekLabel>
         {/* The icon has no text, so the link's name starts with the pane's. */}
         {badge !== undefined && badge > 0 && <span className="sr-only">{pane.label}</span>}
         <NavBadge
@@ -1184,13 +1321,15 @@ export function NavLink({
 
   // Glass (owner's reference, 2026-10-31): white labels and grey icons, and
   // the open app takes a neutral fill. The tint is for what a member acts on.
-  const tone = active
-    ? "bg-primary/15 text-primary glass:bg-sidebar-accent glass:text-sidebar-foreground"
-    : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground glass:text-sidebar-foreground/85";
+  const tone = arohOpen
+    ? AROH_ACTIVE_ROW
+    : active
+      ? "bg-primary/15 text-primary glass:bg-sidebar-accent glass:text-sidebar-foreground"
+      : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground glass:text-sidebar-foreground/85";
   const link = (
       <Link
         key={pane.href}
-        href={pane.href}
+        href={opens}
         onClick={onNavigate}
         onContextMenu={
           onRowMenu
@@ -1203,13 +1342,14 @@ export function NavLink({
         title={shellNav ? purpose : undefined}
         aria-label={name}
         data-nav-row={onRowMenu ? undefined : pane.href}
+        aria-current={arohOpen ? "page" : undefined}
         // With a menu, the ROW carries the tone, so the "···" sits on the
         // same tint. The link keeps the full width at rest.
         className={`rounded-lg glass:rounded-row tech-transition px-3 py-2 text-sm ${onRowMenu ? "min-w-0 flex-1" : tone}`}
       >
         <div className="flex items-center gap-2.5">
-          <Icon name={pane.icon} size={16} strokeWidth={active ? 2.5 : 2} className={active ? "glass:text-sidebar-foreground" : "glass:text-muted-foreground"} />
-          <span className="font-medium text-[13px] glass:text-subhead">{pane.label}</span>
+          <Icon name={pane.icon} size={16} strokeWidth={active ? 2.5 : 2} className={`shrink-0 ${arohOpen ? AROH_ACTIVE_ICON : active ? "glass:text-sidebar-foreground" : "glass:text-muted-foreground"}`} />
+          <span className={`min-w-0 truncate ${arohOpen ? AROH_ACTIVE_WEIGHT : "font-medium"} text-[13px] glass:text-subhead`}>{pane.label}</span>
           {/* With a menu, the badge gives its place to the "···" on hover or
               focus, as a `RailRow` count does (`rail-row-meta`). It is
               hidden from sight only, so it stays in the link's name. The
@@ -1343,6 +1483,8 @@ function MyDayRow({
   const total = said ?? count + waiting;
   const text = total > 99 ? "99+" : String(total);
   const rowLabel = total > 0 ? `${pane.label}, ${total} need you` : pane.label;
+  // Skin only (AROH-11b): the Aroh active tone on the open row.
+  const arohOpen = active && arohLook();
   return (
     <Link
       href={pane.href}
@@ -1353,13 +1495,19 @@ function MyDayRow({
       data-nav-my-day=""
       data-rail-row={collapsed ? "" : undefined}
       className={`rounded-lg glass:rounded-row tech-transition ${
-        active
-          ? "bg-primary/15 text-primary glass:bg-sidebar-accent glass:text-sidebar-foreground"
-          : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
-      } ${collapsed ? "relative flex items-center justify-center p-2.5" : "flex items-center gap-2.5 px-3 py-2 text-sm glass:text-sidebar-foreground/85"}`}
+        arohOpen
+          ? AROH_ACTIVE_ROW
+          : active
+            ? "bg-primary/15 text-primary glass:bg-sidebar-accent glass:text-sidebar-foreground"
+            : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
+      } ${collapsed ? "relative flex items-center justify-center p-2.5" : arohOpen ? "flex items-center gap-2.5 px-3 py-2 text-sm" : "flex items-center gap-2.5 px-3 py-2 text-sm glass:text-sidebar-foreground/85"}`}
     >
-      <Icon name={pane.icon} size={collapsed ? 18 : 16} className="shrink-0 glass:text-muted-foreground" />
-      {collapsed ? <RailPeekLabel>{pane.label}</RailPeekLabel> : <span className="font-medium text-[13px] glass:text-subhead">{pane.label}</span>}
+      <Icon name={pane.icon} size={collapsed ? 18 : 16} className={arohOpen ? `shrink-0 ${AROH_ACTIVE_ICON}` : "shrink-0 glass:text-muted-foreground"} />
+      {collapsed ? (
+        <RailPeekLabel weight={arohOpen ? AROH_ACTIVE_WEIGHT : undefined}>{pane.label}</RailPeekLabel>
+      ) : (
+        <span className={`${arohOpen ? AROH_ACTIVE_WEIGHT : "font-medium"} text-[13px] glass:text-subhead`}>{pane.label}</span>
+      )}
       {total > 0 ? (
         collapsed ? (
           <>

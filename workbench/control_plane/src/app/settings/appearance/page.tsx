@@ -23,7 +23,7 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
-import { useTheme } from "next-themes";
+import { useMemberMode } from "@/lib/theme/syncAppearance";
 import Icon from "@/components/Icon";
 import Tabs from "@/components/Tabs";
 import Button from "@/components/ui/Button";
@@ -139,7 +139,8 @@ function AssistantLinkRow() {
 // ── Personal ────────────────────────────────────────────────────────────────
 
 function PersonalSettings() {
-  const { theme: mode, setTheme: setMode } = useTheme();
+  // A click is a member change: the server copy follows it (PKG-20).
+  const { mode, setMode } = useMemberMode();
   const density = useAppearanceStore(effectiveDensity);
   const accent = useAppearanceStore((s) => s.accent);
   const allowUserOverride = useAppearanceStore((s) => s.allowUserOverride);
@@ -211,6 +212,7 @@ function PersonalSettings() {
             <button
               key={preset.label}
               onClick={() => setAccent(preset.value)}
+              aria-pressed={accent === preset.value}
               className={`cc-control flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
                 accent === preset.value
                   ? "border-primary bg-primary/5 text-foreground ring-1 ring-primary/20"
@@ -487,6 +489,10 @@ function OptionPill({
     <button
       onClick={onClick}
       disabled={disabled}
+      // The chosen option showed by colour only. The state is now in the
+      // tree too: a screen reader says it, and a forced-colours page of the
+      // Aroh brand rings it (the brand layer of globals.css, AROH-10b).
+      aria-pressed={selected}
       className={`cc-control flex items-center gap-2 rounded-lg border px-3 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-50 ${
         selected
           ? "border-primary bg-primary/5 text-foreground ring-1 ring-primary/20"

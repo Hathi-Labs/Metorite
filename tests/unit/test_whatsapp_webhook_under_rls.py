@@ -55,7 +55,9 @@ from acb_common import get_settings
 from fastapi import FastAPI, HTTPException
 from sqlalchemy import create_engine, text
 
+from tests.unit import _definer_lookups as definer_mig
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.r8_roles import replay_as_owners
 
 # ``promoted`` and ``app_engine`` are fixtures used by name, so the import is
 # load-bearing even though ruff reads it as unused.
@@ -80,6 +82,7 @@ def _migration() -> Path:
         p for p in sorted((_ROOT / "infra" / "postgres").glob("*.sql"))
         if "FUNCTION public.wa_account_for_phone_number_id"
         in p.read_text(encoding="utf-8")
+        and not definer_mig.is_definer_migration(p)
     ]
     assert len(hits) == 1, f"expected one WA-C1 migration, found {hits}"
     return hits[0]
@@ -573,10 +576,13 @@ def test_only_the_app_role_may_run_the_resolver(granted):
                 f"EXCEPTION WHEN duplicate_object OR unique_violation "
                 f"THEN NULL; END $$;"))
             c.execute(text(f"GRANT EXECUTE ON FUNCTION {_FN} TO {r}"))
-    with granted.admin_engine.connect() as c:
-        with c.connection.dbapi_connection.cursor() as cur:
-            cur.execute(_migration().read_text(encoding="utf-8"))
-        c.connection.dbapi_connection.commit()
+    # acb_definer owns the lookup. A login that does not inherit it replaces
+    # the function as that owner (AROH-1i 2c-e2, task 5247).
+    with granted.admin_engine.begin() as c:
+        replay_as_owners(c, _migration().read_text(encoding="utf-8"))
+    # The old file put its old guard back on a lookup that acb_definer owns.
+    # The ladder runs 550 after it, so the replay does too (AROH-1c).
+    definer_mig.reapply(granted.admin_engine)
     with granted.admin_engine.connect() as c:
         public = c.execute(text(
             f"SELECT has_function_privilege('public', '{_FN}', 'EXECUTE')"

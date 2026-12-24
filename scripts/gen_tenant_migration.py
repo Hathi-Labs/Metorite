@@ -107,6 +107,39 @@ EXEMPT: dict[str, str] = {
     # are the only way in, and a deferred trigger lets a row commit only with
     # the delete of its org (security review, fix round 1).
     "email_detached_purges":   "the Mem0 purges of a purged org; the tenant no longer exists, so no session can bind it",
+    # WS-TOF TOF-2b (tool_failure_log.md §5.2, D225, migration 466). The
+    # failure store counts platform code faults across tenants. A row holds a
+    # fingerprint, the four code fields of §3 (each a CHECK on its grammar),
+    # counts, dates and releases. It holds no organization id and no tenant
+    # text. The file revokes every table privilege from PUBLIC, the Supabase
+    # roles and acb_app. Five SECURITY DEFINER functions are the only way in.
+    # failure_tally reads the tenant from the session and checks the hash.
+    # The other four run for the internal org of failure_config only.
+    "failure_fingerprints":    "counts of platform code faults, no organization id, no tenant text",
+    "failure_daily":           "counts of platform code faults, no organization id, no tenant text",
+    "failure_config":          "one row that names the internal org, which runs the failure jobs. It holds no customer data",
+    # WS-TO SBX-2 (agent_sandbox.md §7.5 and §12.2 decision 5, migration 503).
+    # The code of a user tool sends only an opaque capability, so the door of
+    # the gateway must find the row BEFORE it knows the tenant, as for
+    # agent_token. The row carries organization_id with a foreign key, and
+    # the lookup returns it, so the door binds that tenant before it reads
+    # anything else. It holds a SHA-256 of each token, never the token. The
+    # file revokes every privilege from PUBLIC and the Supabase roles.
+    "sandbox_capabilities":    "looked up by token hash before the tenant is known; returns organization_id so the door can bind it",
+    # WS-LNK LNK-2 (integrations_console.md §3.8.4, rule h, migration 582).
+    # A program on a customer's machine starts and polls a pairing before any
+    # tenant exists for it, and the start names no org. Before the approval a
+    # row holds two hashes and display fields, and no tenant data. The
+    # approval adds the org id and the connection id only. A miss row names
+    # the org of the admin who typed a wrong code, and nothing else. The file
+    # revokes every privilege from PUBLIC and the Supabase roles.
+    "connector_pairing":       "a pairing is started and polled before any tenant exists; it holds hashes and display fields until an admin's session adds the org",
+    # WS-LNK LNK-2 (migration 582). The door finds a link credential by its
+    # hash before it knows the tenant, as for agent_token. The row carries
+    # organization_id with a foreign key, and the lookup returns it, so the
+    # caller binds that tenant before it reads anything else. It holds a
+    # SHA-256 of each credential, never the credential.
+    "connector_link_credential": "looked up by credential hash before the tenant is known; returns organization_id so the door can bind it",
     # ── Catalogs: identical for every tenant, no customer data ─────────────
     "feature_catalog":         "a catalog of product surfaces, not tenant data",
     "schema_migrations":       "migration bookkeeping",
@@ -115,7 +148,6 @@ EXEMPT: dict[str, str] = {
     "model_config":            "keyed (organization_id, key) by MT-0d / 158",
     "mcp_servers":             "keyed (organization_id, name) by MT-0d / 158",
     "org_role":                "carries organization_id since 130",
-    "org_group":               "carries organization_id since 138",
     # ── Vendored schemas we do not own ─────────────────────────────────────
     "_prisma_migrations":      "LiteLLM's own schema",
 }
@@ -343,6 +375,14 @@ def gen_backfill(tables: list[str]) -> str:
     return "\n".join(out)
 
 
+#: Tables that already hold NOT NULL, the FK and a leading index on
+#: ``organization_id`` from their own migration. Phase 3 writes a one-line
+#: comment for them, and no second FK or index.
+CONSTRAINTS_COVERED: dict[str, str] = {
+    "org_group": "migration 138 holds NOT NULL, the FK and UNIQUE (organization_id, slug)",
+}
+
+
 def gen_constraints(tables: list[str]) -> str:
     out = [_header("3/4 constraints",
                    "SET NOT NULL + FK + index. ⚠️ THIS IS THE ACCESS EXCLUSIVE "
@@ -351,6 +391,9 @@ def gen_constraints(tables: list[str]) -> str:
                    "transaction (see the generator docstring: that is the exact "
                    "shape of the 14h44m outage).", len(tables))]
     for t in tables:
+        if t in CONSTRAINTS_COVERED:
+            out.append(f"-- {t}: none here, {CONSTRAINTS_COVERED[t]}.\n")
+            continue
         out.append(
             f"-- {t}\n"
             f"DO $$\nBEGIN\n"
@@ -366,6 +409,15 @@ def gen_constraints(tables: list[str]) -> str:
             f"CREATE INDEX IF NOT EXISTS {t}_org_idx ON {t} (organization_id);\n"
         )
     return "\n".join(out)
+
+
+#: The right side of every tenant policy (AROH-1e, task 4420). ``, true`` makes
+#: an UNSET setting read NULL. ``NULLIF(..., '')`` makes an EMPTY one read NULL
+#: too: a connection that bound a tenant once reads ``''`` after its commit, for
+#: the rest of its life, and ``''::uuid`` raises 22P02. Either way the policy
+#: matches no row. Migration 608 moves the live policies to this form, and
+#: ``tests/unit/test_tenant_policy_nullif.py`` holds every new policy to it.
+TENANT_PREDICATE_RHS = "NULLIF(current_setting('app.tenant_id', true), '')::uuid"
 
 
 def gen_policies(tables: list[str]) -> str:
@@ -387,6 +439,9 @@ def gen_policies(tables: list[str]) -> str:
         "--   , true       makes an unset GUC return NULL (-> no rows) instead of\n"
         "--                RAISING, so an unconverted path fails closed and quiet\n"
         "--                rather than 500-ing everywhere at once.\n"
+        "--   NULLIF(, '') does the same for an EMPTY setting. A connection that\n"
+        "--                bound a tenant once reads '' after the commit, never\n"
+        "--                NULL, and ''::uuid raises (AROH-1e, task 4420).\n"
     )
     for t in tables:
         out.append(
@@ -394,8 +449,8 @@ def gen_policies(tables: list[str]) -> str:
             f"ALTER TABLE {t} FORCE  ROW LEVEL SECURITY;\n"
             f"DROP POLICY IF EXISTS {t}_tenant_isolation ON {t};\n"
             f"CREATE POLICY {t}_tenant_isolation ON {t}\n"
-            f"    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)\n"
-            f"    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);\n"
+            f"    USING      (organization_id = {TENANT_PREDICATE_RHS})\n"
+            f"    WITH CHECK (organization_id = {TENANT_PREDICATE_RHS});\n"
         )
     return "\n".join(out)
 

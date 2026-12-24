@@ -27,6 +27,11 @@
  * target takes the live set of the capability read, so a provider that the
  * read does not offer goes to the connect choices only.
  *
+ * IN-9c (`integrations_console.md` §3.7 rule 1): on a success, and with
+ * `NEXT_PUBLIC_INTEGRATIONS_RESULT_CARD` on, the page shows the result card
+ * of the `mailbox` row under the result. It is not a modal, and it never
+ * draws on a failed connect. The card offers no build step for a mailbox.
+ *
  * ⚠️ No link on this page goes to Integrations. A member has nothing to
  * configure there (EM-T3b done-when 1).
  */
@@ -55,6 +60,9 @@ import {
   type ConnectProviderId,
   type ProviderAvailability,
 } from "../../lib/connect";
+import { productName } from "@/lib/brand";
+import { ConnectResultCardView } from "../../../integrations/components/ApiConnect";
+import { connectResultCard, resultCardEnabled } from "../../../integrations/lib/connectResult";
 
 /**
  * Normalise the post-auth redirect target to a safe internal path.
@@ -136,7 +144,7 @@ function AdminConsentSteps() {
   if (link === null) {
     return (
       <p className="rounded-md border border-border bg-secondary/50 px-3 py-2 text-xs text-muted-foreground">
-        Metorite could not load the approval link. Ask your Metorite admin to send it to your IT
+        {productName()} could not load the approval link. Ask your {productName()} admin to send it to your IT
         admin.
       </p>
     );
@@ -154,7 +162,7 @@ function AdminConsentSteps() {
           <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary">
             2
           </span>
-          <span>Your admin opens it and approves Metorite for the company.</span>
+          <span>Your admin opens it and approves {productName()} for the company.</span>
         </li>
         <li className="flex gap-2">
           <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary">
@@ -189,7 +197,7 @@ function AdminConsentSteps() {
         <a href={link} className="text-primary font-medium hover:opacity-80">
           I am the admin
         </a>
-        {": approve Metorite for the company now."}
+        {`: approve ${productName()} for the company now.`}
       </p>
       <p
         className="select-all break-all rounded-md border border-border bg-secondary/50 px-2.5 py-2 font-mono text-[10px] text-muted-foreground"
@@ -251,6 +259,9 @@ function CallbackContent() {
     return () => clearTimeout(timer);
   }, [success, countdown, redirectAfter, accountId, router]);
 
+  // IN-9c: the card of the connect, for a success only. Dark by flag.
+  const resultCard = success && resultCardEnabled() ? connectResultCard("mailbox") : null;
+
   const openEmail = () =>
     router.push(success ? withSelectedMailbox(safeRedirectTarget(redirectAfter), accountId) : "/email");
 
@@ -276,6 +287,14 @@ function CallbackContent() {
               ) : null}
             </div>
           </div>
+
+          {resultCard ? (
+            <ConnectResultCardView
+              card={resultCard}
+              onNext={(href) => router.push(href)}
+              className="mt-5 mx-0 text-left"
+            />
+          ) : null}
 
           {approvalHelp && (
             <div className="mt-5 border-t border-border pt-4">

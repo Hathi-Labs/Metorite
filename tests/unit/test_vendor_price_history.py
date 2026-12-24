@@ -26,11 +26,23 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.fixture()
+@pytest.fixture(scope="module")
 def db():
+    """The Console database, with the whole ladder built on it.
+
+    CIV-4e-2: each xdist worker starts with an empty database, so this file
+    builds its own schema. It used to pass only after another file built it.
+    Fence: test_r8_files_build_their_schema.py.
+    """
     from sqlalchemy import create_engine
 
-    return create_engine(_URL, future=True)
+    from tests.unit._customer_console_ladder import apply_ladder
+
+    eng = create_engine(_URL, future=True)
+    with eng.begin() as conn:
+        apply_ladder(conn)
+    yield eng
+    eng.dispose()
 
 
 @pytest.fixture()
