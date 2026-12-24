@@ -1298,12 +1298,15 @@ class TestSentAgainOrOrderedAgain:
     @pytest.mark.parametrize("shape", ["advice-first", "text-first", "late-file"])
     @pytest.mark.parametrize(("kind", "want"), [
         ("payment_confirmation", [("", 1), ("", 2), ("INV-9", 0)]),
+        ("credit_note", [("", 1), ("", 2), ("INV-9", 0)]),
         ("payment_request", [("INV-9", 0)]),
+        ("invoice", [("INV-9", 0)]),
     ])
     async def test_equal_parts_of_one_invoice_are_payments(self, again, shape, kind, want):
-        """Review of e820761509. The number of a payment names the invoice, so
-        part 2 and part 3 keep their text. In one mail the advice takes the
-        text, as before. A request for the same debt counts once."""
+        """Review of e820761509. The number of a payment, or of a refund, names
+        the invoice, so part 2 and part 3 keep their text. In one mail the
+        advice takes the text, as before. A request for the same debt, and an
+        invoice that comes again, count once."""
         advice, text_ = (self.order(ref, fact_type=kind, amount=Decimal(50000))
                          for ref in ("INV-9", None))
         mails = [again.mail(100 + 30 * n, thread=f"p-{n}") for n in range(3)]

@@ -63,8 +63,7 @@ number in its own mail or thread. Two steps close this, for one mail:
   the other sources of its mail, also when its row is in another mail.
 
 A number counts only while its stored row holds the order (:data:`_HOLDS`).
-A payment of another mail never does, because its number is the one of the
-invoice that it pays.
+A payment or a credit of another mail never does (:data:`MONEY_MOVED`).
 
 ⚠️ Never let a clearer fact take the place of one with a ``ref``. The number is
 the only proof that two equal orders are two (review of 68e06341f6).
@@ -497,6 +496,12 @@ _DROP_UNNUMBERED_SQL = text(
     "AND p.currency IS NOT DISTINCT FROM g.currency "
     f"AND {_number_takes('p.message_id', 'p.attachment_id', 'p.counterpart_email', 'pm.thread_id')}")
 
+#: The types that tell of money that moved. The number of such a mail can be the
+#: number of the INVOICE and not its own, so three equal parts of INV-9 are one
+#: key. Each mail is its own payment or refund, and the text of each later part
+#: is its only trace. Every other type names one document or one debt.
+MONEY_MOVED: tuple[str, ...] = ("payment_confirmation", "credit_note")
+
 #: True when the stored row ``g`` of a number of this mail holds the order
 #: (MIQ-9j). Then no other source of the mail needs a row for it. Three rows do
 #: not:
@@ -505,13 +510,11 @@ _DROP_UNNUMBERED_SQL = text(
 #:   away.
 #: * A row of ANOTHER person at a free mail host. The key of a number holds the
 #:   domain only, so PO-1 of two customers there is one key.
-#: * A ``payment_confirmation`` of ANOTHER mail. Its number names the invoice, so
-#:   three equal parts of INV-9 are one key, and the text of each later part is
-#:   its only trace. A ``payment_request`` asks for one debt, so it holds.
+#: * A type of :data:`MONEY_MOVED` of ANOTHER mail.
 _HOLDS = (f"(NOT (g.message_id = CAST(:mid AS uuid) AND {_OLDER.format(t='g')}) "
           f"AND {_same_sender('g.counterpart_email', 'CAST(:sender AS text)')} "
           "AND (g.message_id = CAST(:mid AS uuid) "
-          "OR g.fact_type <> 'payment_confirmation'))")
+          f"OR g.fact_type <> ALL(CAST(ARRAY[{', '.join(map(repr, MONEY_MOVED))}] AS text[]))))")
 
 _HELD_SQL = text(
     "SELECT g.dedupe_key FROM email_insights g "

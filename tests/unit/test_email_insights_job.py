@@ -1247,16 +1247,21 @@ class TestTheFiles:
 _SEE = "See the file."
 
 
+#: The types whose number can be the one of the invoice.
+_MOVED = {"payment_confirmation", "credit_note"}
+
+
 def _alone(plan: list[tuple[str, list[Any]]], mine: set[Any]) -> set[tuple[str, int, str]]:
     """The model of one mail (MIQ-9j): the facts with no number that count
     apart. *plan* holds the (type, number, amount, currency) of each source.
-    *mine* holds the numbers that this mail gave first. A payment of another
-    mail is another payment, so only a number of *mine* takes its text."""
+    *mine* holds the numbers that this mail gave first. A payment or a
+    credit of another mail is another one, so only a number of *mine* takes its
+    text."""
     out = set()
     for n, (_, facts) in enumerate(plan):
         others = {(t, amount, cur) for k, (_, fs) in enumerate(plan) if k != n
                   for t, ref, amount, cur in fs
-                  if ref and (t != "payment_confirmation" or (t, ref, amount, cur) in mine)}
+                  if ref and (t not in _MOVED or (t, ref, amount, cur) in mine)}
         out |= {(t, amount, cur) for t, ref, amount, cur in facts if ref is None} - others
     return out
 
@@ -1765,8 +1770,8 @@ class TestTheStoredText:
         * A number is one row, whatever mail holds it.
         * The order with no number of a mail is one row, unless each source that
           gives it has ANOTHER source with an equal number.
-        * Each mail is its own payment. So a number that an earlier mail gave
-          does not take the text of a payment.
+        * Each mail is its own payment or credit. So a number that an earlier
+          mail gave does not take the text of one.
 
         ``mixed``: shared threads, days that are near, and marks of the member.
         No number is lost, no amount is lost, and no mark is lost."""
@@ -1783,7 +1788,7 @@ class TestTheStoredText:
         monkeypatch.setattr(job, "_extract", _facts_of)
 
         def order() -> tuple[str, int, str]:
-            return (rng.choice(["purchase_order", "invoice", "payment_confirmation"]),
+            return (rng.choice(["purchase_order", "invoice", *sorted(_MOVED)]),
                     rng.choice([100, 200, 300]),
                     rng.choice(["INR", "INR", "USD"]))
 
