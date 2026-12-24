@@ -125,7 +125,7 @@ export const STATUS_LABEL: Record<ConnectionStatus, string> = {
   needs_reconnect: "Needs reconnect",
   disconnected: "Disconnected",
   error: "Error",
-  configured: "Configured",
+  configured: "Key saved",
 };
 
 /** The colour NAME of each status. `statusAccent` turns it into classes. */
@@ -339,6 +339,15 @@ export function statusPills(rows: readonly Connection[], app: AppFilter): PillIt
   return pills;
 }
 
+/**
+ * INT-SHAPE rung 2: the service whose key panel a row of Connected opens, or
+ * null. The old Zoho key row keeps its own sheet, because its service is now
+ * the CRM's own connection.
+ */
+export function keyPanelService(row: Pick<Connection, "id" | "kind" | "provider">): string | null {
+  return row.kind === "api_key" && row.id === `key:${row.provider}` && row.provider !== "zoho-crm" ? row.provider : null;
+}
+
 /** Rows that need an admin: the shell's "needs" signal (spec §5). */
 export function needsAttention(rows: readonly Connection[]): number {
   return rows.filter((r) => r.status === "needs_reconnect" || r.status === "error").length;
@@ -462,10 +471,10 @@ export function tokenStep(state: TokenField, event: TokenEvent): TokenField {
 /**
  * The words of the button that opens a row's `setup_href`. No page sends a
  * member into the WhatsApp app (D241.18, QW-4). The gateway sends the owner of
- * a number to the API keys view, so the button names that act.
+ * a number to the panel of the numbers, so the button names that act.
  */
 export function openAppLabel(app: OwningApp): string {
-  return app === "whatsapp" ? "Disconnect in API keys" : `Open in ${APP_LABEL[app]}`;
+  return app === "whatsapp" ? "Manage this number" : `Open in ${APP_LABEL[app]}`;
 }
 
 /**
@@ -921,7 +930,7 @@ function baseDisconnectCopy(row: Connection, known?: RuleKnown): ConfirmCopy {
     const names = (row.detail?.key_names ?? "").trim();
     return {
       title: "Remove this key?",
-      body: names ? `These settings go: ${names}.` : "Agents lose this key.",
+      body: names ? `These settings go: ${names}.` : "The assistant loses this key.",
       confirmLabel: "Remove",
     };
   }
@@ -1419,11 +1428,18 @@ export function orgKeyConfigured(
   fallback: boolean,
 ): boolean {
   if (rows === null) return fallback;
+  return rows.some((r) => ofTile(r, service) && LIVE.has(r.status));
+}
+
+/** Whether `row` is the row of a tile. The GitHub App gives an `oauth` row, and an old token a key row. */
+function ofTile(row: Connection, service: string): boolean {
   const owned = appOwnedTile(service);
-  if (owned) {
-    return rows.some(
-      (r) => r.provider === owned.provider && r.owning_app === owned.owningApp && LIVE.has(r.status),
-    );
-  }
-  return rows.some((r) => r.kind === "api_key" && r.provider === service && LIVE.has(r.status));
+  if (owned) return row.provider === owned.provider && row.owning_app === owned.owningApp;
+  if (row.provider !== service) return false;
+  return row.kind === "api_key" || (service === "github" && row.kind === "oauth");
+}
+
+/** Whether the account of an app tile or of GitHub needs a new sign-in. */
+export function accountNeedsReconnect(rows: readonly Connection[] | null, service: string): boolean {
+  return rows !== null && rows.some((r) => ofTile(r, service) && r.status === "needs_reconnect");
 }
