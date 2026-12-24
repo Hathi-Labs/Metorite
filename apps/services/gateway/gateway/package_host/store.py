@@ -1241,6 +1241,7 @@ def _audience_sql() -> str:
         " AND (lower(u.email) IN (SELECT r.email FROM reached AS r)) IS TRUE),"
         " page AS MATERIALIZED (SELECT p.id FROM person AS p WHERE p.shared"
         " AND p.status = 'active' AND p.email <> :owner"
+        " AND (CAST(:only AS text[]) IS NULL OR p.email = ANY(CAST(:only AS text[])))"
         f" AND p.email COLLATE \"C\" > COALESCE({cursor}, '')"
         " ORDER BY p.email COLLATE \"C\" LIMIT :page)"
         # The columns: part, id, kind, subject, version, state, ends_at,
@@ -1275,8 +1276,8 @@ def _audience_sql() -> str:
     )
 
 
-async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None = None
-                        ) -> AudienceRows | None:
+async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None = None,
+                        only: Sequence[str] | None = None) -> AudienceRows | None:
     """Who the installs of *app_id* reach, for its owner (WS-STU SHARE-3a-1).
 
     *db* is a session that the caller opened with ``tenant_session(org)``, and
@@ -1289,12 +1290,15 @@ async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None =
     *after* is the ``user_id`` of the last person of the page before, as a
     UUID. A page holds :data:`AUDIENCE_PAGE` people by address. The person may
     have lost the share since, but an id with no member in the bound org raises
-    :class:`AudienceCursorUnknown`."""
+    :class:`AudienceCursorUnknown`.
+
+    *only* holds folded addresses, and the page then holds these people alone.
+    The unshare card reads it for the people that it names (SHARE-3a-3a)."""
     app = _app_id(app_id)
     await db.execute(text(_AUDIENCE_PLAN_SQL))
     rows = (await db.execute(text(_audience_sql()), {
         "app": app, "owner": (owner or "").strip().lower(), "after": after,
-        "page": AUDIENCE_PAGE})).all()
+        "page": AUDIENCE_PAGE, "only": None if only is None else list(only)})).all()
     mine = next((r for r in rows if r.part == "app"), None)
     if mine is None:
         return None
@@ -1427,6 +1431,16 @@ async def locked_install(db: Any, install: str, act: str) -> tuple[Any, ...]:
     """
     await _lock_org(db, act)
     row = (await db.execute(text(_INSTALL_FOR_UPDATE_SQL), {"install": install})).first()
+    if row is None:
+        raise InstallNotFound("install_not_found", "No install has this id.")
+    return tuple(row)
+
+
+async def read_install_row(db: Any, install: str) -> tuple[Any, ...]:
+    """The row of :func:`locked_install`, with no lock and no write. The check
+    of a share reads it (SHARE-3a-3a)."""
+    row = (await db.execute(
+        text(_INSTALL_FOR_UPDATE_SQL.removesuffix(" FOR UPDATE")), {"install": install})).first()
     if row is None:
         raise InstallNotFound("install_not_found", "No install has this id.")
     return tuple(row)

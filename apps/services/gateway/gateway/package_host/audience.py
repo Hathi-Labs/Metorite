@@ -216,8 +216,15 @@ class _Audience:
         """A draft install shows to its holder only, as in ``INSTALLS_SQL``."""
         return not (person.shared and self.by_id[person.install_id].version is None)
 
-    def _pick(self, found: Sequence[AudiencePerson]) -> str | None:
-        ids = {p.install_id for p in found if self._runs_for(p)}
+    def _pick(self, found: Sequence[AudiencePerson], *, unshared: bool = False) -> str | None:
+        """The install that wins for one person. With *unshared*, the share of
+        the owner is gone already."""
+        ids = {
+            p.install_id
+            for p in found
+            if self._runs_for(p)
+            and not (unshared and p.shared and self.yours(self.by_id[p.install_id]))
+        }
         ids |= {team for p in found for team in p.teams}
         if self.org is not None:
             ids.add(self.org.id)
@@ -242,6 +249,13 @@ class _Audience:
             rivals = [install] if self.org is None or not self.everyone else [install, self.org]
             hidden = _first(rivals) != install.id
         return IN_FRONT if hidden else None
+
+    def kept(self, email: str) -> AudienceInstall | None:
+        """The install that an active person still uses with no share of the
+        owner, or None."""
+        found = self.reach.get(email)
+        picked = self._pick(found, unshared=True) if found else None
+        return None if picked is None else self.by_id[picked]
 
     def yours(self, install: AudienceInstall) -> bool:
         return install.scope_kind == "private" and install.scope_subject == self.owner
@@ -285,6 +299,34 @@ class _Audience:
                 for p in self.reach[email]
             )
         )
+
+
+def person_label(raw: str | None) -> str | None:
+    """The name of a person as each answer about an audience shows it."""
+    return _name(raw)
+
+
+def kept_after_unshare(
+    rows: AudienceRows | None, owner: str, emails: Sequence[str]
+) -> dict[str, dict[str, Any] | None]:
+    """How each person of *emails* still gets the app now, when the owner takes
+    the share back (SHARE-3a-3a). None when nothing is left. *rows* is
+    ``store.read_audience`` with ``only=emails``, so it holds each team of them.
+
+    A paused app shows to nobody, so each value is then None. The caller says
+    that the app is paused."""
+    if rows is None:
+        return dict.fromkeys(emails)
+    who = _Audience(rows, owner.strip().lower(), ())
+    out: dict[str, dict[str, Any] | None] = {}
+    for email in emails:
+        install = who.kept(email)
+        out[email] = None if install is None else {
+            "through": who.through(install),
+            "team": _install_name(who, install) if install.scope_kind == "group" else None,
+            "version": install.version,
+        }
+    return out
 
 
 def _install_name(who: _Audience, install: AudienceInstall) -> str | None:
