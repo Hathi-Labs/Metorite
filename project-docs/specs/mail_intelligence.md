@@ -240,6 +240,7 @@ The migration takes the next free number at build time (R1). It is expand-only (
 - ⚠️ A mail with no usable Message-ID gets no protection. The sync does not empty such a row either (task 6029). When another mail takes its UID during a model call, the facts of the old mail land, and the orders of the new one are lost.
 - A mail that the check stopped costs one more read. The mail comes back only when the id changes during a model call, and a change between two batches costs nothing. The daily limit of the calls holds a server that changes an id all the time.
 - When the server gives the UID to another mail and then back to the first one, both during one model call, the row holds the right mail and the job marks it. Its files have new rows by then, so the job refuses the facts of the old file rows and reads the new rows as late files (§5.1a).
+- ⚠️ **One mail on two rows** (task 6765). After an IMAP server builds a folder again, a mail can have two rows: one with the old UID and one with the new UID. The fact of its order is on the old row. The job read the second row too, and it kept no second fact. When a new mail later takes the old UID, the sync deletes the fact with the old mail. The second row has its mark already, so no batch reads it again. The order then leaves the total, and no count says so.
 
 **The acceptance of MIQ-9m:**
 
