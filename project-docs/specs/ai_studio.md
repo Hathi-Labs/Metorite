@@ -2008,9 +2008,9 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-2** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2.md) |
 | **SHARE-2a** | 🔨 BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2a.md) |
 | **SHARE-2b** | 🔨 BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2b.md) |
-| **SHARE-2c** | open, 2c-2b is left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2c.md) |
+| **SHARE-2c** | open, 2c-2c is left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2c.md) |
 | **SHARE-3a** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a.md) |
-| **SHARE-3a-1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-1.md) |
+| **SHARE-3a-1** | 🔨 BUILT, no flag (2026-12-24) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-1.md) |
 | **SHARE-3a-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2.md) |
 | **SHARE-3a-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-3.md) |
 | **SHARE-3b** | open, two parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b.md) |
@@ -2223,6 +2223,27 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **The skill.** The chat finds parts only (`find_parts`). It sends the member to the app for a change of the stock.
 - **The limits.** The lists, the counts and the value cover the first 2,000 parts. A scan still opens any part. Money is in rupees. The app sends nothing to a supplier. It cannot delete a part. An edit or an order mark from a click has no guard in the moment between the stale check and the write. A change of the stock from a click also writes the list of files that the page read. So a file that another member adds in that moment can be lost. Two equal changes of one member in one second look the same. After a lost answer, the page then takes the line of one for the other. A reload of the page forgets a write that is still on its way, and the history of the part then shows if it landed.
 - **Fence.** `test_studio_templates_r8.py` holds the slot, the unique number, the floor of the stock and the long history. `tests/parts.test.ts` and `tests/data.test.ts` of the app hold the rules.
+
+**STU-CF-EX-11 (task 6713).** 🔨 **BUILT** (2026-12-23, branch `stu-ref-ship`, cut from `stu-ref-spares`), dark behind `STUDIO_CODE_FIRST_ORGS`. The reference app Shipments (`shipments`) replaces the block template `shipment-tracker` for a code-first org. The gallery keeps the name "Shipment tracker", because a fence holds the two names equal.
+
+- **The objects.** `shipment` holds the stage, the open problem and the delivery. `shipment_event` holds one line for each change.
+- **One change, one write.** A move, an update, a problem, a solve, a delivery and an opening again each send one update of the shipment. That update holds the change and its history line. So the stage and the history cannot disagree.
+- **The stages.** They are booked, picked up, in transit, customs, out for delivery and delivered. The page offers the next stage first, and another stage by choice. It never offers customs as the next one. A time is now by default, and never in the future.
+- **An update.** It holds a place, a new delivery day and a note, with no new stage. Each one is optional, and one of them is needed. The line of a new day also holds the old day. A late shipment opens on this form, except when a problem is open.
+- **The due date.** The editor sets it for a new shipment only. After that, only an update changes it, so a late shipment never loses its late day with no trace in the app.
+- **An open problem.** It needs a reason, and a solve needs a note. The stage stays as it was. The shipment can still move, and the page says that the problem is open.
+- **The delivery.** It needs the name of the receiver. The proof is optional, and the page says when it is missing. An opening again needs a reason.
+- **The proof of an earlier delivery.** The store ties a file to one field of one record, so a proof never moves to the documents. An opening again leaves it in `proof`. A second delivery sends the earlier files and the new ones, and `earlier_proof` holds the ids of the earlier ones. The page shows the two apart, and it says when the new delivery has no proof of its own.
+- **A move that happened earlier.** It still sets the stage, and its line keeps its place. The last place does not change when a newer line names a place. The page of the change says both, also after a lost answer.
+- **Two members at once.** Each line names its place in the history in `slot`, and `slot` is unique. The store refuses the second of two changes that rest on one shipment, on a click and on a card. The page then shows the new stage and keeps the typed text. The pressed stage stays in the box, so a second press never sends a move that the member did not read.
+- **The rules of the store.** They hold from each door. A reference is unique. A shipment holds 1 package or more. A delivered shipment has a receiver, also after a later edit.
+- **The lists.** Tiles and filters count Moving, Late, Problem, Due today and Delivered. The Today page shows late first, then problems, then due today, each with the next step. Late starts the day after the due date, in the day of the member.
+- **The scanner.** Enter in the search opens the shipment with that reference or that tracking number. When two shipments share a tracking number, the list shows them.
+- **The text for the customer.** It is one to three sentences in a box that the member selects. It leaves out the problem and the notes. The app sends nothing.
+- **A lost answer.** The page follows the rules of STU-CF-EX-9. It looks for the line of the change before it sends one more.
+- **The skill.** The chat finds shipments only (`find_shipments`). It sends the member to the app for a change.
+- **The limits.** The page reads 2,000 shipments with work left, the first due day first, and the newest 500 finished ones. A count is exact up to that limit, and the store counts the finished ones. A scan still opens any shipment. The store cannot say that a package count is whole, so only the app holds that. A history line keeps the time that the member typed, and the time of the save. Another door can still change a due date with no line, because the grammar cannot tie the two. `proof` holds 20 files for all deliveries together. The approval card shows the file ids of `earlier_proof` as text. A delivery opened again by mistake turns a right proof into an earlier one. When another door delivers without `earlier_proof`, the old proof looks new. The page finds the newest place in the lines that it read, so a place in an unread older line does not count. The app cannot delete a shipment. An edit from a click has no guard in the moment between the stale check and the write. A change from a click also writes the list of files that the page read. So a file that another member adds in that moment can be lost. Two equal changes of one member in one second look the same. A reload of the page forgets a write that is still on its way, and the history then shows if it landed.
+- **Fence.** `test_studio_templates_r8.py` holds the slot and the proof files, on a click and on a card. It also holds the three rules, the long history and the edge of the due date. `tests/shipping.test.ts` and `tests/data.test.ts` of the app hold the rules.
 
 ### Group BRAIN — Studio apps join the company brain (task 6529)
 
