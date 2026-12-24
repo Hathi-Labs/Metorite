@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Any
@@ -388,19 +389,36 @@ class _Card:
     files: list[dict[str, Any]]
 
 
+def title_or_none(title: str | None) -> str | None:
+    """*title*, or None for a title that is an id. The store names a record with
+    no title by its id, in one of the forms of a UUID: with or without hyphens,
+    in capitals, as a URN. No card and no question draws one."""
+    try:
+        uuid.UUID(str(title).strip())
+    except ValueError:
+        return title or None
+    return None
+
+
 async def _titles(card: _Card, field: Any, ids: list[str]) -> str:
     """The records that a relation names, each by the title that the owner
     reads. A gone record and a record that the owner may not open read the same,
-    so the card is no oracle. A record outside the app has no title here."""
+    so the card is no oracle. A record outside the app has no title here. The
+    store reads the titles of the first ``RELATION_NAMES_CAP`` ids. The card
+    counts the others, because nobody read them, so it cannot say "gone"."""
     from gateway.routes.studio import invoke
+    from gateway.studio.objects_store import RELATION_NAMES_CAP
 
     if not re.fullmatch(r"[a-z][a-z0-9_]*", str(field.to or "")):
         names: dict[str, str | None] = {}
     else:
         names = await invoke.workflow_titles(
             card.db, member=card.member, package_id=card.package_id, target=str(field.to), ids=ids)
+    read = set(list(dict.fromkeys(ids))[:RELATION_NAMES_CAP])
     out: list[str] = []
     for rid in ids:
+        if names and rid not in read:
+            continue
         title = names.get(rid)
         if not names:
             out.append(f"a record outside this app ({_quoted(field.to)}), "
@@ -408,7 +426,11 @@ async def _titles(card: _Card, field: Any, ids: list[str]) -> str:
         elif title is None:
             out.append(GONE_RECORD)
         else:
-            out.append(NO_TITLE if title.lower() == rid.lower() else _quoted(title))
+            known = title_or_none(title)
+            out.append(NO_TITLE if known is None else _quoted(known))
+    more = len(ids) - len(out)
+    if more:
+        out.append(f"and {more} more linked record{'s' if more > 1 else ''}, not named here")
     return ", ".join(out)
 
 

@@ -472,10 +472,10 @@ async def park_with_decision(
         description = park_write_detail(plan, config.get("record_id"), plan.data)
         write_digest = plan.digest
         if record_write and plan.version is not None:
-            from gateway.routes.workflows.record_write import card_detail, shown
+            from gateway.routes.workflows.record_write import card_detail, shown, title_or_none
 
             # A record with no title has its id as the title, and no card shows an id.
-            title = None if plan.title == str(config.get("record_id")).lower() else plan.title
+            title = title_or_none(plan.title)
             plan = replace(plan, title=title)
             question = park_write_question(shown(workflow_name), replace(
                 plan, title=shown(title) if title else title,

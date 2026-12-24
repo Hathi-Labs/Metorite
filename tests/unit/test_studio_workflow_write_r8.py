@@ -2249,6 +2249,56 @@ class TestTheWriteOfARecordChangeOnARealDatabase:
         _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
         assert _scan(c) == 1 and _run(c, run_id).status == "succeeded", _error_of(c, run_id)
 
+    @pytest.mark.parametrize("form", [
+        lambda i: i, lambda i: i.replace("-", ""), str.upper,
+        lambda i: i.replace("-", "").upper(), lambda i: f"urn:uuid:{i}",
+    ], ids=["canonical", "hex", "capitals", "hex_capitals", "urn"])
+    def test_no_form_of_an_id_reaches_the_card_or_the_question(self, c, form):
+        """A linked record and the changed record have no title. The flow names
+        both with another form of the id."""
+        part = _kit_record(c, "part", {})
+        rec = _kit_record(c, "kit", {"f_number": 4})
+        run_id, made = _card(c, _kit_flow(c, {"f_relation": {"id": form(part)}}, form(rec)))
+        assert _values(c, made) == [f"- `relation`: {record_write.NO_TITLE}"]
+        shown = _one(c, "SELECT title, description FROM pm_tasks WHERE id = :t", t=made.subject_id)
+        assert f"Record: {record_write.NO_TITLE}\n" in shown.description
+        assert made.question.endswith(' change a record of kit in "Kit"?')
+        for text_ in (made.question, shown.title, shown.description):
+            low = text_.lower().replace("-", "")
+            assert part.replace("-", "") not in low and rec.replace("-", "") not in low
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        assert _scan(c) == 1 and _run(c, run_id).status == "succeeded", _error_of(c, run_id)
+        assert _kit_data(c, rec)["f_relation"] == {"id": form(part)}
+
+    def test_a_card_counts_the_linked_records_past_the_cap_and_calls_none_gone(self, c):
+        """210 real records and one that is gone. The store reads 200 titles."""
+        from acb_common.studio_access import Viewer
+        from gateway.db import tenant_session
+        from gateway.studio import objects_store
+
+        pkg, objs = _kit(c)
+
+        async def make() -> list[str]:
+            async with tenant_session(c.org_a) as db:
+                return [(await objects_store.create_record(
+                    db, OWNER_A, objs["part"], {"name": f"P{n}"}, package_id=pkg,
+                    viewer=Viewer(OWNER_A))).id for n in range(210)]
+
+        ids = _on_app_role(c, make)
+        assert objects_store.RELATION_NAMES_CAP == 200
+        for given, gone, more in ((ids, 0, 10), ([str(uuid.uuid4()), *ids], 1, 11),
+                                  (ids[:201], 0, 1), (ids[:200], 0, 0)):
+            run_id, made = _card(c, _kit_flow(c, {"parts": [{"id": i} for i in given]}))
+            [line] = _values(c, made)
+            assert line.count(record_write.GONE_RECORD) == gone
+            assert line.count("`P") == 201 - gone  # the label is `Parts`
+            end = f", and {more} more linked record{'s' if more > 1 else ''}, not named here"
+            assert line.endswith(end) if more else line.endswith("`P199`")
+            _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+            assert _scan(c) == 1 and _run(c, run_id).status == "succeeded", _error_of(c, run_id)
+            _sql(c, "UPDATE workflows SET status = 'disabled' WHERE id = (SELECT workflow_id "
+                    "FROM workflow_runs WHERE id = CAST(:r AS uuid))", r=run_id)
+
     @pytest.mark.parametrize(("data", "code", "field"), [
         ({"f_autonumber": "0009"}, "field_invalid", "f_autonumber"),
         ({"f_relation": "a-plain-text"}, "field_invalid", "f_relation"),
