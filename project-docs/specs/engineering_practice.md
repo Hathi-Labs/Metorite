@@ -2074,7 +2074,7 @@ commands. Two harness traps:
 ```
 PYTEST_ADDOPTS="-o timeout_method=thread" uv run pytest -p no:cacheprovider \
   tests/unit/test_premerge.py tests/unit/test_premerge_select.py \
-  tests/unit/test_premerge_test_caps.py tests/unit/test_premerge_type_check_caps.py \
+  tests/unit/test_premerge_caps.py \
   tests/unit/test_release_freeze.py tests/unit/test_auto_revert.py
 bash -n scripts/premerge.sh
 ```
