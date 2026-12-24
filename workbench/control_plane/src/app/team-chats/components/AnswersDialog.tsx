@@ -98,12 +98,13 @@ export default function AnswersDialog({
   const turnsOn = settings !== null && on && !settings.on;
   // Off always works. On needs a team, and a turn-on needs the notice.
   const ready = on ? Boolean(team) && !loadingTeam && (!turnsOn || posted) : settings?.on === true;
-  // A pause that fails must show here, so nothing closes the page before it ends.
-  const maySave = ready && pausing === null;
+  // A change that fails must show here, so nothing closes the page before it ends.
+  const held = busy || pausing !== null || people.busy !== null;
+  const maySave = settings !== null && ready && !held;
   const line = on ? peopleLine(group) : null;
 
   async function pickTeam(slug: string) {
-    if (!settings || slug === team) return;
+    if (!settings) return;
     setLoadingTeam(true);
     setError(null);
     try {
@@ -153,6 +154,8 @@ export default function AnswersDialog({
           return;
         }
       }
+      // Something in the list is archived now. Show the list again, without it.
+      if (refused.code === "team_cannot_open" && team) await pickTeam(team);
       setError(refused.message);
     } finally {
       setBusy(false);
@@ -163,7 +166,7 @@ export default function AnswersDialog({
     <Modal
       open
       onClose={() => {
-        if (!busy && pausing === null) onClose();
+        if (!held) onClose();
       }}
       title="Mira's answers"
       description={chat.title}
@@ -261,12 +264,12 @@ export default function AnswersDialog({
       </div>
       <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-4 py-3">
         {tab === "people" ? (
-          <Button type="button" variant="secondary" size="sm" disabled={pausing !== null} onClick={onClose}>
+          <Button type="button" variant="secondary" size="sm" disabled={held} onClick={onClose}>
             Close
           </Button>
         ) : (
           <>
-            <Button type="button" variant="secondary" size="sm" disabled={busy || pausing !== null} onClick={onClose}>
+            <Button type="button" variant="secondary" size="sm" disabled={held} onClick={onClose}>
               Cancel
             </Button>
             <Button type="button" size="sm" loading={busy} disabled={!maySave} onClick={() => void save()}>
