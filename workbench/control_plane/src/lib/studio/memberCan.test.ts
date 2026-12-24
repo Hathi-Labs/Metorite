@@ -595,6 +595,16 @@ describe("no block reads the owner for a write", () => {
       expect(ownerLines(line), line).toEqual([]);
     }
   });
+  it("a test of the viewer in the real tree block is open, with each quote", () => {
+    const p = "components/studio/StudioTree.tsx";
+    const at = "export default function StudioTree({ model, door }: { model: ViewTree; door: StudioDataDoor }) {\n";
+    const src = readFileSync(resolve(ROOT, p), "utf-8").replace(/\r\n/g, "\n");
+    expect(src.split(at)).toHaveLength(2);
+    for (const q of ["`", '"', "'"]) {
+      const line = `if (d.access === ${q}viewer${q}) return null;`;
+      expect(judge(p, src.replace(at, `${at}  ${line}\n`)).open).toEqual([`${p}: ${line}`]);
+    }
+  });
   it("one reason covers one line, so a copy of an allowed line in the same file is open", () => {
     const line = "if (owner) return true;";
     expect(judge("lib/studio/railModel.ts", line).open).toEqual([]);

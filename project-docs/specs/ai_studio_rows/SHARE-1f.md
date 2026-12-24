@@ -24,7 +24,7 @@ Gate: AGENT-SAFE. After SHARE-1a. The UI gate of D145 comes with SHARE-1g
 
 A field that was closed or hidden when a form opened stays so until the form opens again. An edit form of a member sends only the keys that the member touched. A new record goes out as the one of the owner, less the closed keys.
 
-The page of a code screen notes each key that was hidden since the document of the frame loaded (`hiddenMemory.ts`). A role that only reads counts too. An update that names a key which is hidden now stops, closed or not. So does one that names a noted key after the role grew. It reads a bare row and the lines of a save too. The door decides each other key.
+The page of a code screen notes each key that was hidden since the document of the frame loaded (`hiddenMemory.ts`). A role that only reads counts too. An update that names a noted key stops until the frame loads again. This holds for each value but `undefined`, and also when the key is readable or closed now. It reads a bare row and the lines of a save too. The door decides each other key.
 
 The rights of the page can be older than the ones of the door. So a line under a closed lines key stops in the page. The door takes no such line, also with no change. The page also stops each key of an object that `can` does not name.
 
@@ -40,7 +40,7 @@ A code screen of such a member opens no approval card, because the server refuse
 - ⚠️ A role that hides a lines field now stops a save of these lines. The door answers 422 `field_invalid`, as for each other hidden key. Before, it saved them.
 - ⚠️ Each gateway must send `unread` before the flag goes on. An older one gives a role that only reads no closed key, so the page has nothing to note.
 - ⚠️ Task 6780 (SHARE-1h, the hidden long text) must be on production before the flag goes on.
-- A code screen cannot change a hidden `personal` field of an open object. It cannot show that a value is there. A form takes a new value that the member typed.
+- ⚠️ Set one usable `STUDIO_DIRECT_KEY` on the gateway and the workbench of each box before `STUDIO_FIELD_SENSITIVITY_ORGS` goes on. A read with no direct proof leaves a `personal` key of an open object out. `can.unread` does not name that key, because it speaks of the app surface. The answer does not mark it either, so an empty value and a hidden one look the same. A later save with the proof can then erase the stored value.
 - A table can say "Hidden" for an empty field that is not hidden on that record, because `unread` speaks of some record. This is the accepted safe side. No screen says "empty" for a value that exists.
 - `unread` names too much when two grants with one `where` hide different keys. The door shows a key that one of the two shows. The screen then says "Hidden" for an empty value.
 - A line whose parent the member only reads still shows New, Edit and Delete. Each one fails with the words of the server.

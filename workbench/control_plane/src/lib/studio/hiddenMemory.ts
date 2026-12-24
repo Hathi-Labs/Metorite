@@ -40,20 +40,19 @@ export function noteHidden(memory: HiddenMemory, who: Rights | undefined): void 
 }
 
 /**
- * Must an update that names `key` stop? "closed": the member does not read the key now, so the screen can hold a blank
- * for a stored value. "old": the rights grew, and the screen can still hold that blank. Null: the door decides.
+ * Must an update that names `key` stop? "closed": the member does not read the key now. "old": the member reads it now,
+ * and this frame noted it as hidden before, so the screen can still hold a blank for a stored value. Null: the door decides.
  *
- * ⚠️ A hidden key stops when it is not closed too. The rights of the page can be old, so the door can take a key that
- * it refused before. An object that `can` does not name was never read, so each of its keys stops.
- * An object with no list and no get stops nothing while that stays so. An app can declare a write only, and its screen
- * holds no value of a record. A member who reads no record of it has each key in `unread`.
+ * ⚠️ A noted key has no exception. The rights of the page can be old, so "closed now" does not say that the door refuses
+ * it. So `closed` alone never gives an answer here. An object that `can` does not name was never read: each key stops.
+ * An object with no list and no get stops nothing while no key of it was noted. An app can declare a write only, and its
+ * screen holds no value of a record. A member who reads no record of it has each key in `unread`.
  */
 export function hiddenStop(memory: HiddenMemory, who: Rights, object: string, key: string): "closed" | "old" | null {
   if (!who.can) return null;
   const one = Object.hasOwn(who.can, object) ? who.can[object] : undefined;
   if (!one) return "old";
   if (one.unread?.includes(key) || isBlind(who, object, key)) return "closed";
-  if (one.closed.includes(key)) return null;
   const grown = memory.read !== null && !memory.read.has(object) && readable(who, object);
   return grown || memory.keys.has(`${object}.${key}`) ? "old" : null;
 }

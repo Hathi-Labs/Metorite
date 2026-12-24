@@ -151,11 +151,17 @@ describe("a role that grows while the frame of a code screen stays", () => {
     await only.show();
     expect(await only.save({ text: "x" }, "object:part.update")).toBe("ran");
   });
-  it("a noted key that is now closed and readable goes to the door. An older gateway has no `unread`, so its closed keys count", async () => {
+  it("a noted key that is now closed and readable stops, also with a typed value. An older gateway has no `unread`, so its closed keys count", async () => {
     const b = block(READS);
     await b.show();
     await b.show({ rights: rights({ job: { verbs: VERBS, closed: ["memo"], unread: [] } }) });
-    expect(await b.save({ memo: "x" })).toBe("ran");
+    for (const memo of ["x", "", null]) expect(await b.save({ memo })).toBe(OLD_SCREEN_REASON);
+    expect(await b.save({ title: "a", memo: undefined })).toBe("ran");
+    // A closed key that this frame never noted goes to the door, which takes an unchanged value.
+    h.slots = [];
+    const never = block(rights({ job: { verbs: VERBS, closed: ["memo"], unread: [] } }));
+    await never.show();
+    expect(await never.save({ memo: "x" })).toBe("ran");
     h.slots = [];
     const old = block(rights({ job: { verbs: VERBS, closed: ["memo"] } }));
     await old.show();
@@ -184,6 +190,31 @@ describe("a role that grows while the frame of a code screen stays", () => {
     expect(await open.save({ text: "a", price: null }, "object:part.update")).toBe(ROLE_SENTENCE);
     expect(open.ask).not.toHaveBeenCalled();
     expect(await open.save({ lines: [{ id: "l1", data: { text: "a" } }] })).toBe("ran");
+  });
+  it("three roles: one hides the key, one shows it, and one writes it that the page does not know. The old blank stops", async () => {
+    const can = (unread: string[]) => rights({ job: { verbs: VERBS, closed: ["num"], unread: unread.filter((k) => k === "num") },
+      part: { verbs: VERBS, closed: ["price"], unread: unread.filter((k) => k === "price") } });
+    const b = block(can(["num", "price"]));
+    await b.show();
+    await b.show({ rights: can([]) });
+    expect(await b.save({ title: "a", num: null })).toBe(OLD_SCREEN_REASON);
+    expect(await b.save({ lines: [{ id: "l1", data: { text: "a", price: null } }] })).toBe(OLD_SCREEN_REASON);
+    expect(b.ask).not.toHaveBeenCalled();
+    expect(await b.save({ title: "a", lines: [{ id: "l1", data: { text: "a" } }] })).toBe("ran");
+    // An object that had no read at the start: a closed key of it stops too.
+    h.slots = [];
+    const late = block(rights({ job: { verbs: VERBS, closed: [], unread: [] }, part: { verbs: ["update"], closed: ["price"], unread: [] } }));
+    await late.show();
+    await late.show({ rights: can([]) });
+    expect(await late.save({ price: 5 }, "object:part.update")).toBe(OLD_SCREEN_REASON);
+  });
+  it("an object with no list and no get stops a key that was noted, and no other key", async () => {
+    const part = (unread: string[]) => rights({ part: { verbs: ["update"], closed: [], unread } });
+    const b = block(part(["price"]));
+    await b.show();
+    await b.show({ rights: part([]) });
+    expect(await b.save({ price: 5 }, "object:part.update")).toBe(OLD_SCREEN_REASON);
+    expect(await b.save({ text: "a" }, "object:part.update")).toBe("ran");
   });
   it("an object with no list and no get in the same window: a hidden key stops, and one with no hidden key goes out", async () => {
     const part = (unread: string[]) => rights({ job: { verbs: VERBS, closed: [], unread: [] }, part: { verbs: ["update"], closed: [], unread } });
