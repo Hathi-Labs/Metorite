@@ -72,7 +72,6 @@ export const CHECKLISTS: readonly { id: string; label: string; items: readonly s
   ] },
 ];
 
-/** The units that the box offers. A member can type another one. */
 export const UNITS = ["m", "cm", "mm", "ft", "sq m", "V", "A", "kW", "ohm", "degrees", "%"] as const;
 
 // ── days and times
@@ -196,7 +195,6 @@ export function mySurveys<T extends Standing & { code?: string }>(rows: readonly
   };
 }
 
-/** What waits for the lead. Each survey stands once, in the first list that fits: a review, late, no surveyor, and sent back. */
 export function needsAction<T extends Standing & { code?: string }>(rows: readonly T[], today: string): { review: T[]; late: T[]; free: T[]; back: T[] } {
   const of = (test: (r: T) => boolean) => rows.filter(test).sort(byDay);
   return {

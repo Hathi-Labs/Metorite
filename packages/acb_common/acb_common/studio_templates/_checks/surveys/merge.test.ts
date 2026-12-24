@@ -45,7 +45,7 @@ const edit = (v: SurveyForm, change: (f: ReturnType<typeof editFormOf>) => Retur
 const named = (v: SurveyForm, label: string) => v.checks.find((c) => c.label === label)!.id;
 
 /** The unsaved work: how the member made it, and the words that must never go away in silence. */
-const MINE: Record<string, { work: (v: SurveyForm) => Work; typed: string[] }> = {
+export const MINE: Record<string, { work: (v: SurveyForm) => Work; typed: string[] }> = {
   "answer with a note": { work: (v) => say(v, noWork(), "Water", "problem", "Tall tree"), typed: ["Tall tree"] },
   "new item": { work: () => ({ ...noWork(), items: [{ key: "k1", label: "Gutter", answer: "problem", note: "Loose end", at: EARLY }] }), typed: ["Gutter", "Loose end"] },
   "new measurement": { work: () => ({ ...noWork(), readings: [{ key: "k2", label: "Height", value: 3.25, unit: "m", at: EARLY }] }), typed: ["Height", "3.25"] },
@@ -60,7 +60,7 @@ const cancelled = (v: SurveyForm) => act(v, "cancel", { ...noBoxes(), cancel: { 
 const finished = (v: SurveyForm) => act(v, "finish", boxed(say(v, say(v, noWork(), "Ladder", "ok"), "Water", "ok")));
 const back = (v: SurveyForm) => act(v, "back", { ...noBoxes(), back: { note: "Look again" } });
 /** What Ben does before Asha saves. `theirs`: the words of Ben that a save of Asha would replace, by the kind of her work. */
-const THEIRS: Record<string, { act: (v: SurveyForm) => SurveyForm; theirs?: Record<string, string> }> = {
+export const THEIRS: Record<string, { act: (v: SurveyForm) => SurveyForm; theirs?: Record<string, string> }> = {
   "answers the same item": { act: (v) => act(v, "save", boxed(say(v, noWork(), "Water", "ok", "Dry"))), theirs: { "answer with a note": "Water" } },
   "adds the same item": { act: (v) => act(v, "save", boxed({ ...noWork(), items: [{ key: "b1", label: "Gutter", answer: "ok", note: "Fine", at: EARLY }] })), theirs: { "new item": "Gutter" } },
   "corrects the measurement": { act: (v) => act(v, "save", boxed({ ...noWork(), fixes: { r1: { label: "Length", value: "44", unit: "m" } } })), theirs: { correction: "Length", "take a measurement out": "Length" } },
@@ -82,7 +82,7 @@ const THEIRS: Record<string, { act: (v: SurveyForm) => SurveyForm; theirs?: Reco
 };
 
 /** What the page holds and says after the read that finds the change of Ben. */
-function met(kind: string, change: string) {
+export function met(kind: string, change: string) {
   const v = base();
   const boxes = boxed(MINE[kind].work(v));
   const plan = changePlan(v, draftOf(boxes, "save", v), ASHA)!;
@@ -184,6 +184,12 @@ export default function tests({ test, expect }: TestKit): void {
     // An edit writes what differs, so a large survey still takes a small change.
     const v = { ...base(), brief: HINDI.repeat(4000), notes: HINDI.repeat(4000), address: HINDI.repeat(4000) };
     expect(editProblems({ ...editFormOf(v), site: "Roof 3" }, v)).toEqual({});
+  });
+
+  test("a list that grew over 40 lines blocks no edit, and one save never changes too many lines", () => {
+    const v = surveyFormOf({ ...RECORD }, { checks: Array.from({ length: 60 }, (_, i) => ({ id: `x${i}`, position: i + 1, label: `Item ${i}`, answer: "ok" })), readings: [], photos: [], lines: [] });
+    expect(editProblems({ ...editFormOf(v), site: "Roof 3" }, v)).toEqual({});
+    expect([Object.keys(editProblems({ ...editFormOf(v), checks: [...editFormOf(v).checks].reverse() }, v)), Object.keys(editProblems({ ...editFormOf(v), checks: [...editFormOf(v).checks, ...itemBoxes(["One more"])] }, v))]).toEqual([["checks"], ["checks"]]);
   });
 
   // Mutation: put the whole `before` in the line. A change of another member then makes a save too large for its card.

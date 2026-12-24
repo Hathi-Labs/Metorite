@@ -184,7 +184,6 @@ function ReviewCard(props: ViewProps & { off: boolean }) {
   );
 }
 
-/** The plan of a survey, what comes next, and the few other things that a member can do. */
 function PlanCard(props: ViewProps & { off: boolean }) {
   const { form, sample, panel, onPanel, boxes, tried, busy, off } = props;
   const step = nextStep(form);

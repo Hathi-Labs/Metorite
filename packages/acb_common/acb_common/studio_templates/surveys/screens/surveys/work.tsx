@@ -35,7 +35,6 @@ const rowBox = "flex min-w-0 flex-col gap-2 rounded-lg border border-border px-3
 const allDone = <p className="flex items-center gap-2 text-sm text-foreground"><Icon name="CircleCheck" size={16} className="shrink-0 text-success" />Each item has its answer.</p>;
 const who = (name: string, at: string): string => [name || "A member", whenText(at)].filter(Boolean).join(", ");
 
-/** The work of a surveyor on the site: the checklist, the measurements, the photos and the finish, each one tab. */
 export function WorkCard(props: WorkProps) {
   const { form, boxes, tab } = props;
   const work = realWork(boxes.work, form);
@@ -253,7 +252,6 @@ function UnitPicker(props: { id: string; value: string; disabled: boolean; onUni
   );
 }
 
-/** The measurements: a row that adds the next one fast, then each one with its correction. */
 function MeasureTab(props: TabProps) {
   const { form, work, boxes, problems, busy, off } = props;
   const [error, setError] = useState<{ label?: string; value?: string }>({});

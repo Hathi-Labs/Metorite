@@ -25,7 +25,6 @@ const PICKS_PER_PAGE = 20;
 const OPEN_PAGES = 20;
 const PAGES = 5;
 const LINES_READ = 100;
-/** The pause between two pages of one long read. */
 const PACE_MS = 80;
 const MAX_OFFSET = 10_000;
 const PHONE_ROWS = 100;
@@ -149,7 +148,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [page, setPage] = useState<PageId>("mine");
   const [open, setOpen] = useState<Open | null>(null);
   const [tab, setTab] = useState<Tab>("checklist");
-  // The words of a survey that loads now, so a click shows at once that it worked.
   const [opening, setOpening] = useState<string | null>(null);
   // The form that the member tried to send, so its problems show.
   const [tried, setTried] = useState<"edit" | { action: Action; item: string } | null>(null);
@@ -347,7 +345,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     else go();
   };
 
-  /** Back to the list. A list of some time ago is read again. */
   const toList = () => {
     setOpen(null);
     if (Date.now() - loadedAt.current > STALE_MS) void load();
@@ -783,7 +780,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const pageProps: PageProps = { rows, today, busy, onOpen: openRow };
 
   // ── All surveys
-  /** The surveys as a list on a phone, and as a table on a wide page. */
   const listOf = (list: SurveyRow[]) => (
     <>
       <div className="flex flex-col gap-2 @[64rem]:hidden">

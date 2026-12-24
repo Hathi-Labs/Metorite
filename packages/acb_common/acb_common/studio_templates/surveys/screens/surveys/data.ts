@@ -44,7 +44,6 @@ export interface Person {
   name: string;
 }
 
-/** One line of the history of a survey. `status` is the status after it. */
 export interface Line {
   key: string;
   id?: string;
@@ -124,11 +123,9 @@ export interface SurveyRow extends Standing {
   reviewedBy: string;
   lineCount: number;
   lastLineAt: string;
-  /** The store counts these three from the checklist. */
   items: number;
   openItems: number;
   openProblems: number;
-  /** True for a sample of the first open. It is never saved. */
   sample?: boolean;
 }
 
@@ -291,7 +288,6 @@ export interface ItemBox {
   locked?: boolean;
 }
 
-/** The boxes of the editor. Only the page of a saved survey changes its plan, with a line of the history. */
 export interface EditForm {
   id?: string;
   code: string;
@@ -326,7 +322,7 @@ export function editFormOf(v: SurveyForm): EditForm {
 /** A long name, for the size of a save when nobody sends it yet. */
 const ANYONE: Author = { name: "x".repeat(40), email: "x".repeat(40), now: 0 };
 const TOO_LONG = (max: number) => `Keep it under ${max.toLocaleString("en-IN")} characters.`;
-const labelKey = (label: string) => label.trim().toLowerCase();
+const labelKey = (label = "") => label.trim().toLowerCase();
 
 /** A text that is no whole email. The surveyor box holds it as a name with no email. */
 const surveyorProblem = (p: Person): string => (!p.email && p.name ? "Enter a whole email, such as name@company.in, or choose Nobody yet." : "");
@@ -347,10 +343,12 @@ export function editProblems(form: EditForm, saved: SurveyForm | null = null): R
     seen.add(labelKey(c.label));
   }
   if (!form.checks.length) out.checks = "Add one item or more, or start from a ready checklist.";
-  if (form.checks.length > MAX_ITEMS) out.checks = `A checklist holds at most ${MAX_ITEMS} items. Remove ${form.checks.length - MAX_ITEMS} of them.`;
+  // An answer whose item left comes back as an item of its own, so a saved list can be longer. It never blocks another edit.
+  if (form.checks.length > Math.max(MAX_ITEMS, saved?.checks.length ?? 0)) out.checks = `A checklist holds at most ${MAX_ITEMS} items. Remove ${form.checks.length - MAX_ITEMS} of them.`;
   if (form.files.length > MAX_FILES) out.files = `A survey holds at most ${MAX_FILES} drawings and papers. Remove one first.`;
   if (saved && !Object.keys(out).length && !changedDetails(form, saved).length) out.same = "Nothing is different yet.";
   const plan = Object.keys(out).length ? null : savePlan(form, ANYONE, saved);
+  if (((plan?.args.data as RawRow)?.checks as unknown[] | undefined ?? []).length > MAX_CHANGES) out.checks = `One save changes at most ${MAX_CHANGES} items. Change fewer of them, save, then go on.`;
   const over = plan ? bytesOf(plan.args) + 400 - MAX_CARD : 0;
   if (over > 0) {
     // The words of the largest text say what to shorten. A letter of Hindi takes three bytes, and a letter of English one.
@@ -610,7 +608,7 @@ function workData(v: SurveyForm, w: Work, by: Author): { lists: Record<string, u
   const checks = [
     ...Object.entries(w.answers).map(([id, a]) => {
       const c = label(id)!;
-      if (c.answer) before.push(`${c.label}: ${answerLabel(a.answer)}, it was ${answerText(c)}`);
+      if (c.answer) before.push(`${c.label}: ${answerLabel(a.answer)}, it was ${answerText(c)}${a.answer !== "problem" && c.solvedNote ? `, solved: ${c.solvedNote}` : ""}`);
       // An answer that is a problem no more has no solution either.
       const solved = c.solvedNote && a.answer !== "problem" ? { solved_note: null, solved_by: null, solved_by_email: null, solved_at: null } : {};
       return { id, data: { label: c.label, ...answer(a), ...solved } };
@@ -710,7 +708,6 @@ export interface Draft {
   loose: boolean;
 }
 
-/** True when the survey can take an action. The store holds the same order of the steps. */
 export function allows(v: Standing, action: Action): boolean {
   if (action === "start") return v.status === "planned";
   if (action === "save" || action === "finish") return isOpen(v);
@@ -1103,7 +1100,7 @@ export function workMoved(before: SurveyForm, work: Work, fresh: SurveyForm): st
     const [a, b] = [old.find((x) => x.id === id), now.find((x) => x.id === id)];
     return b && text(b) !== (a ? text(a) : none) ? [text(b)] : [];
   });
-  const check = (c: Check) => `${c.label}, now ${answerText(c)}`;
+  const check = (c: Check) => `${c.label}, now ${answerText(c).slice(0, 80)}`;
   const answers = Object.keys(work.answers).filter((id) => {
     const [a, b] = [before.checks.find((c) => c.id === id), fresh.checks.find((c) => c.id === id)];
     return b && (a?.answer ?? "") + (a?.note ?? "") !== b.answer + b.note;
@@ -1111,9 +1108,9 @@ export function workMoved(before: SurveyForm, work: Work, fresh: SurveyForm): st
   const all = [
     ...both(answers, [], fresh.checks, check),
     ...both([...Object.keys(work.fixes), ...work.drops], before.readings, fresh.readings, (r) => `${r.label}, now ${sizeText(r)}`),
-    ...both([...Object.keys(work.photoFixes), ...work.photoDrops], before.photos, fresh.photos, (p) => `the photo ${[p.label, fresh.checks.find((c) => c.id === p.item)?.label].filter(Boolean).join(", ")}`.trim()),
+    ...both([...Object.keys(work.photoFixes), ...work.photoDrops], before.photos, fresh.photos, (p) => `a photo, now ${[p.label, fresh.checks.find((c) => c.id === p.item)?.label].filter(Boolean).join(", ") || "with no words"}`),
   ];
-  return all.length ? `Somebody else also changed this: ${names(all, 10)}. Yours takes the place of theirs when you save. Press Undo to keep theirs.` : "";
+  return all.length ? `Somebody else also changed this: ${names(all, 10)}. Yours takes the place of theirs when you save.${takes(fresh, "work") ? " Press Undo to keep theirs." : ""}` : "";
 }
 
 /** What went out and is stored, and the member took it out of the page before the answer came. And a sent photo that is gone again. */

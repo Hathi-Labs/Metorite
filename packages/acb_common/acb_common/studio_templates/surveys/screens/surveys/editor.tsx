@@ -115,7 +115,6 @@ interface EditorProps extends Pick {
   onChange: (change: (form: EditForm) => EditForm) => void;
 }
 
-/** The editor of one survey: where, what to find out, the checklist, the drawings, and the plan of a new one. */
 export function SurveyEditor(props: EditorProps) {
   const { form, copied, problems, busy, onChange } = props;
   const isNew = !form.id;

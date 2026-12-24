@@ -173,7 +173,7 @@ export default function tests({ test, expect }: TestKit): void {
   test("a changed answer and a measurement that leaves keep the old value in the history", () => {
     const v = survey({ status: "sent back", started_at: EARLY, reason: "Again" }, { checks: [{ ...CHECKS[0], answer: "problem", note: "Bent", solved_note: "Fixed" }, ...CHECKS.slice(1)] });
     const p = planOf(v, "save", work({ answers: { c1: ok() }, drops: ["r1"], photoDrops: ["p1"] }));
-    expect(lineIn(p).before).toBe("Fence: OK, it was Problem, Bent\nLength: 42.5 m, taken out\nPhoto Gate: taken out");
+    expect(lineIn(p).before).toBe("Fence: OK, it was Problem, Bent, solved: Fixed\nLength: 42.5 m, taken out\nPhoto Gate: taken out");
     expect((dataOf(p).checks as { data: Raw }[])[0].data.solved_note).toBe(null);
     expect([dataOf(p).readings, dataOf(p).photos, "status" in dataOf(p), "started_at" in dataOf(p)]).toEqual([[{ id: "r1", data: { label: "Length", removed: "yes" } }], [{ id: "p1", data: { label: "Gate", photo: null } }], false, false]);
     const after = store(v, p);
