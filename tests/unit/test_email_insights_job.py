@@ -2428,6 +2428,65 @@ class TestTheStoredText:
         await self._run(w)
         assert self._shape(w) == [("INV-77", 5000, False), ("INV-77", 6000, False)]
 
+    async def test_a_scan_of_the_same_mail_proves_nothing(self, w, monkeypatch):
+        """A clear scan gave INV-77 for 6,000. A late text of the mail says 5,000, and a
+        late scan gives INV-77 for 6,000 again. It is in doubt, and the answer names it.
+        A row of another mail would make it a repeat with no row."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        bad = "Invoice INV-77 for INR 6,000"
+        mid, _fid = self._mail(w, name="a.pdf", ocr=True, text=bad)
+        await self._run(w)
+        assert self._shape(w) == [("INV-77", 6000, False)]
+        self._add_file(w, mid, name="b.pdf", text="Invoice for INR 5,000")
+        self._add_file(w, mid, name="c.pdf", ocr=True, text=bad)
+        await self._run(w)
+        assert self._shape(w) == [("", 5000, False), ("INV-77", 6000, False),
+                                  ("INV-77", 6000, True)]
+        assert "Not in the totals: 1 fact from a scan" in await self._answer(w, monkeypatch)
+
+    @pytest.mark.parametrize(("names", "parts", "second"), [
+        (("po.pdf", "po.pdf"), ("2", "10"), []),
+        (("a.pdf", "b.pdf"), ("10", "2"), []),
+        # ⚠️ A limit of §6.2: the other place in the mail gives a second row, too high.
+        (("po.pdf", "po.pdf"), ("10", "2"), [("", 5000)])], ids=["place", "name", "limit"])
+    @pytest.mark.parametrize("swap", [False, True])
+    async def test_the_order_of_the_files_gives_one_total(
+            self, w, monkeypatch, names, parts, second, swap):
+        """Verify of MIQ-9k. Scan one gives a payment with its number. Scan two gives it
+        with and without. The scan that goes first owns the number, and that changes the
+        rows. So the order is the place in the mail, and never our random id."""
+        Model(monkeypatch)
+        paid, plain = (store.Fact("payment_confirmation", "Paid", "Paid INR 5,000", 0.3, ref=ref,
+                                  amount=Decimal(5000), currency="INR") for ref in ("PO-77", None))
+        bill = store.Fact("invoice", "Bill", "Bill PO-71", 0.9, ref="PO-71")
+        given = {"#one#": [bill, paid], "#two#": [plain, paid], "#body#": [plain]}
+        seen: list[str] = []
+
+        async def _facts_of(source, _domains, _stats):
+            seen.append(re.search("#[a-z]+#", source.text)[0])
+            return given[seen[-1]]
+        monkeypatch.setattr(job, "_extract", _facts_of)
+        mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid, body="#body#")
+        ids = sorted(self._add_file(w, mid, ocr=True, text="x") for _ in range(2))
+        for fid, words, name, part in zip(ids[::-1] if swap else ids, ("#one#", "#two#"), names,
+                                          parts, strict=True):
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_attachments SET filename = :n, provider_part_id = :p "
+                               "WHERE id = CAST(:f AS uuid)"), {"n": name, "p": part, "f": fid})
+                c.execute(text("UPDATE email_attachment_texts SET text = :t WHERE attachment_id = "
+                               "CAST(:f AS uuid)"), {"t": words, "f": fid})
+        await self._run(w)
+        assert seen == [*(["#two#", "#one#"] if second else ["#one#", "#two#"]), "#body#"]
+        rows = [(f["ref"] or "", f["amount"]) for f in _facts(w.p.admin_engine, w.box.aid)]
+        assert sorted(rows) == [*second, ("PO-71", None), ("PO-77", 5000)]
+
+    def test_the_place_of_a_file_in_its_mail(self):
+        def file(n: int, part: str | None, name: str = "a.pdf") -> Any:
+            return SimpleNamespace(id=n, filename=name, provider_part_id=part)
+        want = [file(9, None), file(8, "1.2"), file(7, "1.10"), file(6, "2"), file(5, "10"),
+                file(4, "AAMk1"), file(3, "AAMk2"), file(2, "1", "B.pdf"), file(1, "1", "a.txt")]
+        assert sorted(want[::-1], key=job._file_order) == want
+
     @pytest.mark.parametrize("tries", [0, 2])
     async def test_a_failed_read_of_the_stored_rows(self, w, monkeypatch, tries):
         """A late file with words and a late scan. A fault with tries left stores

@@ -371,7 +371,7 @@ When the stored part is HTML alone, the mail stays in the text fill, but the job
 | It fails 3 times | The mail leaves the batch. The facts that it has stay in each answer | `waiting`, then `gave_up` |
 | More than 3 late files at one time | The job reads 3 and moves the mark past the others. No later batch reads those | None after the read |
 
-**At most 3 files of a mail.** The first read and the read of a late file have the same rule. The job reads each PDF first, and then the other files by name. The job never reads a picture or a sheet (D-EM-40), so they take no place. The log line `email.insights.batch` counts the files that stay out as `drop_files_left_out`. No count of §6.2 holds them. So `query_insights` says in each answer that Insights reads at most 3 files of a mail. Task 6740 owns the read of every file.
+**At most 3 files of a mail.** The first read and the read of a late file have the same rule. The job reads each PDF first, and then the other files by name. Two files of one name go by their place in the mail (`provider_part_id`), and then by id. The order can change a total, so each read has the same order. Gmail and IMAP store the place. Outlook stores its own id of the file, which gives a stable order and no place. The job never reads a picture or a sheet (D-EM-40), so they take no place. The log line `email.insights.batch` counts the files that stay out as `drop_files_left_out`. No count of §6.2 holds them. So `query_insights` says in each answer that Insights reads at most 3 files of a mail. Task 6740 owns the read of every file.
 
 The limits of a late file:
 
@@ -930,6 +930,7 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - Too low (MIQ-9o): a company that starts its numbers again each year. "INV-1" of one year and "INV 1" of the next, with one amount, count once.
 - ⚠️ Too low (MIQ-9o): colleagues who forward the invoices of many vendors. "INV-1" of one vendor and "1" of another, with equal zeros and one amount, count once.
 - Too high (MIQ-9o): one order in two threads that writes the zeros in two ways. A PDF with "PO-0077" and a body with "PO-77" that somebody sends again in a new thread gives a second row for the body.
+- Too high: two scans of one mail that give one payment, when one of them also gives it with no number. The scan that goes first owns the number. When that is the scan with both facts, the fact with no number stays as a second row. The order of the files is stable, so the total is too, but no order is right for each mail.
 - Too high (MIQ-9o): a chase with the amount alone, in a thread whose mail gave another form of the number. That mail joined the row of another thread and left no trace, so nothing in this thread takes the chase. Two colleagues who chase there make two more rows. Two pooled mailboxes can count one more too, when only one of them holds the first mail. An equal spelling had this limit before.
 - Too low (MIQ-9o): a mail repeats PO-77 in another form and also places a new order with no number and the same amount. The new order gets no row, as with an equal spelling (MIQ-9j).
 - Not named (MIQ-9o): a scan whose number has another form of a clear order of another mail is a repeat. When it is a wrong read of a new order, the answer does not name it.
