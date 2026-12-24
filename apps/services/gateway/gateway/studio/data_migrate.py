@@ -40,6 +40,7 @@ from acb_common.studio_fields import (
     record_json,
     validate_record,
 )
+from acb_common.studio_rules import Rule
 from sqlalchemy import text
 
 from gateway.studio import data_backups, objects_store
@@ -153,6 +154,7 @@ class _Draft:
     #: The keys that the store fills.
     filled: frozenset[str]
     file_keys: tuple[str, ...]
+    rules: tuple[Rule, ...]
 
 
 @dataclass
@@ -172,13 +174,13 @@ def _draft(objects: Any, name: str, live: Sequence[objects_store.StudioObject]) 
                  None)
     if entry is None:
         raise NoDraftTable
-    fields, computed = objects_store.manifest_object(
+    fields, rules = objects_store.manifest_object(
         entry, next((o for o in live if o.name == name), None))
-    filled = frozenset(computed) | {
+    filled = objects_store.computed_targets(rules) | {
         f.key for f in (*autonumber_fields(fields), *filled_fields(fields))}
     # The store fills these, so a record with no value yet still fits.
     fields = [replace(f, required=False) if f.key in filled else f for f in fields]
-    return _Draft(tuple(fields), filled, tuple(f.key for f in fields if f.type == "file"))
+    return _Draft(tuple(fields), filled, tuple(f.key for f in fields if f.type == "file"), rules)
 
 
 def new_id(backup_id: str, name: str, key: str, index: int) -> str:
@@ -224,9 +226,12 @@ def _check(call: _Call, draft: _Draft, name: str, i: int, rid: str | None,
     ⚠️ No answer depends on a hidden value, because the agent writes the draft and
     could then read the value from the answers (SHARE-2). So the check never
     reads one, and the guard keeps the definition of each sensitive field."""
-    secret = guard.secret.get(name, frozenset())
+    secret, pinned = (g.get(name, frozenset()) for g in (guard.secret, guard.pinned))
     # A record that is new in the table reads a blank text as a create does (task 6674).
-    values = dict(data if stays else drop_blank_texts(draft.fields, data))
+    # A sensitive key stays in, so the refusal below also names a blank one.
+    values = dict(data)
+    if not stays:
+        values = {k: data[k] for k in data if k in secret} | drop_blank_texts(draft.fields, data)
     for key in sorted(k for k in values if isinstance(k, str) and k in secret):
         call.refuse(i, rid, key, SENSITIVE.format(key=key))
         return None
@@ -234,7 +239,7 @@ def _check(call: _Call, draft: _Draft, name: str, i: int, rid: str | None,
         if values.pop(key) != old.get(key):
             call.refuse(i, rid, key, STORE_FILLS.format(key=key))
             return None
-    for key in sorted(guard.pinned.get(name, frozenset()) - draft.filled):
+    for key in sorted(pinned - draft.filled):
         if key in values and values[key] != old.get(key):
             call.refuse(i, rid, key, PINNED.format(key=key))
             return None
@@ -243,7 +248,10 @@ def _check(call: _Call, draft: _Draft, name: str, i: int, rid: str | None,
     # A record of this table keeps its hidden values, so only the others must fit.
     fields = [f for f in draft.fields if not (stays and f.key in secret)]
     try:
-        whole = validate_record(fields, values)
+        started = objects_store.start_states(
+            draft.rules, values, old if stays else None, secret | pinned)
+        whole = validate_record(fields, started)
+        objects_store.check_file_counts(fields, whole, old)
         record_json(whole)
         if stays:
             objects_store.check_move_size(draft.fields, secret, whole, old)
@@ -253,6 +261,8 @@ def _check(call: _Call, draft: _Draft, name: str, i: int, rid: str | None,
     except RecordError as exc:
         call.refuse(i, rid, None, str(exc))
         return None
+    # The publish fills a first state again, so the staged row holds only what was sent.
+    whole = {k: v for k, v in whole.items() if k in values and started[k] == values[k]}
     for key in draft.file_keys:
         value = whole.get(key)
         for one in value if isinstance(value, list) else [value] if value else []:
