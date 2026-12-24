@@ -1045,7 +1045,7 @@ These keep the file: an edit of the message, a device that logs out or is banned
 1. It deletes each key of `team_channel_file_drops`, with no wait and no brake. So the bytes of a deleted photo stay one hour at most, while the store answers.
 2. It lists the keys of the slug `team-chats`. A key that no row names is an orphan of a process that ended in the middle. It goes after one hour. More than 20 orphans stay, and so does each orphan of an org with no file in the store. One error line says so. A database that lost its rows looks the same.
 
-**The order of the locks.** Each path locks the group first, then the device, the link, the message and the file. An unlink and a Disconnect lock each group that holds a file.
+**The order of the locks.** An ingest and an unlink lock the group first, then the device, the link, the message and the file. A Disconnect uses two transactions. The first one forgets the device, and no new file comes in after it. The second one deletes the files, and it tries three times. So a busy group never stops a Disconnect. When the second one fails, one error line names the org.
 
 **A backup keeps a deleted file** until that backup ends.
 

@@ -228,18 +228,17 @@ SELECT EXISTS (
        AND object_key IS NOT NULL)
 """
 
-#: The active groups that hold a file, one or each of the org, in one order.
-_LOCK_CHANNELS_SQL = f"""
+#: One active group, when it holds a file.
+_LOCK_CHANNEL_SQL = f"""
 SELECT c.id
   FROM team_channels c
  WHERE c.organization_id = {_BOUND_ORG}
-   AND (CAST(:cid AS uuid) IS NULL OR c.id = CAST(:cid AS uuid))
+   AND c.id = CAST(:cid AS uuid)
    AND EXISTS (
         SELECT 1 FROM team_channel_files f
          WHERE f.organization_id = c.organization_id
            AND f.channel_id = c.id)
- ORDER BY c.id
-   FOR NO KEY UPDATE OF c
+ FOR NO KEY UPDATE OF c
 """
 
 _DROPS_SQL = f"""
@@ -293,12 +292,12 @@ async def drop_deleted(db: Any, channel_id: Any, source: str, key: str) -> int:
     return int(result.rowcount or 0)
 
 
-async def lock_channels(db: Any, channel_id: str | None = None) -> None:
-    """Lock the group *channel_id*, or each group of the bound org, when it holds
-    a file. An unlink and a Disconnect call it FIRST. Each other path locks the
-    group before a file, a link or the device. So no two of them wait for each
-    other. A group with no file is not locked, so an import holds up neither."""
-    await _execute(db, _LOCK_CHANNELS_SQL, {"cid": channel_id})
+async def lock_channel(db: Any, channel_id: str) -> None:
+    """Lock the group *channel_id*, when it holds a file. An unlink calls it
+    FIRST. An ingest and a removal of the group lock the group before a file or
+    a link, so none of them waits for an unlink that waits for them. A group
+    with no file is not locked, so an import does not hold up its unlink."""
+    await _execute(db, _LOCK_CHANNEL_SQL, {"cid": channel_id})
 
 
 async def drop_channel(db: Any, channel_id: str) -> int:
@@ -307,7 +306,8 @@ async def drop_channel(db: Any, channel_id: str) -> int:
 
 
 async def drop_all(db: Any) -> int:
-    """Delete each file of the bound org. The messages stay."""
+    """Delete each file of the bound org. The messages stay. The caller holds no
+    lock on the device row: an ingest may hold a file and wait for that row."""
     return int((await _execute(db, _DROP_CHANNELS_SQL, {"cid": None})).rowcount or 0)
 
 

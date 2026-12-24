@@ -18,8 +18,8 @@ bytes go to the object store.
    once more, under a shared lock. Then the row.
 
 When a person deleted the message, unlinked the group or removed the number
-during step 4, step 5 writes no row, and the object goes at once. A failed
-delete of it stays for the sweep.
+during step 4, step 5 writes no row, and the object goes at once. When that
+delete fails, the sweep finds the object later, as an orphan.
 
 **No log line holds a name, an id of a message, a group, a device or a key.**
 Each line holds a fixed code and counts.

@@ -262,4 +262,5 @@ These log lines need a person. Each one holds the org id and counts.
 |---|---|---|
 | `team_chats.files_orphans_kept` | The bucket holds objects that no row names. The sweep keeps them. | Ask first if the database was restored or if it is a reduced copy. Bring the rows back then. Else delete the objects under `<org>/team-chats/` by hand. |
 | `team_chats.files_purge_incomplete` | The purge of an org ended, and some of its objects may stay. | Delete the objects under `<org>/team-chats/` by hand. No later sweep visits that org. |
+| `team_chats.files_kept_after_disconnect` | The number is out, but the photos and the files of the org stay. | Find the cause in the logs of the database. Then delete the rows of `team_channel_files` of that org. The sweep deletes the objects. |
 | `team_chats.files_clock_skew` | The clock of the bucket is more than 5 minutes ahead of the database. | Fix the clock. The sweep keeps the orphans until then. |

@@ -16,13 +16,14 @@ Mutation table (R7).
 | M3 | ``_record`` skips the link, the device or the flag | ``test_a_change_during_the_put_leaves_no_row_and_no_object`` |
 | M4 | ``take`` keeps the object with no row | the same test |
 | M5 | ``apply_change`` keeps the file | ``test_each_cause_takes_the_file`` |
-| M6 | ``unlink_group`` or ``set_disconnected`` keeps the files | the same test |
+| M6 | ``unlink_group`` or the Disconnect keeps the files | the same test |
 | M7 | the trigger writes no key | ``test_the_sweep_deletes_the_object_of_each_removed_file`` |
 | M8 | the brake counts the drops | the same test |
 | M9 | the brake goes | ``test_the_sweep_keeps_many_orphans_and_a_young_one`` |
 | M10 | the caps go | ``test_a_file_over_a_cap_has_a_state_and_no_bytes`` |
 | M11 | the policy of the table goes | ``test_an_org_reads_no_file_of_another_org`` |
-| M12 | ``lock_channels`` goes | ``test_an_unlink_and_a_disconnect_take_the_group_first`` |
+| M12 | ``lock_channel`` goes | ``test_an_unlink_takes_the_group_first`` |
+| M15 | a Disconnect locks a group, or drops the files with the device row held | ``test_a_busy_group_stops_no_disconnect`` |
 | M13 | the guard of an org with no row goes | ``test_a_database_with_no_file_deletes_no_object`` |
 | M14 | the purge has no deadline or runs first | ``test_a_store_that_hangs_holds_no_teardown_and_no_answer`` |
 
@@ -359,8 +360,23 @@ async def _unlink(w: Any) -> None:
 
 
 async def _disconnect(w: Any) -> None:
-    async with kit.bound(w.dsn, w.a) as db:
-        assert await wa_link.set_disconnected(db)
+    """The route of the page, with a service that logs out."""
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.team_chats import whatsapp
+
+    async def fine(*_a: Any) -> dict[str, Any]:
+        return {}
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(whatsapp.wa_control, "logout", fine)
+        patch.setattr(whatsapp, "_status", fine)
+        patch.setattr(whatsapp, "record_admin_change", lambda *_a: None)
+        async with tenant_engine_scope(w.dsn):
+            token = bind_tenant(w.a)
+            try:
+                await whatsapp._disconnect(SimpleNamespace(email=_email("admin")))
+            finally:
+                release_tenant(token)
 
 
 async def _archive(w: Any) -> None:
@@ -509,10 +525,9 @@ async def test_a_database_with_no_file_deletes_no_object(ns) -> None:
 
 
 @_DB_GATE
-@pytest.mark.parametrize("cause", [_unlink, _disconnect])
-async def test_an_unlink_and_a_disconnect_take_the_group_first(ns, cause) -> None:
-    """The order of the locks (§7.15.4). Another path holds the group, and then
-    it needs the link and the device. With another order the two deadlock."""
+async def test_an_unlink_takes_the_group_first(ns) -> None:
+    """The order of the locks (§7.15.4). A removal of the group holds the group
+    and a file, and then it needs the link. With another order the two deadlock."""
     from acb_common.db import tenant_session
 
     cid = await _link(ns)
@@ -521,14 +536,63 @@ async def test_an_unlink_and_a_disconnect_take_the_group_first(ns, cause) -> Non
     async with tenant_engine_scope(ns.dsn):
         async with tenant_session(ns.a) as db:
             await group_files.ingest.lock_open(db, cid)
-            other = asyncio.create_task(cause(ns))
+            other = asyncio.create_task(_unlink(ns))
             await asyncio.sleep(0.4)
             assert not other.done()
             assert await files.drop_channel(db, cid) == 1
-            await wa_link.touch(db, kit.DEVICE_A)
             assert await wa_link.open_link(db, kit.GROUP, lock=True) is not None
         await asyncio.wait_for(other, 10)
     assert _rows(ns) == []
+
+
+@_DB_GATE
+async def test_a_busy_group_stops_no_disconnect(ns) -> None:
+    """An import holds the group for minutes. An ingest holds a file, and then
+    it needs the device row. The number is out already, so neither one may stop
+    the Disconnect or deadlock with it."""
+    from acb_common.db import tenant_session
+
+    cid = await _link(ns)
+    await _say(ns)
+    await _send(ns)
+    async with tenant_engine_scope(ns.dsn):
+        async with tenant_session(ns.a) as db:
+            await group_files.ingest.lock_open(db, cid)
+            await asyncio.wait_for(_disconnect(ns), 4)
+        assert _rows(ns) == []
+    kit.admin(ns.p, ns.a, "UPDATE team_chat_wa_devices SET state = 'connected', device_jid = :d "
+                          "WHERE organization_id = CAST(:o AS uuid)", d=kit.DEVICE_A)
+    await _send(ns)
+    async with tenant_engine_scope(ns.dsn):
+        async with tenant_session(ns.a) as db:
+            await group_files.ingest.lock_open(db, cid)
+            assert await files.drop_channel(db, cid) == 1
+            other = asyncio.create_task(_disconnect(ns))
+            await asyncio.sleep(0.4)
+            await asyncio.wait_for(wa_link.touch(db, kit.DEVICE_A), 1)
+        await asyncio.wait_for(other, 10)
+    assert _rows(ns) == []
+
+
+@_DB_GATE
+async def test_a_disconnect_ends_when_its_files_stay(ns, monkeypatch, capsys) -> None:
+    """Three tries, one error line, and the number is out."""
+    await _link(ns)
+    await _say(ns)
+    await _send(ns)
+    tries: list[int] = []
+
+    async def fault(_db: Any) -> int:
+        tries.append(1)
+        raise RuntimeError("SECRET")
+
+    monkeypatch.setattr(files, "drop_all", fault)
+    await _disconnect(ns)
+    assert len(tries) == 3 and len(_rows(ns)) == 1
+    async with kit.bound(ns.dsn, ns.a) as db:
+        assert (await wa_link.status(db)).state == "disconnected"
+    out = capsys.readouterr().out
+    assert "files_kept_after_disconnect" in out and "SECRET" not in out
 
 
 @_DB_GATE
