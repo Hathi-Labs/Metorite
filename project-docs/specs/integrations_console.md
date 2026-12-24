@@ -1697,7 +1697,7 @@ TLY-2a builds the program's side first, against a fake link (`tests/unit/test_ta
 - No NAV 2018 or older.
 - No local copy. TLY-4 copies Tally only, so the BC kind sends `copy_at: null`.
 - No sync of BC data into Metorite. LNK-Q8 holds for BC too.
-- No second program, no second link, no second installer and no second registry row shape.
+- No second program, no second link, no second installer and no second registry row shape. The Metorite Foreman is not a second connector (`metorite_forge.md` §13 row 13). It runs as one person and starts coding tools, and it reads no data of a company. The two share no credential and no user.
 
 ##### 3.8.15.1 The shape: one more connector kind
 
@@ -2051,7 +2051,7 @@ Bjain's IT team answered through Sahil on 2026-12-09. Task 5603, comment `2b10c7
 
 **Non-goals.**
 
-- No second program, no fork of the bridge and no second installer job.
+- No second program, no fork of the bridge and no second installer job. The Metorite Foreman is a separate program for another job (`metorite_forge.md` §13 row 13). The two share no credential and no user.
 - No rename of the Python package `tally_bridge`. A rename changes each file that two live lanes edit.
 - No rename of the Windows service, the Inno Setup `AppId`, the tray mutex or the data folder `TallyBridge`. A rename breaks an installed copy and the update path of LNK-5. Only the shown name and the file name of the installer change (CONN-D1).
 - No Tally on macOS in this release (CONN-D4).
