@@ -2664,7 +2664,7 @@ This is the same class of race as the known limit of PR-B1, over the same window
 
 ##### EM-T4a-3 — the action tail on the sync path
 
-**Status (2026-12-23).** ✅ PR 1 MERGED (#4800, `1197cee230`). ✅ PR 3 MERGED (#4808, `880e935bcd`, task 6488). ✅ The tick of a task from an email MERGED (#4857, `ee325eb1d6`, task 6520). 🔨 The late label of a busy Fix BUILT in PR #4903 (task 6488). ✅ Item 8 (the sender pin) MERGED (#4950, `bf4fe044e6`), as a slice of PR 5. 🔨 PR 2 (items 5, 6 and 7) BUILT on the branch `t4a3-pr2` (task 6488). PR 4 and the rest of PR 5 are not built. PR 1, PR 2, PR 3, the late label and item 8 add no setting, no flag and no migration.
+**Status (2026-12-23).** ✅ PR 1 MERGED (#4800, `1197cee230`). ✅ PR 3 MERGED (#4808, `880e935bcd`, task 6488). ✅ The tick of a task from an email MERGED (#4857, `ee325eb1d6`, task 6520). 🔨 The late label of a busy Fix BUILT in PR #4903 (task 6488). ✅ Item 8 (the sender pin) MERGED (#4950, `bf4fe044e6`), as a slice of PR 5. 🔨 PR 2 (items 5, 6 and 7) BUILT in PR #4982 (task 6488). PR 4 and the rest of PR 5 are not built. PR 1, PR 2, PR 3, the late label and item 8 add no setting, no flag and no migration.
 
 **Five PRs.** The audit of 2026-12-23 split this part. Each PR is one rung, and each rung ends in a demo on production.
 
