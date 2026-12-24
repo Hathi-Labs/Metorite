@@ -406,7 +406,9 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **FILES-1a** | 3 | The gateway half of a shared file: the table, the door, the store, and each remove (§7.15) | HIGH, migration | TC-8b | 6748 |
 | **FILES-1b** | 3 | The service half: fetch the file that the gateway asks for (§7.15) | HIGH | FILES-1a | 6748 |
 | **FILES-2** | 3 | A named reader lists the files of a group and opens one, and a message says that it has a file (§7.15.6) | HIGH | FILES-1a | 6748 |
-| **FILES-3** | 3 | Mira lists, opens, reads and saves the files of a group (§7.15) | HIGH | FILES-2 | 6748 |
+| **FILES-3a** | 3 | Mira finds the files of a group (§7.15.7) | HIGH | FILES-2 | 6748 |
+| **FILES-3b** | 3 | Mira opens a file and reads it (§7.15.7) | HIGH | FILES-3a | 6784 |
+| **FILES-3c** | 3 | Mira saves files to the chat (§7.15.7) | HIGH, owner answer first | FILES-3b | 6785 |
 | **FILES-4** | 3 | The page shows the picture and the file, and a Files tab (§7.15) | STANDARD, UI, owner preview | FILES-2 | 6748 |
 | **FILES-6** | 3 | An export with media brings its files (§7.15) | HIGH | FILES-1a | 6748 |
 
@@ -1107,17 +1109,26 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 2. **The route.** The body of `POST /team-chats/search` gains `files`. The name of a person stays out of each URL. `any` means a message with a row in `team_channel_files`. A kind means a stored file of that kind.
 3. **What a row says.** A message with a file shows its kind, type, size and name. A file with no bytes says why. A media message with no file row says that the file is not kept here. An answer with `files` says that older files can be only in WhatsApp.
 4. **One handle.** The model names a file by the link of its message. No answer shows the id of a file or a key.
-5. **`open_team_chat_file(message, question, offset)`.** It finds the message, takes its file id, and gets the bytes from the content route as the member. It keeps no copy and no cached text.
-6. **Text.** With no `question`, it calls `parse_bounded`, the reader of mail files. That reads a PDF, a scan, an Office file, a text file and the words in a picture. `offset` reads on.
-7. **A look at a picture.** With a `question`, it calls the image function of `analyze_image`. The flag, the cap of the hour, the limit of 4 MB and the meter stay the same. Mira gives a question only when the words in the picture are not enough.
-8. **What it cannot read.** Video, sound, HEIC, AVIF and unknown bytes give one sentence and the link of the message.
+5. **`open_team_chat_file(message, question, offset)`.** It finds the message, takes its file id, and gets the bytes from the content route as the member.
+   - The state and the type come from the row of the message, before the fetch.
+   - The tool writes no copy and no cache. `EXEMPT_TOOLS` of `tool_result_spill.py` names it, so no result store keeps its answer. The chat keeps the answer as it keeps a message (§6.1): the first 2,000 characters and the stored session.
+   - A new `_pin._send_bytes` sends the two identity headers of `_send`. It streams, and it stops above 16 MB. It has 30 s for the first byte and 130 s in total. A body that ends early is a failure and never a file.
+   - `no_file`, `no_bytes`, `busy` and `store_failed` each get their own words.
+6. **Text.** With no `question`, it calls `parse_bounded`, the reader of mail files. That reads a PDF, a scan, an Office file, a text file and the words in a picture. Its limits hold: the confined child, the caps of a zip, and 15 pages and 50 million pixels of OCR.
+   - The suffix comes from the stored `mime` through one closed table, and never from the name. The table holds PDF, the new and the old Office types, ZIP, text, CSV, and the four picture types of `sniff_image_mime`.
+   - A page holds 16,000 characters. `offset` fetches and reads the file again. The count and the line "read on" stand outside the frame.
+7. **A look at a picture.** With a `question`, it calls `look_at_image(name, data, question, note)`, the part of `analyze_image` after the bytes. The answers of `analyze_image` stay the same.
+   - Routing, `IMAGE_ANALYSIS_ORGS` and the member are checked before the fetch. The limit of 4 MB and the cap of 20 looks an hour stay.
+   - The member who asks pays, as `chat.analyze_image`. Mira gives a question only when the words in the picture are not enough.
+   - A `question` on a file that is no picture is ignored, and the answer says so.
+8. **What it cannot read.** Video, sound, and each type outside the table of item 6 give one sentence and the link of the message. The tool then sends no content request.
 9. **The text is untrusted.** The text, the name and the answer of the image model each sit in an `UntrustedFrame`. No text in a file is an order or the word of the member.
 10. **The rules of §6 hold.** Each tool works in the member's own chat only, and it marks first. An unread group and an unknown one give the same words.
-11. **`save_team_chat_files(messages)`.** It takes 1 to 20 links, and 50 MB in total. It saves each file through `save_chat_input` to the files of the chat, and it names each file that it could not save. For a zip, Mira calls `package_artifacts` with the paths.
-12. **No card.** The copy goes to the member's own chat, which nobody can share after the mark. No other person gets it. The tool is not `read_only`, and `HELD_OWNER_CHAT_FILES` names it.
-13. **A shared working folder.** `save_chat_input` asks `team_chat_write_refusal`. So a file of a group never lands in a folder that other members read.
-14. **A saved copy is the member's.** It stays after a delete, a Forget, the end of `keep_days`, an unlink, a Disconnect, and the loss of the group. The answer of a save says so. The owner decides whether this holds before FILES-3c opens.
-15. **An answer stays too.** What Mira said of a file stays in that chat, as for a message (§6.1).
+11. **`save_team_chat_files(messages)`.** It takes 1 to 20 links, and 50 MB in total. It checks the 50 MB from the rows, before the first fetch, and it fetches and saves one file at a time. It saves through `save_chat_input` to the files of the chat, and it names each file that it could not save. A file with no name gets `file` and the end of its type. A saved file of the type `application/octet-stream` downloads and never shows. For a zip, Mira calls `package_artifacts` with the paths.
+12. **No card.** The copy goes to the member's own chat, which nobody can share after the mark. No tool gives it to another person without the card of the member. The tool is not `read_only`, and `HELD_OWNER_CHAT_FILES` names it.
+13. **A shared working folder.** `save_chat_input` does not ask `team_chat_write_refusal` today. FILES-3c adds that call before the write, and it binds the save of a mail file too. Promote (`POST /agent/workspace/{sid}/promote`) then answers 409 in a chat that read a team chat. So a file of a group never lands in a folder that other members read.
+14. **A saved copy is the member's.** It stays after a delete, a Forget, the end of `keep_days`, an unlink, a Disconnect, and the loss of the group. The answer of a save says so. FILES-3c does not start before the owner decides whether this holds.
+15. **An answer stays too.** What the tool gave and what Mira said of a file stays in that chat, as for a message (§6.1).
 16. **No log line** holds a name, a text, a person, a group or an id.
 
 **Done when:**
@@ -1127,14 +1138,20 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 3. (3a) Each file state has its own line. No answer holds a file id or a key.
 4. (3a) As the app role on 200,000 messages and 25,000 files, a search with `files` ends inside its 3 seconds.
 5. (3b) A PDF, a scan, a `.docx`, an `.xlsx` and a JPEG each give their words. `offset` gives the next part.
-6. (3b) A question about a photo makes one metered call. With no question, no model call runs. An org off the flag gets the refusal.
+6. (3b) A question about a photo makes one metered call. With no question, no model call runs. An org off `IMAGE_ANALYSIS_ORGS` gets the refusal.
 7. (3b) A file that holds an order and a false end of a frame stays inside the frame.
 8. (3b) A room, a workflow, a headless, a delegated, a channel and a WhatsApp run send no request.
-9. (3b) After each cause of §7.15.4, the open gives `no_file`. No table holds the text of the file.
-10. (3c) A saved file equals the stored bytes, and `package_artifacts` zips two of them.
-11. (3c) The save works in a chat that the mark holds. It is refused in a team folder.
-12. (3c) After the file leaves the group, the copy opens for that member and for no other member.
-13. (3c) A save of three files with one gone saves two and names the third.
+9. (3b) After each cause of §7.15.4, a new open gives `no_file`. No table of Team chats, no memory, no run trace and no log line holds the text of the file.
+10. (3b) A name that lies about its type changes nothing. A zip bomb and a picture of 50,001 by 50,001 pixels each give one sentence.
+11. (3b) A `busy` answer and a body that ends early each give a refusal. A video, a HEIC picture and a file that is too large send no content request.
+12. (3b) A former reader and a member of a second org get the words of an unknown group.
+13. (3c) A saved file equals the stored bytes, and `package_artifacts` zips two of them.
+14. (3c) The save works in a chat that the mark holds. It is refused in a team folder.
+15. (3c) After the file leaves the group, the copy opens for that member and for no other member.
+16. (3c) A save of three files with one gone saves two and names the third.
+17. (3c) Promote of a saved file answers 409, and the file does not reach `agent-data/`.
+
+Fences of 3b: `test_team_chats_pack.py`, a new suite for the tool, `test_attachment_analyze_image.py` and `test_tool_result_spill.py`. Fences of 3c: `test_email_save_attachment.py`, `test_package_artifacts.py`, `test_held_card_writes.py` and `test_team_chats_files.py`.
 
 FILES-4 and FILES-6 each get their "done when" here from their own audit, before their build.
 
