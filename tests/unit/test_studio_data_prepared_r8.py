@@ -393,6 +393,19 @@ def test_r8_a_person_restores_an_installed_app_and_an_agent_does_not(world, monk
     assert _data(world) == {world.r1: {"name": "One", "amount": 2, "double": 4}}
 
 
+def test_r8_the_counts_use_the_labels_of_the_live_version(world) -> None:  # noqa: F811
+    """The store keeps the label of the creation of a table. A later version changed it, and
+    the owner knows that one."""
+    async def go() -> Any:
+        sha = await _draft(world, lambda d: _object(d, "invoice").update(label="Invoices"))
+        _ok(await _publish(world, sha, None))
+        await _install(world, "org")
+        bid, _, _ = await _prepare(world)
+        return _ok(await _read(world, bid))
+
+    assert _run(world, go)["labels"]["invoice"] == "Invoices"
+
+
 def test_r8_a_restore_of_a_code_app_of_a_group_says_what_to_do(world, monkeypatch) -> None:  # noqa: F811
     """The copy of the old version has no approval, and the gate of a group names that copy.
     The restore takes it back, so its own text says the step."""

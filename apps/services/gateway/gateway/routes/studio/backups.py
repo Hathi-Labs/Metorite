@@ -585,9 +585,11 @@ async def read_prepared(package_id: str, backup_id: str,
                                  widens({}, version.manifest) if lines is None else lines})
             files = await store.version_files_sha256(db, user.email, pid, version.version)
             live = await store.live_version(db, pid)
-            # The label of now wins, because the owner knows it. A new label could hide the table.
-            labels = {o["name"]: o.get("label") for o in version.manifest.get("objects") or []}
-            labels |= {o.name: o.label for o in await objects_store.list_objects(db, pid)}
+            # The label of the live version wins, because the owner knows it. A new label could
+            # hide the table. The stored label is the one of the creation, so nothing reads it.
+            now = await store.get_version(db, user.email, pid, live) if live else None
+            labels = {o["name"]: o.get("label") for m in (version.manifest, now and now.manifest)
+                      for o in (m or {}).get("objects") or []}
             changed = await objects_store.data_mark(db, pid, live) != backup.data_mark
             scopes = {i["scope"] for i in installs}
             needs = await store.approval_waits(
