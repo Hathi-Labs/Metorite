@@ -2877,6 +2877,16 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # FO-77 (task 5110): the people of the linked groups, for an admin. Before
+    # the router of /team-chats too. Dark behind TEAM_CHATS_REPLY_ORGS.
+    # `test_team_channel_unmatched_r8.py` fails if this mount is lost.
+    from gateway.routes.team_chats.people import router as _team_chats_people_router
+
+    app.include_router(_team_chats_people_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
     # TC-2b (task 6043): Team chats, the history of a company's groups
     # (team_chats.md §7.2). Dark behind TEAM_CHATS_ORGS: off gives 404 on each
     # route. `test_team_chats_routes_r8.py` fails if this mount is lost,
