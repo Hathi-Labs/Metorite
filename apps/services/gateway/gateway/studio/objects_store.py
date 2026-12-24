@@ -378,6 +378,7 @@ from acb_common import jsonb_casts, studio_query
 from acb_common.paging import PAGE_MAX, page_line
 from acb_common.studio_access import (
     MARK,
+    SURFACE_APP,
     SURFACE_CHAT,
     SURFACE_EXPORT,
     AccessChanged,
@@ -3402,6 +3403,25 @@ def source_scopes(viewer: Viewer, rows: Sequence[StudioObject]) -> dict[str, Sco
     return {o.name: source_scope(o.access, viewer, name=o.name, rules=o.constraints,
                                  sensitive={f.key for f in o.fields if f.level != NORMAL})
             for o in rows if o.name in read}
+
+
+def unread_keys(obj: StudioObject, scope: Scope, rows: Sequence[StudioObject],
+                sources: Mapping[str, Scope]) -> frozenset[str]:
+    """SHARE-1f-2. The keys of *obj* that some record hides from a viewer who does not
+    own the app, on the surface ``app``, or each key when the viewer reads no record.
+    The arguments are those of :func:`create_never_saves`. It asks
+    ``_View.maybe_hidden``, so it holds no rule of its own. It runs no statement."""
+    if not scope.reads:
+        return frozenset(f.key for f in obj.fields)
+
+    def withheld(one: StudioObject) -> frozenset[str]:
+        return withheld_keys({f.key: f.level for f in one.fields if f.level != NORMAL},
+                             SURFACE_APP, owner=False, is_open=one.access is None)
+
+    rules = tuple(obj.constraints)
+    kept = rollup_withheld(rules, {o.name: withheld(o) for o in rows if o.name in sources})
+    return _View(scope, rules, rollup_hidden(rules, sources),
+                 withheld=kept | withheld(obj)).maybe_hidden()
 
 
 def create_never_saves(obj: StudioObject, scope: Scope, rows: Sequence[StudioObject],

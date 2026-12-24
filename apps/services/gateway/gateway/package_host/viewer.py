@@ -89,6 +89,7 @@ from gateway.studio.objects_store import (
     create_never_saves,
     object_scope,
     source_scopes,
+    unread_keys,
 )
 from gateway.studio.packages_store import MAX_APP_SKILLS, AppSkill, ever_reads_core
 
@@ -323,6 +324,17 @@ def _write_stops(viewer: Viewer, name: str, rows: Sequence[StudioObject]) -> boo
     return False
 
 
+def _saves_lines(viewer: Viewer, name: str | None, rows: Sequence[StudioObject], core: bool) -> bool:
+    """SHARE-1f-2. True when a save of a parent can write a line of the object *name*
+    (C13). The door asks no declared verb for a line, only the roles and the store."""
+    child = next((o for o in rows if o.name == name), None)
+    try:
+        return (child is not None and child.writer is None and may_save(viewer, child.name, core)
+                and object_scope(viewer, child).writes and not _write_stops(viewer, child.name, rows))
+    except AccessChanged:
+        return False
+
+
 def can_do(app: InstalledApp, viewer: Viewer,
            rows: Sequence[StudioObject], core: bool) -> dict[str, dict[str, list[str]]] | None:
     """SHARE-1f. What *viewer* may do on each object of the installed version, or
@@ -339,7 +351,11 @@ def can_do(app: InstalledApp, viewer: Viewer,
       refuses each create (``objects_store.create_never_saves``), also because a
       newer version added a required field.
     * ``closed``: the installed keys that no write of the member sets
-      (``Scope.closed_keys``). Empty with no write verb.
+      (``Scope.closed_keys``), and each lines key whose lines the member does not
+      write (C13). Empty with no write verb.
+    * ``unread``: the installed keys that some record hides from the member on the
+      surface ``app`` (``objects_store.unread_keys``). Each key, when the member
+      reads no record. The screen then says "hidden", and not "empty".
 
     A changed access gives an entry with no verb, as no role does. ⚠️ ``can``
     holds names and no value, so *viewer* needs no surface (SHARE-2c). A key that
@@ -368,8 +384,10 @@ def can_do(app: InstalledApp, viewer: Viewer,
         mine = declared.get(obj.name, set())
         verbs: list[str] = []
         closed: frozenset[str] = frozenset()
+        unread = known
         try:
             scope = object_scope(viewer, obj)
+            unread = unread_keys(obj, scope, rows, sources) & known
         except AccessChanged:
             scope = Scope(viewer.email, False)
         if scope.reads:
@@ -381,8 +399,11 @@ def can_do(app: InstalledApp, viewer: Viewer,
             if "create" in writes and create_never_saves(obj, scope, rows, sources, known):
                 writes.remove("create")
             verbs += writes
-            closed = scope.closed_keys() & known if writes else closed
-        out[obj.name] = {"verbs": verbs, "closed": sorted(closed)}
+            if writes:
+                closed = known & (scope.closed_keys() | {
+                    f.key for f in obj.fields
+                    if f.lines is not None and not _saves_lines(viewer, f.to, rows, core)})
+        out[obj.name] = {"verbs": verbs, "closed": sorted(closed), "unread": sorted(unread)}
     return out
 
 

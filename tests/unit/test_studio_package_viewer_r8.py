@@ -1221,10 +1221,19 @@ def _can_manifest(mid: str, *, core: bool = False) -> dict[str, Any]:
              {"name": "left", "kind": "formula", "target": "left",
               "expr": {"fn": "sub", "args": [{"ref": "size"}, {"ref": "held"}]}, "rounding": "half_up"}]},
     ]
+    # `wage` has a formula over a restricted key, so the level rises with it.
+    objects.append({"name": "wage", "fields": cols(
+        {"key": "base", "type": "number", "sensitivity": "restricted"},
+        {"key": "twice", "type": "number", "sensitivity": "restricted"}),
+        "access": [_all("clerk"), {**_all("carder"), "reveal": ["base", "twice"]}], "rules": [
+            {"name": "twice", "kind": "formula", "target": "twice",
+             "expr": {"fn": "add", "args": [{"ref": "base"}, {"ref": "base"}]}, "rounding": "half_up"}]})
     # `shelf` is an open `bin`: its total reads crates that `+editor` alone does not see.
-    shelf = json.loads(json.dumps({k: v for k, v in objects[-1].items() if k != "access"}))
+    crate = next(o for o in objects if o["name"] == "crate")
+    shelf = json.loads(json.dumps({k: v for k, v in next(
+        o for o in objects if o["name"] == "bin").items() if k != "access"}))
     shelf["name"], shelf["rules"][0]["via"] = "shelf", "shelf"
-    objects[-2]["fields"].append({"key": "shelf", "type": "relation", "to": "shelf", "hot": True})
+    crate["fields"].append({"key": "shelf", "type": "relation", "to": "shelf", "hot": True})
     objects.append(shelf)
     verbs = {"part": ("list", "create")}
     return {"studio": 1, "id": mid, "name": "Slips", "purpose": "Track the slips of a team.",
@@ -1382,6 +1391,94 @@ def test_r8_can_equals_what_the_door_allows(cworld, roles: tuple[str, ...]) -> N
         assert f'"{role}"' not in json.dumps(can)
 
 
+#: The full data of a record of each object, so that no key is empty for the owner.
+_FULL: dict[str, list[dict[str, Any]]] = {
+    "note": [{"phone": "123"}],
+    "slip": [{"who": a, "boss": b, "salary": 7, "card": "41"}
+             for a, b in ((ANA_LOW, BEN), (BEN, ANA_LOW), (ANA_LOW, ANA_LOW))],
+    "own": [{"who": ANA_LOW}], "ticket": [{"code": "c1"}], "job": [{}], "log": [{}],
+    "ledger": [{}], "books": [{}], "site_total": [{}], "quote": [{"qty": 2, "rate": 3}],
+    "bin": [{"size": 9}], "shelf": [{"size": 9}], "wage": [{"base": 5}]}
+
+
+async def _hidden_of_the_door(w: Any, pid: str, email: str) -> dict[str, list[str]]:
+    """The keys of each object that some record hides from *email* in the answer of the
+    REAL door, or each key when *email* reads no record. It copies no rule."""
+    out: dict[str, list[str]] = {}
+    for obj in _can_manifest("x")["objects"]:
+        name, keys = obj["name"], {f["key"] for f in obj["fields"]}
+        if name == "part":
+            continue
+        status, mine = await _write_door(w.a, email, pid, f"{name}_list", {})
+        assert status == 200, mine
+        status, full = await _write_door(w.a, OWEN, pid, f"{name}_list", {})
+        assert status == 200 and full["records"], (name, full)
+        for rec in full["records"]:
+            empty = {k for k in keys if rec["data"].get(k) is None}
+            assert not empty, (name, empty)
+        out[name] = sorted(keys if not mine["records"] else {
+            k for r in mine["records"] for k in keys if r["data"].get(k) is None})
+    return out
+
+
+@pytest.mark.parametrize("roles", [
+    (), ("+editor",), ("clerk",), ("reader",), ("worker",), ("chief",), ("carder",),
+    ("clerk", "reader"), ("worker", "chief"), ("clerk", "carder")],
+    ids=lambda r: "+".join(r) or "no role")
+def test_r8_the_unread_keys_equal_what_the_door_hides(cworld, roles: tuple[str, ...]) -> None:
+    """SHARE-1f-2. Both ways, for each role and each object: a key of ``unread`` is
+    absent from the answer on some record, and each other key shows on each record.
+    ``wage`` has levels and a formula over one, and ``quote`` a formula of a hidden key.
+    Mutations: answer ``scope.maybe_hidden()`` (no formula and no roll-up), or drop the
+    branch of a member who reads no record, and this goes red."""
+    w = cworld
+
+    async def go() -> tuple[Any, dict[str, list[str]]]:
+        pid = await w.new_app()
+        await _map(w, pid, {r: [ANA] for r in roles})
+        ids: dict[str, str] = {}
+        async with tenant_session(w.a) as db:
+            for name, all_data in _FULL.items():
+                obj = await objects_store.get_object_by_name(db, name, package_id=pid)
+                for data in all_data:
+                    [rec] = await objects_store.apply_writes(
+                        db, OWEN, package_id=pid, viewer=Viewer(OWEN), logic_module=obj.writer,
+                        writes=[objects_store.Write("create", obj.id, data={"text": "a", **data})])
+                    ids[name] = rec.id
+        for name, data in (("crate", {"bin": {"id": ids["bin"]}, "shelf": {"id": ids["shelf"]}}),
+                           ("part", {"site": {"id": ids["site_total"]}})):
+            await _own(w, pid, name, {"text": "a", **data})
+        return await _can(w, pid), await _hidden_of_the_door(w, pid, ANA)
+
+    can, door = _run(w, go)
+    assert {n: can[n]["unread"] for n in door} == door
+    if roles == ("clerk",):
+        assert door["wage"] == ["base", "twice"] and door["quote"] == ["rate", "total"]
+        assert door["bin"] == ["held", "left"] and door["slip"] == ["card", "salary"]
+    if roles == ("carder",):
+        assert door["wage"] == [] and "card" not in door["slip"]
+    if not roles:
+        assert door["note"] == [] and door["slip"] == ["boss", "card", "salary", "text", "who"]
+
+
+def test_r8_a_lines_key_is_closed_when_the_member_writes_no_line(rworld) -> None:
+    """SHARE-1f-2, C13. The clerk writes a job and its tasks. The lead writes the job
+    only, and the door refuses the whole save (``access_denied``). Mutation: drop
+    ``_saves_lines`` from ``viewer.can_do``, and this goes red."""
+    w = rworld
+
+    async def go() -> list[Any]:
+        out = []
+        for role in ("clerk", "lead", "helper"):
+            await _map(w, w.app, {role: [ANA]})
+            saved = await _write_door(w.a, ANA, w.app, "job_create", {"data": {
+                "title": "Roof", "tasks": [{"data": {"text": "one"}}]}})
+            out.append((saved[0], (await _can(w, w.app))["job"]["closed"]))
+        return out
+
+    assert _run(w, go) == [(200, []), (422, ["tasks"]), (403, [])]
+
+
 def test_r8_the_closed_keys_and_a_sensitive_key_of_an_open_object(cworld) -> None:
     """The literal answer, for the renderer. ``phone`` of the open ``note`` is
     sensitive, and the door takes a write of it. So it is not closed. The call has the
@@ -1396,13 +1493,14 @@ def test_r8_the_closed_keys_and_a_sensitive_key_of_an_open_object(cworld) -> Non
 
     can, ben, made = _run(w, go)
     assert can["slip"] == {"verbs": ["list", "get", "create", "update", "delete"],
-                           "closed": ["card", "salary"]}
+                           "closed": ["card", "salary"], "unread": ["card", "salary"]}
+    assert can["note"]["unread"] == [] == can["log"]["unread"]
     assert ben["slip"]["closed"] == ["boss", "card"]
     assert can["note"]["closed"] == [] and made[0] == 200
     assert made[1]["record"]["data"]["phone"] == "123" and "123" not in json.dumps(can)
     assert _record_data(w, made[1]["record"]["id"])["phone"] == "123"
     assert can["part"]["verbs"] == ["list", "create"]
-    assert can["ledger"] == {"verbs": ["list", "get"], "closed": []}
+    assert can["ledger"] == {"verbs": ["list", "get"], "closed": [], "unread": []}
 
 
 def test_r8_an_edit_sends_a_sensitive_value_back_and_a_chat_of_the_member_writes_nothing(
@@ -1477,7 +1575,8 @@ def test_r8_a_changed_access_gives_no_verb_and_a_newer_part_is_not_named(cworld)
         return await _can(w, pid), door
 
     can, door = _run(w, go)
-    assert can["note"] == can["site_total"] == {"verbs": [], "closed": []}
+    assert can["note"] == {"verbs": [], "closed": [], "unread": ["phone", "text"]}
+    assert can["site_total"] == {"verbs": [], "closed": [], "unread": ["n", "text"]}
     assert {n: can[n]["verbs"] for n in door} == door
     assert can["part"]["verbs"] == ["list"] and len(can["slip"]["verbs"]) == 5
     assert "newer" not in can and "fresh" not in json.dumps(can)
