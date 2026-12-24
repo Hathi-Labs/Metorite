@@ -1,4 +1,4 @@
--- 821: the prepared migration of a Studio app (STU-MCP S3d, task 6516).
+-- 827: the prepared migration of a Studio app (STU-MCP S3d, task 6516).
 --
 -- Spec: project-docs/specs/ai_studio.md §6.9, "The apps of other members (S3d)".
 -- An outside agent prepares the migration of an app that the organization or a group

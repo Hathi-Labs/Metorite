@@ -66,17 +66,21 @@ export function parsePrepared(raw: unknown): PreparedVersion | null {
   // The press agrees to these lines, so a read without them opens no press.
   if (!list(raw.installs).filter(isObject).every((i) => Array.isArray(i.widens))) return null;
   const labels = isObject(raw.labels) ? raw.labels : {};
-  const named = (table: string): string => text(labels[table]) ?? table;
-  // A server line names a table or a field in backticks. The page shows its label.
-  // \x60 is a backtick. A bare one here hides the requests below from the scan of test_chat_parity.py.
-  const worded = (line: string): string => line.replace(/\x60([^\x60]+)\x60/g, (_, id: string) => `“${named(id)}”`);
+  const labelOf = (table: string): string => text(labels[table]) ?? table;
+  // Two tables can share a label, so each of them then shows its name too.
+  const shared = (label: string): boolean => Object.keys(labels).filter((t) => labelOf(t).trim().toLowerCase() === label.trim().toLowerCase()).length > 1;
+  const named = (table: string): string => (shared(labelOf(table)) ? `${labelOf(table)} (${table})` : labelOf(table));
+  // The owner agrees to these lines, so each name stays as the server wrote it. A label here could
+  // hide a reach: a table `gmail` with the label "Notes" would hide `gmail.send`. \x60 is a
+  // backtick. A bare one in the code hides the requests below from the scan of test_chat_parity.py.
+  const quoted = (line: string): string => line.replace(/\x60([^\x60]+)\x60/g, (_, id: string) => `“${id}”`);
   const names = flows.map((w) => text(w.name)).filter((n): n is string => n !== null);
   return {
     backupId, version, consentHash, filesSha: text(raw.files_sha256),
     liveVersion: typeof raw.live_version === "number" ? raw.live_version : null,
     installs: list(raw.installs).filter(isObject).map((i) => ({
       scope: text(i.scope) ?? "", version: typeof i.version === "number" ? i.version : null,
-      widens: texts(i.widens).map(worded),
+      widens: texts(i.widens).map(quoted),
     })),
     removedTables: texts(raw.removed_objects).map(named),
     moves: Object.entries(isObject(raw.migrated) ? raw.migrated : {}).filter(([, n]) => isObject(n)).map(([table, n]) => {

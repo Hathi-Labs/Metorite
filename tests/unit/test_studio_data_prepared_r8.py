@@ -147,7 +147,6 @@ def test_r8_no_version_goes_live_before_a_person_presses(world) -> None:  # noqa
     assert got["state"] == "prepared" and got["version"]["version"] == live + 1
     assert got["migrated"]["invoice"] == {"kept": 0, "changed": 1, "added": 0, "removed": 1}
     assert seen["labels"]["invoice"] == "Bills"
-    assert seen["labels"]["invoice.amount"] == "Bills: amount"
     assert seen["migrated"] == got["migrated"] == done["migrated"]
     assert {i["scope"] for i in seen["installs"]} == {"org", OPS}
     assert not seen["needs_approval"] and not seen["data_changed"] and seen["can_install"]

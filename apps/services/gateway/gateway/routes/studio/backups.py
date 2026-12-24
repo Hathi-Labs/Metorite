@@ -583,11 +583,6 @@ async def read_prepared(package_id: str, backup_id: str,
             live = await store.live_version(db, pid)
             labels = {o.name: o.label for o in await objects_store.list_objects(db, pid)}
             labels |= {o["name"]: o.get("label") for o in version.manifest.get("objects") or []}
-            # A line of the consent names a field as `table.field`.
-            labels |= {f"{o['name']}.{f['key']}":
-                       f"{o.get('label') or o['name']}: {f.get('label') or f['key']}"
-                       for o in version.manifest.get("objects") or []
-                       for f in o.get("fields") or []}
             changed = await objects_store.data_mark(db, pid, live) != backup.data_mark
             scopes = {i["scope"] for i in installs}
             needs = await store.approval_waits(
