@@ -8,7 +8,7 @@ import { ContextMenu, type CtxItem } from "@/components/ContextMenu";
 import { themedIcon } from "@/components/Icon";
 import Button from "@/components/ui/Button";
 
-export type GroupAct = "file" | "people" | "keep" | "rename" | "remove";
+export type GroupAct = "file" | "people" | "keep" | "rename" | "remove" | "answers";
 
 const ACTS: ReadonlyArray<{ act: GroupAct; label: string; icon: string }> = [
   { act: "file", label: "Bring in a newer file", icon: "Upload" },
@@ -17,10 +17,19 @@ const ACTS: ReadonlyArray<{ act: GroupAct; label: string; icon: string }> = [
   { act: "rename", label: "Rename", icon: "Pencil" },
 ];
 
+const ANSWERS: (typeof ACTS)[number] = { act: "answers", label: "Mira's answers", icon: "Sparkles" };
+
 /** The width of the menu, so it opens under the right end of its button. */
 const MENU_WIDTH = 224;
 
-export default function GroupMenu({ onAct }: { onAct: (act: GroupAct) => void }) {
+export default function GroupMenu({
+  onAct,
+  answers = false,
+}: {
+  onAct: (act: GroupAct) => void;
+  /** The group is linked, and Mira can answer in it (FO-71b part 5). */
+  answers?: boolean;
+}) {
   const [menu, setMenu] = useState<{
     x: number;
     y: number;
@@ -29,7 +38,7 @@ export default function GroupMenu({ onAct }: { onAct: (act: GroupAct) => void })
   } | null>(null);
 
   const items: CtxItem[] = [
-    ...ACTS.map(
+    ...[...(answers ? [ANSWERS] : []), ...ACTS].map(
       (a): CtxItem => ({
         kind: "item",
         label: a.label,
