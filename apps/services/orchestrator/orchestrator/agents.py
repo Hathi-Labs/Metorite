@@ -129,6 +129,8 @@ RETIRED_PERSONA_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
     "projects-assistant": (
         ("(e.g. crm_assistant, projects_assistant).", "(e.g. crm_assistant)."),
     ),
+    # RSA-2c: no text of the persona or of the docstring names this agent.
+    "whatsapp-assistant": (),
 }
 RETIRED_DELEGATE_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
     "email-assistant": (),
@@ -138,6 +140,7 @@ RETIRED_DELEGATE_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
          "      and Calendar are one task store (D52, D53, D54).\n", ""),
         ('e.g. "crm-assistant", "projects-assistant".', 'e.g. "crm-assistant".'),
     ),
+    "whatsapp-assistant": (),
 }
 
 _PULL_INSTRUCTIONS = """\

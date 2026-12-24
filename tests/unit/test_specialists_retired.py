@@ -1,4 +1,4 @@
-"""RSA-2 (task 4550): the chat path retires the Email and Projects specialists.
+"""RSA-2 and RSA-2c: the chat path retires the Email, Projects and WhatsApp specialists.
 
 ``project-docs/specs/one_assistant_context.md`` §10.7, block RSA-2, and §10.8.
 With ``SPECIALISTS_RETIRED_ORGS`` naming the bound tenant, a pack-turn run of
@@ -68,19 +68,21 @@ GOLDEN_BASE = "23cf489746"
 CONFIG = json.loads((REPO / "apps/agents/agent-orchestrator/config.json")
                     .read_text(encoding="utf-8"))
 EA, PA, CRM = "email-assistant", "projects-assistant", "crm-assistant"
+WA = "whatsapp-assistant"
 #: The bound tenant of each run (tenant A), and another org (tenant B).
 ORG = "0a0a0a0a-0000-4000-8000-00000000a5a2"
 OTHER = "0a0a0a0a-0000-4000-8000-00000000a5b2"
 MEMBER = "jane@acme.test"
 SESSION = "chat-rsa2-1"
 #: Both spellings of each retired owner: the agent and its tool.
-RETIRED_NAMES = ("email-assistant", "projects-assistant", "email_assistant", "projects_assistant")
+RETIRED_NAMES = ("email-assistant", "projects-assistant", "email_assistant", "projects_assistant",
+                 "whatsapp-assistant", "whatsapp_assistant")
 #: A turn where main KEEPS both specialists: ``email`` is not on, so the
 #: loader cannot reach the email owner, and only one Projects pack is on, so
 #: it cannot reach the Projects owner. The words load the core Projects pack.
 KEEPS = frozenset({"email-setup", "projects"})
 KEEPS_WORDS = "show my tasks"
-#: Each pack of the two retired owners.
+#: Each pack of the retired owners that own one. WhatsApp owns none (RSA-2c).
 BOTH = frozenset(tp.owner_packs(EA)) | frozenset(tp.owner_packs(PA))
 #: The text of a model request that names no retired owner, any spelling.
 _NAMED = re.compile("|".join(re.escape(n) for n in RETIRED_NAMES))
@@ -349,7 +351,7 @@ async def test_flag_reads_the_bound_tenant(store, monkeypatch) -> None:
     _flag(monkeypatch, ORG)
     agents = _agents()
     applied = await _apply(agents, run_ctx=_run_ctx(**lies))
-    assert applied is not None and applied.record.retired == {EA, PA}
+    assert applied is not None and applied.record.retired == {EA, PA, WA}
     assert not {"email_assistant", "projects_assistant"} & set(_names(agents[0]))
     # The one caller of the reader passes the bound tenant.
     source = inspect.getsource(ti._apply_tool_packs)
@@ -405,8 +407,8 @@ async def test_flag_off_registry_block_equals_main(store, monkeypatch) -> None:
     mark = getattr(agents[0], ti.PACK_REFUSED_ATTR)
     assert mark == frozenset(applied.record.refusals) | applied.record.via_loader
     block = _registry(agents[0])
-    assert f"'{EA}'" in block and f"'{PA}'" in block
-    assert {"email_assistant", "projects_assistant"} <= set(_names(agents[0]))
+    assert f"'{EA}'" in block and f"'{PA}'" in block and f"'{WA}'" in block
+    assert {"email_assistant", "projects_assistant", "whatsapp_assistant"} <= set(_names(agents[0]))
 
 
 async def test_flag_off_four_handoff_tools_equal_main(store, monkeypatch) -> None:
@@ -461,10 +463,11 @@ async def test_flag_on_the_run_holds_no_retired_owner(store, monkeypatch) -> Non
     agents = _agents()
     before = _delegate(agents[0])
     applied = await _apply(agents)
-    assert applied is not None and applied.record.retired == {EA, PA}
+    assert applied is not None and applied.record.retired == {EA, PA, WA}
     assert applied.record.via_loader.isdisjoint({EA, PA})
     names = _names(agents[0])
     assert "email_assistant" not in names and "projects_assistant" not in names
+    assert "whatsapp_assistant" not in names, "RSA-2c"
     assert "crm_assistant" in names, "CRM keeps its specialist until RSA-2a"
     persona = agents[0].default_options["instructions"]
     assert not _NAMED.search(persona), _NAMED.search(persona)
@@ -476,9 +479,10 @@ async def test_flag_on_the_run_holds_no_retired_owner(store, monkeypatch) -> Non
         before.description), "the object of the build keeps its text"
     block = _registry(agents[0])
     assert f"'{EA}'" not in block and f"'{PA}'" not in block and f"'{CRM}'" in block
+    assert f"'{WA}'" not in block, "RSA-2c"
     lines = [e for e in seen if e.get("event") == "executor.specialists_retired"]
-    assert len(lines) == 1 and lines[0]["owners"] == [EA, PA], lines
-    assert lines[0]["tools"] == ["email_assistant", "projects_assistant"]
+    assert len(lines) == 1 and lines[0]["owners"] == [EA, PA, WA], lines
+    assert lines[0]["tools"] == ["email_assistant", "projects_assistant", "whatsapp_assistant"]
 
 
 def test_flag_on_no_stream_request_names_a_retired_owner(store, monkeypatch) -> None:
@@ -596,10 +600,11 @@ async def test_covered_org_keeps_projects_specialist(store, monkeypatch) -> None
     assert applied is None or applied.record.retired == frozenset()
     names = _names(agents[0])
     assert "projects_assistant" in names and "email_assistant" in names
+    assert "whatsapp_assistant" in names, "a covered org retires no owner"
     assert ti._retired_owners(ORG, read_only=False) == frozenset()
     monkeypatch.setattr(sb, "covers", lambda _agent, _org: False)
     monkeypatch.setattr(sb, "maf_coding_scope_allows", lambda _target, _org: False)
-    assert ti._retired_owners(ORG, read_only=False) == {EA, PA}, "non-vacuity"
+    assert ti._retired_owners(ORG, read_only=False) == {EA, PA, WA}, "non-vacuity"
 
 
 async def test_read_only_whatsapp_turn_keeps_both_specialists(store, monkeypatch) -> None:
@@ -647,7 +652,7 @@ async def test_a_read_only_turn_equals_the_flag_off_turn(store, monkeypatch) -> 
     assert on == off
     assert seen and all(not r for r in seen), seen
     assert ti._retired_owners(ORG, read_only=True) == frozenset()
-    assert ti._retired_owners(ORG, read_only=False) == {EA, PA}, "non-vacuity"
+    assert ti._retired_owners(ORG, read_only=False) == {EA, PA, WA}, "non-vacuity"
 
 
 # ── 6. B2c: where a refusal acts ────────────────────────────────────────────
@@ -668,9 +673,10 @@ async def test_refusal_needs_a_pack_record(store, monkeypatch) -> None:
         assert "ran" in await agent_tools.call_agent(PA, "x")
     agents = _agents()
     applied = await _apply(agents)
-    assert applied is not None and applied.record.retired == {EA, PA}
+    assert applied is not None and applied.record.retired == {EA, PA, WA}
     with _in_run(applied):
-        for owner in (EA, PA, "email_assistant", "agent-projects-assistant"):
+        for owner in (EA, PA, WA, "email_assistant", "agent-projects-assistant",
+                      "whatsapp_assistant"):
             assert await agent_tools.call_agent(owner, "x") == tp.LOAD_RETIRED_PLAIN
             fan = await agent_tools.call_agents_parallel(
                 json.dumps([{"agent": owner, "message": "x"}]))
@@ -706,7 +712,7 @@ async def test_shared_room_delegated_no_card_and_batch_keep_the_hand_off(
     if run == "delegated":
         agents = _agents()
         applied = await _apply(agents)
-        assert applied.record.retired == {EA, PA}, "non-vacuity: the parent retires"
+        assert applied.record.retired == {EA, PA, WA}, "non-vacuity: the parent retires"
         values = {**values, **applied.context(), **ex._without_pack_keys()}
     with _tenant(), _bound(**values):
         assert "ran" in await agent_tools.call_agent(EA, "x")
@@ -998,7 +1004,7 @@ async def test_admin_off_family_gives_the_off_line(store, monkeypatch) -> None:
     monkeypatch.setattr(ti, "_load_disabled_skill_families", lambda _n: frozenset({"email"}))
     agents = _agents()
     applied = await _apply(agents, allowed=frozenset({"email", "projects"}))
-    assert applied is not None and applied.record.retired == {EA, PA}
+    assert applied is not None and applied.record.retired == {EA, PA, WA}
     assert applied.record.retired_off == ("email",)
     names = set(_names(agents[0]))
     assert "email_assistant" not in names
@@ -1064,6 +1070,20 @@ def test_each_retired_swap_text_stands_once() -> None:
     assert set(orch_agents.RETIRED_PERSONA_SWAPS) == set(tp.RETIRED_OWNERS)
     assert set(orch_agents.RETIRED_DELEGATE_SWAPS) == set(tp.RETIRED_OWNERS)
     assert CRM not in tp.RETIRED_OWNERS, "CRM joins with RSA-2a"
+
+
+def test_each_whatsapp_act_has_a_named_home() -> None:
+    """RSA-2c. The table of §10.7 names each tool that only the WhatsApp agent
+    holds, once in its first column, with a home beside it. Mutation: add a
+    tool to the agent, or drop one from the table -> red."""
+    scope = json.loads((REPO / "apps/agents/agent-whatsapp-assistant/config.json")
+                       .read_text(encoding="utf-8"))["own_tool_scope"]
+    spec = (REPO / "project-docs/specs/one_assistant_context.md").read_text(encoding="utf-8")
+    block = spec.split("**RSA-2c (task 6749).**", 1)[1].split("**RSA-3 (task 4551).**", 1)[0]
+    rows = [line.strip("|").split("|") for line in block.splitlines() if line.startswith("| ")]
+    named = [name for row in rows for name in re.findall(r"`([a-z_]+)`", row[0])]
+    assert sorted(named) == sorted(scope)
+    assert all(row[1].strip() for row in rows)
 
 
 @pytest.mark.parametrize("shape", ["as_compiled", "cleandoc"])

@@ -3771,7 +3771,7 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/packSwi
 
 ## 10. Retire the specialist assistants (RSA, owner 2026-11-30)
 
-**Status:** RSA-2 is BUILT, dark (task 4550, 2026-11-30). RSA-2a, RSA-3 and RSA-4 are DESIGN. The rest of this section is the audit RSA-1 (task 4549, epic 4547), and it changes no code. The audit checked each anchor against the code of `eb074e817f` on 2026-11-30. Main moved after that.
+**Status:** RSA-2 is BUILT, dark (task 4550, 2026-11-30). RSA-2c (WhatsApp, task 6749) is BUILT, dark (2026-12-24). RSA-2a, RSA-3 and RSA-4 are DESIGN. The rest of this section is the audit RSA-1 (task 4549, epic 4547), and it changes no code. The audit checked each anchor against the code of `eb074e817f` on 2026-11-30. Main moved after that.
 
 The line numbers of `tool_packs.py` and `_tool_injection.py` shifted by about 30 lines, and some of them moved more. The builder finds each anchor again by its name.
 
@@ -3787,7 +3787,9 @@ Then the owner wrote: "go ahead, start building in your suggested order".
 
 **What it retires.** It retires three specialist assistants: `crm-assistant`, `email-assistant` and `projects-assistant`. Their tools stay, as the tool packs of the one assistant (OA-7, OA-8).
 
-**What it does not retire.** The owner named three apps only. `whatsapp-assistant`, `apis-config` and `app-builder` keep their specialist tools. The golden `tests/unit/golden/tool_search_off.json` shows these three tools in each of its turns. Question RSA-Q1 (§10.9) asks about them.
+**WhatsApp joined on 2026-12-24.** The owner wrote in chat: "I think something that I was doing was still calling the WhatsApp agent. I think we should remove and cut all of that system out so that there's no confusion whatsoever, and we use the tools-on-the-fly system unless it's still critical in some places." So `whatsapp-assistant` retires too (RSA-2c, §10.7). The owner also asked for a decision on each other agent in `apps/agents`.
+
+**What it did not retire on 2026-11-30.** The owner named three apps only. `whatsapp-assistant`, `apis-config` and `app-builder` keep their specialist tools. The golden `tests/unit/golden/tool_search_off.json` shows these three tools in each of its turns. Question RSA-Q1 (§10.9) asks about them.
 
 **What it amends.** D117 says that only the owner reopens it, and the owner did so on 2026-11-30. These rules change:
 
@@ -3904,6 +3906,7 @@ The harness is `evals/one_assistant_measure`. Do not build a second one (§7 ite
 | RSA-2 | 4550 | The chat path never offers or reopens a specialist, in a pack-turn run. A failed load ends in a plain sentence | HIGH | AGENT-SAFE. The flag flip is OWNER-GATE | 1 |
 | RSA-2a | 4564 | A CRM set-up pack (`crm-setup` and `crm-mapping`) holds the 33 CRM set-up tools, so CRM can retire | HIGH | AGENT-SAFE build. The flip is OWNER-GATE | 1 |
 | RSA-2b | 4584 | Five rules of the Email and Projects specialists join the pack rules: name the mailbox, never merge two mailboxes (D-EM-18), "Not shown", only the member answers an archive request, and the server decides what the member may change. The persona already holds the correction, length, held-run and privacy lines, and each "Refused:" answer carries its own "Next:" line. Fence: `tests/unit/test_pack_rules_rsa2b.py` | STANDARD | AGENT-SAFE. It comes before the flip of `SPECIALISTS_RETIRED_ORGS` | 1 |
+| RSA-2c | 6749 | `whatsapp-assistant` joins `RETIRED_OWNERS`. Each act that only it holds gets a named home | HIGH | AGENT-SAFE build. The flag flip is OWNER-GATE | 1 |
 | RSA-3 | 4551 | Each caller outside the chat path moves to the orchestrator with packs, or stays with a reason | HIGH | AGENT-SAFE. The flag flip is OWNER-GATE | 2 |
 | RSA-4 | 4552 | Delete the three agents after 7 days with zero runs | STANDARD | AGENT-SAFE. The removal of the flag needs the 7 days of evidence | 3 |
 
@@ -3994,6 +3997,25 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
 - **Rung demo (D211).** Rung 1. Turn the two packs on for one pilot org on the local stack (`scripts/dev_up.sh`). A member writes this in chat: "Rename the stage Qualified to Discovery and hide the stage Lost." One `load_skill_tools` call loads `crm-setup`. One card shows the change. After the member approves, the stage shows the new name in the CRM settings. The journal shows no `crm_assistant` and no `call_agent`.
 - **Goldens that move.** None. The two packs are in no production `TOOL_PACKS` value, so `studio_split_matrix.json` and `tool_search_off.json` stay.
 
+**RSA-2c (task 6749).** *The WhatsApp assistant.* As built, 2026-12-24.
+
+- **Why.** The agent reads the `wa_*` tables, the inbox of a WhatsApp Business number. On 2026-12-24 production held 0 accounts and 0 messages there (metorite-78, epic 4547). The real groups are in the `team-chats` pack. So a hand-off to the agent could only answer that there is nothing.
+- **What changed.** `RETIRED_OWNERS` and `NO_PERSONA_BULLETS` hold the name. The agent owns no pack. No persona line and no docstring names it, so its two swap entries are empty. Each rule of RSA-2 then acts for it: B2a, B2b, B2c, B3 and B9.
+- **What stays.** The agent, its tools and its routes stay until RSA-4. A run with no pack record keeps the hand-off until RSA-3. The WhatsApp channel of Mira is a different thing. It runs `orchestrator`, and this slice does not change it.
+- **The flip check.** Before a flip for an org, `wa_accounts` must hold no row of that org. If it holds one, build the pack of the last row below first.
+
+| Acts that only this agent holds | Where each act goes |
+|---|---|
+| Groups: `summarize_whatsapp_group`, `list_whatsapp_group_summaries` | The `team-chats` pack: `team_chats_day` and `read_team_chat`. It reads the linked groups of the company, not the `wa_*` tables |
+| Find and read across chats: `search_whatsapp`, `narrow_and_read` | For a group, `search_team_chats`. For the Business inbox, no home (the last row) |
+| Read an inbox: `list_whatsapp_accounts`, `list_whatsapp_chats`, `read_whatsapp_chat`, `whatsapp_chat_context`, `whatsapp_streams`, `whatsapp_pulse`, `list_whatsapp_labels`, `whatsapp_connection_info` | The screens of `/whatsapp`. The app is `preview` (D241.18), so no menu shows it |
+| Settings: `list_whatsapp_categories`, `update_whatsapp_category`, `seed_whatsapp_categories`, `list_whatsapp_templates`, `list_whatsapp_saved_replies`, `create_whatsapp_saved_reply`, `delete_whatsapp_saved_reply`, `whatsapp_rules_preview` | The same screens |
+| Act on a chat: `draft_whatsapp_reply`, `draft_waiting_on_nudge`, `transcribe_whatsapp_voice_note`, `snooze_whatsapp_chat`, `unsnooze_whatsapp_chat`, `capture_whatsapp_task` | The same screens |
+| The link of the member's own number: `whatsapp_link_status` | The link card of the People app |
+| Lists of the Business inbox: `whatsapp_brief`, `whatsapp_waiting_on`, `whatsapp_my_commitments` | No home, by choice. No row exists to list. When an org connects a Business number, a `whatsapp-inbox` pack takes these tools from the module of the agent. Do not build it before |
+
+- **Fence.** `tests/unit/test_specialists_retired.py`. Its `test_each_whatsapp_act_has_a_named_home` reads the table above against the `own_tool_scope` of the agent.
+
 **RSA-3 (task 4551).**
 
 - **Done when.** Step 1 names the caller of each of the 8 batch runs, from the journal. Each row of §10.4 has a merged change or a written reason to keep it. Each moved caller reads the same flag.
@@ -4025,7 +4047,7 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
 
 **The owner accepted all five recommendations below on 2026-11-30** (task 4549, answer 6fcaf171, and again in chat). D242 in `work_plan.md` §3 records the answers.
 
-- **RSA-Q1.** Do `whatsapp-assistant`, `apis-config` and `app-builder` retire too? Recommendation: not in RSA. `app-builder` is a heavy job on its own runtime (§4.3.1). The other two can follow in a later epic.
+- **RSA-Q1.** (The owner changed this answer on 2026-12-24. WhatsApp retires, and each other agent gets a decision: §10.1.) Do `whatsapp-assistant`, `apis-config` and `app-builder` retire too? Recommendation: not in RSA. `app-builder` is a heavy job on its own runtime (§4.3.1). The other two can follow in a later epic.
 - **RSA-Q2.** What does an old chat with a retired specialist do? Recommendation: its next turn runs on the one assistant, with the pack of its app pinned, as OA-10 item 3 does for a rail. The session keeps its `agent_name`, so no data changes (R6).
 - **RSA-Q3.** May a WhatsApp turn write through the packs (row E)? Recommendation: yes, for the acts that park today, and only those.
 - **RSA-Q4.** Does the eval rule of §10.6 take the place of the OA-8e gate (D117 item 8)? Recommendation: yes. It compares the packs with and without the specialists, which is the choice that this retirement makes.
