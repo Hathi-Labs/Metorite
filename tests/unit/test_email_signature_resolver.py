@@ -2358,6 +2358,8 @@ def test_the_renderer_says_where_it_joined_two_values(monkeypatch: pytest.Monkey
     assert joins("compact", _TWO) and not joins("compact", {"name": "Ravi", "email": "a@b.test"})
     assert joins("classic", {"phone": "+91 98450 12345", "email": "a@b.test"})
     assert not joins("classic", _TWO) and joins("minimal", {"title": "Lead", "company": "Contoso"})
+    # A later line with one value changes nothing.
+    assert joins("classic", {"phone": "+91 98450 12345", "email": "a@b.test", "website": "b.test"})
     # A value that goes out for the size limit joins nothing.
     links = {"name": "Ravi", "links": [{"label": x, "url": f"https://{x}.test"} for x in "ab"]}
     assert joins("classic", links)
