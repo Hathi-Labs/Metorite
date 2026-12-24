@@ -22,6 +22,7 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | T6 | ``record`` has no savepoint | ``test_a_fault_of_the_tag_keeps_the_message`` |
 | T7 | the table has no RLS | ``test_a_second_org_reads_no_tag`` |
 | T8 | ``record`` reads the text for "@Mira" | ``test_a_name_in_the_text_is_no_tag`` |
+| T10 | ``ingest._DELETE_SQL`` keeps the tag | ``test_a_delete_in_the_group_takes_the_tag`` |
 | T9 | ``_RECORD_SQL`` drops ``q.channel_id`` | ``test_a_reply_to_mira_in_another_group_is_no_tag`` |
 
 Run (real Postgres)::
@@ -244,6 +245,17 @@ async def test_a_removed_message_takes_its_tag(ns) -> None:
     kit.admin(ns.p, ns.a, "DELETE FROM team_channel_messages "
                           "WHERE organization_id = CAST(:o AS uuid)")
     assert _tags(ns) == []
+
+
+@_DB_GATE
+async def test_a_delete_in_the_group_takes_the_tag(ns) -> None:
+    """The row of a deleted message stays as a mark, so no cascade runs. A
+    delete of another person changes nothing."""
+    await _send(ns, _msg("M1", mentions=True), _msg("M2", mentions=True))
+    await _send(ns, kit.message("D1", op="delete", target="M1", **BINA))
+    assert _tags(ns) == [("M1", "mention"), ("M2", "mention")]
+    await _send(ns, kit.message("D2", op="delete", target="M1"))
+    assert _keys(ns) == ["M1", "M2"] and _tags(ns) == [("M2", "mention")]
 
 
 # ── The tenant and the logs ─────────────────────────────────────────────────
