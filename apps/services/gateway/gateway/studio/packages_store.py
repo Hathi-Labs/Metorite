@@ -3875,12 +3875,10 @@ async def self_approve_for_org(db: Any, member: str, package_id: str, version: i
         raise ApprovalConflict(
             f"The version is {current.review_status}, so you cannot approve it for the "
             "organization. Publish a new version, then install again.", current.review_status)
-    if await _other_rejected(db, pid, current.owner_email):
-        raise SelfApproveClosed(pid)
     found = (await db.execute(text(_REVIEW_FILE_PATHS_SQL), {"id": pid, "v": v})).first()
     paths = None if found is None else found[0]
     stored = None if found is None or found[1] is None else str(found[1])
-    if is_tool_version(paths):
+    if await _self_closed(db, pid, current.owner_email, paths):
         raise SelfApproveClosed(pid)
     if _review_waits(paths, code_approval, code_screens):
         raise ApprovalConflict(SCREEN_REVIEW_WAITS, None)
@@ -3890,6 +3888,12 @@ async def self_approve_for_org(db: Any, member: str, package_id: str, version: i
     moved = await _move_review(db, m, pid, current, move, requested_by,
                                extra={"source": "self", "files_sha256": stored})
     return SelfApproval(version=moved, moved=True)
+
+
+async def _self_closed(db: Any, pid: str, owner: str, paths: Any) -> bool:
+    """True when *owner* may not approve a version with *paths* for the org: the reject
+    guard holds, or the version is a tool."""
+    return await _other_rejected(db, pid, owner) or is_tool_version(paths)
 
 
 async def _other_rejected(db: Any, pid: str, owner: str) -> bool:
@@ -5299,12 +5303,33 @@ async def lock_for_install(db: Any, member: str, package_id: str) -> InstallTarg
     if state is None:
         return dataclasses.replace(target, live_missing=True)
     paths = state[1]
-    # PUB-2a: a live version of listing.json alone holds no code. Each other
-    # version with files, an empty map too, stays a code package.
-    holds_code = paths is not None and (not paths or len(code_paths(paths)) > 0)
     return dataclasses.replace(
         target, live_review=None if state[0] is None else str(state[0]),
-        live_holds_code=holds_code, live_screen=holds_screen_files(paths))
+        live_holds_code=_holds_code(paths), live_screen=holds_screen_files(paths))
+
+
+def _holds_code(paths: Any) -> bool:
+    """PUB-2a: a version of listing.json alone holds no code. Each other version with
+    files, an empty map too, is a code package."""
+    return paths is not None and (not paths or len(code_paths(paths)) > 0)
+
+
+async def approval_waits(db: Any, member: str, package_id: str, version: int, *,
+                         org: bool, group: bool, self_install: bool) -> bool:
+    """True when another member must approve *version* of *member* before the installs
+    of the *org* or of a *group* take it (STU-MCP S3d). It is the rule of
+    :func:`self_approve_for_org` and of :func:`lock_for_install`, read before the
+    version is live. *self_install* is the flag of the org. It writes nothing."""
+    m, pid, v = _member(member), _package_id(package_id), _version_number(version)
+    found = await get_version(db, m, pid, v)
+    if found is None or found.review_status == "approved":
+        return False
+    row = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {"m": m, "id": pid, "v": v})).first()
+    paths = None if row is None else row[0]
+    if org:
+        return (not self_install or found.review_status not in SELF_MOVES
+                or await _self_closed(db, pid, m, paths))
+    return group and _holds_code(paths)
 
 
 # --- the kill switch of a package (J3a) --------------------------------------

@@ -106,7 +106,8 @@ async def _read(w: Any, bid: str, member: str = OWEN, org: str | None = None) ->
 async def _press(w: Any, bid: str, seen: dict[str, Any], *, member: str = OWEN,
                  org: str | None = None, agent: bool = False, **over: Any) -> Any:
     body = {"version": seen["version"]["version"], "files_sha256": seen["files_sha256"],
-            "consent_hash": seen["consent_hash"], **over}
+            "consent_hash": seen["consent_hash"],
+            "installs": {i["scope"]: i["version"] for i in seen["installs"]}, **over}
     for _ in range(40):
         got = await _call(org or w.a, member, routes.publish_prepared, package_id=w.pid,
                           backup_id=bid, request=_Body(body), agent=agent)
@@ -161,6 +162,9 @@ def test_r8_only_the_owner_presses_and_each_refusal_writes_nothing(world, monkey
             "files": await _press(world, bid, seen, files_sha256="0" * 64),
             "consent": await _press(world, bid, seen, consent_hash="0" * 64),
             "shape": await _press(world, bid, seen, version="2"),
+            # An install that the box did not show, and one that it showed at another version.
+            "installs": await _press(world, bid, seen, installs={}),
+            "older": await _press(world, bid, seen, installs={"org": 99}),
         }
 
         async def broken(*a: Any, **kw: Any) -> Any:
@@ -177,7 +181,7 @@ def test_r8_only_the_owner_presses_and_each_refusal_writes_nothing(world, monkey
     _, out, done = _run(world, go)
     assert {k: v.status_code for k, v in out.items()} == {
         "agent": 403, "member": 404, "org": 404, "read": 404, "read_org": 404, "version": 409,
-        "files": 409, "consent": 409, "shape": 422, "fault": 503, "off": 404}
+        "files": 409, "consent": 409, "shape": 422, "installs": 409, "older": 409, "fault": 503, "off": 404}
     assert "SECRET" not in json.dumps(out["fault"].detail)
     assert done["state"] == "done"
 
@@ -231,6 +235,88 @@ def test_r8_with_no_self_approval_another_holder_approves_first(world, monkeypat
     assert done["state"] == "done" and _installs(world) == {"org": n}
 
 
+def test_r8_an_import_between_the_run_and_the_store_ends_the_job(world, monkeypatch) -> None:  # noqa: F811
+    """The job lets the rows go between its two transactions. An import that lands there
+    must not leave the counts of the old rows on the version."""
+    real = packages._store_prepared
+
+    async def go() -> Any:
+        await _install(world, "org")
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, _total)
+        row = {"id": world.r1, "data": {"name": "One", "amount": 2}}
+        _ok(await _import(world, bid, sha, [row, {"id": world.r2, "data": None}]))
+        late: list[Any] = []
+
+        async def slow(*a: Any) -> Any:
+            if not late:
+                late.append(await _import(
+                    world, bid, sha, [{"data": {"name": "New", "amount": 1}}], key="late-0001"))
+            return await real(*a)
+        with monkeypatch.context() as m:
+            m.setattr(packages, "_store_prepared", slow)
+            got = _ok(await _publish(world, sha, bid))
+        _ok(late[0])
+        return got, _ok(await _read(world, bid))
+
+    got, seen = _run(world, go)
+    assert got["migrated"]["invoice"]["added"] == seen["migrated"]["invoice"]["added"] == 1
+    assert _admin(world, "SELECT count(*) FROM app_versions WHERE app_id = CAST(:p AS uuid) "
+                         "AND version > (SELECT live_version FROM apps WHERE id = app_id)",
+                  p=world.pid)[0][0] == 1
+
+
+def test_r8_a_press_that_fails_keeps_the_version_and_the_page_knows_the_reject_guard(
+        world, monkeypatch) -> None:  # noqa: F811
+    async def go() -> Any:
+        await _install(world, "org")
+        bid, sha, got = await _prepare(world)
+        seen = _ok(await _read(world, bid))
+
+        async def broken(*a: Any, **kw: Any) -> Any:
+            raise RuntimeError("x")
+        with monkeypatch.context() as m:
+            m.setattr(packages, "_move_installs", broken)
+            assert (await _press(world, bid, seen)).status_code == 503
+        assert _ok(await _publish(world, sha, bid)) == got
+        # Another holder rejected a version, so the owner cannot approve this one.
+        with monkeypatch.context() as m:
+            async def guard(*a: Any) -> bool:
+                return True
+            m.setattr(packages.store, "_other_rejected", guard)
+            shut = _ok(await _read(world, bid))
+            _no(await _press(world, bid, shut), "approval_needed")
+        return seen, shut, _ok(await _press(world, bid, _ok(await _read(world, bid))))
+
+    seen, shut, done = _run(world, go)
+    assert (seen["needs_approval"], shut["needs_approval"]) == (False, True)
+    assert done["state"] == "done"
+
+
+def test_r8_a_listing_is_no_code_for_a_group(world) -> None:  # noqa: F811
+    """PUB-2a: the page and the install read one rule."""
+    from acb_common.db import tenant_session
+    from gateway.studio import packages_store as store
+
+    async def go() -> list[bool]:
+        out = []
+        for files in ('{"listing.json": "{}"}', '{"lib/a.ts": "1"}', None):
+            with world.p.admin_engine.begin() as c:
+                from sqlalchemy import text
+                c.execute(text("UPDATE app_versions SET files = CAST(:f AS jsonb), review_status = 'auto' "
+                               "WHERE app_id = CAST(:p AS uuid) AND version = 1"),
+                          {"f": files, "p": world.pid})
+            async with tenant_session(world.a) as db:
+                page = await store.approval_waits(
+                    db, OWEN, world.pid, 1, org=False, group=True, self_install=False)
+                door = (await store.lock_for_install(db, OWEN, world.pid)).approval_required
+            assert page == door, files
+            out.append(page)
+        return out
+
+    assert _run(world, go) == [False, True, False]
+
+
 async def _route2(name: str, w: Any, member: str, version: int) -> tuple[int, Any]:
     """An approval route, which takes the version in its path."""
     got = await _call(w.a, member, getattr(packages, name), package_id=w.pid, version=version,
@@ -267,9 +353,10 @@ def test_r8_the_stale_workflows_name_only_my_own(world) -> None:  # noqa: F811
         with world.p.admin_engine.begin() as c:
             from sqlalchemy import text
             wid = c.execute(text(
-                "INSERT INTO workflows (name, owner_email, organization_id) "
-                "VALUES (:n, :o, CAST(:a AS uuid)) RETURNING id"),
-                {"n": name, "o": owner, "a": world.a}).scalar_one()
+                "INSERT INTO workflows (name, owner_email, organization_id, status) "
+                "VALUES (:n, :o, CAST(:a AS uuid), :s) RETURNING id"),
+                {"n": name, "o": owner, "a": world.a,
+                 "s": "draft" if name == "s3d draft" else "published"}).scalar_one()
             c.execute(text(
                 "INSERT INTO workflow_triggers (workflow_id, kind, config, organization_id) "
                 "VALUES (:w, 'event', CAST(:c AS jsonb), CAST(:a AS uuid))"),
@@ -280,6 +367,7 @@ def test_r8_the_stale_workflows_name_only_my_own(world) -> None:  # noqa: F811
     graph("s3d theirs", ANA, {"object": "ticket"})
     graph("s3d timer", OWEN, {"object": "invoice", "op": "breach", "timer": "gone"})
     graph("s3d fine", OWEN, {"object": "invoice"})
+    graph("s3d draft", OWEN, {"object": "ticket"})
     try:
         async def go() -> Any:
             bid = (await _export(world))["backup_id"]

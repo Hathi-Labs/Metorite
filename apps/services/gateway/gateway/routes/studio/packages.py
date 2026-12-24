@@ -2370,6 +2370,8 @@ async def _land(db: Any, user: UserContext, pid: str, version: store.PackageVers
         await host_store.reach_of_publish(db, app_id=pid, version=version.version))[0]
     press = None if migration is None else migration.press
     moves: list[_InstallMove] = []
+    if press is not None and dict(behind) != press.installs:
+        raise data_publish.Refused("prepared_changed", PREPARED_CHANGED)
     if press is not None and behind:
         # The org lock comes before the lock of the installs, as in each publish.
         await objects_store.lock_org(db)
@@ -2413,8 +2415,10 @@ class Press:
 
     version: int
     files_sha256: str | None
-    #: The consent hash of each install, by its scope.
-    consents: Mapping[str, str]
+    #: The hash of the consent that the box showed, for each install. A restore has none.
+    consent: str | None
+    #: Each install that the box showed, with its version.
+    installs: Mapping[str, int | None]
 
 
 class _Prepared(Exception):
@@ -2455,7 +2459,7 @@ async def _open_installs(db: Any, user: UserContext, pid: str, version: store.Pa
         was = await host_store.install_at_scope(
             db, app_id=pid, scope_kind=kind, scope_subject=subject)
         agreed = await _check_consent(db, user, pid, kind, subject, version.manifest or {},
-                                      press.consents.get(scope))
+                                      press.consent)
         target = await store.lock_for_install(db, user.email, pid)
         if target is None:
             raise _not_found()
@@ -2644,6 +2648,12 @@ async def _migrate(user: UserContext, pid: str, tree: str, notes: str, origin: s
             state, of_tree, result, used = await data_publish.state(db, backup_id)
     if used and of_tree == tree and isinstance(result, dict):
         return {**result, "state": data_publish.DONE}
+    waits = backup.prepared
+    if (press is None and not used and state != data_publish.RUNNING and waits is not None
+            and waits["tree"] == tree and waits["remove_objects"] == list(remove)):
+        # A press that failed keeps the version, and an approval of it. Its refusal is
+        # for the owner, so this call does not take it.
+        return {**waits["answer"], "state": data_publish.PREPARED}
     if used or backup.state != data_backups.READY:
         raise _move_refused(data_publish.Refused(
             "backup_used" if used else "backup_not_ready",
@@ -2656,8 +2666,6 @@ async def _migrate(user: UserContext, pid: str, tree: str, notes: str, origin: s
     if state == data_publish.RUNNING:
         # The job holds the row of the app, and the checks below wait for it.
         return _move_runs(backup_id, of_tree == tree)
-    if press is None and state == data_publish.PREPARED and of_tree == tree:
-        return {**result, "state": data_publish.PREPARED}
     unchecked = [] if press is not None else await _tree_checks(user, pid, tree)
     async with _tenant_session() as db:
         job = await data_publish.claim(db, backup_id, tree)
@@ -2767,7 +2775,7 @@ async def _store_prepared(user: UserContext, pid: str, tree: str, notes: str,
                                        "created": False})
             await data_publish.put_prepared(db, pid, migration.backup_id, migration.job, {
                 "version": version.version, "tree": tree,
-                "remove_objects": list(migration.remove_objects),
+                "remove_objects": list(migration.remove_objects), "answer": answer,
                 **{k: answer[k] for k in ("migrated", "stale_views", "stale_workflows")}}, answer)
 
 

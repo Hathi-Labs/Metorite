@@ -94,8 +94,8 @@ function packagePaths(): Map<string, string[]> {
  */
 // `revisions` (G17, ONE-1c): the history of a draft is owner-only.
 // STU-FILE Q2 (task 5774): the upload of a file (`objects/<name>/files?field=`) refuses a viewer with 403 `read_only`.
-// `backups` (STU-MCP S3c): `_owned` of `routes/studio/backups.py` gives each caller but the owner the one 404.
-const OWNER_ROUTES = /^\/(backups\$\{rest\}$|objects\/\$\{[^}]+\}\/files\?field=|draft\?|files$|files\/check$|layout-report$|logo$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|revisions|connections|install\/consent\?|install$)/;
+// `backups` (STU-MCP S3c and S3d): `_owned` of `routes/studio/backups.py` gives each caller but the owner the one 404.
+const OWNER_ROUTES = /^\/(backups\$\{rest\}$|backups\/\$\{[^}]+\}\/\$\{rest\}$|objects\/\$\{[^}]+\}\/files\?field=|draft\?|files$|files\/check$|layout-report$|logo$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|revisions|connections|install\/consent\?|install$)/;
 
 /**
  * The routes that a viewer reaches on purpose. `views` (AF-10a) answers each member who reaches the

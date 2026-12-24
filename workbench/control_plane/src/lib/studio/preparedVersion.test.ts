@@ -54,7 +54,8 @@ describe("the press", () => {
     const calls = f.mock.calls as unknown as [string, RequestInit][];
     expect(calls).toHaveLength(2);
     expect(calls[0][0]).toBe("/api/studio/packages/p/backups/b1/publish");
-    expect(JSON.parse(String(calls[0][1].body))).toEqual({ version: 4, consent_hash: "c1", files_sha256: "a".repeat(64) });
+    expect(JSON.parse(String(calls[0][1].body))).toEqual({
+      version: 4, consent_hash: "c1", installs: { org: 3, "group:ops": 2 }, files_sha256: "a".repeat(64) });
   });
   it("never says that nothing changed when the server gave no answer", async () => {
     const lost = (async () => { throw new Error("net"); }) as unknown as typeof fetch;

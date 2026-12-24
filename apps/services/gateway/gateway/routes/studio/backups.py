@@ -352,7 +352,7 @@ RESTORE_APPROVAL = ("The organization or a group installed this app, and the old
                     "for it. Remove that install in Studio, restore, then install the app again.")
 NOT_PREPARED = "No version waits for you here. It went live, or its backup has expired."
 PERSON_PRESSES = "Only the owner of the app publishes a prepared version, in Studio."
-BAD_PRESS = "The body is {\"version\", \"files_sha256\", \"consent_hash\"}, the values of the read."
+BAD_PRESS = "The body is {\"version\", \"files_sha256\", \"consent_hash\", \"installs\"}, as the read gives them."
 IN_USE = "A job uses this backup now. Try again in a minute."
 #: The refusals that say that the rules of today do not take the old version. A
 #: later rule can take it again, so the backup then loses its expiry.
@@ -477,7 +477,8 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                                                 studio_held=held) if made else old)
                 if version is None:
                     raise data_publish.Refused("no_version", data_restore.NO_VERSION)
-                moves = await _restore_installs(db, user, pid, version, old)
+                # The same version stays live, so each install keeps its version too.
+                moves = await _restore_installs(db, user, pid, version, old) if made else []
                 await data_restore.put_files_back(db, backup, done, version.version)
                 await objects_store.sync_objects(
                     db, user.email, package_id=pid, objects=fitted.objects)
@@ -523,7 +524,7 @@ async def _restore_installs(db: Any, user: UserContext, pid: str, version: store
     files = await store.version_files_sha256(db, user.email, pid, version.version)
     try:
         return await _open_installs(
-            db, user, pid, version, scopes, Press(version.version, files, {}))
+            db, user, pid, version, scopes, Press(version.version, files, None, dict(behind)))
     except data_publish.Refused:
         raise data_publish.Refused("approval_needed", RESTORE_APPROVAL) from None
     except HTTPException as exc:
@@ -562,12 +563,11 @@ async def read_prepared(package_id: str, backup_id: str,
             files = await store.version_files_sha256(db, user.email, pid, version.version)
             live = await store.live_version(db, pid)
             changed = await objects_store.data_mark(db, pid, live) != backup.data_mark
-    # A group install of code needs the approval too, and only an org install lets the
-    # owner give it.
-    org = any(i["scope"] == "org" for i in installs)
-    needs = version.review_status != "approved" and (
-        (org and not flags.self_install_allowed(user.organization_id))
-        or (not org and bool(installs) and files is not None))
+            scopes = {i["scope"] for i in installs}
+            needs = await store.approval_waits(
+                db, user.email, pid, version.version, org="org" in scopes,
+                group=bool(scopes - {"org"}),
+                self_install=flags.self_install_allowed(user.organization_id))
     return {"backup_id": bid, "version": _version_out(version), "live_version": live,
             "files_sha256": files, "consent_hash": consent_hash(version.manifest),
             "installs": installs, "removed_objects": waits["remove_objects"],
@@ -582,7 +582,8 @@ async def publish_prepared(package_id: str, backup_id: str, request: Request,
                            user: UserContext = Depends(migrate_user)) -> dict[str, Any]:
     """The press of the owner on a prepared version (S3d). It makes the version live,
     migrates the records and moves each install, in one transaction. The body is
-    ``{"version", "files_sha256", "consent_hash"}``, the values of the read.
+    ``{"version", "files_sha256", "consent_hash", "installs"}``, the values of the read.
+    ``installs`` gives the version of each scope, so no other install moves.
 
     Only a person presses. An agent, a run and a sandbox call are 403. A repeat reads
     the job, as the publish with a backup does."""
@@ -591,8 +592,10 @@ async def publish_prepared(package_id: str, backup_id: str, request: Request,
     pid, bid = _package_id(package_id), _backup_id(backup_id)
     body = _parse_json(await _raw_body(request))
     number, sent = body.get("version"), body.get("consent_hash")
+    installs = body.get("installs")
     if (type(number) is not int or number < 1 or not isinstance(sent, str)
-            or len(sent) > 128):
+            or len(sent) > 128 or not isinstance(installs, dict)
+            or not all(v is None or type(v) is int for v in installs.values())):
         raise _unprocessable(BAD_PRESS)
     files = _files_sha_sent(body.get("files_sha256"))
     async with _tenant_session() as db:
@@ -600,16 +603,15 @@ async def publish_prepared(package_id: str, backup_id: str, request: Request,
         backup = await data_backups.read(db, pid, bid)
         if backup is None:
             raise _move_refused(data_publish.Refused("not_prepared", NOT_PREPARED), 404)
-        _, tree, result, used = await data_publish.state(db, bid)
-        behind, _ = await host_store.reach_of_publish(db, app_id=pid, version=number)
+        _, _, result, used = await data_publish.state(db, bid)
     if used and isinstance(result, dict) and result["version"]["version"] == number:
         return {**result, "state": data_publish.DONE}
     waits = backup.prepared
-    if waits is None or waits["version"] != number or tree != waits["tree"]:
+    if waits is None or waits["version"] != number:
         raise _move_refused(data_publish.Refused("prepared_changed", PREPARED_CHANGED))
     return await _migrate(
         user, pid, waits["tree"], "", ORIGIN_IDE, bid, tuple(waits["remove_objects"]),
-        Press(number, files, {scope: sent for scope, _ in behind}))
+        Press(number, files, sent, installs))
 
 
 # ── the page (S3c) ───────────────────────────────────────────────────────────

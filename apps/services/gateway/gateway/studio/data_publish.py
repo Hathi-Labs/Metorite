@@ -521,7 +521,7 @@ _TRIGGERS_SQL = (
     "SELECT w.name, lower(w.owner_email) = lower(:me), t.config->'filter'->>'object', "
     "t.config->'filter'->>'timer' FROM workflow_triggers t JOIN workflows w "
     "ON w.id = t.workflow_id AND w.organization_id = t.organization_id "
-    f"WHERE t.organization_id = {_BOUND_ORG} AND t.enabled "
+    f"WHERE t.organization_id = {_BOUND_ORG} AND t.enabled AND w.status = 'published' "
     "AND t.config->'filter'->>'package_id' = :pid "
     "AND t.config->'filter'->>'object' IS NOT NULL ORDER BY w.name, t.id"
 )

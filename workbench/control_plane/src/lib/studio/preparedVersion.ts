@@ -97,12 +97,13 @@ const pause = (ms: number): Promise<void> => new Promise((go) => { setTimeout(go
 
 /** Publish the version that the owner read, or read the job of it, until it ends. */
 export async function pressPrepared(
-  pkg: string, seen: Pick<PreparedVersion, "backupId" | "version" | "filesSha" | "consentHash">,
+  pkg: string, seen: Pick<PreparedVersion, "backupId" | "version" | "filesSha" | "consentHash" | "installs">,
   deps: { fetchImpl?: typeof fetch; wait?: (ms: number) => Promise<void>; signal?: AbortSignal } = {},
 ): Promise<PressEnd> {
   const { fetchImpl = fetch, wait = pause, signal } = deps;
   const body = JSON.stringify({
-    version: seen.version, consent_hash: seen.consentHash, ...(seen.filesSha ? { files_sha256: seen.filesSha } : {}),
+    version: seen.version, consent_hash: seen.consentHash,
+    installs: Object.fromEntries(seen.installs.map((i) => [i.scope, i.version])), ...(seen.filesSha ? { files_sha256: seen.filesSha } : {}),
   });
   for (let i = 0; i < MAX_POLLS; i++) {
     if (signal?.aborted) break;
