@@ -382,6 +382,13 @@ async def _files(work: _Work, held: Mapping[str, list[tuple[str, str]]]) -> list
     return list(places.values())
 
 
+async def check_no_batch(db: Any, package_id: str, outcome: str) -> None:
+    """No open batch of the app names a record of now."""
+    if (await db.execute(text(_OPEN_BATCH_SQL), {"pid": package_id})).scalar_one():
+        raise Refused("batch_open", f"A batch of this app is open, so {outcome}. Let it end in "
+                      "Studio, then try again.")
+
+
 async def _check_now(db: Any, backup: data_backups.Backup, live_version: int | None) -> None:
     """The backup is free, and it equals the data of now."""
     row = (await db.execute(text(_LOCK_SQL), {"bid": backup.id})).first()
@@ -391,9 +398,7 @@ async def _check_now(db: Any, backup: data_backups.Backup, live_version: int | N
     if (await objects_store.data_mark(db, backup.package_id, live_version) != backup.data_mark
             or await files_store.has_unsaved_files(db, backup.package_id, backup.id)):
         raise Refused("data_changed", DATA_CHANGED)
-    if (await db.execute(text(_OPEN_BATCH_SQL), {"pid": backup.package_id})).scalar_one():
-        raise Refused("batch_open", "A batch of this app is open, so nothing was published. Let "
-                      "it end in Studio, then export again.")
+    await check_no_batch(db, backup.package_id, "nothing was published")
     size = int((await db.execute(text(_BYTES_SQL), {"bid": backup.id})).scalar_one())
     if size > MAX_MIGRATE_BYTES:
         raise Refused("too_large", "This app holds more record text than one migration can take. "

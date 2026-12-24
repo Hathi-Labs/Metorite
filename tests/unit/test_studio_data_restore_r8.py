@@ -1,0 +1,395 @@
+"""STU-MCP S3c (``ai_studio.md`` §6.9, task 6509): the restore of a backup (R8).
+
+Code: ``gateway/studio/data_restore.py``, the writers of a restore at the end of
+``objects_store.py`` and ``files_store.py``, and ``routes/studio/backups.py``. The
+world and the callers come from the tests of the backup, the import and the publish
+that migrates. Each case runs as the app role, so FORCE RLS binds it.
+
+**The rule under test.** After overwrite, migrate and restore, each row of the app
+equals the row of before, byte for byte. A refusal changes no row.
+
+Without the database every test here SKIPS, and the run reads green. A skip is not a pass.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from acb_common import get_settings
+from fastapi import HTTPException
+from gateway.routes.studio import backups as routes
+from gateway.studio import data_backups, data_restore, files_store, objects_store, packages_store
+
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+from tests.unit.test_studio_data_backup_r8 import VIA, _call, _export, _files
+from tests.unit.test_studio_data_backup_r8 import world as _backup_world  # noqa: F401
+from tests.unit.test_studio_data_import_r8 import (  # noqa: F401
+    _Body,
+    _draft,
+    _import,
+    _level,
+    _object,
+    _total,
+    world,
+)
+from tests.unit.test_studio_data_migrate_r8 import (  # noqa: F401
+    _data,
+    _no,
+    _ok,
+    _publish,
+    _state,
+    connection,
+)
+from tests.unit.test_studio_file_upload_r8 import ANA, OWEN, ZED, _admin, _record, _run
+from tests.unit.test_studio_file_upload_r8 import world as _upload_world  # noqa: F401
+
+pytestmark = _DB_GATE
+
+#: The parts of the app that a restore makes equal. The version and the installs move on.
+_DATA = ("objects", "fields", "counters", "records", "hot", "history", "usage")
+
+
+async def _route(user: Any, **kw: Any) -> Any:
+    return await routes.restore_backup(user=routes.migrate_user(user), **kw)
+
+
+async def _restore(w: Any, bid: str, *, key: str = "restore-1", member: str = OWEN,
+                   org: str | None = None, agent: Any = True, wait: bool = True,
+                   sha: str | None = "now") -> Any:
+    if sha == "now":
+        sha = await _draft(w)
+    for _ in range(60):
+        got = await _call(org or w.a, member, _route, package_id=w.pid, backup_id=bid,
+                          request=_Body({"tree_sha": sha, "key": key}), agent=agent)
+        if not (wait and isinstance(got, dict) and got["state"] == "running"):
+            return got
+        await asyncio.sleep(0.25)
+    raise AssertionError("the job never ended")
+
+
+def _parts(state: dict[str, Any], *names: str) -> dict[str, Any]:
+    return {k: state[k] for k in names or _DATA}
+
+
+def _live_files(state: dict[str, Any]) -> list[dict[str, Any]]:
+    return [r[0] for r in state["files"] if r[0]["record_id"]]
+
+
+def _more(d: Any) -> None:
+    """A table with a number, an index and a relation to `invoice`."""
+    _object(d, "invoice")["fields"][0]["hot"] = True
+    d["objects"].append({"name": "line", "fields": [
+        {"key": "no", "type": "autonumber", "prefix": "L-"},
+        {"key": "invoice", "type": "relation", "to": "invoice", "hot": True},
+        {"key": "price", "type": "number", "hot": True}]})
+
+
+def _less(d: Any) -> None:
+    """The table goes, and `title` turns into `name`."""
+    d["objects"] = [o for o in d["objects"] if o["name"] != "line"]
+    _object(d, "invoice")["fields"][0].pop("hot")
+    _total(d)
+
+
+async def _overwrite(w: Any) -> tuple[str, dict[str, Any]]:
+    """Two tables with records, an index, a number and files. Then the agent overwrites
+    the app and migrates. Answers the backup and the state of before."""
+    _ok(await _publish(w, await _draft(w, _more), None))
+    for price in (1.5, 2, 12345678901234.25):
+        await _record(w.a, OWEN, w.pid, "line", {"invoice": {"id": w.r1}, "price": price})
+    await _files(w)
+    before = _state(w)
+    bid = (await _export(w))["backup_id"]
+    sha = await _draft(w, _less)
+    up = _data(w)[w.r1]["pdf"]
+    _ok(await _import(w, bid, sha, [
+        {"id": w.r1, "data": {"name": "One", "amount": 2, "pdf": up}}, {"id": w.r2, "data": None}]))
+    _ok(await _publish(w, sha, bid, remove_objects=["line"]))
+    return bid, before
+
+
+def test_r8_overwrite_migrate_restore_gives_each_row_back(world) -> None:  # noqa: F811
+    async def go() -> Any:
+        bid, before = await _overwrite(world)
+        # A member makes a record on the new version, and it goes with the restore.
+        extra = await _record(world.a, OWEN, world.pid, "invoice", {"name": "Late", "amount": 1})
+        moved = _state(world)
+        got = _ok(await _restore(world, bid))
+        back = _state(world)
+        again = _ok(await _restore(world, bid))
+        assert _state(world) == back
+        undo = _ok(await _restore(world, got["before_backup_id"], key="undo-0001"))
+        return bid, before, extra, moved, got, back, again, undo
+
+    bid, before, extra, moved, got, back, again, undo = _run(world, go)
+    assert _parts(back) == _parts(before)
+    assert before["counters"] and before["hot"] and _parts(moved) != _parts(before)
+    # Each file is there with its bytes. The render of the live version is current.
+    old, new = _live_files(before), _live_files(back)
+    assert [{**f, "app_version": 0} for f in new] == [{**f, "app_version": 0} for f in old]
+    assert len(new) == 2
+    assert [f["app_version"] for f in new] == [
+        4 if f["app_version"] == 2 else f["app_version"] for f in old]
+    assert (got["state"], got["version"]["version"], got["created"]) == ("done", 4, True)
+    assert (got["removed_records"], got["removed_objects"], got["unindexed"]) == (1, [], [])
+    assert back["app"] == [(4,)] and again == got
+    # The backup of the restore holds the data of just before, so it undoes the restore.
+    now = _state(world)
+    assert undo["version"]["version"] == 5 and undo["removed_objects"] == ["line"]
+    assert _parts(now, "records", "history", "hot", "objects", "fields") == _parts(
+        moved, "records", "history", "hot", "objects", "fields")
+    assert extra in _data(world)
+    ops = _admin(world, "SELECT detail FROM app_audit WHERE detail->>'op' = "
+                        "'package.data_restore' ORDER BY id")
+    assert ops[0][0] == {"op": "package.data_restore", "backup": bid, "via": VIA, "newer": 1,
+                         "before": got["before_backup_id"], "counts": got["counts"]}
+
+
+def test_r8_the_version_that_is_live_still_gets_its_data_back(world) -> None:  # noqa: F811
+    """No new version comes, so the draft stays too."""
+    async def go() -> Any:
+        before = _state(world)
+        bid = (await _export(world))["backup_id"]
+        await _record(world.a, OWEN, world.pid, "invoice", {"title": "Late"})
+        sha = await _draft(world, _total)
+        got = _ok(await _restore(world, bid))
+        return before, got, sha, await _draft(world)
+
+    before, got, sha, now = _run(world, go)
+    assert _parts(_state(world), *_DATA, "app") == _parts(before, *_DATA, "app")
+    assert (got["created"], got["version"]["version"], got["removed_records"]) == (False, 1, 1)
+    assert sha == now
+
+
+def test_r8_no_number_comes_twice(world) -> None:  # noqa: F811
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, _more), None))
+        await _record(world.a, OWEN, world.pid, "line", {"price": 1})
+        bid = (await _export(world))["backup_id"]
+        await _record(world.a, OWEN, world.pid, "line", {"price": 2})
+        _ok(await _restore(world, bid))
+        await _record(world.a, OWEN, world.pid, "line", {"price": 3})
+
+    _run(world, go)
+    assert sorted(r["no"][-1] for r in _data(world, "line").values()) == ["1", "3"]
+
+
+def test_r8_a_field_with_no_room_comes_back_without_its_index(world, monkeypatch) -> None:  # noqa: F811
+    async def go() -> Any:
+        bid, _ = await _overwrite(world)
+        monkeypatch.setattr(objects_store, "MAX_HOT_PER_ORG", 1)
+        return _ok(await _restore(world, bid))
+
+    got = _run(world, go)
+    hot = {(r[0], r[1]) for r in _admin(
+        world, "SELECT o.name, f.key FROM studio_object_fields f JOIN studio_objects o "
+               "ON o.id = f.object_id WHERE f.hot AND o.package_id = CAST(:p AS uuid)",
+        p=world.pid)}
+    want = {("invoice", "title"), ("line", "invoice"), ("line", "price")}
+    assert len(hot) == 1
+    assert {(u["object"], u["field"]) for u in got["unindexed"]} == want - hot
+    assert len(_data(world, "line")) == 3
+
+
+@pytest.mark.parametrize("name, limit, part", [
+    ("MAX_OBJECTS_PER_ORG", 1, "tables"), ("MAX_RECORDS_PER_ORG", 2, "records"),
+    ("MAX_RECORD_BYTES_PER_ORG", 10, "bytes")])
+def test_r8_a_cap_of_the_org_changes_nothing(world, monkeypatch, name, limit, part) -> None:  # noqa: F811
+    async def go() -> Any:
+        bid, _ = await _overwrite(world)
+        mark = _state(world)
+        monkeypatch.setattr(objects_store, name, limit)
+        return mark, await _restore(world, bid)
+
+    mark, got = _run(world, go)
+    detail = _no(got, "org_full")
+    assert part in detail["message"] and detail["limit"] == limit < detail["holds"]
+    assert _state(world) == mark
+
+
+def test_r8_an_append_only_table_keeps_its_rows(world) -> None:  # noqa: F811
+    def ledger(d: Any) -> None:
+        d["objects"].append({"name": "led", "append_only": True,
+                             "fields": [{"key": "note", "type": "text"}]})
+
+    async def go() -> Any:
+        first = (await _export(world))["backup_id"]
+        _ok(await _publish(world, await _draft(world, ledger), None))
+        await _record(world.a, OWEN, world.pid, "led", {"note": "a"})
+        bid = (await _export(world))["backup_id"]
+        await _record(world.a, OWEN, world.pid, "led", {"note": "b"})
+        late = await _record(world.a, OWEN, world.pid, "invoice", {"title": "Late"})
+        led = _data(world, "led")
+        got = _ok(await _restore(world, bid))
+        assert _data(world, "led") == led and late not in _data(world)
+        mark = _state(world)
+        # The first backup has no such table, so its restore must remove the ledger.
+        return got, mark, await _restore(world, first, key="restore-2")
+
+    got, mark, no = _run(world, go)
+    assert got["kept_objects"] == ["led"] and got["removed_records"] == 1
+    _no(no, "append_only")
+    assert _state(world) == mark
+
+
+def test_r8_a_restore_opens_no_closed_value(world) -> None:  # noqa: F811
+    """The field became sensitive after the backup. The value and the level stay closed."""
+    async def go() -> Any:
+        bid = (await _export(world))["backup_id"]
+        _level(world, "title", "restricted")
+        got = _ok(await _restore(world, bid))
+        page = await _call(world.a, OWEN, routes.list_backup_records, package_id=world.pid,
+                           backup_id=got["before_backup_id"], object="invoice", cursor=None,
+                           limit=500, agent=True)
+        return got, page
+
+    got, page = _run(world, go)
+    assert [tuple(r) for r in _admin(
+        world, "SELECT spec->>'sensitivity' FROM studio_object_fields WHERE key = 'title' "
+               "AND object_id = CAST(:o AS uuid)", o=world.inv)] == [("restricted",)]
+    assert page["withheld"] == ["title"]
+    assert "title" not in json.dumps(got["counts"])
+
+
+def test_r8_each_refusal_changes_nothing(world, monkeypatch) -> None:  # noqa: F811
+    async def go() -> None:
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, _total)
+        mark = _state(world)
+        _no(await _restore(world, bid, sha="b" * 64), "draft_changed")
+        for kw, status in (({"member": ANA}, (403, 404)), ({"member": ZED, "org": world.b}, (404,)),
+                           ({"key": "short"}, (422,)), ({"sha": None}, (422,))):
+            got = await _restore(world, bid, **{"key": "restore-9", "sha": sha, **kw})
+            assert isinstance(got, HTTPException) and got.status_code in status, kw
+        got = await _restore(world, str(uuid.uuid4()), key="restore-8")
+        assert got.status_code == 404
+        monkeypatch.setattr(get_settings(), "studio_data_migrate_orgs", "")
+        assert (await _restore(world, bid, key="restore-7")).status_code == 404
+        monkeypatch.setattr(get_settings(), "studio_data_migrate_orgs", "*")
+        assert _state(world) == mark
+        # The refusal of the first key stays its answer, and another backup cannot take it.
+        _no(await _restore(world, bid), "draft_changed")
+        _no(await _restore(world, (await _export(world))["backup_id"]), "key_used")
+        # A person sends no tree.
+        _ok(await _restore(world, bid, key="restore-6", sha=None, agent=False))
+
+    _run(world, go)
+
+
+def test_r8_a_version_that_no_rule_takes_keeps_its_backup(world, monkeypatch) -> None:  # noqa: F811
+    async def go() -> Any:
+        bid, _ = await _overwrite(world)
+        mark = _state(world)
+
+        async def refuse(*_a: Any, **_k: Any) -> Any:
+            raise packages_store.PackageStoreError("The action is gone.")
+        monkeypatch.setattr(packages_store, "rollback", refuse)
+        no = await _restore(world, bid)
+        rows = (await _call(world.a, OWEN, routes.list_backups, package_id=world.pid))["backups"]
+        return bid, mark, no, rows
+
+    bid, mark, no, rows = _run(world, go)
+    assert isinstance(no, HTTPException) and no.status_code == 422
+    assert no.detail["message"] == "The action is gone."
+    assert _state(world) == mark
+    kept = {r["backup_id"]: r["expires_at"] for r in rows}
+    assert kept[bid] is None
+    assert _admin(world, "SELECT expires_at = 'infinity' FROM studio_data_backups WHERE id = "
+                         "CAST(:b AS uuid)", b=bid)[0][0] is True
+
+
+def test_r8_a_late_fault_changes_nothing(world, monkeypatch) -> None:  # noqa: F811
+    async def go() -> Any:
+        bid, _ = await _overwrite(world)
+        mark = _state(world)
+
+        async def fault(*_a: Any, **_k: Any) -> Any:
+            raise RuntimeError("SECRET")
+        monkeypatch.setattr(data_restore, "finish", fault)
+        return bid, mark, await _restore(world, bid)
+
+    bid, mark, no = _run(world, go)
+    assert isinstance(no, HTTPException) and no.status_code == 503
+    assert "SECRET" not in json.dumps(no.detail) and _state(world) == mark
+    # The copy went with the transaction.
+    assert _admin(world, "SELECT count(*) FROM studio_backup_rows WHERE backup_id <> "
+                         "CAST(:b AS uuid)", b=bid)[0][0] == 0
+
+
+def test_r8_one_job_of_an_app_runs_at_a_time(world, monkeypatch) -> None:  # noqa: F811
+    async def go() -> None:
+        bid = (await _export(world))["backup_id"]
+        go_on, real = asyncio.Event(), data_restore.begin
+
+        async def wait(*a: Any, **k: Any) -> Any:
+            await go_on.wait()
+            return await real(*a, **k)
+        monkeypatch.setattr(data_restore, "begin", wait)
+        monkeypatch.setattr(routes, "MOVE_WAIT_SECONDS", 0.2)
+        sha = await _draft(world)
+        first = await _restore(world, bid, wait=False, sha=sha)
+        assert first["state"] == "running"
+        assert (await _restore(world, bid, wait=False, sha=sha))["before_backup_id"] == (
+            first["before_backup_id"])
+        _no(await _restore(world, bid, key="restore-2", sha=sha), "backup_runs")
+        busy = await _call(world.a, OWEN, routes.start_backup, package_id=world.pid)
+        assert isinstance(busy, HTTPException) and busy.status_code == 503
+        held = await _call(world.a, OWEN, routes.delete_backup, package_id=world.pid,
+                           backup_id=first["before_backup_id"])
+        _no(held, "backup_in_use")
+        go_on.set()
+        _ok(await _restore(world, bid, sha=sha))
+
+    _run(world, go)
+
+
+def test_r8_the_list_and_the_delete_of_the_page(world) -> None:  # noqa: F811
+    async def go() -> None:
+        a = (await _export(world))["backup_id"]
+        b = (await _export(world))["backup_id"]
+        kw = {"package_id": world.pid}
+        got = await _call(world.a, OWEN, routes.list_backups, **kw)
+        assert [r["backup_id"] for r in got["backups"]] == [b, a] and got["can_restore"]
+        assert datetime.now(UTC) + timedelta(days=29) < got["backups"][0]["expires_at"]
+        for member, org in ((ANA, world.a), (ZED, world.b)):
+            assert isinstance(await _call(org, member, routes.list_backups, **kw), HTTPException)
+            assert isinstance(await _call(org, member, routes.delete_backup, backup_id=a, **kw),
+                              HTTPException)
+        gone = await _call(world.a, OWEN, routes.delete_backup, backup_id=a, **kw)
+        assert gone.status_code == 204
+        await asyncio.gather(*data_backups._JOBS)
+        assert [r["backup_id"] for r in (await _call(
+            world.a, OWEN, routes.list_backups, **kw))["backups"]] == [b]
+        assert _admin(world, "SELECT count(*) FROM studio_backup_rows WHERE backup_id = "
+                             "CAST(:b AS uuid)", b=a)[0][0] == 0
+
+    _run(world, go)
+
+
+def test_r8_the_writer_names_each_column(world) -> None:  # noqa: F811
+    """A new column of a live table must go into the restore too, or a restore drops it."""
+    def cols(table: str) -> set[str]:
+        return {r[0] for r in _admin(
+            world, "SELECT column_name FROM information_schema.columns WHERE table_name = :t "
+                   "AND table_schema = current_schema()", t=table)} - {"organization_id"}
+
+    for table, sql in (("studio_objects", objects_store._BACK_OBJECTS_SQL),
+                       ("studio_object_fields", objects_store._BACK_FIELDS_SQL),
+                       ("studio_object_counters", objects_store._BACK_COUNTERS_SQL),
+                       ("studio_records", objects_store._BACK_RECORDS_SQL),
+                       ("studio_record_changes", objects_store._BACK_HISTORY_SQL),
+                       ("studio_record_files", files_store._PUT_COPY_BACK_SQL)):
+        named = {c.strip() for c in sql.split("(", 1)[1].split(")", 1)[0].split(",")}
+        # A released upload is not in a backup.
+        assert cols(table) - {"released_at"} == named, table

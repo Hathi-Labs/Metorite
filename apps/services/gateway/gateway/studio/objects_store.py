@@ -507,11 +507,11 @@ from acb_common.studio_rules import (
     rule_reads,
     run_formulas,
     source_reads,
+    states_of,
     stored_rules,
     touched_keys,
     tree_moves,
     where_filter,
-    states_of,
     with_initial,
     with_rollup_zero,
     without_targets,
@@ -8599,3 +8599,217 @@ async def org_usage(db: Any) -> tuple[int, int]:
 def file_ids(value: Any) -> list[str]:
     """The file ids of one value of a ``file`` field (:func:`_file_ids`)."""
     return _file_ids(value)
+
+
+# ── STU-MCP S3c: the writer of a restore (ai_studio.md §6.9) ────────────────
+#
+# ``data_restore.py`` owns the job. This part puts the rows of a backup back into
+# the live tables: each id, author and time stays, and no value comes into a
+# message. It copies in SQL, so a record keeps its bytes. Only the hot rows
+# pass through this process, because :func:`hot_value` makes them.
+#
+# An append-only table of now is a ledger. Its rows stay as they are, and the
+# sync that follows brings its fields and its rules to the version.
+
+_BACKUP_SHAPE_SQL = (
+    "SELECT kind, object_id::text, body FROM studio_backup_rows "
+    f"WHERE organization_id = {_BOUND_ORG} AND backup_id = CAST(:bid AS uuid) "
+    "AND kind IN ('object', 'field') "
+    "ORDER BY kind, object_id, (body ->> 'position')::int, row_key"
+)
+_CLEAR_HISTORY_SQL = (
+    f"DELETE FROM studio_record_changes WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid)"
+)
+_CLEAR_FIELDS_SQL = (
+    f"DELETE FROM studio_object_fields WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid)"
+)
+_ORG_OBJECTS_SQL = f"SELECT count(*) FROM studio_objects WHERE organization_id = {_BOUND_ORG}"
+_BACK_OBJECTS_SQL = (
+    "INSERT INTO studio_objects (id, package_id, name, label, created_by, created_at, updated_at, "
+    "constraints, access, append_only, writer) "
+    "SELECT r.id, CAST(:pid AS uuid), r.name, r.label, r.created_by, r.created_at, r.updated_at, "
+    "r.constraints, r.access, r.append_only, r.writer FROM studio_backup_rows b "
+    "CROSS JOIN LATERAL jsonb_to_record(b.body) AS r(id uuid, name text, label text, "
+    "created_by text, created_at timestamptz, updated_at timestamptz, constraints jsonb, "
+    "access jsonb, append_only boolean, writer text) "
+    f"WHERE b.organization_id = {_BOUND_ORG} AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'object' AND b.object_id <> ALL(CAST(:stay AS uuid[])) "
+    "ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, label = EXCLUDED.label, "
+    "created_by = EXCLUDED.created_by, created_at = EXCLUDED.created_at, "
+    "updated_at = EXCLUDED.updated_at, constraints = EXCLUDED.constraints, "
+    "access = EXCLUDED.access, append_only = EXCLUDED.append_only, writer = EXCLUDED.writer"
+)
+_BACK_FIELDS_SQL = (
+    "INSERT INTO studio_object_fields (object_id, key, type, spec, hot, position, created_at) "
+    "SELECT x.object_id, x.key, x.type, x.spec, x.hot, x.position, x.created_at "
+    "FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS x(object_id uuid, key text, type text, "
+    "spec jsonb, hot boolean, position integer, created_at timestamptz)"
+)
+#: A counter of a field that the backup does not have goes with the field.
+_CLEAR_COUNTERS_SQL = (
+    f"DELETE FROM studio_object_counters c WHERE c.organization_id = {_BOUND_ORG} "
+    "AND c.object_id = CAST(:oid AS uuid) AND NOT EXISTS (SELECT 1 FROM studio_object_fields f "
+    f"WHERE f.organization_id = {_BOUND_ORG} AND f.object_id = c.object_id "
+    "AND f.key = c.field_key AND f.type = 'autonumber')"
+)
+#: The larger value wins, so no number comes twice.
+_BACK_COUNTERS_SQL = (
+    "INSERT INTO studio_object_counters (object_id, field_key, period, last_value, updated_at) "
+    "SELECT r.object_id, r.field_key, r.period, r.last_value, r.updated_at "
+    "FROM studio_backup_rows b CROSS JOIN LATERAL jsonb_to_record(b.body) AS r(object_id uuid, "
+    "field_key text, period text, last_value bigint, updated_at timestamptz) "
+    f"WHERE b.organization_id = {_BOUND_ORG} AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'counter' AND b.object_id <> ALL(CAST(:stay AS uuid[])) "
+    "ON CONFLICT (organization_id, object_id, field_key, period) DO UPDATE SET "
+    "last_value = EXCLUDED.last_value, updated_at = EXCLUDED.updated_at "
+    "WHERE studio_object_counters.last_value < EXCLUDED.last_value"
+)
+_BACK_RECORDS_SQL = (
+    "INSERT INTO studio_records "
+    "(object_id, id, data, created_by, updated_by, created_at, updated_at) "
+    "SELECT r.object_id, r.id, r.data, r.created_by, r.updated_by, r.created_at, r.updated_at "
+    "FROM studio_backup_rows b CROSS JOIN LATERAL jsonb_to_record(b.body) AS r(object_id uuid, "
+    "id uuid, data jsonb, created_by text, updated_by text, created_at timestamptz, "
+    "updated_at timestamptz) "
+    f"WHERE b.organization_id = {_BOUND_ORG} AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'record' AND b.object_id <> ALL(CAST(:stay AS uuid[]))"
+)
+_BACK_HISTORY_SQL = (
+    "INSERT INTO studio_record_changes "
+    "(id, object_id, record_id, op, actor, via_kind, via_id, changes, at) "
+    "SELECT r.id, r.object_id, r.record_id, r.op, r.actor, r.via_kind, r.via_id, r.changes, r.at "
+    "FROM studio_backup_rows b CROSS JOIN LATERAL jsonb_to_record(b.body) AS r(id bigint, "
+    "object_id uuid, record_id uuid, op text, actor text, via_kind text, via_id text, "
+    "changes jsonb, at timestamptz) "
+    f"WHERE b.organization_id = {_BOUND_ORG} AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'history' AND b.object_id <> ALL(CAST(:stay AS uuid[]))"
+)
+_BACK_PAGE_SQL = (
+    "SELECT row_key, body -> 'data' FROM studio_backup_rows "
+    f"WHERE organization_id = {_BOUND_ORG} AND backup_id = CAST(:bid AS uuid) "
+    "AND kind = 'record' AND object_id = CAST(:oid AS uuid) AND row_key > :after "
+    "ORDER BY row_key LIMIT :n"
+)
+#: The records of now that the backup does not have.
+_NEWER_SQL = (
+    "SELECT count(*) FROM studio_records r JOIN studio_objects o "
+    "ON o.organization_id = r.organization_id AND o.id = r.object_id "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND o.package_id = CAST(:pid AS uuid) "
+    "AND NOT o.append_only AND NOT EXISTS (SELECT 1 FROM studio_backup_rows b "
+    f"WHERE b.organization_id = {_BOUND_ORG} AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'record' AND b.object_id = r.object_id AND b.row_key = r.id::text)"
+)
+
+
+class CapReached(ObjectStoreError):
+    """A restore passes a cap of the org: *holds* is the count after it."""
+
+    def __init__(self, message: str, holds: int, limit: int) -> None:
+        super().__init__(message)
+        self.holds, self.limit = holds, limit
+
+
+@dataclass(frozen=True)
+class PutBack:
+    """What :func:`put_copy_back` did."""
+
+    #: The append-only tables of now. Their rows and files stayed.
+    stay: tuple[str, ...]
+    #: Each field that came back with no index: the table and the key.
+    cold: tuple[tuple[str, str], ...]
+    #: The tables that the backup does not have. They went.
+    gone: tuple[str, ...]
+    #: The records of now that the backup does not have. They went.
+    newer: int
+
+
+def _back_fields(shape: Sequence[Any], live: Sequence[StudioObject], stay: Collection[str],
+                 room: int) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
+    """The field rows to write, and the hot fields past *room*. The higher level of
+    the copy and of now wins, so a restore opens no value that is closed now."""
+    now: dict[tuple[str, str], str] = {}
+    for o in live:
+        for f in o.fields:
+            now[(o.id, f.key)] = now[(o.name, f.key)] = f.level
+    names = {str(oid): str(_json(body)["name"]) for kind, oid, body in shape if kind == "object"}
+    rows: list[dict[str, Any]] = []
+    cold: list[tuple[str, str]] = []
+    for kind, oid, raw in shape:
+        if kind != "field" or oid in stay:
+            continue
+        body = _json(raw)
+        key, spec = str(body["key"]), body["spec"]
+        level = stored_field(key, str(body["type"]), spec, bool(body["hot"])).level
+        high = max(level, now.get((oid, key), NORMAL), now.get((names[oid], key), NORMAL), key=rank)
+        if high != level:
+            spec = {**spec, "sensitivity": high}
+        if body["hot"] and room <= 0:
+            cold.append((names[oid], key))
+        hot = bool(body["hot"]) and room > 0
+        room -= hot
+        rows.append({**body, "spec": spec, "hot": hot})
+    return rows, cold
+
+
+async def _back_hot(db: Any, backup_id: str, objects: Sequence[StudioObject]) -> None:
+    """Write the index rows of the records that came back, a page at a time."""
+    for o in objects:
+        hot = [f for f in o.fields if f.hot]
+        after = "" if hot else None
+        while after is not None:
+            page = (await db.execute(text(_BACK_PAGE_SQL), {
+                "bid": backup_id, "oid": o.id, "after": after, "n": MOVE_PAGE})).all()
+            rows = [{"r": rid, **row} for rid, data in page for f in hot
+                    if (row := hot_value(f, _json(data).get(f.key))) is not None]
+            if rows:
+                await db.execute(text(_PUT_HOT_SQL), {
+                    "oid": o.id, "rows": json.dumps(rows, ensure_ascii=False, allow_nan=False)})
+            after = str(page[-1][0]) if len(page) == MOVE_PAGE else None
+            await asyncio.sleep(0)
+
+
+async def put_copy_back(db: Any, *, package_id: str, backup_id: str) -> PutBack:
+    """Make the tables, the records and the history of the package *package_id*
+    equal to the backup *backup_id*. Each row keeps its id and its times.
+
+    ⚠️ The caller holds the ``apps`` row and the org lock, and it copied the data
+    of now in this transaction. It then runs :func:`sync_objects`. The files are
+    of ``files_store.put_copy_back``. Raises :class:`AppendOnly` for a ledger that
+    the backup does not have, and :class:`CapReached`."""
+    pid, bid = _uuid(package_id, "package_id"), _uuid(backup_id, "backup_id")
+    shape = (await db.execute(text(_BACKUP_SHAPE_SQL), {"bid": bid})).all()
+    held = {str(oid) for kind, oid, _ in shape if kind == "object"}
+    live = await list_objects(db, pid)
+    usage = await _org_usage(db)
+    newer = int((await db.execute(text(_NEWER_SQL), {"pid": pid, "bid": bid})).scalar_one())
+    gone = [o for o in live if o.id not in held]
+    for o in gone:
+        await drop_object(db, o.id)
+    stay = sorted(o.id for o in live if o.append_only and o.id in held)
+    for o in live:
+        if o.id in held and o.id not in stay:
+            for sql in (_LIFT_SQL, _CLEAR_HISTORY_SQL, _CLEAR_FIELDS_SQL):
+                await db.execute(text(sql), {"oid": o.id})
+    binds = {"pid": pid, "bid": bid, "stay": stay}
+    await db.execute(text(_BACK_OBJECTS_SQL), binds)
+    tables = int((await db.execute(text(_ORG_OBJECTS_SQL))).scalar_one())
+    if tables > MAX_OBJECTS_PER_ORG:
+        raise CapReached(f"Your organization can hold {MAX_OBJECTS_PER_ORG} tables, and the "
+                         f"restore makes {tables}.", tables, MAX_OBJECTS_PER_ORG)
+    fields, cold = _back_fields(shape, live, stay, MAX_HOT_PER_ORG - await _org_hot(db))
+    await db.execute(text(_BACK_FIELDS_SQL), {"rows": json.dumps(fields, ensure_ascii=False)})
+    back = [o for o in await list_objects(db, pid) if o.id not in stay]
+    for o in back:
+        await db.execute(text(_CLEAR_COUNTERS_SQL), {"oid": o.id})
+    for sql in (_BACK_COUNTERS_SQL, _BACK_RECORDS_SQL, _BACK_HISTORY_SQL):
+        await db.execute(text(sql), {"bid": bid, "stay": stay})
+    for was, now, limit, what in zip(
+            usage, await _org_usage(db), (MAX_RECORDS_PER_ORG, MAX_RECORD_BYTES_PER_ORG),
+            ("records", "bytes of records"), strict=True):
+        if now > limit and now > was:
+            raise CapReached(f"Your organization can hold {limit:,} {what}, and the restore makes "
+                             f"{now:,}.", now, limit)
+    await _back_hot(db, bid, back)
+    return PutBack(tuple(stay), tuple(cold), tuple(sorted(o.name for o in gone)), newer)

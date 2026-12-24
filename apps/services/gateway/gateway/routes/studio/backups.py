@@ -11,6 +11,10 @@ Spec: ``project-docs/specs/ai_studio.md`` §6.9, "S3: the data". The store is
 * ``GET .../backups/{backup_id}/files/{file_id}`` gives the bytes of one file.
 * ``POST .../backups/{backup_id}/import`` stages records for a migration (S3b-1),
   behind ``STUDIO_DATA_MIGRATE_ORGS`` too. It changes no live record.
+* ``POST .../backups/{backup_id}/restore`` puts the app back to a backup (S3c),
+  behind the same flag. The job is ``gateway/studio/data_restore.py``.
+* ``GET /studio/packages/{id}/backups`` and ``DELETE .../backups/{backup_id}``
+  are for the page. No agent reaches them.
 
 **Who.** Only the owner of the app. Each other caller gets the refusal of the
 draft routes (``packages._no_draft``). ``STUDIO_DATA_HANDOVER_ORGS`` gates each
@@ -22,26 +26,51 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.db import mark_background, release_background
 from fastapi import Depends, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes.studio import flags
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.files import file_response
 from gateway.routes.studio.packages import (
+    AGENT_NAMES_TREE,
+    MOVE_WAIT_SECONDS,
+    ORIGIN_IDE,
+    _agent_via,
     _based_on,
+    _catalog,
+    _draft_author,
+    _job_failed,
+    _keep_install,
+    _move_refused,
     _no_draft,
+    _no_install_behind,
     _package_id,
     _parse_json,
     _raw_body,
+    _reach_out,
+    _still_allowed,
     _store_errors,
+    _studio_held,
     _unprocessable,
+    _version_out,
 )
-from gateway.studio import data_backups, data_migrate
+from gateway.studio import (
+    data_backups,
+    data_migrate,
+    data_publish,
+    data_restore,
+    objects_store,
+    views_store,
+)
 from gateway.studio import packages_store as store
 
 #: How long the POST waits for a small copy. The edge stops a call after 10 s.
@@ -104,7 +133,7 @@ def _out(b: data_backups.Backup) -> dict[str, Any]:
     ready = b.state == data_backups.READY
     return {"backup_id": b.id, "state": b.state, "failure": b.failure,
             "app_version": b.app_version, "created_at": b.created_at,
-            "expires_at": b.expires_at, "bytes": b.bytes,
+            "expires_at": b.expires_at, "reason": b.reason, "bytes": b.bytes,
             "counts": b.summary.get("counts", {}) if ready else {},
             "objects": b.summary.get("objects", []) if ready else [],
             "needed_bytes": b.summary.get("needed"), "limit_bytes": b.summary.get("limit")}
@@ -292,3 +321,171 @@ async def import_records(package_id: str, backup_id: str, request: Request,
                     "problems": exc.problems, "problem_count": exc.count}) from None
     return {"backup_id": bid, "object": name, "staged": len(done.ids), "ids": done.ids,
             "total": done.total}
+
+
+# ── the restore (S3c) ────────────────────────────────────────────────────────
+
+BAD_RESTORE = ("The body is {\"tree_sha\", \"key\"}. The key has 8 to 128 letters, digits and "
+               ". _ : -.")
+RESTORE_SLOW = ("The restore took longer than {seconds} seconds, so nothing changed. The app holds "
+                "too many records for one restore, or it is busy.")
+IN_USE = "A job uses this backup now. Try again in a minute."
+#: The refusals that say that the rules of today do not take the old version. A
+#: later rule can take it again, so the backup then loses its expiry.
+_OLD_VERSION_REFUSED = frozenset({"objects_out_of_sync", "sandbox_tool_publish_refused"})
+
+_RESTORES: set[asyncio.Task[None]] = set()
+
+
+@router.post("/packages/{package_id}/backups/{backup_id}/restore")
+async def restore_backup(package_id: str, backup_id: str, request: Request,
+                         user: UserContext = Depends(migrate_user)) -> dict[str, Any]:
+    """Put an app of the caller back to one backup (S3c): its version, tables,
+    records, history and files. The body is ``{"tree_sha", "key"}``. ``tree_sha``
+    names the draft that the restore replaces, and an agent must send it.
+
+    First the job copies the data of now into a new backup, so a restore of that one
+    undoes this call. ``key`` names the job, so a repeat reads it. The answer is
+    ``state`` ``running``, or the result with ``state`` ``done``."""
+    pid, bid = _package_id(package_id), _backup_id(backup_id)
+    body = _parse_json(await _raw_body(request))
+    tree, key = _based_on(body.get("tree_sha"), "$.tree_sha"), body.get("key")
+    if not isinstance(key, str) or not _IMPORT_KEY.fullmatch(key):
+        raise _unprocessable(BAD_RESTORE)
+    if tree is None and user.agent is not None:
+        raise _unprocessable(AGENT_NAMES_TREE, [
+            {"path": "$.tree_sha", "message": AGENT_NAMES_TREE}])
+    async with _tenant_session() as db:
+        backup = await _ready(db, user, pid, bid)
+        if backup.app_version is None:
+            raise _move_refused(data_publish.Refused("no_version", data_restore.NO_VERSION))
+        try:
+            job, made = await data_restore.claim(db, user.email, backup, key, via=_via(user))
+        except data_publish.Refused as exc:
+            raise _move_refused(exc) from None
+    if made:
+        task = asyncio.get_running_loop().create_task(
+            _restore_job(user, backup, job.id, tree), name="studio-data-restore")
+        _RESTORES.add(task)
+        task.add_done_callback(_RESTORES.discard)
+        await asyncio.wait({task}, timeout=MOVE_WAIT_SECONDS)
+        async with _tenant_session() as db:
+            job = await data_restore.job(db, pid, key) or job
+    if job.state == data_backups.RUNNING:
+        return {"state": data_backups.RUNNING, "backup_id": bid, "before_backup_id": job.id}
+    if job.state == data_backups.READY and isinstance(job.result, dict):
+        return {**job.result, "state": data_publish.DONE}
+    if isinstance(job.result, dict):
+        raise HTTPException(status_code=int(job.result["status"]), detail=job.result["detail"])
+    raise _move_refused(data_publish.Refused(
+        "restore_stopped", "The restore stopped, and nothing changed. Send a new key."))
+
+
+async def _restore_job(user: UserContext, backup: data_backups.Backup, job_id: str,
+                       tree: str | None) -> None:
+    """The job. It never raises, but for a cancel. A refusal goes on its row."""
+    org, seconds = str(user.organization_id), data_restore.RESTORE_TIMEOUT_MS / 1000
+    token = mark_background()
+    try:
+        async with data_backups.queued(
+                data_publish.gate(), lambda: data_backups.beat(org, job_id), job_id):
+            await data_backups.beat(org, job_id)
+            async with asyncio.timeout(seconds):
+                await _still_allowed(user)
+                await _restore(user, backup, job_id, tree, time.monotonic() + seconds)
+        return
+    except data_backups.Lost:
+        return  # a later call closed the row
+    except Exception as exc:
+        failed = _job_failed(exc, "restore", RESTORE_SLOW, "nothing changed", job_id)
+    finally:
+        release_background(token)
+    detail = jsonable_encoder(failed.detail)
+    code = detail.get("code") if isinstance(detail, dict) else None
+    async with _tenant_session() as db:
+        await data_restore.fail(
+            db, backup, job_id, {"status": failed.status_code, "detail": detail},
+            keep=failed.status_code == 422 or code in _OLD_VERSION_REFUSED)
+
+
+async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
+                   tree: str | None, deadline: float) -> None:
+    """The whole restore, in one transaction. The lock order is the ``apps`` row, then
+    the org, then the backup."""
+    pid, via = backup.package_id, _agent_via(user) or None
+    known, held = await _catalog(user), await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            await data_publish.limit_time(db, deadline)
+            package = await store.get_package(db, user.email, pid, for_update=True)
+            if package is None:
+                raise await _no_draft(db, user, pid)
+            if tree is not None:
+                await store.name_draft_tree(db, user.email, pid, tree)
+            await data_restore.begin(db, backup, job_id)
+            was, made = int(backup.app_version or 0), package.live_version != backup.app_version
+            version = (await store.rollback(db, user.email, pid, was, catalog=known,
+                                            author=_draft_author(user), studio_held=held) if made
+                       else await store.get_version(db, user.email, pid, was))
+            if version is None or version.manifest is None:
+                raise data_publish.Refused("no_version", data_restore.NO_VERSION)
+            await _no_install_behind(db, pid, version.version)
+            done = await data_restore.put_back(db, backup, version.version)
+            objects = _with_cold(version.manifest.get("objects") or [], done.cold)
+            await objects_store.sync_objects(db, user.email, package_id=pid, objects=objects)
+            if made:
+                await _keep_install(db, user, pid, version, ORIGIN_IDE)
+            keys = {str(o["name"]): {str(f["key"]) for f in o.get("fields") or []}
+                    for o in objects}
+            answer = jsonable_encoder({
+                "backup_id": backup.id, "before_backup_id": job_id,
+                "version": _version_out(version), "created": made,
+                "counts": backup.summary.get("counts", {}), "removed_records": done.newer,
+                "removed_objects": list(done.gone),
+                "kept_objects": sorted(o["name"] for o in backup.summary["objects"]
+                                       if o["id"] in done.stay),
+                "unindexed": [{"object": o, "field": k} for o, k in done.cold],
+                "stale_views": await views_store.stale_views(
+                    db, user.email, package_id=pid, tables=keys),
+                **await _reach_out(db, user, pid, version.version)})
+            await data_restore.finish(
+                db, user.email, backup, job_id, answer, version=version.version, via=via)
+
+
+def _with_cold(objects: Sequence[Any], cold: Sequence[tuple[str, str]]) -> list[Any]:
+    """*objects* with no index on each field of *cold*, because the org has no room
+    for it. The next publish asks for the index again, and it names the limit."""
+    gone = set(cold)
+    return [{**o, "fields": [{**f, "hot": False} if (o["name"], f["key"]) in gone else f
+                             for f in o.get("fields") or []]} for o in objects]
+
+
+# ── the page (S3c) ───────────────────────────────────────────────────────────
+
+
+@router.get("/packages/{package_id}/backups")
+async def list_backups(package_id: str,
+                       user: UserContext = Depends(handover_user)) -> dict[str, Any]:
+    """The backups of an app of the caller, the newest first. ``can_restore`` says
+    whether the restore is open for the org."""
+    pid = _package_id(package_id)
+    async with _tenant_session() as db:
+        await _owned(db, user, pid)
+        rows = await data_backups.list_backups(db, pid)
+    return {"backups": [_out(b) for b in rows],
+            "can_restore": flags.data_migrate_allowed(user.organization_id)}
+
+
+@router.delete("/packages/{package_id}/backups/{backup_id}", status_code=204)
+async def delete_backup(package_id: str, backup_id: str,
+                        user: UserContext = Depends(handover_user)) -> Response:
+    """End one backup of an app of the caller. Its records and files go with it."""
+    pid, bid = _package_id(package_id), _backup_id(backup_id)
+    async with _tenant_session() as db:
+        await _owned(db, user, pid)
+        if await data_backups.read(db, pid, bid) is None:
+            raise _no_backup()
+        if not await data_backups.end(db, pid, bid):
+            raise _move_refused(data_publish.Refused("backup_in_use", IN_USE))
+    data_backups.launch_purge(str(user.organization_id))
+    return Response(status_code=204)
