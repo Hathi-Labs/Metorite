@@ -131,6 +131,15 @@ describe("DataTable rules", () => {
     expect(html).not.toContain("Row 10<");
     expect(renderToStaticMarkup(<DataTable columns={[{ key: "a" }]} data={[]} emptyText="Nothing yet" />)).toContain("Nothing yet");
   });
+
+  it("marks a row that opens a record, so the end-of-build check can open one (task 6667)", () => {
+    const rows = [{ id: 1 }, { id: 2 }];
+    const open = renderToStaticMarkup(<DataTable columns={[{ key: "id" }]} data={rows} onRowClick={() => {}} />);
+    expect((open.match(/data-cc-open="row"/g) ?? []).length).toBe(2);
+    expect(renderToStaticMarkup(<DataTable columns={[{ key: "id" }]} data={rows} />)).not.toContain("data-cc-open");
+    // The empty row opens nothing.
+    expect(renderToStaticMarkup(<DataTable columns={[{ key: "id" }]} data={[]} onRowClick={() => {}} />)).not.toContain("data-cc-open");
+  });
 });
 
 describe("FileDrop rules", () => {
@@ -354,6 +363,12 @@ describe("the app patterns of the kit (KIT2)", () => {
     expect(html).toContain("bg-info");
     expect(html).toContain("bg-warning");
     expect(html).toContain("bg-success");
+    // Task 6667: a board with no click opens no record, so no card carries the mark of the check.
+    expect(html).not.toContain("data-cc-open");
+    const open = renderToStaticMarkup(
+      <KanbanBoard columns={[{ id: "todo", title: "To do" }, { id: "done", title: "Done" }]} items={items} columnOf={(i) => i.stage} onItemClick={() => {}} />,
+    );
+    expect((open.match(/data-cc-open="card"/g) ?? []).length).toBe(3);
   });
 
   it("builds the weeks of a month and finds the events of a day", () => {

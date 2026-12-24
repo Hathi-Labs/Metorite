@@ -116,7 +116,7 @@ export async function connectRunner({ readSecret = readHidden } = {}) {
   try {
     await createReader(token).read('whoami');
   } catch (e) {
-    if (e instanceof MetoriteError && e.kind === 'signin') throw new MetoriteError('signin', undefined, true);
+    if (e instanceof MetoriteError && (e.kind === 'signin' || e.kind === 'refused')) throw new MetoriteError(e.kind, undefined, true);
     if (!(e instanceof MetoriteError) || !e.runner) throw e;
     runner = true;
   }

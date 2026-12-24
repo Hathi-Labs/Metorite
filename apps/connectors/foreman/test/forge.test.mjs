@@ -137,7 +137,7 @@ test('an order as root, or with no memory, or with no room, starts nothing', T, 
   const o2 = order();
   w.answer({ start: [o2] });
   await w.m.cycle(w.make());
-  assert.equal(w.entry(o2.start_id).result, 'room');
+  assert.ok(!fs.existsSync(w.m.journalFile(o2.start_id)), 'an order with no room waits, and no file refuses it');
   process.env.FOREMAN_TEST_FREE_MB = '999999';
   const o3 = order();
   w.answer({ start: [o3] });

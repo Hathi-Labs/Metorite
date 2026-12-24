@@ -80,6 +80,8 @@ export const LOCK_STALE_MS = 15 * 60 * 1000;
 /** A journal file that never got past its checks after this long is a start that a crash cut. */
 const CUT_MS = 120 * 1000;
 const MAX_LOG = 256 * 1024;
+/** The most extra syncs of `once`. */
+const ONCE_MORE = 2;
 /** The CLIs of the machine are read again after this long: their versions, and if each one is signed in. */
 export const AGENTS_EVERY_MS = 5 * 60 * 1000;
 
@@ -178,7 +180,7 @@ const journalCount = () => fs.readdirSync(journalDir()).length;
  *   sleep:(ms:number,signal?:AbortSignal,changed?:()=>boolean)=>Promise<void>,say:(t:string)=>void,sys:any,
  *   accounts?:(()=>Promise<any[]|null>|any[]|null)|null,accountsTimeoutMs?:number,
  *   org:string|null,readFolders:(()=>Folder[])|null,readAgents:(()=>AgentRow[])|null,agentsAt:number,
- *   mayStart:()=>boolean,changed:()=>boolean,holds?:()=>boolean,started:{run:string,task:string,job:string}[],
+ *   mayStart:()=>boolean,changed:()=>boolean,holds?:()=>boolean,started:{run:string,task:string,job:string}[],untold?:boolean,able?:boolean,
  *   fails:number,revoked:number,saidFull?:boolean,admin?:{admin:boolean,cause:string|null}|null}} Foreman
  */
 
@@ -353,6 +355,9 @@ function adminOf(f) {
   return f.admin.admin;
 }
 
+/** No room for one more job: the limit of the person, or too little free memory. */
+const fullMachine = () => runningCount() >= settings().maxRunning || freeMb() < floorMb();
+
 /**
  * The own checks of the Foreman before a start (§5). Returns `why`, a word of
  * JOB_REFUSALS, or the folder when the start may go on.
@@ -372,19 +377,25 @@ export function checkStart(f, order) {
   try { adapter = getAdapter(order.agent); } catch { /* not known */ }
   if (!row || !adapter || !adapter.start || !adapter.mcp || !adapter.programs.some((p) => findProgram(p))) return { why: 'agent_missing' };
   if (row.signed_in === 'no') return { why: 'signed_out' };
-  if (runningCount() >= settings().maxRunning || freeMb() < floorMb()) return { why: 'room' };
+  if (fullMachine()) return { why: 'room' };
   // A folder that is no git project has no copies, so it holds one job at a time, as in `foreman watch`.
   if (!isProject(real) && busy(listJobs(), real)) return { why: 'room' };
   return { folder: folder.label, real };
 }
 
-/** May a job start at this moment? No when watching is off, when the sign-in changed, and when another loop holds the lock. @param {Foreman} f */
-const open = (f) => f.mayStart() && (f.holds ? f.holds() : true);
+const NO_ROOM = 'this machine has no room for it now, or its folder has a job';
+/** An entry with a last state, which a report can say. @param {any} e */
+const isFinal = (e) => Boolean(e) && (e.state === 'ended' || e.state === 'refused');
+
+/** May a job start at this moment? No when watching is off, when the sign-in changed, and when another loop holds the lock. No also when it was no at the report: the report then named no folder, and a start would get a final `no_folder`. @param {Foreman} f */
+const open = (f) => f.able !== false && f.mayStart() && (f.holds ? f.holds() : true);
 
 /**
  * One start order. Returns what happened: `known` (the journal had it), `refused`, `failed`, `started`,
  * or `held`: nothing may start now, and no file says that this Foreman took the order. So Metorite puts
- * it back in the line when its lease ends, and it can start later.
+ * it back in the line when its lease ends, and it can start later. A machine with no room holds an order
+ * and never refuses it (§5: a check that can pass later leaves the order `waiting`). A refusal is final,
+ * and the next press joins the open run and writes no order.
  * @param {Foreman} f @param {any} order
  */
 export async function handleStart(f, order) {
@@ -395,23 +406,32 @@ export async function handleStart(f, order) {
   const at = new Date(f.now()).toISOString();
   /** @type {Entry} */
   const entry = { v: 1, startId: sid, state: 'checking', ...(f.org ? { org: f.org } : {}), takenAt: at, sentAt: null };
-  if (!claimStart(entry)) return 'known';
+  if (!claimStart(entry)) {
+    // Metorite offers it again, so it never got the result: it takes a refusal only from the instance that
+    // took the order. This instance took it now, so it says the result again.
+    const e = readJson(journalFile(sid), null);
+    if (isFinal(e)) save({ ...e, sentAt: null });
+    return 'known';
+  }
   // From here, this Foreman alone acts on this order.
   const check = checkStart(f, order);
-  const refuse = (why, more = {}) => {
-    save({ ...entry, ...more, state: 'refused', result: why, endedAt: new Date(f.now()).toISOString() });
-    f.say(`Start ${sid} refused: ${why}.`);
+  /** Give the order back: this Foreman alone made the file, and no process started. @param {string} why */
+  const hold = (why) => { fs.unlinkSync(journalFile(sid)); f.say(`Start ${sid} waits: ${why}.`); return 'held'; };
+  if ('why' in check) {
+    if (check.why === 'room') return hold(NO_ROOM);
+    save({ ...entry, state: 'refused', result: check.why, endedAt: at });
+    f.say(`Start ${sid} refused: ${check.why}.`);
     return 'refused';
-  };
-  if ('why' in check) return refuse(check.why);
+  }
   const facts = { runId: uuid(order.run_id), taskId: uuid(order.task_id), projectId: uuid(order.project_id), agent: order.agent, folder: check.folder, kind: order.kind };
   let job;
   try {
     const place = await placeFor({ folder: check.real, say: f.say }, { taskId: /** @type {string} */ (facts.taskId) });
     // A copy of a big project can take minutes, and a person can turn watching off in them.
-    if (!open(f)) { fs.unlinkSync(journalFile(sid)); f.say(`Start ${sid} did not start: nothing may start here now.`); return 'held'; }
+    if (!open(f)) return hold('nothing may start here now');
+    if (fullMachine()) return hold(NO_ROOM);
     // A live job is in this copy, or a person works on in the session of an earlier job of this task.
-    if (worksIn(listJobs(), place.folder) || listJobs({ all: true }).some((j) => j.task === facts.taskId && sessionWorks(j))) return refuse('room', facts);
+    if (worksIn(listJobs(), place.folder) || listJobs({ all: true }).some((j) => j.task === facts.taskId && sessionWorks(j))) return hold(NO_ROOM);
     closeSessionsOf(/** @type {string} */ (facts.taskId)); // one copy has one writer
     const prompt = promptFor({ id: /** @type {string} */ (facts.runId), taskId: /** @type {string} */ (facts.taskId), kind: order.kind === 'answer' ? 'answered' : 'queued', startOrder: sid }, place);
     job = startJob({ agent: order.agent, folder: place.folder, job: prompt, name: `forge-${sid.slice(0, 8)}`, task: facts.taskId ?? undefined, mcp: mcpConfig(), politeMs: politeStopMs() });
@@ -481,7 +501,9 @@ export async function cycle(f) {
   f.saidFull = false;
   f.admin = null;
   f.started = [];
+  f.untold = false;
   prune(f.now());
+  f.able = f.mayStart(); // before the folders are read
   if (f.readFolders) f.folders = goodFolders(f.readFolders());
   if (f.readAgents && Math.abs(f.now() - f.agentsAt) >= AGENTS_EVERY_MS) {
     f.agentsAt = f.now();
@@ -521,6 +543,11 @@ export async function cycle(f) {
   let acted = 0;
   for (const o of list(answer.stop)) if (handleStop(f, o) === 'stopping') stopped += 1;
   for (const o of list(answer.start)) if (['started', 'failed'].includes(await handleStart(f, o))) acted += 1;
+  f.untold = list(answer.start).some((o) => {
+    const sid = uuid(o && o.start_id);
+    const e = sid ? readJson(journalFile(sid), null) : null;
+    return isFinal(e) && !e.sentAt;
+  });
   const waitS = Number.isInteger(answer.wait_s) ? Math.min(MAX_WAIT_S, Math.max(MIN_WAIT_S, answer.wait_s)) : WIRE.WAIT_S;
   return { waitMs: acted || stopped ? MIN_GAP_MS : waitS * 1000, acted, stopped };
 }
@@ -633,7 +660,7 @@ function takeLock(f) {
 /**
  * The loop. It ends only when `signal` aborts. Each wait is at least 2 seconds.
  * A second loop on the same machine ends at once (the lock).
- * `once` does one sync and ends. `onCycle` gets the result of each sync.
+ * `once` does one sync and ends, with one or two more when an order got a refusal. `onCycle` gets the result of each sync.
  * @param {Foreman} f @param {{signal?:AbortSignal,once?:boolean,onCycle?:(r:{waitMs:number,error?:string})=>void}} [o]
  */
 export async function runForeman(f, o = {}) {
@@ -650,6 +677,7 @@ export async function runForeman(f, o = {}) {
  */
 async function loop(f, o, lock) {
   let ours = true;
+  let rounds = 0;
   f.holds = () => { ours = ours && lock.touch(); return ours; };
   while (!o.signal?.aborted) {
     if (!ours || !lock.touch()) { f.say(LOCK_LOST); return 'lock_lost'; }
@@ -663,7 +691,9 @@ async function loop(f, o, lock) {
       r = { waitMs: backoffMs(f, e), error: 'local' };
     }
     o.onCycle?.(r);
-    if (o.once) return 'once';
+    // One more sync tells the result of an order that did not start. Only this instance can: Metorite takes it from no other.
+    if (o.once && !(f.untold && rounds++ < ONCE_MORE)) return 'once';
+    if (o.once) { await f.sleep(MIN_GAP_MS, o.signal); continue; }
     // The wait touches the lock at each step, so a long wait never makes it stale.
     await f.sleep(Math.max(MIN_GAP_MS, r.waitMs), o.signal, () => { ours = lock.touch(); return !ours || f.changed() || jobsChanged(); });
   }

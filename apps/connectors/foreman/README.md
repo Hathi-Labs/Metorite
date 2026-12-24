@@ -151,10 +151,11 @@ With a runner token, `foreman watch` sends one report each minute, and the start
 - A new `foreman connect` keeps the runner token only for the same person and the same organization. Else it deletes the token and says so.
 - An order names its agent, its project and its folder label. Foreman refuses an order for a folder that you did not bind. `--agent` and `--folder` of `foreman watch` are then limits.
 - `foreman watch --off` starts nothing, and a stop from Metorite still arrives.
-- A folder that is no git project holds one job. A second order is refused with `room`. Press **Ask an agent** again later.
+- A folder that is no git project holds one job. An order for a busy folder, or for a machine with no room, waits and starts later. You do not press again.
 - Foreman looks every 5 minutes which agents are here and signed in.
 - `foreman watch --status` shows the state of the sync and of the folders. `forge/forge.log` holds its lines, with no token.
-- **Not with the sync:** a job starts with no session that you can open (`remoteControl`), and Foreman reports no link to a session.
+- **Not with the sync:** a job has no background session, also with `remoteControl` on. So **Open session** in Metorite cannot reach it.
+- An answer on a run that started before you saved the runner token starts nothing. That run has no start order. Press **Ask an agent** again after that run ends.
 - One sync runs on a machine. A second `foreman watch` ends at once.
 - The label is a name of 1 to 80 characters with no `/` and no `\`. Metorite gets the label and the project id, and never the path.
 - One label names one folder. Foreman binds 32 folders at most.

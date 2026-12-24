@@ -406,6 +406,7 @@ class InboxVoiceTranscriber:
 
     async def transcribe(self, scope: GroupScope, message: GroupMessage) -> str | None:
         from acb_common.db import tenant_session
+        from gateway.routes.whatsapp import reauth
         from gateway.routes.whatsapp.automation.transcription import (
             _MAX_AUDIO_BYTES,
             _filename_for,
@@ -413,6 +414,7 @@ class InboxVoiceTranscriber:
         from gateway.routes.whatsapp.core import _provider_for_account
         from sqlalchemy import text
         from whatsapp_ingestion.persist import is_transcribable
+        from whatsapp_ingestion.providers.base import MediaFetchError
 
         try:
             async with tenant_session(scope.organization_id) as db:
@@ -446,6 +448,11 @@ class InboxVoiceTranscriber:
             said = (result.text or "").strip()
             status = "done"
         except Exception as exc:  # the record names the class only
+            # WS-20 WA-C4a: Meta refused the token, and no session is open. The
+            # note stays pending, because nothing is wrong with it.
+            if (isinstance(exc, MediaFetchError)
+                    and await reauth.note_refusal(exc, provider) != reauth.NOT_REFUSED):
+                return None
             _log.warning("whatsapp_channel.readback.transcribe_failed",
                          error=type(exc).__name__)
             said, status = None, "failed"

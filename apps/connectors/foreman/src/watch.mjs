@@ -597,12 +597,11 @@ export async function watchCommand(values, rest, out) {
   let made = null;
   /** The watcher of the read. Its agent and its folder must be there, and the sync needs neither. */
   const reading = () => {
-    if (!made) {
-      made = newWatcher({ agent: limit.agent ?? agentFor('claude'), folder: limit.folder ?? folderFor(undefined), say });
-      if (!values.once) made.say(`The watcher starts ${made.agent} in ${made.folder}. Press Ctrl+C to end it.`);
-    }
+    made ??= newWatcher({ agent: limit.agent ?? agentFor('claude'), folder: limit.folder ?? folderFor(undefined), say });
     return made;
   };
+  let told = false;
+  const tell = () => { const w = reading(); if (!told) { told = true; say(`The watcher starts ${w.agent} in ${w.folder}. Press Ctrl+C to end it.`); } return w; };
   const save = (state, waitS = 0, loop = true, trouble = []) => { try { writeJson(statusFile(), { at: Date.now(), state, waitS, loop, trouble }); } catch { /* disk */ } };
   if (!hasRunner()) reading();
   if (!connectionInfo()) throw new Error(NOT_CONNECTED);
@@ -625,6 +624,7 @@ export async function watchCommand(values, rest, out) {
     out({ on: true, started }, started.length ? started.map((s) => `Started job ${s.job}. Run: foreman read ${s.job}`).join('\n') : w.trouble.size ? 'No agent started. Run: foreman watch --status' : 'No agent run waits for this machine.');
     return 0;
   }
+  if (!hasRunner()) tell();
   let fails = 0;
   let failing = null;
   let saidOff = false;
@@ -658,7 +658,7 @@ export async function watchCommand(values, rest, out) {
     } else {
       saidOff = false;
       try {
-        const w = reading();
+        const w = tell();
         await tick(w);
         if (failing) say('Metorite answers again.');
         fails = 0;

@@ -51,7 +51,7 @@ export class MetoriteError extends Error {
       down: 'Metorite does not answer. Foreman tries again by itself.',
       bad_body: 'Metorite did not accept the report of this machine. Foreman tries again in 15 minutes. Update Foreman if this line comes back.',
     }[kind];
-    super(ofRunner ? text.replace(/foreman connect$/, 'foreman connect --runner') : text);
+    super(!ofRunner ? text : kind === 'refused' ? `${text} To save a new runner token, run: foreman connect --runner` : text.replace(/foreman connect$/, 'foreman connect --runner'));
     this.kind = kind;
     this.retryAfterS = retryAfterS;
     /** True only when Metorite said that this token is a runner token. */
@@ -117,7 +117,7 @@ async function refuseStatus(res, route) {
   if (res.type === 'opaqueredirect' || (s >= 300 && s < 400)) throw new MetoriteError('redirect');
   if (s === 404 && route === 'map') throw new MetoriteError('notyet');
   if (s === 401) throw new MetoriteError('signin', undefined, route === 'sync');
-  if (s === 403) throw new MetoriteError('refused');
+  if (s === 403) throw new MetoriteError('refused', undefined, route === 'sync');
   if ((s === 400 || s === 413 || s === 422) && route === 'sync') throw new MetoriteError('bad_body', BAD_BODY_WAIT_S);
   if (s === 429) throw new MetoriteError('busy', seconds(res.headers.get('retry-after')));
   throw new MetoriteError('down', seconds(res.headers.get('retry-after')));

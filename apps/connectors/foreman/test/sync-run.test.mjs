@@ -127,6 +127,8 @@ seat('--once does one sync, and an error is one sentence that names the right co
   assert.match(bad.json.error, /revoked the token.*foreman connect --runner$/);
   f.set({ sync: { status: 401 } });
   assert.match(once(f).json.error, /did not accept.*foreman connect --runner$/);
+  f.set({ sync: { status: 403 } });
+  assert.match(once(f).json.error, /refused this machine.*foreman connect --runner$/);
 });
 
 seat('--agent and --folder make the report smaller', async (f) => {
@@ -175,6 +177,16 @@ seat('--once with watching off does a sync for the stops, and starts nothing', a
   assert.equal(f.jobs().length, 0);
 });
 
+seat('watching that turns on after the report left holds the order of that answer, and refuses nothing', async (f) => {
+  let on = false;
+  const o = order();
+  f.answer({ start: [o] });
+  const a = inside(f, { mayStart: () => { const was = on; on = true; return was; }, readFolders: () => [] });
+  await cycle(a);
+  assert.ok(!fs.existsSync(journalFile(o.start_id)));
+  assert.equal(f.jobs().length, 0);
+});
+
 seat('a person who turns watching off while the copy is made gets no job, and the order is free again', async (f) => {
   const { repo } = project(f);
   let asked = 0;
@@ -189,14 +201,26 @@ seat('a person who turns watching off while the copy is made gets no job, and th
 
 // ---- 3. One plain folder holds one job ----
 
-seat('two orders never share a plain folder: the second one is refused with room', async (f) => {
+seat('two orders never share a plain folder: the second one waits, and starts when the first one ended', async (f) => {
   const a = inside(f);
   const [x, y] = [order(), order()];
   f.answer({ start: [x, y] });
   await cycle(a);
   const word = (o) => JSON.parse(fs.readFileSync(journalFile(o.start_id), 'utf8'));
-  assert.deepEqual([word(x).state, word(y).state, word(y).result], ['running', 'refused', 'room']);
+  assert.equal(word(x).state, 'running');
+  assert.ok(!fs.existsSync(journalFile(y.start_id)), 'no file, so Metorite gives it again');
   assert.equal(f.forge().length, 1);
+  f.answer({ start: [y] });
+  await cycle(a);
+  assert.deepEqual(f.syncs().at(-1).body.jobs.map((j) => j.start_id), [x.start_id], 'and no refusal goes up');
+  f.run(['stop', '--all']);
+  await cycle(a);
+  assert.equal(word(y).state, 'running');
+  // The limit of the person is the same.
+  f.run(['config', 'maxRunning', '1']);
+  const z = order();
+  assert.equal(await handleStart(a, z), 'held');
+  assert.ok(!fs.existsSync(journalFile(z.start_id)));
   // Also a job that a person started, in a folder below it.
   const plain = path.join(f.root, 'plain');
   fs.mkdirSync(path.join(plain, 'inner'), { recursive: true });
@@ -212,8 +236,8 @@ seat('two tasks of a git project have two copies, and one copy has one job', asy
   assert.equal(await handleStart(a, x), 'started');
   assert.equal(await handleStart(a, order()), 'started');
   const again = order({ task_id: x.task_id });
-  assert.equal(await handleStart(a, again), 'refused');
-  assert.equal(JSON.parse(fs.readFileSync(journalFile(again.start_id), 'utf8')).result, 'room');
+  assert.equal(await handleStart(a, again), 'held');
+  assert.ok(!fs.existsSync(journalFile(again.start_id)));
   assert.equal(new Set(f.forge().map((j) => j.folder)).size, 2);
   assert.match(git(repo, 'status', '--porcelain'), /a\.txt/, 'the files of the person stay');
 });
@@ -266,7 +290,7 @@ seat('--status shows the loop, and says that nothing starts while FORGE_ORGS is 
   f.run(['watch', '--on']);
   await until(() => /refused this machine/.test(f.run(['watch', '--status', '--json']).json.state), 20000);
   forgetRunner();
-  assert.doesNotMatch(f.run(['watch', '--status']).out, /runner token/);
+  assert.doesNotMatch(f.run(['watch', '--status']).out, /A runner token is saved/);
 }, { folder: false });
 
 // ---- 7. What the sync keeps, and what it does not do ----
@@ -390,7 +414,36 @@ seat('an order never takes the session where a person works on', async (f) => {
   const at = new Date().toISOString();
   fs.writeFileSync(path.join(job, 'job.json'), JSON.stringify({ id: 'aaaaaaaa', agent: 'claude', status: 'done', turn: 1, task: o.task_id, folder: f.work, bgId: 'bbbbbbbb', startedAt: at, endedAt: at }));
   fs.writeFileSync(path.join(session, 'state.json'), JSON.stringify({ state: 'working' }));
-  assert.equal(await handleStart(inside(f, { folders: [{ label: 'Work', projectId: PROJECT, path: repo }] }), o), 'refused');
-  assert.equal(JSON.parse(fs.readFileSync(journalFile(o.start_id), 'utf8')).result, 'room');
+  assert.equal(await handleStart(inside(f, { folders: [{ label: 'Work', projectId: PROJECT, path: repo }] }), o), 'held');
+  assert.ok(!fs.existsSync(journalFile(o.start_id)));
   assert.equal(f.forge().length, 0);
 });
+
+seat('a refusal reaches Metorite after the instance changed, and --once says its own', async (f) => {
+  const bad = order({ folder: 'Nowhere' });
+  const says = (i) => f.syncs()[i].body.jobs.map((j) => [j.start_id, j.state, j.result]);
+  f.answer({ start: [bad] });
+  await cycle(inside(f)); // the first instance takes it and refuses it, and it ends before it says so
+  // The second one says it, and Metorite does not take it. So the order comes again, and this instance took it.
+  const second = inside(f);
+  await cycle(second);
+  await cycle(second);
+  assert.deepEqual(says(2), [[bad.start_id, 'refused', 'no_folder']]);
+  assert.equal(f.syncs()[2].body.instance, f.syncs()[1].body.instance);
+  // --once refuses, and the same instance tells it before it ends.
+  const n = f.syncs().length;
+  const late = order({ folder: 'Nowhere' });
+  f.answer({ start: [late] });
+  assert.equal(once(f).code, 0);
+  const mine = f.syncs().slice(n);
+  assert.ok(mine.length >= 2 && mine.length <= 3);
+  assert.equal(new Set(mine.map((c) => c.body.instance)).size, 1);
+  assert.deepEqual(says(n + 1), [[late.start_id, 'refused', 'no_folder']]);
+});
+
+seat('with no sign-in, watch says only that', async (f) => {
+  f.run(['disconnect']);
+  const r = f.run(['watch']);
+  assert.equal(r.code, 1);
+  assert.deepEqual([r.out, r.err.trim()], ['', 'This machine is not connected to Metorite. Run: foreman connect']);
+}, { runner: false });

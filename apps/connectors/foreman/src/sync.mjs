@@ -41,6 +41,9 @@ export async function prepareSync(o) {
   let off = isOff();
   let last = '';
   let error = '';
+  let syncs = 0;
+  /** @type {{run:string,task:string,job:string}[]} */
+  const started = [];
   const say = (t) => { last = t; const line = log(t); if (!o.quiet) console.log(line); };
   const f = newForeman({
     machine: machineKey(org, sys()), folders: [], org, say,
@@ -61,13 +64,16 @@ export async function prepareSync(o) {
       return runForeman(f, {
         signal: end.signal, once: o.once,
         onCycle: (r) => {
-          error = r.error ? last : '';
+          // With --once, the first sync is the answer. A later one only tells a refusal.
+          if (!o.once || syncs === 0) error = r.error ? last : '';
+          syncs += 1;
+          if (o.once) started.push(...f.started);
           o.save(error || (off ? 'Watching is off. A stop still arrives.' : 'All is well.'), Math.round(r.waitMs / 1000));
           try { tidy(w, Date.now()); } catch { /* the next sync tries again */ }
         },
       });
     },
-    started: () => f.started,
+    started: () => started,
     error: () => error,
   };
 }
