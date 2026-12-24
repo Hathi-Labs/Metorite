@@ -701,7 +701,7 @@ The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. O
 
 ## 16. Workflow parity with n8n (WS-FO, D241, 2026-11-30)
 
-**Status: SPECIFIED, 2026-11-30 (FO-25, task 4440).** Nothing of this section is built. The plan that orders it is `front_office_apps.md` §5 and its Rungs 5 and 9 (WS-FO, epic task 4425). That plan holds the full parity table against n8n. This section holds the rows that the table names as new, and the scope of tasks 4403, 4404 and 4405.
+**Status: SPECIFIED, 2026-11-30 (FO-25, task 4440).** FO-W3 (§16.4) is built. Nothing else of this section is. The plan that orders it is `front_office_apps.md` §5 and its Rungs 5 and 9 (WS-FO, epic task 4425). That plan holds the full parity table against n8n. This section holds the rows that the table names as new, and the scope of tasks 4403, 4404 and 4405.
 
 **Anchor.** `origin/main` at `adddd7cfbb`, read on 2026-11-30. Each path below exists on that commit, unless the text says "planned".
 
@@ -746,11 +746,16 @@ The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. O
 
 ### 16.4 FO-W3: a timeout for one node (FO-60, task 4474, STANDARD)
 
-1. **The setting.** A node may hold `timeout_seconds`, from 1 to the ceiling of its type. The ceiling is `NODE_TIMEOUTS` of its type, or `DEFAULT_NODE_TIMEOUT` (60 seconds) for a type with no row (`engine/handlers.py`).
+**Status: BUILT 2026-12-24.** Fence: `tests/unit/test_workflows_node_timeout.py`.
+
+1. **The setting.** The config of a node may hold `timeout_seconds`, a whole number from 1 to the ceiling of its type. The ceiling is `NODE_TIMEOUTS` of its type, or `DEFAULT_NODE_TIMEOUT` (60 seconds) for a type with no row (`engine/handlers.py`).
 2. **Publish refuses a value above the ceiling** with a 422 that names the ceiling. The check goes in `compile_graph` (`engine/graph.py`), beside the check of the wait maximum.
 3. **The run uses it.** The runner takes the setting in place of `NODE_TIMEOUTS.get(...)` (`engine/runner.py`).
 4. **At the timeout,** the node fails as a node fails today. When the error path of task 4404 lands, the node takes its error branch.
 5. **No migration.** The setting lives in the graph of the version.
+6. **The types that take none.** A trigger, a gate node, a `studio_write` and a `channel_post` refuse the setting. A gate does no work. A step that one approval clears uses that approval up when it is cut short.
+7. **The form.** The inspector shows the field on an AI step, a tool and a module. `GET /workflows/catalog` serves the ceilings as `step_timeouts`. The Copilot knows the setting too.
+8. **A write that is cut short may have happened.** A tool that sends can reach its provider before the timeout. The run then fails, as it does at the ceiling today.
 
 **Done when.** A node stops at its own timeout. Publish refuses a value above the ceiling with a 422 that names the ceiling.
 

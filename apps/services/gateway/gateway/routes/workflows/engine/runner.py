@@ -20,12 +20,11 @@ from typing import Any
 
 from agent_framework import WorkflowBuilder, WorkflowContext, executor
 from gateway.routes.workflows.engine.handlers import (
-    DEFAULT_NODE_TIMEOUT,
-    NODE_TIMEOUTS,
     WAIT_INLINE_MAX_SECONDS,
     NodeExecutionError,
     NodeServices,
     execute_node,
+    node_timeout,
     resolve_wait_seconds,
 )
 
@@ -162,7 +161,7 @@ async def execute_workflow(
     def _make_executor(block: dict[str, Any]) -> Any:
         node_id = str(block["id"])
         ntype = str(block.get("type") or "")
-        timeout = NODE_TIMEOUTS.get(ntype, DEFAULT_NODE_TIMEOUT)
+        timeout = node_timeout(block)
         terminal = node_id not in has_outgoing
 
         @executor(id=node_id)

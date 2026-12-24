@@ -49,6 +49,30 @@ NODE_TIMEOUTS: dict[str, float] = {
 }
 DEFAULT_NODE_TIMEOUT = 60.0
 
+#: The config key of the timeout of ONE node (FO-W3, ``workflows_app.md`` §16.4).
+TIMEOUT_KEY = "timeout_seconds"
+
+
+def node_ceiling(ntype: str) -> float:
+    """The longest time that a node of this type may take."""
+    return NODE_TIMEOUTS.get(ntype, DEFAULT_NODE_TIMEOUT)
+
+
+def is_node_timeout(value: Any, ntype: str) -> bool:
+    """True for a whole number from 1 to the ceiling of the type. Pure."""
+    return (isinstance(value, int) and not isinstance(value, bool)
+            and 1 <= value <= node_ceiling(ntype))
+
+
+def node_timeout(block: dict[str, Any]) -> float:
+    """The time that this node may take: its own setting, or the ceiling of
+    its type. A stored value that publish would refuse reads as the ceiling,
+    so a version never runs past it."""
+    ntype = str(block.get("type") or "")
+    config = block.get("config")
+    own = config.get(TIMEOUT_KEY) if isinstance(config, dict) else None
+    return float(own) if is_node_timeout(own, ntype) else node_ceiling(ntype)
+
 
 class NodeExecutionError(Exception):
     """A node failed; the message is safe to surface in the run console."""
