@@ -832,9 +832,9 @@ VECTOR_MIN_SIM = 0.30
 #   the Hamming distance of EACH vector of the mailboxes, from the 192-byte
 #   copies of `email_embedding_bits`. It takes the nearest VECTOR_BITS_WINDOW,
 #   keeps the ones of the scope, and ranks the nearest VECTOR_BITS_POOL by
-#   the exact cosine distance. When the window holds fewer mails of the scope
-#   than the pool, it reads again with no window (:func:`_bits_rows`). So no
-#   filter loses a mail, junk and trash too.
+#   the exact cosine distance. When the window gives fewer than
+#   VECTOR_BITS_MIN mails of the scope, it reads again with no window
+#   (:func:`_bits_rows`). So no filter loses a mail, junk and trash too.
 
 #: A scope with at most this many vectors takes the EXACT path. Each vector
 #: costs one TOAST read. Production, 2026-12-12, the EXACT CTE on the large
@@ -877,9 +877,13 @@ VECTOR_DIM = 1536
 #: The vectors nearest by Hamming distance that the BITS read tests against
 #: the scope (task 6214). Each one costs a lookup of its mail by key.
 VECTOR_BITS_WINDOW = 1000
-#: The candidates of the BITS read that get their exact cosine distance.
-#: Each one costs a TOAST read. See `find_engine.md` §3.2 for the choice.
+#: The most candidates of the BITS read that get their exact cosine distance.
+#: From 80 to 200 costs up to 23% more pages (`find_engine.md` §3.2).
 VECTOR_BITS_POOL = 200
+#: The fewest candidates that one window may give. The window is in the order
+#: of the distance, so the candidates it gives are the nearest of the scope.
+#: The nearest 80 held 119 of the 120 exact top-10 hits (VECTOR_CANDIDATES).
+VECTOR_BITS_MIN = 80
 
 #: The binary-quantized form of a vector, as the index of migration 733 holds it.
 _QUANTIZED = "binary_quantize({vector})::bit(" + str(VECTOR_DIM) + ")"
@@ -1045,13 +1049,15 @@ def vector_bits_sql(
     """The SQL of the BITS read (task 6214). Pure.
 
     ``win`` computes the Hamming distance of each vector of the mailboxes.
-    ``cand`` keeps the ones of the full scope, ``:pool`` at most. ``near``
-    gives those their exact cosine distance. With *windowed*, ``win`` holds
-    the ``:window`` nearest only, and each row of the answer carries
-    ``win_rows`` and ``cand_rows``, the counts that :func:`_bits_rows` needs.
+    With *windowed* it holds the ``:window`` nearest only. ``cand`` keeps the
+    ones of the full scope, nearest first, ``:pool`` at most. ``near`` gives
+    those their exact cosine distance. Each row of the answer carries
+    ``cand_rows``, the count that :func:`_bits_rows` needs.
 
-    The vector of the query is quantized in a sub-select, so Postgres does it
-    once and not once for each row, on a generic plan too.
+    ``win`` is a sub-select and not a CTE. So Postgres knows its order, and
+    it stops the lookups of the mail when the pool is full. The vector of the
+    query is quantized in a sub-select of its own, so Postgres does it once
+    and not once for each row, on a generic plan too.
     """
     query = "(SELECT " + _QUANTIZED.format(vector="CAST(:qvec AS vector)") + ")"
     win = (
@@ -1061,17 +1067,14 @@ def vector_bits_sql(
     )
     if windowed:
         win += " ORDER BY ham LIMIT :window"
-        columns += (", (SELECT count(*) FROM win) AS win_rows"
-                    ", (SELECT count(*) FROM cand) AS cand_rows")
     return (
-        f"WITH win AS MATERIALIZED ({win}),"
-        " cand AS MATERIALIZED (SELECT win.message_id FROM win"
+        f"WITH cand AS MATERIALIZED (SELECT win.message_id FROM ({win}) AS win"
         " JOIN email_messages em ON em.id = win.message_id"
         f" WHERE {where_sql} ORDER BY win.ham LIMIT :pool),"
         " near AS MATERIALIZED (SELECT ee.message_id,"
         " ee.embedding <=> CAST(:qvec AS vector) AS dist"
         " FROM cand JOIN email_embeddings ee ON ee.message_id = cand.message_id)"
-    ) + _nearest_of(where_sql, columns)
+    ) + _nearest_of(where_sql, columns + ", (SELECT count(*) FROM cand) AS cand_rows")
 
 
 async def _bits_rows(
@@ -1079,21 +1082,21 @@ async def _bits_rows(
 ) -> list[Any]:
     """The rows of the BITS read (task 6214).
 
-    The first read tests the window against the scope. A full window that
-    holds fewer than the pool can hide a mail of the scope behind a nearer
-    mail out of it, such as an old mail of a dated search. The second read
-    then has no window, so it loses no mail. A first read with no row carries
-    no count, so it reads again too. Both reads share the one limit
+    The first read tests one window against the scope. A window that gives too
+    few candidates can hide a mail of the scope behind a nearer mail out of
+    it, such as an old mail of a dated search. The second read then has no
+    window, so it loses no mail. A first read with no row carries no count, so
+    it reads again too. Both reads share the one limit
     :data:`VECTOR_STATEMENT_MS`.
     """
     began = time.monotonic()
-    pool = max(VECTOR_BITS_POOL, int(params["limit"]))
-    window = max(VECTOR_BITS_WINDOW, pool)
-    params.update(pool=pool, window=window)
+    limit = int(params["limit"])
+    pool = max(VECTOR_BITS_POOL, limit)
+    params.update(pool=pool, window=max(VECTOR_BITS_WINDOW, pool))
     await db.execute(text(_VECTOR_BITS_SQL), {"ms": str(VECTOR_STATEMENT_MS)})
     rows = (await db.execute(text(vector_bits_sql(
         where_sql, owned_sql, windowed=True, columns=columns)), params)).fetchall()
-    if rows and (rows[0].cand_rows >= pool or rows[0].win_rows < window):
+    if rows and rows[0].cand_rows >= min(pool, max(VECTOR_BITS_MIN, limit)):
         return list(rows)
     left = VECTOR_STATEMENT_MS - int((time.monotonic() - began) * 1000)
     await db.execute(text(_VECTOR_BITS_SQL), {"ms": str(max(1, left))})

@@ -8,8 +8,8 @@ This file pins the text and the choices of the read:
   ``MAIL_SEARCH_VECTOR_ORGS`` off, and nothing for a small scope.
 * (b) The window holds the mailboxes only. The full scope filters before the
   cut to the pool, and the outer query applies it again.
-* (c) A full window with fewer mails of the scope than the pool reads again
-  with no window. A window that held each vector does not.
+* (c) A window that gives fewer than ``VECTOR_BITS_MIN`` mails of the scope
+  reads again with no window. A window that gives enough does not.
 * (d) The bits of the SQL and of the backfill are the expression of the
   trigger.
 """
@@ -34,8 +34,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 _BIG = email_search.VECTOR_EXACT_MAX + 1
 
 
-def _hit(cand: int, win: int) -> Any:
-    return SimpleNamespace(sim=0.1, cand_rows=cand, win_rows=win)
+def _hit(cand: int) -> Any:
+    return SimpleNamespace(sim=0.1, cand_rows=cand)
 
 
 @pytest.fixture
@@ -64,7 +64,7 @@ def test_the_flag_is_off_by_default_and_only_the_operator_writes_it() -> None:
 
 
 async def test_with_the_flag_off_the_index_path_does_not_change(monkeypatch) -> None:
-    db = _Db([_BIG], [_hit(0, 0)])
+    db = _Db([_BIG], [_hit(0)])
     await _read(monkeypatch, db, flag="*")
     assert "email_embedding_bits" not in " ".join(db.sql)
     assert db.sql[-2] == email_search._VECTOR_INDEX_SQL
@@ -78,7 +78,7 @@ async def test_with_the_flag_off_the_index_path_does_not_change(monkeypatch) -> 
 @pytest.mark.parametrize(("flag", "count"), [("", 0), ("*", 3)], ids=["read-off", "small"])
 async def test_the_flag_turns_on_no_read_by_itself(
         monkeypatch, bits_on, flag, count) -> None:
-    db = _Db([count], [_hit(0, 0)])
+    db = _Db([count], [_hit(0)])
     await _read(monkeypatch, db, flag=flag)
     joined = " ".join(db.sql)
     assert "email_embedding_bits" not in joined and "<~>" not in joined
@@ -87,38 +87,38 @@ async def test_the_flag_turns_on_no_read_by_itself(
 def test_the_whole_scope_filters_before_the_cut_to_the_pool() -> None:
     for windowed in (True, False):
         sql = email_search.vector_bits_sql("em.full = 1", "SELECT owned", windowed=windowed)
-        win, rest = sql.split("), cand AS MATERIALIZED (", 1)
+        head, rest = sql.split(") AS win JOIN ", 1)
+        win = head.split("FROM (", 1)[1]
         cand, rest = rest.split("), near AS MATERIALIZED (", 1)
         assert "WHERE b.account_id IN (SELECT owned)" in win and "em.full" not in win
         assert win.endswith(" ORDER BY ham LIMIT :window") is windowed
+        assert ("LIMIT" in win) is windowed
         assert cand.endswith(" WHERE em.full = 1 ORDER BY win.ham LIMIT :pool")
         assert rest.endswith("WHERE em.full = 1 ORDER BY top.dist")
-        assert ("cand_rows" in rest) is windowed
 
 
-async def test_a_pool_that_is_full_reads_once(monkeypatch, bits_on) -> None:
-    pool, window = email_search.VECTOR_BITS_POOL, email_search.VECTOR_BITS_WINDOW
-    db = _Db([_BIG, 0, 0], [_hit(pool, window)])
+def test_the_least_pool_is_the_one_that_production_measured() -> None:
+    assert email_search.VECTOR_BITS_MIN >= email_search.VECTOR_CANDIDATES == 80
+    assert (email_search.VECTOR_BITS_MIN <= email_search.VECTOR_BITS_POOL
+            <= email_search.VECTOR_BITS_WINDOW)
+
+
+@pytest.mark.parametrize("cand", [email_search.VECTOR_BITS_MIN, email_search.VECTOR_BITS_POOL])
+async def test_a_window_that_gives_enough_reads_once(monkeypatch, bits_on, cand) -> None:
+    db = _Db([_BIG, 0, 0], [_hit(cand)])
     await _read(monkeypatch, db, flag="*")
     reads = [s for s in db.sql if "email_embedding_bits" in s]
     assert len(reads) == 1 and ":window" in reads[0]
-    assert db.params[-1]["pool"] == pool and db.params[-1]["window"] == window
+    assert db.params[-1]["pool"] == email_search.VECTOR_BITS_POOL
+    assert db.params[-1]["window"] == email_search.VECTOR_BITS_WINDOW
     joined = " ".join(db.sql)
     assert "enable_sort" not in joined and "hnsw" not in joined
 
 
-async def test_a_window_that_held_each_vector_reads_once(monkeypatch, bits_on) -> None:
-    window = email_search.VECTOR_BITS_WINDOW
-    db = _Db([_BIG, 0, 0], [_hit(1, window - 1)])
-    await _read(monkeypatch, db, flag="*")
-    assert len([s for s in db.sql if "email_embedding_bits" in s]) == 1
-
-
 @pytest.mark.parametrize("empty", [False, True])
-async def test_a_short_pool_of_a_full_window_reads_again_with_no_window(
+async def test_a_window_that_gives_too_few_reads_again_with_no_window(
         monkeypatch, bits_on, empty) -> None:
-    pool, window = email_search.VECTOR_BITS_POOL, email_search.VECTOR_BITS_WINDOW
-    db = _Db([_BIG, 0, 0], [] if empty else [_hit(pool - 1, window)])
+    db = _Db([_BIG, 0, 0], [] if empty else [_hit(email_search.VECTOR_BITS_MIN - 1)])
     if empty:
         # Both reads gave no row of a scope that holds vectors.
         with pytest.raises(email_search.VectorScanShort):

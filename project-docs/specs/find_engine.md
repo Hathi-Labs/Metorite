@@ -17,6 +17,12 @@ inside it. A scope of up to 5,000 vectors is read exactly. A larger scope
 reads the quantized HNSW index of migration 733. The answer key `meaning_why`
 is dark behind the same flag. See "Rung 5 (as built, task 6027)" in §3.2.
 
+**The bits read of a large mailbox is built, dark (task 6214, 2026-12-24).**
+The HNSW index held 82.5% of the exact top 10 on production. Behind
+`MAIL_SEARCH_BITS_ORGS` (default off), the read computes the Hamming distance
+of each vector of the mailbox. The acceptance needs a measurement on
+production. See "The bits table" in §3.2.
+
 **HRD-18b is built (task 3226, 2026-11-16).** Behind `FIND_ORGS`, a miss of
 §3.3 (D-FIND-4) starts rung 2 and rung 3. `query_inbox` asks for the near
 spelling of a sender (`near_sender`). The Mail UI never asks.
@@ -362,6 +368,93 @@ of 12 queries.
 
 The fences are `test_company_search_vector_read.py` and
 `test_company_search_vector_read_r8.py` (R8).
+
+**The bits table (as built, task 6214, 2026-12-24, dark).** On production, the
+INDEX path held 82.5% of the exact top 10 at 57,000 vectors. A wider scan
+(`ef_search` 400) held 102 of 120, and 200 candidates held 104. The exact 80
+nearest by Hamming distance held 119 of 120. So the loss is in the walk of the
+HNSW index, and not in the quantized form.
+
+- **The table.** `email_embedding_bits` holds one row for each mail vector: the
+  key, the mailbox, the organization and `bit(1536)`. It holds no text. Its
+  foreign key goes to `email_embeddings`, because a re-sync can delete the
+  vector and keep the mail. FORCE row level security binds it.
+- **The writer.** A trigger on `email_embeddings` writes the row at each embed.
+  `scripts/backfill_email_embedding_bits.py` fills the older vectors. The
+  storage meter does not count the table.
+- **The flag.** `MAIL_SEARCH_BITS_ORGS` lists the orgs, or `*`. The default is
+  empty, and then each read sends the SQL of before. The flag replaces the
+  INDEX path only. Company search and the Email search also need
+  `MAIL_SEARCH_VECTOR_ORGS`. The Sent examples of a draft also need
+  `MAIL_SENT_VECTOR_ORGS`. The one reader is `bits_read_allowed`.
+- **The read.** It computes the distance of each row of the mailboxes and takes
+  the 1,000 nearest (`VECTOR_BITS_WINDOW`). It tests those against the full
+  scope, and it stops at 200 candidates (`VECTOR_BITS_POOL`). Those get their
+  exact cosine distance.
+- **The second read.** The window is in the order of the distance, so its
+  candidates are the nearest of the scope. With fewer than 80 of them
+  (`VECTOR_BITS_MIN`), the read runs again with no window. So a date, a folder
+  or a full trash hides no mail. Both reads share the one limit of 4 s.
+- **An empty answer.** A scope with vectors and no row still raises
+  `VectorScanShort`, and that is a `failed` read.
+
+**Why 200 and 80.** On the synthetic mailbox below, 80 candidates held 119 of
+the 120 exact top-10 hits, and 200 held 120. The larger pool reads up to 23%
+more pages. A second read for each scope under 200 candidates costs more: Sent
+mail gave about 120 candidates of a window. So a second read starts under 80,
+the count that production measured.
+
+**Measured on a scratch database (2026-12-24).** Postgres 16 in memory, on a
+busy PC. One mailbox had 57,000 vectors. A second mailbox of the same
+organization had 1,500, and one of another organization had 3,000. A mail row was about 2 KB, and 12% of the mail was
+Sent. Each read ran as the app role under row level security, through
+`EXPLAIN (ANALYZE, BUFFERS)`.
+
+| Read | Time, median of 8 (largest) | Pages not in the cache | Candidates of the window |
+|---|---|---|---|
+| Undated | 97 ms (99 ms) | 3,027 | 200 |
+| The last 200 days (20% of the mail) | 80 ms (113 ms) | 3,654 | 172 to 200 |
+| The last 100 days (10%) | 95 ms (121 ms) | 3,428 | 78 to 98 |
+| Sent only (12%) | 57 ms (64 ms) | 3,634 | 114 to 131 |
+| Undated, no window | 94 ms (102 ms) | 3,155 | none |
+| Sent only, no window | 73 ms (84 ms) | 13,043 | none |
+
+- `semantic_messages` took 106 ms undated and 193 ms for the last 100 days, with
+  its counts and no embed. The exact read of all vectors took 792 ms.
+- About 2,000 of the pages are the table itself, read in order. The other 1,000
+  to 1,650 are lookups by key. At 1,300 to 2,000 random pages a second, the rate
+  of production on 2026-12-12, a fully cold read takes about 0.6 to 1.6 s. This
+  is an estimate, and step 5 measures it.
+- The migration took 0.01 s. The backfill of 61,500 vectors took 4.5 s with no
+  pause. The table took 17 MB and its indexes 2 MB.
+
+**Acceptance (task 6214).** On the mailbox of 57,000 vectors on production:
+recall@10 of 95% or more against the exact read, for at least 12 queries. The
+read ends in less than 2.4 s cold. `nearest_sent` uses the same path.
+
+**Before the flip of `MAIL_SEARCH_BITS_ORGS`, do these steps in this order:**
+
+1. Release the migration, and check its line in the migration ledger. From then
+   on, the trigger fills each new vector.
+2. Run `scripts/backfill_email_embedding_bits.py --count --all`, then the same
+   script with `--all` and no `--count`.
+3. Run `--count --all` again. Go on only when it reads `missing=0`. A vector
+   with no row is a mail that the read cannot find, and no error says so.
+4. Run `VACUUM ANALYZE email_embedding_bits`.
+5. As a role with no BYPASSRLS, with the tenant bound, measure recall@10 and the
+   time on the largest mailbox. Read undated, dated and Sent only. Take the
+   first read of each query as the cold one. Run a Sent read with no window
+   too, because it reads the most pages.
+6. Flip the flag for the org, and count the `search.company.embed` lines with
+   `outcome=ran`. Then run `--count` again the next day. It must still read
+   `missing=0`.
+
+To go back, empty the flag. The read then uses the HNSW index of before. A
+later release can drop that index (contract).
+
+The fences are `test_email_vector_bits_read.py` and
+`test_email_embedding_bits_r8.py` (R8). The three R8 suites of the vector read
+also run on this path.
 
 **Why a cap of 4.** One gateway process has 7 async sessions and 2 more
 (`db_pool_size`, `db_max_overflow` in `acb_common/settings.py`). Each source
