@@ -28,6 +28,8 @@ a pass.
   stored state. ``test_a_result_that_changes_nothing``.
 * U5. ``B`` ``_CLI_RESULT_SQL`` lets ``running`` move from ``running``.
   ``test_running_moves_only_from_taken``.
+* U7. ``B`` :func:`is_person` drops the test of ``agent_service``.
+  ``test_only_a_person_with_the_permission_asks``.
 * U6. ``B`` ``_SET_FOREMAN_SQL`` keeps an absent ``cli_updates``.
   ``test_a_sync_with_no_list_clears_it_and_a_health_report_does_not``.
 """
@@ -45,6 +47,7 @@ pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
 import acb_audit
+from acb_auth import access as access_module
 from acb_auth import agent_oauth
 from acb_common import get_settings
 from acb_common.db import bind_tenant, tenant_session
@@ -118,8 +121,11 @@ async def press(ws: Any, seat: str = "seat_a", email: str = BOSS,
                         {"agent": "claude"} if body is None else body, email=email)
 
 
-async def as_agent_role(ws: Any, method: str, path: str, body: Any = None) -> httpx.Response:
-    """A call of the platform for the admin, with the role ``agent``."""
+async def as_service(ws: Any, monkeypatch: Any, method: str, path: str,
+                     body: Any = None) -> httpx.Response:
+    """A service caller on the legacy fallback: no access tables, and the
+    role ``agent``. ``access.legacy_access`` then gives it the system role
+    ``agent_service``, and that role holds ``admin:settings:manage``."""
     from gateway.main import app as gateway_app
 
     async def go() -> httpx.Response:
@@ -128,7 +134,14 @@ async def as_agent_role(ws: Any, method: str, path: str, body: Any = None) -> ht
             return await client.request(method, path, json=body, headers={
                 "Authorization": f"Bearer {INTERNAL}", "X-User-Email": BOSS,
                 "X-User-Role": "agent"})
-    return await _in_scope(ws, go)
+    with monkeypatch.context() as m:
+        m.setenv("ACCESS_LEGACY_FALLBACK", "1")
+        m.setattr(access_module, "_tables_missing", True)
+        access_module.invalidate()
+        try:
+            return await _in_scope(ws, go)
+        finally:
+            access_module.invalidate()
 
 
 async def report(ws: Any, order_id: str, state: str, result: str | None = None,
@@ -192,22 +205,24 @@ class TestThePress:
         assert len({r.json()["cli_update"]["at"] for r in got}) == 1
         assert len(cw.audits) == 1
 
-    async def test_only_a_person_with_the_permission_asks(self, cw) -> None:
+    async def test_only_a_person_with_the_permission_asks(self, cw, monkeypatch) -> None:
         await sync(cw)
         plain = await press(cw, email=OWNER_A)
         assert plain.status_code == 403 and "admin:settings:manage" in plain.text
-        # A caller with the permission that says it is an agent.
-        service = await as_agent_role(cw, "POST", f"/agent-machines/{cw.c['seat_a']}/cli-update",
-                                      {"agent": "claude"})
+        # A service caller holds the permission, and it is no person.
+        service = await as_service(cw, monkeypatch, "POST",
+                                   f"/agent-machines/{cw.c['seat_a']}/cli-update",
+                                   {"agent": "claude"})
         assert service.status_code == 403, service.text
         assert service.json()["detail"]["error"] == "member_only"
         # The internal caller with no member has no organization.
         assert (await press(cw, email="")).status_code in (403, 404)
-        # A signed agent, and the machine itself.
+        # A signed agent, and the machine itself. No list names the pair, so
+        # branch 0 gives each one nobody's identity, before the route runs.
         for name in ("oauth_a", "seat_a"):
             r = await _signed(cw, name, "POST", f"/agent-machines/{cw.c['seat_a']}/cli-update",
                               {"agent": "claude"})
-            assert r.status_code == 403, r.text
+            assert r.status_code == 401, r.text
         assert slot(cw).cli_order_id is None and cw.audits == []
 
     async def test_two_organizations_never_meet(self, cw) -> None:
@@ -443,14 +458,14 @@ class TestTheRecord:
         after = slot(cw)
         assert after.cli_updates is None and after[1:] == before[1:]
 
-    async def test_who_reads_the_two_keys(self, cw) -> None:
+    async def test_who_reads_the_two_keys(self, cw, monkeypatch) -> None:
         """The person of the machine sees the state and can press nothing."""
         await sync(cw)
         assert (await rows(cw))[cw.c["seat_a"]]["cli_can_update"] == ["claude"]
         mine = (await rows(cw, OWNER_A))[cw.c["seat_a"]]
         assert mine["cli_can_update"] == [] and mine["cli_update"] is None
         # A service caller holds the permission, and an agent holds the read.
-        service = await as_agent_role(cw, "GET", "/agent-machines")
+        service = await as_service(cw, monkeypatch, "GET", "/agent-machines")
         assert service.status_code == 200, service.text
         assert [m["cli_can_update"] for m in service.json()["machines"]] == [[]]
         agent = await _signed(cw, "oauth_a", "GET", "/agent-machines")

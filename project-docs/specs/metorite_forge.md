@@ -1649,8 +1649,8 @@ return on request, and a stop of an update that runs.
 - The caller holds `admin:settings:manage`, through `require_permission`. It is the
   permission that §5.2 names for the approval of a company machine.
 - The caller is a person. The route is absent from `agent_oauth.MCP_WRITE_ROUTES`,
-  so branch 0 refuses a signed agent first. Each other caller that is not a person
-  gets 403 `member_only`.
+  so branch 0 refuses a signed agent first, with 401. Each other caller that is not a
+  person gets 403 `member_only`.
 - **A test of `user.agent` is not enough.** The internal caller with no member holds
   each permission. The legacy fallback gives the role `agent_service` this permission
   (`access.legacy_access`). A dispatched run and a sandbox call hold the access of
@@ -1770,7 +1770,8 @@ and no other key.
 | Case | Answer |
 |---|---|
 | The flag is off, or no such machine in the organization | 404 |
-| The caller lacks the permission, or is an agent | 403 |
+| The caller is a signed agent (branch 0) | 401 |
+| The caller lacks the permission, or is not a person | 403 |
 | An unknown CLI key or an extra key in the body | 422 |
 | The machine did not agree, or its Foreman is too old | 409 `updates_not_allowed` |
 | The Foreman is silent | 409 `machine_offline` |
@@ -1886,7 +1887,7 @@ Each file is new unless the row says "extended".
 
 | Rule | Slice | Fence |
 |---|---|---|
-| Only a person with `admin:settings:manage` asks. An agent gets 403 | 3b | `tests/unit/test_forge_cli_update_r8.py` |
+| Only a person with `admin:settings:manage` asks. A signed agent gets 401, and a service caller gets 403 | 3b | `tests/unit/test_forge_cli_update_r8.py` |
 | A service caller, a dispatched run and a sandbox call are refused | 3b | `tests/unit/test_forge_cli_update.py` |
 | A fault of the `update` step loses no start order, and a fault of the start orders spends no `update` | 3b | Both files |
 | Two organizations never meet, as the app role with FORCE RLS | 3b | The same file |
