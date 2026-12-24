@@ -824,6 +824,10 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # the history of a group belongs to the org.
     _PersonRows("team_chat_readers", "team_channel_readers",
                 "user_id = CAST(:uid AS uuid)"),
+    # FO-77 (whatsapp_assistant_channel.md §19.3): the phone and the id of the
+    # member that an admin matched. Mira then knows the person no more.
+    _PersonRows("team_chat_matches", "team_chat_member_matches",
+                "user_id = CAST(:uid AS uuid)"),
     # Access grants keyed by address. `chat_session_participant.subject` and
     # `app_grants.subject` share one vocabulary (email | group:<slug> | org),
     # so an address matches exactly the person's own rows.
@@ -1578,6 +1582,9 @@ async def purge_member_rows(
     # goes last, and its key would clear them too.
     from gateway.team_channels import wa_link
     await wa_link.forget_member(db, uid)
+    # FO-77: the matches and the guests that this member set stay.
+    from gateway.team_channels import people as team_chat_people
+    await team_chat_people.forget_member(db, uid)
     if knowledge_revokes is not None:
         knowledge_revokes.extend(revokes)
     # WS-63 PZ-9: the settings row went above, so the executor must read the

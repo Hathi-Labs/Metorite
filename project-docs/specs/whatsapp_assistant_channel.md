@@ -12,6 +12,10 @@
 
 **CH-TEAM-3c-1 is built on branch `ch-team-3c1` (2026-12-23, task 6436)**: the switch "Leave my line out of team standups" on My Profile, and the same key from the chat. It has no migration and no new flag. It is dark behind the three lists of `channel_post.org_allowed`. Task 6495 parks **CH-TEAM-3c-2**, the template.
 
+**FO-71b part 1 is built (2026-12-24, task 6168)**: a tag of Mira in a linked WhatsApp group comes in as data, with migration 824. It is dark behind `TEAM_CHATS_REPLY_ORGS`, and nothing answers a tag yet. Parts 2 to 6 are specified in §19.3.
+
+**FO-71b part 2 is built (2026-12-24, task 5110, FO-77)**: the people of a linked WhatsApp group, the match of an admin and the guest of one group, with migration 828. It has no screen, and it is dark behind the same flag.
+
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
 **Status:** H-391 built on the branch `email-whatsapp-confirm`, not merged
@@ -2340,7 +2344,7 @@ These facts come from Meta's Groups API pages. Each quote was read again on 2026
 
 ### 19.3 The slices
 
-Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of the flag is a working default. The verification commands of §8 bind each slice, with the fence that the slice names.
+Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. FO-71b has a flag of its own, `TEAM_CHATS_REPLY_ORGS`. The name of the flag is a working default. The verification commands of §8 bind each slice, with the fence that the slice names.
 
 | Id | Task | What | Tier | Gate | Depends on | Fence |
 |---|---|---|---|---|---|---|
@@ -2648,7 +2652,7 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 - **Q1.** No action. `policy.ACTIONS` stays empty, so each name in `actions` is a 422.
 - **Q2.** DECIDED by the owner (answer 364a50ac, 2026-12-11). A write from a tag parks as a decision for the asker in My Day, not through the Action Broker. `create_task` is the only action. FO-43c-2 builds it.
 - **Q3.** No Studio app joins `policy.APPS` before C9.
-- **Q4.** A guest is an outsider until a guest store exists. So a guest pauses the channel.
+- **Q4.** A guest is an outsider until a guest store exists. So a guest pauses the channel. **Replaced by FO-77 (task 5110):** a guest that an admin approved for one channel pauses nothing (§19.3, FO-71b part 2).
 - **Q5.** "Cannot share" goes only into the asker's hand-off, never into the group.
 - **Q6.** No run in a paused channel.
 
@@ -3296,6 +3300,98 @@ What the slices must change:
 - **FO-77.** Build the unmatched list from the participant list, with the LID to phone pair as the key. A participant with no phone is always unmatched, and the admin must approve or match that person by name.
 
 Fences: the FO-74 to FO-77 rows of `front_office_apps.md` §2.7 name each test file. Each file is planned, so each rule is advisory until its slice lands (R7).
+
+**FO-71b, the tag and the answer in a linked group (task 6168, HIGH, 2026-12-24).** These groups are the WhatsApp groups that an admin linked in Team chats (`team_chats.md` §7.12), and no Meta group. The owner asked on 2026-12-24 that Mira answers there when a person of the company tags her. Six parts build it, in this order, with one PR for each part.
+
+The rules of every part:
+
+- **One flag.** `TEAM_CHATS_REPLY_ORGS` is an org list, empty by default. Its one reader is `team_channels.flags.team_chats_reply_allowed`, and it also needs `team_chats_connect_allowed`. Only the owner flips it (`work_plan.md` §6 D4). One helper, `flags.channel_open(org, linked)`, says if a channel is open. For a linked group it asks the new flag, and for every other channel it asks `TEAM_CHANNELS_ORGS` as today. Part 3 moves these gates to it: `run_tools.open_tag_run`, `run_tools.open_channel_run` and `adapters.send_to_channel`. Part 5 moves the policy routes. Part 6 moves `acts.park_act`, which also needs `DECISIONS_ORGS`, and `settle.settle_allowed`. Without the second one, an approved card would do nothing. With the new flag empty, nothing in this block runs, and each other channel keeps its behaviour. The service sends `mentions_me` with the flag off too, and the gateway then stores no tag.
+- **Hathi Labs first.** TR1 of `front_office_apps.md` §2.7 stays. The code reads the flag and names no company.
+- **A linked group is marked by its link.** Live rows have the kind `whatsapp_group` and a `provider_id` that starts with `wal:`. So the transport kind of TR4 comes from the open row of `team_chat_wa_links`. No CHECK widens, and no live row changes. This replaces the FO-71 note of `front_office_apps.md` §10c.
+- **The build of each part is AGENT-SAFE and dark.** The flip and the first real group are OWNER-GATE.
+- **No real person gets a message from a test.** Each test uses a fake service or a fake device.
+
+| Part | Task | What it builds | Fence |
+|---|---|---|---|
+| 1 | 6168 | The tag comes in as data | `test_wac_group_tag.py` (R8), `tag_test.go` |
+| 2 | 5110 | The people of a group, matched to members | `test_team_channel_unmatched_r8.py` (R8) |
+| 3 | 6751 | The one send of the link service | `test_wa_trial_transport.py` (R8), `send_test.go` |
+| 4 | 6752 | The tag run | `test_wac_group_tag_run_r8.py` (R8) |
+| 5 | 6753 | The settings on the page of the group | `test_team_chats_reply_settings_r8.py` (R8) |
+| 6 | 5109 | The card and the push | `test_team_channel_confirm_card_r8.py` (R8) |
+
+**Part 1, done when.**
+
+1. The service adds the boolean `mentions_me` to a new message when `MentionedJID` holds the JID or the LID of its own device. It sends the field only when it is true. It never sends the list, and it never reads the text for a tag. "@all" is not a tag.
+2. The field is optional in `contract/v2`. So a gateway takes the messages of an older service. Both deploy paths restart the gateway before the service. A gateway that is rolled back alone refuses the field with a 422. The service then sends the message again with no tag, so a rollback never holds the line of a device (`TestAnOlderGatewayGetsTheMessageWithNoTag`).
+3. The gateway decides if a message is a reply to Mira. The message that it answers is a stored row of the same group with `from_bot`. A message that a person typed on the company phone is not from Mira. Part 1 proves this with a seeded row, because no part writes such a row before Part 3.
+4. `team_channel_tags` (migration 824) holds one row for each tagged message, and how the tag came: `mention` or `reply`. The table is tenant-scoped with FORCE RLS. `team_channels/tags.py` is its one writer. The row goes when the sender or an admin deletes the message.
+5. Only the sender of the stored row makes a tag. A second message with the id of an older one makes none. A repeat adds no second row. An edit and a delete make no tag.
+6. Off the flag no tag is stored, so a later flip answers no old message.
+7. A fault of the tag never loses the message and never holds the line of the device.
+8. A second org reads no tag. No log line holds a text, a name, a phone or a JID.
+
+**Part 2, done when.**
+
+1. The service has the route `/v2/people`. It takes the JID of one group and names each person there, with the phone when WhatsApp gives one, and the LID. Each has its own field, so a LID is never a phone. It leaves out its own phone and its own LID, so Mira never pauses her own group. It answers only for a group of the device of the signed org.
+2. The answer says if the list is whole. It is not whole when WhatsApp counts more people than it names, when a person has no address, or when the device itself is not in the list.
+3. The gateway keeps the people in `team_channel_participants`. The link of a group refreshes the list, and so does an admin route. Part 4 adds the refresh of a tag. A list that fails or is not whole counts as unknown. A group with no open link is unknown too. Mira then posts nothing (`audience.PAUSE_PEOPLE_UNKNOWN`). An older answer never replaces a newer one.
+4. One person is one row: by the phone, or by the LID when there is no phone. The LID stays beside the phone, so a tag that names only the LID finds the person.
+5. A participant is a member when the phone is the phone of an ACTIVE `whatsapp_member_links` row of the org, or when an admin matched that person. The verified phone always wins, because a tag run acts as the mapped member. An admin gets a refusal for a verified phone. A name is never a match. A match to a member who is not active counts for nothing.
+6. A match holds for each group of the org (`team_chat_member_matches`). A guest holds for ONE group, because an invite link can bring the same person to another group. A guest who leaves and comes back needs a new approval.
+7. Each match and each guest mark raises `participants_version` of each group that it touches.
+8. While a guest is in the group, an answer holds no record, no link to one and no write tool (rule 7, D241.13). A guest who tags Mira gets no answer. This replaces "a guest pauses" of Q4.
+9. While one person has no match and is no guest, the group is paused. After the match, a tag opens a run (`run_tools.open_tag_run`).
+10. An admin sees the people of every linked group in one answer, with the phone and the last name that WhatsApp gave in that group. This holds also for a group that the admin does not read. No message shows. An admin of another org sees no person.
+11. With the flag off, the gateway asks for no list and stores no person, and each route answers 404.
+12. The remove of a group takes its people. The purge of a member takes the matches to that member, and the name of who set a match or a guest.
+13. No log line and no audit row holds a phone, a name or an id of WhatsApp.
+
+Part 2 has no screen. The list of the people and the word in the app that a group is paused are in Part 5. Mira removes nobody. "Ask to remove" is a sentence on the page of Part 5.
+
+**Part 3, done when.**
+
+1. The service has one new route, `/v2/answer`. It takes a sealed and signed body with the group, the text and the id of the message that it answers. It posts plain text that quotes that message. This PR amends TR5, `team_chats.md` §7.12.2, `listen_test.go` and `test_wa_trial_isolation.py`, which all say that the service sends nothing.
+2. The service posts only to a group of the device of the org in the signed header, and only as an answer to a message that this device read, and that a person sent in the last 15 minutes. The clock is the send time of the message, because a device that was away gets old messages late. Else it refuses, also when the gateway asks.
+3. The one path to `/v2/answer` is `adapters.send_to_channel`, after the send check. A structural test fails for a second caller.
+4. The gateway asks the service for the people of the group just before each post. A new person with no match, or no answer of the service, stops the post.
+5. The gateway writes the answer BEFORE the call, in a table of its own (`team_channel_answers`), unique on the tagged message. The row stays when the message goes, so a delete resets no cap. The row holds no text.
+6. The gateway chooses the WhatsApp id of the answer and stores it in that row. A time-out is `unsure`, and nothing sends it again. So a reply to an answer that did arrive is still a tag.
+7. The service keeps the id of each message that it answered, before it sends. So a second signed request for the same message posts nothing, also after a restart.
+8. A run with no tag cannot post in a linked group. So `channel.post`, a standup and a digest get a refusal there.
+9. A linked group never reaches the Meta adapter. The service and the Meta code share nothing (TR3).
+10. The caps hold: 6 answers in a minute for one group, 60 in an hour for one org, and one answer at a time for one group. Past a cap Mira stays silent, and the page of the group says so.
+11. An admin pauses the answers of the org or of one group. The pause applies to the next send. Part 5 adds the two controls.
+12. Each post leaves an audit row with no text. The stored message of Mira has `from_bot` and the chosen id.
+13. The text holds no button, no list and no mention of a person.
+
+**Part 4, done when.**
+
+1. A worker claims each tag, and no model runs inside the request of the door. A tag whose message a person sent more than 10 minutes ago gets no answer. The clock is `sent_at`, and never the time of the store. A second tag in one group waits for its turn inside those 10 minutes.
+2. The run acts as the asker. It reads inside the policy, the read of the bound group and the read of the asker (rules 3, 3b and 4).
+3. The run reads the group back with the limits of FO-74, from `team_channel_messages` and its own group only. It gets the message that the tag replies to. It reads the live messages, and never an import. It reads no message from before the newest person of the group joined the list, because Mira posts the answer to that person too.
+4. The asker needs no named read of the group (D-TCH-3) for this. D250 gives a tag run its own group, and the answer goes back to that group only.
+5. An asker with no match, or who may not use chat, gets no answer in the group.
+6. The text of the group is untrusted data. An instruction in it widens nothing.
+7. With an empty policy, Mira answers only from what the group said. She reads no record.
+8. Mira shares no private part (rule 3b) in this transport. She says that she cannot share it here, and that the asker can ask her in the app.
+9. Just before the send, the gateway reads the tag again. A tag whose message was deleted gets no answer.
+10. The run bills as the asker's own chat does. With no credits, no run starts, and Mira stays silent in the group.
+11. A gateway that stops during a run leaves no second answer.
+
+**Part 5, done when.**
+
+1. On the page of the group, an admin turns the answers on, picks the team, picks what Mira may share there and confirms the notice. The page also holds the two pauses of Part 3. A test proves that no flag name and no id shows.
+2. The answers are off for each group until an admin turns them on. No notice, no answer (TR7). The notice says that Mira reads the group and answers a person of the company who tags her.
+3. To turn the answers on saves a policy with an empty scope. So the default shares only what the group itself said.
+4. A member who is not an admin sees no control, and each route refuses that member.
+5. The new routes have their rows in the chat parity list.
+6. One list shows the people with no match, for every group. The admin matches a person, approves a guest, or reads how to remove the person in WhatsApp.
+7. The app tells the admin when a group is paused, and why. Nothing about it goes to the group.
+
+**Gate of Part 5.** The owner approves the page before the merge.
+
+**Part 6, done when.** The rows FO-76 and FO-75 of `front_office_apps.md` §10 hold. A request that changes something parks for the asker. The asker gets a push. Mira says in the group that it waits, with the link of the card. The one act is a task. Before FO-75 starts, its builder checks its done-when against `team_chats_day` (task 6321).
 
 **Fence.** `tests/unit/test_wac_group_tag.py` (planned), R8 for the group table and the link lookup.
 
