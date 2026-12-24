@@ -2216,7 +2216,8 @@ async def test_integration(
         return {
             "service": service,
             "ok": False,
-            "detail": branded(f"Metorite cannot test {_service_label(service)} yet."),
+            "detail": branded("Metorite cannot test {label} yet.").format(
+                label=_service_label(service)),
         }
 
     try:
