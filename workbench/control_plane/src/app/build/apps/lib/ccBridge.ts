@@ -1078,11 +1078,12 @@ export const NO_CARD_REASON = "Nothing was saved. This screen cannot make this c
 /** SHARE-1f-2. The same for a delete. The role deletes, so the page of the record can do it, if the app has one. */
 export const NO_DELETE_REASON =
   "Nothing was deleted. This screen cannot delete a record for you. Delete it on the page of the record, or ask the owner of the app.";
-/** SHARE-1f-2. A write that names a field which the role does not set. `key` is the name of the field in the app. */
-export const closedKeyReason = (key: string): string => `Nothing was saved. Your role in this app cannot set the field ${key}.`;
-/** SHARE-1f-2. The same field after the role grew. The screen can hold an empty value that the member never saw. */
-export const oldScreenReason = (key: string): string =>
-  `Nothing was saved. Your role can set the field ${key} now. Load the page again, and then make the change.`;
+/** SHARE-1f-2. A write that names a field which the member does not set or does not read. `key` is its name in the app. */
+export const closedKeyReason = (key: string): string =>
+  `Nothing was saved. You cannot change the field ${key} on this screen. If your rights changed, load the page again.`;
+/** SHARE-1f-2. A write after the rights changed. The screen can hold an empty value that the member never saw. */
+export const OLD_SCREEN_REASON =
+  "Nothing was saved. The page is older than your rights in this app. Load the page again, and then make the change.";
 /** STU-FILE Q6. The reason of a `door.pickFile` in a host with no picker. */
 export const NO_PICKER_REASON = "This screen cannot pick a file here.";
 /** STU-FILE Q6. The reason of a `door.file` or a `door.download` on a door that reads no file. */
@@ -1462,17 +1463,19 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   viewer();
   /**
    * The refusal of a write of `data`, or null. It is about lost values and plain words, and the door decides the rest.
-   * An update stops only at a key whose stored value the screen could not show, because the door takes an unchanged
-   * value of each other closed key. A create has nothing to lose, so only a closed key with a value stops there. The door
+   * An update stops at a key whose stored value the screen could not show, because the door takes an unchanged value of
+   * each other closed key. It stops at a line under a closed lines key too: the door takes no such line, also with no
+   * change, and the rights of the page can be old. A create has nothing to lose, so only a closed key with a value stops there. The door
    * drops `null` there, and "" of an optional field with no level. An undefined value never leaves the page.
    */
   const shutKey = (who: Rights, object: string, verb: string, data: unknown): BridgeCallError | null => {
     for (const [key, value] of data && typeof data === "object" && !Array.isArray(data) ? Object.entries(data) : []) {
       if (value === undefined) continue;
       const blank = value === null || (typeof value === "string" && !value.trim());
-      const stop = verb !== "create" ? hiddenStop(memory, who, object, key) : !blank && !maySet(who, object, key) ? "closed" : null;
-      if (stop) return new BridgeCallError("door_refused", stop === "old" ? oldScreenReason(key) : closedKeyReason(key));
       const child = who.childOf?.[`${object}.${key}`];
+      const shut = !maySet(who, object, key) && (verb === "create" ? !blank : !!child && Array.isArray(value) && value.length > 0);
+      const stop = shut ? "closed" : verb === "create" ? null : hiddenStop(memory, who, object, key);
+      if (stop) return new BridgeCallError("door_refused", stop === "old" ? OLD_SCREEN_REASON : closedKeyReason(key));
       for (const line of child && Array.isArray(value) ? value as ({ id?: unknown; data?: unknown } | null)[] : []) {
         const no = shutKey(who, child!, line?.id !== undefined ? "update" : "create", line?.data);
         if (no) return no;
@@ -1480,11 +1483,26 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     }
     return null;
   };
-  /** The body of a create with no empty list of a closed key: the door refuses that list, and it holds no value. */
-  const noEmptyLists = (who: Rights, object: string, body: Record<string, unknown>, sent: Record<string, unknown>): Record<string, unknown> => {
-    const data = sent.data && typeof sent.data === "object" ? sent.data as Record<string, unknown> : {};
-    const kept = Object.entries(data).filter(([key, v]) => !(Array.isArray(v) && v.length === 0 && !maySet(who, object, key)));
-    return kept.length === Object.keys(data).length ? body : { ...sent, data: Object.fromEntries(kept) };
+  /**
+   * The data of a write with no empty list of a closed key in a new record or a new line: the door refuses that list, and
+   * it holds no value. An update keeps its own lists. The answer is `data` itself when nothing leaves it.
+   */
+  const noEmptyLists = (who: Rights, object: string, verb: string, data: unknown): unknown => {
+    if (!data || typeof data !== "object" || Array.isArray(data)) return data;
+    const all = Object.entries(data);
+    const kept = all.flatMap(([key, v]): [string, unknown][] => {
+      if (!Array.isArray(v)) return [[key, v]];
+      if (verb === "create" && v.length === 0 && !maySet(who, object, key)) return [];
+      const child = who.childOf?.[`${object}.${key}`];
+      if (!child) return [[key, v]];
+      const lines = v.map((line: { id?: unknown; data?: unknown } | null) => {
+        const was = line?.data;
+        const now = noEmptyLists(who, child, line?.id !== undefined ? "update" : "create", was);
+        return now === was ? line : { ...line, data: now };
+      });
+      return [[key, lines.some((line, i) => line !== v[i]) ? lines : v]];
+    });
+    return kept.length === all.length && kept.every(([, v], i) => v === all[i][1]) ? data : Object.fromEntries(kept);
   };
   // The last click write of this member: its answer, and when it ended (infinite while it runs).
   let last: { saved: Promise<boolean>; endedAt: number } | null = null;
@@ -1683,10 +1701,8 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
         } catch {
           throw new BridgeCallError("door_refused", BYTES_REASON);
         }
-        if (write[2] === "create") {
-          body = noEmptyLists(who, write[1], body, sent);
-          if (body !== given) sent = body;
-        }
+        const data = noEmptyLists(who, write[1], write[2], sent.data);
+        if (data !== sent.data) body = sent = { ...sent, data };
         const no = shutKey(who, write[1], write[2], sent.data);
         if (no) throw no;
       }

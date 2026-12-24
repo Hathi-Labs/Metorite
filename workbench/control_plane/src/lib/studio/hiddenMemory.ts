@@ -40,16 +40,20 @@ export function noteHidden(memory: HiddenMemory, who: Rights | undefined): void 
 }
 
 /**
- * Must an update that names `key` stop? "closed": the role does not set the key, and the screen may hold a blank for it.
- * "old": the role grew, and the screen may still hold that blank. Null: the door decides.
+ * Must an update that names `key` stop? "closed": the member does not read the key now, so the screen can hold a blank
+ * for a stored value. "old": the rights grew, and the screen can still hold that blank. Null: the door decides.
  *
- * ⚠️ An object with no list and no get stops nothing while that stays so. An app can declare a write only, and the door
- * takes it. A key that is hidden and not closed is a computed one, and the door refuses each write of it.
+ * ⚠️ A hidden key stops when it is not closed too. The rights of the page can be old, so the door can take a key that
+ * it refused before. An object that `can` does not name was never read, so each of its keys stops.
+ * An object with no list and no get stops nothing while that stays so. An app can declare a write only, and its screen
+ * holds no value of a record. A member who reads no record of it has each key in `unread`.
  */
 export function hiddenStop(memory: HiddenMemory, who: Rights, object: string, key: string): "closed" | "old" | null {
-  if (isBlind(who, object, key)) return "closed";
-  const one = who.can && Object.hasOwn(who.can, object) ? who.can[object] : undefined;
-  if (!one || one.closed.includes(key) || one.unread?.includes(key)) return null;
+  if (!who.can) return null;
+  const one = Object.hasOwn(who.can, object) ? who.can[object] : undefined;
+  if (!one) return "old";
+  if (one.unread?.includes(key) || isBlind(who, object, key)) return "closed";
+  if (one.closed.includes(key)) return null;
   const grown = memory.read !== null && !memory.read.has(object) && readable(who, object);
   return grown || memory.keys.has(`${object}.${key}`) ? "old" : null;
 }

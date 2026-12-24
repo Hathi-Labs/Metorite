@@ -1479,6 +1479,30 @@ def test_r8_a_lines_key_is_closed_when_the_member_writes_no_line(rworld) -> None
     assert _run(w, go) == [(200, []), (422, ["tasks"]), (403, [])]
 
 
+def test_r8_the_door_takes_no_line_under_a_closed_lines_key(rworld) -> None:
+    """SHARE-1f-2 round 5. The lead writes the job only. The door refuses a line that is
+    there, also when its value did not change, and it takes an empty list. So the bridge
+    of a code screen stops such a line (``ccBridge.shutKey``)."""
+    w = rworld
+
+    async def go() -> list[Any]:
+        await _map(w, w.app, {"clerk": [ANA]})
+        status, made = await _write_door(w.a, ANA, w.app, "job_create", {"data": {
+            "title": "Roof", "tasks": [{"data": {"text": "one"}}]}})
+        assert status == 200, made
+        job, line = made["record"]["id"], made["lines"]["tasks"][0]
+        out = []
+        for role in ("clerk", "lead"):
+            await _map(w, w.app, {role: [ANA]})
+            for lines in ([{"id": line, "data": {"text": "one"}}], []):
+                got = await _write_door(w.a, ANA, w.app, "job_update", {
+                    "id": job, "data": {"title": "Roof", "tasks": lines}})
+                out.append((got[0], got[1].get("code")))
+        return out
+
+    assert _run(w, go) == [(200, None), (200, None), (422, "access_denied"), (200, None)]
+
+
 def _lines_manifest(mid: str) -> dict[str, Any]:
     """`part` and `kid` declare a list only, so no role has a write verb of them. The
     clerk writes both through `job`. `code` is required and hidden from the clerk, so

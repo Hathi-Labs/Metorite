@@ -20,7 +20,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  NO_CARD_REASON, NO_DELETE_REASON, PRESS_AGAIN_REASON, SCREEN_CALL_LIMITS, SECOND_WRITE_REASON, closedKeyReason, oldScreenReason, screenDispatcher,
+  NO_CARD_REASON, NO_DELETE_REASON, PRESS_AGAIN_REASON, SCREEN_CALL_LIMITS, SECOND_WRITE_REASON, OLD_SCREEN_REASON, closedKeyReason, screenDispatcher,
 } from "@/app/build/apps/lib/ccBridge";
 import StudioForm from "@/components/studio/StudioForm";
 import { rowSubject } from "@/components/studio/StudioTable";
@@ -410,10 +410,10 @@ describe("a code screen of a member with no app of their own", () => {
     };
     const send = async (args: unknown[]) => { const g = grown(); g.who.now = RIGHTS([]); return why(g.d({ method: "door.run", args })); };
     const update = "object:job.update";
-    expect(await send([update, { id: "r1", data: { note: "a", cost: null } }])).toBe(oldScreenReason("cost"));
+    expect(await send([update, { id: "r1", data: { note: "a", cost: null } }])).toBe(OLD_SCREEN_REASON);
     // A bare row, which the door wraps later. And the line of a save.
-    expect(await send([update, { id: "r1", note: "a", cost: null }])).toBe(oldScreenReason("cost"));
-    expect(await send([update, { id: "r1", data: { lines: [{ data: { price: 1 } }, { id: "l1", data: { price: null } }] } }])).toBe(oldScreenReason("price"));
+    expect(await send([update, { id: "r1", note: "a", cost: null }])).toBe(OLD_SCREEN_REASON);
+    expect(await send([update, { id: "r1", data: { lines: [{ data: { price: 1 } }, { id: "l1", data: { price: null } }] } }])).toBe(OLD_SCREEN_REASON);
     expect(await send([update, { id: "r1", data: { note: "a", cost: undefined, lines: [{ id: undefined, data: { price: 2 } }] } }])).toBe("ran");
     // A new line and a new record have nothing to lose. `title` was closed and the member read it, so the screen shows it.
     expect(await send([update, { id: "r1", data: { title: "a", lines: [{ data: { price: 1 } }] } }])).toBe("ran");
@@ -427,11 +427,11 @@ describe("a code screen of a member with no app of their own", () => {
     g.who.now = RIGHTS(["cost"]);
     await g.d({ method: "door.read", args: [{ action: "job_list" }] });
     g.who.now = RIGHTS([]);
-    expect(await why(g.d({ method: "door.run", args: [update, { id: "r1", cost: null }] }))).toBe(oldScreenReason("cost"));
+    expect(await why(g.d({ method: "door.run", args: [update, { id: "r1", cost: null }] }))).toBe(OLD_SCREEN_REASON);
     expect(g.ask).not.toHaveBeenCalled();
   });
   it("each reason is one that a screen shows", () => {
-    for (const r of [PRESS_AGAIN_REASON, SECOND_WRITE_REASON, NO_CARD_REASON, NO_DELETE_REASON, NO_ROLE_SENTENCE, ROLE_SENTENCE, closedKeyReason("cost"), oldScreenReason("cost")]) {
+    for (const r of [PRESS_AGAIN_REASON, SECOND_WRITE_REASON, NO_CARD_REASON, NO_DELETE_REASON, NO_ROLE_SENTENCE, ROLE_SENTENCE, closedKeyReason("cost"), OLD_SCREEN_REASON]) {
       expect(isMemberReason(r), r).toBe(true);
     }
   });
@@ -563,7 +563,7 @@ describe("no block reads the owner for a write", () => {
     code = code.replace(PARTS, (m) => (m === '"owner"' || m === '"viewer"' ? m : m[0] === '"' ? '""' : m.replace(/[^\n]/g, "")));
     const raw = src.split("\n");
     return code.split("\n").flatMap((line, i) => (
-      /\b(owner|isOwner)\b|[!=]==?\s*"viewer"|"viewer"\s*[!=]==?/.test(line.replace(/>[A-Za-z][A-Za-z ,.']* [A-Za-z ,.']*</g, "><")) ? [raw[i].trim()] : []));
+      /\b(owner|isOwner)\b|[!=]==?\s*["`]viewer["`]|["`]viewer["`]\s*[!=]==?/.test(line.replace(/>[A-Za-z][A-Za-z ,.']* [A-Za-z ,.']*</g, "><")) ? [raw[i].trim()] : []));
   }
   /** The lines of a file that have no reason, and the reasons with a wrong count of lines. */
   function judge(p: string, src: string): { open: string[]; left: string[] } {
@@ -588,7 +588,7 @@ describe("no block reads the owner for a write", () => {
     for (const line of ["if (!ctx.owner) return;", "const canWrite = updateDeclared && owner;", "if (owner) save();", "x = { editable: owner };",
       "editable={isOwner}", 'const may = access === "owner";', "edit={controls.owner}", "{controls.owner ? <Edit /> : null}", "f(a && owner, can)",
       'if (d.access !== "viewer") save();', "if (d.access === 'viewer') return;", "const may = access === 'owner';", 'const may = "viewer" === access;', "const may = n > 0 && owner && n < 9;", 'pick("image/*") || owner; /* all */',
-      'const url = "https://x"; if (owner) save();']) {
+      'const url = "https://x"; if (owner) save();', "if (d.access !== `viewer`) save();", "const may = `viewer` === access;", "const may = access === `owner`;"]) {
       expect(ownerLines(line), line).toEqual([line]);
     }
     for (const line of ["// the owner writes", 'const s = "Only its owner can change it.";', "mayWrite({ owner, can }, n)", "owner: boolean;", "<p>Tell the owner of the app.</p>"]) {

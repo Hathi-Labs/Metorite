@@ -58,9 +58,9 @@ vi.mock("@/app/build/apps/lib/ccBridge", async (real) => {
   };
 });
 
-import { oldScreenReason } from "@/app/build/apps/lib/ccBridge";
+import { OLD_SCREEN_REASON, closedKeyReason } from "@/app/build/apps/lib/ccBridge";
 import CustomScreen from "@/components/studio/CustomScreen";
-import { type Rights, parseCan } from "@/lib/studio/memberCan";
+import { ROLE_SENTENCE, type Rights, parseCan } from "@/lib/studio/memberCan";
 
 const VERBS = ["list", "get", "create", "update"];
 const HID = ["done", "memo", "num"];
@@ -105,9 +105,9 @@ describe("a role that grows while the frame of a code screen stays", () => {
     const b = block(READS);
     await b.show();
     await b.show({ rights: GROWN });
-    expect(await b.save({ title: "a", memo: "", num: null, done: false })).toBe(oldScreenReason("memo"));
-    expect(await b.save({ title: "a", done: false })).toBe(oldScreenReason("done"));
-    expect(await b.save({ lines: [{ id: "l1", data: { text: "x", price: null } }] })).toBe(oldScreenReason("price"));
+    expect(await b.save({ title: "a", memo: "", num: null, done: false })).toBe(OLD_SCREEN_REASON);
+    expect(await b.save({ title: "a", done: false })).toBe(OLD_SCREEN_REASON);
+    expect(await b.save({ lines: [{ id: "l1", data: { text: "x", price: null } }] })).toBe(OLD_SCREEN_REASON);
     expect(b.ask).not.toHaveBeenCalled();
     // The rest goes out: a key that the member read, an undefined one, a new line and a new record.
     expect(await b.save({ title: "a", memo: undefined, lines: [{ data: { price: 1 } }] })).toBe("ran");
@@ -118,9 +118,9 @@ describe("a role that grows while the frame of a code screen stays", () => {
     await b.show();
     // The door and the role change in one render, as `createDoorKeeper` does it.
     await b.show({ rights: GROWN, door: { scope: "t2" } });
-    expect(await b.save({ memo: "" })).toBe(oldScreenReason("memo"));
+    expect(await b.save({ memo: "" })).toBe(OLD_SCREEN_REASON);
     await b.show({ door: { scope: "t3" } });
-    expect(await b.save({ memo: "" })).toBe(oldScreenReason("memo"));
+    expect(await b.save({ memo: "" })).toBe(OLD_SCREEN_REASON);
   });
   it("a role that shrinks and grows with no call of the screen in between counts", async () => {
     const b = block(GROWN);
@@ -128,7 +128,7 @@ describe("a role that grows while the frame of a code screen stays", () => {
     expect(await b.save({ memo: "x" })).toBe("ran");
     await b.show({ rights: READS });
     await b.show({ rights: GROWN });
-    expect(await b.save({ memo: "" })).toBe(oldScreenReason("memo"));
+    expect(await b.save({ memo: "" })).toBe(OLD_SCREEN_REASON);
   });
   it("a new load of the frame clears the memory", async () => {
     const b = block(READS);
@@ -144,7 +144,7 @@ describe("a role that grows while the frame of a code screen stays", () => {
       const b = block(first);
       await b.show();
       await b.show({ rights: GROWN });
-      expect(await b.save({ text: "" }, "object:part.update")).toBe(oldScreenReason("text"));
+      expect(await b.save({ text: "" }, "object:part.update")).toBe(OLD_SCREEN_REASON);
     }
     h.slots = [];
     const only = block(no({ part: { verbs: ["update"], closed: [], unread: [] } }));
@@ -161,7 +161,59 @@ describe("a role that grows while the frame of a code screen stays", () => {
     await old.show();
     await old.show({ rights: rights({ job: { verbs: VERBS, closed: [] } }) });
     expect(await old.save({ title: "a" })).toBe("ran");
-    expect(await old.save({ memo: "" })).toBe(oldScreenReason("memo"));
+    expect(await old.save({ memo: "" })).toBe(OLD_SCREEN_REASON);
+  });
+  it("the rights of the page are old, and the door has a larger role: a key that is hidden now stops, closed or not", async () => {
+    // The member writes `job` and only reads `part`. An admin gives the role that writes `part`, and the page reads nothing again.
+    const old = (shut: string[]) => rights({ job: { verbs: VERBS, closed: shut, unread: ["total"] }, part: { verbs: ["list", "get"], closed: [], unread: ["price"] } });
+    const line = { lines: [{ id: "l1", data: { text: "a", price: null } }] };
+    const b = block(old(["lines"]));
+    await b.show();
+    expect(await b.save(line)).toBe(closedKeyReason("lines"));
+    // Also a line that names no hidden key: the page knows that the member writes no line.
+    expect(await b.save({ lines: [{ id: "l1", data: { text: "a" } }] })).toBe(closedKeyReason("lines"));
+    // `total` is a computed key: hidden, and not closed.
+    expect(await b.save({ title: "a", total: null })).toBe(closedKeyReason("total"));
+    expect(b.ask).not.toHaveBeenCalled();
+    // No line holds no value, and an undefined key never leaves the page.
+    expect(await b.save({ title: "a", lines: [], total: undefined })).toBe("ran");
+    h.slots = [];
+    const open = block(old([]));
+    await open.show();
+    expect(await open.save(line)).toBe(closedKeyReason("price"));
+    expect(await open.save({ text: "a", price: null }, "object:part.update")).toBe(ROLE_SENTENCE);
+    expect(open.ask).not.toHaveBeenCalled();
+    expect(await open.save({ lines: [{ id: "l1", data: { text: "a" } }] })).toBe("ran");
+  });
+  it("an object with no list and no get in the same window: a hidden key stops, and one with no hidden key goes out", async () => {
+    const part = (unread: string[]) => rights({ job: { verbs: VERBS, closed: [], unread: [] }, part: { verbs: ["update"], closed: [], unread } });
+    for (const [unread, words] of [[["text", "price"], closedKeyReason("price")], [[], "ran"]] as const) {
+      h.slots = [];
+      const b = block(part([...unread]));
+      await b.show();
+      expect(await b.save({ price: 5 }, "object:part.update")).toBe(words);
+      expect(await b.save({ lines: [{ id: "l1", data: { price: 5 } }] })).toBe(words);
+    }
+    // An object that the rights do not name was never read.
+    h.slots = [];
+    const none = block(rights({ job: { verbs: VERBS, closed: [], unread: [] } }));
+    await none.show();
+    expect(await none.save({ lines: [{ id: "l1", data: { price: null } }] })).toBe(OLD_SCREEN_REASON);
+    expect(await none.save({ lines: [{ data: { price: 5 } }] })).toBe("ran");
+  });
+  it("an empty list of a closed key leaves each new line, on a create and on an update", async () => {
+    const b = block(rights({ job: { verbs: VERBS, closed: ["tags"], unread: [] }, part: { verbs: VERBS, closed: ["tags"], unread: [] } }));
+    await b.show();
+    const lines = [{ data: { text: "a", tags: [] } }, { id: undefined, data: { tags: [], done: [] } }, { id: "l1", data: { tags: [] } }];
+    const sent = [{ data: { text: "a" } }, { id: undefined, data: { done: [] } }, { id: "l1", data: { tags: [] } }];
+    expect(await b.save({ title: "a", tags: [], lines })).toBe("ran");
+    expect(b.ask.mock.calls[0][1]).toEqual({ id: "r1", data: { title: "a", tags: [], lines: sent } });
+    expect(await b.save({ title: "a", tags: [], lines }, "object:job.create")).toBe("ran");
+    expect(b.ask.mock.calls[1][1]).toEqual({ data: { title: "a", lines: sent } });
+    // The body stays the one that the screen gave when nothing leaves it.
+    const same = { id: "r1", data: { lines: [{ data: { text: "a" } }] } };
+    await h.bridge!.dispatcher({ method: "door.run", args: ["object:job.update", same] });
+    expect(b.ask.mock.calls[2][1]).toBe(same);
   });
   it("the owner and the flag off note nothing and stop nothing", async () => {
     for (const who of [{ owner: true }, { owner: false }] as Rights[]) {
