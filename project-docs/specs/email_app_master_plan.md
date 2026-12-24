@@ -778,6 +778,7 @@ The hold protects a Done by hand only, and the window of 10 minutes a move back.
 **The verdict.** A conversation label that came back is stale only when two things
 are true. It is in `labels_before` of the last status write. And the push did not
 finish, or it ended after the start of the sync.
+
 The start is `email_sync_log.started_at`, plus the time that an import or a history
 share took before the read. The process measures that duration only. Each time comes
 from the database clock.
@@ -789,9 +790,12 @@ verdict sends nothing to the mail server.
 
 A cleanup label that is gone, and that `labels_before` names, teaches no exclude.
 The last act took it off, so its absence is no news. That holds after a later write
-of a rule too. It ends when the label comes back and is not stale. The label then
-leaves `labels_before`, and its next removal teaches again. An open act keeps its
-list, and a newer act wins over that write.
+of a rule too.
+
+It ends when the label comes back in a read that began after the push ended. The
+label then leaves `labels_before`, and its next removal teaches again. An open act
+keeps its list, and a newer act wins over that write. The time limit of the repairs
+(5 s) holds for this write too. After it, one removal teaches nothing.
 
 Limits that stay:
 
@@ -828,7 +832,11 @@ Limits that stay:
   stay. Main does that too.
 - `converge` can send two rounds and not one, when it finds a message row busy.
 - `converge` sends no cleanup label. The mail server keeps a Newsletter that a Done
-  took off in the app, and the next sync learns it as a new one. Main does that too.
+  took off in the app, and the next sync brings it back in the app. It writes no
+  include, because the label set of the provider did not move (task 6640).
+- A rule ends an act while its push still runs, so the end of that push is not stored.
+  A sync can read the mail between the two. That read counts as a new one. It can
+  take a cleanup label out of the list, and the next sync then teaches a false exclude.
 - A label that a RULE could not remove at the mail server is on no list of an act.
 - The label in the app can be wrong for the moment between the write of the sync and
   the verdict. It stays wrong when another writer holds the rows for 1.7 s,
@@ -847,8 +855,8 @@ Limits that stay:
   cleanup labels of `labels_before` too. Leave a Newsletter that the member added
   later.
 - `converge` must also send the removal of those cleanup labels. It does not today.
-  So the mail server keeps a Newsletter that a Done took off, and that is the cause
-  of the false include above.
+  So the mail server keeps a Newsletter that a Done took off, and it comes back in the
+  app.
 - When the sweep closes an act, keep `labels_before`. The rule about removals reads it.
 - Hold no session across a provider call. Limit the threads of one cycle. Back off,
   and give up at some point.

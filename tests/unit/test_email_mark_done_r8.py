@@ -4499,6 +4499,8 @@ async def test_the_member_undoes_a_newsletter_that_the_server_kept(
         assert w.state()[1] == {label, "Newsletter"}
         assert w.opinion() == ([old], True)
         assert _row(db, w.box, w.thread).classified_at == stamp
+        # The label never left the server, so nobody added it (task 6640).
+        assert _patterns(db, w.box) == set()
         w.server.remote[w.pmid] = {label}
         await w.sync()
     assert w.state() == (status, {label}, {label})
@@ -4691,3 +4693,54 @@ async def test_the_later_label_job_of_a_busy_fix_ends_the_act(
     # The message that refused wears "FYI" there, and the job did not know it.
     assert ("FYI" in w.server.remote[other]) is open_before
     assert w.opinion()[1] is not open_before
+
+
+async def test_a_read_from_before_the_push_ends_no_rule_about_removals(
+    db, monkeypatch,
+):
+    """(6501, F1) The sync reads the mail with "Newsletter". The Fix takes it
+    off, whole. A rule writes the status, so the act ends. Then the sync stores
+    its old read. That label did not come back, so it stays in the list, and
+    its absence in the next sync teaches no exclude."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    _rule(db, w.box, "Newsletter", "Newsletter", None)
+    _set_labels(db, w.mail, ["Newsletter"])
+    w.server.remote[w.pmid] = {"Newsletter"}
+
+    async def act() -> None:
+        await w.fix()
+        assert w.opinion() == (["Newsletter"], True)
+        await _write_automated(db, w, "NEEDS_REPLY")
+
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        await _in_a_sync(w, act, before_read=False)
+        assert w.state()[1] == {"Newsletter"}
+        await w.sync()
+    assert w.state() == _FIXED
+    assert _patterns(db, w.box) == set()
+
+
+async def test_a_label_leaves_the_list_only_inside_the_time_limit(
+    db, monkeypatch,
+):
+    """(6501, 9) The write that takes a label out of the list is under the
+    limit of the repairs. A KNOWN LIMIT: after it, the next removal of that
+    label teaches nothing."""
+    from gateway.routes.email.automation import stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    _rule(db, w.box, "Newsletter", "Newsletter", None)
+    _set_labels(db, w.mail, ["FYI", "Newsletter"])
+    w.server.remote[w.pmid] = {"FYI", "Newsletter"}
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        await w.fix()
+        await w.sync()
+        monkeypatch.setattr(stale_labels, "_REPAIR_TOTAL_S", 0)
+        w.server.remote[w.pmid] = {"Needs Reply", "Newsletter"}
+        await w.sync()
+        assert w.opinion() == (["FYI", "Newsletter"], True)
+        w.server.remote[w.pmid] = {"Needs Reply"}
+        await w.sync()
+    assert _patterns(db, w.box) == {("LABEL_ADDED", THEM, False)}

@@ -40,7 +40,7 @@ labels go right again, and the mail server hears nothing from here.
 A cleanup label that is GONE, and that ``labels_before`` names, teaches nothing
 either. The act took it off, so its absence is no news, and a false exclude
 would hide a sender. This one rule reads ``labels_before`` after a later status
-write too. It ends for a label that comes back and is not stale: the label then
+write too. It ends when a read from after the push shows the label again: it then
 leaves ``labels_before`` (:func:`_forget`), and its next removal is news.
 
 ⚠️ A label that a RULE puts on again never comes back in a sync, because the
@@ -82,9 +82,10 @@ _MARK_LOCK_MS = 2000
 #: local repair. The sync holds its mailbox lock meanwhile, so they are short.
 _REPAIR_DELAYS: tuple[float, ...] = (0, 0.2, 0.5, 1)
 
-#: No local repair of ONE sync starts later than this, in seconds. The last one
-#: ends its own try, which can wait for a connection. A thread after that keeps
-#: the label of the read in the app. It still teaches nothing.
+#: No local repair and no :func:`_forget` of ONE sync starts later than this, in
+#: seconds. The last one ends its own try, which can wait for a connection. A
+#: thread after that keeps the label of the read in the app. It still teaches
+#: nothing.
 _REPAIR_TOTAL_S = 5.0
 
 _CLEANUP_LOWER = frozenset(lab.lower() for lab in CLEANUP_CATEGORIES)
@@ -303,14 +304,18 @@ async def mark_pushed(
 
 #: The rows of ``:tids`` with an act. ``late``: the LAST write is that act, and
 #: its push did not finish, or finished after ``:started``. A read with no known
-#: start counts as a new one.
+#: start counts as a new one. ``fresh``: the read began after the push ended.
+#: ⚠️ It is not "not late": a later status write ends the act, and the read can
+#: still be older than the push.
 _OPEN_SQL = """
     SELECT s.thread_id, s.status, s.classified_at, s.labels_before,
            s.labels_pushed_at,
            COALESCE(s.labels_pushed_at >= s.classified_at
                 AND (s.labels_pushed_at = s.classified_at
                      OR CAST(:started AS timestamptz) < s.labels_pushed_at),
-                false) AS late
+                false) AS late,
+           COALESCE(CAST(:started AS timestamptz) >= s.labels_pushed_at,
+                    true) AS fresh
       FROM email_thread_status s
      WHERE s.account_id = CAST(:aid AS uuid) AND s.thread_id = ANY(:tids)
        AND s.labels_before IS NOT NULL
@@ -363,7 +368,7 @@ async def settle_stale(
     - A cleanup label that the last act took off, and that is gone, teaches no
       exclude. This holds for each thread, also when nothing came back. A
       thread with no local repair needs it at the next sync. It ends when the
-      label comes back and is not stale (:func:`_forget`).
+      label comes back in a read from after the push (:func:`_forget`).
 
     The label of the status now is never in ``labels_before``. A fault of the
     read leaves the learner as before."""
@@ -402,8 +407,9 @@ async def settle_stale(
         shed[row.thread_id] = _low(row.labels_before) & _CLEANUP_LOWER
         stale = came[row.thread_id] & _low(row.labels_before)
         if not row.late:
-            if stale & shed[row.thread_id]:
-                await _forget(account_id, row, stale & shed[row.thread_id])
+            back = stale & shed[row.thread_id]
+            if back and row.fresh and time.monotonic() < deadline:
+                await _forget(account_id, row, back)
             continue
         if not stale:
             continue
@@ -427,9 +433,12 @@ async def settle_stale(
 async def _forget(account_id: str, row: Any, back: set[str]) -> None:
     """The cleanup labels *back* came back on the thread of *row*, and the
     learner sees them. Take them out of ``labels_before``, so a later removal
-    is news again. Best effort: after a fault, that removal teaches nothing.
+    is news again. Best effort: after a fault, or after the time limit of the
+    repairs, that removal teaches nothing.
 
-    - Only for an act that is not late, so an open act keeps its list.
+    - Only for an act that is not late, so an open act keeps its list. And only
+      for a read that is ``fresh``: an older read shows the label from before
+      the act, so nothing came back.
     - ``labels_pushed_at`` names the act. A newer act has another one and wins.
       A status write of a rule leaves it, and changes nothing here.
     - One status row in a transaction of its own, so it is in no lock cycle."""
