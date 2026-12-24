@@ -52,6 +52,20 @@ another source of its mail or from another mail of its thread
 and each later chase count once. Both write orders use this one test, so a
 second read never brings a removed row back into the same thread.
 
+**A number that comes again (MIQ-9j).** A PO that somebody sends again in a new
+thread keeps its row in the FIRST mail. So the lookup of the body finds no
+number in its own mail or thread. Two steps close this, only while the row of
+the number is in ANOTHER mail (:data:`_HOLDS`). A number with its row in this
+mail follows :func:`_number_takes` alone:
+
+* The number came first. The caller passes ``numbers``, the numbered facts that
+  the other sources of the mail have COMMITTED. An equal fact with no ``ref``
+  gets no row. It counts in ``kept``.
+* The number comes later. It removes the equal, open facts with no ``ref`` of
+  the other sources of its mail.
+
+A payment or a credit of another mail never holds (:data:`MONEY_MOVED`).
+
 ⚠️ Never let a clearer fact take the place of one with a ``ref``. The number is
 the only proof that two equal orders are two (review of 68e06341f6).
 
@@ -70,6 +84,7 @@ import hashlib
 import re
 import unicodedata
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
@@ -92,6 +107,7 @@ __all__ = [
     "FACT_FIELDS",
     "SENT_AGAIN_DAYS",
     "Fact",
+    "Money",
     "WriteResult",
     "clean_text",
     "dedupe_key",
@@ -188,18 +204,29 @@ class Fact:
     due_on: date | None = None
 
 
+#: The type, the amount and the currency of a fact with an amount. Two facts of
+#: ONE mail are equal when these are equal, because they have one sender. The
+#: values are the ones of :func:`_clean`.
+Money = tuple[str, Decimal, str | None]
+
+
 @dataclass(frozen=True)
 class WriteResult:
     """What one :func:`write_facts` call did. ``written`` counts the rows that
-    it inserted or refined. ``kept`` counts the facts whose key a row of
-    ANOTHER source holds, which stays as it was. ``refused`` names the check
-    that stopped the write, and is None when the write ran."""
+    it inserted or refined. ``kept`` counts the facts with no row of their own:
+    a row of ANOTHER source holds them, and it stays as it was. ``refused``
+    names the check that stopped the write, and is None when the write ran.
+
+    ``numbers`` names the facts with a number and an amount that a row of
+    another mail holds now. ⚠️ Give them to the next write of the mail only AFTER
+    the commit of this one. Else a failed commit loses the order."""
 
     written: int = 0
     deleted: int = 0
     dropped: int = 0
     refused: str | None = None
     kept: int = 0
+    numbers: frozenset[Money] = frozenset()
 
 
 def _parse_orgs(raw: str) -> frozenset[str]:
@@ -434,7 +461,7 @@ def _number_takes(mail: str, source: str, sender: str, thread: str) -> str:
 # No rank is no match, so the fact starts a group. ``gm`` is the mail of the
 # STORED row. A fact that joined before left no mail to compare with.
 _GROUP_SQL = text(
-    "SELECT g.dedupe_key FROM email_insights g "
+    "SELECT g.dedupe_key, k.rank FROM email_insights g "
     "JOIN email_messages gm ON gm.id = g.message_id "
     "JOIN email_messages own ON own.id = CAST(:mid AS uuid) "
     "CROSS JOIN LATERAL (SELECT "
@@ -469,6 +496,44 @@ _DROP_UNNUMBERED_SQL = text(
     "AND p.fact_type = g.fact_type AND p.amount = g.amount "
     "AND p.currency IS NOT DISTINCT FROM g.currency "
     f"AND {_number_takes('p.message_id', 'p.attachment_id', 'p.counterpart_email', 'pm.thread_id')}")
+
+#: The types that tell of money that moved. The number of such a mail can be the
+#: number of the INVOICE and not its own, so three equal parts of INV-9 are one
+#: key. Each mail is its own payment or refund, and the text of each later part
+#: is its only trace. Every other type names one document or one debt.
+MONEY_MOVED: tuple[str, ...] = ("payment_confirmation", "credit_note")
+
+#: True when the stored row ``g`` of a number of this mail holds the order from
+#: another mail (MIQ-9j). Then no other source of this mail needs a row for it.
+#: Three rows do not:
+#:
+#: * A row of THIS mail. :func:`_number_takes` knows its source and its version.
+#:   So one source that gives an order with and without a number keeps both, also
+#:   when another source repeats the number.
+#: * A row of ANOTHER person at a free mail host. The key of a number holds the
+#:   domain only, so PO-1 of two customers there is one key.
+#: * A type of :data:`MONEY_MOVED` of ANOTHER mail.
+_HOLDS = ("(g.message_id <> CAST(:mid AS uuid) "
+          f"AND {_same_sender('g.counterpart_email', 'CAST(:sender AS text)')} "
+          f"AND g.fact_type <> ALL(CAST(ARRAY[{', '.join(map(repr, MONEY_MOVED))}] AS text[])))")
+
+_HELD_SQL = text(
+    "SELECT g.dedupe_key FROM email_insights g "
+    "WHERE g.account_id = CAST(:aid AS uuid) "
+    f"AND g.dedupe_key = ANY(CAST(:keys AS text[])) AND {_HOLDS}")
+
+# The number of THIS write takes the equal facts with none of the other sources
+# of its mail (MIQ-9j). Its own row is in another mail. A row that the member
+# marked stays. The ``dedupe_key`` of the number is not read here, so
+# the caller asks _HELD_SQL first.
+_DROP_IN_MAIL_SQL = text(
+    "DELETE FROM email_insights p "
+    "WHERE p.account_id = CAST(:aid AS uuid) "
+    "AND p.message_id = CAST(:mid AS uuid) "
+    "AND p.attachment_id IS DISTINCT FROM CAST(:att AS uuid) "
+    "AND p.ref IS NULL AND p.state = 'open' "
+    "AND p.fact_type = :fact_type AND p.amount = CAST(:amount AS numeric) "
+    "AND p.currency IS NOT DISTINCT FROM CAST(:currency AS char(3))")
 
 # Same extractor, LOWER number, same message and source, and a key that this
 # write does not carry again.
@@ -518,29 +583,49 @@ def _refuse(reason: str, **ids: Any) -> WriteResult:
     return WriteResult(refused=reason)
 
 
+def _money(row: dict[str, Any]) -> Money:
+    return row["fact_type"], row["amount"], row["currency"]
+
+
 async def _take_unnumbered(
     db: Any, numbered: list[dict[str, Any]], joins: dict[str, Any],
-) -> int:
-    """Remove each stored fact with no ``ref`` that the stored row of a fact
-    in *numbered* takes. The count of the removed rows."""
+) -> tuple[int, frozenset[Money]]:
+    """Remove each stored fact with no ``ref`` that a fact in *numbered*
+    takes. The count of the removed rows, and the numbers that a row of another
+    mail holds."""
+    paid = [row for row in numbered if row["amount"] is not None]
+    if not paid:
+        return 0, frozenset()
+    held = {r.dedupe_key for r in (await db.execute(_HELD_SQL, {
+        **joins, "keys": [row["dedupe_key"] for row in paid]})).fetchall()}
     gone = 0
-    for row in numbered:
-        if row["amount"] is not None:
-            gone += (await db.execute(_DROP_UNNUMBERED_SQL, {
-                **joins, "key": row["dedupe_key"]})).rowcount or 0
-    return gone
+    for row in paid:
+        gone += (await db.execute(_DROP_UNNUMBERED_SQL, {
+            **joins, "key": row["dedupe_key"]})).rowcount or 0
+        if row["dedupe_key"] in held:
+            gone += (await db.execute(_DROP_IN_MAIL_SQL, {
+                **joins, **{k: row[k] for k in ("fact_type", "amount", "currency")},
+            })).rowcount or 0
+    return gone, frozenset(_money(row) for row in paid if row["dedupe_key"] in held)
 
 
 async def _joined_key(
     db: Any, row: dict[str, Any], joins: dict[str, Any], msg: Any,
-) -> str:
-    """The key of the stored row that *row* joins, or the key of a new group."""
+    numbers: Collection[Money],
+) -> str | None:
+    """The key of the stored row that *row* joins, or the key of a new group.
+    None: a number of another source of the mail holds the order (MIQ-9j), so
+    *row* gets no row. A marked row of this source goes first (rank 0)."""
     group = (await db.execute(_GROUP_SQL, {
         **{k: row[k] for k in ("fact_type", "amount", "currency")}, **joins,
         "window": SENT_AGAIN_DAYS * 86400})).fetchone()
+    if group is not None and group.rank == 0:
+        return str(group.dedupe_key)
+    if _money(row) in numbers:
+        return None
     if group is not None:
-        return group.dedupe_key
-    return row["dedupe_key"] + "|" + _group_suffix(
+        return str(group.dedupe_key)
+    return str(row["dedupe_key"]) + "|" + _group_suffix(
         msg.internet_message_id, msg.received_at, joins["mid"])
 
 
@@ -551,12 +636,19 @@ async def write_facts(
     attachment_id: str | None,
     version: str,
     facts: list[Fact],
+    *,
+    numbers: Collection[Money] = (),
 ) -> WriteResult:
     """Write the checked ``facts`` of one source of one message.
 
     ``attachment_id`` None means the body. ``version`` is the extractor
     version, for example ``fin-1``. ``db`` is a session of
     ``_tenant_session()``. The caller commits it.
+
+    ``numbers`` is the union of ``WriteResult.numbers`` of the OTHER sources of
+    this message whose writes are committed (MIQ-9j). Never put a number of
+    this source in it: one source that gives an order with and without a number
+    gives two.
 
     A message that is not in the mailbox, a file that is not in the message,
     or a mailbox whose member chose OFF writes nothing, and ``refused`` names
@@ -635,16 +727,17 @@ async def write_facts(
     if any(r["amount"] is not None for r in rows):
         await db.execute(_MAILBOX_LOCK_SQL, {"aid": aid})
     written = await upsert(numbered)
-    deleted = await _take_unnumbered(db, numbered, joins)
+    deleted, held = await _take_unnumbered(db, numbered, joins)
     # ⚠️ The lookup runs BEFORE the DELETE. A new version then finds its own
     # row, and the mark of the member stays.
     for row in plain:
         if row["amount"] is not None:
-            row["dedupe_key"] = await _joined_key(db, row, joins, msg)
+            row["dedupe_key"] = await _joined_key(db, row, joins, msg, numbers)
+    plain = [r for r in plain if r["dedupe_key"] is not None]
 
     # 2. The older facts of this message and source.
     deleted += (await db.execute(_DELETE_OLDER_SQL, {
-        **joins, "keys": [r["dedupe_key"] for r in rows],
+        **joins, "keys": [r["dedupe_key"] for r in (*numbered, *plain)],
     })).rowcount or 0
 
     # 3. The facts with no number.
@@ -657,4 +750,4 @@ async def write_facts(
     _log.info("email.insights.write", written=written, kept=kept,
               deleted=deleted, dropped=dropped, extractor_version=version, **ids)
     return WriteResult(written=written, deleted=deleted, dropped=dropped,
-                       kept=kept)
+                       kept=kept, numbers=held)

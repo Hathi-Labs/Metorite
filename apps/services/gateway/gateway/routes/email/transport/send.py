@@ -9,6 +9,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Literal
 
 from acb_auth import UserContext, get_current_user
 from acb_common import member_actions
@@ -111,6 +112,10 @@ class SendEmailRequest(BaseModel):
     cc: list[str] | None = None
     bcc: list[str] | None = None
     reply_to_message_id: str | None = None
+    # SG-5c (``email_app_master_plan.md`` §23.3.6 decision 6): what the mail is,
+    # for its signature. With None, a send with ``reply_to_message_id`` is a
+    # reply and any other one is new. The composer names a forward.
+    kind: Literal["new", "reply", "forward"] | None = None
     attachments: list[SendAttachment] | None = None
     # Workspace artifacts to attach (resolved to bytes server-side).
     artifacts: list[ArtifactAttachment] | None = None
@@ -416,7 +421,7 @@ async def send_email(
             quoted_thread = not req.body_markdown
             forms = await signature_forms(db, req.account_id)
             signature = forms.for_body(
-                "reply" if req.reply_to_message_id else "new", body_text,
+                req.kind or ("reply" if req.reply_to_message_id else "new"), body_text,
                 quoted_thread=quoted_thread)
             send_text, send_html = build_signed_bodies(
                 signature, body_text, body_html,
