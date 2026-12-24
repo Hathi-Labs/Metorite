@@ -63,11 +63,13 @@ import {
   recordsFailedText,
   refErrors,
   refProblem,
+  readLinkNames,
   removeField,
   startsRecordWrite,
   savedRecordState,
   stepNote,
   storedSummary,
+  storedValueLinks,
   studioWriteChangePair,
   studioWritePair,
   studioWriteShape,
@@ -609,6 +611,37 @@ describe("a record change starts the step (BRAIN-5c)", () => {
     expect(refProblem(drafts, "done")).toBeNull();
     expect(refErrors(fields, drafts)).toEqual({ title: LITERAL_ONLY_MESSAGE });
     expect(refErrors(fields, dataDrafts(fields, { title: "Fix the door" }))).toEqual({});
+  });
+
+  it("stores a linked record as { id }, and reads its name", async () => {
+    const at = field("at", "relation", { to: "visit" });
+    const far = field("deal", "relation", { to: "crm.deal" });
+    const fields = dataFields({ ...ticket, fields: [...ticket.fields, at, far] });
+    // The draft of a pick is the id. The store accepts `{ id: "<uuid>" }`.
+    const edit = dataEdit(fields, { ...dataDrafts(fields, { title: "Fix" }), at: RID });
+    expect(edit.ok && edit.patch.data.at).toEqual({ id: RID });
+    const change = updateEdit(fields, ["at"], { ...dataDrafts(fields, {}), at: RID });
+    expect(change.ok && change.patch.data).toEqual({ at: { id: RID } });
+
+    const withGet = [...actions, { id: "visit", uses: "object:visit.get" }];
+    const data = { at: { id: RID }, deal: { id: RID } };
+    expect(storedValueLinks(fields, data, withGet)).toEqual([{ to: "visit", id: RID }]);
+    expect(storedValueLinks(fields, data, actions)).toEqual([]);
+    const links = [{ to: "visit", id: RID }, { to: "visit", id: PID }];
+    const door = {
+      read: async (s: { args?: Record<string, unknown> }) => {
+        if (s.args?.id === PID) throw new Error("gone");
+        return [{ id: RID, place: "Plant 4" }];
+      },
+    } as unknown as Parameters<typeof readLinkNames>[0];
+    expect(await readLinkNames(door, [visit], links)).toEqual({ [RID]: "Plant 4" });
+  });
+
+  it("gives a stored link words in the read-only view, and only with the flag", () => {
+    const config = { package_id: PID, action: "add_ticket", data: { title: "Fix", at: { id: RID } } };
+    const value = (on: boolean) => storedSummary(config, "Tickets", on).find((l) => l.label === "at")?.value;
+    expect(value(true)).toBe("Linked item");
+    expect(value(false)).toBe(JSON.stringify({ id: RID }));
   });
 
   it("gives the approval its own words only above a write", () => {

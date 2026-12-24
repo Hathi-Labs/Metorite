@@ -383,6 +383,29 @@ describe("a record change can start the step (BRAIN-5c)", () => {
     expect(draw(write(edit), ctx("owner"), on())).toContain("remove the {{ marks");
   });
 
+  // Mutation: drop `pick` from `relations`. The id box of before comes back.
+  it("picks a linked record by name, and shows no id", () => {
+    const objects = [
+      { ...detail().objects[0], fields: [
+        ...detail().objects[0].fields,
+        { key: "at", type: "relation", label: "Visit", required: false, many: false, options: null, to: "visit", hot: false },
+      ] },
+      detail().objects[1],
+    ];
+    const actions = [...ACTIONS, { id: "visits", uses: "object:visit.list" }, { id: "visit", uses: "object:visit.get" }];
+    seed({ objects, actions, objectNames: ["ticket", "visit"] } as Partial<PackageDetail>);
+    put(`studio-write-links:${PID}:visit/${RID}`, { [RID]: "Plant 4" });
+    const linked = write({ ...stored, data: { title: "Fix", at: { id: RID } } });
+    const html = draw(linked, ctx("owner"), on());
+    expect(html).toContain("Plant 4");
+    expect(html).toContain("Change Visit");
+    expect(html).not.toContain(RID);
+    expect(html).not.toContain("The id of the linked record");
+    // Without the flag, the box of before.
+    expect(draw(linked, ctx("owner"), off)).toContain("The id of the linked record");
+    expect(draw(write(stored), ctx("owner"), on())).toContain("Search by name");
+  });
+
   it("gives another member the reason and no form", () => {
     seed();
     const html = draw(write(stored), ctx("other"), on());

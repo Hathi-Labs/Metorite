@@ -20,14 +20,15 @@
 
 import { useId, useMemo, useState } from "react";
 
-import { FormView } from "@/components/studio/StudioForm";
+import { FormView, type RelationPick } from "@/components/studio/StudioForm";
 import { SelectButton } from "@/components/ui/SelectButton";
 import Button from "@/components/ui/Button";
-import { labelOf } from "@/lib/studio/blocks";
+import { labelOf, type RelationNames } from "@/lib/studio/blocks";
 import { joinPages, moreLine, rowsMeta, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { blurProblem, type Drafts } from "@/lib/studio/formModel";
 import { fieldSpecs, recordName } from "@/lib/studio/packagePreview";
+import { relationTargets } from "@/lib/studio/relationPick";
 import {
   createDoorKeeper,
   getLivePackage,
@@ -63,6 +64,7 @@ import {
   offerLabel,
   packagePatch,
   packageView,
+  readLinkNames,
   recordGetSource,
   recordListSource,
   recordOptions,
@@ -74,6 +76,7 @@ import {
   removeField,
   savedRecordState,
   stepNote,
+  storedValueLinks,
   storedSummary,
   studioWriteShape,
   uneditableReason,
@@ -92,6 +95,12 @@ const PACKAGES_KEY = "/api/studio/packages";
 const PACKAGE_ID = /^[0-9a-fA-F-]{36}$/;
 const SET_NOTE = "Values set on this step. Save the workflow to keep them.";
 const KEPT_NOTE = "The step keeps its old values until each field is right.";
+
+/** What a field that links a record needs (BRAIN-5c). Empty: the plain id box of before. */
+interface Relations {
+  pick?: RelationPick;
+  names?: RelationNames;
+}
 
 const textOf = (config: Record<string, unknown>, key: string): string =>
   typeof config[key] === "string" ? (config[key] as string) : "";
@@ -148,6 +157,20 @@ export default function StudioWriteForm({
   const reason = isOwner ? uneditableReason(config, packageId ? known : undefined, view, fields) : null;
   const shape = studioWriteShape(nodeId, nodes, edges);
   const note = offer ? stepNote(offer.verb, config) : null;
+
+  // BRAIN-5c: a field that links a record picks it by name, as in the app, and
+  // stores `{ id }` only. The names of the stored links come from the read door.
+  const pick = useMemo<RelationPick | undefined>(
+    () => (recordWrite && owned && door
+      ? { door, targets: relationTargets(owned.objects, owned.actions), declared: owned.objectNames } : undefined),
+    [recordWrite, owned, door],
+  );
+  const links = pick && fields ? storedValueLinks(fields, config.data, owned?.actions) : [];
+  const linkNames = useCachedResource<RelationNames>(
+    links.length > 0 ? `studio-write-links:${packageId}:${links.map((l) => `${l.to}/${l.id}`).join(",")}` : null,
+    () => (door && owned ? readLinkNames(door, owned.objects, links) : Promise.resolve({})),
+  ).data;
+  const relations = { pick, names: linkNames };
   const apply = (patch: Record<string, unknown>) => onConfig(patch);
 
   const blocked = blockedNote(recordWrite);
@@ -188,7 +211,7 @@ export default function StudioWriteForm({
     );
 
   if (!isOwner || reason) {
-    const lines = storedSummary(config, packageName);
+    const lines = storedSummary(config, packageName, !!recordWrite);
     return (
       <div className="space-y-3">
         <p role="note" className="text-[10px] text-muted-foreground">
@@ -318,6 +341,7 @@ export default function StudioWriteForm({
       {offer && fields && offer.verb === "update" && (
         <UpdateForm
           checkRefs={!!recordWrite}
+          relations={relations}
           key={`change:${packageId}:${action}`}
           fields={fields}
           data={config.data}
@@ -328,6 +352,7 @@ export default function StudioWriteForm({
       {offer && fields && offer.verb === "create" && (
         <DataForm
           checkRefs={!!recordWrite}
+          relations={relations}
           key={`create:${packageId}:${action}`}
           fields={fields}
           data={config.data}
@@ -482,7 +507,9 @@ function UpdateForm({
   title,
   onApply,
   checkRefs,
+  relations,
 }: {
+  relations: Relations;
   /** BRAIN-5c: a `{{` shows its message at the field at once, and not only on the button. */
   checkRefs: boolean;
   fields: readonly FieldSpec[];
@@ -547,6 +574,7 @@ function UpdateForm({
         fields={shown}
         drafts={drafts}
         errors={errors}
+        {...relations}
         formId={formId}
         title={title}
         submitLabel="Use these values"
@@ -586,7 +614,9 @@ function DataForm({
   title,
   onApply,
   checkRefs,
+  relations,
 }: {
+  relations: Relations;
   /** BRAIN-5c: as in `UpdateForm`. */
   checkRefs: boolean;
   fields: readonly FieldSpec[];
@@ -625,6 +655,7 @@ function DataForm({
       fields={fields}
       drafts={drafts}
       errors={errors}
+      {...relations}
       formId={formId}
       title={title}
       submitLabel="Use these values"

@@ -27,7 +27,7 @@
  * `tests/unit/test_workflows_node_offer.py`.
  */
 
-import { type RelationNames, manyUnsupported } from "@/lib/studio/blocks";
+import { type RelationNames, manyUnsupported, relationIds } from "@/lib/studio/blocks";
 import { sourceKey, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { checkForm, initialDrafts, type Drafts } from "@/lib/studio/formModel";
@@ -422,6 +422,47 @@ export function recordPatch(recordId: string): { record_id: string } {
   return { record_id: recordId };
 }
 
+// -- the linked records of a value (BRAIN-5c) ----------------------------------
+
+/** One linked record of the stored values: the object of the app, and the id. */
+export interface StoredLink {
+  to: string;
+  id: string;
+}
+
+/**
+ * The linked records that the stored values name, for one get read each. Only
+ * an object of this app with a declared get has a name to read here. Any other
+ * link keeps the words "Linked record".
+ */
+export function storedValueLinks(
+  fields: readonly FieldSpec[],
+  data: unknown,
+  actions: readonly DeclaredAction[] | undefined,
+): StoredLink[] {
+  const stored = isRecord(data) ? data : {};
+  return fields.flatMap((f) => {
+    const to = f.type === "relation" ? f.to : undefined;
+    if (!to || to.includes(".") || !canGetRecord(actions, to)) return [];
+    return relationIds(stored[f.key]).filter(isRecordId).map((id) => ({ to, id }));
+  });
+}
+
+/** The names of the links. A read that fails gives no name, and never an error of the form. */
+export async function readLinkNames(
+  door: StudioDataDoor,
+  objects: readonly ObjectRow[],
+  links: readonly StoredLink[],
+): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  await Promise.all(links.map(async ({ to, id }) => {
+    const object = objects.find((o) => o.name === to);
+    const rows = await door.read(recordGetSource(to, id)).catch(() => [] as Row[]);
+    if (object && rows[0]) out[id] = recordName(fieldSpecs(object), rows[0]);
+  }));
+  return out;
+}
+
 // -- the record picker ---------------------------------------------------------
 
 /** One page of the picker: `PAGE_MAX` of `acb_common.paging`. */
@@ -585,8 +626,19 @@ export interface SummaryLine {
 
 const clip = (text: string, max = 80): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
+/** BRAIN-5c. The words of a stored link in the read-only view. That view reads no name, and shows no id. */
+export const LINKED_ITEM = "Linked item";
+
+/** True for `{ id }`, and for a list of them: a linked record or a file. */
+const isLink = (v: unknown): boolean =>
+  Array.isArray(v)
+    ? v.length > 0 && v.every(isLink)
+    : isRecord(v) && Object.keys(v).length === 1 && typeof v.id === "string";
+
 /** The summary of a stored step, in words. It holds no input, and the record shows by its id only. */
-export function storedSummary(config: Record<string, unknown>, packageName?: string): SummaryLine[] {
+export function storedSummary(
+  config: Record<string, unknown>, packageName?: string, linkWords = false,
+): SummaryLine[] {
   const lines: SummaryLine[] = [];
   const pkg = textOf(config, "package_id");
   lines.push({ label: "Package", value: packageName || pkg || "Not set" });
@@ -594,7 +646,8 @@ export function storedSummary(config: Record<string, unknown>, packageName?: str
   if (typeof config.record_id === "string") lines.push({ label: "Record", value: config.record_id });
   const data = isRecord(config.data) ? config.data : {};
   for (const [key, value] of Object.entries(data)) {
-    lines.push({ label: key, value: clip(typeof value === "string" ? value : JSON.stringify(value)) });
+    lines.push({ label: key, value: linkWords && isLink(value) ? LINKED_ITEM
+      : clip(typeof value === "string" ? value : JSON.stringify(value)) });
   }
   return lines;
 }

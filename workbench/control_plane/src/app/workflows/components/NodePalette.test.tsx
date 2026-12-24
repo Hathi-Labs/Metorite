@@ -146,8 +146,8 @@ describe("the source", () => {
  * Without it, the markup is the old one.
  *
  * Mutations (each was run, and each turned this block red):
- * M1. Drop the owner from `recordSteps`: "only for the owner".
- * M2. Drop `record_write` from `recordSteps`: "asks the gateway for them only with the flag".
+ * M1. Drop the owner from `recordSteps`: "asks the gateway for them only with the flag".
+ * M2. Drop `record_write` from `recordSteps`: the same case.
  */
 describe("the record steps of a record change (BRAIN-5c)", () => {
   const on = (blocked: string | null = null): Catalog => ({ ...catalog, record_write: { open_cards_max: 5, blocked } });
