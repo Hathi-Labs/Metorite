@@ -718,6 +718,8 @@ def test_r8_a_money_total_follows_the_ledger_in_one_currency(world) -> None:  # 
 def test_r8_a_restore_waits_for_a_batch_an_install_and_a_fresh_backup(world, monkeypatch) -> None:  # noqa: F811
     async def go() -> None:
         bid = (await _export(world))["backup_id"]
+        # The install of a version that is still live does not move, so another one goes live.
+        await _publish_again(world)
         mark = _state(world)
         _admin(world, "INSERT INTO studio_batches (organization_id, package_id, action, "
                       "list_digest, total, created_by) VALUES (CAST(:o AS uuid), "

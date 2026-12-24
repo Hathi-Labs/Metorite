@@ -522,7 +522,8 @@ async def _restore_installs(db: Any, user: UserContext, pid: str, version: store
                             old: store.PackageVersion) -> list[_InstallMove]:
     """The installs of the org and of the groups that move with a restore (S3d). Only
     a person moves them. The owner may approve the copy for the org only when *old*
-    had an approval, because then a member read it before."""
+    had an approval, because then a member read it before. The consent holds in the same
+    way: an install that agreed to these terms before agrees to them again."""
     behind, _ = await host_store.reach_of_publish(db, app_id=pid, version=version.version)
     scopes = [scope for scope, _ in behind]
     if not scopes:
@@ -533,9 +534,11 @@ async def _restore_installs(db: Any, user: UserContext, pid: str, version: store
     if "org" in scopes and old.review_status != "approved":
         raise data_publish.Refused("approval_needed", RESTORE_APPROVAL)
     files = await store.version_files_sha256(db, user.email, pid, version.version)
+    asks = consent_hash(version.manifest or {})
+    consent = asks if await data_restore.agreed_before(db, pid, scopes, asks) else None
     try:
         return await _open_installs(
-            db, user, pid, version, scopes, Press(version.version, files, None, dict(behind)))
+            db, user, pid, version, scopes, Press(version.version, files, consent, dict(behind)))
     except data_publish.Refused:
         raise data_publish.Refused("approval_needed", RESTORE_APPROVAL) from None
     except HTTPException as exc:
@@ -573,6 +576,8 @@ async def read_prepared(package_id: str, backup_id: str,
                 installs.append({"scope": scope, "version": was, "widens": lines})
             files = await store.version_files_sha256(db, user.email, pid, version.version)
             live = await store.live_version(db, pid)
+            labels = {o.name: o.label for o in await objects_store.list_objects(db, pid)}
+            labels |= {o["name"]: o.get("label") for o in version.manifest.get("objects") or []}
             changed = await objects_store.data_mark(db, pid, live) != backup.data_mark
             scopes = {i["scope"] for i in installs}
             needs = await store.approval_waits(
@@ -582,7 +587,8 @@ async def read_prepared(package_id: str, backup_id: str,
     return {"backup_id": bid, "version": _version_out(version), "live_version": live,
             "files_sha256": files, "consent_hash": consent_hash(version.manifest),
             "installs": installs, "removed_objects": waits["remove_objects"],
-            "migrated": waits["migrated"], "stale_views": waits["stale_views"],
+            "migrated": waits["migrated"], "labels": {n: t for n, t in labels.items() if t},
+            "stale_views": waits["stale_views"],
             "stale_workflows": waits["stale_workflows"], "data_changed": changed,
             "review_status": version.review_status, "needs_approval": needs,
             "can_install": not installs or user.has_permission(SHARE_RIGHT)}

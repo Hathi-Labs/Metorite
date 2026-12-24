@@ -103,7 +103,7 @@ function PreparedVersionPanel({ state }: { state: PreparedState }) {
               {i.widens && i.widens.length > 0 ? (
                 <ul aria-label={`New for ${scopeName(i.scope)}`} className="mt-0.5 space-y-0.5 pl-2">
                   {i.widens.map((w) => (
-                    <li key={w} className="flex items-start gap-1.5"><Badge tone="warning">New</Badge><span className="min-w-0 break-words">{w}</span></li>
+                    <li key={w} className="flex items-start gap-1.5"><Badge tone="warning" size="xs">New</Badge><span className="min-w-0 break-words">{w}</span></li>
                   ))}
                 </ul>
               ) : null}

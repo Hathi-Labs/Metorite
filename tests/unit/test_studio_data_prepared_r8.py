@@ -25,7 +25,7 @@ from acb_common import get_settings
 from fastapi import HTTPException
 from gateway.routes.studio import backups as routes
 from gateway.routes.studio import packages
-from gateway.studio import data_publish
+from gateway.studio import data_publish, data_restore
 
 from tests.unit import test_studio_data_backup_r8 as backup
 from tests.unit import test_studio_file_upload_r8 as upload
@@ -93,15 +93,19 @@ def _live(w: Any) -> int:
 
 
 async def _install(w: Any, *scopes: str) -> None:
+    [(version, sha)] = _admin(
+        w, "SELECT v.version, v.files_sha256 FROM app_versions v JOIN apps a ON a.id = v.app_id "
+           "AND a.live_version = v.version WHERE a.id = CAST(:p AS uuid)", p=w.pid)
     for scope in scopes:
-        status, body = await _route("install_package", w.a, OWEN, w.pid, {"scope": scope})
+        status, body = await _route("install_package", w.a, OWEN, w.pid, {
+            "scope": scope, "version": version, "files_sha256": sha})
         assert status in (200, 201), body
 
 
 async def _prepare(w: Any) -> tuple[str, str, dict[str, Any]]:
     """The agent overwrites the app and migrates. The app has installs."""
     bid = (await _export(w))["backup_id"]
-    sha = await _draft(w, _total)
+    sha = await _draft(w, lambda d: (_total(d), _object(d, "invoice").update(label="Bills")))
     up = _data(w)[w.r1].get("pdf")
     row = {"name": "One", "amount": 2, **({"pdf": up} if up else {})}
     _ok(await _import(w, bid, sha, [{"id": w.r1, "data": row}, {"id": w.r2, "data": None}]))
@@ -142,6 +146,7 @@ def test_r8_no_version_goes_live_before_a_person_presses(world) -> None:  # noqa
     live, got, seen, done = _run(world, go)
     assert got["state"] == "prepared" and got["version"]["version"] == live + 1
     assert got["migrated"]["invoice"] == {"kept": 0, "changed": 1, "added": 0, "removed": 1}
+    assert seen["labels"]["invoice"] == "Bills"
     assert seen["migrated"] == got["migrated"] == done["migrated"]
     assert {i["scope"] for i in seen["installs"]} == {"org", OPS}
     assert not seen["needs_approval"] and not seen["data_changed"] and seen["can_install"]
@@ -314,7 +319,9 @@ def test_r8_a_listing_is_no_code_for_a_group(world) -> None:  # noqa: F811
                 from sqlalchemy import text
                 # The trigger refuses new files of a stored version.
                 c.execute(text("SET LOCAL session_replication_role = replica"))
-                c.execute(text("UPDATE app_versions SET files = CAST(:f AS jsonb), review_status = 'auto' "
+                c.execute(text("UPDATE app_versions SET files = CAST(:f AS jsonb), review_status = 'auto', "
+                               "files_sha256 = CASE WHEN CAST(:f AS jsonb) IS NULL THEN NULL "
+                               "ELSE repeat('a', 64) END "
                                "WHERE app_id = CAST(:p AS uuid) AND version = 1"),
                           {"f": files, "p": world.pid})
             async with tenant_session(world.a) as db:
@@ -330,14 +337,14 @@ def test_r8_a_listing_is_no_code_for_a_group(world) -> None:  # noqa: F811
 
 async def _route2(name: str, w: Any, member: str, version: int) -> tuple[int, Any]:
     """An approval route, which takes the version in its path."""
-    got = await _call(w.a, member, getattr(packages, name), package_id=w.pid, version=version,
+    got = await _call(w.a, member, getattr(packages, name), package_id=w.pid, version=str(version),
                       **({"request": _Body({})} if name == "approve_approval" else {}))
     if isinstance(got, HTTPException):
         return got.status_code, got.detail
     return (202 if name == "request_approval" else 200), got
 
 
-def test_r8_a_person_restores_an_installed_app_and_an_agent_does_not(world) -> None:  # noqa: F811
+def test_r8_a_person_restores_an_installed_app_and_an_agent_does_not(world, monkeypatch) -> None:  # noqa: F811
     async def go() -> Any:
         await _install(world, "org", OPS)
         rows = _data(world)
@@ -348,6 +355,16 @@ def test_r8_a_person_restores_an_installed_app_and_an_agent_does_not(world) -> N
         assert _state(world) == mark
         done = _ok(await _restore(world, bid, key="restore-2", agent=False))
         assert _data(world) == rows
+        # An install that never agreed to these terms keeps its version.
+        mark = _state(world)
+        with monkeypatch.context() as m:
+            async def never(*a: Any) -> bool:
+                return False
+            m.setattr(data_restore, "agreed_before", never)
+            fresh = await _restore(
+                world, done["before_backup_id"], key="undo-0000", agent=False)
+        _no(fresh, "approval_needed")
+        assert _state(world) == mark
         undo = _ok(await _restore(world, done["before_backup_id"], key="undo-0001", agent=False))
         return agent, done, undo
 

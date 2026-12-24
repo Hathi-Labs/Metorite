@@ -11,7 +11,8 @@
 import { POLL_MS, MAX_POLLS } from "./dataBackups";
 import { serverMessage } from "./draftSave";
 
-export interface TableMove { table: string; kept: number; changed: number; added: number; removed: number }
+/** `label` is the words of the page for the table. */
+export interface TableMove { table: string; label: string; kept: number; changed: number; added: number; removed: number }
 export interface PreparedInstall { scope: string; version: number | null; widens: string[] | null }
 export interface PreparedVersion {
   backupId: string;
@@ -62,6 +63,8 @@ export function parsePrepared(raw: unknown): PreparedVersion | null {
   const consentHash = text(raw.consent_hash);
   if (typeof version !== "number" || !backupId || !consentHash) return null;
   const flows = list(raw.stale_workflows).filter(isObject);
+  const labels = isObject(raw.labels) ? raw.labels : {};
+  const named = (table: string): string => text(labels[table]) ?? table;
   const names = flows.map((w) => text(w.name)).filter((n): n is string => n !== null);
   return {
     backupId, version, consentHash, filesSha: text(raw.files_sha256),
@@ -70,10 +73,10 @@ export function parsePrepared(raw: unknown): PreparedVersion | null {
       scope: text(i.scope) ?? "", version: typeof i.version === "number" ? i.version : null,
       widens: Array.isArray(i.widens) ? texts(i.widens) : null,
     })),
-    removedTables: texts(raw.removed_objects),
+    removedTables: texts(raw.removed_objects).map(named),
     moves: Object.entries(isObject(raw.migrated) ? raw.migrated : {}).filter(([, n]) => isObject(n)).map(([table, n]) => {
       const c = n as Record<string, unknown>;
-      return { table, kept: whole(c.kept), changed: whole(c.changed), added: whole(c.added), removed: whole(c.removed) };
+      return { table, label: named(table), kept: whole(c.kept), changed: whole(c.changed), added: whole(c.added), removed: whole(c.removed) };
     }),
     staleViews: list(raw.stale_views).filter(isObject).map((v) => text(v.name)).filter((n): n is string => n !== null),
     staleWorkflows: [...new Set(names)], otherWorkflows: flows.length - names.length,
@@ -143,7 +146,7 @@ export function moveLine(m: TableMove): string {
     m.changed ? `${plural(m.changed, "record")} changed` : "", m.added ? `${m.added.toLocaleString("en-US")} added` : "",
     m.removed ? `${m.removed.toLocaleString("en-US")} removed` : "", m.kept ? `${m.kept.toLocaleString("en-US")} kept as they are` : "",
   ].filter(Boolean);
-  return `${m.table}: ${parts.length > 0 ? parts.join(", ") : "no records"}`;
+  return `${m.label}: ${parts.length > 0 ? parts.join(", ") : "no records"}`;
 }
 
 export const scopeName = (scope: string): string =>

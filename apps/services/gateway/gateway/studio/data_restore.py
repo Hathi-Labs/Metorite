@@ -62,6 +62,12 @@ _RAN_SQL = (
     "AND app_id = CAST(:pid AS uuid) AND kind = 'action' AND detail ->> 'op' = 'package.data_restore' "
     "AND detail ->> 'key' = CAST(:key AS text))"
 )
+#: S3d. The scopes whose install agreed to a consent before, by the audit rows of the installs.
+_AGREED_SQL = (
+    "SELECT DISTINCT detail ->> 'scope' FROM app_audit "
+    f"WHERE organization_id = {_BOUND_ORG} AND app_id = CAST(:pid AS uuid) AND kind = 'action' "
+    "AND detail ->> 'op' = 'package.install' AND detail ->> 'consent_hash' = CAST(:consent AS text)"
+)
 _FAIL_SQL = (
     "UPDATE studio_data_backups SET state = 'failed', failure = 'refused', "
     "migrate_result = CAST(:result AS jsonb), expires_at = now() + make_interval(days => :days) "
@@ -114,6 +120,13 @@ async def claim(db: Any, member: str, backup: data_backups.Backup, key: str, *,
     if old is None:
         raise Refused("backup_runs", RUNS)
     return _same(old, backup.id), False
+
+
+async def agreed_before(db: Any, package_id: str, scopes: Collection[str], consent: str) -> bool:
+    """True when the install of each scope of *scopes* agreed to *consent* before (S3d). A
+    restore gives such an install nothing that a member did not agree to."""
+    rows = (await db.execute(text(_AGREED_SQL), {"pid": package_id, "consent": consent})).all()
+    return set(scopes) <= {str(r[0]) for r in rows}
 
 
 def _same(old: Job, backup_id: str) -> Job:

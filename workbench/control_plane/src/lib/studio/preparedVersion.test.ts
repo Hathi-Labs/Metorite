@@ -10,7 +10,7 @@ const RAW = {
   backup_id: "b1", version: { version: 4 }, live_version: 3, files_sha256: "a".repeat(64), consent_hash: "c1",
   installs: [{ scope: "org", version: 3, widens: ["It reads the calendar"] }, { scope: "group:ops", version: 2, widens: [] }],
   removed_objects: ["old"], migrated: { visit: { kept: 1200, changed: 1, added: 2, removed: 0 } },
-  stale_views: [{ object: "old", name: "My view" }],
+  labels: { visit: "Visit", old: "Old visits" }, stale_views: [{ object: "old", name: "My view" }],
   stale_workflows: [{ object: "old", name: "Mine" }, { object: "old", name: "Mine" }, { object: "old", name: null }],
   data_changed: false, review_status: "auto", needs_approval: false, can_install: true,
 };
@@ -27,7 +27,9 @@ const wait = async () => {};
 describe("the read", () => {
   it("gives the counts, the installs and what goes stale", () => {
     const p = parsed();
-    expect(p.moves.map(moveLine)).toEqual(["visit: 1 record changed, 2 added, 1,200 kept as they are"]);
+    expect(p.moves.map(moveLine)).toEqual(["Visit: 1 record changed, 2 added, 1,200 kept as they are"]);
+    expect(p.removedTables).toEqual(["Old visits"]);
+    expect(parsed({ labels: null }).removedTables).toEqual(["old"]);
     expect(p.installs.map((i) => installLine(i, p.version))).toEqual([
       "Your organization moves from version 3 to version 4.", "The group ops moves from version 2 to version 4."]);
     expect(staleLine(p)).toBe("Check these saved views: My view. Check these workflows of yours: Mine. 1 workflow of other members starts on a table that goes.");

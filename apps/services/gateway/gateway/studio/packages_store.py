@@ -2640,9 +2640,9 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
                     raise CodeRefused(refusal)
             stored = check_draft_files(draft_doc)
         if current.live_version is not None:
-            live = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
+            paths = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
                 "m": m, "id": pid, "v": current.live_version})).first()
-            if live is not None and is_tool_version(live[0]):
+            if paths is not None and is_tool_version(paths[0]):
                 raise ToolPublishRefused(TOOL_PUBLISH_REFUSED_TEXT)
     encoded = _check_publishable(current.manifest, known)
     revision: int | None = None
