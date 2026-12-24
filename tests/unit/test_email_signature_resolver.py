@@ -257,7 +257,7 @@ async def test_an_unknown_kind_is_refused() -> None:
 
 
 async def _send(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str,
-                reply_to: str | None) -> dict[str, Any]:
+                reply_to: str | None, kind: str | None = None) -> dict[str, Any]:
     """One ``POST /email/send`` through the real route, with a fake session,
     a fake reply target and a fake provider. Answers the send kwargs."""
     sent: dict[str, Any] = {}
@@ -283,7 +283,7 @@ async def _send(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str,
     monkeypatch.setattr(send_mod, "_reply_target", _target)
     await send_mod.send_email(SendEmailRequest(
         account_id=_ACC, to=["kim@client.test"], subject="Re: Quote", body_text=body,
-        reply_to_message_id=reply_to), BackgroundTasks(), user=_ME)
+        reply_to_message_id=reply_to, kind=kind), BackgroundTasks(), user=_ME)
     return sent
 
 
@@ -1767,6 +1767,86 @@ async def test_sg5b_the_composer_strip_finds_the_compact_form(
         assert sig.strip_signature_text(step.signature, body) == ""
 
 
+# ── SG-5c: the composer names the kind (§23.3.6 decision 6 and answer e) ────
+
+
+@pytest.mark.parametrize("mode", ["new", "reply", "forward"])
+@pytest.mark.parametrize("kind", [None, *sig.SIGNATURE_KINDS])
+@pytest.mark.parametrize("reply_mode", sig.REPLY_MODES)
+async def test_sg5c_draft_with_ai_gives_the_form_of_the_kind(
+    monkeypatch: pytest.MonkeyPatch, reply_mode: str, kind: str | None, mode: str,
+) -> None:
+    """The kind picks the signature of the result, and ``mode`` never does: a
+    reply from another mailbox is new mail (decision 8). No kind is new mail,
+    as an old browser tab and the chat send it. The words of the member get one
+    signature, and none in ``none`` mode."""
+    _flag(monkeypatch, "*")
+    forms = await sig.signature_forms(_Db("", _template(reply_mode)), _ACC)
+
+    async def _about(*_a: Any, **_k: Any) -> Any:
+        return "", forms
+
+    async def _nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def _model(**kw: Any) -> str:
+        assert "Jane Doe" not in kw["current_body"]
+        return "Hi Kim, the quote stands."
+
+    monkeypatch.setattr(drafting, "_load_assistant_about", _about)
+    monkeypatch.setattr(drafting, "_assert_account_owner", _nothing)
+    monkeypatch.setattr(drafting, "_emit_activity", _nothing)
+    monkeypatch.setattr(drafting, "_llm_compose_assist", _model)
+    want = signature_text(forms.of(kind or "new"))
+    assert bool(want) == (reply_mode != "none" or kind in (None, "new"))
+    for body in ("", "the quote stands", f"the quote stands\n\n{want}"):
+        req = drafting.ComposeAssistRequest(account_id=_ACC, body=body, kind=kind, mode=mode)
+        step = drafting._ComposeStep(req)
+        await step.block_1(_Db(), req, _ME.email, None)
+        result, _thread = await drafting._compose_draft(
+            req, _ME.email or "", None, "", step.signature or "", sender="", model="m",
+            on_activity=None, on_delta=None)
+        assert result["draft"] == "\n\n".join(
+            p for p in ("Hi Kim, the quote stands.", want) if p)
+
+
+@pytest.mark.parametrize("reply_mode", sig.REPLY_MODES)
+async def test_sg5c_a_send_signs_by_the_kind_that_the_composer_names(
+        monkeypatch: pytest.MonkeyPatch, reply_mode: str) -> None:
+    """The full composer sends a forward through ``/email/send``. In ``none``
+    mode its box shows no signature, so the mail carries none. A named kind
+    wins over the reply target, and no kind reads as before."""
+    _flag(monkeypatch, "*")
+    db = _Db("", _template(reply_mode))
+    forms = await sig.signature_forms(db, _ACC)
+    for kind, reply_to, want in (("forward", None, "forward"), ("reply", None, "reply"),
+                                 ("new", "local-1", "new"), (None, "local-1", "reply"),
+                                 (None, None, "new")):
+        sent = await _send(monkeypatch, db, "Hi.", reply_to, kind)
+        form = signature_text(forms.of(want))
+        assert sent["body_text"] == "\n\n".join(p for p in ("Hi.", form) if p), kind
+
+
+@pytest.mark.parametrize("kind", [None, *sig.SIGNATURE_KINDS])
+async def test_sg5c_with_the_flag_off_the_kind_changes_no_byte(
+        monkeypatch: pytest.MonkeyPatch, kind: str | None) -> None:
+    _flag(monkeypatch, "")
+    db = _Db("<p>Jane <b>Doe</b></p>", _template("none"))
+    sent = await _send(monkeypatch, db, _REPLY, None, kind)
+    assert (sent["body_text"], sent["body_html"]) == build_signed_bodies(
+        "<p>Jane <b>Doe</b></p>", _REPLY, None)
+    req = drafting.ComposeAssistRequest(account_id=_ACC, kind=kind)
+    forms = await sig.signature_forms(db, _ACC)
+    assert drafting.draft_form(forms, "", req.kind) == "<p>Jane <b>Doe</b></p>"
+
+
+def test_sg5c_another_kind_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        drafting.ComposeAssistRequest(account_id=_ACC, kind="reply_all")
+    with pytest.raises(ValidationError):
+        SendEmailRequest(account_id=_ACC, to=[], subject="", body_text="", kind="reply_all")
+
+
 @pytest.mark.parametrize(("mode", "reads"), [("full", 0), ("short", 1), ("none", 1)])
 async def test_sg5b_the_put_reads_the_row_only_when_the_kind_changes_the_form(
         mode: str, reads: int) -> None:
@@ -1813,7 +1893,7 @@ def test_sg5b_the_composer_opens_with_the_text_that_the_server_signs(row: dict) 
     for mode in ("full", "short", "none"):
         boxes[mode] = sig.SignatureForms("", row["full"], row["short"], mode, rendered=True)
     for name, forms in boxes.items():
-        for kind, key in (("reply", "kept"), ("new", "fresh")):
+        for kind, key in (("reply", "kept"), ("forward", "kept"), ("new", "fresh")):
             want = row["opens"].get(f"{name} {key}", row["text"])
             assert drafting._signed_draft(forms, row["text"], kind) == want, (name, key)
             assert drafting._signed_draft(forms, want, kind) == want, (name, key)

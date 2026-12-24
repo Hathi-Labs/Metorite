@@ -67,6 +67,7 @@ TEMPLATE_IDS: tuple[str, ...] = (
     "expenses",
     "helpdesk",
     "recruiting",
+    "spare-parts",
     "field-visits",
     "support-desk",
     "purchase-requests",
@@ -87,14 +88,15 @@ OPS_TEMPLATE_IDS: frozenset[str] = frozenset({"operations"})
 #: draft files. The flag ``STUDIO_CODE_FIRST_ORGS`` gates each of them in the
 #: routes, and the one reader is ``acb_common.studio_flags.code_first_on``.
 #: ``test_studio_templates`` holds this set equal to the folders on disk.
-CODE_TEMPLATE_IDS: frozenset[str] = frozenset({"quote-builder", "leave-planner", "purchasing", "expenses", "helpdesk", "recruiting"})
+CODE_TEMPLATE_IDS: frozenset[str] = frozenset({"quote-builder", "leave-planner", "purchasing", "expenses", "helpdesk", "recruiting", "spare-parts"})
 
-#: The block templates that a reference app replaces (tasks 6415, 6419, 6422 and 6445): the
+#: The block templates that a reference app replaces (tasks 6415, 6419, 6422, 6445 and 6678): the
 #: block id to the reference id. The routes leave the block id out of the gallery and the
 #: install for an org on ``STUDIO_CODE_FIRST_ORGS``. Each other org keeps it.
 #: ``test_studio_templates`` holds each side in the registry.
 REPLACED_BY: dict[str, str] = {
     "purchase-requests": "purchasing", "expense-claims": "expenses", "support-desk": "helpdesk", "hiring": "recruiting",
+    "spares": "spare-parts",
 }
 
 
