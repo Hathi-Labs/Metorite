@@ -417,7 +417,7 @@ needs only the base allowlist.
 | Unit | User | EnvironmentFile | Writes | Runs | State |
 |---|---|---|---|---|---|
 | `acb-gateway` | acb | `/opt/acb/app/.env` | §2.1 table | `uv run uvicorn`, git, docker, the Copilot CLI | enabled, running |
-| `acb-whatsapp-bridge` | acb | `/opt/acb/app/.env` | its `StateDirectory` and `/opt/acb/data/whatsapp_bridge` (absent) | one Go binary | **disabled** |
+| `acb-whatsapp-bridge` | acb | `/opt/acb/app/.env` | its `StateDirectory` and `/opt/acb/data/whatsapp_bridge` (absent) | one Go binary | **disabled**, and deleted by FO-70d on 2026-12-23 |
 | `acb.service` | **root** | `/opt/acb/app/.env` | Docker state | `docker compose -f infra/docker-compose.yml` from the checkout. Since 16:38 UTC, `--profile core` only (the coordinator removed `--profile memory`) | enabled, **not in the repo** (BH-8) |
 | `acb-backup` | **root** | `/opt/acb/app/.env`, the Console `.env`, `/etc/acb/backup-offbox.env` | `/opt/acb/backups` | `/opt/acb/app/scripts/backup_db.sh` (acb, 0775) | timer 02:30 |
 | `acb-workbench` | acb | `workbench/control_plane/.env.local` | `.next/cache` | `npm start` | running |

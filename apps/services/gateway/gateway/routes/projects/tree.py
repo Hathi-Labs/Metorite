@@ -116,7 +116,7 @@ from gateway.routes.projects.filters import BOUND_ORG_SQL
 from gateway.routes.projects.notifications import project_audience
 from gateway.routes.projects.scope import tree_facts
 from gateway.routes.projects.tasks import _narrow_agent_body
-from gateway.routes.projects.team_scope import TeamScope, resolve_team_scope
+from gateway.routes.projects.team_scope import TeamScope, TeamsReach, resolve_team_scope
 from gateway.routes.projects.updates import latest_update, updates_allowed
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -587,7 +587,8 @@ class DeleteResponse(BaseModel):
 # ── Reads ───────────────────────────────────────────────────────────────────
 
 async def _visible_projects(
-    db: Any, user: UserContext, vis: Any = None, *, team: TeamScope | None = None,
+    db: Any, user: UserContext, vis: Any = None, *,
+    team: TeamScope | TeamsReach | None = None,
 ) -> list[Any]:
     # ⚠️ `vis` is passed in by a caller that already resolved it. Resolving it
     # a second time costs two more round trips for a caller without

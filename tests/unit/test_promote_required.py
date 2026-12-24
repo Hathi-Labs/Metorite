@@ -40,7 +40,12 @@ def patched(monkeypatch):
         async def fake(db: Any, root: str) -> list[dict[str, Any]]:
             assert root == ROOT, "must ask about the DESTINATION root"
             return definitions
+
+        async def owners(db: Any, vis: Any, pid: str, rows: list[Any]) -> list[Any]:
+            return rows  # The mask of the owner is `test_hidden_task_root_r8.py`.
+
         monkeypatch.setattr(cf, "load_definitions", fake)
+        monkeypatch.setattr(cf, "attach_owner_hidden", owners)
     return _install
 
 
@@ -50,7 +55,7 @@ def patched(monkeypatch):
 async def test_a_missing_required_field_refuses_the_move(patched) -> None:
     patched(_defs(("client", "Client", True)))
     with pytest.raises(HTTPException) as caught:
-        await cf.assert_required_fields_present(None, ROOT, {})
+        await cf.assert_required_fields_present(None, None, ROOT, {})
     assert caught.value.status_code == 422
     assert caught.value.detail["error"] == "required_fields_missing"
     assert "Client" in caught.value.detail["message"]
@@ -59,13 +64,13 @@ async def test_a_missing_required_field_refuses_the_move(patched) -> None:
 @pytest.mark.asyncio
 async def test_a_supplied_required_field_allows_it(patched) -> None:
     patched(_defs(("client", "Client", True)))
-    await cf.assert_required_fields_present(None, ROOT, {"client": "Acme"})
+    await cf.assert_required_fields_present(None, None, ROOT, {"client": "Acme"})
 
 
 @pytest.mark.asyncio
 async def test_an_optional_field_is_never_demanded(patched) -> None:
     patched(_defs(("notes", "Notes", False)))
-    await cf.assert_required_fields_present(None, ROOT, {})
+    await cf.assert_required_fields_present(None, None, ROOT, {})
 
 
 @pytest.mark.asyncio
@@ -79,7 +84,7 @@ async def test_the_refusal_carries_the_definitions_not_just_the_names(
     """
     patched(_defs(("client", "Client", True), ("notes", "Notes", False)))
     with pytest.raises(HTTPException) as caught:
-        await cf.assert_required_fields_present(None, ROOT, {})
+        await cf.assert_required_fields_present(None, None, ROOT, {})
     fields = caught.value.detail["fields"]
     assert [f["field_key"] for f in fields] == ["client"], (
         "only the MISSING required ones — listing satisfied or optional fields "
@@ -95,7 +100,7 @@ async def test_the_refusal_carries_the_definitions_not_just_the_names(
 async def test_these_count_as_UNANSWERED(patched, blank: Any) -> None:
     patched(_defs(("client", "Client", True)))
     with pytest.raises(HTTPException):
-        await cf.assert_required_fields_present(None, ROOT, {"client": blank})
+        await cf.assert_required_fields_present(None, None, ROOT, {"client": blank})
 
 
 @pytest.mark.asyncio
@@ -109,7 +114,7 @@ async def test_these_are_REAL_ANSWERS_and_must_pass(patched, answer: Any) -> Non
     review: no" are exactly the answers somebody would be annoyed to re-enter.
     """
     patched(_defs(("cost", "Estimated cost", True)))
-    await cf.assert_required_fields_present(None, ROOT, {"cost": answer})
+    await cf.assert_required_fields_present(None, None, ROOT, {"cost": answer})
 
 
 @pytest.mark.asyncio
@@ -120,7 +125,7 @@ async def test_every_missing_field_is_named_at_once(patched) -> None:
         ("a", "Alpha", True), ("b", "Beta", True), ("c", "Gamma", False),
     ))
     with pytest.raises(HTTPException) as caught:
-        await cf.assert_required_fields_present(None, ROOT, {})
+        await cf.assert_required_fields_present(None, None, ROOT, {})
     assert [f["name"] for f in caught.value.detail["fields"]] == ["Alpha", "Beta"]
 
 

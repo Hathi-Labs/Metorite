@@ -1074,6 +1074,18 @@ def studio_handover_allowed(organization_id: object) -> bool:
                                organization_id))
 
 
+def studio_migrate_allowed(organization_id: object) -> bool:
+    """True when ``STUDIO_DATA_MIGRATE_ORGS`` holds *organization_id* and
+    :func:`studio_handover_allowed` allows it (STU-MCP S3b, ``ai_studio.md``
+    §6.9). The ONE reader of the flag, for both units. The edge hides
+    ``studio_import_data`` for an organization that it refuses, and
+    ``gateway.routes.studio.flags.data_migrate_allowed`` calls it, so the import
+    route answers 404. Fence: ``tests/unit/test_flag_reload.py``."""
+    return (studio_handover_allowed(organization_id)
+            and _studio_listed(getattr(get_settings(), "studio_data_migrate_orgs", ""),
+                               organization_id))
+
+
 def studio_handover_any() -> bool:
     """True when ``STUDIO_DATA_HANDOVER_ORGS`` names any organization. For the
     download door, which acts before an organization is known (S3a-2).
@@ -2048,6 +2060,8 @@ STUDIO_WRITE_PAIRS: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/studio/packages/{package_id}/versions"),
     # STU-MCP S3a (§6.9): it copies the data of the app, and changes none of it.
     ("POST", "/studio/packages/{package_id}/backups"),
+    # STU-MCP S3b-1: it stages records for a migration, and changes no live one.
+    ("POST", "/studio/packages/{package_id}/backups/{backup_id}/import"),
 })
 
 #: STU-ONE-5 (§6.5 rule 11). Every pair of the three Studio folder tools.
@@ -2070,6 +2084,7 @@ STUDIO_DATA_PAIRS: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/studio/packages/{package_id}/backups/{backup_id}/records"),
     ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files"),
     ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files/{file_id}"),
+    ("POST", "/studio/packages/{package_id}/backups/{backup_id}/import"),
 })
 
 
@@ -3104,6 +3119,7 @@ __all__ = [
     "studio_folder_on",
     "studio_handover_allowed",
     "studio_handover_any",
+    "studio_migrate_allowed",
     "studio_publish_allowed",
     "studio_publish_on",
     "studio_scope_of",
