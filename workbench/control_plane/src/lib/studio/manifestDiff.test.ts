@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { cleanName, diffLines, diffManifests } from "./manifestDiff";
+import { packageLevels } from "./packageLevels";
 
 const base = () => ({
   studio: 1, id: "visits", name: "Visits", purpose: "Track visits.",
@@ -13,6 +14,56 @@ const base = () => ({
 });
 const lines = (b: unknown, a: unknown) => diffLines(diffManifests(b, a), 50);
 const edit = (fn: (m: ReturnType<typeof base>) => void) => { const m = base(); fn(m); return m; };
+
+describe("what a publish opens (SHARE-2c-2)", () => {
+  const pay = (level: string | undefined, reveal: string[] = [], role = "hr") => ({
+    ...base(), objects: [{ name: "pay", label: "Pay", access: [{ role, read: "all", reveal }], fields: [{ key: "iban", label: "Bank account", type: "text", sensitivity: level }] }],
+  });
+  const LETS = "lets the role «hr» read the sensitive field «Bank account» in «Pay»";
+  const SEES = "changes who can see «Pay»";
+  it("names each new reveal, on a first version too, and before every other line", () => {
+    expect(lines(pay("restricted"), pay("restricted", ["iban"]))).toEqual([LETS, SEES]);
+    expect(diffLines(diffManifests(null, pay("restricted", ["iban"])), 1, true)[0]).toBe(LETS);
+    expect(lines(pay("restricted", ["iban"]), pay("restricted", ["iban"]))).toEqual([]);
+    expect(lines(pay("restricted", ["iban"], "boss"), pay("restricted", ["iban"]))[0]).toBe(LETS);
+  });
+  it("names a level that goes down, and not one that goes up or that the draft leaves out", () => {
+    expect(lines(pay("restricted"), pay("personal"))[0]).toBe("protects «Bank account» in «Pay» less: it goes from restricted to personal");
+    for (const [from, to] of [["personal", "restricted"], ["restricted", undefined], [undefined, "personal"]]) {
+      expect(lines(pay(from), pay(to)).join()).not.toContain("less");
+    }
+  });
+
+  // The twin of `test_a_field_opens_with_no_new_reveal_too`. Mutations: no `EVERY` in `readersOf`, or no read of `hide`.
+  const EACH = "lets every member who reaches the app read the sensitive field «Bank account» in «Pay»";
+  const open = (level: string | undefined) => { const m = pay(level); return { ...m, objects: m.objects.map(({ access, ...o }) => (void access, o)) }; };
+  const hidden = () => { const m = pay("personal", ["iban"]); return { ...m, objects: m.objects.map((o) => ({ ...o, access: o.access.map((g) => ({ ...g, hide: ["iban"] })) })) }; };
+  it("names a record type that turns open, and a hide that goes", () => {
+    expect(lines(pay("personal"), open("personal"))).toEqual([EACH, SEES]);
+    expect(diffLines(diffManifests(null, open("personal")), 1, true)[0]).toBe(EACH);
+    expect(lines(hidden(), pay("personal", ["iban"]))).toEqual([LETS, SEES]);
+    expect(lines(pay("personal"), hidden())).toEqual([SEES]);
+    expect(lines(open("personal"), pay("personal", ["iban"]))).toEqual([SEES]);
+  });
+  it("names no reveal of a normal field, and a change of access with no level gets one line", () => {
+    expect(lines(pay(undefined), pay(undefined, ["iban"]))).toEqual([SEES]);
+    expect(lines(pay(undefined), open(undefined))).toEqual([SEES]);
+  });
+  it("gives a roll-up the level of the relation, the field and the condition that it reads", () => {
+    const slip = (key: string) => ({ name: "slip", fields: ["run", "net", "kind"].map((k) => ({ key: k, ...(k === key ? { sensitivity: "personal" } : {}) })) });
+    const run = { name: "run", fields: [{ key: "sum" }], rules: [{ kind: "rollup", target: "sum", source: "slip", via: "run", agg: "sum", field: "net", where: [{ field: "kind" }] }] };
+    for (const key of ["run", "net", "kind"]) expect(packageLevels([run, slip(key)]).run).toEqual({ sum: "personal" });
+    expect(packageLevels([run, slip("")]).run).toEqual({ sum: "normal" });
+    expect(packageLevels([3, { name: "x", fields: 3, rules: [{ kind: "lookup" }] }])).toEqual({ x: {} });
+  });
+  it("compares with the stored level that the live version left out", () => {
+    const stored = { pay: { iban: "restricted" } };
+    const got = (b: unknown, a: unknown) => diffLines(diffManifests(b, a, stored), 50);
+    expect(got(pay(undefined), pay("personal"))[0]).toBe("protects «Bank account» in «Pay» less: it goes from restricted to personal");
+    expect(got(pay(undefined), pay(undefined, ["iban"]))[0]).toBe(LETS);
+    expect(got(pay(undefined), pay(undefined))).toEqual([]);
+  });
+});
 
 describe("diffManifests", () => {
   it("finds nothing when nothing changed", () => {

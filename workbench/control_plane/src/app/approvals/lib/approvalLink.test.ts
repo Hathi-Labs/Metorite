@@ -130,7 +130,7 @@ describe("the page reads the link", () => {
     const line = page.indexOf("That request is no longer waiting for you.");
     expect(line).toBeGreaterThan(-1);
     expect(page.slice(0, line)).toMatch(/\{gone && \(/);
-    expect(line).toBeLessThan(page.indexOf("rows.map((r)"));
+    expect(line).toBeLessThan(page.indexOf("listed.map(("));
     // One live region, always mounted: the line goes INSIDE it.
     const region = page.indexOf('<div role="status">');
     expect(region).toBeGreaterThan(-1);
@@ -142,6 +142,6 @@ describe("the page reads the link", () => {
     expect(page).toMatch(/setQueue\(\(q\) => afterLoad\(q, result\)\)/);
     expect(page).not.toMatch(/setQueue\(\{\s*rows: \[\]/);
     // The empty queue shows only after a GOOD load.
-    expect(page).toMatch(/queue\.load === "ok" && rows\.length === 0/);
+    expect(page).toMatch(/queue\.load === "ok" && listed\.length === 0/);
   });
 });

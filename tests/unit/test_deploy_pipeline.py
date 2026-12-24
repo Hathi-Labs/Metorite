@@ -953,6 +953,9 @@ def test_both_gates_run_the_link_suites_on_a_real_redis(parsed: dict, pr_check: 
     assert services["redis"]["ports"] == ["6380:6379"]
     run = _job_step(parsed, R8_SUITE, R8_RUN)
     assert run["env"]["LINK_R8_REDIS_URL"] == "redis://127.0.0.1:6380/0"
+    # Task 1856: the other Redis suites. tests/conftest.py gives each worker a store.
+    assert 'echo "R8_REDIS_URL=redis://127.0.0.1:${REDIS_PORT}/1" >> "$GITHUB_ENV"' in point["run"]
+    assert run["env"]["R8_REDIS_URL"] == "redis://127.0.0.1:6380/1"
     fences = json.loads((_ROOT / "tests" / "fences.json").read_text(encoding="utf-8"))
     assert "LINK_R8_REDIS_URL unset" in fences["r8"]["disarmed"]
     suite = (_ROOT / "tests" / "unit" / "test_connector_link_r8.py").read_text(encoding="utf-8")

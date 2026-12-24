@@ -831,6 +831,96 @@ def test_r8_c8a_a_draft_writes_no_grant_and_the_publish_writes_and_audits_them(w
     assert syncs[-1][2]["access"] == ["visit"]
 
 
+def test_r8_share_2c2_the_route_names_a_reveal_and_checks_the_views_against_the_stored_level(
+        world, monkeypatch) -> None:
+    """The route passes the views of the manifest to the sync. Mutation: drop ``reads=`` in
+    ``_publish_draft`` -> the second publish answers 200 -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", str(world.a))
+    mid = _mid()
+
+    def app(level: str | None, views: list[dict[str, Any]], *reveal: str) -> dict[str, Any]:
+        fields = [f if f["key"] != "price" or level is None else {**f, "sensitivity": level, "hot": False}
+                  for f in _FIELDS]
+        grant = {"role": "lead", "read": "all", "write": "all", **({"reveal": list(reveal)} if reveal else {})}
+        return {**_manifest(mid, [{**_visit(fields), "access": [grant]}]), "roles": ["lead"], "views": views}
+    asks = [{"id": "dear", "block": "table", "object": "visit",
+             "source": {"args": {"filter": [{"field": "price", "op": "gte", "value": 771177}]}}}]
+
+    async def go() -> list[Any]:
+        pid = await _live(world.a, ANA, app("restricted", []))
+        out: list[Any] = [pid]
+        for doc in (app(None, asks), app("restricted", [], "price"), app("restricted", [], "price")):
+            assert (await _save(world.a, ANA, pid, doc))[0] == 200
+            out.append(await _publish(world.a, ANA, pid))
+        return out
+
+    pid, refused, shown, same = _run(world, go)
+    assert refused[0] == 409 and refused[1]["code"] == "objects_out_of_sync", refused
+    [problem] = refused[1]["problems"]
+    assert problem["field"] == "price" and "$.views[0].source.args.filter[0].field" in problem["message"]
+    assert "771177" not in json.dumps(refused[1])
+    assert shown[0] == 200 and shown[1]["sync"]["revealed"] == [["visit", "lead", "price"]], shown
+    assert same[0] == 200 and "revealed" not in same[1]["sync"]
+    syncs = [a for a in _audits(world, pid) if a[2].get("op") == "package.objects_sync"]
+    assert syncs[-1][2]["revealed"] == ["visit.lead.price"]
+
+
+def test_r8_share_2c2_an_open_object_opens_a_field_and_a_left_out_level_stays_known(
+        world, monkeypatch) -> None:
+    """v1 ``restricted``, v2 names no level, v3 opens the object as ``personal``. The live read gives the
+    stored level, and an install of v2 hears that the level went down. Mutations: drop ``levels`` in
+    ``get_version``, or ``declared_levels`` in ``_installed_consent`` -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", str(world.a))
+    mid = _mid()
+
+    def app(level: str | None, closed: bool = True) -> dict[str, Any]:
+        fields = [f if f["key"] != "price" or level is None else {**f, "sensitivity": level} for f in _FIELDS]
+        obj = _visit(fields)
+        if closed:
+            obj["access"] = [{"role": "lead", "read": "all", "write": "all"}]
+        return {**_manifest(mid, [obj]), "roles": ["lead"]}
+
+    async def lines(pid: str, version: int, live: dict[str, Any]) -> list[str]:
+        async def at(db: Any, **_kw: Any) -> Any:
+            return SimpleNamespace(version=version)
+        monkeypatch.setattr(packages.host_store, "install_at_scope", at)
+        token = bind_tenant(world.a)
+        try:
+            async with packages._tenant_session() as db:
+                return (await packages._installed_consent(db, _user(world.a, ANA), pid, "org", "", live))[1]
+        finally:
+            release_tenant(token)
+
+    async def go() -> list[Any]:
+        pid = await _live(world.a, ANA, app("restricted"))
+        assert (await _save(world.a, ANA, pid, app(None)))[0] == 200
+        assert (await _publish(world.a, ANA, pid))[0] == 200
+        live = await _call("get_version", world.a, ANA, pid, version="2")
+        old = await _call("get_version", world.a, ANA, pid, version="1")
+        assert (await _save(world.a, ANA, pid, app("personal", closed=False)))[0] == 200
+        done = await _publish(world.a, ANA, pid)
+        # F2. The levels come after the version of an install, and the live version leaves them out.
+        lid = _mid()
+        late = await _live(world.a, ANA, {**app(None), "id": lid})
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE studio_object_fields SET spec = spec || '{\"sensitivity\": \"personal\"}' "
+                           "WHERE key = 'price' AND object_id IN (SELECT id FROM studio_objects "
+                           "WHERE package_id = CAST(:p AS uuid))"), {"p": late})
+        return [live, old, done, await lines(pid, 2, app("personal", closed=False)), await lines(pid, 3, app(None, closed=False)),
+                await lines(late, 1, {**app(None, closed=False), "id": lid})]
+
+    live, old, done, moved, same, later = _run(world, go)
+    assert later[1:] == ["Adds the sensitive field `visit.price`.",
+                         "Shows the field `visit.price` to every member who reaches the app."]
+    assert live[1]["levels"] == {"visit": {"price": "restricted"}} and "levels" not in old[1]
+    assert done[0] == 200, done
+    assert done[1]["sync"]["revealed"] == [["visit", "*", "price"]]
+    assert done[1]["sync"]["lowered"] == [["visit", "price", "restricted", "personal"]]
+    assert "Lowers the level of the field `visit.price` from restricted to personal." in moved
+    assert "Shows the field `visit.price` to every member who reaches the app." in moved
+    assert not any("Adds the sensitive" in x for x in moved) and same == []
+
+
 def test_r8_a_new_object_with_rules_stores_them_with_its_fields(world) -> None:
     pid = _run(world, lambda: _live(world.a, ANA, _manifest(_mid(), [_visit(rules=[_FLOW])])))
     stored = _objects(world, pid)[0][3]

@@ -270,7 +270,11 @@ async def test_a_stop_writes_nothing_so_any_non_get_call_fails(monkeypatch, card
             seen.append("GET")
             return httpx.Response(200, json={"actions": ROWS}, request=httpx.Request("GET", url))
 
-        def __getattr__(self, name):  # post, put, patch, delete, request, send ...
+        async def request(self, method, url, headers=None, json=None):
+            seen.append(method)
+            return httpx.Response(200, json={"packages": []}, request=httpx.Request(method, url))
+
+        def __getattr__(self, name):  # post, put, patch, delete, send ...
             raise AssertionError(f"a {name} call from a read-only tool")
 
     monkeypatch.setattr(st, "_current_user_email", lambda: MEMBER)
