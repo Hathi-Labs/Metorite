@@ -2056,8 +2056,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "crm-sync": {
         "label": "CRM Zoho sync",
         "summary": (
-            "The Zoho connection of the CRM, its sync, and the move from Zoho to the CRM of "
-            "Metorite."
+            branded("The Zoho connection of the CRM, its sync, and the move from Zoho to the CRM of "
+                    "Metorite.")
         ),
         "description": (
             "A tool pack: the CRM Assistant's own tools for the Zoho sync. Five read the "
