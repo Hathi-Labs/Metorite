@@ -385,18 +385,20 @@ async def park_act(db: Any, run: Any, *, title: Any, description: Any = "") -> P
 
 #: What a name can hold beside its letters, marks and digits.
 _NAME_SIGNS = " .'-\u2019"
-_WEB_ADDRESS = re.compile(r"[^\W_]{2,}\.[^\W_]{2,}")
+#: The end of a web address: a dot, then two letters or more with no space.
+_WEB_ADDRESS = re.compile(r"\.[^\W\d_]{2,}")
 
 
 def _shown_name(name: str) -> str:
     """*name* as Mira can write it in a group. A new member has the address as
     the name, and that never goes out. Neither does a web address or a sign that
     WhatsApp formats, because Mira would say it as her own words."""
-    if "@" in name or "/" in name or _WEB_ADDRESS.search(name):
+    if "@" in name or "/" in name:
         return ""
     kept = "".join(c for c in " ".join(name.split())
                    if c.isalnum() or c in _NAME_SIGNS or unicodedata.category(c) in ("Mn", "Mc"))
-    return " ".join(kept.split())[:NAME_MAX].rstrip()
+    # After the filter: a sign that it took could split an address.
+    return "" if _WEB_ADDRESS.search(kept) else " ".join(kept.split())[:NAME_MAX].rstrip()
 
 
 def waiting_line(name: str, act: ParkedAct, org: str) -> str:
@@ -410,7 +412,7 @@ def waiting_line(name: str, act: ParkedAct, org: str) -> str:
     who = _shown_name(name)
     ask = f"confirm in {branded('Metorite')}: "
     link = _workbench_public_url().rstrip("/") + task_url(act.subject_task_id, org)
-    return (f"{who}, {ask}" if who else ask.capitalize()) + link
+    return (f"{who}, {ask}" if who else ask[0].upper() + ask[1:]) + link
 
 
 async def read_act(db: Any, act_id: Any) -> dict[str, Any] | None:

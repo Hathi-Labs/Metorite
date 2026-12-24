@@ -46,6 +46,7 @@ pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
 
 from acb_auth.access import invalidate as invalidate_access
 from acb_common import get_settings
+from acb_common.brand import branded
 from gateway.team_channel_settle_pass import settle_pass
 from gateway.team_channels import acts, answers, run_tools, settle, store
 from gateway.team_channels.run_tools import MAX_PARKED, NOT_PARKED_TEXT, PARKED_TEXT
@@ -283,8 +284,10 @@ def test_the_line_takes_one_clean_name(monkeypatch) -> None:
     line = acts.waiting_line("Asha\n\nRao " + "x" * 200, act, "org-1")
     assert line.startswith("Asha Rao x") and "\n" not in line
     assert len(line.split(", confirm")[0]) <= acts.NAME_MAX
-    for bad in ("", "ben@acme.example", "*URGENT* evil.example/login", "Go to evil.example"):
-        assert acts.waiting_line(bad, act, "org-1").startswith("Confirm in "), bad
+    for bad in ("", "ben@acme.example", "*URGENT* evil.example/login", "Go to evil.example",
+                "evil*.com", "evil\u200b.com", "x.com", "evil-x.com"):
+        assert acts.waiting_line(bad, act, "org-1").startswith(
+            f"Confirm in {branded('Metorite')}: "), bad
     for name, shown in (("*Asha* _Rao_", "Asha Rao"), ("Asha\u202e Rao", "Asha Rao"),
                         ("A.P.J. O\u2019Neil-Rao", "A.P.J. O\u2019Neil-Rao"),
                         ("\u0935\u093f\u091c\u092f", "\u0935\u093f\u091c\u092f")):
