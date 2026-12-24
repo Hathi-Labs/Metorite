@@ -218,7 +218,7 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     // SHARE-1f-2: the rights come through a ref, so a new read of the package starts no new count of the frame.
     // MAPS-1a D4: the map lane and the credit opener follow the map fact of the frame job.
     // STU-MAPS MAPS-2 D6: the route lane follows the route fact of the frame job.
-    expect(SCREEN).toMatch(/screenDispatcher\(\{ door: bridgeDoor, navigate: \(href\) => navRef\.current\(href\), ask, picker, limits, clickWrites, rights: \(\) => rightsRef\.current, maps: frameJob\.maps, mapsRoute: frameJob\.mapsRoute, mapsPlace: frameJob\.mapsPlace \}\)/);
+    expect(SCREEN).toMatch(/screenDispatcher\(\{ door: bridgeDoor, navigate: \(href\) => navRef\.current\(href\), ask, picker, limits, clickWrites, rights: \(\) => rightsRef\.current, hidden: hiddenRef\.current\.seen, maps: frameJob\.maps, mapsRoute: frameJob\.mapsRoute, mapsPlace: frameJob\.mapsPlace \}\)/);
     expect(SCREEN).toContain("const clickWrites = useStudioScreenClickWritesOn() && !isTestDoor(door);");
     expect(SCREEN).toMatch(/createFramePicker\(\{\s*input: \(\) => pickInput\.current,\s*open: openPicker,/);
     // Dark: the picker, its input and the file methods of the SDK are only for an org on both flags.
