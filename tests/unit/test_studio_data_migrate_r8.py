@@ -386,16 +386,16 @@ def test_r8_a_new_record_starts_in_the_first_state(world) -> None:  # noqa: F811
     that holds a state may not lose it or take a state that the rule does not know."""
     def flow(d: Any) -> None:
         o = _object(d, "invoice")
-        o["fields"].append({"key": "status", "type": "select", "required": True, "options": [
-            {"id": i, "label": i} for i in ("open", "done", "other")]})
+        o["fields"].append({"key": "status", "type": "select",
+                            "options": ["open", "done", "other"]})
         o["rules"] = [{"name": "flow", "kind": "state_machine", "field": "status",
                        "initial": "open", "moves": [{"from": "open", "to": "done"}]}]
 
     async def move(rid: str, state: str) -> None:
         async with tenant_session(world.a) as db:
-            await objects_store.update_record(
-                db, OWEN, (await objects_store.list_objects(db, world.pid))[0].id, rid,
-                {"status": state}, package_id=world.pid, viewer=Viewer(OWEN))
+            assert await objects_store.update_record(
+                db, OWEN, world.inv, rid, {"status": state}, package_id=world.pid,
+                viewer=Viewer(OWEN)) is not None
 
     async def go() -> Any:
         bid = (await _export(world))["backup_id"]
@@ -419,6 +419,39 @@ def test_r8_a_new_record_starts_in_the_first_state(world) -> None:  # noqa: F811
                                           "`flow` declares.")
     assert _problem(blank)[2] == ("Field `status` holds the state of the record, so it cannot "
                                   "be empty.")
+
+
+def test_r8_a_first_state_never_fills_a_pinned_key(world) -> None:  # noqa: F811
+    """A rule sums a sensitive amount for each state. A filled state would move the record
+    to another sum, and the answer of the rule would tell of a hidden value."""
+    def first(d: Any) -> None:
+        d["objects"].append({"name": "case", "fields": [
+            {"key": "title", "type": "text"},
+            {"key": "status", "type": "select", "options": ["open", "done"], "hot": True},
+            {"key": "pay", "type": "number", "hot": True}],
+            "rules": [{"name": "floor", "kind": "group_sum_min", "field": "pay",
+                       "group_by": ["status"], "min": 0}]})
+
+    def flow(d: Any) -> None:
+        _object(d, "case")["rules"].append(
+            {"name": "flow", "kind": "state_machine", "field": "status", "initial": "open",
+             "moves": [{"from": "open", "to": "done"}]})
+
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, first), None))
+        ids = [await _record(world.a, OWEN, world.pid, "case", {"pay": 5, **more})
+               for more in ({"status": "open"}, {})]
+        _ok(await _publish(world, await _draft(world, flow), None))
+        _level(world, "pay", "personal", "case")
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lambda d: _object(d, "case")["fields"].append(
+            {"key": "note", "type": "text"}))
+        _ok(await _import(world, bid, sha, [{"id": ids[1], "data": {"title": "y"}}], "case"))
+        _ok(await _publish(world, sha, bid))
+        return ids[1]
+
+    old = _run(world, go)
+    assert _data(world, "case")[old] == {"title": "y", "pay": 5}
 
 
 def test_r8_a_rule_refuses_and_names_the_record(world) -> None:  # noqa: F811

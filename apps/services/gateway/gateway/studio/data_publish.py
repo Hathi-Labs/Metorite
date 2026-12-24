@@ -150,8 +150,8 @@ class Plan:
     #: The rules of each table before the migration.
     rules: dict[str, frozenset[str]]
     usage: tuple[int, int]
-    #: The sensitive keys of each table (``MoveGuard.secret``).
-    secret: Mapping[str, frozenset[str]]
+    #: The keys that the migration may not touch.
+    guard: objects_store.MoveGuard
     #: The place of each file: ``id``, ``table``, ``rid`` and ``key``.
     files: list[dict[str, str]]
 
@@ -454,7 +454,7 @@ async def prepare(db: Any, backup: data_backups.Backup, *, live_version: int | N
         raise objects_store.MoveRefused(work.problems, len(work.problems))
     plan = Plan(backup, work.records, work.removed,
                 {o.name: objects_store.rule_forms(o) for o in live},
-                await objects_store.org_usage(db), guard.secret, places)
+                await objects_store.org_usage(db), guard, places)
     await objects_store.lift_records(db, backup.package_id)
     await objects_store.reshape(db, backup.package_id, objects)
     return plan
@@ -474,7 +474,7 @@ async def finish(db: Any, member: str, plan: Plan, *, objects: Sequence[Any], de
     await objects_store.put_records(
         db, member, package_id=pid, viewer=Viewer(member),
         records=plan.records, removed=plan.removed, old_rules=plan.rules, deadline=deadline,
-        usage=plan.usage, secret=plan.secret, via=via)
+        usage=plan.usage, guard=plan.guard, via=via)
     ids = {o.name: o.id for o in await objects_store.list_objects(db, pid)}
     await files_store.put_back(db, package_id=pid, backup_id=plan.backup.id, places=[
         {"id": p["id"], "oid": ids[p["table"]], "rid": p["rid"], "key": p["key"]}
