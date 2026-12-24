@@ -496,7 +496,7 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import MappingProxyType, SimpleNamespace
@@ -3657,6 +3657,8 @@ WORKFLOW_NO_FEATURE = "no_feature"
 #: Fix round 1. The write is not the write that the owner approved: the node
 #: config or the ``uses`` of the action changed after the park.
 WORKFLOW_MISMATCH = "write_mismatch"
+#: BRAIN-5b. The app has another published version than the card named.
+WORKFLOW_NEW_VERSION = "new_app_version"
 #: The verb of each object write, as the parked question names it.
 WORKFLOW_VERBS = {"create": "add", "update": "change", "delete": "delete"}
 #: WFC-4a-2b-2. A workflow node never deletes a record. The park refuses it
@@ -3713,6 +3715,9 @@ class WorkflowWritePlan:
     #: WFC-4a-2b-2. True when the member cannot read the record of the
     #: update now: it is gone, it is of another org, or a rule hides it.
     record_gone: bool = False
+    #: BRAIN-5b. The published version of the app that the plan read. The card
+    #: of a record change binds it. It never enters :attr:`digest`.
+    version: int | None = None
 
 
 def _verb_refusal(op: str, record_id: Any) -> str | None:
@@ -3806,7 +3811,15 @@ async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: 
         digest=workflow_write_digest(package_id=pid, action=str(action), uses=uses,
                                      record_id=record_id, data=data),
         data=data, title=title, title_hidden=hidden,
-        record_gone=gone)
+        record_gone=gone, version=_running_version(package))
+
+
+def _running_version(package: _App) -> int | None:
+    """The version that :func:`_check` read: the published one of the owner, or
+    the installed one of a viewer (BRAIN-5b)."""
+    if isinstance(package, _viewer.InstalledApp):
+        return package.version
+    return package.live_version
 
 
 async def _holds_studio(member: str, org: str) -> bool:
@@ -3841,10 +3854,54 @@ def _workflow_result(out: _Outcome) -> dict[str, Any]:
             "record_id": out.record_id, "deleted": out.deleted is not None}
 
 
+async def _bind_workflow_write(db: Any, package: _App, ref: UsesRef | None, out: _Outcome, *,
+                               pid: str, action: str, data: Any, record_id: Any, expected_digest: str,
+                               expected_version: int | None,
+                               still_allowed: Callable[[Any], Awaitable[str | None]] | None,
+                               ) -> Any:
+    """The checks of :func:`run_workflow_write` between :func:`_check` and the
+    write, on its session. Sets the refusal on *out*, and answers the data with
+    the declared set merged in."""
+    if out.refusal is None and (
+            ref is None or (ref.source, ref.op) not in DELEGATED_EXECUTORS):
+        out.refusal = SOURCE_NOT_OPEN
+    if (out.refusal is None and still_allowed is not None
+            and _running_version(package) != expected_version):
+        out.refusal = WORKFLOW_NEW_VERSION
+    # F10b-2a: merge the declared set of THIS manifest, as the park merged it,
+    # before the digest and the write.
+    if out.refusal is None:
+        data, clash = _merge_set(data, out.set_values)
+        if clash:
+            out.fail = _set_conflict(clash)
+    if out.refusal is None and out.fail is None and workflow_write_digest(
+            package_id=pid, action=action, uses=str(out.uses),
+            record_id=record_id, data=data) != str(expected_digest or ""):
+        out.refusal = WORKFLOW_MISMATCH
+    # WFC-4a-2b-2: the engine never deletes, even for a park that an older
+    # build approved. After the digest, so a changed manifest still reads as
+    # write_mismatch.
+    if out.refusal is None and out.fail is None and ref is not None \
+            and ref.op == "delete":
+        out.refusal = WORKFLOW_NO_DELETE
+    if out.refusal is None and out.fail is None and still_allowed is not None:
+        out.refusal = await still_allowed(db)
+    return data
+
+
+def _refused_field(out: _Outcome) -> str | None:
+    """The key of the field that a refused write names, or None. Never a value."""
+    detail = out.fail.error.detail if out.fail is not None else None
+    errors = detail.get("fieldErrors") if isinstance(detail, dict) else None
+    return str(errors[0]["field"]) if errors else None
+
+
 async def run_workflow_write(*, organization_id: str, member: str, package_id: str,
                              action: str, data: Any, record_id: Any, run_id: str,
                              node_id: str, expected_digest: str,
-                             decision_id: str) -> dict[str, Any]:
+                             decision_id: str, expected_version: int | None = None,
+                             still_allowed: Callable[[Any], Awaitable[str | None]] | None = None,
+                             ) -> dict[str, Any]:
     """Run ONE object write of a workflow node, with no second card (B2c-2d).
 
     ⚠️ **The one internal path to the executor of a delegated write.** The
@@ -3865,6 +3922,15 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
     the node, the decision and the approver. A failed audit rolls the write
     back. The record event of C3 goes out after the commit. It never raises an
     ``HTTPException``: the node fails on each answer that is not ``ok``.
+
+    BRAIN-5b: the write of a record change passes *still_allowed*
+    (``workflows.record_write.refusal_at_write``) and *expected_version*. Then
+    the session first locks the package (``objects_store.lock_package``), so no
+    publish comes between the checks and the write. A package with another
+    version is ``new_app_version``. *still_allowed* runs last, in this same
+    transaction, and its code refuses the write. The answer then names the
+    field of a refusal in ``field``, never a value. A schedule run passes
+    neither, so nothing changes for it.
     """
     org = str(organization_id or "").strip()
     out = _Outcome(action=action)
@@ -3883,26 +3949,14 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
             return {"ok": False, "outcome": "failed", "code": STORE_BUSY}
         try:
             async with _tenant_session(org) as db:
+                if still_allowed is not None:
+                    # BRAIN-5b: the one lock order, before any other read.
+                    await objects_store.lock_package(db, pid)
                 package, ref = await _check(db, member, pid, action, out, delegated=True)
-                if out.refusal is None and (
-                        ref is None or (ref.source, ref.op) not in DELEGATED_EXECUTORS):
-                    out.refusal = SOURCE_NOT_OPEN
-                # F10b-2a: merge the declared set of THIS manifest, as the park
-                # merged it, before the digest and the write.
-                if out.refusal is None:
-                    data, clash = _merge_set(data, out.set_values)
-                    if clash:
-                        out.fail = _set_conflict(clash)
-                if out.refusal is None and out.fail is None and workflow_write_digest(
-                        package_id=pid, action=action, uses=str(out.uses),
-                        record_id=record_id, data=data) != str(expected_digest or ""):
-                    out.refusal = WORKFLOW_MISMATCH
-                # WFC-4a-2b-2: the engine never deletes, even for a park that
-                # an older build approved. After the digest, so a changed
-                # manifest still reads as write_mismatch.
-                if out.refusal is None and out.fail is None and ref is not None \
-                        and ref.op == "delete":
-                    out.refusal = WORKFLOW_NO_DELETE
+                data = await _bind_workflow_write(
+                    db, package, ref, out, pid=pid, action=action, data=data, record_id=record_id,
+                    expected_digest=expected_digest, expected_version=expected_version,
+                    still_allowed=still_allowed)
                 if out.refusal is None and out.fail is None and ref is not None:
                     await _do_object_write(db, member, package, ref,
                                            _workflow_body(data, record_id), out,
@@ -3915,9 +3969,14 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
         except HTTPException:
             # The package is not the member's in this org. A 404 writes no row.
             return {"ok": False, "outcome": "not_found", "code": WORKFLOW_NO_PACKAGE}
+        except objects_store.StoreBusy:
+            # BRAIN-5b: the lock of the package waited too long. Nothing was written.
+            return {"ok": False, "outcome": "failed", "code": STORE_BUSY}
     # C3: after the commit of the write, so no event names a rolled back change.
     await _emit_record_event(out, org)
     result = _workflow_result(out)
+    if still_allowed is not None and (field := _refused_field(out)):
+        result["field"] = field
     if out.missing and ref is not None and ref.op == "update":
         # WFC-4a-2b-2: the record went after the park. Nothing was written,
         # and the run names the same code as a park that found it gone.

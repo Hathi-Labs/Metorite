@@ -352,7 +352,7 @@ def _fake_plan(monkeypatch, uses: str,
 
     async def _check(db, member, pid, action, out, **kw):
         out.uses, out.refusal, out.set_values = uses, None, None
-        return SimpleNamespace(name="Visits", id=PKG), parse_uses(uses)
+        return SimpleNamespace(name="Visits", id=PKG, live_version=1), parse_uses(uses)
 
     reads: list[str] = []
 
