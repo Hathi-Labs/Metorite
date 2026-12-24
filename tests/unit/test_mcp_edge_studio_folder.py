@@ -644,7 +644,8 @@ def test_the_check_routes_share_the_join_of_put_tree():
     savers = {name for name in routes if calls(tops[name], "save_draft_tree")}
     assert savers == {"save_draft_tree", "create_package_from_folder"}
     placed = {name for name, fn in tops.items() if calls(fn, "place_errors")}
-    assert placed == {"_join_checked", "_placed_save"}
+    # S3e (task 6739): the answer of a check places the views that name no object.
+    assert placed == {"_join_checked", "_placed_save", "_check_out"}
 
 
 def test_the_create_route_reuses_the_checks_of_create():

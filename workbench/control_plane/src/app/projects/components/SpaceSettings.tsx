@@ -117,6 +117,7 @@ export default function SpaceSettings({
               // a radio is two conflicting answers to "what kind of control
               // is this". The primitive checks for exactly that.
               <Button
+                type="button"
                 key={choice}
                 variant="ghost"
                 size="icon"

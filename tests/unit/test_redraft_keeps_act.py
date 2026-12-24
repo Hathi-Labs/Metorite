@@ -372,8 +372,8 @@ def test_the_chat_draws_each_text_as_a_draft_being_changed(act: str) -> None:
 # 20. a ``changed`` that never reaches the form: ``test_the_form_carries_changed``.
 #
 # Not here: a forward and a reply card (HRD-8b-2), and the words of the line
-# (``redraftCard.test.ts``). The Redis case of the real order skips in pr-check
-# until task 1856.
+# (``redraftCard.test.ts``). The Redis case of the real order runs in
+# pr-check since task 1856.
 import json  # noqa: E402
 
 from fastapi import HTTPException  # noqa: E402

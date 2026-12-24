@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getAdapter, allAdapters, expand } from './adapters.mjs';
 import { findProgram, launchable, runShort } from './resolve.mjs';
-import { BG_ID } from './bg.mjs';
+import { BG_ID, isClosed, markClosed, noteStop } from './bg.mjs';
 import { requirePlainValue, validSessionId, withoutTokens } from './safety.mjs';
 import { commandsAllowed, jobDir, jobFolder, listJobIds, newJobId, readJson, resolveId, settings, staleMs, lostMs, stopWaitMs, testOn, withLock, writeJson, writeFileAtomic } from './store.mjs';
 
@@ -179,31 +179,25 @@ export function tellJob(idText, text) {
   });
   stopSessionOf(next); // one conversation has one writer
   fs.appendFileSync(path.join(jobDir(id), 'out.log'), `\n--- turn ${next.turn} ---\n`, { mode: 0o600 });
+  const open = Boolean(next.bgId) && !sessionClosed(id);
   launchTurn(id, next, adapter, adapter.resume, { job: text, folder: next.folder, model: next.model || undefined, session: next.sessionId });
-  return next;
+  return open ? { ...next, note: `The session ${next.bgId} did not close, so two sessions can write in this folder. Run: claude stop ${next.bgId}` } : next;
 }
 
-/** After this many refusals of `claude stop`, Foreman stops asking. */
-const MAX_STOPS = 5;
-/** True when the session of this job is closed, or Foreman gave up on it. @param {string} id */
-export const sessionClosed = (id) => fs.existsSync(path.join(jobDir(id), 'closed'));
+/** True when the session of this job is known to be closed. @param {string} id */
+export const sessionClosed = (id) => isClosed(jobDir(id));
 
 /**
  * Close the background session of a job (FORGE-STEER). A job of the watcher stays
- * open after its turn, so that a person can write to it.
+ * open after its turn, so that a person can write to it. A failed close is tried
+ * again by `closeIdle` of reach.mjs.
  * @param {{id:string,agent:string|null,bgId?:string}} job
  */
 export function stopSessionOf(job) {
   if (!job.bgId || !BG_ID.test(job.bgId) || !job.agent || sessionClosed(job.id)) return;
   const program = getAdapter(job.agent).programs.map((p) => findProgram(p)).find(Boolean);
   if (!program) return;
-  const tries = path.join(jobDir(job.id), 'stops');
-  const n = 1 + (Number(readJson(tries, 0)) || 0);
-  const ok = runShort(program, ['stop', job.bgId], 20000).code === 0;
-  try {
-    if (ok || n >= MAX_STOPS) fs.writeFileSync(path.join(jobDir(job.id), 'closed'), '', { mode: 0o600 });
-    else writeJson(tries, n);
-  } catch { /* disk */ }
+  noteStop(jobDir(job.id), job.bgId, runShort(program, ['stop', job.bgId], 20000).code === 0);
 }
 
 /** @param {{all?:boolean}} [o] */
@@ -269,7 +263,12 @@ export async function stopJob(idText, opts = {}) {
   const id = resolveId(idText);
   const dir = jobDir(id);
   const job = loadJob(id);
-  if (FINAL.has(job.status)) { stopSessionOf(job); return job; } // a background session stays open after its turn
+  if (FINAL.has(job.status)) { // a background session stays open after its turn
+    stopSessionOf(job);
+    if (!job.bgId || sessionClosed(id)) return job;
+    if (opts.force) { markClosed(dir); return { ...job, note: `Foreman counts the session ${job.bgId} as closed now, because you said so.` }; }
+    return { ...job, note: `The session ${job.bgId} did not close, and it can still work. Run: claude stop ${job.bgId}. When it is gone, run: foreman stop ${id} --force` };
+  }
   const turn = job.turn || 1;
   if (opts.force && (job.status === 'running' || job.status === 'starting')) {
     throw new Error(`The job ${id} still answers, so --force is refused. Run: foreman stop ${id} without --force.`);
@@ -288,7 +287,9 @@ export async function stopJob(idText, opts = {}) {
     if (j.status === 'running' || j.status === 'starting') return { ...j, note: `The job ${id} woke while Foreman waited, and it ends by its stop request.` };
     fs.writeFileSync(path.join(dir, `gone.${turn}`), String(Date.now()), { mode: 0o600 });
     stopSessionOf(j); // its supervisor cannot do it
-    return { ...loadJob(id), note: `The job ${id} is marked gone and its slot is free. If its supervisor wakes, it ends by its stop request.` };
+    const open = Boolean(j.bgId) && !sessionClosed(id);
+    if (open) markClosed(dir); // else its task waits for ever, for example after a restart of the PC
+    return { ...loadJob(id), note: `The job ${id} is marked gone and its slot is free. If its supervisor wakes, it ends by its stop request.${open ? ` The session ${j.bgId} did not answer claude stop, and Foreman counts it as closed now. If it still works, run: claude stop ${j.bgId}` : ''}` };
   }
   return { ...j, note: `The stop request for job ${id} is saved, and the job stops when it wakes. Run: foreman stop ${id} --force to free its slot now.` };
 }
