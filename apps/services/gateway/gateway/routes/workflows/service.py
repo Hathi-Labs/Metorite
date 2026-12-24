@@ -2559,8 +2559,11 @@ async def run_summary(run_id: str, *, organization_id: str) -> dict[str, Any]:
         row = (
             await db.execute(
                 text(
-                    "SELECT status, error, output, workflow_name "
-                    "FROM workflow_runs WHERE id = :id"
+                    "SELECT r.status, r.error, r.output, r.workflow_name, "
+                    "(SELECT p.reason FROM workflow_run_pauses p "
+                    " WHERE p.run_id = r.id AND p.status = 'pending' "
+                    " ORDER BY p.created_at DESC LIMIT 1) AS waits_for "
+                    "FROM workflow_runs r WHERE r.id = :id"
                 ),
                 {"id": run_id},
             )
@@ -2576,4 +2579,5 @@ async def run_summary(run_id: str, *, organization_id: str) -> dict[str, Any]:
         "status": status,
         "error": row.error,
         "output": parse_jsonb(row.output, None),
+        **({"waits_for": row.waits_for} if status == "paused" else {}),
     }

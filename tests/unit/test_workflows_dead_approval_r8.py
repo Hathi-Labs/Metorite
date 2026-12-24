@@ -9,7 +9,10 @@ The person approves a step and the resume fails. The approval row then reads
 The world is the one of ``test_workflows_run_steps_r8.py``: two orgs and a role
 with no BYPASSRLS. Each read goes through the REAL Workflows router.
 
-Mutations that these tests catch (R7): drop ``failed`` from
+Task 6756: the scan of ``conversation.py`` ends such a run with nobody who opens it.
+
+Mutations that these tests catch (R7): put the chat key back in the scan, let the scan
+end a decision or a fresh ``approved`` card, drop ``failed`` from
 ``_DEAD_APPROVALS``. End a run whose approval is only ``approved``. Drop the
 ``status = 'paused'`` of the run UPDATE, or the rollback after it. The ``status =
 'pending'`` of the pause UPDATE is a second guard, and no test needs it alone.
@@ -151,9 +154,114 @@ def test_a_resume_that_wins_keeps_its_run(w, won) -> None:
         "resolved" if won == "pause" else "pending"]
 
 
-def test_the_words_of_a_refusal_are_one() -> None:
-    """The scan of a chat run writes the same words for a refused card."""
+# ── The scan (task 6756): nobody opens the run ──────────────────────────────
+
+
+def _scan(w: Any, org: str) -> int:
+    async def body() -> int:
+        return await conversation.end_idle_runs(org)
+
+    return _on_app_role(w, body)
+
+
+def _listed(w: Any, run_id: str) -> tuple[str, str | None]:
+    """The row of the run in the run list, as a person sees it."""
+    with w.admin_engine.connect() as c:
+        workflow = c.execute(text("SELECT workflow_id FROM workflow_runs WHERE id = "
+                                  "CAST(:r AS uuid)"), {"r": run_id}).scalar_one()
+    r = steps._get(w, steps.OWNER_A, w.org_a, f"/workflows/{workflow}/runs")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    rows = body if isinstance(body, list) else body["runs"]
+    return next((x["status"], x.get("error")) for x in rows if str(x["id"]) == run_id)
+
+
+def _reviewed(w: Any, action: str, secs: float) -> None:
+    with w.admin_engine.begin() as c:
+        c.execute(text("UPDATE pending_actions SET reviewed_at = now() - make_interval(secs => :s) "
+                       "WHERE id = CAST(:i AS uuid)"), {"s": secs, "i": action})
+
+
+@pytest.mark.parametrize("card, words", [
+    ("rejected", runs.APPROVAL_REJECTED),
+    ("failed", runs.APPROVAL_FAILED),
+    ("lost", runs.APPROVAL_FAILED),
+])
+def test_one_scan_ends_the_run_in_every_list(w, card, words) -> None:
+    """``lost``: the process died during the resume, so the card stays ``approved``."""
+    run_id, action = _paused_run(w, "approved" if card == "lost" else card)
+    _reviewed(w, action, conversation.LOST_AFTER_SECS + 5)
+    assert _listed(w, run_id)[0] == "paused"
+    _scan(w, w.org_b)
+    assert _run(w, run_id).status == "paused", "the scan of another org ended this run"
+    assert _scan(w, w.org_a) >= 1
+    assert _listed(w, run_id)[0] == "cancelled"
+    assert _run(w, run_id).error == words
+    assert [p.status for p in _pauses(w, run_id)] == ["rejected"]
+
+
+@pytest.mark.parametrize("card, ago", [("pending", 86400), ("approved", 5)])
+def test_the_scan_keeps_a_run_that_can_still_go_on(w, card, ago) -> None:
+    run_id, action = _paused_run(w, card)
+    _reviewed(w, action, ago)
+    _scan(w, w.org_a)
+    assert _run(w, run_id).status == "paused"
+
+
+def test_the_scan_keeps_a_run_at_a_newer_gate_and_at_a_decision(w) -> None:
+    newer, _ = _paused_run(w, "failed")
+    with w.admin_engine.begin() as c:
+        c.execute(text("UPDATE workflow_run_pauses SET status = 'resolved' "
+                       "WHERE run_id = CAST(:r AS uuid)"), {"r": newer})
+    _card(w, newer, "pending")
+    parked, _ = _paused_run(w, "pending")
+    with w.admin_engine.begin() as c:
+        c.execute(text("UPDATE workflow_run_pauses SET snapshot = CAST(:s AS jsonb) "
+                       "WHERE run_id = CAST(:r AS uuid)"),
+                  {"r": parked, "s": json.dumps({"action_id": None,
+                                                 "decision_id": str(uuid.uuid4())})})
+    timer, _ = _paused_run(w, "failed")
+    with w.admin_engine.begin() as c:
+        c.execute(text("UPDATE workflow_run_pauses SET reason = 'wait' "
+                       "WHERE run_id = CAST(:r AS uuid)"), {"r": timer})
+    _scan(w, w.org_a)
+    assert [_run(w, r).status for r in (newer, parked, timer)] == ["paused"] * 3
+
+
+@pytest.mark.parametrize("reason, words", [
+    ("approval", "waits for a person to approve"), ("wait", "goes on by itself"),
+    ("task", "finish a task"), ("message", "next message"),
+])
+def test_the_agent_tool_says_what_the_run_waits_for(w, reason, words) -> None:
+    from orchestrator.workflow_tools import _describe
+
+    run_id, _ = _paused_run(w, "pending")
+    with w.admin_engine.begin() as c:
+        c.execute(text("UPDATE workflow_run_pauses SET reason = :k "
+                       "WHERE run_id = CAST(:r AS uuid)"), {"r": run_id, "k": reason})
+
+    async def body() -> Any:
+        return await service.run_summary(run_id, organization_id=w.org_a)
+
+    assert words in _describe(_on_app_role(w, body))
+
+
+def test_the_agent_tool_says_that_a_dead_approval_is_over(w) -> None:
+    from orchestrator.workflow_tools import _describe
+
+    run_id, _ = _paused_run(w, "failed")
+    _scan(w, w.org_a)
+
+    async def body() -> Any:
+        return await service.run_summary(run_id, organization_id=w.org_a)
+
+    said = _describe(_on_app_role(w, body))
+    assert "cancelled" in said and runs.APPROVAL_FAILED in said and "waits" not in said
+
+
+def test_the_words_of_the_scan_and_of_the_read_are_one() -> None:
     assert conversation.REFUSED_ERROR == runs.APPROVAL_REJECTED
+    assert conversation.APPROVAL_FAILED == runs.APPROVAL_FAILED
 
 
 def test_a_resume_claims_the_pause_and_the_run_together(w) -> None:

@@ -151,16 +151,23 @@ async def _wait_and_report(run_id: str, wait_seconds: int, org: str) -> str:
     return _describe(summary)
 
 
+#: What a paused run waits for, by the reason of its pause (task 6756).
+_WAITS_FOR = {
+    "approval": "It waits for a person to approve its next step. It goes on after that.",
+    "wait": "It waits for a set time. It goes on by itself.",
+    "task": "It waits for a person to finish a task. It goes on after that.",
+    "message": "It waits for the next message of the chat.",
+}
+_WAITS_UNKNOWN = "It waits, and the reason is not known. Open the run to see it."
+
+
 def _describe(summary: dict[str, Any]) -> str:
     if summary.get("error") and not summary.get("status"):
         return f"Workflow run lookup failed: {summary['error']}"
     status = summary.get("status")
     parts = [f"Run {summary.get('run_id')} ('{summary.get('workflow_name')}'): {status}."]
     if status == "paused":
-        parts.append(
-            "It is waiting for human approval in the approvals inbox; "
-            "it will resume when an operator approves."
-        )
+        parts.append(_WAITS_FOR.get(str(summary.get("waits_for") or ""), _WAITS_UNKNOWN))
     if summary.get("error"):
         parts.append(f"Error: {summary['error']}")
     if summary.get("output") is not None:

@@ -6,7 +6,7 @@ carries ``workflow_runs.conversation_key``, and the unique index of the
 migration lets one run of a key live at a time.
 
 This module owns four things: the key, the hold of the node, the four ids of a
-message, and the scan that ends an idle run. ``service.py`` starts and resumes
+message, and the scan that ends a run that nobody can continue. ``service.py`` starts and resumes
 the run. No text, no name and no phone of a contact is here. Nothing here
 sends.
 
@@ -215,9 +215,19 @@ async def live_runs(db: Any, chat_id: str) -> ChatRuns:
 
 #: The end of a run whose approval was refused. ``runs.py`` writes the same.
 REFUSED_ERROR = "approval rejected"
-#: The end of a run whose approval no person can give: no card, or a card
-#: whose resume failed.
+#: The end of a run whose approval was given, and whose resume failed or died.
+#: True by the claim of ``resume_run``: one transaction settles the pause and
+#: moves the run. So a pause that is still ``pending`` proves that no node
+#: after THAT gate ran. The steps before it did run, and a new run does them
+#: again, so the words never say only "run it again".
+APPROVAL_FAILED = (
+    "This run stopped at its last approval. No step after that approval ran. "
+    "The steps before it ran already, so check their results before you run "
+    "the workflow again."
+)
+#: The end of a run whose approval card was never made.
 NO_CARD_ERROR = "the approval could not be sent or applied"
+_CARD_ERRORS = {"rejected": REFUSED_ERROR, "failed": APPROVAL_FAILED, "approved": APPROVAL_FAILED}
 
 _LIVE = "r.conversation_key IS NOT NULL AND r.status IN ('running', 'paused')"
 #: The last start of a run: its first start, or its newest resume.
@@ -236,13 +246,17 @@ _WAITING_SQL = f"""SELECT w.id AS pause_id, w.snapshot ->> 'expires_at' AS expir
  WHERE {_LIVE} AND r.status = 'paused' AND w.status = 'pending' AND w.reason = 'message'"""
 #: A gate that nobody can pass any more: its card was refused, it was approved
 #: and its resume failed, or it was never made. Only the approval of the card, or the answer of a decision
-#: (``park.py``), resumes an approval pause. Without this, the run would hold
-#: the key of its chat for ever.
-_REFUSED_SQL = f"""SELECT w.id AS pause_id, r.id AS run_id, r.workflow_id, r.workflow_name,
+#: (``park.py``), resumes an approval pause. Without this, a run of a chat holds
+#: the key of its chat for ever, and each other run reads ``paused`` in every
+#: list (task 6756). So this read takes each run, with a key or with none. The
+#: ``CASE`` keeps the join on the primary key of ``pending_actions``.
+_REFUSED_SQL = """SELECT w.id AS pause_id, r.id AS run_id, r.workflow_id, r.workflow_name,
        COALESCE(a.status, '') AS card
   FROM workflow_runs r JOIN workflow_run_pauses w ON w.run_id = r.id
-  LEFT JOIN pending_actions a ON a.id::text = w.snapshot ->> 'action_id'
- WHERE {_LIVE} AND r.status = 'paused' AND w.status = 'pending' AND w.reason = 'approval'
+  LEFT JOIN pending_actions a ON a.id = CASE
+       WHEN w.snapshot ->> 'action_id' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+       THEN CAST(w.snapshot ->> 'action_id' AS uuid) END
+ WHERE r.status = 'paused' AND w.status = 'pending' AND w.reason = 'approval'
    AND w.snapshot ->> 'decision_id' IS NULL
    AND (w.snapshot ->> 'action_id' IS NULL OR a.status IN ('rejected', 'failed')
         OR (a.status = 'approved' AND a.reviewed_at
@@ -291,14 +305,15 @@ async def _end_lost(org: str, row: Any, error: str) -> bool:
 
 
 async def end_idle_runs(org: str, now: float | None = None) -> int:
-    """End the conversation runs of ONE org that nobody can continue. Returns
-    the count.
+    """End the runs of ONE org that nobody can continue. Returns the count.
+    The second case takes each run. The other two take a conversation run only.
 
     * A run that waits on a message past its idle time ends ``cancelled``
       with ``timed_out``.
     * A run at an approval that a person refused ends ``cancelled`` with
-      ``approval rejected``, the words of ``runs.py``. A run whose card was
-      never made, or whose resume failed, ends with :data:`NO_CARD_ERROR`.
+      ``approval rejected``. A run whose resume failed, or died with its
+      process, ends with :data:`APPROVAL_FAILED`. ``runs.py`` writes the same
+      words. A run whose card was never made ends with :data:`NO_CARD_ERROR`.
     * A run that a crash left ``running``, or ``paused`` with no pending
       pause, ends ``failed`` after :data:`LOST_AFTER_SECS`. So its key is
       free, and the chat can start again.
@@ -313,7 +328,7 @@ async def end_idle_runs(org: str, now: float | None = None) -> int:
     ended = 0
     work = [(r, _end_waiting, "cancelled", TIMED_OUT) for r in waiting
             if _expired(r.expires_at, now)]
-    work += [(r, _end_waiting, "cancelled", REFUSED_ERROR if r.card == "rejected" else NO_CARD_ERROR)
+    work += [(r, _end_waiting, "cancelled", _CARD_ERRORS.get(r.card, NO_CARD_ERROR))
              for r in refused]
     work += [(r, _end_lost, "failed", LOST_ERROR) for r in lost]
     for row, end, status, reason in work:
