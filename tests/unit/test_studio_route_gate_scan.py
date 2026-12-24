@@ -414,7 +414,7 @@ def test_a_file_route_that_asks_inside_its_session_fails_the_scan() -> None:
     publish path too. Then drop ``studio_held`` from the publish call."""
     src = _studio_sources()["packages.py"].replace("\r\n", "\n")
     ask = "    held = await _studio_held(user)\n    async with _tenant_session() as db:\n"
-    assert src.count(ask) == 9
+    assert src.count(ask) == 11
     moved = src.replace(ask, "    async with _tenant_session() as db:\n"
                              "        held = await _studio_held(user)\n")
     assert file_route_order_gaps(moved) == [
@@ -427,7 +427,10 @@ def test_a_file_route_that_asks_inside_its_session_fails_the_scan() -> None:
         "create_package_from_folder: the session opens before the feature answer",
         "check_draft_tree: the session opens before the feature answer",
         # Task 5554: the install of a reference app.
-        "_create_template_draft: the session opens before the feature answer"]
+        "_create_template_draft: the session opens before the feature answer",
+        # STU-MCP S3d.
+        "_store_prepared: the session opens before the feature answer",
+        "_publish_prepared: the session opens before the feature answer"]
     # check_folder asks inside its `if`, one indent deeper.
     deep = "        held = await _studio_held(user)\n        async with _tenant_session() as db:\n"
     assert src.count(deep) == 1
