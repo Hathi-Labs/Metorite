@@ -2304,6 +2304,21 @@ async def test_sg3d_the_readers_of_a_text_know_the_old_signature(
         assert not sig.html_holds_a_form(forms, html)
 
 
+async def test_sg3d_the_old_form_in_a_quote_never_takes_the_html(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``custom`` mailbox now, and a live text of Outlook. The new text holds
+    the old form with other line ends, and the quote holds its exact bytes."""
+    forms = await _forms(monkeypatch, _edited(mode="custom"), "Jane, by hand")
+    wide = _OLD_FULL.replace("\n", "\n\n")
+    body = f"Hi.\n\n{wide}\n\nOn Mon, Jane wrote:\n{_OLD_FULL}"
+    held = forms.for_body("new", body, spaced=True)
+    assert signature_text(held) == _OLD_FULL
+    text_, html = build_signed_bodies(
+        held, body, None, above_quote=forms.above_quote(held), spaced=True)
+    assert text_ == body
+    assert html.index('role="presentation"') < html.index("Jane wrote")
+
+
 async def test_sg3d_the_forms_of_a_row(monkeypatch: pytest.MonkeyPatch) -> None:
     """Both forms of each entry, the longest first, and none that is of now.
     A list that does not read gives none, so a send never fails on it."""
