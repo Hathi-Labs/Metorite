@@ -468,19 +468,21 @@ async def test_a_change_after_the_last_check_waits_and_takes_the_row(ns, monkeyp
     Without its lock it ends first, and the file stays."""
     await _link(ns)
     await _say(ns)
-    put, tasks = files.put, []
+    put, tasks, early = files.put, [], []
 
     async def slow(*a: Any, **kw: Any) -> bool:
         tasks.append(asyncio.create_task(cause(ns)))
-        await asyncio.sleep(0.4)
-        assert not tasks[0].done(), "the change did not wait"
+        # Long enough for a new connection and the whole change.
+        done, _ = await asyncio.wait(tasks, timeout=2)
+        early.extend(done)  # an assert in here would become a 503 of the door
         return await put(*a, **kw)
 
     monkeypatch.setattr(files, "put", slow)
     async with tenant_engine_scope(ns.dsn):
         await _send(ns)
         await asyncio.wait_for(asyncio.gather(*tasks), 10)
-    assert len(tasks) == 1 and _rows(ns) == []
+    assert len(tasks) == 1 and not early, "the change did not wait"
+    assert _rows(ns) == []
 
 
 # ── The sweep ───────────────────────────────────────────────────────────────
