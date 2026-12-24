@@ -104,6 +104,14 @@ export default function tests({ test, expect }: TestKit): void {
     expect([problems(v, "plan"), problems(v, "plan", boxes({ plan: { when: "" } })), problems(visit({ status: "on the way" }), "plan")]).toEqual(["same", "when", ""]);
   });
 
+  // Mutation: drop `engineerProblem`. A save then plans the visit with nobody, and the typed email is lost with no word.
+  test("half of an email stops the save, and an empty engineer does not", () => {
+    const half = { email: "", name: "chitra@" };
+    expect([problems(visit(), "plan", boxes({ plan: { engineer: half } })), problems(visit({ engineer: null }), "plan", boxes({ plan: { engineer: { email: "", name: " " } } }))]).toEqual(["engineer", "engineer"]);
+    expect(problems(visit(), "plan", boxes({ plan: { engineer: { email: "", name: "" } } }))).toBe("");
+    expect([Object.keys(editProblems({ ...newVisit(NOW, { customer: "a", address: "b", job: "c" }), engineer: half })), Object.keys(editProblems(newVisit(NOW, { customer: "a", address: "b", job: "c" })))]).toEqual([["engineer"], []]);
+  });
+
   test("a missed visit needs a reason, and a new time to be planned again", () => {
     expect([problems(visit(), "miss"), problems(visit(), "cancel"), problems(visit(), "miss", boxes({ miss: { note: "Nobody there" } }))]).toEqual(["note", "note", ""]);
     const missed = afterPlan(visit(), planOf(visit(), "miss", boxes({ miss: { note: "Nobody there" } }))!);

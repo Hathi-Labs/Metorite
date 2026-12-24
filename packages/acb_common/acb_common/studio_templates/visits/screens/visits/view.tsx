@@ -238,7 +238,7 @@ function PanelForm(props: ViewProps & { panel: BoxId; off: boolean }) {
     return (
       <div className="flex flex-col gap-3">
         <PlanFields id="c" when={draft.when} minutes={draft.minutes} engineer={draft.engineer} visit={form.id} rows={props.rows} choices={props.choices} today={props.today} now={props.now}
-          disabled={busy || !!block} whenError={problems.when} whenHint={isLive(form) ? undefined : ["It was planned for", whenText(form.startsAt)].join(" ")}
+          disabled={busy || !!block} whenError={problems.when} engineerError={problems.engineer} whenHint={isLive(form) ? undefined : ["It was planned for", whenText(form.startsAt)].join(" ")}
           onChange={(c) => onBoxes((b) => ({ ...b, plan: { ...b.plan, ...c } }))} />
         <Field id="c-note" label="Note" error={problems.note} hint="Optional. Such as who asked for the change.">
           <Input id="c-note" value={boxes.plan.note} autoComplete="off" onChange={(e) => { const { value } = e.target; onBoxes((b) => ({ ...b, plan: { ...b.plan, note: value } })); }} {...errorProps("c-note", problems.note)} />

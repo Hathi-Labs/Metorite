@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 
 import {
-  Alert, AlertDescription, AlertTitle, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Icon, Input, Label, Select, SelectContent, SelectItem,
+  Alert, AlertDescription, AlertTitle, Card, CardContent, CardDescription, CardHeader, CardTitle, Icon, Input, Label, Select, SelectContent, SelectItem,
   SelectTrigger, SelectValue, Textarea,
 } from "@cc/ui/blocks";
 
@@ -31,23 +31,27 @@ const OTHER = "other";
 
 /**
  * The engineer box: nobody, a member that the app knows, or the work email of another member. The app cannot read the list
- * of members, so the page says it. `onPick` gets the member, or `NOBODY`.
+ * of members, so the page says it. A typed text goes out with each key, so a save never drops it: a whole email is an
+ * engineer, and the rest is a name with no email, which `engineerProblem` of `data.ts` refuses.
  */
-function EngineerPicker(props: { id: string; value: Person; choices: readonly Person[]; disabled: boolean; onPick: (p: Person) => void }) {
-  const { id, value, choices, disabled, onPick } = props;
-  const [other, setOther] = useState(false);
-  const [typed, setTyped] = useState("");
-  const [tried, setTried] = useState(false);
+function EngineerPicker(props: { id: string; value: Person; choices: readonly Person[]; disabled: boolean; error?: string; onPick: (p: Person) => void }) {
+  const { id, value, choices, disabled, error, onPick } = props;
+  const [other, setOther] = useState(!value.email && !!value.name);
+  const [typed, setTyped] = useState(value.email ? "" : value.name.trim());
   // An engineer that the list does not hold still shows, by name.
   const known = value.email && !choices.some((c) => c.email === value.email) ? [...choices, { email: value.email, name: value.name || value.email }] : choices;
-  const problem = tried && !emailOf(typed) ? "Enter a whole email, such as name@company.in." : undefined;
+  const type = (text: string) => {
+    setTyped(text);
+    const email = emailOf(text);
+    onPick(email ? { email, name: choices.find((c) => c.email === email)?.name ?? email } : { email: "", name: text.trim() || " " });
+  };
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <Select value={other ? OTHER : value.email || NONE} disabled={disabled}
         onValueChange={(v) => {
           setOther(v === OTHER);
-          setTried(false);
-          if (v !== OTHER) onPick(known.find((c) => c.email === v) ?? NOBODY);
+          if (v === OTHER) type("");
+          else onPick(known.find((c) => c.email === v) ?? NOBODY);
         }}>
         <SelectTrigger aria-label="Engineer"><SelectValue placeholder="Nobody yet" /></SelectTrigger>
         <SelectContent>
@@ -57,19 +61,8 @@ function EngineerPicker(props: { id: string; value: Person; choices: readonly Pe
         </SelectContent>
       </Select>
       {other ? (
-        <Field id={id} label="Work email of the engineer" error={problem} hint="Press Use this email to choose them. The app cannot check the list of members, so check the spelling.">
-          <div className="flex min-w-0 flex-wrap gap-2">
-            <Input id={id} type="email" className="min-w-0 flex-1" value={typed} placeholder="name@company.in" autoComplete="off" disabled={disabled} onChange={(e) => setTyped(e.target.value)} {...errorProps(id, problem)} />
-            <Button variant="secondary" size="sm" disabled={disabled}
-              onClick={() => {
-                const email = emailOf(typed);
-                setTried(!email);
-                if (!email) return;
-                setOther(false);
-                setTyped("");
-                onPick({ email, name: known.find((c) => c.email === email)?.name ?? email });
-              }}>Use this email</Button>
-          </div>
+        <Field id={id} label="Work email of the engineer" error={error} hint="The app cannot check the list of members, so check the spelling.">
+          <Input id={id} type="email" value={typed} placeholder="name@company.in" autoComplete="off" disabled={disabled} onChange={(e) => type(e.target.value)} {...errorProps(id, error)} />
         </Field>
       ) : null}
     </div>
@@ -83,7 +76,7 @@ export function PlanFields(props: {
   /** The id of a saved visit, so it never clashes with itself. */
   visit?: string;
   rows: readonly VisitRow[]; choices: readonly Person[]; today: string; now: number; disabled: boolean;
-  whenError?: string; whenHint?: string;
+  whenError?: string; whenHint?: string; engineerError?: string;
   onChange: (change: { when?: string; minutes?: number; engineer?: Person }) => void;
 }) {
   const { id, when, minutes, engineer, rows, disabled, onChange } = props;
@@ -105,7 +98,7 @@ export function PlanFields(props: {
         </Field>
       </div>
       <Field id={[id, "engineer"].join("-")} label="Engineer">
-        <EngineerPicker id={[id, "email"].join("-")} value={engineer} choices={props.choices} disabled={disabled} onPick={(p) => onChange({ engineer: p })} />
+        <EngineerPicker id={[id, "email"].join("-")} value={engineer} choices={props.choices} disabled={disabled} error={props.engineerError} onPick={(p) => onChange({ engineer: p })} />
       </Field>
       {others.length ? (
         <Alert icon="TriangleAlert" className="border-warning bg-warning/10">
@@ -213,7 +206,7 @@ export function VisitEditor(props: EditorProps) {
         <CardContent>
           {isNew ? (
             <PlanFields id="v" when={form.when} minutes={form.minutes} engineer={form.engineer} rows={props.rows} choices={props.choices} today={props.today} now={props.now} disabled={busy}
-              whenError={problems.when} onChange={set} />
+              whenError={problems.when} engineerError={problems.engineer} onChange={set} />
           ) : (
             <p className="text-sm text-muted-foreground">
               {[slotText({ startsAt: isoTime(typedTime(form.when) ?? 0), minutes: form.minutes }, props.today), form.engineer.name || form.engineer.email || "no engineer yet"].join(", ")}

@@ -291,6 +291,9 @@ export function knownSites(rows: readonly VisitRow[], text: string): KnownSite[]
 
 const TOO_LONG = (max: number) => `Keep it under ${max.toLocaleString("en-IN")} characters.`;
 
+/** A text that is no whole email. The engineer box holds it as a name with no email. */
+const engineerProblem = (p: Person): string => (!p.email && p.name ? "Enter a whole email, such as name@company.in, or choose Nobody yet." : "");
+
 /** What stops a visit from being saved: a field key to its words. */
 export function editProblems(form: EditForm): Record<string, string> {
   const out: Record<string, string> = {};
@@ -298,6 +301,7 @@ export function editProblems(form: EditForm): Record<string, string> {
   if (!form.job.trim()) out.job = "Say what the engineer does there.";
   if (!form.address.trim()) out.address = "Enter the address of the site.";
   if (!form.id && typedTime(form.when) === null) out.when = "Enter a day and a time.";
+  if (!form.id && engineerProblem(form.engineer)) out.engineer = engineerProblem(form.engineer);
   for (const key of ["customer", "contact", "phone"] as const) if (form[key].trim().length > MAX_SHORT) out[key] = TOO_LONG(MAX_SHORT);
   for (const key of ["address", "job", "notes"] as const) if (form[key].trim().length > MAX_LONG) out[key] = TOO_LONG(MAX_LONG);
   return out;
@@ -496,12 +500,13 @@ function movedTo(v: Standing, d: Draft): number | null {
 }
 
 /** What stops a change: the words for each box. Empty means that it can go. */
-export function draftProblems(v: VisitForm, d: Draft): Partial<Record<"when" | "note" | "photos" | "same" | ReportKey, string>> {
+export function draftProblems(v: VisitForm, d: Draft): Partial<Record<"when" | "engineer" | "note" | "photos" | "same" | ReportKey, string>> {
   const out: ReturnType<typeof draftProblems> = {};
   const box = boxOf(d.action);
   if (box === "plan") {
+    if (engineerProblem(d.engineer)) out.engineer = engineerProblem(d.engineer);
     if (typedTime(d.when) === null) out.when = isLive(v) ? "Enter a day and a time." : "Enter the new day and time.";
-    else if (v.status === "planned" && movedTo(v, d) === null && d.minutes === v.minutes && d.engineer.email === v.engineer) out.same = "Nothing is different yet. Change the time, the length or the engineer.";
+    else if (v.status === "planned" && movedTo(v, d) === null && d.minutes === v.minutes && !out.engineer && d.engineer.email === v.engineer) out.same = "Nothing is different yet. Change the time, the length or the engineer.";
   }
   if (d.action === "miss" && d.note.trim().length < 3) out.note = "Say why, such as: nobody was at the site.";
   if (d.action === "cancel" && d.note.trim().length < 3) out.note = "Say why, such as: the customer fixed it.";
