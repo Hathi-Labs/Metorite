@@ -53,10 +53,11 @@ and each later chase count once. Both write orders use this one test, so a
 second read never brings a removed row back into the same thread.
 
 **A number that comes again (MIQ-9j).** A PO that somebody sends again in a new
-thread keeps its row in the FIRST mail. So the lookup of the body finds no
-number in its own mail or thread. Two steps close this, only while the row of
-the number is in ANOTHER mail (:data:`_HOLDS`). A number with its row in this
-mail follows :func:`_number_takes` alone:
+thread keeps its row in the mail that the job read first. So the lookup of the
+body finds no number in its own mail or thread. Two steps close this, only while
+the row of the number is in ANOTHER mail (:data:`_HOLDS`). A number with its row
+in this mail follows :func:`_number_takes` alone:
+
 
 * The number came first. The caller passes ``numbers``, the numbered facts that
   the other sources of the mail have WRITTEN. An equal fact with no ``ref``
@@ -506,6 +507,9 @@ _DROP_UNNUMBERED_SQL = text(
 #: number of the INVOICE and not its own, so three equal parts of INV-9 are one
 #: key. Each mail is its own payment or refund, and the text of each later part
 #: is its only trace. Every other type names one document or one debt.
+#:
+#: ⚠️ The job writes no sales type today. The slice of the sales types (EM-T14f)
+#: must decide again for ``lead`` and ``deal_signal``.
 MONEY_MOVED: tuple[str, ...] = ("payment_confirmation", "credit_note")
 
 #: True when the stored row ``g`` of a number of this mail holds the order from
