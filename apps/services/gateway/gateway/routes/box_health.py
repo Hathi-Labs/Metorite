@@ -183,7 +183,7 @@ from acb_common import get_logger
 from acb_common.brand import product_name
 from acb_common.capacity_advice import machine_of, machine_room
 from acb_common.db import current_tenant
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from gateway.db import tenant_session as _tenant_session
 from gateway.no_echo import NoEchoRoute
 from gateway.routes.projects import limit_pause
