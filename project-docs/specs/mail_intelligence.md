@@ -880,7 +880,7 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 **Acceptance of MIQ-9o.**
 
 1. "PO 77" in the text and "PO-77" in the PDF of one mail, both INR 5,000, give 5,000. The same holds for "77", in each order of the writes.
-2. The text of one mail gives a number, and the PDF of a later mail in a new thread gives it too. The order has 1 row. The equal text of the later mail gets no row.
+2. The text of one mail gives a number. The PDF of a later mail in a new thread gives it too. The order has 1 row. The equal text of the later mail gets no row.
 3. Each row of the table gives its form. The form of a form is the same form, and no text raises.
 4. Another amount, type, currency, company or mailbox makes a second row.
 5. "PO 1" and "PO-1" of two people at a free-mail host keep 2 rows. The next "PO-1" of the second person joins the second row.
