@@ -33,6 +33,7 @@ from acb_skills import studio_tools as st
 from fastapi import FastAPI, Request
 from gateway.routes.studio import router as studio_router
 
+from tests.unit._tenant_ladder import _DB_GATE
 from tests.unit.test_studio_run_as_r8 import (  # noqa: F401
     MIA,
     MIA_LOW,
@@ -50,9 +51,9 @@ from tests.unit.test_studio_run_as_r8 import (  # noqa: F401
     promoted,
     world,
 )
-from tests.unit.test_studio_run_as_r8 import pytestmark as _DB
 
-pytestmark = _DB
+#: ``affected_tests.r8_files`` finds the file by this name, so a CI shard runs it.
+pytestmark = _DB_GATE
 
 
 @pytest.fixture
