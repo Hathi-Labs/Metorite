@@ -66,6 +66,9 @@ _AUDIT_SQL = (
 )
 
 NO_VERSION = "This backup has no published version of the app, so no restore can use it."
+LEDGER = ("The append-only tables {names} changed after this backup. They keep their shape of now, "
+          "and the old version does not fit it, so nothing changed. The backup stays until you "
+          "delete it.")
 RUNS = "A backup or a restore of this app runs now. Try again in a minute."
 KEY_USED = "This key named the restore of another backup. Send a new key."
 

@@ -580,3 +580,70 @@ def test_r8_a_repeat_does_not_wait_and_outlives_the_backup(world, monkeypatch) -
 
     again, done, late = _run(world, go)
     assert (again["state"], done["state"]) == ("running", "done") and late == done
+
+
+def test_r8_a_ledger_keeps_a_formula_that_came_later(world) -> None:  # noqa: F811
+    """No computed field can come to a table with records, so the undo needs it to stay."""
+    def first(d: Any) -> None:
+        _case(d)
+        _object(d, "led").update(append_only=True, fields=[
+            {"key": "a", "type": "number"}, {"key": "double", "type": "number"}])
+
+    def second(d: Any) -> None:
+        _object(d, "led")["rules"] = [
+            {"name": "sum", "kind": "formula", "target": "double", "rounding": "half_up",
+             "expr": {"fn": "add", "args": [{"ref": "a"}, {"ref": "a"}]}}]
+
+    async def go() -> None:
+        _ok(await _publish(world, await _draft(world, first), None))
+        bid = (await _export(world))["backup_id"]
+        _ok(await _publish(world, await _draft(world, second), None))
+        await _record(world.a, OWEN, world.pid, "led", {"a": 2})
+        got = _ok(await _restore(world, bid))
+        await _record(world.a, OWEN, world.pid, "led", {"a": 3})
+        _ok(await _restore(world, got["before_backup_id"], key="undo-0001"))
+        await _publish_again(world)
+
+    _run(world, go)
+    assert sorted(r["double"] for r in _data(world, "led").values()) == [4, 6]
+
+
+def test_r8_a_ledger_that_names_a_newer_table_stops_the_restore(world) -> None:  # noqa: F811
+    def first(d: Any) -> None:
+        _case(d)
+        _object(d, "led")["append_only"] = True
+
+    def second(d: Any) -> None:
+        d["objects"].append({"name": "rate", "fields": [{"key": "name", "type": "text"}]})
+        _object(d, "led")["fields"].append({"key": "rate", "type": "relation", "to": "rate"})
+
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, first), None))
+        bid = (await _export(world))["backup_id"]
+        _ok(await _publish(world, await _draft(world, second), None))
+        mark = _state(world)
+        no = await _restore(world, bid)
+        assert _state(world) == mark
+        return bid, no
+
+    bid, no = _run(world, go)
+    assert "`led`" in _no(no, "append_only")["message"]
+    assert _admin(world, "SELECT expires_at = 'infinity' FROM studio_data_backups "
+                         "WHERE id = CAST(:b AS uuid)", b=bid)[0][0] is True
+
+
+def test_the_roles_of_a_kept_access_never_pass_the_limit() -> None:
+    """Past 16 roles, one role that nobody has keeps the table closed."""
+    import types
+
+    pay = objects_store.FieldSpec(key="pay", type="number", sensitivity="restricted")
+    grants = tuple(objects_store.Grant(role=f"new{n}") for n in range(8))
+    row = types.SimpleNamespace(id="1", name="case", fields=(pay,), constraints=(),
+                                append_only=False, access=grants)
+    old = {"roles": [f"old{n}" for n in range(12)],
+           "objects": [{"name": "case", "fields": [{"key": "pay", "type": "number"}]}]}
+    got = objects_store.fit_to_rows(old, [], [row], [row], ())
+    assert got.manifest["objects"][0]["access"] == [{"role": "restored_closed", "read": "all"}]
+    assert got.manifest["roles"] == [*old["roles"], "restored_closed"]
+    few = objects_store.fit_to_rows({**old, "roles": []}, [], [row], [row], ())
+    assert len(few.manifest["objects"][0]["access"]) == 8
