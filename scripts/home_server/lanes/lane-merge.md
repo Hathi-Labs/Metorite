@@ -164,7 +164,8 @@ d. **The gate**, in the pull request's worktree. When the lane left none, make
      - Exit 1 for another reason: comment the reason on the task, release it,
        and go on.
      - Exit 75: a pass of the bot holds the lock. Run it again in the next loop.
-   - Run `cd <worktree> && git fetch -q origin && timeout 900 bash scripts/premerge.sh`.
+   - Run `cd <worktree> && git fetch -q origin && bash scripts/home_server/heavy.sh -- timeout 900 bash scripts/premerge.sh`.
+     The `timeout` is inside, so the wait for a slot does not use it up.
    - Exit 0: go on to e.
    - Exit 1: the merge with today's `main` fails a fence or conflicts. Comment
      the output on the task, release it, and go on. Do not resolve

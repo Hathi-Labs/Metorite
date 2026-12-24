@@ -540,6 +540,13 @@ CREATE POLICY email_contacts_tenant_isolation ON email_contacts
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE email_embedding_bits ENABLE ROW LEVEL SECURITY;
+ALTER TABLE email_embedding_bits FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS email_embedding_bits_tenant_isolation ON email_embedding_bits;
+CREATE POLICY email_embedding_bits_tenant_isolation ON email_embedding_bits
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE email_embeddings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE email_embeddings FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS email_embeddings_tenant_isolation ON email_embeddings;
