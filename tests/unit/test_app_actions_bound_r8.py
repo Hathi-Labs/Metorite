@@ -43,7 +43,7 @@ pytest.importorskip("sqlalchemy")
 from acb_auth import UserContext, UserRole
 from acb_common import get_settings
 from acb_common.db import TenantUnbound, bind_tenant, clear_tenant, release_tenant
-from action_broker import ActionProposal, AuthorityTier
+from action_broker import ActionProposal, AuthorityTier, execute
 from fastapi import HTTPException
 from gateway.routes.apps import actions, lifecycle, publish, tools
 from sqlalchemy import text
@@ -206,19 +206,18 @@ def test_r8_an_approval_makes_the_version_live(world) -> None:
 def test_r8_an_approval_in_another_org_changes_nothing_and_fails(world) -> None:
     proposal = _pending(world, world.a)
     app = world.apps[world.a]
-    for org in (world.b, None):
-        with pytest.raises(tools.ToolExecutionError):
-            _run(world, org, lambda: tools._apply_publish_review(proposal))
-        assert _state(world, app.id) == (1, "private", "pending")
+    assert _refused_by(world, world.b, proposal)
+    with pytest.raises(tools.ToolExecutionError):  # no org at all is a fault
+        _run(world, None, lambda: tools._apply_publish_review(proposal))
+    assert _state(world, app.id) == (1, "private", "pending")
 
 
 @_DB_GATE
 def test_r8_an_approval_of_a_missing_version_does_not_move_the_app(world) -> None:
-    """The app row alone would match. The whole write must roll back."""
+    """The app row alone would match. Neither row may move."""
     _pending(world, world.a)
     app = world.apps[world.a]
-    with pytest.raises(tools.ToolExecutionError):
-        _run(world, world.a, lambda: tools._apply_publish_review(_proposal(app.id, 99)))
+    assert _refused_by(world, world.a, _proposal(app.id, 99))
     assert _state(world, app.id) == (1, "private", "pending")
 
 
@@ -237,9 +236,14 @@ def test_r8_a_stale_approval_changes_nothing(world, change: str) -> None:
     with world.p.admin_engine.begin() as c:
         c.execute(text(change), {"id": app.id})
     before = (_state(world, app.id), _status(world, app.id))
-    with pytest.raises(tools.ToolExecutionError):
-        _run(world, world.a, lambda: tools._apply_publish_review(proposal))
+    assert _refused_by(world, world.a, proposal)
     assert (_state(world, app.id), _status(world, app.id)) == before
+
+
+def _refused_by(world: Any, org: str, proposal: Any) -> bool:
+    """The real broker runs the handler, so the approver reads the reason."""
+    out = _run(world, org, lambda: execute(proposal))
+    return out["ok"] is False and out["error"].endswith(".")
 
 
 def _status(world: Any, app_id: str) -> str:

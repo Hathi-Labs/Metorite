@@ -136,6 +136,27 @@ def _action_risk(slug: str, action: dict[str, Any]) -> dict[str, bool]:
             "idempotent": False, "open_world": spec.open_world}
 
 
+def _most_careful(old: Any, new: dict[str, Any]) -> dict[str, Any]:
+    """The stricter value of each hint. A slug is unique in one org only, so two
+    orgs can share a tool name, and a reader of the bare name must not get the
+    softer risk of the other org."""
+    if not isinstance(old, dict):
+        return new
+    return {
+        "read_only": bool(old.get("read_only")) and new["read_only"],
+        "destructive": bool(old.get("destructive", True)) or new["destructive"],
+        "idempotent": bool(old.get("idempotent")) and new["idempotent"],
+        "open_world": bool(old.get("open_world", True)) or new["open_world"],
+    }
+
+
+def _reads_strangers(agent_name: str) -> bool:
+    """True for an agent whose own run always holds outside text, such as mail.
+    No mark holds such a run, so it gets no app action that is a way out."""
+    from acb_skills.egress import UNTRUSTED_INPUT_AGENTS  # noqa: PLC0415
+    return agent_name in UNTRUSTED_INPUT_AGENTS
+
+
 def _make_action_tool(slug: str, action: dict[str, Any], agent_name: str) -> Any:
     """One manifest ``actions`` entry → one plain async tool function.
 
@@ -187,6 +208,10 @@ def _make_action_tool(slug: str, action: dict[str, Any], agent_name: str) -> Any
     _run.__annotations__ = annotations
     _run.__signature__ = inspect.Signature(sig_params, return_annotation=str)
 
+    # The risk of THIS action sits on the callable, and ``egress._risk_of``
+    # reads it first. The registry below is one dict for all orgs.
+    risk = _action_risk(slug, action)
+    _run.__tool_risk__ = risk
     try:
         from acb_skills.tool_annotations import TOOL_ANNOTATIONS  # noqa: PLC0415
         # Registered at build time, same as any other injected tool (HH-2).
@@ -194,7 +219,7 @@ def _make_action_tool(slug: str, action: dict[str, Any], agent_name: str) -> Any
         # addendum's cached risk_summary_block() text may lag a newly
         # granted app until process restart / cache eviction — an accepted,
         # pre-existing tradeoff in this injection path, not new here.
-        TOOL_ANNOTATIONS[tool_name] = _action_risk(slug, action)
+        TOOL_ANNOTATIONS[tool_name] = _most_careful(TOOL_ANNOTATIONS.get(tool_name), risk)
     except ImportError:
         pass
     try:  # H-236: a platform-made tool, trusted by identity for its own name
@@ -235,6 +260,9 @@ def load_app_action_tools(agent_name: str) -> list[Any]:
                 _log.warning(
                     "app_tools.build_failed", slug=slug, action=name,
                 )
+    if tools and _reads_strangers(agent_name):
+        from acb_skills.egress import is_egress_tool  # noqa: PLC0415
+        tools = [t for t in tools if not is_egress_tool(t)]
     if tools:
         _log.info(
             "app_tools.loaded", agent=agent_name, count=len(tools),

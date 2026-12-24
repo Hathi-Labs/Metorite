@@ -217,3 +217,28 @@ def test_granted_live_apps_swallows_db_errors(monkeypatch):
 
     monkeypatch.setattr("acb_graph.get_session", _boom)
     assert app_tools._granted_live_apps("inv-bot") == []
+
+
+# ── The hold on app writes (task 566) ───────────────────────────────────
+
+_SET = {"name": "save", "kind": "storage.set", "table": "t"}
+_LIST = {"name": "read", "kind": "storage.list", "table": "t"}
+
+
+@pytest.mark.parametrize(("agent", "names"), [
+    ("email-assistant", ["app_notes_read"]),
+    ("inventory-bot", ["app_notes_save", "app_notes_read"]),
+])
+def test_an_agent_that_reads_mail_gets_no_app_write(monkeypatch, agent, names):
+    monkeypatch.setattr(app_tools, "_granted_live_apps",
+                        lambda _a: [("notes", {"actions": [_SET, _LIST]})])
+    assert [t.__name__ for t in app_tools.load_app_action_tools(agent)] == names
+
+
+def test_the_same_name_in_another_org_does_not_soften_the_risk():
+    from acb_skills.egress import is_egress_tool
+
+    write = app_tools._make_action_tool("clash", {**_SET, "name": "x"}, "bot")
+    read = app_tools._make_action_tool("clash", {**_LIST, "name": "x"}, "bot")
+    assert is_egress_tool(write) and not is_egress_tool(read)
+    assert is_egress_tool("app_clash_x")

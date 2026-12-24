@@ -151,6 +151,11 @@ def _broker_action_name(tool: str) -> str:
     return f"{BROKER_ACTION_PREFIX}{tool.replace('.', '_')}"
 
 
+def _refused(why: str) -> dict[str, Any]:
+    """The refusal form of a broker handler (``broker.execute``)."""
+    return {"ok": False, "error": why}
+
+
 async def _apply_publish_review(proposal: ActionProposal) -> dict[str, Any]:
     """Runs when an admin approves an ``app.publish_review`` proposal
     (``publish.py``'s org+write-scope publish gate, §4.8): flips the held
@@ -160,13 +165,13 @@ async def _apply_publish_review(proposal: ActionProposal) -> dict[str, Any]:
     🔒 Task 566: the approve request binds the tenant of the approver, and
     ``pending_actions`` gives that request only the rows of that tenant. So the
     write runs in ``_tenant_session(<that org>)``, never in an org of the
-    payload. A proposal that changes no row raises, so the queue never says
-    "applied" for a publish that did not happen. The approval can come long after
-    the publish, so it also raises when the version no longer waits, the app is
-    archived, a newer version is live, or the visibility changed since then. The
-    row lock, as in ``publish.lock_app_row``, keeps that state still. Until 2026-12-24 the session was
-    unbound, FORCE RLS hid both rows, and each approval did nothing.
-    Fence: ``tests/unit/test_app_actions_bound_r8.py``.
+    payload. The approval can come long after the publish. So a version that no
+    longer waits, an archived app, a newer live version or a changed visibility
+    is a refusal, ``{"ok": False, "error": ...}``: the broker marks the row
+    ``failed`` and the approver reads why. No write comes before a refusal, and
+    the row lock, as in ``publish.lock_app_row``, keeps that state still. Until
+    2026-12-24 the session was unbound, FORCE RLS hid both rows, and each
+    approval did nothing. Fence: ``tests/unit/test_app_actions_bound_r8.py``.
 
     Known accepted gap (do not build a reconciliation job for this): a
     REJECTED review leaves this version's ``review_status`` stuck at
@@ -192,21 +197,20 @@ async def _apply_publish_review(proposal: ActionProposal) -> dict[str, Any]:
         sets += ", visibility = :visibility"
         params["visibility"] = visibility
     async with _tenant_session(org) as db:
-        # A raise anywhere in this block rolls the whole write back.
         locked = (await db.execute(
             text("SELECT visibility, live_version, status FROM apps "
                  "WHERE id = :app_id FOR NO KEY UPDATE"),
             {"app_id": app_id},
         )).fetchone()
         if locked is None:
-            raise ToolExecutionError("the app of this review does not exist")
+            return _refused("The app of this review does not exist.")
         if locked.status == "archived":
-            raise ToolExecutionError("the app is archived. Publish again")
+            return _refused("The app is archived. Publish the app again.")
         if locked.live_version is not None and locked.live_version > int(version):
-            raise ToolExecutionError("a newer version is live. Publish again")
+            return _refused("A newer version is live. Publish the app again.")
         if visibility and locked.visibility not in (
                 visibility, payload.get("visibility_before")):
-            raise ToolExecutionError("the sharing of the app changed. Publish again")
+            return _refused("The sharing of the app changed. Publish the app again.")
         approved = await db.execute(
             text(
                 "UPDATE app_versions SET review_status = 'approved' "
@@ -216,7 +220,7 @@ async def _apply_publish_review(proposal: ActionProposal) -> dict[str, Any]:
             {"app_id": app_id, "version": version},
         )
         if approved.rowcount != 1:
-            raise ToolExecutionError("this version does not wait for a review")
+            return _refused("This version does not wait for a review.")
         await db.execute(text(f"UPDATE apps SET {sets} WHERE id = :app_id"), params)
     _log.info("apps.publish_review_approved", app_id=app_id, version=version)
     return {"app_id": app_id, "version": version, "review_status": "approved"}

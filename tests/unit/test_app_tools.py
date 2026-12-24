@@ -566,6 +566,8 @@ async def test_publish_org_with_write_scope_needs_review(
     assert proposed[0]["payload"]["scopes"] == ["tool:test.write"]
     assert proposed[0]["payload"]["visibility"] == "org"
     assert proposed[0]["payload"]["version"] == 1
+    # The approval compares it with the sharing of that moment.
+    assert proposed[0]["payload"]["visibility_before"] == "private"
 
 
 async def test_publish_private_with_write_scope_skips_review(
