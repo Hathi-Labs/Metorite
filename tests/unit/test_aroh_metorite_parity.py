@@ -324,6 +324,7 @@ NOT_ON_AROH: dict[str, str] = {
     "MEMBER_INVITE_EMAIL_ENABLED": "outbound mail to a real person, off as on staging",
     "AGENT_ACCESS_ENABLED": "agent access on Aroh is its own owner act (agent_edge.env.template)",
     "WHATSAPP_SEMANTIC_SEARCH_ENABLED": "false on Metorite too",
+    "WHATSAPP_BRIDGE_ENABLED": "0 on Metorite, as a guard for an old deploy script. Aroh never had the bridge",
 }
 
 

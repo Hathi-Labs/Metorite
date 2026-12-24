@@ -586,9 +586,17 @@ def test_r8_a_repeat_does_not_wait_and_outlives_the_backup(world, monkeypatch) -
 
 def _paid(d: Any, currency: str | None = None) -> None:
     """`acct` holds two totals over the append-only `pay`, and a formula that reads one."""
-    amount = {"key": "amt", "type": "number", "hot": True}
+    kind = {"type": "money" if currency else "number"}
+    amount = {"key": "amt", **kind, "hot": True}
     total = {"name": "paid", "kind": "rollup", "source": "pay", "via": "acct", "agg": "sum",
-             "field": "amt", "target": "paid"}
+             "field": "amt", "target": "paid", **({"currency": currency} if currency else {})}
+    if currency:
+        d["objects"] += [
+            {"name": "acct", "fields": [{"key": "name", "type": "text"}, {"key": "paid", **kind}],
+             "rules": [total]},
+            {"name": "pay", "append_only": True, "fields": [
+                {"key": "acct", "type": "relation", "to": "acct", "hot": True}, amount]}]
+        return
     d["objects"] += [
         {"name": "acct", "fields": [
             {"key": "name", "type": "text"}, {"key": "paid", "type": "number", "hot": True},
@@ -632,6 +640,79 @@ def test_r8_a_total_over_a_ledger_follows_the_rows_of_now(world) -> None:  # noq
         assert _data(world, "acct")[acct]["paid"] == 31
 
     _run(world, go)
+
+
+def test_r8_a_restore_reads_only_the_totals_that_can_differ(world, monkeypatch) -> None:  # noqa: F811
+    """Mutation: compute each parent, and the count of the aggregates goes red."""
+    async def go() -> int:
+        monkeypatch.setattr(objects_store, "MOVE_PAGE", 1)
+        _ok(await _publish(world, await _draft(world, _paid), None))
+        accts = [await _record(world.a, OWEN, world.pid, "acct", {"name": str(n)})
+                 for n in range(5)]
+        for acct in accts:
+            await _record(world.a, OWEN, world.pid, "pay", {"acct": {"id": acct}, "amt": 10})
+        bid = (await _export(world))["backup_id"]
+        for acct in accts[:2]:
+            await _record(world.a, OWEN, world.pid, "pay", {"acct": {"id": acct}, "amt": 5})
+        calls, real = [], objects_store.build_rollup
+        with monkeypatch.context() as m:
+            m.setattr(objects_store, "build_rollup",
+                      lambda *a, **kw: calls.append(kw["parent_id"]) or real(*a, **kw))
+            _ok(await _restore(world, bid))
+        found = _data(world, "acct")
+        assert [found[a]["paid"] for a in accts] == [15, 15, 10, 10, 10]
+        assert set(calls) == set(accts[:2])
+        return len(calls)
+
+    assert _run(world, go) == 4  # two parents, each with two roll-ups
+
+
+def test_r8_a_total_that_the_old_version_refuses_stops_the_restore(world) -> None:  # noqa: F811
+    """The old version holds a limit, and the ledger of now is past it."""
+    def limit(d: Any) -> None:
+        _paid(d)
+        _object(d, "acct")["rules"].append(
+            {"name": "most", "kind": "range", "field": "paid", "max": 25})
+
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, limit), None))
+        acct = await _record(world.a, OWEN, world.pid, "acct", {"name": "A"})
+        pay = {"acct": {"id": acct}, "amt": 20}
+        await _record(world.a, OWEN, world.pid, "pay", pay)
+        bid = (await _export(world))["backup_id"]
+        _ok(await _publish(world, await _draft(
+            world, lambda d: _object(d, "acct")["rules"].pop()), None))
+        await _record(world.a, OWEN, world.pid, "pay", pay)
+        mark = _state(world)
+        no = await _restore(world, bid)
+        assert _state(world) == mark
+        return no
+
+    assert "`pay`" in _no(_run(world, go), "append_only")["message"]
+
+
+def test_r8_a_money_total_follows_the_ledger_in_one_currency(world) -> None:  # noqa: F811
+    async def go() -> Any:
+        async def pay(minor: int, currency: str) -> None:
+            await _record(world.a, OWEN, world.pid, "pay", {
+                "acct": {"id": acct}, "amt": {"minor": minor, "currency": currency}})
+        _ok(await _publish(world, await _draft(world, lambda d: _paid(d, "INR")), None))
+        acct = await _record(world.a, OWEN, world.pid, "acct", {"name": "A"})
+        await pay(1000, "INR")
+        bid = (await _export(world))["backup_id"]
+        await pay(500, "INR")
+        _ok(await _restore(world, bid))
+        assert _data(world, "acct")[acct]["paid"] == {"minor": 1500, "currency": "INR"}
+        # The next version takes no total, so a payment in another currency passes.
+        _ok(await _publish(world, await _draft(
+            world, lambda d: _object(d, "acct").pop("rules")), None))
+        await pay(5, "USD")
+        mark = _state(world)
+        no = await _restore(world, bid, key="restore-2")
+        assert _state(world) == mark
+        return no
+
+    _no(_run(world, go), "append_only")
 
 
 def test_r8_a_restore_waits_for_a_batch_an_install_and_a_fresh_backup(world, monkeypatch) -> None:  # noqa: F811

@@ -243,7 +243,9 @@ async def learn_from_label_change_events(
     exit. The status corrections run AFTER the block, because each one opens
     its own session and calls the provider.
 
-    *started_at* is the start of the sync, by the database clock. A label that
+    *started_at* is the start of the read: a time of the database, plus the
+    seconds since then that the scheduler measured
+    (``scheduler._start_of_read``). A label that
     an act of the member replaced, in a sync that started before its push
     ended, is stale and teaches nothing (``stale_labels.settle_stale``, task
     6501, dark behind ``EMAIL_STALE_LABEL_ORGS``).

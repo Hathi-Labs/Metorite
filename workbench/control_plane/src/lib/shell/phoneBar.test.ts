@@ -215,7 +215,7 @@ describe("the page's report filters the tabs", () => {
   it("Triage shows on /whatsapp only, Sections on every page of it", () => {
     const wa = phoneBarFor("/whatsapp");
     expect(resolvePhoneTabs(wa, "/whatsapp", everyone).map((t) => t.id)).toEqual(["wa-triage", "wa-sections"]);
-    expect(resolvePhoneTabs(phoneBarFor("/whatsapp/calls"), "/whatsapp/calls", everyone).map((t) => t.id)).toEqual(["wa-sections"]);
+    expect(resolvePhoneTabs(phoneBarFor("/whatsapp/numbers"), "/whatsapp/numbers", everyone).map((t) => t.id)).toEqual(["wa-sections"]);
   });
 });
 
