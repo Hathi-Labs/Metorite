@@ -1,10 +1,12 @@
 # Sign-in and joining: a person signs in and lands in the right company (WS-SGN)
 
-**Status: ACTIVE for SGN-1 only, 2026-12-23. The rest is PROPOSED, and it
+**Status: ACTIVE for SGN-1 and SGN-2 only, 2026-12-24. The rest is PROPOSED, and it
 waits for the answers of §6.2.** Ishaan approved SGN-1 on task 6614. SGN-1 is
 built dark behind `SIGNIN_LANDING_ENABLED`, and no box has the flag on. The
 flip is an owner act, after the report of §4.8. Verified against code on
 2026-12-23, at `origin/main` `125d17f534`.
+
+SGN-2 (task 6615) needs no answer. It ships dark behind the same flag.
 
 Ishaan asked for this plan on 2026-12-23 (task 6610), after a live Aroh
 customer could not get in (task 6592). A slice that depends on a question does
@@ -210,12 +212,14 @@ owner of a new one before rung 5. The create act refuses it, and it says why.
 - **One flag, read on both sides.** `SIGNIN_LANDING_ENABLED` is read by the control plane (`auth.ts`, in place of the test at `:368`) and by the gateway (`settings.py`). When only one side has it, the gateway answers the old shape and the control plane keeps the old path. The test covers the four combinations.
 - **One alias function.** Today only three operator doors read `GATEWAY_OPERATOR_ORG_ALIASES` (`routes/operator.py:241-294`). The landing, the bootstrap sweep and the doors call one shared function. So the seat step asks the Console for the right org when a Console slug differs from the tenant slug.
 - **`GET /auth/me` returns the state.** A new field `membership_state` holds `none`, `invited`, `suspended` or `removed`. `AccessGate` picks the screen from it. `no_membership` stays for old clients (R6). The waiting card is not in this list: it shows on the sign-in page, from the `seat-waiting` code.
+- **Three readings that SGN-2 uses.** `membership_state` is null for an active member, and while the flag is off. A second field, `membership_company`, holds the name of the company for the screens of §3.5. A row that cannot be read gives a 503 for a person with no company, so nobody reads a false screen.
+- **The invited screen.** An admin can invite a person whose session is already open. That person reads "You are invited to Acme Labs. Sign in again to open it." The acts are **Sign out and sign in again** and **Sign in with another address**. The row becomes active at a sign-in only (D50.3).
 
 **Four readings that SGN-1 uses.** The text above left four points open. The
 audit of task 6614 cleared a safe reading for each one.
 
 - **A1. The flag on one side only.** The landing call carries a marker, the object `landing`. A gateway with its flag off answers `landing: "off"`. It makes no Console call and no write. The control plane then runs its old path, with the old resolve flag and the two old proof variables. A call with no marker gets the old answer, byte for byte.
-- **A2. Cases 4, 5, 7 and 8 start a session with no company.** `AccessGate` shows those screens, and it needs a session. Cases 4 and 5 make no seat step. Until SGN-2, a paused or removed person sees the no-company screen of today. ⚠️ Such a session stays open. When an admin makes the person active in cases 4, 5 or 8, the company opens in that session, with no Console seat step. The seat step runs at the next sign-in.
+- **A2. Cases 4, 5, 7 and 8 start a session with no company.** `AccessGate` shows those screens, and it needs a session. Cases 4 and 5 make no seat step. SGN-2 gives a paused or removed person the screens of §3.5. ⚠️ Such a session stays open. When an admin makes the person active in cases 4, 5 or 8, the company opens in that session, with no Console seat step. The seat step runs at the next sign-in.
 - **A3. A person with no row also gets the Console step.** A Console refusal refuses that person. An answer with no org gives case 7 or 8. The step also repairs a lost shadow row, so the landing reads the row again after it.
 - **A4. The Console org is not the org of the row.** The landing refuses with `ConsoleUnavailable`, writes nothing in the tenant plane, and logs an error. The report of §4.8 lists each such member. The Console has already answered, so it may have given a seat in the other org.
 
