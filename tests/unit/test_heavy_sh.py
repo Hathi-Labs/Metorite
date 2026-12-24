@@ -52,13 +52,14 @@ def start(e, *cmd, **kw):
 
 def test_three_slots_run_and_a_fourth_job_waits(env):
     e, tmp, _ = env
-    jobs = [start(e, "sleep", "2") for _ in range(4)]
+    jobs = [start(e, "sleep", "5") for _ in range(4)]
     for j in jobs:
         j.wait(timeout=60)
     rows = log_rows(tmp)
     assert len(rows) == 4 and all(r[5] == "0" for r in rows)
     waits = sorted(int(r[3]) for r in rows)
-    assert waits[:3] == [0, 0, 0] and waits[3] >= 1  # the 4th waited for a slot
+    # The 4th waited for a slot. On a loaded box a start alone can take 1 or 2 s.
+    assert waits[2] <= 2 and waits[3] >= waits[2] + 2
     assert sorted(r[2] for r in rows).count("1") >= 1 and {r[2] for r in rows} <= {"1", "2", "3"}
 
 
@@ -386,7 +387,7 @@ def behind(tmp_path) -> Path:
     return work
 
 
-def wait_for(path: Path, seconds: float = 30) -> None:
+def wait_for(path: Path, seconds: float = 90) -> None:
     end = time.time() + seconds
     while not path.exists():
         assert time.time() < end, f"{path} never came"
@@ -468,12 +469,12 @@ def test_a_stopped_premerge_leaves_no_orphan_and_puts_the_branch_back(env, behin
     """Review of PR 4966: the caller got its exit code while premerge ran on, on the trial merge.
     The next run then read "contains main. Merge now" with no test."""
     e, tmp, _ = env
-    wrap = ("timeout", "6") if how == "timeout" else ()
+    wrap = ("timeout", "300") if how == "timeout" else ()
     run = premerge(e, behind, *wrap, PREMERGE_AFFECTED_CMD="echo $PPID > ../pid; sleep 30")
     wait_for(tmp / "pid")
     assert premerges_in(behind), "the scan for a live premerge finds nothing"
-    if how == "pid":
-        run.terminate()
+    # ALRM is the own timer of `timeout`. A real short timer fires too early on a loaded box.
+    run.send_signal(signal.SIGTERM if how == "pid" else signal.SIGALRM)
     run.communicate(timeout=40)
     assert run.returncode == (143 if how == "pid" else 124)
     head = subprocess.run(["git", "symbolic-ref", "--short", "HEAD"], cwd=behind, capture_output=True, text=True)
