@@ -7707,7 +7707,8 @@ and one thing that cannot be written until a second person exists.
 > `enforcement-flip` does not cover it. The flip waits on the owner answers
 > RSA-Q1 to RSA-Q5 of D242. It also waits on the eval of
 > `specs/one_assistant_context.md` §10.6. The flag also turns on the four CRM packs of
-> RSA-2a, so it needs no `TOOL_PACKS` line. RSA-4 deletes the agents. It starts only after 7 days
+> RSA-2a, so those four need no `TOOL_PACKS` line. The org needs `crm-records`, `email` and `projects`
+> in `TOOL_PACKS` first, or `*`. RSA-4 deletes the agents. It starts only after 7 days
 > with the flag at `*` and zero runs of them. `specs/one_assistant_context.md`
 > §10.8 is the authority. No plan-guard rule names this flag, so this text is the
 > only fence.

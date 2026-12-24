@@ -4,7 +4,8 @@ Spec: ``project-docs/specs/one_assistant_context.md`` §10.7, block RSA-2a. The 
 assistant held 56 tools that no pack held, so the chat reached them only by a
 hand-off. The packs ``crm-setup``, ``crm-mapping``, ``crm-sync`` and ``crm-more`` hold
 them. One switch, ``SPECIALISTS_RETIRED_ORGS``, turns the packs on and retires the
-assistant, so no org can lose the assistant and get no tools.
+assistant. An org without ``crm-records`` gets none of them, so spec 10.8 asks for that
+pack before a flip.
 
 Each case names, in its docstring, the mutation that turns it red (R7).
 Hermetic: no gateway, no database, no model.
