@@ -125,6 +125,8 @@ export default function ConnectionList({
   guideOn = false,
   onLinkReconnect,
   onMcpReconnect,
+  numberToReconnect,
+  onNumberReconnect,
 }: {
   rows: Connection[];
   /** Rows before the filters. Zero means there are none at all. */
@@ -145,6 +147,10 @@ export default function ConnectionList({
   onLinkReconnect?: (row: Connection) => void;
   /** INT-SHAPE: open the sign-in of an MCP row that needs it again. */
   onMcpReconnect?: (row: Connection) => void;
+  /** WS-20 WA-C4b: the account id of a company WhatsApp number that this person may connect again. */
+  numberToReconnect?: (row: Connection) => string | null;
+  /** WS-20 WA-C4b: open the token dialog of that number. */
+  onNumberReconnect?: (row: Connection) => void;
   onClearFilters?: () => void;
   rowExtra?: (row: Connection) => ReactNode;
   footer?: ReactNode;
@@ -262,6 +268,13 @@ export default function ConnectionList({
                 <div className="px-4 pb-2.5 pl-11 pt-1" data-mcp-reconnect="">
                   <Button variant="primary" size="sm" icon="LogIn" onClick={() => onMcpReconnect?.(row)}>
                     Reconnect
+                  </Button>
+                </div>
+              ) : null}
+              {onNumberReconnect && numberToReconnect?.(row) ? (
+                <div className="px-4 pb-2.5 pl-11 pt-1" data-number-reconnect="">
+                  <Button variant="primary" size="sm" icon="RefreshCw" onClick={() => onNumberReconnect(row)}>
+                    {RECONNECT_LABEL}
                   </Button>
                 </div>
               ) : null}

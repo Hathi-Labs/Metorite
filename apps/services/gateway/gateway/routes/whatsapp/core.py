@@ -91,6 +91,10 @@ class WhatsAppAccountModel(BaseModel):
     # While it is false, the UI offers no start and no reconnect advice,
     # because the retry route answers 400 and a reconnect imports nothing.
     history_sync_available: bool = False
+    # WS-20 WA-C4b: Meta refused the stored token, so the owner connects the
+    # number again. `reauth.needs_reconnect` sets it. A screen and the
+    # assistant read this field and never the word of `sync_status`.
+    needs_reconnect: bool = False
 
 
 class WhatsAppChatModel(BaseModel):
