@@ -47,7 +47,7 @@ pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
 
 from acb_common import get_settings
 from gateway.routes.team_chats.people_refresh import refresh
-from gateway.team_channels import people, store, wa_link
+from gateway.team_channels import answers, people, store, wa_link
 from gateway.team_channels.audience import channel_audience
 from gateway.team_channels.run_tools import open_tag_run
 
@@ -109,13 +109,18 @@ def test_the_gateway_serves_the_five_routes_before_the_chat_routes() -> None:
 
 # ── The world ───────────────────────────────────────────────────────────────
 
+async def _is_on(_db: Any, _cid: str) -> bool:
+    return True
+
+
 @pytest.fixture
 def grp(wa, monkeypatch):  # noqa: F811 - a fixture
     """Both orgs on the reply flag, one connected number in each, and Asha with
     a verified phone. The groups of A hold Asha only."""
     s = get_settings()
     monkeypatch.setattr(s, "team_chats_reply_orgs", f"{wa.a},{wa.b}", raising=False)
-    monkeypatch.setattr(s, "team_channels_orgs", f"{wa.a},{wa.b}", raising=False)
+    # FO-71b part 5 (task 6753) builds the switch of a group. Here it is on.
+    monkeypatch.setattr(answers, "is_on", _is_on)
     for org in (wa.a, wa.b):
         wa.svc.connect(org, "Acme", (GROUP_A, TITLE), (GROUP_B, "Ops"))
         _admin(wa.p, org, "INSERT INTO team_chat_wa_devices (organization_id, state, device_jid) "
