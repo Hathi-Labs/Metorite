@@ -1070,6 +1070,7 @@ Each slice is one rung of the ladder (D211), and its demo is a call of a real ou
 | S3b-2 | 6508 | BUILT 2026-12-23, dark behind `STUDIO_DATA_MIGRATE_ORGS`. `studio_publish` with `backup_id`, the publish that migrates | HIGH, it changes records | S3b-1 | `tests/unit/test_studio_data_migrate_r8.py` (new, R8): each refusal leaves each row as it was |
 | S3c | 6509 | `studio_restore_data` | HIGH, it changes records | S3b-2 | `tests/unit/test_studio_data_restore_r8.py` (new, R8): overwrite, migrate and restore give the same records and bytes |
 | S3d | 6516 | The migration of an app with an org install, or with a group install of code | HIGH, it changes an app of other members | S3b-2 | `tests/unit/test_studio_data_migrate_r8.py`: no version goes live before a person approves it |
+| S3e | 6739 | The join gives a record view of `data/<object>.json` its object, and `studio_check` names a record view that has none. A save still takes such a view | STANDARD, a shared join | S0 | `tests/unit/test_studio_folder.py`: `test_a_view_in_a_data_file_shows_the_object_of_that_file`, `test_a_record_view_of_app_json_with_no_object_is_named` |
 | S4 | 6510 | The owner preview with a real Claude Code on the local stack | None | S3c | Advisory. The owner approves it on task 6502 |
 
 #### The flags

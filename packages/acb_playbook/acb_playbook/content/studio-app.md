@@ -1,6 +1,6 @@
 ---
 slug: studio-app
-version: 6
+version: 7
 title: Build a Studio app outside Metorite
 summary: The rules for a coding agent that builds a Studio app in a folder, outside Metorite. It is the AGENTS.md of the Studio app kit.
 audience: agent
@@ -29,8 +29,8 @@ Each part of the app has its own path. `studio_check` names in `other_paths` eac
 
 | Path | What it holds | Schema |
 |---|---|---|
-| `app.json` | The app: its id, name, purpose, team, roles, connections, nav, shell and `contributes`, and the version of the Studio contract (`studio`). Also each view and action that reads no single object, such as the code view | `schemas/app.schema.json` |
-| `data/<object>.json` | One object: its fields and its record, with the views and the actions that read only that object | `schemas/data.schema.json` |
+| `app.json` | The app: its id, name, purpose, team, roles, connections, nav, shell and `contributes`, and the version of the Studio contract (`studio`). Also each view and action that reads no single object, such as the code view. A table, form or detail view here names its `object` | `schemas/app.schema.json` |
+| `data/<object>.json` | One object: its fields and its record, with the views and the actions that read only that object. A view in this file shows this object | `schemas/data.schema.json` |
 | `pages/<name>/index.tsx` | One screen. Its default export is the screen. More code files of the same screen sit beside it, such as `pages/<name>/parts.tsx` | `types/ui-kit.d.ts`, `types/cc.d.ts` |
 | `pages/<name>.page.json` | One page of ready blocks: its header, tabs, sections and cells | `schemas/page.schema.json` |
 | `logic/*` | The logic modules. They run only in the sandbox of Metorite | None yet |
