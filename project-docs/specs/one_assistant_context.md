@@ -10,7 +10,7 @@ TS-5a is BUILT (2026-11-14, task 3288): the Studio chats and the checks of the `
 
 **RSA (owner, 2026-11-30).** The owner retires the specialist assistants of CRM, Email and Projects. §10 holds the audit RSA-1 (task 4549) and the slices RSA-2 to RSA-4. It proposes a new gate in place of the gate of OA-10 (§4.3.4).
 
-RSA-2 is BUILT, dark behind `SPECIALISTS_RETIRED_ORGS` (2026-11-30, task 4550, "As built, RSA-2" in §10.7). It retires Email and Projects only. The flag flip is OWNER-GATE.
+RSA-2 is BUILT, dark behind `SPECIALISTS_RETIRED_ORGS` (2026-11-30, task 4550, "As built, RSA-2" in §10.7). It retired Email and Projects. RSA-2c added WhatsApp and RSA-2a added CRM. The flag flip is OWNER-GATE.
 
 **STL (owner, 2026-12-01).** §11 is the design of seamless tools (epic 4674, task 4675). It is DESIGN, and it changes no code. It loads packs by a token budget, swaps them in silence, and keeps an index of every pack in view. No text tells the member to ask again. D244 records the choices that the owner delegated. Rung 0 is STL-1 (task 4679), dark behind `SEAMLESS_TOOLS_ORGS`.
 
@@ -3985,6 +3985,8 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
 | `crm-more` | 11 | The saved views, the digests, the record delete, the contacts of a deal, a record of a module, the record counts and the record names |
 
 - **One switch.** `packs_on` adds the four packs only for an org on `SPECIALISTS_RETIRED_ORGS` that already has `crm-records`. The same flag retires the CRM assistant. So no org can lose the assistant and not get its tools, and no `TOOL_PACKS` line is owed. `hidden_packs` hides the four from each other org, also under `*`.
+- **A run that keeps the assistant.** `_apply_tool_packs` takes the four out of a run that does not retire CRM: a covered org and a WhatsApp turn. So no run holds a set-up pack beside the assistant.
+- **The words.** A set-up cue must not push out the pack that does the daily work. "Change the stage to Won" and "add a note to the deal" stay with `crm-records`. The set-up chat reads `crm_settings` first, so its pack stays for the next turn.
 - **Why not a `TOOL_PACKS` line.** The audit planned one. But `plan_loader` reaches an owner only when each pack of `owner_packs` is allowed. A new CRM pack that is off would close the reach of the CRM owner for each org. So the four stay out of `owner_packs`, as the other dark CRM packs do.
 - **The writes.** No tool changed. Each write awaits its own card. The gates of `_drop_pack_mirror_writes` hold for the new packs, because they act by owner: a Mirror org gets no record write, and `crm_apply_setup` needs `CRM_SETUP_CHAT_ORGS`. A chat that read outside mail keeps only the ten writes of `egress.HELD_CARD_WRITE_TOOLS`.
 - **The Tool Factory.** `skill_packs.CHAT_TOOL_LEFT_OUT` holds the four, so no skill can call a tool of them.

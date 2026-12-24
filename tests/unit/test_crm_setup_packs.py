@@ -28,7 +28,9 @@ from acb_skills import tool_packs as tp
 from tests.unit.test_crm_forms_pack import BASE, _choose, _main_chat
 from tests.unit.test_tool_packs_choice import (
     CRM,
+    MEMBER,
     ORG,
+    SESSION,
     _names,
     orchestrator,  # noqa: F401  (a fixture)
     store,  # noqa: F401  (a fixture)
@@ -131,8 +133,9 @@ def test_the_flag_turns_each_pack_on_with_the_crm_records(box, on, monkeypatch) 
     ("approve version 3 of the mapping plan", "crm-mapping"),
     ("which setup questions are open?", "crm-mapping"),
     ("is the Zoho sync healthy?", "crm-sync"), ("sync zoho now", "crm-sync"),
-    ("delete the lead Acme", "crm-more"), ("add Priya to the deal", "crm-more"),
-    ("take Ravi off the Acme deal", "crm-more"),
+    ("delete the lead Acme", "crm-more"), ("Delete the Acme deal", "crm-more"),
+    ("add the contact Priya to the deal", "crm-more"), ("edit the deal stages", "crm-setup"),
+    ("take the contact Ravi off the Acme deal", "crm-more"),
     ("show my crm views", "crm-more"),
 ])
 def test_a_plain_request_loads_its_pack(words: str, slug: str, on) -> None:
@@ -148,6 +151,50 @@ def test_a_plain_request_loads_its_pack(words: str, slug: str, on) -> None:
 ])
 def test_an_ordinary_turn_loads_none(words: str, on) -> None:
     assert not set(_choose(words, on).slugs) & set(PACKS), words
+
+
+#: The daily work of ``crm-records``. A set-up pack that loads here pushes a pack out.
+_DAILY = (
+    "change the stage to Won", "Change the stage of the Acme deal to Won",
+    "edit the lead status of Acme to Contacted", "add a task to the deal",
+    "add a note to the deal", "add a call to the Acme deal", "put a product on the deal",
+    "take a look at the notes on the deal", "remove the deal from my list",
+    "delete the note on the deal", "delete the deal note", "add a stage to the project",
+    "delete the stage Demo from the project board",
+)
+
+
+@pytest.mark.parametrize("sticky", [("crm-records", "projects"), ("projects", "crm-records"),
+                                    ("crm-records", "email"), ()])
+@pytest.mark.parametrize("words", _DAILY)
+def test_the_daily_deal_work_keeps_its_packs(words: str, sticky: tuple[str, ...], on, box) -> None:
+    """Review round 1 (P1). The choice with the four packs equals the choice with none of
+    them, at the base of production. Mutation: match "change the stage" or "add ... to the
+    deal" -> a set-up pack loads and a sticky pack goes -> red."""
+    held = tuple(tp.Sticky(slug, (1, i), 1) for i, slug in enumerate(sticky))
+
+    def pick(allowed: Any) -> Any:
+        turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 2, held, words, True, "")
+        return tp.choose(turn, allowed=allowed, base_tools=BASE,
+                         specialists={}, retired=tp.RETIRED_OWNERS)
+
+    assert pick(on).slugs == pick(on - set(PACKS)).slugs
+
+
+def test_the_set_up_chat_reads_first_so_its_pack_stays() -> None:
+    """The first step is a tool call, so the pack is sticky when the member answers the
+    first question. Mutation: ask the question first -> red."""
+    rules = tp.PACKS["crm-setup"].rules
+    assert "1. Call crm_settings first. Then ask" in rules
+
+
+def test_the_rules_of_the_records_say_where_a_delete_is() -> None:
+    """Only a run that retires CRM reads the new line. Mutation: drop the swap -> the rules
+    say "No delete." while the loader offers the delete -> red."""
+    found = tp.PACKS["crm-records"]
+    assert "No delete." in found.rules and "crm-more" not in found.rules
+    swapped = tp.swap_retired_text(found.rules, (CRM,), {CRM: tp.RETIRED_RULES_SWAPS["crm-records"]})
+    assert "No delete." not in swapped and all(slug in swapped for slug in PACKS)
 
 
 @pytest.mark.parametrize("words", ["add a stage", "change the business rules"])
@@ -211,3 +258,16 @@ async def test_the_main_chat_holds_the_set_up_tools(
     assert "crm_assistant" not in names
     assert "CRM SET-UP TOOLS." in orchestrator[0].default_options["instructions"]
     assert len(_names(orchestrator)) <= tp.MAX_REQUEST_TOOLS
+
+
+async def test_a_run_that_keeps_the_assistant_holds_no_set_up_pack(
+    on, orchestrator, store, monkeypatch,  # noqa: F811
+) -> None:
+    """A covered org keeps each specialist (B2a), so the set-up packs stay out. Mutation: leave the packs in ``allow`` -> red."""
+    from orchestrator import _tool_injection as ti
+
+    monkeypatch.setattr(ti, "_run_covered", lambda *_a, **_k: True)
+    applied = await _main_chat(orchestrator, monkeypatch, on, "hide the stage Lost")
+    assert not set(_names(orchestrator)) & TOOLS
+    assert applied is not None and applied.record.retired == frozenset()
+    assert not set(applied.record.slugs) & set(PACKS)
