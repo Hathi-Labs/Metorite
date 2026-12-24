@@ -761,7 +761,8 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
 16. agents.json -- **The deployment agent file**, beside `pyproject.toml`. A read with no tenant gets it. Only the one org of `AGENT_REGISTRY_ORGS` imports it into its rows (task 2956).
 17. routes/signin.py + routes/signup.py + routes/seats.py + routes/admin/members.py -- **The Customer Console seam.** `acb_auth.console_resolve` is the ONE Console client, and the only reader of `CUSTOMER_CONSOLE_URL` and `CUSTOMER_CONSOLE_DEPLOYMENT_KEY`. The browser never holds the key.
    - The actor is the session email, never the body (R11). The routes are not in `PUBLIC_ROUTES`, and they ship dark. Unwired, they refuse and never succeed silently. The invite mirror runs after the commit, best effort.
-   - ⚠️ **Exactly FOUR importers of `console_resolve` are allowed.** Fence: `test_console_dependency_boundary.py`.
+   - `signin.py` answers a call that carries `landing` through `acb_auth.landing` (SGN-1). The claims come from the control plane only, and a call without them gets the older answer. Fence: `test_signin_landing_r8.py` (R8).
+   - ⚠️ **Only the files in `_ALLOWED_CALLERS` may import `console_resolve`.** A new importer needs an entry with its reason. Fence: `test_console_dependency_boundary.py`.
    - ⚠️ `signup.py` refuses a reserved label. `subdomain.ts` owns the set. Fence: `test_subdomain_host_vocabulary.py`.
    - Fences: `test_signin_resolve_route.py`, `test_signup_provision_route.py`, `test_seat_admin_proxy_route.py`, `test_invite_console_mirror.py`.
 18. routes/whatsapp_channel/ -- **Chat on WhatsApp, the assistant channel** (`whatsapp_assistant_channel.md`). `routes/whatsapp/` keeps the inbox app.
