@@ -4412,6 +4412,18 @@ async def test_five_locked_status_rows_share_the_limit_of_one_sync(
     assert [at for _t, at in began] == [0, 2, 4]
 
 
+async def _ends_while_locked(work, tx) -> Any:
+    """The result of *work*, which must end while *tx* holds its lock. The 20 s
+    are a hang guard: with no lock limit it never ends. The lock goes first
+    then, so that the work can end too."""
+    task = asyncio.create_task(work)
+    done, _ = await asyncio.wait({task}, timeout=20)
+    tx.rollback()
+    got = await task
+    assert done, "it waited for as long as the lock was held"
+    return got
+
+
 async def test_the_list_write_never_waits_long_for_the_status_row(
     db, monkeypatch,
 ):
@@ -4431,13 +4443,9 @@ async def test_the_list_write_never_waits_long_for_the_status_row(
                 "SELECT thread_id, labels_before, labels_pushed_at FROM "
                 "email_thread_status WHERE thread_id = :t FOR UPDATE"),
                 {"t": w.thread}).one()
-            try:
-                with structlog.testing.capture_logs() as caps:
-                    # A hang guard only: with no lock limit this never ends.
-                    await asyncio.wait_for(stale_labels._forget(
-                        w.box, row, {"newsletter"}), 30)
-            finally:
-                tx.rollback()
+            with structlog.testing.capture_logs() as caps:
+                await _ends_while_locked(
+                    stale_labels._forget(w.box, row, {"newsletter"}), tx)
     assert [c["event"] for c in caps] == ["email.stale_label_forget_failed"]
     assert w.opinion() == (["FYI", "Newsletter"], True)
 
@@ -4741,12 +4749,8 @@ async def test_a_repair_never_waits_long_for_the_mailbox_row(db, monkeypatch):
             tx = c.begin()
             c.execute(text("SELECT 1 FROM email_accounts WHERE id = "
                            "CAST(:a AS uuid) FOR UPDATE"), {"a": w.box})
-            try:
-                # A hang guard only: with no lock limit this never ends.
-                got = await asyncio.wait_for(
-                    stale_labels._put_back(w.box, w.thread, stamp), 30)
-            finally:
-                tx.rollback()
+            got = await _ends_while_locked(
+                stale_labels._put_back(w.box, w.thread, stamp), tx)
         assert got is False
         assert await stale_labels._put_back(w.box, w.thread, stamp) is True
     assert _labels(db, w.mail) == {"Needs Reply", "Newsletter"}
