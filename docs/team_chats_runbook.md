@@ -133,7 +133,7 @@ What to tell the admin for each `code` of `team_chats.import_refused`. These wor
 | `WA_GROUP_TRIAL_SECRET` | empty | The key of the wire. The service holds the same value. Empty closes the door, and the control client calls nothing. |
 | `WA_GROUP_TRIAL_CONTROL` | `http://127.0.0.1:8096` | The control address of the service. The client refuses an address that is not loopback. |
 
-**Roll the service back before the gateway.** The service marks a tag with the field `mentions_me`. A gateway of before FO-71b refuses that field with a 422, and the service then holds the messages of that company. Nothing is lost, and nothing new comes in until the gateway is new again or the service is old again.
+**A gateway that is rolled back alone is safe.** The service marks a tag with the field `mentions_me`. A gateway of before FO-71b refuses that field with a 422. The service then sends the same message again with no tag, so no message waits. The tags of that time are lost, and Mira does not answer them.
 
 To turn Connect WhatsApp off for one company, take its org id out of `TEAM_CHATS_CONNECT_ORGS`. The door then answers a signed 404, and the service drops the messages of that org. The history stays.
 

@@ -936,7 +936,7 @@ A hand-off slice with a migration (FO-8, FO-9 and the other hand-offs) follows t
 | FO-61 | A nullable `run_mode` column of `workflow_runs`. A pin lives in the draft graph, so it needs no column (`workflows_app.md` §16.5) | None planned |
 | FO-72 | The purposes and route rules on the O6 claim. WB-0 decides their shape. No second number store | None planned |
 | FO-70 | None in the shared database. The trial keeps its encrypted session store in its own service. This is the R5 exception of TR6: the store holds one company device, and no tenant row | None planned |
-| FO-71 | FO-71b adds the table `team_channel_tags`, and later nullable columns on it. The transport kind comes from the open row of `team_chat_wa_links`, so no kind CHECK widens (`whatsapp_assistant_channel.md` §19.3) | None planned |
+| FO-71 | FO-71b adds the table `team_channel_tags`. The answers get a table of their own, `team_channel_answers`, because a tag goes with its message. The transport kind comes from the open row of `team_chat_wa_links`, so no kind CHECK widens (`whatsapp_assistant_channel.md` §19.3) | None planned |
 | FO-62 | The allow list table for each org. An org off the flag keeps the behaviour of today. For an org on the flag, an empty list refuses each host (`workflows_app.md` §16.6) | The flag goes when it is on for every org |
 | FO-67, FO-68 | Nullable references from an artifact to its original, its display copy, its video copy and its poster | None planned |
 | FO-69 | The pack rows of the PLN-1 catalog | None planned |

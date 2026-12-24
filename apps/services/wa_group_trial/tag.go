@@ -1,6 +1,8 @@
 package main
 
 import (
+	"slices"
+
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -23,4 +25,18 @@ func tagged(m *waE2E.Message, mine []types.JID) bool {
 		}
 	}
 	return false
+}
+
+// tagged tells if a message of the batch has the tag.
+func (b batch) tagged() bool {
+	return slices.ContainsFunc(b.Messages, func(m message) bool { return m.MentionsMe })
+}
+
+// untagged gives the batch with no tag. The batch that waits keeps its own.
+func (b batch) untagged() batch {
+	b.Messages = slices.Clone(b.Messages)
+	for i := range b.Messages {
+		b.Messages[i].MentionsMe = false
+	}
+	return b
 }

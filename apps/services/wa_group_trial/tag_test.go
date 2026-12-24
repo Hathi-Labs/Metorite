@@ -1,9 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
@@ -89,5 +94,55 @@ func TestTheRelaySendsTheTagAndNoList(t *testing.T) {
 		if raw, _ := json.Marshal(got[i]); strings.Contains(string(raw), "919800000009") {
 			t.Errorf("message %d names the other person", i)
 		}
+	}
+}
+
+// A gateway that is rolled back alone refuses the field with a 422. The
+// message then goes with no tag, and the line of the device does not wait.
+func TestAnOlderGatewayGetsTheMessageWithNoTag(t *testing.T) {
+	k := testKeys(t)
+	var bodies []string
+	always := false
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		raw, _ := io.ReadAll(req.Body)
+		signature := req.Header.Get("X-Metorite-Signature")
+		plain, err := k.checkRequest(time.Now(), req.Header.Get("X-Metorite-Time"), req.URL.Path, testOrg, signature, raw)
+		if err != nil {
+			t.Error(err)
+		}
+		bodies = append(bodies, string(plain))
+		if always || strings.Contains(string(plain), "mentions_me") {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		text := answerText(http.StatusOK, signature)
+		sealed, err := k.sealBody([]byte(`{"stored":["1"]}`), text)
+		if err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("X-Metorite-Answer", k.signText(text))
+		_, _ = w.Write(sealed)
+	}))
+	defer old.Close()
+	g := testGateway(t, old.URL)
+	b := batch{Device: testOwnID, GroupID: testGroup.String(), Messages: []message{{ID: "1", Op: "new", MentionsMe: true}}}
+
+	answer, said, code := g.ingest(context.Background(), testOrg, b)
+	if answer != taken || code != "" || len(said.Stored) != 1 || len(bodies) != 2 {
+		t.Fatalf("%v %q %+v, %d requests", answer, code, said, len(bodies))
+	}
+	if strings.Contains(bodies[1], "mentions_me") || !b.Messages[0].MentionsMe {
+		t.Error("the second request has the tag, or the batch that waits lost it")
+	}
+
+	// A 422 for another cause still holds the message, and nothing loops.
+	always, bodies = true, nil
+	if answer, _, code := g.ingest(context.Background(), testOrg, b); answer != notTaken || code != "gateway_422" || len(bodies) != 2 {
+		t.Errorf("%v %q, %d requests", answer, code, len(bodies))
+	}
+	bodies = nil
+	b.Messages[0].MentionsMe = false
+	if answer, _, _ := g.ingest(context.Background(), testOrg, b); answer != notTaken || len(bodies) != 1 {
+		t.Errorf("a message with no tag went %d times", len(bodies))
 	}
 }

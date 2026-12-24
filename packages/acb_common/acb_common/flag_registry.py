@@ -3743,6 +3743,19 @@ class FlagRegistry(BaseSettings):
     # Fences: tests/unit/test_team_chats_r8.py, tests/unit/test_flag_reload.py.
     team_chats_orgs: str = ""
 
+    # ── Mira answers in a linked group (FO-71b, task 6168) ──────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, and with TEAM_CHATS_ORGS and TEAM_CHATS_CONNECT_ORGS on
+    # too, the gateway notes who tagged Mira in a linked WhatsApp group, and
+    # Mira may answer there. Off, no tag is stored. It needs no
+    # TEAM_CHANNELS_ORGS. The one reader is
+    # `gateway.team_channels.flags.team_chats_reply_allowed`. A SIGHUP reload
+    # applies a change (`docs/flag_reload.md`). Only the owner flips it
+    # (`work_plan.md` §6 D4), because an answer reaches real people. Fences:
+    # tests/unit/test_wac_group_tag.py, tests/unit/test_flag_reload.py.
+    team_chats_reply_orgs: str = ""
+
     # ── The voice notes of a linked group (TC-8b, task 6464) ────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -3756,19 +3769,6 @@ class FlagRegistry(BaseSettings):
     # (`work_plan.md` §6 D4). Fences: tests/unit/test_team_chats_voice_r8.py,
     # tests/unit/test_flag_reload.py.
     team_chats_voice_orgs: str = ""
-
-    # ── Mira answers in a linked group (FO-71b, task 6168) ──────────────────
-    #
-    # A comma list of organization ids, or `*` for each one. Empty means off,
-    # the default. On, and with TEAM_CHATS_ORGS and TEAM_CHATS_CONNECT_ORGS on
-    # too, the gateway notes who tagged Mira in a linked WhatsApp group, and
-    # Mira may answer there. Off, no tag is stored. It needs no
-    # TEAM_CHANNELS_ORGS. The one reader is
-    # `gateway.team_channels.flags.team_chats_reply_allowed`. A SIGHUP reload
-    # applies a change (`docs/flag_reload.md`). Only the owner flips it
-    # (`work_plan.md` §6 D4), because an answer reaches real people. Fences:
-    # tests/unit/test_wac_group_tag.py, tests/unit/test_flag_reload.py.
-    team_chats_reply_orgs: str = ""
 
     # ── The teams of Projects (WS-39 T-1, task 2532) ────────────────────────
     #
