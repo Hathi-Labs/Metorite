@@ -26,6 +26,7 @@ from acb_common import get_settings
 from acb_common.db import tenant_session
 from fastapi import HTTPException
 from gateway.routes.studio import backups as routes
+from gateway.routes.studio import packages
 from gateway.studio import data_backups, data_restore, files_store, objects_store, packages_store
 
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -154,6 +155,7 @@ def test_r8_overwrite_migrate_restore_gives_each_row_back(world) -> None:  # noq
     ops = _admin(world, "SELECT detail FROM app_audit WHERE detail->>'op' = "
                         "'package.data_restore' ORDER BY id")
     assert ops[0][0] == {"op": "package.data_restore", "backup": bid, "via": VIA, "newer": 1,
+                         "key": "restore-1",
                          "before": got["before_backup_id"], "counts": got["counts"]}
 
 
@@ -580,6 +582,106 @@ def test_r8_a_repeat_does_not_wait_and_outlives_the_backup(world, monkeypatch) -
 
     again, done, late = _run(world, go)
     assert (again["state"], done["state"]) == ("running", "done") and late == done
+
+
+def _paid(d: Any, currency: str | None = None) -> None:
+    """`acct` holds two totals over the append-only `pay`, and a formula that reads one."""
+    amount = {"key": "amt", "type": "number", "hot": True}
+    total = {"name": "paid", "kind": "rollup", "source": "pay", "via": "acct", "agg": "sum",
+             "field": "amt", "target": "paid"}
+    d["objects"] += [
+        {"name": "acct", "fields": [
+            {"key": "name", "type": "text"}, {"key": "paid", "type": "number", "hot": True},
+            {"key": "n", "type": "number"}, {"key": "twice", "type": "number", "hot": True}],
+         "rules": [total,
+                   {"name": "count", "kind": "rollup", "source": "pay", "via": "acct",
+                    "agg": "count", "target": "n"},
+                   {"name": "twice", "kind": "formula", "target": "twice", "rounding": "half_up",
+                    "expr": {"fn": "add", "args": [{"ref": "paid"}, {"ref": "paid"}]}}]},
+        {"name": "pay", "append_only": True, "fields": [
+            {"key": "acct", "type": "relation", "to": "acct", "hot": True}, amount]}]
+
+
+def test_r8_a_total_over_a_ledger_follows_the_rows_of_now(world) -> None:  # noqa: F811
+    async def pay(acct: str, amt: float) -> None:
+        await _record(world.a, OWEN, world.pid, "pay", {"acct": {"id": acct}, "amt": amt})
+
+    def index(acct: str) -> dict[str, float]:
+        return {k: float(v) for k, v in _admin(
+            world, "SELECT field_key, v_num FROM studio_record_hot "
+                   "WHERE record_id = CAST(:r AS uuid)", r=acct)}
+
+    async def go() -> None:
+        _ok(await _publish(world, await _draft(world, _paid), None))
+        acct = await _record(world.a, OWEN, world.pid, "acct", {"name": "A"})
+        still = await _record(world.a, OWEN, world.pid, "acct", {"name": "B"})
+        await pay(acct, 10)
+        bid = (await _export(world))["backup_id"]
+        times = _admin(world, "SELECT updated_at FROM studio_records WHERE id = CAST(:r AS uuid)",
+                       r=acct)
+        await pay(acct, 20)
+        _ok(await _restore(world, bid))
+        found = _data(world, "acct")
+        assert found[acct] == {"name": "A", "paid": 30, "n": 2, "twice": 60}
+        assert found[still] == {"name": "B", "paid": 0, "n": 0, "twice": 0}
+        assert index(acct) == {"paid": 30, "twice": 60}
+        assert _admin(world, "SELECT updated_at FROM studio_records WHERE id = CAST(:r AS uuid)",
+                      r=acct) == times
+        # The next payment counts from the right total.
+        await pay(acct, 1)
+        assert _data(world, "acct")[acct]["paid"] == 31
+
+    _run(world, go)
+
+
+def test_r8_a_restore_waits_for_a_batch_an_install_and_a_fresh_backup(world, monkeypatch) -> None:  # noqa: F811
+    async def go() -> None:
+        bid = (await _export(world))["backup_id"]
+        mark = _state(world)
+        _admin(world, "INSERT INTO studio_batches (organization_id, package_id, action, "
+                      "list_digest, total, created_by) VALUES (CAST(:o AS uuid), "
+                      "CAST(:p AS uuid), 'x', :d, 1, :me)", o=world.a, p=world.pid, me=OWEN, d="a" * 64)
+        _no(await _restore(world, bid, key="refuse-1"), "batch_open")
+        _admin(world, "DELETE FROM studio_batches")
+
+        async def behind(*a: Any, **kw: Any) -> Any:
+            return [("org", 1)], 0
+        with monkeypatch.context() as m:
+            m.setattr(packages.host_store, "reach_of_publish", behind)
+            _no(await _restore(world, bid, key="refuse-2"), "installs_behind")
+        _admin(world, "UPDATE studio_data_backups SET app_version = NULL "
+                      "WHERE id = CAST(:b AS uuid)", b=bid)
+        _no(await _restore(world, bid, key="refuse-3"), "no_version")
+        _admin(world, "UPDATE studio_data_backups SET expires_at = now() "
+                      "WHERE id = CAST(:b AS uuid)", b=bid)
+        assert (await _restore(world, bid, key="refuse-4")).status_code == 404
+        assert _state(world) == mark
+
+    _run(world, go)
+
+
+def test_r8_the_copy_of_now_has_no_size_limit(world, monkeypatch) -> None:  # noqa: F811
+    async def go() -> None:
+        bid = (await _export(world))["backup_id"]
+        monkeypatch.setattr(data_backups, "BACKUP_ORG_BYTES", 1)
+        _ok(await _restore(world, bid))
+
+    _run(world, go)
+
+
+def test_r8_a_key_stays_used_after_its_backup_went(world) -> None:  # noqa: F811
+    async def go() -> None:
+        bid = (await _export(world))["backup_id"]
+        got = _ok(await _restore(world, bid))
+        async with tenant_session(world.a) as db:
+            assert await data_backups.end(db, world.pid, got["before_backup_id"])
+        _admin(world, "DELETE FROM studio_data_backups WHERE id = CAST(:b AS uuid)",
+               b=got["before_backup_id"])
+        mark = _state(world)
+        _no(await _restore(world, bid), "key_used")
+        assert _state(world) == mark
+
+    _run(world, go)
 
 
 def test_r8_a_ledger_keeps_a_formula_that_came_later(world) -> None:  # noqa: F811

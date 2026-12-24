@@ -760,7 +760,7 @@ def test_each_sql_text_is_a_module_constant() -> None:
         assert call.args[0].id in names, call.args[0].id
 
 
-_TABLE_REF = re.compile(r"\b(?:FROM|UPDATE)\s+(?:studio_record_files|app_audit)\b")
+_TABLE_REF = re.compile(r"\b(?:FROM|UPDATE)\s+(?:studio_record_files|studio_backup_files|app_audit)\b")
 
 
 def test_each_upload_statement_names_the_bound_org() -> None:

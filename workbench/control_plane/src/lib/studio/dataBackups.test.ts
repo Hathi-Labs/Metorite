@@ -47,10 +47,10 @@ describe("the restore", () => {
   it("reads a running job with the same key until it is done", async () => {
     const f = answers([200, { state: "running" }], [200, {
       state: "done", version: { version: 5 }, before_backup_id: "b2", removed_records: 1, stale_views: [{ object: "visit", name: "Mine" }],
-      kept_objects: ["log"], unindexed: [{ object: "visit", field: "site" }],
+      kept_objects: ["log"], kept_labels: ["Log"], unindexed: [{ object: "visit", field: "site", label: "Site of Visit" }],
     }]);
     const end = await restoreBackup("p", "b1", "key-12345", { fetchImpl: f, wait });
-    expect(end).toEqual({ kind: "done", done: { version: 5, beforeBackupId: "b2", removedRecords: 1, staleViews: ["Mine"], keptTables: ["log"], unindexed: ["visit.site"] } });
+    expect(end).toEqual({ kind: "done", done: { version: 5, beforeBackupId: "b2", removedRecords: 1, staleViews: ["Mine"], keptTables: ["Log"], unindexed: ["Site of Visit"] } });
     const calls = f.mock.calls as unknown as [string, RequestInit][];
     expect(calls.map((c) => c[1].body)).toEqual(['{"key":"key-12345"}', '{"key":"key-12345"}']);
     expect(calls[0][0]).toBe("/api/studio/packages/p/backups/b1/restore");
@@ -74,8 +74,8 @@ describe("the restore", () => {
     expect(restoreCopy(row(), false).note).toBeNull();
     expect(restoreCopy(row(), true).note).toContain("not saved");
     const none = { version: 5, beforeBackupId: "b2", removedRecords: 0, staleViews: [], keptTables: [], unindexed: [] };
-    expect(doneLine({ ...none, keptTables: ["log"] })).toContain("kept their records of now: log.");
-    expect(doneLine({ ...none, unindexed: ["visit.site"] })).toContain("visit.site");
+    expect(doneLine({ ...none, keptTables: ["Log"] })).toContain("kept their records of now: Log.");
+    expect(doneLine({ ...none, unindexed: ["Site of Visit"] })).toContain("Site of Visit");
     expect(doneLine({ ...none, removedRecords: 2, staleViews: ["Mine"] })).toBe(
       "The backup is back, as version 5. 2 newer records went from the app, and the backup made before this restore holds them. Check these saved views: Mine.");
   });

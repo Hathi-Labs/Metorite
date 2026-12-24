@@ -53,7 +53,13 @@ _LOCK_SQL = (
 )
 _DONE_SQL = (
     "UPDATE studio_data_backups SET migrate_result = CAST(:result AS jsonb) "
-    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:job AS uuid)"
+    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:job AS uuid) RETURNING restore_key"
+)
+#: The owner may delete the backup of a restore, and its job goes with it. The key stays used.
+_RAN_SQL = (
+    f"SELECT EXISTS (SELECT 1 FROM app_audit WHERE organization_id = {_BOUND_ORG} "
+    "AND app_id = CAST(:pid AS uuid) AND detail ->> 'op' = 'package.data_restore' "
+    "AND detail ->> 'key' = CAST(:key AS text))"
 )
 _FAIL_SQL = (
     "UPDATE studio_data_backups SET state = 'failed', failure = 'refused', "
@@ -70,7 +76,7 @@ LEDGER = ("The append-only tables {names} changed after this backup. They keep t
           "and the old version does not fit it, so nothing changed. The backup stays until you "
           "delete it.")
 RUNS = "A backup or a restore of this app runs now. Try again in a minute."
-KEY_USED = "This key named the restore of another backup. Send a new key."
+KEY_USED = "This key named another restore, and that one ran. Send a new key."
 
 
 @dataclass(frozen=True)
@@ -93,6 +99,8 @@ async def claim(db: Any, member: str, backup: data_backups.Backup, key: str, *,
     old = await job(db, backup.package_id, key)
     if old is not None:
         return _same(old, backup.id), False
+    if (await db.execute(text(_RAN_SQL), {"pid": backup.package_id, "key": key})).scalar_one():
+        raise Refused("key_used", KEY_USED)
     # The same wait, for a job with another key.
     if await data_backups.runs(db, backup.package_id):
         raise Refused("backup_runs", RUNS)
@@ -149,11 +157,23 @@ async def put_files_back(db: Any, backup: data_backups.Backup, done: objects_sto
         was=int(backup.app_version or 0), version=version)
 
 
+async def follow_ledgers(db: Any, backup: data_backups.Backup, done: objects_store.PutBack,
+                         deadline: float) -> None:
+    """Bring each total over a kept ledger to the rows of now, after the sync."""
+    try:
+        await objects_store.follow_ledgers(
+            db, package_id=backup.package_id, ledgers=done.stay,
+            tick=lambda: data_publish.limit_time(db, deadline))
+    except objects_store.AppendOnly as exc:
+        raise Refused("append_only", LEDGER.format(names=str(exc))) from None
+
+
 async def finish(db: Any, member: str, backup: data_backups.Backup, job_id: str,
                  answer: Mapping[str, Any], *, version: int, via: str | None) -> None:
     """Write the answer on the row of the job, and one audit row."""
-    await db.execute(text(_DONE_SQL), {"job": job_id, "result": json.dumps(answer)})
-    detail = {"op": "package.data_restore", "backup": backup.id, "before": job_id,
+    key = (await db.execute(text(_DONE_SQL), {
+        "job": job_id, "result": json.dumps(answer)})).scalar_one()
+    detail = {"op": "package.data_restore", "backup": backup.id, "before": job_id, "key": key,
               "counts": backup.summary.get("counts", {}), "newer": answer["removed_records"],
               **({"via": via} if via else {})}
     await db.execute(text(_AUDIT_SQL), {
