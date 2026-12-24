@@ -2152,8 +2152,9 @@ deploys and at busy moments. Each one became a 500, and the shell ignores a
    and of WhatsApp runs once more. When that fails too, the answer holds `recorded: false`, and the screen says "do not
    send it again". Fence: `tests/unit/test_sent_anyway_r8.py`.
    **Task 6779:** the chat card of a reply, the held draft and the list of scheduled
-   sends say it too. A chat reply with another text still goes, when it takes the row id
-   of the stuck draft (IMAP). Fences: `sentDraftStays.test.ts`, `test_email_send_later.py`.
+   sends say it too. A chat reply to another mail still goes, when it takes the row id
+   of the stuck draft (IMAP). A second one to the same mail stops, and the card says
+   "Not sent". Fences: `sentDraftStays.test.ts`, `test_email_send_later.py`.
 3. **The words.** The gateway's `/health` says `db: "busy"` for 15 s, from
    memory. The shell shows "Metorite is busy" and then "Metorite has caught
    up". A panel shows "Metorite is busy or updating. Wait a moment and try

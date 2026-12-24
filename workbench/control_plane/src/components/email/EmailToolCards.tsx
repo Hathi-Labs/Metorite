@@ -619,20 +619,24 @@ function CardHead({
 // and `emailCards.test.ts` holds each request by value. The browser twin is
 // `e2e/email-chat-cards.spec.ts`, which ran green on `main` first.
 
+/** The words for a reply that did not go, because one to the same mail went before. */
+export const REPLY_STOPPED =
+  "Not sent. A reply to this email went out before, and it still shows in Drafts. Check Sent first.";
+
 /** Send a draft reply: save the text as the draft, then send that draft.
  *  "saved" when the save named no draft id, so the draft stays in Drafts.
- *  "stays" when the reply went out and Drafts still shows it (task 6779). */
+ *  "stays" when the reply went out and Drafts still shows it (task 6779).
+ *  "stopped" when a reply to this mail went out before in that way: nothing went now. */
 export async function sendDraftReply(
   accountId: string, messageId: string, body: string,
-): Promise<"sent" | "saved" | "stays"> {
+): Promise<"sent" | "saved" | "stays" | "stopped"> {
   const res = await saveDraftText(accountId, messageId, body);
   if (!res?.id) return "saved";
   try {
-    const out = await sendDraft(accountId, res.id, undefined, body);
+    const out = await sendDraft(accountId, res.id);
     return out?.recorded === false ? "stays" : "sent";
   } catch (err) {
-    // The same reply went out before in this visit, so nothing went now.
-    if (err instanceof Error && err.message === SENT_DRAFT_STAYS) return "stays";
+    if (err instanceof Error && err.message === SENT_DRAFT_STAYS) return "stopped";
     throw err;
   }
 }
@@ -697,7 +701,7 @@ function DraftResultCard({
   const [body, setBody] = useState(initial);
   // A draft that the tool saved after a yes on its card starts saved
   // (EM-G11c1b), so its Save cannot make a second provider draft.
-  const [state, setState] = useState<"idle" | "saving" | "saved" | "sending" | "sent" | "stays" | "error">(
+  const [state, setState] = useState<"idle" | "saving" | "saved" | "sending" | "sent" | "stays" | "stopped" | "error">(
     () => draftCardStart(raw),
   );
 
@@ -787,6 +791,9 @@ function DraftResultCard({
         )}
         {state === "error" && (
           <span className="text-[10px] text-destructive">Something went wrong.</span>
+        )}
+        {state === "stopped" && (
+          <span role="alert" className="text-[11px] text-destructive">{REPLY_STOPPED}</span>
         )}
         {!targetId && (
           <span className="text-[10px] text-muted-foreground">Open the email to enable saving.</span>

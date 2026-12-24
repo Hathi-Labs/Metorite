@@ -12236,8 +12236,8 @@ async def schedule_send(account_id: str, draft_id: str, send_at: str) -> str:
 
 @_annotate_risk(open_world=False)
 async def list_scheduled_sends() -> str:
-    """List the drafts that wait to be sent later, and any that failed in the
-    last week, with the reason."""
+    """List the drafts that wait to be sent later, and any of the last week that
+    failed, or that went out while the draft stays in Drafts, with the reason."""
     try:
         rows = await _get("/email/drafts/scheduled") or []
     except GatewayError as exc:

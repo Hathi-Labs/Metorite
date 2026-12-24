@@ -63,16 +63,16 @@ describe("the draft card sends what it sent before", () => {
     api.sendDraft.mockResolvedValue({ sent: true });
     expect(await sendDraftReply("acct-1", "msg-1", "Hello there")).toBe("sent");
     expect(api.saveDraftText.mock.calls).toEqual([["acct-1", "msg-1", "Hello there"]]);
-    expect(api.sendDraft.mock.calls).toEqual([["acct-1", "draft-1", undefined, "Hello there"]]);
+    expect(api.sendDraft.mock.calls).toEqual([["acct-1", "draft-1"]]);
   });
 
   it("a reply that went out while its draft stays says so, and it is no failure", async () => {
     api.saveDraftText.mockResolvedValue({ created: true, id: "draft-1" });
     api.sendDraft.mockResolvedValue({ sent: true, recorded: false });
     expect(await sendDraftReply("acct-1", "msg-1", "Hello there")).toBe("stays");
-    // The same reply again: `sendDraft` stops it, and the card says the same words.
+    // A stopped press sends nothing, so it never reads "Sent".
     api.sendDraft.mockRejectedValue(new Error(SENT_DRAFT_STAYS));
-    expect(await sendDraftReply("acct-1", "msg-1", "Hello there")).toBe("stays");
+    expect(await sendDraftReply("acct-1", "msg-1", "Hello there")).toBe("stopped");
     api.sendDraft.mockRejectedValue(new Error("502"));
     await expect(sendDraftReply("acct-1", "msg-1", "Hello there")).rejects.toThrow("502");
   });

@@ -1376,9 +1376,13 @@ export async function saveDraftText(
       body,
     }),
   });
-  // Another text on the row id of a stuck draft is a new reply, so it can go. The
-  // same text is the reply that went, so its Send stays stopped (task 6779).
-  if (out?.id && _sentStays.get(out.id) !== body) _sentStays.delete(out.id);
+  // A reply to another mail can take the row id of a stuck draft, and it can go. A
+  // reply to the mail whose answer went out stays stopped (task 6779).
+  if (out?.id) {
+    _answers.set(out.id, messageId);
+    if (_sentReplies.has(messageId)) _sentStays.add(out.id);
+    else _sentStays.delete(out.id);
+  }
   return out;
 }
 
@@ -1449,7 +1453,10 @@ export async function saveDraft(params: SaveDraftParams): Promise<DraftSaveResul
       ...(params.kind ? { kind: params.kind } : {}),
     }),
   });
-  if (!params.draftId) _sentStays.delete(String(raw?.id));
+  if (!params.draftId) {
+    _sentStays.delete(String(raw?.id));
+    _answers.set(String(raw?.id), params.replyToMessageId ?? null);
+  }
   // `mapEmail` drops a field that it does not know, so `html` is read here.
   const html = asHtmlState(raw?.html);
   return html ? { ...mapEmail(raw), html } : mapEmail(raw);
@@ -1466,11 +1473,16 @@ export interface DraftSent {
 export const SENT_DRAFT_STAYS =
   "Your email was sent, but it still shows in Drafts. Do not send it again.";
 
-/** The drafts of this visit that went out and that Drafts still shows, each with the
- *  text that went, or null when the caller did not give it. A new draft leaves the
- *  map in `saveDraft` and `saveDraftText`: on IMAP it can take the row id of the old
- *  one. */
-const _sentStays = new Map<string, string | null>();
+/** The drafts of this visit that went out and that Drafts still shows. A new draft
+ *  leaves the set in `saveDraft` and `saveDraftText`: on IMAP it can take the row id
+ *  of the old one. */
+const _sentStays = new Set<string>();
+
+/** The mail that each saved draft of this visit answers, by the row id of the draft. */
+const _answers = new Map<string, string | null>();
+
+/** The mails whose reply went out while its draft stays in Drafts. */
+const _sentReplies = new Set<string>();
 
 /**
  * Send an existing draft natively (Drafts → Sent, no duplicate).
@@ -1478,15 +1490,11 @@ const _sentStays = new Map<string, string | null>();
  * `allowTextOnly` (EM-G3a-f7, D-G3a-f7-11a): `false` asks the gateway to stop
  * a signed Gmail send whose HTML it cannot read, with a 409. `true` sends the
  * text only. With no value the body is as on main.
- *
- * `text` (task 6779): a chat reply gives the text that it sends, so `saveDraftText`
- * can tell the same reply from a new one on the row id of a stuck draft.
  */
 export async function sendDraft(
   accountId: string,
   draftId: string,
   allowTextOnly?: boolean,
-  text?: string,
 ): Promise<DraftSent> {
   if (_sentStays.has(draftId)) throw new Error(SENT_DRAFT_STAYS);
   const out = await gatewayFetch<DraftSent>("/email/drafts/send", {
@@ -1500,7 +1508,9 @@ export async function sendDraft(
   if (out?.recorded === false) {
     // Each composer sends through here and then closes, so the banner says it.
     // The draft can still show with its Send button, so a next press stops.
-    _sentStays.set(draftId, text ?? null);
+    _sentStays.add(draftId);
+    const answered = _answers.get(draftId);
+    if (answered) _sentReplies.add(answered);
     const { useEmailStore } = await import("./emailStore");
     useEmailStore.setState({ sentDraftNotice: SENT_DRAFT_STAYS });
   }

@@ -188,6 +188,24 @@ async function draftBox(page: Page): Promise<Locator> {
 const cardWith = (page: Page, text: string) =>
   page.locator("[data-rollup-card], div.rounded-lg").filter({ hasText: text }).last();
 
+/** Captures of a card for a review, in light and dark at two widths. Off by default. */
+async function shoot(page: Page, card: Locator, name: string) {
+  const dir = process.env.CARD_SHOTS;
+  if (!dir) return;
+  for (const dark of [false, true]) {
+    await page.evaluate((d) => {
+      document.documentElement.classList.toggle("dark", d);
+      document.documentElement.classList.toggle("light", !d);
+    }, dark);
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.waitForTimeout(500);
+      await card.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${dir}/${name}-${width}-${dark ? "dark" : "light"}.png` });
+    }
+  }
+}
+
 test.describe("the Email chat cards send the same payload", () => {
   test.setTimeout(120_000);
 
@@ -245,20 +263,22 @@ test.describe("the Email chat cards send the same payload", () => {
       "Your email was sent, but it still shows in Drafts. Do not send it again.",
     );
     await expect(card.getByRole("button", { name: "Send", exact: true })).toHaveCount(0);
-    const shots = process.env.CARD_SHOTS;
-    if (!shots) return;
-    for (const dark of [false, true]) {
-      await page.evaluate((d) => {
-        document.documentElement.classList.toggle("dark", d);
-        document.documentElement.classList.toggle("light", !d);
-      }, dark);
-      for (const width of [1440, 390]) {
-        await page.setViewportSize({ width, height: 900 });
-        await page.waitForTimeout(500);
-        await card.scrollIntoViewIfNeeded();
-        await page.screenshot({ path: `${shots}/${width}-${dark ? "dark" : "light"}.png` });
-      }
-    }
+    await shoot(page, card, "stays");
+    // The chat opens again, and the card starts afresh with its Send button. The
+    // second press sends nothing, and the card never reads "Sent".
+    await page.getByRole("button", { name: /New conversation/ }).first().click();
+    await page.getByRole("button", { name: /General-purpose AI company brain/i }).click();
+    await expect(card).toHaveCount(0);
+    await page.getByText("Draft the reply and make", { exact: false }).first().click();
+    await card.getByRole("button", { name: "Send", exact: true }).click();
+    const before = (await calls(page)).length;
+    await page.getByRole("dialog").getByRole("button", { name: "Send", exact: true }).click();
+    await expect(card.getByRole("alert")).toHaveText(
+      "Not sent. A reply to this email went out before, and it still shows in Drafts. Check Sent first.",
+    );
+    await expect(card.getByText("Sent", { exact: true })).toHaveCount(0);
+    expect((await calls(page)).slice(before).map((c) => c.path)).toEqual(["/api/email/drafts/save"]);
+    await shoot(page, card, "stopped");
   });
 
   test("Disable reads the rule, then writes it back with enabled off", async ({ page }) => {
