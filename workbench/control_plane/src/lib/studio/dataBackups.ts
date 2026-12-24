@@ -177,8 +177,8 @@ export function restoreCopy(b: DataBackup, dirty: boolean): { title: string; sub
     title: "Restore this backup?",
     subject: `${titleLine(b)}: ${countsLine(b)}`,
     body: "The app goes back to this backup for everyone who uses it: its version, its records and its files."
-      + " Each record that someone added or changed since then goes from the app.\n"
-      + "Studio first makes a backup of the data of now, so you can undo this.",
+      + " Records added since then go from the app, and changed records get their old values back.\n"
+      + "Studio first makes a backup of the current data, so you can undo this.",
     note: dirty ? "You have an edit that is not saved. Restore drops it." : null,
   };
 }
@@ -186,14 +186,14 @@ export function restoreCopy(b: DataBackup, dirty: boolean): { title: string; sub
 export function deleteCopy(b: DataBackup): { title: string; subject: string; body: string } {
   return {
     title: "Delete this backup?", subject: `${titleLine(b)}: ${countsLine(b)}`,
-    body: "The copy of the records and the files goes for good. The app and its data of now stay as they are.",
+    body: "The copy of the records and the files goes for good. The app and its current data stay as they are.",
   };
 }
 
 export function doneLine(d: RestoreDone): string {
   const parts = [d.version === null ? "The backup is back." : `The backup is back, as version ${d.version}.`];
   if (d.removedRecords > 0) {
-    parts.push(`${plural(d.removedRecords, "newer record")} went from the app, and the backup of before this restore holds ${d.removedRecords === 1 ? "it" : "them"}.`);
+    parts.push(`${plural(d.removedRecords, "newer record")} went from the app, and the backup made before this restore holds ${d.removedRecords === 1 ? "it" : "them"}.`);
   }
   if (d.staleViews.length > 0) parts.push(`Check these saved views: ${d.staleViews.join(", ")}.`);
   return parts.join(" ");

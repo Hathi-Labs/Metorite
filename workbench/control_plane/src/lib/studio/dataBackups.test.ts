@@ -69,10 +69,11 @@ describe("the restore", () => {
   });
   it("tells the member what goes, and how to undo it", () => {
     expect(restoreCopy(row(), false).body).toContain("so you can undo this");
+    expect(restoreCopy(row(), false).body).toContain("changed records get their old values back");
     expect(restoreCopy(row(), false).note).toBeNull();
     expect(restoreCopy(row(), true).note).toContain("not saved");
     expect(doneLine({ version: 5, beforeBackupId: "b2", removedRecords: 2, staleViews: ["Mine"] })).toBe(
-      "The backup is back, as version 5. 2 newer records went from the app, and the backup of before this restore holds them. Check these saved views: Mine.");
+      "The backup is back, as version 5. 2 newer records went from the app, and the backup made before this restore holds them. Check these saved views: Mine.");
   });
 });
 

@@ -188,7 +188,12 @@ def test_r8_no_number_comes_twice(world) -> None:  # noqa: F811
 def test_r8_a_field_with_no_room_comes_back_without_its_index(world, monkeypatch) -> None:  # noqa: F811
     async def go() -> Any:
         bid, _ = await _overwrite(world)
-        monkeypatch.setattr(objects_store, "MAX_HOT_PER_ORG", 1)
+        # The org has room for one field beside the hot fields of its other apps.
+        [(others,)] = _admin(
+            world, "SELECT count(*) FROM studio_object_fields f JOIN studio_objects o "
+                   "ON o.id = f.object_id WHERE f.hot AND o.package_id <> CAST(:p AS uuid) "
+                   "AND f.organization_id = CAST(:a AS uuid)", p=world.pid, a=world.a)
+        monkeypatch.setattr(objects_store, "MAX_HOT_PER_ORG", others + 1)
         return _ok(await _restore(world, bid))
 
     got = _run(world, go)
@@ -238,7 +243,8 @@ def test_r8_an_append_only_table_keeps_its_rows(world) -> None:  # noqa: F811
         return got, mark, await _restore(world, first, key="restore-2")
 
     got, mark, no = _run(world, go)
-    assert got["kept_objects"] == ["led"] and got["removed_records"] == 1
+    # `log` is the append-only table of the fixture.
+    assert got["kept_objects"] == ["led", "log"] and got["removed_records"] == 1
     _no(no, "append_only")
     assert _state(world) == mark
 
