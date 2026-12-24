@@ -295,6 +295,12 @@ export default function SeatsTab({
           <div className="mt-3 flex flex-wrap gap-6">
             {grid.map((p) => (
               <div key={p.plan_slug} className="flex gap-6">
+                {/* Two tiers would give two unnamed sets of counts. */}
+                {grid.length > 1 ? (
+                  <div className="self-center text-xs font-medium text-foreground">
+                    {p.plan_slug}
+                  </div>
+                ) : null}
                 {SEAT_COUNTS.map((c) => (
                   <div key={c.key}>
                     <div className="text-lg font-semibold text-foreground">
