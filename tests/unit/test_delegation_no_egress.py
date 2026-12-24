@@ -1737,8 +1737,7 @@ _REDIS_URL = os.environ.get("AGENT_WRITES_REDIS_URL", "").strip()
     not _REDIS_URL,
     reason=(
         "AGENT_WRITES_REDIS_URL unset. This test runs the session mark on a "
-        "REAL Redis. CI has no Redis service, so it skips there. A skip is not "
-        "a pass."
+        "REAL Redis. A skip is not a pass."
     ),
 )
 async def test_the_session_mark_on_a_real_redis(monkeypatch) -> None:
@@ -1786,8 +1785,7 @@ async def test_the_session_mark_on_a_real_redis(monkeypatch) -> None:
     not _REDIS_URL,
     reason=(
         "AGENT_WRITES_REDIS_URL unset. This test runs the source of the mark on "
-        "a REAL Redis. CI has no Redis service, so it skips there. A skip is "
-        "not a pass."
+        "a REAL Redis. A skip is not a pass."
     ),
 )
 async def test_the_source_of_the_mark_on_a_real_redis(monkeypatch) -> None:
@@ -1835,8 +1833,7 @@ async def test_the_source_of_the_mark_on_a_real_redis(monkeypatch) -> None:
     not _REDIS_URL,
     reason=(
         "AGENT_WRITES_REDIS_URL unset. This test runs the two review notes of "
-        "LNK-OPEN-m2 on a REAL Redis. CI has no Redis service, so it skips "
-        "there. A skip is not a pass."
+        "LNK-OPEN-m2 on a REAL Redis. A skip is not a pass."
     ),
 )
 async def test_the_program_mark_gap_and_the_stale_source_on_a_real_redis(monkeypatch) -> None:
