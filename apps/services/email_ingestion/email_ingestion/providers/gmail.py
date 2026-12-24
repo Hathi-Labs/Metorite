@@ -3406,8 +3406,9 @@ class GmailProvider(BaseEmailProvider):
     async def message_labels(self, provider_message_id: str) -> set[str] | None:
         """See the base. One read with ``format=minimal``, so no body comes
         back. None only for a 404 that says ``notFound``, as in
-        :meth:`message_gone`. The label list must answer, because an id with
-        no name could be a label that the member just made."""
+        :meth:`message_gone`. A label id with no name could be a label that the
+        member just made, so it reads the label list again. When the id stays
+        unknown, this raises."""
         if not _GMAIL_MESSAGE_ID.fullmatch(provider_message_id or ""):
             raise ValueError("the read takes a Gmail message id only")
         await self._label_name_id_map()
@@ -3418,9 +3419,11 @@ class GmailProvider(BaseEmailProvider):
             return None
         resp.raise_for_status()
         raw = resp.json()
+        ids = raw.get("labelIds") or []
         await self._learn_new_labels(raw)
-        names = (self.label_name(i) for i in raw.get("labelIds") or [])
-        return {name for name in names if name}
+        if self._unknown_label_ids(ids):
+            raise LookupError("a label of the message has no name")
+        return {name for i in ids if (name := self.label_name(i))}
 
     async def message_gone(self, provider_message_id: str) -> bool:
         """True when Gmail deleted the message *provider_message_id* (WS-17

@@ -5074,6 +5074,7 @@ async def test_the_sweep_sends_a_refused_label_again(
         w.server.calls.clear()
         for _ in range(2):
             await w.sync()
+        _age(db, w.thread, 100)  # past the wait of a claim too
         assert await _sweep(w) == 0
     assert w.state() == (status, {label}, {label})
     assert w.server.calls == []
@@ -5754,6 +5755,24 @@ async def test_the_provider_says_what_a_message_wears(kind):
         await p.message_labels("pm-3")
 
 
+@pytest.mark.parametrize("listed", [True, False])
+async def test_a_gmail_label_newer_than_the_list_is_never_missed(listed):
+    """(6501, 2b, the worst fault) The member makes a label after the sweep read
+    the label list. The read asks for the list again. A label that has no name
+    then raises, because it could be a status that the member chose."""
+    old = {"Label_3": "FYI"}
+    server = _GmailServer(
+        old, {**old, "Label_9": "Awaiting Reply"} if listed else old)
+    server.mails["pm-1"] = ("t", THEM, ["INBOX", "Label_9"])
+    p = server.provider()
+    if listed:
+        assert await p.message_labels("pm-1") == {"Awaiting Reply"}
+    else:
+        with pytest.raises(LookupError):
+            await p.message_labels("pm-1")
+    assert server.label_reads() == 2
+
+
 async def test_a_provider_with_no_labels_wears_none():
     """(6501, 2b) IMAP has no labels, so each message reads as bare."""
     from email_ingestion.providers.imap import IMAPProvider
@@ -5789,3 +5808,70 @@ async def test_the_sweep_sends_nothing_while_a_job_holds_the_status(
     assert held
     assert w.server.calls == []
     assert _tries(db, w.thread) == (True, 0)
+
+
+async def test_a_refusal_counts_for_its_own_act_only(db, monkeypatch):
+    """(6501, 2b.5) The member acts again while the server refuses the label of
+    the older act. That refusal says nothing about the new act."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+
+        async def click_then_refuse(*_a, **_kw) -> None:
+            del w.server.set_labels
+            await w.fix("AWAITING_REPLY")
+            raise _Answer(500)
+
+        w.server.set_labels = click_then_refuse
+        assert await _sweep(w) == 1
+    assert _tries(db, w.thread) == (True, 0)
+
+
+async def test_converge_repairs_a_newsletter_that_a_late_sync_brought(
+    db, monkeypatch,
+):
+    """(6501, 2b.4) A late sync wrote back only the "Newsletter" that the open
+    act took off. The label job takes it off in the app and at the server."""
+    from gateway.routes.email.automation import mark_done
+
+    w = _fix_world(db, monkeypatch, flag="on")
+    _set_labels(db, w.mail, ["FYI", "Newsletter"])
+    w.server.remote[w.pmid] = {"FYI", "Newsletter"}
+    async with _as_member(db, db.org_b):
+        w.server.refuse_labels = True
+        await _resolve(db, w.box, w.thread)
+        w.server.refuse_labels = False
+        _set_labels(db, w.mail, ["Done", "Newsletter"])
+        await mark_done.converge(w.server, w.box, w.thread)
+    assert w.state() == ("DONE", {"Done"}, {"Done"})
+
+
+async def test_an_act_that_closed_before_the_lock_takes_no_cleanup_label_off(
+    db, monkeypatch,
+):
+    """(6501, 2b.4) ``converge`` waits for the rows, and the act closes
+    meanwhile. A Newsletter at the server can be a new one of the member then,
+    so the push names no cleanup label."""
+    from gateway.routes.email.automation import mark_done, stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="on")
+    _set_labels(db, w.mail, ["FYI", "Newsletter"])
+    take = mark_done._take_thread_rows
+
+    async def after_the_mark(*a) -> bool:
+        with db.admin_engine.begin() as c:
+            c.execute(text(
+                "UPDATE email_thread_status SET labels_pushed_at = "
+                "classified_at + interval '1 second' WHERE thread_id = :t"),
+                {"t": w.thread})
+        return await take(*a)
+
+    async with _as_member(db, db.org_b):
+        w.server.refuse_labels = True
+        await w.fix()
+        _set_labels(db, w.mail, ["FYI"])
+        monkeypatch.setattr(mark_done, "_take_thread_rows", after_the_mark)
+        async with _session(db) as s:
+            _stamp, _state, cleanup = await stale_labels.settle_open(
+                s, w.box, w.thread)
+    assert cleanup == frozenset()
