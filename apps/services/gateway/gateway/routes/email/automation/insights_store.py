@@ -771,7 +771,7 @@ _NO_DIGIT = "".join(map(chr, range(1, 128))).translate(str.maketrans("", "", "12
 # ``near``: the row is of this mail or of its real thread. An empty thread id is no
 # thread. Both mails must be of this mailbox. For a row that is not near, the zeros at
 # the start of a run count: INV-001 and INV-1 can be two vendors that one colleague
-# forwards. ``exact`` always joins, because the upsert meets that key in any case.
+# forwards.
 #
 # The best row is first: a row of the sender, a row of this source, one that is not
 # dismissed, one with a mark, the oldest. ⚠️ A row of this source goes before an older
@@ -782,7 +782,7 @@ _NO_DIGIT = "".join(map(chr, range(1, 128))).translate(str.maketrans("", "", "12
 # amount. LIKE goes first only because it is much faster. A number with a character
 # outside ASCII always goes to Python.
 _FORMS_SQL = text(
-    "SELECT g.dedupe_key, g.ref, k.same, k.here, g.dedupe_key = :key AS exact, "
+    "SELECT g.dedupe_key, g.ref, k.same, k.here, "
     "k.here OR COALESCE((SELECT NULLIF(gm.thread_id, '') = NULLIF(own.thread_id, '') "
     "FROM email_messages gm, email_messages own WHERE gm.id = g.message_id "
     "AND own.id = CAST(:mid AS uuid) AND gm.account_id = g.account_id "
@@ -942,7 +942,7 @@ async def _rows_of_number(db: Any, row: dict[str, Any], joins: dict[str, Any]) -
         "key": row["dedupe_key"], "no_digit": _NO_DIGIT,
         "digits": digits, "in_order": "%" + "".join(f"{d}%" for d in digits)})).fetchall()
     far = number_form(row["fact_type"], row["ref"], zeros=True)
-    return [r for r in found if r.exact or (
+    return [r for r in found if (
         number_form(row["fact_type"], r.ref) == form if r.near
         else number_form(row["fact_type"], r.ref, zeros=True) == far)]
 

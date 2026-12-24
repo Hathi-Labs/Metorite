@@ -1876,7 +1876,8 @@ class TestSentAgainOrOrderedAgain:
             return self.order(ref, fact_type="invoice", **over)
         await b.write(b.mail(0), bill("INV-77", title="one"), bill("77", title="two"),
                       bill("INV-77", amount=Decimal(6)))
-        assert [(r["ref"], r["title"]) for r in b.rows()] == [("INV-77", "one"), ("INV-77", "Order")]
+        assert sorted((r["amount"], r["ref"], r["title"]) for r in b.rows()) == [
+            (6, "INV-77", "Order"), (5000, "INV-77", "one")]
 
     @pytest.mark.parametrize(("one", "two", "far"), [
         ("PO 77", "PO-77", 1), ("PO-77", "77", 1),
