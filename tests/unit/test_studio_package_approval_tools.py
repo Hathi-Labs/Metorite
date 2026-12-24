@@ -261,6 +261,8 @@ def _rows(out: dict[str, Any]) -> list[dict[str, Any]]:
 
 _ASK = ("POST", "/studio/packages/{}/versions/{}/approval")
 _LIST = ("GET", "/studio/approvals")
+#: BRAIN-4c: the list tool also reads the installs that name the member.
+_WAITS = ("GET", "/studio/run-as/consent")
 _APPROVE = ("POST", "/studio/packages/{}/versions/{}/approval/approve")
 _REJECT = ("POST", "/studio/packages/{}/versions/{}/approval/reject")
 _CATALOG = ("GET", "/studio/actions")
@@ -301,7 +303,7 @@ async def test_the_owner_asks_and_a_holder_approves_one_version(world: _World) -
     assert approved["ok"] is True and approved["status"] == 200
     assert approved["review_status"] == "approved" and approved["decision"] == "approved"
     assert world.store.state == {(pid, 1): "auto", (pid, 2): "approved"}
-    assert _sent(world) == [_ASK, _ASK, _LIST, _LIST, _CATALOG, _APPROVE]
+    assert _sent(world) == [_ASK, _ASK, _WAITS, _LIST, _LIST, _CATALOG, _APPROVE]
     assert len(world.card.shown) == 1
     # The route reads the right from the session, never from the tool.
     assert world.store.calls[-1] == ("approve", ADA, pid, 2, True)
@@ -521,7 +523,7 @@ async def test_the_approve_and_the_reject_always_show_one_card(
     assert world.card.shown[1]["context"].startswith(st._APV_REJECT_NOTE)
     assert "Approve means yes" in st._APV_REJECT_NOTE and "Reject means no" in st._APV_REJECT_NOTE
     assert "Version: 2" in world.card.shown[1]["context"]
-    assert _sent(world) == [_ASK, _ASK, _LIST, _LIST, _CATALOG, _APPROVE, _LIST, _REJECT]
+    assert _sent(world) == [_ASK, _ASK, _WAITS, _LIST, _LIST, _CATALOG, _APPROVE, _LIST, _REJECT]
 
 
 @pytest.mark.parametrize("held_chat", [False, True])
