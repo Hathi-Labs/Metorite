@@ -138,13 +138,20 @@ export default function AnswersDialog({
     setError(null);
     try {
       const saved = await saveAnswers(chat.id, { on, team: team ?? "", share, seen: settings.seen, notice_confirmed: turnsOn && posted });
-      onSaved(saved.on ? `Saved. Mira's answers are on in ${chat.title}.` : `Saved. Mira's answers are off in ${chat.title}.`);
+      const now = !saved.on ? "off" : saved.paused.group || saved.paused.company ? "on, and paused," : "on";
+      onSaved(`Saved. Mira's answers are ${now} in ${chat.title}.`);
       onClose();
     } catch (err) {
       const refused = asTeamChatError(err);
       if (refused.code === "changed") {
         // Show what the other admin saved, and never save over it.
-        await readAnswers(chat.id).then(show, () => undefined);
+        try {
+          show(await readAnswers(chat.id));
+        } catch (again) {
+          setSettings(null);
+          setError(asTeamChatError(again).message);
+          return;
+        }
       }
       setError(refused.message);
     } finally {
