@@ -32,7 +32,7 @@ import { createReader, createSyncer, MetoriteError } from './metorite.mjs';
 import { wantClose } from './bg.mjs';
 import { closeOrders, closeSessionsOf, rememberRun, sessionWorks } from './reach.mjs';
 import { findProgram } from './resolve.mjs';
-import { homeDir, jobDir, jobFolder, politeStopMs, readJson, settings, writeFileAtomic } from './store.mjs';
+import { homeDir, jobDir, jobFolder, politeStopMs, readJson, settings, updateRuns, writeFileAtomic } from './store.mjs';
 import { adminCheck, matchProcess, procStart } from './tree.mjs';
 import { floorMb, freeMb, placeFor, promptFor, titleOf, uuid } from './watch.mjs';
 import { reportedAccounts } from './accountreport.mjs';
@@ -394,6 +394,9 @@ export function checkStart(f, order) {
 }
 
 const NO_ROOM = 'this machine has no room for it now, or its folder has a job';
+const UPDATING = 'Claude Code is being updated on this machine';
+/** A start of Claude Code waits while its update runs (§20.7 C6). @param {any} order */
+const updating = (order) => order.agent === 'claude' && updateRuns();
 /** An entry with a last state, which a report can say. @param {any} e */
 const isFinal = (e) => Boolean(e) && (e.state === 'ended' || e.state === 'refused');
 
@@ -423,6 +426,8 @@ export async function handleStart(f, order) {
   if (!sid || typeof order.start_id !== 'string' || order.start_id !== sid) { f.say('A start order with no valid id started nothing.'); return 'dropped'; }
   if (!open(f)) { f.say(`Start ${sid} did not start: nothing may start here now.`); return 'held'; }
   if (full(f)) return 'dropped';
+  // No journal file, so Metorite offers the start again. A start that has a file goes on below.
+  if (updating(order) && !fs.existsSync(journalFile(sid))) { f.say(`Start ${sid} waits: ${UPDATING}.`); return 'held'; }
   const at = new Date(f.now()).toISOString();
   /** @type {Entry} */
   const entry = { v: 1, startId: sid, state: 'checking', ...(f.org ? { org: f.org } : {}), takenAt: at, sentAt: null };
@@ -456,6 +461,7 @@ export async function handleStart(f, order) {
     if (worksIn(listJobs(), place.folder) || listJobs({ all: true }).some((j) => j.task === facts.taskId && sessionWorks(j))) return hold(NO_ROOM);
     // One copy has one writer. A session that did not close can still write, whatever its job says.
     if (!closeSessionsOf(/** @type {string} */ (facts.taskId))) return hold('an earlier session of its task did not close');
+    if (updating(order)) return hold(UPDATING); // it began while the copy was made
     const prompt = promptFor({ id: /** @type {string} */ (facts.runId), taskId: /** @type {string} */ (facts.taskId), kind: order.kind === 'answer' ? 'answered' : 'queued', startOrder: sid }, place);
     job = startJob({ agent: order.agent, folder: place.folder, job: prompt, name: `forge-${sid.slice(0, 8)}`, task: facts.taskId ?? undefined, mcp: mcpConfig(), politeMs: politeStopMs(), ...(title ? { background: true, title } : {}) });
     if (title) rememberRun(job.id, { run: /** @type {string} */ (facts.runId), task: /** @type {string} */ (facts.taskId), title, org: f.org, order: sid });
