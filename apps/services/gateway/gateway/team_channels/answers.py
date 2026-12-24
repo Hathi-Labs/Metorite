@@ -26,7 +26,7 @@ Fence: ``tests/unit/test_wa_trial_transport.py`` (R8).
 
 from __future__ import annotations
 
-import importlib
+import re
 import secrets
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -36,7 +36,7 @@ from acb_common.db import current_tenant
 from sqlalchemy import text
 
 from gateway.team_channels.flags import team_chats_reply_allowed
-from gateway.team_channels.store import _BOUND_ORG, _channel_uuid
+from gateway.team_channels.store import _BOUND_ORG, _channel_uuid, clean_text
 
 #: The longest answer, as ``contract/v2/answer_request.schema.json`` says.
 MAX_TEXT = 4096
@@ -52,6 +52,8 @@ STUCK_S = 120
 PEOPLE_FRESH_S = 60
 #: How long the org keeps a row. No cap reads an older one.
 KEEP_DAYS = 30
+#: The form of an id that this module makes. The CHECK of migration 830 is the same.
+_ANSWER_KEY = re.compile(r"3EB0[0-9A-F]{18}")
 #: The states that a claim can end in.
 ENDS: tuple[str, ...] = ("sent", "unsure", "refused")
 
@@ -125,6 +127,16 @@ SELECT count(*) FILTER (WHERE channel_id = CAST(:cid AS uuid) AND state = 'sendi
    AND created_at > clock_timestamp() - interval '1 hour'
 """
 
+_CAPPED_SQL = f"""
+SELECT channel_id::text AS id, count(*) AS in_org,
+       count(*) FILTER (WHERE created_at > clock_timestamp() - interval '60 seconds') AS in_group
+  FROM team_channel_answers
+ WHERE organization_id = {_BOUND_ORG}
+   AND state <> 'refused'
+   AND created_at > clock_timestamp() - interval '1 hour'
+ GROUP BY channel_id
+"""
+
 _INSERT_SQL = f"""
 INSERT INTO team_channel_answers
        (organization_id, channel_id, message_id, message_key, answer_key)
@@ -167,16 +179,19 @@ DELETE FROM team_channel_answers
 
 
 async def is_on(db: Any, cid: str) -> bool:
-    """True when an admin turned the answers of the group on. Part 5 of FO-71b
-    (task 6753) builds that setting. Until then no group has it on."""
-    name = "gateway.team_channels.answer_settings"
-    try:
-        settings = importlib.import_module(name)
-    except ModuleNotFoundError as exc:
-        if exc.name != name:
-            raise
-        return False
-    return bool(await settings.answers_on(db, cid))
+    """True when an admin turned the answers of the group on (task 6753)."""
+    # Inside the function: `answer_settings` imports this module.
+    from gateway.team_channels.answer_settings import answers_on
+
+    return await answers_on(db, cid)
+
+
+async def capped(db: Any) -> tuple[bool, set[str]]:
+    """If the org is at its cap now, and the groups that are at theirs. The page
+    says so, because Mira stays silent there. It counts as :func:`claim` does."""
+    rows = (await db.execute(text(_CAPPED_SQL))).all()
+    return (sum(r.in_org for r in rows) >= ORG_CAP,
+            {r.id for r in rows if r.in_group >= GROUP_CAP})
 
 
 async def _open(db: Any, cid: str, message_id: Any, *, lock: bool) -> tuple[str, str]:
@@ -255,9 +270,17 @@ async def finish(db: Any, claim_id: str, state: str) -> bool:
 
 async def mine(db: Any, channel_id: str, keys: Iterable[str]) -> set[str]:
     """The ids of *keys* that Mira chose for an answer in this group. The client
-    of a sender chooses the id of a message, so a person can send one of them."""
-    return set((await db.execute(
-        text(_MINE_SQL), {"cid": channel_id, "keys": list(keys)})).scalars().all())
+    of a sender chooses the id of a message, so a person can send one of them.
+
+    It compares the form that ``ingest`` stores. An id of another form never
+    reaches the database, so an odd one cannot hold the line of a device."""
+    form = {key: clean_text(key, 255) for key in keys}
+    asked = [stored for stored in form.values() if _ANSWER_KEY.fullmatch(stored)]
+    if not asked:
+        return set()
+    found = set((await db.execute(
+        text(_MINE_SQL), {"cid": channel_id, "keys": asked})).scalars().all())
+    return {key for key, stored in form.items() if stored in found}
 
 
 async def delete_old(db: Any) -> int:

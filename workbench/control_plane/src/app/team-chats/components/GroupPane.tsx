@@ -144,13 +144,15 @@ export default function GroupPane({
         </header>
       )}
 
-      {onAct && (chat.answers === "waiting" || chat.answers === "paused") ? (
+      {onAct && chat.answers && chat.answers !== "off" && chat.answers !== "on" ? (
         <div role="status" className="flex shrink-0 items-center gap-2 border-b border-border bg-warning/10 px-4 py-2">
           <Icon name="AlertTriangle" size={14} className="shrink-0 text-warning" aria-hidden />
           <p className="min-w-0 flex-1 text-xs text-foreground">{SILENT_LINES[chat.answers]}</p>
-          <Button variant="secondary" size="sm" onClick={() => onAct("answers")}>
-            {chat.answers === "waiting" ? "See who" : "Open"}
-          </Button>
+          {chat.answers === "waiting" || chat.answers === "paused" ? (
+            <Button variant="secondary" size="sm" onClick={() => onAct("answers")}>
+              {chat.answers === "waiting" ? "See who" : "Open"}
+            </Button>
+          ) : null}
         </div>
       ) : null}
 

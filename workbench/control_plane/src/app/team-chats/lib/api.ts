@@ -37,7 +37,7 @@ export interface TeamChat {
   readers?: ChatReader[];
   /** If Mira answers in a linked group (FO-71b part 5). `waiting` is on, and
    *  silent: she does not know everyone there. Only an admin gets it. */
-  answers?: "off" | "on" | "waiting" | "paused";
+  answers?: "off" | "on" | "waiting" | "paused" | "away" | "capped";
 }
 
 export interface ChatMessage {

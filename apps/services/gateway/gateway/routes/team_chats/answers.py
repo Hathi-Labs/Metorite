@@ -243,6 +243,11 @@ async def _write(db: Any, chat_id: str, asked: _Save, by: str) -> tuple[bool, di
     else:
         await policy.delete_policy(db, chat_id)
     page = await _page(db, chat_id, None)
+    if asked.on and not (set(asked.share.projects) <= set(page["share"]["projects"])
+                         and set(asked.share.records) <= set(page["share"]["records"])):
+        # An old page offered it, and it is archived now. Nothing hidden is saved.
+        raise refuse(422, "team_cannot_open",
+                     "This team cannot open all that you chose. Look at the list again.")
     if page["on"] is not asked.on:  # verify, do not predict
         raise refuse(503, "store_failed", "This did not work. Try again in a minute.")
     return asked.on != was_on, page

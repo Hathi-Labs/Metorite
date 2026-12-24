@@ -216,7 +216,12 @@ export function GroupPeople({ chatId, people }: { chatId: string; people: People
   const line = peopleLine(group);
   return (
     <section aria-label="People in this group" className="flex flex-col gap-3">
-      {people.groups === null && !people.error ? <SkeletonRows count={3} label="Loading the people" /> : null}
+      {people.closed || (people.groups !== null && !group) ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {people.closed ? "You cannot see the people of this group now." : "This group is not linked to WhatsApp now."}
+        </p>
+      ) : null}
+      {people.groups === null && !people.error && !people.closed ? <SkeletonRows count={3} label="Loading the people" /> : null}
       {line ? <Line {...line} /> : null}
       {group && group.people.length > 0 ? (
         <ul className={LIST}>

@@ -22,6 +22,11 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | S6 | the router drops ``require_reply`` | ``test_off_the_flag_there_is_nothing`` |
 | S7 | ``_policy_refusal`` gives the text of the error | ``test_no_refusal_and_no_word_shows_an_id`` |
 | S8 | ``states`` drops the guest or the people check | ``test_the_list_says_when_mira_waits`` |
+| S10 | ``is_on`` is always True | ``test_a_run_opens_only_while_the_switch_is_on`` |
+| S11 | the read of the run drops ``live`` | ``test_an_archived_project_leaves_the_page_and_the_run`` |
+| S12 | the PUT of FO-43b takes a linked group | ``test_the_other_writer_leaves_a_linked_group_alone`` |
+| S13 | ``_write`` drops the lock of the channel | ``test_two_saves_at_one_time_take_turns`` |
+| S14 | ``states`` drops the cap or the device | ``test_the_list_says_when_the_number_is_away_or_a_cap_is_reached`` |
 | S9 | ``_scope`` takes a detail that the page does not offer | ``test_what_the_team_can_open_is_what_an_admin_can_share`` |
 
 Run (real Postgres)::
@@ -34,6 +39,7 @@ Without the database each R8 test SKIPS. A skip is not a pass.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
@@ -44,8 +50,10 @@ pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
 
 from acb_common import get_settings
 from gateway.routes.team_chats import answers as routes
-from gateway.team_channels import policy
+from gateway.team_channels import answers, policy, store
 from gateway.team_channels.answer_settings import answers_on, linked_answers
+from gateway.team_channels.read_scope import channel_read_scope
+from gateway.team_channels.run_tools import open_tag_run
 
 from tests.unit import _r8_lists as r8_lists
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -74,6 +82,7 @@ from tests.unit.test_team_chats_routes_r8 import (  # noqa: F401 - the fixtures 
 )
 from tests.unit.test_wa_connect_routes_r8 import GROUP_A, wa  # noqa: F401 - the fixture too
 
+_REAL_IS_ON = answers.is_on
 TEAM, OTHER = "sales-fo71b", "ops-fo71b"
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}")
 
@@ -118,10 +127,12 @@ def test_nothing_chosen_is_the_empty_scope() -> None:
 # ── The world ───────────────────────────────────────────────────────────────
 
 @pytest.fixture
-def ans(grp):  # noqa: F811 - a fixture
+def ans(grp, monkeypatch):  # noqa: F811 - a fixture
     """Two teams in org A. Sales can open the project Atlas, and not Secret.
     The CRM is open for sales only."""
     w = grp
+    # ``grp`` turns the switch on for its own suites. Here the real one reads.
+    monkeypatch.setattr(answers, "is_on", _REAL_IS_ON)
     w.project = {}
     _clear(w)
     for slug, name in ((TEAM, "Sales"), (OTHER, "Operations")):
@@ -461,3 +472,110 @@ async def test_a_match_shows_the_name_of_the_member(ans) -> None:
     await _post(ans, "match", person_id=person["id"], member=_email("ben"))
     person = (await _seen(ans, cid))["people"][0]
     assert (person["member"], person["member_name"]) == (_email("ben"), "Ben Member")
+
+
+# ── What a run reads ────────────────────────────────────────────────────────
+
+@_DB_GATE
+async def test_a_run_opens_only_while_the_switch_is_on(ans) -> None:
+    """The real ``answers.is_on``, which the other suites of FO-71b replace."""
+    cid = await _link(ans)
+
+    async def opens() -> bool:
+        async with _as(ans) as db:
+            return await open_tag_run(db, cid, "wa_id", ASHA) is not None
+
+    assert not await opens()
+    assert (await _save(ans, cid)).status_code == 200
+    assert await opens()
+    assert (await _save(ans, cid, on=False)).status_code == 200
+    assert not await opens()
+
+
+@_DB_GATE
+async def test_an_archived_project_leaves_the_page_and_the_run(ans) -> None:
+    cid = await _link(ans)
+    atlas = ans.project["Atlas"]
+    share = {"projects": [atlas]}
+    assert (await _save(ans, cid, share=share)).status_code == 200
+    _admin(ans.p, ans.a, "INSERT INTO org_role_permission (role_id, permission) SELECT role_id, "
+                         "'feature:projects' FROM user_role WHERE user_id = CAST(:u AS uuid) "
+                         "ON CONFLICT DO NOTHING RETURNING role_id", u=ans.uid["owner"])
+
+    async def read() -> set[str]:
+        async with _as(ans) as db:
+            return set((await channel_read_scope(db, cid, _email("owner"))).projects)
+
+    assert await read() == {atlas}
+    _admin(ans.p, ans.a, "UPDATE pm_projects SET archived_at = now() WHERE id = "
+                         "CAST(:pid AS uuid) RETURNING id", pid=atlas)
+    assert (await _get(ans, cid)).json()["share"]["projects"] == []
+    assert await read() == set()
+    r = await _save(ans, cid, share=share)
+    assert (r.status_code, _code(r)) == (422, "team_cannot_open"), "an old page"
+
+
+@_DB_GATE
+async def test_the_other_writer_leaves_a_linked_group_alone(ans, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "team_channels_orgs", ans.a, raising=False)
+    cid = await _link(ans)
+    assert (await _save(ans, cid)).status_code == 200
+    r = await _http(ans, "admin", "PUT", f"/admin/team-channels/{cid}/policy", json={
+        "group_subject": f"group:{TEAM}",
+        "scope": {"apps": ["crm"], "crm_kinds": ["deals"], "fields": {"deals": ["lost_note"]}}})
+    assert r.status_code == 409, r.text
+    assert _policy_row(ans, cid)[1] == {}
+
+
+@_DB_GATE
+async def test_two_saves_at_one_time_take_turns(ans) -> None:
+    cid = await _link(ans)
+    seen = (await _save(ans, cid)).json()["seen"]
+    share = {"projects": [ans.project["Atlas"]]}
+    async with _as(ans) as db:
+        # Another admin holds the group, and changes the settings.
+        await store.lock_channel(db, cid)
+        waits = asyncio.create_task(_save(ans, cid, share=share, seen=seen))
+        await asyncio.sleep(0.5)
+        assert not waits.done(), "the save waits for the lock"
+        await policy.save_policy(db, cid, group_subject=f"group:{TEAM}", scope={}, actions=[],
+                                 updated_by=_email("admin"))
+        await db.commit()
+    r = await waits
+    assert (r.status_code, _code(r)) == (409, "changed")
+    assert _policy_row(ans, cid)[1] == {}
+
+
+@_DB_GATE
+async def test_the_list_says_when_the_number_is_away_or_a_cap_is_reached(ans) -> None:
+    """Done-when 7. A refused answer counts for no cap."""
+    cid = await _link(ans)
+    assert (await _save(ans, cid)).status_code == 200
+
+    def answered(n: int, state: str, age: str) -> None:
+        _admin(ans.p, ans.a,
+               "INSERT INTO team_channel_answers (organization_id, channel_id, "
+               "message_key, answer_key, state, created_at) SELECT CAST(:o AS uuid), "
+               "CAST(:c AS uuid), gen_random_uuid()::text, '3EB0' || "
+               "upper(substr(md5(gen_random_uuid()::text), 1, 18)), :st, "
+               "now() - CAST(:age AS interval) FROM generate_series(1, :n) RETURNING id",
+               c=cid, st=state, age=age, n=n)
+
+    def forget() -> None:
+        _admin(ans.p, ans.a, "DELETE FROM team_channel_answers WHERE organization_id = "
+                             "CAST(:o AS uuid) RETURNING id")
+
+    try:
+        answered(answers.GROUP_CAP, "refused", "1 second")
+        answered(answers.GROUP_CAP - 1, "sent", "1 second")
+        assert await _state(ans, cid) == "on"
+        answered(1, "sent", "1 second")
+        assert await _state(ans, cid) == "capped"
+        forget()
+        answered(answers.ORG_CAP, "sent", "10 minutes")
+        assert await _state(ans, cid) == "capped"
+    finally:
+        forget()
+    _admin(ans.p, ans.a, "UPDATE team_chat_wa_devices SET state = 'logged_out' WHERE "
+                         "organization_id = CAST(:o AS uuid) RETURNING id")
+    assert await _state(ans, cid) == "away"

@@ -337,26 +337,31 @@ SELECT c.title
 
 #: The projects among *ids* that the visibility of a group admits.
 _VISIBLE_PROJECTS_SQL = """
-SELECT id::text AS id
-  FROM pm_projects
- WHERE organization_id = CAST(:vis_org AS uuid)
-   AND id = ANY(CAST(:ids AS uuid[]))
+SELECT p.id::text AS id
+  FROM pm_projects p
+ WHERE p.organization_id = CAST(:vis_org AS uuid)
+   AND p.id = ANY(CAST(:ids AS uuid[]))
    AND {clause}
+"""
+
+#: A project that an admin can share: no archived one, and no personal one.
+_LIVE = """
+   AND p.archived_at IS NULL
+   AND p.status <> 'archived'
+   AND p.personal_owner IS NULL
 """
 
 
 #: The live projects that the visibility of a group admits, by name.
-_GROUP_PROJECTS_SQL = """
+_GROUP_PROJECTS_SQL = f"""
 SELECT p.id::text AS id, p.name, up.name AS parent
   FROM pm_projects p
   LEFT JOIN pm_projects up
          ON up.id = p.parent_project_id
         AND up.organization_id = p.organization_id
  WHERE p.organization_id = CAST(:vis_org AS uuid)
-   AND p.archived_at IS NULL
-   AND p.status <> 'archived'
-   AND p.personal_owner IS NULL
-   AND {clause}
+   {_LIVE}
+   AND {{clause}}
  ORDER BY lower(p.name), p.id
 """
 
@@ -405,11 +410,15 @@ async def read_policy(db: Any, channel_id: Any) -> Policy | None:
     return _policy(row) if row is not None else None
 
 
-async def group_projects(db: Any, visibility: Any, ids: list[str]) -> set[str]:
-    """The projects among *ids* that *visibility* admits."""
+async def group_projects(db: Any, visibility: Any, ids: list[str], *,
+                         live: bool = False) -> set[str]:
+    """The projects among *ids* that *visibility* admits. With *live*, only the
+    ones that :func:`group_project_names` lists too."""
     if not ids:
         return set()
-    sql = _VISIBLE_PROJECTS_SQL.format(clause=visibility.project_clause("id"))
+    sql = _VISIBLE_PROJECTS_SQL.format(clause=visibility.project_clause("p.id"))
+    if live:
+        sql += _LIVE
     rows = (await db.execute(text(sql), {**visibility.params, "ids": ids})).all()
     return {str(r._mapping["id"]) for r in rows}
 

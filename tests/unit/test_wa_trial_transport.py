@@ -97,7 +97,6 @@ from tests.unit.test_wa_connect_routes_r8 import (  # noqa: F401
 _ROOT = Path(__file__).resolve().parents[2]
 _GATEWAY = _ROOT / "apps" / "services" / "gateway" / "gateway"
 TAG = uuid.uuid4().hex[:8]
-_REAL_IS_ON = answers.is_on
 _admin = kit.admin
 HELLO = "The demo is on Friday."
 
@@ -419,13 +418,6 @@ async def test_with_the_answers_off_no_run_opens(one) -> None:
         assert await open_channel_run(db, one.cid, _email("asha")) is None
 
 
-async def test_with_no_setting_of_part_5_the_answers_are_off() -> None:
-    import importlib.util
-
-    if importlib.util.find_spec("gateway.team_channels.answer_settings") is None:
-        assert await _REAL_IS_ON(None, str(uuid.uuid4())) is False
-
-
 @_DB_GATE
 @pytest.mark.parametrize(("end", "reason"), [
     ("unlink", "not_linked"), ("flag", "flag_off"), ("device", "not_connected"),
@@ -550,8 +542,10 @@ async def test_a_person_cannot_send_the_id_of_an_answer(one, monkeypatch) -> Non
     one.svc.said = (502, {"error": "unsure"})
     await _post(one, _tag(one))
     chosen = _rows(one)[-1][1]
-    got = await _hear(one, chosen)
-    assert got.status == 200 and got.body["stored"] == []
+    # The store takes a NUL out of an id.
+    for sent in (chosen, f"{chosen}\x00"):
+        got = await _hear(one, sent)
+        assert got.status == 200 and got.body["stored"] == []
     assert _admin(one.p, one.a, "SELECT count(*) FROM team_channel_messages WHERE source_key = :k "
                                 "AND organization_id = CAST(:o AS uuid)", k=chosen)[0][0] == 0
 
