@@ -228,6 +228,9 @@ UPDATE email_cold_senders SET organization_id = (SELECT id FROM organization WHE
 UPDATE email_contacts SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
+UPDATE email_embedding_bits SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
 UPDATE email_embeddings SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 

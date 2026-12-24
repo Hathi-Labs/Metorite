@@ -499,6 +499,9 @@ jobs:
       # makes its own two orgs (uuid4), and it deletes only their `lnk` keys,
       # so the four xdist workers of a shard share this one server safely.
       # deploy.yml's `r8-suite` starts the same service.
+      # Task 1856: R8_REDIS_URL serves every other suite that needs a real
+      # Redis. Those suites clear their store, so tests/conftest.py gives each
+      # xdist worker its own numbered store, and none of them is store 0.
       # Fence: test_deploy_pipeline.py.
       redis:
         image: redis:7-alpine
@@ -547,6 +550,7 @@ jobs:
           echo "CUSTOMER_CONSOLE_DATABASE_URL=postgresql+psycopg://cc:cc@127.0.0.1:${CC_PORT}/cc_platform" >> "$GITHUB_ENV"
           echo "TENANT_LADDER_DATABASE_URL=postgresql+psycopg://acb:acb@127.0.0.1:${TENANT_PORT}/acb_tenant" >> "$GITHUB_ENV"
           echo "LINK_R8_REDIS_URL=redis://127.0.0.1:${REDIS_PORT}/0" >> "$GITHUB_ENV"
+          echo "R8_REDIS_URL=redis://127.0.0.1:${REDIS_PORT}/1" >> "$GITHUB_ENV"
 
       # CIV-23 (D201). The box runners share one home, and a job's `uv cache
       # prune` deleted an archive that another job was installing ("Failed to

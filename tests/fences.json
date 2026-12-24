@@ -112,6 +112,7 @@
       "tests/unit/test_email_self_reader_tenant_fence.py",
       "tests/unit/test_email_thread_status_parity.py",
       "tests/unit/test_email_upsert_unsubscribe_parity.py",
+      "tests/unit/test_email_vector_bits_read.py",
       "tests/unit/test_fence_lists.py",
       "tests/unit/test_fleet_gate.py",
       "tests/unit/test_forge_nomerge_fence.py",
@@ -357,8 +358,15 @@
       "Each list must stay non-empty. Fences: test_ci_unit_guard.py, test_green_pointer.py, test_deploy_pipeline.py."
     ],
     "disarmed": [
+      "AGENT_WRITES_REDIS_URL or TENANT_LADDER_DATABASE_URL unset",
+      "AGENT_WRITES_REDIS_URL unset",
       "CUSTOMER_CONSOLE_DATABASE_URL unset",
+      "DOOR_R8_REDIS_URL unset",
+      "GITHUB_R8_REDIS_URL unset",
+      "HELD_R8_REDIS_URL unset",
       "LINK_R8_REDIS_URL unset",
+      "SEND_ONCE_REDIS_URL unset",
+      "TENANT_KEYS_REDIS_URL unset",
       "TENANT_LADDER_DATABASE_URL unset"
     ],
     "never_skip": [
@@ -543,6 +551,7 @@
       "tests/unit/test_email_attachment_texts_r8.py",
       "tests/unit/test_email_card_precondition.py",
       "tests/unit/test_email_draft_kind_r8.py",
+      "tests/unit/test_email_embedding_bits_r8.py",
       "tests/unit/test_email_history_extend_r8.py",
       "tests/unit/test_email_history_pool_r8.py",
       "tests/unit/test_email_import_estimate.py",

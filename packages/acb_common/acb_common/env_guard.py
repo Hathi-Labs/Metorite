@@ -424,6 +424,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # server for 300 s. It changes what each turn sends to the server, so only
     # the operator writes it.
     "MCP_LIST_CACHE_ORGS",
+    # Task 6214: the orgs whose vector read of a large mailbox reads the bits
+    # table and not the HNSW index. It moves a tenant read, so only the
+    # operator writes it.
+    "MAIL_SEARCH_BITS_ORGS",
     # FS-5b (task 5873, D264): the orgs whose keyword mail read takes its
     # candidates from the GIN index, through the one SECURITY DEFINER
     # function of migration 670. It moves a tenant read, so only the
