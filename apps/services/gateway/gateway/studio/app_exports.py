@@ -20,6 +20,8 @@ action door (``routes/studio/invoke.py``) is its one caller for a record.
 * A field that is ``personal`` or ``restricted`` NOW is not exported, also when the
   version of the member exports it (SHARE-2a, :func:`_levels_now`). It holds for the
   owner of A too, because the app B is the reader.
+* A field that the store holds NOW as a relation or a file, or with ``lines``, is not
+  exported (BRAIN-9b, :func:`_normal`). The manifest of the member has the same rule.
 * An answer holds the record id and the exported fields. It holds no writer, no
   name of a related record and no time.
 
@@ -37,8 +39,8 @@ from typing import Any
 
 from acb_common import studio_query
 from acb_common.studio_access import SURFACE_EXPORT, AccessChanged, Viewer
-from acb_common.studio_fields import NORMAL, RESTRICTED
-from acb_common.studio_manifest import EXPORT_OPS, exported_fields
+from acb_common.studio_fields import NORMAL, RESTRICTED, FieldSpec
+from acb_common.studio_manifest import EXPORT_OPS, EXPORT_REFUSED_TYPES, exported_fields
 from acb_common.studio_rules import stored_rules
 from acb_common.studio_sensitivity import LevelObject, manifest_levels, package_levels
 
@@ -115,15 +117,18 @@ def _names(manifest: Mapping[str, Any]) -> list[str]:
 
 def _open_now(manifest: Mapping[str, Any], stored: Sequence[objects_store.StudioObject],
               names: Sequence[str]) -> dict[str, frozenset[str]]:
-    """The fields that *manifest* exports of each object of *names* and that hold no
-    level now. An object with none is absent. *stored* is the objects of the same app.
+    """The fields that *manifest* exports of each object of *names* and that the store
+    still opens (:func:`_normal`). An object with none is absent. *stored* is the objects
+    of the same app.
 
     Pure. ⚠️ Run it in a thread: an app at the caps costs more than 50 ms. The levels of
     the manifest and of the store are each computed once for all *names*."""
     said = manifest_levels(manifest.get("objects"))
     given = {n: f for n in names if (f := exported_fields(manifest, n, said)) is not None}
     levels = _levels_now(stored, manifest) if given else {}
-    return {n: left for n, f in given.items() if (left := _normal(f, levels, n))}
+    held = {o.name: o.fields for o in stored}
+    return {n: left for n, f in given.items()
+            if (left := _normal(f, levels.get(n, {}), held.get(n, ())))}
 
 
 def _levels_now(stored: Sequence[objects_store.StudioObject],
@@ -141,12 +146,15 @@ def _levels_now(stored: Sequence[objects_store.StudioObject],
         for o in stored])
 
 
-def _normal(fields: frozenset[str], levels: Mapping[str, Mapping[str, str]],
-            object_name: str) -> frozenset[str]:
-    """*fields* with no field that holds a level. A field that the store does not hold
-    leaves too (fail closed)."""
-    own = levels.get(object_name, {})
-    return frozenset(k for k in fields if own.get(k, RESTRICTED) == NORMAL)
+def _normal(fields: frozenset[str], levels: Mapping[str, str],
+            held: Sequence[FieldSpec]) -> frozenset[str]:
+    """*fields* that the store opens now. *levels* and *held* are the levels and the
+    fields of the stored object. A field that holds a level leaves, and so does a field
+    that the store does not hold (fail closed). BRAIN-9b: a field whose stored type is
+    in :data:`EXPORT_REFUSED_TYPES`, or that holds ``lines``, leaves too. The manifest
+    of an older version can still name its old type."""
+    refused = {f.key for f in held if f.type in EXPORT_REFUSED_TYPES or f.lines is not None}
+    return frozenset(k for k in fields - refused if levels.get(k, RESTRICTED) == NORMAL)
 
 
 def _shown(export: Export, record: objects_store.Record) -> dict[str, Any]:

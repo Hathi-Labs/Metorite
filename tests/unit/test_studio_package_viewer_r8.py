@@ -1166,7 +1166,7 @@ _CARD = {"role": "carder", "read": "all", "write": "all", "reveal": ["card"]}
 _POSTER = "test_poster"
 
 
-def _can_manifest(mid: str, *, core: bool = False) -> dict[str, Any]:
+def _can_manifest(mid: str, *, core: bool = False, uses: str | None = None) -> dict[str, Any]:
     """Each kind of object of `can`. `log` is append-only, `ledger` and `books` are
     written by a logic module, and `part` declares two verbs only. `card` is
     sensitive with a grant that reveals it, and `phone` is sensitive on an open
@@ -1232,7 +1232,8 @@ def _can_manifest(mid: str, *, core: bool = False) -> dict[str, Any]:
             "actions": [*({"id": f"{o['name']}_{v}", "uses": f"object:{o['name']}.{v}"}
                           for o in objects for v in verbs.get(o["name"], _VERBS)),
                         {"id": "post", "uses": f"logic:{_POSTER}"},
-                        *([{"id": "deals", "uses": "crm.list_deals"}] if core else [])]}
+                        *([{"id": "deals", "uses": "crm.list_deals"}] if core else []),
+                        *([{"id": "stock", "uses": uses}] if uses else [])]}
 
 
 @pytest.fixture
@@ -1523,6 +1524,33 @@ def test_r8_an_app_that_reads_core_records_gives_no_write_verb(cworld) -> None:
 
     async def go() -> tuple[Any, ...]:
         pid = await w.new_app(core=True)
+        await _map(w, pid, {"clerk": [ANA], "+editor": [ANA]})
+        return await _can(w, pid), {n: await _verbs_of_the_door(w, pid, ANA, n)
+                                    for n in ("note", "slip")}
+
+    can, door = _run(w, go)
+    assert {n: can[n]["verbs"] for n in door} == door == {
+        "note": ["list", "get"], "slip": ["list", "get"]}
+
+
+def test_r8_an_app_that_reads_an_export_gives_no_write_verb(cworld, monkeypatch) -> None:
+    """BRAIN-9b: the twin of the case above, for a read of another app. Mutation:
+    ``studio_manifest.reads_core`` counts no ``app_export`` read (``_reads_export`` answers
+    False), and ``can`` and the door both give the writes -> red."""
+    w = cworld
+    monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", w.a)
+
+    async def go() -> tuple[Any, ...]:
+        status, got = await _call("create_package", w.a, OWEN, payload={
+            "studio": 1, "id": _mid(), "name": "Stock", "purpose": "Count the items.",
+            "objects": [{"name": "item", "fields": [{"key": "title", "type": "text"}]}],
+            "actions": [{"id": "find", "uses": "object:item.list"}],
+            "exports": [{"object": "item", "fields": ["title"]}]})
+        assert status == 200, got
+        stock = str(got["package"]["id"])
+        status, got = await _call("publish", w.a, OWEN, stock, payload={})
+        assert status == 200, got
+        pid = await w.new_app(uses=f"app:{stock}.item.list")
         await _map(w, pid, {"clerk": [ANA], "+editor": [ANA]})
         return await _can(w, pid), {n: await _verbs_of_the_door(w, pid, ANA, n)
                                     for n in ("note", "slip")}
