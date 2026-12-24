@@ -1036,10 +1036,11 @@ def _pasted_html(value: Any) -> str:
         return ""
 
 
-#: A contact fact in the visible text of a signature: a digit, an ``@``, or a
-#: web address such as ``contoso.com``.
+#: A contact fact in the visible text of a signature: six digits or more in one
+#: line, an ``@``, or an address that starts with ``www.`` or ``http``. A bare
+#: ``contoso.com`` is none, because ``v.kumar`` and ``Dr.med`` look the same.
 _CONTACT_FACT = re.compile(
-    r"[0-9@]|(?i:www\.|https?://)|[a-z0-9-]\.[a-z]{2,}(?![^\W_])")
+    r"(?:[0-9](?:[^\S\n]|[-+.()/])*){6}|@|(?<![^\W_])(?i:www\.|https?://)[^\W_]")
 
 
 def _pasted_text(signature: str) -> str:
@@ -1295,20 +1296,27 @@ async def keep_pasted(db: Any, account_id: str, new: str | None) -> None:
     * It keeps the old signature only when its TEXT goes away. A new link or
       image keeps the text, so the text still finds the signature of now.
     * The lock of the stored row comes first, and then the lock of
-      :func:`save_settings`. A mailbox with no row in
+      :func:`save_settings`. A clear takes both too, so a move to a layout at
+      the same time never stores the signature that the clear takes away.
+      A mailbox with no row in
       ``email_signature_settings`` gets the default one, which reads as no row
       does. With nothing to keep, no row is made.
     * It runs in a savepoint. A fault leaves the list as it was, and the save
-      goes on."""
+      goes on. A clear that fails has its own log event, because the entries
+      stay. The next empty save takes them out."""
     if not earlier_custom_on():
         return
+    clear = False
     try:
+        shown = _pasted_html(new)
+        now = (signature_text(shown),)
+        clear = not now[0] and "<img" not in shown
         async with db.begin_nested():
             row = (await db.execute(text(LOCK_STORED_SQL), {"aid": account_id})).fetchone()
             old = {"html": _pasted_html(getattr(row, "signature", None))}
-            shown = _pasted_html(new)
-            now = (signature_text(shown),)
-            if not now[0] and "<img" not in shown:
+            if clear:
+                if signature_text(old["html"]) or "<img" in old["html"]:
+                    await db.execute(text(LOCK_SETTINGS_SQL), {"aid": account_id})
                 await db.execute(text(CLEAR_PASTED_SQL), {"aid": account_id})
                 return
             if (_entry_texts(old) or now) == now:
@@ -1322,6 +1330,12 @@ async def keep_pasted(db: Any, account_id: str, new: str | None) -> None:
                 "aid": account_id,
                 "earlier": json.dumps(earlier, allow_nan=False) if earlier else None})
     except Exception as exc:
+        if clear:
+            from acb_common.db import current_tenant
+
+            _log.warning("email.signature_clear_failed", account_id=str(account_id),
+                         org=current_tenant(), error=type(exc).__name__)
+            return
         _log.warning("email.signature_earlier_not_kept", error=type(exc).__name__)
 
 

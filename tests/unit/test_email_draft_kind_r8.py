@@ -1082,7 +1082,7 @@ async def test_an_old_signature_in_the_quote_only_never_drops_the_new_one(
 #: A pasted signature with a table, a link and an image, and one of 40 KB.
 _TABLE = ('<table cellpadding="0"><tr><td><img src="https://img.example.com/logo.png" width="80"'
           ' alt=""></td><td><b>Asha Rao</b><br>Sales Lead<br><a href="https://example.com/asha">'
-          'example.com</a></td></tr></table>')
+          'www.example.com</a></td></tr></table>')
 _OLD_PASTED = {
     "table": _TABLE,
     "large": _TABLE.replace("/asha", "/" + "a" * 40_000),

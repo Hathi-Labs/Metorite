@@ -2564,15 +2564,15 @@
   },
   {
     "id": "q11: a phone number in Devanagari digits",
-    "text": "Hi Lee.\n\nRavi Kumar\nफ़ोन ९८४५०",
+    "text": "Hi Lee.\n\nRavi Kumar\nफ़ोन ९८४५० १२३४५",
     "pasted": "Ravi Kumar\nHead of Sales",
     "full": "Ravi Kumar\nLead\nAcme",
     "short": "Ravi Kumar · Lead · Acme",
     "htmls": [
-      "Ravi Kumar<br>फ़ोन ९८४५०"
+      "Ravi Kumar<br>फ़ोन ९८४५० १२३४५"
     ],
     "earlier": [
-      "Ravi Kumar\nफ़ोन ९८४५०"
+      "Ravi Kumar\nफ़ोन ९८४५० १२३४५"
     ],
     "opens": {},
     "moves": {
@@ -2583,7 +2583,7 @@
     }
   },
   {
-    "id": "q12: a web address with no https",
+    "id": "q12: a known limit, a bare web address",
     "text": "Hi Lee.\n\nRavi Kumar\nexample.com",
     "pasted": "Ravi Kumar\nHead of Sales",
     "full": "Ravi Kumar\nLead\nAcme",
@@ -2591,8 +2591,97 @@
     "htmls": [
       "Ravi Kumar<br>example.com"
     ],
+    "earlier": [],
+    "opens": {
+      "pasted kept": "Hi Lee.\n\nRavi Kumar\nexample.com\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Hi Lee.\n\nRavi Kumar\nexample.com\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Hi Lee.\n\nRavi Kumar\nexample.com\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Hi Lee.\n\nRavi Kumar\nexample.com\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Hi Lee.\n\nRavi Kumar\nexample.com\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Hi Lee.\n\nRavi Kumar\nexample.com\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Hi Lee.\n\nRavi Kumar\nexample.com\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Hi Lee.\n\nRavi Kumar\nexample.com\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q13: a name with a dot in a typed sign-off",
+    "text": "Yes, Monday works.\n\nBest regards,\nr.kumar",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Best regards,<br>r.kumar"
+    ],
+    "earlier": [],
+    "opens": {
+      "pasted kept": "Yes, Monday works.\n\nBest regards,\nr.kumar\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Yes, Monday works.\n\nBest regards,\nr.kumar\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Yes, Monday works.\n\nBest regards,\nr.kumar\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Yes, Monday works.\n\nBest regards,\nr.kumar\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Yes, Monday works.\n\nBest regards,\nr.kumar\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Yes, Monday works.\n\nBest regards,\nr.kumar\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Yes, Monday works.\n\nBest regards,\nr.kumar\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Yes, Monday works.\n\nBest regards,\nr.kumar\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q14: a few digits in a typed sign-off",
+    "text": "Yes, Monday works.\n\nBest regards,\nAcme 360",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Best regards,<br>Acme 360"
+    ],
+    "earlier": [],
+    "opens": {
+      "pasted kept": "Yes, Monday works.\n\nBest regards,\nAcme 360\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Yes, Monday works.\n\nBest regards,\nAcme 360\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Yes, Monday works.\n\nBest regards,\nAcme 360\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Yes, Monday works.\n\nBest regards,\nAcme 360\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Yes, Monday works.\n\nBest regards,\nAcme 360\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Yes, Monday works.\n\nBest regards,\nAcme 360\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Yes, Monday works.\n\nBest regards,\nAcme 360\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Yes, Monday works.\n\nBest regards,\nAcme 360\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q15: a web address that starts with www",
+    "text": "Hi Lee.\n\nRavi Kumar\nwww.example.com",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Ravi Kumar<br>www.example.com"
+    ],
     "earlier": [
-      "Ravi Kumar\nexample.com"
+      "Ravi Kumar\nwww.example.com"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Hi Lee.\n\n-- Ravi, Home",
+      "full": "Hi Lee.\n\n-- Ravi, Home",
+      "short": "Hi Lee.\n\n-- Ravi, Home",
+      "none": "Hi Lee.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q16: a mail address",
+    "text": "Hi Lee.\n\nRavi Kumar\nravi@example.com",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Ravi Kumar<br>ravi@example.com"
+    ],
+    "earlier": [
+      "Ravi Kumar\nravi@example.com"
     ],
     "opens": {},
     "moves": {

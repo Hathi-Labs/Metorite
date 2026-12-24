@@ -2691,7 +2691,7 @@ async def test_sg3e_an_old_entry_gets_the_clean_of_a_save(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """A signature from before SG-1 was never cleaned."""
     _pasted_flag(monkeypatch, "*")
-    bad = ('<p onclick="x()">Jane Doe</p><script>steal()</script><p>Lead 1'
+    bad = ('<p onclick="x()">Jane Doe</p><script>steal()</script><p>Lead 98450 1'
            '<img src="http://img.acme.test/a.png"><a href="javascript:x()">Site</a></p>')
     forms = await _forms(monkeypatch, _edited(mode="custom", earlier_renders=[{"html": bad}]))
     [old] = forms.earlier
@@ -2700,15 +2700,15 @@ async def test_sg3e_an_old_entry_gets_the_clean_of_a_save(
         assert word not in old
     # Plain text stays, and the send escapes it.
     forms = await _forms(monkeypatch, _edited(
-        mode="custom", earlier_renders=[{"html": "Jane & Co\nLead 1"}]))
-    assert forms.earlier == ("Jane & Co\nLead 1",)
+        mode="custom", earlier_renders=[{"html": "Jane & Co\nLead 98450 1"}]))
+    assert forms.earlier == ("Jane & Co\nLead 98450 1",)
 
 
 @pytest.mark.parametrize("entry", [
     {"html": None}, {"html": 3}, {"html": ""}, {"html": "<b>Jane Doe</b>"}, {"html": "Jane | Lead"},
     {"html": f"Jane{signature_render._SEP}Lead"}, {"html": '<img src="https://x.test/a.png">'},
     # The text of the signature of now finds the signature of now.
-    {"html": "<i>New</i><br>Lead 1"},
+    {"html": "<i>New</i><br>Lead 98450 1"},
     # No contact fact in the text: a member types these lines too.
     {"html": "<p>Best regards,</p><p>Ravi Kumar</p>"},
     {"html": '<img src="https://x.test/7.png">Best regards,<br>Ravi Kumar'},
@@ -2719,12 +2719,13 @@ async def test_sg3e_an_entry_that_never_counts(
         monkeypatch: pytest.MonkeyPatch, entry: dict[str, Any]) -> None:
     _pasted_flag(monkeypatch, "*")
     row = _edited(mode="custom", earlier_renders=[entry])
-    assert (await _forms(monkeypatch, row, "New<br>Lead 1")).earlier == ()
+    assert (await _forms(monkeypatch, row, "New<br>Lead 98450 1")).earlier == ()
 
 
 @pytest.mark.parametrize("line", [
-    "Floor 7", "\u0967\u0968", "ravi@contoso", "contoso.com", "Contoso.com", "www.contoso", "WWW.CONTOSO",
-    "HTTPS://CONTOSO", "See x-y.co.in, please", "mail.contoso.com/ravi",
+    "98450 1", "9-8.4(5)0/+1", "+91\u00a098450\t12345", "\u0967\u0968\u0969\u0967\u0968\u0969",
+    "24.12.2026", "ravi@contoso", "@ravi", "www.contoso", "WWW.CONTOSO", "(www.contoso.com)",
+    "HTTPS://CONTOSO", "See http://x-y.co.in, please",
 ])
 async def test_sg3e_a_contact_fact_in_the_text_makes_an_old_one_count(
         monkeypatch: pytest.MonkeyPatch, line: str) -> None:
@@ -2735,6 +2736,21 @@ async def test_sg3e_a_contact_fact_in_the_text_makes_an_old_one_count(
     assert forms.earlier == (form,)
     body = f"Yes.\n\nRavi Kumar\n{line}"
     assert drafting._signed_draft(forms, body, "reply") == body
+
+
+@pytest.mark.parametrize("line", [
+    "v.kumar", "Dt.sales", "Dr.med", "m.tech", "contoso.com", "mail.contoso.com/ravi",
+    "Acme 360", "Ravi 24x7", "98450", "98450<br>12345", "9845x0123", "98,45,01", "awww.nice",
+    "www.", "http://", "https",
+])
+async def test_sg3e_a_line_that_a_member_also_types_is_no_contact_fact(
+        monkeypatch: pytest.MonkeyPatch, line: str) -> None:
+    _pasted_flag(monkeypatch, "*")
+    row = _edited(mode="custom", earlier_renders=[{"html": f"Best regards,<br>{line}"}])
+    forms = await _forms(monkeypatch, row, "New")
+    assert forms.earlier == ()
+    body = "Yes.\n\nBest regards,\n" + line.replace("<br>", "\n")
+    assert drafting._signed_draft(forms, body, "reply") == f"{body}\n\nNew"
 
 
 async def test_sg3e_a_markup_that_does_not_parse_never_stops_a_send(

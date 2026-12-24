@@ -26091,10 +26091,11 @@ none, and the HTML had the signature block inside the sentence.
 
 - **The entry** is `{"html": ...}` in `earlier_renders`, newest first. At most three entries stay over
   both kinds. `_earlier_place` decides if one counts, as for a layout.
-- **A contact fact.** An entry also needs two lines or more, and a digit, an `@` or a web address in its
-  visible text (`_pasted_text`). A member and the AI type "Best regards," above a name in a new mail, and
-  that mail still needs the signature of now. An image, or an address that only a link holds, is no fact.
-  An entry that can never count is not stored.
+- **A contact fact.** An entry also needs two lines or more, and a contact fact in its visible text
+  (`_pasted_text`). A fact is six digits or more in one line, an `@`, or an address that starts with `www.`
+  or `http`. A member and the AI type "Best regards," above a name in a new mail, and that mail still needs
+  the signature of now. So `v.kumar`, `Dr.med` and "Acme 360" are no fact. An image, or an address that
+  only a link holds, is none. An entry that can never count is not stored.
 - **What goes in.** The old pasted signature goes in when its text goes away. A change of only the look
   or a link stores nothing, because the text still finds the signature of now. The draft then gets the
   new look. No two entries have one text.
@@ -26102,8 +26103,10 @@ none, and the HTML had the signature block inside the sentence.
   stores nothing. The move from `custom` to the layout stored the one that was live. A move made while
   the flag was off stored none, so an old draft from before that move gets two signatures.
 - **A cleared signature.** A save with no text and no image takes each `{html}` entry out of the list, and
-  stores none. The layout entries stay. The cost: a card from before the clear answers 409, and an old
-  draft gets a later signature as a second one.
+  stores none. The layout entries stay. The cost: a card from before the clear answers 409, and a
+  scheduled mail from before it does not go. An old draft gets a later signature as a second one.
+- **A clear and a move to a layout at one time.** Each takes the lock of the `email_signature_settings`
+  row, so the second one waits. The list never keeps the signature that the clear took away.
 - **The seam.** `keep_pasted` runs before the upsert, in the same transaction. It locks the row of
   `email_assistant_settings` first. So a second save waits, and then it reads what the first one wrote.
 - **A mailbox with no row** in `email_signature_settings` gets the default row: `custom`, `full`, no
@@ -26113,7 +26116,8 @@ none, and the HTML had the signature block inside the sentence.
   40 KB can push out the others.
 - **A save never fails because of the list.** The work on the list runs in a savepoint. After a fault in
   `keep_pasted` the list stays as it was, also after a clear. After a fault in `save_settings` only the
-  layout entries stay. The log says `email.signature_earlier_not_kept`.
+  layout entries stay. The log says `email.signature_earlier_not_kept`. A clear that fails says
+  `email.signature_clear_failed`, with the mailbox and the org, and no text of the signature.
 - **The HTML.** An entry goes through `clean_signature_html` on the way in and on the way out. The mail
   carries that HTML with its links, table and images. A retired hosted image stays served, so the
   recipient still sees it. An image on another host shows as broken when that host removes it.
@@ -26121,7 +26125,10 @@ none, and the HTML had the signature block inside the sentence.
   that the flag stored stay in the table, also after a clear. The next save of
   `PUT /email/signature/settings` drops them.
 - **Known limit, one line or no contact fact.** Such a pasted signature never counts, because a member
-  can type it. "Ravi Kumar" above "Lead" is one. That member still gets two signatures in an old draft. `test_known_limit_an_edit_of_a_pasted_signature_gives_a_draft_two` holds it.
+  can type it. "Ravi Kumar" above "Lead" is one, and a bare `contoso.com` is another. That member still gets two signatures in an old draft. `test_known_limit_an_edit_of_a_pasted_signature_gives_a_draft_two` holds it.
+- **Known limit, a typed line with a fact.** A date such as 24.12.2026 holds six digits or more. So does a
+  postal code of six digits. When the old signature had that line, a mail that ends with the same typed
+  lines gets no signature of now. The whole text must match, so this is rare.
 - **Known limit, a line that looks like a quote.** A pasted signature can hold a line of underscores, or a
   line such as "On time, he wrote:". The quote rule cuts the text there. The old draft then gets a second
   signature.
@@ -26136,6 +26143,10 @@ in the ledger of the box. It needs the `enforcement-flip` grant and the approval
 
 After a flip back to off, the stored entries stay. `signature.CLEAR_PASTED_SQL` deletes the ones of one
 mailbox. Run it in a session of that tenant, for each mailbox that must lose them.
+
+Look for `email.signature_clear_failed` in the log after the flip. The settings are saved, but the old
+signatures of that mailbox stay in the list. To repair it, the member saves the empty signature again.
+`signature.CLEAR_PASTED_SQL` in a session of that tenant does the same.
 
 The flag flip of `EMAIL_SIGNATURE_TEMPLATES_ORGS` needs the `enforcement-flip` grant. The
 person who flips it names the flag and the box in the same message.
@@ -26164,7 +26175,7 @@ person who flips it names the flag and the box in the same message.
 | A request that names no kind keeps the body of before. A mail that comes back keeps its kind | `src/app/email/lib/composeAssistBody.test.ts`, `src/app/email/lib/sendFailure.test.ts` (SG-5c) |
 | A text from before an edit keeps its one signature in each send, save, card and schedule. In doubt the mail gets the signature of now | `tests/unit/test_email_signature_resolver.py` section 13, `tests/unit/test_email_draft_kind_r8.py` (R8), `signatureCases.json` rows m1 to m9, n1 to n12, o1 to o5 and p1 to p21 (SG-3d) |
 | A save keeps the old signature under the lock of the row, at most three, with no two of one text. Old code keeps the list | `tests/unit/test_email_signature_writer.py` section 6b, `tests/unit/test_email_signature_settings_r8.py` (SG-3d, R8) |
-| A draft from before an edit of a pasted signature goes with that one signature and its HTML, in each send, card and schedule. With the flag off, nothing is stored | `tests/unit/test_email_draft_kind_r8.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-3e, R8), `tests/unit/test_email_signature_resolver.py` section 14, `signatureCases.json` rows q1 to q12 |
+| A draft from before an edit of a pasted signature goes with that one signature and its HTML, in each send, card and schedule. With the flag off, nothing is stored | `tests/unit/test_email_draft_kind_r8.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-3e, R8), `tests/unit/test_email_signature_resolver.py` section 14, `signatureCases.json` rows q1 to q16 |
 | Each writer of `email_assistant_settings.signature` calls `keep_pasted`. One function reads the flag | `tests/unit/test_email_signature_resolver.py` section 14 and `test_templates_on_is_the_one_reader_of_the_flag` (SG-3e) |
 | With the flag off and no row, each reader sends the bytes of main (rule 7) | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-2) |
 | `email_signature_settings` has FORCE RLS and one policy. Organization B cannot read a row of A, and WITH CHECK refuses a row of another org. The CHECKs hold the modes, and a row goes with its mailbox | `tests/unit/test_email_signature_settings_r8.py` (SG-2, R8), `tests/unit/test_tenant_coverage.py` |

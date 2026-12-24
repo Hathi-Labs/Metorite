@@ -828,8 +828,7 @@ class TestTheEarlierPastedSignatures:
         ("Jane Doe", _html("A")), ("<b>Jane | Lead</b>", _html("A")),
         ('<img src="https://x.test/a.png">', _html("A")), (None, _html("A")), ("", ""),
         ('Best regards,<br>Jane Doe<img src="https://x.test/7.png">', _html("A")),
-        (_html("A"), ""),
-    ], ids=["same", "look", "name", "one-line", "image", "null", "empty", "sign-off", "clear"])
+    ], ids=["same", "look", "name", "one-line", "image", "null", "empty", "sign-off"])
     async def test_a_save_with_nothing_to_keep_makes_no_row(
         self, promoted, app_engine, old, new,  # noqa: F811
     ):
@@ -921,7 +920,7 @@ class TestTheEarlierPastedSignatures:
         """Quotes, Devanagari and an emoji take another number of bytes in
         Python. One byte too many, and the oldest goes out."""
         owner, acc = _box(promoted)
-        start = 'Jane "J" Doe 7\n\u091c\u0947\u0928 \U0001f600 '
+        start = 'Jane "J" Doe +91 98450 12345\n\u091c\u0947\u0928 \U0001f600 '
         first = {"html": _html("First")}
         used = len(json.dumps([{"html": start}, first], ensure_ascii=False).encode())
         old = start + "x" * (sig.EARLIER_BYTES - used + over)
@@ -933,7 +932,7 @@ class TestTheEarlierPastedSignatures:
         self, promoted, app_engine,  # noqa: F811
     ):
         owner, acc = _box(promoted)
-        old = "a\n7"
+        old = "a\n98450 12345 "
         old += "x" * (sig.EARLIER_BYTES - len(json.dumps([{"html": old}])))
         await self._paste(promoted, acc, owner, old)
         await self._paste(promoted, acc, owner, "Now")
@@ -959,6 +958,99 @@ class TestTheEarlierPastedSignatures:
         assert _earlier(promoted.admin_engine, acc) == [_entry(), _entry(title="CEO")]
         assert len(out["signature_texts_earlier"]) == 4
         assert len(_earlier(promoted.admin_engine, other)) == 3
+
+    @pytest.mark.parametrize("old", [_html("A"), '<img src="https://x.test/a.png">'],
+                             ids=["text", "image"])
+    @pytest.mark.parametrize("clear_first", [True, False], ids=["clear-first", "move-first"])
+    async def test_a_clear_and_a_move_to_a_layout_wait_for_each_other(
+        self, promoted, app_engine, clear_first, old,  # noqa: F811
+    ):
+        """Two sessions, and no row at the start. The one that comes second
+        waits, so the cleared signature never stays in the list."""
+        owner, acc = _box(promoted)
+        me = _member(owner, promoted.org_b)
+        await self._paste(promoted, acc, owner, old)
+        held, go = asyncio.Event(), asyncio.Event()
+
+        async def clear(db) -> None:
+            await sig.keep_pasted(db, acc, "")
+            await db.execute(text("UPDATE email_assistant_settings SET signature = NULL"
+                                  " WHERE account_id = CAST(:a AS uuid)"), {"a": acc})
+
+        async def move(db) -> None:
+            await sig.save_settings(db, acc, mode="template", layout="classic",
+                                    fields=_FIELDS, reply_mode="full")
+
+        async def first() -> None:
+            async with _tenant_session() as db:
+                await (clear if clear_first else move)(db)
+                held.set()
+                await go.wait()
+
+        async def both() -> None:
+            one = asyncio.create_task(first())
+            await held.wait()
+            two = asyncio.create_task(
+                writer.put_signature_settings(_body(acc), user=me) if clear_first
+                else assistant_mod.put_assistant_settings(
+                    AssistantSettingsModel(account_id=acc, signature=""), user=me))
+            while not two.done() and not _waits(promoted.admin_engine):
+                await asyncio.sleep(0.02)
+            assert not two.done(), "the second save did not wait"
+            go.set()
+            await asyncio.gather(one, two)
+
+        await asyncio.wait_for(_as(promoted, promoted.org_b, both), 60)
+        assert _earlier(promoted.admin_engine, acc) is None
+        assert _row(promoted.admin_engine, acc)[1] == "template"
+
+    async def test_the_clears_the_edits_and_the_moves_never_deadlock(
+        self, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        owner, acc = _box(promoted)
+        me, warned = _member(owner, promoted.org_b), []
+        monkeypatch.setattr(sig._log, "warning", lambda event, **k: warned.append((event, k)))
+
+        def paste(signature):
+            return assistant_mod.put_assistant_settings(
+                AssistantSettingsModel(account_id=acc, signature=signature), user=me)
+
+        def layout(**over):
+            return writer.put_signature_settings(_body(acc, **over), user=me)
+
+        async def rounds() -> None:
+            for n in range(10):
+                await layout(mode="custom")
+                await paste(_html(f"R{n}"))
+                await asyncio.gather(paste(""), layout(), paste(_html(f"S{n}")),
+                                     layout(mode="custom"), paste(None),
+                                     layout(fields={**_FIELDS, "title": f"T{n}"}))
+            await paste("")
+
+        await asyncio.wait_for(_as(promoted, promoted.org_b, rounds), 120)
+        assert warned == []
+        assert not any("html" in e for e in _earlier(promoted.admin_engine, acc) or [])
+
+    @pytest.mark.parametrize("name", ["LOCK_STORED_SQL", "LOCK_SETTINGS_SQL", "CLEAR_PASTED_SQL"])
+    async def test_a_clear_that_fails_says_so_and_the_next_one_repairs_it(
+        self, promoted, app_engine, monkeypatch, name,  # noqa: F811
+    ):
+        owner, acc = _box(promoted)
+        for signature in (_html("Secret"), _html("Now")):
+            await self._paste(promoted, acc, owner, signature)
+        warned = []
+        with monkeypatch.context() as broken:
+            broken.setattr(sig, name, "SELECT 1/0")
+            broken.setattr(sig._log, "warning", lambda event, **k: warned.append((event, k)))
+            out = await self._paste(promoted, acc, owner, "", about="saved")
+        assert (out["signature"], out["about"]) == ("", "saved")
+        [(event, said)] = warned
+        assert event == "email.signature_clear_failed"
+        assert said == {"account_id": acc, "org": promoted.org_b, "error": said["error"]}
+        assert said["error"].isidentifier()
+        assert _earlier(promoted.admin_engine, acc) == [{"html": _html("Secret")}]
+        await self._paste(promoted, acc, owner, "")
+        assert _earlier(promoted.admin_engine, acc) is None
 
     async def test_a_cleared_signature_with_only_pasted_entries_leaves_null(
         self, promoted, app_engine,  # noqa: F811
@@ -1017,7 +1109,10 @@ class TestTheEarlierPastedSignatures:
         owner, acc = _box(promoted)
         await self._paste(promoted, acc, owner, _html("A"))
         monkeypatch.setattr(sig, name, "SELECT 1/0")
+        warned = []
+        monkeypatch.setattr(sig._log, "warning", lambda event, **k: warned.append(event))
         out = await self._paste(promoted, acc, owner, _html("B"), about="saved")
+        assert warned == ["email.signature_earlier_not_kept"]
         assert (out["signature"], out["about"]) == (_html("B"), "saved")
         stored = await self._answers(promoted, acc, owner)
         assert (stored[0]["signature"], stored[0]["about"]) == (_html("B"), "saved")
