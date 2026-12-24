@@ -297,12 +297,12 @@ def _work(objects: Sequence[Any], live: Sequence[objects_store.StudioObject],
     keys, files, filled, keep = {}, {}, {}, {}
     for entry in objects:
         name = str(entry["name"])
-        fields, computed = objects_store.manifest_object(entry, tables.get(name))
+        fields, rules = objects_store.manifest_object(entry, tables.get(name))
         keys[name] = frozenset(f.key for f in fields)
         files[name] = frozenset(f.key for f in fields if f.type == "file")
         looked = {str(r.get("target")) for r in entry.get("rules") or [] if r.get("kind") == LOOKUP}
         keep[name] = frozenset({f.key for f in autonumber_fields(fields)} | looked)
-        filled[name] = keep[name] | set(computed)
+        filled[name] = keep[name] | objects_store.computed_targets(rules)
     written = {o.name for o in live if o.writer} | {
         str(e["name"]) for e in objects if e.get("writer")}
     return _Work(tables, keys, files, filled, keep, frozenset(written), guard)

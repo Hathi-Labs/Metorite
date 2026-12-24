@@ -511,6 +511,7 @@ from acb_common.studio_rules import (
     touched_keys,
     tree_moves,
     where_filter,
+    states_of,
     with_initial,
     with_rollup_zero,
     without_targets,
@@ -2280,16 +2281,58 @@ def _read_entry(entry: Any, problems: list[SyncProblem],
 
 
 def manifest_object(entry: Mapping[str, Any], stored: StudioObject | None
-                    ) -> tuple[list[FieldSpec], tuple[str, ...]]:
-    """The fields of one object of a manifest, and the keys that a rule computes
-    (STU-MCP S3b). *stored* is the live object of that name, or None. It reads the
+                    ) -> tuple[list[FieldSpec], tuple[Rule, ...]]:
+    """The fields of one object of a manifest, and its rules (STU-MCP S3b). *stored* is the live object of that name, or None. It reads the
     entry as the sync of a publish does, and it raises :class:`ObjectsOutOfSync`."""
     problems: list[SyncProblem] = []
     item = _read_entry(entry, problems, _held_of(stored))
     if item is None:
         raise ObjectsOutOfSync(problems)
-    return item.fields, tuple(str(r.target) for r in item.rules
-                              if r.kind in (FORMULA, ROLLUP, LOOKUP))
+    return item.fields, tuple(item.rules)
+
+
+def computed_targets(rules: Sequence[Rule]) -> frozenset[str]:
+    """The keys that a rule of *rules* computes."""
+    return frozenset(str(r.target) for r in rules if r.kind in (FORMULA, ROLLUP, LOOKUP))
+
+
+#: The two refusals of :func:`start_states`. Neither names a value.
+STATE_BLANK = "Field `{key}` holds the state of the record, so it cannot be empty."
+STATE_UNKNOWN = "Field `{key}` takes one of the states that rule `{rule}` declares."
+
+
+def start_states(rules: Sequence[Rule], data: Mapping[str, Any],
+                 before: Mapping[str, Any] | None, hidden: Collection[str]) -> dict[str, Any]:
+    """*data* of a record that a migration sends, with the first state of each
+    machine that it leaves blank, as a create gets it. Without a state, no move of
+    the record ever passes :func:`check_move`. A record may go from one state to
+    any other, because a migration is no move. It may not lose its state.
+
+    *before* is the record in this same table, or None. A key of *hidden* of such a
+    record keeps its value, and nothing here depends on it."""
+    out = dict(data)
+    for rule in rules:
+        if rule.kind != STATE_MACHINE or (before is not None and rule.field in hidden):
+            continue
+        key = str(rule.field)
+        if is_blank(out.get(key)):
+            if before is not None and not is_blank(before.get(key)):
+                raise FieldError(key, STATE_BLANK.format(key=key))
+            out[key] = rule.initial
+        elif (out[key] != (before or {}).get(key)
+              and not (isinstance(out[key], str) and out[key] in states_of(rule))):
+            raise FieldError(key, STATE_UNKNOWN.format(key=key, rule=rule.name))
+    return out
+
+
+def check_file_counts(fields: Sequence[FieldSpec], data: Mapping[str, Any],
+                      before: Mapping[str, Any] | None) -> None:
+    """STU-FILE Q5 for a migration: the cap of a ``many`` file field, as a record
+    write holds it (:func:`_file_moves`). A value that stays may keep its files."""
+    for f in fields:
+        if (f.type == "file" and data.get(f.key) != (before or {}).get(f.key)
+                and len(_file_ids(data.get(f.key))) > MAX_FILES_PER_FIELD):
+            raise FieldError(f.key, _TOO_MANY_FILES.format(key=f.key, n=MAX_FILES_PER_FIELD))
 
 
 def _check_options(entry: Mapping[str, Any]) -> tuple[bool, str | None]:
@@ -8309,9 +8352,13 @@ async def _compute(db: Any, batch: _Batch, oid: str, rec: Moved, kept: Collectio
         fills = filled_fields(held.fields)
         if fills:
             data = await _fill_notes(db, batch, held, data)
+    if rec.staged:
+        data = start_states(held.rules, data, rec.before, hidden)
     data = dict(with_rollup_zero(plan, data))
     checked = validate_record(held.fields if plan is None else list(plan.plain), data)
     before = rec.before if kept and rec.before is not None else None
+    if rec.staged:
+        check_file_counts(held.fields, checked, rec.before)
     checked = await _fill_lookups(db, batch, held, before, checked)
     if plan is not None and plan.rollups:
         await _roll_up(db, batch, held, rec, checked, mine, by_id)
