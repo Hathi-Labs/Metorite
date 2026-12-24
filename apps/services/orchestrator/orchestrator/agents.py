@@ -132,8 +132,10 @@ RETIRED_PERSONA_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
         ("named after it (e.g. crm_assistant, projects_assistant).", "named after it."),
     ),
     "projects-assistant": (),
-    # RSA-2c: no text of the persona or of the docstring names this agent.
+    # RSA-2c and RSA-2d: no text of the persona or of the docstring names these agents.
     "whatsapp-assistant": (),
+    "task-manager": (),
+    "apis-config": (),
 }
 RETIRED_DELEGATE_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
     "email-assistant": (),
@@ -150,6 +152,8 @@ RETIRED_DELEGATE_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
          "Exact registered name."),
     ),
     "whatsapp-assistant": (),
+    "task-manager": (),
+    "apis-config": (),
 }
 
 _PULL_INSTRUCTIONS = """\

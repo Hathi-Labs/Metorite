@@ -2359,7 +2359,8 @@ Its one reader is
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `SPECIALISTS_RETIRED_ORGS` makes the chat of each listed org run with no
-CRM, Email, Projects or WhatsApp specialist in a pack-turn run, and it turns on
+CRM, Email, Projects or WhatsApp specialist, no `task-manager` and no `apis-config`
+in a pack-turn run, and it turns on
 the four CRM set-up packs for an org that has `crm-records`
 (`one_assistant_context.md` §10.7, RSA-2). `*` lists every org, and the default is empty. Its one reader
 is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs

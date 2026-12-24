@@ -69,6 +69,10 @@ CONFIG = json.loads((REPO / "apps/agents/agent-orchestrator/config.json")
                     .read_text(encoding="utf-8"))
 EA, PA, CRM = "email-assistant", "projects-assistant", "crm-assistant"
 WA = "whatsapp-assistant"
+#: RSA-2d. The two retired owners of no pack that the audit left out first.
+TM, AC = "task-manager", "apis-config"
+#: Every retired owner, spelled out, so a change of the set is a change of a test.
+GONE = {CRM, EA, PA, WA, TM, AC}
 #: The bound tenant of each run (tenant A), and another org (tenant B).
 ORG = "0a0a0a0a-0000-4000-8000-00000000a5a2"
 OTHER = "0a0a0a0a-0000-4000-8000-00000000a5b2"
@@ -76,7 +80,8 @@ MEMBER = "jane@acme.test"
 SESSION = "chat-rsa2-1"
 #: Both spellings of each retired owner: the agent and its tool.
 RETIRED_NAMES = ("email-assistant", "projects-assistant", "email_assistant", "projects_assistant",
-                 "whatsapp-assistant", "whatsapp_assistant", "crm-assistant", "crm_assistant")
+                 "whatsapp-assistant", "whatsapp_assistant", "crm-assistant", "crm_assistant",
+                 "task-manager", "task_manager", "apis-config", "apis_config")
 #: A turn where main KEEPS both specialists: ``email`` is not on, so the
 #: loader cannot reach the email owner, and only one Projects pack is on, so
 #: it cannot reach the Projects owner. The words load the core Projects pack.
@@ -351,7 +356,7 @@ async def test_flag_reads_the_bound_tenant(store, monkeypatch) -> None:
     _flag(monkeypatch, ORG)
     agents = _agents()
     applied = await _apply(agents, run_ctx=_run_ctx(**lies))
-    assert applied is not None and applied.record.retired == {CRM, EA, PA, WA}
+    assert applied is not None and applied.record.retired == GONE
     assert not {"email_assistant", "projects_assistant"} & set(_names(agents[0]))
     # The one caller of the reader passes the bound tenant.
     source = inspect.getsource(ti._apply_tool_packs)
@@ -408,7 +413,8 @@ async def test_flag_off_registry_block_equals_main(store, monkeypatch) -> None:
     assert mark == frozenset(applied.record.refusals) | applied.record.via_loader
     block = _registry(agents[0])
     assert f"'{EA}'" in block and f"'{PA}'" in block and f"'{WA}'" in block
-    assert {"email_assistant", "projects_assistant", "whatsapp_assistant"} <= set(_names(agents[0]))
+    assert {"email_assistant", "projects_assistant", "whatsapp_assistant",
+            "apis_config"} <= set(_names(agents[0]))
 
 
 async def test_flag_off_four_handoff_tools_equal_main(store, monkeypatch) -> None:
@@ -463,11 +469,12 @@ async def test_flag_on_the_run_holds_no_retired_owner(store, monkeypatch) -> Non
     agents = _agents()
     before = _delegate(agents[0])
     applied = await _apply(agents)
-    assert applied is not None and applied.record.retired == {CRM, EA, PA, WA}
+    assert applied is not None and applied.record.retired == GONE
     assert applied.record.via_loader.isdisjoint({EA, PA})
     names = _names(agents[0])
     assert "email_assistant" not in names and "projects_assistant" not in names
     assert "whatsapp_assistant" not in names, "RSA-2c"
+    assert "apis_config" not in names and "app_builder" in names, "RSA-2d"
     assert "crm_assistant" not in names, "RSA-2a"
     persona = agents[0].default_options["instructions"]
     assert not _NAMED.search(persona), _NAMED.search(persona)
@@ -479,9 +486,10 @@ async def test_flag_on_the_run_holds_no_retired_owner(store, monkeypatch) -> Non
     block = _registry(agents[0])
     assert f"'{EA}'" not in block and f"'{PA}'" not in block and f"'{CRM}'" not in block
     assert f"'{WA}'" not in block, "RSA-2c"
+    assert f"'{AC}'" not in block and f"'{TM}'" not in block, "RSA-2d"
     lines = [e for e in seen if e.get("event") == "executor.specialists_retired"]
-    assert len(lines) == 1 and lines[0]["owners"] == [CRM, EA, PA, WA], lines
-    assert lines[0]["tools"] == ["crm_assistant", "email_assistant", "projects_assistant",
+    assert len(lines) == 1 and lines[0]["owners"] == [AC, CRM, EA, PA, TM, WA], lines
+    assert lines[0]["tools"] == ["apis_config", "crm_assistant", "email_assistant", "projects_assistant",
                                  "whatsapp_assistant"]
 
 
@@ -604,7 +612,7 @@ async def test_covered_org_keeps_projects_specialist(store, monkeypatch) -> None
     assert ti._retired_owners(ORG, read_only=False) == frozenset()
     monkeypatch.setattr(sb, "covers", lambda _agent, _org: False)
     monkeypatch.setattr(sb, "maf_coding_scope_allows", lambda _target, _org: False)
-    assert ti._retired_owners(ORG, read_only=False) == {CRM, EA, PA, WA}, "non-vacuity"
+    assert ti._retired_owners(ORG, read_only=False) == GONE, "non-vacuity"
 
 
 async def test_read_only_whatsapp_turn_keeps_both_specialists(store, monkeypatch) -> None:
@@ -652,7 +660,7 @@ async def test_a_read_only_turn_equals_the_flag_off_turn(store, monkeypatch) -> 
     assert on == off
     assert seen and all(not r for r in seen), seen
     assert ti._retired_owners(ORG, read_only=True) == frozenset()
-    assert ti._retired_owners(ORG, read_only=False) == {CRM, EA, PA, WA}, "non-vacuity"
+    assert ti._retired_owners(ORG, read_only=False) == GONE, "non-vacuity"
 
 
 # ── 6. B2c: where a refusal acts ────────────────────────────────────────────
@@ -673,9 +681,10 @@ async def test_refusal_needs_a_pack_record(store, monkeypatch) -> None:
         assert "ran" in await agent_tools.call_agent(PA, "x")
     agents = _agents()
     applied = await _apply(agents)
-    assert applied is not None and applied.record.retired == {CRM, EA, PA, WA}
+    assert applied is not None and applied.record.retired == GONE
     with _in_run(applied):
-        for owner in (CRM, EA, PA, WA, "crm_assistant", "email_assistant", "agent-projects-assistant",
+        for owner in (CRM, EA, PA, WA, TM, AC, "task_manager", "apis_config",
+                      "crm_assistant", "email_assistant", "agent-projects-assistant",
                       "whatsapp_assistant"):
             assert await agent_tools.call_agent(owner, "x") == tp.LOAD_RETIRED_PLAIN
             fan = await agent_tools.call_agents_parallel(
@@ -712,7 +721,7 @@ async def test_shared_room_delegated_no_card_and_batch_keep_the_hand_off(
     if run == "delegated":
         agents = _agents()
         applied = await _apply(agents)
-        assert applied.record.retired == {CRM, EA, PA, WA}, "non-vacuity: the parent retires"
+        assert applied.record.retired == GONE, "non-vacuity: the parent retires"
         values = {**values, **applied.context(), **ex._without_pack_keys()}
     with _tenant(), _bound(**values):
         assert "ran" in await agent_tools.call_agent(EA, "x")
@@ -1004,7 +1013,7 @@ async def test_admin_off_family_gives_the_off_line(store, monkeypatch) -> None:
     monkeypatch.setattr(ti, "_load_disabled_skill_families", lambda _n: frozenset({"email"}))
     agents = _agents()
     applied = await _apply(agents, allowed=frozenset({"email", "projects"}))
-    assert applied is not None and applied.record.retired == {CRM, EA, PA, WA}
+    assert applied is not None and applied.record.retired == GONE
     assert applied.record.retired_off == ("email",)
     names = set(_names(agents[0]))
     assert "email_assistant" not in names
@@ -1079,11 +1088,55 @@ def test_each_whatsapp_act_has_a_named_home() -> None:
     scope = json.loads((REPO / "apps/agents/agent-whatsapp-assistant/config.json")
                        .read_text(encoding="utf-8"))["own_tool_scope"]
     spec = (REPO / "project-docs/specs/one_assistant_context.md").read_text(encoding="utf-8")
-    block = spec.split("**RSA-2c (task 6749).**", 1)[1].split("**RSA-3 (task 4551).**", 1)[0]
+    block = spec.split("**RSA-2c (task 6749).**", 1)[1].split("**RSA-2d (task 6759).**", 1)[0]
     rows = [line.strip("|").split("|") for line in block.splitlines() if line.startswith("| ")]
     named = [name for row in rows for name in re.findall(r"`([a-z_]+)`", row[0])]
     assert sorted(named) == sorted(scope)
     assert all(row[1].strip() for row in rows)
+
+
+def test_each_act_of_the_two_agents_has_a_named_home() -> None:
+    """RSA-2d. The two tables of §10.7 name each tool of ``task-manager`` and of
+    ``apis-config`` once, with a home beside it. Each home tool exists: it is in a pack or
+    in the floor of every agent. Mutation: add a tool to an agent, drop one from a table,
+    or name a home tool that does not exist -> red."""
+    from acb_skills.skill_families import SKILL_FAMILIES
+
+    source = (REPO / "apps/agents/agent-task-manager/agents.py").read_text(encoding="utf-8")
+    listed = source.split("_TOOLS += [", 1)[1].split("]", 1)[0]
+    tasks = re.findall(r"\bmy_tasks_[a-z_]+", re.sub(r"#.*", "", listed))
+    apis = json.loads((REPO / "apps/agents/agent-apis-config/config.json")
+                      .read_text(encoding="utf-8"))["tool_scope"]
+    spec = (REPO / "project-docs/specs/one_assistant_context.md").read_text(encoding="utf-8")
+    block = spec.split("**RSA-2d (task 6759).**", 1)[1].split("**RSA-3 (task 4551).**", 1)[0]
+    rows = [line.strip("|").split("|") for line in block.splitlines() if line.startswith("| ")]
+    named = [name for row in rows for name in re.findall(r"`([a-z_]+)`", row[0])]
+    assert sorted(named) == sorted([*tasks, *apis]) and len(tasks) == 29
+    known = {t for slug in tp.PACKS for t in SKILL_FAMILIES[slug]["tools"]}
+    homes = {n for row in rows for n in re.findall(r"`([a-z_]+)`", row[1])}
+    assert not {n for n in homes if "_" in n} - known, homes - known
+    assert set(apis) - {"install_dependency"} <= ti._CORE_STANDARD_TOOL_NAMES
+    day = next(r for r in rows if "`calendar-day`" in r[1])
+    assert set(re.findall(r"`([a-z_]+)`", day[0])) <= set(SKILL_FAMILIES["calendar-day"]["tools"])
+
+
+def test_the_audit_decides_every_agent_folder() -> None:
+    """RSA-2d. Each agent of ``apps/agents`` is retired, or the table of §10.1 keeps it with
+    a reason, or it is the one assistant. Mutation: add an agent folder with no decision
+    -> red."""
+    spec = (REPO / "project-docs/specs/one_assistant_context.md").read_text(encoding="utf-8")
+    block = spec.split("**The decision for each other agent (RSA-2d", 1)[1]
+    block = block.split("**What it did not", 1)[0]
+    rows = [[c.strip() for c in line.strip("|").split("|")] for line in block.splitlines()
+            if line.startswith("| `")]
+    said = {row[0].strip("`"): row[2] for row in rows}
+    assert all(row[3] for row in rows)
+    kept = {name for name, word in said.items() if word == "Keep"}
+    assert not kept & tp.RETIRED_OWNERS and tp.PACK_ONLY_OWNERS <= kept
+    folders = {path.parent.name.removeprefix("agent-")
+               for path in (REPO / "apps/agents").glob("agent-*/config.json")}
+    names = {{"crm": CRM, "projects": PA}.get(name, name) for name in folders}
+    assert names == kept | tp.RETIRED_OWNERS | {"orchestrator"}
 
 
 @pytest.mark.parametrize("shape", ["as_compiled", "cleandoc"])

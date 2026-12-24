@@ -3151,9 +3151,10 @@ class FlagRegistry(BaseSettings):
     #
     # `specialists_retired_orgs` lists the organization ids, or `*` for each
     # one, whose chat runs with no specialist of `tool_packs.RETIRED_OWNERS`
-    # (CRM, Email, Projects and WhatsApp) in a pack-turn run. It also turns
+    # in a pack-turn run: CRM, Email, Projects and WhatsApp, `task-manager`
+    # and `apis-config`. It also turns
     # on the four CRM set-up packs for an org that has `crm-records` (RSA-2a),
-    # and `/agent/run` and `/agent/run/async` then refuse those four (RSA-3).
+    # and `/agent/run` and `/agent/run/async` then refuse those six (RSA-3).
     # Empty means off, the default, and each tool list and persona is then byte for byte as before. The one
     # reader is `acb_skills.tool_packs.specialists_retired_on`, and it fails
     # closed. It reads the setting on each call, so a SIGHUP reload applies a
