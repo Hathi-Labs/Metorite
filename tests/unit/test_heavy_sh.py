@@ -297,6 +297,19 @@ def test_the_command_keeps_its_stdin(env):
     assert done.stdout == "in\n"
 
 
+def test_the_command_does_not_ignore_ctrl_c(env):
+    """bash starts a background command with INT and QUIT ignored, and its children inherit it.
+    Then a test that sends INT hangs, and premerge runs its tests in a slot."""
+    if subprocess.run(["env", "--default-signal=INT", "true"], capture_output=True).returncode:
+        pytest.skip("this env has no --default-signal")
+    e, _, _ = env
+    read = ["grep", "SigIgn", "/proc/self/status"]
+    want = ["env", "--default-signal=INT,QUIT", *read]
+    got = [subprocess.run(c, env=e, capture_output=True, text=True, timeout=20).stdout
+           for c in (want, ["bash", str(HEAVY), "--", *read])]
+    assert got[0] == got[1] != ""
+
+
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
 def test_a_stopped_job_ends_before_its_slot_is_free(env, sig):
     """The signal reaches the command, and heavy.sh ends after it with its exit code."""
@@ -310,7 +323,7 @@ def test_a_stopped_job_ends_before_its_slot_is_free(env, sig):
     assert log_rows(tmp)[0][5] == "9"
 
 
-@pytest.mark.parametrize("flags", [[], ["--norc"], ["-uo", "pipefail"]])
+@pytest.mark.parametrize("flags", [[], ["--norc"], ["-uo", "pipefail"], ["-ou", "pipefail"]])
 def test_a_nested_heavy_does_not_wait_for_its_parent(env, flags):
     e, tmp, _ = env
     e = {k: v for k, v in e.items() if k != "HEAVY_NESTED"}

@@ -67,7 +67,7 @@ in_a_slot() {
             --rcfile|--init-file) i=$((i + 2)) ;;
             --*) i=$((i + 1)) ;;
             -*c*) break ;;
-            [-+]*[oO]) i=$((i + 2)) ;;
+            [-+]*[oO]*) i=$((i + 2)) ;;
             [-+]?*) i=$((i + 1)) ;;
             *) break ;;
           esac
@@ -209,9 +209,15 @@ wait_s=$((began - start))
 # The child must not hold the slot: close its descriptor for the command.
 # It runs beside this shell, because bash runs a trap only when a command in front ends.
 # `<&0` keeps the stdin, which bash takes from a background command.
+# bash also makes such a command ignore INT and QUIT, and each process below it inherits
+# that. `env --default-signal` (GNU coreutils 8.31) undoes it, so Ctrl-C works as before.
+signals=()
+env --default-signal=INT,QUIT true 2>/dev/null && signals=(env "--default-signal=INT,QUIT")
+# The short sleep: an outer `timeout` signals the whole group, so the command often has the
+# signal already. A second one at once can cut its own EXIT trap short.
 stopped=0
-trap 'stopped=1; [ -z "${child:-}" ] || kill -TERM "$child" 2>/dev/null' TERM INT HUP
-"${runner[@]}" "$@" {SLOT_FD}<&- <&0 &
+trap 'stopped=1; sleep 0.3; [ -z "${child:-}" ] || kill -TERM "$child" 2>/dev/null' TERM INT HUP
+"${signals[@]}" "${runner[@]}" "$@" {SLOT_FD}<&- <&0 &
 child=$!
 [ "$stopped" = 0 ] || kill -TERM "$child" 2>/dev/null  # a signal before the line above
 wait "$child"; rc=$?
