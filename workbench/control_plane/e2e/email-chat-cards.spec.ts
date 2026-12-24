@@ -274,10 +274,10 @@ test.describe("the Email chat cards send the same payload", () => {
     const before = (await calls(page)).length;
     await page.getByRole("dialog").getByRole("button", { name: "Send", exact: true }).click();
     await expect(card.getByRole("alert")).toHaveText(
-      "Not sent. A reply to this email went out before, and it still shows in Drafts. Check Sent first.",
+      "Not sent. A reply to this email went out before, and it still shows in Drafts. To send one more, use the Email app.",
     );
     await expect(card.getByText("Sent", { exact: true })).toHaveCount(0);
-    expect((await calls(page)).slice(before).map((c) => c.path)).toEqual(["/api/email/drafts/save"]);
+    expect((await calls(page)).slice(before)).toEqual([]);
     await shoot(page, card, "stopped");
   });
 

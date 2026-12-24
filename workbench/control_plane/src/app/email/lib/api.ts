@@ -1376,12 +1376,11 @@ export async function saveDraftText(
       body,
     }),
   });
-  // A reply to another mail can take the row id of a stuck draft, and it can go. A
-  // reply to the mail whose answer went out stays stopped (task 6779).
+  // A new text can take the row id of a stuck draft. It did not go yet, so the Email
+  // app can send it. The chat card asks `replyWentOut` before it saves (task 6779).
   if (out?.id) {
     _answers.set(out.id, messageId);
-    if (_sentReplies.has(messageId)) _sentStays.add(out.id);
-    else _sentStays.delete(out.id);
+    _sentStays.delete(out.id);
   }
   return out;
 }
@@ -1483,6 +1482,12 @@ const _answers = new Map<string, string | null>();
 
 /** The mails whose reply went out while its draft stays in Drafts. */
 const _sentReplies = new Set<string>();
+
+/** True when a reply to this mail went out in this visit and its draft stays. A chat
+ *  that opens again shows Send again, so the card asks this first (task 6779). */
+export function replyWentOut(messageId: string): boolean {
+  return _sentReplies.has(messageId);
+}
 
 /**
  * Send an existing draft natively (Drafts → Sent, no duplicate).

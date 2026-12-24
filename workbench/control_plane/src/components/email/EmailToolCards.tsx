@@ -50,7 +50,7 @@ import { useContext, useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import {
-  saveDraftText, sendDraft, SENT_DRAFT_STAYS, deleteRule, listRules, updateRule,
+  replyWentOut, saveDraftText, sendDraft, SENT_DRAFT_STAYS, deleteRule, listRules, updateRule,
   fetchFullBody, updateEmail as patchEmail, updateEmailLabels, getEmail, listThread,
   deleteLearnedPattern, deleteRulePattern,
   type FullBodyResponse,
@@ -621,24 +621,21 @@ function CardHead({
 
 /** The words for a reply that did not go, because one to the same mail went before. */
 export const REPLY_STOPPED =
-  "Not sent. A reply to this email went out before, and it still shows in Drafts. Check Sent first.";
+  "Not sent. A reply to this email went out before, and it still shows in Drafts. To send one more, use the Email app.";
 
 /** Send a draft reply: save the text as the draft, then send that draft.
  *  "saved" when the save named no draft id, so the draft stays in Drafts.
  *  "stays" when the reply went out and Drafts still shows it (task 6779).
- *  "stopped" when a reply to this mail went out before in that way: nothing went now. */
+ *  "stopped" when a reply to this mail went out before in that way: nothing is saved
+ *  and nothing goes. */
 export async function sendDraftReply(
   accountId: string, messageId: string, body: string,
 ): Promise<"sent" | "saved" | "stays" | "stopped"> {
+  if (replyWentOut(messageId)) return "stopped";
   const res = await saveDraftText(accountId, messageId, body);
   if (!res?.id) return "saved";
-  try {
-    const out = await sendDraft(accountId, res.id);
-    return out?.recorded === false ? "stays" : "sent";
-  } catch (err) {
-    if (err instanceof Error && err.message === SENT_DRAFT_STAYS) return "stopped";
-    throw err;
-  }
+  const out = await sendDraft(accountId, res.id);
+  return out?.recorded === false ? "stays" : "sent";
 }
 
 /** Turn a rule on or off: read the account's rules, and write the whole

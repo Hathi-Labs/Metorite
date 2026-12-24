@@ -68,6 +68,22 @@ describe("a sent draft that stays in Drafts", () => {
     expect(box.sent).toBe(1);
   });
 
+  it("the Email app can send a second reply to the same mail that the chat only saved", async () => {
+    const box = imap("d-7");
+    expect(await sendDraftReply("acc-1", "m-71", "The quote")).toBe("stays");
+    await saveDraftText("acc-1", "m-71", "The price list is attached too.");
+    await expect(sendDraft("acc-1", "d-7")).resolves.toMatchObject({ sent: true });
+    expect(box.sent).toBe(2);
+  });
+
+  it("a stopped press saves no draft over the stuck one", async () => {
+    imap("d-8");
+    expect(await sendDraftReply("acc-1", "m-81", "The quote")).toBe("stays");
+    const before = vi.mocked(fetch).mock.calls.length;
+    expect(await sendDraftReply("acc-1", "m-81", "Other words")).toBe("stopped");
+    expect(vi.mocked(fetch).mock.calls.length).toBe(before);
+  });
+
   it("knows the mail of a draft that the Email app sent", async () => {
     const box = imap("d-6");
     await saveDraftText("acc-1", "m-61", "From the chat");

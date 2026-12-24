@@ -26,6 +26,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }), usePat
 const api = vi.hoisted(() => ({
   saveDraftText: vi.fn(),
   sendDraft: vi.fn(),
+  replyWentOut: vi.fn(),
   listRules: vi.fn(),
   updateRule: vi.fn(),
 }));
@@ -40,7 +41,6 @@ import {
   sendDraftReply,
   setRuleEnabled,
 } from "@/components/email/EmailToolCards";
-import { SENT_DRAFT_STAYS } from "@/app/email/lib/api";
 import { clipWords } from "@/lib/fencedText";
 
 const RULE = {
@@ -71,8 +71,9 @@ describe("the draft card sends what it sent before", () => {
     api.sendDraft.mockResolvedValue({ sent: true, recorded: false });
     expect(await sendDraftReply("acct-1", "msg-1", "Hello there")).toBe("stays");
     // A stopped press sends nothing, so it never reads "Sent".
-    api.sendDraft.mockRejectedValue(new Error(SENT_DRAFT_STAYS));
+    api.replyWentOut.mockReturnValueOnce(true);
     expect(await sendDraftReply("acct-1", "msg-1", "Hello there")).toBe("stopped");
+    expect(api.sendDraft).toHaveBeenCalledTimes(1);
     api.sendDraft.mockRejectedValue(new Error("502"));
     await expect(sendDraftReply("acct-1", "msg-1", "Hello there")).rejects.toThrow("502");
   });
