@@ -10,6 +10,7 @@
  * `lib/appRequestChange.ts` holds each rule of the words, and this file only draws them:
  *
  * - The words of the card are muted ("Cleared", "Adds a line"). A value has the colour of a value.
+ * - The list has each field, then the files of the record, then each line with its own files.
  * - Each field has its row. A value that is only an id reads "1 id", so a member sees that the field changes.
  * - Under the list, one line says what the fold holds and the list does not. The fold "Show the exact values" holds the
  *   whole call. It is shut at first, and it stays in the page, so find-in-page opens it.
@@ -21,7 +22,7 @@ import { useMemo } from "react";
 
 import CardFieldValue from "@/components/CardFieldValue";
 import CollapsibleSection from "@/components/ui/Collapsible";
-import type { AppRequestCall, AppRequestFile, PayloadRow } from "@/lib/appRequest";
+import type { AppRequestCall, AppRequestFile, FileRow, PayloadRow } from "@/lib/appRequest";
 import { EXACT_LABEL, FILE_ID_LINE, studioChange, type ChangeLine, type ChangeRow } from "@/lib/appRequestChange";
 
 const LIST_CLASS = "space-y-1 rounded-md border border-border bg-background/60 px-2.5 py-2";
@@ -61,7 +62,8 @@ function Words({ children }: { children: string }) {
 /** A label of more characters than this takes a line of its own, so it does not make a tall thin column. */
 const LONG_LABEL = 40;
 
-function FieldRow({ row }: { row: ChangeRow }) {
+function FieldRow({ row }: { row: ChangeRow | FileRow }) {
+  if ("items" in row) return <AppRequestRow row={row} />;
   const stacked = row.label.length > LONG_LABEL;
   return (
     <div className={`flex text-xs ${stacked ? "flex-col gap-0.5" : "gap-3"}`} data-app-request-field={row.key}>
@@ -110,7 +112,6 @@ export default function AppRequestChange({ call, files }: { call: AppRequestCall
         {change.empty ? <div className="text-xs"><Words>{change.empty}</Words></div> : null}
         {/* Two keys of the app can read the same, so the place is the key. */}
         {change.rows.map((row, i) => ("rows" in row ? <LineGroup key={i} line={row} /> : <FieldRow key={i} row={row} />))}
-        {change.files.map((row) => <AppRequestRow key={row.key} row={row} />)}
       </dl>
       <p className="break-words text-[11px] text-muted-foreground" data-app-request-below="">{change.below}</p>
       <div data-app-request-exact="">
@@ -118,7 +119,7 @@ export default function AppRequestChange({ call, files }: { call: AppRequestCall
           <dl className={LIST_CLASS}>
             {change.exact.map((row) => <AppRequestRow key={row.key} row={row} />)}
           </dl>
-          {change.files.length > 0 ? <p className="mt-1 break-words text-[11px] text-muted-foreground">{FILE_ID_LINE}</p> : null}
+          {change.hasFiles ? <p className="mt-1 break-words text-[11px] text-muted-foreground">{FILE_ID_LINE}</p> : null}
         </CollapsibleSection>
       </div>
     </div>

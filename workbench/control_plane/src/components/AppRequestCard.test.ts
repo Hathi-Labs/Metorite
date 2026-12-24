@@ -529,10 +529,12 @@ describe("a Studio change reads in words (task 6727)", () => {
     expect(out.indexOf(EXACT_LABEL)).toBeLessThan(out.indexOf("data-app-request-approve"));
   });
 
-  it("puts each value under the mark, and the file rows last in the list", () => {
+  it("puts each value under the mark, and the file rows of the record before the lines", () => {
     const { list } = parts(secondDelivery(), "app");
     expect(list.indexOf(APP_TEXT_MARK)).toBeLessThan(list.indexOf("Farah Shaikh"));
-    expect(list.indexOf('data-app-request-line="data:events:1"')).toBeLessThan(list.indexOf('data-app-request-field="file:proof"'));
+    const file = list.indexOf('data-app-request-field="file:proof"');
+    expect(file).toBeGreaterThan(list.indexOf('data-app-request-field="data:last_event_at"'));
+    expect(file).toBeLessThan(list.indexOf('data-app-request-line="data:events:1"'));
     expect(list).toContain("gate-2.jpg");
   });
 

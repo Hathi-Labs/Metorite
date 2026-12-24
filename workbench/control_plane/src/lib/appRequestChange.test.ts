@@ -14,7 +14,7 @@
 // - drop the numbers of `changeLabels`: "keeps two keys with one label apart" fails.
 import { describe, expect, it } from "vitest";
 
-import type { AppRequestCall } from "@/lib/appRequest";
+import { FILE_CHANGE_WORDS, type AppRequestCall, type FileRow } from "@/lib/appRequest";
 import {
   belowLine, changeLabels, exactText, isTechnical, readsAsCard, studioChange, type ChangeLine, type ChangeRow,
 } from "@/lib/appRequestChange";
@@ -34,21 +34,27 @@ function at(iso: string): string {
   return d.getSeconds() ? `${day}:${two(d.getSeconds())}` : day;
 }
 
-const isLine = (r: ChangeRow | ChangeLine): r is ChangeLine => "rows" in r;
-/** One row as text: the label, then the words in angle brackets or the value. */
-const flat = (r: ChangeRow): string => `${r.label}: ${r.words !== undefined ? `<${r.words}>` : r.list ? r.list.join(" | ") : r.value}`;
+type Row = ChangeRow | FileRow;
+const isLine = (r: Row | ChangeLine): r is ChangeLine => "rows" in r;
+const isFile = (r: Row): r is FileRow => "items" in r;
+/** One row as text: the label, then the words in angle brackets or the value. A file row has its bullets in brackets. */
+const flat = (r: Row): string => {
+  if (isFile(r)) return `${r.label}: [${r.value.replaceAll("\n", " | ")}]`;
+  return `${r.label}: ${r.words !== undefined ? `<${r.words}>` : r.list ? r.list.join(" | ") : r.value}`;
+};
 /** The readable part as text, one entry for each row, and each group with its rows. */
 function read(call: AppRequestCall, files?: Parameters<typeof studioChange>[1]): unknown[] {
   return studioChange(call, files).rows.map((r) =>
     (isLine(r) ? [`${r.label} <${r.words}>`, ...(r.empty ? [`<${r.empty}>`] : []), ...r.rows.map(flat)] : flat(r)));
 }
+/** The words of a file that the record already holds. */
+const KEPT_WORD = FILE_CHANGE_WORDS.keep;
 /** The call of an update of one record with this data. */
 const update = (data: unknown): AppRequestCall => studioRequest("Visits", "object:visit.update", "Change a record of visit.", { id: SHIPMENT, data }).call;
 const create = (data: unknown): AppRequestCall => studioRequest("Visits", "object:visit.create", "Add a record to visit.", { data }).call;
 /** The label of each field of the readable part, with the fields of the lines and the files. */
 const labelsOf = (call: AppRequestCall, files?: Parameters<typeof studioChange>[1]) => {
-  const { rows, files: own } = studioChange(call, files);
-  return [...rows.flatMap((r) => (isLine(r) ? r.rows : [r])), ...own].map((r) => r.label);
+  return studioChange(call, files).rows.flatMap((r) => (isLine(r) ? r.rows : [r])).map((r) => r.label);
 };
 
 describe("the real requests read in words", () => {
@@ -57,15 +63,14 @@ describe("the real requests read in words", () => {
     const now = at("2026-12-24T10:15:42Z");
     expect(read(call, card.files)).toEqual([
       "Stage: delivered", "Receiver: Farah Shaikh", `Delivered at: ${now}`, "Earlier proof: <2 ids>", "Event count: 3", `Last event at: ${now}`,
-      "Files: <None>",
+      "Files: <None>", `Proof: [${KEPT_WORD} | ${KEPT_WORD} | gate-2.jpg]`,
       ["Events, line 1 <Adds a line>", "Kind: delivered", "Stage: delivered", `Happened at: ${now}`, "Author: Asha Kulkarni",
         "Author email: asha@example.in", `Saved at: ${now}`, "Position: 3", "Place: Nagpur", "Note: Left with the guard at gate 2.",
         "Receiver: Farah Shaikh", "Slot: <1 id>"],
     ]);
     const change = studioChange(call, card.files);
     expect(change.below).toBe("The target, the record id, the version, each id in the list and each exact time are below.");
-    expect(change.files.map((f) => [f.label, f.items?.length])).toEqual([["Proof", 3]]);
-    const shown = JSON.stringify([change.rows, change.files]);
+    const shown = JSON.stringify(change.rows);
     for (const id of [SHIPMENT, PROOF_1, PROOF_2, PROOF_NEW, "studio/apps"]) expect(shown).not.toContain(id);
     // The fold holds the whole call with the stamp of the record, less the value of the file field.
     const exact = change.exact.map((r) => r.value).join("\n");
@@ -79,10 +84,9 @@ describe("the real requests read in words", () => {
     const { call, card } = stockChange();
     const now = at("2026-12-24T10:15:42Z");
     expect(read(call, card.files)).toEqual([
-      "On hand: 8", "Move count: 7", `Last move at: ${now}`,
+      "On hand: 8", "Move count: 7", `Last move at: ${now}`, "Files: <None>",
       ["Moves, line 1 <Adds a line>", "Kind: out", "Quantity: 4", "Stock after: 8", "Author: Asha Kulkarni", "Author email: asha@example.in",
         `Moved at: ${now}`, "Position: 7", "Reason: Pump 3, job 118", "Slot: <1 id>"],
-      "Files: <None>",
     ]);
     expect(studioChange(call).below).toBe("The target, the record id, each id in the list and each exact time are below.");
   });
@@ -95,6 +99,7 @@ describe("the real requests read in words", () => {
       "Total: ₹5,652.50", "Line count: 3", "Status: submitted", "Submitted on: 24 Dec 2026",
     ]);
     expect(rows.slice(9)).toEqual([
+      "Receipts: [hotel bill.pdf]",
       ["Lines, line 1 <Adds a line>", "Spent on: 21 Dec 2026", "Category: travel", "Amount: ₹1,840.00", "Reason: Train to Nagpur", "Position: 1"],
       ["Lines, line 2 <Adds a line>", "Spent on: 21 Dec 2026", "Category: stay", "Amount: ₹3,200.00", "Reason: One night, two people", "Position: 2"],
       ["Lines, line 3 <Adds a line>", "Spent on: 22 Dec 2026", "Category: meals", "Amount: ₹612.50", "Reason: Lunch with the customer", "Position: 3"],
@@ -107,7 +112,8 @@ describe("the real requests read in words", () => {
     const { call, card } = changedClaim();
     const rows = read(call, card.files);
     expect(rows).toContain("Team: <Cleared>");
-    expect(rows.slice(-3)).toEqual([
+    expect(rows.slice(-4)).toEqual([
+      `Receipts: [${KEPT_WORD}]`,
       ["Lines, line 1 <Changes a line>", "Spent on: 21 Dec 2026", "Category: travel", "Amount: ₹1,480.00", "Reason: Train to Nagpur", "Position: 1"],
       ["Lines, line 2 <Adds a line>", "Spent on: 22 Dec 2026", "Category: meals", "Amount: ₹450.00", "Reason: Lunch", "Position: 2"],
       ["Lines, line 3 <Changes a line>", "Removed: Yes"],
@@ -356,13 +362,49 @@ describe("the lines", () => {
       ["Events, line 1 <Adds a line>", "Slot: <1 id>"], ["Events, line 2 <Changes a line>", "<No fields>"]]);
   });
 
-  it("leaves the files of a line to their own row, and says no more about that line", () => {
-    const { call } = studioRequest("Claims", "object:claim.update", "", { id: CLAIM, data: { items: [{ id: LINE_1, data: { photo: { id: RECEIPT } } }] } });
-    const files = [{ field: "photo", change: "add" as const, name: "taxi.pdf", list: "items", line: 1 }];
-    const change = studioChange(call, files);
-    expect(read(call, files)).toEqual([["Items, line 1 <Changes a line>"]]);
-    expect(change.files.map((f) => f.label)).toEqual(["Items, line 1: Photo"]);
+  // The files of a record after the lines read as a part of the last line (the check of 2026-12-24).
+  it("puts each field and each file of the record before the first line, for each order of the keys", () => {
+    const events = [{ data: { place: "Pune" } }];
+    const files = [{ field: "proof", change: "add" as const, name: "a.pdf" }, { field: "photos", change: "keep" as const }];
+    for (const data of [{ events, note: "x", proof: [], photos: [], day: null }, { proof: [], note: "x", events, day: null, photos: [] }]) {
+      expect(read(update(data), files)).toEqual(["Note: x", "Day: <Cleared>", "Proof: [a.pdf]", `Photos: [${KEPT_WORD}]`,
+        ["Events, line 1 <Adds a line>", "Place: Pune"]]);
+    }
+  });
+
+  it("puts the files of a line inside the group of that line, with the short label", () => {
+    const items = [{ id: LINE_1, data: { photo: [{ id: RECEIPT }] } }, { data: { photo: [], photo_: "x", note: "y" } }];
+    const files = [
+      { field: "photo", change: "add" as const, name: "taxi.pdf", list: "items", line: 1 },
+      { field: "photo", change: "add" as const, name: "bus.pdf", list: "items", line: 2 },
+      { field: "scan", change: "keep" as const },
+    ];
+    expect(read(update({ items, scan: [] }), files)).toEqual([
+      `Scan: [${KEPT_WORD}]`,
+      ["Items, line 1 <Changes a line>", "Photo: [taxi.pdf]"],
+      // The label of a field never equals the label of a file row of its line.
+      ["Items, line 2 <Adds a line>", 'Field "photo_": x', "Note: y", "Photo: [bus.pdf]"],
+    ]);
+    const change = studioChange(update({ items, scan: [] }), files);
+    expect(change.hasFiles).toBe(true);
     expect(JSON.stringify(change)).not.toContain(RECEIPT);
+    // Two rows of the card never share a key.
+    const keys = change.rows.flatMap((r) => (isLine(r) ? r.rows : [r])).map((r) => r.key);
+    expect(keys).toContain("file:items:1:photo");
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it("shows the files of a line that has no group, after the rest and with the full label", () => {
+    const photo = (line: number) => ({ field: "photo", change: "add" as const, name: `p${line}.pdf`, list: "items", line });
+    // 50 lines show as their exact text. A place that the list does not hold has no group either.
+    const long = Array.from({ length: 50 }, () => ({ data: { photo: [{ id: RECEIPT }] } }));
+    const rows = read(update({ items: long, note: "x" }), [photo(1), photo(50)]);
+    expect(rows).toHaveLength(4);
+    expect(rows[1]).toBe("Note: x");
+    expect(rows.slice(2)).toEqual(["Items, line 1: Photo: [p1.pdf]", "Items, line 50: Photo: [p50.pdf]"]);
+    expect(read(update({ items: [line(1)] }), [photo(1), photo(2)])).toEqual([
+      ["Items, line 1 <Adds a line>", "Place: P1", "Photo: [p1.pdf]"], "Items, line 2: Photo: [p2.pdf]"]);
+    expect(read(update({ note: "x" }), [photo(1)])).toEqual(["Note: x", "Items, line 1: Photo: [p1.pdf]"]);
   });
 });
 

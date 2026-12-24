@@ -140,6 +140,11 @@ export interface PayloadRow {
   items?: FileItem[];
 }
 
+/** A row of files: `fileRows` always gives the bullets. */
+export interface FileRow extends PayloadRow {
+  items: FileItem[];
+}
+
 /**
  * A value as plain text, whole. A string stays as the agent wrote it, less
  * each bidi control (`lib/bidi.ts`, fix round 1): an override in agent text
@@ -231,7 +236,7 @@ export function shownData(data: Record<string, unknown>, named: readonly AppRequ
 }
 
 /** The files of a card by their row: one row for each field of the record, and one for each field of a line. */
-function fileRows(named: readonly AppRequestFile[]): PayloadRow[] {
+export function fileRows(named: readonly AppRequestFile[]): FileRow[] {
   const groups = new Map<string, AppRequestFile[]>();
   for (const f of named) {
     const key = f.list === undefined ? `file:${withoutBidi(f.field)}` : `file:${withoutBidi(f.list)}:${f.line}:${withoutBidi(f.field)}`;

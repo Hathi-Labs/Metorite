@@ -27,8 +27,8 @@
  * Pure: no fetch and no DOM. Fence: `lib/appRequestChange.test.ts` and `components/AppRequestCard.test.ts`.
  */
 import {
-  FILE_CHANGE_WORDS, FRAME_LABELS, cardFiles, payloadRows, shownData, valueText,
-  type AppRequestCall, type AppRequestFile, type PayloadRow,
+  FILE_CHANGE_WORDS, FRAME_LABELS, cardFiles, fileRows, payloadRows, shownData, valueText,
+  type AppRequestCall, type AppRequestFile, type FileRow, type PayloadRow,
 } from "@/lib/appRequest";
 import { withoutBidi } from "@/lib/bidi";
 import { formatWords } from "@/lib/cardFields";
@@ -46,21 +46,25 @@ export interface ChangeRow {
   list?: string[];
 }
 
-/** One line of a list of lines: "Events, line 1", what happens to it, and its rows. */
+/** One line of a list of lines: "Events, line 1", what happens to it, its fields and then its files. */
 export interface ChangeLine {
   key: string;
   label: string;
   words: string;
-  rows: ChangeRow[];
+  rows: (ChangeRow | FileRow)[];
   /** The words of a line that shows no row. */
   empty?: string;
 }
 
 export interface StudioChange {
-  rows: (ChangeRow | ChangeLine)[];
-  /** The file rows of the card, as `payloadRows` makes them. */
-  files: PayloadRow[];
-  /** The whole call with the stamp of the record (`if_match`). It leaves out only the ids of `files`. */
+  /**
+   * The list, in its order: each field, each file row of the record, and then each line. So a field or a file of the
+   * record never reads as a part of the last line. A file of a line with no group comes last, with its full label.
+   */
+  rows: (ChangeRow | FileRow | ChangeLine)[];
+  /** True when the list has a file row, of the record or of a line. */
+  hasFiles: boolean;
+  /** The whole call with the stamp of the record (`if_match`). It leaves out only the fields of the file rows. */
   exact: PayloadRow[];
   /** The sentence that says what the fold holds and the list does not. */
   below: string;
@@ -324,11 +328,14 @@ function linesOf(value: unknown, isNew: boolean): Line[] | null {
   return good ? (value as Line[]) : null;
 }
 
-function lineGroup(line: Line, label: string, key: string, hasFiles: boolean, out: Set<BelowPart>): ChangeLine {
+/** The group of one line. `own` holds the files of the line. Without its place, a file gets the short label ("Photo"). */
+function lineGroup(line: Line, label: string, key: string, own: readonly AppRequestFile[], out: Set<BelowPart>): ChangeLine {
   const isNew = line.id === undefined;
   if (!isNew) out.add("each line id");
-  const rows = fieldRows(line.data, isNew, `${key}:`, out);
-  return { key, label, words: isNew ? ADDS : CHANGES, rows, empty: rows.length > 0 || hasFiles ? undefined : NO_FIELDS };
+  const short = fileRows(own.map(({ field, change, name }) => ({ field, change, name })));
+  const files = fileRows(own).map((row, i) => ({ ...row, label: short[i].label }));
+  const rows = [...fieldRows(line.data, isNew, `${key}:`, out, files.map((r) => r.label)), ...files];
+  return { key, label, words: isNew ? ADDS : CHANGES, rows, empty: rows.length > 0 ? undefined : NO_FIELDS };
 }
 
 // ── the whole change ─────────────────────────────────────────────────────────
@@ -351,10 +358,13 @@ function addressRows(call: AppRequestCall, out: Set<BelowPart>): ChangeRow[] {
  */
 export function studioChange(call: AppRequestCall, files?: readonly AppRequestFile[] | null): StudioChange {
   const all = payloadRows(call, files, exactText);
-  const fileRows = all.filter((r) => r.items);
   const named = cardFiles(files);
+  const fileLabels = all.filter((r) => r.items).map((r) => r.label);
   const out = new Set<BelowPart>();
-  const rows: (ChangeRow | ChangeLine)[] = [...addressRows(call, out)];
+  const rows: ChangeRow[] = addressRows(call, out);
+  const groups: ChangeLine[] = [];
+  /** The files that a group shows. */
+  const placed = new Set<AppRequestFile>();
   if (call.if_match) out.add("the version");
   const body = call.body;
   if (isPlain(body)) {
@@ -364,12 +374,12 @@ export function studioChange(call: AppRequestCall, files?: readonly AppRequestFi
     else if (!isNew) rows.push({ key: "id", label: "Record id", value: exactText(id) });
     // A call with a `data` that is no object keeps it as one row.
     const extra = data === undefined || isPlain(data) ? rest : { ...rest, data };
-    const more = fieldRows(extra, isNew, "body:", out, fileRows.map((r) => r.label));
+    const more = fieldRows(extra, isNew, "body:", out, fileLabels);
     rows.push(...more);
     if (isPlain(data)) {
       const shown = shownData(data, named);
       const keys = Object.keys(shown);
-      const labels = changeLabels(keys, [...fileRows, ...more].map((r) => r.label));
+      const labels = changeLabels(keys, [...fileLabels, ...more.map((r) => r.label)]);
       keys.forEach((key, i) => {
         const at = `data:${withoutBidi(key)}`;
         const lines = linesOf(shown[key], isNew);
@@ -378,16 +388,21 @@ export function studioChange(call: AppRequestCall, files?: readonly AppRequestFi
           return;
         }
         lines.forEach((line, n) => {
-          const own = named.some((f) => f.list === key && f.line === n + 1);
-          rows.push(lineGroup(line, `${labels[i]}, line ${n + 1}`, `${at}:${n + 1}`, own, out));
+          const own = named.filter((f) => f.list === key && f.line === n + 1);
+          own.forEach((f) => placed.add(f));
+          groups.push(lineGroup(line, `${labels[i]}, line ${n + 1}`, `${at}:${n + 1}`, own, out));
         });
       });
     }
   } else if (body !== undefined && body !== null) {
     rows.push({ key: "body", label: "Body", value: exactText(body) });
   }
+  const list = [
+    ...rows, ...fileRows(named.filter((f) => f.list === undefined)), ...groups,
+    ...fileRows(named.filter((f) => f.list !== undefined && !placed.has(f))),
+  ];
   return {
-    rows, files: fileRows, exact: all.filter((r) => !r.items), below: belowLine(PARTS.filter((part) => out.has(part))),
-    empty: rows.length + fileRows.length > 0 ? undefined : NO_FIELDS,
+    rows: list, hasFiles: named.length > 0, exact: all.filter((r) => !r.items), below: belowLine(PARTS.filter((part) => out.has(part))),
+    empty: list.length > 0 ? undefined : NO_FIELDS,
   };
 }
