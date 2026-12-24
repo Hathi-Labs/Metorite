@@ -158,7 +158,7 @@ The owner accepted these rules on 2026-11-01 (PLN-Q3).
 1. An org buys seats of each tier, in any count. Each member holds exactly one live tier. **The database enforces this.**
 2. The three counts of D32.5 and the hard cap of D19.3 apply per tier. An assign past the bought count answers 409 with `buy_more`, and the message names the tier.
 3. **Every role starts on Standard.** An admin may set a default tier for a role or a group (D12), and the invite offers a tier.
-4. A tier change is one transaction. An upgrade applies now, with proration (PLN-12). A downgrade applies at the end of the period. With no paid period, it applies now. If the lower tier is full at that time, the member keeps the present seat, and the change is tried again.
+4. A tier change is one transaction. An upgrade applies now, with proration (PLN-12). A downgrade applies at the end of the period, or now when there is no paid period. If the lower tier is full then, the member keeps the present seat, and the change is tried again.
 5. A monthly job suggests who to move up or down, with a reason. The admin applies each one (PLN-11).
 6. The soft cap of ten users per org stays until the owner lifts it (D123 item 3, `MAX_TEAM_SIZE`).
 7. **A new price never reprices a live subscription.** A price row binds new sales. Moving an existing org is an owner act (§9.7).

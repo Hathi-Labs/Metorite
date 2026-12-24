@@ -7456,10 +7456,12 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
                 status_code=403, detail=f"organization is {state}; seats are locked"
             )
 
+        # The identity row BEFORE the tier lock, the order of a sign-in. The
+        # reverse order deadlocks with the first sign-in of the same person.
+        identity_id = store.ensure_identity(conn, email=req.email)
         # Task 6348: BEFORE the count, as every other seat writer does. Two
         # operator presses at once could otherwise both pass the cap.
         store.lock_seat_capacity(conn, org_id=org_id, plan_slug=req.plan_slug)
-        identity_id = store.ensure_identity(conn, email=req.email)
         held = store.has_live_seat(
             conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=identity_id
         )

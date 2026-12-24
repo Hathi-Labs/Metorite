@@ -350,3 +350,28 @@ def test_moves_and_sign_ins_at_once_leave_one_tier_each(make_org, eng):
         for plan in ("pro", "max"):
             grants, assigned = org.store.seat_rows(conn, org_id=org.id, plan_slug=plan)
             assert assigned <= sum(grants)
+
+
+def test_an_operator_seat_and_a_first_sign_in_do_not_deadlock(client, make_org, eng):
+    """A sign-in locks the identity and then the tier. The operator door must too."""
+    from customer_console import store
+
+    org = make_org()
+    email = org.member(None, status="invited")
+    said: list[int] = []
+    with eng.connect() as conn:
+        trans = conn.begin()
+        store.ensure_identity(conn, email=email)
+        t = threading.Thread(target=lambda: said.append(client.post(
+            "/billing/seats", headers=_OP, json={
+                "org_slug": org.slug, "email": email, "plan_slug": "core", "source": "core",
+            }).status_code), daemon=True)
+        t.start()
+        t.join(timeout=1.5)
+        assert t.is_alive(), "the operator door did not wait for the identity row"
+        conn.execute(text("SET LOCAL lock_timeout = '5s'"))
+        store.lock_seat_capacity(conn, org_id=org.id, plan_slug="core")
+        trans.commit()
+    t.join(timeout=30)
+    assert said == [200]
+    assert org.tiers(email) == ["core"]
