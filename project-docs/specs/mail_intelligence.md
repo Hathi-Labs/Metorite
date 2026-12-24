@@ -26,6 +26,8 @@
 
 > **Built, not merged, MIQ-9k** (task 6595, 2026-12-24): a scan that reads another amount or another number than the text of its mail stays outside the total, and the answer names it (§5.1, D-EM-78). It is dark behind `EMAIL_ATTACHMENT_TEXT_ORGS`, with no migration. One part is live where `EMAIL_INSIGHTS` is on: a total says how many of its facts need a check.
 
+> **Built, not merged, MIQ-9o** (task 6790, 2026-12-24): two forms of one number, such as "PO 77" and "PO-77", are one order (§6.2, D-EM-79). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on. A second part is dark behind `EMAIL_ATTACHMENT_TEXT_ORGS`: a scan with the number of a good scan and another amount is in doubt (§5.1). The doubles that are stored today stay.
+
 > **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
 
 > **Board:** project "My Email". Epic task 5650 holds the ladder table. MIQ-0 is task 5651, and MIQ-0b is task 5729. Demo tasks 5691, 5652 and 5653. Slice tasks 5654 to 5665 and 5690. §9 gives the task of each row.
@@ -214,11 +216,13 @@ Each row needs an amount, the same type and the same currency. "Agree" means tha
 | The amount and the number both differ | Two orders | Counts two |
 | The text gives both orders | Two orders | Counts two |
 | Another source of the mail repeats the fact of the text, and the scan has no number or another number. For a payment or a credit, also with the same number | Two orders | Counts two |
+| No text gives the number. ANOTHER file agrees with a fact of the text, and it gives the number of the scan with another amount (MIQ-9o). Not for a payment or a credit | **In doubt** | The text only |
 | The scan has another number, and another source gives the number of the text with a wrong amount. That source is the document of the text. Not for a payment or a credit | Two orders | Counts two |
 | No fact of the text to compare with, such as "see attached" | As before, with "check this" | Counts |
 | A late scan (§5.1a) | The same rules, against the stored rows of the mail, in each `state`. A row of another scan is no text | The same |
 | A scan whose number and amount have a clear row from another mail of the same company, or of the same address at a free-mail host | No doubt. It is a repeat | No change |
 
+- Two numbers are the same when their forms are equal (MIQ-9o, §6.2). "PO 77" in the text and "PO-77" in the scan are one number. "One character" counts on the number as the mail wrote it, or on its form. So PO-077 and PO-177 stay in doubt.
 - The prefix is each character before the first digit. PO-7 and PO-8 are two orders of a new customer more often than one wrong read, so they are never in doubt. A wrong read of such a short number counts twice.
 - A file with real words is never in doubt. A text whose write failed on the last try is no partner, because its figure is not in the total.
 - The job never compares a scan with ANOTHER mail. A PO that comes again with a new amount can be a real change.
@@ -236,7 +240,8 @@ Each row needs an amount, the same type and the same currency. "Agree" means tha
 - Too low: two requests for parts of one invoice, one in the text and one in a scan. They have one number and two amounts. The answer names the scan.
 - A scan is judged one time. When its true document comes later, it stays in doubt. A late file with real words that says INR 6,000 gets its own clear row, and the row in doubt stays beside it. The total is then right for that order, and the answer still names the scan.
 - Not named: two people at one free-mail host each send a scan in doubt with one number and one amount. The two have one key, so the answer names the first one only.
-- Too high: the body gives INR 5,000 with no number, a good scan gives PO-77 for 5,000, and a second copy reads PO-77 for 6,000. No text gives the number, so the second copy counts.
+- Too high: the body gives INR 5,000 with no number, a good scan gives PO-77 for 5,000, and a LATE second copy reads PO-77 for 6,000. The good scan took the row of the body, so no text is stored, and the second copy counts. In one read of the mail, the second copy is in doubt (MIQ-9o).
+- Too low: the body asks for INR 5,000 with no number. One scan asks for INR 5,000 for INV-9, and another scan asks for a second part of INR 6,000 for INV-9. The second part is in doubt, and the answer names it.
 - With a body such as "see attached", only the wrong figure exists. The total holds it, and the total line says that a fact needs a check.
 - Too high: the scan and the text have two different types, or they are in two mails.
 - Too high: the amount has two wrong digits or a lost digit, and one of the two facts has no number.
@@ -767,10 +772,40 @@ A clearer fact never takes the place of a number, because the number is the only
 
 These cases stay apart:
 
-- Two facts with two numbers, also in one thread. A reminder with no number then joins one of the two, and makes no third row.
+- Two facts with two different numbers, after the form (MIQ-9o, below), also in one thread. A reminder with no number then joins one of the two, and makes no third row.
 - One source of one mail that gives the fact with and without a number, in the first mail of the number. They stay two when another source repeats that number later, because the row names the first source.
 - Two mails in two threads, also inside 21 days.
 - A fact with no number that the member marked as done or dismissed, and then a number. No later mail removes a row with a mark.
+
+**Two forms of one number (MIQ-9o, task 6790, D-EM-79).** A mail says "PO 77", and its PDF says "PO-77". The prompt asks for the number as the mail wrote it. So the two facts had two keys, and INR 5,000 counted as INR 10,000. Now the write compares the FORM of the two numbers. `insights_store.number_form` is the one rule.
+
+1. Write each digit as 0 to 9, and each letter in lower case.
+2. Split the number into runs of digits and runs of letters. Each other character goes, and it stays a border. A letter beside a digit is a border too.
+3. Remove the zeros at the start of each run of digits.
+4. Remove a label at the start, only while a digit is behind it. Each type loses "no", "nr", "num", "number" and "ref". A PO also loses "po", "p.o.", "purchase order" and "order". An invoice, a request and a payment also lose "inv", "invoice", "tax invoice" and "bill". A credit note also loses "cn", "credit note" and "credit memo".
+5. Join the runs with one space.
+
+A number with no digit, such as "verbal", has no form. The code compares its text, as before. The code stores no form, and the answer shows the number as the mail wrote it.
+
+This table is for a PO:
+
+| Number | Form | Against PO-77 |
+|---|---|---|
+| PO77, PO 77, PO/77, P.O. 77, PO No. 77, #77, 77, № 77, 0077 | `77` | One order |
+| ٧٧, ７７ | `77` | One order |
+| INV-77, SO-77, WO-77 | `inv 77`, `so 77`, `wo 77` | Two. The label is not the one of the type |
+| PO-77A, PO-77/1, PO-77 Rev 1 | `77 a`, `77 1`, `77 rev 1` | Two. A part can be a real order |
+| PO-77 dt 12.12.2026 | `77 dt 12 12 2026` | Two. The date can be the only proof of a second order |
+| SRT/PO/77, РО-77 (Cyrillic) | `srt po 77`, `ро 77` | Two |
+| PO/2026/7, PO/2026-7, PO/2026/07 | `2026 7` | One order between the three |
+| PO/20267, PO-77² | `20267`, `77 2` | Two. A border never goes |
+
+- ⚠️ **A form alone never joins two orders.** The type, the amount, the currency and the mailbox must be equal too. The sender must be of the same company, or the same address at a free-mail host.
+- ⚠️ **Money that moved.** Another form of the number joins a `payment_confirmation` or a `credit_note` only inside ONE mail. Two mails with "INV-9" and "INV 9" can be two equal parts of one invoice. The same spelling in two mails counts once, as before.
+- **The key does not change.** The write looks for a stored row of the same order, under the lock of the mailbox. A match keeps its row, its key, its quote and its mark. With no match, the new row gets the key of before. So a row of before takes a new form, and All inboxes never counts more than before.
+- **Which row.** First a row of the same company. In these, first the row of this source, so a new read keeps it. A row that the member dismissed goes last. Then the oldest. A row of ANOTHER person at a free-mail host is used only when the spelling is equal, as before.
+- The other rules of this section use the row that the write found. So "PO-77" in a second mail also takes the equal text of that mail.
+- **The cost** is one read for each fact with a number and an amount. SQL first compares the digits 1 to 9 of the two numbers. So one amount that comes 10,000 times does not make the read slow.
 
 ⚠️ **A new version can remove a mark.** A new version of the extractor can read the same source in another way. It can read a number that the old version missed, read another amount, or give no fact at all. `_DELETE_OLDER_SQL` then removes the old row of that source, also when the member marked it. The mark goes with it.
 
@@ -837,6 +872,21 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 10. `query_insights` says that a number that comes again counts once, and what differs for a payment or a credit.
 11. Random mails, some of them sent again, give the rows of a simple model. No order with a number is lost, and no order of another amount is lost.
 
+**Acceptance of MIQ-9o.**
+
+1. "PO 77" in the text and "PO-77" in the PDF of one mail, both INR 5,000, give 5,000. The same holds for "77", in each order of the writes.
+2. A number in the text of one mail and in the PDF of a later mail in a new thread is 1 row. The equal text of the later mail gets no row.
+3. Each row of the table gives its form. The form of a form is the same form, and no text raises.
+4. Another amount, type, currency, company or mailbox makes a second row.
+5. "PO 1" and "PO-1" of two people at a free-mail host keep 2 rows. The next "PO-1" of the second person joins the second row.
+6. "INV-9" and "INV 9" in two mails are 2 payments, and in one mail 1. The same holds for a credit.
+7. A row of before keeps its key, its `state`, its quote and its mail. A new row has the key of before.
+8. Two pooled mailboxes, one read before and one after, count an equal number once.
+9. A second read, also with a newer version and another form, makes no new row. A marked row of the source stays, and an open row never gives its place to a dismissed one.
+10. Two writers with two forms at one time make 1 row.
+11. "PO 77" for 5,000 in the text and "PO-77" for 6,000 in a scan is in doubt. With 5,000 it is not. A scan with another form of a clear order of another mail is a repeat.
+12. A body of 5,000 with no number, a scan of PO-77 for 5,000 and a scan of "PO 77" for 6,000 give 5,000, and the answer names the 6,000. Two payments are not in doubt. With no text, no scan is.
+
 **Wrong counts that stay.**
 
 - Too high: a reminder with no number in a new thread, more than 21 days after the first mail of its group.
@@ -866,6 +916,16 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - Too low: the removal of older mail from Metorite by date takes the mail of the PO, after its number took the fact with none. The PO is before the cut, so its row goes with it. A later chase is still there, but its fact left no trace. A normal delete does not do this. It moves the mail to the trash, and the fact still counts.
 - Too low: equal orders at most 21 days apart, or in one thread. A weekly order with no number counts about once in four weeks.
 - Too low: equal facts that the job read before MIQ-9e. They left no trace, so only a new read of the mail finds them.
+- Too high (MIQ-9o): each "Two" of the table of forms that is really one order, such as a short year, a date, a revision or a prefix of the buyer.
+- Too high (MIQ-9o): a double that the job stored before. No read repairs it. Two pooled mailboxes that each hold another form count two as well.
+- Too high (MIQ-9o): a receipt that comes again in a new mail with another form of its number.
+- ⚠️ Too low (MIQ-9o): one company has two series, such as "PO-77" and "0077" of two offices, or INV-7 and BILL-7. With one amount, the two orders count once.
+- ⚠️ Too low (MIQ-9o): the standing PO, the shared number and the invoicing service above now join across forms too. "INV-001" of one vendor and "1" of another, from one address and with one amount, count once.
+- ⚠️ Too low (MIQ-9o): two people at one host that `CONSUMER_DOMAINS` does not hold, such as a small mail provider. Their numbers "PO 1" and "1" with one amount count once. An equal spelling had this limit before.
+- Too low (MIQ-9o): the member dismissed "PO 77", and "PO-77" comes later with the same amount. It joins the dismissed row, as an equal spelling did before.
+- Too low (MIQ-9o): the job reads the mail with both spellings of INV-9 first, and a second equal payment of INV-9 later. The first mail now has one row, and the second mail joins it when the spelling is equal. Equal payments with one spelling had this limit before.
+- Too low (MIQ-9o): a new version makes a fact join the row of ANOTHER source, and that source then loses its row. Task 6718 holds this case.
+- A fact with a number and no amount can still show two times in the list. No total holds it.
 
 **Limits of a period.**
 
@@ -1043,6 +1103,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-9k | 2 | A scan that reads another amount or another number than the text of its mail (§5.1) stays outside the total, and the answer names it (D-EM-78) | HIGH (a money total over private file text) | **Built, not merged, 2026-12-24.** Dark, with no migration. The flip is the one of MIQ-2, OWNER-GATE | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_insights_store.py`, `test_email_insights_job.py`, `test_email_insights_route.py` | A body of INR 5,000 and a scan of INR 6,000 give a total of 5,000, and the answer names the INR 6,000. Two real orders count two. A file with real words is never in doubt | MIQ-9f, MIQ-9j, 6717 | 6595 |
 | MIQ-9l | 2 | All the facts of one mail in one transaction, with a savepoint for each source (§5.1) | HIGH (a money total, the write path) | **Merged 2026-12-24 (PR 4985).** AGENT-SAFE. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py` | A failed second write leaves the mail unread, and the next batch gives each order once. A scan that fails 3 times keeps the facts of the text, and the mail counts in `gave_up`. A restart between two sources leaves no fact. Two runners on one mail do not stop each other | MIQ-9j | 6717 |
 | MIQ-9m | 2 | No write of the facts job lands on another mail that the sync put on the row (§5.1) | HIGH (private mail and a money total) | **Merged 2026-12-24 (PR 5027).** AGENT-SAFE. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py`, `test_email_row_of_another_mail_r8.py` | The real sync puts another mail on the row during a model call. No fact, no mark, no try and no clock of the old mail lands. The next batch gives the order of the new mail. The same holds for a mail with no finance and for a late file. The same mail with an id that comes later keeps its facts | MIQ-9l, MIQ-9i | 6731 |
+| MIQ-9o | 2 | Two forms of one number, such as "PO 77" and "PO-77", are one order (§6.2, D-EM-79). A scan with the number of a good scan and another amount is in doubt (§5.1) | HIGH (a money total over private mail, the write path) | **Built, not merged, 2026-12-24.** AGENT-SAFE, with no migration. No flip of its own. The scan part is dark behind `EMAIL_ATTACHMENT_TEXT_ORGS`. A repair of the stored doubles is OWNER-GATE | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_job.py`, `test_email_insights_route.py` | "PO 77" in the text and "PO-77" in the PDF of one mail count once. The number in a later mail joins too, and it takes the equal text of that mail. Each row of the table of forms holds. Another amount, type, currency, company or mailbox makes a second row | MIQ-9k | 6790 |
 | MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |
 | MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
 
