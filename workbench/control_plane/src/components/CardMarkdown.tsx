@@ -18,7 +18,8 @@ import { INLINE_CODE_CLASS } from "@/components/markdownComponents";
 
 const ITEM = /^\s*[-*]\s+(\S.*)$/;
 const HEADING = /^#{1,6}\s+(\S.*)$/;
-const INLINE = /(\*\*[^*]+\*\*|`[^`]+`)/;
+// A bold mark touches its words, so `logs/** and tmp/**` stays as written.
+const INLINE = /(\*\*(?=\S)[^*]+(?<=\S)\*\*|`[^`]+`)/;
 
 /** One line's text, with bold and code. The split keeps each character. */
 function inline(text: string): ReactNode {

@@ -53,6 +53,10 @@ describe("the card of an answer to a question", () => {
   const draw = (md: string) =>
     renderToStaticMarkup(createElement(CardFieldValue, { value: `«${md}»`, kind: "markdown" }));
 
+  it.each(["Delete logs/** and tmp/** now?", "Set 2 ** 3 ** 4"])("keeps a spaced mark: %s", (md) => {
+    expect(draw(md)).toContain(md);
+  });
+
   it.each([
     "Approve?\n\n[note]: https://x.example 'it also deletes the database'",
     "[a]: <it also deletes prod>",
