@@ -989,7 +989,8 @@ def test_a_create_stops_when_a_tainted_rule_reads_the_initial_state(raw: dict[st
 def test_a_new_line_stops_when_each_write_grant_hides_its_link(hides: tuple[bool, bool], stops: bool) -> None:
     """SHARE-1f-2. The store fills the link of a new line after the check of a hidden
     key. So one write grant that shows the link lets the line save, and a create of the
-    object with no parent write still stops. Mutation: drop ``- filled_link``."""
+    object with no parent write still stops. Mutation: drop
+    ``f.key not in filled_link``."""
     from datetime import UTC, datetime
 
     grants = tuple(sa.Grant(role, where=key, write=True, hide=("job",) if hid else ())

@@ -3465,7 +3465,7 @@ def create_never_saves(obj: StudioObject, scope: Scope, rows: Sequence[StudioObj
         return True
     if (_sent(held, {}) | _lookup_pins(held, filled) | filled_link) & held.blocked:
         return True
-    stops = (scope.closed_keys() | held.blocked) - filled_link
+    stops = scope.closed_keys() | held.blocked
     if not scope.write_all and stops.issuperset(scope.write_keys):
         return True
     return any(f.required and f.lines is None and f.key not in filled_link
