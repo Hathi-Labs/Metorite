@@ -13,7 +13,8 @@ Task: 6536. Act 1 is task 6662.
 | Act | Slice | State |
 |---|---|---|
 | 1. The saved versions of a draft: list and restore | BRAIN-4a, task 6662 | 🔨 BUILT, dark (2026-12-23) |
-| 2. The run-as consent | BRAIN-4b | open, next |
+| The repairs of act 1 before its flip | BRAIN-4b, task 6706 | 🔨 BUILT, dark (2026-12-23) |
+| 2. The run-as consent | BRAIN-4c | open, next |
 
 ### Act 1, the saved versions
 
@@ -27,6 +28,8 @@ A member asks "which versions of my claims app do I have?" and "put back the ver
 6. **The refusals.** The answer carries the text of the server. Each 404 reads the same. So another member, another organization and a closed flag learn nothing about the app.
 7. **The code right.** The tool reads `writable` of the draft files. When a version holds code files and the right is missing, the refusal comes before the card. The store checks again.
 8. **The flags.** The pack needs `TOOL_PACKS`, and the routes need `STUDIO_REVISIONS_ORGS`. This slice adds no flag.
+9. **Sensitive data on the card (task 6706).** A changed field level and a changed `access` each get a line. The card compares what each role reads and may change, before and after, and it names each sensitive field. A record type that comes back names who reads it. A line that makes data more open comes first, and no cap hides it.
+10. **The words of the pack (task 6706).** The name of a Metorite app, as "the Tasks app", does not load the pack. "App" inside another noun does not load it either.
 
 A restore changes the draft only. The live app changes at a publish.
 

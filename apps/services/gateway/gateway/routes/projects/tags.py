@@ -38,6 +38,7 @@ from fastapi import Depends, HTTPException
 from gateway.routes.projects.core import (
     _tenant_session,
     actor,
+    attach_owner_hidden,
     clean_payload,
     governed_tasks_scope,
     hue_values,
@@ -349,10 +350,11 @@ async def list_tags(
             {"root": root},
         )).fetchall()
         rows = shadowed(rows, lambda r: r.name.lower())
-        return {
-            "rows": [_row(r, int(r.task_count or 0)) for r in rows],
-            "total": len(rows),
-        }
+        # Task 6484: a hidden root is never named, also as the owner of a tag.
+        shown = await attach_owner_hidden(
+            db, vis, project_id, [_row(r, int(r.task_count or 0)) for r in rows],
+        )
+        return {"rows": shown, "total": len(shown)}
 
 
 @router.post("/nodes/{project_id}/tags", status_code=201)
@@ -420,7 +422,7 @@ async def create_tag(
             row = await update_row(db, "pm_tags", str(row.id), {
                 k: v for k, v in values.items() if k in ("color", "description")
             })
-        return _row(row, 0)
+        return (await attach_owner_hidden(db, vis, project_id, [_row(row, 0)]))[0]
 
 
 @router.patch("/tags/{tag_id}")
@@ -489,7 +491,7 @@ async def patch_tag(
                     raise HTTPException(
                         status_code=409,
                         detail=f"'{clash.name}' already exists "
-                               f"{await _where_tag_lives(db, clash)}. Renaming "
+                               f"{await _where_tag_lives(db, vis, clash)}. Renaming "
                                f"'{existing.name}' onto it would merge the two on "
                                f"every task that wears either.",
                     )
@@ -676,8 +678,12 @@ async def delete_tag(
         }
 
 
-async def _where_tag_lives(db: Any, row: Any) -> str:
+async def _where_tag_lives(db: Any, vis: Any, row: Any) -> str:
     """"in 'Bootloader'", or "organization-wide". For one refusal message.
+
+    A person who may edit the tags of the organization can hold no
+    ``data:org:read``. So the name is read through the caller's visibility,
+    and a hidden space is not named (task 6656, §14.9 rule 4).
 
     A second point read rather than a ``LEFT JOIN`` on the clash query, and the
     join is the one this replaced. The collision path is rare, the name is only
@@ -688,10 +694,13 @@ async def _where_tag_lives(db: Any, row: Any) -> str:
     if row.project_id is None:
         return "organization-wide"
     found = (await db.execute(
-        text("SELECT name FROM pm_projects WHERE id = CAST(:pid AS uuid)"),
-        {"pid": str(row.project_id)},
+        text("SELECT name FROM pm_projects WHERE id = CAST(:pid AS uuid) "
+             f"AND {vis.project_clause()}"),
+        {"pid": str(row.project_id), **vis.params},
     )).fetchone()
-    return f"in '{found.name}'" if found is not None else "in another project"
+    if found is None:
+        return "in a space that is not visible to you"
+    return f"in '{found.name}'"
 
 
 async def _rewrite(db: Any, owner: Any, before: str, after: str) -> int:

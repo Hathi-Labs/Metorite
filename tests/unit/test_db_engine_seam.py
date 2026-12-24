@@ -380,7 +380,6 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
     # Task 4637: 2, after the GET verify fallback left. The two are the
     # tenant-discovery reads (H2_TENANT_DISCOVERY_SITES below).
     "apps/services/gateway/gateway/routes/whatsapp/transport/webhook.py": 2,
-    "apps/services/gateway/gateway/routes/whatsapp/transport/bridge.py": 5,
     "apps/services/gateway/gateway/routes/whatsapp/scheduler.py": 2,
     "apps/services/gateway/gateway/routes/whatsapp/automation/transcription.py": 1,
     "apps/services/gateway/gateway/routes/whatsapp/automation/groups.py": 1,
@@ -878,6 +877,13 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "and each call of `expire_due` after it binds one organization with "
         "`tenant_session`. The loop starts only while "
         "`PACKAGE_EXPIRY_ENABLED` is on",
+    ("apps/services/gateway/gateway/studio/backups_loop.py",
+     "_organization_ids"):
+        "STU-MCP S3a (task 6507): which organizations the daily end of old "
+        "Studio data backups looks at. It lists the RLS-EXEMPT `organization` "
+        "table, so it does not go blind. Each delete after it runs in "
+        "`data_backups.drop_expired`, which binds one organization with "
+        "`tenant_session`. It reads no flag, so a backup never outlives its life",
     ("apps/services/gateway/gateway/studio/files_sweep.py",
      "_organization_ids"):
         "STU-FILE slice 5 (task 5773): which organizations the daily sweep of "
@@ -1017,7 +1023,7 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "second engine.",
     ),
     "packages/acb_auth/acb_auth/access.py": (
-        11,
+        12,
         "reviewed access-resolution sites: `mirror_identity_membership` / "
         "`mirror_membership_status` / `purge_identity_shadow` (write only the "
         "RLS-EXEMPT shadow tables user_identity/org_membership — unbound by "
@@ -1039,7 +1045,10 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "shadow to find `invited` rows — unbound by design; its WRITES go "
         "through `tenant_session`); the entry was stale for a day because "
         "this fence was red on the drift, which is exactly the state it "
-        "exists to prevent — measured by WS-36's verifier.",
+        "exists to prevent — measured by WS-36's verifier. Raised 11→12 for "
+        "SGN-1's `read_person_row`: it reads the EXEMPT `org_membership` shadow "
+        "to find WHICH org holds an address, so it cannot bind one. The "
+        "`app_user` read then runs in `tenant_session(org)`.",
     ),
     "packages/acb_auth/acb_auth/offboard.py": (
         1,
@@ -1051,7 +1060,7 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "operator member door calls it too. It stays ONE open.",
     ),
     "packages/acb_auth/acb_auth/console_resolve.py": (
-        6,
+        7,
         "the control-plane sign-in resolver's reads — RLS-EXEMPT tables only "
         "(`user_identity` / `org_membership` / `organization`); the console "
         "plane is cross-tenant by design (see `_ALLOWED_SYNC`'s customer_console "
@@ -1063,7 +1072,10 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "is impossible by construction rather than merely inconvenient — the "
         "sweep exists to CREATE the missing tenants, so there is nothing to "
         "bind to until it has run. Its write is not here: it goes through "
-        "`provision_local_organization`, i.e. migration 179's own statement.",
+        "`provision_local_organization`, i.e. migration 179's own statement. "
+        "Raised 6→7 for SGN-1's `_is_tenant_org`: one read of the EXEMPT "
+        "`organization` table that asks if a Console slug names the tenant org "
+        "of the landing. It writes nothing.",
     ),
     "packages/acb_auth/acb_auth/email_otp.py": (
         1,

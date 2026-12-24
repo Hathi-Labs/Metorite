@@ -54,7 +54,7 @@
 #
 # EXIT 0: merge now. EXIT 1: merge origin/main into the branch, fix, push, and
 # wait for pr-check. EXIT 75: the release freeze (step 00). Wait, and run it again
-# later. Fence: tests/unit/test_premerge.py.
+# later. Fence: tests/unit/test_premerge.py and the two test_premerge_*_caps.py.
 # ════════════════════════════════════════════════════════════════════════════
 set -euo pipefail
 
@@ -348,8 +348,8 @@ stage "collision fences"
 # sides touch the front end, `tsc` runs on the merge result. An error that `tsc` also
 # reports on $BASE alone is not the merge's (main red must not block every PR).
 # Off with PREMERGE_TSC=0 (or the merge test off). A missing node_modules gets one `npm ci`.
-TSC_TIMEOUT="${PREMERGE_TSC_TIMEOUT:-240}"
-TSC_CMD="${PREMERGE_TSC_CMD:-npx tsc --noEmit -p tsconfig.json}"
+TSC_TIMEOUT="${PREMERGE_TSC_TIMEOUT:-300}"
+TSC_CMD="${PREMERGE_TSC_CMD:-node scripts/typecheck.mjs}"
 tsc_errors() { { grep -E 'error TS' "$1" || true; } | tr -d '\r' | sed -E 's/\([0-9]+,[0-9]+\)//' | sort -u; }
 # run_tsc <log> [keep]: keep = the seconds of the budget that stay for later stages (RESERVE).
 # It sets tsc_cut=1 when the budget, not PREMERGE_TSC_TIMEOUT, set the cap (tsc_cap_s seconds).

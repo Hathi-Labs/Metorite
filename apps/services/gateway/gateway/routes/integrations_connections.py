@@ -171,6 +171,8 @@ def may_connect(user: UserContext, provider: str) -> bool:
 #: The code of an error that the console may show. No provider text.
 _ERR_AUTH = "auth_failed"
 _ERR_SYNC = "sync_failed"
+#: The old personal WhatsApp number, whose connection ended (FO-70d).
+_ERR_RETIRED = "number_retired"
 
 
 def _row_href(app: str, owner: str | None, user: UserContext) -> str | None:
@@ -503,7 +505,15 @@ def _mailbox_row(r: Any) -> Row:
 
 
 def _whatsapp_row(r: Any, user: UserContext) -> Row:
-    failed = r.sync_status == "error"
+    from gateway.routes.whatsapp import reauth
+    from whatsapp_ingestion.providers.factory import retired_reason
+
+    # An old row of the retired personal bridge can still store 'live' (FO-70d).
+    retired = retired_reason(getattr(r, "provider", None)) is not None
+    failed = retired or r.sync_status == "error"
+    # WS-20 WA-C4b: Meta refused the token of the number, as `_mailbox_row`
+    # says it for a mailbox. It reads no flag, and a retired number wins.
+    refused = reauth.needs_reconnect(r)
     # WS-WB WB-1a (whatsapp_bots.md §6.2): an org number has no member owner.
     # It lists at org scope, with no owner and no link into a member's inbox.
     # Always on, with no flag. Fence: tests/unit/test_wa_event_pipeline_r8.py.
@@ -517,9 +527,10 @@ def _whatsapp_row(r: Any, user: UserContext) -> Row:
         owning_app="whatsapp",
         scope="org" if org_number else "member",
         owner=owner,
-        status="error" if failed else "connected",
+        status=("needs_reconnect" if refused else "error" if failed else "connected"),
         last_sync_at=_iso(r.last_synced_at),
-        last_error=_ERR_SYNC if failed else None,
+        last_error=(_ERR_AUTH if refused else _ERR_RETIRED if retired
+                    else _ERR_SYNC if failed else None),
         setup_href=_row_href("whatsapp", owner, user),
         can_disconnect=False,
         detail={"provider": str(getattr(r, "provider", None) or "cloud")},

@@ -484,7 +484,7 @@ describe("no raw Tailwind palette colours", () => {
     "app/email/components/automation/ai-settings/fixDialog.tsx": 2,
     // 73 since WS-17 EM-G7: both OAuth chips left the banner (O-GM-5, and
     // review round 1: the banner gives no setup link).
-    "app/integrations/components/ApiKeysView.tsx": 43,
+    "app/integrations/components/ApiKeysView.tsx": 40,
     "app/notes/components/BotIdentitySection.tsx": 4,
     "app/notes/components/LiveDock.tsx": 2,
     "app/observability/page.tsx": 26,
@@ -917,7 +917,6 @@ describe("selects and file pickers go through the primitives", () => {
     "app/tasks/components/EngageView.tsx": 2,
     "app/tasks/components/TaskSettingsModal.tsx": 1,
     "app/calendar/components/PlanDayPanel.tsx": 1,
-    "app/whatsapp/calls/page.tsx": 1,
     "app/whatsapp/settings/categories/page.tsx": 1,
     "app/workflows/components/NodeInspector.tsx": 5, // WFC-2 took the agent select
     // OB-1c (task 1343): the invite role select moved here from OrganizationAdmin.tsx. Net debt does not grow.

@@ -1111,10 +1111,12 @@ class TestThePairIsRefused:
                 matched_rule_ids=[f.rule_b], pin_sender=True))
         async with _as_app(f.p, f.org):
             with pytest.raises(HTTPException) as exc:
-                await rules_mod.rule_feedback(bad, user=f.user)
+                await rules_mod.rule_feedback(
+                    bad, background=BackgroundTasks(), user=f.user)
             ok = await rules_mod.rule_feedback(rules_mod.RuleFeedbackRequest(
                 account_id=f.a, sender="news@vendor.test", expected=f.rule_a,
-                pin_sender=True), user=f.user)
+                pin_sender=True),
+                background=BackgroundTasks(), user=f.user)
         assert exc.value.status_code == 404
         assert ok["created"] is True, "the positive control learns the pattern"
         assert _count(f.admin, (
@@ -1148,11 +1150,13 @@ class TestThePairIsRefused:
             with pytest.raises(HTTPException) as exc:
                 await rules_mod.rule_feedback(rules_mod.RuleFeedbackRequest(
                     account_id=f.a, sender=RAVI, expected=f.label_rule_a,
-                    message_id=f.mail_b), user=f.user)
+                    message_id=f.mail_b),
+                    background=BackgroundTasks(), user=f.user)
             assert writes == [], "a provider label write reached the mail of B"
             ok = await rules_mod.rule_feedback(rules_mod.RuleFeedbackRequest(
                 account_id=f.a, sender=RAVI, expected=f.label_rule_a,
-                message_id=f.mail_a), user=f.user)
+                message_id=f.mail_a),
+                background=BackgroundTasks(), user=f.user)
         assert exc.value.status_code == 404
         assert ok["label_correction"]["added"] == ["Receipt"], "the control"
         assert writes == [(f.mail_a, ("Receipt",))], "one write, on the mail of A"
@@ -1172,10 +1176,12 @@ class TestThePairIsRefused:
             with pytest.raises(HTTPException) as exc:
                 await rules_mod.rule_feedback(rules_mod.RuleFeedbackRequest(
                     account_id=f.a, sender=RAVI, expected=f.fyi_rule_a,
-                    thread_id=f.thread_b), user=f.user)
+                    thread_id=f.thread_b),
+                    background=BackgroundTasks(), user=f.user)
             ok = await rules_mod.rule_feedback(rules_mod.RuleFeedbackRequest(
                 account_id=f.a, sender=RAVI, expected=f.fyi_rule_a,
-                thread_id=f.thread_a), user=f.user)
+                thread_id=f.thread_a),
+                background=BackgroundTasks(), user=f.user)
         assert exc.value.status_code == 404
         assert ok["status_correction"]["ok"] is True, "the control writes A's row"
         assert _status_rows(f, f.a, f.thread_b) == 0
@@ -1412,7 +1418,7 @@ def marked(family):
     f.shared = f"shared-{f.tag}@sender.test"
     f.thread = f"tshared-{f.tag}"
     f.rules = {}
-    history = learning_mod._AUTO_LEARN_MIN_CONSISTENT - 1
+    history = learning_mod._AUTO_LEARN_MIN_CONSISTENT
     for acc, addr, m in ((f.a, f.a_addr, "a"), (f.b, f.b_addr, "b")):
         mark = f"MARK-{m.upper()}"
         rid = _rule(f.admin, org=f.org, account=acc, name=f"Rule {mark}")
@@ -1566,7 +1572,7 @@ class TestEachLoaderReadsOneMailbox:
                         db, {"aid": marked.a, "days": 7}),
                     await digest_mod._digest_backlog_aging(db, marked.a, 50))
         totals, backlog = await _in_a(marked, read)
-        history = learning_mod._AUTO_LEARN_MIN_CONSISTENT - 1
+        history = learning_mod._AUTO_LEARN_MIN_CONSISTENT
         assert totals["inbox"] == 2 + history, "only the inbox mail of mailbox A"
         _only_a([b["subject"] for b in backlog])
 

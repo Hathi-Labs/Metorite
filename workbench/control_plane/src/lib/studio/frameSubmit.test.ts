@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { type ControlLike, type FormLike, isSubmitControl, submitOfClick, submitOfEnter } from "@/lib/studio/frameSubmit";
+import { type ControlLike, type FormLike, createClickGate, isSubmitControl, submitOfClick, submitOfEnter } from "@/lib/studio/frameSubmit";
 
 const form = (over: Partial<FormLike> & { buttons?: boolean } = {}): FormLike => ({
   noValidate: over.noValidate ?? false,
@@ -85,3 +85,42 @@ describe("Enter", () => {
     expect(submitOfEnter(enter, input({ form: null }))).toBeNull();
   });
 });
+
+describe("task 6671: a control submits only when it was a submit button at the start of the click", () => {
+  // Round 5: "Edit quote" (type="button") turned into the Save button (type="submit") while React handled the
+  // click, so the shim saved the quote. Mutation: let pressed() answer for a control that start() did not arm -> red.
+  it("a button that turns into a submit button during the click does not submit", () => {
+    const gate = createClickGate();
+    let attr = "button";
+    const swapped = button({ attr: null, getAttribute: (n) => (n === "type" ? attr : null) });
+    gate.start(swapped);
+    attr = "submit"; // the screen's own click listener re-rendered the button as Save
+    expect(isSubmitControl(swapped)).toBe(true);
+    expect(gate.pressed(swapped)).toBe(false);
+  });
+  it("a submit button submits once per click, and a second bubble of the same click does not", () => {
+    const gate = createClickGate();
+    const save = button();
+    gate.start(save);
+    expect(gate.pressed(save)).toBe(true);
+    expect(gate.pressed(save)).toBe(false);
+  });
+  it("a click that never bubbled leaves no stale arm for the next click (review of PR 4895)", () => {
+    // Click 1 on Save is stopped by the screen, so pressed() never runs; Save turns into Edit; click 2 on Edit turns
+    // it into Save again. Mutation: drop the delete in start() -> click 2 submits.
+    const gate = createClickGate();
+    let attr = "submit";
+    const el = button({ attr: null, getAttribute: (n) => (n === "type" ? attr : null) });
+    gate.start(el);
+    attr = "button";
+    gate.start(el);
+    attr = "submit";
+    expect(gate.pressed(el)).toBe(false);
+  });
+  it("nothing is armed for a click on no control", () => {
+    const gate = createClickGate();
+    gate.start(null);
+    expect(gate.pressed(null)).toBe(false);
+  });
+});
+

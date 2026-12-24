@@ -1070,6 +1070,15 @@ _REVIEW_READ_REASON = (
 )
 
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
+    # PJM-4 (one_projects_app.md §9g.3 rule 10).
+    ("DELETE", "/projects/nodes/{project_id}/grants/{grant_id}"): {
+        "only_if_unused": "The Undo of an assign in the app sends it. The chat has no Undo of "
+                          "an assign, and its card asks before each removal.",
+    },
+    ("GET", "/projects/assignees"): {
+        "project_id": "It marks the members for the picker of the app. The chat card reads the "
+                      "same answer from GET /projects/nodes/{project_id}/audience.",
+    },
     # WS-39 T-1: the team scope (`team_scope.py`). T-6 gives it to the chat.
     ("GET", "/projects/teams"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/tree"): {"team": _TEAM_SCOPE_REASON},
@@ -1377,7 +1386,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "emails": "A card passes the assignees that it names (task 3636)."},
     # RX-1: a held card reads these. No tool argument names them.
     ("GET", "/projects/nodes/{project_id}/audience"): {
-        "people": _HELD_CARD_REASON,
+        "people": "A card passes its assignees (RX-1, and PJM-4: who joins the project).",
         "beyond": _HELD_CARD_REASON,
     },
     ("GET", "/projects/tasks/{task_id}/watchers"): {"audience": _HELD_CARD_REASON},

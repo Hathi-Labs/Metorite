@@ -194,9 +194,9 @@ that does not go through the email.
 
 - **No open-domain assistant.** The bot does not answer "write me a poem". This
   is Meta policy (§2.3), not a product preference.
-- **No unofficial transport.** The whatsmeow bridge in
-  `apps/services/whatsapp_bridge/` breaks WhatsApp's terms. A ban would remove
-  the channel for every customer at once. This channel never uses it.
+- **No unofficial transport.** The whatsmeow library breaks WhatsApp's
+  terms. A ban would remove the channel for every customer at once. This
+  channel never uses it. FO-70d deleted the old bridge for personal numbers.
 - **No number per customer org** in this workstream. It is an upgrade path
   (§10, Q2).
 - **No iMessage, SMS or Telegram.** iMessage needs a third-party relay (Linq or
@@ -540,6 +540,7 @@ before the first part of its reply goes out, and nothing runs it again.
   | Wrong, used or expired code (one text for all three) | "That link code did not work. Open My Profile in Metorite and get a new link." |
   | The phone belongs to another person | "This phone is already linked to another Metorite account. Unlink it there first." |
   | Too many failed codes | The same text as a wrong code |
+  | Linked phone, a photo, a video, a file or a voice note (FILES-5, task 6748) | "I cannot read photos, files or voice notes on WhatsApp yet. Type your question here, or add the photo or file to a chat in Metorite." At most one a minute for each phone |
   | Success | "Linked to <org name> as <member name>. Ask me about your tasks, projects or calendar." |
 
   One text covers wrong, used and expired codes, so a reply never tells a

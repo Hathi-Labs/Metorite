@@ -101,6 +101,8 @@ EXPECTED_BLOCKS: dict[str, set[str]] = {
     "expenses": {"code"},
     "helpdesk": {"code"},
     "recruiting": {"code"},
+    "spare-parts": {"code"},
+    "shipments": {"code"},
     "field-visits": {"board", "form", "table", "detail", "stat", "chart"},
     "support-desk": {"board", "form", "table", "detail", "stat", "chart"},
     "purchase-requests": {"board", "form", "table", "detail", "stat", "chart"},
@@ -211,7 +213,8 @@ def test_a_framed_template_declares_a_rail_over_its_pages(tid: str) -> None:
 OWN_RAIL = ("shipment-tracker", "site-survey")
 #: The templates that still have no `nav`: the client draws the default rail for them (§5.5 rule 3).
 #: A reference app (task 5554) has no `nav` either: the `AppShell` of its screen is its rail.
-NO_RAIL = ("expense-claims", "hiring", "spares", "operations", "quote-builder", "leave-planner", "purchasing", "expenses", "helpdesk", "recruiting")
+NO_RAIL = ("expense-claims", "hiring", "spares", "operations", "quote-builder", "leave-planner", "purchasing", "expenses", "helpdesk", "recruiting",
+           "spare-parts", "shipments")
 
 
 def test_a_template_has_a_rail_from_af9_or_k7_k8_or_none_on_purpose() -> None:
@@ -415,6 +418,43 @@ def test_each_reference_app_file_holds_no_look_of_its_own(tid: str) -> None:
         assert not found, f"{tid}/{path}: a class inside a template expression: {found}"
 
 
+@pytest.mark.parametrize("tid", CODE_IDS)
+def test_no_reference_app_counts_the_changes_of_its_page(tid: str) -> None:
+    """Task 6459. The page holds the count, because a clicked save and an approval card have two limits. An app asks."""
+    files = reg.get_template_files(tid)
+    for path, text in files.items():
+        assert "CHANGES_PER_PAGE" not in text, f"{tid}/{path}: use useChangesLeft of the kit"
+        assert not re.search(r"sent its \d+ changes|sends \d+ at most", text), f"{tid}/{path}: a limit in words"
+    screens = [t for p, t in files.items() if re.fullmatch(r"screens/[^/]+/index\.tsx", p)]
+    assert all("useChangesLeft(door, " in t for t in screens), tid
+
+
+def test_no_form_opens_while_a_change_is_on_its_way() -> None:
+    """Task 6459. The end of a save closes or replaces the open form, so a form that opens then loses its text."""
+    quotes = reg.get_template_files("quote-builder")
+    buys = reg.get_template_files("purchasing")
+    leave = reg.get_template_files("leave-planner")["screens/leave/index.tsx"]
+    for text in (quotes["screens/quotes/editor.tsx"], buys["screens/purchases/editor.tsx"]):
+        assert "<fieldset disabled={busy}" in text
+    assert re.search(r'icon="Pencil" disabled=\{saving\}', quotes["screens/quotes/index.tsx"])
+    assert re.search(r'icon="Pencil" disabled=\{busy\}', buys["screens/purchases/index.tsx"])
+    # The PO goes to the vendor of the first press, so the page may not show another choice while the card waits.
+    view = buys["screens/purchases/view.tsx"]
+    assert "<fieldset disabled={props.busy}" in view and "disabled={busy} onClick={() => onChoose(q.key)}" in view
+    forms = reg.get_template_files("leave-planner")["screens/leave/forms.tsx"]
+    assert "<fieldset disabled={sending}" in forms and "<fieldset disabled={saving}" in forms
+    # A button that sends nothing at none left must not look ready.
+    assert forms.count("disabled={!canWrite}") == 2 and leave.count("canWrite={left > 0}") == 1
+    # A sample request saves nothing, so it needs no change.
+    assert "canWrite={showSamples || left > 0}" in leave
+    for text in (quotes["screens/quotes/index.tsx"], buys["screens/purchases/index.tsx"]):
+        assert text.index("if (at !== formRun.current) return;") < text.index("const startNew")
+    opens = [line for line in leave.splitlines() if "setEditing(p)" in line]
+    assert len(opens) == 3, opens
+    assert "disabled={busy} aria-label={`Edit ${row.name}`}" in leave and "p && !busy &&" in leave
+    assert "disabled={busy || isSample(row.id)}" in leave
+
+
 def test_the_back_field_of_each_lines_relation_is_hot() -> None:
     """A screen reads the lines of one record by this field. The store refuses a cold filter above SMALL_OBJECT."""
     seen = set()
@@ -425,7 +465,7 @@ def test_the_back_field_of_each_lines_relation_is_hot() -> None:
                 if field.get("lines"):
                     seen.add(tid)
                     assert objects[field["to"]][field["lines"]].get("hot") is True, (tid, name, field["key"])
-    assert seen >= {"expenses", "helpdesk", "purchasing", "quote-builder", "recruiting"}
+    assert seen >= {"expenses", "helpdesk", "purchasing", "quote-builder", "recruiting", "shipments", "spare-parts"}
 
 
 def test_a_reference_app_is_served_only_to_a_code_first_org(monkeypatch) -> None:
@@ -491,7 +531,7 @@ def test_a_reference_app_with_no_files_is_refused_before_any_read(monkeypatch) -
 
 def test_each_replaced_template_is_a_block_template_and_its_heir_a_reference_app() -> None:
     assert reg.REPLACED_BY == {"purchase-requests": "purchasing", "expense-claims": "expenses", "support-desk": "helpdesk",
-                               "hiring": "recruiting"}
+                               "hiring": "recruiting", "spares": "spare-parts", "shipment-tracker": "shipments"}
     for old, new in reg.REPLACED_BY.items():
         assert old in IDS and old not in reg.CODE_TEMPLATE_IDS, old
         assert new in reg.CODE_TEMPLATE_IDS, new

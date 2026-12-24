@@ -28,6 +28,7 @@ from gateway.routes.email.automation.actions import (  # noqa: F401
     apply_label,
     correct_applied_labels,
     mirror_label,
+    mirror_removal,
     push_label,
     remove_label,
 )
@@ -51,14 +52,12 @@ from gateway.routes.email.automation.identity import (
 )
 from gateway.routes.email.automation.jobs import JobTracker
 from gateway.routes.email.automation.learning import (
-    _ai_confirms_sender_pattern,
+    SenderPin,
     _is_auto_learnable_rule,
-    _sender_consistent_for_rule,
-    _sender_is_a_correspondent,
+    learn_sender_pin,
 )
 from gateway.routes.email.automation.rules import (
     NEW_MAIL_FLOOR_SQL,
-    _upsert_rule_pattern,
     proposes_only,
 )
 from gateway.routes.email.automation.senders import _maybe_block_cold
@@ -818,6 +817,11 @@ async def undo_execution(
                         f"removed label(s): {', '.join(labels)}")
                 except Exception:  # noqa: BLE001
                     pass
+                else:
+                    # Outside the ``try``: a database error must not hide in
+                    # it. A refused push keeps the label here too (task 6640).
+                    if row.message_id:
+                        await mirror_removal(db, str(row.message_id), labels)
         await db.execute(text(
             "UPDATE email_executed_rules SET status='UNDONE' WHERE id=:eid"
         ), {"eid": exec_id})
@@ -1375,7 +1379,7 @@ async def run_rules_on_message(
                     "actions": [], "unavailable": True}
         # An apply (never a dry-run) with a guaranteed fallback match, so
         # log_no_match is off — this path always has something to apply.
-        await _apply_matches(
+        pin = await _apply_matches(
             db, provider, row, frm, email, matches,
             apply=True, dry_run=False, about=about, forms=forms,
             account_user=acc.user_id, account_id=req.account_id,
@@ -1393,7 +1397,7 @@ async def run_rules_on_message(
         primary = matches[0]
         # Task 3995: in a held conversation no rule ran, and the answer says so.
         held = primary.get("suppressed") == mark_done.HELD_SUPPRESSION
-        return {
+        answer = {
             "matched": True, "applied": not held,
             "rule": {"id": primary["rule"]["id"], "name": primary["rule"]["name"]},
             "reason": mark_done.HELD_SKIP_REASON if held else primary["reason"],
@@ -1402,16 +1406,22 @@ async def run_rules_on_message(
             "categories": list(fresh.categories or []) if fresh else [],
             "folder": fresh.folder if fresh else None,
         }
+    # After the commit, with no session open (EM-T4a-3 item 8). Never raises.
+    await learn_sender_pin(pin)
+    return answer
 
 
 async def _apply_and_log_match(
     db: Any, provider: Any, r: Any, frm: dict[str, Any], email: dict[str, str],
     match: dict[str, Any], apply: bool, about: str, forms: SignatureForms,
     account_user: str, account_id: str, *, sole_match: bool = True,
-) -> None:
+) -> SenderPin | None:
     """Apply one matched rule's actions (or compute a dry-run preview) and log an
     email_executed_rules row. Shared by the auto-run and process-past jobs so
-    multi-rule execution behaves identically in both."""
+    multi-rule execution behaves identically in both.
+
+    Returns the sender pin that this match may teach, or None. The caller gives
+    it to ``learn_sender_pin`` after its block commits (EM-T4a-3 item 8)."""
     rule = match["rule"]
     if match.get("suppressed"):
         # Single thread classification: this rule DID match the message in
@@ -1435,7 +1445,8 @@ async def _apply_and_log_match(
                        if match["suppressed"] == mark_done.HELD_SUPPRESSION
                        else "Suppressed: part of a conversation — the thread's "
                             "status is the classification.")})
-        return
+        return None
+    pin: SenderPin | None = None
     action_errors: list[dict[str, str]] = []
     gone_reason: str | None = None
     pmid = r.provider_message_id
@@ -1476,7 +1487,7 @@ async def _apply_and_log_match(
         # picks a rule, cache the sender→rule as a learned FROM pattern so future
         # mail from that sender short-circuits the LLM. Consistency-gated like
         # inbox-zero's analyze-sender-pattern: only learn once the sender has
-        # CONSISTENTLY matched this one rule (≥3 incl. now), so a single early
+        # CONSISTENTLY matched this one rule, so a single early
         # misclassification can't entrench itself. Best-effort.
         #
         # NEVER auto-learn a sender→rule pattern for the conversation-status rules
@@ -1489,9 +1500,9 @@ async def _apply_and_log_match(
         # `sole_match` is the multi-rule guard. With multi_rule_execution on
         # (it is, on the live account) one message legitimately matches several
         # rules, and _apply_and_log_match is called once per match IN A LOOP —
-        # so the first rule's consistency check reads a log that does not yet
+        # so the first rule's consistency check read a log that did not yet
         # contain its own siblings, and the "no other rule ever matched this
-        # sender" invariant is unenforceable. Live result: Info@yourstory.com
+        # sender" invariant was unenforceable. Live result: Info@yourstory.com
         # was pinned to Marketing although every one of its messages matches
         # Marketing + Newsletter or Marketing + Cold Email, and the pattern then
         # short-circuits the classifier down to the single pinned rule.
@@ -1504,27 +1515,17 @@ async def _apply_and_log_match(
         # message Outlook had already re-keyed were three votes for pinning that
         # sender forever, off a mailbox that was never touched.
         #
-        # Order matters: the cheap local checks gate the one that costs a model
-        # call, so the verdict is only ever asked about a sender that has
-        # already earned it.
+        # EM-T4a-3 item 8: these checks need no database. The rest of the gate,
+        # with its model call, runs after this block commits, with no session
+        # open (`learning.learn_sender_pin`).
         if (status == "APPLIED"
                 and sole_match and match.get("source") == "ai" and sender
                 and rule.get("id")
                 and not _is_conversation_status_rule(rule)
-                and _is_auto_learnable_rule(rule)
-                and not await _sender_is_a_correspondent(db, account_id, sender)
-                and await _sender_consistent_for_rule(
-                    db, account_id, sender, str(rule["id"]))
-                and await _ai_confirms_sender_pattern(
-                    db, account_id, sender, rule, message_id=str(r.id))):
-            try:
-                await _upsert_rule_pattern(
-                    db, account_id, str(rule["id"]), sender, False, "AI",
-                    "Auto-learned from a consistent AI match history", str(r.id),
-                    getattr(r, "thread_id", None), pattern_type="FROM")
-            except Exception as e:  # noqa: BLE001 — never fail a rule run on this
-                _log.warning("email.auto_learn_pattern_failed",
-                             account_id=account_id, error=str(e)[:160])
+                and _is_auto_learnable_rule(rule)):
+            pin = SenderPin(
+                account_id=account_id, sender=sender, rule=rule,
+                message_id=str(r.id), thread_id=getattr(r, "thread_id", None))
     else:
         actions_taken = [a["type"] for a in rule["actions"]]
         # A dry-run preview, or the proposal of a manual rule (G5).
@@ -1546,6 +1547,7 @@ async def _apply_and_log_match(
         "acts": json.dumps(actions_taken),
         "reason": gone_reason or match["reason"],
         "msrc": match.get("source"), "aerr": json.dumps(action_errors)})
+    return pin
 
 
 async def _apply_matches(
@@ -1553,7 +1555,7 @@ async def _apply_matches(
     matches: list[dict[str, Any]], *, apply: bool, dry_run: bool,
     about: str, forms: SignatureForms, account_user: str, account_id: str,
     log_no_match: bool = True, cold_blocker: str | None = None,
-) -> None:
+) -> SenderPin | None:
     """Apply already-classified ``matches`` and log to ``email_executed_rules``
     — the match→apply tail shared by the live runner (``_run_rules_job``), the
     single-message re-run (``run_rules_on_message``), and process-past.
@@ -1569,6 +1571,10 @@ async def _apply_matches(
     last (a message is "processed" only once everything that reads it has run).
     Call ``_stamp_processed_watermark`` at the call site after that work.
 
+    Returns the sender pin that the match may teach, or None. Give it to
+    ``learn_sender_pin`` AFTER the block commits, never inside it (EM-T4a-3
+    item 8). Only a sole match teaches, so there is one pin at most.
+
     Task 3995: in a thread that the member marked done by hand, each match is
     suppressed and the cold blocker does not run. This is the one choke point of
     the three apply paths, and Process past reaches it with no resolver.
@@ -1579,9 +1585,10 @@ async def _apply_matches(
     if held:
         matches = mark_done.hold_matches(matches)
         cold_blocker = None
+    pin: SenderPin | None = None
     if matches:
         for match in matches:
-            await _apply_and_log_match(
+            pin = await _apply_and_log_match(
                 db, provider, r, frm, email, match, apply,
                 about, forms, account_user, account_id,
                 sole_match=len(matches) == 1,
@@ -1589,9 +1596,9 @@ async def _apply_matches(
         if apply and not dry_run and not held:
             await mark_done.recheck_after_io(
                 db, provider, account_id, [r.thread_id])
-        return
+        return pin
     if dry_run or not log_no_match:
-        return
+        return None
     # No rule matched — log a SKIPPED row so History shows a "No match found"
     # entry, then (live runs only) let the cold-email blocker look.
     await db.execute(text(
@@ -1609,6 +1616,7 @@ async def _apply_matches(
             db, provider, account_id, str(r.id),
             r.provider_message_id, email, cold_blocker,
         )
+    return None
 
 
 async def _stamp_processed_watermark(
@@ -1920,7 +1928,7 @@ async def _process_past_emails_job(
                 if matches:
                     matches, skipped_now = _backfill_matches(matches, draft_replies)
                     drafts_skipped += skipped_now
-                await _apply_matches(
+                pin = await _apply_matches(
                     db, provider, r, frm, email, matches,
                     apply=apply, dry_run=dry_run, about=about,
                     forms=forms, account_user=account_user,
@@ -1928,6 +1936,9 @@ async def _process_past_emails_job(
                 )
                 await _stamp_processed_watermark(
                     db, r.id, provider=provider, dry_run=dry_run)
+            # After the commit, and before the next row reads the patterns
+            # (EM-T4a-3 item 8). Never raises.
+            await learn_sender_pin(pin)
             # Remember the NEWEST in-range message per thread and what it
             # matched. Rows are oldest-first (deliberately, so learning builds
             # chronologically), so the last write per thread is its newest.
@@ -2216,7 +2227,7 @@ async def _run_rules_job(
                     # A skip has no per-message match, so it logs no "No
                     # rule matched" line and never runs the cold blocker
                     # (D2, also when `_determined_matches` raised).
-                    await _apply_matches(
+                    pin = await _apply_matches(
                         db, provider, r, frm, email, matches,
                         apply=apply, dry_run=dry_run, about=about,
                         forms=forms, account_user=account_user,
@@ -2226,6 +2237,9 @@ async def _run_rules_job(
                     await _project_and_stamp(
                         db, provider, account_id, r, matches,
                         dry_run=dry_run, projected_threads=projected_threads)
+                # After Block W commits, and before the next row reads the
+                # patterns (EM-T4a-3 item 8). Never raises.
+                await learn_sender_pin(pin)
             except LLMUnavailable as exc:
                 # From Block R, from the ask, or from the resolver at the head
                 # of Block W, before any write. The block rolls back, so the

@@ -575,7 +575,7 @@ describe("the ready apps map with no problem view", () => {
   const dir = resolve(__dirname, "../../../../../packages/acb_common/acb_common/studio_templates");
   const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
 
-  it("finds the fifteen ready apps", () => {
+  it("finds the seventeen ready apps", () => {
     // WS-OPS OPM-1 adds `operations.json`. The flag OPS_APPS_ORGS gates it in the routes.
     // Task 5554 adds the two reference apps, `leave_planner.json` and `quote_builder.json`. Each holds one code view,
     // and its screen draws the rest. The flag STUDIO_CODE_FIRST_ORGS gates them in the routes.
@@ -583,9 +583,12 @@ describe("the ready apps map with no problem view", () => {
     // Task 6419 adds the fourth, `expenses.json`, which replaces `expense_claims.json` for a code-first org.
     // Task 6422 adds the fifth, `helpdesk.json`, which replaces `support_desk.json` for a code-first org.
     // Task 6445 adds the sixth, `recruiting.json`, which replaces `hiring.json` for a code-first org.
+    // Task 6678 adds the seventh, `spare_parts.json`, which replaces `spares.json` for a code-first org.
+    // Task 6713 adds the eighth, `shipments.json`, which replaces `shipment_tracker.json` for a code-first org.
     expect(files.sort()).toEqual([
       "expense_claims.json", "expenses.json", "field_visits.json", "helpdesk.json", "hiring.json", "leave_planner.json", "operations.json",
-      "purchase_requests.json", "purchasing.json", "quote_builder.json", "recruiting.json", "shipment_tracker.json", "site_survey.json", "spares.json",
+      "purchase_requests.json", "purchasing.json", "quote_builder.json", "recruiting.json", "shipment_tracker.json", "shipments.json", "site_survey.json",
+      "spare_parts.json", "spares.json",
       "support_desk.json",
     ]);
   });
@@ -746,5 +749,39 @@ describe("mapView: the row actions of a table (STU task 4849)", () => {
     const data = (m as unknown as { node: { props: { data: Record<string, unknown> } } }).node.props.data;
     expect("rowActions" in data).toBe(false);
     expect(data.editable).toBe(true);
+  });
+});
+
+/**
+ * Task 5149. The aggregate read refuses a literal `me`, so a tile of "my" records never loaded.
+ * Mutation: return the chart and stat node before the `me` step, and the first two tests turn red.
+ */
+describe("mapView: a stat or a chart tile with a `me` filter", () => {
+  const owned = {
+    ...visit,
+    fields: [
+      ...(visit.fields as unknown as object[]),
+      { key: "assignee", type: "person", label: "Assignee", required: false, many: false, options: null, to: null, hot: true },
+    ],
+  } as unknown as ObjectRow;
+  const filter = [{ field: "assignee", op: "eq", value: "me" }, { field: "title", op: "eq", value: "me" }];
+  const tile = (block: "stat" | "chart") =>
+    view({ id: "mine", block, source: { action: "count_visits", args: { filter, ...(block === "chart" ? { kind: "bar" } : {}) } } });
+
+  for (const block of ["stat", "chart"] as const) {
+    it(`sends the email of the member for a person field of a ${block} tile`, () => {
+      const m = mapView(tile(block), ctx({ objects: [owned], email: "Asha@Example.com" }));
+      expect(m?.kind).toBe("node");
+      if (m?.kind !== "node") return;
+      // The text field keeps its word: the token means the member on a person field only.
+      expect(m.node.props.source).toEqual({
+        action: "object:visit.aggregate",
+        args: { filter: [{ field: "assignee", op: "eq", value: "asha@example.com" }, { field: "title", op: "eq", value: "me" }] },
+      });
+    });
+  }
+
+  it("waits for the email, and does not read with the token", () => {
+    expect(mapView(tile("stat"), ctx({ objects: [owned], email: null }))).toEqual({ kind: "loading" });
   });
 });

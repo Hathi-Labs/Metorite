@@ -875,6 +875,15 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.dataset_sweep_skipped", error=type(exc).__name__)
 
+    # Start the daily end of old Studio data backups (gateway/studio/
+    # backups_loop.py; spec ai_studio.md section 6.9). It has no flag, so a
+    # copy of member data never outlives its 30 days.
+    try:
+        from gateway.studio.backups_loop import start_studio_backups
+        _log.info("gateway.studio_backups", started=await start_studio_backups())
+    except Exception as exc:
+        _log.warning("gateway.studio_backups_skipped", error=type(exc).__name__)
+
     # Start the daily expiry of the package host (gateway/package_host/
     # expiry_loop.py; spec package_host.md section 6.2, WS-PKG PKG-10b). Each
     # day it archives each due install, and it deletes each install that
@@ -1133,6 +1142,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.datasets.sweep import stop_dataset_sweep
         await stop_dataset_sweep()
+    except Exception:
+        pass
+
+    # Stop the daily end of old Studio data backups.
+    try:
+        from gateway.studio.backups_loop import stop_studio_backups
+        await stop_studio_backups()
     except Exception:
         pass
 
@@ -1428,15 +1444,6 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # Meta webhook — verify-token on GET, signature on POST.
     "/whatsapp/webhook",
 
-    # The Go bridge posts inbound messages with X-Bridge-Secret (constant-time
-    # compare in whatsapp/transport/bridge.bridge_refusal).
-    "/whatsapp/bridge/ingest",
-    "/whatsapp/bridge/reclassify",
-    "/whatsapp/bridge/labels",
-    "/whatsapp/bridge/avatars",
-    "/whatsapp/bridge/paired",
-    "/whatsapp/bridge/avatars",
-
     # Meeting-bot worker callbacks — machine-authed by MEETING_BOT_TOKEN.
     "/notes/meetings/{meeting_id}/live/segment",
     "/notes/stt/bot-live-token",
@@ -1675,9 +1682,19 @@ async def _http_refusal(request: Request, exc: StarletteHTTPException):
 # raises the exception again after this handler answers.
 # ⚠️ The driver's message is NOT echoed. It names the pooler host and limits.
 # Fence: tests/unit/test_db_busy.py.
+# ⚠️ A write whose connection closed between two calls keeps the 500 (task 6737).
+# A drop during a call still answers 503 on a write (task 6754). The
+# mail can be gone already, and "try again" would send it twice. The clients
+# read a bare 500 as "check Sent first" (task 6029).
+def _answers_busy(method: Any, exc: BaseException) -> bool:
+    if method not in ("GET", "HEAD") and db_busy.is_connection_closed(exc):
+        return False
+    return db_busy.is_db_unavailable(exc)
+
+
 @app.exception_handler(Exception)
 async def _db_unavailable(request: Request, exc: Exception):
-    if db_busy.is_db_unavailable(exc):
+    if _answers_busy(request.method, exc):
         db_busy.mark()
         _log.warning(
             "db.unavailable",
@@ -1755,7 +1772,7 @@ async def _provider_sign_in_unchecked(request: Request, exc: ProviderSignInUnche
 # TOF-2d: the door sites of the failure log (tool_failure_log.md §4.2, D225).
 # * D1: a route that raises writes one `unhandled_500`. The tenant of the
 #   request is still bound here. `_db_unavailable` runs after the release.
-#   An exception that `db_busy` names writes none (a 503 is an answer).
+#   An exception that `_answers_busy` names writes none (a 503 is an answer).
 # * D2: a route that ANSWERS 500 writes `route_500`, and 502 or 504 writes
 #   `route_upstream`. A request that a capture site already recorded writes
 #   none (the request mark), so one failure has one writer.
@@ -1855,9 +1872,9 @@ def _route_template(scope: Any) -> str | None:
 
 def _door_record(scope: Any, app_obj: Any, exc: BaseException | None, code: str) -> None:
     """Record one door failure (D1 or D2). Never raises. An exception that
-    `db_busy` names writes none: its 503 is an answer (§4.1)."""
+    `_answers_busy` names writes none: its 503 is an answer (§4.1)."""
     try:
-        if exc is not None and db_busy.is_db_unavailable(exc):
+        if exc is not None and _answers_busy(scope.get("method"), exc):
             return
         template = _route_template(scope)
         method = scope.get("method")
@@ -2840,12 +2857,8 @@ except Exception:  # pragma: no cover
 
 try:
     from gateway.routes.whatsapp import router as _whatsapp_router
-    from gateway.routes.whatsapp import ws_router as _whatsapp_ws_router
 
     app.include_router(_whatsapp_router)
-    # Separate router: the feature gate's dependency needs an HTTP Request,
-    # which FastAPI never supplies to a WebSocket route. See core.ws_router.
-    app.include_router(_whatsapp_ws_router)
 except Exception:  # pragma: no cover
     pass
 

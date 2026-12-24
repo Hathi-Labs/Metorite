@@ -27,6 +27,11 @@ Fences:
 * ``tick-labels-after-commit`` (R8, task 6520). The label step of a tick runs
   after its commit. A fault of that step leaves the tick and the answer 200,
   and a tick that rolls back starts none.
+* ``fix-late-label`` (task 6488). A Fix whose label step ends as ``busy``
+  queues one step for after the answer, and no other end of a Fix does. That
+  step holds no session across a provider call or a sleep, it takes the long
+  waits, and it puts no label over a newer status. The companion is
+  ``test_the_late_label_fence_can_fail``.
 
 Run (real Postgres)::
 
@@ -683,15 +688,17 @@ def fix(env, monkeypatch):
         monkeypatch.setattr(rules_mod, name, mock)
 
     async def _post(**kw):
+        out.jobs = BackgroundTasks()
         body = {"account_id": _DC_ACC, "sender": "a@contoso.test",
                 "expected": "r-await", "thread_id": "t1",
                 "matched_rule_ids": ["r-news"], "pin_sender": True,
                 "guidance": "Quotes wait for them.", **kw}
         return await rules_mod.rule_feedback(
-            rules_mod.RuleFeedbackRequest(**body),
+            rules_mod.RuleFeedbackRequest(**body), background=out.jobs,
             user=SimpleNamespace(email="me@contoso.test"))
 
-    return SimpleNamespace(env=env, post=_post, **vars(mocks))
+    out = SimpleNamespace(env=env, post=_post, jobs=None, **vars(mocks))
+    return out
 
 
 async def test_the_fix_route_holds_no_session_across_the_correction(fix):
@@ -768,6 +775,143 @@ async def test_a_cleanup_fix_keeps_its_one_block(fix):
     assert fix.env.state["opens"] == 1
     assert got["status_correction"] is None
     assert got["learned"] == [{"rule_id": "r-news", "exclude": False}]
+
+
+# ── The late label of a busy Fix (task 6488) ───────────────────────────────
+
+
+#: A row that is busy for each try of the member's first block.
+_PAST_THE_MEMBER = len(label_settle._MEMBER_FIRST_DELAYS)
+
+
+@pytest.mark.parametrize("held_on", [False, True])
+async def test_a_busy_fix_gets_its_label_after_the_answer(
+        held_on, fix, monkeypatch):
+    """``fix-late-label``. The rows get free after the waits of the member."""
+    _flag(monkeypatch, held_on)
+    env = fix.env
+    env.db.busy = _PAST_THE_MEMBER + 3
+    before = env.db.labels()
+    got = await fix.post()
+    assert got["status_correction"] == {
+        "ok": True, "status": "AWAITING", "label": "Awaiting Reply",
+        "label_changed": False, "label_problem": "busy", "label_later": True}
+    # The answer is JSON, and the stamp of the write is not in it.
+    assert json.loads(json.dumps(got)) == got
+    assert str(env.db.status.classified_at.year) not in json.dumps(got)
+    assert env.db.labels() == before and env.provider.sent == []
+    assert len(fix.jobs.tasks) == 1
+
+    env.provider.seen.clear()
+    env.slept.clear()
+    await fix.jobs()
+    assert env.db.labels()["p3"] == ["Awaiting Reply"]
+    assert {k: set(v) for k, v in env.db.labels().items()} == env.provider.remote
+    assert {n for n, _o in env.provider.seen} == {"authenticate", "set_labels"}
+    assert _asks_inside_a_block(env.provider.seen) == []
+    assert env.slept == [(d, 0) for d in label_settle._FIRST_DELAYS[1:4]]
+    assert env.state["most"] == 1, "two sessions were open at once"
+
+
+async def test_the_late_label_fence_can_fail(fix, monkeypatch):
+    """The companion: a step that runs inside a block of its caller. The two
+    checks of ``fix-late-label`` see it."""
+    env, real = fix.env, replyzero_mod.settle_thread
+
+    async def _inside(*a, **kw):
+        async with label_settle._tenant_session():
+            return await real(*a, **kw)
+
+    env.db.busy = _PAST_THE_MEMBER + 1
+    await fix.post()
+    monkeypatch.setattr(replyzero_mod, "settle_thread", _inside)
+    env.provider.seen.clear()
+    env.slept.clear()
+    await fix.jobs()
+    assert _asks_inside_a_block(env.provider.seen) != []
+    assert [o for _d, o in env.slept] == [1]
+    assert env.state["most"] == 2
+
+
+@pytest.mark.parametrize("end", [
+    "not busy", "sign_in", "sign_in raises", "not saved", "cleanup rule"])
+async def test_no_other_end_of_a_fix_queues_a_label_step(end, fix):
+    env, body = fix.env, {}
+    if end == "sign_in":
+        env.provider.authed = False
+    elif end == "sign_in raises":
+        env.provider.authed = RuntimeError("timeout")
+    elif end == "not saved":
+        env.db.busy = 999
+        env.fail = lambda n: n == 2  # block 1 is the route
+    elif end == "cleanup rule":
+        body = {"expected": "r-news", "matched_rule_ids": []}
+    got = await fix.post(**body)
+    assert fix.jobs.tasks == []
+    assert "label_later" not in json.dumps(got)
+    if end == "not busy":
+        assert got["status_correction"] == {
+            "ok": True, "status": "AWAITING", "label": "Awaiting Reply"}
+
+
+async def test_the_learner_queues_no_label_step(env):
+    jobs = BackgroundTasks()
+    env.db.busy = 999
+    got = await replyzero_mod.apply_thread_status_correction(
+        _DC_ACC, "t1", "AWAITING_REPLY", automated=True, seen={},
+        background=jobs)
+    assert got["label_problem"] == "busy" and "label_later" not in got
+    assert jobs.tasks == []
+
+
+async def test_a_late_label_that_meets_busy_rows_says_so_once(fix):
+    env = fix.env
+    env.db.busy = 999
+    await fix.post()
+    before = env.db.labels()
+    env.slept.clear()
+    with structlog.testing.capture_logs() as caps:
+        await fix.jobs()
+    assert env.slept == [(d, 0) for d in label_settle._FIRST_DELAYS[1:]]
+    assert env.db.labels() == before and env.provider.sent == []
+    [log] = [c for c in caps if c["event"].startswith("email.fix_labels")]
+    assert log["event"] == "email.fix_labels_skipped"
+    assert log["account_id"] == _DC_ACC and log["problem"] == "busy"
+
+
+@pytest.mark.parametrize("why", sorted(_NO_CONN))
+@pytest.mark.parametrize("block", [1, 3])
+@pytest.mark.parametrize("times", [1, 2])
+async def test_a_late_label_block_with_no_connection_gets_one_retry(
+        times, block, why, fix):
+    """Block 1 of the step reads the mailbox, block 2 stores the token, and
+    block 3 is the first label block."""
+    env = fix.env
+    env.db.busy = _PAST_THE_MEMBER
+    await fix.post()
+    first = env.state["opens"] + block
+    env.fail = lambda n: _NO_CONN[why] if first <= n < first + times else False
+    with structlog.testing.capture_logs() as caps:
+        await fix.jobs()
+    assert (env.db.labels()["p3"] == ["Awaiting Reply"]) is (times == 1)
+    failed = [c for c in caps if c["event"] == "email.fix_labels_failed"]
+    assert [c["account_id"] for c in failed] == [_DC_ACC] * (times - 1)
+
+
+@pytest.mark.parametrize("what", ["thread gone", "write"])
+async def test_a_failed_lesson_keeps_the_late_label(what, fix):
+    """FastAPI drops the queue of a request that ends with an error. A failed
+    lesson is a success of the route, so the step still runs."""
+    if what == "thread gone":
+        fix.thread.side_effect = [None, HTTPException(status_code=404)]
+    else:
+        fix.guidance.side_effect = RuntimeError("no such column")
+    fix.env.db.busy = _PAST_THE_MEMBER
+    got = await fix.post()
+    assert got["lesson_saved"] is False
+    assert got["status_correction"]["label_later"] is True
+    await fix.jobs()
+    assert fix.env.db.labels()["p3"] == ["Awaiting Reply"]
 
 
 # ── R8 ─────────────────────────────────────────────────────────────────────
@@ -1133,7 +1277,8 @@ class TestTheLabelsOnPostgres:
             account_id=w.acc, sender="", expected=rid, message_id=w.new,
             guidance="A receipt needs no reply.")
         user = SimpleNamespace(email="b@contoso.test")
-        got = await rules_mod.rule_feedback(req, user=user)
+        got = await rules_mod.rule_feedback(
+            req, background=BackgroundTasks(), user=user)
         assert got["status_correction"]["ok"] is True
         assert "lesson_saved" not in got
         _isolated(w.p, "email_rule_guidance", w.acc, expect_b=1)
@@ -1143,7 +1288,8 @@ class TestTheLabelsOnPostgres:
                       r=rid)
 
         w.provider.during = ("authenticate", _gone)
-        got = await rules_mod.rule_feedback(req, user=user)
+        got = await rules_mod.rule_feedback(
+            req, background=BackgroundTasks(), user=user)
         assert got["status_correction"]["ok"] is True
         assert got["lesson_saved"] is False
 
@@ -1459,6 +1605,164 @@ class TestTheLabelsOnPostgres:
         assert self._status(w)[0] == (
             "DONE" if second == "task" else "AWAITING")
         assert self._all(w) == {"FYI" if first == "dismiss" else "Done"}
+
+    # ── the late label of a busy Fix (task 6488) ──
+
+    async def _busy_fix(self, w, key: str = "AWAITING_REPLY"):
+        """The REAL route, up to its answer, while a second transaction holds
+        one message row for longer than the member waits. Returns the jobs,
+        which the server runs after the answer."""
+        with w.p.admin_engine.begin() as c:
+            rid = str(c.execute(text(
+                "INSERT INTO email_rules (account_id, name, instructions, "
+                "enabled, system_type, organization_id) VALUES "
+                "(CAST(:a AS uuid), :n, 'x', true, :k, CAST(:o AS uuid)) "
+                "RETURNING id"), {"a": w.acc, "o": w.p.org_b, "k": key,
+                                  "n": f"{key} {uuid.uuid4().hex[:6]}"},
+            ).scalar_one())
+        jobs = BackgroundTasks()
+        w.monkeypatch.setattr(
+            label_settle, "_MEMBER_FIRST_DELAYS", (0, 0.02, 0.02))
+        with w.p.admin_engine.begin() as holder:
+            holder.execute(text(
+                "UPDATE email_messages SET updated_at = now() "
+                "WHERE id = CAST(:m AS uuid)"), {"m": w.old})
+            async with asyncio.timeout(20):
+                got = await rules_mod.rule_feedback(
+                    rules_mod.RuleFeedbackRequest(
+                        account_id=w.acc, sender="", expected=rid,
+                        thread_id=w.tid),
+                    background=jobs, user=SimpleNamespace(email=_B))
+        assert got["status_correction"]["label_problem"] == "busy"
+        assert got["status_correction"]["label_later"] is True
+        assert self._status(w)[1] == "Fix correction"
+        assert len(jobs.tasks) == 1
+        return jobs
+
+    def _stamps(self, w) -> dict:
+        [r] = _rows(w.p.admin_engine, "SELECT status, reason, classified_at, "
+                    "labels_before, labels_pushed_at FROM email_thread_status "
+                    f"{_BY_ACCOUNT} AND thread_id = :t", {"a": w.acc, "t": w.tid})
+        return dict(r)
+
+    @pytest.mark.parametrize("held_on", [False, True])
+    async def test_a_busy_fix_gets_its_label_later(
+            self, held_on, world, monkeypatch):
+        """``fix-late-label``. The status, the local label and the provider
+        agree in org B. Org A has a thread with the same id, and it keeps its
+        labels."""
+        w = world
+        _flag(monkeypatch, held_on)
+        self._quick(w, monkeypatch)
+        acc = _seed_account(w.p.admin_engine, org=w.p.org_a, owner="a@example.com")
+        mid = _seed_message(
+            w.p.admin_engine, org=w.p.org_a, account_id=acc, thread_id=w.tid,
+            received_at=w.at, categories=["Needs Reply"])
+        w.provider.remote[self._pmid(w, mid)] = {"Needs Reply"}
+        jobs = await self._busy_fix(w)
+        assert self._all(w) == {"Needs Reply", "Receipt"}, "the label is old"
+        await jobs()
+        assert self._status(w) == ("AWAITING", "Fix correction")
+        assert self._all(w) == {"Awaiting Reply"}
+        self._same_there(w)
+        assert set(w.provider.tenants) == {w.p.org_b}
+        assert self._labels(w, mid) == ["Needs Reply"]
+        assert w.provider.remote[self._pmid(w, mid)] == {"Needs Reply"}
+        _isolated(w.p, "email_thread_status", w.acc, expect_b=1)
+        assert _count_as(w.p.app_url, w.p.org_a, "SELECT count(*) FROM "
+                         f"email_thread_status {_BY_ACCOUNT}", {"a": acc}) == 0
+
+    @pytest.mark.parametrize("held_on", [False, True])
+    @pytest.mark.parametrize("key,label", [
+        ("DONE", "Done"), ("AWAITING_REPLY", "Awaiting Reply")])
+    async def test_a_second_fix_before_the_late_label_wins(
+            self, key, label, held_on, world, monkeypatch):
+        """Another status, and the same one. The late step of the first Fix
+        then changes nothing and sends nothing."""
+        w = world
+        _flag(monkeypatch, held_on)
+        self._quick(w, monkeypatch)
+        jobs = await self._busy_fix(w)
+        assert "label_changed" not in await self._fix(w, key)
+        row = self._stamps(w)
+        sent = AsyncMock()
+        monkeypatch.setattr(w.provider, "set_labels", sent)
+        await jobs()
+        assert self._stamps(w) == row
+        assert self._all(w) == {label}
+        self._same_there(w)
+        sent.assert_not_awaited()
+
+    @pytest.mark.parametrize("held_on", [False, True])
+    @pytest.mark.parametrize("newest_first", [False, True])
+    async def test_two_busy_fixes_end_with_the_label_of_the_second(
+            self, newest_first, held_on, world, monkeypatch):
+        w = world
+        _flag(monkeypatch, held_on)
+        self._quick(w, monkeypatch)
+        jobs = [await self._busy_fix(w), await self._busy_fix(w, "FYI")]
+        for job in reversed(jobs) if newest_first else jobs:
+            await job()
+        assert self._status(w) == ("FYI", "Fix correction")
+        assert self._all(w) == {"FYI"}
+        self._same_there(w)
+
+    @pytest.mark.parametrize("held_on", [False, True])
+    @pytest.mark.parametrize("when", ["before", "authenticate"])
+    @pytest.mark.parametrize("writer", ["rules", "no label"])
+    async def test_a_newer_rules_status_beats_the_late_label(
+            self, writer, when, held_on, world, monkeypatch):
+        """A rules job, or an automated write that brings no label, stores its
+        status before the late step or during its sign-in. The label of the old
+        Fix does not come back."""
+        w = world
+        _flag(monkeypatch, held_on)
+        self._quick(w, monkeypatch)
+        jobs = await self._busy_fix(w)
+
+        async def _newer() -> None:
+            await (self._rules_job(w) if writer == "rules"
+                   else self._machine(w, "FYI")())
+
+        if when == "before":
+            await _newer()
+        else:
+            w.provider.during = ("authenticate", _newer)
+        await jobs()
+        want, talk = (("NEEDS_REPLY", {"Needs Reply"}) if writer == "rules"
+                      else ("FYI", set()))
+        assert self._status(w)[0] == want
+        assert self._all(w) & set(mark_done._CONVERSATION_LABELS) == talk
+        self._same_there(w)
+
+    @pytest.mark.parametrize("held_on", [False, True])
+    async def test_the_late_label_marks_the_push_of_its_own_act(
+            self, held_on, world, monkeypatch):
+        """Task 6501, with ``EMAIL_STALE_LABEL_ORGS`` on. Equal stamps mean that
+        the push did not finish. A late job never marks the push of a newer
+        act.
+
+        A KNOWN LIMIT: the second Fix comes while the first one is open. Its own
+        job ends whole, and the act stays open until part 2b. Nothing stored
+        says that no message refused the first one."""
+        w = world
+        _flag(monkeypatch, held_on)
+        monkeypatch.setattr(get_settings(), "email_stale_label_orgs",
+                            w.p.org_b, raising=False)
+        self._quick(w, monkeypatch)
+        first = await self._busy_fix(w)
+        row = self._stamps(w)
+        assert row["labels_pushed_at"] == row["classified_at"]
+        assert row["labels_before"] == ["Needs Reply", "Receipt"]
+        second = await self._busy_fix(w, "FYI")
+        newer = self._stamps(w)
+        assert newer["classified_at"] > row["classified_at"]
+        await first()
+        assert self._stamps(w) == newer, "it marked the push of a newer act"
+        await second()
+        assert self._stamps(w) == newer
+        assert self._all(w) == {"FYI"}
+        self._same_there(w)
 
     # ── the tick of a task from an email (task 6520) ──
 

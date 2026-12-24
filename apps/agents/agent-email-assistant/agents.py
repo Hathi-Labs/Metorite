@@ -3480,14 +3480,63 @@ def _insight_line(n: int, row: dict[str, Any]) -> str:
 #: What a total can miss, beside each period (MIQ-9c, review round 1). The job
 #: (``insights_job._BATCH_SQL``) reads the mail of the last 24 hours, and then
 #: the backlog with the OLDEST first. So the mail that waits is often of this
-#: year, and the text never says "older mail". It gives no count, because the
-#: route does not know how much mail waits.
+#: year, and the text never says "older mail". The first line is for an answer
+#: with no count of the mail that waits. ``_insight_unread`` gives the count of
+#: a period (MIQ-9d). The second line is the rule of MIQ-9e and MIQ-9j, and its number is
+#: ``insights_store.SENT_AGAIN_DAYS``.
 _INSIGHT_COVER = (
     "These facts cover only mail that Insights has read. Mail of this period can still "
     "wait, so a total can be too low, and an empty answer does not prove none. Say so.",
-    "Equal facts with no number (one type, amount, currency and sender) count once, so "
-    "two equal orders can show as one.",
+    "Equal facts with no number (one type, amount, currency and sender) count once when they "
+    "are in one mail, in one thread, or at most 21 days apart. So two equal orders can show "
+    "as one, and a late reminder, or one in another thread, can show as a second order. An "
+    "order with no number in the thread of an equal numbered order does not count apart. "
+    "A number that comes again from one company with the same type, amount and currency "
+    "counts once, in the period of the mail that Insights read first. "
+    "So monthly orders with one number, or equal payments or credits on one invoice, can "
+    "show as one, and a resent receipt or credit as two.",
 )
+
+
+def _insight_unread(data: dict[str, Any]) -> list[str]:
+    """What the totals of a period miss, from ``unread`` of the route (MIQ-9d).
+
+    ⚠️ No count is not a count of 0. An answer with no ``unread``, or None after
+    a slow count, gets the fixed warning. And 0 is not "each mail was read": the
+    job can finish a mail whose files came later, and before MIQ-9h it finished
+    a mail whose text came later. The numbers are for all mail of the period,
+    because a mail that nobody read has no customer and no type yet. The text
+    says so."""
+    unread = data.get("unread")
+    unread = unread if isinstance(unread, dict) else {}
+    waiting, gave_up, off = (unread.get(k) for k in ("waiting", "gave_up", "off"))
+    if not all(isinstance(n, int) for n in (waiting, gave_up, off)):
+        return [_INSIGHT_COVER[0]]
+    lines = []
+    if waiting:
+        many = f"more than {waiting:,}" if unread.get("more") else f"{waiting:,}"
+        lines.append(
+            f"Imported inbox and archive mail of this period that Insights has not read "
+            f"yet: {many}. It can be from any sender or customer, so a total can be too "
+            "low, and an empty answer does not prove none. Say so, with the number.")
+    if gave_up:
+        lines.append(
+            f"Mail of this period that Insights could not read: {gave_up:,}. It can "
+            "include mail that is in the trash now. Its facts can be missing, so a total can "
+            "be too low. Say so.")
+    if off:
+        lines.append(
+            f"Mailboxes here with Insights off: {off}. Insights does not read their mail, "
+            "so a total can be too low. Say so.")
+    if lines:
+        return lines
+    if not data.get("enabled"):  # No mailbox at all, so nothing was read.
+        return [_INSIGHT_COVER[0]]
+    return ["No imported inbox or archive mail of this period waits for Insights. A total can "
+            "still miss facts, for example of mail that it skips, of mail whose files were not "
+            "loaded when it ran, of older mail that it closed before the text was loaded, or "
+            "of mail that it read only in part. Some files, such as a scan or a spreadsheet, "
+            "give no facts."]
 
 
 def _insight_period(data: dict[str, Any], window: str, typed: bool) -> list[str]:
@@ -3503,7 +3552,7 @@ def _insight_period(data: dict[str, Any], window: str, typed: bool) -> list[str]
         days = f"mail of {since} to {until}"
     else:
         days = f"mail from {since} on" if since else f"mail up to {until}"
-    lines = [f"Period: {days} ({zone}).", *_INSIGHT_COVER]
+    lines = [f"Period: {days} ({zone}).", *_insight_unread(data), _INSIGHT_COVER[1]]
     if data.get("undated"):
         lines.append(
             f"Facts whose mail has no date: {data['undated']}. No period holds them, so "

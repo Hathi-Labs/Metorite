@@ -19,10 +19,11 @@ import { BridgeCallError, NO_ASK_REASON } from "@/app/build/apps/lib/ccBridge";
 import type { AppRequest, AppRequestDecision } from "@/lib/appRequest";
 import type { AskAnswer, DoorAnswer, StudioDataDoor } from "@/lib/studio/dataDoor";
 import { APPROVAL_SENTENCE } from "@/lib/studio/realDoor";
+import { UNSURE_SENTENCE } from "@/lib/studio/screenMemberWords";
 import { ACTION_FAILED } from "@/lib/studio/TypedActionButton";
 
 import {
-  DECLINED_SENTENCE, NO_CARD_SENTENCE, type OpenAskCard, RETRY_SENTENCE, STALE_SENTENCE, askRefusalSentence, nextCard, runScreenAsk,
+  DECLINED_SENTENCE, LOST_SENTENCE, NO_CARD_SENTENCE, type OpenAskCard, RETRY_SENTENCE, STALE_SENTENCE, askRefusalSentence, nextCard, runScreenAsk,
   runClickWrite,
 } from "./screenAskModel";
 
@@ -434,7 +435,7 @@ describe("an approved request that did not run (task 5937)", () => {
     w.card()!.retry!();
     await tick();
     // The first read-back still says approved, so the card stays for another press.
-    expect(w.card()?.error).toBe(RETRY_SENTENCE);
+    expect(w.card()?.error).toBe(LOST_SENTENCE);
     w.card()!.retry!();
     await expect(p).resolves.toEqual({ ok: true });
     expect(w.card()).toBeNull();
@@ -456,6 +457,90 @@ describe("an approved request that did not run (task 5937)", () => {
     await refusal(runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal));
     expect(w.card()).toBeNull();
     expect(w.log.some((l) => l.startsWith("decide"))).toBe(false);
+  });
+});
+
+// Task 6499. The spend after Approve can lose its answer. Mutations, each turns a case red: end the ask with a
+// refusal after a lost spend; skip the read back; ask for a second request on "Try again".
+describe("a lost answer of the spend after Approve (task 6499)", () => {
+  const lost: DoorAnswer = { ok: false, message: ACTION_FAILED, status: 0 };
+  const at = (state: AppRequest["state"]): AppRequest => ({ ...request(), state, decision: "approve" });
+  const start = (w: ReturnType<typeof world>) => runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+  const count = (w: ReturnType<typeof world>, what: string) => w.log.filter((l) => l.startsWith(what)).length;
+
+  for (const [name, spend] of [
+    ["no answer", async () => lost],
+    ["a 502 of a proxy", async () => ({ ...lost, status: 502 })],
+    ["a spend past its limit", () => new Promise<DoorAnswer>(() => undefined)],
+  ] as const) {
+    it(`${name}, and the request ran: the screen gets ok, and the spend goes once`, async () => {
+      const reads = [request(), at("done")];
+      const w = world({ spend, read: async () => reads.shift() ?? null });
+      const p = start(w);
+      await tick();
+      w.card()!.decide("approve");
+      await expect(p).resolves.toEqual({ ok: true });
+      expect(count(w, "spend")).toBe(1);
+      expect(w.card()).toBeNull();
+    });
+  }
+
+  it("the request did not run yet: the card stays, and Try again spends the SAME request", async () => {
+    let n = 0;
+    const reads = [request(), at("approved")];
+    const w = world({ spend: async () => (++n === 1 ? lost : { ok: true, data: { record: { id: "r1" } }, status: 200 }), read: async () => reads.shift() ?? null });
+    const p = start(w);
+    await tick();
+    w.card()!.decide("approve");
+    await tick();
+    expect(w.card()?.error).toBe(LOST_SENTENCE);
+    w.card()!.retry!();
+    await expect(p).resolves.toEqual({ ok: true, data: { record: { id: "r1" } } });
+    expect(w.log.filter((l) => l.startsWith("spend"))).toEqual([`spend object:visit.create ${RID}`, `spend object:visit.create ${RID}`]);
+    expect(count(w, "ask")).toBe(1);
+    expect(count(w, "decide")).toBe(1);
+  });
+
+  it("the read back fails too, and the member goes away: the screen gets the unsure words, never a refusal", async () => {
+    let n = 0;
+    const w = world({ spend: async () => lost, approvalMs: 40, read: async () => { if (++n > 1) throw new Error("offline"); return request(); } });
+    const p = start(w);
+    await tick();
+    w.card()!.decide("approve");
+    expect(await refusal(p)).toEqual({ code: "door_refused", reason: UNSURE_SENTENCE });
+    expect(w.card()).toBeNull();
+    expect(count(w, "decide decline")).toBe(0);
+  });
+
+  it("a raw fault that rolled the write back is a refusal at once, and no card waits", async () => {
+    const reads = [request(), at("approved")];
+    const w = world({ spend: async () => ({ ...lost, status: 500 }), read: async () => reads.shift() ?? null });
+    const p = start(w);
+    await tick();
+    w.card()!.decide("approve");
+    expect((await refusal(p)).reason).toBe(ACTION_FAILED);
+    expect(w.card()).toBeNull();
+  });
+
+  it("a session that ends before Try again leaves the result open", async () => {
+    let n = 0;
+    const reads = [request(), at("approved")];
+    const w = world({ spend: async () => (++n === 1 ? lost : { ok: false, status: 401, message: "Sign in." }), read: async () => reads.shift() ?? null });
+    const p = start(w);
+    await tick();
+    w.card()!.decide("approve");
+    await tick();
+    w.card()!.retry!();
+    expect((await refusal(p)).reason).toBe(UNSURE_SENTENCE);
+  });
+
+  it("a request that closed as refused after a lost answer is a refusal", async () => {
+    const reads = [request(), at("refused")];
+    const w = world({ spend: async () => lost, read: async () => reads.shift() ?? null });
+    const p = start(w);
+    await tick();
+    w.card()!.decide("approve");
+    expect((await refusal(p)).reason).toBe(ACTION_FAILED);
   });
 });
 
@@ -496,9 +581,48 @@ describe("a click write of a screen (STU-L1e)", () => {
     expect(idle.runs).toEqual([]);
   });
 
-  it("a door that never answers gets timeout after the limit of a call", async () => {
-    const door: StudioDataDoor = { scope: "t", read: async () => [], run: () => new Promise(() => undefined) };
-    await expect(runClickWrite(door, "object:visit.create", {}, new AbortController().signal, KEY, 10))
-      .rejects.toMatchObject({ code: "timeout" });
+  // Task 6678. Mutation: give `out.message` to the screen as it is. The screen then reads the words of a failed read.
+  it("a rule of a line gives the screen the sentence of the rule, on a click and on a card", async () => {
+    const answer = (words: string) => ({ ok: false, message: words, status: 422 }) as DoorAnswer;
+    const raw = "Line 1 of `moves`: Rule `one_change_at_a_time` of object `part_move`: Somebody else changed the stock of this part at the same time.";
+    const plain = "Somebody else changed the stock of this part at the same time.";
+    await expect(runClickWrite(runDoor(answer(raw)).door, "object:part.update", {}, new AbortController().signal, KEY)).rejects.toMatchObject({ code: "door_refused", reason: plain });
+    expect(askRefusalSentence(answer(raw))).toBe(plain);
+    // A line error of no rule keeps its words. The frame then shows its general sentence, as before.
+    for (const other of ["Line 2 of `moves`: Field `quantity` must be a number.", "A plain sentence."]) {
+      expect(askRefusalSentence(answer(other))).toBe(other);
+      await expect(runClickWrite(runDoor(answer(other)).door, "object:part.update", {}, new AbortController().signal, KEY)).rejects.toMatchObject({ reason: other });
+    }
+  });
+
+  // Task 6499. Mutations: a new key for the second try; a refusal for `click_repeated` after a lost answer.
+  function clicks(answers: (DoorAnswer | null)[]) {
+    const keys: unknown[] = [];
+    const door: StudioDataDoor = {
+      scope: "t", read: async () => [],
+      run: (_a, _b, o) => { keys.push(o?.click); const a = answers.shift(); return a ? Promise.resolve(a) : new Promise(() => undefined); },
+    };
+    return { keys, out: runClickWrite(door, "object:visit.create", {}, new AbortController().signal, KEY, 10) };
+  }
+  const lost: DoorAnswer = { ok: false, message: ACTION_FAILED, status: 0 };
+
+  it("a lost answer goes once more with the same key", async () => {
+    const w = clicks([lost, { ok: true, status: 200, data: { record: { id: "r1" } } }]);
+    await expect(w.out).resolves.toEqual({ ok: true, data: { record: { id: "r1" } } });
+    expect(w.keys).toEqual([KEY, KEY]);
+  });
+
+  it("a taken key, a second lost answer, a limit or no answer at all is unsure, never a refusal", async () => {
+    for (const second of [{ ok: false, status: 409, code: "click_repeated" }, { ok: false, status: 429 }, { ok: false, status: 401 }, { ok: false, status: 403 },
+      { ok: false, status: 503 }, { ...lost, status: 504 }, null] as (DoorAnswer | null)[]) {
+      const w = clicks([null, second]);
+      await expect(w.out).rejects.toMatchObject({ code: "door_refused", reason: UNSURE_SENTENCE });
+      expect(w.keys).toEqual([KEY, KEY]);
+    }
+  });
+
+  it("a refusal after a lost answer keeps its own words, because a refused write gives its key back", async () => {
+    const w = clicks([lost, { ok: false, status: 422, message: "Status is not an option." }]);
+    await expect(w.out).rejects.toMatchObject({ code: "door_refused", reason: "Status is not an option." });
   });
 });

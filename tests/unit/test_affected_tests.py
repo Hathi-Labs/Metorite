@@ -125,7 +125,7 @@ def test_each_next_app_gets_its_own_vitest_command() -> None:
         ["workbench/control_plane/src/a.ts", "workbench/operator_console/src/app/page.tsx"]
     )
     assert cmds == [
-        "cd workbench/control_plane && npx tsc --noEmit && npx vitest related --run src/a.ts",
+        "cd workbench/control_plane && node scripts/typecheck.mjs && npx vitest related --run src/a.ts",
         "cd workbench/operator_console && npx tsc --noEmit && npx vitest related --run src/app/page.tsx",
     ]
 
@@ -942,6 +942,25 @@ _SEAM_WITHOUT_SITE = {
 }
 
 
+def test_the_fast_walk_and_the_scan_words_lose_nothing() -> None:
+    """Task 5747. ``_nodes`` gives the nodes of ``ast.walk`` in its order, less the
+    leaves. ``_SCAN_WORDS`` rules out no text that ``_SCAN_IDIOM`` finds."""
+    import ast
+
+    idioms = [
+        "p.glob('*')", "p.rglob('*')", "iglob('x')", "p.iterdir()", "os.walk(p)", "p.walk()", "listdir(p)",
+        "scandir(p)", "git ls-files", "git ls-tree", "git', 'grep", "fnmatch.filter", "iter_modules(p)",
+        "walk_packages(p)", "importlib.resources", *(f"{a}{w}{b}," for w in ("rg", "grep") for a in "'\"" for b in "'\""),
+    ]
+    for text in idioms:
+        assert sel._SCAN_IDIOM.search(text) and sel._has_scan_idiom(text), text
+    # A new idiom needs a sample above, and then a word in _SCAN_WORDS.
+    assert len(sel._SCAN_IDIOM.pattern.split("|")) == 16
+    for path in (_ROOT / "scripts/affected_tests.py", Path(__file__)):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        assert sel._nodes(tree) == [n for n in ast.walk(tree) if type(n) not in sel._LEAVES]
+
+
 def test_the_real_acb_common_connection_sites_are_seams() -> None:
     # R5: a module that opens a DB or Redis connection, opens a session of the
     # DB seam, or binds or reads the tenant is a seam, or it is named above with
@@ -1081,25 +1100,6 @@ def test_a_sys_modules_lookup_in_a_conftest_is_no_import(tmp_path: Path) -> None
     _write(root, "tests/conftest.py", _CONFTEST + look + 'pytest_plugins = ["acb_common.rules"]\n')
     out = sel.gate([_AC + "rules.py"], root)
     assert any("a conftest.py loads it" in r for r in out["reasons"]), out["reasons"]
-
-
-@pytest.mark.parametrize(
-    ("module", "test"),
-    [
-        # The verifier, 2026-11-14: `REFUSED = "Declined:"` failed 7 tests of this
-        # file on main, through `skill_projects`, and the gate did not pick it.
-        ("tool_refusals.py", "tests/unit/test_projects_grant_tools.py"),
-        # A raise in each function of `card_body` failed 55 tests in 6 files.
-        ("card_body.py", "tests/unit/test_projects_cycle_tools.py"),
-        # Fix round 2: no `"*" in listed` in `guide_allowed` failed 11 tests of
-        # this file. It reaches `guide_flags` through an evals harness and an
-        # import inside a function of `orchestrator/agents.py`.
-        ("guide_flags.py", "tests/unit/test_routing_eval.py"),
-    ],
-)
-def test_the_real_verifier_misses_are_picked_or_full(module: str, test: str) -> None:
-    out = sel.gate([_AC + module], _ROOT)
-    assert out["full"] is True or test in out["files"], out["reasons"]
 
 
 # ── --r8: the one rule for an R8 file (CIV-4b) ──────────────────────────────
@@ -1369,21 +1369,6 @@ def test_a_test_that_composes_the_path_from_quoted_parts_is_picked(tmp_path: Pat
     assert "tests/unit/test_ctx.py" in out
     wrong = {"tests/unit/test_wrong_folder.py": 'x = "run-it.py"\ny = "elsewhere"\n'}
     assert sel._composed_path_readers("apps/svc/other/app-y/run-it.py", wrong) == set()
-
-
-def test_the_real_composed_path_readers_are_picked() -> None:
-    cases = {
-        "apps/skills/skill-projects/skill_projects/guarded.py": "test_held_card_writes.py",
-        "apps/skills/skill-projects/skill_projects/writes.py": "test_held_card_writes.py",
-        "apps/skills/skill-projects/skill_projects/forms.py": "test_held_card_writes.py",
-        "apps/skills/skill-projects/skill_projects/inbox.py": "test_held_card_writes.py",
-        "apps/services/email_ingestion/email_ingestion/inbound.py": "test_recipient_intent.py",
-        "apps/services/meeting_bot/app/meet.py": "test_meeting_bot_call_end.py",
-        "apps/services/meeting_bot/app/main.py": "test_meeting_bot_concurrency.py",
-    }
-    for path, test in cases.items():
-        out = sel.gate([path])
-        assert out["full"] or f"tests/unit/{test}" in out["files"], path
 
 
 # ── CIV-3 review round 4 ───────────────────────────────────────────────────

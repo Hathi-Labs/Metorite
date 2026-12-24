@@ -37,7 +37,7 @@ It uses the standard library only, because the CI ``changes`` job has plain
 (CIV-4b). deploy.yml's R8 gate runs them on each release. ``r8_files()`` is
 the one rule for an R8 file, and ``--gate`` uses it for a migration change.
 
-Fence: tests/unit/test_affected_tests.py.
+Fence: tests/unit/test_affected_tests.py and test_affected_tests_real_tree.py.
 """
 
 from __future__ import annotations
@@ -185,6 +185,32 @@ def imports(body: str, module: str | None = None, is_package: bool = False) -> s
     return set(_imports_cached(body, module, is_package))
 
 
+#: Nodes with no child that a reader of ``_nodes`` wants. A context (``Load``)
+#: and an operator (``Add``) are about a third of a tree.
+_LEAVES = frozenset(
+    {ast.Name, ast.Constant}
+    | {
+        kind
+        for base in (ast.expr_context, ast.boolop, ast.operator, ast.unaryop, ast.cmpop)
+        for kind in base.__subclasses__()
+    }
+)
+
+
+def _nodes(tree: ast.AST) -> list[ast.AST]:
+    """The nodes of ``ast.walk(tree)``, in the same order, without ``_LEAVES``.
+
+    ``ast.walk`` was a third of the time of a ``gate()`` call (task 5747).
+    """
+    out = [tree]
+    for node in out:  # the list grows while the loop reads it
+        for value in node.__dict__.values():
+            for one in value if value.__class__ is list else (value,):
+                if isinstance(one, ast.AST) and one.__class__ not in _LEAVES:
+                    out.append(one)
+    return out
+
+
 @functools.cache
 def _imports_cached(body: str, module: str | None, is_package: bool) -> frozenset[str]:
     names: set[str] = set(_DOTTED_STRING.findall(body))
@@ -204,7 +230,7 @@ def _imports_cached(body: str, module: str | None, is_package: bool) -> frozense
                 names |= {n.split()[0] for n in m.group(3).split(",") if n.strip()}
     else:
         aliases: dict[str, str] = {}  # local name -> dotted module it holds
-        nodes = list(ast.walk(tree))  # one walk, read twice below
+        nodes = _nodes(tree)  # one walk, read twice below
         for node in nodes:
             if isinstance(node, ast.Import):
                 names |= {a.name for a in node.names}
@@ -335,6 +361,12 @@ _SCAN_IDIOM = re.compile(
     r"|\biter_modules\(|\bwalk_packages\(|\bimportlib\.resources\b"
     r"""|["'](?:grep|rg)["']\s*[,\]]"""
 )
+# Each idiom above holds one of these words. The search for a word is about 100
+# times faster than the pattern, and most tests hold none (task 5747).
+_SCAN_WORDS = (
+    "glob(", ".iterdir(", "walk(", "listdir(", "scandir(", "ls-files", "ls-tree", "grep", "fnmatch",
+    "iter_modules(", "walk_packages(", "importlib", '"rg"', "'rg'", "\"rg'", "'rg\"",
+)
 # CIV-3d (task 2196, 2026-11-07). The idioms above, except a glob. A glob whose
 # pattern is a LITERAL that ends in a data extension cannot list a Python
 # file, so a Python change cannot change what it finds. 122 of the 363 scanners
@@ -367,7 +399,7 @@ def _is_scanner(body: str) -> bool:
             tree = ast.parse(body)
     except (SyntaxError, ValueError):
         return True
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, ast.Call):
             continue
         fn = node.func
@@ -387,7 +419,7 @@ def _has_scan_idiom(body: str) -> bool:
 
     Cached by the text (CIV-33d, task 3074): each ``gate()`` call searched every
     test file again, 6.4 s of 8.8 s on the real tree."""
-    return _SCAN_IDIOM.search(body) is not None
+    return any(word in body for word in _SCAN_WORDS) and _SCAN_IDIOM.search(body) is not None
 
 
 def scanning_tests(tests: dict[str, str]) -> set[str]:
@@ -641,10 +673,21 @@ R8_MARKS = (
 # A test file that names one of these variables, or imports a test helper
 # that names one, skips when the variable is unset. CI sets both.
 R8_VARS = ("CUSTOMER_CONSOLE_DATABASE_URL", "TENANT_LADDER_DATABASE_URL")
+# Task 1856. The same rule for the suites that need a real Redis.
+# tests/conftest.py fills the ones of its R8_REDIS_VARS from R8_REDIS_URL.
+R8_REDIS_VARS = (
+    "AGENT_WRITES_REDIS_URL",
+    "DOOR_R8_REDIS_URL",
+    "GITHUB_R8_REDIS_URL",
+    "HELD_R8_REDIS_URL",
+    "LINK_R8_REDIS_URL",
+    "SEND_ONCE_REDIS_URL",
+    "TENANT_KEYS_REDIS_URL",
+)
 
 
 def r8_files(root: Path = ROOT) -> list[str]:
-    """The unit test files that need a real database (R8).
+    """The unit test files that need a real database or a real Redis (R8).
 
     A file is an R8 file when its text holds ``_DB_GATE``, names an R8
     variable, or names a ``tests/unit/_*.py`` helper that names one.
@@ -657,9 +700,9 @@ def r8_files(root: Path = ROOT) -> list[str]:
     helpers = [
         p.stem
         for p in sorted((root / TESTS).glob("_*.py"))
-        if any(v in p.read_text(encoding="utf-8", errors="replace") for v in R8_VARS)
+        if any(v in p.read_text(encoding="utf-8", errors="replace") for v in (*R8_VARS, *R8_REDIS_VARS))
     ]
-    marks = [re.escape(GATE_DB_MARK), *(re.escape(v) for v in R8_VARS)]
+    marks = [re.escape(GATE_DB_MARK), *(re.escape(v) for v in (*R8_VARS, *R8_REDIS_VARS))]
     marks += [rf"(?<!\w){re.escape(h)}(?!\w)" for h in helpers]
     found = re.compile("|".join(marks))
     tests = _texts(sorted((root / TESTS).glob("test_*.py")), root)
@@ -1573,7 +1616,9 @@ def frontend_commands(frontend: list[str], limit: int = CMD_LIMIT) -> list[str]:
     out = []
     for app in FRONTEND_APPS:
         rel = [f[len(app) :] for f in frontend if f.startswith(app)]
-        head = f"cd {app.rstrip('/')} && npx tsc --noEmit && npx vitest related --run"
+        # The web app needs over 4 GB in one `tsc` (task 6684), so it has its own script.
+        check = "node scripts/typecheck.mjs" if app == "workbench/control_plane/" else "npx tsc --noEmit"
+        head = f"cd {app.rstrip('/')} && {check} && npx vitest related --run"
         chunk: list[str] = []
         size = len(head)
         for f in rel:

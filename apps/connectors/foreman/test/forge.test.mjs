@@ -36,6 +36,13 @@ async function world(body, { mode = '', politeMs = '1500' } = {}) {
   const make = (o = {}) => m.newForeman({ machine: MACHINE, folders: [{ label: 'work', projectId: PROJECT, path: f.work }], agents: AGENTS, ...o });
   const w = {
     f, m, jobs, make, pids,
+    /** Two folders, for two jobs at one time: a plain folder holds one (FORGE-7b). */
+    two: () => {
+      const second = path.join(f.root, 'second');
+      fs.mkdirSync(second);
+      f.run(['allow', second]);
+      return { folders: [{ label: 'work', projectId: PROJECT, path: f.work }, { label: 'second', projectId: PROJECT, path: second }] };
+    },
     answer: (a) => f.set({ sync: { answer: { start: [], stop: [], wait_s: 60, ...a } } }),
     refuse: (status, b) => f.set({ sync: { status, body: b } }),
     syncs: () => f.calls().filter((c) => c.path === '/foreman/sync'),
@@ -130,7 +137,7 @@ test('an order as root, or with no memory, or with no room, starts nothing', T, 
   const o2 = order();
   w.answer({ start: [o2] });
   await w.m.cycle(w.make());
-  assert.equal(w.entry(o2.start_id).result, 'room');
+  assert.ok(!fs.existsSync(w.m.journalFile(o2.start_id)), 'an order with no room waits, and no file refuses it');
   process.env.FOREMAN_TEST_FREE_MB = '999999';
   const o3 = order();
   w.answer({ start: [o3] });
@@ -186,9 +193,10 @@ test('a stop of a job that this Foreman does not know is answered with ended, an
 
 test('a restart adopts a live process and reports a dead one as lost', T, () => world(async (w) => {
   const live = order();
-  const dead = order();
+  const dead = order({ folder: 'second' });
+  const folders = w.two();
   w.answer({ start: [live, dead] });
-  await w.m.cycle(w.make());
+  await w.m.cycle(w.make(folders));
   await started(w, 2);
   // The supervisor of one job dies with its child, as at a crash of the machine.
   const e = w.entry(dead.start_id);
@@ -258,9 +266,9 @@ test('a 500, a 403 and a plain 401 stop no process, and one revoked answer stops
 }));
 
 test('two revoked answers in a row stop each process of the loop', T, () => world(async (w) => {
-  const orders = [order(), order()];
+  const orders = [order(), order({ folder: 'second' })];
   w.answer({ start: orders });
-  const a = w.make();
+  const a = w.make(w.two());
   await w.m.cycle(a);
   const ps = await started(w, 2);
   w.refuse(401, { error: 'revoked' });
@@ -362,7 +370,7 @@ test('the loop never spins: each wait is at least 2 seconds, and a failure waits
 test('the CLIs of the report come from the adapters, short and plain', T, () => world(async (w) => {
   const rows = w.m.agentRows();
   const claude = rows.find((r) => r.agent === 'claude');
-  assert.deepEqual(claude, { agent: 'claude', version: '9.9.9 (Fake Claude)', signed_in: 'yes', proof: 'live' });
+  assert.deepEqual(claude, { agent: 'claude', version: '9.9.9', signed_in: 'yes', proof: 'live' });
   for (const r of rows) { assert.match(r.agent, w.m.CLI_KEY); assert.ok(r.version === null || r.version.length <= 20); }
 }));
 
@@ -643,3 +651,12 @@ test('a Foreman made with no option reads its own account', T, () => world(async
   assert.equal(w.make().accounts, reportedAccounts);
   assert.equal(w.make({ accounts: null }).accounts, null);
 }));
+
+test('the number leaves the version line before the cut, so a cut never changes it', async () => {
+  const { wireVersion } = await import('../src/forge.mjs');
+  assert.equal(wireVersion('GitHub Copilot CLI 1.0.100.'), '1.0.100');
+  assert.equal(wireVersion('2.1.357 (Claude Code)'), '2.1.357');
+  assert.equal(wireVersion('codex-cli 0.128.0-alpha.3'), '0.128.0-alpha.3');
+  assert.equal(wireVersion('nightly build'), 'nightly build');
+  assert.equal(wireVersion(null), '');
+});

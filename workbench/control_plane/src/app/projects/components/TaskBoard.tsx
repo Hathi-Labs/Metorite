@@ -649,7 +649,7 @@ export function TaskBoard({
       // in Unassigned, which is honest; throwing here would invite a retry
       // that creates it twice.
       try {
-        await projectsApi.setAssignees(created.id, plan.assignees);
+        await taskUndo.assignNew(created, plan.assignees, () => onCreated(created));
       } catch {
         /* the board will show where it actually landed */
       }

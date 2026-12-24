@@ -1259,6 +1259,81 @@ def test_r8_a_stale_save_brings_no_leaver_back(gone, how: str) -> None:
     if how == "suspended":
         assert status == 200 and got["role_map"]["clerk"] == sorted([ANA_LOW, BEN, OPS])
         return
-    assert (status, got["code"], got["message"]) == (
-        422, "not_a_member", "Subject 4 of role 1 is no member of your organization.")
+    assert (status, got) == (422, {
+        "code": "not_a_member", "place": {"role": "clerk", "position": 4},
+        "message": "Entry 4 of the role `clerk` is a person who is not in your organization. "
+                   "Remove that person, then save again."})
     assert _map_of(gone, gone.pid) == {"clerk": [BEN], "+editor": sorted([ENG, OPS])}
+
+
+# ── SHARE-1f: a refusal names the place, and a gone group takes no map ─────
+
+
+def test_r8_a_refused_map_names_the_role_and_the_position_and_no_address(rworld, capsys) -> None:
+    """The dialog marks the entry from ``place``. The position counts what the caller
+    sent. A role that is no role name, such as an address, never comes back, and no
+    address goes to a log line."""
+    ghost = f"ghost.{TAG}@nowhere.test"
+    cases = {
+        "leaver": {"reader": [ANA], "clerk": ["org", ANA, ANA, ghost]},
+        "group": {"+editor": [OPS, "group:nobody"]},
+        "shape": {"clerk": [ANA, "not a subject"]},
+        "role": {ghost: [ANA, "not a subject"]},
+        "unknown role": {ghost: [ANA]},
+    }
+
+    async def go() -> dict[str, Any]:
+        pid = await _roles_app(rworld.a)
+        capsys.readouterr()
+        return {name: await _roles(rworld.a, OWEN, pid, {"scope": OPS, "role_map": m})
+                for name, m in cases.items()}
+
+    got = _run(rworld, go)
+    logged = capsys.readouterr()
+    assert {n: (s, d["code"], d.get("place")) for n, (s, d) in got.items()} == {
+        "leaver": (422, "not_a_member", {"role": "clerk", "position": 4}),
+        "group": (422, "unknown_group", {"role": "+editor", "position": 2}),
+        "shape": (422, "bad_role_map", {"role": "clerk", "position": 2}),
+        "role": (422, "bad_role_map", {"role": None, "position": 2}),
+        "unknown role": (422, "unknown_role", None),
+    }
+    assert "@" not in json.dumps(got) and ghost not in logged.out + logged.err
+
+
+def test_r8_an_old_save_gives_a_new_group_of_the_same_slug_no_role(gone) -> None:
+    """The install at ``eng`` outlives its group. A screen from before the delete saves
+    its map, and then a new ``eng`` starts with Cat in it. Mutation: drop the check of
+    the scope group in ``set_role_map``, and Cat gets the role."""
+    from gateway.package_host import resolve
+
+    old = {"scope": ENG, "role_map": {"+editor": ["org"], "clerk": [CAT]}}
+
+    async def go() -> dict[str, Any]:
+        assert (await _install(gone.a, OWEN, gone.pid, ENG))[0] == 201
+        assert (await _roles(gone.a, OWEN, gone.pid, old))[0] == 200
+        await gone.act("group")
+        out = {"save": await _roles(gone.a, OWEN, gone.pid, old),
+               "clear": await _roles(gone.a, OWEN, gone.pid, {"scope": ENG, "role_map": None}),
+               "other": await _roles(gone.a, OWEN, gone.pid, {
+                   "scope": OPS, "role_map": {"clerk": [BEN]}})}
+        with gone.p.admin_engine.begin() as c:
+            c.execute(text(
+                "WITH g AS (INSERT INTO org_group (organization_id, slug, display_name) "
+                "VALUES (CAST(:o AS uuid), :s, :s) RETURNING id, organization_id) "
+                "INSERT INTO org_group_member (group_id, user_id, organization_id) "
+                "SELECT g.id, u.id, g.organization_id FROM g, app_user u WHERE u.email = :e"),
+                {"o": gone.a, "s": ENG.removeprefix("group:"), "e": CAT})
+        async with tenant_session(gone.a) as db:
+            rows = await resolve.visible_installs(db, viewer=CAT)
+        out["roles"] = [r.roles for r in rows if r.app_id == gone.pid]
+        out["again"] = await _roles(gone.a, OWEN, gone.pid, old)
+        return out
+
+    got = _run(gone, go)
+    status, detail = got["save"]
+    assert (status, detail["code"]) == (422, "unknown_group") and "place" not in detail, detail
+    assert "is gone" in detail["message"]
+    assert got["clear"][0] == got["other"][0] == 200
+    assert got["roles"] == [frozenset()]
+    # The new group exists, so a new save takes the map.
+    assert got["again"][0] == 200

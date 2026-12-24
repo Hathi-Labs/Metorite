@@ -571,17 +571,9 @@ line — never reclaim a number by deleting the other entry.
 ### H-191 · Prove the 2026-09-28 dependency upgrade on the box · [AGENT]
 - **Metorite:** #715. The task holds the full entry (moved 2026-10-27, D118).
 - **Check:** on the box, read `usage_event` for a Router chat, a transcription
-  and a picture made after the deploy. Then export one PDF and open one call
-  audio socket. → A row with no tokens, or a failed PDF or socket, means this
-  is still open.
+  and a picture made after the deploy. Then export one PDF. → A row with no
+  tokens, or a failed PDF, means this is still open.
 - **Added:** 2026-09-28 · the dependency upgrade
-
-### H-192 · The WhatsApp call-audio socket fails on every connection · [AGENT]
-- **Metorite:** #776. The task holds the full entry (moved 2026-10-27, D118).
-- **Check:** open a websocket to `/whatsapp/calls/audio` on a dev gateway.
-  A `TypeError` naming `require_authenticated.<locals>._check()` and a
-  missing `request` means this is open.
-- **Added:** 2026-09-28 · the review of PR #500
 
 ### H-190 · A streamed OpenRouter call records our computed cost, not the vendor's · [AGENT]
 - **Metorite:** #531. The task holds the full entry (moved 2026-10-27, D118).
@@ -1066,8 +1058,7 @@ line — never reclaim a number by deleting the other entry.
   and the console never does. The table below is the placement of record.
   ⚠️ **`deploy/` names no unit file for the operator console**, so this entry
   cannot give you a path for file 2. `deploy/hostinger/` holds a service for
-  the gateway, the Customer Console, the workbench and the WhatsApp bridge, and
-  none for this app. Find where the running console reads its env before you
+  the gateway, the Customer Console and the workbench, and none for this app. Find where the running console reads its env before you
   start. `workbench/operator_console/AGENTS.md` still says "not deployed",
   and this entry says the box has been reachable since 2026-08-22. One of the
   two is stale, and only the box can settle it.
@@ -1643,9 +1634,8 @@ line — never reclaim a number by deleting the other entry.
 - **Metorite:** #660. The task holds the full entry (moved 2026-10-28, D118).
 - **Check:** in `apps/services/gateway/gateway/routes/email/automation/runner.py`,
   find "Block W" in `_run_rules_job`. If `_apply_matches` still runs inside
-  that `async with _tenant_session()`, this is open. Also check
-  `_ensure_subscription` in `transport/sync.py`, and the hydrate in
-  `get_message` in `transport/messages.py`.
+  that `async with _tenant_session()`, this is open. Also check the
+  hydrate in `get_message` in `transport/messages.py`.
 - **Added:** 2026-10-18 · email route errors (gateway log, 7 days)
 
 ### H-354 · A refusal looks wrong in two chat places · [AGENT] · finding

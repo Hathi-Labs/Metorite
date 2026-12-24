@@ -37,7 +37,7 @@ import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
 import { openAssistant } from "@/lib/shell/assistant";
 import { usePhoneBar } from "@/lib/shell/phoneBarEvent";
-import { useStudioCodeFirstOn, useStudioLogoOn } from "@/lib/shell/shellPrefs";
+import { useStudioArtOn, useStudioCodeFirstOn, useStudioLogoOn } from "@/lib/shell/shellPrefs";
 import { fileOutline, settingsNode, type OutlineNode } from "@/lib/studio/buildOutline";
 import {
   EMPTY_AFTER_MS, FILES_FAILED, FILES_LOADING, FILES_WAITING, NO_FRAME, blankLate, NO_TESTS, NO_TESTS_HINT, cleanAppName, compileWords, consoleLine, filesRead,
@@ -61,7 +61,9 @@ import ProblemsPanel, { type ProblemsPanelProps } from "./ProblemsPanel";
 import { HistorySheet, ShareSheet } from "./ShellSheets";
 import type { LiveRead } from "./LiveApp";
 import Stage, { type StageDevice } from "./Stage";
-import { draftDiffers, draftHashes, getVersionHashes, pickFor, shownView, type AppView, type ViewPick } from "@/lib/studio/draftLive";
+import GraphicsSheet from "@/components/studio/GraphicsSheet";
+import { graphicsOf } from "@/lib/studio/artApi";
+import { draftDiffers, draftHashes, getVersionHashes, picturesOf, pickFor, shownView, type AppView, type ViewPick } from "@/lib/studio/draftLive";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 export interface OneShellProps {
@@ -104,7 +106,7 @@ export interface OneShellProps {
   onRun: () => void;
   /** STU-RUN-2: the Draft / Live switch moved. The page drops the record and the filters of the other view. */
   onAppView: () => void;
-  /** A logo was kept: read the draft again, because the logo key moves its hash. */
+  /** A logo or a graphic was kept or deleted: read the draft again. */
   onLogoChanged: () => void;
   menu: readonly CardMenuItem[];
   menuBusy: boolean;
@@ -146,6 +148,12 @@ export default function OneShell(p: OneShellProps) {
   const logoStamp = typeof stamped === "string" ? stamped : null;
   // STU-LOGO: the menu shows only for an org on STUDIO_LOGO_ORGS. Off, the bar is main's: no Generate, no Upload.
   const logoOn = useStudioLogoOn();
+  // STU-ART-4: the graphics of the app, for an org on STUDIO_ART_ORGS. Off, the tree is main's.
+  const artOn = useStudioArtOn();
+  // Open for one app only: a move to another app closes the sheet, and no act of it reaches the new app.
+  const [graphicsFor, setGraphicsFor] = useState<string | null>(null);
+  if (graphicsFor !== null && graphicsFor !== pkg) setGraphicsFor(null);
+  const graphicsCount = graphicsOf(draft.manifest).length;
 
   // The running app draws the STORED files, so typing in a file does not restart it.
   const stored = files.state.loaded?.files;
@@ -179,10 +187,10 @@ export default function OneShell(p: OneShellProps) {
     draft.liveVersion === null ? null : `studio:version-hashes:${pkg}:${draft.liveVersion}`,
     () => getVersionHashes(pkg, draft.liveVersion as number), { revalidateOnFocus: false },
   );
-  const differs = draftDiffers(draftHashes(draft.manifestHash, p.filesOn, files.state.loaded), liveHashes.data ?? null);
+  const differs = draftDiffers(draftHashes(draft.manifestHash, p.filesOn, files.state.loaded, draft.manifest), liveHashes.data ?? null);
   const [runKey, setRunKey] = useState(0);
   const [sheet, setSheet] = useState<"history" | "share" | null>(null);
-  const versionCount = useVersionCount(pkg, versionKey(draft.manifestHash, draft.liveVersion, files.state.loaded?.sha ?? null, p.restores));
+  const versionCount = useVersionCount(pkg, versionKey(`${draft.manifestHash ?? ""}|${picturesOf(draft.manifest) ?? ""}`, draft.liveVersion, files.state.loaded?.sha ?? null, p.restores));
 
   // The console of the screen on the stage. A new screen, new files or Run start it empty.
   const logKey = `${page}:${files.state.loaded?.sha ?? ""}:${runKey}`;
@@ -306,6 +314,14 @@ export default function OneShell(p: OneShellProps) {
         <Explorer outline={{ root: null, hint: null }} nodes={nodes} startClosed={startClosed} marks={marks}
           selectedObject={null} selectedFile={tabFile(active)} onPick={p.onPick} fullNames />
       </div>
+      {artOn ? (
+        <div className="shrink-0 border-t border-border p-1">
+          <Button variant="ghost" size="sm" icon="Image" className="w-full justify-start" aria-haspopup="dialog" data-graphics-row
+            onClick={() => setGraphicsFor(pkg)}>
+            {graphicsCount ? `Graphics · ${graphicsCount}` : "Graphics"}
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 
@@ -409,7 +425,7 @@ export default function OneShell(p: OneShellProps) {
 
   const title = (
     <>
-      {logoOn ? <LogoMenu pkg={pkg} name={name} stamp={logoStamp} onChanged={p.onLogoChanged} /> : null}
+      {logoOn ? <LogoMenu key={pkg} pkg={pkg} name={name} stamp={logoStamp} onChanged={p.onLogoChanged} /> : null}
       {name}
     </>
   );
@@ -465,6 +481,10 @@ export default function OneShell(p: OneShellProps) {
       <HistorySheet open={sheet === "history"} phone={phone} onClose={() => setSheet(null)} change={p.change} versions={p.versions} />
       <ShareSheet open={sheet === "share"} phone={phone} onClose={() => setSheet(null)} pkg={pkg} liveVersion={draft.liveVersion}
         block={p.publishBlock} onPublish={() => { setSheet(null); p.onPublish(); }} />
+      {artOn ? (
+        <GraphicsSheet key={pkg} open={graphicsFor === pkg} phone={phone} onClose={() => setGraphicsFor(null)} pkg={pkg}
+          manifest={draft.manifest} onChanged={p.onLogoChanged} />
+      ) : null}
       {p.dialogs}
     </div>
   );

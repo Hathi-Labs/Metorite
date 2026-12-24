@@ -17,6 +17,7 @@ import { mergeInto } from "./cx";
 import { filterRows, nextSort, pageCount, pageSlice, sortRows } from "./dataTableModel";
 import { acceptsFile, filesFrom } from "./fileDropModel";
 import { KIT_PART_NAMES } from "./partNames";
+import { isDrawable, slotOf } from "./record";
 import { collectOptions, SelectContent, SelectGroup, SelectItem, SelectLabel } from "./select";
 import { FileFieldView, FileViewBody, deltaSign } from "./app";
 import { NO_PICK_LINE, PREVIEW_FILE_LINE, pickInto, placeOf, sizeText, stateAfter, typeText, viewKind, type FileFieldState } from "./fileFieldModel";
@@ -129,6 +130,15 @@ describe("DataTable rules", () => {
     expect(html).toContain("Row 9");
     expect(html).not.toContain("Row 10<");
     expect(renderToStaticMarkup(<DataTable columns={[{ key: "a" }]} data={[]} emptyText="Nothing yet" />)).toContain("Nothing yet");
+  });
+
+  it("marks a row that opens a record, so the end-of-build check can open one (task 6667)", () => {
+    const rows = [{ id: 1 }, { id: 2 }];
+    const open = renderToStaticMarkup(<DataTable columns={[{ key: "id" }]} data={rows} onRowClick={() => {}} />);
+    expect((open.match(/data-cc-open="row"/g) ?? []).length).toBe(2);
+    expect(renderToStaticMarkup(<DataTable columns={[{ key: "id" }]} data={rows} />)).not.toContain("data-cc-open");
+    // The empty row opens nothing.
+    expect(renderToStaticMarkup(<DataTable columns={[{ key: "id" }]} data={[]} onRowClick={() => {}} />)).not.toContain("data-cc-open");
   });
 });
 
@@ -353,6 +363,12 @@ describe("the app patterns of the kit (KIT2)", () => {
     expect(html).toContain("bg-info");
     expect(html).toContain("bg-warning");
     expect(html).toContain("bg-success");
+    // Task 6667: a board with no click opens no record, so no card carries the mark of the check.
+    expect(html).not.toContain("data-cc-open");
+    const open = renderToStaticMarkup(
+      <KanbanBoard columns={[{ id: "todo", title: "To do" }, { id: "done", title: "Done" }]} items={items} columnOf={(i) => i.stage} onItemClick={() => {}} />,
+    );
+    expect((open.match(/data-cc-open="card"/g) ?? []).length).toBe(3);
   });
 
   it("builds the weeks of a month and finds the events of a day", () => {
@@ -969,5 +985,30 @@ describe("task 6673: the kit Checkbox takes onCheckedChange, as the kit Switch d
     const html = renderToStaticMarkup(<blocks.Checkbox aria-label="Done" checked onCheckedChange={() => undefined} />);
     expect(html).toContain('type="checkbox"');
     expect(html).toContain("cc-checkbox");
+  });
+});
+
+describe("task 6681: a slot of the RecordPanel never takes the screen down", () => {
+  // Round 5: purchase-requests gave `activity` the rows of a history read, and every open of a request showed
+  // "The screen did not load". Mutation: return the value from slotOf as it is -> the render below throws.
+  const history = [{ history: [{ op: "create", actor: "a@x.test", at: "2026-12-01T09:30:00Z", changes: {} }], next: null }];
+  it("draws text, numbers, elements, nothing and lists of these", () => {
+    for (const v of ["a", 1, null, undefined, false, <b key="b" />, ["a", <i key="i" />, [2]]]) expect(isDrawable(v)).toBe(true);
+    for (const v of [history, { a: 1 }, [{ a: 1 }], new Date()]) expect(isDrawable(v)).toBe(false);
+  });
+  it("draws nothing for data, and logs one line that names the slot", () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(slotOf("activity", history)).toBeNull();
+    expect(err).toHaveBeenCalledTimes(1);
+    expect(String(err.mock.calls[0][0])).toContain("`activity` holds data");
+    expect(slotOf("activity", <b />)).not.toBeNull();
+    err.mockRestore();
+  });
+  it("the panel sends each slot through slotOf (review of PR 4918: a server render draws no sheet body)", () => {
+    // Mutation: put `{activity}` back in the Activity tab -> red.
+    const src = readFileSync(path.join(__dirname, "record.tsx"), "utf8");
+    expect(src).toContain('{slotOf("children", children)}');
+    expect(src).toContain('<TabsContent value="activity">{slotOf("activity", activity)}</TabsContent>');
+    expect(src).toContain('{slotOf("footer", footer)}');
   });
 });

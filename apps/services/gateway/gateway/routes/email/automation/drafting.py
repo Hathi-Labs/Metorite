@@ -925,6 +925,8 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
             # never leaks into learned prefs.
             # SG-5a: each side drops the form that it holds.
             forms = await _account_forms(db, account_id)
+            # Task 6661: the text before the strip, for the second compare.
+            sent_new = sent_text
             # Task 6457: a sent text can be a live read of a draft, with the
             # signature in the spacing of such a read.
             spaced = draft_stale_body_on()
@@ -943,8 +945,15 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
                 "DELETE FROM email_ai_drafts "
                 "WHERE account_id = :aid AND thread_id = :tid"
             ), {"aid": account_id, "tid": thread_id})
+        # Task 6661: a line end at the signature name makes it read as a
+        # signature in one text only, so the two strips differ. `_fold_own`
+        # folds the white space BEFORE its strip, for a form of ONE line only,
+        # and it takes no `spaced`. So the first compare stays: its `spaced`
+        # strips cover a form of two or more lines in a live read. The model
+        # never gets the folded text.
         if not original.strip() or \
-                _normalize_text(original) == _normalize_text(sent_text):
+                _normalize_text(original) == _normalize_text(sent_text) or \
+                _fold_own(forms, drafted) == _fold_own(forms, sent_new):
             return  # unchanged → nothing to learn
 
         async with _tenant_session() as db:
@@ -2877,6 +2886,11 @@ class ComposeAssistRequest(BaseModel):
     to: list[str] | None = None
     cc: list[str] | None = None     # forward: the people who are copied
     subject: str = ""
+    # SG-5c (``email_app_master_plan.md`` §23.3.6 answer e): the signature of
+    # the result. It is not ``mode``, because a reply from another mailbox is
+    # new mail to the server (decision 8). None reads as ``new``: a browser tab
+    # from before the release, and ``edit_draft`` of the chat.
+    kind: Literal["new", "reply", "forward"] | None = None
 
 
 #: The prompt text around the parts that ``plan_draft`` fits: the lines that
@@ -2922,8 +2936,8 @@ class _ComposeStep:
             query=f"{req.subject or ''} {req.body or ''}")
         # The form that the text in the composer holds, so the strips below
         # find it and the result carries it again, once. A text with none gets
-        # the form of new mail. SG-5c makes the composer name the kind.
-        self.signature = held_form(forms, req.body)
+        # the form of the kind, and "" in ``none`` mode (SG-5c).
+        self.signature = draft_form(forms, req.body, req.kind)
         # Reply/forward: load the FULL reply context (the message being replied
         # to + thread + direction/recipients) via the ONE shared builder — the
         # same one /draft-reply uses — in its phased form. This is what was

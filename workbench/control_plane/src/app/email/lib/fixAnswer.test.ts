@@ -39,4 +39,22 @@ describe("fixProblems", () => {
     );
     expect(say("sign_in")).not.toContain("Send the correction again");
   });
+
+  it("says that the label follows only when the gateway says so", () => {
+    const say = (label_problem: "busy" | "sign_in", label_later?: boolean) =>
+      fixProblems(
+        {
+          status_correction: { label_changed: false, label_problem, label_later },
+        },
+        "",
+      );
+    expect(say("busy", true)).toEqual([
+      "The status is saved. Other work was using this thread, so the label follows in about a minute. If the old label stays, send the correction again.",
+    ]);
+    // An older gateway sends no such key, so nobody sets the label later.
+    expect(say("busy")).toEqual([
+      "The label did not change, because other work was using this thread. Send the correction again.",
+    ]);
+    expect(say("sign_in", true)[0]).toContain("needs a new sign-in");
+  });
 });

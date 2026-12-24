@@ -89,9 +89,11 @@ from skill_projects.writes import (
     _REOPENING,
     CARD_CONTEXT_LIMIT,
     FORGED_BATCH_ROWS,
+    JOINS_KEY,
     MAX_BATCH,
     OVERLAY_ARGUMENTS,
     REPORT_CHANGE_REFUSED,
+    AssignRefused,
     _assignee_rows,
     _clears,
     _confirm,
@@ -101,6 +103,7 @@ from skill_projects.writes import (
     _held_chat,
     _held_param_refusal,
     _int_or_none,
+    _join_rows,
     _my_reminder,
     _node,
     _not_confirmed,
@@ -126,6 +129,7 @@ from skill_projects.writes import (
     _with_line,
     agent_assignee_refusal_as_text,
     ask_about_subtasks,
+    owner_refusal,
     shared_set_line,
     shared_vocab_line,
     status_edit_refusal,
@@ -340,6 +344,17 @@ async def archive_project(project_id: str) -> str:
     )
 
 
+#: Task 6484 (row HP-3a, A3 and A5). The gateway's refusal
+#: (``tree.HIDDEN_ARCHIVE_ROOT_REFUSED``), said before the card. It says "not
+#: visible to you", as HP-2 does, because ``test_projects_agent_grants.py``
+#: allows no new permission claim in a tool. The skill imports no gateway code,
+#: and ``test_hidden_parent_flag.py`` pins the rest of the sentence.
+HIDDEN_ARCHIVE_REFUSAL = (
+    "This was archived together with a space or project that is not visible to you. "
+    "Ask a person who can open it to restore it."
+)
+
+
 @_annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
 async def unarchive_project(project_id: str) -> str:
     """Bring an archived project back, with every row its own archive filed.
@@ -351,6 +366,8 @@ async def unarchive_project(project_id: str) -> str:
     pid, node = await _node(project_id)
     if not node.get("archived_at"):
         return f"{data(node.get('name'))} is not archived."
+    if node.get("archived_root_hidden") is True:
+        return HIDDEN_ARCHIVE_REFUSAL
     origin = node.get("archived_root_id")
     if origin and str(origin) != pid:
         # The route's 422 (tree.py `unarchive_node`), said before the card.
@@ -1222,6 +1239,33 @@ def _bulk_changes(body: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+async def _bulk_joins(tasks: list[dict[str, Any]], who: list[str]) -> dict[str, str]:
+    """Who a bulk assign adds, over each project of the selection (PJM-4).
+
+    The server answers for each task, so a project that refuses is one line of
+    the card. The tool refuses only when each project of the selection does. A
+    person who holds a task already is not new on it.
+    """
+    homes: dict[str, set[str]] = {}
+    for task in tasks if who else ():
+        held = {str(a).strip().lower() for a in task.get("assignees") or []}
+        homes.setdefault(str(task.get("project_id") or ""), set()).update(
+            a for a in who if a.lower() not in held)
+    joins: list[str] = []
+    refused: list[AssignRefused] = []
+    for home, new in homes.items():
+        try:
+            joins += (await _join_rows(home, sorted(new))).values()
+        except AssignRefused as exc:
+            refused.append(exc)
+    if refused and len(refused) == len(homes):
+        raise refused[0]
+    rows = {JOINS_KEY: ", ".join(dict.fromkeys(joins))} if joins else {}
+    if refused:
+        rows["will fail"] = f"{_plural(len(refused), 'project')}: {refused[0].reason}"
+    return rows
+
+
 @_annotate(read_only=False, destructive=True, idempotent=False, open_world=False)
 @takes_priority
 @agent_assignee_refusal_as_text
@@ -1303,6 +1347,7 @@ async def bulk_update(
     # before the Approve. One lookup. A change with no address to add reads
     # nothing. One fence round a comma list, and each address once.
     rest.update(await _assignee_rows(list(dict.fromkeys(body.get("assignees_add") or []))))
+    rest.update(await _bulk_joins(tasks, body.get("assignees_add") or []))
     # Whole titles when the card holds them, and the UI cuts a long one with
     # its full title as the tooltip. Only a card too long for the limit clips
     # the titles, and the clip comes BEFORE the fence (owner, 2026-10-07).
@@ -1691,6 +1736,9 @@ async def delete_type(project_id: str, type_name: str) -> str:
         return f"delete_type {ONE_ACT.replace('id', 'name')}"
     pid, node = await _node(project_id)
     row = _one_named(await _vocab(pid, "types"), type_name, "type")
+    refused = owner_refusal(row)
+    if refused:
+        return refused
     if _org_wide(row):
         return _shared_entry_text(row, "delete")
     if row.get("is_system"):
@@ -1727,6 +1775,9 @@ async def delete_field(project_id: str, field: str) -> str:
         return f"delete_field {ONE_ACT.replace('id', 'name')}"
     pid, node = await _node(project_id)
     row = _field_of(await _vocab(pid, "fields"), field)
+    refused = owner_refusal(row)
+    if refused:
+        return refused
     if _org_wide(row):
         return _shared_entry_text(row, "delete")
     fid = uuid_of(str(row.get("id")), "field_id")
@@ -1764,6 +1815,9 @@ async def delete_tag(project_id: str, tag: str) -> str:
         return f"delete_tag {ONE_ACT.replace('id', 'name')}"
     pid, node = await _node(project_id)
     row = _one_named(await _vocab(pid, "tags"), tag, "tag")
+    refused = owner_refusal(row)
+    if refused:
+        return refused
     if _org_wide(row):
         return _shared_entry_text(row, "delete")
     gid = uuid_of(str(row.get("id")), "tag_id")
@@ -1799,6 +1853,9 @@ async def merge_tags(project_id: str, tag: str, into: str) -> str:
     target = _one_named(rows, into, "tag")
     if source.get("id") == target.get("id"):
         return "A tag cannot be merged into itself."
+    refused = owner_refusal(source) or owner_refusal(target)
+    if refused:
+        return refused
     if _org_wide(source) or _org_wide(target):
         return _shared_entry_text(source if _org_wide(source) else target, "merge")
     sid = uuid_of(str(source.get("id")), "tag_id")
@@ -2518,7 +2575,16 @@ async def revoke_access(project_id: str, grant: str) -> str:
         # The owner never leaves a personal project. The server says so.
         and not node.get("personal")
     )
-    if refused and not (own and isinstance(grants.get("admins"), list)):
+    members = isinstance(grants.get("admins"), list)
+    if members and row is None and wanted.lower() == mine and not node.get("personal"):
+        # A leave by a person whose way in is a group, or a project above.
+        why = ("You see every project of the company" if grants.get("you_see_all") else
+               "Your access comes another way, such as a group or a project above it")
+        return (
+            f"{data(node.get('name'))} has no grant for you by name, so there is nothing to "
+            f"leave here. {why}. project_access shows who can see it.\n  project_id: {pid}"
+        )
+    if refused and not (own and members):
         return refused
     if row is None:
         return (

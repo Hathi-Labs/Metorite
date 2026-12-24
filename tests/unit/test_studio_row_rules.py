@@ -47,7 +47,7 @@ from acb_common import studio_access as sa
 from acb_common import studio_fields as sf
 from acb_common import studio_query as sq
 from acb_common.studio_manifest import validate_manifest
-from acb_common.studio_rules import parse_rules
+from acb_common.studio_rules import parse_rules, stored_rules
 
 from tests.unit import _r8_lists as r8_lists
 
@@ -953,6 +953,38 @@ def test_the_one_helper_gives_roles_only_behind_the_flag(monkeypatch) -> None:
     assert not host.may_write(sa.Viewer(ME, frozenset({"clerk"})), "slip")
 
 
+@pytest.mark.parametrize("raw", [
+    {"name": "floor", "kind": "group_sum_min", "group_by": ["state"], "field": "n", "min": 1},
+    {"name": "rate", "kind": "lookup", "target": "n", "source": "card", "field": "n",
+     "match": [{"field": "state", "ref": "state"}]}], ids=lambda r: r["kind"])
+def test_a_create_stops_when_a_tainted_rule_reads_the_initial_state(raw: dict[str, Any]) -> None:
+    """SHARE-1f. The store fills `state`, and it counts as set for a rule over data
+    that the viewer cannot read. So no create of a worker saves. Mutations: drop
+    ``_sent`` or ``_lookup_pins`` from ``create_never_saves``."""
+    from datetime import UTC, datetime
+
+    flow = {"name": "flow", "kind": "state_machine", "field": "state", "initial": "open",
+            "moves": [{"from": "open", "to": "shut"}]}
+    worker = sa.Grant("worker", where="who", write=True)
+
+    def row(name: str, access: Any, rules: list[dict[str, Any]]) -> store.StudioObject:
+        at = datetime.now(UTC)
+        return store.StudioObject(
+            name, "p", name, None, ME, at, at, access=access, constraints=stored_rules(rules),
+            fields=tuple(sf.parse_field_spec(f) for f in (
+                {"key": "who", "type": "person", "hot": True}, {"key": "n", "type": "number"},
+                {"key": "state", "type": "select", "options": ["open", "shut"], "hot": True})))
+
+    card = row("card", (sa.Grant("clerk"),), [])
+    for rules, stops in (([flow, raw], True), ([flow], False)):
+        obj = row("job", (worker,), rules)
+        viewer = sa.Viewer(ME, frozenset({"worker"}), {"job": (worker,), "card": card.access})
+        scope = store.object_scope(viewer, obj)
+        found = store.source_scopes(viewer, [obj, card])
+        known = frozenset(f.key for f in obj.fields)
+        assert store.create_never_saves(obj, scope, [obj, card], found, known) is stops
+
+
 @pytest.mark.parametrize(("raw", "want"), [
     ({"clerk": [ME]}, {"clerk"}), ({"clerk": ["group:ops"]}, {"clerk"}),
     ({"clerk": ["org"], "reader": ["group:eng"]}, {"clerk"}),
@@ -999,6 +1031,8 @@ def test_the_scope_of_the_roles_route_takes_private_and_no_address() -> None:
 _VIEWERS_WITH_ROLES = {
     ("apps/services/gateway/gateway/package_host/viewer.py", "row_viewer"),
     ("apps/services/gateway/gateway/studio/objects_store.py", "reader_hidden_keys"),
+    # SHARE-2c-2. It asks who CAN read a field, for the card of a publish. It reads no record.
+    ("packages/acb_common/acb_common/studio_sensitivity.py", "readers"),
 }
 
 

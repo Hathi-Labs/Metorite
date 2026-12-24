@@ -32,6 +32,8 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends, Header, HTTPException, Query
 from gateway.routes.projects.agent_review import close_review_bells_many, restore_review_bell
 from gateway.routes.projects.authority import (
+    ASSIGN_ADD_REFUSED,
+    GRANT_IN_USE,
     assert_admin_remains,
     assert_may_add_grant,
     assert_may_archive_project,
@@ -41,9 +43,12 @@ from gateway.routes.projects.authority import (
     assert_may_move_project,
     assert_may_name_lead,
     assert_may_revoke_grant,
+    assign_scope,
     attach_can_convert,
     attach_can_delete,
     attach_can_write_grants,
+    got_tasks,
+    grant_creator,
     grant_lead,
     grant_role,
     lock_grants,
@@ -102,6 +107,7 @@ from gateway.routes.projects.core import (
     validate_icon_slot,
     validate_lifecycle_settings,
     validate_work_style,
+    visible_parent_ids,
     wire,
 )
 from gateway.routes.projects.cycles import detach_moved_tasks
@@ -110,7 +116,7 @@ from gateway.routes.projects.filters import BOUND_ORG_SQL
 from gateway.routes.projects.notifications import project_audience
 from gateway.routes.projects.scope import tree_facts
 from gateway.routes.projects.tasks import _narrow_agent_body
-from gateway.routes.projects.team_scope import TeamScope, resolve_team_scope
+from gateway.routes.projects.team_scope import TeamScope, TeamsReach, resolve_team_scope
 from gateway.routes.projects.updates import latest_update, updates_allowed
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -275,34 +281,11 @@ async def attach_levels(db: Any, nodes: list[dict[str, Any]]) -> None:
         )
 
 
-#: Task 3852 (``project_management_app.md`` §14.9 rule 4). The parents in
-#: ``:parent_ids`` that the caller may see, by the ONE predicate
-#: ``Visibility.project_clause``. Not a second visibility rule.
-_VISIBLE_PARENTS_SQL = (
-    "SELECT id FROM pm_projects"
-    " WHERE id = ANY(CAST(:parent_ids AS uuid[])) AND {clause}"
-)
-
-
-async def visible_parent_ids(
-    db: Any, vis: Any, parent_ids: Iterable[Any],
-) -> set[str]:
-    """The ids in *parent_ids* that the caller may see. One read, or none."""
-    wanted = sorted({str(p) for p in parent_ids if p})
-    if not wanted:
-        return set()
-    rows = (await db.execute(
-        text(_VISIBLE_PARENTS_SQL.format(clause=vis.project_clause())),
-        {"parent_ids": wanted, **vis.params},
-    )).fetchall()
-    return {str(r.id) for r in rows}
-
-
 async def attach_parent_hidden(
     db: Any, vis: Any, nodes: list[dict[str, Any]],
     *, known: Iterable[str] = (),
 ) -> None:
-    """Stamp ``parent_hidden`` on each node, and null the id of a hidden parent.
+    """Stamp the hidden flags of each node, and null the id of a hidden node.
 
     True when the node has a parent that the caller may not see. A node that
     draws at the top because its parent is hidden is not a root, and the
@@ -314,24 +297,42 @@ async def attach_parent_hidden(
     the tops of ``teams.py`` and the project rows of
     :func:`portfolio_project_rows`.
 
+    ``archived_root_id`` follows the same rule (task 6484, row HP-3a). It names
+    the node whose archive filed this one. When the caller may not see that
+    node, the id goes null and ``archived_root_hidden`` is true. A null id
+    alone says nothing, because the foreign key is ``SET NULL``. The two flags
+    are independent: a visible parent can sit under a hidden archive root. A
+    node that was archived by itself names itself, so it is never hidden.
+
     ⚠️ "Not in the drawn set" is NOT "hidden". ``_visible_projects`` leaves
     out the personal rows, so a team node under the member's OWN personal
     root draws at the top with a parent that the member sees (migration
     297). Only ``Visibility.project_clause`` decides. *known* holds ids that
     that clause already returned in this request, so their children need no
-    read. One read for the rest, and none when nothing is left.
+    read. One read for the rest of both ids, and none when nothing is left.
     """
     seen = {str(k) for k in known}
-    parents = {
+    above = {
         str(n["parent_project_id"]) for n in nodes
         if n.get("parent_project_id")
+    } | {
+        str(n["archived_root_id"]) for n in nodes
+        if n.get("archived_root_id")
+        and str(n["archived_root_id"]) != str(n.get("id"))
     }
-    seen |= await visible_parent_ids(db, vis, parents - seen)
+    seen |= await visible_parent_ids(db, vis, above - seen)
     for node in nodes:
         parent = node.get("parent_project_id")
         node["parent_hidden"] = bool(parent) and str(parent) not in seen
         if node["parent_hidden"]:
             node["parent_project_id"] = None
+        filed_by = node.get("archived_root_id")
+        node["archived_root_hidden"] = (
+            bool(filed_by) and str(filed_by) != str(node.get("id"))
+            and str(filed_by) not in seen
+        )
+        if node["archived_root_hidden"]:
+            node["archived_root_id"] = None
 
 
 async def require_node_precondition(
@@ -340,7 +341,8 @@ async def require_node_precondition(
     """``core.require_precondition`` for a node (task 3885).
 
     The 412 body carries the node as it is now, in ``current``. That row then
-    has ``parent_hidden`` and no id of a hidden parent, as each node read has.
+    has the hidden flags and no id of a hidden parent or archive root, as each
+    node read has.
     The visibility read runs on the 412 path only, so a write that passes
     costs nothing more.
     """
@@ -361,6 +363,17 @@ HIDDEN_PARENT_MOVE_REFUSED = (
     "You cannot see the space above this project, so it cannot move to the "
     "top level from here. Move it into a team space you can see first, then "
     "move it to the top level."
+)
+
+
+#: Task 6484 (row HP-3a, acceptance A3). The words of the 422 when a member
+#: restores a node that a hidden node's archive filed. They hold no id and no
+#: name (§14.9 rule 4). The chat holds a copy
+#: (``skill_projects.guarded.HIDDEN_ARCHIVE_REFUSAL``), and
+#: ``test_hidden_parent_flag.py`` pins the two equal.
+HIDDEN_ARCHIVE_ROOT_REFUSED = (
+    "This was archived together with a space or project that you cannot open. "
+    "Ask a person who can open it to restore it."
 )
 
 
@@ -574,7 +587,8 @@ class DeleteResponse(BaseModel):
 # ── Reads ───────────────────────────────────────────────────────────────────
 
 async def _visible_projects(
-    db: Any, user: UserContext, vis: Any = None, *, team: TeamScope | None = None,
+    db: Any, user: UserContext, vis: Any = None, *,
+    team: TeamScope | TeamsReach | None = None,
 ) -> list[Any]:
     # ⚠️ `vis` is passed in by a caller that already resolved it. Resolving it
     # a second time costs two more round trips for a caller without
@@ -1717,10 +1731,15 @@ async def create_node_in(
         # locked out of the thing it just created. It is an ordinary grant
         # row: the importer writes `group:<slug>` instead (§7.1), and
         # removing this one is how scoping starts.
-        await insert_row(db, "pm_project_grants", {
-            "project_id": project_id, "subject": "org",
-            "created_by": actor(user),
-        })
+        # PJM-5 (D-OP-18 rule 11): with members on, it starts members-only.
+        if not members_on(user):
+            await insert_row(db, "pm_project_grants", {
+                "project_id": project_id, "subject": "org",
+                "created_by": actor(user),
+            })
+    if kind == "project" and tree_owner is None:
+        # Rule 11: the maker of a space, a project or a sub-project runs it.
+        await grant_creator(db, values["organization_id"], project_id, actor(user))
     # PJM-1 (D-OP-18 rule 3). A lead named at the create can open it.
     await grant_lead(db, user, row)
 
@@ -2432,6 +2451,11 @@ async def unarchive_node(
 
         origin = getattr(row, "archived_root_id", None)
         if origin is not None and str(origin) != project_id:
+            # Task 6484: a hidden origin is never named, also by its id.
+            if str(origin) not in await visible_parent_ids(db, vis, [origin]):
+                raise HTTPException(
+                    status_code=422, detail=HIDDEN_ARCHIVE_ROOT_REFUSED,
+                )
             raise HTTPException(
                 status_code=422,
                 detail=(
@@ -2543,10 +2567,18 @@ async def read_project_audience(
         node = await load_visible_project(db, vis, project_id)
         if beyond:
             await load_visible_project(db, vis, beyond)
-        return await project_audience(
+        answer = await project_audience(
             db, str(node.id), vis.organization_id, people=asked,
             beyond=str(beyond).strip().lower(),
         )
+        scope = await assign_scope(db, user, node.id) if asked else None
+        if scope is not None:
+            # PJM-4 (rule 10): the card of an assign names who becomes a member.
+            answer["joins"] = scope.joiners(user, asked)
+            answer["may_add"] = scope.may_add
+            # The chat quotes the reason, and it never writes its own.
+            answer["refused"] = "" if scope.may_add else ASSIGN_ADD_REFUSED
+        return answer
 
 
 def _grant_echo(user: UserContext, row: Any) -> dict:
@@ -2642,7 +2674,13 @@ async def create_grant(
 async def delete_grant(
     project_id: str, grant_id: str,
     user: UserContext = Depends(get_current_user),
+    only_if_unused: bool = False,
 ) -> dict:
+    """Take back one grant.
+
+    *only_if_unused* is for the Undo of an assign (PJM-4). It answers 409 when
+    the person got the role ``admin`` since, or got another task of the project.
+    """
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         node = await load_visible_project(db, vis, project_id)
@@ -2652,7 +2690,7 @@ async def delete_grant(
         await lock_grants(db, user, project_id)
         found = (await db.execute(
             text(
-                "SELECT subject, role FROM pm_project_grants "
+                "SELECT subject, role, created_at FROM pm_project_grants "
                 "WHERE id = CAST(:gid AS uuid) AND project_id = CAST(:pid AS uuid)"
             ),
             {"gid": grant_id, "pid": project_id},
@@ -2660,6 +2698,11 @@ async def delete_grant(
         if found is None:
             raise HTTPException(status_code=404, detail="Grant not found")
         await assert_may_revoke_grant(db, user, node, found.subject)
+        if only_if_unused and (
+            found.role == "admin"
+            or await got_tasks(db, user, project_id, found.subject, found.created_at)
+        ):
+            raise HTTPException(status_code=409, detail=GRANT_IN_USE)
         row = (await db.execute(
             text(
                 "DELETE FROM pm_project_grants "

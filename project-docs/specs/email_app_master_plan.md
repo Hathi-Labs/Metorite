@@ -1,6 +1,40 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-23, a mail with no honest label list teaches the label learner nothing (task 6635, Rung 0, item 2.1).** BUILT, NOT MERGED, on branch `mt-a24105e5-imap-learner`. No flag and no migration. IMAP has no labels, and Gmail has none when its label list does not answer. The sync read such a mail again, and the learner saw a label that the member removed. It stored an EXCLUDE pattern, and the rule stopped for that sender.
+> **Dated 2026-12-23, only a label that the provider moved teaches the label learner (task 6640, item 2.1).** BUILT, NOT MERGED, on branch `mt-5290bc76-label-removal`. No flag and no migration. It closes the four cases that task 6635 left open.
+
+> The column `email_messages.labels` holds the label set of the last honest provider read: ids for Gmail, category names for Outlook. Only `persist` writes it, and never from a write of Metorite.
+
+> `scheduler._judge_label_moves` compares each new read with that column. It writes the labels that the provider added and took on the message (`EmailMessage.label_moves`). The learner stores a sender pattern from those only. The hook still gets each mail, because the cleaner of task 3995 needs a label that came back.
+
+> A status correction does not read `label_moves`, so a status label works as before this task. The member can put the old status label back after our push and before the next sync. The provider set then looks unmoved, and the status must follow the member. `stale_labels` judges a stale status label (task 6501).
+
+> **Case 1, a label newer than the cached Gmail list.** The provider reads the list one more time for each new unknown id. A system id is never unknown. An id that stays unknown makes `categories_authoritative` False.
+
+> Such a read is still news for each label that the list names. `scheduler._add_named_labels` adds those to the stored labels, and they teach. It removes nothing. The provider set takes the named ids only, so the next honest read still finds a removal and the label that had no name.
+
+> **Case 2, a label that Metorite wrote.** The provider set did not move, so a failed push teaches nothing. A label that Metorite takes off teaches nothing when it goes on both sides, and also when the provider never gets the removal.
+
+> **Case 3, a label that the member deleted or renamed.** A renamed Gmail label keeps its id, so it did not move. When the provider took a label that we still store, the scheduler reads the label list once (`labels_listed_now`). One label that went and is not in the list makes the whole mail teach nothing. So an Outlook mailbox that refuses its category list (403) teaches no removal.
+
+> **Case 4, an empty answer.** A Gmail list with no label, and an Outlook item with no `categories` key, are not authoritative.
+
+> **What stays open.** A stored pattern can still be wrong, and an EXCLUDE pattern can be wrong too. Four races of our own label writes stay open, as before this task. A follow-up task owns races 2, 3 and 4.
+
+> Race 1: a sync reads the mail before our push, and it erases our label here. The next read brings the label back, and that is a false LABEL_ADDED.
+
+> Race 2: the label is at the provider, and the local write commits later. `apply_label` does this while an AI draft follows in the same block. A sync in between stores a false LABEL_ADDED.
+
+> Race 3: the label is off at the provider, and the local write commits later. `remove_label` does this inside a Fix, also with `pin_sender` False. A sync in between stores a false LABEL_REMOVED, which is an EXCLUDE pattern.
+
+> Race 4: the member removes a rule label in Metorite. A sync that read the mail before the push writes the label back here. The push then removes it, and the next sync stores a false LABEL_REMOVED.
+
+> **What teaches nothing, on purpose.** A row with a NULL label set teaches nothing until its next honest read. A rule label that the member removes before the first sync after the rule wrote it teaches nothing. When a label went and the label list does not answer, the mail teaches nothing, also not its added label.
+
+> **The undo of a rule (review of PR 4899).** `undo_execution` took the labels off at the provider only. So each undo stored a false EXCLUDE pattern at the next sync. It now also calls `actions.mirror_removal`, after the provider took them. When the provider refuses, our copy keeps the labels.
+
+> The stored copy of a mail follows the next honest read of that mail. So a deleted label leaves our copy when the sync reads the mail again. For Gmail, that is when its history names the mail, or at a resync. A deleted Outlook category stays on a mail for as long as Graph still sends it. Fences: sections 6c and 6d of `tests/unit/test_email_mark_done_r8.py` (R8), `tests/unit/test_gmail_parse.py`, and the writer scan in `tests/unit/test_email_persist_refuse.py`.
+
+> **Dated 2026-12-23, a mail with no honest label list teaches the label learner nothing (task 6635, Rung 0, item 2.1).** Merged, PR #4867. No flag and no migration. IMAP has no labels, and Gmail has none when its label list does not answer. The sync read such a mail again, and the learner took the missing labels as a removal by the member. It stored an EXCLUDE pattern, and the rule stopped for that sender.
 
 > The sync now gives the learner only a mail with `categories_authoritative` True (`scheduler._write_kept`). A missing attribute means False, as in `persist`. Outlook, and Gmail with its label list, teach as before. The patterns that the fault stored stay until a clean-up, which is not part of this task. Fences: section 6b of `tests/unit/test_email_mark_done_r8.py` (R8) and `tests/unit/test_email_sync_db_load.py`.
 
@@ -70,7 +104,7 @@
 >
 > **Dated 2026-11-26, Mark done (task 3995, §6.6).** Built with fix rounds 3 and 4, owner approved 2026-11-27. A Done by hand stays until new inbound mail. Dark behind `EMAIL_MARK_DONE_ORGS`.
 >
-> **Dated 2026-12-23, an act of the member outlives a sync that read the mail earlier (task 6501, part 1, §6.6).** BUILT, NOT MERGED, on branch `mt-630d7371-sync-keeps-fix`. Migration 814, expand only. Dark behind the new per-org flag `EMAIL_STALE_LABEL_ORGS` (default empty, off). Part 2, which sends a refused label again, is not built, and the flag waits for it. Fence: `tests/unit/test_email_mark_done_r8.py`, section 9 (R8).
+> **Dated 2026-12-23, an act of the member outlives a sync that read the mail earlier (task 6501, §6.6).** ✅ Part 1 MERGED (#4876, `ebeb4101c5`). Part 2a, the repairs of its open cases, is BUILT, NOT MERGED, on branch `mt-630d7371-part2`. Migration 814, expand only. Dark behind the new per-org flag `EMAIL_STALE_LABEL_ORGS` (default empty, off). Part 2b, which sends a refused label again, is not built, and the flag waits for it. Fence: `tests/unit/test_email_mark_done_r8.py`, section 9 (R8).
 >
 > **Dated 2026-11-26, the chat asks which draft (task 3977, §18.13).** Merged in #2878, dark behind `CHAT_DRAFT_CHOICE_ORGS`, and task 4026 closes the gaps before the flip (§18.13.2). A trash of a draft reads Drafts, and the answer names each draft that stays.
 >
@@ -700,7 +734,7 @@ of another surface alone (D10).
   there is no ask, so the way is open until the write of the learner. Or the label
   that comes back is not in the list of the act (the limits below, "Two acts").
 
-**A read that is older than the push (task 6501).** 🔨 Part 1 BUILT, NOT MERGED.
+**A read that is older than the push (task 6501).** ✅ Part 1 MERGED (#4876). 🔨 Part 2a BUILT, NOT MERGED.
 Dark behind `EMAIL_STALE_LABEL_ORGS`. Migration 814 adds two nullable columns to
 `email_thread_status`. `automation/stale_labels.py` owns them.
 
@@ -709,17 +743,29 @@ the mail server later. A sync that read the mail before that brings the old labe
 back. The learner read it as a change in the mail client, and it undid the act.
 The hold protects a Done by hand only, and the window of 10 minutes a move back.
 
-- `labels_before` holds the conversation labels that the act replaced. The Fix, a
+- `labels_before` holds the labels that the act replaced. An act also takes the
+  cleanup labels off its thread, so they are in the list. The Fix, a
   dismiss, a Done, a reopen, a move back and the tick of a task write it. When an
   earlier push did not finish, its labels stay in the list. The label of the new
   status is never in it.
 - `labels_pushed_at` starts as the `classified_at` of the act. Equal means that the
-  push did not finish. A label job writes the end of the push, a later time, only
-  when three things are true. No message refused. The act is still the last write.
-  Each label of `labels_before` is gone.
-- Each status write sets a new `classified_at`, so it ends the two columns and does
-  not name them. That holds for a rule, the learner, older code and a time with the
-  flag off. A held row keeps its `classified_at`, so it keeps the act.
+  push did not finish: the act is open. A label job writes the end of the push, a
+  later time, only when three things are true. No message refused. The act is still
+  the last write. Each conversation label of `labels_before` is gone.
+- A label job that sends a difference knows no message that refused an EARLIER act.
+  So an act on top of an open one stays open, although its calls succeed. Only
+  `converge` ends it, because it sends each message each conversation label.
+- Each status write sets a new `classified_at`, the start of its transaction. So a
+  write that began after the act ends the two columns for the verdict, and does not
+  name them. Only the rule about a gone cleanup label still reads them. That
+  holds for a rule, the learner, older code and a time with the flag off. A write
+  that began BEFORE the act has an older time. The columns then judge only a sync
+  that started before that act or the end of its push.
+- An automated write that keeps a Done carries an open act: it moves
+  `labels_pushed_at` along in the same statement. A whole act ends there. A held row
+  keeps its `classified_at`, so it keeps the act.
+- `converge` puts the label of an open act back on the local rows before it sends
+  them. When another writer holds a row, it sends no label that the act replaced.
 - **With the flag off, nothing here is read, written or locked.** Each act sends the
   statements of before. The flag adds the two columns to the ONE status statement
   of the act. ⚠️ A second UPDATE of the row in one transaction checks the foreign
@@ -732,18 +778,37 @@ The hold protects a Done by hand only, and the window of 10 minutes a move back.
 **The verdict.** A conversation label that came back is stale only when two things
 are true. It is in `labels_before` of the last status write. And the push did not
 finish, or it ended after the start of the sync.
-The start is `email_sync_log.started_at`. Each time comes from the database clock.
 
-A third conversation label always wins. So does the old label in a
-sync that starts after the push. A stale label teaches nothing, and the local labels go right again. The
+The start is `email_sync_log.started_at`, plus the time that an import or a history
+share took before the read. The process measures that duration only. Each time comes
+from the database clock.
+
+A third conversation label always wins. So does the old label in a sync that starts
+after the push. A stale label teaches nothing, and the local labels go right again.
+A cleanup label that the act did not replace still teaches, and it stays. The
 verdict sends nothing to the mail server.
 
-Limits of part 1:
+A cleanup label that is gone, and that `labels_before` names, teaches no exclude.
+The last act took it off, so its absence is no news. That holds after a later write
+of a rule too.
+
+It ends when the label comes back in a read that began after the push ended. The
+label then leaves `labels_before`, and its next removal teaches again. An open act
+keeps its list, and a newer act wins over that write. The time limit of the repairs
+(5 s) holds for this write too. After it, one removal teaches nothing.
+
+Limits that stay:
 
 - ⚠️ When the push never came, the mail server keeps the old label. The status and
   the app are right. The old label can then not be set again from the mail client,
-  until the next act or a third label. A restart, or a flip off, between a whole push
-  and its mark has the same end. **So the flag waits for part 2**, which pushes again.
+  until a third label, or a later status of a rule. A restart, or a flip off, between
+  a whole push and its mark has the same end. So has a rule that keeps the Done
+  while the push still runs.
+- **An act can stay open although nobody refused it.** Two acts come quickly, or a
+  second Fix comes while the late label job of the first one waits (task 6488). The push of the first one still runs when the second
+  one commits. Both pushes end whole, and the second act stays open. The end of the
+  first push cannot say so, because nothing stored tells if the second one ended.
+  **So the flag waits for part 2b**, which pushes again.
 - The member puts the exact old label back in the mail client, in a sync that
   started before the push ended. The label waits for the next read. An Outlook
   sweep reads it again. Gmail does so only after another change of that mail.
@@ -751,15 +816,52 @@ Limits of part 1:
   take the new label off in the app, until the next read. The status stays.
 - Two acts can come after the start of one sync. When the first push ended, the
   second act starts a new list. The first old label then counts as a third one.
-- The verdict reads conversation labels only. A late read that brings back only a
-  cleanup label, such as Newsletter, still teaches a pattern. The other way round,
-  a member adds Newsletter in the mail client beside a stale label. The verdict
-  then drops the whole mail, so that Newsletter teaches nothing. Part 2 owns it.
-- A reopen after a stale read can send the old label itself. Its job (`converge`)
-  sends the labels that the app holds then. The status ends NEEDS_REPLY, and the
-  mail server ends "Done". Part 2 owns it.
+- A whole act ends when a rule writes the status and keeps the Done. A sync that
+  read the mail before the push can then still undo the Done. The other choice hides
+  a label that the member set after the push.
+- An open act ends when a rule writes a status that keeps no Done. A later sync can
+  then learn the old label as the choice of the member.
+- An act took a Newsletter off, and a RULE puts one on again later. The member then
+  takes it off in the mail client, and that teaches nothing. The local row had the
+  label before the sync, so no sync saw it come back. The one place that knows is
+  `actions.mirror_label`. It runs in a block that holds message rows, and a lock on
+  the status row there is a new lock order.
+- With `EMAIL_MARK_DONE_ORGS` on, a held Done settles its own labels before the
+  verdict (`reclean_returned_labels`, task 3995). When a status label changes in the
+  same sync, a Newsletter that the member added is not learned, and it does not
+  stay. Main does that too.
+- `converge` can send two rounds and not one, when it finds a message row busy.
+- `converge` sends no cleanup label. The mail server keeps a Newsletter that a Done
+  took off in the app, and the next sync brings it back in the app. It writes no
+  include, because the label set of the provider did not move (task 6640).
+- A rule ends an act while its push still runs, so the end of that push is not stored.
+  A sync can read the mail between the two. That read counts as a new one. It can
+  take a cleanup label out of the list, and the next sync then teaches a false exclude.
+- A label that a RULE could not remove at the mail server is on no list of an act.
 - The label in the app can be wrong for the moment between the write of the sync and
-  the verdict. It stays wrong when another writer holds the rows for 1.7 s.
+  the verdict. It stays wrong when another writer holds the rows for 1.7 s,
+  or when the repairs of one sync took 5 s already. The last repair that started
+  before that ends its own try. The status stands in both cases.
+
+**Part 2b, the sweep that pushes again.** Not built. Its rules:
+
+- Open does not mean refused. Take only an act that is older than the longest label
+  job.
+- Read the stamp before the labels in each round. A newer act wins. Do not write
+  `classified_at`.
+- Repair the local rows first, under `_take_thread_rows`. When the rows are busy, do
+  not mark. After a whole act, do not trust the local row.
+- Send each message its whole state, not a difference. Send the removal of the
+  cleanup labels of `labels_before` too. Leave a Newsletter that the member added
+  later.
+- `converge` must also send the removal of those cleanup labels. It does not today.
+  So the mail server keeps a Newsletter that a Done took off, and it comes back in the
+  app.
+- When the sweep closes an act, keep `labels_before`. The rule about removals reads it.
+- Hold no session across a provider call. Limit the threads of one cycle. Back off,
+  and give up at some point.
+- Each flip of an Outlook label counts in `changed`, and it starts the pipeline for
+  new mail.
 
 **Fences.** `tests/unit/test_email_mark_done.py` holds the flag, and the statement with
 the flag off. `tests/unit/test_email_mark_done_r8.py` holds the hold and each race of
@@ -1030,7 +1132,7 @@ check of §10.4.2 passed. To change it is gate `enforcement-flip`.
 | **EM-T3b** | 🟢 AGENT-SAFE · promotion by owner decision (2026-10-01, H-21) | ✅ **MERGED #564 (2026-10-02).** **The connect UI, and Email in the sidebar.** The empty state, the guided page for admin approval (mail and copy link), first-sync progress, reconnect, disconnect inside Email, and the promotion from `preview` to `live`. See §10.4.3. | See §10.4.3. |
 | **EM-T3c** | 🟢 AGENT-SAFE · security review | ✅ **MERGED #566 (2026-10-02).** **The return leg of admin consent.** A public landing page for an IT admin with no Metorite session, and a BFF branch for `admin_consent` and `tenant`. It writes nothing. | A return from the admin-consent endpoint lands on a page that says "Approved". It writes no row. |
 | **EM-T3d** | 🟢 AGENT-SAFE · after EM-T2c | ✅ **MERGED #571 (2026-10-02).** **Pre-approval in Settings, and the connected-member count.** An Email tab in Organisation, with a pre-approve link and seven counts from an admin-only route. See §10.4.3. | See §10.4.3. |
-| **EM-T4** | 🟢 AGENT-SAFE · 🔴 two flips (`enforcement-flip`) | ✅ **EM-T4a-1 MERGED #570 and EM-T4a-0 MERGED #572 (2026-10-02).** ✅ **EM-T4c MERGED #575 (2026-10-02).** ✅ **EM-T4e MERGED #586 (2026-10-03, migration 226).** ✅ **EM-T4b MERGED (#617, 2026-10-04), dark** (cap 0, budget `log`). ✅ **EM-T4a-3 PR 1 MERGED (#4800, 2026-12-23).** ✅ **EM-T4a-3 PR 3 MERGED (#4808, task 6488, 2026-12-23).** 🔨 **The tick of a task from an email BUILT, NOT MERGED (task 6520, 2026-12-23).** **§7 Tier 1 items 2 to 5, and Graph delta.** Nine parts, each one PR: EM-T4a-0 (request jobs bind a tenant, first), EM-T4a-1 to EM-T4a-4 (sessions across I/O), EM-T4b (cap and budget), EM-T4c (401 retry), EM-T4d (delta in shadow) and EM-T4e (§7 item 4). See §10.4.6. | See §10.4.6. |
+| **EM-T4** | 🟢 AGENT-SAFE · 🔴 two flips (`enforcement-flip`) | ✅ **EM-T4a-1 MERGED #570 and EM-T4a-0 MERGED #572 (2026-10-02).** ✅ **EM-T4c MERGED #575 (2026-10-02).** ✅ **EM-T4e MERGED #586 (2026-10-03, migration 226).** ✅ **EM-T4b MERGED (#617, 2026-10-04), dark** (cap 0, budget `log`). ✅ **EM-T4a-3 PR 1 MERGED (#4800, 2026-12-23).** ✅ **EM-T4a-3 PR 3 MERGED (#4808, task 6488, 2026-12-23).** ✅ **The tick of a task from an email MERGED (#4857, task 6520, 2026-12-23).** 🔨 **The late label of a busy Fix BUILT in PR #4903 (task 6488, 2026-12-23).** ✅ **EM-T4a-3 item 8, the sender pin, MERGED (#4950, task 6488, 2026-12-24).** 🔨 **EM-T4a-3 PR 2, the digest, the bulk apply and the subscription, BUILT (task 6488, 2026-12-24).** **§7 Tier 1 items 2 to 5, and Graph delta.** Nine parts, each one PR: EM-T4a-0 (request jobs bind a tenant, first), EM-T4a-1 to EM-T4a-4 (sessions across I/O), EM-T4b (cap and budget), EM-T4c (401 retry), EM-T4d (delta in shadow) and EM-T4e (§7 item 4). See §10.4.6. | See §10.4.6. |
 | **EM-T5** | 🟢 build · 🔴 real mail | ✅ **MERGED #569, dark (2026-10-02).** **Triage on Jev.** This is CP-13e (`customer_console.md` §6A.14, and §2.1 here). It is built to shadow mode. Real mail waits for the H-166 owner acts. | See §10.4.4. |
 | **EM-T5b** | AGENT-SAFE build · OWNER "go" for `on` on a box and for the merge of EM-T5b-3 | ✅ **EM-T5b-1 and EM-T5b-2 (narrowed to the rule match) MERGED #576 (2026-10-02).** The owner gave the "go" for `email.rule_match=on` for all organizations (§10.2, decisions (a) to (d)). ✅ PR-B3 of EM-T4a-2, which `email.thread_status=on` waited for, is MERGED (#783, 2026-10-09, §10.4.6). 🔨 **EM-T5b-2 in full (the thread status, the cold check and the sender pin in `on`) BUILT, NOT MERGED (`email-t5b2`, 2026-10-03).** **The rules engine and every triage decision on Jev, with no LLM path** (D-EM-7 to D-EM-9). Four parts: EM-T5b-1 (the questions rebuilt, multi-rule in shadow), EM-T5b-2 (`on`, undecided on failure, no rules-model choice), EM-T5b-3 (hardcode, and delete the old path) and EM-T5b-4 (the "not sorted yet" notice). See §10.4.8. | See §10.4.8. |
 | **EM-T6** | 🟢 AGENT-SAFE | **SPECIFIED (2026-10-02). EM-T6a MERGED #577. EM-T6b MERGED #580. EM-T6d parts 1 and 2 MERGED #579 and #581. EM-T6c MERGED #615 (2026-10-04).** ✅ **EM-T6e MERGED #619 (2026-10-04).** **Guided mailbox onboarding.** A range of 0 to 6 months at the first connect, an import newest first in batches with real progress, and a resume after a pause. A limit of 500 MB for each mailbox, with removal from Metorite only. A guided setup that ends at AI rules. Five parts, each one PR: EM-T6a to EM-T6e. See §10.4.7. | See §10.4.7. |
@@ -1977,7 +2079,7 @@ uv run ruff check apps/services/gateway/gateway/routes/email tests/unit
 
 ✅ EM-T4d MERGED (#614, 2026-10-04, no migration, dark: `email_outlook_delta=off`). ✅ EM-T4b MERGED (#617, 2026-10-04, dark: cap 0, budget `log`). ✅ EM-T4a-2 PR-A MERGED (#621, 2026-10-04).
 
-✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). 🔨 EM-T4a-3 PR 3 (the label reconcile of the status writers) BUILT, NOT MERGED (`mt-7fd15380-label-reconcile`, task 6488, 2026-12-23). PR 2, PR 4 and PR 5 of EM-T4a-3 and EM-T4a-4 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
+✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). 🔨 EM-T4a-3 PR 2 (the digest, the bulk apply and the subscription) BUILT (task 6488). PR 4 and PR 5 of EM-T4a-3 and EM-T4a-4 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
 
 **Gate.** 🟢 AGENT-SAFE: the code of each part, with each new setting at its default. 🔴 OWNER-GATE (`enforcement-flip`): `EMAIL_LLM_BUDGET_MODE=enforce` on a box, and any `EMAIL_OUTLOOK_DELTA` value other than `off` on a box. The dev-phase window of CLAUDE.md §3a does NOT open `EMAIL_LLM_BUDGET_MODE=enforce`. `enforce` holds back triage and drafts from a paying mailbox. So it is a product limit, and the owner decides it.
 
@@ -2000,7 +2102,7 @@ uv run ruff check apps/services/gateway/gateway/routes/email tests/unit
 - `_maybe_send_follow_up_reminders` holds one block for up to 50 threads (`followups.py:92-258`). The block covers `authenticate`, `set_labels`, the body fetch, the draft agent and `create_draft`.
 - `_maybe_send_digest` holds one block across the digest model call and `send_message` (`digest.py:708-772`).
 - `_bulk_reconcile_provider` holds one block across `bulk_apply` and across sleeps of 2 and 8 seconds (`senders.py:460`, `senders.py:493-520`).
-- `_ensure_subscription` holds one block across `authenticate` and the Graph subscription calls (`transport/sync.py:433-473`). It runs at most once in 12 hours for each mailbox.
+- `_ensure_subscription` holds one block across `authenticate` and the Graph subscription calls (`transport/sync.py:433-473`). It runs in each cycle, and it calls Graph only when less than 12 hours are left. PR 2 of EM-T4a-3 splits this job and the two above.
 
 **Measured state: the shape to copy, and the cost of the old shape.**
 
@@ -2562,15 +2664,15 @@ This is the same class of race as the known limit of PR-B1, over the same window
 
 ##### EM-T4a-3 — the action tail on the sync path
 
-**Status (2026-12-23).** ✅ PR 1 MERGED (#4800, `1197cee230`). ✅ PR 3 MERGED (#4808, `880e935bcd`, task 6488). 🔨 The tick of a task from an email BUILT, NOT MERGED (`mt-737856ed-tick-no-hang`, task 6520). PR 2, PR 4 and PR 5 are not built. PR 1 and PR 3 add no setting, no flag and no migration.
+**Status (2026-12-23).** ✅ PR 1 MERGED (#4800, `1197cee230`). ✅ PR 3 MERGED (#4808, `880e935bcd`, task 6488). ✅ The tick of a task from an email MERGED (#4857, `ee325eb1d6`, task 6520). 🔨 The late label of a busy Fix BUILT in PR #4903 (task 6488). ✅ Item 8 (the sender pin) MERGED (#4950, `bf4fe044e6`), as a slice of PR 5. 🔨 PR 2 (items 5, 6 and 7) BUILT in PR #4982 (task 6488). PR 4 and the rest of PR 5 are not built. PR 1, PR 2, PR 3, the late label and item 8 add no setting, no flag and no migration.
 
 **Five PRs.** The audit of 2026-12-23 split this part. Each PR is one rung, and each rung ends in a demo on production.
 
 | Rung | PR | Items | Demo |
 |---|---|---|---|
 | 1 | PR 1, the follow-up scan. ✅ MERGED (#4800) | 4 | A member clicks "Find follow-ups". Each late thread gets one label and one draft, and `pg_stat_activity` shows no session `idle in transaction` during the model call. |
-| 2 | PR 2, the digest, the bulk apply and the subscription | 5, 6, 7 | A scheduled digest arrives once. A bulk archive of many mails runs, and the other pages of the member stay fast. |
-| 3 | PR 3, the label reconcile of the status writers. 🔨 BUILT | 3, for `_mark_thread_replied` and `apply_thread_status_correction` | A member replies to a thread, then fixes its status. The label changes here and at the provider. |
+| 2 | PR 2, the digest, the bulk apply and the subscription. 🔨 BUILT | 5, 6, 7 | A scheduled digest arrives once. A bulk archive of many mails runs, and the other pages of the member stay fast. |
+| 3 | PR 3, the label reconcile of the status writers. ✅ MERGED (#4808) | 3, for `_mark_thread_replied` and `apply_thread_status_correction` | A member replies to a thread, then fixes its status. The label changes here and at the provider. |
 | 4 | PR 4, the rule actions | 1, 2 | A new mail matches a rule. Its label, its move and its draft land, and History names each act. |
 | 5 | PR 5, the sender checks, the restore and the reconcile in the jobs | 8, 9, 10, and 3 inside `_run_rules_job` and `_maybe_classify_threads` | A cold mail goes to the blocked list, and a conversation that a rule filed comes back. |
 
@@ -2637,7 +2739,7 @@ The case of the other status exists because some automated writers bring no labe
 
 In the orders of this test, each pair that is still wrong has no Fix, no reply and no tick in it. Its writers read the labels before they wait for a row. PR 5 splits the rules job. EM-T4a-4 (task 599) splits `_reconcile_labels_bg`. They must use `label_settle`, and then they leave `_STILL_WRONG` in the test.
 
-🔨 **BUILT in task 6520: the tick of a task from an email waits for no mail row.** Before it, the rules job and a tick could wait for each other for 10 minutes. The rules job held the message rows and waited for the status row. The tick held the status row in one session, and it waited in a second session for the message rows. Postgres saw no deadlock, because one of the two waits was in the application. Then the database ended the idle transaction (`_IDLE_IN_TXN_TIMEOUT_MS`), and the tick of the member was lost.
+✅ **MERGED in task 6520 (#4857): the tick of a task from an email waits for no mail row.** Before it, the rules job and a tick could wait for each other for 10 minutes. The rules job held the message rows and waited for the status row. The tick held the status row in one session, and it waited in a second session for the message rows. Postgres saw no deadlock, because one of the two waits was in the application. Then the database ended the idle transaction (`_IDLE_IN_TXN_TIMEOUT_MS`), and the tick of the member was lost.
 
 What a member does: a member ticks a task that came from an email. The tick makes no provider call, and the thread gets "Done" in the app and at the provider some seconds later.
 
@@ -2650,6 +2752,36 @@ What a member does: a member ticks a task that came from an email. The tick make
 
 **Fences of task 6520 (R7).** `tick-writes-status-only` and `tick-labels-after-commit`, in `tests/unit/test_email_label_settle.py`. `test_each_caller_hands_on_the_marked_thread` in `tests/unit/test_task_linked_email.py` scans the callers.
 
+🔨 **BUILT in task 6488: the late label of a busy Fix.** Before it, a Fix whose label step ended as `busy` saved the status, and nobody set the label later.
+
+What a member does: a member fixes the status of a thread while other work holds its mail. The dialog says that the status is saved and that the label follows. About a minute later the thread shows the new label, in the app and at the provider.
+
+- The Fix route gives its `BackgroundTasks` to `apply_thread_status_correction`. When the label step ends as `busy`, that function queues ONE step, `replyzero.settle_busy_fix`. A refused sign-in, the label learner and `ok: false` queue nothing.
+- The step and the step of a tick (`settle_closed_task`) share one body, `_settle_labels_later`. It reads the mailbox again, it signs in, and it takes the long waits for a busy row. It never raises.
+- The step gets the stamp of the write of the Fix. So a newer status wins over it, as it wins over each label job.
+- The answer keeps `label_changed: false` and `label_problem: "busy"`, and it adds `label_later: true`. An old client reads the same as before. The stamp is not in the answer.
+
+**Done when (the late label).** Hermetic, in `tests/unit/test_email_label_settle.py`:
+
+1. The rows stay busy past the waits of the member, and then they are free. The answer says `busy` and `label_later`. After the step, the local labels and the provider show the corrected label.
+2. Each sign-in, `set_labels` and sleep of the step sees zero open sessions. No two sessions are open at once.
+3. A Fix that is not busy, a refused sign-in, `ok: false` and the learner queue nothing.
+4. For rows that stay busy, the step takes `_FIRST_DELAYS`, writes one `email.fix_labels_skipped` line and does not raise. A first block with no connection gets one retry.
+5. The answer is JSON, and it holds no stamp.
+6. A lesson that fails in block 2 still leaves the step in the queue.
+7. A mutation proves that the fence can fail.
+
+R8, in `TestTheLabelsOnPostgres`, with `EMAIL_MARK_DONE_ORGS` off and on:
+
+8. A second transaction holds one message row past the waits of the member. The route answers `busy`. After the release, the step makes the status, the local label and the provider agree in org B. Org A does not change.
+9. A second Fix runs before the step, with another status or with the same one. The step then changes nothing.
+10. A rules job writes a newer status before the step. The label agrees with the row, and the label of the old Fix does not come back.
+11. With `EMAIL_STALE_LABEL_ORGS` on, the step marks the push of its own act, and not the push of a newer act.
+
+In `fixAnswer.test.ts`: the new sentence with `label_later`, and the old busy sentence without it.
+
+**Fence of the late label (R7).** `fix-late-label`, in `tests/unit/test_email_label_settle.py`.
+
 **The Fix route (PR 3).** `rule_feedback` held one block across the whole correction. Now block 1 checks the owner and the pair. The correction runs with no session open in the route. Block 2 checks the owner and the pair again, and it stores the lesson. A Fix that sets no conversation status keeps its one block. `correct_applied_labels` still calls the provider inside the block. EM-T4a-4 owns that call.
 
 **What a member can see (PR 3).**
@@ -2657,7 +2789,7 @@ What a member does: a member ticks a task that came from an email. The tick make
 - A Fix whose status was saved is a success now, also when the labels or the lesson fail. Before PR 3, a failed label step answered `ok: false` for a status that was saved.
 - When the lesson fails after the status was saved, the answer holds `lesson_saved: false`, and `learned` names the status only. When the label step could not run, `status_correction` holds `label_changed: false`. `label_problem` then names the cause when it is known: `sign_in` or `busy`.
 - In both cases the Fix dialog stays open with the text of the member. A warning beside the success line names what failed, and the button says "Send again". Sending again is safe, because the same Fix gives the same result.
-- The warning tells the two causes apart. For a busy thread it says "Send the correction again". For a refused sign-in it says that the mailbox needs a new sign-in, and "Reconnect to sign in again". These are the words of the reconnect banner.
+- The warning tells the two causes apart. For a busy thread it says that the status is saved and that the label follows in about a minute. For a refused sign-in it says that the mailbox needs a new sign-in, and "Reconnect to sign in again". These are the words of the reconnect banner.
 - A Fix during the model call of a reply job wins over that job. Before PR 3, the reply replaced it. A later backfill can still replace the Fix (see the known limits).
 - A provider that refuses the sign-in changes no label, here or there, as before. A message that the provider refuses is skipped, and its local label stays, as before.
 
@@ -2674,15 +2806,141 @@ What a member does: a member ticks a task that came from an email. The tick make
 - **The rules job writes its status last.** With the flag on, a rules job in its provider call beats a Fix or a reply. It beats a tick only when it says that the mail needs a reply. The status and the label then agree on the rules result, and the Fix answered `ok`. Task 6501 owns it.
 - **Three writers.** With the flag on and one message row held, a Done by hand, the rules job and a Fix can end NEEDS_REPLY with no local label. The rules job reads the hold before its I/O, and it writes the status after the Fix ended the hold. On main the same order ends with "Done" and "FYI". PR 5 owns it.
 - **Three writers, with a dismiss.** With the flag on, a Done by hand, a Fix and a dismiss can come within about 150 ms. The provider can then keep "Needs Reply", and the app does not show it. This came in 4 of 24 runs, and in 0 of 24 on main. EM-T4a-4 (task 599) owns it.
-- **A busy thread keeps its old label.** When the label step of a Fix gives up (`busy`), the status is saved and nobody sets the label later. The member must send the correction again. Main waited for the row, and it set the label late. The next PR of task 6488 owns it.
+- **The late label of a busy Fix can be lost.** The step runs in the background after the answer (`replyzero.settle_busy_fix`). Four causes still leave the old label. They are a restart of the gateway, a refused or unanswered sign-in, no database connection after one retry, and rows that stay busy for about 60 s more. The status stands, and the member sends the correction again. Each cause except a restart writes a log line with the id of the mailbox. A restart writes none.
+- **The late label can replace a label that the member sets by hand.** A hand label changes the message only, and not the thread status. So the step does not see it. It can happen when the member sets a label while the step still waits, about one minute. The tick of a task has the same gap. EM-T4a-4 owns it.
 - **A Fix during the model call can be replaced later.** It stays until the Sent copy syncs. That copy is a new last message, so the backfill asks the model again, and its answer replaces the Fix. Task 6501 owns it.
 - **A provider that keeps both labels.** Another writer can send its labels, and hold the rows after that. When a push of this job lands later, the look corrects it. When that writer holds the rows for longer than a look waits (3 s in the Fix route, 15.5 s in the others), nobody corrects it, and the provider shows both labels until the next change. The log `email.label_look_gave_up` names the mailbox and the thread. PR 5 and EM-T4a-4 end the long holds.
 - **A label that a message refuses.** A provider that refuses one message keeps the old label there. The answer does not say so.
-- **A sync that read the mail before the push.** It can write the old label back into the app. The label learner then reads it as an act of the member, and it undoes the Fix. This was so before PR 3. 🔨 Task 6501, part 1, repairs it dark behind `EMAIL_STALE_LABEL_ORGS` (§6.6, BUILT, NOT MERGED). The two items above that name task 6501 stay open: the rules job that writes last, and the backfill that replaces a Fix.
+- **A sync that read the mail before the push.** It can write the old label back into the app. The label learner then reads it as an act of the member, and it undoes the Fix. This was so before PR 3. ✅ Task 6501, part 1, repairs it dark behind `EMAIL_STALE_LABEL_ORGS` (§6.6, MERGED in #4876). The two items above that name task 6501 stay open: the rules job that writes last, and the backfill that replaces a Fix.
 
 **Fences of PR 3 (R7).** `email-label-settle-no-session-across-io`, `email-label-settle-mirror-first`, `email-label-settle-saved-is-saved` and `email-label-settle-newest-wins`, all in `tests/unit/test_email_label_settle.py`. The R8 class is `TestTheLabelsOnPostgres`.
 
-**OPEN under PR 2.** The digest asks the model for its brief inside its block: `_digest_brief` (`digest.py:980`), which `_generate_digest` calls. Item 5 does not name this call. The audit of PR 2 decides how the brief moves out.
+**Item 8, the sender pin (task 6488).** ✅ MERGED (#4950), a slice of PR 5.
+
+What a member sees: five mails of one newsletter sender match the same rule. The assistant then pins the sender to that rule, as before. The other pages of the member no longer wait for that model call.
+
+Three rules fix the design:
+
+1. **When the ask runs.** The ask runs after the block of the mail commits, with no database session open. That block holds the apply, the audit row and the watermark stamp. The ask runs before the next mail of the run, so the next mail sees the pin.
+2. **What a lost ask costs.** A restart, a failed model call or no database connection costs only the pin. The rule result and the audit rows stand, because they are committed. The learner raises nothing, so the job goes on. The next mail of the sender asks again.
+3. **How the current mail counts.** The bar stays at 5 different messages of the sender in one rule, and the current mail is one of them. Before item 8, the count ran before the audit row of the current mail, and it added one. Now the count runs after the commit. The log then holds that row, so the count adds nothing. `COUNT(DISTINCT message_id)` counts the current mail exactly once.
+
+As built:
+
+- `runner._apply_and_log_match` makes the checks that need no database. It returns a `SenderPin`, or None. `_apply_matches` hands it on, and each caller gives it to `learning.learn_sender_pin` after its block.
+- The callers are the rules job, "Process past emails" and the Apply of one mail. All three use the one apply, so all three moved. The rest of the last two is still EM-T4a-4.
+- The learner reads in one block, asks with no session, and writes in a second block. The write block gets one more try when it gets no connection. The read block gets one try, because no paid work is lost.
+- One case differs from before. When a member applies the same mail again, the old count took that mail twice. So four different mails could pass the bar. Now they do not.
+- A second case differs with `EMAIL_MARK_DONE_ORGS` on. When the member marks the thread done during the apply, `recheck_after_io` adds "Done". The learner now sees that label and refuses the pin. Before, the check ran before that label.
+- Each match that may teach opens one more tenant block, in the two jobs too. That block can wait for a background slot (30 s) and for the pool (10 s).
+
+**Which write wins (item 8).** The write block asks the two history checks again. It also compares each FROM pattern of the sender with the first read. The learner writes no pin when one of these happened during the ask:
+
+- The member taught, approved or rejected a pattern of the sender. A Fix that pins the sender (`pin_sender`) is such an act.
+- The sender got a conversation label, or another rule matched the sender.
+- An undo took the sender below the bar.
+- Another run pinned the sender.
+
+A "never this rule" pattern of the sender refuses the pin at any time. The learner looks for it in the read block, before it pays for the ask, and again in the write block. The job reads the patterns before it applies the rule, so a Fix during the apply is newer than the match. Without this look, the upsert deleted that pattern.
+
+A rejected pattern of the sender for this rule, of either kind, refuses the pin in the same two blocks. `_upsert_rule_pattern` refuses it too, as before. So the read block saves an ask that could write nothing.
+
+**Two runs at once (item 8).** The rules job and "Process past emails" can ask about one sender at the same time, as before. Each run pays for its ask. The second write finds the pin and writes nothing. When both write at the same moment, `uq_email_rule_patterns` and the upsert leave one row.
+
+**Known limits of item 8.**
+
+- A default Fix (`pin_sender` false) writes no pattern, so it does not stop the pin. This is as before.
+- A Fix that pins the sender can still lose its "never this rule" pattern. It must commit between the last pattern read of the learner and its upsert, which is some milliseconds. No lock covers the two writers. Before item 8, the window ran from the pattern read of the job to the upsert, with the apply and the model call in it.
+- A Fix that pins the sender to another rule, and that commits before the first read of the learner, does not stop the pin. The sender then has two patterns, as before.
+- When the pool is full, the Apply of one mail can answer up to 30 s later. That is one read and two tries of the write. The rule is applied by then.
+
+**Done when (item 8).** Hermetic and R8, in `tests/unit/test_email_sender_pin_split.py`:
+
+1. The watched model sees zero open sessions in the three callers, and in `off`, `shadow` and `on` of `email.sender_pin`. No two sessions are open at once.
+2. A sender one below the bar gets no ask. A sender at the bar or above it gets the ask and the pin. The current mail counts once.
+3. A failed ask, a "no" and a full pool write no pin and raise nothing. The audit row and the stamp stand.
+4. An act of the member during the ask wins. A "never this rule" pattern that lands during the apply costs no ask, and it stays.
+5. R8: the pin, the audit rows and the stamps land in org B. Org A reads none of them. Two runs at once leave one pin.
+6. A planted call inside a block shows that the fence can fail.
+
+**Fences of item 8 (R7).** `email-sender-pin-no-session-across-the-ask` and `email-sender-pin-current-mail-counts-once`, in `tests/unit/test_email_sender_pin_split.py`.
+
+**PR 2, the design (audit of 2026-12-24, task 6488).** Items 5, 6 and 7. No migration, no flag and no setting.
+
+What a member sees: a scheduled digest arrives once. A bulk archive of many mails runs, and the other pages stay fast.
+
+**The brief of the digest (decided).** `_generate_digest` splits in two, and its name goes away.
+
+- `_digest_facts` runs in the block of its caller. It makes each read, and it reads `morning_brief_enabled` in a savepoint. It asks no model.
+- `_finish_digest` takes no session, and its caller holds none open. It asks for the brief, renders both bodies and returns the same ten keys as before.
+- The dashboard, "send now" and the scheduled digest use both functions. So no digest asks a model inside a block.
+- A failed ask gives an empty brief, and the digest still goes out. Before PR 2, the rollback after a failed ask ended the tenant of the block. The digest then found no mailbox and sent nothing.
+
+**Item 5, the scheduled digest.** The steps run in this order:
+
+1. One block reads the settings, the mailbox and the facts. An empty digest ends here, with no ask and no claim.
+2. The brief is asked with no session open.
+3. A short block reads the mailbox again, because another job can rotate its token during the ask. A failed read or a mailbox that is gone ends the run, with no claim.
+4. The mailbox signs in with no session open. A refused or unanswered sign-in ends the run, with no claim.
+5. A short block claims the digest. It sets `last_digest_at` to now, only while the column still holds the value of step 1. The frequency must still be the one of step 1, and the email channel must still be on. With no row changed, the run sends nothing.
+6. `send_message` runs with no session open.
+7. When the send raises, a short block puts the old value back, only while the column holds the value of this claim. It gets one more try when it gets no connection.
+
+The claim comes before the send, as the stamp of PR 1 does. A stamp after the send needs a new connection. When the pool is full, that stamp is lost, and each later cycle sends the digest again.
+
+**Item 6, the bulk apply.**
+
+1. One block loads the mailbox and, for a trash, the stored Message-IDs.
+2. The sign-in, each `bulk_apply` and each sleep run with no session open.
+3. After each try, one block writes the new ids. Each id has its own savepoint, so an id that a sync stored first stops no other id.
+4. When that block gets no connection twice, the next block writes those ids too. One last block runs when ids are left after the last try, or when a `bulk_apply` raises. Ids that this block cannot write are lost, and the job logs `email.bulk_rekeys_lost`.
+5. The revert has its own block after the last try. It gets one more try when it gets no connection. A refused or unanswered sign-in reverts too, as before.
+
+**Item 7, the Graph subscription.**
+
+1. One block reads the row. A subscription that is still valid ends here.
+2. The sign-in and `_renew_or_replace` run with no session open.
+3. One block writes the id, the client state and the expiry, only while the row still holds the id of step 1. It gets one more try when it gets no connection.
+4. When no row changed, another run won, or the mailbox is gone. The job then deletes the subscription that it created. It never deletes one that it only renewed.
+5. When both tries get no connection, nothing is written. The job then deletes the subscription that it created. After any other error it keeps the subscription, because the write can be in the row. It logs the error in both cases.
+
+**The token.** All three use `label_settle.Mailbox`. It stores a rotated token right after the sign-in. Call `keep()` again after the send, after each try and after the Graph calls, also when one of them raises.
+
+**Known limits of PR 2.**
+
+- A restart, or a restart of the sync loop, between the claim and the end of the send costs the member that digest. So does a release that fails twice. One missed digest does less harm than a second one.
+- A send can raise after the provider accepted the mail, for example on a timeout. The claim goes back, and the next cycle sends again. This is as before.
+- "Send now" and the scheduled digest at the same moment send two mails, as before. The member asked for one of them.
+- "Send now" still signs in and sends inside its second block. EM-T4a-4 owns it.
+- The new ids of one try are written when that try ends. A restart during the try loses them, and the next Outlook sync finds the mail by its Message-ID.
+- A failed read of the commitments rolls the read block back (`_digest_commitments`), as before. That digest goes out with no commitments and no brief. The mailbox is read before the facts, and again in a block of its own, so the send still finds it.
+- An old bulk job can revert a mail that a newer bulk job archived. The next sync corrects it. This is as before.
+- A `bulk_apply` that raises ends the job with no revert, as before.
+- A restart between the create and the write leaves one unknown subscription at Graph. The webhook ignores it, and it expires in less than 3 days. This is as before.
+
+**Done when (PR 2).** Hermetic, in `tests/unit/test_email_sync_tail_split.py`:
+
+1. The model ask, each sign-in, `send_message`, `bulk_apply`, each sleep and each Graph call see zero open sessions. No two sessions are open at once. The dashboard and "send now" also ask the model with zero open sessions.
+2. A model that raises gives a digest with no brief. The digest is sent once, and the claim stands.
+3. A send that raises leaves `last_digest_at` as it was, and the next run sends once. A refused sign-in, an unanswered one and an empty digest claim nothing.
+4. A claim that gets no connection sends nothing. A release gets one more try. A token that another job rotates during the ask is the one that signs in.
+5. A re-key is written before the next sleep. A re-key block with no connection is written by the next block, also when the next `bulk_apply` raises. The mails that failed three times go back to the inbox.
+6. A lost guard deletes a created subscription, and it leaves a renewed one. A write that gets no connection twice does the same. A write that raises another error deletes nothing. A Graph error writes no subscription.
+7. A rotated token is stored when the send, `bulk_apply` or Graph raises after the sign-in.
+8. A planted call inside a block shows that the fence can fail.
+
+R8, in the same file, as the role that RLS binds:
+
+9. Two digest runs at once in org B send one mail. Use a barrier after the read block.
+10. A release does not remove a newer stamp of "send now".
+    A digest that the member turned off, moved to another frequency or took off email during the sign-in is not sent.
+11. With the brief on and a model that raises, the digest of org B is sent and stamped.
+12. Two re-keys, one of them to an id that another row holds: the other one lands, and the revert lands.
+13. During the back-off sleep, a second transaction with a short `lock_timeout` updates a re-keyed row.
+14. Two subscription runs at once leave one stored id, and the other created subscription is deleted. A row that was deleted during the Graph call also gets its new subscription deleted.
+15. Each write lands in org B. Org A reads none of them.
+
+**Fences of PR 2 (R7).** `email-sync-tail-no-session-across-io`, `email-digest-one-send` and `email-subscription-guarded-write`, in `tests/unit/test_email_sync_tail_split.py`.
 
 **OPEN under PR 4.** The audit of PR 4 decides each of these three. PR 1 decides none.
 
@@ -2694,12 +2952,12 @@ What a member does: a member ticks a task that came from an email. The tick make
 
 1. `_apply_rule_actions` (`actions.py:446`) plans, then pushes, then records. The provider calls, the template call and the draft run with no session.
 2. One block then writes the mirrors, the new ids and the audit row.
-3. `_reconcile_thread_labels` (`replyzero.py:1350`) writes the mirror in a block. It calls `set_labels` after the block closes. The mirror stays first. 🔨 BUILT in PR 3 for `_mark_thread_replied` and `apply_thread_status_correction` (`automation/label_settle.py`). The two jobs keep it for PR 5.
+3. `_reconcile_thread_labels` (`replyzero.py:1350`) writes the mirror in a block. It calls `set_labels` after the block closes. The mirror stays first. ✅ MERGED in PR 3 for `_mark_thread_replied` and `apply_thread_status_correction` (`automation/label_settle.py`). The two jobs keep it for PR 5.
 4. `_maybe_send_follow_up_reminders` (`followups.py:147`) reads in one block (`_read_scan`, `:243`). It labels, fetches and drafts with no session (`_remind`, `:384`). It stamps each thread in its own block (`_stamp`, `:496`). ✅ MERGED in PR 1.
-5. `_maybe_send_digest` builds the digest in one block and sends with no session. It stamps `last_digest_at` in a new block after the send returns.
-6. `_bulk_reconcile_provider` calls `bulk_apply` and sleeps with no session. It writes the new ids and the reverts in a block after each try.
-7. `_ensure_subscription` reads in one block, calls Graph with no session, and writes in a second block.
-8. `_ai_confirms_sender_pattern` (`learning.py:121`) reads in one block and asks with no session (moved from EM-T4a-2, 2026-10-04).
+5. `_maybe_send_digest` reads in one block. It asks for the brief with no session, reads the mailbox again in a short block, and signs in with no session. It claims `last_digest_at` in a short block, and then it sends with no session. A send that raises gives the claim back. See "PR 2, the design".
+6. `_bulk_reconcile_provider` calls `bulk_apply` and sleeps with no session. It writes the new ids in a block after each try, and it writes the revert in a block after the last try.
+7. `_ensure_subscription` reads in one block, calls Graph with no session, and writes in a second block. That write is guarded by the subscription id that the first block read.
+8. `_ai_confirms_sender_pattern` (`learning.py`) reads in one block and asks with no session (moved from EM-T4a-2, 2026-10-04). 🔨 BUILT, see "Item 8, the sender pin" above.
 9. `_maybe_block_cold` (`senders.py:1400`) asks and blocks the sender at the provider with no session (moved from EM-T4a-2).
 10. `_restore_conversation_messages` (`replyzero.py:1031`) moves mail with no session and writes the new ids in a block (moved from EM-T4a-2).
 
@@ -2709,10 +2967,10 @@ What a member does: a member ticks a task that came from an email. The tick make
 
 **Done when.**
 
-- The watched fakes get each call with zero open sessions in the ten items. PR 1 proves it for item 4, and PR 3 for item 3 in its two writers.
+- The watched fakes get each call with zero open sessions in the ten items. PR 1 proves it for item 4, PR 2 for items 5 to 7, and PR 3 for item 3 in its two writers.
 - An Outlook move that gives a new id writes that id to `email_messages` and to the audit row.
 - A failed provider action writes `FAILED` and no mirror, as `test_email_rule_action_failures.py` states today.
-- A digest send that raises leaves `last_digest_at` unchanged.
+- A digest send that raises leaves `last_digest_at` with the value from before the run. PR 2 proves it.
 - R8: the mirrors, the audit rows and the stamps land in org B. Org A reads none of them.
 
 **Files.** `routes/email/automation/actions.py`, `drafting.py`, `replyzero.py`, `followups.py`, `senders.py`, `learning.py` and `runner.py`, with `routes/email/digest.py` and `transport/sync.py`.
@@ -17862,6 +18120,7 @@ each one. D-EM-43 to D-EM-46 record the answers of the owner to Q-IN-1 to Q-IN-4
 | **D-EM-45** | **No CRM act on a Sales card** (owner, 2026-10-07, the answer to Q-IN-3). The owner revisits it when CRM goes live. |
 | **D-EM-46** | **Each member sees only their own Insights** (owner, 2026-10-07, the answer to Q-IN-4). D-EM-4 stands. No view for the company is planned. |
 | **D-EM-76** | **Insights is ON by default, and it reads the imported history** (owner, 2026-12-08, in the Claude Code chat: "facts on history and on by default". Task 5644, `work_plan.md` D261). A mailbox with no settings row reads ON. Only a member who chose OFF keeps it off: a row with a stamp in `insights_chosen_at` (migration 682) and `insights_enabled = false`. A false with no stamp reads ON, because each save of another field wrote false. `insights_store.opt_in_sql` is the one text of the rule. The job reads history mail too. Rules, cleanup, auto-archive and follow-ups still skip history (HIST-2b). It amends D-EM-39, D-EM-44 and D-EM-74. |
+| **D-EM-77** | **Equal facts with no number: sent again within 21 days, ordered again after that** (task 6500, MIQ-9e). Two facts with an amount, no `ref`, and one type, amount, currency and sender are ONE fact when they are in one mail or in one thread. They are also one when their mails are at most 21 days apart. Else they are two. A fact with a `ref` and an equal fact with none are also one, from two sources of one mail or from two mails of one thread. The sender is then the domain, and the address at a free-mail host. The one with the `ref` always stays, whole, at each confidence and with the date of its own mail. The gap is the one to the mail of the stored row, and the window never slides. `mail_intelligence.md` §6.2 holds the rule, its cases and its wrong counts. It amends §13.5 item 6. **Amended (task 6631, MIQ-9j).** The number can keep its row in ANOTHER mail, when somebody sends the order again in a new thread. The equal text of the second mail then gets no row. At a free-mail host the two mails must come from one address. So a new order with no number in that mail, or a standing PO with one number and one amount, counts once. The standing PO counts in the period of the mail that the job read first, so each other month or year shows zero. The number of a `payment_confirmation` or a `credit_note` can name the invoice, so in another mail it takes no text: equal payments and credits of one invoice stay apart. *Agent decision (orchestrator, 2026-12-23). The owner can reverse it.* |
 
 ### 13.3 The fact table
 
@@ -17896,7 +18155,8 @@ owner-scope fence then covers each reader outside `routes/email` (§13.1).
 tabs. `(message_id)` for the cascade and the rewrite.
 
 **Two progress columns on `email_messages`.** `insights_at timestamptz NULL` records that the job
-read the message, with facts or with none. `insights_tries smallint NOT NULL DEFAULT 0` counts the
+read the message, with facts or with none. A message that a free filter skips keeps NULL (MIQ-9h).
+`insights_tries smallint NOT NULL DEFAULT 0` counts the
 failures. A partial index, `(account_id, received_at DESC) WHERE insights_at IS NULL`, serves the
 batch read.
 
@@ -17934,23 +18194,28 @@ eval set before the build.
      calls `as_mailbox_owner`, because `mailbox_owner` opens a session (`scheduler_hooks.py`
      ~:38). With the flag off, the hook opens no session.
    - The account id comes from the loop. The loop reads it from `email_accounts`, never from mail.
-2. **The batch.** The job selects at most 10 messages of the mailbox, newest first. Each one has
+2. **The batch.** The job selects at most 10 messages of the mailbox. Mail of the last 24 hours
+   goes first, newest first. The backlog follows, OLDEST first (§13.9.2 "As built"). Each one has
    `insights_at IS NULL`, `insights_tries < 3` and a `received_at` at or after the sync floor of
    the mailbox. The floor is `import_window.sync_floor` with
    `max_days = window_policy.window_max_days(row)` (§14.4.5 item 1). *Amended by D-EM-50,
    2026-10-07.* D-EM-38 read "inside 90 days".
    - Each one also has `rules_processed_at IS NOT NULL`, so its labels and its cold verdict exist.
+   - Its text or its HTML is stored. A mail that was stored more than 14 days ago needs only a file
+     (WS-MIQ MIQ-9h, `mail_intelligence.md` §5.1a).
    - It reads in one tenant session. It calls the model with no session open. It writes in a
      second session (the rule of EM-T4a).
-3. **The free filters.** A message that matches one filter is marked read with no model call:
+3. **The free filters.** A message that matches one filter makes no model call. *Amended by MIQ-9h
+   (task 6692):* the batch leaves it out and does not mark it. So a mail that leaves Junk is read
+   later (`mail_intelligence.md` §5.1a). Only the last filter below marks its mail:
    - Its folder is not `inbox` or `archive`. Finance reads inbound mail only.
    - Its sender is an address of the member (D-EM-27, `identity.SELF_ADDRESSES_SQL`).
    - It has the label `Newsletter`, `Marketing`, `Notification`, `Calendar` or `Cold Email`.
      `Receipt` stays in, because a receipt is a finance fact.
    - Its sender has `AI_LABELED_COLD` in `email_cold_senders`, or a row in `email_newsletters`.
    - It has an `unsubscribe_link` and no file.
-   - It has no stored body and no supported file. The job never fetches a body live, so the
-     storage limit holds (D-EM-14, Q3).
+   - Its fetched body has no words, and it has no supported file. The job never fetches a body
+     live, so the storage limit holds (D-EM-14, Q3).
 
 3a. **Stage 1, the screen (D-EM-43).** Each mail that passes the free filters gets ONE `decide`
    request, through `decide_features.ask` with the feature `email.insights_screen`.
@@ -17993,6 +18258,9 @@ eval set before the build.
      last part is the FULL sender address. Two people at one free mail domain who each send an
      invoice of INR 5000 then stay two cards. With a `ref`, the last part stays the domain. So one
      vendor that bills from `billing@` and `ar@` with one invoice number stays one card.
+   - **Amended (D-EM-77, 2026-12-23, task 6500).** With no `ref` and an amount, that text is the
+     start of the key. The rule of "ordered again, or sent again" gives the rest
+     (`mail_intelligence.md` §6.2). Two equal orders 30 days apart are then two facts.
 7. **Confidence, set by code.**
    - 0.9: the quote is in the source, and each field of the type that the quote holds parses.
    - 0.6: the quote is in the source, and one of those fields does not parse.
@@ -18001,7 +18269,8 @@ eval set before the build.
    - The view marks 0.3 as "Check this". The model gives no confidence.
 8. **A failure.** `LLMBudgetExhausted` ends the batch, and each row waits for the next cycle. Any
    other error adds 1 to `insights_tries`. After 3 tries, the job marks the message read with no
-   facts, and the log says so. At 100 % of `EMAIL_LLM_DAILY_CALLS`, the job makes no call.
+   facts, and the log says so. *Amended by MIQ-9l (task 6717):* when one write fails on the last
+   try, the facts of the other sources stay (`mail_intelligence.md` §5.1). At 100 % of `EMAIL_LLM_DAILY_CALLS`, the job makes no call.
 9. **The write.** One session does these steps:
    - It checks that the message is in the mailbox, that the file is in the message, and that the
      opt-in still holds.
@@ -18009,6 +18278,8 @@ eval set before the build.
    - It upserts on `(account_id, dedupe_key)`. On a conflict it keeps `message_id`, `quote`,
      `counterpart_email` and `state` of the first row.
    - It sets `insights_at`.
+   - *Amended by MIQ-9l (task 6717):* one session holds the writes of ALL the sources of a message,
+     and each source has a savepoint (`mail_intelligence.md` §5.1).
 10. **The log line.** `email.insights.batch` holds counts only. The counts are messages read,
     skips for each filter, screen answers by result, calls, facts written and drops for each check.
     It holds no mail text and no amount.
@@ -18129,7 +18400,7 @@ add two currencies. Name the source mail of each item.
 
 | Route | Input | Answer |
 |---|---|---|
-| `GET /email/insights` | `account_id` (optional), `domain`, `fact_type`, `window`, `counterpart`, `state` (default `open`), `limit` (at most 500), `offset`, `since`, `until` | `{available, enabled, rows, total_count, truncated, totals: [{currency, direction, amount, count}]}`. `available` is the flag, and `enabled` is the opt-in. With a date, also `period: {since, until, zone}` and `undated` |
+| `GET /email/insights` | `account_id` (optional), `domain`, `fact_type`, `window`, `counterpart`, `state` (default `open`), `limit` (at most 500), `offset`, `since`, `until` | `{available, enabled, rows, total_count, truncated, totals: [{currency, direction, amount, count}]}`. `available` is the flag, and `enabled` is the opt-in. With a date, also `period: {since, until, zone}`, `undated` and `unread: {waiting, more, gave_up, off}`, or `unread: null` for a slow count |
 | `PATCH /email/insights/{id}` | `state` | The row |
 
 - The list reads through `_account_scope(account_id, params, pooled_only=True)`, with
@@ -18141,6 +18412,8 @@ add two currencies. Name the source mail of each item.
   one row. Each sum counts it once.
 - The window uses UTC dates. The mail period uses the zone of the member
   (`mail_intelligence.md` §6.2).
+- `unread` counts the mail of the period that the job has not read, in the mailboxes of the total
+  (WS-MIQ MIQ-9d, `mail_intelligence.md` §6.2).
 
 ### 13.9 Slices
 
@@ -18274,7 +18547,8 @@ uv run ruff check apps/services/gateway/gateway/routes/email/automation/insights
 5. **A fact has no `domain` field.** `write_facts` reads the domain from the type, so the two
    cannot disagree.
 6. **`write_facts` returns a `WriteResult`.** It holds `written`, `deleted`, `dropped`, `kept`
-   and `refused`. `kept` counts the facts whose key a row of another source holds. `refused` names
+   and `refused`. `kept` counts the facts that a row of another source holds. MIQ-9j added
+   `numbers`, the numbered facts that a row of another mail holds. `refused` names
    the check that stopped the write. With no tenant, it raises `TenantUnbound`. For a bad version,
    it raises `ValueError`.
 7. **`write_facts` reads no flag.** It checks the opt-in only, as §13.5 item 9 says. The job of
@@ -18767,6 +19041,8 @@ are the departures from the text above, and the reason for each.
 9. **The budget.** `llm_cap.calls_today` reads the one counter. The job checks it again before each
    message, so at 100 % it makes no more calls. `run_batch(max_calls=...)` is a hard cap for the
    script.
+    `backfill_email_insights.py` fetches no text. It reports the mail that waits for its text and
+    the mail with no text after 14 days. When mail waits, its last line says to run it again (MIQ-9h, `mail_intelligence.md` §5.1a).
 10. **A screen with no decision.** `_screen_outcome` reads `decide_features.last_no_answer`.
     - An answer that does not parse adds a try (§13.5 item 8).
     - A cool-down, or another path with no Router call, adds no try and counts no call.
@@ -18798,7 +19074,8 @@ waits for a stack where `decide` answers. Record the pass rate and the tier choi
 - The injection mail of the eval set gives no fact in `--scripted` mode.
 - R8: the batch read returns only rows at or after the sync floor with `insights_at IS NULL`,
   newest first. *Amended by D-EM-50, 2026-10-07.* D-EM-38 read "inside 90 days".
-- R8: each free filter marks its message read, and makes no model call.
+- R8: each free filter makes no model call. *Amended by MIQ-9h (task 6692):* it leaves its message
+  with no mark, and only an empty mail gets one.
 - With the flag off, the hook opens no session.
 - With the mailbox not opted in, the job makes no model call.
 - A mail that the screen does not pass gets no extraction call. An undecided screen leaves
@@ -24690,7 +24967,8 @@ changes the egress pin in `acb_skills/egress.py`, and each change adds a fence.
 for the three seals, is MERGED as `e1b77461e1` (task 2512, PR 3074), behind the same flag, with
 no migration. SG-5b part 1, the kind of a stored draft, is BUILT (task 2513, migration 801).
 SG-5b part 2, the kind at each server writer and at the send of a draft, is BUILT (task 2513,
-no migration). SG-3b to SG-3d, SG-4, SG-5c and SG-6 to SG-9 are not built.**
+no migration). SG-5c, the composers ask by kind, is BUILT (task 2514, no migration). SG-3b to
+SG-3d, SG-4 and SG-6 to SG-9 are not built.**
 
 **The flag is not dark any more.** The parity snapshot of Metorite production of 2026-12-15
 (`deploy/gcp/parity/metorite_flags.env`) reads `EMAIL_SIGNATURE_TEMPLATES_ORGS=*`. It is a
@@ -25014,7 +25292,7 @@ the kind of each draft. SG-5c makes the composers ask by kind.
    `kind`. An explicit `kind` wins. With no `kind`, a request with `reply_to_message_id` is a
    reply. A PUT with `draft_id` and neither field keeps the stored kind, because `edit_draft`
    and the held card save that way. Any other request is `new`. SG-5b part 1 built the PUT.
-   `POST /email/send` has no `kind` yet.
+   SG-5c built it for `POST /email/send`.
 7. **A draft with NULL.** A draft from Gmail web, from Outlook or from `followups.py` has NULL,
    so it reads as `new`. After SG-5a it still carries one signature, because the send keeps the
    form that the text holds. In `none` mode, such a reply gets the full form. This is a known
@@ -25327,7 +25605,7 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 | **SG-5a** | One signature for every kind: the quote rule, one form for the three seals, the backstops and the strips. No migration | HIGH (the send path) | AGENT-SAFE, dark. Merge after SG-3a and before SG-3d | SG-2 | 2512, merged (`e1b77461e1`) |
 | **SG-5b part 1** | The draft records its kind: `email_messages.draft_kind`, each draft writer, the `kind` of the PUT, the two fields of the settings answers. No signature changes | HIGH (migration) | AGENT-SAFE | SG-5a | 2513, built |
 | **SG-5b part 2** | The server writers and the send of a draft use the kind. The five answers are in 23.3.6. No migration | HIGH (the send path) | AGENT-SAFE | SG-5b part 1 | 2513, built |
-| **SG-5c** | The composers ask by kind: reply, reply-all, forward and a From change. An owner preview | STANDARD | AGENT-SAFE, dark | SG-5b part 2 | 2514 |
+| **SG-5c** | The composers ask by kind: reply, reply-all, forward and a From change. An owner preview | STANDARD | AGENT-SAFE, dark | SG-5b part 2 | 2514, built |
 | **SG-6** | The chat: `get_signature`, `set_signature`, the preview card, the fence set | STANDARD | AGENT-SAFE, dark | SG-2 | 2182 |
 | **SG-7** | Import: Gmail `sendAs`, the Outlook paste | STANDARD | AGENT-SAFE, dark | SG-1 | 2183 |
 | **SG-8** | The live check: the owner sends a signature with a logo to own addresses, and reads it in Gmail web, Outlook web, Outlook desktop and a phone app | OWNER | OWNER-GATE (outbound mail) | SG-3 | 2184 |
@@ -25494,8 +25772,6 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   `signature_text_forward` (decision 11). The Email app reads them since part 2, and part 2 adds
   `signature_texts_held`.
 - Part 1 read `draft_kind` nowhere. Part 2 below reads it.
-- **Known limit until SG-5c.** The Email app names no `kind`. So a forward from the composer
-  stores `new`, or `reply` when the request holds `reply_to_message_id`.
 - **Known limit.** `_EMPTY_OTHER_MAIL` acts only on a row that holds a Message-ID. A local IMAP
   draft that no sync read yet has none. A new mail with its UID then keeps the kind, as it keeps
   the old body today (task 6029).
@@ -25530,8 +25806,8 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 - The words of the compact form can be the first part of the full form (a name and an address).
   `for_body` then keeps the full form of a text that holds it. Else the HTML swap changed only a
   part of it.
-- "Draft with AI" still asks for the `new` form. It now takes the form that the text of the
-  composer holds, so a compact draft gets one signature and not two.
+- "Draft with AI" takes the form that the text of the composer holds, so a compact draft gets one
+  signature and not two. SG-5c below adds the kind for a text that holds none.
 - **The Email app knows each form.** `getSignatureForms` reads the three texts in one cached
   call. `heldSignature` answers "is this text signed?" as the server does. A pasted form counts
   anywhere in the text, and a layout form counts above the trailing quote only. Task 6608 below
@@ -25547,9 +25823,9 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   search. The save names the draft and no kind, so the row keeps its kind.
 - An undo splits the mail where the trailing quote starts, as the server does. So the words that
   the member wrote under a `>` line stay in the text, with their signature.
-- A stored reply is a reply in the same conversation, or a sent reply that comes back. A saved
-  forward, a reply from another mailbox and new mail are `new` at the server, so the composer
-  shows that form.
+- A stored reply is a reply in the same conversation, or a sent reply that comes back. A
+  saved forward is a forward since SG-5c. A reply from another mailbox and new mail are `new` at
+  the server, so the composer shows that form.
 - The pop-out of a stored reply reads the forms again. A failed read keeps the forms that the
   session knows. A read that ends after a change of From, or after the window opened again, signs
   nothing.
@@ -25558,8 +25834,9 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   plain text, so `$$` in a signature stays.
 - A layout swaps one match, the last one of the first step that finds one. Step 1 is a form on whole
   lines above the trailing quote. Step 2 is a form there after a greeting ("Thanks, <form>") or
-  before a note in brackets. A form of two or more lines counts beside any words. Step 3 is a form
-  on whole lines anywhere, as under a pasted mail with no `>` marks. A form in a `>` line stays.
+  before a note in brackets. A form of two or more lines counts beside any words. A form in a `>`
+  line stays (SG-5c). Step 3 is a form on whole lines at the very end, as under a pasted mail with
+  no `>` marks. Step 4 is a form that ends the last line of the new text (SG-5c).
 - A text with none gets the new form in two cases (`moveSignature`). The reply form of the old
   mailbox is empty, or the first read did not end yet. The label "Draft" or "Improve" ignores
   whichever form the text holds.
@@ -25572,25 +25849,19 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   off, that holds only when the stored text holds no form, because the send then writes no body.
 - **Known limit, as on main.** A stored reply of a pasted signature can hold a quote and no
   signature. The composer then adds it under the quote, and the server adds it above.
-- **Known limit, as on main.** Two changes of From inside one wait, to another mailbox and back,
-  end on the other mailbox.
 - **Known limit.** The composer sees a layout by its two forms. When the full and the compact
   text are equal, it reads the mailbox as one pasted form.
 - **Known limit, as on main.** A change of From swaps one match. A text that holds the form two
   times keeps the other one, as in an earlier mail with no `>` marks.
 - **Known limit, as on main.** With one form, a From change also swaps a form in the quote. A name
   inside a sentence stays when a small letter follows it (task 6608 below).
-- **Known limit.** With a layout, a name inside a sentence stays, and so does a form in a `>` quote.
+- **Known limit.** With a layout, a name in the middle of a line stays, and so does a form in a `>` quote.
   A form beside other words under a pasted mail stays too. The save then adds the signature of the
   new mailbox, and the window does not show it.
 - **Known limit.** A browser tab from before the release adds the full form under a compact draft,
   until the member loads the page again.
 - **Known limit.** After an edit of the signature, or a change from a layout to `custom`, a draft
   can hold a form that no list names. The send then adds a second one (SG-Q4, SG-3d).
-- **Known limit until SG-5c.** A reply that starts in the Email app still opens with the full
-  form in each mode, and it goes with that one form.
-- **Known limit until SG-5c.** "Draft with AI" in the composer gives the full form to a text that
-  holds none. So in `none` mode, a reply that a member improves there gets one signature.
 - **Known limit.** A rule FORWARD with no note puts its form at the end of the forwarded text,
   as before (the first known limit of SG-5a).
 - Fences: section 11 of `test_email_signature_resolver.py`, `test_email_draft_kind_r8.py` (R8),
@@ -25609,8 +25880,11 @@ none, and the HTML had the signature block inside the sentence.
   inner dot.
 - **A phone label is no sentence.** The match also counts when "+", ":" or a phone number comes
   directly after that one word. A phone number has six digits or more, with only spaces, "-", ".",
-  "(" and ")" between them, and it can start with "(". So "Ravi Kumar m 98450 12345" and
-  "Ravi Kumar mobile : +91…" stay signed. "Ravi Kumar has 3 questions" stays a sentence.
+  "(" and ")" between them. Before the number can stand at most three openers (task 6661). An
+  opener is "(", "|", "-", an en dash or an em dash. After an opener, a "+" alone is not enough, so
+  "Ravi Kumar replied - +2 more" stays a sentence.
+  So "Ravi Kumar m (+91) 98450 12345", "Ravi Kumar m - 98450 12345" and "Ravi Kumar mobile : +91…"
+  stay signed. "Ravi Kumar has 3 questions" and "Ravi Kumar arrived - 3 of us waited" stay sentences.
 - `signature._first_held` holds the rule at the server. `firstHeld` in `signature.ts` is the one
   copy. `signatureCases.json` runs both.
 - **Whole lines only is wrong.** "Thanks, Ravi Kumar", "Ravi Kumar (mobile)" and "-- Ravi Kumar" are
@@ -25646,12 +25920,62 @@ none, and the HTML had the signature block inside the sentence.
   "Thanks, Ravi kumar" is one more, for the signature "Ravi".
 - **Known limit, as on main.** "Ravi Kumar paid 100000 rupees" counts as signed, because six digits
   read as a phone number.
+- **Known limit, a date.** "Ravi Kumar arrived 23.12.2026 in Pune" counts as signed, because the
+  date reads as a phone number. Such a mail gets no signature.
+- **Known limit, "mob no.".** The rule reads one word before the number. So "Ravi Kumar mob no.
+  98450 12345" counts as a sentence, and the mail gets a second signature.
+- **Known limit, a number after an opener (task 6661).** "Ravi Kumar replied - 23.12.2026 works"
+  now counts as signed. After a dash or "|", a date or six digits read as a phone number.
+- **Known limit, four openers.** "Ravi Kumar m - - - - 98450 12345" counts as a sentence.
+- **The learning compares two ways (task 6661).** `_learn_from_sent` also compares both texts with
+  `_fold_own`. So a line end at the signature name teaches nothing. The model still gets each text
+  with its own line ends.
+- **The first compare stays.** The fold reads a form of one line only. The first compare covers a
+  form of two or more lines, with the `spaced` strips. Fences of the learning rule:
+  `test_email_learning.py` and `test_email_draft_stale_body.py`.
 - **Known limit of the fold.** One copy of a draft has the signature and one has none, and a line that
   starts with a small letter comes directly under it. The two copies then read as different, so the
   draft counts as the one of the member and stays.
 - Fences: section 12 of `test_email_signature_resolver.py`, and
   `test_a_card_and_a_schedule_of_main_send_a_name_in_a_sentence` in `test_email_draft_kind_r8.py`
   (R8).
+
+**SG-5c as built (2026-12-24): the composers ask by kind.** These points narrow 23.3.6:
+
+- `createSignatureTurns` in `signature.ts` holds the signature of one composer: the seed of each
+  open and each change of From. The full composer and the inline reply use this one copy. Each open
+  and each change is a turn, and it ends the turn before it. So a late read of a reply that closed,
+  or of the mailbox of before, writes nothing.
+- A reply, a reply-all and a forward open with the form of their kind. In `none` mode they open
+  with no signature. New mail opens with the full form. `getSignatureForms` stays the one reader.
+- **A change of From.** From another mailbox a reply is new mail, so the text gets the `new` form of
+  that mailbox (decision 8). Back on the first mailbox it is a reply again, so the text gets the
+  reply form.
+- To another mailbox and back inside one wait ends on the first mailbox, with its text unchanged.
+  The full composer then takes its open draft off the list of old drafts.
+- The composer names a forward in `PUT /email/drafts`. A reply has its target, and an update keeps
+  the kind of the row, so neither names one.
+- `POST /email/send` takes the optional `kind` of decision 6. The full composer sends a forward that
+  way, and in `none` mode the server added the full form.
+- An undone or failed send opens again with its kind. The copy of a failed send in Drafts names its
+  kind, because it carries no reply target.
+- **"Draft with AI"** sends `kind` beside `mode`. The mode picks the prompt, and the kind picks the
+  signature. With no `kind` the gateway gives the `new` form, as before. The chat sends none.
+- `ConversationView` already read each of the three forms (part 2). SG-5c adds the test. The card of
+  a stored draft names a forward by its subject and a reply by its target.
+- With the flag off, the three texts are equal, so each composer seeds the text of main.
+- **A layout and a change of From.** An earlier mail with no `>` marks keeps its old signature when
+  words follow it. A form in a `>` line above new text stays. "Thanks Ravi Kumar" at the end of the
+  new text now changes with the mailbox. `signatureCases.json` rows d6, j1 to l3.
+- **Known limit.** An earlier mail with no `>` marks that ENDS in the old signature still changes,
+  when the new text has no signature. The text looks the same as a signature under a pasted mail.
+- **Known limit.** "Please ask Ravi Kumar" at the end of the new text looks like a signature. A
+  change of From then replaces the name, as a mailbox with one form does.
+- **Known limit.** A stored reply that opens in the Drafts folder has no target there. So "Draft with
+  AI" gives the full form to a text that holds none.
+- **Known limit, as on main.** One pasted signature, and an unsigned text that holds a quote: the
+  composer signs at the end, and the server above the quote. A repair changes the text of a mailbox
+  with the flag off, so it needs a decision.
 
 The flag flip of `EMAIL_SIGNATURE_TEMPLATES_ORGS` needs the `enforcement-flip` grant. The
 person who flips it names the flag and the box in the same message.
@@ -25673,7 +25997,11 @@ person who flips it names the flag and the box in the same message.
 | A pop-out of a stored draft gets no second form, also after a change of the mode, and a mailbox with one form opens as on main | `src/app/email/lib/signature.test.ts` and `e2e/email-compact-draft-popout.spec.ts` (SG-5b part 2) |
 | The composer and the server give one answer to "is this text signed?" | `signatureCases.json`, read by `src/app/email/lib/signature.test.ts` and `tests/unit/test_email_signature_resolver.py` section 11 (SG-5b part 2) |
 | A name inside a sentence is no signature, in the text, the HTML and the composer. A digest from before the release still sends | `tests/unit/test_email_signature_resolver.py` section 12, `tests/unit/test_email_draft_kind_r8.py` (R8), `src/app/email/lib/signature.test.ts` (task 6608) |
-| The composers ask by kind, and a From change asks for `new` | `src/app/email/lib/signature.test.ts` (SG-5c, vitest) |
+| A phone number after at most three openers keeps a line signed | `signatureCases.json` rows d47 to d60, read by the server and the composer tests (task 6661) |
+| A change of spacing alone teaches nothing, for a signature of one line, or for each signature with `EMAIL_DRAFT_STALE_BODY_ORGS` on | `tests/unit/test_email_learning.py`, `tests/unit/test_email_draft_stale_body.py` (task 6661) |
+| The composers ask by kind, and a From change asks for `new`. A late read of an ended turn writes nothing | `src/app/email/lib/signature.test.ts` (SG-5c, vitest) |
+| "Draft with AI" and `/email/send` sign by the kind that the composer names. With the flag off, the kind changes no byte | `tests/unit/test_email_signature_resolver.py` section 11 (SG-5c) |
+| A request that names no kind keeps the body of before. A mail that comes back keeps its kind | `src/app/email/lib/composeAssistBody.test.ts`, `src/app/email/lib/sendFailure.test.ts` (SG-5c) |
 | With the flag off and no row, each reader sends the bytes of main (rule 7) | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-2) |
 | `email_signature_settings` has FORCE RLS and one policy. Organization B cannot read a row of A, and WITH CHECK refuses a row of another org. The CHECKs hold the modes, and a row goes with its mailbox | `tests/unit/test_email_signature_settings_r8.py` (SG-2, R8), `tests/unit/test_tenant_coverage.py` |
 | The preview route answers 404 with the flag off, renders with the renderer of the send, and writes nothing | `tests/unit/test_email_signature_resolver.py` (SG-2) |
@@ -25976,7 +26304,7 @@ One field with a value keeps the message, so each real draft passes. The predica
 - **The order.** The check runs after the `update_only` branch, so an Outlook stub keeps its read and flag write (task 5248). It runs before the reclaim, so a refused shell never re-keys a row and never writes an attachment.
 - **The result.** A refusal returns False, never None, because the scheduler counts `is not False`. It raises nothing, writes nothing and marks no invite. So one bad message never stops a batch.
 - **The log.** Each refusal writes `email.upsert_refused account=<id> class=empty_shell`. Each write of the scheduler with a refusal writes one `email.sync_refused account=<id> count=<n>`. A line holds no subject, address, id value or body. `upsert_message` takes no provider parameter.
-- **The label learner.** `scheduler._write_messages` gives the learner no refused message, because the shell wrote no row. It also gives the learner no message whose categories are not authoritative (task 6635). `persist` keeps the stored labels of such a message, so nobody removed one.
+- **The label learner.** `scheduler._write_messages` gives the learner no refused message, because the shell wrote no row. It also gives the learner no message whose categories are not authoritative (task 6635). `persist` keeps the stored labels of such a message, so nobody removed one. `scheduler._judge_label_moves` then names the labels that the provider moved, and the learner stores a pattern from those only (task 6640).
 - **The counts.** `scheduler._storable` leaves out a refused message, so the cycle count, the import count and the import mark leave it out. `scheduler._write_messages` keeps it in the list that it returns, because the reconcile reads the listed set. The folder backfill (`transport/folders.py`) does not count it in `synced`.
 - **The Outlook id.** An id that holds `/` or `+` is done by task 5248 at parse (`update_only`). DIG-1 adds no id check.
 - **What stays.** DIG-2 reads no refusal count, so DIG-1 adds no table, column or migration. The inbound receiver stamps `received_at` with the arrival time, so it cannot make a shell.

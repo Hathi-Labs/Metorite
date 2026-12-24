@@ -1366,6 +1366,50 @@ def check_value(field: FieldSpec, value: Any) -> Any:
     return check(field, value)
 
 
+def drop_blank_texts(fields: Sequence[FieldSpec], data: Any) -> Any:
+    """The data of a CREATE with each blank text of an optional field left out (task 6674).
+
+    A form gives "" for each empty input, and a phone or an email refuses "" (round 5 of the Studio build eval:
+    three apps could not save a customer or a quote with no phone). On a create no value is stored yet, so a blank
+    text means "no value" and the key drops before any rule reads it: the key counts as not sent. A required field
+    and a sensitive field (SHARE-2b: a write to it needs the right, whatever the value) keep their "" and refuse it
+    as before. An update does not use this: its changes merge over the stored record,
+    and a blank that is stored or sent keeps today's rules. Data that is not a mapping comes back as it is.
+    """
+    if not isinstance(data, Mapping):
+        return data
+    # A sensitive field (SHARE-2b) keeps its "": a write to it needs the right, whatever the value.
+    optional = {f.key for f in fields if not f.required and f.lines is None and f.level == NORMAL}
+    return {k: v for k, v in data.items()
+            if not (k in optional and isinstance(v, str) and not v.strip())}
+
+
+def drop_unsaveable_blanks(fields: Sequence[FieldSpec], changes: Any) -> Any:
+    """The changes of an UPDATE with each blank text that its field cannot hold left out (task 6685).
+
+    A Mira edit screen resends every field, so a record with no email sends ``email: ""`` on each save, and the
+    type of an email refuses "" (round 5: quote-builder could not save any edit of a quote with no email). Such a
+    blank is NO CHANGE: the key drops, so the stored value stays and no rule reads a write to it. It never clears a
+    stored value (send None to clear), so a screen that did not load a field cannot wipe it. A text field holds ""
+    and keeps today's rule (a blanked note clears it). A required field, a lines field and a sensitive field
+    (SHARE-2b) keep their "" and today's refusal. Data that is not a mapping comes back as it is.
+    """
+    if not isinstance(changes, Mapping):
+        return changes
+    by_key = {f.key: f for f in fields}
+    out: dict[str, Any] = {}
+    for key, value in changes.items():
+        f = by_key.get(key)
+        if (f is not None and isinstance(value, str) and not value.strip() and not f.required and not f.many
+                and f.lines is None and f.level == NORMAL):
+            try:
+                check_value(f, value)
+            except FieldError:
+                continue
+        out[key] = value
+    return out
+
+
 def validate_record(fields: Sequence[FieldSpec], data: Any) -> dict[str, Any]:
     """The whole record *data* as the store keeps it, in the order of *fields*.
 

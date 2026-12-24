@@ -2,12 +2,14 @@
 
 // WhatsApp Connect — the ONE official way in (owner decision, 2026-10-08).
 // A member connects a WhatsApp Business account through Meta's Embedded Signup
-// (WS-20 §12, WA-C2). The unofficial personal-number QR route (the whatsmeow
-// bridge) is gone from this screen, because it breaks WhatsApp's terms and can
-// get a number banned. The guided manual wizard stays as a fallback for an
-// install with no Metorite Meta app configured.
+// (WS-20 §12, WA-C2). No unofficial personal-number route exists (FO-70d),
+// because it breaks WhatsApp's terms and can get a number banned. The guided
+// manual wizard stays as a fallback for an install with no Metorite Meta app
+// configured.
 
 import Icon from "@/components/Icon";
+import { invalidate } from "@/lib/dataCache";
+import { needsKey } from "@/lib/shell/needs";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -51,6 +53,13 @@ export default function ConnectPage() {
   // WS-20 WA-C3: what the Embedded Signup answered about the history import.
   // null for every other path, which imports no history.
   const [historySync, setHistorySync] = useState<ConnectHistorySync>(null);
+  // WS-20 WA-C4b: the number came back in place, so its older chats are here.
+  const [reconnected, setReconnected] = useState(false);
+  // The bell row of the number goes away at once, not at the next poll.
+  const noteReconnect = (again: boolean) => {
+    setReconnected(again);
+    if (again) invalidate(needsKey());
+  };
 
   useEffect(() => {
     fetchConnectionInfo().then((i) => {
@@ -96,6 +105,7 @@ export default function ConnectPage() {
           }}
           onDone={(result) => {
             setHistorySync(result?.history_sync ?? null);
+            noteReconnect(result?.reconnected === true);
             setMode("done");
           }}
         />
@@ -121,7 +131,10 @@ export default function ConnectPage() {
             {step === 2 && (
               <StepCredentials
                 onBack={() => setStep(1)}
-                onConnected={() => setMode("done")}
+                onConnected={(again) => {
+                  noteReconnect(again);
+                  setMode("done");
+                }}
               />
             )}
           </div>
@@ -130,7 +143,7 @@ export default function ConnectPage() {
 
       {mode === "done" && (
         <div className="mt-6">
-          <StepDone onGo={goInbox} historySync={historySync} />
+          <StepDone onGo={goInbox} historySync={historySync} reconnected={reconnected} />
         </div>
       )}
     </div>
@@ -552,7 +565,8 @@ function StepCredentials({
   onConnected,
 }: {
   onBack: () => void;
-  onConnected: () => void;
+  /** `again` is true for a number that came back in place (WS-20 WA-C4b). */
+  onConnected: (again: boolean) => void;
 }) {
   const [displayName, setDisplayName] = useState("");
   const [phone, setPhone] = useState("");
@@ -599,7 +613,7 @@ function StepCredentials({
       credentials: { access_token: token.trim() },
     });
     setSaving(false);
-    if (res.ok) onConnected();
+    if (res.ok) onConnected(res.data?.reconnected === true);
     else setError(res.error ?? "Couldn't connect the number.");
   }, [saving, phone, result, phoneId, wabaId, displayName, token, onConnected]);
 
@@ -709,9 +723,11 @@ function StepCredentials({
 function StepDone({
   onGo,
   historySync,
+  reconnected,
 }: {
   onGo: () => void;
   historySync: ConnectHistorySync;
+  reconnected: boolean;
 }) {
   return (
     <Card>
@@ -721,7 +737,7 @@ function StepDone({
         </span>
         <h2 className="text-[15px] font-semibold">You&apos;re connected 🎉</h2>
         <p className="mx-auto mt-1.5 max-w-sm text-[12.5px] text-muted-foreground">
-          {connectHistoryCopy(historySync)}
+          {connectHistoryCopy(historySync, reconnected)}
         </p>
         <PrimaryButton onClick={onGo} className="mt-5">
           Go to inbox <Icon name="ArrowRight" className="h-3.5 w-3.5" />
