@@ -1572,7 +1572,7 @@ breaking it — **plus R11, which bites here hardest:**
 > the emitter stamps it inside its bound session). A consumer that refuses
 > cannot record its refusal in tenant data either: it logs and returns.
 > `tests/unit/test_db_engine_seam.py` is the fence — `H2_EXEMPT_FILES`,
-> `H2_BASELINE_ELSEWHERE` and the exempt→converted call-edge table.
+> `H2_OPEN_SITES` (each open site by name) and the exempt→converted call-edge table.
 
 ⚠️ **A loop that discovers orgs has ONE unbound read**, its `_organization_ids`.
 Register it as a tenant-discovery site in `test_db_engine_seam.py`. Every other
