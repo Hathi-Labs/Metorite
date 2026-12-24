@@ -187,6 +187,12 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
       `timeout 2400 uv run python scripts/affected_tests.py --run`. For
       frontend files, also run `npx tsc --noEmit` and the `vitest related`
       command that it prints. Rule 11 still applies.
+    - Never replace that run with tests that you pick by hand alone. When the
+      full list is too slow, run your own tests and
+      `timeout 900 uv run python scripts/affected_tests.py --quick --run`. It
+      runs the cheapest files of the same list, in a few minutes. Most red
+      runs of one week were cheap fences that a hand-picked list missed
+      (task 2329).
     - Push only on a pass. Push once for each round of fixes, not once for
       each commit.
     - Do not push to "see what CI says". Run the test here.

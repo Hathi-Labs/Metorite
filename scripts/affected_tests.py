@@ -33,6 +33,13 @@ for ``git diff BASE...HEAD``. It fails open: any error gives ``full: true``.
 It uses the standard library only, because the CI ``changes`` job has plain
 ``python3`` and no ``uv``.
 
+``--quick`` is the check before a push (task 2329). It keeps the cheapest files of
+the selection, by .test_durations, up to QUICK_BUDGET seconds of test time. Most
+fences that read the source are that cheap: a flag paragraph out of order, a list
+without its new line. An author who picks tests by hand misses them, and pr-check
+then says so 20 minutes later. With --run it uses 4 workers. It names what it left
+out. A pass is not the gate.
+
 ``--r8`` prints the R8 files, one a line, without the process fences
 (CIV-4b). deploy.yml's R8 gate runs them on each release. ``r8_files()`` is
 the one rule for an R8 file, and ``--gate`` uses it for a migration change.
@@ -46,6 +53,7 @@ import argparse
 import ast
 import functools
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -1652,6 +1660,62 @@ def drop_local_hangs(picked: list[str]) -> list[str]:
     return kept
 
 
+# The seconds of test time that --quick may pick. 4 workers run it in about 3 minutes.
+QUICK_BUDGET = 600
+QUICK_WORKERS = 4
+
+
+def file_durations(root: Path = ROOT) -> dict[str, float]:
+    """Seconds for each test file, summed from .test_durations (CIV-33b keeps it fresh)."""
+    out: dict[str, float] = {}
+    try:
+        data = json.loads((root / ".test_durations").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return out
+    for node, seconds in data.items():
+        name = node.split("::", 1)[0]
+        out[name] = out.get(name, 0.0) + seconds
+    return out
+
+
+def quick_selection(
+    picked: list[str], changed: list[str], durations: dict[str, float], budget: float = QUICK_BUDGET
+) -> tuple[list[str], list[str]]:
+    """(files to run, files left out). The changed test files always run, then the
+    cheapest first. A file with no record is new or empty, so it counts as 0 seconds."""
+    own = set(changed)
+    order = sorted(picked, key=lambda p: (p not in own, durations.get(p, 0.0), p))
+    keep: list[str] = []
+    used = 0.0
+    for p in order:
+        cost = durations.get(p, 0.0)
+        if p not in own and used + cost > budget:
+            break
+        keep.append(p)
+        used += cost
+    return sorted(keep), order[len(keep):]
+
+
+def quick(changed: list[str], picked: list[str], full: list[str], root: Path = ROOT) -> tuple[list[str], list[str]]:
+    """The --quick list for a selection. FULL means each test file of the tree.
+
+    An R8 file skips with no database, and a skip is no check. So with no database the
+    R8 files are left out and named."""
+    if full:
+        picked = sorted(p.relative_to(root).as_posix() for p in (root / TESTS).rglob("test_*.py"))
+    left: list[str] = []
+    if not all(os.environ.get(v, "").strip() for v in R8_VARS):
+        need_db = set(r8_files(root))
+        left = [p for p in picked if p in need_db]
+        picked = [p for p in picked if p not in need_db]
+    keep, rest = quick_selection(picked, changed, file_durations(root))
+    if left:
+        print(f"quick: {len(left)} files need a database and did not run (scripts/dev_db.sh)")
+    if rest:
+        print(f"quick: {len(rest)} slower files did not run. pr-check runs them. The first: {rest[0]}")
+    return keep, [*left, *rest]
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--base", default="origin/main")
@@ -1662,6 +1726,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--gate", action="store_true", help="print the PR tier selection as JSON")
     ap.add_argument(
         "--r8", action="store_true", help="print the R8 files of the release gate, one a line"
+    )
+    ap.add_argument(
+        "--quick", action="store_true", help="keep the cheapest files only: the check before a push"
     )
     ap.add_argument("files", nargs="*", help="changed files (default: the diff against --base)")
     args, extra = ap.parse_known_args(argv)
@@ -1691,6 +1758,9 @@ def main(argv: list[str] | None = None) -> int:
         picked, full, frontend = select(changed)
     else:
         picked, full, frontend = local_selection(changed, args.base)
+    if args.quick:
+        picked, _ = quick(changed, picked, full)
+        full = []  # the list is explicit now, so --run must not take the whole tree
 
     print(f"{len(changed)} changed files -> {len(picked)} test files")
     for t in picked:
@@ -1709,6 +1779,8 @@ def main(argv: list[str] | None = None) -> int:
     if not target:
         print("nothing to run")
         return 0
+    if args.quick and not any(a.startswith(("-n", "--numprocesses")) for a in extra):
+        extra = ["-n", str(QUICK_WORKERS), *extra]
     timeout = [] if any(a.startswith("--timeout") for a in extra) else [f"--timeout={TEST_TIMEOUT}"]
     with tempfile.TemporaryDirectory() as tmp:
         cmd = pytest_command([*target, "-q", *timeout], extra, Path(tmp) / "pytest_args.txt")

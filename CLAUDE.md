@@ -450,7 +450,8 @@ Rules that make it work:
 - **Do not run all of `tests/unit/` locally.** It takes about 50 minutes.
   Run `uv run python scripts/affected_tests.py --run`. It picks the tests your
   diff can affect, and it prints the `vitest related` command for frontend
-  files. pr-check runs the tests that the diff can affect, and the full suite
+  files. Add `--quick` for the cheapest files only, in a few minutes. Run that
+  at least before each push, because hand-picked tests miss the cheap fences. pr-check runs the tests that the diff can affect, and the full suite
   when the diff is FULL. The R8 suites run on `main` only after CIV-4b ("main's
   batch and the release-slot gate run the R8 suites"). The four tiers are in
   `specs/ci_velocity.md` §4 (D176).

@@ -95,7 +95,9 @@ look for a way around it; that block is the correct outcome.
 - The spec's own verification commands pass. Run them; quote the real output.
 - `uv run ruff check .` is clean, and so is
   `uv run python scripts/affected_tests.py --run`. That script runs the tests
-  your diff can affect. Do not run all of `tests/unit/`. pr-check does that.
+  your diff can affect. When the list is too slow for each fix round, run
+  `--quick --run` before each push. It runs the cheapest files of that list,
+  and it catches the fences that read the source. Do not run all of `tests/unit/`. pr-check does that.
 - The owning spec's status header is updated (R4).
 - **You ran it.** For a slice that changes what the app does or draws, run
   `bash scripts/dev_up.sh` in your worktree. Check each criterion in the
