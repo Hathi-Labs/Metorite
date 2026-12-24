@@ -47,6 +47,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -445,16 +446,20 @@ async def _mirror_state(
         for r in rows}
 
 
-async def _push_state(provider: Any, state: dict[str, frozenset[str]]) -> int:
+async def _push_state(
+    provider: Any, state: dict[str, frozenset[str]],
+    cleanup: Iterable[str] = (),
+) -> int:
     """Send each message its whole set of conversation labels: the ones it
-    has, and the removal of the rest. Best effort for each message. Returns
-    how many messages refused."""
+    has, and the removal of the rest, and of *cleanup*. Best effort for each
+    message. Returns how many messages refused."""
     refused = 0
     for pmid, labels in sorted(state.items()):
         try:
             await provider.set_labels(
                 pmid, add=sorted(labels),
-                remove=[lab for lab in _CONVERSATION_LABELS if lab not in labels])
+                remove=[*(lab for lab in _CONVERSATION_LABELS
+                          if lab not in labels), *sorted(cleanup)])
         except Exception:
             refused += 1
     return refused
@@ -473,21 +478,23 @@ async def converge(provider: Any, account_id: str, thread_id: str) -> None:
     A push that no message refused is stored on the status row that it read
     BEFORE the labels (``stale_labels.mark_pushed``, task 6501). A label that an
     open act replaced is a stale one here, and it does not go out
-    (``stale_labels.settle_open``). Each label
+    (``stale_labels.settle_open``). The push also takes off the cleanup labels
+    that an open act took off, such as Newsletter. Each label
     that no message wears is gone, because the push names every one.
     """
     sent: dict[str, frozenset[str]] | None = None
     stamp, refused = None, 0
+    cleanup: frozenset[str] = frozenset()
     for _ in range(_CONVERGE_ROUNDS):
         async with _tenant_session() as db:
             if stale_labels.stale_label_on():
-                stamp, state = await stale_labels.settle_open(
+                stamp, state, cleanup = await stale_labels.settle_open(
                     db, account_id, thread_id)
             else:  # the one read of before task 6501
                 state = await _mirror_state(db, account_id, thread_id)
         if state == sent:
             break
-        refused = await _push_state(provider, state)
+        refused = await _push_state(provider, state, cleanup)
         sent = state
     if not refused:
         await stale_labels.mark_pushed(

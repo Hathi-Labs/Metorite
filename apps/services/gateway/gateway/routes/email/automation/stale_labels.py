@@ -276,8 +276,8 @@ async def mark_pushed(
 
     - The stamp: a newer act has another ``classified_at``, so the late push of
       an older act marks nothing.
-    - The proof: each conversation label of ``labels_before`` must be gone.
-      ``converge`` does not send the cleanup labels, so they are not asked."""
+    - The proof: each conversation label of ``labels_before`` must be gone. The
+      cleanup labels are not asked: they say nothing about the status."""
     if written_at is None or gone is None or not stale_label_on():
         return
     from gateway.routes.email.automation import mark_done
@@ -403,13 +403,16 @@ async def settle_stale(
     shed: dict[str, set[str]] = {}
     deadline = time.monotonic() + _REPAIR_TOTAL_S
     left = 0
+    #: The rows whose cleanup label is news again. The repairs come first: they
+    #: share the time limit, and a label that is wrong in the app is worse.
+    news: list[tuple[Any, set[str]]] = []
     for row in rows:
         shed[row.thread_id] = _low(row.labels_before) & _CLEANUP_LOWER
         stale = came[row.thread_id] & _low(row.labels_before)
         if not row.late:
             back = stale & shed[row.thread_id]
-            if back and row.fresh and time.monotonic() < deadline:
-                await _forget(account_id, row, back)
+            if back and row.fresh:
+                news.append((row, back))
             continue
         if not stale:
             continue
@@ -420,9 +423,12 @@ async def settle_stale(
             hidden[row.thread_id] = stale
             continue
         whole[row.thread_id] = talk | stale
-        if time.monotonic() >= deadline or not await _put_back(
+        if not await _put_back(
                 account_id, row.thread_id, row.classified_at, deadline):
             left += 1
+    for row, back in news:
+        if time.monotonic() < deadline:
+            await _forget(account_id, row, back)
     if whole or hidden:
         _log.info("email.stale_labels", account_id=account_id,
                   threads=len(whole), beside_a_new_one=len(hidden),
@@ -497,37 +503,81 @@ async def _repair(db: Any, account_id: str, thread_id: str, act: Any) -> None:
                 {"id": change.message_id, "labs": mine})
 
 
+async def _worn(
+    db: Any, account_id: str, thread_id: str,
+) -> dict[str, frozenset[str]]:
+    """``mark_done._mirror_state`` with the cleanup labels too."""
+    from gateway.routes.email.automation import mark_done
+
+    names = {*mark_done._CONVERSATION_LABELS, *CLEANUP_CATEGORIES}
+    rows = (await db.execute(text(
+        "SELECT provider_message_id, categories FROM email_messages "
+        "WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid "
+        "AND provider_message_id IS NOT NULL "
+        "AND LOWER(COALESCE(folder, '')) <> 'drafts'"
+    ), {"aid": account_id, "tid": thread_id})).fetchall()
+    return {r.provider_message_id: names.intersection(r.categories or [])
+            for r in rows}
+
+
+async def repaired(
+    db: Any, account_id: str, thread_id: str, act: Any,
+) -> dict[str, frozenset[str]]:
+    """The labels of each message (:func:`_worn`) after a repair for the open
+    *act*. The block holds the message rows. No write when no message wears a
+    label that the act replaced."""
+    worn = await _worn(db, account_id, thread_id)
+    if not set(act.labels_before or ()) & set().union(*worn.values()):
+        return worn
+    await _repair(db, account_id, thread_id, act)
+    return await _worn(db, account_id, thread_id)
+
+
+def _cleanup_of(act: Any) -> frozenset[str]:
+    """The cleanup labels that the open *act* took off. ``converge`` takes them
+    off at the mail server too."""
+    if act is None or not act.open:
+        return frozenset()
+    return frozenset(act.labels_before or ()) & frozenset(CLEANUP_CATEGORIES)
+
+
 async def settle_open(
     db: Any, account_id: str, thread_id: str,
-) -> tuple[Any, dict[str, frozenset[str]]]:
+) -> tuple[Any, dict[str, frozenset[str]], frozenset[str]]:
     """What ``mark_done.converge`` sends, with the flag on. A late sync
     can write the label that an OPEN act replaced over the local rows, and
     ``converge`` would then send it to the mail server. This puts the labels of
     the act back first.
 
-    Returns the stamp for :func:`mark_pushed`, and the labels of each message
-    (``mark_done._mirror_state``). They are the ones that it checked, or that
-    it read while it held the rows, so no sync can write between the two.
+    Returns the stamp for :func:`mark_pushed`, the labels of each message
+    (``mark_done._mirror_state``), and the cleanup labels to take off each one
+    (:func:`_cleanup_of`). The labels are the ones that it checked, or that it
+    read while it held the rows, so no sync can write between the two.
     When another writer holds a message row, no repair runs. The labels that
     the act replaced are then left out, and the stamp is None, because that
     push is not the act."""
     from gateway.routes.email.automation import mark_done
 
     act = await _act_of(db, account_id, thread_id)
-    worn = await mark_done._mirror_state(db, account_id, thread_id)
     if act is None or not act.open:
-        return getattr(act, "classified_at", None), worn
+        return (getattr(act, "classified_at", None),
+                await mark_done._mirror_state(db, account_id, thread_id),
+                frozenset())
+    talk = frozenset(mark_done._CONVERSATION_LABELS)
+    worn = await _worn(db, account_id, thread_id)
     before = frozenset(act.labels_before or ())
-    if not before & set().union(*worn.values()):
-        return act.classified_at, worn
-    if not await mark_done._take_thread_rows(db, account_id, thread_id):
-        return None, {pmid: labs - before for pmid, labs in worn.items()}
-    # A newer act can commit before this block has the rows.
-    act = await _act_of(db, account_id, thread_id)
-    if act is not None and act.open:
-        await _repair(db, account_id, thread_id, act)
+    if before & set().union(*worn.values()):
+        if not await mark_done._take_thread_rows(db, account_id, thread_id):
+            return (None, {pmid: labs & talk - before
+                           for pmid, labs in worn.items()}, _cleanup_of(act))
+        # A newer act can commit before this block has the rows.
+        act = await _act_of(db, account_id, thread_id)
+        worn = (await repaired(db, account_id, thread_id, act)
+                if act is not None and act.open
+                else await _worn(db, account_id, thread_id))
     return (getattr(act, "classified_at", None),
-            await mark_done._mirror_state(db, account_id, thread_id))
+            {pmid: labs & talk for pmid, labs in worn.items()},
+            _cleanup_of(act))
 
 
 async def _put_back(
@@ -537,13 +587,14 @@ async def _put_back(
     """Put the labels of the act of *written_at* on the LOCAL rows again. The
     mail server hears nothing. A newer write of the status owns the labels, so
     this then does nothing. Best effort: it gives up on a busy thread, and it
-    begins no wait that ends after *deadline* (``time.monotonic``). False when
+    begins no try and no wait that ends after *deadline* (``time.monotonic``). False when
     the labels can still be wrong."""
     from gateway.routes.email.automation import mark_done
 
+    busy = False
     try:
         for delay in _REPAIR_DELAYS:
-            if time.monotonic() + delay > deadline:
+            if time.monotonic() + delay >= deadline:
                 break
             if delay:
                 await asyncio.sleep(delay)
@@ -552,12 +603,14 @@ async def _put_back(
                     f"SET LOCAL lock_timeout = {_MARK_LOCK_MS}"))
                 if not await mark_done._take_thread_rows(
                         db, account_id, thread_id):
+                    busy = True
                     continue
                 act = await _act_of(db, account_id, thread_id)
                 if act is not None and act.classified_at == written_at:
                     await _repair(db, account_id, thread_id, act)
             return True
-        _log.info("email.stale_label_rows_busy", account_id=account_id)
+        if busy:
+            _log.info("email.stale_label_rows_busy", account_id=account_id)
     except Exception as exc:
         _log.warning("email.stale_label_repair_failed", account_id=account_id,
                      error=str(exc)[:160])
