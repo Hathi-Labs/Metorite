@@ -432,7 +432,9 @@ that an app owns. This is the Email rule (D-EM-1) made general.
 
 **WhatsApp is the exception (D241.18, task 4535).** No page sends a member into
 the WhatsApp app. A number links to the API keys view of the console, and only its
-owner gets the link. That view disconnects the number. Another member sees the name
+owner gets the link. That view disconnects the number. One case differs: when Meta
+refuses the sign-in of a number, the panel says the way back, and the owner gets a
+link to the Numbers page (`whatsapp_message_manager.md` §12.4.2). Another member sees the name
 of the owner and no link. The 409 of a disconnect follows the same rule. Fence:
 `tests/unit/test_integrations_connections_r8.py` and `connections.test.ts`.
 
