@@ -103,10 +103,14 @@ _LINE_SPACE = " \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000"
 _NEXT_WORD = re.compile(f"[{_LINE_SPACE}]++([^{_LINE_SPACE}\\r\\n]++)")
 #: A word of a contact line: an address, a link, a domain or a label.
 _CONTACT_WORD = re.compile(r"[@:/]|[^\W_]\.[^\W_]")
-#: What makes the word before it a label: "+", ":" or a phone number of six
+#: What makes the word before it a label: ":", "+" or a phone number of six
 #: digits or more, as in "m +91 98...", "mobile : 98..." and "t 020 7946 0000".
+#: Before the number can stand up to three openers: "(", "|", "-" and the en
+#: and em dashes, as in "m (+91) 98..." and "m | 98...". A "+" after an opener
+#: needs the number too, so "replied - +2 more" is a sentence.
 _AFTER_LABEL = re.compile(
-    f"[{_LINE_SPACE}]++(?:[+:]|\\(?[0-9](?:[{_LINE_SPACE}.()-]*+[0-9]){{5}})")
+    f"[{_LINE_SPACE}]++(?:[+:]|(?:[(|\u2013\u2014-][{_LINE_SPACE}]*+){{0,3}}+"
+    f"\\+?+[0-9](?:[{_LINE_SPACE}.()-]*+[0-9]){{5}})")
 
 
 def _goes_on(text_: str, end: int) -> bool:
@@ -115,7 +119,8 @@ def _goes_on(text_: str, end: int) -> bool:
     of a sentence. "Ravi Kumar Acme Ltd" can be a contact line, so a capital
     does not count, and no letter of a script with no case. A contact word does
     not count either: "ravi@example.com", "contoso.com", "tel:". Nor does a
-    label with a phone number directly after it: "m 98450 12345". A second
+    label with a phone number directly after it: "m 98450 12345", "m - 98450
+    12345". A second
     signature is worse than a missing one."""
     after = _NEXT_WORD.match(text_, end)
     if after is None:

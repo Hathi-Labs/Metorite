@@ -150,7 +150,7 @@ def test_one_tool_publishes_and_none_installs_or_shares():
     publishes, and the publish route is its only route."""
     reached: set[tuple[str, str]] = set()
     for name in ("studio_pull", "studio_check", "studio_push", "studio_publish",
-                 "studio_export_data"):
+                 "studio_export_data", "studio_import_data"):
         tool = tools.TOOLS[name]
         pairs = {(tool.method, tool.route), *(("GET", r) for r in tool.routes),
                  *tool.alt_writes}

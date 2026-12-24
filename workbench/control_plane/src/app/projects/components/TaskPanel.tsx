@@ -382,7 +382,7 @@ export function TaskPanel({
         {/* WS-57 TR-5 — a `#123` in it draws as the task pill, read in this
             task's root only. */}
         <EditableTaskTitle value={task.title} onSave={(t) => void rename(t)}
-          refResolver={taskRefResolverFor(task.root_project_id)} />
+          refResolver={taskRefResolverFor(task.root_project_id, task.id)} />
         {/* The chip row. The status is drawn through the shared `StatusChip`,
             in the accent `accentForStatus` resolves; the Details block in the
             body carries the CONTROL that changes it. */}

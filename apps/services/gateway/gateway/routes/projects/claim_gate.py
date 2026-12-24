@@ -68,12 +68,11 @@ from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from fastapi import Depends, HTTPException, Query
 from gateway.routes.projects.core import (
-    TaskModel,
     _tenant_session,
     actor,
     resolve_visibility,
     router,
-    row_to_dict,
+    task_rows,
     task_visibility_clause,
 )
 from gateway.routes.projects.filters import (
@@ -378,7 +377,7 @@ async def agent_work_landing(
                  f" AND {task_visibility_clause(vis)}"),
             {"ids": [p["task_id"] for p in picked], **vis.params},
         )).fetchall()
-    tasks = {str(r.id): row_to_dict(r, TaskModel) for r in found}
+        tasks = {str(t["id"]): t for t in await task_rows(db, vis, found)}
     rows = []
     for pr in picked:
         task = tasks.get(pr["task_id"])

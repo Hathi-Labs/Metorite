@@ -6,7 +6,7 @@
  * The date comes from `shortDate`, the Projects app's own day format, which
  * parses by hand so a floating date never moves a day.
  */
-import type { ProjectRow } from "./api";
+import { ProjectsApiError, type ProjectRow } from "./api";
 import { shortDate } from "./outlook";
 import { flatten } from "./tree";
 
@@ -22,6 +22,17 @@ export interface ArchiveBar {
    * (task 6484). The server refuses that restore, so the bar offers none.
    */
   canRestore: boolean;
+}
+
+/**
+ * The first line of a Restore that failed. The toast draws the server's own
+ * words under it (`settlePatch`). A refusal is an answer, so only a request
+ * that got no answer says to check the connection (task 6656).
+ */
+export function restoreFailedTitle(err: unknown): string {
+  return err instanceof ProjectsApiError
+    ? "Couldn't restore the project"
+    : "Couldn't restore the project. Check your connection and try again.";
 }
 
 /** The bar for `node`, or null when it is not archived. */
