@@ -191,6 +191,17 @@ export function ownProject(real) {
   return real;
 }
 
+/**
+ * The project of each folder that a person bound (FORGE-7a). Only `bindFolder` writes one.
+ * @returns {{folder:string,label:string,projectId:string,organizationId:string}[]}
+ */
+export function bindings() {
+  const list = readJson(path.join(homeDir(), 'bindings.json'), []);
+  return Array.isArray(list) ? list.filter((b) => b && ['folder', 'label', 'projectId', 'organizationId'].every((k) => typeof b[k] === 'string')) : [];
+}
+/** @param {ReturnType<typeof bindings>} list */
+export const saveBindings = (list) => writeJson(path.join(homeDir(), 'bindings.json'), list);
+
 /** Allow a folder. The choice on commands is always the one of this call. @param {string} folder @param {{commands?:boolean}} [o] */
 export function allowFolder(folder, { commands = false } = {}) {
   const real = ownProject(clearOfForeman(realFolder(folder)));
@@ -206,6 +217,11 @@ export function allowFolder(folder, { commands = false } = {}) {
 export function disallowFolder(folder) {
   let real;
   try { real = realFolder(folder); } catch { real = path.resolve(folder); }
+  withLock(() => {
+    const all = bindings();
+    const keep = all.filter((b) => b.folder !== real && b.folder !== path.resolve(folder));
+    if (keep.length !== all.length) saveBindings(keep);
+  });
   const list = allowedFolders();
   const next = list.filter((x) => x !== real && x !== path.resolve(folder));
   writeJson(path.join(homeDir(), 'allowed.json'), next);

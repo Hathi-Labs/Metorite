@@ -2221,8 +2221,10 @@ OWNER-GATE (`enforcement-flip`, EAC-7).
 `PROJECT_MEMBERS_ORGS` turns on the members and the project admins of a
 project (`one_projects_app.md` §9g, D-OP-18). For each listed org, a person
 whom a grant names is a member, and a grant of the role `admin` makes a project
-admin. `*` lists every org, and the default is empty. Empty means that a stored
-role changes nothing. Its one reader is
+admin. A new project then starts members-only. `*` lists every org, and the
+default is empty. Empty means that a stored role changes nothing. Do the dry run
+of `scripts/project_members_switch.py` before a flip, and its `--apply` right
+after it. Its one reader is
 `gateway.routes.projects.flags.project_members_allowed`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
@@ -3145,6 +3147,18 @@ A reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 reader is `gateway.routes.workflows.core.author_gate_on`, and each request
 asks it. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`).
+
+`WORKFLOW_STUDIO_WRITE_ORGS` is the switch of a workflow that writes to a
+Studio app (`ai_studio_rows/BRAIN-5.md`, task 6686). Today it turns on the stop
+limit only. For each listed org, one workflow starts at most 20 runs in 60
+seconds from Studio record events, and at most 500 in a day. One skipped row
+says why a run did not start. `*` lists every org, and the default is empty.
+Empty sets no limit on record events.
+
+The one reader of `WORKFLOW_STUDIO_WRITE_ORGS` is
+`gateway.routes.workflows.core.studio_write_on`, and each record event asks it.
+An event starts a run only for an org on `WORKFLOW_UNATTENDED_ORGS` too. A
+reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `ZOHO_BOOKS_HEALTH_ORGS` turns on the hourly health check of the Zoho Books
 dataset store (`email_app_master_plan.md` §24.2d, DIG-6c, task 5480). For

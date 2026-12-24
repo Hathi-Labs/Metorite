@@ -21,7 +21,9 @@ http.createServer((req, res) => {
   req.on('data', (d) => { raw += d; });
   req.on('end', () => {
     const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-    const goodToken = req.headers.authorization === `Bearer ${st.token}`;
+    // A runner token is live too. Each tool refuses it with TEXT_BOX_RUNNER_ONLY of agent_edge/tools.py.
+    const runner = Boolean(st.runnerToken) && req.headers.authorization === `Bearer ${st.runnerToken}`;
+    const goodToken = runner || req.headers.authorization === `Bearer ${st.token}`;
     const msg = raw ? JSON.parse(raw) : {};
     const tool = msg.params && msg.params.name;
     const args = (msg.params && msg.params.arguments) || {};
@@ -39,6 +41,7 @@ http.createServer((req, res) => {
     if (msg.method === 'initialize') return send(200, { jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fake', version: '1' } } }, { 'Mcp-Session-Id': `s-${st.session || 1}` });
     if (st.session && req.headers['mcp-session-id'] && req.headers['mcp-session-id'] !== `s-${st.session}`) return send(404, { error: 'gone' });
     if (msg.method === 'notifications/initialized') return send(202, null);
+    if (runner) return send(200, { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: st.runnerSays || "This is a runner token (the scope box:runner). It can call report_box_health only. Use the box's other token for other tools." }], isError: true } });
     if (st.raw !== undefined) return send(200, st.raw);
     let out = null;
     const wake = (r) => `${r.task_id} ${r.last_activity_at}`;

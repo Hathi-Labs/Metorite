@@ -259,10 +259,23 @@ async def _cold(monkeypatch, message_id: str | None = MID):
         EMAIL, blocker="LABEL", account_id=ACC, message_id=message_id)
 
 
+async def confirm_pin(db: Any, account_id: str, sender: str, rule: dict[str, Any],
+                      *, message_id: str | None = None) -> bool:
+    """The read and the ask of the sender pin in one call, for the suites that
+    judge the verdict. The product keeps the two apart, because no session may
+    be open during the ask (``test_email_sender_pin_split.py``)."""
+    samples = await lrn._read_pin_samples(db, account_id, sender)
+    if samples is None:
+        return False
+    rows, member = samples
+    return await lrn._ai_confirms_sender_pattern(
+        account_id, sender, rule, rows, message_id=message_id, member=member)
+
+
 async def _pin(monkeypatch, message_id: str | None = MID):
     _llm(monkeypatch, lrn, {"always": True, "why": "w"})
     rule = {"id": "1", "name": SECRET_RULE, "instructions": "newsletters"}
-    return await lrn._ai_confirms_sender_pattern(
+    return await confirm_pin(
         _pin_db(), ACC, SECRET_SENDER, rule, message_id=message_id)
 
 
@@ -1258,7 +1271,7 @@ def test_one_set_of_moving_actions() -> None:
 _MESSAGE_ID_CALLS = (
     ("runner.py", "_match_email_to_rule"),
     ("runner.py", "_match_email_to_rules_multi"),
-    ("runner.py", "_ai_confirms_sender_pattern"),
+    ("learning.py", "_ai_confirms_sender_pattern"),
     ("engine.py", "_match_email_to_rule"),
     ("engine.py", "_match_email_to_rules_multi"),
     ("engine.py", "_llm_pick_rule"),
