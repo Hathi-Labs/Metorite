@@ -42,6 +42,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``POST /packages/{id}/keep``             keep the private install (200)
 ``POST /packages/{id}/restore``          restore the private install (200)
 ``GET /packages/{id}/lifetime``          the lifetime of the private install
+``GET /packages/{id}/audience``          who can use the app, for its owner only
+                                         (WS-STU SHARE-3a-1)
 ``POST /packages/{id}/versions/{n}/``    the owner asks for the approval for
 ``approval``                             the org (202)
 ``GET /approvals?state=pending``         what waits for an approval (holders)
@@ -493,12 +495,13 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from acb_auth import UserContext, get_current_user
+from acb_auth.access import members_with_feature
 from acb_auth.agent_tokens import read_live_connection
 from acb_common import get_logger
 from acb_common import studio_templates as templates
@@ -519,11 +522,12 @@ from acb_common.studio_folder import (
 from acb_common.studio_limits import ERROR_CODES
 from acb_common.studio_manifest import held_targets, manifest_hash
 from acb_common.studio_query import QueryError
+from acb_common.studio_sensitivity import field_reads, names_level
 from acb_skills.studio_tools import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from gateway.db import tenant_session as _tenant_session
-from gateway.package_host import promotion, studio_app, viewer
+from gateway.package_host import audience, promotion, studio_app, viewer
 from gateway.package_host import resolve as host_resolve
 from gateway.package_host import store as host_store
 from gateway.package_host.flags import package_host_allowed
@@ -945,6 +949,12 @@ def _object_out(obj: objects_store.StudioObject) -> dict[str, Any]:
     }
 
 
+def _stored_levels(rows: Iterable[Any]) -> dict[str, dict[str, str]]:
+    """SHARE-2c-2. The stored level of each sensitive field of *rows*, by object and field."""
+    levels = {o.name: {f.key: f.level for f in o.fields if f.level != NORMAL} for o in rows}
+    return {name: own for name, own in levels.items() if own}
+
+
 def _version_out(version: store.PackageVersion) -> dict[str, Any]:
     return {
         "version": version.version, "sha256": version.bundle_sha256,
@@ -965,6 +975,9 @@ def _sync_out(result: objects_store.SyncResult) -> dict[str, Any]:
         "options_set": list(result.options_set),
         # SHARE-2a: the levels that changed. With none, the answer of before.
         **({"levels_set": [list(row) for row in result.levels_set]} if result.levels_set else {}),
+        # SHARE-2c-2: what the publish opens, by name. With nothing, the answer of before.
+        **({"revealed": [list(row) for row in result.revealed]} if result.revealed else {}),
+        **({"lowered": [list(row) for row in result.lowered]} if result.lowered else {}),
     }
 
 
@@ -1005,6 +1018,9 @@ def _sync_audit(version: int, result: objects_store.SyncResult) -> dict[str, Any
         # SHARE-2a: a level that changed, as the object, the field and the level.
         **({"levels": [".".join(row) for row in result.levels_set][:MAX_AUDIT_NAMES]}
            if result.levels_set else {}),
+        # SHARE-2c-2: who reads a sensitive field now, as the object, the role and the field.
+        **({"revealed": [".".join(row) for row in result.revealed][:MAX_AUDIT_NAMES]}
+           if result.revealed else {}),
     }
 
 
@@ -2347,7 +2363,9 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
             plan = await _start_move(
                 db, user, pid, migration, objects, live_version, version.version)
             result = await objects_store.sync_objects(
-                db, user.email, package_id=pid, objects=objects)
+                db, user.email, package_id=pid, objects=objects,
+                reads=field_reads(version.manifest.get("views"), version.manifest.get("actions")),
+                held=data_publish.held(plan))
             if result is None:
                 raise _not_found()
             await _keep_install(db, user, pid, version, origin)
@@ -2761,9 +2779,12 @@ async def get_version(
     if not (_DIGITS.fullmatch(version) and 1 <= int(version) <= store.MAX_VERSION):
         raise _unprocessable(BAD_VERSION, [{"path": "version", "message": BAD_VERSION}])
     async with _tenant_session() as db:
-        if await store.get_package(db, user.email, pid) is None:
+        package = await store.get_package(db, user.email, pid)
+        if package is None:
             raise _not_found()
         found = await store.get_version(db, user.email, pid, int(version))
+        levels = (_stored_levels(await objects_store.list_objects(db, pid))
+                  if found is not None and found.version == package.live_version else {})
         held = (await store.version_files(db, user.email, pid, int(version))
                 if files == "1" and found is not None else None)
         sha = (None if found is None
@@ -2777,6 +2798,10 @@ async def get_version(
                            "files_sha256": sha}
     if held is not None:
         out["files"] = held
+    if levels:
+        # SHARE-2c-2. The live version only. A manifest can leave out a level that the store keeps, so
+        # the publish dialog and the publish card compare the draft with these. With none, no key.
+        out["levels"] = levels
     return out
 
 
@@ -3184,7 +3209,12 @@ async def _installed_consent(
     old = await store.get_version(db, user.email, pid, installed.version)
     if old is None or old.manifest is None:
         return installed, None
-    return installed, widens(old.manifest, live)
+    # SHARE-2c-2. A version can leave out a level. The installed one has the levels that the versions up to
+    # it declared, and the live one has the stored levels, also of a version between the two.
+    stored = _stored_levels(await objects_store.list_objects(db, pid))
+    levels = (await store.declared_levels(db, user.email, pid, installed.version)
+              if stored or names_level(live) else {})
+    return installed, widens(old.manifest, live, levels, stored)
 
 
 async def _check_consent(db: Any, user: UserContext, pid: str, kind: str, subject: str,
@@ -4208,6 +4238,67 @@ async def package_lifetime(
                         "archived_at": _iso(life.archived_at),
                         "restore_until": _iso(restore_until),
                         "now": datetime.now(UTC).isoformat()}}
+
+
+# ── The audience of an app (WS-STU SHARE-3a-1) ─────────────────────────────
+
+
+BAD_PERSON_CURSOR = ("after is the next_after value of the page before. Send it as it is, or "
+                     "leave it out for the first page.")
+
+
+def _person_cursor(raw: str | None) -> str | None:
+    """The ``after`` cursor of the audience: the id of a member, or None."""
+    if raw is None:
+        return None
+    try:
+        return str(uuid.UUID(raw))
+    except ValueError:
+        raise _unprocessable(BAD_PERSON_CURSOR, [
+            {"path": "after", "message": BAD_PERSON_CURSOR}]) from None
+
+
+@router.get("/packages/{package_id}/audience")
+async def package_audience(
+    package_id: str,
+    after: str | None = None,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Who can use a package of the caller (``ai_studio_rows/SHARE-3a-1.md``).
+
+    Only the owner reads it, and the owner needs no ``studio:publish``. The
+    answer holds the names and the addresses of people, so an agent, a
+    dispatched run and a sandbox get the 404 of an app that does not exist.
+    So do a viewer, an admin who does not own the app, and another org. The
+    handler takes no body. ``store.read_audience`` reads one snapshot, and
+    ``audience.audience_out`` gives the words. It is a read, so it writes no
+    audit row and no log line.
+
+    A second statement of the same session reads who of the page has AI Studio
+    (``acb_auth.access.members_with_feature``). So that right can be newer than
+    the installs by one statement.
+
+    ``after`` is the ``next_after`` of the page before: the ``user_id`` of a
+    person, and never an address, because a server logs the query. An ``after``
+    that is no id, or that names no member of the org, is 422."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    if _acting_agent(user):
+        raise _not_found()
+    pid = _package_id(package_id)
+    async with _tenant_session() as db:
+        try:
+            rows = await host_store.read_audience(
+                db, app_id=pid, owner=user.email or "", after=_person_cursor(after))
+        except host_store.AudienceCursorUnknown:
+            raise _unprocessable(BAD_PERSON_CURSOR, [
+                {"path": "after", "message": BAD_PERSON_CURSOR}]) from None
+        if rows is None:
+            raise _not_found()
+        studio = await members_with_feature(db, rows.page_emails(), "studio")
+    return {"package_id": pid, **audience.audience_out(rows, user.email or "", studio)}
 
 
 # ── The approval for the org (WS-STU J2b-1) ────────────────────────────────
