@@ -568,7 +568,7 @@ register(Provider("tasks_followups", ("projects",), _tasks_followups, TASK_FOLLO
 #: §13.6) adds ``followup_offer``: the one offer "Draft follow-ups for me".
 MAIL_FOLLOWUP_KINDS = frozenset({"promise_due", "no_answer", "followup_offer"})
 #: A promise is due within this many days, or past due: the horizon of the
-#: emailed digest (``digest._generate_digest``).
+#: emailed digest (``digest._digest_facts``).
 PROMISE_HORIZON_DAYS = 3
 
 
