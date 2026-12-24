@@ -46,14 +46,16 @@ def ran(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
     monkeypatch.setattr(ex, "run_agent", run)
     monkeypatch.setattr(ga, "_guard_run_thread", guard)
     monkeypatch.setattr(ga, "assert_can_run_agent_in_session", allow)
+    monkeypatch.setattr(ga, "_load_dynamic_agents", lambda: [])
     monkeypatch.setattr(ga, "_drop_identity_claims", lambda *_a, **_k: None)
     monkeypatch.setattr(ga, "_session_member", lambda user: user.email)
     return seen
 
 
-async def _call(route: str, agent: str, org: str | None, **payload: Any) -> Any:
+async def _call(route: str, agent: str, org: str | None, thread_id: str | None = None,
+                **payload: Any) -> Any:
     user = SimpleNamespace(email="jane@acme.test", organization_id=org)
-    req = ga.AgentRunRequest(agent=agent, payload=payload)
+    req = ga.AgentRunRequest(agent=agent, payload=payload, thread_id=thread_id)
     if route == "run":
         return await ga.run_agent_sync(req, user=user)  # type: ignore[arg-type]
     tasks = BackgroundTasks()
@@ -99,3 +101,56 @@ async def test_row_h_reads_the_tenant_of_the_caller(route: str, ran, monkeypatch
     await _call(route, "email-assistant", OTHER, organization_id=ORG)
     await _call(route, "email-assistant", None, organization_id=ORG)
     assert ran.count(("run", "email-assistant")) == 2
+
+
+@pytest.mark.parametrize("route", ["run", "async"])
+async def test_row_h_refuses_another_spelling_of_the_name(route: str, ran, monkeypatch) -> None:
+    """The resolver gives the canonical name first. Mutation: compare the text of the
+    request -> red."""
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG, raising=False)
+    with pytest.raises(HTTPException) as err:
+        await _call(route, " agent-Email-Assistant ", ORG)
+    assert err.value.status_code == 410 and ran == []
+
+
+@pytest.mark.parametrize("route", ["run", "async"])
+async def test_row_h_refuses_a_name_that_the_trace_gives(route: str, ran, monkeypatch) -> None:
+    """A chat with no agent name takes the name from its last run. Mutation: refuse before
+    the resolver -> red."""
+    from contextlib import nullcontext
+
+    import acb_graph
+
+    rows = SimpleNamespace(fetchall=lambda: [SimpleNamespace(agent_name="email-assistant")])
+    session = SimpleNamespace(execute=lambda *_a, **_k: rows)
+    monkeypatch.setattr(acb_graph, "tenant_session", lambda _org: nullcontext(session))
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG, raising=False)
+    with pytest.raises(HTTPException) as err:
+        await _call(route, "unknown", ORG, thread_id="t-1")
+    assert err.value.status_code == 410 and ran == []
+
+
+@pytest.mark.parametrize("route", ["run", "async"])
+async def test_row_h_answers_before_the_access_check(route: str, ran, monkeypatch) -> None:
+    """Mutation: move the refusal after the access check -> 403 -> red."""
+    async def deny(*_a: Any, **_k: Any) -> None:
+        raise HTTPException(status_code=403)
+
+    monkeypatch.setattr(ga, "assert_can_run_agent_in_session", deny)
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG, raising=False)
+    with pytest.raises(HTTPException) as err:
+        await _call(route, "email-assistant", ORG)
+    assert err.value.status_code == 410
+
+
+@pytest.mark.parametrize("route", ["run", "async"])
+async def test_row_h_refuses_in_a_covered_org_too(route: str, ran, monkeypatch) -> None:
+    """§10.4 row H. The chat of a covered org keeps its specialists (B2a), and these two
+    routes do not. Mutation: ask the covered check here -> red."""
+    from orchestrator import _tool_injection as ti
+
+    monkeypatch.setattr(ti, "_run_covered", lambda *_a, **_k: True)
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", "*", raising=False)
+    with pytest.raises(HTTPException) as err:
+        await _call(route, "projects-assistant", ORG)
+    assert err.value.status_code == 410 and ran == []

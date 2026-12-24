@@ -43,6 +43,8 @@ export function initialDrafts(
 export interface LeaveOut {
   /** The record as the form opened on it, with what the form saved since. A later read can show or hide a value. */
   opened?: Record<string, unknown>;
+  /** A new record. `initial` then holds prefilled values, and no stored ones. */
+  create?: boolean;
   /** Keys that this member may not write. The form never checks them and never sends them (SHARE-1f). */
   locked?: ReadonlySet<string>;
 }
@@ -60,7 +62,7 @@ export interface LeaveOut {
  * so. The form opens blank then, and a later read can show the value.
  *
  * One field is not touched and stays in: a required field that both reads show as empty. It gets the normal refusal.
- * On a new record only an untouched optional tick is left out. `checkForm` and `blurProblem` both ask this function.
+ * On a new record (`create`, or no `initial`) only an untouched optional tick is left out, so a prefilled value goes. `checkForm` and `blurProblem` both ask this function.
  */
 export function leaveOut(
   fields: readonly FieldSpec[], drafts: Drafts, initial?: Record<string, unknown>, opts: LeaveOut = {},
@@ -71,7 +73,7 @@ export function leaveOut(
     if (!isSensitive(f)) continue;
     const d = drafts[f.key] ?? emptyDraft(f);
     const noPress = f.type === "checkbox" && d === UNTOUCHED;
-    if (!initial) {
+    if (!initial || opts.create) {
       if (noPress && !f.required) out.add(f.key);
       continue;
     }

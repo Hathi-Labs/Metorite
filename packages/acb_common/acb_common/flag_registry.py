@@ -3151,8 +3151,10 @@ class FlagRegistry(BaseSettings):
     #
     # `specialists_retired_orgs` lists the organization ids, or `*` for each
     # one, whose chat runs with no specialist of `tool_packs.RETIRED_OWNERS`
-    # (Email and Projects) in a pack-turn run. Empty means off, the default,
-    # and each tool list and persona is then byte for byte as before. The one
+    # (CRM, Email, Projects and WhatsApp) in a pack-turn run. It also turns
+    # on the four CRM set-up packs for an org that has `crm-records` (RSA-2a),
+    # and `/agent/run` and `/agent/run/async` then refuse those four (RSA-3).
+    # Empty means off, the default, and each tool list and persona is then byte for byte as before. The one
     # reader is `acb_skills.tool_packs.specialists_retired_on`, and it fails
     # closed. It reads the setting on each call, so a SIGHUP reload applies a
     # change (docs/flag_reload.md).
@@ -3399,7 +3401,7 @@ class FlagRegistry(BaseSettings):
     # where a publish may give a field a new `sensitivity`, or a grant a new
     # `reveal`. `*` opens every org. Empty opens none, and such a publish is
     # refused. A stored level binds with the flag on or off. DO NOT open it
-    # before SHARE-2c-1 AND both parts of SHARE-2c-2 are on each box: older code
+    # before SHARE-2c-1 and SHARE-2c-2a, 2b and 2c are on each box: older code
     # gives a value to the chat and the search, or titles a card with it.
     # Reader: `acb_common.studio_flags.field_sensitivity_on`. A SIGHUP reload
     # applies a change (docs/flag_reload.md). A flip in production is the gate

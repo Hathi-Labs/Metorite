@@ -502,6 +502,8 @@ NEVER_ON_THE_EDGE = (
     # SBX-12d (agent_sandbox.md §12.12): a member drops their own repair pin.
     # An agent never writes it, as it never writes an install.
     ("DELETE", "/studio/packages/{package_id}/pin"),
+    # SHARE-3a-1: the read gives the names and the addresses of people.
+    ("GET", "/studio/packages/{package_id}/audience"),
 )
 
 
