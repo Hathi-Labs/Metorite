@@ -528,6 +528,7 @@ class TestTheBuildHeapCap:
 
 
 _DEPLOY_WF = _ROOT / ".github/workflows/deploy.yml"
+_TYPECHECK = "node scripts/typecheck.mjs"
 
 
 def _top_level_terms(cond: str) -> list[str]:
@@ -595,8 +596,8 @@ class TestTheBoxBuildRunsOneNodeProcess:
         assert steps[0].get("with", {}).get("ref") == (
             "${{ needs.release-commit.outputs.sha }}"
         ), "the check must read the commit that the release ships"
-        check = [s for s in steps if "tsc --noEmit" in str(s.get("run", ""))]
-        assert len(check) == 1, "the workbench-types job must run tsc once"
+        check = [s for s in steps if _TYPECHECK in str(s.get("run", ""))]
+        assert len(check) == 1, "the workbench-types job must run the type check once"
         step = check[0]
         assert "next typegen" in step["run"], (
             "without `next typegen` tsc skips the route types that next build checked"
@@ -619,7 +620,7 @@ class TestTheBoxBuildRunsOneNodeProcess:
         assert "workbench-types" not in jobs["mark-green"]["if"]
 
     def test_pr_check_types_the_routes_before_tsc(self) -> None:
-        """pr-check's frontend Typecheck runs `next typegen`, then tsc (task 6308).
+        """pr-check's frontend Typecheck runs `next typegen`, then the type check (task 6308).
 
         Without typegen, .next/types never exists at PR time, so a bad route
         type passes pr-check and turns the deploy type check red.
@@ -635,8 +636,8 @@ class TestTheBoxBuildRunsOneNodeProcess:
         assert len(check) == 1
         step = check[0]
         run = step["run"]
-        assert "next typegen" in run and "tsc --noEmit" in run
-        assert run.index("next typegen") < run.index("tsc --noEmit")
+        assert "next typegen" in run and _TYPECHECK in run
+        assert run.index("next typegen") < run.index(_TYPECHECK)
         assert not step.get("continue-on-error")
         assert "working-directory" not in step or (
             step["working-directory"] == "workbench/control_plane"
@@ -657,6 +658,14 @@ class TestTheBoxBuildRunsOneNodeProcess:
             for p in places
         }
         assert set(map(tuple, caps.values())) == {(6144,)}, caps
+
+    def test_each_type_check_runs_the_script_in_parts(self) -> None:
+        """Task 6684: a plain tsc of the workbench keeps every type until its end."""
+        for p in (".github/workflows/deploy.yml", "scripts/premerge.sh",
+                  "scripts/home_server/dev_verify.sh"):
+            body = (_ROOT / p).read_text(encoding="utf-8")
+            assert body.count(_TYPECHECK) == 1, p
+            assert "npx tsc" not in body, p
 
     def test_pr_check_types_the_console_routes_before_tsc(self) -> None:
         """The operator console Typecheck also runs `next typegen` first (task 6308).

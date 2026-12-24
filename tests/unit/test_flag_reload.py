@@ -362,6 +362,9 @@ _READERS = {
         "acb_common.email_thread_counterparts_flag", "email_thread_counterparts_on",
     ),
     "FORGE_CLI_ORGS": ("gateway.routes.projects.forge_checks", "forge_cli_allowed"),
+    "FORGE_CLI_UPDATE_ORGS": (
+        "gateway.routes.projects.forge_checks", "forge_cli_update_allowed",
+    ),
     "FORGE_FIX_ORGS": ("gateway.routes.projects.forge_checks", "forge_fix_allowed"),
     "FORGE_ORGS": ("gateway.routes.projects.forge_checks", "forge_allowed"),
     "FORGE_PLACES_ORGS": ("gateway.routes.projects.forge_checks", "places_allowed"),
@@ -440,6 +443,7 @@ _READERS = {
     "WHATSAPP_GROUP_READBACK_ORGS": (
         "gateway.routes.whatsapp_channel.flags", "group_readback_on",
     ),
+    "WHATSAPP_REAUTH_ORGS": ("gateway.routes.whatsapp.reauth", "reauth_enabled"),
     "WORKFLOW_STOP_ORGS": ("gateway.routes.workflows.stop_flag", "stop_on"),
     "WORKFLOW_STUDIO_GATE_ORGS": ("gateway.routes.workflows.core", "author_gate_on"),
     "WORKFLOW_STUDIO_WRITE_ORGS": ("gateway.routes.workflows.core", "studio_write_on"),
