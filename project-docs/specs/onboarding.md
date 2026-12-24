@@ -136,8 +136,17 @@ the open setup items" of `personalization.md` §12.5. It is not a second card.
 not hidden it. When the last step is done, it says "You're set up" once, and
 then it goes away for good.
 
-**Hide.** "Hide this list" hides it at once (P3). One toast says that Help →
-Get started opens it again (OB-3).
+**Hide.** "Hide this list" hides it at once (P3). One toast says that
+"Get started" in the account menu opens it again.
+
+**Help (HLP-1).** Help is a group of the account menu. It
+draws only while My Day draws the card, and "Take the tour" is in it then. The
+card clears `hidden_at` itself, because it is the one writer of the `setup`
+key. The phone menu is one list, so the row has no Help heading there. With no
+open step, the card says "You're set up".
+
+With an open step, the list shows, even after the member read that line once.
+D-OB-4 still holds: the card never comes back by itself.
 
 **The coach's limits.** D110 (D-PZ-13) limits the questions that the coach
 ASKS: one a day, and 14 days after a dismiss. The card asks nothing, so those
@@ -186,7 +195,7 @@ already per member and per org (`239_user_settings_per_org.sql`).
 | **OB-1b** | The Get started card on My Day (§6), and the `setup` prefs key (§7.2) | A vitest test per rule of §6. An e2e test: hide, reload, still hidden | AGENT-SAFE · MEDIUM. BUILT 2026-12-04, dark behind `NEXT_PUBLIC_GET_STARTED_CARD` (task 1342). `setup` is in `PREF_KEYS`. The card steps are the ids of `setup_status.REGISTRY`, and `company_context` and `connect_surfaces` join when their slices ship |
 | **OB-1c** | Invite on the card. One `InviteForm`, moved out of `OrganizationAdmin.tsx`, serves the card and Settings | One component in both places, with `lib/inviteSeat.ts` unchanged. An e2e test sends from the card | AGENT-SAFE · MEDIUM. BUILT 2026-12-04, dark behind `NEXT_PUBLIC_GET_STARTED_CARD` (task 1343). `InviteForm` is in `src/components/`. The card sends one call for each address through the same code as Settings, and `lib/inviteSeat.ts` is unchanged. A refusal or a failed mail keeps the form on the card until the member presses Close |
 | **OB-4** | One welcome dialog (F2, M2). The invite step leaves it, because the card does that now | A founder sees one dialog, then My Day with the card. The welcome e2e cases change in the same PR | AGENT-SAFE · LOW |
-| **HLP-1** | Help → Get started opens the card again. It is part of task 673 | Clears `hidden_at`. One e2e test | AGENT-SAFE · LOW |
+| **HLP-1** | Help → Get started opens the card again. It is part of task 673 | Clears `hidden_at`. One e2e test | AGENT-SAFE · LOW. BUILT 2026-12-24, dark behind `NEXT_PUBLIC_GET_STARTED_CARD`. Fences: `getStartedOpen.test.ts`, `shellNav.test.ts` and `e2e/get-started-card.spec.ts`. The other Help rows of task 673 (guides, what is new, report, contact) wait for their pages and a support address |
 | **OB-2** | One useful answer after the first mail sync (§12.4). Task 671 | A new member who finishes the first sync sees one answer built from that mail | AGENT-SAFE · MEDIUM |
 | **OB-3** | The empty state of each live app teaches (P8), through `components/EmptyState.tsx`. Task 672 | Each live pane has one first act and one "Ask the assistant how". A source test lists the panes | AGENT-SAFE · LOW |
 | **OB-5** | The chat reads `setup_status`, and opens each step's form filled | A tool test per step. The chat never sends an invite itself (D89 jobs, D-PM-40) | AGENT-SAFE · MEDIUM |
