@@ -630,7 +630,7 @@ view on each path that creates a node. A migration gives it to each older node.
 - **V7.** The Subtasks mode of a child holds after a reload, per member.
 - **V8.** A folder that becomes a project has its board.
 
-Fences: `tests/unit/test_project_board_views_r8.py` and `projects/lib/board.test.ts`.
+Fences: `tests/unit/test_project_board_views_r8.py`, `tests/unit/test_project_board_creators_scan.py` and `projects/lib/board.test.ts`.
 **Known gaps.** The chat can delete "Board" by name (`delete_view`), and then the order has no
 home again. A member who sees a child and not its space gets the dashboard on that child, with
 no task board.
