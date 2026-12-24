@@ -206,6 +206,13 @@ _WORKFLOWS.update({
     "Form by M2": ("A", "event", {"source": "studio.form", "event_type": _FORM_EVENT,
                                   "filter": {"package_id": PKG_CLAIMS}}),
 })
+# BRAIN-5a: workflows that hear every record event of one object.
+_STORM_OBJECT = {"source": "studio", "filter": {"package_id": PKG_CLAIMS, "object": "storm"}}
+_WORKFLOWS.update({
+    "Records in A": ("A", "event", _STORM_OBJECT),
+    "Records 2 in A": ("A", "event", _STORM_OBJECT),
+    "Records in B": ("B", "event", _STORM_OBJECT),
+})
 #: The author of a workflow when it is not the owner of its org.
 _AUTHOR = {"Private by M2": M2, "Org package by M2": M2, "Shared package by M2": M2,
            "Form by M2": M2}
@@ -1351,3 +1358,128 @@ def test_a_crm_event_storm_is_cut_at_the_window_cap_with_one_skipped_row(promote
     assert sorted(r.status for r in rows) == ["cancelled", "succeeded", "succeeded"], rows
     _crm_won(promoted, monkeypatch, promoted.org_b, "*")
     assert len(_runs_of(promoted, "CRM won in B")) == 1
+
+
+# ── BRAIN-5a (task 6686): the stop limit of the Studio record events ─────────
+
+_THREE = ("studio.record.created", "studio.record.updated", "studio.record.deleted")
+
+
+def _write_orgs(monkeypatch, *orgs: str) -> None:
+    """Set ``WORKFLOW_STUDIO_WRITE_ORGS`` for one case. No arg is the default."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "workflow_studio_write_orgs", ",".join(orgs),
+                        raising=False)
+
+
+def _record_changes(promoted, org: str, n: int) -> None:
+    """Send *n* record events of the bound *org*, one type after the other. Each
+    run ends before the next event, so the cap of two live runs cuts nothing."""
+
+    async def go():
+        for i in range(n):
+            await triggers.dispatch_event("studio", _THREE[i % 3], {
+                "package_id": PKG_CLAIMS, "object": "storm", "record_id": f"r{i}"})
+            await _drain_runs()
+
+    _on_app_role(promoted, org, go)
+
+
+def _errors_of(promoted, name: str) -> list[str]:
+    with promoted.admin_engine.connect() as c:
+        return [r.error for r in c.execute(text(
+            "SELECT error FROM workflow_runs WHERE workflow_id = CAST(:w AS uuid) "
+            "AND status = 'cancelled'"), {"w": promoted.wf[name]})]
+
+
+def test_a_rush_of_record_changes_stops_at_the_cap_with_one_skipped_row(promoted, monkeypatch):
+    """The three types fill ONE count, so a type that is left out makes a third
+    run. Two workflows of the same event keep two counts."""
+    _list_orgs(monkeypatch, promoted.org_a)
+    _write_orgs(monkeypatch, promoted.org_a)
+    monkeypatch.setattr(triggers, "CRM_EVENT_RUNS_PER_WINDOW", 2)
+    _record_changes(promoted, promoted.org_a, 6)
+    for name in ("Records in A", "Records 2 in A"):
+        rows = _runs_of(promoted, name)
+        assert sorted(r.status for r in rows) == ["cancelled", "succeeded", "succeeded"], name
+        assert _errors_of(promoted, name) == [triggers.RECORD_WINDOW_REASON]
+
+
+def test_the_day_cap_of_record_changes_writes_one_skipped_row(promoted, monkeypatch):
+    _list_orgs(monkeypatch, promoted.org_a)
+    _write_orgs(monkeypatch, promoted.org_a)
+    monkeypatch.setattr(triggers, "CRM_EVENT_RUNS_PER_DAY", 2)
+    _record_changes(promoted, promoted.org_a, 5)
+    assert len(_runs_of(promoted, "Records in A")) == 3
+    assert _errors_of(promoted, "Records in A") == [triggers.RECORD_DAY_REASON]
+
+
+def test_with_the_flag_off_a_rush_of_record_changes_starts_each_run(promoted, monkeypatch):
+    """The shipped default. More than 20 in one minute all run, as before."""
+    _list_orgs(monkeypatch, promoted.org_a)
+    _write_orgs(monkeypatch)
+    _record_changes(promoted, promoted.org_a, 23)
+    assert [r.status for r in _runs_of(promoted, "Records in A")] == ["succeeded"] * 23
+
+
+def test_an_org_on_the_flag_does_not_limit_another_org(promoted, monkeypatch):
+    """Org A is on the flag and org B is not. The package read of B is not in
+    question here, so the case opens it."""
+
+    async def _may_hear(*_a, **_k):
+        return True
+
+    monkeypatch.setattr(triggers, "_author_may_hear", _may_hear)
+    _list_orgs(monkeypatch, promoted.org_a, promoted.org_b)
+    monkeypatch.setattr(triggers, "CRM_EVENT_RUNS_PER_WINDOW", 2)
+    _write_orgs(monkeypatch, promoted.org_a)
+    _record_changes(promoted, promoted.org_a, 4)
+    _record_changes(promoted, promoted.org_b, 4)
+    assert len(_errors_of(promoted, "Records in A")) == 1
+    assert [r.status for r in _runs_of(promoted, "Records in B")] == ["succeeded"] * 4
+    # With both on the flag, the full count of A takes nothing from B.
+    _write_orgs(monkeypatch, "*")
+    monkeypatch.setattr(triggers, "CRM_EVENT_RUNS_PER_WINDOW", 5)
+    _record_changes(promoted, promoted.org_b, 1)
+    assert [r.status for r in _runs_of(promoted, "Records in B")] == ["succeeded"] * 5
+
+
+def test_the_count_itself_names_the_org_and_the_source(promoted, monkeypatch):
+    """The count runs here with no RLS (the admin login), so only its own words
+    keep the org. The runs of the record events do not fill the CRM count."""
+    from contextlib import asynccontextmanager
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    _write_orgs(monkeypatch, "*")
+    monkeypatch.setattr(triggers, "CRM_EVENT_RUNS_PER_WINDOW", 2)
+    wid = promoted.wf["Records in A"]
+    with promoted.admin_engine.begin() as c:
+        for _ in range(2):
+            c.execute(text(
+                "INSERT INTO workflow_runs (id, workflow_id, workflow_name, version, "
+                "trigger_kind, trigger_payload, status, started_by, organization_id) VALUES "
+                "(gen_random_uuid(), CAST(:w AS uuid), 'x', 1, 'event', CAST(:p AS jsonb), "
+                "'succeeded', 'event:studio', CAST(:o AS uuid))"),
+                {"w": wid, "o": promoted.org_a, "p": json.dumps({"event_type": _THREE[0]})})
+
+    async def go():
+        eng = create_async_engine(promoted.admin_engine.url.set(
+            drivername=make_url(promoted.app_dsn).drivername))
+
+        @asynccontextmanager
+        async def _no_rls(_org):
+            async with eng.connect() as conn:
+                yield conn
+
+        monkeypatch.setattr(triggers, "_tenant_session", _no_rls)
+        try:
+            return [await triggers._crm_event_storm(*a) for a in (
+                (promoted.org_a, wid, "studio", _THREE[2]),
+                (promoted.org_b, wid, "studio", _THREE[2]),
+                (promoted.org_a, wid, "crm", "crm.deal.won"))]
+        finally:
+            await eng.dispose()
+
+    assert asyncio.run(go()) == [triggers.RECORD_WINDOW_REASON, "", ""]

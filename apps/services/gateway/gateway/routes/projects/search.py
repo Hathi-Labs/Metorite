@@ -884,6 +884,7 @@ def ref_numbers(raw: str) -> list[int]:
 async def task_refs(
     numbers: str = "",
     root: str = "",
+    task: str = "",
     user: UserContext = Depends(get_current_user),
 ) -> dict:
     """The tasks the caller can see that carry these numbers, in one read.
@@ -891,13 +892,29 @@ async def task_refs(
     ``?numbers=171,87``. Each row is ``{id, title, task_number, status_name,
     category, archived}``. A number with no visible task has no row.
     ``&root=<uuid>`` answers with that root's tasks only (TR-5).
+
+    ``&task=<uuid>`` does the same for the root of one task that the caller
+    can see (task 6656, B5). A card whose task has a hidden root sends it,
+    because it has no root id. The answer does not name the root. A task that
+    the caller cannot see, or an id that is no uuid, gives no rows. With both,
+    both must hold.
     """
     wanted = ref_numbers(numbers)
-    if not wanted or (root and ref_root(root) is None):
+    if (not wanted or (root and ref_root(root) is None)
+            or (task and ref_root(task) is None)):
         return {"rows": []}
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
-        rows = await lookup_task_refs(db, vis, wanted, ref_root(root))
+        only = ref_root(root)
+        if task:
+            try:
+                card = await load_visible_task(db, vis, str(ref_root(task)))
+            except HTTPException:
+                return {"rows": []}
+            if only is not None and only != str(card.root_project_id):
+                return {"rows": []}
+            only = str(card.root_project_id)
+        rows = await lookup_task_refs(db, vis, wanted, only)
     return {
         "rows": [
             {

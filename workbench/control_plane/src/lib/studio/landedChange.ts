@@ -129,18 +129,29 @@ export function markOwn(t: Tracker, who: "you" | "undo" | "redo", hash: string |
   return { ...t, own: { who, hash } };
 }
 
+/** The manifest without the logo and the graphics, as text. */
+function withoutPictures(manifest: unknown): string {
+  if (!isObj(manifest)) return stableJson(manifest ?? null);
+  const rest = { ...manifest };
+  delete rest.logo;
+  delete rest.assets;
+  return stableJson(rest);
+}
+
 /**
  * Take the draft that the page shows now.
  * - A manifest that moved lands a change, or clears `landed` when it has no line. A kept `landed`
  *   would hold a manifest older than the draft, and Undo would wipe the newer save.
  * - A new live version clears `landed`: the change is live, so Undo of it is no draft undo.
+ * - A change of the logo or the graphics only keeps `landed` (STU-ART-4). The member makes those in their own
+ *   controls, and the save route keeps the stored pictures, so an Undo of them would do nothing.
  * - Anything else keeps `landed`.
  */
 export function observe(t: Tracker, draft: PackageDraft | null): Tracker {
   const prev = t.prev;
   if (!draft) return { ...t, prev: null };
   if (!prev) return { ...t, prev: draft };
-  const moved = stableJson(prev.manifest ?? null) !== stableJson(draft.manifest ?? null);
+  const moved = withoutPictures(prev.manifest) !== withoutPictures(draft.manifest);
   const mine = t.own && t.own.hash !== null && t.own.hash === draft.manifestHash ? t.own.who : null;
   const own = mine ? null : t.own;
   // A new live version clears the bar, even when the manifest moved in the same poll: the change is live then.

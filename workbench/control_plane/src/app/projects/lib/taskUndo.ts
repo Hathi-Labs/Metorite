@@ -294,7 +294,8 @@ export interface MoveBack {
 export interface MovedRow {
   id: string;
   project_id: string;
-  root_project_id: string;
+  /** Null when the member cannot see the space (task 6656). */
+  root_project_id: string | null;
   status_id: string;
   type_id?: string | null;
   task_number?: number | null;
@@ -307,6 +308,8 @@ export interface MoveAnswer {
   dropped_fields: readonly string[];
   subtasks_moved?: number;
   subtask_ids?: readonly string[];
+  /** The server's own answer. Two hidden spaces both read as a null root. */
+  crosses_root?: boolean;
 }
 
 /** Why a move offers no Undo. Each line says what happened and what to do. */
@@ -351,6 +354,9 @@ export function moveUndoPlan(
   }
   if (answer.dropped_fields.length > 0) {
     return { ok: false, reason: MOVE_NO_UNDO.drops(answer.dropped_fields) };
+  }
+  if (answer.crosses_root === true) {
+    return { ok: false, reason: MOVE_NO_UNDO.space };
   }
   const ids = answer.task_ids ?? movedIds;
   const byId = new Map(before.map((row) => [row.id, row]));
