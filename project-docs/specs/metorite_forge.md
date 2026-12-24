@@ -1177,7 +1177,9 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - A run that ends before the next sync shows no link, because Metorite answers 409.
   - Metorite sends no stop after an order reads `ended`. So the idle session stays open for up to 12 hours.
   - A person can write to the idle session of a job that ended. That work takes no slot of `maxRunning`, as on the read path.
-  - Claude Code can refuse each `claude stop`. Then the task waits until the person closes the session and runs `foreman stop <id> --force`.
+  - Claude Code can refuse each `claude stop`. Then the task waits until the person closes the session and runs `foreman stop <id> --force`. This also releases a job that is `lost` or `gone`.
+  - `foreman tell` goes on after a failed close, and it prints a warning. Two sessions can then write in one copy.
+  - The hold covers one task only. In a plain folder, a session of another task that did not close can still write. So a plain folder can have two writers.
 - **FORGE-7c, status (2026-12-24).** Built on branch `forge-bg`, and not merged. It ships dark behind three things: `FORGE_ORGS`, `FORGE_STEER_ORGS` for the link, and `remoteControl` on the machine, which is off by default. Only a fake Claude Code ran it.
 - **The rules of the review (2026-12-11).** A start time that cannot be read is not known, and the heartbeat of the job then decides. Only a known start time that differs makes a job `lost`. A wait and the polite stop use a monotonic clock. A result goes after 7 days only when Metorite had it. The journal holds at most 2000 files (`JOURNAL_MAX`). The check for an administrator fails closed.
 - **The lock file.** `forge/loop.lock` holds the pid and the start time of the loop. A hard link puts the whole text in place, so no reader sees an empty lock. A second loop ends at once. The loop touches the lock at each step of its wait.

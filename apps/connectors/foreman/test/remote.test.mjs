@@ -153,6 +153,30 @@ world('a lost supervisor: a forced stop still closes the session', BG, async (f)
   assert.equal(stops(f).length, 1);
 });
 
+world('a dead supervisor and a claude stop that fails: --force releases the session, and foreman tell warns before that', BG, async (f) => {
+  on(f);
+  behave(f, { state: 'working', stopFails: true });
+  f.add(run());
+  once(f);
+  await until(() => asks(f)[0]?.bgId, 30000);
+  const { id, bgId, supervisorPid } = asks(f)[0];
+  process.kill(supervisorPid, 'SIGKILL');
+  await sleep(5000);
+  const r = f.run(['stop', id, '--force'], { env: { FOREMAN_STOP_WAIT_MS: '500' } });
+  assert.match(r.out, new RegExp(`The session ${bgId} did not answer claude stop, and Foreman counts it as closed now`));
+  assert.equal(stops(f).length, 1);
+  assert.equal(asks(f)[0].status, 'gone');
+  assert.ok(fs.existsSync(path.join(f.home, 'jobs', id, 'closed')));
+  // Another job, that is done: a tell goes on, and it says that the old session is open.
+  behave(f, { stopFails: true });
+  f.set({ runs: [] });
+  f.add(run());
+  once(f);
+  await until(() => asks(f).some((j) => j.status === 'done'), 60000);
+  const done = asks(f).find((j) => j.status === 'done');
+  assert.match(f.run(['tell', done.id, 'go on']).out, new RegExp(`The session ${done.bgId} did not close, so two sessions can write`));
+});
+
 world('a claude stop that fails is tried again at each foreman stop, and --force counts the session as closed', BG, async (f) => {
   on(f);
   f.add(run());

@@ -179,8 +179,9 @@ export function tellJob(idText, text) {
   });
   stopSessionOf(next); // one conversation has one writer
   fs.appendFileSync(path.join(jobDir(id), 'out.log'), `\n--- turn ${next.turn} ---\n`, { mode: 0o600 });
+  const open = Boolean(next.bgId) && !sessionClosed(id);
   launchTurn(id, next, adapter, adapter.resume, { job: text, folder: next.folder, model: next.model || undefined, session: next.sessionId });
-  return next;
+  return open ? { ...next, note: `The session ${next.bgId} did not close, so two sessions can write in this folder. Run: claude stop ${next.bgId}` } : next;
 }
 
 /** True when the session of this job is known to be closed. @param {string} id */
@@ -286,7 +287,9 @@ export async function stopJob(idText, opts = {}) {
     if (j.status === 'running' || j.status === 'starting') return { ...j, note: `The job ${id} woke while Foreman waited, and it ends by its stop request.` };
     fs.writeFileSync(path.join(dir, `gone.${turn}`), String(Date.now()), { mode: 0o600 });
     stopSessionOf(j); // its supervisor cannot do it
-    return { ...loadJob(id), note: `The job ${id} is marked gone and its slot is free. If its supervisor wakes, it ends by its stop request.` };
+    const open = Boolean(j.bgId) && !sessionClosed(id);
+    if (open) markClosed(dir); // else its task waits for ever, for example after a restart of the PC
+    return { ...loadJob(id), note: `The job ${id} is marked gone and its slot is free. If its supervisor wakes, it ends by its stop request.${open ? ` The session ${j.bgId} did not answer claude stop, and Foreman counts it as closed now. If it still works, run: claude stop ${j.bgId}` : ''}` };
   }
   return { ...j, note: `The stop request for job ${id} is saved, and the job stops when it wakes. Run: foreman stop ${id} --force to free its slot now.` };
 }
