@@ -97,7 +97,8 @@ from tests.unit.test_team_chats_routes_r8 import (  # noqa: F401 (fixtures)
 
 pytestmark = _DB_GATE
 
-NAMES = ("list_team_chats", "search_team_chats", "read_team_chat", "team_chats_day")
+NAMES = ("list_team_chats", "search_team_chats", "read_team_chat", "team_chats_day",
+         "open_team_chat_file")
 PACK = "team-chats"
 #: The people of org A who are on no list in these tests.
 STRANGERS = ("owner", "admin", "ben", "nobody")
