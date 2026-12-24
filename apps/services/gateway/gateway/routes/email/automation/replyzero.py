@@ -155,6 +155,8 @@ async def _upsert_thread_status(
                THEN NULL ELSE email_thread_status.follow_up_reminded_at END"""
     status_expr, at_expr, reason_expr, classified_expr, reminder_expr = (
         mark_done.upsert_expressions(automated, status_expr, reminder_expr))
+    # Task 6501: a Done that this write keeps, with a label push still open.
+    carry = stale_labels.carry_sql(classified_expr) if preserve_done else ""
     if preserve_done or guard:
         # The label learner (``keep_held``) stores "Fix correction" itself.
         reason = mark_done.automated_reason(reason)
@@ -190,7 +192,7 @@ async def _upsert_thread_status(
              last_message_at = {at_expr},
              reason = {reason_expr}, classified_at = {classified_expr},{mark_set}
              -- Re-arm the follow-up reminder whenever the thread changes hands.
-             follow_up_reminded_at = {reminder_expr}{memory.sets}{where}{returning}"""
+             follow_up_reminded_at = {reminder_expr}{memory.sets}{carry}{where}{returning}"""
     ), params)
     if not (guard or member_guard):
         return True
@@ -2735,7 +2737,8 @@ async def apply_thread_status_correction(
         if acc:
             problem = await _swap_labels(
                 account_id, thread_id, acc, status=rz_status, label=label,
-                written_at=written_at, automated=automated)
+                written_at=written_at, automated=automated,
+                act_at=memory.written_at)
             changed = problem is None
     except Exception as exc:
         _log.warning("email.apply_status_labels_failed",
@@ -2743,7 +2746,9 @@ async def apply_thread_status_correction(
     later = problem == "busy" and background is not None and not automated
     if later:
         background.add_task(settle_busy_fix, account_id, thread_id,
-                            rz_status, label, written_at)
+                            rz_status, label, written_at,
+                            **({} if memory.written_at is None
+                               else {"act_at": memory.written_at}))
     return {"ok": True, "status": rz_status, "label": label,
             **({} if changed else {"label_changed": False}),
             **({"label_problem": problem} if problem else {}),
@@ -2752,6 +2757,7 @@ async def apply_thread_status_correction(
 
 async def settle_busy_fix(
     account_id: str, thread_id: str, status: str, label: str, written_at: Any,
+    act_at: Any = None,
 ) -> None:
     """Background, after the answer of a Fix whose label step ended as
     ``busy``: the label of the corrected status, here and at the provider
@@ -2759,14 +2765,15 @@ async def settle_busy_fix(
 
     *written_at* is the stamp of the write of THAT Fix. ⚠️ Never read a new
     one: a newer status must win over this step. A fault writes
-    ``email.fix_labels_skipped`` or ``email.fix_labels_failed``."""
+    ``email.fix_labels_skipped`` or ``email.fix_labels_failed``. *act_at* is
+    the stamp of ``stale_labels.before_act``, so this push ends that act."""
     await _settle_labels_later(
         account_id, thread_id, status=status, label=label,
-        written_at=written_at, act="fix")
+        written_at=written_at, act="fix", act_at=act_at)
 
 
 async def settle_closed_task(
-    account_id: str, thread_id: str, written_at: Any,
+    account_id: str, thread_id: str, written_at: Any, act_at: Any = None,
 ) -> None:
     """Background, after the tick of a task that came from an email: the label
     "Done" on its thread, here and at the provider (task 6520).
@@ -2774,15 +2781,16 @@ async def settle_closed_task(
     The status is committed by then (``email_link.propagate_task_done_to_thread``),
     and *written_at* is its stamp. So a rules job that waited for the status row
     goes on, and a newer status wins over this step. A fault writes
-    ``email.closed_task_labels_skipped`` or ``..._failed``."""
+    ``email.closed_task_labels_skipped`` or ``..._failed``. *act_at* is the
+    stamp of ``stale_labels.before_act``."""
     await _settle_labels_later(
         account_id, thread_id, status="DONE", label="Done",
-        written_at=written_at, act="closed_task")
+        written_at=written_at, act="closed_task", act_at=act_at)
 
 
 async def _settle_labels_later(
     account_id: str, thread_id: str, *, status: str, label: str,
-    written_at: Any, act: str,
+    written_at: Any, act: str, act_at: Any = None,
 ) -> None:
     """The one body of the label steps that run after an answer. No member
     waits for it, so it takes the long waits for a busy row. It never raises,
@@ -2795,7 +2803,8 @@ async def _settle_labels_later(
             return
         problem = await _swap_labels(
             account_id, thread_id, acc, status=status, label=label,
-            written_at=written_at, automated=False, member_waits=False)
+            written_at=written_at, automated=False, member_waits=False,
+            act_at=act_at)
         if problem:
             _log.warning(f"email.{act}_labels_skipped",
                          account_id=account_id, problem=problem)
@@ -2816,6 +2825,7 @@ async def _account_row(account_id: str) -> Any:
 async def _swap_labels(
     account_id: str, thread_id: str, acc: Any, *, status: str, label: str,
     written_at: Any, automated: bool, member_waits: bool | None = None,
+    act_at: Any = None,
 ) -> str | None:
     """The labels of a status correction, and of a closed task. It opens no
     block across I/O. *member_waits* defaults to "not automated". When
@@ -2824,7 +2834,8 @@ async def _swap_labels(
     that did not answer the sign-in raises, and that names no cause.
 
     The act of a member then stores that its push is whole, when no message
-    refused a label (task 6501). The learner is no act, so it stores nothing."""
+    refused a label (task 6501). *act_at* is the stamp of
+    ``stale_labels.before_act``, and None stores nothing. The learner is no act."""
     from acb_llm.key_store import get_key_store
 
     store = get_key_store()
@@ -2843,7 +2854,7 @@ async def _swap_labels(
         await mailbox.keep()
     elif changed:
         await stale_labels.mark_pushed(
-            account_id, thread_id, written_at, mailbox.push.gone())
+            account_id, thread_id, act_at, mailbox.push.gone())
     return None if changed else "busy"
 
 

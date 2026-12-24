@@ -1023,7 +1023,7 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "second engine.",
     ),
     "packages/acb_auth/acb_auth/access.py": (
-        11,
+        12,
         "reviewed access-resolution sites: `mirror_identity_membership` / "
         "`mirror_membership_status` / `purge_identity_shadow` (write only the "
         "RLS-EXEMPT shadow tables user_identity/org_membership — unbound by "
@@ -1045,7 +1045,10 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "shadow to find `invited` rows — unbound by design; its WRITES go "
         "through `tenant_session`); the entry was stale for a day because "
         "this fence was red on the drift, which is exactly the state it "
-        "exists to prevent — measured by WS-36's verifier.",
+        "exists to prevent — measured by WS-36's verifier. Raised 11→12 for "
+        "SGN-1's `read_person_row`: it reads the EXEMPT `org_membership` shadow "
+        "to find WHICH org holds an address, so it cannot bind one. The "
+        "`app_user` read then runs in `tenant_session(org)`.",
     ),
     "packages/acb_auth/acb_auth/offboard.py": (
         1,
@@ -1057,7 +1060,7 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "operator member door calls it too. It stays ONE open.",
     ),
     "packages/acb_auth/acb_auth/console_resolve.py": (
-        6,
+        7,
         "the control-plane sign-in resolver's reads — RLS-EXEMPT tables only "
         "(`user_identity` / `org_membership` / `organization`); the console "
         "plane is cross-tenant by design (see `_ALLOWED_SYNC`'s customer_console "
@@ -1069,7 +1072,10 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "is impossible by construction rather than merely inconvenient — the "
         "sweep exists to CREATE the missing tenants, so there is nothing to "
         "bind to until it has run. Its write is not here: it goes through "
-        "`provision_local_organization`, i.e. migration 179's own statement.",
+        "`provision_local_organization`, i.e. migration 179's own statement. "
+        "Raised 6→7 for SGN-1's `_is_tenant_org`: one read of the EXEMPT "
+        "`organization` table that asks if a Console slug names the tenant org "
+        "of the landing. It writes nothing.",
     ),
     "packages/acb_auth/acb_auth/email_otp.py": (
         1,

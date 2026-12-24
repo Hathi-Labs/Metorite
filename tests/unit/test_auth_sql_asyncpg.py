@@ -263,6 +263,9 @@ def _cases() -> list[tuple[str, str, dict]]:
             {},
         ),
         ("console_resolve._LOCAL_SLUGS_SQL", C._LOCAL_SLUGS_SQL, {}),
+        ("console_resolve._ORG_BY_ID_SQL", C._ORG_BY_ID_SQL, {"org": NOWHERE}),
+        ("access._PERSON_ORGS_SQL", A._PERSON_ORGS_SQL, {"email": WHO}),
+        ("access._PERSON_STATUS_SQL", A._PERSON_STATUS_SQL, {"email": WHO, "org": NOWHERE}),
         ("console_resolve._READ_SQL", C._READ_SQL, {"email": WHO}),
         (
             "console_resolve._ORG_BY_SLUG_SQL",
