@@ -209,7 +209,7 @@ The migration takes the next free number at build time (R1). It is expand-only (
 4. An error on try 1 or 2 rolls back each source, and the mail gets a try. A later batch reads the whole mail again.
 5. An error on try 3 costs its own source only. The other sources stay, and the try goes into the same commit. The mail counts in `gave_up`.
 6. A restart leaves no fact and no try. An opt-out during the writes stores nothing and uses no try.
-7. Two runners can read one mail: the job after a sync and the backfill script. The first complete read wins. The second one stores nothing and adds no try, because another answer of the model can name one order in two ways. When the first runner gave up, the second one stores its facts. A batch takes only mail with no mark, so a second read by a new version starts after the mark is empty.
+7. Two runners can read one mail: the job after a sync and the backfill script. The first complete read wins. A screen that finds no finance is a complete read too. The second one stores nothing and adds no try, because another answer of the model can name one order in two ways. When the first runner gave up, the second one stores its facts. A batch takes only mail with no mark, so a second read by a new version starts after the mark is empty.
 
 ⚠️ **This reverses a reviewed choice of MIQ-9f** (task 6481). There, each write had its own session, so an error of one scan kept the facts of the others. But the first write marked the mail as read, and nothing read it again. So a fault or a restart in the middle lost each order after it, and no count said so. The savepoint keeps the good part of the old choice, on the last try.
 
