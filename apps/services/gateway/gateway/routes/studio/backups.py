@@ -33,7 +33,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common.db import mark_background, release_background
-from acb_common.studio_consent import consent_hash
+from acb_common.studio_consent import consent_hash, widens
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
@@ -573,7 +573,9 @@ async def read_prepared(package_id: str, backup_id: str,
             for scope, was in behind:
                 kind, subject = studio_app.install_scope(scope)
                 _, lines = await _installed_consent(db, user, pid, kind, subject, version.manifest)
-                installs.append({"scope": scope, "version": was, "widens": lines})
+                # An install with no stored version agrees to the whole consent.
+                installs.append({"scope": scope, "version": was, "widens":
+                                 widens({}, version.manifest) if lines is None else lines})
             files = await store.version_files_sha256(db, user.email, pid, version.version)
             live = await store.live_version(db, pid)
             labels = {o.name: o.label for o in await objects_store.list_objects(db, pid)}

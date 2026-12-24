@@ -63,10 +63,16 @@ _RAN_SQL = (
     "AND detail ->> 'key' = CAST(:key AS text))"
 )
 #: S3d. The scopes whose install agreed to a consent before, by the audit rows of the installs.
+#: A removal ends each agreement of its scope.
 _AGREED_SQL = (
-    "SELECT DISTINCT detail ->> 'scope' FROM app_audit "
-    f"WHERE organization_id = {_BOUND_ORG} AND app_id = CAST(:pid AS uuid) AND kind = 'action' "
-    "AND detail ->> 'op' = 'package.install' AND detail ->> 'consent_hash' = CAST(:consent AS text)"
+    "SELECT DISTINCT a.detail ->> 'scope' FROM app_audit a "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND a.app_id = CAST(:pid AS uuid) "
+    "AND a.kind = 'action' AND a.detail ->> 'op' = 'package.install' "
+    "AND a.detail ->> 'consent_hash' = CAST(:consent AS text) "
+    "AND NOT EXISTS (SELECT 1 FROM app_audit u "
+    f"WHERE u.organization_id = {_BOUND_ORG} AND u.app_id = a.app_id AND u.kind = 'action' "
+    "AND u.detail ->> 'op' = 'package.uninstall' "
+    "AND u.detail ->> 'scope' = a.detail ->> 'scope' AND u.id > a.id)"
 )
 _FAIL_SQL = (
     "UPDATE studio_data_backups SET state = 'failed', failure = 'refused', "
@@ -123,8 +129,9 @@ async def claim(db: Any, member: str, backup: data_backups.Backup, key: str, *,
 
 
 async def agreed_before(db: Any, package_id: str, scopes: Collection[str], consent: str) -> bool:
-    """True when the install of each scope of *scopes* agreed to *consent* before (S3d). A
-    restore gives such an install nothing that a member did not agree to."""
+    """True when the present install of each scope of *scopes* agreed to *consent* before
+    (S3d). An agreement of an install that was removed does not count. So a restore gives
+    an install nothing that a member did not agree to for it."""
     rows = (await db.execute(text(_AGREED_SQL), {"pid": package_id, "consent": consent})).all()
     return set(scopes) <= {str(r[0]) for r in rows}
 

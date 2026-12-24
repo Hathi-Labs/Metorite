@@ -13,7 +13,7 @@ import { serverMessage } from "./draftSave";
 
 /** `label` is the words of the page for the table. */
 export interface TableMove { table: string; label: string; kept: number; changed: number; added: number; removed: number }
-export interface PreparedInstall { scope: string; version: number | null; widens: string[] | null }
+export interface PreparedInstall { scope: string; version: number | null; widens: string[] }
 export interface PreparedVersion {
   backupId: string;
   version: number;
@@ -63,6 +63,8 @@ export function parsePrepared(raw: unknown): PreparedVersion | null {
   const consentHash = text(raw.consent_hash);
   if (typeof version !== "number" || !backupId || !consentHash) return null;
   const flows = list(raw.stale_workflows).filter(isObject);
+  // The press agrees to these lines, so a read without them opens no press.
+  if (!list(raw.installs).filter(isObject).every((i) => Array.isArray(i.widens))) return null;
   const labels = isObject(raw.labels) ? raw.labels : {};
   const named = (table: string): string => text(labels[table]) ?? table;
   const names = flows.map((w) => text(w.name)).filter((n): n is string => n !== null);
@@ -71,7 +73,7 @@ export function parsePrepared(raw: unknown): PreparedVersion | null {
     liveVersion: typeof raw.live_version === "number" ? raw.live_version : null,
     installs: list(raw.installs).filter(isObject).map((i) => ({
       scope: text(i.scope) ?? "", version: typeof i.version === "number" ? i.version : null,
-      widens: Array.isArray(i.widens) ? texts(i.widens) : null,
+      widens: texts(i.widens),
     })),
     removedTables: texts(raw.removed_objects).map(named),
     moves: Object.entries(isObject(raw.migrated) ? raw.migrated : {}).filter(([, n]) => isObject(n)).map(([table, n]) => {

@@ -38,6 +38,9 @@ describe("the read", () => {
   it("is gone for a 404, and failed for a body it cannot read", async () => {
     expect(await readPrepared("p", "b1", answers([404, {}]))).toEqual({ kind: "gone" });
     expect(await readPrepared("p", "b1", answers([200, { version: {} }]))).toEqual({ kind: "failed" });
+    // The press agrees to the terms, so terms that did not come give no box to press.
+    const blind = { ...RAW, installs: [{ scope: "org", version: 3, widens: null }] };
+    expect(await readPrepared("p", "b1", answers([200, blind]))).toEqual({ kind: "failed" });
     expect(await readPrepared("p", "b1", answers([200, RAW]))).toMatchObject({ kind: "ok", prepared: { version: 4 } });
   });
   it("closes the press when the data changed or the right is missing", () => {

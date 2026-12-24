@@ -25,7 +25,7 @@ from acb_common import get_settings
 from fastapi import HTTPException
 from gateway.routes.studio import backups as routes
 from gateway.routes.studio import packages
-from gateway.studio import data_publish, data_restore
+from gateway.studio import data_publish
 
 from tests.unit import test_studio_data_backup_r8 as backup
 from tests.unit import test_studio_file_upload_r8 as upload
@@ -186,6 +186,12 @@ def test_r8_only_the_owner_presses_and_each_refusal_writes_nothing(world, monkey
         with monkeypatch.context() as m:
             m.setattr(packages, "_move_installs", broken)
             out["fault"] = await _press(world, bid, seen)
+        # An uninstall landed after the read of the scopes, so the press puts nothing back.
+        with monkeypatch.context() as m:
+            async def none(*a: Any, **kw: Any) -> None:
+                return None
+            m.setattr(packages.host_store, "install_at_scope", none)
+            out["removed"] = await _press(world, bid, seen)
         with monkeypatch.context() as m:
             m.setattr(get_settings(), "studio_data_migrate_orgs", "")
             out["off"] = await _press(world, bid, seen)
@@ -195,7 +201,8 @@ def test_r8_only_the_owner_presses_and_each_refusal_writes_nothing(world, monkey
     _, out, done = _run(world, go)
     assert {k: v.status_code for k, v in out.items()} == {
         "agent": 403, "member": 404, "org": 404, "read": 404, "read_org": 404, "version": 409,
-        "files": 409, "consent": 409, "shape": 422, "installs": 409, "older": 409, "fault": 503, "off": 404}
+        "files": 409, "consent": 409, "shape": 422, "installs": 409, "older": 409, "removed": 409,
+        "fault": 503, "off": 404}
     assert "SECRET" not in json.dumps(out["fault"].detail)
     assert done["state"] == "done"
 
@@ -344,7 +351,7 @@ async def _route2(name: str, w: Any, member: str, version: int) -> tuple[int, An
     return (202 if name == "request_approval" else 200), got
 
 
-def test_r8_a_person_restores_an_installed_app_and_an_agent_does_not(world, monkeypatch) -> None:  # noqa: F811
+def test_r8_a_person_restores_an_installed_app_and_an_agent_does_not(world) -> None:  # noqa: F811
     async def go() -> Any:
         await _install(world, "org", OPS)
         rows = _data(world)
@@ -355,16 +362,17 @@ def test_r8_a_person_restores_an_installed_app_and_an_agent_does_not(world, monk
         assert _state(world) == mark
         done = _ok(await _restore(world, bid, key="restore-2", agent=False))
         assert _data(world) == rows
-        # An install that never agreed to these terms keeps its version.
+        # A removal ends the agreement of the group. Its new install never agreed to these terms.
+        gone = await _call(world.a, OWEN, packages.uninstall_package, package_id=world.pid,
+                           request=_Body({"scope": OPS}))
+        assert not isinstance(gone, HTTPException), gone.detail
+        await _install(world, OPS)
         mark = _state(world)
-        with monkeypatch.context() as m:
-            async def never(*a: Any) -> bool:
-                return False
-            m.setattr(data_restore, "agreed_before", never)
-            fresh = await _restore(
-                world, done["before_backup_id"], key="undo-0000", agent=False)
+        fresh = await _restore(world, done["before_backup_id"], key="undo-0000", agent=False)
         _no(fresh, "approval_needed")
         assert _state(world) == mark
+        await _call(world.a, OWEN, packages.uninstall_package, package_id=world.pid,
+                    request=_Body({"scope": OPS}))
         undo = _ok(await _restore(world, done["before_backup_id"], key="undo-0001", agent=False))
         return agent, done, undo
 
@@ -372,7 +380,7 @@ def test_r8_a_person_restores_an_installed_app_and_an_agent_does_not(world, monk
     _no(agent, "installs_behind")
     assert done["installs_behind"] == undo["installs_behind"] == []
     v = undo["version"]["version"]
-    assert _installs(world) == {"org": v, OPS: v}
+    assert _installs(world) == {"org": v}
     assert _data(world) == {world.r1: {"name": "One", "amount": 2, "double": 4}}
 
 

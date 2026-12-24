@@ -2458,6 +2458,9 @@ async def _open_installs(db: Any, user: UserContext, pid: str, version: store.Pa
         kind, subject = studio_app.install_scope(scope)
         was = await host_store.install_at_scope(
             db, app_id=pid, scope_kind=kind, scope_subject=subject)
+        # An uninstall takes no ``apps`` row, so it can land after the read of the scopes.
+        if was is None or was.version != press.installs.get(scope):
+            raise data_publish.Refused("prepared_changed", PREPARED_CHANGED)
         agreed = await _check_consent(db, user, pid, kind, subject, version.manifest or {},
                                       press.consent)
         target = await store.lock_for_install(db, user.email, pid)
@@ -2473,7 +2476,7 @@ async def _open_installs(db: Any, user: UserContext, pid: str, version: store.Pa
                     "approval_needed", APPROVAL_NEEDED.format(version=version.version))
         else:
             _approval_gate(pid, target)
-        moves.append(_InstallMove(kind, subject, agreed, None if was is None else was.version))
+        moves.append(_InstallMove(kind, subject, agreed, was.version))
     return moves
 
 
