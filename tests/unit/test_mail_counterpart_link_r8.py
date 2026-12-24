@@ -565,12 +565,23 @@ async def test_r8_a_second_pass_changes_nothing(w) -> None:
     assert (await w.go()).changes == 0
     assert h.rows(w.p, snap) == before, "resolved_at and the row version stay"
 
-    async def plan(db: Any) -> str:
-        await job.reconcile(db, w.org, w.aid)
-        return (await db.execute(text("SHOW enable_nestloop"))).scalar_one()
+    settings = text("SELECT current_setting('enable_nestloop'), current_setting('jit')")
 
-    # A bad row estimate took a mailbox of 56,000 mails past 200 s.
-    assert await w.run(plan) == "off"
+    async def plan(db: Any) -> tuple[str, str]:
+        await job.reconcile(db, w.org, w.aid)
+        return tuple((await db.execute(settings)).one())
+
+    # A bad row estimate took a mailbox of 56,000 mails past 200 s. With that
+    # setting alone, Postgres compiled the statement for 3 s on each run.
+    assert await w.run(plan) == ("off", "off")
+
+    async def after(db: Any) -> tuple[str, str]:
+        await job.reconcile(db, w.org, w.aid)
+        await db.commit()
+        return tuple((await db.execute(settings)).one())
+
+    # Both settings end with the transaction, so no other user of the connection has them.
+    assert await w.run(after) == ("on", "on")
     # A mail that goes to the trash takes its thread out.
     h.seed(w.p, "UPDATE email_messages SET folder = 'trash' WHERE thread_id = 't0'")
     got = await w.go()
