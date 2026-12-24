@@ -6,6 +6,9 @@
  * one job for each run that names THIS machine. It only reads Metorite. The job
  * that it starts does the work and the writing.
  *
+ * With a saved runner token, the sync of forge.mjs takes the place of that read
+ * (FORGE-7b, sync.mjs): the start and stop orders of Metorite come down in it.
+ *
  * The rules come from the answer watcher of the home box
  * (scripts/home_server/answer_watcher.py): the vet of the person, one attempt
  * file for one wake, a prompt that holds ids only, and the memory floor. Where
@@ -17,13 +20,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getAdapter } from './adapters.mjs';
-import { connectionInfo, loadToken, mcpConfig, NOT_CONNECTED, redact } from './connection.mjs';
-import { plain, shown, whoIs } from './connect.mjs';
+import { connectionInfo, hasRunner, loadToken, mcpConfig, NOT_CONNECTED, redact, savedOrganization, seatStamp } from './connection.mjs';
+import { NEEDS_ORDERS, plain, shown, whoIs } from './connect.mjs';
 import { FINAL, listJobs, loadJob, readJob, runningCount, startJob, stopJob, stopSessionOf } from './jobs.mjs';
 import { createReader, MetoriteError } from './metorite.mjs';
 import { findProgram } from './resolve.mjs';
 import { MODE_ERROR } from './safety.mjs';
-import { allowedFolders, commandsAllowed, homeDir, jobFolder, ownProject, readJson, settings, testOn, writeFileAtomic, writeJson, testNumber } from './store.mjs';
+import { allowedFolders, bindings, commandsAllowed, homeDir, jobFolder, ownProject, readJson, settings, testOn, writeFileAtomic, writeJson, testNumber } from './store.mjs';
 import { sessionName } from './bg.mjs';
 import { closeIdle, closeSessionsOf, rememberRun, reportReach, sessionWorks } from './reach.mjs';
 import { busy, copiesHere, copyFor, isProject, worksIn } from './worktree.mjs';
@@ -393,9 +396,7 @@ export async function tick(w) {
   const me = w.me;
   if (!me.machine) throw new Error('Metorite gave no name for this machine, so no agent starts. Make a new box token with a short name. Run: foreman connect');
   await reportReach(w.reader);
-  closeIdle(now);
-  // A job that lost its supervisor has no one to close its session.
-  for (const j of listJobs({ all: true })) if (j.bgId && j.status === 'lost') jobActs(j.id, w, now);
+  tidy(w, now);
   const runs = await listRuns(w.reader);
   pruneAttempts(now, new Set(runs.map((r) => uuid(r && r.id)).filter(Boolean)));
   const started = [];
@@ -430,6 +431,13 @@ export async function tick(w) {
   }
   if (!w.waits) w.said.delete('full');
   return started;
+}
+
+/** Close each old session of this machine. It calls no Metorite. @param {Watcher} w @param {number} now */
+export function tidy(w, now) {
+  closeIdle(now);
+  // A job that lost its supervisor has no one to close its session.
+  for (const j of listJobs({ all: true })) if (j.bgId && j.status === 'lost') jobActs(j.id, w, now);
 }
 
 /** Leave one run alone for a time: 20 seconds at first, and then twice as long each time, up to 10 minutes. */
@@ -530,6 +538,28 @@ function agentFor(id) {
   return id;
 }
 
+/** How many folders the sync can name for this organization. */
+function boundCount() {
+  const allowed = allowedFolders();
+  const org = savedOrganization();
+  return bindings().filter((b) => allowed.includes(b.folder) && (!org || b.organizationId === org)).length;
+}
+
+/** The setting that the sync does not use yet, in one sentence. */
+export const NO_REMOTE = 'remoteControl is on, but a job of the sync starts with no session that you can open.';
+
+/** The lines of the sync in `--status`. @param {{on:boolean,watching:boolean,projects?:number}} o */
+function syncLines(o) {
+  return [
+    'A runner token is saved, so the work comes from the sync with Metorite.',
+    ...(o.on || !o.watching ? [] : ['The sync still runs while watching is off, so a stop from Metorite still arrives.']),
+    NEEDS_ORDERS,
+    'In "Ask an agent", pick the machine with the name of the runner token.',
+    o.projects ? `Folders with a project: ${o.projects}.` : 'No folder has a project, so no order can start. Run: foreman allow <folder> --project <id> --label <name>',
+    ...(settings().remoteControl ? [NO_REMOTE] : []),
+  ];
+}
+
 /** `foreman watch --status`. */
 function report() {
   const c = connectionInfo();
@@ -538,10 +568,11 @@ function report() {
   const live = age !== null && s.loop === true && age < (s.waitS ?? 0) + 60;
   const trouble = s && Array.isArray(s.trouble) ? s.trouble : [];
   const here = copiesHere().length;
-  const out = { connected: Boolean(c), email: c ? c.email : null, machine: c ? c.machine : null, on: !isOff(), watching: live, lastLookSeconds: age, state: s ? String(s.state) : null, running: runningCount(), maxRunning: settings().maxRunning, copies: here, trouble };
+  const out = { connected: Boolean(c), email: c ? c.email : null, machine: c ? c.machine : null, on: !isOff(), watching: live, lastLookSeconds: age, state: s ? String(s.state) : null, running: runningCount(), maxRunning: settings().maxRunning, copies: here, trouble, ...(hasRunner() ? { sync: true, projects: boundCount() } : {}) };
   const text = [
     c ? `Connected as ${shown(c.email)} on ${shown(c.machine)}.` : NOT_CONNECTED,
     out.on ? 'Watching is on.' : 'Watching is off. Run: foreman watch --on',
+    ...(out.sync ? syncLines(out) : []),
     live ? `A watcher looked ${age} seconds ago. ${out.state}` : 'No watcher runs here. Run: foreman watch',
     `Jobs: ${out.running} of ${out.maxRunning}.`,
     `Copies of projects: ${here}.`,
@@ -559,49 +590,86 @@ export async function watchCommand(values, rest, out) {
   if (values.status) { const r = report(); out(r.out, r.text); return 0; }
   if (values.off) { writeFileAtomic(offFile(), ''); log('Watching is off.'); out({ on: false }, 'Watching is off. No new agent starts here. Jobs that run go on. Run: foreman stop --all'); return 0; }
   if (values.on) { try { fs.unlinkSync(offFile()); } catch { /* it was on */ } forgetSpent(); log('Watching is on.'); out({ on: true }, 'Watching is on. Run: foreman watch'); return 0; }
-  const agent = agentFor(values.agent || 'claude');
-  const folder = folderFor(values.folder);
+  // With a runner token, each order names its agent and its folder. A given one is then a limit.
+  const limit = { agent: values.agent ? agentFor(values.agent) : null, folder: values.folder !== undefined ? folderFor(values.folder) : null };
+  const say = (t) => { const line = log(t); if (!values.json && !values.once) console.log(line); };
+  /** @type {Watcher|null} */
+  let made = null;
+  /** The watcher of the read. Its agent and its folder must be there, and the sync needs neither. */
+  const reading = () => {
+    if (!made) {
+      made = newWatcher({ agent: limit.agent ?? agentFor('claude'), folder: limit.folder ?? folderFor(undefined), say });
+      if (!values.once) made.say(`The watcher starts ${made.agent} in ${made.folder}. Press Ctrl+C to end it.`);
+    }
+    return made;
+  };
+  const save = (state, waitS = 0, loop = true, trouble = []) => { try { writeJson(statusFile(), { at: Date.now(), state, waitS, loop, trouble }); } catch { /* disk */ } };
+  if (!hasRunner()) reading();
   if (!connectionInfo()) throw new Error(NOT_CONNECTED);
-  const w = newWatcher({ agent, folder, say: (t) => { const line = log(t); if (!values.json && !values.once) console.log(line); } });
-  const save = (state, waitS = 0, loop = true) => { try { writeJson(statusFile(), { at: Date.now(), state, waitS, loop, trouble: [...w.trouble.values()] }); } catch { /* disk */ } };
+  const sync = async (once) => (await import('./sync.mjs')).prepareSync({ limit, once, quiet: Boolean(values.json || values.once), save: (state, waitS) => save(state, waitS, !once) });
+  if (values.once && hasRunner()) {
+    // Also while watching is off: a stop must arrive, and nothing starts.
+    const s = await sync(true);
+    await s.run();
+    if (s.error()) throw new Error(s.error());
+    const started = s.started();
+    out({ on: !isOff(), started, sync: true }, isOff() ? 'Watching is off, so nothing started. Foreman did one sync, so a stop arrived. Run: foreman watch --on'
+      : started.length ? started.map((j) => `Started job ${j.job}. Run: foreman read ${j.job}`).join('\n') : 'No start order waits for this machine.');
+    return 0;
+  }
   if (values.once) {
     if (isOff()) { out({ on: false, started: [] }, 'Watching is off. Run: foreman watch --on'); return 0; }
+    const w = reading();
     const started = await tick(w);
-    save(w.waits ?? 'All is well.', 0, false);
+    save(w.waits ?? 'All is well.', 0, false, [...w.trouble.values()]);
     out({ on: true, started }, started.length ? started.map((s) => `Started job ${s.job}. Run: foreman read ${s.job}`).join('\n') : w.trouble.size ? 'No agent started. Run: foreman watch --status' : 'No agent run waits for this machine.');
     return 0;
   }
-  w.say(`The watcher starts ${agent} in ${folder}. Press Ctrl+C to end it.`);
   let fails = 0;
   let failing = null;
+  let saidOff = false;
   for (;;) {
     let wait = tickMs();
-    if (isOff()) {
-      sayOnce(w, 'off', 'Watching is off. Run: foreman watch --on');
-      save('Watching is off.', wait / 1000);
-    } else {
-      w.said.delete('off');
-      try {
-        await tick(w);
-        if (failing) w.say('Metorite answers again.');
+    const seat = seatStamp();
+    const off = isOff();
+    const failed = (e) => {
+      fails += 1;
+      const text = e instanceof MetoriteError || (e && e.code === undefined) ? String(e.message).split('\n')[0] : 'Foreman could not use a file of its home folder.';
+      wait = backoffMs(e, fails);
+      if (failing !== text) say(text); // one time, and not at each tick
+      failing = text;
+      save(text, Math.round(wait / 1000), true, made ? [...made.trouble.values()] : []);
+    };
+    if (hasRunner()) {
+      let s = null;
+      try { s = await sync(false); } catch (e) { failed(e); }
+      if (s) {
         fails = 0;
         failing = null;
-        save(w.waits ?? 'All is well.', wait / 1000);
-      } catch (e) {
-        fails += 1;
-        const text = e instanceof MetoriteError || (e && e.code === undefined) ? String(e.message).split('\n')[0] : 'Foreman could not use a file of its home folder.';
-        wait = backoffMs(e, fails);
-        if (failing !== text) w.say(text); // one time, and not at each tick
-        failing = text;
-        save(text, Math.round(wait / 1000));
+        saidOff = false;
+        // It ends when the sign-in changes. An error here is the lock: another Foreman runs the sync, so this one ends.
+        if (await s.run() === 'lock_lost') return 1;
+        continue;
       }
+    } else if (off) {
+      if (!saidOff) say('Watching is off. Run: foreman watch --on');
+      saidOff = true;
+      save('Watching is off.', wait / 1000);
+    } else {
+      saidOff = false;
+      try {
+        const w = reading();
+        await tick(w);
+        if (failing) say('Metorite answers again.');
+        fails = 0;
+        failing = null;
+        save(w.waits ?? 'All is well.', wait / 1000, true, [...w.trouble.values()]);
+      } catch (e) { failed(e); }
     }
-    // A new sign-in or the off switch ends a long wait.
-    const stamp = connectionInfo()?.stamp ?? null;
-    const off = isOff();
+    // A new sign-in, a runner token or the off switch ends a long wait.
     for (const end = Date.now() + wait; Date.now() < end;) {
       await sleep(Math.max(1, Math.min(1000, end - Date.now())));
-      if ((connectionInfo()?.stamp ?? null) !== stamp || isOff() !== off) break;
+      if (seatStamp() !== seat || isOff() !== off) break;
     }
   }
 }

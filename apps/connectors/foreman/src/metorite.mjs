@@ -36,9 +36,12 @@ export const RUNNER_TEXT = 'This is a runner token (the scope box:runner).';
  * the sync: the same report gets the same answer, so the wait is long).
  */
 export class MetoriteError extends Error {
-  /** @param {'signin'|'revoked'|'refused'|'busy'|'redirect'|'notyet'|'down'|'bad_body'} kind @param {number} [retryAfterS] */
-  constructor(kind, retryAfterS) {
-    super({
+  /**
+   * @param {'signin'|'revoked'|'refused'|'busy'|'redirect'|'notyet'|'down'|'bad_body'} kind @param {number} [retryAfterS]
+   * @param {boolean} [ofRunner] the call used the runner token, so the sentence names its command
+   */
+  constructor(kind, retryAfterS, ofRunner = false) {
+    const text = {
       signin: 'Metorite did not accept this machine. Sign in again. Run: foreman connect',
       revoked: 'A person revoked the token of this machine in Metorite. Run: foreman connect',
       refused: 'Metorite refused this machine. Check its token in Metorite, under Integrations, AI agents.',
@@ -47,7 +50,8 @@ export class MetoriteError extends Error {
       notyet: 'Metorite does not show other machines yet.',
       down: 'Metorite does not answer. Foreman tries again by itself.',
       bad_body: 'Metorite did not accept the report of this machine. Foreman tries again in 15 minutes. Update Foreman if this line comes back.',
-    }[kind]);
+    }[kind];
+    super(ofRunner ? text.replace(/foreman connect$/, 'foreman connect --runner') : text);
     this.kind = kind;
     this.retryAfterS = retryAfterS;
     /** True only when Metorite said that this token is a runner token. */
@@ -108,11 +112,11 @@ async function send(route, token, headers, body) {
 async function refuseStatus(res, route) {
   const s = res.status;
   if (s === 200 || s === 202) return;
-  if (s === 401 && route === 'sync' && (await isRevoked(res))) throw new MetoriteError('revoked');
+  if (s === 401 && route === 'sync' && (await isRevoked(res))) throw new MetoriteError('revoked', undefined, true);
   await res.body?.cancel().catch(() => {});
   if (res.type === 'opaqueredirect' || (s >= 300 && s < 400)) throw new MetoriteError('redirect');
   if (s === 404 && route === 'map') throw new MetoriteError('notyet');
-  if (s === 401) throw new MetoriteError('signin');
+  if (s === 401) throw new MetoriteError('signin', undefined, route === 'sync');
   if (s === 403) throw new MetoriteError('refused');
   if ((s === 400 || s === 413 || s === 422) && route === 'sync') throw new MetoriteError('bad_body', BAD_BODY_WAIT_S);
   if (s === 429) throw new MetoriteError('busy', seconds(res.headers.get('retry-after')));
@@ -142,7 +146,7 @@ async function isRevoked(res) {
  * @param {string} token
  */
 export function createSyncer(token) {
-  if (!TOKEN_RE.test(token)) throw new MetoriteError('signin');
+  if (!TOKEN_RE.test(token)) throw new MetoriteError('signin', undefined, true);
   return {
     /** @param {Record<string, unknown>} body @returns {Promise<any>} */
     async sync(body) {
