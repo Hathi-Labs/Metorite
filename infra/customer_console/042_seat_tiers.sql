@@ -98,7 +98,8 @@ CREATE TABLE IF NOT EXISTS seat_tier_version (
     allowance_multiple       NUMERIC(8, 2) NOT NULL CHECK (allowance_multiple >= 0),
     -- `features` holds the feature keys that the seat unlocks. `ai_tiers` holds
     -- the `tier_catalog` slugs that the seat may call. Each tier holds all the
-    -- keys of the tier below it.
+    -- keys of the tier below it. `tier-decide` and `tier-sandbox` are on no list:
+    -- the app picks them, no member does, so a seat gate must never refuse them.
     features                 JSONB NOT NULL DEFAULT '[]'::jsonb,
     ai_tiers                 JSONB NOT NULL DEFAULT '[]'::jsonb,
     -- An optional ceiling per AI tier: {"<tier_catalog slug>": <credits>}.

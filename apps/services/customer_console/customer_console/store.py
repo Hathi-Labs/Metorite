@@ -316,6 +316,28 @@ def has_live_seat(conn: Connection, *, org_id: str, plan_slug: str, identity_id:
     )
 
 
+def holds_another_tier(conn: Connection, *, org_id: str, plan_slug: str, identity_id: str) -> bool:
+    """True when ``plan_slug`` is a seat tier and the member holds a different one.
+
+    Ask it BEFORE the cap. A full pool of one tier says nothing about a member
+    who already holds a seat of another (PLN-1).
+    """
+    return bool(
+        conn.execute(
+            text(
+                """
+                SELECT 1 FROM seat_assignment a
+                WHERE a.organization_id = :org AND a.user_identity_id = :identity
+                  AND a.released_at IS NULL AND a.is_seat_tier
+                  AND a.plan_slug <> :plan
+                  AND EXISTS (SELECT 1 FROM seat_tier t WHERE t.plan_slug = :plan)
+                """
+            ),
+            {"org": org_id, "plan": plan_slug, "identity": identity_id},
+        ).first()
+    )
+
+
 def try_assign_seat(
     conn: Connection, *, org_id: str, plan_slug: str, identity_id: str, source: str = "alacarte"
 ) -> bool:

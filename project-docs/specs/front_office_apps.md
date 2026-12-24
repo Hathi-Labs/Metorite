@@ -606,7 +606,7 @@ Each gap gets one FO row in §10. The slice that builds it writes the row into t
 
 WS-FO pulls the spec slices forward by the owner's answer to Q1 (D241.8, 2026-11-30). Each build slice stays a hand-off to its owning ladder (D204.10).
 
-**Storage packs ride on the WS-PLN ladder.** FO-69 (PLN-51) needs the catalog of PLN-1, the quota of PLN-15 and task 701. So it is a hand-off (D204.10) and not a WS-FO rung.
+**Storage packs ride on the WS-PLN ladder.** FO-69 (PLN-51) needs the catalog of PLN-1, the pack prices of PLN-1b, the quota of PLN-15 and task 701. So it is a hand-off (D204.10) and not a WS-FO rung.
 
 **Plan depth (rule 8).** §10 cuts Rungs 1 to 3 into build slices. Rungs 4 to 9 hold one slice for each existing row. The owning-spec slice of each rung plans the rest after the demo before it.
 
@@ -852,7 +852,7 @@ Each rule names its test file now. "(V)" means the file exists on `main`. "(plan
 | FO-52 | 9 | STANDARD | The inbound lead score (FO-G12) | `crm_complete.md` | none | AGENT-SAFE | Each inbound lead gets a score with the reason of each point. A member gets no score | 4454 |
 | FO-53 | 9 | STANDARD | Follow-up drafts that a member approves, for inbound leads | `crm_complete.md` | FO-52, FO-31 | AGENT-SAFE | A draft waits for a member's yes, and nothing sends on its own | 4455 |
 | FO-62 | 9 | HIGH | The host allow list of `http.request` (FO-G18, D241.10) | `workflows_app.md` | FO-25 | AGENT-SAFE. The flag that turns the list on for an org is `enforcement-flip` | A call to a host off the org's list fails with a reason. A host on the list works, with no stored credential. Only an admin edits the list | 4476 |
-| FO-69 | WS-PLN | HIGH | Storage packs (FO-G17, D241.7), as `seat_plans.md` PLN-51 | `seat_plans.md` | PLN-1, PLN-15, task 701 | AGENT-SAFE build with a test charge. OWNER-GATE: the first live charge | A full org gets a 413 with the "buy more storage" step. A test sale of a pack raises the limit of that org only, and nothing is deleted | 4483 (PLN-51). Hand-off (D204.10) to WS-PLN |
+| FO-69 | WS-PLN | HIGH | Storage packs (FO-G17, D241.7), as `seat_plans.md` PLN-51 | `seat_plans.md` | PLN-1, PLN-1b, PLN-15, task 701 | AGENT-SAFE build with a test charge. OWNER-GATE: the first live charge | A full org gets a 413 with the "buy more storage" step. A test sale of a pack raises the limit of that org only, and nothing is deleted | 4483 (PLN-51). Hand-off (D204.10) to WS-PLN |
 
 **Ids and rungs.** FO-54 to FO-72 joined late. Their ids are not in rung order.
 

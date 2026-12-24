@@ -6778,7 +6778,7 @@ The later points come from the comments of task 4414, which hold the owner's wor
 7. **D241.7: media at full resolution, and storage packs.**
    - The ORIGINAL photo and video stay at full resolution in the one object store (`acb_common/object_store.py`, `OBJECT_STORE_ENABLED`, D108). The D24a re-encode becomes the display copy. GPS comes out of the original with no loss. A video gets a copy that a browser plays and a poster frame, served by range requests. A restricted file is encrypted. Task 701 (MT-1g) comes first.
    - The largest upload follows the plan of the seat: 100 MB, 1 GB or 5 GB (`specs/seat_plans.md` §3.1, PLN-14). This amends the 2048 px of D24a and the video cap of 100 MiB of D24d (task 3347).
-   - Each tier keeps its storage allowance (PLN-15). An org may buy packs on top, through PLN-1 and the entitlement intersect. The prices are per org, plus GST:
+   - Each tier keeps its storage allowance (PLN-15). An org may buy packs on top, through PLN-1b and the entitlement intersect. The prices are per org, plus GST:
      - 100 GB: $3 (₹249) a month, or $30 (₹2,490) a year.
      - 1 TB: $30 (₹2,499) a month, or $300 (₹24,990) a year.
      - 10 TB: $300 (₹24,999) a month, or $3,000 (₹2,49,990) a year.

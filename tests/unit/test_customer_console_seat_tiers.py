@@ -299,6 +299,8 @@ def test_a_higher_tier_holds_all_that_the_tier_below_holds(eng):
         assert set(low[2]) < set(high[2]), (low[0], high[0])
     # The Router reads `tier_catalog` slugs. Max may call each one of the slate.
     assert set(rows[-1][2]) <= known
+    # The app picks these two, so no seat lists them and no seat gate refuses them.
+    assert known - set(rows[-1][2]) == {"tier-decide", "tier-sandbox"}
     assert "tier-image" not in rows[0][2] and "tier-video" not in rows[1][2]
 
 
@@ -393,6 +395,50 @@ def test_a_sign_in_of_a_pro_member_does_not_claim_a_new_seat(eng, org_with_pro_s
             assert held == ["pro"]
         finally:
             trans.rollback()
+
+
+@pytest.mark.parametrize("seats_locked", [False, True])
+def test_a_pro_member_signs_in_when_the_core_pool_is_full(eng, org_with_pro_seats, seats_locked):
+    """A full Core pool, or a locked org, says nothing about a Pro seat."""
+    from customer_console import main
+
+    org = org_with_pro_seats
+    with eng.connect() as conn:
+        trans = conn.begin()
+        try:
+            for _ in range(2):
+                _, filler = _org_and_user(conn)
+                _seat(conn, org["id"], filler, "core")
+            _, user = _org_and_user(conn)
+            _seat(conn, org["id"], user, "pro")
+            said = main._allocate_core_seat(
+                conn, org_id=org["id"], identity_id=user, seats_locked=seats_locked)
+            assert said == main._SEAT_ALREADY_HELD
+        finally:
+            trans.rollback()
+
+
+def test_the_door_names_the_tier_and_not_the_cap_when_the_pool_is_empty(client, eng, org_with_pro_seats):
+    """`max` has no seat here. "Buy more" would be the wrong advice."""
+    org = org_with_pro_seats
+    r = client.post("/billing/seats", headers=_OP, json={
+        "org_slug": org["slug"], "email": org["owner"], "plan_slug": "max"})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == {"reason": "holds_another_tier", "buy_more": None}
+
+
+def test_a_seat_of_an_app_is_not_another_tier(eng, org_with_pro_seats):
+    from customer_console import store
+
+    org = org_with_pro_seats
+    with eng.connect() as conn:
+        user = conn.execute(text(
+            "SELECT user_identity_id FROM seat_assignment WHERE organization_id = :o"),
+            {"o": org["id"]}).scalar_one()
+        ask = {"org_id": org["id"], "identity_id": user}
+        assert store.holds_another_tier(conn, plan_slug="pro", **ask)
+        assert not store.holds_another_tier(conn, plan_slug="core", **ask)
+        assert not store.holds_another_tier(conn, plan_slug="sales", **ask)
 
 
 def test_the_migration_is_expand_only():

@@ -7011,9 +7011,10 @@ def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: s
 
 
 def _holds_another_tier() -> HTTPException:
-    """The 409 for a second seat tier (PLN-1). The seat doors run under
-    ``lock_seat_capacity`` after ``has_live_seat``, so a False from
-    ``try_assign_seat`` means that the member holds another tier."""
+    """The 409 for a second seat tier (PLN-1). A seat door raises it before the
+    cap. It raises it again when ``try_assign_seat`` says False and the member
+    does not hold the plan: another tier landed after the check, because
+    ``lock_seat_capacity`` is per plan."""
     return HTTPException(
         status_code=409, detail={"reason": "holds_another_tier", "buy_more": None}
     )
@@ -7052,6 +7053,11 @@ def _allocate_core_seat(conn, *, org_id: str, identity_id: str, seats_locked: bo
             org_id=org_id,
             plan_slug=CORE_PLAN_SLUG,
             identity_id=identity_id,
+        ) or store.holds_another_tier(
+            conn,
+            org_id=org_id,
+            plan_slug=CORE_PLAN_SLUG,
+            identity_id=identity_id,
         )
         return _SEAT_ALREADY_HELD if held else _SEAT_NOT_ALLOCATED
 
@@ -7060,7 +7066,11 @@ def _allocate_core_seat(conn, *, org_id: str, identity_id: str, seats_locked: bo
     # to the INSERT is one serialised critical section per (org, plan).
     store.lock_seat_capacity(conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG)
 
+    # A member with a higher tier holds a seat. Without this, a full Core pool
+    # refuses that member's sign-in and asks the org to buy a seat it cannot use.
     held = store.has_live_seat(
+        conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG, identity_id=identity_id
+    ) or store.holds_another_tier(
         conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG, identity_id=identity_id
     )
     grants, assigned = store.seat_rows(conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG)
@@ -7086,8 +7096,8 @@ def _allocate_core_seat(conn, *, org_id: str, identity_id: str, seats_locked: bo
         identity_id=identity_id,
         source="core",
     )
-    # False under the lock means the member holds a higher tier. Nothing was
-    # written, so "allocated" would be false. PLN-2 (task 1281) counts per tier.
+    # The lock is per plan, so another tier can land after the check above. False
+    # then means that nothing was written, and "allocated" would be false.
     return _SEAT_ALLOCATED if took else _SEAT_ALREADY_HELD
 
 
@@ -7426,6 +7436,10 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
         held = store.has_live_seat(
             conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=identity_id
         )
+        if store.holds_another_tier(
+            conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=identity_id
+        ):
+            raise _holds_another_tier()
         grants, assigned = store.seat_rows(conn, org_id=org_id, plan_slug=req.plan_slug)
         decision = decide_assignment(
             seat_counts(req.plan_slug, grants, assigned),
@@ -8361,6 +8375,10 @@ def assign_seat_admin(
         held = store.has_live_seat(
             conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=target_id
         )
+        if store.holds_another_tier(
+            conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=target_id
+        ):
+            raise _holds_another_tier()
         grants, assigned = store.seat_rows(conn, org_id=org_id, plan_slug=req.plan_slug)
         decision = decide_assignment(
             seat_counts(req.plan_slug, grants, assigned),
