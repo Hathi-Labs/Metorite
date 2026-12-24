@@ -486,13 +486,13 @@ _LATE_FILE = f"ea.message_id = em.id AND ea.created_at > em.insights_at AND {_RE
 # A mail that the job read, with a late file. ⚠️ Keep it out of _NOT_READ: that
 # rule names mail with no mark, and a mail must be in one of the two only. A mail
 # that the job gave up is in ``gave_up``, and no batch reads its late files.
-# ⚠️ Keep the form. ``m`` holds the read mails of THIS mailbox, so the cost does not
-# grow with the other mailboxes of the organization. The inner array makes Postgres
-# read their files in one step. The mark and the files meet in a GROUP BY and not in
-# a join, so no plan reads one side again for each row of the other. With old
-# statistics, an EXISTS, an IN or a join did that: 13 to 34 s on 56,000 mails.
-# IS TRUE keeps the outer IN a hash that is made one time. Without it, Postgres can
-# make a join of it. As an array, each late mail was compared with each mail: 4 s.
+# ⚠️ Keep the form. Each IN with IS TRUE is a hash that Postgres makes one time, so
+# no plan compares each row of one side with each row of the other. The mark and
+# the files meet in a GROUP BY and not in a join, for the same reason. With old
+# statistics, an EXISTS, an IN alone or a join took 13 to 34 s on 56,000 mails, and
+# an array of ids took 4 s. DISTINCT keeps the estimate of ``m`` small. Without it,
+# Postgres makes no hash above about 210,000 read mails (work_mem), and one read ran
+# for over 60 s. The price: the read looks at each file row of the organization once.
 _LATE = (
     "em.account_id = CAST(:aid AS uuid) AND (em.id IN ("
     "WITH m AS MATERIALIZED (SELECT lm.id, lm.insights_at FROM email_messages lm "
@@ -501,7 +501,7 @@ _LATE = (
     "SELECT u.id FROM ("
     "SELECT m.id, m.insights_at AS mark, CAST(NULL AS timestamptz) AS newest FROM m "
     "UNION ALL SELECT ea.message_id, NULL, ea.created_at FROM email_attachments ea "
-    f"WHERE ea.message_id = ANY(ARRAY(SELECT m.id FROM m)) AND {_READ_FILE}) u "
+    f"WHERE (ea.message_id IN (SELECT DISTINCT m.id FROM m)) IS TRUE AND {_READ_FILE}) u "
     "GROUP BY u.id HAVING max(u.newest) > max(u.mark))) IS TRUE ")
 
 _COLUMNS = (
