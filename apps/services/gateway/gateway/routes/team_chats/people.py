@@ -66,7 +66,9 @@ _REFUSALS: dict[str, tuple[int, str]] = {
     "verified": (409, "A member verified this phone, so you cannot match it to someone else. "
                       "Refresh your other groups first. If that member has left, approve the "
                       "person as a guest."),
-    "unclear": (409, "WhatsApp shows this phone for two people. Refresh your other groups first."),
+    "no_id": (409, "WhatsApp does not show who this person is, so you cannot match them. "
+                   "If they are a member, ask them to link their WhatsApp first. "
+                   "Else approve them as a guest."),
     "is_member": (409, "This person is a member of your company, not a guest."),
     "not_active": (422, "Choose an active member of your company."),
     "not_member": (403, "Only an active member can do this."),

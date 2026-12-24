@@ -114,8 +114,10 @@ SELECT m.source_key,
    AND NOT m.from_bot
 """
 
+#: ``busy`` counts the whole org, because the link service posts one answer at a
+#: time for one device. Its own refusal would use up the answer of the tag.
 _COUNTS_SQL = f"""
-SELECT count(*) FILTER (WHERE channel_id = CAST(:cid AS uuid) AND state = 'sending'
+SELECT count(*) FILTER (WHERE state = 'sending'
                           AND created_at > clock_timestamp() - make_interval(secs => {STUCK_S}))
            AS busy,
        count(*) FILTER (WHERE channel_id = CAST(:cid AS uuid)

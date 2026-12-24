@@ -34,6 +34,7 @@ from gateway.routes.team_chats import people_refresh
 from gateway.team_channels import answers, ingest, wa_answer, wa_link
 from gateway.team_channels.adapters import SendResult, send_to_channel
 from gateway.team_channels.run_tools import ChannelRun
+from gateway.team_channels.store import clean_text
 
 _log = get_logger("gateway.routes.team_chats.answer")
 
@@ -56,6 +57,7 @@ async def post(run: ChannelRun, message_id: Any, body: str) -> Outcome:
     org = str(current_tenant() or "").lower()
     if not run.asker or not org or run.organization_id.lower() != org:
         return _refused(run, "no_asker" if org and not run.asker else "wrong_org")
+    body = clean_text(body, len(body))  # the service refuses a NUL
     if not body.strip():
         return _refused(run, "empty")
     if len(body) > answers.MAX_TEXT:

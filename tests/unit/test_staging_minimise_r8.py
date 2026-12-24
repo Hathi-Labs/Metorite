@@ -347,13 +347,13 @@ def test_the_team_chats_are_emptied(clone) -> None:
             "message_key, answer_key) SELECT organization_id, channel_id, id, source_key, "
             "'3EB00123456789ABCDEF01' FROM team_channel_messages "
             "WHERE channel_id = :c LIMIT 1"), seed)
-        # FO-77 (task 5110): a person of the group, and a phone that an admin matched.
+        # FO-77 (task 5110): a person of the group, and one that an admin matched.
         c.execute(text(
             "INSERT INTO team_channel_participants (organization_id, channel_id, address_kind, "
             "address, source) VALUES (:o, :c, 'wa_id', '919800000001', 'list')"), seed)
         c.execute(text(
-            "INSERT INTO team_chat_member_matches (organization_id, phone, "
-            "user_id) SELECT :o, '919800000002', id FROM app_user "
+            "INSERT INTO team_chat_member_matches (organization_id, lid, "
+            "user_id) SELECT :o, '300000000000002@lid', id FROM app_user "
             "WHERE organization_id = :o LIMIT 1"), seed)
         # TC-L3 (task 6163): the hash of a person whose messages an admin removed.
         c.execute(text(
