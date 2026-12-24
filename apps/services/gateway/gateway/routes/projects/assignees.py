@@ -259,6 +259,12 @@ async def suggest_assignees(
             # would not be in it.
             order = "(lower(btrim(email)) = ANY(:members)) DESC NULLS LAST, name"
             params["members"] = sorted(scope.people)
+            # PJM-7: a removed person cannot join, so the list leaves them out.
+            clauses.append(
+                "NOT EXISTS (SELECT 1 FROM app_user au"
+                " WHERE lower(au.email) = lower(btrim(people.email)) AND au.status = 'removed'"
+                " AND au.organization_id = CAST(NULLIF("
+                "current_setting('app.tenant_id', true), '') AS uuid))")
         rows = (await db.execute(text(
             "SELECT id, name, email, title, department, avatar, end_date, "
             "       working_hours, skills "

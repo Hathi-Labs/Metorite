@@ -55,6 +55,8 @@ from gateway.routes.projects.authority import (
     members_on,
     project_admins,
     project_reach,
+    refuse_removed,
+    removed_among,
 )
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
@@ -1635,6 +1637,8 @@ async def create_node_in(
     name = values["name"]
     parent_id = values.get("parent_project_id")
     parent_row = None
+    # PJM-7: the account of the lead comes before the project, as in a removal.
+    gone = await removed_among(db, user.organization_id, [values.get("lead")])
     if parent_id:
         # Creating INSIDE a project requires seeing it — otherwise a caller
         # could graft a subtree onto another department by guessing an id,
@@ -1698,6 +1702,7 @@ async def create_node_in(
     # WS-64 OP-8 (D-OP-11). The lead IS delete and grant authority, so
     # naming one is a grant write. After the parent's 404.
     await assert_may_name_lead(db, user, parent_row, values.get("lead"))
+    refuse_removed(gone)
 
     # WS-29a. This is the ONE place in the package that decides a tenant:
     # `pm_projects` is the root of every other `pm_*` row, and migration
@@ -2635,11 +2640,14 @@ async def create_grant(
         node = await load_visible_project(db, vis, project_id)
         # PJM-1. The lock comes before the right is read. A person whose role a
         # second writer takes away at this moment must not write it back.
+        # PJM-7: the account comes before the project, as in a removal.
+        gone = await removed_among(db, getattr(node, "organization_id", None), [subject])
         await lock_grants(db, user, project_id)
         # WS-64 OP-8 (D-OP-11). A lead or a Projects admin, nobody else.
         # OP-6b fix round 1: never on a personal tree, for anyone.
         # PJM-3: or a person who joins an open project.
         await assert_may_add_grant(db, user, node, subject, payload.role)
+        refuse_removed(gone)
         # OP-6b fix round 1: a group that does not exist lets nobody in.
         await assert_grant_group_exists(
             db, getattr(node, "organization_id", None), subject,

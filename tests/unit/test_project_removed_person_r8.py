@@ -1,0 +1,165 @@
+"""WS-64 PJM-7: a removed person gets no new project role (R8).
+
+Spec: ``project-docs/specs/one_projects_app.md`` §9g.3 rule 13 (D-OP-18). The
+world is the one of ``test_project_members_r8.py``, and each test drives the
+real door.
+
+**The mutations (R7).** ``A`` is ``authority.py``, ``T`` is ``tree.py``.
+
+* R1. ``T`` ``create_grant``, or R2. ``A`` ``admit_assignees``, or R3. ``A``
+  ``assert_may_change_lead``, or R4. ``T`` ``create_node_in``: no
+  ``refuse_removed``. ``test_each_door_refuses_a_removed_person``, one row each.
+* R5. ``A`` ``removed_among``: no ``FOR SHARE``.
+  ``test_a_new_role_waits_for_a_removal``.
+* R6. ``T`` ``create_grant`` or ``create_node_in``: the account after the project
+  lock. The same test: the project is then no longer free.
+* R7. ``A`` ``ACCOUNTS_SQL``: no organization line.
+  ``test_only_the_account_of_this_organization_counts``.
+* R8. ``assignees.py``: no line for the removed people.
+  ``test_the_picker_leaves_a_removed_person_out``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from sqlalchemy import text
+
+from tests.unit import test_project_assign_adds_r8 as a
+from tests.unit import test_project_members_r8 as m
+
+world = m.world
+redis_fake = m.redis_fake
+live_app = m.live_app
+on = m.on
+off = m.off
+pytestmark = m._DB_GATE
+
+GONE = a.OUT
+
+
+def _status(world, status: str) -> None:
+    with world.admin.begin() as c:
+        c.execute(text("UPDATE app_user SET status = :s WHERE lower(email) = :e"),
+                  {"s": status, "e": GONE})
+
+
+@pytest.fixture
+def removed(world):
+    _status(world, "removed")
+    yield
+    _status(world, "active")
+
+
+@pytest.fixture
+def back(world):
+    yield
+    _status(world, "active")
+
+
+async def _door(world, door: str, t, by: str = m.PADMIN) -> object:
+    """One new role for ``GONE``."""
+    if door == "share":
+        return await m._as(world, by, "POST", f"/nodes/{t.sub}/grants",
+                           {"subject": GONE.title()})
+    if door == "assign":
+        return await a._put(world, by, m._task(world, t, t.sub), GONE)
+    if door == "lead":
+        return await m._as(world, by, "PATCH", f"/nodes/{t.sub}", {"lead": GONE})
+    return await m._as(world, by, "POST", "/nodes", {
+        "name": f"n {uuid.uuid4().hex[:6]}", "parent_project_id": t.sub, "lead": GONE})
+
+
+def _no_role(world, t) -> None:
+    with world.admin.begin() as c:
+        assert not c.execute(text(
+            "SELECT 1 FROM pm_project_grants WHERE lower(subject) = :e UNION ALL "
+            "SELECT 1 FROM pm_projects WHERE lower(lead) = :e AND"
+            " (id = CAST(:s AS uuid) OR parent_project_id = CAST(:s AS uuid))"),
+            {"e": GONE, "s": t.sub}).fetchall()
+
+
+DOORS = ["share", "assign", "lead", "create"]
+
+
+@pytest.fixture
+def clean(world):
+    with world.admin.begin() as c:
+        c.execute(text("DELETE FROM pm_project_grants WHERE lower(subject) = :e"), {"e": GONE})
+
+
+@pytest.mark.parametrize("door", DOORS)
+async def test_each_door_refuses_a_removed_person(on, clean, removed, door) -> None:
+    t = a._closed(on)
+    r = await _door(on, door, t)
+    assert r.status_code == 422 and "Removed from the organization" in r.text, r.text
+    _no_role(on, t)
+    # The same door works again after a new invitation.
+    _status(on, "active")
+    r = await _door(on, door, t)
+    assert r.status_code in (200, 201), r.text
+
+
+async def test_flag_off_share_refuses_too(off, clean, removed) -> None:
+    # Flag off, the role of a project admin gives no right, so an org admin asks.
+    t = m._tree(off)
+    assert (await _door(off, "share", t, m.ORGADMIN)).status_code == 422
+    # The assign gives no role with the flag off, so it stays as it was.
+    assert (await _door(off, "assign", t, m.ORGADMIN)).status_code == 200
+    _no_role(off, t)
+
+
+async def test_an_address_with_no_account_keeps_its_rule(on) -> None:
+    t = a._closed(on)
+    who = f"new-{uuid.uuid4().hex[:6]}@pjm7.test"
+    r = await m._as(on, m.PADMIN, "POST", f"/nodes/{t.sub}/grants", {"subject": who})
+    assert r.status_code in (200, 201), r.text
+
+
+@pytest.mark.parametrize("door", DOORS)
+async def test_a_new_role_waits_for_a_removal(on, clean, back, door) -> None:
+    """The removal is not committed yet. The new role waits for the account, and
+    the project is still free, so the two cannot deadlock."""
+    t = a._closed(on)
+    with on.admin.connect() as held:
+        held.execute(text("UPDATE app_user SET status = 'removed' WHERE lower(email) = :e"),
+                     {"e": GONE})
+        act = asyncio.create_task(_door(on, door, t))
+        await asyncio.sleep(1.5)
+        assert not act.done(), "the new role did not wait for the removal"
+        if door != "assign":
+            held.execute(text("SELECT id FROM pm_projects WHERE id = CAST(:p AS uuid)"
+                              " FOR NO KEY UPDATE NOWAIT"), {"p": t.sub})
+        held.commit()
+        r = await asyncio.wait_for(act, 20)
+    assert r.status_code == 422, r.text
+    _no_role(on, t)
+
+
+async def test_only_the_account_of_this_organization_counts(on, removed) -> None:
+    # As the superuser, because RLS hides the fault from the app role.
+    sql = text(m._a().ACCOUNTS_SQL)
+    with on.admin.begin() as c:
+        assert [r.status for r in c.execute(sql, {"org": on.org, "who": [GONE]})] == ["removed"]
+        assert not c.execute(sql, {"org": str(uuid.uuid4()), "who": [GONE]}).fetchall()
+
+
+async def test_the_picker_leaves_a_removed_person_out(on, clean, removed) -> None:
+    t = a._closed(on)
+
+    async def listed() -> bool:
+        r = await m._as(on, m.PADMIN, "GET",
+                        f"/assignees?project_id={t.sub}&q={GONE.split('@')[0]}")
+        return GONE in {p["assignee"].lower() for p in r.json()["people"]}
+    with on.admin.begin() as c:
+        c.execute(text("INSERT INTO people (name, email, status, organization_id)"
+                       " VALUES ('Gone', :e, 'active', CAST(:o AS uuid)) ON CONFLICT DO NOTHING"),
+                  {"e": GONE, "o": on.org})
+    assert not await listed()
+    _status(on, "active")
+    assert await listed()
