@@ -123,8 +123,8 @@ export default function WorkloadDashboardPage() {
   async function assignHelper(taskId: string, title: string, helper: string) {
     if (!window.confirm(`Assign ${helper} to “${title}”?`)) return;
     try {
-      await peopleApi.assignHelper(taskId, helper);
-      setAssigned(`${helper} assigned to “${title}”.`);
+      const joined = await peopleApi.assignHelper(taskId, helper);
+      setAssigned(`${helper} assigned to “${title}”.${joined ? ` ${joined}` : ""}`);
     } catch (err) {
       setError((err as Error).message);
     }
