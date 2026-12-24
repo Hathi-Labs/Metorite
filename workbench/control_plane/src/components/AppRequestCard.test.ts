@@ -457,12 +457,12 @@ describe("the card names the file (STU-FILE Q3)", () => {
   });
 });
 
-// Coordinator decision 2 (task 5777). A Studio card hides the `if_match` stamp of its record: the spend checks it, and a
-// member cannot act on it. The stored call keeps it, and an MCP card still shows its Version.
-// Mutation (2026-12-09): pass no `version` option from AppRequestCard -> red.
-describe("a Studio card hides the stamp of its record", () => {
+// Coordinator decision 2 (task 5777), changed by task 6727. The list of a Studio card leaves out the `if_match` stamp of
+// its record: the spend checks it, and a member cannot act on it. The fold "Show the exact values" shows it. An MCP card
+// shows its Version in the list. Mutation (2026-12-24): make the fold with no `if_match` row -> red.
+describe("a Studio card keeps the stamp of its record in the fold", () => {
   const STAMP = "2026-12-09T08:01:02.123456+00:00";
-  it("draws no Version row for a Studio request, and keeps it for an MCP request", () => {
+  it("draws the Version row of a Studio request in the fold only, and of an MCP request in the list", () => {
     const studio = request({
       source: "studio", app: "studio", client_via: "studio:door",
       card: { app_name: "Visits", title: "Change a record of visit.", client: "Studio", files: [{ field: "photos", change: "keep" }] },
@@ -470,8 +470,10 @@ describe("a Studio card hides the stamp of its record", () => {
         body: { id: "7d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a", data: { photos: [{ id: "x" }] } } },
     });
     const out = html({ request: studio, asker: "app" });
-    expect(out).not.toContain(STAMP);
-    expect(out).not.toContain('data-app-request-field="if_match"');
+    const [list, fold] = out.split("data-app-request-exact");
+    expect(list).not.toContain(STAMP);
+    expect(fold).toContain('data-app-request-field="if_match"');
+    expect(fold).toContain(STAMP);
     expect(studio.call.if_match).toBe(STAMP);
     const mcp = html({ request: request() });
     expect(mcp).toContain('data-app-request-field="if_match"');
@@ -492,16 +494,25 @@ describe("a Studio change reads in words (task 6727)", () => {
   };
 
   it.each([
-    ["a second delivery", secondDelivery(), 5, "Farah Shaikh"], ["a stock change", stockChange(), 4, "Pump 3, job 118"],
-    ["a new claim", newClaim(), 2, "₹1,840.00"], ["a changed claim", changedClaim(), 5, "₹1,480.00"],
-  ])("%s shows no id and no JSON in the list, and counts what it leaves out", (_name, req, count, text) => {
+    ["a second delivery", secondDelivery(), "The target, the record id, the version and each id in the list are below.", "Farah Shaikh"],
+    ["a stock change", stockChange(), "The target, the record id and each id in the list are below.", "Pump 3, job 118"],
+    ["a new claim", newClaim(), "The target is below.", "₹1,840.00"],
+    ["a changed claim", changedClaim(), "The target, the record id, the version and each line id are below.", "₹1,480.00"],
+  ])("%s shows no id and no JSON in the list, and says what is below", (_name, req, below, text) => {
     const { list, fold } = parts(req);
     expect(list).toContain(text);
     expect(list).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
     expect(list).not.toMatch(/&quot;|\{|\/studio\/apps/);
-    expect(list).toContain(`data-app-request-technical="${count}"`);
-    expect(list).toContain(`${count} technical values are left out`);
+    expect(list).toContain(`>${below}</p>`);
     expect(fold).toContain("/studio/apps/");
+  });
+
+  it("names a field that holds only an id, muted, so a member sees that it changes", () => {
+    const { list } = parts(studioRequest("Visits", "object:visit.update", "Change a record of visit.",
+      { id: SHIPMENT, data: { approved_by: PROOF_NEW, hint: "1 id" } }));
+    expect(list).toContain("Approved by</dt>");
+    expect(list).toContain('<span class="text-muted-foreground" data-app-request-words="">1 id</span>');
+    expect(list).toContain(">&quot;1 id&quot;</span>");
   });
 
   it("keeps the whole call in one fold, shut at first, and in the page", () => {

@@ -4292,8 +4292,9 @@ The manifest row picks one of two paths. Neither path runs a write before the me
 **The card of a Studio change reads in words** (task 6727, built 2026-12-24, no flag). It applies to a request with `source` = `studio`. A card of another source keeps its rows.
 
 - The card shows one row for each field and one group for each line. A label comes from the field key, never from the manifest of the app. So an author cannot rename what a member approves.
-- A technical value is exactly an id, a list of ids, or an id with a place. The path of the door and the id of the record are technical too. The card leaves them out of the list, and it says how many.
-- The fold "Show the exact values" holds the whole call as each other card shows it. A value that the list cannot read shows as its exact text, in place.
+- No field is ever missing. A value that is exactly an id, a list of ids, or an id with a place reads "1 id" or "2 ids". So a caller cannot point `approved_by` at another id with no sign on the card.
+- The target, the id and the version of the record, and the ids of the changed lines are not in the list. One sentence under the list says which of them the fold holds.
+- The fold "Show the exact values" holds the whole call as each other card shows it, with the `if_match` stamp. It leaves out only the ids of the file rows, and it says so. A value that the list cannot read shows as its exact text, in place.
 
 `lib/appRequestChange.ts` holds the rules. Fences: `src/lib/appRequestChange.test.ts` and `src/components/AppRequestCard.test.ts`.
 

@@ -8,7 +8,7 @@
 //
 // Mutations, each one red here:
 // - drop the `$` of `TECHNICAL`: "shows a value of one character more whole" fails;
-// - do not count a technical value: "counts" fails in each real request;
+// - leave a row with a technical value out: "keeps the row of each field" fails;
 // - take the label of `fieldSpec`: "makes a label from the key only" fails;
 // - drop the quotes of `readsAsCard`: "puts a text that reads as the card in quotes" fails;
 // - drop the numbers of `changeLabels`: "keeps two keys with one label apart" fails.
@@ -16,10 +16,10 @@ import { describe, expect, it } from "vitest";
 
 import type { AppRequestCall } from "@/lib/appRequest";
 import {
-  changeLabels, isTechnical, readsAsCard, studioChange, technicalLine, type ChangeLine, type ChangeRow,
+  belowLine, changeLabels, isTechnical, readsAsCard, studioChange, type ChangeLine, type ChangeRow,
 } from "@/lib/appRequestChange";
 import {
-  CLAIM, LINE_1, LINE_2, OPENING, PROOF_1, PROOF_2, PROOF_NEW, RECEIPT, SHIPMENT, changedCandidate, changedClaim, newClaim,
+  CLAIM, LINE_1, LINE_2, OPENING, PROOF_1, PROOF_2, PROOF_NEW, RECEIPT, SHIPMENT, STAMP, changedCandidate, changedClaim, newClaim,
   secondDelivery, stockChange, studioRequest,
 } from "@/lib/appRequestCases";
 import { formatCardDate } from "@/lib/cardFields";
@@ -44,29 +44,31 @@ function read(call: AppRequestCall, files?: Parameters<typeof studioChange>[1]):
 /** The call of an update of one record with this data. */
 const update = (data: unknown): AppRequestCall => studioRequest("Visits", "object:visit.update", "Change a record of visit.", { id: SHIPMENT, data }).call;
 const create = (data: unknown): AppRequestCall => studioRequest("Visits", "object:visit.create", "Add a record to visit.", { data }).call;
-/** The address (the path, and the object with its verb) and the id of the record. */
-const FRAME = 3;
+/** The label of each field of the readable part, with the fields of the lines and the files. */
+const labelsOf = (call: AppRequestCall, files?: Parameters<typeof studioChange>[1]) => {
+  const { rows, files: own } = studioChange(call, files);
+  return [...rows.flatMap((r) => (isLine(r) ? r.rows : [r])), ...own].map((r) => r.label);
+};
 
 describe("the real requests read in words", () => {
-  it("a second delivery in Shipments: no id, no slot, and the counts", () => {
+  it("a second delivery in Shipments: each field has its row, and no id is in sight", () => {
     const { call, card } = secondDelivery();
     const now = at("2026-12-24T10:15:42Z");
     expect(read(call, card.files)).toEqual([
-      "Stage: delivered", "Receiver: Farah Shaikh", `Delivered at: ${now}`, "Event count: 3", `Last event at: ${now}`,
-      "Files: <Empty list>",
+      "Stage: delivered", "Receiver: Farah Shaikh", `Delivered at: ${now}`, "Earlier proof: <2 ids>", "Event count: 3", `Last event at: ${now}`,
+      "Files: <None>",
       ["Events, line 1 <Adds a line>", "Kind: delivered", "Stage: delivered", `Happened at: ${now}`, "Author: Asha Kulkarni",
         "Author email: asha@example.in", `Saved at: ${now}`, "Position: 3", "Place: Nagpur", "Note: Left with the guard at gate 2.",
-        "Receiver: Farah Shaikh"],
+        "Receiver: Farah Shaikh", "Slot: <1 id>"],
     ]);
     const change = studioChange(call, card.files);
-    // The address, the record, `earlier_proof` (two ids in one text) and the slot of the line.
-    expect(change.technical).toBe(FRAME + 2);
+    expect(change.below).toBe("The target, the record id, the version and each id in the list are below.");
     expect(change.files.map((f) => [f.label, f.items?.length])).toEqual([["Proof", 3]]);
     const shown = JSON.stringify([change.rows, change.files]);
     for (const id of [SHIPMENT, PROOF_1, PROOF_2, PROOF_NEW, "studio/apps"]) expect(shown).not.toContain(id);
-    // The fold holds the whole call, less the value of the file field, as each card shows it.
+    // The fold holds the whole call with the stamp of the record, less the value of the file field.
     const exact = change.exact.map((r) => r.value).join("\n");
-    for (const text of [`${SHIPMENT}:3`, `${PROOF_1},${PROOF_2}`, "earlier_proof", "2026-12-24T10:15:42Z", "/studio/apps/", "object:shipment.update"]) {
+    for (const text of [`${SHIPMENT}:3`, `${PROOF_1},${PROOF_2}`, "earlier_proof", "2026-12-24T10:15:42Z", "/studio/apps/", "object:shipment.update", STAMP]) {
       expect(exact).toContain(text);
     }
     expect(exact).not.toContain(PROOF_NEW);
@@ -78,10 +80,10 @@ describe("the real requests read in words", () => {
     expect(read(call, card.files)).toEqual([
       "On hand: 8", "Move count: 7", `Last move at: ${now}`,
       ["Moves, line 1 <Adds a line>", "Kind: out", "Quantity: 4", "Stock after: 8", "Author: Asha Kulkarni", "Author email: asha@example.in",
-        `Moved at: ${now}`, "Position: 7", "Reason: Pump 3, job 118"],
-      "Files: <Empty list>",
+        `Moved at: ${now}`, "Position: 7", "Reason: Pump 3, job 118", "Slot: <1 id>"],
+      "Files: <None>",
     ]);
-    expect(studioChange(call).technical).toBe(FRAME + 1);
+    expect(studioChange(call).below).toBe("The target, the record id and each id in the list are below.");
   });
 
   it("a new claim with three lines: each amount in its currency, and the file by its name", () => {
@@ -96,8 +98,8 @@ describe("the real requests read in words", () => {
       ["Lines, line 2 <Adds a line>", "Spent on: 21 Dec 2026", "Category: stay", "Amount: ₹3,200.00", "Reason: One night, two people", "Position: 2"],
       ["Lines, line 3 <Adds a line>", "Spent on: 22 Dec 2026", "Category: meals", "Amount: ₹612.50", "Reason: Lunch with the customer", "Position: 3"],
     ]);
-    // A create names no record, so only the address is technical.
-    expect(studioChange(call, card.files).technical).toBe(2);
+    // A create names no record and has no stamp, so only the target is out.
+    expect(studioChange(call, card.files).below).toBe("The target is below.");
   });
 
   it("an edit of a claim: a cleared field, a changed line, a new line, and a line that the app marks as removed", () => {
@@ -110,16 +112,16 @@ describe("the real requests read in words", () => {
       ["Lines, line 3 <Changes a line>", "Removed: Yes"],
     ]);
     const change = studioChange(call, card.files);
-    expect(change.technical).toBe(FRAME + 2);
+    expect(change.below).toBe("The target, the record id, the version and each line id are below.");
     for (const id of [CLAIM, LINE_1, LINE_2, RECEIPT]) expect(JSON.stringify(change.rows)).not.toContain(id);
     expect(change.exact.map((r) => r.value).join("\n")).toContain(LINE_2);
   });
 
-  it("a candidate with a relation: the card says that the record links, and counts the id", () => {
+  it("a candidate with a relation: the card says that the record links, and shows no id", () => {
     const change = studioChange(changedCandidate().call);
     expect(change.rows).toContainEqual(expect.objectContaining({ label: "Opening", words: "Linked to 1 record" }));
     expect(change.rows).toContainEqual(expect.objectContaining({ label: "Phone", words: "Cleared" }));
-    expect(change.technical).toBe(FRAME + 1);
+    expect(change.below).toBe("The target, the record id and each id in the list are below.");
     expect(JSON.stringify(change.rows)).not.toContain(OPENING);
   });
 });
@@ -158,15 +160,25 @@ describe("the values", () => {
 
 describe("what is technical", () => {
   const TWO = [PROOF_1, PROOF_2];
+  const ADDRESS = "The target and the record id are below.";
   it.each([
-    ["one id", SHIPMENT], ["an id in upper case", UPPER], ["an id with a place", `${SHIPMENT}:3`], ["ids with a comma", TWO.join(",")],
-    ["a list of ids", TWO],
-  ])("%s leaves the list and is counted", (_name, value) => {
+    ["one id", SHIPMENT, "1 id"], ["an id in upper case", UPPER, "1 id"], ["an id with a place", `${SHIPMENT}:3`, "1 id"],
+    ["two ids with a comma", TWO.join(","), "2 ids"], ["a list of two ids", TWO, "2 ids"], ["a list of one id", [SHIPMENT], "1 id"],
+  ])("keeps the row of each field that holds %s, and shows no id", (_name, value, words) => {
     expect(isTechnical(value)).toBe(true);
-    const change = studioChange(update({ ref: value, note: "x" }));
-    expect(change.rows.map((r) => r.label)).toEqual(["Note"]);
-    expect(change.technical).toBe(FRAME + 1);
+    // A caller can point a text field at another record, so the member must see that the field changes.
+    const call = update({ approved_by: value, note: "x", events: [{ data: { owner_id: value } }] });
+    expect(read(call)).toEqual([`Approved by: <${words}>`, "Note: x", ["Events, line 1 <Adds a line>", `Owner id: <${words}>`]]);
+    const change = studioChange(call);
+    expect(change.below).toBe("The target, the record id and each id in the list are below.");
     expect(change.exact.map((r) => r.value).join("\n")).toContain(Array.isArray(value) ? value[0] : value);
+  });
+
+  it("gives each field of the change a row, for each kind of value", () => {
+    const data = { a: SHIPMENT, b: TWO, c: { id: PROOF_1 }, d: [{ id: PROOF_1 }], e: null, f: [], g: "", h: {}, i: [[]], j: 0, k: false, l: `${SHIPMENT}:1` };
+    expect(labelsOf(update({ ...data, lines: [{ data }, { id: LINE_1, data }] }))).toEqual(
+      [0, 1, 2].flatMap(() => Object.keys(data).map((k) => k.toUpperCase())));
+    expect(labelsOf(create(data))).toHaveLength(Object.keys(data).length);
   });
 
   it.each([
@@ -177,7 +189,7 @@ describe("what is technical", () => {
   ])("shows a value of one character more whole: %s", (_name, value) => {
     expect(isTechnical(value)).toBe(false);
     expect(read(update({ ref: value }))).toEqual([`Ref: ${value}`]);
-    expect(studioChange(update({ ref: value })).technical).toBe(FRAME);
+    expect(studioChange(update({ ref: value })).below).toBe(ADDRESS);
   });
 
   it("shows an id with a control character, whole and less the control", () => {
@@ -186,7 +198,7 @@ describe("what is technical", () => {
 
   it("shows a list with one id and one text whole", () => {
     expect(read(update({ refs: [PROOF_1, "pay Ravi"] }))).toEqual([`Refs: ${PROOF_1} | pay Ravi`]);
-    expect(studioChange(update({ refs: [PROOF_1, "pay Ravi"] })).technical).toBe(FRAME);
+    expect(studioChange(update({ refs: [PROOF_1, "pay Ravi"] })).below).toBe(ADDRESS);
   });
 
   it("counts the records of a list of links, and shows a link with more than an id whole", () => {
@@ -200,17 +212,38 @@ describe("what is technical", () => {
     const call: AppRequestCall = { method: "DELETE", path: `/crm/deals/${SHIPMENT}`, query: [["uses", "object:visit.update; all"], ["notify", "all"]],
       body: { id: "all of them", data: {} } };
     expect(read(call)).toEqual([`Target: DELETE /crm/deals/${SHIPMENT}`, "Uses: object:visit.update; all", "Notify: all", "Record id: all of them"]);
-    expect(studioChange(call).technical).toBe(0);
+    expect(studioChange(call).below).toBe("The exact text of each value is below.");
     // The method is a part of the door too.
     expect(read({ ...update({}), method: "DELETE" })[0]).toMatch(/^Target: DELETE \/studio\/apps\//);
+    // An odd path keeps the whole target in the list, with its query.
+    const odd = { ...update({}), path: "/studio/apps/all/actions/x" };
+    expect(read(odd)).toEqual(["Target: POST /studio/apps/all/actions/x", "Uses: object:visit.update"]);
+    expect(studioChange(odd).below).toBe("The record id is below.");
+    // A query that is not the one of the door shows, and the path is still out.
+    const query = { ...update({}), query: [["uses", "object:visit.update"], ["notify", "all"]] as [string, string][] };
+    expect(read(query)).toEqual(["Notify: all"]);
+    expect(studioChange(query).below).toBe(ADDRESS);
   });
 
-  it("says that a change holds technical values only, and never shows an empty list", () => {
-    expect(studioChange(update({ ref: SHIPMENT }))).toMatchObject({ rows: [], technical: FRAME + 1, empty: "Technical values only" });
-    expect(studioChange({ method: "POST", path: update({}).path, body: { id: SHIPMENT } })).toMatchObject({ rows: [], technical: 2, empty: "Technical values only" });
-    expect(studioChange({})).toMatchObject({ rows: [], technical: 0, empty: "No values" });
-    expect([0, 1, 5].map(technicalLine)).toEqual(["No value is left out.",
-      "1 technical value is left out, such as an id.", "5 technical values are left out, such as an id."]);
+  it("says that a change names no field, and never shows an empty list", () => {
+    expect(studioChange(update({}))).toMatchObject({ rows: [], empty: "No fields", below: ADDRESS });
+    expect(studioChange({ method: "POST", path: update({}).path, body: { id: SHIPMENT } })).toMatchObject({ rows: [], empty: "No fields", below: ADDRESS });
+    expect(studioChange({})).toMatchObject({ rows: [], empty: "No fields", below: "The exact text of each value is below." });
+  });
+
+  it("says in one sentence what is below, for each set of parts", () => {
+    expect(belowLine([])).toBe("The exact text of each value is below.");
+    expect(belowLine(["the target"])).toBe("The target is below.");
+    expect(belowLine(["each id in the list"])).toBe("Each id in the list is below.");
+    expect(belowLine(["the target", "the record id", "the version", "each line id", "each id in the list"]))
+      .toBe("The target, the record id, the version, each line id and each id in the list are below.");
+  });
+
+  it("shows the stamp of the record in the fold, and says so", () => {
+    const change = studioChange({ ...update({ note: "x" }), if_match: STAMP });
+    expect(change.exact).toContainEqual({ key: "if_match", label: "Version", value: STAMP });
+    expect(change.below).toBe("The target, the record id and the version are below.");
+    expect(change.rows.map((r) => r.label)).toEqual(["Note"]);
   });
 });
 
@@ -221,10 +254,10 @@ describe("the labels are text of the app", () => {
   });
 
   it("keeps the key of a field that reads as a word of the card", () => {
-    expect(changeLabels(["target", "version", "record_id", "line_id", "approve", "technical_values", "cleared"])).toEqual([
-      'Field "target"', 'Field "version"', 'Field "record_id"', 'Field "line_id"', 'Field "approve"', 'Field "technical_values"', 'Field "cleared"']);
-    expect(changeLabels(["Events, line 1", "3 technical values", "Adds a line"])).toEqual([
-      'Field "Events, line 1"', 'Field "3 technical values"', 'Field "Adds a line"']);
+    expect(changeLabels(["target", "version", "record_id", "line_id", "approve", "cleared"])).toEqual([
+      'Field "target"', 'Field "version"', 'Field "record_id"', 'Field "line_id"', 'Field "approve"', 'Field "cleared"']);
+    expect(changeLabels(["Events, line 1", "2 ids", "Adds a line"])).toEqual([
+      'Field "Events, line 1"', 'Field "2 ids"', 'Field "Adds a line"']);
   });
 
   it("keeps two keys with one label apart", () => {
@@ -245,15 +278,16 @@ describe("the labels are text of the app", () => {
 });
 
 describe("a value that imitates the card", () => {
-  it.each(["Cleared", "cleared.", "\u200bCLEARED", "“Cleared”", "3 technical values", "1 technical value is left out, such as an id.", "No value is left out.",
-    "Linked to 1 record", "Adds a line", "Empty list", "Removes a file"])("puts a text that reads as the card in quotes: %s", (text) => {
+  it.each(["Cleared", "cleared.", "\u200bCLEARED", "“Cleared”", "1 id", "2 ids", "2\u00a0IDS", "2 id\u200bs", "２ ids", "(1 id)", "3 technical values",
+    "The target is below.", "The target, the record id and each id in the list are below.", "Linked to 1 record", "Adds a line", "None", "No fields",
+    "Removes a file"])("puts a text that reads as the card in quotes: %s", (text) => {
     expect(readsAsCard(text)).toBe(true);
     expect(read(update({ note: text }))).toEqual([`Note: "${text}"`]);
     expect(read(update({ notes: [text, "x"] }))).toEqual([`Notes: "${text}" | x`]);
   });
 
   it("leaves each other text alone", () => {
-    for (const text of ["Cleared by customs", "Yes", "Delivered", "Line 2"]) expect(read(update({ note: text }))).toEqual([`Note: ${text}`]);
+    for (const text of ["Cleared by customs", "Yes", "Delivered", "Line 2", "2 ideas", "1 id card for Ravi", "The target price", "None of these"]) expect(read(update({ note: text }))).toEqual([`Note: ${text}`]);
   });
 });
 
@@ -287,9 +321,9 @@ describe("the lines", () => {
     expect(read(update({ events: [{ data: { more: deep } }] }))).toEqual([["Events, line 1 <Adds a line>", `More: ${JSON.stringify(deep, null, 2)}`]]);
   });
 
-  it("says when a line holds technical values only, and when it holds none", () => {
+  it("says when a line names no field", () => {
     expect(read(update({ events: [{ data: { slot: `${SHIPMENT}:1` } }, { id: LINE_1, data: {} }] }))).toEqual([
-      ["Events, line 1 <Adds a line>", "<Technical values only>"], ["Events, line 2 <Changes a line>", "<No values>"]]);
+      ["Events, line 1 <Adds a line>", "Slot: <1 id>"], ["Events, line 2 <Changes a line>", "<No fields>"]]);
   });
 
   it("leaves the files of a line to their own row, and says no more about that line", () => {

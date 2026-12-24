@@ -10,8 +10,9 @@
  * `lib/appRequestChange.ts` holds each rule of the words, and this file only draws them:
  *
  * - The words of the card are muted ("Cleared", "Adds a line"). A value has the colour of a value.
- * - Under the list, one line says how many technical values the list leaves out. The fold "Show the exact values"
- *   holds the whole call. It is shut at first, and it stays in the page, so find-in-page opens it.
+ * - Each field has its row. A value that is only an id reads "1 id", so a member sees that the field changes.
+ * - Under the list, one line says what the fold holds and the list does not. The fold "Show the exact values" holds the
+ *   whole call. It is shut at first, and it stays in the page, so find-in-page opens it.
  *
  * Each value is a React text node, never inner HTML. Fence: `components/AppRequestCard.test.ts`.
  */
@@ -19,7 +20,7 @@
 import CardFieldValue from "@/components/CardFieldValue";
 import CollapsibleSection from "@/components/ui/Collapsible";
 import type { AppRequestCall, AppRequestFile, PayloadRow } from "@/lib/appRequest";
-import { EXACT_LABEL, FILE_ID_LINE, studioChange, technicalLine, type ChangeLine, type ChangeRow } from "@/lib/appRequestChange";
+import { EXACT_LABEL, FILE_ID_LINE, studioChange, type ChangeLine, type ChangeRow } from "@/lib/appRequestChange";
 
 const LIST_CLASS = "space-y-1 rounded-md border border-border bg-background/60 px-2.5 py-2";
 
@@ -98,7 +99,7 @@ function LineGroup({ line }: { line: ChangeLine }) {
   );
 }
 
-/** The change of a Studio request: the readable list, the count of what it leaves out, and the fold with the whole call. */
+/** The change of a Studio request: the readable list, the line that says what is below, and the fold with the whole call. */
 export default function AppRequestChange({ call, files }: { call: AppRequestCall; files?: readonly AppRequestFile[] | null }) {
   const change = studioChange(call, files);
   return (
@@ -109,9 +110,7 @@ export default function AppRequestChange({ call, files }: { call: AppRequestCall
         {change.rows.map((row, i) => ("rows" in row ? <LineGroup key={i} line={row} /> : <FieldRow key={i} row={row} />))}
         {change.files.map((row) => <AppRequestRow key={row.key} row={row} />)}
       </dl>
-      <p className="break-words text-[11px] text-muted-foreground" data-app-request-technical={change.technical}>
-        {technicalLine(change.technical)}
-      </p>
+      <p className="break-words text-[11px] text-muted-foreground" data-app-request-below="">{change.below}</p>
       <div data-app-request-exact="">
         <CollapsibleSection label={EXACT_LABEL} defaultOpen={false} keepMounted>
           <dl className={LIST_CLASS}>

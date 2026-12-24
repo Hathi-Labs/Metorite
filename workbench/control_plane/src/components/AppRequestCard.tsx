@@ -30,9 +30,10 @@
  * its field (`card.files`). The card never shows a file id.
  *
  * **A Studio request reads in words** (task 6727). `AppRequestChange` draws one row for each field, and one group for
- * each line. It leaves out a technical value (an id), and it says how many. Rule 1 stays: the fold "Show the exact
- * values" under it holds the whole call, as each other card shows it. The rows of a request of another source did not
- * change. A field key is text of the app too, so a label comes from the key and never from the manifest.
+ * each line. No field is ever missing: a value that is only an id reads "1 id". The target, the id and the version of
+ * the record are not in the list, and a line says so. Rule 1 stays: the fold "Show the exact values" under it holds the
+ * whole call, as each other card shows it. The rows of a request of another source did not change. A field key is text
+ * of the app too, so a label comes from the key and never from the manifest.
  *
  * A new card ignores a click for `ARM_MS`, as the approval card of the chat
  * does, so the second click of a double click never decides a card that the

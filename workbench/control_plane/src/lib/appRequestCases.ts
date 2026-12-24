@@ -36,6 +36,8 @@ export const LINE_2 = "22222222-aaaa-4bbb-8ccc-000000000002";
 export const RECEIPT = "33333333-aaaa-4bbb-8ccc-000000000001";
 export const OPENING = "44444444-aaaa-4bbb-8ccc-000000000001";
 export const CANDIDATE = "55555555-aaaa-4bbb-8ccc-000000000001";
+/** The stamp of the record. The gateway keeps it for a change that names a file field, and never for a new record. */
+export const STAMP = "2026-12-24T09:00:00.123456+00:00";
 export const NOW = Date.parse("2026-12-24T10:15:42Z");
 
 const BY = { name: "Asha Kulkarni", email: "asha@example.in", now: NOW };
@@ -51,7 +53,7 @@ export function studioRequest(app: string, uses: string, title: string, body: un
     card: { app_name: app, title, class_line: `You can undo this in ${app}.`, client: "Studio", ...(files.length ? { files } : {}) },
     call: {
       method: "POST", template: "/studio/apps/{app_id}/actions/{action}", path: `/studio/apps/${PKG}/actions/${uses}`,
-      query: [["uses", uses]], body, if_match: files.length ? "2026-12-24T09:00:00.123456+00:00" : null,
+      query: [["uses", uses]], body, if_match: files.length && Object.hasOwn(body as object, "id") ? STAMP : null,
     },
     expires_at: "2099-01-01T10:00:00+00:00", created_at: "2026-12-24T10:15:43+00:00", decided_at: null,
   };
