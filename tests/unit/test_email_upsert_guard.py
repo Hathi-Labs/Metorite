@@ -301,11 +301,11 @@ class TestTheGuardOnARealDatabase:
         # The guard sees the same value, so a flag that stays writes no row.
         assert (second.xmin == first.xmin) is want and wrote is not want
 
-    @pytest.mark.parametrize(("inline", "rows"), [(True, 2), (False, 0)])
-    async def test_the_body_backfill_stores_an_inline_file(self, private_db, inline, rows):
+    @pytest.mark.parametrize("inline", [True, False])
+    async def test_the_body_backfill_stores_each_file(self, private_db, inline):
         """Task 6040: the backfill set the flag and stored no row, so the next
-        list of Outlook hid the inline PDF for good. A mail with no inline
-        file waits for its open, as before."""
+        list of Outlook hid the inline PDF for good. Task 6695: a normal file
+        gets its row too, because the facts job reads a file from its row."""
         from email_ingestion import body_backfill
         from email_ingestion.providers.base import Attachment
         from sqlalchemy import text
@@ -334,8 +334,8 @@ class TestTheGuardOnARealDatabase:
             stored = c.execute(text(
                 "SELECT count(*) FROM email_attachments a JOIN email_messages e "
                 "ON e.id = a.message_id WHERE e.provider_message_id = :p"), {"p": pmid})
-            assert stored.scalar_one() == rows
-        assert _flag(private_db, pmid) is inline
+            assert stored.scalar_one() == 2
+        assert _flag(private_db, pmid) is True
 
     async def test_rule_labels_on_a_non_authoritative_provider_write_nothing(
         self, private_db,
