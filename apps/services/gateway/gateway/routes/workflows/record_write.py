@@ -404,7 +404,7 @@ async def _titles(card: _Card, field: Any, ids: list[str]) -> str:
         title = names.get(rid)
         if not names:
             out.append(f"a record outside this app ({_quoted(field.to)}), "
-                       "and this card cannot show its name")
+                       "and its name is not known here")
         elif title is None:
             out.append(GONE_RECORD)
         else:

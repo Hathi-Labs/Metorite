@@ -109,6 +109,9 @@ The scheduler process must run too (`WORKFLOW_SCHEDULER_ENABLED`), because its s
 - The card does not check a required field. The write does, so a yes can end in a plain refusal.
 - The card collapses white space, and a date and time shows no seconds.
 - The card of an update shows the new values and no old value.
+- The card shows no id. So two linked records with one title look the same, and a record with no title has no other mark.
+- The card names at most 200 linked records. Each one after that reads as gone, and the write still keeps it.
+- The title of a linked record can change after the card. The yes binds the record and not its title.
 - A rush of events can also leave a row "rush of events", next to the row of the cap.
 - Runs that reach the gate at the same time each write a row of the cap.
 - A card from before the flip never writes, because it does not name the version of the app.

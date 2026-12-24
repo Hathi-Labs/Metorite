@@ -2192,8 +2192,8 @@ class TestTheWriteOfARecordChangeOnARealDatabase:
         assert _values(c, made) == [
             "- `text`: `Set`",
             f"- `Parts`: `Nut`, `Bolt`, {record_write.NO_TITLE}",
-            "- `Company`: a record outside this app (`crm.company`), and this card cannot show "
-            "its name",
+            "- `Company`: a record outside this app (`crm.company`), and its name is "
+            "not known here",
             "- `Days`: `2026-12-24`, `2026-12-25`",
             "- `Steps`, line 1:", "  - `What`: `Turn`", "  - `Part`: `Nut`",
             "- `Steps`, line 2:", "  - `What`: (empty)"]
