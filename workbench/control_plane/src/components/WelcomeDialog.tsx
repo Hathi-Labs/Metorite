@@ -519,7 +519,18 @@ function WelcomeDialogInner() {
       <Modal
         open
         onClose={apps ? leaveApps : dismiss}
-        title={apps ? APPS_STEP : greets ? welcomeTitle(access.organization?.display_name, productName()) : QUESTION}
+        title={
+          apps ? (
+            APPS_STEP
+          ) : greets ? (
+            // The kit cuts a long title. A company name wraps instead.
+            <span className="whitespace-normal break-words">
+              {welcomeTitle(access.organization?.display_name, productName())}
+            </span>
+          ) : (
+            QUESTION
+          )
+        }
         description={
           apps
             ? "A ticked app shows in your sidebar, under its own category."

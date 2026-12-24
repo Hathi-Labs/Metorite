@@ -1,6 +1,6 @@
 # Onboarding — the first hour of a founder and of a member
 
-**Status: ACTIVE, 2026-11-02. OB-1b and OB-1c are built dark, 2026-12-04.** Verified against code on 2026-11-02, at
+**Status: ACTIVE, 2026-11-02. OB-1b and OB-1c are built dark, 2026-12-04. OB-4 is built dark, 2026-12-24.** Verified against code on 2026-11-02, at
 `origin/main` `a5cbbdee2`. Board row: **WS-OB** (`work_plan.md` §2). Metorite:
 the Onboarding project, epics 669 and 1351. The owner accepted §9 on 2026-11-02,
 recorded as **D150**. The owner accepted §12.10 the same day, recorded as

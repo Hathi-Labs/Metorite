@@ -458,8 +458,10 @@ test.describe("a slow server never holds the founder's welcome open", () => {
 
 // ── OB-4: one welcome dialog, where My Day draws the Get started card ───────
 //
-// Mutation, seen to fail first: drop `founderStep` from `inviteOpen`, and the
-// founder's second dialog comes back.
+// Two mutations, and each one fails a case here. Drop `founderStep` from
+// `next`, and the founder's second dialog comes back. Drop it from
+// `inviteOpen`, and that dialog shows for a moment to a founder who answered
+// before, so that case records each dialog that ever appears.
 
 const ONE = { myDay: true, card: true };
 const oneDialog = (page: Page, org: string) => page.getByRole("dialog", { name: `Welcome to ${org}` });
@@ -512,10 +514,33 @@ test.describe("one welcome dialog (OB-4)", () => {
 
   test("a founder who answered before gets no dialog, and the mark leaves the address", async ({ page }) => {
     await stub(page, { ...EMPTY, answered: "skipped" }, { me: FOUNDER, ...ONE });
+    await page.addInitScript(() => {
+      const seen: string[] = [];
+      (window as unknown as { dialogsSeen: string[] }).dialogsSeen = seen;
+      new MutationObserver((changes) => {
+        for (const change of changes)
+          for (const node of change.addedNodes)
+            if (node instanceof Element && (node.matches('[role="dialog"]') || node.querySelector('[role="dialog"]')))
+              seen.push(node.textContent ?? "");
+      }).observe(document, { childList: true, subtree: true });
+    });
     await page.goto("/?welcome=new-org");
     await expect(page.getByTestId("get-started")).toBeVisible();
     await expect(page).toHaveURL(/localhost:\d+\/$/);
     await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await page.evaluate(() => (window as unknown as { dialogsSeen: string[] }).dialogsSeen)).toEqual([]);
+  });
+
+  test("a long company name wraps in the title, and is not cut", async ({ page }) => {
+    const long = "Hathi Laboratories International Manufacturing and Research Private Limited";
+    await page.setViewportSize({ width: 390, height: 844 });
+    await stub(page, EMPTY, { me: { ...MEMBER, organization: { ...MEMBER.organization, display_name: long } }, ...ONE });
+    await page.goto("/");
+    const title = oneDialog(page, long).getByText(`Welcome to ${long}`);
+    await expect(title).toBeVisible();
+    // Each line of the name is inside the box that would cut it.
+    expect(await title.evaluate((el) => el.parentElement!.scrollWidth <= el.parentElement!.clientWidth)).toBe(true);
+    expect(await title.evaluate((el) => el.getClientRects().length)).toBeGreaterThan(1);
   });
 
   test("Change my layout keeps the question and the apps step", async ({ page }) => {
