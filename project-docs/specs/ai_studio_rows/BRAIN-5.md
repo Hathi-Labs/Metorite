@@ -176,6 +176,8 @@ The offer is no security boundary. The save, the publish and the run keep their 
 - The target app must belong to the owner of the workflow, as in 5b. The source app can be an installed one.
 - An installed app gives values only from a list that it shows, with a `list` or `get` action.
 - The card shows no old value of an update.
+- The card is a task of the owner, and it keeps its text. So its values stay readable there after a delete of the record, and after the owner loses the right to it.
+- An installed app follows its installed version. When a newer version computes a field from a sensitive one, the store withholds the value. The card then says "(empty, not set)", and no value leaks.
 - The editor shows a message at a value until 5d-2. The workflow helper calls such a step wrong until 5e, so it cannot finish an edit of that workflow.
 - A value of another record, a value of a deleted record and a value of an AI step are not built.
 
