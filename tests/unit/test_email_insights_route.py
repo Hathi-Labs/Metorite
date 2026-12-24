@@ -449,8 +449,8 @@ class TestTheTool:
                  "total can be too low, and an empty answer does not prove none. Say so, with "
                  "the number.")
         failed = ("Mail of this period that Insights could not read: 2. It can include mail "
-                  "that is in the trash now. Its facts can be missing, so a total can be too "
-                  "low. Say so.")
+                  "that is in the trash now. Its facts can be missing or can count twice, so a "
+                  "total can be wrong. Say so.")
         off = ("Mailboxes here with Insights off: 1. Insights does not read their mail, so a "
                "total can be too low. Say so.")
         assert await says({**none, "waiting": 12}) == [waits.format("12")]
@@ -1465,7 +1465,7 @@ class TestTheMailThatWaits:
         assert (await u.read())["unread"] == {**NONE, "gave_up": 4}
         out = await u.tool(monkeypatch)
         assert out[2].startswith("Mail of this period that Insights could not read: 4.")
-        assert "too low" in out[2]
+        assert "so a total can be wrong" in out[2]
 
     async def test_a_mailbox_with_insights_off_is_named(self, u, monkeypatch):
         shut = _mailbox(u.admin, org=u.org, owner=u.owner, label="off", opted_in=False)
