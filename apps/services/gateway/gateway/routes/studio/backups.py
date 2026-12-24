@@ -1,0 +1,294 @@
+"""The backup routes of a Studio app (STU-MCP S3a-1, task 6507).
+
+Spec: ``project-docs/specs/ai_studio.md`` §6.9, "S3: the data". The store is
+``gateway/studio/data_backups.py``. Fence, R8:
+``tests/unit/test_studio_data_backup_r8.py``.
+
+* ``POST /studio/packages/{id}/backups`` starts a backup of the data.
+* ``GET .../backups/{backup_id}`` reads its state and its counts.
+* ``GET .../backups/{backup_id}/records`` reads one page of one table.
+* ``GET .../backups/{backup_id}/files`` lists one page of its files (S3a-2).
+* ``GET .../backups/{backup_id}/files/{file_id}`` gives the bytes of one file.
+* ``POST .../backups/{backup_id}/import`` stages records for a migration (S3b-1),
+  behind ``STUDIO_DATA_MIGRATE_ORGS`` too. It changes no live record.
+
+**Who.** Only the owner of the app. Each other caller gets the refusal of the
+draft routes (``packages._no_draft``). ``STUDIO_DATA_HANDOVER_ORGS`` gates each
+route, for a person too, and its answer is 404 while it leaves the org out. A
+signed agent also needs ``studio:release`` at branch 0.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import uuid
+from typing import Any
+
+from acb_auth import UserContext, get_current_user
+from fastapi import Depends, HTTPException, Query, Request
+from fastapi.responses import Response
+from gateway.db import tenant_session as _tenant_session
+from gateway.routes.studio import flags
+from gateway.routes.studio.actions import NOT_FOUND, router
+from gateway.routes.studio.files import file_response
+from gateway.routes.studio.packages import (
+    _based_on,
+    _no_draft,
+    _package_id,
+    _parse_json,
+    _raw_body,
+    _store_errors,
+    _unprocessable,
+)
+from gateway.studio import data_backups, data_migrate
+from gateway.studio import packages_store as store
+
+#: How long the POST waits for a small copy. The edge stops a call after 10 s.
+START_WAIT_SECONDS = 5.0
+
+NO_BACKUP = "This app has no such backup, or the backup has expired. Make a new one."
+NO_OBJECT = "This backup has no table of that name."
+NO_FILE = "This backup has no such file."
+FILE_LOST = "The bytes of this file are gone from the store. A new backup does not help."
+FILE_WITHHELD = ("The app made this PDF from its records, and the app holds a sensitive field. "
+                 "The file stays in the backup.")
+#: S3b-1. The most bytes of one import. The edge takes 1 MB for a whole call.
+MAX_IMPORT_BYTES = 2 * 1024 * 1024
+IMPORT_OVER_CAP = "One import holds at most 2 MB. Send fewer records in each call."
+#: The pattern of ``idempotency_key`` on the edge.
+_IMPORT_KEY = re.compile(r"[A-Za-z0-9._:-]{8,128}")
+BAD_IMPORT = ("The body is {\"tree_sha\", \"object\", \"records\", \"key\"}, with 1 to "
+              f"{data_migrate.IMPORT_RECORDS} records and a key of 8 to 128 "
+              "letters, digits and . _ : -. "
+              "start_over is true or false.")
+NO_TABLE = "The draft has no table of that name. Push the draft first."
+USED = "A migration used this backup, or the backup has expired. Make a new one."
+DO_NOT_FIT = "The records do not fit the draft. Nothing of this call was staged."
+STAGED_FULL = "The staged records pass the limit of the organization. Nothing of this call was staged."
+NOT_READY = "This backup is not ready. Read its state first."
+
+
+def handover_user(user: UserContext = Depends(get_current_user)) -> UserContext:
+    """The caller, or 404 while the flag leaves the org out. It is a
+    dependency, so a dark route answers 404 before it reads a parameter."""
+    if not flags.data_handover_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    return user
+
+
+def migrate_user(user: UserContext = Depends(handover_user)) -> UserContext:
+    """The caller, or 404 while ``STUDIO_DATA_MIGRATE_ORGS`` leaves the org out."""
+    if not flags.data_migrate_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    return user
+
+
+def _via(user: UserContext) -> str | None:
+    """The connection of the agent, or None for a person."""
+    return user.agent.actor_via if user.agent is not None else None
+
+
+def _backup_id(value: str) -> str:
+    try:
+        return str(uuid.UUID(value))
+    except ValueError:
+        raise _no_backup() from None
+
+
+def _no_backup() -> HTTPException:
+    return HTTPException(status_code=404, detail={"code": "no_backup", "message": NO_BACKUP})
+
+
+def _out(b: data_backups.Backup) -> dict[str, Any]:
+    ready = b.state == data_backups.READY
+    return {"backup_id": b.id, "state": b.state, "failure": b.failure,
+            "app_version": b.app_version, "created_at": b.created_at,
+            "expires_at": b.expires_at, "bytes": b.bytes,
+            "counts": b.summary.get("counts", {}) if ready else {},
+            "objects": b.summary.get("objects", []) if ready else [],
+            "needed_bytes": b.summary.get("needed"), "limit_bytes": b.summary.get("limit")}
+
+
+async def _owned(db: Any, user: UserContext, pid: str) -> None:
+    if await store.get_package(db, user.email, pid) is None:
+        raise await _no_draft(db, user, pid)
+
+
+@router.post("/packages/{package_id}/backups", status_code=201)
+async def start_backup(package_id: str,
+                       user: UserContext = Depends(handover_user)) -> dict[str, Any]:
+    """Start a backup of the data of an app of the caller. A copy that runs
+    already is the answer, with ``created`` false. A small copy is ready in
+    this answer. For a large one, read the state again."""
+    pid = _package_id(package_id)
+    via = _via(user)
+    async with _tenant_session() as db:
+        await _owned(db, user, pid)
+        with _store_errors():
+            backup, created = await data_backups.start(db, user.email, pid, via=via)
+    if created:
+        job = data_backups.launch(str(user.organization_id), pid, backup.id)
+        await asyncio.wait({job}, timeout=START_WAIT_SECONDS)
+        async with _tenant_session() as db:
+            backup = await data_backups.read(db, pid, backup.id) or backup
+    return {**_out(backup), "created": created}
+
+
+@router.get("/packages/{package_id}/backups/{backup_id}")
+async def get_backup(package_id: str, backup_id: str,
+                     user: UserContext = Depends(handover_user)) -> dict[str, Any]:
+    """The state of one backup, with the count of the records of each table."""
+    pid, bid = _package_id(package_id), _backup_id(backup_id)
+    async with _tenant_session() as db:
+        await _owned(db, user, pid)
+        backup = await data_backups.read(db, pid, bid)
+    if backup is None:
+        raise _no_backup()
+    return _out(backup)
+
+
+async def _ready(db: Any, user: UserContext, pid: str, bid: str) -> data_backups.Backup:
+    """The backup *bid* of an app of the caller, when it is ready, or raise."""
+    await _owned(db, user, pid)
+    backup = await data_backups.read(db, pid, bid)
+    if backup is None:
+        raise _no_backup()
+    if backup.state != data_backups.READY:
+        raise HTTPException(status_code=409, detail={
+            "code": "backup_not_ready", "message": NOT_READY})
+    return backup
+
+
+def _object_id(backup: data_backups.Backup, name: str) -> str:
+    found = next((o for o in backup.summary["objects"] if o["name"] == name), None)
+    if found is None:
+        raise HTTPException(status_code=404, detail={"code": "no_object", "message": NO_OBJECT})
+    return str(found["id"])
+
+
+async def _audit(db: Any, user: UserContext, backup: data_backups.Backup) -> None:
+    await data_backups.audit_read(
+        db, user.email, backup, via=_via(user),
+        connection=user.agent.connection_id if user.agent is not None else None)
+
+
+@router.get("/packages/{package_id}/backups/{backup_id}/records")
+async def list_backup_records(
+    package_id: str, backup_id: str,
+    object: str = Query(min_length=1, max_length=48),
+    cursor: str | None = Query(default=None, max_length=36),
+    limit: int = Query(default=data_backups.PAGE_RECORDS, ge=1, le=data_backups.PAGE_RECORDS),
+    user: UserContext = Depends(handover_user),
+) -> dict[str, Any]:
+    """One page of the records of one table of the backup, in id order: at most
+    500 records and 1 MB. ``cursor`` is the ``next_cursor`` of the last page.
+    ``withheld`` names each sensitive field, whose values are in no record."""
+    pid, bid = _package_id(package_id), _backup_id(backup_id)
+    async with _tenant_session() as db:
+        backup = await _ready(db, user, pid, bid)
+        oid = _object_id(backup, object)
+        withheld = (await data_backups.sensitive_keys(db, backup)).get(oid, [])
+        records, after = await data_backups.list_records(
+            db, backup, oid, withheld=withheld, after=cursor or "", limit=limit)
+        await _audit(db, user, backup)
+    return {"backup_id": backup.id, "object": object, "records": records, "withheld": withheld,
+            "next_cursor": after}
+
+
+@router.get("/packages/{package_id}/backups/{backup_id}/files")
+async def list_backup_files(
+    package_id: str, backup_id: str,
+    object: str = Query(min_length=1, max_length=48),
+    cursor: uuid.UUID | None = Query(default=None),
+    limit: int = Query(default=data_backups.PAGE_FILES, ge=1, le=data_backups.PAGE_FILES),
+    user: UserContext = Depends(handover_user),
+) -> dict[str, Any]:
+    """One page of the files of one table of the backup, in id order. It gives
+    no byte and no key of the store. A PDF that the app made is ``withheld`` when
+    a table of the app holds a sensitive field, because it prints the values."""
+    pid, bid = _package_id(package_id), _backup_id(backup_id)
+    async with _tenant_session() as db:
+        backup = await _ready(db, user, pid, bid)
+        files, after = await data_backups.list_files(
+            db, backup, _object_id(backup, object),
+            renders=not await data_backups.sensitive_keys(db, backup),
+            after=str(cursor) if cursor is not None else None, limit=limit)
+        await _audit(db, user, backup)
+    return {"backup_id": backup.id, "object": object, "files": files, "next_cursor": after}
+
+
+@router.get("/packages/{package_id}/backups/{backup_id}/files/{file_id}")
+async def get_backup_file(package_id: str, backup_id: str, file_id: uuid.UUID,
+                          user: UserContext = Depends(handover_user)) -> Response:
+    """The bytes of one file of the backup. It never reads the live file, so a
+    file that the app lost since then still opens."""
+    pid, bid = _package_id(package_id), _backup_id(backup_id)
+    async with _tenant_session() as db:
+        backup = await _ready(db, user, pid, bid)
+        found = await data_backups.read_file(db, backup, str(file_id))
+        if found is None:
+            raise HTTPException(status_code=404, detail={"code": "no_file", "message": NO_FILE})
+        # A link from before the level still names the PDF, so ask again here.
+        if found.object_key is None and await data_backups.sensitive_keys(db, backup):
+            raise HTTPException(status_code=422, detail={
+                "code": "file_withheld", "message": FILE_WITHHELD})
+        await _audit(db, user, backup)
+    # The session is closed. No byte of an upload is read while it is open.
+    try:
+        return await file_response(found, str(user.organization_id))
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        # The backup names the file, and the object store has no bytes for it.
+        raise HTTPException(status_code=410, detail={
+            "code": "file_lost", "message": FILE_LOST}) from None
+
+
+@router.post("/packages/{package_id}/backups/{backup_id}/import")
+async def import_records(package_id: str, backup_id: str, request: Request,
+                         user: UserContext = Depends(migrate_user)) -> dict[str, Any]:
+    """Stage records for the migration of an app of the caller (S3b-1). The body
+    is ``{"tree_sha", "object", "records", "key", "start_over"}``. Each record is
+    ``{"id", "data"}``: its new values, or null to remove it. No id means a new
+    record, and the answer gives its id. ``tree_sha`` names the draft that the
+    records fit, and another one is 409 ``draft_changed``.
+
+    It changes no live record. A record that does not fit is 422
+    ``records_do_not_fit``, and then nothing of the call is staged."""
+    pid, bid = _package_id(package_id), _backup_id(backup_id)
+    body = _parse_json(await _raw_body(request, MAX_IMPORT_BYTES, IMPORT_OVER_CAP))
+    tree = _based_on(body.get("tree_sha"), "$.tree_sha")
+    name, records, key = body.get("object"), body.get("records"), body.get("key")
+    start_over = body.get("start_over", False)
+    if (tree is None or not isinstance(name, str) or not isinstance(records, list)
+            or not 1 <= len(records) <= data_migrate.IMPORT_RECORDS
+            or not isinstance(key, str) or not _IMPORT_KEY.fullmatch(key)
+            or not isinstance(start_over, bool)):
+        raise _unprocessable(BAD_IMPORT)
+    async with _tenant_session() as db:
+        with _store_errors():
+            # The row lock of the draft comes first, then the lock of the backup.
+            if await store.name_draft_tree(db, user.email, pid, tree) is None:
+                raise await _no_draft(db, user, pid)
+            package = await store.get_package(db, user.email, pid)
+            backup = await _ready(db, user, pid, bid)
+            try:
+                done = await data_migrate.stage(
+                    db, user.email, backup, package.manifest.get("objects"), name, records,
+                    key=key, via=_via(user), start_over=start_over)
+            except data_migrate.NoDraftTable:
+                raise HTTPException(status_code=404, detail={
+                    "code": "no_table", "message": NO_TABLE}) from None
+            except data_migrate.BackupUsed:
+                raise HTTPException(status_code=409, detail={
+                    "code": "backup_used", "message": USED}) from None
+            except data_migrate.TooMuch:
+                raise HTTPException(status_code=409, detail={
+                    "code": "staged_full", "message": STAGED_FULL}) from None
+            except data_migrate.DoesNotFit as exc:
+                raise HTTPException(status_code=422, detail={
+                    "code": "records_do_not_fit", "message": DO_NOT_FIT,
+                    "problems": exc.problems, "problem_count": exc.count}) from None
+    return {"backup_id": bid, "object": name, "staged": len(done.ids), "ids": done.ids,
+            "total": done.total}

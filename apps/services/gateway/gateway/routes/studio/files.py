@@ -482,6 +482,12 @@ async def get_record_file(
     # The session is closed. No byte of an upload is read while it is open.
     if found is None:
         raise _not_found()
+    return await file_response(found, str(org or ""))
+
+
+async def file_response(found: files_store.RecordFile, org: str) -> Response:
+    """The answer with the bytes of *found*, a file that the caller may read.
+    No session is open here. The backup of the data uses it too (STU-MCP S3a-2)."""
     if found.object_key is None:
         if found.content is None:
             raise _not_found()
@@ -491,7 +497,7 @@ async def get_record_file(
             "Cache-Control": "private, no-store",
         })
     with contextlib.ExitStack() as slots:
-        chunks = await _open(found, str(org or ""), slots)
+        chunks = await _open(found, org, slots)
         stream = _HeldStream(chunks, slots.pop_all())
     return _UploadResponse(stream, media_type=found.mime, headers={
         "Content-Length": str(found.size_bytes),
@@ -721,7 +727,7 @@ def _write_action(manifest: dict[str, Any], object_name: str) -> str | None:
 def _viewer_refusal(app: _viewer.InstalledApp, who: Viewer, up: _Upload,
                     obj: objects_store.StudioObject) -> _Fail | None:
     """SHARE-1f. The refusal of an upload to *obj* by a member who does not own
-    the app, or None. The caller asked ``viewer.may_save`` first. *who* comes from
+    the app, or None. The caller asked ``viewer.door_saves`` first. *who* comes from
     ``viewer.row_viewer``, so the roles are those of the install now. The store
     checks the record again when a write claims the file."""
     if app.field_types(obj.name).get(up.field) != "file":
@@ -771,7 +777,8 @@ async def _may_upload(db: Any, user: UserContext, up: _Upload
         return _answer(403, NOT_DECLARED, REFUSALS[NOT_DECLARED]), None
     app = reached.app
     who = None if app is None else _viewer.row_viewer(user.email, app, user.organization_id)
-    if app is not None and who is not None and not _viewer.may_save(app, who, up.object_name):
+    if app is not None and who is not None and not await _viewer.door_saves(
+            db, app, who, up.object_name):
         # J2a: no write of this viewer claims a file. SHARE-1f: a role that writes
         # the object opens the upload, behind STUDIO_APP_ROLES_ORGS.
         return _answer(403, READ_ONLY, REFUSALS[READ_ONLY]), None

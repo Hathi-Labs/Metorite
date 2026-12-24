@@ -90,7 +90,7 @@ from gateway.studio.objects_store import (
     object_scope,
     source_scopes,
 )
-from gateway.studio.packages_store import MAX_APP_SKILLS, AppSkill
+from gateway.studio.packages_store import MAX_APP_SKILLS, AppSkill, ever_reads_core
 
 _log = get_logger(__name__)
 
@@ -276,14 +276,28 @@ def may_write(viewer: Viewer, object_name: str) -> bool:
     return any(g.write and g.role in viewer.roles - {EDITOR} for g in grants)
 
 
-def may_save(app: InstalledApp, viewer: Viewer, object_name: str,
-             core: bool | None = None) -> bool:
-    """SHARE-1f. :func:`may_write`, less an app that reads CRM records or tasks
-    (``reads_core``): the door saves nothing for a viewer of such an app
-    (BRAIN-8a). The action door (``invoke._check``), the upload and
-    :func:`can_do` ask it, so a new condition here binds the three.
-    *core* is ``reads_core`` of the manifest, when the caller asks for many objects. Pure."""
-    return may_write(viewer, object_name) and not (reads_core(app.manifest) if core is None else core)
+async def core_app(db: Any, app: InstalledApp) -> bool:
+    """BRAIN-8b. True when the installed version of *app*, or any other version of
+    it, reads CRM records or tasks. A tab can stay open on an old version after an
+    upgrade, so each version counts. The ONE source of *core* for :func:`may_save`."""
+    return reads_core(app.manifest) or await ever_reads_core(db, app.id)
+
+
+def may_save(viewer: Viewer, object_name: str, core: bool) -> bool:
+    """SHARE-1f. :func:`may_write`, less an app that reads CRM records or tasks:
+    the door saves nothing for a viewer of such an app (BRAIN-8a). The action
+    door (``invoke._check``), the upload and :func:`can_do` ask it, so a new
+    condition here binds the three. *core* is the answer of :func:`core_app`. It has
+    no default, so no caller can forget it. Pure."""
+    return may_write(viewer, object_name) and not core
+
+
+async def door_saves(db: Any, app: InstalledApp, viewer: Viewer, object_name: str) -> bool:
+    """BRAIN-8b. :func:`may_save` for one object, for the action door and the upload.
+    It reads the versions only when the roles write the object, so a refused write of
+    a viewer with no such role costs no query."""
+    return may_write(viewer, object_name) and may_save(
+        viewer, object_name, await core_app(db, app))
 
 
 def _declared_verbs(app: InstalledApp) -> dict[str, set[str]]:
@@ -310,12 +324,13 @@ def _write_stops(viewer: Viewer, name: str, rows: Sequence[StudioObject]) -> boo
 
 
 def can_do(app: InstalledApp, viewer: Viewer,
-           rows: Sequence[StudioObject]) -> dict[str, dict[str, list[str]]] | None:
+           rows: Sequence[StudioObject], core: bool) -> dict[str, dict[str, list[str]]] | None:
     """SHARE-1f. What *viewer* may do on each object of the installed version, or
     None while ``STUDIO_APP_ROLES_ORGS`` leaves the org out. Pure.
 
     *viewer* comes from :func:`row_viewer`, and *rows* are the stored objects of
-    the package, before :meth:`InstalledApp.project`. Each entry holds:
+    the package, before :meth:`InstalledApp.project`. *core* comes from
+    :func:`core_app`. Each entry holds:
 
     * ``verbs``: the declared verbs of :data:`READ_VERBS` and :data:`WRITE_VERBS`
       that the door runs for some record. The row rule still decides each record.
@@ -345,7 +360,7 @@ def can_do(app: InstalledApp, viewer: Viewer,
         return None
     declared, out = _declared_verbs(app), {}
     # Read once, so the cost grows with the objects and not with their square.
-    sources, core, names = source_scopes(viewer, rows), reads_core(app.manifest), app.object_names
+    sources, names = source_scopes(viewer, rows), app.object_names
     for obj in rows:
         if obj.name not in names:
             continue
@@ -359,7 +374,7 @@ def can_do(app: InstalledApp, viewer: Viewer,
             scope = Scope(viewer.email, False)
         if scope.reads:
             verbs += [v for v in READ_VERBS if v in mine]
-        if scope.writes and obj.writer is None and may_save(app, viewer, obj.name, core) \
+        if scope.writes and obj.writer is None and may_save(viewer, obj.name, core) \
                 and not _write_stops(viewer, obj.name, rows):
             writes = [v for v in WRITE_VERBS if v in mine
                       and not (obj.append_only and v != "create")]

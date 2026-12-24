@@ -24,6 +24,7 @@ import Button from "@/components/ui/Button";
 import SelectButton, { type SelectOption } from "@/components/ui/SelectButton";
 import { displayValue } from "@/lib/studio/blocks";
 import { rowsMeta, sourceKey, type Row, type StudioDataDoor } from "@/lib/studio/dataDoor";
+import { idName } from "@/lib/studio/fieldLevel";
 import { TREE_PARENT } from "@/lib/studio/realDoor";
 import {
   buildTree, canMove, initialExpanded, MAX_TREE_NODES, menuReason, treeRows, type TreeNodeIn,
@@ -85,13 +86,13 @@ export interface StudioTreeViewProps {
 
 /** The tree drawn from rows that are read. `StudioTree` below reads them. */
 export function StudioTreeView({ model, rows, door, mover: given }: StudioTreeViewProps) {
-  const { labelField, metaFields } = model;
+  const { labelField, labelWithheld, metaFields } = model;
   const truncated = rowsMeta(rows)?.truncated === true;
   // A tree read answers no names today, so a relation reads "Linked record" (REL-R2).
   const names = rowsMeta(rows)?.names;
   const nodes = useMemo(
-    () => buildTree(rows, TREE_PARENT, (r) => (labelField ? String(r[labelField] ?? "") : "")),
-    [rows, labelField],
+    () => buildTree(rows, TREE_PARENT, (r) => (labelField ? String(r[labelField] ?? "") : labelWithheld ? idName(labelWithheld, r.id) : "")),
+    [rows, labelField, labelWithheld],
   );
   const own = useMemo(
     () => (given === undefined && door && model.canMove && model.update ? createTreeMover(door, model.update, model.field) : null),

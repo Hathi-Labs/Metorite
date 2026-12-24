@@ -134,6 +134,8 @@ const PURGE_LABELS: Record<string, string> = {
   scheduled_sends: "scheduled send",
   // WS-65: the member's own grants on a shared mailbox. The mailbox stays.
   mailbox_grants: "shared mailbox grant",
+  // WS-64 PJM-6: the member's own access to a company project. The project stays.
+  project_grants: "project access right",
   mailbox_member_prefs: "shared mailbox setting",
   email_accounts: "connected mailbox",
   whatsapp_accounts: "connected WhatsApp number",

@@ -664,7 +664,7 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
         text: words(order ? "If another member marked it too, check that the order did not go out twice." : "", early, stock) }
       // The page cannot know who saved the values, so it names nobody. A write with no change needs no warning.
       : { tone: early ? "error" : order && !holdsPlan(w.before, w.plan) ? "warning" : "success", title: ["Part", number, "holds these values already"].join(" "),
-        text: words("The app sent nothing.", order && !holdsPlan(w.before, w.plan) ? "Check that the order did not go out twice." : "", early, stock) } };
+        text: words("This save changed nothing.", order && !holdsPlan(w.before, w.plan) ? "Check that the order did not go out twice." : "", early, stock) } };
   }
 
   // An edit writes the boxes only. So it stays open when no box moved, and one more press saves it.
