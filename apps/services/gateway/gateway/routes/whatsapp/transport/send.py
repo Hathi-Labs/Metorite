@@ -13,10 +13,12 @@ itself the human in the loop.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
+from gateway.routes.whatsapp import reauth
 from gateway.routes.whatsapp.core import _provider_for_account, _tenant_session, router
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -65,7 +67,29 @@ async def send_message(
     req: SendRequest,
     user: UserContext = Depends(get_current_user),
 ):
-    """Send a message to a chat, respecting the 24h window, and store the row."""
+    """Send a message to a chat, respecting the 24h window, and store the row.
+
+    WS-20 WA-C4a: when Meta refuses the stored token, the answer is a 409 with
+    fixed words. The mark runs here, after the session of the send rolled
+    back, so the rollback cannot take it."""
+    used: list[Any] = []
+    try:
+        return await _send_in_session(chat_id, req, user, used)
+    except reauth.NumberNeedsReauth:
+        raise HTTPException(status_code=409, detail=reauth.WORDS_SEND) from None
+    except Exception as exc:
+        outcome = await reauth.note_refusal(exc, used[0] if used else None)
+        if outcome == reauth.NOT_REFUSED:
+            raise
+    raise HTTPException(status_code=409, detail=(
+        reauth.WORDS_SEND_STALE if outcome == reauth.STALE else reauth.WORDS_SEND))
+
+
+async def _send_in_session(
+    chat_id: str, req: SendRequest, user: UserContext, used: list[Any],
+) -> dict[str, Any]:
+    """The send in the one session of the request. It puts the driver in
+    *used*, so the caller can say which stored token a failure used."""
     async with _tenant_session() as db:
         chat = (await db.execute(
             text("""SELECT c.id, c.account_id, c.wa_chat_id,
@@ -81,6 +105,7 @@ async def send_message(
         # The provider comes first. A retired number answers that it is
         # retired, and never "send an approved template instead" (FO-70d).
         provider, _store, _acc = await _provider_for_account(db, str(chat.account_id))
+        used.append(provider)
         regime = choose_regime(req, window_is_open(chat.service_window_expires_at))
 
         if regime == "template":

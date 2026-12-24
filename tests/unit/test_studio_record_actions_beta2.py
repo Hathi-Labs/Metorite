@@ -231,6 +231,14 @@ def test_the_pack_rules_say_what_the_tools_do() -> None:
     assert "record actions that an object lacks" in _STUDIO_RULES and "rename an object" in _STUDIO_RULES
 
 
+@pytest.fixture(autouse=True)
+def _no_app_yet(monkeypatch) -> None:
+    """SHARE-2c-2. The plan reads the levels of the app, and this file has no gateway."""
+    async def none(*_a):
+        return {}
+    monkeypatch.setattr(st, "_app_levels", none)
+
+
 def _small_cap(monkeypatch) -> None:
     monkeypatch.setattr(st, "MAX_MANIFEST_CHARS", len(str(_app([_obj()]))) + 60)
 

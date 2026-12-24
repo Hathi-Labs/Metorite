@@ -22,8 +22,10 @@ needs provider ``_approvals`` applies and ``GET /auth/me`` reports as
 ``is_admin``. Any other member gets 403 on the list, on approve and on reject.
 Fence: ``tests/unit/test_actions_pending_admin_r8.py``.
 Approve/reject go through ``action_broker.approve``/``reject``, which fail
-CLOSED: a missing or non-pending row is never run, and a handler error marks the
-row ``failed``, not ``applied``. Real handlers ARE registered (six sites as of
+CLOSED: a missing or non-pending row is never run, and two approves of one row
+run it once. A handler that raises marks the row ``failed``, and the answer is a
+200 with ``ok: false`` and fixed words. The action may have run, so the words say
+that, and they never hold the text of the exception (AP-BUG-4). Real handlers ARE registered (six sites as of
 2026-08-05 — task writes, the three ``crm.zoho_*`` pushes, workflow
 resume, WhatsApp broadcast, two app-tool actions), so ``approve`` performs the
 real write for those actions. An action with no registered handler still gets a

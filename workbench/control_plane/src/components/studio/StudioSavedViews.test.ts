@@ -20,7 +20,7 @@ import { shareAction } from "@/components/ViewChips";
 import type { BarField } from "@/lib/studio/filterBarModel";
 import type { PageState } from "@/lib/studio/pageState";
 import {
-  SHARE_NOTE, autoViewId, defaultListState, unshownNote, unshownParts, updateRefusal, withSavedView, type StudioSavedView,
+  SHARE_NOTE, autoViewId, defaultListState, unshownNote, stateToSpec, unshownParts, updateRefusal, withSavedView, type StudioSavedView,
 } from "@/lib/studio/savedViewRows";
 import {
   SAVE_UNREACHABLE, createStudioView, listFailed, listStudioViewsOrFailed,
@@ -103,10 +103,31 @@ describe("F3: who shares, and the dropped note", () => {
     expect(draw({ views: [team], state: st, owner: false })).not.toContain("View options for Team");
     expect(draw({ views: [team], state: st, owner: true })).toContain("View options for Team");
   });
-  it("shows the dropped note under the strip to a viewer only", () => {
+  it("shows the dropped note under the strip to a viewer, and other words to the owner", () => {
     const cut = V({ id: "c", name: "Cut", shared: true, mine: false, spec: OPEN, dropped: 2 });
     expect(draw({ views: [cut], initialPick: "c" })).toContain("2 conditions do not apply to you");
-    expect(draw({ views: [cut], initialPick: "c", owner: true })).not.toContain("do not apply to you");
+    expect(draw({ views: [cut], initialPick: "c", owner: true })).toContain("2 filters of this view do not work now, because their fields are sensitive or gone");
+    expect(draw({ views: [V({ id: "c", spec: OPEN })], initialPick: "c", owner: true })).not.toContain("do not work now");
+  });
+});
+
+describe("SHARE-2c-2: a filter on a sensitive field is in no saved view", () => {
+  const with_ = (level: string | undefined) => FIELDS.map((f) => (f.key === "cost" ? { ...f, label: "Cost", sensitivity: level } : f));
+  const st = S({ filters: { status: "open", cost: "5.." } });
+  it.each(["personal", "restricted"])("leaves a %s value out of each write, and says so before a save", (level) => {
+    expect(stateToSpec(st, with_(level))).toEqual({ filter: OPEN.filter });
+    expect(draw({ state: st, fields: with_(level) })).toContain("A saved view does not keep the filter on Cost, because that field is sensitive.");
+    // The one sensitive filter makes no view, so the strip offers no save, and it still says why.
+    const only = draw({ state: S({ filters: { cost: "5.." } }), fields: with_(level) });
+    expect(only).not.toContain("Save view");
+    expect(only).toContain("does not keep the filter on Cost");
+    expect(draw({ state: S({ filters: { status: "open" } }), fields: with_(level) })).not.toContain("does not keep");
+  });
+  it("keeps the value of a field with no level, as before", () => {
+    for (const level of [undefined, "normal"]) {
+      expect(stateToSpec(st, with_(level))).toEqual({ filter: [...OPEN.filter, { field: "cost", op: "gte", value: 5 }] });
+      expect(draw({ state: st, fields: with_(level) })).not.toContain("does not keep");
+    }
   });
 });
 

@@ -429,6 +429,8 @@ export function KanbanBoard<T>(raw: KanbanBoardProps<T>): ReactElement {
                 if (suppressClick.current) e.stopPropagation();
               }}
               onClick={() => onItemClick?.(it)}
+              // Task 6667: the end-of-build check opens one card that opens a record (viewWalk.ts).
+              data-cc-open={onItemClick ? "card" : undefined}
               className={cx("tech-transition", lifted && "opacity-40")}
             >
               {/* A screen's card has no notion of done (the rows are the screen's own), and the board draws no

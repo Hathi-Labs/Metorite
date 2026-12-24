@@ -66,9 +66,9 @@ due date or the time of the import. Both days count.
 * No filter of the request changes the numbers. A mail that nobody read has no
   type, no amount and no customer yet.
 * ⚠️ The count runs BEFORE the totals, so a mail that the job finishes between
-  the two still counts. One gap stays: the first write of a mail marks it read
-  (``insights_store.write_facts``), and its other files come after it. So for a
-  moment a mail is in no count while the total lacks a part of its facts.
+  the two still counts. All the facts of a mail and its mark come in one
+  commit (MIQ-9l), so a mail that lost a part to a failed write is in
+  ``gave_up``.
 * ⚠️ ``waiting: 0`` does not say that each mail was read in full. §6.2 lists
   the mail that no number holds.
 * The count of all the mailboxes together gets :data:`UNREAD_BUDGET_MS`. Past
