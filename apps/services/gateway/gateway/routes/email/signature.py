@@ -228,7 +228,18 @@ def html_holds_a_form(forms: SignatureForms, body_html: str) -> bool:
     main_html, _ = split_quoted_html(body_html or "")
     return any(_holds_signature(form, main_html)
                for form in dict.fromkeys((forms.full, forms.short, forms.stored))
-               if signature_html(form))
+               if signature_html(form)) or any(
+        _ends_html(form, main_html) for form in forms.earlier)
+
+
+def _ends_html(form: str, main_html: str) -> bool:
+    """:func:`_ends_new_text` for HTML: the words of an earlier form end the
+    new text, from the start of a line, with any white space between them."""
+    seen = html_to_text(_LINE_TAG.sub("\n<", main_html))
+    seen = seen[:_new_text_end(seen)].rstrip()
+    words = signature_text(form).split()
+    return bool(words) and re.search(
+        r"(?m)^[^\S\n]*+" + r"\s++".join(map(re.escape, words)) + r"\Z", seen) is not None
 
 
 #: What Exchange never writes when it turns a text body into HTML. Its result
@@ -565,7 +576,7 @@ REPLY_MODES: tuple[str, ...] = ("full", "short", "none")
 #: tenant holds the org. The resolver reads it only while the flag holds the
 #: org, so with the flag off the send runs the one query of main.
 SETTINGS_SQL = (
-    "SELECT mode, layout, fields, reply_mode FROM email_signature_settings "
+    "SELECT mode, layout, fields, reply_mode, earlier_renders FROM email_signature_settings "
     "WHERE account_id = :aid")
 
 
@@ -679,6 +690,33 @@ def _split_at_trailing_quote(body: str) -> tuple[str, str]:
     return (main, quoted) if main.strip() and quoted else (body, "")
 
 
+def _ends_new_text(
+    form: str, body_text: str | None, *, quoted_thread: bool = True, spaced: bool = False,
+) -> bool:
+    """True when an EARLIER form ends the new text, on lines of its own (WS-17
+    SG-3d). THE one rule of an earlier form, and stricter than
+    :func:`held_above_quote`.
+
+    The current signature of the mailbox is another one. So a wrong match here
+    drops it, and the mail goes out with none. A name in a sentence, an old
+    mail in a quote, and an old mail with words after it never count. The cost
+    is a second signature when the member typed under the old one, as before.
+
+    :func:`_new_text_end` finds the quote, also under a header in another
+    language. A body with no new text above its quote holds no form. The
+    keywords are the ones of :func:`build_signed_bodies`. The composer has the
+    one copy of this rule (``earlierAt`` in ``signature.ts``)."""
+    body = body_text or ""
+    sig_text = signature_text(form)
+    if spaced:
+        sig_text = _spaced_form(form, body, sig_text, above_quote=True,
+                                quoted_thread=quoted_thread)
+    new = body[:_new_text_end(body) if quoted_thread else len(body)].rstrip()
+    if not sig_text or not new.endswith(sig_text):
+        return False
+    return not new[:-len(sig_text)].rpartition("\n")[2].strip()
+
+
 @dataclass(frozen=True)
 class SignatureForms:
     """The signature of one mailbox, in each form that a reader asks for.
@@ -692,13 +730,18 @@ class SignatureForms:
     ``template`` row, and a ``company`` row after SG-4. Then a form counts as
     held only above the quote (§23.3.6 decisions 2 and 3). Each other mailbox
     keeps the search of main, which reads the whole body, so its bytes do not
-    change (rule 7)."""
+    change (rule 7).
+
+    ``earlier`` holds the forms from before the last edits (SG-3d), the
+    longest text first. None of them has the text of a form of now. A draft
+    from before an edit holds one, and :func:`_ends_new_text` finds it."""
 
     stored: str
     full: str
     short: str = ""
     reply_mode: str = "full"
     rendered: bool = False
+    earlier: tuple[str, ...] = ()
 
     def of(self, kind: str) -> str:
         """The signature of a mail of ``kind`` (D-EM-66, D-EM-71)."""
@@ -716,6 +759,12 @@ class SignatureForms:
         texts (``signature_texts_held``). So the composer knows a compact
         draft after the mode changed, as the send does."""
         return tuple(dict.fromkeys(f for f in (self.full, self.short, self.stored) if f))
+
+    def above_quote(self, signature: str) -> bool:
+        """The ``above_quote`` of :func:`build_signed_bodies` for a form that
+        :meth:`for_body` gave. An earlier form is a rendered one, also in a
+        mailbox that is ``custom`` now."""
+        return self.rendered or signature in self.earlier
 
     def for_body(
         self, kind: str, body_text: str | None, *, quoted_thread: bool = True,
@@ -756,7 +805,25 @@ class SignatureForms:
         SG-5b part 2. The words of the compact form can be the first part of
         the full one (a name and an address). A text that holds the full form
         then holds both, and it keeps the full one, or the HTML swap changes
-        only a part of it."""
+        only a part of it.
+
+        SG-3d. A text from before an edit of the signature keeps the form that
+        it ends with, so the mail carries what the member saw. A form of now
+        wins, but not when it is only a part of that earlier form."""
+        held = self._held_now(kind, body_text, quoted_thread=quoted_thread,
+                              spaced=spaced, in_sentence=in_sentence)
+        for form in self.earlier:
+            if (not held or signature_text(held) in signature_text(form)) and _ends_new_text(
+                    form, body_text, quoted_thread=quoted_thread, spaced=spaced):
+                return form
+        return held or self.of(kind)
+
+    def _held_now(
+        self, kind: str, body_text: str | None, *, quoted_thread: bool, spaced: bool,
+        in_sentence: bool,
+    ) -> str:
+        """The form of now that ``body_text`` holds, or ``""``. The rules are
+        the ones of :meth:`for_body`."""
         signature = self.of(kind)
         if not self.rendered:
             if _in_body(signature, body_text, spaced=spaced, in_sentence=in_sentence):
@@ -765,7 +832,7 @@ class SignatureForms:
                 if held != signature and _in_body(
                         held, body_text, spaced=spaced, in_sentence=in_sentence):
                     return held
-            return signature
+            return ""
         order = (signature, *self.held())
         if signature_text(signature) in signature_text(self.full):
             order = (self.full, *order)
@@ -778,7 +845,7 @@ class SignatureForms:
             if held_above_quote(held_text, body_text, quoted_thread=quoted_thread,
                                 in_sentence=in_sentence):
                 return held
-        return signature
+        return ""
 
 
 def _fields_of(value: Any) -> dict[str, Any]:
@@ -788,6 +855,52 @@ def _fields_of(value: Any) -> dict[str, Any]:
         except ValueError:
             return {}
     return dict(value) if isinstance(value, dict) else {}
+
+
+def _drawn(layout: Any, fields: Any) -> tuple[str, str] | None:
+    """The full and the compact HTML of one layout, or None when it does not
+    render or has no field to show. THE one render of a stored row."""
+    # Imported here, because signature_render imports this module.
+    from gateway.routes.email import signature_render
+
+    fields = _fields_of(fields)
+    try:
+        full = signature_render.render(layout, fields)[0]
+        short = signature_render.render(signature_render.SHORT_LAYOUT, fields)[0]
+    except signature_render.UnknownLayout:
+        return None
+    return (full, short) if full else None
+
+
+#: The most entries of ``earlier_renders``. The CHECK of the column has it too.
+EARLIER_MAX = 3
+
+
+def _entries_of(value: Any) -> list[dict[str, Any]]:
+    """The ``{layout, fields}`` entries of ``earlier_renders``, newest first."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return []
+    if not isinstance(value, list):
+        return []
+    return [{"layout": e.get("layout"), "fields": _fields_of(e.get("fields"))}
+            for e in value if isinstance(e, dict)][:EARLIER_MAX]
+
+
+def _with_earlier(forms: SignatureForms, value: Any) -> SignatureForms:
+    """``forms`` with the earlier forms of a row (SG-3d), the longest text
+    first. A form with the text of a form of now is not earlier: the text
+    finds the form of now."""
+    known = {signature_text(f) for f in forms.held()} | {""}
+    found: dict[str, str] = {}
+    for entry in _entries_of(value):
+        for form in _drawn(entry["layout"], entry["fields"]) or ():
+            if (seen := signature_text(form)) not in known:
+                found.setdefault(seen, form)
+    return replace(forms, earlier=tuple(
+        found[t] for t in sorted(found, key=len, reverse=True)))
 
 
 async def signature_forms(
@@ -821,25 +934,18 @@ async def signature_forms(
         return custom
     reply_mode = getattr(row, "reply_mode", None)
     reply_mode = reply_mode if reply_mode in REPLY_MODES else "full"
-    if getattr(row, "mode", None) != "template":
-        return replace(custom, reply_mode=reply_mode)
-    # Imported here, because signature_render imports this module.
-    from gateway.routes.email import signature_render
-
-    fields = _fields_of(getattr(row, "fields", None))
-    try:
-        full = signature_render.render(getattr(row, "layout", None), fields)[0]
-        short = signature_render.render(signature_render.SHORT_LAYOUT, fields)[0]
-    except signature_render.UnknownLayout:
-        _log.warning("email.signature_layout_unknown")
-        return replace(custom, reply_mode=reply_mode)
-    if not full:
-        # No field to show: the mailbox keeps its stored signature.
-        return replace(custom, reply_mode=reply_mode)
-    # SG-5a: only a rendered form takes the quote rule (§23.3.6 decision 3).
-    # SG-4 sets it for a ``company`` row too.
-    return SignatureForms(stored=stored, full=full, short=short, reply_mode=reply_mode,
-                          rendered=True)
+    earlier = getattr(row, "earlier_renders", None)
+    forms = replace(custom, reply_mode=reply_mode)
+    if getattr(row, "mode", None) == "template":
+        drawn = _drawn(getattr(row, "layout", None), getattr(row, "fields", None))
+        if drawn is None:
+            # The mailbox keeps its stored signature.
+            _log.warning("email.signature_row_does_not_render")
+        else:
+            # SG-5a: only a rendered form takes the quote rule (§23.3.6
+            # decision 3). SG-4 sets it for a ``company`` row too.
+            forms = replace(forms, full=drawn[0], short=drawn[1], rendered=True)
+    return _with_earlier(forms, earlier) if earlier else forms
 
 
 async def resolve_signature(db: Any, account_id: str, kind: str) -> str:
@@ -865,12 +971,49 @@ async def resolve_signature(db: Any, account_id: str, kind: str) -> str:
 #: caller has proved manage access to the mailbox in the same session.
 SAVE_SETTINGS_SQL = (
     "INSERT INTO email_signature_settings "
-    "(account_id, mode, layout, fields, reply_mode) "
-    "VALUES (CAST(:aid AS uuid), :mode, :layout, CAST(:fields AS jsonb), :reply_mode) "
+    "(account_id, mode, layout, fields, reply_mode, earlier_renders) "
+    "VALUES (CAST(:aid AS uuid), :mode, :layout, CAST(:fields AS jsonb), :reply_mode, "
+    "CAST(:earlier AS jsonb)) "
     "ON CONFLICT (account_id) DO UPDATE SET "
     "mode = EXCLUDED.mode, layout = EXCLUDED.layout, fields = EXCLUDED.fields, "
-    "reply_mode = EXCLUDED.reply_mode, updated_at = now() "
+    "reply_mode = EXCLUDED.reply_mode, earlier_renders = EXCLUDED.earlier_renders, "
+    "updated_at = now() "
     "RETURNING mode, layout, fields, reply_mode")
+
+#: The row lock of a save (SG-3d). It changes no value, and it gives the row
+#: that the save replaces. A mailbox with no row gets the default one, so two
+#: first saves wait for each other too. A plain ``FOR UPDATE`` locks nothing
+#: when there is no row.
+LOCK_SETTINGS_SQL = (
+    "INSERT INTO email_signature_settings (account_id) VALUES (CAST(:aid AS uuid)) "
+    "ON CONFLICT (account_id) DO UPDATE SET account_id = EXCLUDED.account_id "
+    "RETURNING mode, layout, fields, earlier_renders")
+
+
+def _next_earlier(
+    before: Any, *, mode: str, layout: str | None, fields: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """The ``earlier_renders`` after a save, newest first (SG-3d). ``before``
+    is the row that the save replaces.
+
+    The old signature goes in when it was live and its TEXT goes away: an
+    edit, another layout, or a change to ``custom``. A new logo or colour
+    keeps the text, so the text still finds the current form. No two entries
+    have one text, and none has the text of the new signature."""
+    def texts(of_layout: Any, of_fields: Any) -> tuple[str, ...] | None:
+        drawn = _drawn(of_layout, of_fields)
+        return drawn and tuple(signature_text(f) for f in drawn)
+
+    entries = _entries_of(getattr(before, "earlier_renders", None))
+    if getattr(before, "mode", None) == "template":
+        entries.insert(0, {"layout": before.layout, "fields": _fields_of(before.fields)})
+    seen = {None, texts(layout, fields) if mode == "template" else None}
+    kept = []
+    for entry in entries:
+        if (of_entry := texts(entry["layout"], entry["fields"])) not in seen:
+            seen.add(of_entry)
+            kept.append(entry)
+    return kept[:EARLIER_MAX]
 
 
 def no_row_settings() -> dict[str, Any]:
@@ -907,10 +1050,14 @@ async def save_settings(
     ``PUT /email/signature/settings`` (``signature_settings.py``) is the one
     caller. It has checked the flag, the body and the mailbox. A value that a
     CHECK of migration 393 refuses raises the driver's error, and the route
-    maps it to a 4xx."""
+    maps it to a 4xx. The signature that this save replaces goes into
+    ``earlier_renders`` in the same transaction, under the lock of the row."""
+    before = (await db.execute(text(LOCK_SETTINGS_SQL), {"aid": account_id})).fetchone()
+    earlier = _next_earlier(before, mode=mode, layout=layout, fields=fields)
     row = (await db.execute(text(SAVE_SETTINGS_SQL), {
         "aid": account_id, "mode": mode, "layout": layout,
         "fields": json.dumps(dict(fields), allow_nan=False), "reply_mode": reply_mode,
+        "earlier": json.dumps(earlier, allow_nan=False) if earlier else None,
     })).fetchone()
     return _settings_of(row)
 

@@ -358,7 +358,7 @@ async def forward_email(
         forms = await signature_forms(db, account_id)
         signature = forms.for_body("forward", req.note or "")
         note_text, note_html = build_signed_bodies(
-            signature, req.note or "", None, above_quote=forms.rendered)
+            signature, req.note or "", None, above_quote=forms.above_quote(signature))
         if note_text.strip() and not (note_html or "").strip():
             note_html = _html.escape(note_text).replace("\n", "<br>")
         mail = _Mail(row, list(files), chosen, note_text, note_html,

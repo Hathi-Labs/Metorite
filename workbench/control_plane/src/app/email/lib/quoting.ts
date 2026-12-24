@@ -231,6 +231,34 @@ export function trailingQuoteStart(text: string, fromBlockQuotes = false): numbe
   return start < 0 ? text.length : lines.slice(0, start).reduce((n, l) => n + l.length + 1, 0);
 }
 
+/** A line of a mail header in any language: `Von: Ravi`. */
+const HEADER_LINE = /^\s*\*?\p{L}[^:\uff1a\n]{0,30}(?::(?:\*?\s|\*?$)|\uff1a)/u;
+/** The first header line that a mail client puts above a quote, by its word
+ *  for "From". */
+const FROM_WORD = /^\s*\*?(?:from|von|de|da|van|från|fra|od|lähettäjä|feladó|kimden|gönderen|от|发件人|寄件者|差出人|보낸 사람)\s*[:\uff1a]/iu;
+const HEADER_LINES = 4;
+
+/** Where the new text of `text` ends: the trailing quote, or a mail header of
+ *  four lines in a row, in any language. The copy of `_new_text_end` in the
+ *  gateway (`signature.py`). */
+export function newTextEnd(text: string): number {
+  const end = trailingQuoteStart(text, true);
+  let at = 0;
+  let start = 0;
+  let run = 0;
+  for (const line of text.slice(0, end).split("\n")) {
+    if (line.trim()) {
+      if ((run ? HEADER_LINE : FROM_WORD).test(line)) {
+        if (!run) start = at;
+        run += 1;
+        if (run === HEADER_LINES) return start;
+      } else run = 0;
+    }
+    at += line.length + 1;
+  }
+  return end;
+}
+
 /** `splitQuotedText`, cut where the trailing quote starts. So the words that
  *  the member wrote under a `>` line stay in `main`. */
 export function splitTrailingQuote(text: string): { main: string; quoted: string | null } {

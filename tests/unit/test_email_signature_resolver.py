@@ -1889,9 +1889,11 @@ def test_sg5b_the_composer_opens_with_the_text_that_the_server_signs(row: dict) 
     """``openingBody`` of the Email app must answer "is this signed?" as
     ``_signed_draft`` does. Else the box shows a second signature, or it hides
     one that the server adds."""
-    boxes = {"pasted": sig.SignatureForms(row["pasted"], row["pasted"])}
+    old = tuple(row.get("earlier", ()))
+    boxes = {"pasted": sig.SignatureForms(row["pasted"], row["pasted"], earlier=old)}
     for mode in ("full", "short", "none"):
-        boxes[mode] = sig.SignatureForms("", row["full"], row["short"], mode, rendered=True)
+        boxes[mode] = sig.SignatureForms(
+            "", row["full"], row["short"], mode, rendered=True, earlier=old)
     for name, forms in boxes.items():
         for kind, key in (("reply", "kept"), ("forward", "kept"), ("new", "fresh")):
             want = row["opens"].get(f"{name} {key}", row["text"])
@@ -2180,3 +2182,152 @@ async def test_6608_the_send_route_signs_a_sentence_that_holds_the_name(
         sent = await _send(monkeypatch, _Db(_NAME), _CALL, reply_to)
         assert sent["body_text"] == f"{_CALL}\n\n{_NAME}"
         assert sent["body_html"] == f"{_CALL}<br><br>{_NAME}"
+
+
+# ── 13. SG-3d: a text from before an edit of the signature ──────────────────
+
+_OLD = {"layout": "classic", "fields": _FIELDS}
+_NEW = {**_FIELDS, "title": "Director"}
+_OLD_HTML = signature_render.render("classic", _FIELDS)[0]
+_OLD_FULL, _OLD_SHORT = (signature_text(signature_render.render(x, _FIELDS)[0])
+                         for x in ("classic", "compact"))
+_NEW_FULL = signature_text(signature_render.render("classic", _NEW)[0])
+
+
+def _edited(reply_mode: str = "full", mode: str = "template", **over: Any) -> SimpleNamespace:
+    row = _template(reply_mode, fields=_NEW, mode=mode)
+    row.earlier_renders = [_OLD]
+    for key, value in over.items():
+        setattr(row, key, value)
+    return row
+
+
+async def _forms(monkeypatch: pytest.MonkeyPatch, row: Any, stored: str = "") -> sig.SignatureForms:
+    _flag(monkeypatch, "*")
+    return await sig.signature_forms(_Db(stored, row), _ACC)
+
+
+@pytest.mark.parametrize("old", [_OLD_FULL, _OLD_SHORT], ids=["full", "short"])
+@pytest.mark.parametrize("kind", sig.SIGNATURE_KINDS)
+@pytest.mark.parametrize("row", [_edited(), _edited("short"), _edited("none"),
+                                 _edited(mode="custom"), _edited("none", mode="custom")],
+                         ids=["full", "short", "none", "custom", "custom-none"])
+async def test_sg3d_a_send_keeps_the_old_signature_and_adds_none(
+        monkeypatch: pytest.MonkeyPatch, row: Any, kind: str, old: str) -> None:
+    """The recipient gets the text that the window shows, once, and its own
+    HTML once, above the quote."""
+    _flag(monkeypatch, "*")
+    body = f"Hi Kim.\n\n{old}\n\nOn Mon, Kim wrote:\n> Hi."
+    sent = await _send(monkeypatch, _Db("<p>Jane, by hand</p>", row), body, None, kind)
+    assert sent["body_text"] == body
+    assert sent["body_html"].count('role="presentation"') == 1
+    assert "Director" not in sent["body_html"] and "by hand" not in sent["body_html"]
+    assert sent["body_html"].index('role="presentation"') < sent["body_html"].index("Kim wrote")
+    # A Markdown mail of the chat holds no quote.
+    signed = f"Hi Kim.\n\n{old}"
+    forms = await _forms(monkeypatch, row)
+    held = forms.for_body(kind, signed, quoted_thread=False)
+    assert signature_text(held) == old
+    assert build_signed_bodies(held, signed, None, quoted_thread=False,
+                               above_quote=forms.above_quote(held))[0] == signed
+
+
+_HEADER = "Von: Jane\nGesendet: Montag\nAn: Kim\nBetreff: Angebot\n\nHallo.\n\n"
+
+
+@pytest.mark.parametrize("body", [
+    "Hi.",
+    f"Hi.\n\nOn Mon, Jane wrote:\n> Hallo.\n> {_OLD_SHORT}",
+    f"Hi.\n\nOn Mon, Jane wrote:\n{_OLD_FULL}",
+    f"Hi.\n\n{_HEADER}{_OLD_FULL}",
+    f"---------- Forwarded message ----------\nFrom: Jane\n\nHi.\n\n{_OLD_FULL}",
+    f"I wrote this:\n\n{_OLD_FULL}\n\nDoes it still hold?",
+    f"I wrote {_OLD_SHORT}",
+    f"> {_OLD_SHORT}\n\nYes.",
+], ids=["none", "in-quote", "bare-quote", "german-header", "forward", "words-after",
+        "in-a-line", "quoted-line"])
+@pytest.mark.parametrize("mode", ["template", "custom"])
+async def test_sg3d_a_wrong_match_never_drops_the_signature_of_now(
+        monkeypatch: pytest.MonkeyPatch, mode: str, body: str) -> None:
+    _flag(monkeypatch, "*")
+    db = _Db("Jane, by hand", _edited(mode=mode))
+    sent = await _send(monkeypatch, db, body, None)
+    now = _NEW_FULL if mode == "template" else "Jane, by hand"
+    assert sent["body_text"].count(now) == 1
+
+
+async def test_sg3d_a_name_that_was_the_signature_counts_on_its_own_line_only(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    forms = await _forms(monkeypatch, _edited(
+        earlier_renders=[{"layout": "classic", "fields": {"name": "Ravi Kumar"}}]))
+    assert forms.earlier and signature_text(forms.earlier[0]) == "Ravi Kumar"
+    for body in ("Please ask Ravi Kumar", "Thanks, Ravi Kumar", "Ravi Kumar will call.",
+                 "Ravi Kumar\nLee Park", "Ask Ravi Kumar.\n\nBye."):
+        assert drafting._signed_draft(forms, body, "new") == f"{body}\n\n{_NEW_FULL}"
+    assert drafting._signed_draft(forms, "Hi.\n\nRavi Kumar", "new") == "Hi.\n\nRavi Kumar"
+
+
+async def test_sg3d_a_form_of_now_wins_unless_it_is_a_part_of_the_old_one(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # The member took lines away, so the text of now starts the old text.
+    part = {k: _FIELDS[k] for k in ("name", "title")}
+    forms = await _forms(monkeypatch, _edited(fields=part))
+    body = f"Hi.\n\n{_OLD_FULL}"
+    assert signature_text(forms.full) in _OLD_FULL
+    assert forms.for_body("new", body) == _OLD_HTML
+    # Each other text of now stays the one that counts.
+    forms = await _forms(monkeypatch, _edited())
+    both = f"Hi.\n\n{_NEW_FULL}\n\n{_OLD_FULL}"
+    assert signature_text(forms.for_body("new", both)) == _NEW_FULL
+
+
+async def test_sg3d_the_readers_of_a_text_know_the_old_signature(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The strips, the seals and the HTML of a Gmail draft."""
+    forms = await _forms(monkeypatch, _edited())
+    signed = f"Hi.\n\n{_OLD_FULL}"
+    for seal in (True, False):
+        assert drafting._fold_draft(
+            drafting.held_form(forms, signed, seal=seal), signed, seal=seal) == drafting._fold_draft(
+                "", "Hi.", seal=seal)
+    # The live text of Outlook has a blank line inside the signature.
+    wide = f"Hi.\n\n{_OLD_FULL.replace(chr(10), chr(10) * 2)}"
+    assert signature_text(forms.for_body("new", wide, spaced=True)) == _OLD_FULL
+    held = forms.for_body("new", wide, spaced=True)
+    assert build_signed_bodies(held, wide, None, above_quote=forms.above_quote(held),
+                               spaced=True)[0] == wide
+    # Gmail wrote the text part again, and its HTML still holds the old form.
+    assert sig.html_holds_a_form(forms, f"<div>Hi.</div>{_OLD_HTML}")
+    quote = f'<div class="gmail_quote">On Mon, Jane wrote:{_OLD_HTML}</div>'
+    for html in ("<div>Hi.</div>", f"<div>Hi.</div>{quote}",
+                 f"<div>I wrote:</div>{_OLD_HTML}<div>Still true?</div>"):
+        assert not sig.html_holds_a_form(forms, html)
+
+
+async def test_sg3d_the_forms_of_a_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both forms of each entry, the longest first, and none that is of now.
+    A list that does not read gives none, so a send never fails on it."""
+    forms = await _forms(monkeypatch, _edited())
+    assert [signature_text(f) for f in forms.earlier] == sorted(
+        (_OLD_FULL, _OLD_SHORT), key=len, reverse=True)
+    assert not set(forms.earlier) & set(forms.held())
+    as_text = await _forms(monkeypatch, _edited(earlier_renders=json.dumps([_OLD])))
+    assert as_text == forms
+    for bad in (None, [], "x", {}, ["x"], [{"layout": "gone", "fields": {}}],
+                [{"html": "<p>x</p>"}], [{"layout": "classic", "fields": {}}],
+                [{"layout": "classic", "fields": _NEW}]):
+        assert (await _forms(monkeypatch, _edited(earlier_renders=bad))).earlier == ()
+    # The mode ``custom`` keeps the signature that the member pasted.
+    custom = await _forms(monkeypatch, _edited(mode="custom"), "Jane, by hand")
+    assert (custom.full, custom.rendered) == ("Jane, by hand", False)
+    assert custom.earlier == forms.earlier
+
+
+async def test_sg3d_with_the_flag_off_and_with_no_row_nothing_changes(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    body = f"Hi.\n\n{_OLD_FULL}"
+    for flag, row in (("", _edited()), ("*", None)):
+        _flag(monkeypatch, flag)
+        sent = await _send(monkeypatch, _Db("<p>Jane</p>", row), body, None)
+        assert (sent["body_text"], sent["body_html"]) == build_signed_bodies(
+            "<p>Jane</p>", body, None)

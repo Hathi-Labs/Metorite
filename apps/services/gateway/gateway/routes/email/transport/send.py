@@ -425,7 +425,7 @@ async def send_email(
                 quoted_thread=quoted_thread)
             send_text, send_html = build_signed_bodies(
                 signature, body_text, body_html,
-                quoted_thread=quoted_thread, above_quote=forms.rendered)
+                quoted_thread=quoted_thread, above_quote=forms.above_quote(signature))
 
             # ``_reply_target`` resolved the conversation id of the message
             # being replied to, so the provider threads the reply. Gmail needs
