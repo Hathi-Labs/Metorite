@@ -831,6 +831,40 @@ def test_r8_c8a_a_draft_writes_no_grant_and_the_publish_writes_and_audits_them(w
     assert syncs[-1][2]["access"] == ["visit"]
 
 
+def test_r8_share_2c2_the_route_names_a_reveal_and_checks_the_views_against_the_stored_level(
+        world, monkeypatch) -> None:
+    """The route passes the views of the manifest to the sync. Mutation: drop ``reads=`` in
+    ``_publish_draft`` -> the second publish answers 200 -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", str(world.a))
+    mid = _mid()
+
+    def app(level: str | None, views: list[dict[str, Any]], *reveal: str) -> dict[str, Any]:
+        fields = [f if f["key"] != "price" or level is None else {**f, "sensitivity": level, "hot": False}
+                  for f in _FIELDS]
+        grant = {"role": "lead", "read": "all", "write": "all", **({"reveal": list(reveal)} if reveal else {})}
+        return {**_manifest(mid, [{**_visit(fields), "access": [grant]}]), "roles": ["lead"], "views": views}
+    asks = [{"id": "dear", "block": "table", "object": "visit",
+             "source": {"args": {"filter": [{"field": "price", "op": "gte", "value": 771177}]}}}]
+
+    async def go() -> list[Any]:
+        pid = await _live(world.a, ANA, app("restricted", []))
+        out: list[Any] = [pid]
+        for doc in (app(None, asks), app("restricted", [], "price"), app("restricted", [], "price")):
+            assert (await _save(world.a, ANA, pid, doc))[0] == 200
+            out.append(await _publish(world.a, ANA, pid))
+        return out
+
+    pid, refused, shown, same = _run(world, go)
+    assert refused[0] == 409 and refused[1]["code"] == "objects_out_of_sync", refused
+    [problem] = refused[1]["problems"]
+    assert problem["field"] == "price" and "$.views[0].source.args.filter[0].field" in problem["message"]
+    assert "771177" not in json.dumps(refused[1])
+    assert shown[0] == 200 and shown[1]["sync"]["revealed"] == [["visit", "lead", "price"]], shown
+    assert same[0] == 200 and "revealed" not in same[1]["sync"]
+    syncs = [a for a in _audits(world, pid) if a[2].get("op") == "package.objects_sync"]
+    assert syncs[-1][2]["revealed"] == ["visit.lead.price"]
+
+
 def test_r8_a_new_object_with_rules_stores_them_with_its_fields(world) -> None:
     pid = _run(world, lambda: _live(world.a, ANA, _manifest(_mid(), [_visit(rules=[_FLOW])])))
     stored = _objects(world, pid)[0][3]

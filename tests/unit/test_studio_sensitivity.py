@@ -422,6 +422,7 @@ def test_each_card_names_a_new_reveal_and_a_lower_level() -> None:
     assert shows in widens(None, new) and lowers not in widens(None, new)
     for same in ((new, new), (old, old), (_opens("personal"), _opens("restricted")), (new, _opens("personal"))):
         assert not {shows, lowers} & set(widens(*same))
+        assert not any(line.startswith("Lowers") for line in widens(*same))
     # A level that the new manifest leaves out stays, so nothing opens.
     kept = _opens("restricted")
     del kept["objects"][0]["fields"][0]["sensitivity"]
