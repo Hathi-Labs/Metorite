@@ -411,6 +411,64 @@ def test_the_storm_guard_caps_the_five_by_minute_and_by_day_and_fails_closed(mon
     assert storm()  # fail closed
 
 
+def test_the_storm_guard_caps_three_record_events_only_for_an_org_on_the_flag(monkeypatch):
+    """BRAIN-5a (task 6686). Off, a record event sends no count query. The timer
+    event, the form event and an unknown type are never capped."""
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from acb_common import get_settings
+    from gateway.routes.studio.invoke import RECORD_EVENT_TYPES
+    from gateway.routes.workflows import triggers
+
+    state = {"recent": 0, "daily": 0, "boom": False}
+    asked: list[dict] = []
+
+    class _Db:
+        async def execute(self, _sql, params):
+            asked.append(params)
+            if state["boom"]:
+                raise RuntimeError("down")
+            return SimpleNamespace(first=lambda: SimpleNamespace(
+                recent=state["recent"], daily=state["daily"]))
+
+    @asynccontextmanager
+    async def _session(_org):
+        yield _Db()
+
+    monkeypatch.setattr(triggers, "_tenant_session", _session)
+
+    def flag(value):
+        monkeypatch.setattr(get_settings(), "workflow_studio_write_orgs", value, raising=False)
+
+    def storm(etype, source="studio", org="org-a"):
+        return asyncio.run(triggers._crm_event_storm(org, "wf", source, etype))
+
+    assert set(triggers.RECORD_CAPPED_TYPES) == set(RECORD_EVENT_TYPES.values())
+    state.update(recent=20, daily=500)
+    for off in ("", "org-b"):
+        flag(off)
+        assert [storm(t) for t in triggers.RECORD_CAPPED_TYPES] == ["", "", ""]
+    assert asked == []  # no new query for an org off the flag
+    for on in ("org-b, ORG-A", "*"):
+        flag(on)
+        assert {storm(t) for t in triggers.RECORD_CAPPED_TYPES} == {triggers.RECORD_WINDOW_REASON}
+    assert (asked[-1]["org"], asked[-1]["wid"], asked[-1]["by"]) == ("org-a", "wf", "event:studio")
+    state.update(recent=19)
+    assert storm("studio.record.updated") == triggers.RECORD_DAY_REASON
+    state.update(daily=499)
+    assert storm("studio.record.updated") == ""
+    state.update(recent=20, daily=500)
+    assert storm("studio.record.breached") == ""
+    assert storm("studio.form.submitted", "studio.form") == ""
+    assert storm("studio.record.created", "zoho") == ""
+    state["boom"] = True
+    assert storm("studio.record.created")  # fail closed
+    flag("")
+    assert storm("studio.record.created") == ""
+
+
 def test_a_stored_crm_row_with_no_type_hears_the_form_event_only():
     from gateway.routes.workflows import triggers
 

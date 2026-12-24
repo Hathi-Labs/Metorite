@@ -724,7 +724,8 @@ class TestTheBatchPathOnARealDatabase:
     async def test_a_new_text_queues_the_jobs_of_the_patch(self, world, monkeypatch):
         """P2 of the diff review. A retitle queues align.check and
         align.triage, after the commit. A change that keeps the text equal
-        queues none, and the write keeps its 9 statements."""
+        queues none, and the write keeps its 10 statements. The tenth is the
+        one read of the root mask for the whole answer (task 6656)."""
         self._jobs_on(world, monkeypatch, world.p.org_a)
         retitled, same, number = _take(world, 3)
         for task in (retitled, same):
@@ -743,7 +744,7 @@ class TestTheBatchPathOnARealDatabase:
                 },
             )
         assert r.status_code == 200 and r.json()["changed"] == 3, r.text
-        assert len(seen.write) == 9, seen.write
+        assert len(seen.write) == 10, seen.write
         assert self._queued(world, [retitled, same, number]) == {
             ("align.check", retitled),
             ("align.triage", retitled),
