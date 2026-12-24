@@ -181,6 +181,7 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("routes/studio/invoke.py", "workflow_titles"): ["none"],
     ("routes/studio/packages.py", "get_package"): ["none"],
     ("routes/studio/views.py", "_readable"): ["none"],
+    ("routes/workflows/record_values.py", "RecordValues"): ["none", "none"],
     ("studio/graph_records.py", "open_records"): ["none"],
     ("studio/objects_store.py", ""): ["SURFACE_EXPORT"],
     ("studio/objects_store.py", "_check_cross_relations"): ["none"],

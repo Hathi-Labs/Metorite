@@ -1,6 +1,6 @@
 # BRAIN-5
 
-**5a, 5b and 5c are 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-24, tasks 6686, 6687 and 6688).** The default is empty, and the three slices have no migration. 5d and 5e are open.
+**5a, 5b, 5c and 5d are 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-24, tasks 6686, 6687, 6688 and 6689).** The default is empty, and the four slices have no migration. 5d is the server part. 5d-2 and 5e are open.
 
 Tier: HIGH
 
@@ -22,7 +22,7 @@ Task: 6538
 
 **The other door of the gate.** The park needs `AUTO_PARK_ORGS` and `DECISIONS_ORGS`. With one of them off, a gate files a request with the action broker, and any approver can answer it. So a record write of 5b never uses that door. It is refused instead.
 
-**One flag for 5a to 5e.** `WORKFLOW_STUDIO_WRITE_ORGS` is empty by default. It takes a comma list of organization ids, or `*`. Its one reader is `routes/workflows/core.studio_write_on`.
+**One flag for 5a to 5e, with 5d-2.** `WORKFLOW_STUDIO_WRITE_ORGS` is empty by default. It takes a comma list of organization ids, or `*`. Its one reader is `routes/workflows/core.studio_write_on`.
 
 ## Slices
 
@@ -31,7 +31,8 @@ Task: 6538
 | **5a** | 6686 | HIGH | 🔨 BUILT, dark. The stop limit for record events |
 | **5b** | 6687 | HIGH | 🔨 BUILT, dark. A run that a record change started may write, after the yes of the owner. The values are fixed. One workflow has at most 5 open cards |
 | **5c** | 6688 | STANDARD, UI | 🔨 BUILT, dark. The editor offers the step to the owner of the workflow for a record change |
-| **5d** | 6689 | HIGH | The step takes values of the record. The card shows the final values, and the approval binds them |
+| **5d** | 6689 | HIGH | 🔨 BUILT, dark. The step takes values of the record. The card shows the final values, and the approval binds them. Server only |
+| **5d-2** | 6774 | STANDARD, UI | The editor lets the owner pick a value of the record |
 | **5e** | 6690 | HIGH | The workflow helper of Mira can add the step. It adds create actions only, never a delete |
 
 ## 5a, the stop limit
@@ -60,7 +61,7 @@ Task: 6538
 **What a person sees.** A record changes in app A. The owner of the workflow gets one card, with the app, the action and each value. The owner says yes, and one record is written in app B.
 
 1. **Who may start it.** Only a stored run that a record change started. Its run row names the record, and only the Studio record door sets that link. A webhook that copies the event name has no link. Webhook, API, manual, form, CRM and breach-timer runs end at the gate with a plain reason and no card. A schedule run does not come here, and it does not change.
-2. **The card.** It shows the app, its version and the action. It names the record of an update. It shows each value with the label of its field. Each text of a person stays on one line, and a character that nobody can see shows as its code. So a title cannot make a false line. The write takes fixed values only. A `{{ref}}` gets no card, and 5d adds it.
+2. **The card.** It shows the app, its version and the action. It names the record of an update. It shows each value with the label of its field. Each text of a person stays on one line, and a character that nobody can see shows as its code. So a title cannot make a false line. 5d adds the values of the record.
    - **Each field type** shows its text of `record_document.value_text`, the one text rule of the types. The card runs the check of the store on each value first. A value that the store does not take gets no card. So no card shows JSON.
    - **A related record** shows the title that the owner reads. A record that is gone and a record that the owner may not open show the same warning. A file shows its name. No card shows an id.
 3. **A value that a card cannot show gets no card.** A field with a sensitivity level gets none, and so does a field with a secret word in its key. A card over 8000 characters is too long. The run stops and says why.
@@ -125,7 +126,7 @@ The scheduler process must run too (`WORKFLOW_SCHEDULER_ENABLED`), because its s
 3. **The workflow helper of Mira.** Its offer does not change. The chat tool and the Copilot send no `record_write`, and `node_types` holds no Studio write. 5e owns that offer.
 4. **The step.** The form says that a record change or a schedule starts it. It says that the owner approves each write, and that at most 5 cards of record changes wait. With another flag off, it says that the step cannot run yet, and why. It names no flag.
 5. **No start.** With no schedule and no Studio record event, the form says that nothing starts the step.
-6. **A value of the record.** A `{{` shows its message at the field at once. A stored one shows when the form opens. The server still refuses it, and 5d adds it.
+6. **A value of the record.** A `{{` shows its message at the field at once. A stored one shows when the form opens. The server takes the one form of 5d, and 5d-2 changes the editor.
 7. **A linked record.** The owner picks it by name, as in the app. The step stores `{"id": "<uuid>"}`. The form shows the name, and never the id. Another member reads "Linked item".
 8. **A field that a card hides.** The card never shows a sensitive field or a secret name, so the run stops. The form says it at the field. The level comes with the app, and the secret names come in `record_write`.
 9. **The approval.** Above a Studio write, its text says that the card is in My Tasks. The approvals inbox does not get this card.
@@ -141,6 +142,43 @@ The offer is no security boundary. The save, the publish and the run keep their 
 - The editor does not say that `WORKFLOW_SCHEDULER_ENABLED` is off. Then an answered card waits.
 - The local stack sets `WORKFLOW_UNATTENDED_ORGS` to `*`, and that list takes no `*`. So a local step always says that it cannot run yet.
 
+## 5d, the values of the record
+
+`engine/record_refs.py` holds the one form of a value, and it is pure. `routes/workflows/record_values.py` reads the record. The approval and the writer are those of 5b.
+
+**What a person sees.** A record changes in app A. The owner of the workflow gets one card with the final values. Each value names its field and its app. The owner says yes, and app B holds exactly these values.
+
+```json
+{"package_id": "<app B>", "action": "add",
+ "source": {"package_id": "<app A>", "object": "request"},
+ "data": {"title": "{{trigger.record.need}}", "urgent": true}}
+```
+
+1. **The form.** A value is `{{trigger.record.<key>}}`, as a whole top-level value of `data`. No other root, no mix with text, no value in a line and no output of a step passes. A `record_id` is always fixed. The publish and the gate ask one function, `record_refs.problem`.
+2. **The source.** The step names the app and the list in `source`. The run row must name the same app, and its record must be in that list. The payload of the event never names the record.
+3. **The triggers.** Only a created record and an updated record give values. A deleted record gives none. A schedule run with a `{{` in its write step ends with a plain reason. It shows no card, with the flag on or off.
+4. **The reader is the owner of the workflow.** The row rules and the hidden fields of that person hold, at the card and again at the write. The right to use Studio is read before the card. A record that the owner cannot open ends the run.
+5. **The fields that a step may not take.** No step takes a field with a sensitivity level or with a secret word in its key. No step takes a computed, unknown or hidden field. The code refuses them before it reads the record. So a hidden value never reads as an empty one. The owner of the app gets the same refusal.
+6. **The types.** Source and target have the same type and the same `many`. `COPY_TYPES` in `record_values.py` lists the 15 types that copy. A relation, a file, a person and each other type gets no card. The check of the target field must pass. Nothing converts.
+7. **An empty value** leaves its field out, so an update clears nothing. The card says "(empty, not set)". An empty value for a required field gets no card. An update whose values are all empty gets no card.
+8. **The card** shows each value, its field and its app. It says who can read the values after the write. The limit of 8000 characters stays, and nothing is cut.
+9. **No stored value outside the card.** The write reads the record again in its own transaction and compares the digest. A difference writes nothing, and the run says that a value changed. The code resolves one time, so a `{{` inside a value stays text.
+10. **No value in another place.** The question, the notification, the log, the audit row, the pause and the run hold none. A refusal names the key of a field. A fault of the database gives only its type.
+11. **Money.** A money value holds its own currency, and a money field names none. So a create copies the amount with its currency, and the card shows it. An update stops when the record holds another currency now.
+
+**The flag off.** The publish refuses each `{{`, as before. The one change is the schedule run of point 3. On `main`, such a run asks the owner to write the text `{{…}}` itself, and a yes writes that text. A publish refuses such a step there, so no stored workflow needs it.
+
+**The limits that stay.**
+
+- When a used value changes before the yes, nothing is written. A "created" trigger then makes no new card. An "updated" trigger makes one for the new change.
+- A change of a field that the step does not take does not matter.
+- The code reads the source record with no lock. A change in the instant of the write comes too late for this write.
+- The target app must belong to the owner of the workflow, as in 5b. The source app can be an installed one.
+- An installed app gives values only from a list that it shows, with a `list` or `get` action.
+- The card shows no old value of an update.
+- The editor shows a message at a value until 5d-2. The workflow helper calls such a step wrong until 5e, so it cannot finish an edit of that workflow.
+- A value of another record, a value of a deleted record and a value of an AI step are not built.
+
 ## Done when
 
 A record change in app A writes one record in app B through a published workflow, and the audit row names the run. A write past the rights of the run is refused. Two workflows that start each other stop at a cap
@@ -148,5 +186,7 @@ A record change in app A writes one record in app B through a published workflow
 **5a.** Fences: `test_workflows_triggers_r8.py` (R8), `test_crm_events.py` and `test_flag_reload.py`.
 
 **5b.** Fences: `test_studio_workflow_write_r8.py` (R8) and `test_auto_park.py`.
+
+**5d.** Fence: `test_studio_workflow_write_values_r8.py` (R8 and hermetic).
 
 **5c.** Fences: `test_workflows_node_offer.py`, `NodePalette.test.tsx`, `StudioWriteForm.test.tsx`, `studioWrite.test.ts` and `eventTriggers.test.ts`.

@@ -546,6 +546,7 @@
 "tests/unit/test_studio_skills_routes_r8.py": 5.773,
 "tests/unit/test_studio_tree_door_r8.py": 37.636,
 "tests/unit/test_studio_workflow_write_r8.py": 7.862,
+"tests/unit/test_studio_workflow_write_values_r8.py": 7.862,
 "tests/unit/test_system_one_tool.py": 7.359,
 "tests/unit/test_task_check_r8.py": 15.532,
 "tests/unit/test_task_edit_card_r8.py": 14.303,
