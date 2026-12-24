@@ -142,7 +142,9 @@ async def _wait_and_report(run_id: str, wait_seconds: int, org: str) -> str:
     deadline = asyncio.get_running_loop().time() + wait_seconds
     summary = await run_summary(run_id, organization_id=org)
     while (
-        summary.get("status") not in _TERMINAL
+        # A run reads `paused` a moment before its pause row names the reason.
+        (summary.get("status") not in _TERMINAL
+         or (summary.get("status") == "paused" and not summary.get("waits_for")))
         and not summary.get("error")
         and asyncio.get_running_loop().time() < deadline
     ):
