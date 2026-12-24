@@ -9,9 +9,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 const APP = process.cwd();
 let dir = "";
 
-function run(args: string[], env: Record<string, string> = {}) {
+function run(args: string[]) {
   try {
-    const out = execFileSync(process.execPath, args, { cwd: APP, encoding: "utf-8", env: { ...process.env, NODE_OPTIONS: "", GITHUB_ACTIONS: "", ...env } });
+    const out = execFileSync(process.execPath, args, { cwd: APP, encoding: "utf-8", env: { ...process.env, NODE_OPTIONS: "", GITHUB_ACTIONS: "" } });
     return { code: 0, out };
   } catch (e) {
     const err = e as { status: number; stdout: string };
@@ -19,11 +19,11 @@ function run(args: string[], env: Record<string, string> = {}) {
   }
 }
 const errorsOf = (out: string) => out.split("\n").filter((l) => /error TS\d+/.test(l)).map((l) => l.trim()).sort();
-const both = (env: Record<string, string> = { TYPECHECK_PART_NODES: "1" }) => {
+const both = () => {
   const config = path.join(dir, "tsconfig.json");
   return {
     tsc: run(["node_modules/typescript/bin/tsc", "--noEmit", "--pretty", "false", "-p", config]),
-    parts: run(["scripts/typecheck.mjs", config], env),
+    parts: run(["scripts/typecheck.mjs", config, "--part-nodes=1"]),
   };
 };
 const write = (name: string, body: string) => writeFileSync(path.join(dir, name), body);
@@ -44,7 +44,7 @@ describe("scripts/typecheck.mjs", () => {
     expect(tsc.code).toBe(0);
     expect(parts.code).toBe(0);
     expect(parts.out).toContain("part 3 of 3");
-    expect(parts.out).toMatch(/0 errors, \d+ files, peak \d+ MB of \d+ MB/);
+    expect(parts.out).toMatch(/0 errors, 3 source files, peak \d+ MB of \d+ MB/);
   });
 
   it("finds the errors of tsc in the first, the middle and the last part", () => {
@@ -78,6 +78,14 @@ describe("scripts/typecheck.mjs", () => {
     expect(parts.code).toBe(2);
   });
 
+  it("is red and names the cause when the config matches no file", () => {
+    write("tsconfig.json", JSON.stringify({ compilerOptions: { noEmit: true }, include: ["none/*.ts"] }));
+    const { tsc, parts } = both();
+    expect(errorsOf(parts.out)).toEqual(errorsOf(tsc.out));
+    expect(parts.out).toContain("TS18003");
+    expect(parts.code).toBe(2);
+  });
+
   it("refuses an option whose errors it cannot give", () => {
     write("tsconfig.json", JSON.stringify({ compilerOptions: { declaration: true }, include: ["*.ts"] }));
     expect(both().parts.code).not.toBe(0);
@@ -86,6 +94,6 @@ describe("scripts/typecheck.mjs", () => {
   it("warns when the memory passes 80% of the limit", () => {
     const config = path.join(dir, "tsconfig.json");
     expect(run(["scripts/typecheck.mjs", config]).out).not.toContain("::warning");
-    expect(run(["scripts/typecheck.mjs", config], { TYPECHECK_WARN_MB: "1" }).out).toContain("::warning");
+    expect(run(["scripts/typecheck.mjs", config, "--warn-mb=1"]).out).toContain("::warning");
   });
 }, 120_000);
