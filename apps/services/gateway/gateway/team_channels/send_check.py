@@ -51,8 +51,9 @@ UNKNOWN_KIND = "unknown"
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 _ANY_UUID = re.compile(_UUID)
 #: An id in the text, with the words of a tool around it: ``(id=...)``, ``full_id: ...``.
-_BARE_ID = re.compile(r"[ \t]*\(?(?:\b(?:full_)?id[ \t]*[=:][ \t]*)?(?<![/=\w-])" + _UUID + r"\)?"
-                      r"|[ \t]*\(?\b(?:full_)?id[ \t]*[=:][ \t]*" + _UUID + r"\)?", re.IGNORECASE)
+#: A bracket goes only as a pair, and an id inside a link stays.
+_ID_WORDS = r"(?:(?<![?&/\w-])(?:full_)?id[ \t]*[=:][ \t]*|(?<![/=\w-]))" + _UUID
+_BARE_ID = re.compile(rf"[ \t]*\([ \t]*{_ID_WORDS}[ \t]*\)|[ \t]*{_ID_WORDS}", re.IGNORECASE)
 #: A stand-in id. Each CRM link comes from ``retrieval/sources.crm_href``,
 #: the ONE builder of the link, so this module writes no copy of its shape
 #: (fence: ``TestOneLinkBuilder`` in ``test_feed_crm_kinds.py``).

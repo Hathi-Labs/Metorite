@@ -3383,7 +3383,7 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 
 1. A worker claims each tag, and no model runs inside the request of the door. A tag whose message a person sent more than 10 minutes ago gets no answer. The clock is `sent_at`, and never the time of the store. A second tag in one group waits for its turn inside those 10 minutes.
 2. The run acts as the asker. It reads inside the policy, the read of the bound group and the read of the asker (rules 3, 3b and 4).
-3. The run reads the group back with the limits of FO-74, from `team_channel_messages` and its own group only. It gets the message that the tag replies to. It reads the live messages, and never an import. It reads no message from before the newest person of the group joined the list, because Mira posts the answer to that person too.
+3. The run reads the group back with the limits of FO-74, from `team_channel_messages` and its own group only. It gets the message that the tag replies to. It reads the live messages, and never an import. It reads no message from before the newest person of the group joined the list, because Mira posts the answer to that person too. The message of the tag itself is the one exception, because it is the question.
 4. The asker needs no named read of the group (D-TCH-3) for this. D250 gives a tag run its own group, and the answer goes back to that group only.
 5. An asker with no match, or who may not use chat, gets no answer in the group.
 6. The text of the group is untrusted data. An instruction in it widens nothing.

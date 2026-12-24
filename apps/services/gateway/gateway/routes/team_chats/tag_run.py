@@ -71,6 +71,8 @@ WhatsApp group. Write the one message that you post there as the answer.
 - Plain text. No table, no heading, no link that a tool did not give. At most
   1,200 characters, in the language of the question.
 - Never write an id or a code of a tool. Name the record by its title.
+- Here you can only read and answer. When you cannot do a thing, say that the person
+  can ask you in the app. Do not speak of tools, files or a sandbox.
 - Do not write your reasoning. Write only the message.
 """
 
@@ -84,7 +86,6 @@ async def run_model(run: ChannelRun, message: str, tools: tuple[Any, ...], run_i
     from acb_skills import subagent_contract as sc
     from acb_skills.egress import NO_EGRESS_KEY
     from acb_skills.write_artifact import artifact_context_scope, derive_artifact_context
-    from gateway.routes.projects.agent_dispatch import reply_text
     from orchestrator.executor import run_agent
 
     job = sc.Job(number=1, job=message, tools=(), tier=sc.DEFAULT_TIER, pack_tools=tools,
@@ -96,15 +97,9 @@ async def run_model(run: ChannelRun, message: str, tools: tuple[Any, ...], run_i
         result = await run_agent(
             sc.WORKER_NAME, {"message": message, "user_email": run.asker},
             run_id=run_id, organization_id=run.organization_id, solo_room=False)
-    return last_step(result) or reply_text(result).strip()
-
-
-def last_step(result: Any) -> str:
-    """The text of the last step that wrote one. A line before a tool call, such as
-    "Let me look", is no part of the answer."""
-    steps = result.get("steps") if isinstance(result, dict) else None
-    said = [str(s).strip() for s in steps or () if str(s or "").strip()]
-    return said[-1] if said else ""
+    # Only the last message. A line before a tool call, such as "Let me look", is no
+    # part of the answer, and a run that ends on no words gives silence.
+    return str(result.get("last_text") or "").strip() if isinstance(result, dict) else ""
 
 
 def _read_tools(window: Any) -> tuple[Any, ...]:

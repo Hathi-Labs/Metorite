@@ -12317,7 +12317,24 @@ def _batch_result(response: Any, run_id: str, agent_name: str) -> dict[str, Any]
     steps = [t for t in (strip_placeholder_lines(x).strip()
                          for x in _step_texts(response)) if t]
     return {"answer": text, "run_id": run_id, "agent": agent_name, "result": text,
-            "steps": steps, "tool_calls": _tool_calls_of(response)}
+            "steps": steps, "tool_calls": _tool_calls_of(response),
+            "last_text": strip_placeholder_lines(_last_text(response)).strip()}
+
+
+def _last_text(response: Any) -> str:
+    """The text of the LAST message, or ``""`` when the run ended on a tool call or
+    on no words. ``steps`` leaves an empty step out, so it cannot tell a working
+    note ("Let me look.") from the answer. A linked group gets this text only."""
+    messages = list(getattr(response, "messages", None) or [])
+    if not messages:
+        return ""
+    role = getattr(messages[-1], "role", "")
+    if str(getattr(role, "value", role) or "") != "assistant":
+        return ""
+    if any(getattr(c, "type", None) == "function_call"
+           for c in getattr(messages[-1], "contents", None) or []):
+        return ""
+    return str(getattr(messages[-1], "text", "") or "")
 
 
 def _tool_calls_of(response: Any) -> list[dict[str, Any]]:

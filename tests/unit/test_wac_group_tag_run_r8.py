@@ -259,14 +259,42 @@ async def test_a_removed_piece_says_that_it_cannot_be_shared_here(w) -> None:
 
 
 @_DB_GATE
-async def test_a_record_that_the_run_may_not_read_now_stops_the_answer(w) -> None:
-    """The answer tells a record in words, with no id. The policy shares nothing."""
+async def test_a_record_that_the_run_may_not_read_now_stops_the_answer(w, monkeypatch) -> None:
+    """The answer tells a real deal in words, with no id. With the CRM open for the
+    channel it goes out, and with the CRM closed it does not."""
+    from gateway.routes.crm import access as crm_access
+    from gateway.team_channels import group_read
+
+    deal = t._admin(w.p, w.a, "WITH s AS (INSERT INTO crm_deal_statuses (organization_id, name, "
+                    "position, type) VALUES (CAST(:o AS uuid), :n, 1, 'open') RETURNING id) "
+                    "INSERT INTO crm_deals (organization_id, name, status_id, amount) "
+                    "SELECT CAST(:o AS uuid), :n, s.id, 5000 FROM s RETURNING id::text",
+                    n=f"Run {t.TAG}")[0][0]
+    slug = f"send-{t.TAG}"
+
     async def run(channel_run: Any, *_a: Any) -> str:
-        channel_run.pin.returned["11111111-1111-4111-8111-111111111111"] = "deal"
+        channel_run.pin.returned[deal] = "deals"
         return "Acme is worth 12 lakh."
+
+    async def share(kinds: list[str]) -> None:
+        async with t._as(w) as db:
+            await t.policy.save_policy(
+                db, w.cid, group_subject=f"group:{slug}", actions=[], updated_by=t._email("admin"),
+                scope={"apps": ["crm"], "crm_kinds": kinds} if kinds else {})
+
+    async def open_crm(*_a: Any) -> bool:
+        return True
+    monkeypatch.setattr(crm_access, "crm_access_for", open_crm)
+    monkeypatch.setattr(group_read, "_crm_admits", lambda *_a: True)
+    await t._policy(w, w.cid)
+    await share(["deals"])
     t._tag(w)
     await _work(w, run)
-    assert w.ends == ["record_changed"] and w.svc.posts == []
+    assert w.ends == ["sent"] and len(w.svc.posts) == 1
+    await share([])
+    t._tag(w)
+    await _work(w, run)
+    assert w.ends == ["record_changed"] and len(w.svc.posts) == 1
 
 
 @pytest.mark.parametrize("said,left", (
@@ -275,16 +303,27 @@ async def test_a_record_that_the_run_may_not_read_now_stops_the_answer(w) -> Non
     ("See /projects?task=11111111-1111-4111-8111-111111111111",
      "See /projects?task=11111111-1111-4111-8111-111111111111"),
     ("See /crm/deals/11111111-1111-4111-8111-111111111111 now",
-     "See /crm/deals/11111111-1111-4111-8111-111111111111 now")))
+     "See /crm/deals/11111111-1111-4111-8111-111111111111 now"),
+    ("(the deal 11111111-1111-4111-8111-111111111111) today", "(the deal) today"),
+    ("Acme (id=11111111-1111-4111-8111-111111111111, won)", "Acme (, won)"),
+    ("See /x?id=11111111-1111-4111-8111-111111111111",
+     "See /x?id=11111111-1111-4111-8111-111111111111")))
 def test_no_bare_id_goes_to_the_group(said, left) -> None:
     assert send_check._BARE_ID.sub("", said) == left
 
 
-def test_only_the_last_step_is_the_answer() -> None:
-    assert tag_run.last_step({"steps": ["Let me look.", "", "It is on Friday."]}) == (
-        "It is on Friday.")
-    assert tag_run.last_step({"steps": ["It is on Friday.", " "]}) == "It is on Friday."
-    assert tag_run.last_step({"answer": "x"}) == ""
+def test_only_the_last_message_is_the_answer() -> None:
+    from orchestrator.executor import _batch_result
+
+    def said(*parts: tuple[str, str, bool]) -> str:
+        messages = [SimpleNamespace(role=role, text=words, contents=[
+            SimpleNamespace(type="function_call", call_id="c", name="x", arguments="{}")
+        ] if calls else []) for role, words, calls in parts]
+        return _batch_result(SimpleNamespace(text="", messages=messages), "r", "w")["last_text"]
+    look, tool = ("assistant", "Let me look.", True), ("tool", "", False)
+    assert said(look, tool, ("assistant", "It is on Friday.", False)) == "It is on Friday."
+    assert said(look, tool, ("assistant", "", False)) == ""
+    assert said(look, tool) == said(look) == said() == ""
 
 
 @_DB_GATE
