@@ -11,6 +11,8 @@
  * - the page does not read the run detail, so the "no data" words are lost;
  * - a late detail of an older test changes a newer one (`testSeq`);
  * - a second press starts a second run (`testLock`, `canRunAgain`);
+ * - the phone menu offers "Safe test" while a test starts;
+ * - a failed save leaves the buttons dead (the unlock in `finally`);
  * - a past real run reads "Nothing was sent" after a safe test.
  *
  * `SAFE_SHOTS=<folder>` writes the captures.
@@ -62,7 +64,7 @@ const REAL_NODES = NODES.map(([id]) => ({ event: "node", node_id: id, status: "o
 const frame = (e: object) => `data: ${JSON.stringify(e)}\n\n`;
 
 /** What a test makes slow or broken. Each one is off at the start. */
-interface Faults { save?: Promise<void>; detail?: Promise<void>; detailFails?: boolean }
+interface Faults { save?: Promise<void>; saveFails?: boolean; detail?: Promise<void>; detailFails?: boolean }
 
 async function open(page: Page, faults: Faults = {}): Promise<{ path: string; body: unknown }[]> {
   const posts: { path: string; body: unknown }[] = [];
@@ -98,6 +100,7 @@ async function open(page: Page, faults: Faults = {}): Promise<{ path: string; bo
     if (path === "/api/workflows/wf1/runs") return route.fulfill({ json: [RUN, PAST] });
     if (path === "/api/workflows/wf1") {
       if (req.method() !== "GET") await faults.save;
+      if (req.method() !== "GET" && faults.saveFails) return route.fulfill({ status: 500, json: {} });
       return route.fulfill({ json: WORKFLOW });
     }
     if (path === "/api/workflows/catalog") {
@@ -219,4 +222,40 @@ test("a lost run detail says so, and a phone has Safe test in its menu", async (
   await expect(page.getByText("Safe test done. Nothing was sent.")).toBeVisible();
   await expect(page.getByRole("status").getByText("could not read which steps had no data")).toBeVisible();
   expect(posts.map((p) => p.path)).toEqual(["/api/workflows/wf1/safe-test"]);
+});
+
+test("a phone offers no Safe test while a real test starts", async ({ page }) => {
+  test.setTimeout(150_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  let release = () => {};
+  const faults: Faults = { save: new Promise<void>((r) => (release = r)) };
+  const posts = await open(page, faults);
+  await expect(page.locator(".react-flow__node")).toHaveCount(3, { timeout: 90_000 });
+  await page.locator('input[value="Clinic booking"]').fill("Clinic booking 2");
+  await page.getByRole("button", { name: "Test", exact: true }).click();
+  await page.getByRole("button", { name: "More for Clinic booking 2" }).click();
+  await expect(page.getByText("Delete workflow")).toBeVisible();
+  await expect(page.getByText("Safe test: sends nothing")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  release();
+  await expect(page.getByText("run succeeded")).toBeVisible();
+  expect(posts.map((p) => p.path)).toEqual(["/api/workflows/wf1/run"]);
+});
+
+test("after a failed save, the next test goes", async ({ page }) => {
+  test.setTimeout(150_000);
+  const faults: Faults = { saveFails: true };
+  const posts = await open(page, faults);
+  await expect(page.locator(".react-flow__node")).toHaveCount(3, { timeout: 90_000 });
+  await page.locator('input[value="Clinic booking"]').fill("Clinic booking 2");
+  const safe = page.getByRole("button", { name: "Safe test", exact: true });
+  const failed = page.waitForResponse((r) => r.status() === 500);
+  await safe.click();
+  await failed;
+  await expect(safe).toBeEnabled();
+  expect(posts).toEqual([]);
+  faults.saveFails = false;
+  await safe.click();
+  await expect(page.getByText("Safe test done. Nothing was sent.")).toBeVisible();
+  expect(posts).toHaveLength(1);
 });

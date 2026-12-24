@@ -1344,7 +1344,7 @@ function EditorInner({ id }: { id: string }) {
             {phone ? null : "Publish"}
           </Button>
           <CardMenu name={name || "this workflow"} items={[
-            ...(phone ? [{
+            ...(phone && busy === null && !running ? [{
               label: "Safe test: sends nothing", icon: "FlaskConical",
               onSelect: () => { setPhoneTab(phoneTabAfter("test")); void onTest("safe"); },
             }] : []),
