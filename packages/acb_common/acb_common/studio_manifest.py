@@ -54,6 +54,7 @@ from acb_common.studio_fields import (
     MAX_LABEL_CHARS,
     MAX_OBJECTS_PER_PACKAGE,
     NAME_PATTERN,
+    SENSITIVITIES,
     FieldError,
     FieldSpec,
     check_value,
@@ -70,6 +71,7 @@ from acb_common.studio_rules import (
     check_rules_fit,
     parse_rules,
 )
+from acb_common.studio_sensitivity import LevelObject, level_problems
 
 STUDIO_VERSION = 1
 
@@ -153,7 +155,7 @@ MAX_HOST_FIELDS = 20
 HOST_FIELD_KEYS: frozenset[str] = frozenset({"record", "key", "type", "label", "many", "options"})
 #: The parts of a field spec that an extension field cannot set. The same set as
 #: `REFUSED_SPEC_KEYS` of `field_values.py`, and the same test holds the two equal.
-HOST_FIELD_REFUSED_KEYS: frozenset[str] = frozenset({"required", "hot", "to"})
+HOST_FIELD_REFUSED_KEYS: frozenset[str] = frozenset({"required", "hot", "to", "sensitivity"})
 #: The types that an extension field cannot have. The same set as `REFUSED_TYPES`
 #: of `field_values.py`.
 HOST_FIELD_REFUSED_TYPES: frozenset[str] = frozenset({"relation", "file", "autonumber"})
@@ -327,6 +329,19 @@ def parse_uses(uses: object) -> UsesRef | None:
     return UsesRef(source="manifest", app=m.group("app"), op=m.group("appop"))
 
 
+def reads_core(manifest: object) -> bool:
+    """True when an action of *manifest* reads a CRM record or a project task
+    (BRAIN-8a, ``app_manifests.STUDIO_APPS``). Such an app saves no record for
+    a member who is not its owner (owner answer of 2026-12-23, task 6541). Each
+    route that saves a record for a viewer asks this first."""
+    from acb_common.app_manifests import studio_read_op
+
+    actions = manifest.get("actions") if isinstance(manifest, Mapping) else None
+    refs = (parse_uses(a.get("uses")) for a in (actions or ()) if isinstance(a, Mapping))
+    return any(r is not None and r.source == "manifest"
+               and studio_read_op(r.app, r.op) is not None for r in refs)
+
+
 def action_class(uses: object, catalog: Mapping[str, str]) -> str | None:
     """The class letter of one ``uses`` value, or None when it has no class.
 
@@ -401,6 +416,9 @@ class FieldDef(_Strict):
     #: D22b-1. The store fills the field on a create: a `person` with the author,
     #: a `datetime` with the database clock. `studio_fields._check_fill` holds the rule.
     fill: Literal["author", "created"] | None = None
+    #: SHARE-2a. How sensitive the value is. None says nothing, so the stored level
+    #: stays. `studio_sensitivity.level_problems` holds the rules.
+    sensitivity: Literal[SENSITIVITIES] | None = None  # type: ignore[valid-type]
 
 
 #: The cap of the tabs of a record page (STU-AF5b, §5.5). `lib/studio/manifest.ts` holds the same
@@ -867,6 +885,14 @@ def runtime_kind(manifest: Any) -> str:
     return kind if isinstance(kind, str) and kind else "none"
 
 
+class AssetRef(_Strict):
+    """One graphic of an app (WS-STU STU-ART, task 6523). The bytes live in `studio_app_assets`."""
+
+    #: The 64 hex digits of the SHA-256 of the stored picture. Never a URL and never data.
+    stamp: str = Field(pattern=r"^[0-9a-f]{64}$")
+    kind: Literal["icon", "illustration", "banner", "cover"]
+
+
 class Manifest(_Strict):
     studio: Literal[1]
 
@@ -889,6 +915,10 @@ class Manifest(_Strict):
     #: the stamp is no URL and no data. The route that writes the logo writes the stamp, and a
     #: manifest with no `logo` shows the glyph that the UI draws today.
     logo: str | None = Field(default=None, pattern=r"^[0-9a-f]{12}$")
+    #: STU-ART (task 6523). The graphics of the app, by name. An absent key keeps the stored map,
+    #: and `{}` means no graphics. `manifest_hash` leaves the key out, as it leaves `logo` out.
+    assets: dict[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")], AssetRef] | None = Field(
+        default=None, max_length=40)
     #: STU-I1a. The registry connections that the app needs. `_check_connections`
     #: holds the grammar, and an unmet name makes the install `needs_setup`.
     #: STU-I9a: an item is a name, or ``{name, as, scopes}``. A plain name is
@@ -1923,6 +1953,7 @@ def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[Manifest
         _check_rules(o, f"$.objects[{oi}].rules", out, parsed[oi], pairs)
     _check_lines(m, parsed, out)
     _check_access(m, parsed, out)
+    _check_levels(m, parsed, out)
     _check_notes(m, parsed, out)
     _check_samples(m, out, parsed)
 
@@ -2101,6 +2132,26 @@ def _check_access(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> Non
         except AccessError as exc:
             out.append(_err(f"{path}{exc.path}", exc.message))
     _check_open_lines(m, out)
+
+
+def _check_levels(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> None:
+    """SHARE-2a. The levels of the fields of the package, through the one check
+    that the store runs too. Rules or an access that do not parse count as none
+    here, because their own refusal is in the list."""
+    objects: list[LevelObject] = []
+    for o, specs in zip(m.objects, parsed, strict=True):
+        try:
+            rules = parse_rules(o.rules) if o.rules else ()
+        except ConstraintError:
+            rules = ()
+        try:
+            grants = parse_access(o.access)
+        except AccessError:
+            grants = ()
+        objects.append(LevelObject(o.name, tuple(specs or ()), rules, grants))
+    at = {(o.name, f.key): f"$.objects[{oi}].fields[{fi}].sensitivity"
+          for oi, o in enumerate(m.objects) for fi, f in enumerate(o.fields)}
+    out.extend(_err(at[p.object, p.field], p.message) for p in level_problems(objects))
 
 
 def _check_open_lines(m: Manifest, out: list[ManifestError]) -> None:
@@ -2530,9 +2581,13 @@ def manifest_hash(manifest: Any) -> str:
     set by the logo route, after a plan card was approved, and by no manifest
     edit. A hash that counted it would void the approved plan and the
     ``based_on`` of an open save each time a logo was made. A manifest with no
-    ``logo`` hashes as it did before."""
-    if isinstance(manifest, dict) and "logo" in manifest:
-        manifest = {k: v for k, v in manifest.items() if k != "logo"}
+    ``logo`` hashes as it did before.
+
+    **The key ``assets`` is left out too (STU-ART)**, for the same reason. The
+    places that ask "did anything change" compare ``assets`` themselves
+    (``packages_store._same_pictures``)."""
+    if isinstance(manifest, dict) and ("logo" in manifest or "assets" in manifest):
+        manifest = {k: v for k, v in manifest.items() if k not in ("logo", "assets")}
     text = json.dumps(_canonical(manifest), sort_keys=True, separators=(",", ":"),
                       ensure_ascii=False, default=repr)
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()

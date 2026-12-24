@@ -1134,6 +1134,28 @@ class TestOneTemplateSignature:
         for sent in state["sent"]:
             assert sent.count("Contoso") == 1, repr(sent)
 
+    async def test_an_edit_of_a_none_reply_is_what_goes(self, box, monkeypatch) -> None:
+        """SG-5b part 2. In ``none`` mode the row holds a form in the spacing
+        of a live read, and the member edited the draft in Outlook. The skip
+        of the live read must see that form as the send does. Else the send
+        writes the stored text over the edit."""
+        _template_box(box, monkeypatch)
+        sig = draft_body.live_html_text(_OLD_SIG)
+        local = _seed(box, f"The price is 40.\n\n{sig}")
+        with box.admin.begin() as c:
+            c.execute(text("UPDATE email_signature_settings SET reply_mode = 'none'"
+                           " WHERE account_id = CAST(:a AS uuid)"), {"a": box.aid})
+            c.execute(text("UPDATE email_messages SET draft_kind = 'reply'"
+                           " WHERE id = CAST(:i AS uuid)"), {"i": local})
+        state = {"text": "", "html": f"<p>The price is 50.</p>{_OLD_SIG}", "sent": []}
+        _provider_draft(box, state)
+
+        assert await _send(box, local) == {"sent": True}
+
+        [sent] = state["sent"]
+        assert "The price is 50." in sent and "40" not in sent
+        assert sent.count("Contoso") == 1
+
     @_FORMS
     async def test_the_held_card_seals_as_the_chat_card(self, box, monkeypatch, form) -> None:
         """The send checks the digest of either card, so the two are equal."""
@@ -1217,10 +1239,10 @@ def test_for_body_finds_each_form_of_a_live_text(form: str, reply_mode: str) -> 
     want = getattr(forms, form)
     live = "Hi Ravi,\n\n" + draft_body.live_html_text(want)
 
-    assert drafting.draft_form(forms, live, spaced=True) == want
-    assert drafting._signed_draft(forms, live, spaced=True) == live
+    assert drafting.draft_form(forms, live, "new", spaced=True) == want
+    assert drafting._signed_draft(forms, live, "new", spaced=True) == live
     main = forms.full if form == "stored" else want
-    assert drafting.draft_form(forms, live) == main
+    assert drafting.draft_form(forms, live, "new") == main
 
 
 def test_a_form_in_the_quote_never_counts_as_held() -> None:
@@ -1236,9 +1258,9 @@ def test_a_form_in_the_quote_never_counts_as_held() -> None:
     quote = f"-----Original Message-----\nFrom: Asha\n\nOld text\n\n{raw}"
 
     signed = f"Hi Ravi,\n\n{live}\n\n{quote}"
-    assert drafting._signed_draft(forms, signed, spaced=True) == signed
+    assert drafting._signed_draft(forms, signed, "new", spaced=True) == signed
 
-    bare = drafting._signed_draft(forms, f"Hi Ravi,\n\n{quote}", spaced=True)
+    bare = drafting._signed_draft(forms, f"Hi Ravi,\n\n{quote}", "new", spaced=True)
     assert "Contoso" in bare.split("-----Original")[0], bare
 
 
@@ -1627,7 +1649,8 @@ def test_the_reflowed_search_is_linear(piece: str) -> None:
 
 @pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
 async def test_the_learning_ignores_the_signature_of_a_live_text(monkeypatch, on) -> None:
-    """The sent text is a live read. With the flag off, the strip is main's."""
+    """The sent text is a live read, and the member edited it. With the flag
+    off, the strip is main's, so the model reads the signature too."""
     from unittest.mock import AsyncMock, MagicMock
 
     from gateway.routes.email.signature import SignatureForms
@@ -1652,9 +1675,44 @@ async def test_the_learning_ignores_the_signature_of_a_live_text(monkeypatch, on
         drafting, "_account_forms", AsyncMock(return_value=SignatureForms(stored=sig, full=sig)))
     monkeypatch.setattr(drafting, "_llm_extract_reply_memories", extract)
 
-    await drafting._learn_from_sent("acc", "t1", "Hi Ravi,\n\nThanks!\n\nAsha | Contoso")
+    await drafting._learn_from_sent(
+        "acc", "t1", "Hi Ravi,\n\nMany thanks!\n\nAsha | Contoso")
 
-    assert bool(learned) is not on
+    kept = "" if on else "\n\nAsha | Contoso"
+    assert [a[2] for a in learned] == [f"Hi Ravi,\n\nMany thanks!{kept}"]
+
+
+@pytest.mark.parametrize("flag, sig, held", [
+    # The live read lost the blank line. Only the `spaced` strip of the first
+    # compare finds a form of two or more lines there.
+    ("*", "Asha Rao\n\nContoso", "Asha Rao\nContoso"),
+    # With the flag off, only the fold of the second compare reads the spacing.
+    ("", "<p>Asha&nbsp;|&nbsp;Contoso</p>", "Asha | Contoso"),
+], ids=["on-two-lines", "off-one-line"])
+async def test_the_learning_skips_a_draft_that_differs_by_spacing(
+        monkeypatch, flag: str, sig: str, held: str) -> None:
+    """The member changed no word, so no model call is made (task 6661)."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from gateway.routes.email.signature import SignatureForms
+
+    from tests.unit._email_fakes import bind_db
+
+    _flag(monkeypatch, flag)
+    db = AsyncMock()
+    row = MagicMock()
+    row.fetchone.return_value = SimpleNamespace(
+        draft_text="Hi Ravi,\n\nThanks!", from_address={"email": RAVI}, body_text="Hi", snippet="")
+    db.execute.return_value = row
+    extract = AsyncMock(return_value=[])
+    monkeypatch.setattr(drafting, "_tenant_session", bind_db(db))
+    monkeypatch.setattr(
+        drafting, "_account_forms", AsyncMock(return_value=SignatureForms(stored=sig, full=sig)))
+    monkeypatch.setattr(drafting, "_llm_extract_reply_memories", extract)
+
+    await drafting._learn_from_sent("acc", "t1", f"Hi Ravi,\n\nThanks!\n\n{held}")
+
+    extract.assert_not_awaited()
 
 
 def test_main_keeps_its_dedupe_with_no_spaced_keyword() -> None:

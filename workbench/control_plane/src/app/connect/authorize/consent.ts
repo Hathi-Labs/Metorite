@@ -142,10 +142,17 @@ export const SCOPE_COPY: Record<string, { label: string; detail: string }> = {
     detail: "As you, where you may change them.",
   },
   // STU-ONE-5 (ai_studio.md §6.5 rule 11): the three Studio folder tools.
-  // No other scope gives it, and it never publishes an app.
+  // No other scope gives it, and it never publishes an app: `studio:release` does.
   "studio:write": {
     label: "Build your Studio apps",
-    detail: "Read and save the drafts of your Studio apps. You publish them yourself.",
+    detail: "Read and save the drafts of your Studio apps. This switch never publishes one.",
+  },
+  // STU-MCP S1 and S3a (ai_studio.md §6.9): `studio_publish` and `studio_export_data`.
+  // An older grant never gives it. The words name the data also while
+  // STUDIO_DATA_HANDOVER_ORGS is off, so no grant from before that flip hides it.
+  "studio:release": {
+    label: "Publish your Studio apps",
+    detail: "Make a draft the live version when you ask for it. People you share the app with get it at once. The agent can also read the records and files of your apps.",
   },
   "context:read": {
     label: "Read company context",
@@ -175,9 +182,9 @@ export function scopeRows(scopes: readonly string[]): ScopeRow[] {
 
 /**
  * The scopes that start OFF on a new screen, even when the agent asked for
- * them. STU-ONE-5: the member turns on "Build your Studio apps" by hand.
+ * them. STU-ONE-5 and STU-MCP S1: the member turns each Studio switch on by hand.
  */
-export const OPT_IN_SCOPES: readonly string[] = ["studio:write"];
+export const OPT_IN_SCOPES: readonly string[] = ["studio:write", "studio:release"];
 
 /** The scopes a new screen starts with: every requested scope but the opt-in ones. */
 export function initialChoice(view: CheckView): Set<string> {
@@ -199,6 +206,13 @@ export function canApprove(view: CheckView, chosen: ReadonlySet<string>): boolea
 }
 
 /**
+ * STU-MCP S1: a publish names a draft that the agent read, so "Publish your
+ * Studio apps" needs "Build your Studio apps". A turn-off of the second one
+ * turns the first one off.
+ */
+export const SCOPE_NEEDS: Readonly<Record<string, string>> = { "studio:release": "studio:write" };
+
+/**
  * Turn one scope on or off.
  *
  * "Read your projects and tasks" is needed for everything below it, so turning
@@ -211,9 +225,11 @@ export function toggleScope(view: CheckView, chosen: ReadonlySet<string>, scope:
   if (next.has(scope)) {
     next.delete(scope);
     if (scope === READ_SCOPE) next.clear();
+    for (const [s, need] of Object.entries(SCOPE_NEEDS)) if (need === scope) next.delete(s);
     return next;
   }
   next.add(scope);
+  if (view.scopes.includes(SCOPE_NEEDS[scope])) next.add(SCOPE_NEEDS[scope]);
   if (view.scopes.includes(READ_SCOPE)) next.add(READ_SCOPE);
   return next;
 }

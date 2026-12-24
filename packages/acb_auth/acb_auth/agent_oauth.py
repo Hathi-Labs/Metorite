@@ -97,13 +97,20 @@ PROJECTS_WRITE = "projects:write"
 #: refuses each pair of :data:`STUDIO_ROUTES` without it. Fence:
 #: ``tests/unit/test_mcp_edge_studio_folder.py``.
 STUDIO_WRITE = "studio:write"
+#: STU-MCP S1 (``ai_studio.md`` §6.9). The scope of ``studio_publish``. A
+#: member who granted :data:`STUDIO_WRITE` read "You publish them yourself", so
+#: that scope never gives this one, and this one never gives it. Branch 0 asks
+#: for it on the publish route (:func:`studio_scope_of`). ⚠️ It is not the
+#: member permission ``studio:publish``, which gates a share and an approval.
+#: The route checks the permissions of the member as it does for the page.
+STUDIO_RELEASE = "studio:release"
 CONTEXT_READ = "context:read"
 OFFLINE_ACCESS = "offline_access"
 
-#: The four fixed scopes of the resource. STU-ONE-5 puts ``studio:write``
-#: beside ``projects:write``.
+#: The five fixed scopes of the resource. STU-ONE-5 puts ``studio:write``
+#: beside ``projects:write``, and STU-MCP S1 puts ``studio:release`` after it.
 FIXED_RESOURCE_SCOPES: tuple[str, ...] = (
-    PROJECTS_READ, PROJECTS_WRITE, STUDIO_WRITE, CONTEXT_READ)
+    PROJECTS_READ, PROJECTS_WRITE, STUDIO_WRITE, STUDIO_RELEASE, CONTEXT_READ)
 
 #: MCP-P1a (spec §19.6). The scopes of the app door, from the manifests:
 #: ``<app>:read`` for each app with a door op, and ``<app>:write`` for each
@@ -571,14 +578,16 @@ def advertised_resource_scopes() -> tuple[str, ...]:
 
     The fixed scopes, then the scopes of each app that the door flag
     names. ``studio:write`` shows only while ``STUDIO_FOLDER_ORGS`` is not
-    empty (STU-ONE-5). So the scope of an app that ships dark never shows on the
+    empty (STU-ONE-5), and ``studio:release`` only while
+    ``STUDIO_MCP_PUBLISH_ORGS`` is not empty too (STU-MCP S1). So the scope of an app that ships dark never shows on the
     consent page or in ``scopes_supported``. :data:`SUPPORTED_SCOPES` still
     holds every app scope, so a token of a client that asked for one by name
     keeps it.
     """
     served = door_apps()
     fixed = tuple(s for s in FIXED_RESOURCE_SCOPES
-                  if s != STUDIO_WRITE or studio_folder_on())
+                  if (s != STUDIO_WRITE or studio_folder_on())
+                  and (s != STUDIO_RELEASE or studio_publish_on()))
     return (*fixed,
             *(s for a in app_manifests.APPS if a.id in served for s in a.scopes))
 
@@ -587,7 +596,7 @@ def advertised_resource_scopes() -> tuple[str, ...]:
 #: them by name. An authorize request with no ``scope`` never asks for one,
 #: so a first-party client that sends no scope keeps its silent continue.
 #: Fence: ``tests/unit/test_mcp_edge_studio_folder.py``.
-OPT_IN_SCOPES: frozenset[str] = frozenset({STUDIO_WRITE})
+OPT_IN_SCOPES: frozenset[str] = frozenset({STUDIO_WRITE, STUDIO_RELEASE})
 
 
 def default_resource_scopes() -> tuple[str, ...]:
@@ -1025,6 +1034,63 @@ def studio_folder_allowed(organization_id: object) -> bool:
     settings = get_settings()
     return (_studio_listed(getattr(settings, "studio_orgs", ""), organization_id)
             and _studio_listed(getattr(settings, "studio_folder_orgs", ""), organization_id))
+
+
+def studio_publish_on() -> bool:
+    """True when ``STUDIO_MCP_PUBLISH_ORGS`` names any organization, and
+    :func:`studio_folder_on`. The metadata names ``studio:release`` only then."""
+    return studio_folder_on() and bool(
+        str(getattr(get_settings(), "studio_mcp_publish_orgs", "") or "").strip(" ,"))
+
+
+def studio_publish_allowed(organization_id: object) -> bool:
+    """True when ``STUDIO_MCP_PUBLISH_ORGS`` holds *organization_id* and
+    :func:`studio_folder_allowed` allows it (STU-MCP S1, ``ai_studio.md`` §6.9).
+
+    The ONE reader of the flag, for both units. The edge hides
+    ``studio_publish`` for an organization that it refuses, and
+    ``gateway.routes.studio.flags.mcp_publish_allowed`` calls it, so the
+    publish route answers 404 to an outside agent. A person never meets it.
+    The caller passes the organization of the session or of the token row
+    (R5). Fence: ``tests/unit/test_flag_reload.py``."""
+    return (studio_folder_allowed(organization_id)
+            and _studio_listed(getattr(get_settings(), "studio_mcp_publish_orgs", ""),
+                               organization_id))
+
+
+def studio_handover_allowed(organization_id: object) -> bool:
+    """True when ``STUDIO_DATA_HANDOVER_ORGS`` holds *organization_id* and
+    :func:`studio_publish_allowed` allows it (STU-MCP S3a, ``ai_studio.md``
+    §6.9). It opens the backup of the data of an app, and the read of it.
+
+    The ONE reader of the flag, for both units. The edge hides
+    ``studio_export_data`` for an organization that it refuses, and
+    ``gateway.routes.studio.flags.data_handover_allowed`` calls it, so each
+    backup route answers 404. The caller passes the organization of the
+    session or of the token row (R5). Fence:
+    ``tests/unit/test_flag_reload.py``."""
+    return (studio_publish_allowed(organization_id)
+            and _studio_listed(getattr(get_settings(), "studio_data_handover_orgs", ""),
+                               organization_id))
+
+
+def studio_migrate_allowed(organization_id: object) -> bool:
+    """True when ``STUDIO_DATA_MIGRATE_ORGS`` holds *organization_id* and
+    :func:`studio_handover_allowed` allows it (STU-MCP S3b, ``ai_studio.md``
+    §6.9). The ONE reader of the flag, for both units. The edge hides
+    ``studio_import_data`` for an organization that it refuses, and
+    ``gateway.routes.studio.flags.data_migrate_allowed`` calls it, so the import
+    route answers 404. Fence: ``tests/unit/test_flag_reload.py``."""
+    return (studio_handover_allowed(organization_id)
+            and _studio_listed(getattr(get_settings(), "studio_data_migrate_orgs", ""),
+                               organization_id))
+
+
+def studio_handover_any() -> bool:
+    """True when ``STUDIO_DATA_HANDOVER_ORGS`` names any organization. For the
+    download door, which acts before an organization is known (S3a-2).
+    :func:`studio_handover_allowed` still decides."""
+    return bool(str(getattr(get_settings(), "studio_data_handover_orgs", "") or "").strip())
 
 
 # ── The box heartbeat (SW-77a, agent_coordination.md SW-77a) ────────────────
@@ -1971,19 +2037,31 @@ REQUEST_READ_ROUTE: tuple[str, str] = ("GET", "/agent-access/requests/{request_i
 STUDIO_READ_PAIRS: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/studio/packages"),
     ("GET", "/studio/packages/{package_id}/tree"),
+    # STU-MCP S3a (§6.9): the state of a backup, one page of its
+    # records or files, and the bytes of one file (S3a-2).
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/records"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files/{file_id}"),
 })
 
 #: STU-ONE-5. The four writes of ``studio_check`` and ``studio_push``. The two
 #: check routes write nothing, and they are writes only because each is a
 #: POST. ``PUT .../tree`` saves a draft, and ``POST /studio/packages/tree``
-#: makes a new private draft. ⚠️ No route of a publish, an install, a share,
-#: a keep or a restore is here, and ``PUT /studio/packages/{package_id}/files``
-#: stays out too (§6.5 rules 4 and 5).
+#: makes a new private draft. STU-MCP S1 (§6.9, the amendment of D255 point 5):
+#: ``POST .../versions`` is the publish of the page. ⚠️ No route of an install,
+#: a share, a keep, an approval or a restore is here, and ``PUT
+#: /studio/packages/{package_id}/files`` stays out too (§6.5 rules 4 and 5).
 STUDIO_WRITE_PAIRS: frozenset[tuple[str, str]] = frozenset({
     ("PUT", "/studio/packages/{package_id}/tree"),
     ("POST", "/studio/packages/tree"),
     ("POST", "/studio/packages/{package_id}/tree/check"),
     ("POST", "/studio/folder/check"),
+    ("POST", "/studio/packages/{package_id}/versions"),
+    # STU-MCP S3a (§6.9): it copies the data of the app, and changes none of it.
+    ("POST", "/studio/packages/{package_id}/backups"),
+    # STU-MCP S3b-1: it stages records for a migration, and changes no live one.
+    ("POST", "/studio/packages/{package_id}/backups/{backup_id}/import"),
 })
 
 #: STU-ONE-5 (§6.5 rule 11). Every pair of the three Studio folder tools.
@@ -1992,6 +2070,32 @@ STUDIO_WRITE_PAIRS: frozenset[tuple[str, str]] = frozenset({
 #: needs :data:`STUDIO_WRITE` IN PLACE of ``projects:write``. Fence:
 #: ``tests/unit/test_mcp_edge_studio_folder.py``.
 STUDIO_ROUTES: frozenset[tuple[str, str]] = STUDIO_READ_PAIRS | STUDIO_WRITE_PAIRS
+
+#: STU-MCP S1. The pairs of :data:`STUDIO_ROUTES` that change the live version.
+STUDIO_PUBLISH_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    ("POST", "/studio/packages/{package_id}/versions"),
+})
+
+#: STU-MCP S3a. The pairs of :data:`STUDIO_ROUTES` that give the records of an
+#: app to the agent. A grant of :data:`STUDIO_WRITE` never named the data.
+STUDIO_DATA_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    ("POST", "/studio/packages/{package_id}/backups"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/records"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files"),
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files/{file_id}"),
+    ("POST", "/studio/packages/{package_id}/backups/{backup_id}/import"),
+})
+
+
+def studio_scope_of(pair: tuple[str, str | None]) -> str | None:
+    """The scope that branch 0 asks for on *pair*: :data:`STUDIO_RELEASE` for
+    :data:`STUDIO_PUBLISH_PAIRS` and :data:`STUDIO_DATA_PAIRS`,
+    :data:`STUDIO_WRITE` for each other pair of
+    :data:`STUDIO_ROUTES`, and ``None`` for a pair of no Studio tool."""
+    if pair in STUDIO_PUBLISH_PAIRS or pair in STUDIO_DATA_PAIRS:
+        return STUDIO_RELEASE
+    return STUDIO_WRITE if pair in STUDIO_ROUTES else None
 
 
 #: The write pairs of the MCP edge (EA-6a, EA3-29). A subset of
@@ -2928,7 +3032,10 @@ __all__ = [
     "SEQUENCE_NOT_YOUR_RUN",
     "SEQUENCE_RUN_NOT_YOURS",
     "SIMILAR_TASKS_OFF",
+    "STUDIO_DATA_PAIRS",
+    "STUDIO_PUBLISH_PAIRS",
     "STUDIO_READ_PAIRS",
+    "STUDIO_RELEASE",
     "STUDIO_ROUTES",
     "STUDIO_WRITE",
     "STUDIO_WRITE_PAIRS",
@@ -3010,6 +3117,12 @@ __all__ = [
     "sequence_marks_allowed",
     "studio_folder_allowed",
     "studio_folder_on",
+    "studio_handover_allowed",
+    "studio_handover_any",
+    "studio_migrate_allowed",
+    "studio_publish_allowed",
+    "studio_publish_on",
+    "studio_scope_of",
     "task_checks_enabled",
     "token_endpoint",
     "write_cap",

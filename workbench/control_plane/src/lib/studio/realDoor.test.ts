@@ -437,10 +437,10 @@ describe("a click write (STU-L1e)", () => {
     const { impl, calls } = fakeFetch(200, {});
     const door = createRealDoor({ packageId: PKG, actions: [...ACTIONS, { id: "pdf", uses: "object:visit.render" }], fetchImpl: impl });
     for (const action of ["object:visit.delete", "object:visit.render", "add", "close_visit", "object:visit.list", "tasks.create"]) {
-      expect(await door.run(action, { id: "r1" }, { click: KEY })).toEqual({ ok: false, message: NOT_OPEN_SENTENCE });
+      expect(await door.run(action, { id: "r1" }, { click: KEY })).toEqual({ ok: false, message: NOT_OPEN_SENTENCE, status: 403 });
     }
     for (const bad of ["", "x", KEY.toUpperCase(), `${KEY}&ask=1`]) {
-      expect(await door.run("object:visit.create", {}, { click: bad })).toEqual({ ok: false, message: NOT_OPEN_SENTENCE });
+      expect(await door.run("object:visit.create", {}, { click: bad })).toEqual({ ok: false, message: NOT_OPEN_SENTENCE, status: 403 });
     }
     expect(calls).toEqual([]);
     // A run with no key is the Save of a block, as before: no query.
@@ -457,7 +457,11 @@ describe("a click write (STU-L1e)", () => {
     expect((await capped.run("object:visit.create", {}, { click: KEY })).ok).toBe(false);
     const off = createRealDoor({ packageId: PKG, actions: ACTIONS,
       fetchImpl: fakeFetch(403, { detail: { code: "approval_required" } }).impl });
-    expect(await off.run("object:visit.create", {}, { click: KEY })).toEqual({ ok: false, message: APPROVAL_SENTENCE });
+    expect(await off.run("object:visit.create", {}, { click: KEY }))
+      .toEqual({ ok: false, message: APPROVAL_SENTENCE, status: 403, code: "approval_required" });
+    // Task 6499: a lost answer has the status 0, so the card model asks again with the same key.
+    const dead = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: async () => { throw new TypeError("offline"); } });
+    expect(await dead.run("object:visit.create", {}, { click: KEY })).toMatchObject({ ok: false, status: 0 });
   });
 });
 

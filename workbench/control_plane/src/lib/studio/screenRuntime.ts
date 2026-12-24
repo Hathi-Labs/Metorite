@@ -37,11 +37,12 @@ import { runLayoutLint } from "@/lib/studio/layoutLint";
 import { runViewWalk } from "@/lib/studio/viewWalk";
 import { somethingDrawn } from "@/lib/studio/drawnFact";
 import { codeFirstFrame } from "@/lib/studio/frameFact";
-import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
+import { installFrameSubmit } from "@/lib/studio/frameSubmit";
+import type { ActionResult, AssetBytes, PageChanges, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { BYTES_REASON, holdsBytes } from "@/lib/studio/outsideKit/writeBody";
 import type { FileBytes, FileRef, PickRequest, PickedFile } from "@/lib/studio/fileRef";
 import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
-import { CHANGE_REFUSED_WORDS, isMemberReason } from "@/lib/studio/screenMemberWords";
+import { CHANGE_REFUSED_WORDS, UNSURE_SENTENCE, isMemberReason } from "@/lib/studio/screenMemberWords";
 import { readResult } from "@/lib/studio/readResult";
 import { useMe } from "@/lib/studio/screenMe";
 import type { MapLane } from "@/lib/studio/kit/maps";
@@ -50,8 +51,11 @@ interface ScreenSdk {
   door: {
     read(source: StudioSource): Promise<unknown>;
     run(action: string, args?: Record<string, unknown>): Promise<unknown>;
+    /** Task 6459. Old pages have none. */
+    changes?(): Promise<unknown>;
     /** STU-FILE Q6. Old pages have none. */
     pickFile?(req: PickRequest): Promise<unknown>;
+    asset?(name: string): Promise<unknown>;
     file?(ref: FileRef): Promise<unknown>;
     download?(ref: FileRef): Promise<unknown>;
   };
@@ -222,6 +226,42 @@ function fileMethods(): Pick<StudioDataDoor, "pickFile" | "file" | "download"> {
   };
 }
 
+/** Task 6459. The changes that the page can still send, only when the SDK of the frame can ask for them. */
+function changesMethod(): Pick<StudioDataDoor, "changes"> {
+  const changes = typeof window === "undefined" ? undefined : (window as unknown as { cc?: ScreenSdk }).cc?.door?.changes;
+  if (!changes) return {};
+  return {
+    changes: async (): Promise<PageChanges> => {
+      const a = ((await changes()) ?? {}) as Record<string, unknown>;
+      return { left: typeof a.left === "number" ? a.left : 0, card: a.card === true };
+    },
+  };
+}
+
+/** STU-ART. `door.asset`, only when the SDK of the frame holds it (an org on STUDIO_CODE_FIRST_ORGS and STUDIO_ART_ORGS). */
+function assetMethod(): Pick<StudioDataDoor, "asset"> {
+  const door = typeof window === "undefined" ? undefined : (window as unknown as { cc?: ScreenSdk }).cc?.door;
+  const read = door?.asset;
+  if (!read) return {};
+  // One call for each name at a time: a list with the same picture on each row asks the parent once.
+  const open = new Map<string, Promise<AssetBytes | null>>();
+  const one = async (name: string): Promise<AssetBytes | null> => {
+    const a = (await read(name)) as { mime?: unknown; bytes?: unknown } | null;
+    if (!a || !(a.bytes instanceof ArrayBuffer)) return null;
+    return { mime: typeof a.mime === "string" ? a.mime : "image/webp", bytes: a.bytes };
+  };
+  return {
+    asset: (name: string): Promise<AssetBytes | null> => {
+      let p = open.get(name);
+      if (!p) {
+        p = one(name).finally(() => open.delete(name));
+        open.set(name, p);
+      }
+      return p;
+    },
+  };
+}
+
 /** The door of the frame: each read goes to the parent over the bridge. */
 export function frameDoor(): StudioDataDoor {
   const on = codeFirstFrame();
@@ -255,10 +295,14 @@ export function frameDoor(): StudioDataDoor {
         return resultOf(await sdk().door.run(action, args));
       } catch (err) {
         if (on) logUnknownAction(err);
-        return { ok: false, message: on ? refusedWords(err) : mainRefusedWords(err) };
+        const message = on ? refusedWords(err) : mainRefusedWords(err);
+        // Task 6499: a lost answer is its own result, not a refusal.
+        return on && (err as { reason?: unknown } | null)?.reason === UNSURE_SENTENCE ? { ok: false, unsure: true, message } : { ok: false, message };
       }
     },
+    ...(on ? changesMethod() : {}),
     ...files,
+    ...assetMethod(),
   };
 }
 
@@ -299,6 +343,9 @@ function mount(Screen: ComponentType<{ door: StudioDataDoor }>): void {
     throw new Error("The screen file has no default export of a component.");
   }
   const screen = createElement(Screen, { door: frameDoor() });
+  // Task 6604: the frame has no allow-forms, so the browser blocks a form submission before its submit event.
+  // The shim sends the submit event itself, so a screen's own <form onSubmit> runs. The sandbox stays as it is.
+  if (typeof window !== "undefined") installFrameSubmit(window);
   ReactDOMClient.createRoot(el).render(
     // STU-LAND (task 5554): the paint report and the layout lint are for a code-first org. Off, the tree is main's.
     codeFirstFrame()

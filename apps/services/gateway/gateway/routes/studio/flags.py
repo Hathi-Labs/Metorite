@@ -13,6 +13,11 @@ its one reader. A flip in production is the gate ``enforcement-flip``.
 opens the ``studio`` source of company search. :func:`search_allowed` is its
 one reader.
 
+``STUDIO_SEARCH_DEFAULT_ORGS`` (BRAIN-6) has the same grammar and the same
+default. With it, that source also reads an app whose manifest has no
+``shell.search`` key. :func:`search_default_allowed` is its one reader, and it
+also needs ``STUDIO_SEARCH_ORGS`` and ``STUDIO_FIELD_SENSITIVITY_ORGS``.
+
 ``STUDIO_LOGIC_ORGS`` (B4a) has the same grammar and the same default. It
 opens the logic module of the action door: a ``logic:<name>`` action runs a
 first-party module. :func:`logic_allowed` is its one reader.
@@ -138,6 +143,15 @@ org off the list, both routes answer 404 and open no session.
 Studio folder tools of the MCP edge. A flip in production is the gate
 ``enforcement-flip``.
 
+``STUDIO_MCP_PUBLISH_ORGS`` (STU-MCP S1, task 6505, ``ai_studio.md`` §6.9) has
+the same grammar and the same default. It lets an outside agent publish the
+Studio app of its member, with ``studio_publish`` of the MCP edge. With the org
+off the list, the edge hides the tool, and ``POST
+/studio/packages/{id}/versions`` answers 404 to an outside agent. A person is
+never behind this flag. :func:`mcp_publish_allowed` calls its one reader, and
+it also needs ``STUDIO_FOLDER_ORGS``. A flip in production is the gate
+``enforcement-flip``, and only the owner gives it.
+
 ``STUDIO_REVISIONS_ORGS`` (G17 routes, task 5293, ``ai_studio_rows/G17.md``)
 has the same grammar and the same default. It opens the three routes of the
 save history of a draft: the list, the read of one revision and the revert.
@@ -160,6 +174,11 @@ the list, the route answers 404 with no session and no body read.
 :func:`file_upload_allowed` is its one reader, and it also needs
 ``STUDIO_ORGS``. A flip in production is the gate ``enforcement-flip``, after
 MT-1g-2 (the bucket) and the sweep of removed files.
+
+``STUDIO_ART_ORGS`` (STU-ART, task 6523) has the same grammar and the same
+default. It opens the graphics of a Studio app: the asset routes and the pack
+``studio-art``. Each make buys one picture, so a flip is OWNER-ONLY.
+:func:`art_allowed` is its one reader, and it also needs ``STUDIO_ORGS``.
 
 ``STUDIO_LOGO_ORGS`` (STU-LOGO, task 5588, dark by STU-LAND, task 5554) has the
 same grammar and the same default. It opens the logo routes of a Studio app:
@@ -191,6 +210,7 @@ from decimal import Decimal, InvalidOperation
 
 from acb_auth import agent_oauth
 from acb_common import get_settings
+from acb_common.studio_flags import field_sensitivity_on
 
 
 @functools.lru_cache(maxsize=16)
@@ -221,6 +241,16 @@ def door_ops_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_door_ops_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def core_reads_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_CORE_READS_ORGS`` holds the org, or holds ``*``
+    (BRAIN-8a). Default OFF. The one reader of the setting. The org comes from
+    the session, never from request input (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_core_reads_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
@@ -363,6 +393,33 @@ def folder_allowed(organization_id: str | None) -> bool:
     return agent_oauth.studio_folder_allowed(organization_id)
 
 
+def mcp_publish_allowed(organization_id: str | None) -> bool:
+    """True when an outside agent may publish a Studio app of its member, and
+    overwrite its draft (STU-MCP S1 and S2, ``ai_studio.md`` §6.9). Default OFF. It calls
+    ``agent_oauth.studio_publish_allowed``, the one reader of
+    ``STUDIO_MCP_PUBLISH_ORGS``, which also needs :func:`folder_allowed`. The
+    org comes from the session, never from request input (R5)."""
+    return agent_oauth.studio_publish_allowed(organization_id)
+
+
+def data_handover_allowed(organization_id: str | None) -> bool:
+    """True when the owner of a Studio app may back up its data and read the
+    backup (STU-MCP S3a, ``ai_studio.md`` §6.9). Default OFF, for a person and
+    for an agent. It calls ``agent_oauth.studio_handover_allowed``, the one
+    reader of ``STUDIO_DATA_HANDOVER_ORGS``, which also needs
+    :func:`mcp_publish_allowed`. The org comes from the session (R5)."""
+    return agent_oauth.studio_handover_allowed(organization_id)
+
+
+def data_migrate_allowed(organization_id: str | None) -> bool:
+    """True when the owner of a Studio app may stage records and migrate the data
+    of the app (STU-MCP S3b, ``ai_studio.md`` §6.9). Default OFF, for a person and
+    for an agent. It calls ``agent_oauth.studio_migrate_allowed``, the one reader
+    of ``STUDIO_DATA_MIGRATE_ORGS``, which also needs :func:`data_handover_allowed`.
+    The org comes from the session (R5)."""
+    return agent_oauth.studio_migrate_allowed(organization_id)
+
+
 def revisions_allowed(organization_id: str | None) -> bool:
     """True when ``STUDIO_REVISIONS_ORGS`` holds the org, or holds ``*``, and
     ``STUDIO_ORGS`` holds it too (G17 routes, task 5293). Default OFF. The one
@@ -406,6 +463,17 @@ def logo_allowed(organization_id: str | None) -> bool:
     if not organization_id or not studio_allowed(organization_id):
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_logo_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def art_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_ART_ORGS`` holds the org, or holds ``*``, and
+    ``STUDIO_ORGS`` holds it too (STU-ART, task 6523). Default OFF. The one
+    reader of the setting. The org comes from the session or the bound tenant,
+    never from request input (R5)."""
+    if not organization_id or not studio_allowed(organization_id):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_art_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
@@ -520,4 +588,16 @@ def search_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_search_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def search_default_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_SEARCH_DEFAULT_ORGS`` holds the org, or holds ``*``
+    (BRAIN-6, task 6539). Default OFF. The one reader of the setting. It also
+    needs :func:`search_allowed` and ``STUDIO_FIELD_SENSITIVITY_ORGS``: with no
+    sensitivity, an author has no way to keep one field out of the default. The
+    org comes from the session, never from request input (R5)."""
+    if not (search_allowed(organization_id) and field_sensitivity_on(organization_id)):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_search_default_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed

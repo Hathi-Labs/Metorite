@@ -7,9 +7,11 @@ holds the label of a session that a member starts.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -208,6 +210,11 @@ class TestTheGroups:
             "e3": ("cloud", "claude_cloud", "waits"),
         }
 
+    def test_a_kind_with_no_host_still_picks_the_group(self) -> None:
+        uses = {"e1": [ap.RunUse(host=None, kind="cloud", newest=ago(hours=1))]}
+        got = ap.make_places([Row("e1", last_used_at=ago(hours=1))], uses, NOW, grouped=True)
+        assert (got["e1"]["group"], got["e1"]["kind"]) == ("cloud", "claude_cloud")
+
     def test_an_editor_with_no_claim_is_a_computer(self) -> None:
         got = ap.make_places([Row("e1", last_used_at=ago(hours=1))], {}, NOW, grouped=True)
         assert (got["e1"]["group"], got["e1"]["price"]) == ("computers", None)
@@ -300,5 +307,39 @@ class TestTheRoutes:
     async def test_the_change(self, monkeypatch, on: bool) -> None:
         user = self.stub(monkeypatch, on)
         answer = await agent_access.change_my_connection(uuid.uuid4(), None, user)
-        self.check(json.loads(answer.body)["place"], on)
+        place = json.loads(answer.body)["place"]
+        self.check(place, on)
+        assert place.get("group") == ("machines" if on else None)
+
+
+class TestTheCloudPlace:
+    """CLD-3a (§19.1): the row of a cloud place that has no connection."""
+
+    def test_the_claude_cloud_row(self) -> None:
+        assert ap.make_cloud_place("p-1", "claude_cloud") == {
+            "cloud_place_id": "p-1", "name": "Claude cloud",
+            "detail": "Your Claude plan, opens on claude.ai", "group": "cloud",
+            "kind": "claude_cloud", "state": "hand_off", "starts": "when_open",
+            "starts_text": "You press send", "price": None,
+        }
+
+    def test_a_kind_that_no_slice_draws_gives_no_row(self) -> None:
+        """CLD-6 draws a codespace. Until then a row of that kind is left out."""
+        assert ap.make_cloud_place("p-1", "codespace") is None
+
+    def test_its_group_is_the_one_of_a_cloud_claim(self) -> None:
+        row = ap.make_cloud_place("p-1", "claude_cloud")
+        assert (row["group"], row["kind"]) == ap._GROUPS["cloud"]
+
+
+def test_only_the_one_module_writes_the_cloud_place_table() -> None:
+    """CLD-3a. The member purge builds its DELETE from ``_PersonRows``, so no
+    statement text of it names the table. It sits here and not in the R8 suite,
+    because a test that lists Python files is a scanner (``affected_tests.py``)."""
+    write = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+agent_cloud_places\b", re.I)
+    root = Path(__file__).resolve().parents[2]
+    found = [p.name for base in ("apps", "packages") for p in (root / base).rglob("*.py")
+             if "node_modules" not in p.parts
+             and write.search(p.read_text(encoding="utf-8", errors="replace"))]
+    assert found == ["agent_cloud_places.py"]
 

@@ -49,6 +49,7 @@ import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Textarea } from "@/components/ui/Input";
 import { useAccess } from "@/components/AccessProvider";
+import { usePhone } from "@/hooks/usePhone";
 import { hasCapability } from "@/lib/access";
 import ElicitationCard from "@/components/ElicitationCard";
 import type { ElicitationAnswers } from "@/lib/elicitationAnswer";
@@ -101,8 +102,18 @@ import {
   withdrawShown,
   withdrawTarget,
   writeFailure,
+  newIdempotencyKey,
 } from "../lib/agentRuns";
 import { goneAddressee } from "../lib/agentQuestions";
+import {
+  canOpenSession,
+  canSteer,
+  reachOf,
+  sentSteer,
+  STEER_MAX,
+  steerPayload,
+} from "../lib/agentReach";
+import { AgentOpenSession } from "./AgentOpenSession";
 import { newestHandoff } from "../lib/agentHandoff";
 import { agentPlaceLine } from "../lib/agentCardLook";
 import { hostSourceWord } from "../lib/agentPlace";
@@ -118,6 +129,7 @@ import {
   tookText,
 } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
+import { stopNote } from "../lib/cloudHandoff";
 import { AgentAskLine } from "./AgentAskLine";
 import { AgentBlockDetails } from "./AgentBlockDetails";
 import { AgentBlockFrame } from "./AgentBlockFrame";
@@ -126,6 +138,7 @@ import { AgentFinished } from "./AgentFinished";
 import { AgentReplyBox } from "./AgentReplyBox";
 import { AgentStarting, useStartingClock } from "./AgentStarting";
 import { useAgentPlaces } from "./useAgentPlaces";
+import { useHandoffWatch } from "./useHandoffWatch";
 import { useRunGone } from "./useRunGone";
 import { AgentImageStrip } from "./AgentImageStrip";
 import { AgentPill } from "./AgentPill";
@@ -207,6 +220,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   /** An answer sent from here, until the re-read carries it. */
   const [sent, setSent] = useState<AgentActivity | null>(null);
   const [reply, setReply] = useState("");
+  const replyInput = useRef<HTMLTextAreaElement | null>(null);
+  const steerKey = useRef<{ text: string; key: string } | null>(null);
+  const phone = usePhone();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
@@ -231,6 +247,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   const [retryToken, setRetryToken] = useState(0);
   /** SW-24. The newest handoff note of a task that has no open run. */
   const [idleNote, setIdleNote] = useState<AgentActivity | null>(null);
+  /** CLD-3b: the member took the prompt to claude.ai, and no session claimed the task yet. */
+  // The task of the open hand-off card. A late copy cannot move it to another task.
+  const [handedOffFor, setHandedOffFor] = useState<string | null>(null);
 
   // The newest values, for the poll's closure.
   const runRef = useRef<AgentRun | null>(null);
@@ -271,6 +290,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     setSeed(null);
     setEarlier(0);
     setIdleNote(null);
+    setHandedOffFor(null);
     void (async () => {
       try {
         const runs = await agentRunsApi.list(task.id);
@@ -394,6 +414,12 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       </AgentBlockFrame>
     </div>
   );
+  // CLD-3b. No run is here to poll, so the card looks for the one that the
+  // cloud session opens with its claim. A new task ends the wait.
+  useHandoffWatch(handedOffFor === task.id, task.id, run?.id ?? null, (found) => {
+    setHandedOffFor(null);
+    started({ run: found, created: false });
+  });
   if (enabled === null) return placeholder;
   if (!enabled) return null;
 
@@ -441,16 +467,20 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   if (!shownRun) {
     const askUi =
       canAsk && !placesState.none && !placesState.failed ? (
-        placesState.places === null ? (
+        placesState.picker === null ? (
           placeholder
         ) : (
           <AgentAskLine
-            key={seed?.n ?? 0}
+            key={`${task.id}:${seed?.n ?? 0}`}
             taskId={task.id}
             projectId={task.project_id}
             email={me}
-            places={placesState.places}
+            places={placesState.picker}
             onStarted={started}
+            taskNumber={task.task_number}
+            org={access.organization?.id}
+            addPlace={placesState.cloudOn}
+            onHandoff={(on) => setHandedOffFor(on ? task.id : null)}
             initialText={seed?.text}
             startOpen={Boolean(seed)}
             startPicking={seed?.picking}
@@ -676,6 +706,25 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     if (ok) setReply("");
   }
 
+  /** FORGE-STEER: the same box, but a message to the running agent. A retry
+   * of the same words sends the same key, so one message is one row. */
+  async function sendSteer() {
+    const text = reply.trim();
+    if (!text) return;
+    const held = steerKey.current;
+    const key = held && held.text === text ? held.key : newIdempotencyKey();
+    steerKey.current = { text, key };
+    const ok = await write(
+      () => agentRunsApi.steer(shownRunId, steerPayload(text, key)),
+      state ?? "working",
+      "Could not send the message.",
+    );
+    if (ok) {
+      steerKey.current = null;
+      setReply("");
+    }
+  }
+
   async function release() {
     const ok = await write(
       () => agentRunsApi.release(shownRunId),
@@ -814,6 +863,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         open={confirmStop}
         title={BLOCK_COPY.stopTitle}
         body={BLOCK_COPY.stopBody(client)}
+        note={stopNote(live, client, placesState.cloudOn, isRunMember(live, me))}
         confirmLabel={BLOCK_COPY.stopConfirm}
         confirmVariant="destructive"
         icon="CircleStop"
@@ -823,6 +873,20 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       />
     </>
   );
+
+  // FORGE-STEER: the two keys come to the run's own member only, with the flag
+  // on. A missing key draws nothing new.
+  const canOpen = isRunMember(live, me) && canOpenSession(live.reach, client);
+  const steering = canReply && canSteer(live) && isRunMember(live, me);
+  const lastSteer = steering ? sentSteer(live.steers, live.steer_unread) : null;
+  const openControl = canOpen ? (
+    <AgentOpenSession
+      phone={phone}
+      reach={reachOf(live.reach)}
+      externalLink={live.external_link}
+      onMessage={canReply ? () => replyInput.current?.focus() : undefined}
+    />
+  ) : null;
 
   const stopControl = canStop ? (
     // In the docked panel the control is its icon, with its name as the label
@@ -917,11 +981,13 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
             <AgentReplyBox
               value={reply}
               onChange={setReply}
-              onSend={() => void sendReply()}
+              onSend={() => void (steering ? sendSteer() : sendReply())}
               busy={busy}
-              label={`Reply to ${client}`}
-              placeholder={BLOCK_COPY.tell}
+              inputRef={replyInput}
+              label={steering ? BLOCK_COPY.message : `Reply to ${client}`}
+              placeholder={steering ? `${BLOCK_COPY.message}\u2026` : BLOCK_COPY.tell}
               sendLabel={BLOCK_COPY.send}
+              maxLength={steering ? STEER_MAX : undefined}
             />
           ) : null
         }
@@ -936,7 +1002,14 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           }
           wrap={asking && gone !== null}
           time={elapsed}
-          end={stopControl}
+          end={
+            openControl || stopControl ? (
+              <>
+                {openControl}
+                {stopControl}
+              </>
+            ) : undefined
+          }
           sub={
             <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
               {machine ? <span className="min-w-0 truncate">{BLOCK_COPY.onMachine(machine)}</span> : null}
@@ -965,6 +1038,12 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
 
         {/* SW-64b: the agent did not read a steer in 10 minutes. */}
         <SteerNotReadLine value={live.steer_unread} />
+
+        {lastSteer ? (
+          <p className="text-xs text-muted-foreground" data-agent-steer={lastSteer.read ? "read" : "sent"}>
+            {lastSteer.read ? BLOCK_COPY.messageRead : BLOCK_COPY.messageSent}
+          </p>
+        ) : null}
 
         {/* The newest thought, and the images that the agent put on it. */}
         {!asking && ephemeral && live.status !== "failed" ? (

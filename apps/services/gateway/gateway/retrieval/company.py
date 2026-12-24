@@ -643,9 +643,11 @@ async def _ask_one(
             # pool, and the filter runs before the cut to `per_app`.
             source = REGISTRY[key]
             ask = pool(per_app) if since is not None and not source.dated else per_app
+            span = min(SOURCE_TIMEOUT_S, left)
+            timed = {"budget_s": span} if source.timed else {}
             hits = await asyncio.wait_for(
-                source.find(user, words, ask, hybrid=hybrid, **options),
-                min(SOURCE_TIMEOUT_S, left),
+                source.find(user, words, ask, hybrid=hybrid, **timed, **options),
+                span,
             )
         except HTTPException:
             # The app's own refusal: a query too short for it, an access rule.
@@ -1449,7 +1451,8 @@ async def _related_step(
     # member opened both ends, and never when it is AMBIGUOUS. The one rule is
     # visibility.shown_links. The chosen hits are the member's own answer,
     # opened through their apps. A live link stays under find.only_opened.
-    kept = {e[:2] for link in visibility.shown_links(stored, opened_refs | set(chosen))
+    kept = {e[:2] for link in visibility.shown_links(
+        stored, opened_refs | set(chosen), visibility.evidence_of(records))
             if (e := visibility.link_ends(link)) is not None}
     hidden = {p for p in pairs if p not in kept and p[1] not in live}
     links = {owner: [(e, r) for e, r in mine if (owner, r) not in hidden]
@@ -1463,7 +1466,7 @@ async def _related_step(
         *records, *await _ask_sources(user, mails, until, opening=True, notes=notes)]}
     picked = find.pick_related(
         chosen, {ref: find.lanes(ref, links, keys, mail) for ref in chosen}, opened,
-        {find.ref_of(h) for h in shown}, per_hit or RELATED_PER_HIT,
+        {ref for h in shown for ref in find.same_refs(h)}, per_hit or RELATED_PER_HIT,
         lambda hit: since is None or _kept(hit, since),
     )
     related = _within_budget(chosen, picked, words_of, per_hit=per_hit, most=per_hit)

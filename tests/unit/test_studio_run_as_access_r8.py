@@ -26,6 +26,7 @@ pytest.importorskip("sqlalchemy")
 from acb_common.db import bind_tenant, release_tenant
 from gateway.db import tenant_session
 from gateway.routes.admin import _run_as, groups, members, roles
+from gateway.routes.studio import packages
 from sqlalchemy import text
 
 from tests.unit.test_studio_run_as_r8 import (  # noqa: F401
@@ -56,6 +57,37 @@ pytestmark = _DB
 ADMIN = ("*",)
 ROLE = f"studio-{TAG}"
 PLAIN = f"plain-{TAG}"
+
+
+#: SHARE-1d. One transaction updates one ``package_install`` row at most once.
+#: Postgres checks the foreign key to ``apps`` again when the row version is of
+#: the same transaction. That check takes ``FOR KEY SHARE`` on the ``apps`` row
+#: after the org lock, and a publish takes the two in the other order.
+_ONCE_SQL = """
+CREATE FUNCTION share1d_once() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF CAST(OLD.xmin AS text) = CAST(CAST(pg_current_xact_id() AS xid) AS text) THEN
+        RAISE EXCEPTION 'package_install row updated twice in one transaction';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER share1d_once BEFORE UPDATE ON package_install
+    FOR EACH ROW EXECUTE FUNCTION share1d_once();
+"""
+
+
+@pytest.fixture(autouse=True)
+def once(both, request):
+    """The fence of :data:`_ONCE_SQL`, on each case of this file: a second update
+    of a row raises. The publish case runs without it, and shows the deadlock."""
+    if "never_deadlock" in request.node.name:
+        yield both
+        return
+    with both.p.admin_engine.begin() as c:
+        c.exec_driver_sql(_ONCE_SQL)
+    yield both
+    with both.p.admin_engine.begin() as c:
+        c.exec_driver_sql("DROP FUNCTION share1d_once() CASCADE")
 
 
 @pytest.fixture
@@ -125,6 +157,11 @@ def test_a_suspend_ends_each_consent_and_the_way_back_gives_none(both) -> None:
 def test_a_removal_ends_each_consent(both) -> None:
     _run(both, lambda: _act(both, members.remove_member, MIA))
     assert _left(both) == (False, False, True)
+    # The audit row of each consent that ended (``_run_as._record_consent_end``).
+    rows = _ended(both)
+    assert sorted(r["scope"] for r in rows) == sorted([OPS, "org"])
+    assert all((r["op"], r["consent"], r["run_as"], r["org"]) == (
+        "package.run_as_consent", False, MIA_LOW, str(both.a)) for r in rows)
 
 
 def test_an_override_deny_ends_each_consent(both) -> None:
@@ -330,3 +367,194 @@ def test_a_suspend_and_a_purge_of_one_member_never_deadlock(both, monkeypatch) -
     # The member is gone, so the suspend writes no row. It never ends as a
     # database error.
     assert suspended is None or getattr(suspended, "status_code", 0) == 404, suspended
+
+
+@pytest.mark.parametrize("door", ["delete", "purge", "group"])
+@pytest.mark.parametrize("first", ["put", "removal"])
+def test_a_removal_and_a_save_of_the_roles_leave_no_leaver(
+        both, monkeypatch, first: str, door: str) -> None:
+    """SHARE-1d. One holds the org lock with its change not committed, and the
+    other waits. No deadlock, and no leaver in the map after both. A group
+    delete takes the lock only in ``store.clear_role_subject``."""
+    from acb_common import get_settings
+    from gateway.routes.admin._common import get_member
+    from gateway.routes.crm import questions
+
+    from tests.unit.test_studio_run_as_r8 import ENG, PUBLISHER, _Request
+
+    async def no_keys(org: str, email: str) -> int:
+        return 0
+
+    monkeypatch.setattr(questions, "forget_member_keys", no_keys)
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", both.a)
+    # An org deletes only an empty group.
+    _admin(both, "DELETE FROM org_group_member WHERE user_id = CAST(:u AS uuid)",
+           u=both.users[NED])
+    leaver, code = (ENG, "unknown_group") if door == "group" else (MIA_LOW, "not_a_member")
+    body = {"scope": OPS, "role_map": {"+editor": [OPS, leaver]}}
+
+    async def go() -> list[Any]:
+        holds = asyncio.Event()
+
+        def hold(real: Any) -> Any:
+            """Hold the open transaction until the other side waits for its lock."""
+            async def held(*a: Any, **k: Any) -> Any:
+                got = await real(*a, **k)
+                holds.set()
+                for _ in range(100):
+                    async with tenant_session(both.a) as db:
+                        if (await db.execute(text(
+                                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
+                                "AND NOT granted AND database = (SELECT oid FROM pg_database "
+                                "WHERE datname = current_database())"))).scalar_one():
+                            return got
+                    await asyncio.sleep(0.05)
+                raise AssertionError("the other side never waited for the org lock")
+            return held
+
+        if first == "put":
+            monkeypatch.setattr(packages, "record_app_audit_in",
+                                hold(packages.record_app_audit_in))
+        else:
+            monkeypatch.setattr(_run_as, "drop_app_roles", hold(_run_as.drop_app_roles))
+            monkeypatch.setattr(_run_as, "end_removed_member", hold(_run_as.end_removed_member))
+            monkeypatch.setattr(members, "purge_package_run_as",
+                                hold(members.purge_package_run_as))
+
+        async def put() -> Any:
+            if first != "put":
+                await holds.wait()
+            token = bind_tenant(both.a)
+            try:
+                return await packages.set_install_roles(
+                    package_id=both.pid, request=_Request(body),
+                    user=_user(both.a, OWEN, PUBLISHER))
+            finally:
+                release_tenant(token)
+
+        async def remove() -> Any:
+            if first == "put":
+                await holds.wait()
+            if door == "delete":
+                return await _act(both, members.remove_member, MIA)
+            if door == "group":
+                return await _act(both, groups.delete_group, ENG.removeprefix("group:"))
+            async with tenant_session(both.a) as db:
+                return await members.purge_member_rows(
+                    db, both.a, await get_member(db, both.a, MIA), actor_email=OWEN)
+
+        return await asyncio.wait_for(asyncio.gather(put(), remove(), return_exceptions=True), 30)
+
+    saved, removed = _run(both, go)
+    assert not isinstance(removed, BaseException), removed
+    if first == "put":
+        assert saved["role_map"] == {"+editor": sorted([OPS, leaver])}, saved
+    else:
+        assert getattr(saved, "status_code", 0) == 422, saved
+        assert saved.detail["code"] == code
+    with both.p.admin_engine.connect() as c:
+        left = c.execute(text("SELECT role_map FROM package_install WHERE id = CAST(:i AS uuid)"),
+                         {"i": both.ops}).scalar_one()
+    assert left == ({"+editor": [OPS]} if first == "put" else None)
+
+
+async def _leave(w: Any, door: str) -> Any:
+    """One writer that takes a subject away, through its real handler."""
+    from gateway.routes.admin._common import get_member
+
+    from tests.unit.test_studio_run_as_r8 import ENG, PUBLISHER
+
+    if door == "delete":
+        return await _act(w, members.remove_member, MIA)
+    if door == "removed":
+        return await _act(w, members.update_member, MIA, members.MemberPatch(status="removed"))
+    if door == "group":
+        return await _act(w, groups.delete_group, ENG.removeprefix("group:"))
+    if door == "unshare":
+        token = bind_tenant(w.a)
+        try:
+            return await packages.unshare_package(
+                package_id=w.pid, email=MIA, user=_user(w.a, OWEN, PUBLISHER))
+        finally:
+            release_tenant(token)
+    async with tenant_session(w.a) as db:
+        return await members.purge_member_rows(
+            db, w.a, await get_member(db, w.a, MIA), actor_email=OWEN)
+
+
+def _map_all(w: Any, monkeypatch: Any) -> None:
+    """Each install of app P names Mia and the empty group ``eng`` in its map."""
+    from gateway.routes.crm import questions
+
+    from tests.unit.test_studio_run_as_r8 import ENG
+
+    async def no_keys(org: str, email: str) -> int:
+        return 0
+
+    monkeypatch.setattr(questions, "forget_member_keys", no_keys)
+    _admin(w, "DELETE FROM org_group_member WHERE user_id = CAST(:u AS uuid)", u=w.users[NED])
+    _admin(w, "UPDATE package_install SET role_map = jsonb_build_object('+editor', "
+           "jsonb_build_array(CAST(:m AS text), CAST(:g AS text))) "
+           "WHERE app_id = CAST(:p AS uuid)", m=MIA_LOW, g=ENG, p=w.pid)
+
+
+DOORS = ["delete", "removed", "purge", "group", "unshare"]
+
+
+@pytest.mark.parametrize("door", DOORS)
+def test_each_door_updates_an_install_row_once(once, monkeypatch, door: str) -> None:
+    """Mia consented on two installs, and each map names her. Mutation: write
+    the map in a statement of its own, and the trigger raises."""
+    _map_all(once, monkeypatch)
+    _run(once, lambda: _leave(once, door))
+    assert _left(once)[2] is True
+    if door in ("delete", "removed", "purge"):
+        assert _left(once) == (False, False, True)
+
+
+@pytest.mark.parametrize("mapped", [True, False])
+@pytest.mark.parametrize("door", DOORS)
+def test_a_publish_and_each_door_never_deadlock(both, monkeypatch, door: str,
+                                                mapped: bool) -> None:
+    """The door holds the org lock. The real publish then holds the ``apps`` row
+    and waits for that lock, or it waits for the row (an unshare holds it). The
+    door must not ask for the ``apps`` row after the org lock."""
+    from gateway.package_host import store
+
+    from tests.unit.test_studio_run_as_r8 import _call as call
+
+    _map_all(both, monkeypatch)
+    if not mapped:
+        _admin(both, "UPDATE package_install SET role_map = NULL WHERE app_id = CAST(:p AS uuid)",
+               p=both.pid)
+
+    async def go() -> list[Any]:
+        holds = asyncio.Event()
+        real = store._lock_org
+
+        async def lock(db: Any, act: str) -> None:
+            await real(db, act)
+            if holds.is_set():
+                return
+            holds.set()
+            for _ in range(100):
+                with both.p.admin_engine.connect() as c:
+                    if c.execute(text("SELECT count(*) FROM pg_stat_activity WHERE "
+                                      "wait_event_type = 'Lock' AND datname = current_database()"
+                                      )).scalar_one():
+                        return
+                await asyncio.sleep(0.05)
+            raise AssertionError("the publish never waited")
+
+        monkeypatch.setattr(store, "_lock_org", lock)
+
+        async def publish() -> Any:
+            await holds.wait()
+            return await call("publish", both.a, OWEN, both.pid, payload={})
+
+        return await asyncio.wait_for(
+            asyncio.gather(_leave(both, door), publish(), return_exceptions=True), 60)
+
+    left, published = _run(both, go)
+    assert not isinstance(left, BaseException), left
+    assert not isinstance(published, BaseException) and published[0] == 200, published

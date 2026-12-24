@@ -118,6 +118,7 @@ export const KIT_RENDER_CASES: Record<string, () => ReactElement> = {
   moneyMinor: () => <Probe run={() => [b.moneyMinor({ minor: 125000, currency: "INR" }), b.moneyMinor(1250), b.moneyMinor(undefined)]} />,
   sumMoney: () => <Probe run={() => [b.sumMoney([{ minor: 100, currency: "INR" }, { minor: 50, currency: "INR" }]), b.sumMoney([])]} />,
   useMe: () => <Probe run={() => [b.useMe()]} />,
+  useChangesLeft: () => <Probe run={() => [b.useChangesLeft({ scope: "t", read: async () => [], run: async () => ({ ok: true }) }, false)]} />,
   formatNumber: () => <Probe run={() => [b.formatNumber(1234567), b.formatNumber(42)]} />,
   // Dialog and Sheet.
   Dialog: () => (
@@ -257,6 +258,7 @@ export const KIT_RENDER_CASES: Record<string, () => ReactElement> = {
   FileDrop: () => <b.FileDrop onFiles={noop} accept=".csv" />,
   FileField: () => <b.FileField door={makeSampleDoor()} object="visit" field="photo" label="Photo" value={null} onChange={noop} />,
   FileView: () => <b.FileView door={makeSampleDoor()} object="visit" record="v1" field="photo" value={{ id: "123e4567-e89b-12d3-a456-426614174000" }} />,
+  AppImage: () => <b.AppImage door={makeSampleDoor()} name="hero" fallback="No picture." />,
   // The patterns of Metorite.
   KanbanBoard: () => <b.KanbanBoard columns={LANES} items={CARDS} columnOf={(c: { column: string }) => c.column} onMove={noop} />,
   FilterBar: () => (

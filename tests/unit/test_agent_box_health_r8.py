@@ -1245,6 +1245,27 @@ class TestTheRead:
                 "&all=true")
         assert set(_boxes(await _person_get(live, OWNER_A, path))) == {live.c["box_a"]}
 
+    async def test_the_cli_versions_come_from_the_stored_column(
+            self, three_boxes, monkeypatch):
+        """CLI-3a: the read takes ``agents`` from the row. Off, no key. On,
+        the same list on the route and on the tool, and no new row."""
+        live = three_boxes
+        with live.admin.begin() as c:
+            c.execute(text(
+                "UPDATE agent_box_health SET agents = CAST(:a AS jsonb)"
+                " WHERE connection_id = CAST(:c AS uuid)"),
+                {"c": live.c["box_a"], "a": json.dumps([{
+                    "agent": "claude", "version": "2.1.357", "signed_in": "yes",
+                    "proof": "live"}])})
+        assert "clis" not in _boxes(await _person_get(live, OWNER_A))[live.c["box_a"]]
+        monkeypatch.setattr(get_settings(), "forge_cli_orgs", live.org_a)
+        rows = _boxes(await _person_get(live, OWNER_A))
+        assert set(rows) == {live.c["box_a"]}
+        assert rows[live.c["box_a"]]["clis"] == [{"agent": "claude", "version": "2.1.357"}]
+        (box,) = _ok(await _call(live, "oauth_a", "list_agent_machines"))["machines"]
+        assert box["clis"] == [{"agent": {"untrusted_text": "claude"},
+                                "version": {"untrusted_text": "2.1.357"}}]
+
 
 @_DB_GATE
 class TestOffline:
@@ -1602,7 +1623,7 @@ def test_the_edge_keeps_each_value_in_its_shape() -> None:
     assert isinstance(box["member"], dict)
     # LIMIT-1b: the gateway sent no `limits`, so the edge omits the key too.
     assert set(box) == set(tools.LIST_AGENT_MACHINES.output_schema["properties"][
-        "machines"]["items"]["properties"]) - {"limits"}
+        "machines"]["items"]["properties"]) - {"limits", "clis"}
     # MCAP-1: a capacity value out of its shape reads None, and the text of a
     # box (the label, the version) leaves as untrusted text only.
     for key in agent_oauth.BOX_CAPACITY_KEYS:
@@ -1712,7 +1733,7 @@ def test_the_lookup_of_a_box_carries_its_credential() -> None:
 #   ``test_the_route_refuses_each_bad_account`` and the R8 422 case.
 # * M9. ``B`` ``report_box_health``: run ``_SET_ACCOUNTS_SQL`` when the report
 #   holds no ``accounts`` too. ``test_a_report_without_accounts_keeps_the_list``.
-# * M10. ``B`` ``_ERROR_KEYS``: add ``"input"``, so the 422 echoes the body.
+# * M10. ``gateway/no_echo.py`` ``ERROR_KEYS``: add ``"input"``, so the 422 echoes the body.
 #   ``test_the_route_answers_422_for_each_bad_account_and_echoes_nothing``.
 
 ACC_A = "0123456789ab"

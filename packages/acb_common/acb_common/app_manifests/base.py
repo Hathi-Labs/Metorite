@@ -43,7 +43,7 @@ import functools
 import json
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 CLASSES: tuple[str, ...] = ("A", "B", "C", "X")
@@ -223,6 +223,12 @@ class Route:
     #: class A that sends nothing may set it. The door admits the pair only
     #: when it is in the hand-held set ``app_manifests.SANDBOX_POST_READ_PAIRS``.
     sandbox_post_read: bool = False
+    #: BRAIN-8a (``ai_studio.md`` §14): the name and the title of this read for
+    #: a Studio app, ``<app>.<studio_op>``. Off by default, so a row joins only
+    #: by an edit to its own line. Only a GET row of class A may set it. It is
+    #: no door op of the MCP: ``off_door`` stays, and no scope opens it.
+    studio_op: str = ""
+    studio_title: str = ""
 
     def __post_init__(self) -> None:
         where = f"{self.method} {self.path}"
@@ -236,6 +242,8 @@ class Route:
             raise ValueError(f"{where}: the sandbox door reads a GET row of class A only")
         if self.sandbox_write:
             self._check_sandbox_write(where)
+        if self.studio_op or self.studio_title:
+            self._check_studio(where)
         if self.api:
             self._check_api(where)
         else:
@@ -263,6 +271,15 @@ class Route:
             raise ValueError(f"{where}: a sandbox write row sends nothing")
         if self.sandbox:
             raise ValueError(f"{where}: a row is a sandbox read or a sandbox write, not both")
+
+    def _check_studio(self, where: str) -> None:
+        """The rule of ``studio_op`` (BRAIN-8a)."""
+        if self.cls != "A" or self.method != "GET":
+            raise ValueError(f"{where}: a Studio app reads a GET row of class A only")
+        if self.op:
+            raise ValueError(f"{where}: a door op serves Studio already, so it has no studio_op")
+        if not _OP.fullmatch(self.studio_op) or not self.studio_title:
+            raise ValueError(f"{where}: a studio_op needs a name of {OP_PATTERN} and a title")
 
     def _check_api(self, where: str) -> None:
         """The rules of an API op row. The template validator adds its own."""
@@ -376,7 +393,7 @@ class App:
         pairs = [(r.method, r.path) for r in self.routes]
         if len(pairs) != len(set(pairs)):
             raise ValueError(f"{self.id}: a route has two rows")
-        ops = [r.op for r in self.routes if r.op]
+        ops = [n for r in self.routes for n in (r.op, r.studio_op) if n]
         if len(ops) != len(set(ops)):
             raise ValueError(f"{self.id}: an op name is used twice")
         for row in self.routes:
@@ -538,6 +555,17 @@ def tool_class(app: App, name: str) -> str | None:
 def door_ops(app: App) -> Mapping[str, DoorOp]:
     """The door ops of *app*, by op name, in the order of its rows."""
     return {r.op: DoorOp(app, r) for r in app.routes if r.op}
+
+
+def studio_view(app: App) -> App:
+    """*app* as a Studio app reads it (BRAIN-8a): its ``studio_op`` rows only,
+    each as a door read. So the one call builder, the one args schema and the
+    one executor serve them. The view is in no registry of the MCP door."""
+    rows = tuple(
+        replace(r, op=r.studio_op, title=r.studio_title, off_door="",
+                            studio_op="", studio_title="")
+        for r in app.routes if r.studio_op)
+    return replace(app, routes=rows, door="ops", finish_in="")
 
 
 @functools.lru_cache(maxsize=8)

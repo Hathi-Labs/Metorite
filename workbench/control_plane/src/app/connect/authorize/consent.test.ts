@@ -164,6 +164,19 @@ describe("the scopes", () => {
     expect(grantedScopes(view, on)).toContain("studio:write");
   });
 
+  it("studio:release is its own switch, off at first, and it needs studio:write (STU-MCP S1)", () => {
+    const view = { ...VIEW, scopes: ["projects:read", "studio:write", "studio:release", OFFLINE_ACCESS] };
+    expect([...initialChoice(view)]).toEqual(["projects:read"]);
+    // The build switch alone never gives a publish.
+    const build = toggleScope(view, initialChoice(view), "studio:write");
+    expect(build.has("studio:release")).toBe(false);
+    // Publish on turns build on. Build off turns publish off.
+    const publish = toggleScope(view, initialChoice(view), "studio:release");
+    expect([...publish].sort()).toEqual(["projects:read", "studio:release", "studio:write"]);
+    expect(toggleScope(view, publish, "studio:write").has("studio:release")).toBe(false);
+    expect(SCOPE_COPY["studio:release"].label).toBe("Publish your Studio apps");
+  });
+
   it("narrowing drops a scope, and offline_access stays", () => {
     expect(grantedScopes(VIEW, new Set(["projects:read"]))).toEqual(["projects:read", OFFLINE_ACCESS]);
   });
@@ -432,6 +445,15 @@ describe("the summary line", () => {
     expect(summaryText(grantSummary(read))).toBe("claude.ai will only read tasks in 1 project.");
     // A pick with no personal root pinned makes no claim about personal projects.
     expect(summaryText(grantSummary({ ...facts, personalPinned: 0 }))).not.toContain("personal");
+    // STU-MCP S1: the line names a build, and a publish by its own switch only.
+    const build = { ...facts, scopes: ["projects:read", "studio:write"] };
+    expect(summaryText(grantSummary(build))).toContain("It can build your Studio apps, and not publish them.");
+    expect(summaryText(grantSummary({ ...build, scopes: [...build.scopes, "studio:release"] }))).toContain(
+      "It can build and publish your Studio apps, and read their records and files.");
+    expect(summaryText(grantSummary(facts))).not.toContain("Studio");
+    // A grant of Studio scopes alone never reads "do nothing".
+    expect(summaryText(grantSummary({ ...facts, scopes: ["studio:release"] }))).toContain(
+      "will build and publish your Studio apps, and read their records and files.");
     expect(summaryText(grantSummary({ ...facts, mode: "all" }))).toContain(
       "in all your team projects and your personal projects",
     );

@@ -6,7 +6,7 @@
 export const KIT_PART_NAMES: readonly string[] = [
   "Card", "CardHeader", "CardTitle", "CardDescription", "CardContent", "CardFooter",
   "Table", "TableHeader", "TableBody", "TableRow", "TableHead", "TableCell", "TableCaption",
-  "DataTable", "OverflowTip", "formatMoney", "formatNumber", "linkId", "linkIds", "sameLink", "moneyValue", "moneyMinor", "sumMoney", "useMe",
+  "DataTable", "OverflowTip", "formatMoney", "formatNumber", "linkId", "linkIds", "sameLink", "moneyValue", "moneyMinor", "sumMoney", "useMe", "useChangesLeft",
   "Dialog", "DialogTrigger", "DialogClose", "DialogContent", "DialogHeader", "DialogTitle", "DialogDescription", "DialogFooter",
   "Sheet", "SheetTrigger", "SheetClose", "SheetContent", "SheetHeader", "SheetTitle", "SheetDescription", "SheetFooter",
   "Select", "SelectTrigger", "SelectValue", "SelectContent", "SelectItem", "SelectGroup", "SelectLabel",
@@ -15,7 +15,7 @@ export const KIT_PART_NAMES: readonly string[] = [
   "Avatar", "AvatarImage", "AvatarFallback",
   "DropdownMenu", "DropdownMenuTrigger", "DropdownMenuContent", "DropdownMenuItem", "DropdownMenuLabel", "DropdownMenuSeparator",
   "Tooltip", "TooltipTrigger", "TooltipContent", "TooltipProvider",
-  "AppShell", "PageHeader", "StatTile", "EmptyState", "FileDrop", "FileField", "FileView",
+  "AppShell", "PageHeader", "StatTile", "EmptyState", "FileDrop", "FileField", "FileView", "AppImage",
   "KanbanBoard", "RecordPanel", "ViewSwitcher", "FilterBar", "CalendarMonth",
   "BarChartCard", "LineChartCard", "AreaChartCard", "DonutChartCard", "chartTheme", "Timeline", "Stepper",
 ];

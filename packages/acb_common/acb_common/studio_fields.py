@@ -204,6 +204,12 @@ SPEC_PARTS: dict[str, tuple[str, ...]] = {
 #: the database clock. A caller never writes it.
 FILL_KINDS: dict[str, str] = {"person": "author", "datetime": "created"}
 
+#: SHARE-2a. The levels of a field, from the lowest to the highest. A field
+#: with no level is ``normal``. ``studio_sensitivity.py`` holds the rules that
+#: read more than one field.
+NORMAL, PERSONAL, RESTRICTED = "normal", "personal", "restricted"
+SENSITIVITIES: tuple[str, ...] = (NORMAL, PERSONAL, RESTRICTED)
+
 #: C14. One sentence for each new type: what a caller sends. ``studio_describe fields``
 #: serves them, so a model sends basis points for a percent and not a fraction.
 VALUE_SHAPES: dict[str, str] = {
@@ -224,7 +230,7 @@ VALUE_SHAPES: dict[str, str] = {
 _SPEC_KEYS = frozenset({
     "key", "type", "label", "required", "many", "options", "to", "hot",
     "min", "max", "units", "format", "lines", "normal", "critical", "conversions",
-    "prefix", "pad", "reset", "system", "fill",
+    "prefix", "pad", "reset", "system", "fill", "sensitivity",
 })
 
 _NAME_RE = re.compile(NAME_PATTERN, re.ASCII)
@@ -334,6 +340,14 @@ class FieldSpec:
     system: str | None = None
     #: D22b-1. What the store fills the field with on a create (:data:`FILL_KINDS`).
     fill: str | None = None
+    #: SHARE-2a. The level that a manifest declares, or the level that the store
+    #: holds. None means that a manifest says nothing, or that the store holds ``normal``.
+    sensitivity: str | None = None
+
+    @property
+    def level(self) -> str:
+        """SHARE-2a. The level of this field, one of :data:`SENSITIVITIES`."""
+        return self.sensitivity or NORMAL
 
     def stored_spec(self) -> dict[str, Any]:
         """The ``spec`` column: every part but the key, the type and ``hot``,
@@ -354,6 +368,8 @@ class FieldSpec:
         if self.conversions is not None:
             out["conversions"] = [
                 {"from": a, "to": b, "factor": c} for a, b, c in self.conversions]
+        if self.level != NORMAL:  # a normal field keeps the stored spec of before SHARE-2a
+            out["sensitivity"] = self.level
         return out
 
 
@@ -489,6 +505,35 @@ def core_kind_of(to: Any, objects: Collection[str] | None = None) -> str | None:
     if target in CORE_BARE_TARGETS and objects is not None and target in objects:
         return None
     return target
+
+
+def core_record_kind(target: str) -> str:
+    """BRAIN-7. The graph node kind of the core target *target*:
+    ``crm.company`` gives ``company``, and ``task`` gives ``task``. Pure."""
+    return target.rpartition(".")[2]
+
+
+def core_refs(fields: Sequence[FieldSpec], data: Mapping[str, Any],
+              objects: Collection[str]) -> frozenset[str]:
+    """BRAIN-7. The core records that the relation fields of *data* name, as
+    ``<node kind>:<id>``. *fields* and *data* are what ONE reader may read, so
+    a hidden key gives nothing. *objects* are the declared objects of the app
+    (:func:`core_kind_of`). An id that is no UUID gives nothing. SHARE-2c: a
+    sensitive field gives nothing, also when *data* holds its value. Pure."""
+    out: set[str] = set()
+    for f in fields:
+        plain = f.type == "relation" and f.level == NORMAL
+        target = core_kind_of(f.to, objects) if plain else None
+        if target is None:
+            continue
+        raw = data.get(f.key)
+        for one in raw if isinstance(raw, list) else [raw]:
+            rid = one.get("id") if isinstance(one, Mapping) else None
+            try:
+                out.add(f"{core_record_kind(target)}:{uuid.UUID(str(rid))}")
+            except ValueError:
+                continue
+    return frozenset(out)
 
 
 def _int(v: Any) -> bool:
@@ -675,6 +720,20 @@ def _check_fill(kind: str, spec: Mapping[str, Any], out: list[SpecProblem]) -> N
                 flag, f"A filled field takes no `{flag}`. The store fills it."))
 
 
+def _check_sensitivity(kind: str, spec: Mapping[str, Any], out: list[SpecProblem]) -> None:
+    """SHARE-2a. The level of a field, and the two fields that take none. The GET
+    of a file has no proof of its surface, and a lines field holds no value."""
+    level = spec.get("sensitivity")
+    if level is None:
+        return
+    if level not in SENSITIVITIES:
+        out.append(SpecProblem("sensitivity", f"`sensitivity` is {', '.join(SENSITIVITIES)}."))
+    elif level != NORMAL and kind == "file":
+        out.append(SpecProblem("sensitivity", "A file field takes no `sensitivity`. Remove it."))
+    elif level != NORMAL and spec.get("lines") is not None:
+        out.append(SpecProblem("sensitivity", "A lines field takes no `sensitivity`. Remove it."))
+
+
 def _check_flags(kind: str, spec: Mapping[str, Any], out: list[SpecProblem]) -> None:
     for flag in ("required", "many", "hot"):
         value = spec.get(flag, False)
@@ -809,6 +868,8 @@ def check_can_be_hot(field: FieldSpec) -> None:
     problem = _hot_problem(field.type, field.many)
     if problem is not None:
         raise FieldError(field.key, f"Field `{field.key}` (`hot`): {problem.message}")
+    if field.level == RESTRICTED:  # SHARE-2a: a restricted value has no copy in the index
+        raise FieldError(field.key, f"Field `{field.key}` (`hot`): A restricted field cannot be hot.")
 
 
 def validate_field_spec(spec: Mapping[str, Any], *,
@@ -850,6 +911,7 @@ def validate_field_spec(spec: Mapping[str, Any], *,
     _check_flags(kind, spec, out)
     _check_lines(kind, spec, out)
     _check_fill(kind, spec, out)
+    _check_sensitivity(kind, spec, out)
     return out
 
 
@@ -881,7 +943,15 @@ def parse_field_spec(spec: Mapping[str, Any], *,
         conversions=conversions_of(spec.get("conversions")),
         format=spec.get("format"), lines=spec.get("lines"),
         prefix=spec.get("prefix"), pad=spec.get("pad"), reset=spec.get("reset"),
-        system=spec.get("system"), fill=spec.get("fill"))
+        system=spec.get("system"), fill=spec.get("fill"), sensitivity=spec.get("sensitivity"))
+
+
+def stored_level(raw: Any) -> str | None:
+    """SHARE-2a. The level of a stored spec. ⚠️ It fails closed: a value that this
+    code does not know reads as ``restricted``."""
+    if raw is None or raw == NORMAL:
+        return None
+    return raw if raw in SENSITIVITIES else RESTRICTED
 
 
 def stored_field(key: str, kind: str, spec: Mapping[str, Any], hot: bool) -> FieldSpec:
@@ -911,7 +981,8 @@ def stored_field(key: str, kind: str, spec: Mapping[str, Any], hot: bool) -> Fie
         pad=spec["pad"] if _int(spec.get("pad")) else None,
         reset=spec["reset"] if isinstance(spec.get("reset"), str) else None,
         system=spec["system"] if isinstance(spec.get("system"), str) else None,
-        fill=spec["fill"] if spec.get("fill") in FILL_KINDS.values() else None)
+        fill=spec["fill"] if spec.get("fill") in FILL_KINDS.values() else None,
+        sensitivity=stored_level(spec.get("sensitivity")))
 
 
 # --- the values -------------------------------------------------------------
@@ -1295,6 +1366,50 @@ def check_value(field: FieldSpec, value: Any) -> Any:
     return check(field, value)
 
 
+def drop_blank_texts(fields: Sequence[FieldSpec], data: Any) -> Any:
+    """The data of a CREATE with each blank text of an optional field left out (task 6674).
+
+    A form gives "" for each empty input, and a phone or an email refuses "" (round 5 of the Studio build eval:
+    three apps could not save a customer or a quote with no phone). On a create no value is stored yet, so a blank
+    text means "no value" and the key drops before any rule reads it: the key counts as not sent. A required field
+    and a sensitive field (SHARE-2b: a write to it needs the right, whatever the value) keep their "" and refuse it
+    as before. An update does not use this: its changes merge over the stored record,
+    and a blank that is stored or sent keeps today's rules. Data that is not a mapping comes back as it is.
+    """
+    if not isinstance(data, Mapping):
+        return data
+    # A sensitive field (SHARE-2b) keeps its "": a write to it needs the right, whatever the value.
+    optional = {f.key for f in fields if not f.required and f.lines is None and f.level == NORMAL}
+    return {k: v for k, v in data.items()
+            if not (k in optional and isinstance(v, str) and not v.strip())}
+
+
+def drop_unsaveable_blanks(fields: Sequence[FieldSpec], changes: Any) -> Any:
+    """The changes of an UPDATE with each blank text that its field cannot hold left out (task 6685).
+
+    A Mira edit screen resends every field, so a record with no email sends ``email: ""`` on each save, and the
+    type of an email refuses "" (round 5: quote-builder could not save any edit of a quote with no email). Such a
+    blank is NO CHANGE: the key drops, so the stored value stays and no rule reads a write to it. It never clears a
+    stored value (send None to clear), so a screen that did not load a field cannot wipe it. A text field holds ""
+    and keeps today's rule (a blanked note clears it). A required field, a lines field and a sensitive field
+    (SHARE-2b) keep their "" and today's refusal. Data that is not a mapping comes back as it is.
+    """
+    if not isinstance(changes, Mapping):
+        return changes
+    by_key = {f.key: f for f in fields}
+    out: dict[str, Any] = {}
+    for key, value in changes.items():
+        f = by_key.get(key)
+        if (f is not None and isinstance(value, str) and not value.strip() and not f.required and not f.many
+                and f.lines is None and f.level == NORMAL):
+            try:
+                check_value(f, value)
+            except FieldError:
+                continue
+        out[key] = value
+    return out
+
+
 def validate_record(fields: Sequence[FieldSpec], data: Any) -> dict[str, Any]:
     """The whole record *data* as the store keeps it, in the order of *fields*.
 
@@ -1406,8 +1521,13 @@ def title_key_of(fields: Sequence[FieldSpec]) -> str | None:
 def record_title(fields: Sequence[FieldSpec], data: Mapping[str, Any]) -> str | None:
     """REL-R1. The words that name a record: the trimmed text of its title
     field, cut at :data:`MAX_TITLE_CHARS`. None when the field holds no text,
-    and then the caller falls back to the id, as ``recordTitle`` does."""
+    and then the caller falls back to the id, as ``recordTitle`` does.
+
+    SHARE-2b: a sensitive field gives no title, also to a viewer who may read
+    it. No other field takes its place, so the id names the record."""
     key = title_key_of(fields)
+    if any(f.key == key and f.level != NORMAL for f in fields):
+        return None
     value = data.get(key) if key is not None else None
     if isinstance(value, str) and value.strip():
         return value.strip()[:MAX_TITLE_CHARS]

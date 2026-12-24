@@ -69,8 +69,8 @@ async def test_strips_wrong_label_and_applies_correct_one() -> None:
     calls = [c.kwargs for c in prov.set_labels.await_args_list]
     assert {"add": [], "remove": ["Newsletter"]} in calls
     assert {"add": ["Receipt"], "remove": []} in calls
-    # Local mirror touched for both (array_remove + array_append).
-    assert any("array_remove" in u["sql"] for u in db.updates)
+    # Local mirror touched for both (mirror_removal + array_append).
+    assert any(u.get("rm") == ["Newsletter"] for u in db.updates)
     assert any("array_append" in u["sql"] for u in db.updates)
 
 
@@ -109,4 +109,4 @@ async def test_provider_auth_failure_still_updates_local_mirror() -> None:
     assert out["removed"] == ["Newsletter"]
     # Never touched the provider (auth failed) but still corrected the mirror.
     prov.set_labels.assert_not_awaited()
-    assert any("array_remove" in u["sql"] for u in db.updates)
+    assert any(u.get("rm") == ["Newsletter"] for u in db.updates)

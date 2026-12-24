@@ -78,7 +78,7 @@ GROUPS: tuple[tuple[str, str], ...] = (
 )
 #: The words for a changed part of the app that has no group of its own.
 _APP_WORDS = {
-    "name": "The name of the app", "purpose": "The description", "logo": "The logo",
+    "name": "The name of the app", "purpose": "The description", "logo": "The logo", "assets": "The graphics",
     "nav": "The menu", "skill": "The chat skill", "roles": "The roles",
     "runtime": "Where the code runs", "shell": "The quick actions of the app",
     "connections": "The connections", "team": "The team of the app",
@@ -615,7 +615,7 @@ def _other_rows(ch: _Changes, names: _Names, new: Any, *, first: bool, keys: set
 
 
 #: The parts of the app that the card of the FIRST publish names. The title says the name.
-_FIRST_KEYS = frozenset({"skill", "runtime", "shell", "roles", "team", "kind", "logo"})
+_FIRST_KEYS = frozenset({"skill", "runtime", "shell", "roles", "team", "kind", "logo", "assets"})
 #: The lists of the manifest. An ``app`` part of one holds the items that have no name.
 _LIST_KEYS = frozenset({"pages", "views", "actions", "workflows", "connections", "objects"})
 

@@ -207,7 +207,7 @@ from gateway.routes.projects.relations import (
 )
 from gateway.routes.projects.tags import apply_task_tags
 from gateway.routes.projects.task_vectors import enqueue_embed
-from gateway.routes.projects.team_scope import TeamScope, resolve_team_scope
+from gateway.routes.projects.team_scope import TeamScope, TeamsReach, resolve_team_scope
 from gateway.routes.projects.text_links import link_from_text, saved_texts
 from gateway.routes.projects.watchers import ensure_watchers
 from gateway.routes.projects.write_fence import (
@@ -749,7 +749,7 @@ async def _task_scope(
     mine: bool, include_triage: bool, unheld: bool,
     agent_clauses: list[str], agent_params: dict[str, Any],
     filters: dict[str, Any],
-    team: TeamScope | None = None,
+    team: TeamScope | TeamsReach | None = None,
 ) -> tuple[str, str, str, dict[str, Any]]:
     """``(walk_cte, walk_join, where, params)`` of one task read.
 

@@ -55,6 +55,8 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 pytestmark = _DB_GATE
 
 ROWS = 20_000
+#: The mails of org B: enough for more than one page of each common word.
+FEW = 3_000
 #: Half of ``company.SOURCE_TIMEOUT_S``, the real budget of one source.
 BUDGET_S = 0.75
 OWNER = "kg3a-owner@kg3a.test"
@@ -129,12 +131,12 @@ def _clear(admin: Engine, org: str) -> None:
 
 @pytest.fixture(scope="module")
 def seeded(promoted):  # noqa: F811
-    """20 000 mails for one mailbox of org A, and 50 of org B, all filled."""
+    """20 000 mails for one mailbox of org A, and FEW of org B, all filled."""
     p = promoted
     vocab = "ARRAY[" + ",".join(f"'{w}'" for w in _WORDS) + "]"
     boxes = {}
     with p.admin_engine.begin() as c:
-        for org, n in ((p.org_a, ROWS), (p.org_b, 50)):
+        for org, n in ((p.org_a, ROWS), (p.org_b, FEW)):
             box = str(c.execute(text(
                 "INSERT INTO email_accounts (user_id, provider, email_address, "
                 "credentials_encrypted, organization_id) VALUES (:u, 'microsoft', "
@@ -220,6 +222,8 @@ def test_the_trigger_fills_on_insert_and_on_a_change_of_its_text(seeded, app_eng
 
 @pytest.mark.r8_scale
 async def test_the_email_app_gets_the_same_answer_filled_or_null(seeded, app_engine) -> None:  # noqa: F811
+    """Org B, with fewer mails: with no stored vector, each search reads every
+    mail, and the 20 000 of org A took 227 s (task 5747)."""
     from gateway.routes.email.transport import messages as messages_mod
     from gateway.routes.email.transport import search as search_mod
 
@@ -229,34 +233,34 @@ async def test_the_email_app_gets_the_same_answer_filled_or_null(seeded, app_eng
 
     async def answers() -> list[tuple[Any, ...]]:
         out: list[tuple[Any, ...]] = []
-        async with _as_member(p, p.org_a):
+        async with _as_member(p, p.org_b):
             for q in queries:
-                got = await search_mod.search_messages(user=_member(p.org_a), q=q, **_SEARCH)
+                got = await search_mod.search_messages(user=_member(p.org_b), q=q, **_SEARCH)
                 out.append(("search", got["total"],
                             [(e["id"], round(e["rank"], 6), e["highlight"])
                              for e in got["emails"]]))
                 # The list search of the Email app (`list_messages` with `query`).
                 for folder in ("INBOX", "all"):
                     listed = await messages_mod.list_messages(
-                        user=_member(p.org_a), **{**_LIST, "query": q, "folder": folder})
+                        user=_member(p.org_b), **{**_LIST, "query": q, "folder": folder})
                     out.append(("list", folder, listed["total"],
                                 [str(e["id"]) for e in listed["emails"]]))
         return out
 
     filled = await answers()
-    assert _null_count(p.admin_engine, p.org_a) == 0
-    _clear(p.admin_engine, p.org_a)
+    assert _null_count(p.admin_engine, p.org_b) == 0
+    _clear(p.admin_engine, p.org_b)
     try:
-        assert _null_count(p.admin_engine, p.org_a) == ROWS
+        assert _null_count(p.admin_engine, p.org_b) == FEW
         unfilled = await answers()
     finally:
-        async with _as_member(p, p.org_a):
-            await search_mod.backfill_fts(p.org_a, pause_s=0)
+        async with _as_member(p, p.org_b):
+            await search_mod.backfill_fts(p.org_b, pause_s=0)
     assert filled == unfilled
     # Non-vacuity: each query found mail, and the rare word found its 1 in 100.
     # The rare word is only in sent mail (g % 100), which the list leaves out.
     # Each other query finds mail in the search and in both list scopes.
-    assert filled[0][1] == ROWS // 100
+    assert filled[0][1] == FEW // 100
     assert [row[2] for row in filled[1:3]] == [0, 0]
     assert all(row[-2] and row[-1] for row in filled[3:])
 
@@ -283,7 +287,7 @@ async def test_the_backfill_is_idempotent_and_resumable(seeded, app_engine) -> N
             assert await backfill_fts(p.org_a, pause_s=0) == {"batches": 0, "filled": 0}
         assert _null_count(p.admin_engine, p.org_a) == 0
         # Bound to org A, the backfill cannot reach a row of org B.
-        assert _null_count(p.admin_engine, p.org_b) == 50
+        assert _null_count(p.admin_engine, p.org_b) == FEW
         with p.admin_engine.connect() as c:
             same = c.execute(text(
                 f"SELECT bool_and(fts = {_EXPR}) FROM email_messages "

@@ -55,6 +55,12 @@ export function requestData(draft: { person: string; kind: LeaveKind; startsOn: 
   return data;
 }
 
+/** Is this leave the one that `data` asked for? `data` is the request of {@link requestData}, or null. */
+export function isRequest(leave: LeaveRow, data: Record<string, unknown> | null): boolean {
+  return data !== null && leave.status === "requested" && leave.person === (data.teammate as { id: string }).id
+    && leave.kind === data.kind && leave.startsOn === data.starts_on && leave.endsOn === data.ends_on;
+}
+
 /** The data of a person for the store. An empty value is left out of a create, and cleared on an update. */
 export function personData(p: { name: string; team: string; email: string; allowance: string }, update: boolean) {
   const n = Number(p.allowance);

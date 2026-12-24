@@ -1,6 +1,8 @@
 """The switches of Projects: the focus-session log (WS-MDC CC-5a), the task
 vectors (WS-SF SF-1, :func:`task_vectors_allowed`), the similar-tasks
-route (WS-SF SF-2, :func:`similar_tasks_allowed`) and the stored triage
+route (WS-SF SF-2, :func:`similar_tasks_allowed`), the plain flow of a
+capture (WS-64 PF-2, :func:`plain_flow_allowed`), the members of a project
+(WS-64 PJM-1, :func:`project_members_allowed`) and the stored triage
 verdict (WS-SF SF-3b, :func:`triage_verdict_allowed`), and its route
 (SF-4d).
 
@@ -63,6 +65,31 @@ def similar_tasks_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "similar_tasks_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def plain_flow_allowed(organization_id: str | None) -> bool:
+    """True when ``PLAIN_FLOW_ORGS`` holds the org, or holds ``*``. Default OFF
+    (WS-64 PF-2, ``one_projects_app.md`` §9f.5). The one reader of the flag.
+    Off, ``POST /projects/my/guess`` answers 404 with no SQL, and the screens
+    read that 404 as off. The org comes from the session, never from request
+    input (R5). A flip on a box is gate ``enforcement-flip``."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "plain_flow_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def project_members_allowed(organization_id: str | None) -> bool:
+    """True when ``PROJECT_MEMBERS_ORGS`` holds the org, or holds ``*``.
+    Default OFF (WS-64 PJM-1, ``one_projects_app.md`` §9g, D-OP-18). The one
+    reader of the flag. Off, each route gives its answer of before, and a
+    stored role on a grant changes nothing. ``authority.members_on`` asks it
+    for a caller. The org comes from the session, never from request input
+    (R5). A flip on a box is gate ``enforcement-flip``."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "project_members_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

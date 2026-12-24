@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import { FIELD_TYPE_LIST } from "./blocks";
 import type { FieldSpec } from "./fieldCheck";
 import { validateRecord } from "./fieldCheck";
-import { FRAME_SAMPLE_LABEL, SAMPLE_COUNT, SAMPLE_LABEL, PREVIEW_KEPT, SAMPLE_REFUSAL, listedObject, droppedSampleLines, liveLine, makeDraftDoor, makeRefusingDoor, sampleRowsFor } from "./sampleRows";
+import { FRAME_SAMPLE_LABEL, SAMPLE_COUNT, SAMPLE_LABEL, PREVIEW_KEPT, SAMPLE_REFUSAL, listedObject, droppedSampleLines, liveLine, makeDraftDoor, makeRefusingDoor, makeTestDoor, sampleRowsFor } from "./sampleRows";
 
 const all: FieldSpec[] = FIELD_TYPE_LIST.map((type) => ({
   key: `f_${type}`, type, ...(type === "select" || type === "multiSelect" ? { options: ["Open", "Done"] } : {}),
@@ -103,7 +103,7 @@ describe("makeDraftDoor preview store (G4b)", () => {
     const door = makeDraftDoor("p:h", objects);
     const before = (await door.read(list))[0];
     const r = await door.run("object:visit.update", { id: "s1", data: { status: before.status === "Open" ? "Done" : "Open" } });
-    expect(r).toEqual({ ok: true, message: PREVIEW_KEPT });
+    expect(r).toMatchObject({ ok: true, message: PREVIEW_KEPT, data: { record: { id: "s1" } } });
     const after = (await door.read(list))[0];
     expect(after.status).not.toBe(before.status);
     expect(after.title).toBe(before.title);
@@ -320,3 +320,80 @@ describe("a sample row holds no file (STU-FILE Q8)", () => {
     }
   });
 });
+
+describe("task 6658: a write in the draft answers as the live door does", () => {
+  // Round 5 rebuild: the live door answers a create with {ok, data: {record: {id, data, ...}}}. A screen that reads
+  // res.data.record.id must work in the draft too. Mutation: drop `data` from the answer of writeOn -> red.
+  const objects: Record<string, FieldSpec[]> = { customer: [{ key: "name", type: "text" }] };
+  for (const [name, make] of [["draft", makeDraftDoor], ["test", makeTestDoor]] as const) {
+    it(`the ${name} door gives the new record of a create, the record of an update, and the id of a delete`, async () => {
+      const door = make("p:h", objects, { codeFirst: true });
+      const made = await door.run("object:customer.create", { data: { name: "Acme" } });
+      expect(made.ok).toBe(true);
+      const rec = (made.data as { record: { id: string; data: Record<string, unknown> } }).record;
+      expect(rec.data.name).toBe("Acme");
+      const listed = await door.read({ action: "object:customer.list" });
+      expect(listed.some((r) => r.id === rec.id)).toBe(true);
+      const changed = await door.run("object:customer.update", { id: rec.id, data: { name: "Acme Ltd" } });
+      expect((changed.data as { record: { id: string } }).record.id).toBe(rec.id);
+      const gone = await door.run("object:customer.delete", { id: rec.id });
+      expect(gone.data).toEqual({ deleted: true, id: rec.id });
+    });
+  }
+});
+
+describe("task 6681: a history read in a draft answers as the live door does", () => {
+  // Round 5: the draft doors gave no row for object:<o>.history, and live gives ONE row {history, next}, so a screen
+  // that put the rows in a panel drew in the draft and crashed live. Mutation: drop the history arm of a door -> red.
+  const objects: Record<string, FieldSpec[]> = { request: [{ key: "title", type: "text" }] };
+  for (const [name, door] of [
+    ["refusing", makeRefusingDoor("p:h", objects, { codeFirst: true })],
+    ["draft", makeDraftDoor("p:h", objects, { codeFirst: true })],
+    ["test", makeTestDoor("p:h", objects, { codeFirst: true })],
+  ] as const) {
+    it(`the ${name} door gives one row with a history list and a next`, async () => {
+      const rows = await door.read({ action: "object:request.history", args: { id: "s1" } });
+      expect(rows).toHaveLength(1);
+      expect(Array.isArray(rows[0].history)).toBe(true);
+      expect(rows[0]).toHaveProperty("next", null);
+      // The change holds {field: {new}}, as a create does live (review of PR 4918).
+      const change = (rows[0].history as { changes: Record<string, { new: unknown }> }[])[0];
+      expect(Object.values(change.changes)[0]).toHaveProperty("new");
+      expect(await door.read({ action: "object:nothing.history", args: { id: "s1" } })).toEqual([]);
+    });
+  }
+});
+
+describe("task 6674: a create drops a blank text of an optional field, as the store does", () => {
+  // Round 5: a customer with no phone could not be saved. Mutation: drop the dropBlankTexts call of writeOn -> red.
+  const objects: Record<string, FieldSpec[]> = {
+    customer: [{ key: "name", type: "text", required: true }, { key: "phone", type: "phone" }, { key: "email", type: "email" }],
+  };
+  it("saves a customer with a blank phone and email, and still refuses a blank name", async () => {
+    const door = makeDraftDoor("p:h", objects, { codeFirst: true });
+    const made = await door.run("object:customer.create", { data: { name: "Acme", phone: "", email: "  " } });
+    expect(made.ok).toBe(true);
+    const refused = await door.run("object:customer.create", { data: { name: "", phone: "" } });
+    expect(refused.ok).toBe(false);
+  });
+});
+
+describe("task 6685: an update drops a resent blank that the field cannot hold, as the store does", () => {
+  // Round 5 rescore: quote-builder resent email "" on each edit, and every edit was refused. Mutation: drop the
+  // dropUnsaveableBlanks call of writeOn -> red.
+  const objects: Record<string, FieldSpec[]> = {
+    customer: [{ key: "name", type: "text", required: true }, { key: "email", type: "email" }, { key: "note", type: "text" }],
+  };
+  it("saves an edit that resends a blank email, keeps the stored email, and still clears a blanked note", async () => {
+    const door = makeDraftDoor("p:h", objects, { codeFirst: true });
+    const made = await door.run("object:customer.create", { data: { name: "Acme", email: "a@x.test", note: "hi" } });
+    const id = (made.data as { record: { id: string } }).record.id;
+    const edit = await door.run("object:customer.update", { id, data: { name: "Acme Ltd", email: "", note: "" } });
+    expect(edit.ok).toBe(true);
+    const row = (await door.read({ action: "object:customer.list" })).find((r) => r.id === id);
+    expect(row?.name).toBe("Acme Ltd");
+    expect(row?.email).toBe("a@x.test");
+    expect(row?.note ?? "").toBe("");
+  });
+});
+
