@@ -3491,8 +3491,9 @@ _INSIGHT_COVER = (
     "are in one mail, in one thread, or at most 21 days apart. So two equal orders can show "
     "as one, and a late reminder, or one in another thread, can show as a second order. An "
     "order with no number in the thread of an equal numbered order does not count apart. "
-    "A number that comes again with the same type and amount counts once, in the period of "
-    "the mail that Insights read first. So a monthly order with one number can show as one. "
+    "A number that comes again from one company with the same type, amount and currency "
+    "counts once, in the period of the mail that Insights read first. "
+    "So a monthly order with one number can show as one. "
     "Equal part payments of one invoice can show as one, and a receipt sent again as two.",
 )
 

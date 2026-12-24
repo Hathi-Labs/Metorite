@@ -495,10 +495,10 @@ class TestTheTool:
         # MIQ-9j: a number that comes again, and what differs for a payment.
         assert out[at + 1].endswith(
             "An order with no number in the thread of an equal numbered order does not count "
-            "apart. A number that comes again with the same type and amount counts once, in the "
-            "period of the mail that Insights read first. So a monthly order with one number can "
-            "show as one. Equal part payments of one invoice can show as one, and a receipt sent "
-            "again as two.")
+            "apart. A number that comes again from one company with the same type, amount and "
+            "currency counts once, in the period of the mail that Insights read first. So a "
+            "monthly order with one number can show as one. Equal part payments of one invoice "
+            "can show as one, and a receipt sent again as two.")
 
     async def test_the_tool_with_no_dates_says_all_dates_and_sends_no_day(self, gw):
         for over in ({}, {"rows": [], "totals": [], "total_count": 0}):
