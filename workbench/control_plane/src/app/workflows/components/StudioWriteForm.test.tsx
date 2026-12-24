@@ -300,9 +300,10 @@ describe("the source of the form", () => {
   const src = readFileSync(new URL("./StudioWriteForm.tsx", import.meta.url), "utf8");
 
   it("writes only through the rules", () => {
-    expect(src.match(/onConfig\(/g) ?? []).toHaveLength(4);
-    expect(src).toContain("onConfig(packagePatch(value))");
-    expect(src).toContain("onConfig(actionPatch(value))");
+    expect(src.match(/onConfig\(/g) ?? []).toHaveLength(3);
+    expect(src).toContain("const patch = pickPatch(config, key, value);");
+    expect(src).toContain('pickValue("package_id", value)');
+    expect(src).toContain('pickValue("action", value)');
     expect(src).toContain("onConfig(recordPatch(value))");
     expect(src).toContain("const apply = (patch: Record<string, unknown>) => onConfig(patch);");
     expect(src.match(/onApply\(result\.patch\)/g) ?? []).toHaveLength(2);
@@ -430,6 +431,25 @@ describe("a record change can start the step (BRAIN-5c)", () => {
     expect(html).toContain("Only the owner of this workflow can set this step");
     expect(html).toContain("The owner approves each write on a card.");
     expect(html).not.toContain("Use these values");
+  });
+
+  // Mutation: draw the text of the owner for each reader.
+  it("speaks to the reader: you for the owner, the owner for another member", () => {
+    seed();
+    const read = (role: WriterRole) => draw(write(stored), { ...ctx(role), started: false }, on(CARDS));
+    for (const role of ["other", "loading"] as const) {
+      const html = read(role);
+      expect(html).toContain("The owner approves each write");
+      expect(html).toContain("so the owner approves each record");
+      expect(html).toContain("The owner of the workflow can add a schedule");
+      expect(html).not.toMatch(/[Yy]ou approve|You can still build|Open the trigger/);
+    }
+    const mine = read("owner");
+    expect(mine).toContain("You approve each write");
+    expect(mine).toContain("so you approve each record");
+    expect(mine).toContain("You can still build and save it");
+    expect(mine).not.toMatch(/[Tt]he owner approves/);
+    expect(draw(write(stored), ctx("owner"), off)).toContain("so the owner approves each record");
   });
 
   it("tells the owner where the card of the approval is", () => {

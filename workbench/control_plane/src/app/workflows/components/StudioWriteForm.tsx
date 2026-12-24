@@ -47,10 +47,10 @@ import {
   NOT_OWNER_NOTE,
   NO_FIELD_LINE,
   NO_START_NOTE,
+  NO_START_OTHER_NOTE,
   NO_RECORDS_LINE,
   RECORD_PAGE,
   SAVED_FAILED_MESSAGE,
-  actionPatch,
   addField,
   addableFields,
   blockedNote,
@@ -64,7 +64,7 @@ import {
   isRecordId,
   nextOffset,
   offerLabel,
-  packagePatch,
+  pickPatch,
   packageView,
   readLinkNames,
   recordGetSource,
@@ -174,12 +174,16 @@ export default function StudioWriteForm({
   ).data;
   const relations = { pick, names: linkNames };
   const apply = (patch: Record<string, unknown>) => onConfig(patch);
+  const pickValue = (key: "package_id" | "action", value: string) => {
+    const patch = pickPatch(config, key, value);
+    if (patch) onConfig(patch);
+  };
 
-  const blocked = blockedNote(recordWrite);
+  const blocked = blockedNote(recordWrite, isOwner);
   // Each line says why the step does not run today, so it stands above the form.
   const alerts = recordWrite && (blocked || !started) && (
     <div className="space-y-1">
-      {[blocked, started ? null : NO_START_NOTE].map((line) => line && (
+      {[blocked, started ? null : isOwner ? NO_START_NOTE : NO_START_OTHER_NOTE].map((line) => line && (
         <p key={line} role="note" className="text-[10px] text-warning">
           {line}
         </p>
@@ -208,7 +212,7 @@ export default function StudioWriteForm({
       </div>
     ) : (
       <p className="text-[10px] text-muted-foreground">
-        This step follows its own Human approval step, so the owner approves each record.
+        This step follows its own Human approval step, so {recordWrite && isOwner ? "you approve" : "the owner approves"} each record.
       </p>
     );
 
@@ -271,7 +275,7 @@ export default function StudioWriteForm({
               label="Package that gets the record"
               value={packageId}
               options={packageOptions}
-              onChange={(value) => onConfig(packagePatch(value))}
+              onChange={(value) => pickValue("package_id", value)}
               prompt="Pick a package"
               filterAbove={6}
               widthClass="w-full"
@@ -309,7 +313,7 @@ export default function StudioWriteForm({
                 hint: o.actionId,
                 keywords: `${o.object.name} ${o.actionId}`,
               }))}
-              onChange={(value) => onConfig(actionPatch(value))}
+              onChange={(value) => pickValue("action", value)}
               prompt="Pick an action"
               widthClass="w-full"
             />

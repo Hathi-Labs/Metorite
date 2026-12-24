@@ -54,6 +54,8 @@ import {
   nextOffset,
   offerLabel,
   packagePatch,
+  pickPatch,
+  offersStudioPicker,
   packageView,
   presentKeys,
   recordGetSource,
@@ -179,6 +181,15 @@ describe("the keys of the step", () => {
   it("a new package drops the action, the record and the values", () => {
     const config = merge(actionPatch("edit_ticket"), recordPatch(RID), { data: { title: "x" } }, packagePatch(PID));
     expect(saved(config)).toEqual({ package_id: PID, action: "", data: {} });
+  });
+
+  // Task 6741. Mutation: drop the test of the same value.
+  it("a pick of the same package or action keeps the typed values", () => {
+    const config = { package_id: PID, action: "edit_ticket", record_id: RID, data: { title: "x" } };
+    expect(pickPatch(config, "package_id", PID)).toBeNull();
+    expect(pickPatch(config, "action", "edit_ticket")).toBeNull();
+    expect(pickPatch(config, "package_id", RID)).toEqual(packagePatch(RID));
+    expect(pickPatch(config, "action", "add_ticket")).toEqual(actionPatch("add_ticket"));
   });
 
   it("a create values patch drops a stray record id", () => {
@@ -583,8 +594,8 @@ describe("a record change starts the step (BRAIN-5c)", () => {
   it("keeps the old notes without the answer of the gateway", () => {
     expect(writeNotes(undefined, true)).toEqual([...STUDIO_WRITE_NOTES]);
     expect(writeNotes(null, false)).toEqual([...STUDIO_WRITE_NOTES]);
-    expect(blockedNote(undefined)).toBeNull();
-    expect(blockedNote(ready)).toBeNull();
+    expect(blockedNote(undefined, true)).toBeNull();
+    expect(blockedNote(ready, true)).toBeNull();
   });
 
   it("takes the number of cards from the gateway", () => {
@@ -645,6 +656,16 @@ describe("a record change starts the step (BRAIN-5c)", () => {
     const value = (on: boolean) => storedSummary(config, "Tickets", on).find((l) => l.label === "at")?.value;
     expect(value(true)).toBe("Linked item");
     expect(value(false)).toBe(JSON.stringify({ id: RID }));
+  });
+
+  // Mutations: drop the owner, or drop the flag. The page has no choice of its own.
+  it("offers the pickers of a Studio event to the owner only, and only with the flag", () => {
+    const on = { open_cards_max: 5, blocked: null };
+    expect(offersStudioPicker("owner", on)).toBe(true);
+    for (const role of ["other", "loading"] as const) expect(offersStudioPicker(role, on)).toBe(false);
+    for (const off of [null, undefined]) expect(offersStudioPicker("owner", off)).toBe(false);
+    const page = readFileSync(new URL("../../studio/workflows/[id]/page.tsx", import.meta.url), "utf8");
+    expect(page).toContain("studioPicker={offersStudioPicker(studioRole, catalog?.record_write)}");
   });
 
   it("hides the fields that the card of the gateway hides", () => {

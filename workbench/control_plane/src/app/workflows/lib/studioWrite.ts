@@ -112,6 +112,15 @@ export function writerRole(
   return owner !== "" && owner === me ? "owner" : "other";
 }
 
+/**
+ * BRAIN-5c. True when the trigger panel offers the pickers of a Studio event:
+ * the org has the flag, and the reader is the owner. The run asks what the
+ * owner can read, so another member keeps the text fields.
+ */
+export function offersStudioPicker(role: WriterRole, recordWrite: RecordWrite | null | undefined): boolean {
+  return role === "owner" && !!recordWrite;
+}
+
 export const NOT_OWNER_NOTE = "Only the owner of this workflow can set this step, because it runs as the owner.";
 export const LOADING_ROLE_NOTE = "Checking who owns this workflow. The step stays read-only until then.";
 
@@ -135,8 +144,9 @@ export function writeNotes(recordWrite: RecordWrite | null | undefined, isOwner:
 }
 
 /** Why the step cannot run in this org yet, or null. The reason is the sentence of the gateway. */
-export function blockedNote(recordWrite: RecordWrite | null | undefined): string | null {
-  return recordWrite?.blocked ? `This step cannot run yet. ${recordWrite.blocked} You can still build and save it.` : null;
+export function blockedNote(recordWrite: RecordWrite | null | undefined, isOwner: boolean): string | null {
+  if (!recordWrite?.blocked) return null;
+  return `This step cannot run yet. ${recordWrite.blocked}${isOwner ? " You can still build and save it." : ""}`;
 }
 
 /** The line above the values. BRAIN-5b refuses a value of the record that changed. */
@@ -145,6 +155,10 @@ export const FIXED_VALUES_NOTE = "Type fixed values here. The step cannot copy a
 /** What the form says when no trigger can start the write. */
 export const NO_START_NOTE =
   "Nothing starts this step yet. Open the trigger at the top of the page. Then add a schedule, or an event of Studio records.";
+
+/** The same for a member who is not the owner. Only the owner adds an event of Studio records. */
+export const NO_START_OTHER_NOTE =
+  "Nothing starts this step yet. The owner of the workflow can add a schedule, or an event of Studio records.";
 
 /** True when an enabled trigger can start a Studio write: a schedule, or a record change. */
 export function startsRecordWrite(triggers: readonly TriggerSpec[]): boolean {
@@ -464,6 +478,16 @@ export function packagePatch(packageId: string): {
 /** The patch for a pick of an action: a new action clears the record and the values. */
 export function actionPatch(actionId: string): { action: string; record_id: undefined; data: Record<string, unknown> } {
   return { action: actionId, record_id: undefined, data: {} };
+}
+
+/**
+ * The patch for a pick in the package or the action picker, or null for the
+ * value that the step already has. `SelectButton` fires for that value too, and
+ * a patch would clear what the owner typed (task 6741).
+ */
+export function pickPatch(config: Record<string, unknown>, key: "package_id" | "action", value: string) {
+  if (config[key] === value) return null;
+  return key === "package_id" ? packagePatch(value) : actionPatch(value);
 }
 
 /** The patch for a pick of a record: the id, and nothing about the record. */
