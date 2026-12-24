@@ -406,9 +406,9 @@ the count that production measured.
 
 **Measured on a scratch database (2026-12-24).** Postgres 16 in memory, on a
 busy PC. One mailbox had 57,000 vectors. A second mailbox of the same
-organization had 1,500, and one of another organization had 3,000. A mail row was about 2 KB, and 12% of the mail was
-Sent. Each read ran as the app role under row level security, through
-`EXPLAIN (ANALYZE, BUFFERS)`.
+organization had 1,500, and one of another organization had 3,000. A mail row
+was about 2 KB, and 12% of the mail was Sent. Each read ran as the app role
+under row level security, through `EXPLAIN (ANALYZE, BUFFERS)`.
 
 | Read | Time, median of 8 (largest) | Pages not in the cache | Candidates of the window |
 |---|---|---|---|

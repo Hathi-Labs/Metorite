@@ -10,7 +10,8 @@ mail that has no row, so run this script to ``missing=0`` before a flip.
 For each organization it takes one mailbox at a time, in batches. Each batch is
 one short transaction through ``tenant_session(org)``, so row level security
 binds it. It calls no model, because the bits come from the stored vector. A
-second run writes 0 rows. A stopped run keeps its committed batches.
+run skips a vector that another session writes at that moment, so read the
+count after it. A second run writes 0 rows. A stopped run keeps its batches.
 
     uv run python scripts/backfill_email_embedding_bits.py --count --all
     uv run python scripts/backfill_email_embedding_bits.py --org <uuid>
@@ -35,8 +36,10 @@ DEFAULT_BATCH = 1000
 _NO_ID = "00000000-0000-0000-0000-000000000000"
 
 #: One batch, in the order of the key. The row takes the organization of the
-#: mailbox, as the trigger does. ``FOR KEY SHARE`` holds each vector against a
-#: delete until the commit, so the foreign key cannot fail. ``ON CONFLICT DO
+#: mailbox, as the trigger does. The lock holds each vector against a delete
+#: until the commit, so the foreign key cannot fail. ``SKIP LOCKED`` leaves out
+#: a vector that an embed writes now: its trigger writes that row. So a batch
+#: never waits for an embed, and the two cannot deadlock. ``ON CONFLICT DO
 #: NOTHING`` keeps the row of the trigger, which is never older.
 _FILL_SQL = """
 WITH todo AS (
@@ -48,7 +51,7 @@ WITH todo AS (
                         WHERE b.message_id = ee.message_id)
      ORDER BY ee.message_id
      LIMIT :n
-       FOR KEY SHARE OF ee
+       FOR NO KEY UPDATE OF ee SKIP LOCKED
 ), filled AS (
     INSERT INTO email_embedding_bits (message_id, account_id, organization_id, bits)
     SELECT t.message_id, t.account_id, a.organization_id,

@@ -24,6 +24,7 @@ The three suites of the vector read run each of their cases on this path too
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import pathlib
@@ -44,7 +45,11 @@ from gateway.routes.email.transport import search as email_search
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from tests.unit._tenant_ladder import exec_ladder_files, tenant_engine_scope
+from tests.unit._tenant_ladder import (
+    exec_ladder_files,
+    product_policies,
+    tenant_engine_scope,
+)
 from tests.unit.test_company_search_fusion_r8 import DIM, _Embedder, _purge, _seed, _user, _vec
 from tests.unit.test_company_search_vector_read_r8 import _add_mail, _ask, _nodes
 from tests.unit.test_email_keep_separate import _assert_non_priv
@@ -213,15 +218,17 @@ async def test_the_bits_go_with_the_mail_and_with_the_embedding(world, table) ->
 
 
 def test_a_second_run_of_the_migration_changes_nothing(promoted) -> None:  # noqa: F811
-    shape = ("SELECT (SELECT string_agg(polname, ',') FROM pg_policy WHERE polrelid ="
-             " 'email_embedding_bits'::regclass) AS policies, (SELECT count(*) FROM pg_trigger"
+    shape = ("SELECT (SELECT count(*) FROM pg_trigger"
              " WHERE tgrelid = 'email_embeddings'::regclass AND NOT tgisinternal) AS triggers,"
              " (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid ="
              " 'email_embedding_bits'::regclass) AS forced")
     before = _rows(promoted.admin_engine, shape)
-    assert before[0].forced and before[0].policies == "email_embedding_bits_tenant_isolation"
+    assert before[0].forced and before[0].triggers >= 1
     with promoted.admin_engine.begin() as c:
         exec_ladder_files(c, [_migration()])
+    with promoted.admin_engine.connect() as c:
+        assert product_policies(c, "email_embedding_bits") == [
+            "email_embedding_bits_tenant_isolation"]
     assert _rows(promoted.admin_engine, shape) == before
 
 
@@ -432,6 +439,24 @@ async def test_the_backfill_fills_each_missing_row_once(world, capsys) -> None:
             (True, True)}
     out = capsys.readouterr().out
     assert f"{p.org_a}: vectors=5 missing=0" in out
+
+
+async def test_the_backfill_never_waits_for_an_embed(world) -> None:
+    """An embed that has not committed holds one old vector. A run fills the
+    other one and does not wait, and the trigger fills the first."""
+    p, mod, acct = world["p"], _script(), world["mine"]
+    held, other = (_add_mail(p.admin_engine, p.org_a, acct, _vec(1.0), 0) for _ in range(2))
+    with p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM email_embedding_bits"))
+    clear_tenant()
+    with p.admin_engine.begin() as c:
+        c.execute(text("UPDATE email_embeddings SET embedding = CAST(:v AS vector)"
+                       " WHERE message_id = CAST(:m AS uuid)"), {"v": _vec(1.0, 1.0), "m": held})
+        got = await asyncio.wait_for(mod._run([p.org_a], 10, 0), 20)
+    assert got["filled"] == 1
+    assert (await mod._count([p.org_a]))["missing"] == 0
+    assert {str(r.message_id) for r in _rows(p.admin_engine, _SAME, a=acct) if r.same} == {
+        held, other}
 
 
 # ── The plan ────────────────────────────────────────────────────────────────
