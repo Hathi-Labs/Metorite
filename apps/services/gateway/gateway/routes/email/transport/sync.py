@@ -565,7 +565,7 @@ async def _ensure_subscription(account_id: str) -> None:
     writes (:func:`_store_subscription`). That write lands only while the row
     still holds the subscription that the first block read. When it does not
     land, another run won or the mailbox is gone, so this deletes the
-    subscription that it created. It does the same when the write raises. It
+    subscription that it created. It does the same when the write gets no connection. It
     never deletes one that it only renewed.
     """
     # At call time: ``automation`` imports this layer too.
