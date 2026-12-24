@@ -540,6 +540,7 @@ before the first part of its reply goes out, and nothing runs it again.
   | Wrong, used or expired code (one text for all three) | "That link code did not work. Open My Profile in Metorite and get a new link." |
   | The phone belongs to another person | "This phone is already linked to another Metorite account. Unlink it there first." |
   | Too many failed codes | The same text as a wrong code |
+  | Linked phone, a photo, a video, a file or a voice note (FILES-5, task 6748) | "I cannot read photos, files or voice notes on WhatsApp yet. Type your question here, or add the photo or file to a chat in Metorite." At most one a minute for each phone |
   | Success | "Linked to <org name> as <member name>. Ask me about your tasks, projects or calendar." |
 
   One text covers wrong, used and expired codes, so a reply never tells a

@@ -83,7 +83,7 @@ uv run python -m pytest tests/unit/test_copilot_dedup.py::test_name -x -v
 uv run python -c "from orchestrator.executor import run_agent_stream"
 
 # Type-check the frontend
-cd workbench/control_plane && npx tsc --noEmit
+cd workbench/control_plane && node scripts/typecheck.mjs
 
 # Lint (report-only — E501 is ignored)
 uv run ruff check .

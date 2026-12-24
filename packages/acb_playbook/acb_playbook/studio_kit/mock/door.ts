@@ -22,6 +22,9 @@
  *     run("object:visit.update", { id: "v1", data: { status: "Closed" } })   // a null clears a field
  *     run("object:visit.delete", { id: "v1" })
  *
+ * A sensitive field (`sensitivity`): leave its key out of a row to see what a viewer with no right sees, or give it
+ * the value "[restricted]". `samples/visit.json` holds both for `contact_phone`. A screen shows each one as hidden.
+ *
  * A write changes the rows in memory only. The mock checks no field type, and the real door does. It checks
  * one shape (PR 4172 re-review P2-B): a text that is a whole date and time must carry seconds and an offset, as
  * the store takes a `datetime` field (`studio_fields._DATETIME_RE`). So the value of an
