@@ -115,6 +115,7 @@ SOURCES = {"tasks": "ok", "reminders": "absent", "studio": "absent", "approvals"
            "projects": "ok", "email": "ok", "providers": "absent",
            "integrations": "absent", "studio_timers": "absent",
            "studio_connections": "absent", "mcp_health": "absent",
+           "whatsapp_numbers": "absent",
            "crm_forms": "absent"}
 
 

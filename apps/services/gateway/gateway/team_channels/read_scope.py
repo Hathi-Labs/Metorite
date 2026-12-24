@@ -53,11 +53,11 @@ from sqlalchemy import text
 from gateway.team_channels.audience import channel_audience
 from gateway.team_channels.group_read import bound_group_read
 from gateway.team_channels.policy import (
-    _VISIBLE_PROJECTS_SQL,
     CRM_KINDS,
     TITLE_FIELDS,
     action_allowed,
     crm_core_fields,
+    group_projects,
     read_policy,
 )
 from gateway.team_channels.store import _BOUND_ORG, _channel_uuid
@@ -173,12 +173,8 @@ def _nothing(channel_id: str, reader: str, version: int, reason: str) -> Channel
 
 async def _readable(db: Any, visibility: Any, ids: list[str]) -> set[str]:
     """The projects among *ids* that *visibility* admits. The statement is
-    the one of the FO-43b save (``policy._VISIBLE_PROJECTS_SQL``)."""
-    if not ids:
-        return set()
-    sql = _VISIBLE_PROJECTS_SQL.format(clause=visibility.project_clause("id"))
-    rows = (await db.execute(text(sql), {**visibility.params, "ids": ids})).all()
-    return {str(r._mapping["id"]) for r in rows}
+    the one of the FO-43b save (``policy.group_projects``)."""
+    return await group_projects(db, visibility, ids)
 
 
 async def channel_read_scope(db: Any, channel_id: Any, reader: str) -> ChannelReadScope:
