@@ -417,6 +417,31 @@ async def test_an_act_of_the_member_during_the_ask_wins(
         "email.auto_learn_pin_not_written"]
 
 
+@pytest.mark.parametrize(("rule", "rejected", "pinned"), [
+    (_RULE["id"], False, False),  # "never this rule for this sender"
+    (_RULE["id"], True, True),    # the member took that back
+    ("r-other", False, True),     # it is about another rule
+])
+@pytest.mark.parametrize("caller", sorted(_CALLERS))
+async def test_an_exclude_saved_during_the_apply_refuses_the_pin(
+    caller, rule, rejected, pinned, monkeypatch, decide_env,  # noqa: F811
+):
+    """The job read its patterns before the apply, so it still matched the
+    rule. The first read of the learner sees the exclude and pays no ask."""
+    world, _state, asks = _env(monkeypatch, decide_env)
+
+    async def _apply(*_a, **_kw):
+        world.teach(rule=rule, exclude=True)
+        if rejected:
+            world.patterns[-1].rejected_at = datetime.now(UTC)
+        return ["LABEL"]
+
+    monkeypatch.setattr(runner_mod, "_apply_rule_actions", _apply)
+    await _CALLERS[caller]()
+    assert (len(asks), len(world.pins)) == (int(pinned), int(pinned))
+    _landed(world)
+
+
 async def test_a_failure_log_holds_no_sender(monkeypatch, decide_env):  # noqa: F811
     world, _state, _asks = _env(monkeypatch, decide_env)
     monkeypatch.setattr(learning_mod, "_upsert_rule_pattern", AsyncMock(
@@ -603,6 +628,37 @@ class TestTheSenderPinOnPostgres:
         assert len(asks) == 1
         assert [(r["source"], r["exclude"]) for r in self._pins(p, s.acc)] == [
             ("FIX", True)]
+
+    async def test_an_exclude_saved_during_the_apply_stays(
+        self, promoted, app_engine, monkeypatch, decide_env,  # noqa: F811
+    ):
+        """The Fix commits while the job applies the rule, after its pattern
+        read. The upsert of the learner would delete that row."""
+        _assert_non_priv(app_engine)
+        p = promoted
+        s = self._seed(p, before=_BAR - 1)
+        _state, asks = self._world(monkeypatch)
+        real = runner_mod._apply_rule_actions
+
+        async def _apply(*a, **kw):
+            with p.admin_engine.begin() as c:
+                c.execute(text(
+                    "INSERT INTO email_rule_patterns (account_id, rule_id, "
+                    "pattern_type, value, exclude, source, organization_id) "
+                    "VALUES (CAST(:a AS uuid), CAST(:r AS uuid), 'FROM', :v, "
+                    "true, 'FIX', CAST(:o AS uuid))"),
+                    {"a": s.acc, "r": s.rule, "v": self._FROM, "o": p.org_b})
+            return await real(*a, **kw)
+
+        monkeypatch.setattr(runner_mod, "_apply_rule_actions", _apply)
+        async with tenant_engine_scope(
+                p.app_url.render_as_string(hide_password=False)):
+            with _bound(p.org_b):
+                await runner_mod._run_rules_job(s.acc, 50, False, "scheduler")
+        assert asks == []
+        assert [(r["source"], r["exclude"]) for r in self._pins(p, s.acc)] == [
+            ("FIX", True)]
+        _isolated(p, "email_executed_rules", s.acc, expect_b=_BAR)
 
     @pytest.mark.parametrize("same_moment", [False, True])
     async def test_two_runs_at_once_leave_one_pin(

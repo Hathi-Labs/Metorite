@@ -2763,19 +2763,25 @@ As built:
 - The callers are the rules job, "Process past emails" and the Apply of one mail. All three use the one apply, so all three moved. The rest of the last two is still EM-T4a-4.
 - The learner reads in one block, asks with no session, and writes in a second block. The write block gets one more try when it gets no connection. The read block gets one try, because no paid work is lost.
 - One case differs from before. When a member applies the same mail again, the old count took that mail twice. So four different mails could pass the bar. Now they do not.
+- A second case differs with `EMAIL_MARK_DONE_ORGS` on. When the member marks the thread done during the apply, `recheck_after_io` adds "Done". The learner now sees that label and refuses the pin. Before, the check ran before that label.
+- Each match that may teach opens one more tenant block, in the two jobs too. That block can wait for a background slot (30 s) and for the pool (10 s).
 
 **Which write wins (item 8).** The write block asks the two history checks again. It also compares each FROM pattern of the sender with the first read. The learner writes no pin when one of these happened during the ask:
 
-- The member taught, approved or rejected a pattern of the sender. A Fix is such an act.
+- The member taught, approved or rejected a pattern of the sender. A Fix that pins the sender (`pin_sender`) is such an act.
 - The sender got a conversation label, or another rule matched the sender.
 - An undo took the sender below the bar.
 - Another run pinned the sender.
+
+A "never this rule" pattern of the sender refuses the pin at any time. The learner looks for it in the read block, before it pays for the ask, and again in the write block. The job reads the patterns before it applies the rule, so a Fix during the apply is newer than the match. Without this look, the upsert deleted that pattern.
 
 **Two runs at once (item 8).** The rules job and "Process past emails" can ask about one sender at the same time, as before. Each run pays for its ask. The second write finds the pin and writes nothing. When both write at the same moment, `uq_email_rule_patterns` and the upsert leave one row.
 
 **Known limits of item 8.**
 
-- A Fix that commits between the last read and the write of the learner, some milliseconds, can lose its opposite pattern. No lock covers the two writers. Before item 8, that window was the whole model call.
+- A default Fix (`pin_sender` false) writes no pattern, so it does not stop the pin. This is as before.
+- A Fix that pins the sender can still lose its "never this rule" pattern. It must commit between the last pattern read of the learner and its upsert, which is some milliseconds. No lock covers the two writers. Before item 8, the window ran from the pattern read of the job to the upsert, with the apply and the model call in it.
+- A Fix that pins the sender to another rule, and that commits before the first read of the learner, does not stop the pin. The sender then has two patterns, as before.
 - When the pool is full, the Apply of one mail can answer up to 30 s later. That is one read and two tries of the write. The rule is applied by then.
 
 **Done when (item 8).** Hermetic and R8, in `tests/unit/test_email_sender_pin_split.py`:
@@ -2783,7 +2789,7 @@ As built:
 1. The watched model sees zero open sessions in the three callers, and in `off`, `shadow` and `on` of `email.sender_pin`. No two sessions are open at once.
 2. A sender one below the bar gets no ask. A sender at the bar or above it gets the ask and the pin. The current mail counts once.
 3. A failed ask, a "no" and a full pool write no pin and raise nothing. The audit row and the stamp stand.
-4. An act of the member during the ask wins.
+4. An act of the member during the ask wins. A "never this rule" pattern that lands during the apply costs no ask, and it stays.
 5. R8: the pin, the audit rows and the stamps land in org B. Org A reads none of them. Two runs at once leave one pin.
 6. A planted call inside a block shows that the fence can fail.
 

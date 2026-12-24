@@ -369,15 +369,26 @@ async def _pin_is_earned(db: Any, pin: SenderPin) -> bool:
                 db, pin.account_id, pin.sender, str(pin.rule["id"])))
 
 
-async def _sender_patterns(db: Any, pin: SenderPin) -> frozenset[tuple[Any, ...]]:
+async def _sender_patterns(
+    db: Any, pin: SenderPin,
+) -> frozenset[tuple[Any, ...]] | None:
     """Each FROM pattern of the sender, in any rule. Two reads differ when
-    somebody taught, approved or rejected one between them."""
+    somebody taught, approved or rejected one between them.
+
+    None when a "never this rule" pattern of the sender is in force for the
+    rule of *pin*. The upsert drops the opposite pattern, so a pin would delete
+    what the member said. The classifier read its patterns before the apply, so
+    such a pattern can be newer than the match. A rejected one is not in force,
+    as in ``engine._load_rule_patterns``."""
     rows = (await db.execute(text(
         """SELECT rule_id, exclude, source, created_at, approved_at, rejected_at
              FROM email_rule_patterns
             WHERE account_id = :aid AND pattern_type = 'FROM'
               AND LOWER(value) = LOWER(:sender)"""
     ), {"aid": pin.account_id, "sender": pin.sender})).fetchall()
+    if any(r.exclude and r.rejected_at is None
+           and str(r.rule_id) == str(pin.rule["id"]) for r in rows):
+        return None
     return frozenset(
         (str(r.rule_id), r.exclude, r.source, r.created_at, r.approved_at,
          r.rejected_at) for r in rows)
@@ -393,8 +404,10 @@ async def learn_sender_pin(pin: SenderPin | None) -> None:
 
     The model call can take a while, so the write block asks the two checks
     again and compares the patterns of the sender. An act of the member in
-    between wins (a Fix, an approval, a rejection, an undo), and so does the
-    pin of another run. When two runs write at the same time, the unique index
+    between wins: a Fix that pins the sender (``pin_sender``), an approval, a
+    rejection or an undo. So does the pin of another run. A default Fix writes
+    no pattern, so it does not stop the pin. A "never this rule" pattern
+    refuses the pin in both blocks. When two runs write at the same time, the unique index
     ``uq_email_rule_patterns`` and the upsert leave one row.
 
     It never raises. The rule result and the audit row are committed, and a
@@ -405,10 +418,12 @@ async def learn_sender_pin(pin: SenderPin | None) -> None:
         async with _tenant_session() as db:
             if not await _pin_is_earned(db, pin):
                 return
+            before = await _sender_patterns(db, pin)
+            if before is None:
+                return
             samples = await _read_pin_samples(db, pin.account_id, pin.sender)
             if samples is None:
                 return
-            before = await _sender_patterns(db, pin)
         rows, member = samples
         if not await _ai_confirms_sender_pattern(
                 pin.account_id, pin.sender, pin.rule, rows,
