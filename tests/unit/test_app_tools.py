@@ -29,7 +29,7 @@ import pytest
 from acb_auth import UserContext, UserRole
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
-from gateway.routes.apps import _common, publish, tools
+from gateway.routes.apps import publish, tools
 from gateway.routes.apps._common import manifest_scopes, scope_set_hash
 from gateway.routes.apps.tools import (
     ToolCallRequest,
@@ -205,13 +205,9 @@ def _patch_common(
     async def _load_live_manifest(_db: Any, _row: Any) -> dict[str, Any]:
         return manifest
 
-    async def _common_get_db() -> _FakeDB:
-        return _FakeDB()  # keeps record_app_audit best-effort + DB-free
-
     monkeypatch.setattr(tools, "_tenant_session", _tenant_session)
     monkeypatch.setattr(tools, "get_app_or_404", _get_app_or_404)
     monkeypatch.setattr(tools, "_load_live_manifest", _load_live_manifest)
-    monkeypatch.setattr(_common, "_get_db", _common_get_db)
     if tool_registry is not None:
         monkeypatch.setattr(tools, "_TOOL_REGISTRY", tool_registry)
     if build_integrations_result is not None:
@@ -570,6 +566,8 @@ async def test_publish_org_with_write_scope_needs_review(
     assert proposed[0]["payload"]["scopes"] == ["tool:test.write"]
     assert proposed[0]["payload"]["visibility"] == "org"
     assert proposed[0]["payload"]["version"] == 1
+    # The approval compares it with the sharing of that moment.
+    assert proposed[0]["payload"]["visibility_before"] == "private"
 
 
 async def test_publish_private_with_write_scope_skips_review(
