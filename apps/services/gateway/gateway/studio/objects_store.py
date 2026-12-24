@@ -505,6 +505,7 @@ from acb_common.studio_rules import (
     rollup_result,
     rule_reads,
     run_formulas,
+    source_reads,
     stored_rules,
     touched_keys,
     tree_moves,
@@ -2078,6 +2079,151 @@ async def sensitive_keys_of_copy(db: Any, package_id: str, shape: Sequence[Any]
     return {oid: keys for oid, keys in found.items() if keys}
 
 
+@dataclass(frozen=True)
+class MoveGuard:
+    """What a migration may not touch, because an agent cannot see it (STU-MCP S3b,
+    SHARE-2). Each part is by table name, and it comes from the definitions only.
+    So no answer of an import or of a migration tells what a hidden value is."""
+
+    #: The changes of the draft that no migration may make: table, key and text.
+    problems: tuple[tuple[str, str | None, str], ...]
+    #: The sensitive keys.
+    secret: Mapping[str, frozenset[str]]
+    #: The visible keys that a rule reads together with a sensitive one.
+    pinned: Mapping[str, frozenset[str]]
+    #: The tables that lose no record.
+    stay: frozenset[str]
+
+
+_GUARD_FIELD = ("Field `{key}` of `{name}` is sensitive, so this migration cannot change or remove it. The "
+                "member can change it in Studio first.")
+_GUARD_TABLE = "Table `{name}` holds a sensitive field, so this migration cannot remove it."
+_GUARD_RULE = ("Rule `{rule}` of `{name}` is new or changed, and it reads a sensitive field, so this migration "
+               "cannot add it. The member can add it in Studio.")
+_GUARD_FILL = ("Rule `{rule}` of `{name}` is new or changed, and it fills field `{key}`, which is "
+               "sensitive or which a rule reads together with a sensitive field. So this migration "
+               "cannot add it. The member can add it in Studio.")
+_GUARD_PIN = ("A rule reads field `{key}` of `{name}` together with a sensitive field, so this "
+              "migration cannot change its definition. The member can change it in Studio first.")
+#: These two decide nothing in a migration.
+_GUARD_SKIPS = (TIMER, STATE_MACHINE)
+
+
+def move_guard(live: Sequence[StudioObject], objects: Sequence[Any],
+               copied: Mapping[str, Collection[str]]) -> MoveGuard:
+    """The guard of a migration from the *live* objects to the *objects* of the draft.
+    *copied* holds the sensitive keys of the backup by table name. A table that
+    the draft cannot give raises :class:`ObjectsOutOfSync`."""
+    held = {o.name: o for o in live}
+    levels = package_levels([LevelObject(
+        o.name, [replace(f, sensitivity=f.level) for f in o.fields], o.constraints)
+        for o in live])
+    secret = {name: frozenset(copied.get(name, ())) | {
+        k for k, level in levels.get(name, {}).items() if level != NORMAL}
+        for name in {*held, *copied}}
+    draft: dict[str, _Item] = {}
+    problems: list[tuple[str, str | None, str]] = []
+    for entry in objects:
+        found: list[SyncProblem] = []
+        item = _read_entry(entry, found, _held_of(
+            held.get(entry.get("name")) if isinstance(entry, Mapping) else None))
+        if item is None:
+            raise ObjectsOutOfSync(found)
+        draft[item.name] = item
+    for name, keys in sorted(secret.items()):
+        if not keys or name not in held:
+            continue
+        if name not in draft:
+            problems.append((name, None, _GUARD_TABLE.format(name=name)))
+            continue
+        now = {f.key: f for f in held[name].fields}
+        then = {f.key: f for f in draft[name].fields}
+        problems += [(name, k, _GUARD_FIELD.format(name=name, key=k)) for k in sorted(keys & set(now))
+                     if k not in then or set(_changed_attrs(now[k], then[k])) - {"label"}]
+    old_forms = {o.name: {_rule_form(r) for r in o.constraints} for o in live}
+    fresh = [(name, r) for name, item in draft.items() for r in item.rules
+             if _rule_form(r) not in old_forms.get(name, ()) and r.kind not in _GUARD_SKIPS]
+    pinned = _pinned([*((o.name, r) for o in live for r in o.constraints), *fresh], secret)
+    none: frozenset[str] = frozenset()
+    for name, r in fresh:
+        closed = secret.get(name, none) | pinned.get(name, none)
+        if _reads_hidden(name, r, secret):
+            problems.append((name, None, _GUARD_RULE.format(name=name, rule=r.name)))
+        elif r.kind in _FILLS and str(r.target) in closed:
+            problems.append((name, str(r.target), _GUARD_FILL.format(
+                name=name, rule=r.name, key=r.target)))
+    for name, keys in sorted(pinned.items()):
+        if name in held and name in draft:
+            now = {f.key: f for f in held[name].fields}
+            problems += [(name, f.key, _GUARD_PIN.format(name=name, key=f.key))
+                         for f in draft[name].fields if f.key in keys and f.key in now
+                         and set(_changed_attrs(now[f.key], f)) - {"label"}]
+    aimed = {str(f.to) for o in live for f in o.fields
+             if f.type == "relation" and f.key in secret[o.name]}
+    return MoveGuard(tuple(problems), secret, pinned, frozenset(
+        {n for n, keys in secret.items() if keys} | set(pinned) | aimed))
+
+
+#: The rules that write their target.
+_FILLS = (FORMULA, ROLLUP, LOOKUP)
+#: The most bytes that a hidden value counts for in :func:`check_move_size`.
+_MOVE_HIDDEN_BYTES = MAX_RECORD_BYTES // 2
+
+
+def _reads_hidden(name: str, rule: Rule, secret: Mapping[str, frozenset[str]]) -> bool:
+    """True when *rule* of the table *name* reads a sensitive key, in that table or
+    in its source."""
+    none: frozenset[str] = frozenset()
+    return bool(rule_reads(rule) & secret.get(name, none)) or (
+        rule.source is not None
+        and bool(set(source_reads(rule)) & secret.get(str(rule.source), none)))
+
+
+def _pinned(rules: Sequence[tuple[str, Rule]],
+            secret: Mapping[str, frozenset[str]]) -> dict[str, frozenset[str]]:
+    """The visible keys whose value could test a hidden one: each key that a rule
+    reads beside a sensitive key, in its table and in its source. Then each
+    input of a rule that fills one of these keys, also in another table."""
+    none: frozenset[str] = frozenset()
+
+    def reads(name: str, r: Rule) -> list[tuple[str, str]]:
+        return [*((name, k) for k in rule_reads(r)),
+                *((str(r.source), k) for k in (source_reads(r) if r.source is not None else ()))]
+
+    todo = [node for name, r in rules
+            if r.kind not in _GUARD_SKIPS and _reads_hidden(name, r, secret)
+            for node in reads(name, r)]
+    seen: set[tuple[str, str]] = set()
+    while todo:
+        node = todo.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        for name, r in rules:
+            if r.kind in _FILLS and (name, str(r.target)) == node:
+                todo += reads(name, r)
+    out: dict[str, set[str]] = {}
+    for name, key in seen:
+        if key not in secret.get(name, none):
+            out.setdefault(name, set()).add(key)
+    return {name: frozenset(keys) for name, keys in out.items()}
+
+
+def check_move_size(fields: Sequence[FieldSpec], secret: Collection[str],
+                    data: Mapping[str, Any], before: Mapping[str, Any]) -> None:
+    """The record cap for the visible *data* of a record that keeps its hidden
+    values, as :func:`_record_text` decides it. *before* is the stored record. A
+    hidden value counts at the largest size of its field, and never at its real
+    size, so the answer does not tell that size. The room of the hidden values is
+    at most half of the cap, or a sensitive long text would stop each change.
+    So the real cap decides only for a hidden value above that half."""
+    known = sum(entry_bytes(k, v) for k, v in data.items())
+    seen = sum(entry_bytes(k, v) for k, v in before.items() if k not in secret)
+    most = sum(max_entry_bytes(f) for f in fields if f.key in secret)
+    if known + min(most, max(MAX_RECORD_BYTES - seen, 0), _MOVE_HIDDEN_BYTES) > MAX_RECORD_BYTES:
+        raise RecordError(_SIZE_TEXT)
+
+
 def _rules_json(rules: Sequence[Rule]) -> str:
     """The rules as the store keeps them, in one stable text, for a compare."""
     return json.dumps([r.stored() for r in rules], sort_keys=True, ensure_ascii=False)
@@ -2132,6 +2278,19 @@ def _read_entry(entry: Any, problems: list[SyncProblem],
                  append_only=append_only, writer=writer)
 
 
+def manifest_object(entry: Mapping[str, Any], stored: StudioObject | None
+                    ) -> tuple[list[FieldSpec], tuple[str, ...]]:
+    """The fields of one object of a manifest, and the keys that a rule computes
+    (STU-MCP S3b). *stored* is the live object of that name, or None. It reads the
+    entry as the sync of a publish does, and it raises :class:`ObjectsOutOfSync`."""
+    problems: list[SyncProblem] = []
+    item = _read_entry(entry, problems, _held_of(stored))
+    if item is None:
+        raise ObjectsOutOfSync(problems)
+    return item.fields, tuple(str(r.target) for r in item.rules
+                              if r.kind in (FORMULA, ROLLUP, LOOKUP))
+
+
 def _check_options(entry: Mapping[str, Any]) -> tuple[bool, str | None]:
     """OPM-1a. The options ``append_only`` and ``writer`` of one object of the
     manifest. ``append_only`` is a boolean, and ``writer`` is None or the name
@@ -2151,6 +2310,17 @@ def _logic_name(value: Any, what: str) -> str | None:
             f"{what} is the name of a logic module: lower-case letters, digits and _, "
             "a letter first, at most 48.")
     return value
+
+
+def _changed_attrs(cur: FieldSpec, spec: FieldSpec) -> list[str]:
+    """The attributes of a stored field that *spec* changes. The level and ``hot``
+    are not in it, because the sync writes both."""
+    changed = [a for a in _FIELD_ATTRS if getattr(cur, a) != getattr(spec, a)]
+    if cur.type == spec.type == "autonumber":
+        # C15a. The three are read as the store reads them, so an unset pad or
+        # reset equals its default and an unchanged manifest is no change.
+        changed += [a for a, read in _AUTONUMBER_ATTRS if read(cur) != read(spec)]
+    return changed
 
 
 async def _plan_fields(db: Any, item: _Item, row: StudioObject,
@@ -2182,12 +2352,7 @@ async def _plan_fields(db: Any, item: _Item, row: StudioObject,
                     continue
             item.add.append(raw)
             continue
-        changed = [a for a in _FIELD_ATTRS if getattr(cur, a) != getattr(spec, a)]
-        if cur.type == spec.type == "autonumber":
-            # C15a. The three are read as the store reads them, so an unset pad or
-            # reset equals its default and an unchanged manifest is no change.
-            changed += [a for a, read in _AUTONUMBER_ATTRS
-                        if read(cur) != read(spec)]
+        changed = _changed_attrs(cur, spec)
         if changed and set(changed) <= {a for a, _ in _AUTONUMBER_ATTRS}:
             problems.append(SyncProblem(
                 FIELD_CHANGED, item.name, field=spec.key,
