@@ -64,7 +64,9 @@ router = APIRouter(
 _REFUSALS: dict[str, tuple[int, str]] = {
     "no_person": (404, "This person is not in a linked group now."),
     "verified": (409, "A member verified this phone, so you cannot match it to someone else. "
-                      "If that member has left, approve the person as a guest."),
+                      "Refresh your other groups first. If that member has left, approve the "
+                      "person as a guest."),
+    "unclear": (409, "WhatsApp shows this phone for two people. Refresh your other groups first."),
     "is_member": (409, "This person is a member of your company, not a guest."),
     "not_active": (422, "Choose an active member of your company."),
     "not_member": (403, "Only an active member can do this."),

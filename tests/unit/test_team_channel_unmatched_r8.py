@@ -25,6 +25,11 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | P13 | ``VERIFIED_SQL`` reads no other group | ``test_one_person_in_two_groups_is_one_person`` |
 | P14 | ``match`` leaves the guest mark | ``test_a_match_ends_the_guest_mark_and_a_member_is_no_guest`` |
 | P15 | ``whole_people`` takes one address twice | ``test_a_list_that_does_not_say_who_is_there_pauses`` |
+| P16 | ``_addresses`` gives a match no LID from another group | ``test_a_match_keeps_the_id_that_another_group_shows`` |
+| P18 | ``GUEST_SQL`` reads ``guest_at`` alone | ``test_no_guest_mark_comes_back_after_a_verified_member_goes`` |
+| P19 | ``keep`` ends no guest mark | ``test_a_match_that_learns_the_id_ends_the_guest_mark`` |
+| P20 | ``MATCHED_SQL`` gives the first of two members | ``test_two_matches_that_disagree_name_nobody`` |
+| P17 | ``VERIFIED_SQL`` reads a group with no open link | ``test_an_unlinked_group_blocks_nobody_in_another_one`` |
 | P10 | the remove of a group keeps its people | ``test_the_remove_of_a_group_takes_the_people`` |
 
 Run (real Postgres)::
@@ -507,6 +512,113 @@ async def test_one_person_in_two_groups_is_one_person(grp) -> None:
     assert _code(await _post(grp, "match", person_id=hidden, member=_email("owner"))) == "verified"
     await _post(grp, "refresh", chat_id=one)
     assert await members() == [(_email("ben"),)] * 2
+
+
+@_DB_GATE
+@pytest.mark.parametrize("end", ("suspended", "revoked"))
+@pytest.mark.parametrize("shown", ({"phone": BINA}, {"lid": BINA_LID}), ids=("phone", "lid"))
+async def test_no_guest_mark_comes_back_after_a_verified_member_goes(
+        grp, request, end, shown) -> None:
+    """The admin approved a stranger. The stranger was a member, who then goes."""
+    def status(to: str) -> None:
+        _admin(grp.p, grp.a, "UPDATE app_user SET status = :s WHERE organization_id = "
+                             "CAST(:o AS uuid) AND lower(email) = :e", s=to, e=_email("ben"))
+
+    # Each test of this file shares the members.
+    request.addfinalizer(lambda: status("active"))
+    _in_group(grp, shown)
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID}, group=GROUP_B)
+    cid = await _link(grp)
+    pid = (await _seen(grp, cid))["people"][0]["id"]
+    await _post(grp, "guest", person_id=pid, guest=True)
+    _verify(grp, "ben", BINA)
+    await _link(grp, GROUP_B, "Ops")
+    assert (await _audience(grp, cid)).members == (_email("ben"),)
+    if end == "revoked":
+        _admin(grp.p, grp.a, "UPDATE whatsapp_member_links SET status = 'revoked' "
+                             "WHERE organization_id = CAST(:o AS uuid)")
+    else:
+        status("suspended")
+    aud = await _audience(grp, cid)
+    assert (aud.reason, aud.members, aud.guests) == ("outsider", (), ())
+    assert not (await _seen(grp, cid))["people"][0]["guest"]
+    # An admin who knows it can approve the person again.
+    assert (await _post(grp, "guest", person_id=pid, guest=True)).status_code == 200
+    assert not (await _audience(grp, cid)).paused
+
+
+@_DB_GATE
+async def test_a_match_that_learns_the_id_ends_the_guest_mark(grp) -> None:
+    _in_group(grp, {"phone": BINA})
+    _in_group(grp, {"lid": BINA_LID}, group=GROUP_B)
+    one, two = await _link(grp), await _link(grp, GROUP_B, "Ops")
+    pid = (await _seen(grp, two))["people"][0]["id"]
+    await _post(grp, "guest", person_id=pid, guest=True)
+    pid = (await _seen(grp, one))["people"][0]["id"]
+    await _post(grp, "match", person_id=pid, member=_email("ben"))
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID})
+    await _post(grp, "refresh", chat_id=one)
+    assert (await _audience(grp, two)).members == (_email("ben"),)
+    await _post(grp, "unmatch", person_id=pid)
+    aud = await _audience(grp, two)
+    assert (aud.reason, aud.guests) == ("outsider", ())
+
+
+@_DB_GATE
+async def test_a_match_keeps_the_id_that_another_group_shows(grp) -> None:
+    """WhatsApp hides the id in the first group. The next owner of the number
+    gets no match, also when no list came between the two."""
+    _in_group(grp, {"phone": BINA})
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID}, group=GROUP_B)
+    one, two = await _link(grp), await _link(grp, GROUP_B, "Ops")
+    pid = (await _seen(grp, one))["people"][0]["id"]
+    await _post(grp, "match", person_id=pid, member=_email("ben"))
+    assert (await _audience(grp, two)).members == (_email("ben"),)
+    _in_group(grp, {"phone": BINA, "lid": NEW_LID}, group=GROUP_B)
+    await _post(grp, "refresh", chat_id=two)
+    assert (await _audience(grp, two)).reason == "outsider"
+
+
+@_DB_GATE
+async def test_a_phone_with_two_accounts_gets_no_match(grp) -> None:
+    three = "120363000000000003@g.us"
+    grp.svc.device(grp.a)["groups"].append({"id": three, "title": "Third", "size": 2})
+    _in_group(grp, {"phone": BINA})
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID}, group=GROUP_B)
+    _in_group(grp, {"phone": BINA, "lid": NEW_LID}, group=three)
+    one = await _link(grp)
+    await _link(grp, GROUP_B, "Ops")
+    await _link(grp, three, "Third")
+    pid = (await _seen(grp, one))["people"][0]["id"]
+    r = await _post(grp, "match", person_id=pid, member=_email("ben"))
+    assert (r.status_code, _code(r)) == (409, "unclear")
+
+
+@_DB_GATE
+async def test_two_matches_that_disagree_name_nobody(grp) -> None:
+    _in_group(grp, {"phone": BINA})
+    cid = await _link(grp)
+    for phone, lid, who in ((BINA, None, "ben"), (CARL, BINA_LID, "owner")):
+        _admin(grp.p, grp.a, "INSERT INTO team_chat_member_matches (organization_id, phone, lid, "
+                             "user_id) VALUES (CAST(:o AS uuid), :ph, :l, CAST(:u AS uuid))",
+               ph=phone, l=lid, u=grp.uid[who])
+    assert (await _audience(grp, cid)).members == (_email("ben"),)
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID})
+    await _post(grp, "refresh", chat_id=cid)
+    assert (await _audience(grp, cid)).reason == "outsider"
+
+
+@_DB_GATE
+async def test_an_unlinked_group_blocks_nobody_in_another_one(grp) -> None:
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID})
+    _in_group(grp, {"lid": BINA_LID}, group=GROUP_B)
+    await _link(grp)
+    two = await _link(grp, GROUP_B, "Ops")
+    _verify(grp, "ben", BINA)
+    await _http(grp, "admin", "POST", "/team-chats/whatsapp/unlink", json={"group_id": GROUP_A})
+    pid = (await _seen(grp, two))["people"][0]["id"]
+    assert (await _post(grp, "match", person_id=pid, member=_email("ben"))).status_code == 200
+    assert (await _audience(grp, two)).members == (_email("ben"),)
 
 
 @_DB_GATE
