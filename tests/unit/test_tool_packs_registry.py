@@ -270,7 +270,7 @@ def test_packs_on_needs_the_org_on_the_list(_flag) -> None:
     # TC-3b: and the pack of the team chats, for an org on TEAM_CHATS_ORGS.
     # MAPS-1b-i: and the pack of the map card, for MAPS_ORGS is empty.
     every = frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK, "crm-modules", tp.TEAM_CHATS_PACK, "crm-funnel", "crm-form-drafts", "crm-prices",
-                                          tp.MAPS_PACK, tp.WA_GROUPS_PACK}
+                                          tp.MAPS_PACK, tp.WA_GROUPS_PACK, tp.WA_ANSWERS_PACK}
     assert tp.packs_on(ORG_A) == every
     assert tp.packs_on(ORG_A.upper()) == every
     assert tp.packs_on(ORG_B) == frozenset()
@@ -332,7 +332,8 @@ def test_a_following_pack_is_off_without_its_parent(_flag) -> None:
     assert tp.packs_on(ORG_A) == frozenset(sf.pack_slugs()) - {
         tp.AGENTS_PACK, "crm-modules", tp.TEAM_CHATS_PACK, "crm-funnel", "crm-form-drafts", "crm-prices",
         tp.MAPS_PACK,  # MAPS-1b-i: MAPS_ORGS is empty
-        tp.WA_GROUPS_PACK}  # TC-WA-3b: TEAM_CHATS_CONNECT_ORGS is empty
+        tp.WA_GROUPS_PACK,  # TC-WA-3b: TEAM_CHATS_CONNECT_ORGS is empty
+        tp.WA_ANSWERS_PACK}  # task 6764: TEAM_CHATS_REPLY_ORGS is empty
 
 
 def test_each_following_pack_has_a_parent_of_its_own_owner() -> None:
@@ -600,9 +601,11 @@ async def test_the_catalog_route_prices_a_pack_from_its_owner(monkeypatch) -> No
     assert tp.PRICES_PACK not in by_slug, "CRX 10f-1: hidden while the flag is off"
     assert tp.MAPS_PACK not in by_slug, "MAPS-1b-i: hidden while the flag is off"
     assert tp.WA_GROUPS_PACK not in by_slug, "TC-WA-3b: hidden while the flag is off"
+    assert tp.WA_ANSWERS_PACK not in by_slug, "task 6764: hidden while the flag is off"
     for slug in (s for s in sf.pack_slugs()
                  if s not in (tp.AGENTS_PACK, tp.MODULES_PACK, tp.TEAM_CHATS_PACK, tp.FUNNEL_PACK,
-                              tp.FORM_DRAFTS_PACK, tp.PRICES_PACK, tp.MAPS_PACK, tp.WA_GROUPS_PACK)):
+                              tp.FORM_DRAFTS_PACK, tp.PRICES_PACK, tp.MAPS_PACK, tp.WA_GROUPS_PACK,
+                              tp.WA_ANSWERS_PACK)):
         # WS-STU J2d: studio-share holds one tool of about 360 characters, so it
         # has its own floor. The mutation (the rules block alone) prices 0 more.
         # TOF-3a F12c: studio-repair holds two short tools, so it has that floor too.

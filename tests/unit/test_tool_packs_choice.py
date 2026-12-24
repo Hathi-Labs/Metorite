@@ -68,7 +68,7 @@ ALL = frozenset({"email", "email-setup"})
 #: TC-3b: less the pack of the team chats, for ``TEAM_CHATS_ORGS`` is empty here.
 #: MAPS-1b-i: less the pack of the map card, for ``MAPS_ORGS`` is empty here.
 EVERY = frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK, tp.TEAM_CHATS_PACK, tp.MAPS_PACK,
-                                      tp.WA_GROUPS_PACK}
+                                      tp.WA_GROUPS_PACK, tp.WA_ANSWERS_PACK}
 EMAIL_TOOLS = frozenset(sf.SKILL_FAMILIES["email"]["tools"]) - {"narrow_and_read"}
 SETUP_TOOLS = frozenset(sf.SKILL_FAMILIES["email-setup"]["tools"])
 CONFIG = json.loads((REPO / "apps/agents/agent-orchestrator/config.json")

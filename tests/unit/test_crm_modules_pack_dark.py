@@ -63,7 +63,7 @@ def test_the_set_of_an_org_off_the_flag_is_the_set_of_before(box) -> None:
     assert tp.packs_on(ORG) == (
         frozenset(p for p in tp.PACKS if tp.is_pack(p))
         - {tp.MODULES_PACK, tp.FUNNEL_PACK, tp.FORM_DRAFTS_PACK, tp.PRICES_PACK, tp.AGENTS_PACK, tp.TEAM_CHATS_PACK,
-           tp.MAPS_PACK, tp.WA_GROUPS_PACK})  # TC-3b, MAPS-1b-i and TC-WA-3b hide their own
+           tp.MAPS_PACK, tp.WA_GROUPS_PACK, tp.WA_ANSWERS_PACK})  # TC-3b, MAPS-1b-i and TC-WA-3b hide their own
 
 
 def test_no_golden_row_names_the_pack_or_its_tools() -> None:

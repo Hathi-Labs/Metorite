@@ -771,7 +771,7 @@ def _chosen(words: str) -> tuple[str, ...]:
     # TC-3b: and with the one that TEAM_CHATS_ORGS hides.
     # MAPS-1b-i: and with the one that MAPS_ORGS hides.
     return tp.choose(turn, allowed=EVERY | {tp.AGENTS_PACK, tp.TEAM_CHATS_PACK, tp.MAPS_PACK,
-                                              tp.WA_GROUPS_PACK},
+                                              tp.WA_GROUPS_PACK, tp.WA_ANSWERS_PACK},
                      base_tools=BASE).slugs
 
 

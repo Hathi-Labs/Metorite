@@ -101,8 +101,8 @@ _ROUTE_WORDS = {
     "no_person": "This person is not in a linked group now.",
     "verified": "A member verified this phone, so nobody else can be matched to it. If that member "
                 "has left, approve the person as a guest.",
-    "unclear": "WhatsApp shows this phone for two people. Ask WhatsApp again for the other groups "
-               "first.",
+    "no_id": "WhatsApp does not show who this person is, so nobody can match them. If they are a "
+             "member, ask them to link their own WhatsApp first. Else approve them as a guest.",
     "is_member": "This person is a member of the company, not a guest.",
     "not_active": "That member has no active account.",
     "busy": "Another person changes the team chats now. Try again in a minute.",
