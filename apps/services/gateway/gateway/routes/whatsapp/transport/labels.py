@@ -1,11 +1,10 @@
 """Transport · labels — the native WhatsApp labels/lists the founder created,
 mirrored read-only (W16).
 
-WhatsApp labels live in the account's app-state; the whatsmeow bridge syncs them
-into ``wa_labels`` + ``wa_chat_labels`` (see transport/bridge.py). This route
-serves them to the inbox: a small list with per-label chat counts, so the app can
-show label chips on chats and a "filter by label" affordance — the same tags the
-user set up inside WhatsApp, surfaced in Metorite.
+The retired personal bridge wrote ``wa_labels`` + ``wa_chat_labels`` (FO-70d).
+Nothing writes them now, and the stored labels still read. This route serves
+them to the inbox: a small list with per-label chat counts, so the app can show
+label chips on chats and a "filter by label" affordance.
 
 Distinct from ``/whatsapp/categories`` (W2), which are OUR policy carriers.
 """

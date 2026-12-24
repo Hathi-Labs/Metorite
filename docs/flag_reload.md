@@ -1526,7 +1526,7 @@ With the flag off, no act reads or writes the two columns of the rule. An act
 from before a flip on has no protection. A flip off and on again is safe: each
 status write between the two ends the older act.
 
-⚠️ Do not flip it before part 2 of task 6501 is live. Until then, nobody sends
+⚠️ Do not flip it before part 2b of task 6501 is live. Until then, nobody sends
 a label again that the mail server refused.
 
 Its one reader is
@@ -2221,8 +2221,10 @@ OWNER-GATE (`enforcement-flip`, EAC-7).
 `PROJECT_MEMBERS_ORGS` turns on the members and the project admins of a
 project (`one_projects_app.md` §9g, D-OP-18). For each listed org, a person
 whom a grant names is a member, and a grant of the role `admin` makes a project
-admin. `*` lists every org, and the default is empty. Empty means that a stored
-role changes nothing. Its one reader is
+admin. A new project then starts members-only. `*` lists every org, and the
+default is empty. Empty means that a stored role changes nothing. Do the dry run
+of `scripts/project_members_switch.py` before a flip, and its `--apply` right
+after it. Its one reader is
 `gateway.routes.projects.flags.project_members_allowed`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
@@ -2576,8 +2578,10 @@ it, because the records of an app then leave Metorite.
 `STUDIO_DATA_MIGRATE_ORGS` opens the migration of the data of a Studio app
 (`ai_studio.md` §6.9, STU-MCP S3b). For each listed org, the owner of an app may
 stage records with the import route, and the MCP edge shows `studio_import_data`.
+The publish route then takes `backup_id` and `remove_objects`, and so does
+`studio_publish`: it migrates the records in the transaction of the publish.
 `*` lists every org, and the default is empty. Empty means that the edge hides
-the tool and the route answers 404, to a person too. Its one reader is
+the tool and the inputs, and each route answers 404, to a person too. Its one reader is
 `acb_auth.agent_oauth.studio_migrate_allowed`, which
 `gateway.routes.studio.flags.data_migrate_allowed` calls. It also needs
 `STUDIO_DATA_HANDOVER_ORGS`, and `flag_flip.py` refuses a flip that opens this
@@ -3117,6 +3121,18 @@ The one reader of `WAIT_SHARE_ORGS` is `gateway.wait_share_flag.wait_share_allow
 and only the gateway reads it. A reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`), after the owner preview.
 
+`WHATSAPP_REAUTH_ORGS` stops the calls of a WhatsApp number whose token Meta
+refuses (`whatsapp_message_manager.md` §12.4.2, WA-C4a). For each listed org,
+error 190 marks the number `reauth_needed`. Its sends and its media fetch then
+wait for a new token. `*` lists every org, and the default is empty. Empty
+means that no number is marked. A new token clears a mark with the flag on or
+off. ⚠️ If the flag goes off while a company number is marked, the sweep spends
+its three tries and the open media ends failed. Connect the number again first.
+Its one reader is `gateway.routes.whatsapp.reauth.reauth_enabled`, and only the
+gateway reads it, so the env file of the edge does not need it. A reload applies
+a change. The flip stays OWNER-GATE (`enforcement-flip`), after the owner
+preview of WA-C4b.
+
 `WORKFLOW_STOP_ORGS` lets a disable stop a workflow run that is running
 (`ai_studio_rows/J3c.md`, slice J3c-1). For each listed org, the engine starts
 no new node after a disable, and the run ends `cancelled`. A resume of a paused
@@ -3130,6 +3146,18 @@ A reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 reader is `gateway.routes.workflows.core.author_gate_on`, and each request
 asks it. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`).
+
+`WORKFLOW_STUDIO_WRITE_ORGS` is the switch of a workflow that writes to a
+Studio app (`ai_studio_rows/BRAIN-5.md`, task 6686). Today it turns on the stop
+limit only. For each listed org, one workflow starts at most 20 runs in 60
+seconds from Studio record events, and at most 500 in a day. One skipped row
+says why a run did not start. `*` lists every org, and the default is empty.
+Empty sets no limit on record events.
+
+The one reader of `WORKFLOW_STUDIO_WRITE_ORGS` is
+`gateway.routes.workflows.core.studio_write_on`, and each record event asks it.
+An event starts a run only for an org on `WORKFLOW_UNATTENDED_ORGS` too. A
+reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `ZOHO_BOOKS_HEALTH_ORGS` turns on the hourly health check of the Zoho Books
 dataset store (`email_app_master_plan.md` §24.2d, DIG-6c, task 5480). For

@@ -377,6 +377,15 @@ async def read_policy(db: Any, channel_id: Any) -> Policy | None:
     return _policy(row) if row is not None else None
 
 
+async def group_projects(db: Any, visibility: Any, ids: list[str]) -> set[str]:
+    """The projects among *ids* that *visibility* admits."""
+    if not ids:
+        return set()
+    sql = _VISIBLE_PROJECTS_SQL.format(clause=visibility.project_clause("id"))
+    rows = (await db.execute(text(sql), {**visibility.params, "ids": ids})).all()
+    return {str(r._mapping["id"]) for r in rows}
+
+
 async def _check_limit_a(db: Any, group_subject: str, scope: dict[str, Any]) -> None:
     """Limit (a): the policy names only what the bound group can read."""
     read = await bound_group_read(db, group_subject)
@@ -384,10 +393,7 @@ async def _check_limit_a(db: Any, group_subject: str, scope: dict[str, Any]) -> 
         raise PolicyError("unknown_group", f"No group '{group_subject}' in this organization.")
     projects = list(scope.get("projects") or [])
     if projects:
-        vis = read.visibility
-        sql = _VISIBLE_PROJECTS_SQL.format(clause=vis.project_clause("id"))
-        rows = (await db.execute(text(sql), {**vis.params, "ids": projects})).all()
-        seen = {str(r._mapping["id"]) for r in rows}
+        seen = await group_projects(db, read.visibility, projects)
         refused = [p for p in projects if p not in seen]
         if refused:
             raise PolicyError(

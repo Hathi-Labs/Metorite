@@ -178,7 +178,7 @@ export default function dataTests({ test, expect }: TestKit): void {
     const fresh = saved({ ordered_qty: 20, ordered_on: TODAY, expected_on: TODAY });
     const end = (open: { plan: typeof plan }[]) => staleNotice({ plan, what: "", before: saved(), dropped: "" }, "before", settle(open, fresh, null), fresh, sentBefore(open, plan)).notice;
     expect(end([])).toEqual({ tone: "warning", title: "Part BRG-6204 holds these values already",
-      text: "The app sent nothing. Check that the order did not go out twice. The stock is 7 pieces now." });
+      text: "This save changed nothing. Check that the order did not go out twice. The stock is 7 pieces now." });
     expect([end([{ plan }]).tone, end([{ plan }]).title]).toEqual(["success", "Part BRG-6204 holds your change now"]);
     // An open use, or an open order of another quantity, is not this order.
     expect(end([early]).tone).toBe("warning");
@@ -189,10 +189,10 @@ export default function dataTests({ test, expect }: TestKit): void {
     const bin = savePlan({ ...editFormOf(saved()), bin: "Z9" }, BY)!;
     const held = saved({ bin: "Z9" });
     expect(staleNotice({ plan: bin, what: "", before: saved(), editor: true, dropped: "" }, "before", settle([], held, null), held, false).notice.text)
-      .toBe("The app sent nothing. The stock is 7 pieces now.");
+      .toBe("This save changed nothing. The stock is 7 pieces now.");
     // An order that the member saves with no change is not a second order.
     expect(staleNotice({ plan, what: "", before: fresh, dropped: "" }, "before", settle([], { ...fresh, onHand: 5 }, null), { ...fresh, onHand: 5 }, false).notice)
-      .toEqual({ tone: "success", title: "Part BRG-6204 holds these values already", text: "The app sent nothing. The stock is 5 pieces now." });
+      .toEqual({ tone: "success", title: "Part BRG-6204 holds these values already", text: "This save changed nothing. The stock is 5 pieces now." });
     expect(end([{ plan }]).text).toBe("If another member marked it too, check that the order did not go out twice. The stock is 7 pieces now.");
   });
 

@@ -69,6 +69,7 @@ from skill_projects.writes import (
     _fits_on_card,
     _follow_new_task,
     _held_chat,
+    _join_rows,
     _local,
     _matches_by_name,
     _NewTask,
@@ -1119,6 +1120,7 @@ async def propose_plan(
             "dependency warnings": " ".join(warnings),
             "not in the directory": data(", ".join(strangers)),
             **_reach_rows(cannot),
+            **await _join_rows(parent_id, sorted(set(owners.values()))),
         },
     )
     card["capacity"] = _with_unassigned(capacity_line, final)
@@ -1664,6 +1666,7 @@ def _card_row(p: _BatchRow) -> dict[str, Any]:
 def _batch_card(
     node: dict[str, Any], rows: list[_BatchRow], strangers: list[str],
     held: dict[str, Any] | None = None, cannot: list[str] | None = None,
+    joins: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """The confirmation card's body. The rows themselves are its checkboxes.
 
@@ -1682,12 +1685,14 @@ def _batch_card(
     if strangers:
         card["not in the directory"] = data(", ".join(strangers))
     card.update(_reach_rows(cannot or []))
+    card.update(joins or {})
     return card
 
 
 def _fits(
     node: dict[str, Any], rows: list[_BatchRow], strangers: list[str],
     held: dict[str, Any] | None = None, cannot: list[str] | None = None,
+    joins: dict[str, str] | None = None,
 ) -> bool:
     """Does the whole batch, every row's facts included, fit on one card?
 
@@ -1695,7 +1700,7 @@ def _fits(
     measure is the body and one line for each row, as ``_fits_on_card``
     counts a card.
     """
-    card = _batch_card(node, rows, strangers, held, cannot)
+    card = _batch_card(node, rows, strangers, held, cannot, joins)
     for p in rows:
         card[f"row {p.index}"] = p.line
         if p.recent is not None:
@@ -1774,7 +1779,8 @@ async def create_tasks(project_id: str, tasks: str) -> str:
     held = None
     if await _held_chat():
         held = await _access_lines(pid, list(dict.fromkeys(w for p in rows for w in p.new.who)))
-    if not _fits(node, rows, strangers, held, cannot):
+    joins = await _join_rows(pid, [w for p in rows for w in p.new.who])
+    if not _fits(node, rows, strangers, held, cannot, joins):
         return (
             f"These {len(rows)} tasks do not fit on one confirmation card. Split them into "
             "two calls. Nothing was created."
@@ -1783,7 +1789,7 @@ async def create_tasks(project_id: str, tasks: str) -> str:
     ticked = await _confirm(
         title=f"Create {n} task{'s' if n != 1 else ''} in {data(node.get('name'))}?",
         detail=f"one batch in {data(node.get('name'))} · untick a task to leave it out",
-        context=_fields_block(_batch_card(node, rows, strangers, held, cannot)),
+        context=_fields_block(_batch_card(node, rows, strangers, held, cannot, joins)),
         rows=[_card_row(p) for p in rows],
     )
     # The card answers with the ticked ids (`request_confirmation` rows). It

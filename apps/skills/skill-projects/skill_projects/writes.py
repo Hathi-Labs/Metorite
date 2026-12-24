@@ -732,6 +732,44 @@ async def _assignee_rows(who: list[str]) -> dict[str, str]:
     return rows
 
 
+#: The card's key for the people whom an assign makes members of the project.
+JOINS_KEY = "joins the project"
+
+
+class AssignRefused(AgentAssigneeRefused):
+    """The member may not add this person to the project (PJM-4, rule 10)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"{reason} Nothing was changed.")
+        self.reason = reason
+
+
+async def _join_rows(project_id: Any, who: list[str]) -> dict[str, str]:
+    """The card row for the people whom this assign adds to the project.
+
+    Empty when nobody is added. The server answers, from the rule that the
+    write reads (``authority.assign_scope``). A member who may not add people
+    gets the refusal before the card, because a Confirm could only fail.
+    """
+    people = [a for a in dict.fromkeys(who) if "@" in a and not a.startswith("agent:")]
+    if not people or not project_id:
+        return {}
+    pid = uuid_of(str(project_id), "project_id")
+    try:
+        view = (await get(f"/projects/nodes/{pid}/audience", {"people": ",".join(people)})) or {}
+    except GatewayRefusal as exc:
+        # A person can hold a task in a project that they do not see. The
+        # write decides then, as before.
+        if exc.status == 404:
+            return {}
+        raise
+    joins = ", ".join(str(a) for a in view.get("joins") or [])
+    if joins and view.get("may_add") is False:
+        raise AssignRefused(" ".join(filter(None, (
+            f"Not in this project: {joins}.", str(view.get("refused") or "")))))
+    return {JOINS_KEY: data(joins)} if joins else {}
+
+
 def _split(csv: str) -> list[str]:
     return [part.strip() for part in str(csv or "").split(",") if part.strip()]
 
@@ -1371,6 +1409,7 @@ async def create_task(
     card["status"] = new.status_label
     card.update(new.extra.card)
     card.update(await _assignee_card_lines(new.who))
+    card.update(await _join_rows(pid, new.who))
     card.update(repeating.card_lines())
     # Owner, 2026-10-09: a FLAG, never a block. The member decides.
     twin = (await choices.twin_flags(get, pid, [name])).get(0)
@@ -2598,6 +2637,7 @@ async def assign(task_id: str, assignees: str) -> str:
     agents = [a for a in who if a.startswith("agent:") and a not in current]
     shown: dict[str, Any] = {"assignees": ", ".join(who) or "(nobody)"}
     added = [a for a in who if a not in current]
+    shown.update(await _join_rows(task.get("project_id"), added))
     if added and await _held_chat():
         # An assignment opens the task to its assignee (`grant_holders`).
         access = await _access_lines(str(task.get("project_id")), added)
@@ -5604,13 +5644,17 @@ class _Space:
 
     ``name`` is ``None`` when the member cannot see the root, so the card says
     :data:`HIDDEN_SPACE`. ``projects`` is N, the projects of the tree that
-    hold tasks, or ``None`` when the read failed.
+    hold tasks, or ``None`` when the read failed. ``hidden`` is true only when
+    the gateway said that the member cannot see the root. A read that failed
+    also gives no name, and it is not that.
     """
 
-    def __init__(self, root_id: str | None, name: Any, projects: int | None) -> None:
+    def __init__(self, root_id: str | None, name: Any, projects: int | None,
+                 *, hidden: bool = False) -> None:
         self.id = root_id
         self.name = name
         self.projects = projects
+        self.hidden = hidden
 
     @property
     def words(self) -> str:
@@ -5651,10 +5695,13 @@ async def _space_of(pid: str, node: dict[str, Any]) -> _Space:
     n = _reach_count(body)
     if n is not None:
         root = body.get("root_id")
-        return _Space(str(root) if root else None, body.get("root_name"), n)
+        return _Space(str(root) if root else None, body.get("root_name"), n,
+                      hidden=body.get("root_hidden") is True)
     try:
         root = await _root_of(pid, node)
-    except Exception:  # a hidden parent ends the walk: the card names no space
+    except LookupError:  # a hidden parent ends the walk: the card names no space
+        return _Space(None, None, None, hidden=True)
+    except Exception:
         return _Space(None, None, None)
     root_id = root.get("id")
     return _Space(str(root_id) if root_id else None, root.get("name"), None)
@@ -6162,6 +6209,16 @@ async def create_field(
         return f"A field called {data(label)} already exists here."
     # An org-wide row keeps its card of today, so it reads no space (HRD-9a).
     space = None if org_wide else await _space_of(pid, node)
+    if required and space is not None and space.hidden:
+        # Task 6656. The create works, and the PATCH that sets `required` is
+        # 404 for a root that the member cannot see. So one approved card
+        # would end half done. Refused before the card.
+        return (
+            f"{data(label)} cannot be a required field here. It belongs to the space "
+            f"above {data(node.get('name'))}, and that space is not visible to you. "
+            "Nothing was done. Add the field without required, or ask a person who can "
+            "open that space to add it."
+        )
     payload: dict[str, Any] = {"name": label, "field_type": kind}
     if choices:
         payload["options"] = choices

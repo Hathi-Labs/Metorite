@@ -35,6 +35,7 @@ const line = (position: number, extra: Record<string, unknown> = {}) => ({
 const saved = (extra: Record<string, unknown> = {}, lines = [line(2), line(1, { kind: "booked", stage: "booked" })]): ShipForm => shipFormOf(record(extra), linesOf(lines));
 const boxesWith = (change: Partial<Boxes>): Boxes => ({ ...noBoxes(), ...change });
 const move = (extra: Partial<Boxes["move"]> = {}) => boxesWith({ move: { ...noBoxes().move, ...extra } });
+const file = (id: string) => ({ key: id, id, name: "sign.jpg", mime: "image/jpeg", size: 1 });
 const deliver = (extra: Partial<Boxes["deliver"]> = {}) => boxesWith({ deliver: { ...noBoxes().deliver, receiver: "Farah Shaikh", ...extra } });
 const dataOf = (plan: Plan | null) => (plan?.args.data ?? {}) as Record<string, unknown>;
 const lineDataOf = (plan: Plan | null) => (dataOf(plan).events as { data: Record<string, unknown> }[])[0].data;
@@ -196,7 +197,6 @@ export default function tests({ test, expect }: TestKit): void {
 
   test("a second delivery keeps the first proof, and the page can tell the two apart", () => {
     const ids = (files: readonly { id: string | null }[]) => files.map((f) => f.id);
-    const file = (id: string) => ({ key: id, id, name: "sign.jpg", mime: "image/jpeg", size: 1 });
     const s = saved({ proof: [{ id: "p1" }] });
     expect([ids(proofParts(s).earlier), ids(proofParts(s).now)]).toEqual([["p1"], []]);
     const plan = planOf(s, deliver({ proof: [file("p2")] }), "deliver");
@@ -357,6 +357,35 @@ export default function tests({ test, expect }: TestKit): void {
     expect([end.held, end.notice.title, end.notice.text]).toEqual([false, "Check SO-1",
       "Your earlier change is stored: reported a problem. The stage is Picked up now. A problem is open. The boxes are empty now, so it does not go out twice."]);
     expect(typedIn(settledBoxes(boxes, s, now, ends.clear, draft))).toEqual([]);
+  });
+
+  test("a proof that landed with a lost answer is never sent twice, also after another member opened the shipment again", () => {
+    const s = saved({ stage: "out for delivery" });
+    const first = deliver({ proof: [file("p1")] });
+    const draft = draftOf(first, "deliver", s);
+    const plan = changePlan(s, draft, BY)!;
+    const reopened: ShipForm = { ...landed(s, plan), stage: "in transit", receiver: "", deliveredAt: "" };
+    // The member changed the receiver, so the box is not the one that landed. Its stored file leaves it, and a new one stays.
+    const typed = deliver({ proof: [file("p1"), file("p2")], receiver: "Gita" });
+    const boxes = settledBoxes(typed, s, reopened, settle([{ plan, draft }], reopened, null).clear);
+    expect([boxes.deliver.receiver, boxes.deliver.proof.map((f) => f.id)]).toEqual(["Gita", ["p2"]]);
+    expect(dataOf(planOf(reopened, typed, "deliver")).proof).toEqual([{ id: "p1" }, { id: "p2" }]);
+  });
+
+  // Mutation: read `rest` with `w.before` alone. The page then says that an empty Deliver form is not kept.
+  test("a stored proof alone under Deliver is no lost text", () => {
+    const s = saved({ stage: "out for delivery" });
+    const sentDraft = draftOf(deliver({ proof: [file("p1")] }), "deliver", s);
+    const sent = { plan: changePlan(s, sentDraft, BY)!, draft: sentDraft };
+    const fresh = landed(s, sent.plan);
+    const say = (receiver: string) => {
+      // The member emptied or changed the receiver, then pressed another tab.
+      const boxes = { ...deliver({ proof: [file("p1")], receiver }), move: { ...noBoxes().move, stage: "customs" as const } };
+      const draft = draftOf(boxes, "move", s);
+      return staleNotice({ plan: changePlan(s, draft, BY)!, draft, boxes, before: s, what: "x" }, "before", settle([sent], fresh, null), fresh, false).notice.text ?? "";
+    };
+    const lost = /What you entered under [^.]*Deliver/;
+    expect([lost.test(say("")), lost.test(say("Gita"))]).toEqual([false, true]);
   });
 
   test("a stored reference in small letters, and a count of 2.5 packages, still match in a stale check", () => {

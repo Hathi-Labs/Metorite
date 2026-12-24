@@ -1333,14 +1333,14 @@ def guard_holds(guard: Sequence[Atom], data: Mapping[str, Any]) -> bool:
     return all(_atom_holds(a, data) for a in guard)
 
 
-def _states(rule: Rule) -> set[str]:
+def states_of(rule: Rule) -> set[str]:
     """The states that the machine declares."""
     return {str(rule.initial)} | {s for m in rule.moves for s in (m.from_state, m.to_state)}
 
 
 def _declared(rule: Rule, state: Any) -> str | None:
     """*state* when the machine declares it, else None. A refusal names no other."""
-    return state if isinstance(state, str) and state in _states(rule) else None
+    return state if isinstance(state, str) and state in states_of(rule) else None
 
 
 def _refuse_move(rule: Rule, object_name: str, old: Any, new: Any, why: str) -> MoveViolation:

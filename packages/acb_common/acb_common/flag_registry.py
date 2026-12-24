@@ -3968,6 +3968,21 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_team_channel_readback_r8.py.
     whatsapp_group_readback_orgs: str = ""
 
+    # ── WhatsApp: a number whose token Meta refuses (WA-C4a, task 664,
+    # whatsapp_message_manager.md §12.4.2) ──
+    #
+    # WHATSAPP_REAUTH_ORGS: a comma list of organization ids, or `*`. Empty is
+    # off, the default. On, error 190 on a stored token marks the number
+    # `reauth_needed`, and its calls stop until a new token is saved. Off, no
+    # number is marked and each path acts as before. A new token clears the
+    # mark also when the flag is off, so a flip back leaves no number stuck.
+    # The one reader is `gateway.routes.whatsapp.reauth.reauth_enabled`, and
+    # only the gateway reads it. A SIGHUP reload applies a change
+    # (`gateway/flag_reload.py`). A flip on a box is gate `enforcement-flip`
+    # (`work_plan.md` §6 D4). Fences: tests/unit/test_wa_reauth.py and
+    # tests/unit/test_wa_reauth_r8.py.
+    whatsapp_reauth_orgs: str = ""
+
     # STU-J3c-1 (ai_studio_rows/J3c.md): the orgs where a disable stops a
     # workflow run that is running. The engine starts no new node, and a
     # resume of a paused run of a disabled workflow starts nothing. Empty, the
@@ -3986,6 +4001,16 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`, and a SIGHUP reload applies it. Fences:
     # tests/unit/test_workflows_author_gate.py, test_workflows_author_gate_r8.py.
     workflow_studio_gate_orgs: str = ""
+
+    # BRAIN-5 (ai_studio_rows/BRAIN-5.md, task 6686): the orgs where a workflow
+    # may write to a Studio app after the yes of its owner. BRAIN-5a builds the
+    # stop limit only: one workflow starts at most 20 runs in 60 seconds, and
+    # 500 in a day, from Studio record events. `*` is every org. Empty, the
+    # default, sets no limit on record events. The one reader is
+    # `gateway.routes.workflows.core.studio_write_on`. A flip is gate
+    # `enforcement-flip`, and a SIGHUP reload applies it. Fences:
+    # tests/unit/test_workflows_triggers_r8.py, test_crm_events.py.
+    workflow_studio_write_orgs: str = ""
 
     # H-328 part (b): the orgs whose UNATTENDED workflow runs may start. A
     # schedule tick, a matured wait and the startup sweep act only for an org

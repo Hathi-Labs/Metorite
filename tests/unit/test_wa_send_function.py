@@ -227,6 +227,37 @@ async def test_each_refusal_calls_no_driver_and_writes_no_row(world, over, kwarg
     _nothing_happened(world)
 
 
+async def test_a_number_that_meta_refused_calls_no_driver(world, monkeypatch):
+    """WS-20 WA-C4a. The check runs after the dead rule and the claim, and it
+    is dark behind ``WHATSAPP_REAUTH_ORGS``."""
+    marked = {"sync_status": "reauth_needed"}
+    assert org_send.number_refusal(_chat(**marked)) is None
+    monkeypatch.setattr(get_settings(), "whatsapp_reauth_orgs", _ORG, raising=False)
+    result = await _send(world, _chat(**marked))
+    assert (result.sent, result.reason) == (False, "number_reauth")
+    assert world["drivers"] == 0
+    _nothing_happened(world)
+    for over, reason in (({"account_state": "disabled"}, "number_dead"),
+                         ({"account_state": "restricted"}, "number_restricted"),
+                         ({"waba_verified_at": None}, "number_unclaimed"),
+                         ({"sync_status": None}, None), ({"sync_status": "importing"}, None)):
+        assert org_send.number_refusal(_chat(**{**marked, **over})) == reason
+
+
+async def test_a_mark_between_the_read_and_the_driver_answers_number_reauth(
+    world, monkeypatch,
+):
+    from gateway.routes.whatsapp.reauth import NumberNeedsReauth
+
+    async def _marked(db, account_id):
+        raise NumberNeedsReauth()
+
+    monkeypatch.setattr(core, "_provider_for_account", _marked)
+    result = await _send(world)
+    assert (result.sent, result.reason) == (False, "number_reauth")
+    _nothing_happened(world)
+
+
 async def test_the_dead_rule_runs_before_the_window(world):
     result = await _send(world, _chat(account_state="disabled",
                                       service_window_expires_at=None))
@@ -755,12 +786,10 @@ async def test_no_log_line_holds_the_text_the_phone_the_wamid_or_the_token(world
 def test_each_driver_names_its_own_capability_set():
     from whatsapp_ingestion.providers import factory
     from whatsapp_ingestion.providers.base import BaseWhatsAppProvider
-    from whatsapp_ingestion.providers.bridge import BridgeProvider
     from whatsapp_ingestion.providers.cloud_api import WhatsAppCloudProvider
 
     assert BaseWhatsAppProvider.capabilities == frozenset()
     assert WhatsAppCloudProvider.capabilities == frozenset({"templates", "interactive"})
-    assert BridgeProvider.capabilities == frozenset()
     for name, cls in factory._PROVIDERS.items():
         assert "capabilities" in vars(cls), f"{name} does not name its own set"
         assert isinstance(cls.capabilities, frozenset)
@@ -824,6 +853,7 @@ _ALLOWED_CALLERS = frozenset({
     "apps/services/gateway/gateway/routes/whatsapp/org_handover.py",
     "tests/unit/test_wa_handover.py",
     "tests/unit/test_wa_handover_r8.py",
+    "tests/unit/test_wa_reauth_r8.py",
 })
 #: The modules that may take only some names of `org_send`, never the send.
 #: The gateway shutdown drains the pending writes, and sends nothing. The

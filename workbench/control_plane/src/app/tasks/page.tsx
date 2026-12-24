@@ -32,6 +32,7 @@ import { ReclarifyModal } from "./components/ReclarifyModal";
 import { UndoToast } from "./components/UndoToast";
 import { StagePromptHost } from "./components/StagePromptHost";
 import { SyncFailureToast } from "./components/SyncFailureToast";
+import { JoinedToast } from "./components/JoinedToast";
 import { PromoteToast } from "./components/PromoteToast";
 import { PromoteHost } from "./components/PromoteHost";
 import { DeleteConfirmModal } from "./components/DeleteConfirmModal";
@@ -335,6 +336,7 @@ function TasksPageBody() {
         <UndoToast />
         <StagePromptHost />
         <SyncFailureToast />
+        <JoinedToast />
         <PromoteToast />
         <PromoteHost />
         <DeleteConfirmModal />
@@ -476,6 +478,7 @@ function TasksPageBody() {
       <UndoToast />
       <StagePromptHost />
       <SyncFailureToast />
+      <JoinedToast />
       <PromoteToast />
       <PromoteHost />
       <DeleteConfirmModal />

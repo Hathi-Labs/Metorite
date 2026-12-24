@@ -66,7 +66,7 @@ Each row is a measured fact and what it means for this work.
 | A Gmail-style account switcher is built and dark. | `components/AccountSwitcher.tsx`, `accountMenu` in `lib/shell/shellNav.ts` (MT-1k slice A2) | PLN-29 adds the orgs to it. |
 | `/v1/images/generations` exists in the Router. Nothing calls it, and no migration binds `tier-image`. | `customer_console/main.py:9834`, `015_tier_pricing.sql` | ⚠️ Image generation is not a product feature yet. PLN-19 makes it one. |
 | `/v1/audio/speech` exists. No migration binds `tier-tts`, and no screen reads aloud. | `customer_console/main.py:9952`, `016_tier_task.sql` | Read aloud is not built. PLN-18 builds it. Check `tier_binding` on production at dispatch. |
-| The only microphone code is in Notes and WhatsApp calls. | `app/notes/lib/recorder.ts`, `app/whatsapp/lib/callAudio.ts` | Dictation is not built. PLN-18 builds it. |
+| The only microphone code is in Notes. FO-70d deleted the WhatsApp calls. | `app/notes/lib/recorder.ts` | Dictation is not built. PLN-18 builds it. |
 | `tier-video` and `tier-music` have catalog rows and no binding. | `infra/customer_console/015_tier_pricing.sql` | PLN-16 serves them. |
 | Notes is `preview`, and §2.0 of `work_plan.md` puts it in M4. | `src/lib/nav.ts:297` | Meeting notes stays off the pricing page until Notes is live (§3.2). |
 | Deep research is in build. | `specs/web_research.md`, WS-WEB | WS-WEB builds the feature. PLN-9 gates it. |

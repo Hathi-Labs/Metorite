@@ -2065,6 +2065,13 @@ The server refuses the same act with 403, so a client cannot skip the rule. A pe
 - **The doors** are the create of a task, the write of its assignees, the bulk act and the move with an assignee. An import, a recurrence and a workflow keep their rule of today.
 - **A signed agent never adds a member.** `tasks._refuse_agent_assignees` stands (MCP-G21).
 - A hand-over of the work of a person who leaves (D63) is not touched.
+- **One answer.** `authority.assign_scope` answers the picker, the chat card and each door. The chat card names who joins the project, and it refuses a plain member before the card.
+- **Undo** puts the assignees back first, and then removes the membership. A move from My tasks waits before it writes, so its Undo cancels both. An assign from the chat has no toast.
+- **Undo keeps a membership in use.** The person can get another task of the project by then, or be a project admin. A task that they held before the assign does not count. The toast then says that they stay in the project.
+- **Undo of a removal** puts the person back on the task and adds no member. A plain member cannot put back a person who is not in the project.
+- **My tasks and the People dashboard** have no Undo of an assign. They say who joined the project, and that Share removes a person.
+- **`my_tasks_delegate` and `my_tasks_organize`** ask with a card before a hand-over adds a person (D-OP-9). A hand-over that adds nobody has no card, as today.
+- **A task in a project that the caller does not see** keeps the rule of today in the picker and on the card. The write decides.
 
 **11. A new space** starts members-only, and no `org` grant is written. The creator of each new space, project and sub-project gets a grant with the role `admin`. A template does the same. A personal project gets its owner's grant, as today. An import keeps the grant that the member chose on its form, and adds the person who imports as a project admin.
 
@@ -2082,26 +2089,31 @@ The server refuses the same act with 403, so a client cannot skip the rule. A pe
 - **The person's groups stay as they are today.** A removal does not empty them, so a person who comes back is in them again. An org admin sees them in the group.
 - The two deletes run in each organization, with the flag on or off.
 - **The record.** The timeline of each project gets the line "Revoked" with the subject, as for a normal revoke. The purge also counts the grants.
-- **The order of the locks.** Each of the two acts locks the projects first and then deletes the grants, with the flag on or off. A revoke and a delete of a project use the same order, so they cannot deadlock.
+- **The order of the locks.** Each of the two acts locks the projects first and then deletes the grants, with the flag on or off. A delete of one project uses the same order, so it cannot deadlock with them. A revoke in Share uses it only with the flag on. A delete of a project with sub-projects locks the parent first, so it can still meet a deadlock. Then the database stops one act, that act changes nothing, and a retry works.
 - **Old rows.** This rule cleans nothing that ended before it shipped. The switch-over (§9g.4) clears a lead or a grant of a removed person, and a grant of a group that is gone.
 
 ### 9g.4 The switch-over (PJM-5)
 
 `scripts/project_members_switch.py` works on ONE organization at a time. It connects through the tenant session, so RLS bounds each statement.
 
-1. `--org <id>` with no other option is the dry run. It writes nothing. For each project with an `org` grant, it lists:
+1. `--org <id>` with no other option is the dry run. It does the work of the apply in one transaction and rolls it back, so its list is the list of the apply. It locks the projects of the company for that moment. It writes nothing. For each project with an `org` grant, it lists:
    - each person that it would add, with the role and the reason
    - each person who would lose sight of the project, with a mark for a person who changed a task there in the last 90 days
    - a warning when the project would have no project admin
+   - each person who holds an open task there and may not sign in now, such as an invited person. The run does not add them
+   - each team channel whose group stops reading a project. An org admin then gives the group the project in Share
+   - each open project under a personal or a sealed project. The run leaves it open, because with no grant it would read as personal
 2. `--apply` refuses while the flag does not hold the company. It does the work in one transaction:
    - It adds the active people of the company who worked in the tree of the project in the last 90 days. That means they created a task, were assigned one, or commented.
    - It adds each person who holds an open task there, at any age.
    - It gives the role `admin` to the creator and to the lead of that project, when they are active. The lead of a project below gets the role on that project.
    - It never lowers a role that exists. It never touches a personal project or a sealed one.
    - It removes the `org` grant.
+   - It ends the old roles that rule 13 did not reach: a lead or a grant of a removed person, and a grant of a group that is gone. The dry run lists them, and only listed rows go. A personal and a sealed tree keep theirs. An undo does not put them back.
+   - It keeps a grant to an address with no account, because an admin may name a person before the invitation. The dry run lists those.
    - It writes an undo record before it commits.
-3. `--apply` runs once for each company. A second one refuses, and it names the run. So a project that an admin opens again stays open.
-4. `--undo <run id>` puts each `org` grant back. The record holds the role before and the role written for each row. A row goes back only when its role is still the one that the run wrote.
+3. `--apply` runs once for each company. A second one refuses, and it names the run. So a project that an admin opens again stays open. After an undo, the company can run it again.
+4. `--org <id> --undo <run id>` puts each `org` grant back. `--apply` and `--undo` need `--by <email>`, for the record and the timeline. The record holds the role before and the role written for each row. A row goes back only when its role is still the one that the run wrote. A row stays when it is the only way in, because its project moved into a closed space.
 
 **Where the grant goes.** It goes on the node that holds the `org` grant today, which is the space in most trees. So a person who works in one project of a space keeps the whole space. That is the least loss of access in a one-step change.
 
