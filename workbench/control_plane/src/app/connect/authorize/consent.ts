@@ -147,10 +147,12 @@ export const SCOPE_COPY: Record<string, { label: string; detail: string }> = {
     label: "Build your Studio apps",
     detail: "Read and save the drafts of your Studio apps. This switch never publishes one.",
   },
-  // STU-MCP S1 (ai_studio.md §6.9): `studio_publish`. An older grant never gives it.
+  // STU-MCP S1 and S3a (ai_studio.md §6.9): `studio_publish` and `studio_export_data`.
+  // An older grant never gives it. The words name the data also while
+  // STUDIO_DATA_HANDOVER_ORGS is off, so no grant from before that flip hides it.
   "studio:release": {
     label: "Publish your Studio apps",
-    detail: "Make a draft the live version when you ask for it. People you share the app with get it at once.",
+    detail: "Make a draft the live version when you ask for it. People you share the app with get it at once. The agent can also read the records and files of your apps.",
   },
   "context:read": {
     label: "Read company context",
