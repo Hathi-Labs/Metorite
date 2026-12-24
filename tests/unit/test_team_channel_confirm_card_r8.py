@@ -38,6 +38,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
 
+from acb_auth.access import invalidate as invalidate_access
 from acb_common import get_settings
 from gateway.team_channel_settle_pass import settle_pass
 from gateway.team_channels import acts, answers, settle
@@ -61,12 +62,6 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_team_channel_confirm_card_r8.py" in r8_lists.must_run()
 
 
-def _grant(w: Any, who: str, feature: str) -> None:
-    _admin(w.p, w.a, "UPDATE org_role SET permissions = permissions || ARRAY[:f] WHERE id IN "
-                     "(SELECT role_id FROM user_org_role WHERE user_id = CAST(:u AS uuid)) "
-                     "RETURNING id", f=feature, u=w.uid[who])
-
-
 @pytest.fixture
 def card(one, monkeypatch) -> Iterator[Any]:  # noqa: F811 - a fixture
     """The linked group of ``one``. Its admin lets people ask for a task, and
@@ -76,6 +71,11 @@ def card(one, monkeypatch) -> Iterator[Any]:  # noqa: F811 - a fixture
     _admin(one.p, one.a, "UPDATE team_channel_policies SET actions = ARRAY['create_task'], "
                          "scope = '{\"apps\": [\"projects\"]}' WHERE channel_id = "
                          "CAST(:c AS uuid) RETURNING id", c=one.cid)
+    # The write needs the Projects app, as each write of a person does.
+    _admin(one.p, one.a, "INSERT INTO org_role_permission (role_id, permission) SELECT role_id, "
+                         "'feature:projects' FROM user_role WHERE user_id = CAST(:u AS uuid) "
+                         "ON CONFLICT DO NOTHING RETURNING role_id", u=one.uid["asha"])
+    invalidate_access()
     yield one
     _admin(one.p, one.a, "DELETE FROM pm_projects WHERE personal_owner = :e RETURNING id",
            e=_email("asha"))
