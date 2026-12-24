@@ -179,3 +179,44 @@ test("a page label that shows twice, and two kit search boxes, each fail the che
   expect(puts[0].errors.join("\n")).toContain('the heading "Page 0" shows 2 times');
   expect(puts[0].errors.join("\n")).toContain("2 search boxes");
 });
+
+// Task 6667 (round 5 of the Studio build eval): purchase-requests passed the check, and in Live every open of a request
+// ended on "The screen did not load". The panel draws only after a click. The walk now opens one record of each kind.
+const records = (activity: string, extra = "") =>
+  [
+    'import { DataTable, KanbanBoard, RecordPanel } from "@cc/ui/blocks";',
+    'import { useState } from "react";',
+    "function Boom(): never { throw new Error(\"panel fault\"); }",
+    "void Boom;",
+    "const rows = [{ id: 1, title: \"Valves\", stage: \"todo\" }, { id: 2, title: \"Pumps\", stage: \"done\" }];",
+    "export default function Home() {",
+    "  const [open, setOpen] = useState<null | { id: number; title: string }>(null);",
+    "  return (",
+    "    <div>",
+    '      <DataTable columns={[{ key: "title", header: "Title" }]} data={rows} onRowClick={(r) => setOpen(r as { id: number; title: string })} />',
+    extra,
+    `      <RecordPanel open={open !== null} onClose={() => setOpen(null)} title={open ? open.title : "Request"} fields={[{ label: "Title", value: open ? open.title : "" }]} activity={open ? ${activity} : undefined} />`,
+    "    </div>",
+    "  );",
+    "}",
+  ].join("\n");
+
+test("a record panel that gets data in a slot fails the check, and names the opened row", async ({ page }) => {
+  const puts = await check(page, records("([{ history: [], next: null }] as unknown as never)"));
+  expect(puts[0].ok, JSON.stringify(puts)).toBe(false);
+  expect(puts[0].errors.join("\n")).toContain('View "the first view (opened row)": RecordPanel: `activity` holds data');
+});
+
+test("a fault in a tab of the opened panel fails the check, and names the tab", async ({ page }) => {
+  const puts = await check(page, records("<Boom />"));
+  expect(puts[0].ok, JSON.stringify(puts)).toBe(false);
+  expect(puts[0].errors.join("\n")).toContain("(opened row) / Activity");
+  expect(puts[0].errors.join("\n")).toContain("panel fault");
+});
+
+test("a healthy screen with a row and a card that open a record passes", async ({ page }) => {
+  const board =
+    '      <KanbanBoard columns={[{ id: "todo", title: "To do" }, { id: "done", title: "Done" }]} items={rows} columnOf={(i) => i.stage} onItemClick={(i) => setOpen(i)} />';
+  const puts = await check(page, records("<p>Created by Asha</p>", board));
+  expect(puts[0], JSON.stringify(puts)).toMatchObject({ ok: true, errors: [] });
+});

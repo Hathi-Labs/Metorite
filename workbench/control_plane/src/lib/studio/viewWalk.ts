@@ -16,6 +16,13 @@
  * writes one line for each word at its end, with every view that showed it, and the line names both causes: a wrong
  * prop or key, or the text of a sample row.
  *
+ * **One opened record (task 6667).** A record panel draws only after a click, so a crash in it passed the check. Round
+ * 5: purchase-requests passed, and in Live every open of a request ended on "The screen did not load". After the views,
+ * the walk now opens one record of each kind that a view offers: a DataTable row with `onRowClick` and a board card
+ * with `onItemClick`. The kit marks both with `data-cc-open`. The walk goes back to the view that showed it, clicks it,
+ * opens each tab of the panel, collects the console errors and the junk words, and closes the panel with Escape. It runs
+ * after the views, so a click that changes the screen hides no view.
+ *
  * Fence: `viewWalk.test.ts`.
  */
 import { collectLayoutFindings } from "@/lib/studio/layoutLint";
@@ -38,6 +45,25 @@ export const VIEW_CHROME = '[data-cc-chrome], [role="tablist"]';
 
 /** The most views that one walk opens. A screen with more tabs than this is not a screen. */
 export const WALK_MAX_VIEWS = 40;
+
+/** The most records that one walk opens: one of each kind, a row and a card (task 6667). */
+export const WALK_MAX_RECORDS = 2;
+
+/**
+ * The time that the walk keeps for one opened record once a view offers one: the way back, the click, a tab of the
+ * panel and the close. The views stop this much before the cap, so a big app still opens its record (task 6667).
+ */
+export const WALK_RECORD_RESERVE_MS = 2_500;
+
+/** The most tabs of an opened panel that the walk opens, besides the first. */
+export const WALK_MAX_PANEL_TABS = 3;
+
+/** A part that opens a record on a click (task 6667). The kit marks it with `data-cc-open="<kind>"`. */
+export interface WalkOpener {
+  /** `row` for a DataTable row, `card` for a board card. The walk opens one of each kind. */
+  kind: string;
+  open(): void;
+}
 
 export interface WalkTab {
   /** One id for the tab, for the walk. Two tablists may both hold "All", so the key holds the place of the list. */
@@ -67,6 +93,14 @@ export interface WalkDriver {
    * SDK drops a message that repeats the one before it, so two beats must never read the same.
    */
   beat?(n: number): void;
+  /** The parts of the open view that open a record, one of each kind (task 6667). Leave it out and no record opens. */
+  openers?(): WalkOpener[];
+  /** The tabs of the opened panel, after a click opened one. */
+  panelTabs?(): WalkTab[];
+  /** The junk words in the text of the opened panel. */
+  panelJunk?(): string[];
+  /** Close the opened panel. False when it stays open. */
+  closePanel?(): Promise<boolean>;
 }
 
 /** The words that only a missing value prints. "NaN" and "undefined" as whole words, and "[object Object]". */
@@ -112,6 +146,14 @@ export function viewLines(name: string, got: { errors: readonly string[]; blank:
   return out;
 }
 
+/** The name of an opened record in a report: the view and the kind of the part. Pure. */
+export function recordName(view: string, kind: string): string {
+  return `${view} (opened ${kind === "card" ? "card" : "row"})`;
+}
+
+/** The note when a panel stays open. It is no fault of the screen, so the check does not fail on it. */
+export const PANEL_STUCK_NOTE = "The view check could not close the panel that a click opened, so it opened no more records.";
+
 /** The one line for views that the cap left unopened. Pure. */
 export function skippedLine(names: readonly string[], capMs: number): string {
   const shown = names.slice(0, 8).join(", ") + (names.length > 8 ? `, and ${names.length - 8} more` : "");
@@ -145,12 +187,24 @@ export async function walkViews(driver: WalkDriver, now: () => number, capMs: nu
   note(firstName, first.junk);
   driver.takeErrors();
   let beats = 0;
+  // Task 6667. The first view that offers each kind of record, and the keys of the tabs that were selected in it, pages
+  // first. A key finds its tab again after the walk moved on: a node of a page that went away cannot take a click.
+  const offers = new Map<string, { view: string; path: string[] }>();
+  const offer = (view: string) => {
+    const kinds = (driver.openers?.() ?? []).map((o) => o.kind).filter((k) => !offers.has(k));
+    if (kinds.length === 0) return;
+    const on = driver.tabs().filter((t) => t.selected).map((t) => t.key);
+    const path = [...on.filter((k) => k.startsWith("page:")), ...on.filter((k) => !k.startsWith("page:"))];
+    for (const k of kinds) offers.set(k, { view, path });
+  };
+  offer(firstName);
   for (;;) {
     const tabs = driver.tabs();
     for (const t of tabs) if (t.selected) seen.add(t.key);
     const todo = tabs.filter((t) => !seen.has(t.key) && !t.disabled);
     if (todo.length === 0) break;
-    if (now() - start >= capMs || opened.length >= WALK_MAX_VIEWS) {
+    const viewCap = offers.size ? capMs - WALK_RECORD_RESERVE_MS : capMs;
+    if (now() - start >= viewCap || opened.length >= WALK_MAX_VIEWS) {
       // Not an error: the author cannot repair a big app or a slow tab, so the cap must not fail a healthy screen.
       driver.note?.(skippedLine(todo.map((t) => t.name), capMs));
       break;
@@ -165,6 +219,56 @@ export async function walkViews(driver: WalkDriver, now: () => number, capMs: nu
     driver.beat?.((beats += 1));
     for (const line of viewLines(tab.name, { errors: driver.takeErrors(), blank: got.blank, findings: got.findings }, known)) driver.report(line);
     note(tab.name, got.junk);
+    offer(tab.name);
+  }
+  // Task 6667. One record of each kind, after the views: go back to the view, click the part, open each tab of the panel.
+  let records = 0;
+  for (const [kind, at] of offers) {
+    if (records >= WALK_MAX_RECORDS) break;
+    if (now() - start >= capMs) {
+      driver.note?.(`The view check stopped at its time cap before it opened a ${kind === "card" ? "card" : "row"}.`);
+      break;
+    }
+    records += 1;
+    driver.beat?.((beats += 1));
+    for (const key of at.path) {
+      const back = driver.tabs().find((x) => x.key === key);
+      if (!back || back.selected) continue;
+      back.open();
+      await driver.settle();
+    }
+    driver.takeErrors();
+    const part = (driver.openers?.() ?? []).find((o) => o.kind === kind);
+    if (!part) continue;
+    const name = recordName(at.view, kind);
+    // A slot of the panel logs on each render, so one fault repeats. Each text counts once for the record.
+    const said = new Set<string>();
+    const report = (where: string = name) => {
+      for (const e of driver.takeErrors()) {
+        if (said.has(e)) continue;
+        said.add(e);
+        driver.report(`View "${where}": ${e}`);
+      }
+    };
+    part.open();
+    await driver.settle();
+    report();
+    note(name, driver.panelJunk?.() ?? []);
+    const inner = (driver.panelTabs?.() ?? []).filter((t) => !t.selected && !t.disabled).slice(0, WALK_MAX_PANEL_TABS);
+    for (const t of inner) {
+      if (now() - start >= capMs) break;
+      t.open();
+      await driver.settle();
+      report(`${name} / ${t.name}`);
+      note(`${name} / ${t.name}`, driver.panelJunk?.() ?? []);
+    }
+    const closed = driver.closePanel ? await driver.closePanel() : true;
+    report();
+    driver.beat?.((beats += 1));
+    if (!closed) {
+      driver.note?.(PANEL_STUCK_NOTE);
+      break;
+    }
   }
   for (const [word, views] of junk) driver.report(junkLine(views, word));
   return opened;
@@ -208,6 +312,14 @@ export function domDriver(doc: Document, win: Window & typeof globalThis, beat?:
     win.requestAnimationFrame(go);
     win.setTimeout(go, 120);
   });
+  const settle = async () => {
+    await frame();
+    await frame();
+    await wait(WALK_SETTLE_MS);
+  };
+  // The open panel or dialog. A closing one keeps its node until its animation ends, so only `open` counts.
+  const openPanel = (): HTMLElement | null =>
+    doc.querySelector<HTMLElement>('[role="dialog"][data-state="open"], [role="dialog"]:not([data-state])');
   return {
     tabs() {
       const out: WalkTab[] = [];
@@ -221,6 +333,8 @@ export function domDriver(doc: Document, win: Window & typeof globalThis, beat?:
         pages.push({ key: `page:${name}`, name, selected, disabled: el.hasAttribute("disabled"), open: () => el.click() });
       });
       doc.querySelectorAll('[role="tablist"]').forEach((list, li) => {
+        // The tabs of a panel are not views of the screen. The walk opens them with the record (task 6667).
+        if (list.closest('[role="dialog"]')) return;
         list.querySelectorAll<HTMLElement>('[role="tab"]').forEach((el, ti) => {
           const name = tabName(el);
           out.push({
@@ -236,11 +350,7 @@ export function domDriver(doc: Document, win: Window & typeof globalThis, beat?:
       // The tabs of the open page go first, so the walk leaves a page only after its own views.
       return [...out, ...pages];
     },
-    async settle() {
-      await frame();
-      await frame();
-      await wait(WALK_SETTLE_MS);
-    },
+    settle,
     beat,
     takeErrors() {
       return held.splice(0, held.length);
@@ -248,6 +358,41 @@ export function domDriver(doc: Document, win: Window & typeof globalThis, beat?:
     inspect() {
       const root = doc.getElementById("root");
       return { blank: viewBlank(root), findings: collectLayoutFindings(doc), junk: rootJunk(root) };
+    },
+    openers() {
+      const out: WalkOpener[] = [];
+      const root = doc.getElementById("root");
+      root?.querySelectorAll<HTMLElement>("[data-cc-open]").forEach((el) => {
+        const kind = el.getAttribute("data-cc-open") || "row";
+        if (out.some((o) => o.kind === kind) || el.closest('[hidden], [aria-hidden="true"]')) return;
+        out.push({ kind, open: () => el.click() });
+      });
+      return out;
+    },
+    panelTabs() {
+      const panel = openPanel();
+      if (!panel) return [];
+      return Array.from(panel.querySelectorAll<HTMLElement>('[role="tab"]')).map((el, i) => ({
+        key: `panel:${i}:${tabName(el)}`,
+        name: tabName(el),
+        selected: el.getAttribute("aria-selected") === "true",
+        disabled: el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true",
+        open: () => el.click(),
+      }));
+    },
+    panelJunk() {
+      return rootJunk(openPanel());
+    },
+    async closePanel() {
+      if (!openPanel()) return true;
+      const at = (doc.activeElement as HTMLElement | null) ?? doc.body;
+      at.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
+      await settle();
+      const still = openPanel();
+      if (!still) return true;
+      still.querySelector<HTMLElement>('button[aria-label="Close"]')?.click();
+      await settle();
+      return !openPanel();
     },
     note(line) {
       win.console.warn(line);
