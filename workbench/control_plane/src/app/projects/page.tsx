@@ -1221,6 +1221,10 @@ function ProjectsWorkspace() {
   /** #918. Moves on each `loadProject`, so a column read of the old
    *  question drops its rows. */
   const readGen = useRef(0);
+  // The project that is open NOW, for a reload that outlives its render. The
+  // render sets it, as it sets `refreshRef`.
+  const openProjectId = useRef<string | null>(null);
+  openProjectId.current = selected?.id ?? null;
   // The order board of each project that this page opened (`openBoardId`).
   const [knownBoards, setKnownBoards] = useState<Record<string, string | null>>({});
   /**
@@ -2760,8 +2764,13 @@ function ProjectsWorkspace() {
 
   const loadProject = useCallback(
     async (project: ProjectRow) => {
+      // A save that the member started in another project ends here with that
+      // project. Its reload must not take the screen from the project that is
+      // open now (task 6725).
+      if (project.id !== openProjectId.current) return;
       // #918: a column read that started before this one is stale now.
-      const gen = (readGen.current += 1);
+      readGen.current += 1;
+      const gen = readGen.current;
       setError(null);
       // Filters travel to the server, never applied to the page after it
       // arrives: paging happens in SQL, so a filter applied here would return

@@ -114,6 +114,27 @@ def test_each_creator_of_a_node_makes_its_board() -> None:
                 found[(path.name, fn.name)] = {
                     _name(c) for c in _calls(fn)} & {"seed_order_board", "_seed_root"}
     assert found == CREATORS
+    # The import and the route seed a root through `_seed_root`, and each other
+    # node here. A wrong test leaves a folder with no board, or a root with two.
+    guards = {}
+    for name, function in (("import_writer.py", "_write_nodes"), ("tree.py", "create_node_in")):
+        fn = next(f for f in _functions(_PROJECTS / name) if f.name == function)
+        for node in ast.walk(fn):
+            for branch, body in (("then", getattr(node, "body", [])),
+                                 ("else", getattr(node, "orelse", []))):
+                if isinstance(node, ast.If) and any(
+                    isinstance(s, ast.Expr) and isinstance(s.value, ast.Await)
+                    and _name(s.value.value) in {"seed_order_board", "_seed_root"} for s in body
+                ):
+                    call = next(_name(s.value.value) for s in body if isinstance(s, ast.Expr)
+                                and isinstance(s.value, ast.Await))
+                    guards[(function, call)] = (ast.unparse(node.test), branch)
+    assert guards == {
+        ("_write_nodes", "seed_order_board"): ("spec.kind != 'space'", "then"),
+        ("_write_nodes", "_seed_root"): ("spec.kind == 'space'", "then"),
+        ("create_node_in", "_seed_root"): ("parent_id is None", "then"),
+        ("create_node_in", "seed_order_board"): ("parent_id is None", "else"),
+    }
     root = next(f for f in _functions(_PROJECTS / "tree.py") if f.name == "_seed_root")
     assert [_name(c) for c in _calls(root)].count("seed_order_board") == 1
 

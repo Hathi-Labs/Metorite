@@ -375,13 +375,22 @@ describe("openBoardId (task 6725)", () => {
     expect(openBoardId([view("new", "a")], "a", { a: "old" })).toBe("new");
   });
 
-  it("a board read that a newer one replaced writes nothing on the screen", async () => {
+  it("the page reads the open board only, and a late reload of another project stops", async () => {
     const { readFileSync } = await import("node:fs");
     const { join } = await import("node:path");
     const page = readFileSync(join(__dirname, "..", "page.tsx"), "utf-8").replace(/\r\n/g, "\n");
     const load = page.slice(page.indexOf("const loadProject = useCallback("), page.indexOf("const onMyTasks ="));
+    // The three wires of `openBoardId`.
+    expect(page).toContain("openBoardId(views, selected?.id, knownBoards)");
+    expect(page).toMatch(/setKnownBoards\(\(known\) =>[^;]*\[selected\.id\]: board/);
+    expect(page).toContain("openProjectId.current = selected?.id ?? null;");
     const [held, landed] = load.split("await Promise.all([");
-    expect(held).toContain("const gen = (readGen.current += 1);");
+    // The check of the open project comes first: a stopped reload takes no turn.
+    expect(held.indexOf("if (project.id !== openProjectId.current) return;")).toBeGreaterThan(0);
+    expect(held.indexOf("if (project.id !== openProjectId.current) return;")).toBeLessThan(
+      held.indexOf("readGen.current += 1;")
+    );
+    expect(held).toContain("const gen = readGen.current;");
     expect(landed.split("setStatuses(")[0]).toContain("if (gen !== readGen.current) return;");
     expect(landed.split("} catch (err) {")[1].split("setError(")[0]).toContain(
       "if (gen !== readGen.current) return;"
