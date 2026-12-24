@@ -30,6 +30,8 @@ AP-16 ships on the lists of D-EA-14, before AP-15, with no migration. The read r
 
 On 2026-11-08 the owner answered AP-Q11: "Needs attention" folds into "For you", as one "Needs you" (§5.8). AP-17 and AP-18 are not built. AP-BUG-3 is merged (task 2241, `c922445a9`).
 
+**AP-BUG-4 SPECIFIED 2026-12-24, not built** (task 6720, Rung 0). An approved action whose handler raises stays `approved` for ever, and two approves can both run it. §8 holds F1 to F9.
+
 **Verified against code on 2026-11-06 at `97da742ae`.** Each path in §2 and §9 was read on that commit. The open branch `l6s-waiting-list` (task 1750) was read at its head on the same day.
 
 **Board:** WS-AP in `work_plan.md` §2.1. **Decisions that bind it:** D12, D52 to D54, D87, D89, D99, D103, D124, D145, D171, and ALN-Q5 of `project_alignment.md` §14.
@@ -689,6 +691,28 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 | **AP-18** | 2303 | "Needs you" in Projects (§5.8): one control in the place of "Waiting on me", the strip chip and "Needs attention", with "Mine \| Everyone" in a project | A vitest: the control replaces the old ones only with the flag on, and the groups keep their order. D145 preview and the UI gate. Needs AP-17 | MEDIUM |
 | **AP-BUG-3** | 2241 | ✅ MERGED (`c922445a9`). An answered agent question stayed in My Day: the answer never marked its bell row read | A run that leaves `awaiting` marks every recipient's `agent_question` row read (`agent_runs._close_question_bells`, in `_move_run` and `_take_over`). R8 tests in `test_mcp_edge_outside_decision.py` | STANDARD |
 | **AP-BUG-2** | 1896 | ✅ BUILT. `GET /actions/pending` gave the whole tenant queue to any member (§2.1) | A member gets 403 on the list, on approve and on reject. An admin gets the whole queue of the org. Two orgs do not cross. `/approvals` shows a member no queue and no error. R8 tests hold each | HIGH (visibility) |
+| **AP-BUG-4** | 6720 | Rung 0. AGENT-SAFE, no flag, no migration. An approved action whose handler raises stays `approved` for ever, and two approves can both run it. | F1 to F9 below the table | HIGH (outside effects) |
+
+**AP-BUG-4: the acceptance.**
+
+- **F1.** A handler that raises leaves the row `failed` on a real database, and `approve` returns `ok: false`, `status: failed`.
+- **F2.** The row and the answer hold the fixed words "This action stopped with an error. It may have run. Check the result before you do it again." They hold no text of the exception. The log line holds its class and no message.
+- **F3.** An `HTTPException` from a handler gives the same result as F1 and F2. Its detail reaches nobody.
+- **F4.** A handler that returns `ok: false` stays as today: `failed`, with the handler's own error.
+- **F5.** Two approves that both read `pending` run the handler once. The loser gets the lost-claim words and does not change the row.
+- **F6.** When the claim cannot be written, the handler does not run.
+- **F7.** A cancel while the handler runs leaves the row `failed` with `cause: interrupted`, and the cancel reaches the caller.
+- **F8.** A `failed` row and an `approved` row refuse a second approve, and the handler does not run.
+- **F9.** `submit` and `execute` keep their behaviour: a raise still passes through them.
+
+**AP-BUG-4: the rules.**
+
+- **The claim comes first.** `approve` moves the row from `pending` to `approved` with one conditional UPDATE. When that UPDATE changes no row, `approve` runs nothing and writes nothing more. The lost-claim words are "This action is already decided, or it could not be saved. This request did nothing. Refresh and look again."
+- **A raise never proves that nothing ran.** The outside act can come before the raise. So the row result is `{"ok": false, "error": <the fixed words>, "outcome": "unknown", "cause": "error"}`. A cancel writes `cause: interrupted`. No path puts the row back to `pending`.
+- **The final status.** Each final UPDATE changes the row only while it is `approved`. When it changes no row, the log line `action_broker.settle_failed` names the action. The answer to the person does not change.
+- **A result that the database cannot store.** The action ran, so the row still says `applied`. The row then holds `result_not_stored: true` in place of the result.
+- **The rows that are stuck today.** A row that is stuck in `approved` stays there, and nobody can run it again. A SIGKILL can still make such a row. This slice repairs none of them. It adds no sweep at startup, because another process can still run such a row.
+- **The flip of `ACTION_BROKER_ENFORCE`.** `work_plan.md` §6 holds the blocker that this slice found. A failed CRM create can make a duplicate in Zoho.
 
 **AP-8b: the three open points.** Write each one before AP-8b starts.
 
@@ -861,3 +885,4 @@ Each open question has a recommended answer. The build uses it as a working defa
 - 2026-12-01 — AP-1b specified (task 1616) after an Opus audit (NO-GO on the spec text only). The owner's answer of 2026-11-06 18:29 UTC was in no file. §2.2 item 2a and §13 AP-Q13 now record it, and the AP-1b row holds D1 to D10. The header and §8 now say that AP-1c is merged. A verify of this text then added the fall back of D2, the AP-1e row (task 4774, not dispatchable yet) and the open AP-Q14.
 - 2026-12-05 — AP-16 ask-for built (task 5270, owner ask). On production, 123 of 477 questions in 5 days named nobody. The `ask_on_task` text now says to name the decider, and a question with no `for` gets an audience line in its answer. The kit core says it once. The "Send to me" act moved to task 5284.
 - 2026-12-05 — AP-16 "Send to me" built (task 5284, owner answers `9be4c03b` and `d645ffb5`). A person takes a question with no decider. Migration 640 adds the activity type `addressed`. The newest `addressed` row decides whom the question is for.
+- 2026-12-24 — AP-BUG-4 specified (task 6720) after an audit of `action_broker/broker.py` at `d0217251d6`. §8 holds F1 to F9 and the rules. The rows that are stuck in `approved` stay as they are.
