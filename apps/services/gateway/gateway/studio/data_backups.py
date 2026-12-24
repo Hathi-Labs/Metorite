@@ -121,10 +121,13 @@ class Backup:
     used_at: Any
     #: None: the backup stays until the owner deletes it (:func:`keep`).
     expires_at: Any
+    #: S3d. What ``data_publish.put_prepared`` wrote, or None.
+    prepared: dict[str, Any] | None = None
 
 
 _COLUMNS = ("id::text, package_id::text, app_version, reason, state, failure, summary, bytes, "
-            "data_mark, created_at, ready_at, used_at, NULLIF(expires_at, 'infinity') AS expires_at")
+            "data_mark, created_at, ready_at, used_at, NULLIF(expires_at, 'infinity') AS expires_at, "
+            "prepared")
 
 #: A row that no job holds now, of one app or of the whole org. The clock is
 #: the clock of the database.
@@ -165,7 +168,7 @@ _ORG_BYTES_SQL = (
 _UNUSED_SQL = (
     f"SELECT id::text, bytes FROM studio_data_backups WHERE organization_id = {_BOUND_ORG} "
     "AND package_id = CAST(:pid AS uuid) AND state = 'ready' AND reason = 'export' "
-    "AND used_at IS NULL AND expires_at > now() AND expires_at < 'infinity' "
+    "AND used_at IS NULL AND prepared IS NULL AND expires_at > now() AND expires_at < 'infinity' "
     "ORDER BY created_at DESC, id"
 )
 _VERSION_SQL = (

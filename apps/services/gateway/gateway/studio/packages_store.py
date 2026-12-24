@@ -2541,6 +2541,7 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
                           files_expected_hash: str | None = None,
                           studio_held: bool | None = None,
                           name_revision: bool = True,
+                          live: bool = True,
                           via: str = "") -> PackageVersion | None:
     """Publish the draft of the package *package_id* of *member* as version N+1.
 
@@ -2605,6 +2606,9 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
     Only :func:`persist_tool` passes False, because a stored tool keeps no
     draft (D187).
 
+    With *live* False (STU-MCP S3d) the version row exists, and the app keeps its
+    live version. :func:`make_live` moves the app to it after a person approves it.
+
     *via* is the stamp of an outside agent (STU-MCP S1), such as
     ``mcp:claude.ai``. The audit detail names it. Empty for a person.
     """
@@ -2649,15 +2653,51 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
                                            files=draft_files)
     version = await _append_version(db, m, pid, encoded, note, files=stored,
                                     revision=revision)
-    await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": version.version})
+    if live:
+        await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": version.version})
     detail: dict[str, Any] = {
         "version": version.version, "sha256": version.bundle_sha256, "notes": note}
     if revision is not None:
         detail["draft_revision"] = revision
     if via:
         detail["via"] = via
-    await _audit(db, m, pid, version.version, "publish", detail)
+    if live:
+        await _audit(db, m, pid, version.version, "publish", detail)
+    else:
+        await _audit(db, m, pid, version.version, "action", {"op": PREPARE_OP, **detail})
     return version
+
+
+#: STU-MCP S3d. The op of the audit row of a version that is not live yet.
+PREPARE_OP = "package.prepare"
+
+
+async def make_live(db: Any, member: str, package_id: str, version: int, *,
+                    catalog: Mapping[str, str],
+                    studio_held: bool | None = None) -> PackageVersion | None:
+    """Make a prepared *version* of the package of *member* the live one (STU-MCP
+    S3d). It runs the checks of a publish again, because the catalog and the code
+    right can change after :func:`publish_version` wrote the version. The draft
+    stays as it is. Answers None for a missing package or version."""
+    m = _member(member)
+    pid = _package_id(package_id)
+    v = _version_number(version)
+    if await get_package(db, m, pid, for_update=True) is None:
+        return None
+    found = await get_version(db, m, pid, v)
+    if found is None or found.manifest is None:
+        return None
+    _check_publishable(found.manifest, _catalog(catalog))
+    paths = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {"m": m, "id": pid, "v": v})).first()
+    if paths is not None and holds_screen_files(paths[0]):
+        refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
+        if refusal is not None:
+            raise CodeRefused(refusal)
+    await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": v})
+    await _audit(db, m, pid, v, "publish", {
+        "version": v, "sha256": found.bundle_sha256, "notes": found.release_notes,
+        "prepared": True})
+    return found
 
 
 async def rollback(db: Any, member: str, package_id: str, version: int, *,

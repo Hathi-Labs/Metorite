@@ -1,0 +1,298 @@
+"""STU-MCP S3d (``ai_studio.md`` §6.9, task 6516): the migration of an app that the
+organization or a group installed (R8).
+
+Code: ``routes/studio/packages.py`` (``_land``, ``_open_installs``,
+``_publish_prepared``) and ``routes/studio/backups.py`` (the read, the press and the
+installs of a restore).
+
+**The rule under test.** No version goes live before a person approves it. The agent
+gets the counts of the real run, and no row changes. The press of the owner then moves
+the version, the records and each install in one transaction, or nothing.
+
+Without the database every test here SKIPS, and the run reads green. A skip is not a pass.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from acb_common import get_settings
+from fastapi import HTTPException
+from gateway.routes.studio import backups as routes
+from gateway.routes.studio import packages
+from gateway.studio import data_publish
+
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+from tests.unit.test_studio_data_backup_r8 import _call, _export
+from tests.unit.test_studio_data_backup_r8 import world as _backup_world  # noqa: F401
+from tests.unit.test_studio_data_import_r8 import (  # noqa: F401
+    _Body,
+    _draft,
+    _import,
+    _object,
+    _total,
+    world,
+)
+from tests.unit.test_studio_data_migrate_r8 import (  # noqa: F401
+    _data,
+    _no,
+    _ok,
+    _publish,
+    _state,
+    connection,
+)
+from tests.unit.test_studio_data_restore_r8 import _restore
+from tests.unit.test_studio_file_upload_r8 import (
+    ANA,
+    BEN,
+    OPS,
+    OWEN,
+    ZED,
+    _admin,
+    _record,
+    _route,
+    _run,
+)
+from tests.unit.test_studio_file_upload_r8 import world as _upload_world  # noqa: F401
+
+pytestmark = _DB_GATE
+
+
+@pytest.fixture(autouse=True)
+def self_on(world, monkeypatch) -> None:  # noqa: F811
+    """The owner approves their own version for the org (STU-CF-1a)."""
+    monkeypatch.setattr(get_settings(), "studio_self_install_orgs", world.a)
+
+
+def _installs(w: Any) -> dict[str, int]:
+    return {str(r[0]): r[1] for r in _admin(
+        w, "SELECT scope_subject, version FROM package_install "
+           "WHERE app_id = CAST(:p AS uuid) AND scope_kind <> 'private'", p=w.pid)}
+
+
+def _live(w: Any) -> int:
+    return _admin(w, "SELECT live_version FROM apps WHERE id = CAST(:p AS uuid)", p=w.pid)[0][0]
+
+
+async def _install(w: Any, *scopes: str) -> None:
+    for scope in scopes:
+        status, body = await _route("install_package", w.a, OWEN, w.pid, {"scope": scope})
+        assert status in (200, 201), body
+
+
+async def _prepare(w: Any) -> tuple[str, str, dict[str, Any]]:
+    """The agent overwrites the app and migrates. The app has installs."""
+    bid = (await _export(w))["backup_id"]
+    sha = await _draft(w, _total)
+    up = _data(w)[w.r1].get("pdf")
+    row = {"name": "One", "amount": 2, **({"pdf": up} if up else {})}
+    _ok(await _import(w, bid, sha, [{"id": w.r1, "data": row}, {"id": w.r2, "data": None}]))
+    return bid, sha, await _publish(w, sha, bid)
+
+
+async def _read(w: Any, bid: str, member: str = OWEN, org: str | None = None) -> Any:
+    return await _call(org or w.a, member, routes.read_prepared, package_id=w.pid, backup_id=bid)
+
+
+async def _press(w: Any, bid: str, seen: dict[str, Any], *, member: str = OWEN,
+                 org: str | None = None, agent: bool = False, **over: Any) -> Any:
+    body = {"version": seen["version"]["version"], "files_sha256": seen["files_sha256"],
+            "consent_hash": seen["consent_hash"], **over}
+    for _ in range(40):
+        got = await _call(org or w.a, member, routes.publish_prepared, package_id=w.pid,
+                          backup_id=bid, request=_Body(body), agent=agent)
+        if not (isinstance(got, dict) and got["state"] == "running"):
+            return got
+        await asyncio.sleep(0.25)
+    raise AssertionError("the job never ended")
+
+
+def test_r8_no_version_goes_live_before_a_person_presses(world) -> None:  # noqa: F811
+    async def go() -> Any:
+        await _install(world, "org", OPS)
+        was, live, installs = _state(world), _live(world), _installs(world)
+        bid, sha, got = await _prepare(world)
+        assert _state(world) == was and (_live(world), _installs(world)) == (live, installs)
+        # The same call again reads it, and makes no second version.
+        assert _ok(await _publish(world, sha, bid)) == got
+        seen = _ok(await _read(world, bid))
+        done = _ok(await _press(world, bid, seen))
+        assert _ok(await _press(world, bid, seen)) == done
+        return live, _ok(got), seen, done
+
+    live, got, seen, done = _run(world, go)
+    assert got["state"] == "prepared" and got["version"]["version"] == live + 1
+    assert got["migrated"]["invoice"] == {"kept": 0, "changed": 1, "added": 0, "removed": 1}
+    assert seen["migrated"] == got["migrated"] == done["migrated"]
+    assert {i["scope"] for i in seen["installs"]} == {"org", OPS}
+    assert not seen["needs_approval"] and not seen["data_changed"] and seen["can_install"]
+    assert (_live(world), _installs(world)) == (live + 1, {"org": live + 1, OPS: live + 1})
+    assert done["installs_behind"] == []
+    assert _data(world) == {world.r1: {"name": "One", "amount": 2, "double": 4}}
+    ops = [r[0] for r in _admin(
+        world, "SELECT detail->>'op' FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+               "AND app_version = :v ORDER BY id", p=world.pid, v=live + 1)]
+    assert ops[0] == "package.prepare" and ops.count("package.install") == 2
+    assert ops.count("package.data_migrate") == 1
+
+
+def test_r8_only_the_owner_presses_and_each_refusal_writes_nothing(world, monkeypatch) -> None:  # noqa: F811
+    async def go() -> Any:
+        await _install(world, "org")
+        bid, _, _ = await _prepare(world)
+        seen = _ok(await _read(world, bid))
+        mark = _state(world)
+        out = {
+            "agent": await _press(world, bid, seen, agent=True),
+            "member": await _press(world, bid, seen, member=ANA),
+            "org": await _press(world, bid, seen, member=ZED, org=world.b),
+            "read": await _read(world, bid, ANA),
+            "read_org": await _read(world, bid, ZED, world.b),
+            "version": await _press(world, bid, seen, version=seen["version"]["version"] + 1),
+            "files": await _press(world, bid, seen, files_sha256="0" * 64),
+            "consent": await _press(world, bid, seen, consent_hash="0" * 64),
+            "shape": await _press(world, bid, seen, version="2"),
+        }
+
+        async def broken(*a: Any, **kw: Any) -> Any:
+            raise RuntimeError("SECRET")
+        with monkeypatch.context() as m:
+            m.setattr(packages, "_move_installs", broken)
+            out["fault"] = await _press(world, bid, seen)
+        with monkeypatch.context() as m:
+            m.setattr(get_settings(), "studio_data_migrate_orgs", "")
+            out["off"] = await _press(world, bid, seen)
+        assert _state(world) == mark
+        return mark, out, _ok(await _press(world, bid, seen))
+
+    _, out, done = _run(world, go)
+    assert {k: v.status_code for k, v in out.items()} == {
+        "agent": 403, "member": 404, "org": 404, "read": 404, "read_org": 404, "version": 409,
+        "files": 409, "consent": 409, "shape": 422, "fault": 503, "off": 404}
+    assert "SECRET" not in json.dumps(out["fault"].detail)
+    assert done["state"] == "done"
+
+
+def test_r8_the_data_or_the_records_that_change_take_the_version_back(world) -> None:  # noqa: F811
+    async def go() -> Any:
+        await _install(world, "org")
+        bid, sha, _ = await _prepare(world)
+        seen = _ok(await _read(world, bid))
+        # The agent stages another record, so the counts that the owner read are old.
+        _ok(await _import(world, bid, sha, [{"data": {"name": "New", "amount": 1}}], key="more-0001"))
+        old, gone = await _press(world, bid, seen), await _read(world, bid)
+        again = _ok(await _publish(world, sha, bid))
+        seen = _ok(await _read(world, bid))
+        # A member of the org makes a record on the live version.
+        await _record(world.a, OWEN, world.pid, "invoice", {"title": "Late"})
+        late = _ok(await _read(world, bid))
+        mark = _state(world)
+        changed = await _press(world, bid, seen)
+        assert _state(world) == mark
+        return old, gone, again, late, changed
+
+    old, gone, again, late, changed = _run(world, go)
+    _no(old, "prepared_changed")
+    _no(gone, "not_prepared", 404)
+    assert again["migrated"]["invoice"]["added"] == 1
+    assert late["data_changed"] is True
+    _no(changed, "data_changed")
+
+
+def test_r8_with_no_self_approval_another_holder_approves_first(world, monkeypatch) -> None:  # noqa: F811
+    async def go() -> Any:
+        await _install(world, "org")
+        bid, _, got = await _prepare(world)
+        n = got["version"]["version"]
+        monkeypatch.setattr(get_settings(), "studio_self_install_orgs", "")
+        seen = _ok(await _read(world, bid))
+        mark = _state(world)
+        early = await _press(world, bid, seen)
+        assert _state(world) == mark
+        status, _ = await _route2("request_approval", world, OWEN, n)
+        assert status == 202
+        status, _ = await _route2("approve_approval", world, BEN, n)
+        assert status == 200 and _state(world) == mark
+        ready = _ok(await _read(world, bid))
+        return seen, early, ready, _ok(await _press(world, bid, ready)), n
+
+    seen, early, ready, done, n = _run(world, go)
+    assert seen["needs_approval"] is True and ready["needs_approval"] is False
+    _no(early, "approval_needed")
+    assert done["state"] == "done" and _installs(world) == {"org": n}
+
+
+async def _route2(name: str, w: Any, member: str, version: int) -> tuple[int, Any]:
+    """An approval route, which takes the version in its path."""
+    got = await _call(w.a, member, getattr(packages, name), package_id=w.pid, version=version,
+                      **({"request": _Body({})} if name == "approve_approval" else {}))
+    if isinstance(got, HTTPException):
+        return got.status_code, got.detail
+    return (202 if name == "request_approval" else 200), got
+
+
+def test_r8_a_person_restores_an_installed_app_and_an_agent_does_not(world) -> None:  # noqa: F811
+    async def go() -> Any:
+        await _install(world, "org", OPS)
+        rows = _data(world)
+        bid, _, _ = await _prepare(world)
+        _ok(await _press(world, bid, _ok(await _read(world, bid))))
+        mark = _state(world)
+        agent = await _restore(world, bid)
+        assert _state(world) == mark
+        done = _ok(await _restore(world, bid, key="restore-2", agent=False))
+        assert _data(world) == rows
+        undo = _ok(await _restore(world, done["before_backup_id"], key="undo-0001", agent=False))
+        return agent, done, undo
+
+    agent, done, undo = _run(world, go)
+    _no(agent, "installs_behind")
+    assert done["installs_behind"] == undo["installs_behind"] == []
+    v = undo["version"]["version"]
+    assert _installs(world) == {"org": v, OPS: v}
+    assert _data(world) == {world.r1: {"name": "One", "amount": 2, "double": 4}}
+
+
+def test_r8_the_stale_workflows_name_only_my_own(world) -> None:  # noqa: F811
+    def graph(name: str, owner: str, flt: dict[str, Any]) -> None:
+        with world.p.admin_engine.begin() as c:
+            from sqlalchemy import text
+            wid = c.execute(text(
+                "INSERT INTO workflows (name, owner_email, organization_id) "
+                "VALUES (:n, :o, CAST(:a AS uuid)) RETURNING id"),
+                {"n": name, "o": owner, "a": world.a}).scalar_one()
+            c.execute(text(
+                "INSERT INTO workflow_triggers (workflow_id, kind, config, organization_id) "
+                "VALUES (:w, 'event', CAST(:c AS jsonb), CAST(:a AS uuid))"),
+                {"w": wid, "a": world.a, "c": json.dumps(
+                    {"source": "studio", "filter": {"package_id": world.pid, **flt}})})
+
+    graph("s3d mine", OWEN, {"object": "ticket"})
+    graph("s3d theirs", ANA, {"object": "ticket"})
+    graph("s3d timer", OWEN, {"object": "invoice", "op": "breach", "timer": "gone"})
+    graph("s3d fine", OWEN, {"object": "invoice"})
+    try:
+        async def go() -> Any:
+            bid = (await _export(world))["backup_id"]
+            sha = await _draft(world, lambda d: d.update(
+                objects=[o for o in d["objects"] if o["name"] != "ticket"]))
+            return _ok(await _publish(world, sha, bid, remove_objects=["ticket"]))
+
+        got = _run(world, go)
+    finally:
+        with world.p.admin_engine.begin() as c:
+            from sqlalchemy import text
+            c.execute(text("DELETE FROM workflows WHERE name LIKE 's3d %'"))
+    assert got["state"] == data_publish.DONE
+    assert got["stale_workflows"] == [
+        {"object": "ticket", "name": "s3d mine"}, {"object": "ticket", "name": None},
+        {"object": "invoice", "name": "s3d timer"}]

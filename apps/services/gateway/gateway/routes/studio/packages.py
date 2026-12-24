@@ -2341,26 +2341,54 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                                                   studio_held=held)
             if version is None or version.manifest is None:
                 raise _not_found()
-            objects = version.manifest.get("objects") or []
-            plan = await _start_move(
-                db, user, pid, migration, objects, live_version, version.version)
-            result = await objects_store.sync_objects(
-                db, user.email, package_id=pid, objects=objects)
-            if result is None:
-                raise _not_found()
-            await _keep_install(db, user, pid, version, origin)
-            rows = await objects_store.list_objects(db, pid)
-            reach = ({} if tree is None
-                     else {"created": True, **await _reach_out(db, user, pid, version.version)})
-            answer = {"version": _version_out(version), "objects": [_object_out(o) for o in rows],
-                      "sync": _sync_out(result), **reach}
-            if plan is not None:
-                answer = await _end_move(db, user, migration, plan, objects, answer)
+            answer, result = await _land(db, user, pid, version, origin, reach=tree is not None,
+                                         migration=migration, live_version=live_version)
+    await _sync_audited(user, pid, version.version, result)
+    return answer
+
+
+async def _sync_audited(user: UserContext, pid: str, version: int,
+                        result: objects_store.SyncResult) -> None:
     if result.changed:
         await record_app_audit_bound(
             app_id=pid, user_email=user.email, kind="action",
-            app_version=version.version, detail=_sync_audit(version.version, result))
-    return answer
+            app_version=version, detail=_sync_audit(version, result))
+
+
+async def _land(db: Any, user: UserContext, pid: str, version: store.PackageVersion, origin: str,
+                *, reach: bool, migration: Migration | None = None,
+                live_version: int | None = None) -> tuple[dict[str, Any], objects_store.SyncResult]:
+    """Bring the tables, the records and the installs to *version*, which is live in
+    this transaction. The one path of a publish and of the press on a prepared
+    version (S3d).
+
+    A migration of an app that the org or a group installed needs a person. With no
+    press, the whole migration runs, and then :class:`_Prepared` takes it back. So
+    the counts that the person reads are the counts of the real run."""
+    objects = (version.manifest or {}).get("objects") or []
+    behind = [] if migration is None else (
+        await host_store.reach_of_publish(db, app_id=pid, version=version.version))[0]
+    press = None if migration is None else migration.press
+    moves: list[_InstallMove] = []
+    if press is not None and behind:
+        # The org lock comes before the lock of the installs, as in each publish.
+        await objects_store.lock_org(db)
+        moves = await _open_installs(db, user, pid, version, [s for s, _ in behind], press)
+    plan = await _start_move(db, pid, migration, objects, live_version)
+    result = await objects_store.sync_objects(db, user.email, package_id=pid, objects=objects)
+    if result is None:
+        raise _not_found()
+    await _keep_install(db, user, pid, version, origin)
+    await _move_installs(db, user, pid, version, moves)
+    rows = await objects_store.list_objects(db, pid)
+    answer = {"version": _version_out(version), "objects": [_object_out(o) for o in rows],
+              "sync": _sync_out(result),
+              **({"created": True, **await _reach_out(db, user, pid, version.version)}
+                 if reach else {})}
+    if plan is not None:
+        answer = await _end_move(db, user, migration, plan, objects, answer,
+                                 dry=press is None and bool(behind))
+    return answer, result
 
 
 @dataclass(frozen=True)
@@ -2375,34 +2403,100 @@ class Migration:
     deadline: float
     #: The screens that no browser compiled (:func:`_tree_checks`), for the answer.
     unchecked: tuple[str, ...] = ()
+    #: S3d. What the person agreed to, or None for a publish.
+    press: Press | None = None
+
+
+@dataclass(frozen=True)
+class Press:
+    """STU-MCP S3d. The press of a person on a prepared version: what they read."""
+
+    version: int
+    files_sha256: str | None
+    #: The consent hash of each install, by its scope.
+    consents: Mapping[str, str]
+
+
+class _Prepared(Exception):
+    """The migration ran to its end, and a person must approve it (S3d). The raise
+    rolls the transaction back, so the app did not change."""
+
+    def __init__(self, answer: dict[str, Any], live_version: int | None) -> None:
+        super().__init__("prepared")
+        self.answer, self.live_version = answer, live_version
+
+
+class _InstallMove(NamedTuple):
+    kind: str
+    subject: str
+    consent: str
+    was: int | None
 
 
 DRAFT_IS_LIVE = ("This draft is live already, so nothing was published. Push the new version "
                  "first, then publish it with the backup.")
-INSTALLS_BEHIND = ("The organization or a group installed this app, and that install keeps the old "
-                   "version. An old version cannot run on the new tables, so nothing was "
-                   "published. The owner of the app can remove these installs in Studio first: "
-                   "{scopes}.")
+NEEDS_PERSON = ("The organization or a group installed this app ({scopes}), so a person restores it. "
+                "Open the app in Studio, and press Backups.")
+APPROVAL_NEEDED = ("Version {version} needs the approval of another holder of studio:publish first. "
+                   "Nothing changed.")
 
 
-async def _no_install_behind(db: Any, pid: str, version: int) -> None:
-    """The install rule of a migration and of a restore, until S3d."""
-    behind, _ = await host_store.reach_of_publish(db, app_id=pid, version=version)
-    if behind:
-        raise data_publish.Refused("installs_behind", INSTALLS_BEHIND.format(
-            scopes=", ".join(scope for scope, _ in behind[:20])))
+async def _open_installs(db: Any, user: UserContext, pid: str, version: store.PackageVersion,
+                         scopes: Sequence[str], press: Press) -> list[_InstallMove]:
+    """The gates of ``POST .../install`` for each install of the org and of a group,
+    before any table changes (S3d): the right, the consent and the approval.
+    *version* is live in this transaction, so the gates read it."""
+    if not user.has_permission(SHARE_RIGHT):
+        raise _forbidden(NO_SHARE_RIGHT)
+    moves: list[_InstallMove] = []
+    # The approval of the org comes first, because a group install of code needs it too.
+    for scope in sorted(scopes, key=lambda s: s != "org"):
+        kind, subject = studio_app.install_scope(scope)
+        was = await host_store.install_at_scope(
+            db, app_id=pid, scope_kind=kind, scope_subject=subject)
+        agreed = await _check_consent(db, user, pid, kind, subject, version.manifest or {},
+                                      press.consents.get(scope))
+        target = await store.lock_for_install(db, user.email, pid)
+        if target is None:
+            raise _not_found()
+        if kind == "org":
+            now = await store.get_version(db, user.email, pid, version.version)
+            gate = await _org_gate(db, user, pid, target, now or version,
+                                   seen_version=press.version, files_sha256=press.files_sha256,
+                                   can_publish=True)
+            if gate.asked is not None:
+                raise data_publish.Refused(
+                    "approval_needed", APPROVAL_NEEDED.format(version=version.version))
+        else:
+            _approval_gate(pid, target)
+        moves.append(_InstallMove(kind, subject, agreed, None if was is None else was.version))
+    return moves
 
 
-async def _start_move(db: Any, user: UserContext, pid: str, migration: Migration | None,
-                      objects: Sequence[Any], live_version: int | None,
-                      version: int) -> data_publish.Plan | None:
+async def _move_installs(db: Any, user: UserContext, pid: str, version: store.PackageVersion,
+                         moves: Sequence[_InstallMove]) -> None:
+    """Move each install to *version*, as ``POST .../install`` does, with its audit row."""
+    for m in moves:
+        try:
+            kept, made = await studio_app.keep_scope_install(
+                db, app_id=pid, version=version.version, scope_kind=m.kind,
+                scope_subject=m.subject, member=user.email, manifest=version.manifest or {})
+        except host_store.InstallError as exc:
+            raise _refused(user, exc) from None
+        await record_app_audit_in(
+            db, app_id=pid, user_email=user.email, kind="action", app_version=kept.version,
+            detail={"op": "package.install", "scope_kind": m.kind, "scope": m.subject,
+                    "version": kept.version, "created": made, "consent_hash": m.consent,
+                    "from_version": m.was})
+
+
+async def _start_move(db: Any, pid: str, migration: Migration | None, objects: Sequence[Any],
+                      live_version: int | None) -> data_publish.Plan | None:
     """The first half of a migration: the records are out, and the tables are
-    ready for the sync. S3d opens an app with an install of the org or a group.
-    None for a plain publish."""
+    ready for the sync. None for a plain publish."""
     if migration is None:
         return None
     await data_publish.limit_time(db, migration.deadline)
-    await _no_install_behind(db, pid, version)
     backup = await data_backups.read(db, pid, migration.backup_id)
     if backup is None or backup.state != data_backups.READY:
         raise data_publish.Refused("no_backup", "This app has no such backup that is ready.")
@@ -2412,9 +2506,11 @@ async def _start_move(db: Any, user: UserContext, pid: str, migration: Migration
 
 
 async def _end_move(db: Any, user: UserContext, migration: Migration | None, plan: data_publish.Plan,
-                    objects: Sequence[Any], answer: dict[str, Any]) -> dict[str, Any]:
+                    objects: Sequence[Any], answer: dict[str, Any], *,
+                    dry: bool = False) -> dict[str, Any]:
     """The second half: the records are back, and the backup is used. The answer
-    goes on the row of the backup, so a later call reads the same one."""
+    goes on the row of the backup, so a later call reads the same one. With *dry*
+    it raises :class:`_Prepared` in place of that."""
     assert migration is not None
     via = _agent_via(user)
     answer["migrated"] = await data_publish.finish(
@@ -2423,7 +2519,11 @@ async def _end_move(db: Any, user: UserContext, migration: Migration | None, pla
     keys = {str(o["name"]): {str(f["key"]) for f in o.get("fields") or []} for o in objects}
     answer["stale_views"] = await views_store.stale_views(
         db, user.email, package_id=plan.backup.package_id, tables=keys)
+    answer["stale_workflows"] = await data_publish.stale_triggers(
+        db, user.email, plan.backup.package_id, objects)
     done = jsonable_encoder({**answer, "unchecked_screens": list(migration.unchecked)})
+    if dry:
+        raise _Prepared(done, plan.live_version)
     await data_publish.use(db, migration.backup_id, migration.job, done)
     await data_publish.audit(db, user.email, plan, done, via=via or None)
     return done
@@ -2528,10 +2628,12 @@ def _migration_sent(user: UserContext, body: Mapping[str, Any]
 
 
 async def _migrate(user: UserContext, pid: str, tree: str, notes: str, origin: str,
-                   backup_id: str, remove: tuple[str, ...]) -> dict[str, Any]:
+                   backup_id: str, remove: tuple[str, ...],
+                   press: Press | None = None) -> dict[str, Any]:
     """Run the migration as a job, or read the one that runs (STU-MCP S3b-2). The
     backup and *tree* name the job, so a repeat never starts a second one. The
-    answer is ``state`` ``running``, or the answer of the publish."""
+    answer is ``state`` ``running``, or the answer of the publish, or ``prepared``
+    when a person must approve the version first (S3d). *press* is that person."""
     async with _tenant_session() as db:
         with _store_errors():
             backup = await data_backups.read(db, pid, backup_id)
@@ -2554,12 +2656,14 @@ async def _migrate(user: UserContext, pid: str, tree: str, notes: str, origin: s
     if state == data_publish.RUNNING:
         # The job holds the row of the app, and the checks below wait for it.
         return _move_runs(backup_id, of_tree == tree)
-    unchecked = await _tree_checks(user, pid, tree)
+    if press is None and state == data_publish.PREPARED and of_tree == tree:
+        return {**result, "state": data_publish.PREPARED}
+    unchecked = [] if press is not None else await _tree_checks(user, pid, tree)
     async with _tenant_session() as db:
         job = await data_publish.claim(db, backup_id, tree)
     if job is not None:
         task = asyncio.get_running_loop().create_task(
-            _move_job(user, pid, tree, notes, origin, backup_id, job, remove, unchecked),
+            _move_job(user, pid, tree, notes, origin, backup_id, job, remove, unchecked, press),
             name="studio-data-migrate")
         _MOVES.add(task)
         task.add_done_callback(_MOVES.discard)
@@ -2568,6 +2672,8 @@ async def _migrate(user: UserContext, pid: str, tree: str, notes: str, origin: s
         state, of_tree, result, used = await data_publish.state(db, backup_id)
     if used and of_tree == tree and isinstance(result, dict):
         return {**result, "state": data_publish.DONE}
+    if state == data_publish.PREPARED and of_tree == tree:
+        return {**result, "state": data_publish.PREPARED}
     failed = await _take_failure(backup_id, tree)
     if failed is not None:
         raise failed
@@ -2605,7 +2711,7 @@ async def _still_allowed(user: UserContext) -> None:
 
 async def _move_job(user: UserContext, pid: str, tree: str, notes: str, origin: str,
                     backup_id: str, job: str, remove: tuple[str, ...],
-                    unchecked: list[str]) -> None:
+                    unchecked: list[str], press: Press | None = None) -> None:
     """The job. It runs in the context of the request, so the bound org is the
     org of the caller. It never raises, but for a cancel: a refusal goes on the
     row of the backup, and the next call reads it."""
@@ -2615,8 +2721,16 @@ async def _move_job(user: UserContext, pid: str, tree: str, notes: str, origin: 
         async with (data_publish.turn(str(user.organization_id), backup_id, job),
                     asyncio.timeout(seconds)):
             await _still_allowed(user)
-            await _publish_draft(user, pid, notes, None, origin, tree=tree, migration=Migration(
-                backup_id, job, remove, time.monotonic() + seconds, tuple(unchecked)))
+            migration = Migration(backup_id, job, remove, time.monotonic() + seconds,
+                                  tuple(unchecked), press)
+            if press is not None:
+                await _publish_prepared(user, pid, migration, press)
+                return
+            try:
+                await _publish_draft(
+                    user, pid, notes, None, origin, tree=tree, migration=migration)
+            except _Prepared as dry:
+                await _store_prepared(user, pid, tree, notes, migration, dry)
         return
     except data_backups.Lost:
         return  # another call took the job, or the backup went
@@ -2627,6 +2741,61 @@ async def _move_job(user: UserContext, pid: str, tree: str, notes: str, origin: 
     async with _tenant_session() as db:
         await data_publish.fail(db, backup_id, job, {
             "status": failed.status_code, "detail": jsonable_encoder(failed.detail)})
+
+
+async def _store_prepared(user: UserContext, pid: str, tree: str, notes: str,
+                          migration: Migration, dry: _Prepared) -> None:
+    """Write the version that waits for a person (S3d). It is not live, and no table
+    and no record changed. The draft and the live version must be those of the dry
+    run."""
+    known, held = await _catalog(user), await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            named = await store.name_draft_tree(db, user.email, pid, tree)
+            if named is None:
+                raise _not_found()
+            if await store.live_version(db, pid) != dry.live_version:
+                raise data_publish.Refused("data_changed", data_publish.DATA_CHANGED)
+            version = await store.publish_version(
+                db, user.email, pid, notes, catalog=known, expected_hash=named.manifest_hash,
+                files_expected_hash=named.files_sha256, via=_agent_via(user), live=False,
+                studio_held=held)
+            if version is None:
+                raise _not_found()
+            answer = jsonable_encoder({**dry.answer, "version": _version_out(version),
+                                       "created": False})
+            await data_publish.put_prepared(db, pid, migration.backup_id, migration.job, {
+                "version": version.version, "tree": tree,
+                "remove_objects": list(migration.remove_objects),
+                **{k: answer[k] for k in ("migrated", "stale_views", "stale_workflows")}}, answer)
+
+
+async def _publish_prepared(user: UserContext, pid: str, migration: Migration,
+                            press: Press) -> None:
+    """The press of the owner on a prepared version (S3d): the version, the records
+    and each install move in one transaction."""
+    known, held = await _catalog(user), await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            await data_publish.limit_time(db, migration.deadline)
+            package = await store.get_package(db, user.email, pid, for_update=True)
+            if package is None:
+                raise _not_found()
+            await objects_store.lock_org(db)
+            waits = await data_publish.lock_prepared(db, migration.backup_id)
+            if waits is None or waits["version"] != press.version:
+                raise data_publish.Refused("prepared_changed", PREPARED_CHANGED)
+            version = await store.make_live(
+                db, user.email, pid, press.version, catalog=known, studio_held=held)
+            if version is None:
+                raise _not_found()
+            _, result = await _land(db, user, pid, version, ORIGIN_IDE, reach=True,
+                                    migration=migration, live_version=package.live_version)
+    await _sync_audited(user, pid, press.version, result)
+
+
+PREPARED_CHANGED = ("The prepared version changed after you read it, so nothing was published. Read it "
+                    "again.")
 
 
 def _job_failed(exc: Exception, what: str, slow_text: str, outcome: str,
