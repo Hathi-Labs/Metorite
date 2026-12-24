@@ -516,6 +516,22 @@ _THE_USAGE_REPORT_CALLER = "apps/services/gateway/gateway/routes/admin/usage.py"
 #: row (``team_channels/payer.py``), never from the signed body (R11). The
 #: entry is NARROWED by ``test_the_group_voice_notes_touch_only_the_transcribe_client``.
 _THE_GROUP_VOICE_CALLER = "apps/services/gateway/gateway/routes/team_chats/voice.py"
+#: ⚠️ **The NINETEENTH entry — the landing decision, SGN-1, task 6614,
+#: 2026-12-23 — and the argument.**
+#:
+#: ``acb_auth/landing.py`` reaches ``resolve_for_signin``, so it CAN allocate a
+#: seat. It is the same call site as ``routes/signin.py``: that route is its one
+#: caller (``test_the_landing_has_one_caller``), at the completion of a sign-in.
+#: It refuses an address with no proof before it asks, and it does not ask for a
+#: paused or a removed person.
+#:
+#: **Why it had to be added.** The decision reads the person row first and asks
+#: the Console second (``signin_and_joining.md`` §4.1). That order is a rule of
+#: ``acb_auth``, and not of a route.
+#:
+#: 📌 The address is the authenticated context's (R11). The entry is NARROWED by
+#: ``test_the_landing_touches_only_the_resolve``.
+_THE_LANDING_CALLER = "packages/acb_auth/acb_auth/landing.py"
 _ALLOWED_CALLERS = (
     _THE_IN_PRODUCT_AI_CALLER,
     _THE_ONE_CALLER,
@@ -535,6 +551,7 @@ _ALLOWED_CALLERS = (
     _THE_SANDBOX_METER_CALLER,
     _THE_USAGE_REPORT_CALLER,
     _THE_GROUP_VOICE_CALLER,
+    _THE_LANDING_CALLER,
 )
 
 #: The ONLY names ``jobs/headless_turn.py`` may read from ``console_resolve``:
@@ -709,6 +726,23 @@ def test_the_group_voice_notes_touch_only_the_transcribe_client() -> None:
     audio."""
     used, imported = _console_resolve_names(_tree(_REPO / _THE_GROUP_VOICE_CALLER))
     assert (used | imported) == {"transcribe_on_console", "router_is_wired"}
+
+
+def test_the_landing_touches_only_the_resolve() -> None:
+    """``acb_auth/landing.py`` is on the list for THREE names (SGN-1)."""
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_LANDING_CALLER))
+    assert (used | imported) == {"CONSOLE_UNAVAILABLE", "is_wired", "resolve_for_signin"}
+
+
+def test_the_landing_has_one_caller() -> None:
+    """``resolve_landing`` may allocate a seat, so only the completion of a
+    sign-in may call it (SGN-1). Every other file of the scan stays off it."""
+    callers = sorted(
+        str(p.relative_to(_REPO)).replace("\\", "/")
+        for p in _python_files()
+        if "resolve_landing" in p.read_text(encoding="utf-8")
+    )
+    assert callers == sorted([_THE_ONE_CALLER, _THE_LANDING_CALLER])
 
 
 def test_the_headless_meter_touches_only_the_run_spend_client() -> None:
