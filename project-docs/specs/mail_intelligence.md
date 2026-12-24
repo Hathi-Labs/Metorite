@@ -617,7 +617,7 @@ A clearer fact never takes the place of a number, because the number is the only
 These cases stay apart:
 
 - Two facts with two numbers, also in one thread. A reminder with no number then joins one of the two, and makes no third row.
-- One source of one mail that gives the fact with and without a number. They stay two when another source repeats that number later, because the row names the first source.
+- One source of one mail that gives the fact with and without a number, in the first mail of the number. They stay two when another source repeats that number later, because the row names the first source.
 - Two mails in two threads, also inside 21 days.
 - A fact with no number that the member marked as done or dismissed, and then a number. No later mail removes a row with a mark.
 
