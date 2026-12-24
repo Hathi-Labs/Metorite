@@ -468,7 +468,7 @@ def build_signed_bodies(
     ``above_quote`` (WS-17 SG-5a, §23.3.6 decision 2): the dedupe and the
     swap below count the signature text only when its first match starts
     above the quote (:func:`held_above_quote`). The insert then cuts the text
-    at that same quote. A send passes ``SignatureForms.rendered``. False keeps
+    at that same quote. A send passes ``SignatureForms.above_quote``. False keeps
     the search and the split of main, so a ``custom`` signature keeps its
     bytes (decision 3).
 
@@ -787,7 +787,7 @@ class SignatureForms:
         SG-5a (§23.3.6 decisions 2 and 3). A ``rendered`` form counts only
         when :func:`held_above_quote` holds, and the search checks the short
         form too, so a compact body sent as ``new`` keeps its one form. The
-        caller passes ``rendered`` to ``build_signed_bodies`` as
+        caller passes :meth:`above_quote` to ``build_signed_bodies`` as
         ``above_quote``, so the send signs where it found the form. Each
         other mailbox keeps the search of main. ``quoted_thread`` is the
         keyword of ``build_signed_bodies``.
@@ -958,7 +958,7 @@ async def resolve_signature(db: Any, account_id: str, kind: str) -> str:
 
     A send does not call this. It calls :func:`signature_forms`, takes the
     form from :meth:`SignatureForms.for_body`, and passes
-    ``SignatureForms.rendered`` to :func:`build_signed_bodies` (SG-5a)."""
+    ``SignatureForms.above_quote`` to :func:`build_signed_bodies`."""
     _check_kind(kind)
     return (await signature_forms(db, account_id)).of(kind)
 
