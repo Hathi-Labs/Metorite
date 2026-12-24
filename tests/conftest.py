@@ -15,14 +15,17 @@ from tests import _route_cache
 from tests._kept_fakes import KeptFakes
 
 # Task 6763: a full memory limit must kill a test run first, and not the systemd manager of
-# the user or a lane. The workers of xdist inherit it. A job of heavy.sh has 300 and keeps it.
+# the user or a lane. The workers of xdist inherit it. A job of heavy.sh (HEAVY_JOB) has
+# 300 and keeps it. A service of the user manager starts at 200, so 0 is not the only start.
 OOM_SCORE_ADJ = 500
 
 
 def die_first_when_memory_is_full(path: str = "/proc/self/oom_score_adj") -> None:
+    if os.environ.get("HEAVY_JOB"):
+        return
     try:
         with open(path, "r+", encoding="ascii") as f:
-            if f.read().strip() == "0":
+            if int(f.read()) < OOM_SCORE_ADJ:
                 f.seek(0)
                 f.write(str(OOM_SCORE_ADJ))
     except (OSError, ValueError):

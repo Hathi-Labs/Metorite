@@ -512,35 +512,61 @@ LINUX = pytest.mark.skipif(not ADJ.exists(), reason="Linux only")
 def test_the_command_and_its_children_die_first_when_memory_is_full(env):
     """Task 6763: the kernel killed the systemd manager of the user, and not a test."""
     e, tmp, _ = env
-    out, more = tmp / "adj", str(int(ADJ.read_text()) + 7)
+    out, more = tmp / "adj", str(min(1000, int(ADJ.read_text()) + 7))
     read = f"cat {ADJ}"
     start(e, "bash", "-c", f"{read} > {out}; bash -c '{read}' >> {out}", HEAVY_OOM_ADJ=more).wait(timeout=60)
     assert out.read_text().split() == [more, more]
 
 
 @LINUX
-@pytest.mark.parametrize("adj", ["-1000", "nonsense"])
-def test_a_higher_score_of_the_caller_stays_and_a_refused_write_does_not_stop_the_command(env, adj):
+def test_a_higher_score_of_the_caller_stays_and_heavy_sh_keeps_its_own(env):
     e, tmp, _ = env
-    out = tmp / "adj"
-    assert start(e, "bash", "-c", f"cat {ADJ} > {out}", HEAVY_OOM_ADJ=adj).wait(timeout=60) == 0
-    assert out.read_text() == ADJ.read_text()
+    out, mine = tmp / "adj", int(ADJ.read_text())
+    if mine > 980:
+        pytest.skip("no room above the score of this run")
+    show = f"cat {ADJ} /proc/$PPID/oom_score_adj > {out}"
+    # The caller is 10 above the setting: the command keeps the score of the caller.
+    high = ["bash", "-c", f"echo {mine + 10} > {ADJ}; exec bash {HEAVY} -- bash -c '{show}'"]
+    subprocess.run(high, env={**e, "HEAVY_OOM_ADJ": str(mine + 5)}, check=True, timeout=60)
+    assert out.read_text().split() == [str(mine + 10)] * 2
+    # The caller is below it: the command rises, and heavy.sh stays.
+    start(e, "bash", "-c", show, HEAVY_OOM_ADJ=str(mine + 5)).wait(timeout=60)
+    assert out.read_text().split() == [str(mine + 5), str(mine)]
 
 
 @LINUX
-def test_a_pytest_run_outside_the_queue_dies_before_a_queued_job(tmp_path):
+def test_a_refused_score_does_not_stop_the_command(env):
+    e, tmp, _ = env
+    job = start(e, "touch", str(tmp / "ran"), HEAVY_OOM_ADJ="nonsense")
+    _, err = job.communicate(timeout=60)
+    assert (job.returncode, err) == (0, "") and (tmp / "ran").exists()
+
+
+@LINUX
+def test_a_pytest_run_outside_the_queue_dies_before_a_queued_job(env, monkeypatch):
     """Else the kernel kills the jobs that waited for memory, and spares the others."""
     from tests import conftest
 
+    e, tmp, _ = env
     default = int(HEAVY.read_text(encoding="utf-8").split("HEAVY_OOM_ADJ:-")[1].split("}")[0])
     assert 0 < default < conftest.OOM_SCORE_ADJ
-    for before, after in (("0", str(conftest.OOM_SCORE_ADJ)), (str(default), str(default)), ("900", "900")):
-        f = tmp_path / "adj"
+    f, top = tmp / "adj", str(conftest.OOM_SCORE_ADJ)
+
+    def after(before: str) -> str:
         f.write_text(before + "\n", encoding="ascii")
         conftest.die_first_when_memory_is_full(str(f))
-        assert f.read_text(encoding="ascii").strip() == after
-    conftest.die_first_when_memory_is_full(str(tmp_path / "missing"))
-    assert int(ADJ.read_text()) != 0, "this very run has no raised score"
+        return f.read_text(encoding="ascii").strip()
+
+    monkeypatch.delenv("HEAVY_JOB", raising=False)
+    # 200: a service of the user manager starts there.
+    assert [after(s) for s in ("0", "200", "900", "junk")] == [top, top, "900", "junk"]
+    conftest.die_first_when_memory_is_full(str(tmp / "missing"))
+    monkeypatch.setenv("HEAVY_JOB", "1")
+    assert after(str(default)) == str(default)
+    # heavy.sh sets that mark for its command, and this very run has a raised score.
+    e.pop("HEAVY_JOB", None)
+    assert start(e, "bash", "-c", '[ -n "$HEAVY_JOB" ]').wait(timeout=60) == 0
+    assert int(ADJ.read_text()) != 0
 
 
 @pytest.mark.parametrize(("code", "said"), [("kill -TERM $$", True), ("kill -9 $$", True), ("exit 1", False)])
