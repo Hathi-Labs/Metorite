@@ -49,6 +49,7 @@ The control address is `WA_GROUP_TRIAL_CONTROL`, default `127.0.0.1:8096`. The s
 | `/v2/status` | 200 `{"state","qr","qr_expires_at","name","device"}`. The state is `none`, `pairing`, `connected`, `disconnected`, `logged_out` or `banned`. `qr` comes only while a code runs |
 | `/v2/groups` | 200 `{"groups":[{"id","title","size"}]}`. 409 `{"error":"not_connected"}` |
 | `/v2/cancel` | 200 with the status body. `none` when the pairing ended. The current state when a device is paired, because a cancel never logs a paired device out |
+| `/v2/people` | 200 `{"people":[{"phone","lid"}],"whole"}` for the group that the body names: `{"group":"<JID>"}`. It leaves out this device. `whole` is false when a person can be missing. 409 `{"error":"not_connected"}` or `{"error":"not_in_group"}` |
 | `/v2/logout` | 200 `{"state":"none"}`. The service logs the device out at WhatsApp, stops it and deletes its folder. With no answer of WhatsApp, the folder goes all the same |
 | Each path | 401 for a bad time, signature or envelope, with no answer header |
 
@@ -107,6 +108,8 @@ It keeps the text of a group message, a caption, the question of a poll, an edit
 - A note never holds a message. A failed note gets no second try, and its message stays a label.
 - A delete that the gateway took ends the fetch of its note.
 - `state.json` counts `voice_sent` and `voice_lost`, with the short code of the last loss in `last_voice_error`.
+
+**A tag is one yes or no.** A new message that mentions the linked device has `mentions_me`. The service compares the mention data of WhatsApp with the phone JID and the LID of its own device (`tag.go`). It never reads the text for a tag, and it never sends who else is mentioned. The field is on the wire only when it is true.
 
 It drops the rest, and keeps a count of each:
 

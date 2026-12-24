@@ -6,7 +6,8 @@ is the one reader. It reads the value on each call, so a reload of the
 settings (SIGHUP, ``docs/flag_reload.md``) applies with no restart.
 
 The flag gates the routes of ``routes/admin/team_channel_policy.py``. It
-also gates the run path: ``run_tools.open_channel_run`` opens no run, and
+also gates the run path of each channel that is not a linked WhatsApp group
+(:func:`channel_open`): ``run_tools.open_channel_run`` opens no run, and
 ``adapters.send_to_channel`` and the email adapter (``email_adapter.py``)
 send nothing, while the flag does not hold the org. The gate of a group
 write (``routes/admin/_common.assert_group_rule_gate``) reads a stored
@@ -37,6 +38,12 @@ only.
 same form. :func:`team_chats_day_push_allowed` is its one reader, and it also
 needs ``TEAM_CHATS_ORGS``. It gates the morning push of the groups, which
 reaches the phone of a person. The flip is the owner's only.
+
+``TEAM_CHATS_REPLY_ORGS`` (FO-71b, task 6168, ``whatsapp_assistant_channel.md``
+§19.3) lets Mira answer in a linked WhatsApp group when a person of the company
+tags her. :func:`team_chats_reply_allowed` is its one reader, and it also needs
+the lists of Connect WhatsApp. It needs no ``TEAM_CHANNELS_ORGS``. The flip is
+the owner's only, because an answer reaches real people.
 """
 
 from __future__ import annotations
@@ -86,6 +93,20 @@ def team_chats_voice_allowed(organization_id: str | None) -> bool:
     is open for it too (``team_chats.md`` §7.11 item 10)."""
     return _listed("team_chats_voice_orgs", organization_id) and team_chats_connect_allowed(
         organization_id)
+
+
+def team_chats_reply_allowed(organization_id: str | None) -> bool:
+    """True when ``TEAM_CHATS_REPLY_ORGS`` opens the org, and Connect WhatsApp
+    is open for it too. Off, no tag of a group is stored (FO-71b)."""
+    return _listed("team_chats_reply_orgs", organization_id) and team_chats_connect_allowed(
+        organization_id)
+
+
+def channel_open(organization_id: str | None, linked: bool) -> bool:
+    """True when the org may run and send in this channel. A linked WhatsApp group
+    asks ``TEAM_CHATS_REPLY_ORGS``, and each other channel asks
+    ``TEAM_CHANNELS_ORGS`` (FO-71b)."""
+    return (team_chats_reply_allowed if linked else team_channels_allowed)(organization_id)
 
 
 def team_chats_day_push_allowed(organization_id: str | None) -> bool:

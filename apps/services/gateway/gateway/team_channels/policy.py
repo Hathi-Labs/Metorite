@@ -23,6 +23,8 @@ Rules that must stay true:
   (:data:`ACTION_APPS`). A new name comes with no migration.
 * A CRM field is a core field of the kind only (A9): a field of the record
   model, and not a field of ``MirrorFields`` or a projected field.
+* A policy row does not turn the answers of Mira on. Only :func:`set_answers_on`
+  does (FO-71b part 5, migration 831), and its caller has the confirmed notice.
 """
 
 from __future__ import annotations
@@ -310,6 +312,16 @@ DELETE FROM team_channel_policies
 RETURNING channel_id::text AS channel_id
 """
 
+#: ``clock_timestamp()``: the time of the write itself. A time of the start of
+#: the transaction could be older than a link that committed in between.
+_ANSWERS_SQL = f"""
+UPDATE team_channel_policies
+   SET answers_on_at = clock_timestamp()
+ WHERE organization_id = {_BOUND_ORG}
+   AND channel_id = CAST(:cid AS uuid)
+RETURNING channel_id
+"""
+
 #: The titles of the ACTIVE channels whose policy binds one group.
 _BOUND_TITLES_SQL = f"""
 SELECT c.title
@@ -330,6 +342,22 @@ SELECT id::text AS id
  WHERE organization_id = CAST(:vis_org AS uuid)
    AND id = ANY(CAST(:ids AS uuid[]))
    AND {clause}
+"""
+
+
+#: The live projects that the visibility of a group admits, by name.
+_GROUP_PROJECTS_SQL = """
+SELECT p.id::text AS id, p.name, up.name AS parent
+  FROM pm_projects p
+  LEFT JOIN pm_projects up
+         ON up.id = p.parent_project_id
+        AND up.organization_id = p.organization_id
+ WHERE p.organization_id = CAST(:vis_org AS uuid)
+   AND p.archived_at IS NULL
+   AND p.status <> 'archived'
+   AND p.personal_owner IS NULL
+   AND {clause}
+ ORDER BY lower(p.name), p.id
 """
 
 
@@ -386,6 +414,13 @@ async def group_projects(db: Any, visibility: Any, ids: list[str]) -> set[str]:
     return {str(r._mapping["id"]) for r in rows}
 
 
+async def group_project_names(db: Any, visibility: Any) -> list[dict[str, Any]]:
+    """Each live project that *visibility* admits, with its parent, by name."""
+    sql = _GROUP_PROJECTS_SQL.format(clause=visibility.project_clause("p.id"))
+    rows = (await db.execute(text(sql), dict(visibility.params))).all()
+    return [dict(r._mapping) for r in rows]
+
+
 async def _check_limit_a(db: Any, group_subject: str, scope: dict[str, Any]) -> None:
     """Limit (a): the policy names only what the bound group can read."""
     read = await bound_group_read(db, group_subject)
@@ -439,6 +474,16 @@ async def save_policy(
         "by": (updated_by or "").strip().lower(),
     })).first()
     return _policy(row)
+
+
+async def set_answers_on(db: Any, channel_id: Any) -> bool:
+    """Turn the answers of Mira on in *channel_id* (FO-71b part 5). True when the
+    channel has a policy row. The caller holds the confirmed notice of an admin
+    (TR7). :func:`delete_policy` turns them off."""
+    cid = _channel_uuid(channel_id)
+    if cid is None:
+        return False
+    return (await db.execute(text(_ANSWERS_SQL), {"cid": cid})).first() is not None
 
 
 async def delete_policy(db: Any, channel_id: Any) -> bool:
