@@ -1028,14 +1028,14 @@ The path is the path of a voice note (§7.11), with these differences.
 
 #### 7.15.4 How a file goes away
 
-The row goes in the same transaction as its cause, and no read finds the file after that.
+The row goes in the same transaction as its cause, and no read finds the file after that. A Disconnect is the one exception: its files go in the next transaction.
 
 | Cause | How the row goes |
 |---|---|
 | The sender or a group admin deletes the message | `ingest.apply_change` deletes the row in a statement after its UPDATE, because the message row stays as a mark |
 | `forget-sender` (§5.1), `keep_days`, or an admin removes the group | The cascade of the message |
 | An admin unlinks the group | `wa_link.unlink_group` deletes each row of the group. The messages stay (§7.12.6). A new link brings no old file |
-| An admin disconnects the number | `wa_link.set_disconnected` deletes each row of the org |
+| An admin disconnects the number | `_drop_files` in `routes/team_chats/whatsapp.py` deletes each row of the org, after the device row forgot its number |
 | A purge of the org | The cascade. The purge door then deletes the objects of the org, last and for 60 seconds at most. Its receipt says when some may stay |
 
 These keep the file: an edit of the message, a device that logs out or is banned, Advanced Chat Privacy turned on later, and an org that leaves the flag. The messages stay in each of those cases too.
@@ -1045,7 +1045,7 @@ These keep the file: an edit of the message, a device that logs out or is banned
 1. It deletes each key of `team_channel_file_drops`, with no wait and no brake. So the bytes of a deleted photo stay one hour at most, while the store answers.
 2. It lists the keys of the slug `team-chats`. A key that no row names is an orphan of a process that ended in the middle. It goes after one hour. More than 20 orphans stay, and so does each orphan of an org with no file in the store. One error line says so. A database that lost its rows looks the same.
 
-**The order of the locks.** An ingest and an unlink lock the group first, then the device, the link, the message and the file. A Disconnect uses two transactions. The first one forgets the device, and no new file comes in after it. The second one deletes the files, and it tries three times. So a busy group never stops a Disconnect. When the second one fails, one error line names the org.
+**The order of the locks.** An ingest and an unlink lock the group first, then the device, the link, the message and the file. A Disconnect uses two transactions. The first one forgets the device, and no new file comes in after it. The second one deletes the files, and it tries three times. So a busy group never stops a Disconnect. When the second one fails, one error line names the org. When the process stops between the two, the files stay with no line. The next Disconnect of the org deletes them.
 
 **A backup keeps a deleted file** until that backup ends.
 

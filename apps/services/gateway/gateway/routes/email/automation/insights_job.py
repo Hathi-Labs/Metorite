@@ -37,9 +37,15 @@ while the screen is off.
 3. For each other message: fetch and parse up to
    ``insights_screen.FILE_LIMIT`` files (each fetch in its own session, each
    parse with no session), then the screen (stage 1), then one extraction
-   for each file and the body (stage 2). Then the writes, each in its own
-   session through ``write_facts``, the ONE writer of ``email_insights``:
+   for each file and the body (stage 2). Then the writes, in one transaction
+   through ``write_facts``, the ONE writer of ``email_insights``:
    the files with real words, the body, and the files that OCR read.
+
+**One mail, one transaction** (WS-MIQ MIQ-9l, ``mail_intelligence.md`` §5.1).
+:func:`_write_mail` stores each fact of a mail and its mark together. So a
+fault or a restart in the middle leaves the mail unread, and a later batch
+reads it again. Each source has a savepoint. On the last try, a source that
+fails loses its own facts only, and ``gave_up`` counts the mail.
 
 **The stored text of a file** (WS-MIQ MIQ-9f, ``mail_intelligence.md`` §5.1).
 For an org on ``EMAIL_ATTACHMENT_TEXT_ORGS``, a file with a ``done`` row in
@@ -47,9 +53,10 @@ For an org on ``EMAIL_ATTACHMENT_TEXT_ORGS``, a file with a ``done`` row in
 that a scan gives facts, because the job runs no OCR itself. With the flag off
 the job sends no SQL to that table.
 
-🔴 **No session is open during a model call or a parse.** Each write opens a
-new session, so a failed write never aborts a session that another write
-then commits (H-249).
+🔴 **No session is open during a model call or a parse.** The write session
+opens after the last model call. It holds the lock of the mailbox, so a slow
+call inside it would stop each other writer. A failed write never aborts the
+work of another one, because it has its own savepoint (H-249).
 
 **The budget (§13.6).** ``llm_cap.calls_today`` reads the one counter. At
 100 % of ``EMAIL_LLM_DAILY_CALLS`` the job makes no call. At 50 % or more,
@@ -88,11 +95,13 @@ from gateway.routes.email.automation.insights_extract import (
 )
 from gateway.routes.email.automation.insights_store import (
     Money,
+    WriteResult,
     insights_enabled,
+    lock_mailbox,
     opt_in_sql,
     write_facts,
 )
-from gateway.routes.email.core import _log, _tenant_session
+from gateway.routes.email.core import _log, _savepoint, _tenant_session
 from sqlalchemy import text
 
 __all__ = [
@@ -501,13 +510,18 @@ _MARK_READ_SQL = text(
     "WHERE account_id = CAST(:aid AS uuid) AND id = ANY(CAST(:ids AS uuid[])) "
     "AND insights_at IS NULL")
 
-_ADD_TRY_SQL = text(
+_ADD_TRY = (
     "UPDATE email_messages SET insights_tries = insights_tries + 1, "
     "insights_busy_since = NULL, "
     "insights_at = CASE WHEN insights_tries + 1 >= :max_tries THEN now() "
     "ELSE insights_at END "
     "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid) "
-    "RETURNING insights_tries")
+    "{unread}RETURNING insights_tries")
+# A mail that another runner finished gets no try from this one (MIQ-9l). Else
+# a complete mail can count in ``gave_up``.
+_ADD_TRY_SQL = text(_ADD_TRY.format(unread="AND insights_at IS NULL "))
+# For :func:`_write_mail`, whose good sources marked the mail just before.
+_ADD_LAST_TRY_SQL = text(_ADD_TRY.format(unread=""))
 
 
 # One counted wait. The first wait starts the clock. A wait past
@@ -528,6 +542,24 @@ _CLEAR_BUSY_SQL = text(
     "UPDATE email_messages SET insights_busy_since = NULL "
     "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid) "
     "AND insights_busy_since IS NOT NULL")
+
+
+# The parents of the facts, locked to the end of the transaction. The foreign
+# keys of an INSERT take the same locks. ⚠️ Keep this order: the mailbox lock,
+# the org, the account, the mail. The purges and the disconnect lock the org or
+# the account first, and their cascade takes the mail after it. With the mail
+# first here, the two stop each other. KEY SHARE waits for a delete only, so the
+# sync still writes its columns of the account.
+_LOCK_ORG_SQL = text(
+    "SELECT 1 FROM organization WHERE id = CAST(:org AS uuid) FOR KEY SHARE")
+_LOCK_ACCOUNT_SQL = text(
+    "SELECT 1 FROM email_accounts WHERE id = CAST(:aid AS uuid) FOR KEY SHARE")
+# The mail of the write. Its tries and its mark do not change, and a delete
+# waits. It is the lock that an UPDATE of the row takes.
+_LOCK_MAIL_SQL = text(
+    "SELECT insights_tries, insights_at FROM email_messages "
+    "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid) "
+    "FOR NO KEY UPDATE")
 
 
 def _suffix(name: Any) -> str:
@@ -698,52 +730,90 @@ async def _extract(source: Source, domains: tuple[str, ...], stats: BatchStats) 
     return checked.facts
 
 
-async def _write(account_id: str, message_id: str, attachment_id: str | None,
-                 facts: list[Any], stats: BatchStats,
-                 numbers: set[Money]) -> None:
-    """One write, in its OWN session, through the one writer (H-249).
+async def _write_mail(account_id: str, message_id: str,
+                      sources: list[tuple[str | None, list[Any]]],
+                      stats: BatchStats) -> None:
+    """Write the facts of each source of one mail, in ONE transaction, through
+    the one writer (WS-MIQ MIQ-9l, ``mail_intelligence.md`` §5.1).
 
-    *numbers* holds the numbered facts that the earlier writes of this mail
-    committed. This write reads them, and it adds its own (MIQ-9j). ⚠️ It adds
-    them after the session closed. A number whose commit failed must never
-    drop the equal fact of the text."""
+    A restart in the middle stores nothing. The locks come first, in one order,
+    also for a mail with no amount: ``insights_store.lock_mailbox``, the org,
+    the account and the mail (:data:`_LOCK_ORG_SQL`).
+
+    **Another runner can finish the mail during the model calls** (the hook and
+    the backfill script). The batch takes only mail with no mark. So a mark here,
+    with tries left, is the mark of a complete read. This write then stores
+    nothing and adds no try. Two answers of a model can name one order in two
+    ways. When the other runner GAVE UP, this write goes on.
+
+    * An error with tries left raises, and rolls back each source. The caller
+      adds the try, and a later batch reads the whole mail again.
+    * An error on the LAST try costs its own source only, because no later
+      batch reads the mail. The try goes into the same transaction. It marks
+      the mail, and ``gave_up`` counts it.
+    * An opt-out during the writes stores nothing, on each try.
+
+    ⚠️ A lost connection or a failed commit is no error of one source. It raises
+    on the last try too, and the mail then keeps no fact. When only the answer of
+    the commit is lost, the facts and the mark stay, and no try is added.
+
+    *stats* and the log lines count a fact only after the commit."""
+    #: The numbered facts of the sources before (MIQ-9j).
+    numbers: set[Money] = set()
+    done: list[tuple[str | None, WriteResult]] = []
+    failed: list[str] = []
     async with _tenant_session() as db:
-        result = await write_facts(db, account_id, message_id, attachment_id,
-                                   VERSION, facts, numbers=frozenset(numbers))
-        if result.refused is None:
+        await lock_mailbox(db, account_id)
+        await db.execute(_LOCK_ORG_SQL, {"org": current_tenant()})
+        box = (await db.execute(_LOCK_ACCOUNT_SQL, {"aid": account_id})).fetchone()
+        mail = None if box is None else (await db.execute(_LOCK_MAIL_SQL, {
+            "aid": account_id, "mid": message_id})).fetchone()
+        if mail is None:
+            _log.info("email.insights.mail_gone", account_id=account_id,
+                      message_id=message_id)
+            return
+        if mail.insights_at is not None and mail.insights_tries < MAX_TRIES:
+            _log.info("email.insights.already_read", account_id=account_id,
+                      message_id=message_id)
+            return
+        last_try = mail.insights_tries + 1 >= MAX_TRIES
+        for att_id, facts in sources:
+            try:
+                async with _savepoint(db):
+                    result = await write_facts(db, account_id, message_id, att_id,
+                                               VERSION, facts, numbers=frozenset(numbers))
+            except Exception as exc:
+                if not last_try:
+                    raise
+                failed.append(type(exc).__name__)
+                continue
+            if result.refused == "not_opted_in":
+                raise _OptedOut
+            # ⚠️ After the savepoint. A number whose write failed must never
+            # drop the equal fact of the text.
+            numbers.update(result.numbers)
+            done.append((att_id, result))
+        ids = {"aid": account_id, "mid": message_id}
+        if failed:
+            await db.execute(_ADD_LAST_TRY_SQL, {**ids, "max_tries": MAX_TRIES})
+        else:
             # The mail is read: its wait, if any, is over.
-            await db.execute(_CLEAR_BUSY_SQL, {"aid": account_id, "mid": message_id})
-    if result.refused == "not_opted_in":
-        raise _OptedOut
-    numbers.update(result.numbers)
-    stats.facts += result.written
-    stats.kept += result.kept
-    stats.drops["write_dropped"] += result.dropped
-
-
-async def _write_scans(account_id: str, message_id: str,
-                       scans: list[tuple[str | None, list[Any]]],
-                       stats: BatchStats, numbers: set[Money]) -> None:
-    """The writes of the files that OCR read, after the body.
-
-    ⚠️ The body write marked the mail read, also with no fact. So a scan whose
-    write fails loses its facts for good, and no later batch reads the mail.
-    Each scan writes by itself, so one failure loses that scan only. Then the
-    first error goes to the caller, which adds a try. An opt-out ends the
-    batch at once."""
-    failed: Exception | None = None
-    for att_id, facts in scans:
-        try:
-            await _write(account_id, message_id, att_id, facts, stats, numbers)
-        except _OptedOut:
-            raise
-        except Exception as exc:
-            _log.warning("email.insights.scan_write_failed", account_id=account_id,
-                         message_id=message_id, error_type=type(exc).__name__)
-            if failed is None:
-                failed = exc
-    if failed is not None:
-        raise failed
+            await db.execute(_CLEAR_BUSY_SQL, ids)
+    for att_id, result in done:
+        stats.facts += result.written
+        stats.kept += result.kept
+        stats.drops["write_dropped"] += result.dropped
+        if result.refused is None:
+            _log.info("email.insights.write", account_id=account_id,
+                      message_id=message_id, attachment_id=att_id,
+                      written=result.written, kept=result.kept,
+                      deleted=result.deleted, dropped=result.dropped,
+                      extractor_version=VERSION)
+    if failed:
+        stats.failed += 1
+        _log.warning("email.insights.gave_up", account_id=account_id,
+                     message_id=message_id, lost_sources=len(failed),
+                     error_type=failed[0])
 
 
 class _NoWords(Exception):
@@ -823,9 +893,8 @@ async def _one_message(account_id: str, row: _Mail, files: list[Any],
         await _mark_read(account_id, [mid])
         return
     stats.screen["passed"] += 1
-    # Every call first, every write after. Each write sets insights_at, so a
-    # failed call after a write would leave the mail read with facts lost.
-    # Here a failed call raises before any write, and the mail gets a try.
+    # Every call first, then every write in one transaction (MIQ-9l). A failed
+    # call raises before any write, and the mail gets a try.
     found: list[tuple[str | None, list[Any]]] = []
     scans: list[tuple[str | None, list[Any]]] = []
     for f in read:
@@ -842,14 +911,8 @@ async def _one_message(account_id: str, row: _Mail, files: list[Any],
     # fact of a later source is only counted in ``kept``. So a guess of OCR
     # never takes the key from the words of the body. ⚠️ This holds for one
     # key only. A scan with a number takes the equal body fact that has none
-    # (MIQ-9e, ``insights_store``). ``numbers`` tells each write which numbers
-    # the mail gave before it, also a number whose row is in another mail
-    # (MIQ-9j).
-    found.append((None, body_facts))
-    numbers: set[Money] = set()
-    for att_id, facts in found:
-        await _write(account_id, mid, att_id, facts, stats, numbers)
-    await _write_scans(account_id, mid, scans, stats, numbers)
+    # (MIQ-9e, ``insights_store``).
+    await _write_mail(account_id, mid, [*found, (None, body_facts), *scans], stats)
 
 
 @dataclass
