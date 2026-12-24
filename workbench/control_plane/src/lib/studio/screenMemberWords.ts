@@ -46,4 +46,4 @@ export function memberMessage(code: string, reason?: unknown): string {
  * Task 6499. What a screen gets when nobody knows if the change ran. It is not a refusal, so an app never says
  * "is not saved" for it. It names no cause, because a fault of the CRM ends here too (BRAIN-8c). The frame marks this answer with `unsure` (`ActionResult`).
  */
-export const UNSURE_SENTENCE = "Metorite does not know if this change was saved. Look for it before you try again.";
+export const UNSURE_SENTENCE = "This change may be saved. Look for it before you try again.";

@@ -676,6 +676,7 @@ async def test_no_session_is_open_while_the_app_runs_the_write(live, deal, monke
     async def _look(app, call, headers):
         seen.append((call.method, _count(
             live, "SELECT count(*) FROM pg_stat_activity WHERE usename = :r"
+            " AND datname = current_database()"
             " AND state LIKE 'idle in transaction%'", r=_ROLE)))
         return await real(app, call, headers)
 
