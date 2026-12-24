@@ -285,7 +285,6 @@ export function createSignatureTurns(
   let home = "";
   let kind: MailKind = "new";
   let shown = ""; // the mailbox whose signature the text has
-  let now = ""; // the last choice of the member
   let unseeded = false; // no read of this open ended yet
   /** Seed the text with the form of the mailbox `shown`. */
   const seedNow = async (fresh = false) => {
@@ -300,24 +299,22 @@ export function createSignatureTurns(
     open(at: string, as: MailKind, from = at, fresh = false): Promise<void> {
       home = at;
       kind = as;
-      shown = now = from;
+      shown = from;
       unseeded = true;
       return seedNow(fresh);
     },
     /** The composer closed, or it gave its text away. */
     end() {
       turn += 1;
-      now = shown;
     },
     /** The member chose the mailbox `next`. True when the text has its form
      *  now. False when nothing moved: the choice is the one of before, or a
      *  later turn took over. */
     async change(next: string): Promise<boolean> {
-      if (!next || next === now) return false;
-      now = next;
+      if (!next) return false;
       if (next === shown) {
-        // Back on the mailbox that the text still has. Only a seed that the
-        // first choice stopped is due.
+        // The mailbox that the text still has: a choice that waits ends. Only
+        // a seed that this choice stopped is due.
         if (unseeded) await seedNow();
         else turn += 1;
         return false;
