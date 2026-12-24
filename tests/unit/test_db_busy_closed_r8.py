@@ -5,7 +5,7 @@ code. `test_db_busy.py` builds its errors by hand, so it cannot see which of the
 two the driver raises. This file closes a real connection, and it makes the
 mistake on a real connection.
 
-Mutations that these tests catch (R7): drop the `InterfaceError` branch of
+Mutations that these tests catch (R7): answer a write with "try again". Drop the `InterfaceError` branch of
 `db_busy.is_db_unavailable`. Accept each `InterfaceError`. Read a fragment such
 as "connection" in place of the whole text.
 """
@@ -124,16 +124,40 @@ def test_only_the_whole_text_of_a_closed_connection_counts(words, busy) -> None:
     assert db_busy.is_db_unavailable(asyncpg.exceptions.InterfaceError(words)) is busy
 
 
-@pytest.mark.parametrize("work, status", [(_closed_then_write, 503), (_two_at_once, 500)])
-def test_the_gateway_answers_each_one(work, status) -> None:
+async def _dropped_by_the_server(conn, driver) -> None:
+    """The drop comes while the route waits for something else, such as a mail
+    provider. Then the commit is the first call that sees it."""
+    pid = await driver.fetchval("SELECT pg_backend_pid()")
+    other = await asyncpg.connect(_url().replace("+asyncpg", ""))
+    try:
+        await other.execute("SELECT pg_terminate_backend($1)", pid)
+    finally:
+        await other.close()
+    for _ in range(100):
+        if driver.is_closed():
+            break
+        await asyncio.sleep(0.02)
+    await conn.commit()
+
+
+@pytest.mark.parametrize("work, method, status", [
+    (_closed_then_write, "GET", 503),
+    (_dropped_by_the_server, "GET", 503),
+    # The outside act can be done, so nobody may read "try again".
+    (_closed_then_write, "POST", 500),
+    (_dropped_by_the_server, "POST", 500),
+    (_two_at_once, "GET", 500),
+])
+def test_the_gateway_answers_each_one(work, method, status) -> None:
     from gateway.main import _db_unavailable
 
     app = FastAPI()
     app.add_exception_handler(Exception, _db_unavailable)
 
-    @app.get("/write")
-    async def _write() -> None:
+    @app.api_route("/act", methods=["GET", "POST"])
+    async def _act() -> None:
         raise await _raised(work)
 
-    answer = TestClient(app, raise_server_exceptions=False).get("/write")
+    answer = TestClient(app, raise_server_exceptions=False).request(method, "/act")
     assert answer.status_code == status
+    assert ("again" in answer.text) is (status == 503)

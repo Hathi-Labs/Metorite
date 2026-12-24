@@ -2139,8 +2139,10 @@ deploys and at busy moments. Each one became a 500, and the shell ignores a
    `psycopg.connect()` calls that are still outside both pools. H-250 moves those calls in.
 2. **The answer.** A refused connection is a 503 with `Retry-After` and the
    code `db_busy` (`acb_common/db_busy.py`). Every other error keeps its 500.
-   A connection that closed before the call counts too (task 6737). asyncpg
-   uses the same class for a mistake in our code, and that one keeps its 500.
+   A connection that closed before the call counts too, for a read (task 6737).
+   A write keeps its 500, because a mail can be gone before the connection
+   closed. Then "try again" would send it twice. asyncpg uses the same class for
+   a mistake in our code, and that one keeps its 500.
    Fence: `tests/unit/test_db_busy_closed_r8.py`.
 3. **The words.** The gateway's `/health` says `db: "busy"` for 15 s, from
    memory. The shell shows "Metorite is busy" and then "Metorite has caught

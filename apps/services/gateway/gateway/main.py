@@ -1682,9 +1682,18 @@ async def _http_refusal(request: Request, exc: StarletteHTTPException):
 # raises the exception again after this handler answers.
 # ⚠️ The driver's message is NOT echoed. It names the pooler host and limits.
 # Fence: tests/unit/test_db_busy.py.
+# ⚠️ A write whose connection closed on the way keeps the 500 (task 6737). The
+# mail can be gone already, and "try again" would send it twice. The clients
+# read a bare 500 as "check Sent first" (task 6029).
+def _answers_busy(method: Any, exc: BaseException) -> bool:
+    if method not in ("GET", "HEAD") and db_busy.is_connection_closed(exc):
+        return False
+    return db_busy.is_db_unavailable(exc)
+
+
 @app.exception_handler(Exception)
 async def _db_unavailable(request: Request, exc: Exception):
-    if db_busy.is_db_unavailable(exc):
+    if _answers_busy(request.method, exc):
         db_busy.mark()
         _log.warning(
             "db.unavailable",
@@ -1864,7 +1873,7 @@ def _door_record(scope: Any, app_obj: Any, exc: BaseException | None, code: str)
     """Record one door failure (D1 or D2). Never raises. An exception that
     `db_busy` names writes none: its 503 is an answer (§4.1)."""
     try:
-        if exc is not None and db_busy.is_db_unavailable(exc):
+        if exc is not None and _answers_busy(scope.get("method"), exc):
             return
         template = _route_template(scope)
         method = scope.get("method")

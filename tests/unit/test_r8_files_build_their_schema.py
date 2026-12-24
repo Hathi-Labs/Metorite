@@ -47,7 +47,7 @@ NO_SCHEMA_NEEDED: dict[str, str] = {
     "test_ci_unit_guard.py": "reads skip reasons that name the variables",
     "test_console_dependency_boundary.py": "a structural fence, its docstring names the gate",
     "test_db_engine_seam.py": "lists engine call sites, opens no database",
-    "test_db_busy_closed_r8.py": "its cases run SELECT 1 and pg_sleep only, they read no table",
+    "test_db_busy_closed_r8.py": "its cases read no table, and no table of the product",
     "test_deploy_pipeline.py": "reads workflow text that names the variables",
     "test_green_pointer.py": "imports test_deploy_pipeline.py helpers, no database",
     "test_kept_fakes.py": "removes the variables from a nested pytest run, no database",
