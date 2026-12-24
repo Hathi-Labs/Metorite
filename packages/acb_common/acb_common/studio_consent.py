@@ -75,7 +75,13 @@ from acb_common.studio_manifest import (
     manifest_hash,
     parse_uses,
 )
-from acb_common.studio_sensitivity import manifest_levels
+from acb_common.studio_sensitivity import (
+    EVERY,
+    Levels,
+    raw_levels,
+    raw_opened,
+    with_levels,
+)
 
 #: The runtime kinds, from the least to the most reach (``ai_studio.md`` §19.3).
 RUNTIME_ORDER = ("none", "browser", "sandbox", "packages")
@@ -437,7 +443,7 @@ def _exports(m: Mapping[str, Any]) -> list[dict[str, Any]]:
 
     SHARE-2a: a field with a level is not here, because no read of an export gives it
     (``studio_manifest.exported_fields``)."""
-    levels = manifest_levels(m.get("objects"))
+    levels = raw_levels(m)
     raw = m.get("exports")
     items = raw if isinstance(raw, list) else ([] if raw is None else [raw])
     out: dict[str, set[str]] = {}
@@ -534,7 +540,7 @@ def _objects(m: Mapping[str, Any]) -> dict[str, Any]:
     access: dict[str, str] = {}
     links: set[str] = set()
     sensitive: list[dict[str, str]] = []
-    levels = manifest_levels(objects)
+    levels = raw_levels(m)
     for obj in objects:
         name = obj["name"]
         (restricted if obj.get("access") else open_objects).add(name)
@@ -820,13 +826,21 @@ def _shape_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
         out.append("Adds or changes a shell need.")
 
 
-def widens(old: Any, new: Any) -> list[str]:
+def widens(old: Any, new: Any, levels: Levels | None = None,
+           now: Levels | None = None) -> list[str]:
     """One sentence for each thing that *new* adds to *old* in what the
     installer agrees to. An empty list means the new version asks for nothing
     more, so it needs no new consent. A narrowing is never listed. A part that
     the consent cannot rank (a grant list, an app workflow, a hook, an
     unclassified key) is listed when it is new or changed (fail closed).
-    The lines name no value of a record."""
+    The lines name no value of a record.
+
+    SHARE-2c-2: *levels* are the stored levels of the fields at *old*. A manifest can leave a
+    level out, and the level stays, so the manifests alone do not say each level. *now* are the stored
+    levels at *new*, for an install of an older version. None takes the levels of *old*."""
+    old = with_levels(old, levels or {})
+    new = with_levels(new, raw_levels(old) if now is None else now)
+    shown, lowered = raw_opened(old, new)
     a, b = consent(old), consent(new)
     out: list[str] = []
 
@@ -851,6 +865,12 @@ def widens(old: Any, new: Any) -> list[str]:
     for s in b["sensitive_fields"]:
         if (s["object"], s["field"]) not in before_s:
             out.append(f"Adds the sensitive field `{s['object']}.{s['field']}`.")
+    # SHARE-2c-2: who reads a sensitive value now. No part of the consent hash holds these lines.
+    out += [f"Shows the field `{obj}.{key}` to " + (
+        "every member who reaches the app." if role == EVERY else f"the role `{role}`.")
+        for obj, role, key in shown]
+    out += [f"Lowers the level of the field `{obj}.{key}` from {was} to {now}."
+            for obj, key, was, now in lowered]
     _shape_lines(a["shapes"], b["shapes"], out)
     for key, value in b["unclassified"].items():
         if a["unclassified"].get(key) != value:

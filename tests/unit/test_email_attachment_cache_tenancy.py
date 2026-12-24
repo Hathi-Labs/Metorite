@@ -212,22 +212,17 @@ def test_the_handler_no_longer_reaches_redis_by_hand() -> None:
 
 
 # ---------------------------------------------------------------------------
-# A real Redis, when one answers. The fake above stores what it is handed, so
+# A real Redis, when HELD_R8_REDIS_URL names one, as CI does. The fake above stores what it is handed, so
 # only a real server proves that the binary pool does not decode the reply.
 # ---------------------------------------------------------------------------
 
+_REDIS_URL = os.environ.get("HELD_R8_REDIS_URL", "").strip()
+
+
+@pytest.mark.skipif(not _REDIS_URL, reason="HELD_R8_REDIS_URL unset: this test needs a real Redis. "
+                                           "A skip is not a pass.")
 async def test_binary_pool_round_trips_non_utf8_on_a_real_redis(monkeypatch) -> None:
-    import redis.asyncio as aioredis
-
-    url = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
-    probe = aioredis.from_url(url, socket_connect_timeout=0.5)
-    try:
-        await probe.ping()
-    except Exception:
-        pytest.skip(f"no Redis answers on {url}")
-    finally:
-        await probe.aclose()
-
+    url = _REDIS_URL
     monkeypatch.setattr(tr.get_settings(), "redis_url", url, raising=False)
     tr.reset_pool_for_tests()
     org = f"t2b-{uuid.uuid4().hex[:12]}"

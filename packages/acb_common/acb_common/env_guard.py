@@ -718,6 +718,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # CLI-3a: FORGE_CLI_ORGS shows the CLI versions of each machine of an org.
     # A tenant must not open it for another org, so only the owner writes it.
     "FORGE_CLI_ORGS",
+    # CLI-3b: FORGE_CLI_UPDATE_ORGS lets an org admin start the update of a
+    # coding CLI on a machine. A tenant must not open it, so only the owner
+    # writes it.
+    "FORGE_CLI_UPDATE_ORGS",
     # FORGE-12: FORGE_FIX_ORGS opens the fix of a bug for an org, and binds
     # the claim of a fix to a pinned box connection. A tenant must not change
     # it for another org, so only the owner writes it.

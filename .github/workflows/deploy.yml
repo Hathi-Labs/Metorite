@@ -493,14 +493,14 @@ jobs:
         working-directory: workbench/control_plane
         run: npm ci --no-audit --no-fund || (sleep 15 && npm ci --no-audit --no-fund)
 
-      # The same heap as the tsc step of pr-check.
+      # The same command and the same heap as the Typecheck step of pr-check.
       - name: Typecheck
         working-directory: workbench/control_plane
         env:
           NODE_OPTIONS: --max-old-space-size=6144
         run: |
           npx next typegen
-          npx tsc --noEmit -p tsconfig.json
+          node scripts/typecheck.mjs
 
   # ── Unit tests on main: a SIGNAL, no longer a gate ─────────────────────
   #
@@ -755,6 +755,7 @@ jobs:
       - name: Run the R8 suites (this shard)
         env:
           LINK_R8_REDIS_URL: redis://127.0.0.1:6380/0
+          R8_REDIS_URL: redis://127.0.0.1:6380/1
           GUARD_ALSO: >-
             tests/unit/test_billing_proxy_route.py
             tests/unit/test_invite_console_mirror.py

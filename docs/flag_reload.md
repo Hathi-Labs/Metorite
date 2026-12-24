@@ -1653,6 +1653,14 @@ are as before. `*` lists every org. Its one reader is
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`FORGE_CLI_UPDATE_ORGS` lets an org admin ask a machine to update one coding
+CLI (`metorite_forge.md` §20.6, CLI-3b). Off, the default, the route answers
+404, a machine row gets no new key and no order goes to a machine. `*` lists
+every org. The act also needs `FORGE_CLI_ORGS` and `AGENT_BOX_HEALTH_ORGS`. Its
+one reader is `gateway.routes.projects.forge_checks.forge_cli_update_allowed`,
+and only the gateway reads it. A reload applies a change. The flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `FORGE_FIX_ORGS` turns on the fix of a bug for each org (`metorite_forge.md`
 §9 rule B4 and §14.3, FORGE-12). For a listed org, an agent claim of a task
 with an open start order of the kind `fix` must come from a box connection.
@@ -2221,8 +2229,10 @@ OWNER-GATE (`enforcement-flip`, EAC-7).
 `PROJECT_MEMBERS_ORGS` turns on the members and the project admins of a
 project (`one_projects_app.md` §9g, D-OP-18). For each listed org, a person
 whom a grant names is a member, and a grant of the role `admin` makes a project
-admin. `*` lists every org, and the default is empty. Empty means that a stored
-role changes nothing. Its one reader is
+admin. A new project then starts members-only. `*` lists every org, and the
+default is empty. Empty means that a stored role changes nothing. Do the dry run
+of `scripts/project_members_switch.py` before a flip, and its `--apply` right
+after it. Its one reader is
 `gateway.routes.projects.flags.project_members_allowed`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
@@ -2634,14 +2644,20 @@ from before SHARE-2c-2 can title a card with a value, and a save there can clear
 hidden one. Code from before SHARE-2a ignores the level, and it drops a grant that
 has `reveal`.
 
-⚠️ **The second part of SHARE-2c-2 must be on each box too.** Until then these three
-facts hold.
+⚠️ **The second part of SHARE-2c-2 must be on each box too.** With it, these facts hold.
 
-- A saved view can store a filter value of a `personal` field. A change of a view can lose
-  a hidden condition.
-- A publish accepts a filter, sort, group or measure over a `restricted` field in a view.
-  That view then fails for each reader with no right.
-- The words for the builder do not explain a level.
+- A save of a view refuses a filter on a sensitive field. A view from before a raise KEEPS its
+  value in the database, and each answer drops it. A new spec for such a view is refused until the
+  member agrees to lose the filter.
+- A publish refuses a filter, sort, group or measure over a `restricted` field in a view. A
+  view of a draft from before the raise stops the publish that raises the level. Remove it first.
+- The publish answer, the publish cards and the consent of an install name each role that can now
+  read a sensitive field, and each level that goes down. An object that turns open shows its
+  `personal` fields to every member who reaches the app, and they name that too.
+
+⚠️ **SHARE-2c-2c must be on each box too.** It is open. The build prompt of Mira in the product
+then explains `sensitivity`, `reveal` and `access`. The answer of `studio_publish` to an outside
+agent then names what the publish opened.
 
 ⚠️ Each box needs a usable `STUDIO_DIRECT_KEY` too. Without one, no call has the
 direct proof. The app then reads `[restricted]`, and an open object shows no
@@ -3130,6 +3146,20 @@ Empty means the key is not in the answer. The read also needs
 The one reader of `WAIT_SHARE_ORGS` is `gateway.wait_share_flag.wait_share_allowed`,
 and only the gateway reads it. A reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`), after the owner preview.
+
+`WHATSAPP_REAUTH_ORGS` stops the calls of a WhatsApp number whose token Meta
+refuses (`whatsapp_message_manager.md` §12.4.2, WA-C4a). For each listed org,
+error 190 marks the number `reauth_needed`. Its sends and its media fetch then
+wait for a new token. `*` lists every org, and the default is empty. Empty
+means that no number is marked, and the bell source `whatsapp_numbers` reads
+`absent`. A new token clears a mark with the flag on or
+off. The reconnect of a company number needs `WHATSAPP_BOTS_ORGS` too, and its
+bell row shows without it. ⚠️ If the flag goes off while a company number is marked, the sweep spends
+its three tries and the open media ends failed. Connect the number again first.
+Its one reader is `gateway.routes.whatsapp.reauth.reauth_enabled`, and only the
+gateway reads it, so the env file of the edge does not need it. A reload applies
+a change. The flip stays OWNER-GATE (`enforcement-flip`), after the owner
+preview of WA-C4b.
 
 `WORKFLOW_STOP_ORGS` lets a disable stop a workflow run that is running
 (`ai_studio_rows/J3c.md`, slice J3c-1). For each listed org, the engine starts

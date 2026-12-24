@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CLI_KEY, JOB_REFUSALS, JOB_RESULTS, JOB_STATES, START_KEYS, STOP_KEYS, WIRE } from '../src/forge.mjs';
 import { ROUTES } from '../src/connection.mjs';
+import { RUNNER_TEXT } from '../src/metorite.mjs';
 import { adminCheck, compareStart, endAfterExit, endTree, isAdmin, makeStopper, politeEnd, procStart } from '../src/tree.mjs';
 
 const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
@@ -59,6 +60,14 @@ test('the wire of the Foreman is the wire of FORGE-4a', { skip: SKIP }, () => {
     assert.equal(value(oauth, `FOREMAN_${py}`), WIRE[js], py);
   }
   assert.equal(`/${value(read(CHECKS), 'CLI_KEY_PATTERN')}/`, String(CLI_KEY));
+});
+
+test('the answer to a runner token is the one of agent_edge (FORGE-7a)', () => {
+  const tools = read(path.join(repo, 'apps', 'services', 'agent_edge', 'agent_edge', 'tools.py'));
+  assert.ok(tools, 'tools.py is readable');
+  const m = /^TEXT_BOX_RUNNER_ONLY = \(\n\s+"([^"]*)"/m.exec(tools);
+  assert.ok(m, 'TEXT_BOX_RUNNER_ONLY is in tools.py');
+  assert.ok(m[1].startsWith(RUNNER_TEXT));
 });
 
 test('the pin reads a plain and an annotated assignment, and fails on a missing one', () => {

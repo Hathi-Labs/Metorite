@@ -575,7 +575,7 @@ describe("the ready apps map with no problem view", () => {
   const dir = resolve(__dirname, "../../../../../packages/acb_common/acb_common/studio_templates");
   const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
 
-  it("finds the fifteen ready apps", () => {
+  it("finds the seventeen ready apps", () => {
     // WS-OPS OPM-1 adds `operations.json`. The flag OPS_APPS_ORGS gates it in the routes.
     // Task 5554 adds the two reference apps, `leave_planner.json` and `quote_builder.json`. Each holds one code view,
     // and its screen draws the rest. The flag STUDIO_CODE_FIRST_ORGS gates them in the routes.
@@ -583,9 +583,12 @@ describe("the ready apps map with no problem view", () => {
     // Task 6419 adds the fourth, `expenses.json`, which replaces `expense_claims.json` for a code-first org.
     // Task 6422 adds the fifth, `helpdesk.json`, which replaces `support_desk.json` for a code-first org.
     // Task 6445 adds the sixth, `recruiting.json`, which replaces `hiring.json` for a code-first org.
+    // Task 6678 adds the seventh, `spare_parts.json`, which replaces `spares.json` for a code-first org.
+    // Task 6713 adds the eighth, `shipments.json`, which replaces `shipment_tracker.json` for a code-first org.
     expect(files.sort()).toEqual([
       "expense_claims.json", "expenses.json", "field_visits.json", "helpdesk.json", "hiring.json", "leave_planner.json", "operations.json",
-      "purchase_requests.json", "purchasing.json", "quote_builder.json", "recruiting.json", "shipment_tracker.json", "site_survey.json", "spares.json",
+      "purchase_requests.json", "purchasing.json", "quote_builder.json", "recruiting.json", "shipment_tracker.json", "shipments.json", "site_survey.json",
+      "spare_parts.json", "spares.json",
       "support_desk.json",
     ]);
   });

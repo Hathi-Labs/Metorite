@@ -2373,7 +2373,7 @@ def lgw(monkeypatch, mark, card, redis, who):
 
     async def get_package(db, member, pid, **kw):
         p = gateway.packages.get(pid)
-        return p if p and p["owner"] == member else None
+        return SimpleNamespace(live_version=None) if p and p["owner"] == member else None
 
     async def get_version(db, member, pid, number):
         found = gateway.manifests.get((pid, number))

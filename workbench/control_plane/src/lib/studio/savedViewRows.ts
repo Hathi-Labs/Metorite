@@ -20,11 +20,12 @@ import {
   MAX_CONDITIONS, barOf, chipsOf, rangeValue, searchKeyOf, toListArgs,
   type BarField, type BarState, type Chip,
 } from "./filterBarModel";
+import { isSensitive } from "./fieldLevel";
 import { boundPageState, type PageState } from "./pageState";
 
 /** The page state that the functions read. Any key may be absent. */
 export type PageStateLike = Partial<PageState>;
-export type FieldLike = BarField;
+export type FieldLike = BarField & { sensitivity?: string | null };
 
 export interface Cond {
   field: string;
@@ -71,15 +72,30 @@ function barFrom(state: PageStateLike | null | undefined): BarState {
   });
 }
 
+const secretKeys = (fields: readonly FieldLike[]): Set<string> =>
+  new Set(fields.filter((f) => isSensitive({ sensitivity: f.sensitivity ?? undefined })).map((f) => f.key));
+
+/** SHARE-2c-2. The note over a list that filters on a sensitive field, so a member reads it before a save. */
+export function unsavedNote(state: PageStateLike, fields: readonly FieldLike[]): string | null {
+  const secret = secretKeys(fields);
+  if (secret.size === 0) return null;
+  const keys = new Set((toListArgs(fields, barFrom(state)).filter ?? []).map((c) => c.field).filter((k) => secret.has(k)));
+  const names = fields.filter((f) => keys.has(f.key)).map((f) => f.label?.trim() || f.key);
+  if (names.length === 0) return null;
+  return `A saved view does not keep the filter on ${names.join(", ")}, because ${names.length === 1 ? "that field is" : "those fields are"} sensitive.`;
+}
+
 /**
- * The spec of the page state. The filter and the sort come from `toListArgs`, so the chip rules
+ * The spec of the page state. A condition on a sensitive field stays out, because each reader of a view would
+ * get its value (`views.py` refuses it too). The filter and the sort come from `toListArgs`, so the chip rules
  * stay in one place. The search text is a `contains` on the search key, as `toListArgs` emits it.
  */
 export function stateToSpec(state: PageStateLike, fields: readonly FieldLike[]): StoredSpec {
   try {
     const bar = barFrom(state);
     const args = toListArgs(fields, bar);
-    const out: StoredSpec = { filter: (args.filter ?? []).map((c) => ({ field: c.field, op: c.op, value: c.value })) };
+    const secret = secretKeys(fields);
+    const out: StoredSpec = { filter: (args.filter ?? []).filter((c) => !secret.has(c.field)).map((c) => ({ field: c.field, op: c.op, value: c.value })) };
     if (args.sort) out.sort = { field: args.sort.field, dir: args.sort.dir };
     if (bar.layout) out.layout = bar.layout;
     return out;
@@ -233,9 +249,13 @@ export function toSeamView(wire: WireView): StudioSavedView {
   };
 }
 
-/** The line under a view that holds conditions the viewer cannot read. Only a viewer sees it. */
+/** The line under a view with parts that the server left out: for a viewer, and for the owner. */
 export function droppedNote(n: number, isViewer: boolean): string | null {
-  if (!isViewer || !Number.isInteger(n) || n <= 0) return null;
+  if (!Number.isInteger(n) || n <= 0) return null;
+  if (!isViewer) {
+    return n === 1 ? "1 filter of this view does not work now, because its field is sensitive or gone"
+      : `${n} filters of this view do not work now, because their fields are sensitive or gone`;
+  }
   return n === 1 ? "1 condition does not apply to you" : `${n} conditions do not apply to you`;
 }
 

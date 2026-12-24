@@ -55,6 +55,7 @@ from acb_common.studio_fields import (
     MAX_OBJECTS_PER_PACKAGE,
     NAME_PATTERN,
     NORMAL,
+    RESTRICTED,
     SENSITIVITIES,
     FieldError,
     FieldSpec,
@@ -75,8 +76,11 @@ from acb_common.studio_rules import (
 from acb_common.studio_sensitivity import (
     LevelObject,
     export_problems,
+    field_reads,
     level_problems,
-    manifest_levels,
+    package_levels,
+    raw_levels,
+    read_problems,
 )
 
 STUDIO_VERSION = 1
@@ -382,7 +386,7 @@ def exported_fields(manifest: object, object_name: str,
     ``restricted`` in *manifest*, computed fields included (SHARE-2a). ⚠️ The stored
     level can be higher, so a reader asks ``studio/app_exports.py`` and not this alone.
 
-    *levels* is ``manifest_levels`` of the objects of *manifest*, for a caller that asks
+    *levels* is ``raw_levels`` of *manifest*, for a caller that asks
     for more than one object. None computes it here."""
     if not isinstance(manifest, Mapping):
         return None
@@ -398,7 +402,7 @@ def exported_fields(manifest: object, object_name: str,
         return None
     open_keys = {f["key"] for f in fields if isinstance(f, Mapping) and isinstance(f.get("key"), str)
                  and f.get("type") not in EXPORT_REFUSED_TYPES and not f.get("lines")}
-    own = (manifest_levels(objects) if levels is None else levels).get(object_name, {})
+    own = (raw_levels(manifest) if levels is None else levels).get(object_name, {})
     return frozenset(k for k in asked if isinstance(k, str) and k in open_keys
                      and own.get(k) == NORMAL) or None
 
@@ -2271,6 +2275,11 @@ def _check_levels(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> Non
     gives = {(e.object, key): f"$.exports[{i}].fields[{fi}]"
              for i, e in enumerate(m.exports) for fi, key in enumerate(e.fields)}
     out.extend(_err(gives[p.object, p.field], p.message) for p in export_problems(objects, exports))
+    # SHARE-2c-2. The store checks the views too, for a stored level that this manifest leaves out.
+    if any(s.sensitivity == RESTRICTED for o in objects for s in o.fields):
+        views = [v.model_dump(include={"id", "block", "object", "source", "sort", "group_by", "start"}) for v in m.views]
+        reads = field_reads(views, [a.model_dump(include={"id", "uses"}) for a in m.actions])
+        out.extend(_err(r.path, said) for r, said in read_problems(reads, package_levels(objects)))
 
 
 def _check_open_lines(m: Manifest, out: list[ManifestError]) -> None:

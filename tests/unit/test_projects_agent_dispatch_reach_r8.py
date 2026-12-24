@@ -369,6 +369,18 @@ def test_a_run_cannot_read_a_task_that_only_an_email_grant_shows(armed, app_engi
     assert _reads(armed, _run(w.x), {w.v}) == set()
 
 
+def test_with_members_on_a_grant_to_the_assigner_counts(armed, app_engine, monkeypatch) -> None:  # noqa: F811
+    """Q-PJM-1 (WS-64 PJM-5). While ``PROJECT_MEMBERS_ORGS`` holds the org, a
+    grant names a person in most projects. So the run reads ``V`` too. It still
+    reads no personal task and no other tree."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "project_members_orgs", "*")
+    w = armed.w
+    assert _reads(armed, _run(w.x), w.all) == {w.x, w.y, w.z, w.v}
+    assert _reads(armed, _run(w.x2), {w.x2, w.q, w.v}) == {w.x2}
+
+
 # ── (c) No other tree ───────────────────────────────────────────────────────
 
 
