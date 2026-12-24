@@ -550,8 +550,10 @@ async def test_a_person_cannot_send_the_id_of_an_answer(one, monkeypatch) -> Non
     one.svc.said = (502, {"error": "unsure"})
     await _post(one, _tag(one))
     chosen = _rows(one)[-1][1]
-    got = await _hear(one, chosen)
-    assert got.status == 200 and got.body["stored"] == []
+    # The store takes a NUL out of an id.
+    for sent in (chosen, f"{chosen}\x00"):
+        got = await _hear(one, sent)
+        assert got.status == 200 and got.body["stored"] == []
     assert _admin(one.p, one.a, "SELECT count(*) FROM team_channel_messages WHERE source_key = :k "
                                 "AND organization_id = CAST(:o AS uuid)", k=chosen)[0][0] == 0
 

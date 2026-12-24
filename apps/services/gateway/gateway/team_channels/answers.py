@@ -27,6 +27,7 @@ Fence: ``tests/unit/test_wa_trial_transport.py`` (R8).
 from __future__ import annotations
 
 import importlib
+import re
 import secrets
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -36,7 +37,7 @@ from acb_common.db import current_tenant
 from sqlalchemy import text
 
 from gateway.team_channels.flags import team_chats_reply_allowed
-from gateway.team_channels.store import _BOUND_ORG, _channel_uuid
+from gateway.team_channels.store import _BOUND_ORG, _channel_uuid, clean_text
 
 #: The longest answer, as ``contract/v2/answer_request.schema.json`` says.
 MAX_TEXT = 4096
@@ -52,6 +53,8 @@ STUCK_S = 120
 PEOPLE_FRESH_S = 60
 #: How long the org keeps a row. No cap reads an older one.
 KEEP_DAYS = 30
+#: The form of an id that this module makes. The CHECK of migration 830 is the same.
+_ANSWER_KEY = re.compile(r"3EB0[0-9A-F]{18}")
 #: The states that a claim can end in.
 ENDS: tuple[str, ...] = ("sent", "unsure", "refused")
 
@@ -255,9 +258,17 @@ async def finish(db: Any, claim_id: str, state: str) -> bool:
 
 async def mine(db: Any, channel_id: str, keys: Iterable[str]) -> set[str]:
     """The ids of *keys* that Mira chose for an answer in this group. The client
-    of a sender chooses the id of a message, so a person can send one of them."""
-    return set((await db.execute(
-        text(_MINE_SQL), {"cid": channel_id, "keys": list(keys)})).scalars().all())
+    of a sender chooses the id of a message, so a person can send one of them.
+
+    It compares the form that ``ingest`` stores. An id of another form never
+    reaches the database, so an odd one cannot hold the line of a device."""
+    form = {key: clean_text(key, 255) for key in keys}
+    asked = [stored for stored in form.values() if _ANSWER_KEY.fullmatch(stored)]
+    if not asked:
+        return set()
+    found = set((await db.execute(
+        text(_MINE_SQL), {"cid": channel_id, "keys": asked})).scalars().all())
+    return {key for key, stored in form.items() if stored in found}
 
 
 async def delete_old(db: Any) -> int:
