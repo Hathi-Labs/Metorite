@@ -1199,7 +1199,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "summary": (
             "Ask for the approval of an app version for the organization, list the versions "
             "that wait, approve or reject one, install an app for the organization or a group, "
-            "and ask an admin to connect what an app needs."
+            "answer an app that asks to run as you, and ask an admin to connect what an app needs."
         ),
         "description": (
             "A tool pack: the approval and install tools of AI Studio, for the main assistant "
