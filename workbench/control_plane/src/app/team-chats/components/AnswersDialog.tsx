@@ -236,7 +236,7 @@ export default function AnswersDialog({
                   Make a task
                 </label>
                 <p className={HINT}>
-                  The task waits on a card that only this person sees. Nothing is made until this person says Yes.
+                  The task waits on a card that only the person who asked can see. Nothing is made until that person says Yes.
                 </p>
               </div>
             ) : null}
