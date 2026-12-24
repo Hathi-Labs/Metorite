@@ -194,9 +194,9 @@ that does not go through the email.
 
 - **No open-domain assistant.** The bot does not answer "write me a poem". This
   is Meta policy (§2.3), not a product preference.
-- **No unofficial transport.** The whatsmeow bridge in
-  `apps/services/whatsapp_bridge/` breaks WhatsApp's terms. A ban would remove
-  the channel for every customer at once. This channel never uses it.
+- **No unofficial transport.** The whatsmeow library breaks WhatsApp's
+  terms. A ban would remove the channel for every customer at once. This
+  channel never uses it. FO-70d deleted the old bridge for personal numbers.
 - **No number per customer org** in this workstream. It is an upgrade path
   (§10, Q2).
 - **No iMessage, SMS or Telegram.** iMessage needs a third-party relay (Linq or
