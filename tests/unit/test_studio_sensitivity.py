@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -506,6 +507,37 @@ def test_the_plan_names_every_member_and_a_stored_level() -> None:
     left_out = _doc([_hr("iban", "note")], None)
     assert "sensitive field" not in outline_text(left_out)
     assert "(1): hr reads pay.iban" in outline_text(left_out, levels={"pay": {"iban": "restricted"}})
+
+
+async def test_the_chat_cards_take_the_stored_levels_of_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutations: read no ``levels`` in ``_live_app``, or send none from ``_publish_card`` -> red."""
+    from acb_skills import studio_tools as st
+    asked: list[str] = []
+    levels = {"pay": {"iban": "restricted"}}
+
+    async def read(path: str) -> Any:
+        asked.append(path)
+        return st._Reply(200, {"version": {"manifest": _doc([_hr()], None)}, "files": {}, "levels": levels,
+                               "objects": [{"name": "pay", "fields": [{"key": "iban", "sensitivity": "restricted"},
+                                                                      {"key": "note"}]}]})
+
+    class Seen(Exception):
+        pass
+
+    def card(*_a: Any, **kw: Any) -> Any:
+        raise Seen(kw["levels"])
+    monkeypatch.setattr(st, "_pkg_get", read)
+    monkeypatch.setattr(st.studio_publish_card, "publish_card_data", card)
+    live = await st._live_app("p", 2)
+    now = SimpleNamespace(manifest=_doc([_hr()]), files={}, live=2, hash="h", files_hash=None)
+    with pytest.raises(Seen) as seen:
+        await st._publish_card("p", now, live, None, "")
+    assert seen.value.args == (levels,)
+    # The plan reads the app only when it names a level or a ``reveal``.
+    asked.clear()
+    assert await st._app_levels("p", _doc([_hr("iban")], None)) == levels and len(asked) == 1
+    assert await st._app_levels("p", _doc([_hr()], None)) == await st._app_levels(None, _doc(None)) == {}
+    assert len(asked) == 1
 
 
 def test_the_publish_answer_names_what_it_opened_only_when_it_did() -> None:
