@@ -150,13 +150,6 @@ def _most_careful(old: Any, new: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _reads_strangers(agent_name: str) -> bool:
-    """True for an agent whose own run always holds outside text, such as mail.
-    No mark holds such a run, so it gets no app action that is a way out."""
-    from acb_skills.egress import UNTRUSTED_INPUT_AGENTS  # noqa: PLC0415
-    return agent_name in UNTRUSTED_INPUT_AGENTS
-
-
 def _make_action_tool(slug: str, action: dict[str, Any], agent_name: str) -> Any:
     """One manifest ``actions`` entry → one plain async tool function.
 
@@ -260,9 +253,16 @@ def load_app_action_tools(agent_name: str) -> list[Any]:
                 _log.warning(
                     "app_tools.build_failed", slug=slug, action=name,
                 )
-    if tools and _reads_strangers(agent_name):
-        from acb_skills.egress import is_egress_tool  # noqa: PLC0415
-        tools = [t for t in tools if not is_egress_tool(t)]
+    if tools:
+        from acb_skills.egress import (  # noqa: PLC0415
+            UNTRUSTED_INPUT_AGENTS,
+            is_egress_tool,
+            is_platform_read,
+        )
+        # The own run of such an agent always holds outside text, such as mail,
+        # and no mark covers it. So it gets no app WRITE. A read stays.
+        if agent_name in UNTRUSTED_INPUT_AGENTS:
+            tools = [t for t in tools if not is_egress_tool(t) or is_platform_read(t)]
     if tools:
         _log.info(
             "app_tools.loaded", agent=agent_name, count=len(tools),

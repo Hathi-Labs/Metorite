@@ -235,6 +235,19 @@ def test_an_agent_that_reads_mail_gets_no_app_write(monkeypatch, agent, names):
     assert [t.__name__ for t in app_tools.load_app_action_tools(agent)] == names
 
 
+def test_the_mail_agent_keeps_a_read_that_reaches_out(monkeypatch):
+    """THE OWNER RULE of ``test_read_hold_sites.py``: no read is held."""
+    risks = {"look": True, "send": False}
+    monkeypatch.setattr(app_tools, "_action_risk", lambda _s, a: {
+        "read_only": risks[a["name"]], "destructive": False,
+        "idempotent": False, "open_world": True})
+    actions = [{"name": n, "kind": "tool.call", "tool": "x.y"} for n in risks]
+    monkeypatch.setattr(app_tools, "_granted_live_apps",
+                        lambda _a: [("ext", {"actions": actions})])
+    got = [t.__name__ for t in app_tools.load_app_action_tools("email-assistant")]
+    assert got == ["app_ext_look"]
+
+
 def test_the_same_name_in_another_org_does_not_soften_the_risk():
     from acb_skills.egress import is_egress_tool
 
