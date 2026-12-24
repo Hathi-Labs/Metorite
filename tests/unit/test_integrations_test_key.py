@@ -54,7 +54,7 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     class _Provider:
         requests: list[httpx.Request] = []
-        answer: Any = staticmethod(lambda request: httpx.Response(200, json={"status": "OK"}))
+        answer: Any = staticmethod(lambda request: _accept(request))
         store = _Store(KEY)
 
     state = _Provider()
@@ -70,6 +70,22 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> Any:
     scope = bind_tenant(ORG)
     yield state
     release_tenant(scope)
+
+
+def _accept(request: httpx.Request) -> httpx.Response:
+    """The body that each provider gives for a good key."""
+    if "apollo" in request.url.host:
+        return httpx.Response(200, json={"healthy": True, "is_logged_in": True})
+    return httpx.Response(200, json={"places": [{"id": "p1"}]})
+
+
+def _refuse(request: httpx.Request) -> httpx.Response:
+    """The answer that each provider gave for a made-up key on 2026-12-24."""
+    if "apollo" in request.url.host:
+        return httpx.Response(200, json={"healthy": True, "is_logged_in": False})
+    if "places.googleapis" in request.url.host:
+        return httpx.Response(400, json={"error": {"code": 400, "status": "INVALID_ARGUMENT"}})
+    return httpx.Response(401, json={"error": "Unauthorized"})
 
 
 def _echo(request: httpx.Request) -> httpx.Response:
@@ -105,6 +121,31 @@ async def test_the_saved_key_goes_out_and_the_operator_key_does_not(
     sent = f"{request.url} {dict(request.headers)}"
     assert KEY in sent
     assert OPERATOR not in sent
+
+
+@pytest.mark.parametrize("service", KEYED)
+async def test_a_wrong_key_never_reads_as_accepted(provider: Any, service: str) -> None:
+    provider.answer = _refuse
+    out = await integrations.test_integration(service=service, user=USER)
+    assert provider.requests
+    assert out["ok"] is False, out
+    assert "refused the saved key" in out["detail"]
+
+
+@pytest.mark.parametrize("body", [{}, {"healthy": True}, {"is_logged_in": "false"}])
+async def test_apollo_needs_a_clear_yes(provider: Any, body: dict[str, Any]) -> None:
+    provider.answer = lambda request: httpx.Response(200, json=body)
+    out = await integrations.test_integration(service="apollo", user=USER)
+    assert out["ok"] is False, out
+
+
+async def test_google_maps_asks_the_api_of_the_setup_guide(provider: Any) -> None:
+    """A key that our guide restricts to Places fails on every other API."""
+    await integrations.test_integration(service="google-maps", user=USER)
+    (request,) = provider.requests
+    assert request.url.host == "places.googleapis.com"
+    assert KEY not in str(request.url)
+    assert "Places API (New)" in integrations._SETUP_GUIDES["google-maps"]["instructions"]
 
 
 @pytest.mark.parametrize("service", KEYED)
@@ -146,14 +187,14 @@ async def test_no_answer_and_no_log_line_holds_the_key(
 async def test_the_httpx_request_line_is_in_the_log_with_the_key_masked(
     provider: Any, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Maps and Instantly take the key in the URL. The line must be there, or
+    """Instantly takes the key in the URL. The line must be there, or
     the test above passes for the wrong reason."""
     with caplog.at_level(logging.INFO, logger="httpx"):
         await integrations.test_integration(service="google-maps", user=USER)
         await integrations.test_integration(service="instantly", user=USER)
     lines = [r.getMessage() for r in caplog.records if r.name == "httpx"]
     assert len(lines) == 2, lines
-    assert "maps.googleapis.com" in lines[0] and "campaign/list" in lines[1]
+    assert "places.googleapis.com" in lines[0] and "campaign/list" in lines[1]
     assert KEY not in "\n".join(lines)
 
 

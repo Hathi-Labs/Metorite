@@ -72,7 +72,7 @@ def ns(promoted, monkeypatch):  # noqa: F811 — a fixture
 
     def _handle(request: httpx.Request) -> httpx.Response:
         sent.append(f"{request.url} {dict(request.headers)}")
-        return httpx.Response(200, json={"status": "OK"})
+        return httpx.Response(200, json={"is_logged_in": True, "places": []})
 
     def _client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
         kwargs.pop("transport", None)

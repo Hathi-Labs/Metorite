@@ -65,7 +65,8 @@ router = APIRouter(
 )
 
 #: The gate of every route here that writes (WS-54 IN-0). A read stays on
-#: the router gate `feature:integrations`. `routes/oauth.py` uses the same
+#: the router gate `feature:integrations`, except `GET /test`: it spends a saved
+#: key, so it needs this right too (IN-14). `routes/oauth.py` uses the same
 #: permission. Fence: the route walk in `tests/unit/test_integrations_in0.py`.
 MANAGE_PERMISSION = "integrations:manage"
 _REQUIRE_MANAGE = require_permission(MANAGE_PERMISSION)
@@ -82,7 +83,7 @@ _REQUIRE_MANAGE = require_permission(MANAGE_PERMISSION)
 # move and would let a caller name somebody else's tenant.
 #
 # Only `/integrations/oauth/callback/{service}` is in `main.PUBLIC_ROUTES`, and
-# it touches none of these calls; the five threaded sites are all reached
+# it touches none of these calls; each threaded site is reached
 # through the app-wide `require_authenticated`, so the binding is in context.
 #
 # ``None`` outside a bound session is deliberate and is NOT a fallback: it hands
@@ -2208,7 +2209,8 @@ async def test_integration(
             return {
                 "service": service,
                 "ok": False,
-                "detail": f"No {_service_label(service)} key is saved for your organization.",
+                "detail": f"No {_service_label(service)} key is saved for your organization. "
+                          "Save the key first, then test it.",
             }
     elif service not in MAIL_APP_SERVICE_IDS:
         return {
@@ -2237,7 +2239,7 @@ def _key_verdict(service: str, status_code: int) -> dict[str, Any]:
     if status_code in (200, 204):
         return {"ok": True, "detail": f"{label} accepts the saved key."}
     if status_code in (401, 403):
-        return {"ok": False, "detail": f"{label} refused the saved key (status {status_code})."}
+        return {"ok": False, "detail": f"{label} refused the saved key."}
     return {"ok": False, "detail": f"{label} answered with status {status_code}."}
 
 
@@ -2257,25 +2259,26 @@ async def _run_test(service: str, settings: Any, api_key: str) -> dict[str, Any]
                 f"{settings.apollo_base_url}/auth/health",
                 headers={"Cache-Control": "no-cache", "X-Api-Key": api_key},
             )
+            # Apollo answers 200 for a wrong key too, and puts the verdict in the body.
+            if resp.status_code == 200 and resp.json().get("is_logged_in") is not True:
+                return _key_verdict(service, 401)
             return _key_verdict(service, resp.status_code)
 
         if service == "google-maps":
-            resp = await client.get(
-                "https://maps.googleapis.com/maps/api/geocode/json",
-                params={"address": "1600+Amphitheatre+Parkway", "key": api_key},
+            # The API of our own setup guide. A key that the guide restricts to
+            # Places fails on every other Google API. The mask asks for ids only.
+            resp = await client.post(
+                "https://places.googleapis.com/v1/places:searchText",
+                headers={"X-Goog-Api-Key": api_key, "X-Goog-FieldMask": "places.id"},
+                json={"textQuery": "Eiffel Tower", "pageSize": 1},
             )
-            # Google answers 200 and puts the refusal in the body.
-            verdict = resp.json().get("status") if resp.status_code == 200 else None
-            if verdict in ("OK", "ZERO_RESULTS"):
-                return _key_verdict(service, 200)
-            if verdict == "REQUEST_DENIED":
+            # The request never changes, so a 400 is about the key too.
+            if resp.status_code in (400, 401, 403):
                 return {"ok": False, "detail": (
                     "Google refused the saved key. Check the key, its restrictions, and "
-                    "that the Geocoding API is on.")}
-            if verdict == "OVER_QUERY_LIMIT":
+                    "that Places API (New) is on.")}
+            if resp.status_code == 429:
                 return {"ok": False, "detail": "The saved Google key is over its quota."}
-            if verdict is not None:
-                return {"ok": False, "detail": "Google Maps did not accept the test request."}
             return _key_verdict(service, resp.status_code)
 
         if service == "instantly":
