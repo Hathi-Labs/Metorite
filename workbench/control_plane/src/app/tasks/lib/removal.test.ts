@@ -152,7 +152,7 @@ describe("delete in Next Actions", () => {
       personalRootId: ROOT,
       areas: [{ id: AREA, name: "Home", archived: false, openTasks: 0 }],
       items: [
-        task("board-task", { projectId: "board-1", projectName: "Printer v3" }),
+        task("board-task", { projectId: "board-1", rootProjectId: "space-1", projectName: "Printer v3" }),
         task("my-task"),
       ],
       fromProjectIds: new Set(),
@@ -176,7 +176,7 @@ describe("delete in Next Actions", () => {
     expect(apiBulkDispose).toHaveBeenCalledWith(["board-task"], "TRASH");
     expect(apiDeleteItem).not.toHaveBeenCalled();
     expect(useTaskStore.getState().undoSnapshot?.softDeletedIds).toBeUndefined();
-    expect(useTaskStore.getState().undoSnapshot?.label).toBe("Removed it from your lists");
+    expect(useTaskStore.getState().undoSnapshot?.label).toBe("Removed from my lists");
 
     // The Undo window closes.
     useTaskStore.getState().dismissUndo();
@@ -237,7 +237,7 @@ describe("delete in Next Actions", () => {
 
   it.each([
     [["mine-1", "mine-2"], "Deleted 2 items"],
-    [["board-1"], "Removed 1 item from my lists"],
+    [["board-1"], "Removed from my lists"],
     [["board-1", "board-2"], "Removed 2 items from my lists"],
     [["mine-1", "board-1"], "Removed 2 items"],
     [["board-1", "nested"], "Removed 2 items"],

@@ -79,10 +79,10 @@ export const DISPOSITION_ACTS = {
  */
 export type TaskPlace = "mine" | "board" | "unknown";
 
-/** What a removal of `count` tasks says after the act. No count: one task, with no number. */
-export function removalReceipt(place: TaskPlace, count?: number): string {
-  if (count === undefined) return dispositionWord("TRASH", place);
-  const items = `${count} item${count === 1 ? "" : "s"}`;
+/** What a removal of `count` tasks says after the act. One task has no number. */
+export function removalReceipt(place: TaskPlace, count = 1): string {
+  if (count === 1) return dispositionWord("TRASH", place);
+  const items = `${count} items`;
   if (place === "mine") return `${TASK_WORDS.deleted} ${items}`;
   return `${TASK_WORDS.removed} ${items}${place === "board" ? " from my lists" : ""}`;
 }

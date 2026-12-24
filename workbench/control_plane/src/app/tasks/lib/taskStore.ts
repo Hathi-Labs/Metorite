@@ -2754,7 +2754,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
           selectedItemId: s.selectedItemId,
           label:
             disposition === "TRASH"
-              ? removalReceipt(placeOfIds(s, ids), affected)
+              ? removalReceipt(placeOfIds(s, ids), s.items.filter((i) => set_.has(i.id)).length)
               : `${DISPOSE_LABEL[disposition] ?? "Filed"} ${affected} item${affected === 1 ? "" : "s"}`,
           changedIds: ids,
           cascadeRevert: cascade
@@ -3507,14 +3507,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     const mine = targets.filter((t) => canPurge(t, scope)).map((t) => t.id);
     const board = targets.filter((t) => !canPurge(t, scope)).map((t) => t.id);
     flushPendingPurge(get().undoSnapshot, get().backend, scope);
-    const label =
-      board.length === 0
-        ? mine.length === 1
-          ? "Deleted"
-          : `Deleted ${mine.length} items`
-        : mine.length === 0
-          ? `Removed ${board.length === 1 ? "it" : `${board.length} tasks`} from your lists`
-          : `Deleted ${mine.length}, removed ${board.length} from your lists`;
+    const label = removalReceipt(placeOf(targets, scope), targets.length);
     set((s) => ({
       items: s.items.filter((i) => !remove.has(i.id)),
       selectedItemId:

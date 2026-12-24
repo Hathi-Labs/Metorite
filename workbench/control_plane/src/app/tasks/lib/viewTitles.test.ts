@@ -92,7 +92,7 @@ describe("the plain words of §9f.4", () => {
     expect(dispositionWord("trash", "mine")).toBe("Deleted");
     expect(["mine", "board", "unknown"].map((p) => removalReceipt(p as TaskPlace))).toEqual(["Deleted", "Removed from my lists", "Removed"]);
     expect(["mine", "board", "unknown"].map((p) => removalReceipt(p as TaskPlace, 2))).toEqual(["Deleted 2 items", "Removed 2 items from my lists", "Removed 2 items"]);
-    expect(removalReceipt("board", 1)).toBe("Removed 1 item from my lists");
+    expect(removalReceipt("board", 1)).toBe("Removed from my lists");
     expect(dispositionWord("trash", "board")).toBe("Removed from my lists");
     expect(shortDispositionWord("TRASH", "board")).toBe("Removed from my lists");
     expect(myListLabel("TRASH", "board")).toBe("My list: Removed from my lists");
@@ -106,6 +106,7 @@ describe("the plain words of §9f.4", () => {
     // A hint on a board row names the act that the row takes.
     for (const f of ["InboxCard", "InboxTable"]) expect(read(`components/${f}.tsx`)).toMatch(/kind === "board" \? .*REMOVE_LABEL/);
     // No other file types the word of a removal.
+    expect(read("lib/taskStore.ts")).not.toMatch(/Deleted \$\{|from your lists|Trashed/);
     for (const f of ["lib/taskStore.ts", "lib/utils.ts", "components/InboxCard.tsx", "components/InboxView.tsx", "components/ItemDetail.tsx"]) {
       expect(read(f), f).not.toMatch(/TRASH: "(Deleted|Removed)|"Removed from my lists"/);
     }
