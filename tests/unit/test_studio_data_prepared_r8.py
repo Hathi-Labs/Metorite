@@ -351,7 +351,7 @@ async def _route2(name: str, w: Any, member: str, version: int) -> tuple[int, An
     return (202 if name == "request_approval" else 200), got
 
 
-def test_r8_a_person_restores_an_installed_app_and_an_agent_does_not(world) -> None:  # noqa: F811
+def test_r8_a_person_restores_an_installed_app_and_an_agent_does_not(world, monkeypatch) -> None:  # noqa: F811
     async def go() -> Any:
         await _install(world, "org", OPS)
         rows = _data(world)
@@ -373,6 +373,12 @@ def test_r8_a_person_restores_an_installed_app_and_an_agent_does_not(world) -> N
         assert _state(world) == mark
         await _call(world.a, OWEN, packages.uninstall_package, package_id=world.pid,
                     request=_Body({"scope": OPS}))
+        with monkeypatch.context() as m:
+            async def none(*a: Any, **kw: Any) -> None:
+                return None
+            m.setattr(packages.host_store, "install_at_scope", none)
+            _no(await _restore(world, done["before_backup_id"], key="undo-0002", agent=False),
+                "installs_changed")
         undo = _ok(await _restore(world, done["before_backup_id"], key="undo-0001", agent=False))
         return agent, done, undo
 

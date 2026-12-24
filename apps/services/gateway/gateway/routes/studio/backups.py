@@ -351,6 +351,7 @@ OLD_VERSION = ("The rules of today do not take this version back, so nothing cha
                "until you delete it.")
 RESTORE_APPROVAL = ("The organization or a group installed this app, and the old version needs a new approval "
                     "for it. Remove that install in Studio, restore, then install the app again.")
+INSTALLS_CHANGED = "The installs of this app changed during the restore. Nothing changed. Restore again."
 NOT_PREPARED = "No version waits for you here. It went live, or its backup has expired."
 PERSON_PRESSES = "Only the owner of the app publishes a prepared version, in Studio."
 BAD_PRESS = "The body is {\"version\", \"files_sha256\", \"consent_hash\", \"installs\"}, as the read gives them."
@@ -539,7 +540,9 @@ async def _restore_installs(db: Any, user: UserContext, pid: str, version: store
     try:
         return await _open_installs(
             db, user, pid, version, scopes, Press(version.version, files, consent, dict(behind)))
-    except data_publish.Refused:
+    except data_publish.Refused as exc:
+        if exc.code == "prepared_changed":  # An install went during the restore.
+            raise data_publish.Refused("installs_changed", INSTALLS_CHANGED) from None
         raise data_publish.Refused("approval_needed", RESTORE_APPROVAL) from None
     except HTTPException as exc:
         # The old version asks for more than the installed one, so its installer agrees again.
