@@ -102,6 +102,7 @@ EXPECTED_BLOCKS: dict[str, set[str]] = {
     "helpdesk": {"code"},
     "recruiting": {"code"},
     "spare-parts": {"code"},
+    "shipments": {"code"},
     "field-visits": {"board", "form", "table", "detail", "stat", "chart"},
     "support-desk": {"board", "form", "table", "detail", "stat", "chart"},
     "purchase-requests": {"board", "form", "table", "detail", "stat", "chart"},
@@ -213,7 +214,7 @@ OWN_RAIL = ("shipment-tracker", "site-survey")
 #: The templates that still have no `nav`: the client draws the default rail for them (§5.5 rule 3).
 #: A reference app (task 5554) has no `nav` either: the `AppShell` of its screen is its rail.
 NO_RAIL = ("expense-claims", "hiring", "spares", "operations", "quote-builder", "leave-planner", "purchasing", "expenses", "helpdesk", "recruiting",
-           "spare-parts")
+           "spare-parts", "shipments")
 
 
 def test_a_template_has_a_rail_from_af9_or_k7_k8_or_none_on_purpose() -> None:
@@ -464,7 +465,7 @@ def test_the_back_field_of_each_lines_relation_is_hot() -> None:
                 if field.get("lines"):
                     seen.add(tid)
                     assert objects[field["to"]][field["lines"]].get("hot") is True, (tid, name, field["key"])
-    assert seen >= {"expenses", "helpdesk", "purchasing", "quote-builder", "recruiting", "spare-parts"}
+    assert seen >= {"expenses", "helpdesk", "purchasing", "quote-builder", "recruiting", "shipments", "spare-parts"}
 
 
 def test_a_reference_app_is_served_only_to_a_code_first_org(monkeypatch) -> None:
@@ -530,7 +531,7 @@ def test_a_reference_app_with_no_files_is_refused_before_any_read(monkeypatch) -
 
 def test_each_replaced_template_is_a_block_template_and_its_heir_a_reference_app() -> None:
     assert reg.REPLACED_BY == {"purchase-requests": "purchasing", "expense-claims": "expenses", "support-desk": "helpdesk",
-                               "hiring": "recruiting", "spares": "spare-parts"}
+                               "hiring": "recruiting", "spares": "spare-parts", "shipment-tracker": "shipments"}
     for old, new in reg.REPLACED_BY.items():
         assert old in IDS and old not in reg.CODE_TEMPLATE_IDS, old
         assert new in reg.CODE_TEMPLATE_IDS, new
