@@ -108,9 +108,10 @@ function press(items: MyTask[], picked: string[]): string {
 
 const mine = row("mine", "root");
 const inArea = row("in-area", "area");
-const board = row("board", "company");
+const board = row("board", "company", { rootProjectId: "space" });
+const board2 = row("board-2", "company-2", { rootProjectId: "space" });
 /** In a nested or archived project of mine: not the root, and not an Area. */
-const nested = row("nested", "nested-under-root");
+const nested = row("nested", "nested-under-root", { rootProjectId: "root" });
 
 /** One call, with these arguments. */
 function once(fn: unknown, ...args: unknown[]) {
@@ -125,7 +126,7 @@ describe("a mixed selection is one act", () => {
     await flush();
     expect(purged()).toEqual([]);
     expect(state().pendingDeleteIds).toBeNull();
-    expect(state().undoSnapshot?.label).toBe("Deleted 2, removed 1 from your lists");
+    expect(state().undoSnapshot?.label).toBe("Removed 3 items");
     expect(vi.mocked(apiDeleteItem).mock.calls.map((c) => c[0]).sort()).toEqual(["in-area", "mine"]);
     once(apiBulkDispose, ["board"], "TRASH");
     expect(ids()).toEqual([]);
@@ -188,12 +189,32 @@ describe("a mixed selection is one act", () => {
   });
 });
 
+describe("the toast says only what the code knows (§9f.4 item 7)", () => {
+  it.each([
+    [["mine"], "Deleted"],
+    [["mine", "in-area"], "Deleted 2 items"],
+    [["board"], "Removed from my lists"],
+    [["board", "board-2"], "Removed 2 items from my lists"],
+    [["mine", "board"], "Removed 2 items"],
+    [["mine", "nested"], "Removed 2 items"],
+    [["board", "nested"], "Removed 2 items"],
+    [["nested"], "Removed"],
+  ])("the button on %j says %s", async (picked, words) => {
+    // One row stays, so the count is of the rows that left.
+    press([mine, inArea, board, board2, nested, row("stays", "root")], picked);
+    await flush();
+    expect(state().undoSnapshot?.label).toBe(words);
+    // The inbox holds no TRASH row, and the picked rows left it.
+    expect(state().items.filter((i) => i.disposition === "INBOX")).toHaveLength(6 - picked.length);
+  });
+});
+
 describe("a selection of one kind behaves as before", () => {
   it("board rows only: the TRASH write and its words", async () => {
-    expect(press([board, nested], ["board", "nested"])).toBe("Remove from my lists");
+    expect(press([board, board2], ["board", "board-2"])).toBe("Remove from my lists");
     await flush();
-    expect(state().undoSnapshot?.label).toBe("Trashed 2 items");
-    once(apiBulkDispose, ["board", "nested"], "TRASH");
+    expect(state().undoSnapshot?.label).toBe("Removed 2 items from my lists");
+    once(apiBulkDispose, ["board", "board-2"], "TRASH");
     expect(apiDeleteItem).not.toHaveBeenCalled();
     expect(state().pendingDeleteIds).toBeNull();
   });

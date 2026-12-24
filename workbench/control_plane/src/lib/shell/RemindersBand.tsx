@@ -111,7 +111,7 @@ function BandItem({
       <Link href={row.href} className="min-w-0 flex-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
         {/* On a phone the title and the line may wrap to two lines, so the exact
             time and the linked object stay readable at 390 px. From `sm` they truncate. */}
-        <span className={`block line-clamp-2 break-words text-sm text-foreground sm:truncate ${waiting ? "font-medium" : ""}`}>{row.title}</span>
+        <span data-ux="member" className={`block line-clamp-2 break-words text-sm text-foreground sm:truncate ${waiting ? "font-medium" : ""}`}>{row.title}</span>
         <span className="block line-clamp-2 break-words text-xs text-muted-foreground sm:truncate" data-reminder-meta="">
           {rowMeta(row, nowMs)}
         </span>

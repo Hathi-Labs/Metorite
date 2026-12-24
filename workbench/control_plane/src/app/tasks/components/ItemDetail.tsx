@@ -11,7 +11,7 @@ import { useTaskStore } from "../lib/taskStore";
 import { useRemoval } from "../lib/useRemoval";
 import {
   originEmailHref,
-  DISPOSITION_LABEL,
+  DISPOSITION_ACT_LABEL,
   myListLabel,
   durationLabel,
   formatStatus,
@@ -22,6 +22,7 @@ import {
 } from "../lib/utils";
 import { Disposition, Energy, MyTask, Person } from "../lib/types";
 import { syncBadge } from "../lib/syncState";
+import type { TaskPlace } from "../lib/viewTitles";
 import { TaskMeta } from "@/components/TaskMeta";
 // S6e — the ONE task body, hosted here under the lens (my_tasks_cutover.md
 // §4.8 point 3). Every shared field block comes from Projects' components;
@@ -48,6 +49,7 @@ import { ProjectLabel } from "./ProjectLabel";
 import { PromoteDialog } from "./PromoteDialog";
 import { useAccess } from "@/components/AccessProvider";
 import { taskRefResolverFor } from "@/lib/taskRefs";
+import { TASK_WORDS } from "../lib/viewTitles";
 
 // ── Two compositions, one under the lens (WS-39 S6e) ───────────────────────
 //
@@ -372,7 +374,7 @@ export function TaskDetail({
             <SectionLabel icon={themedIcon("ArrowRight")}>Next action</SectionLabel>
             <EditableText
               value={item.nextAction ?? ""}
-              placeholder="The next physical, visible step…"
+              placeholder={TASK_WORDS.whatFirst}
               emptyHint="Add the next action"
               onSave={(v) => updateItem(item.id, { nextAction: v })}
             />
@@ -765,7 +767,7 @@ export function TaskDetail({
                     and the Stage card below — not a standalone Done button,
                     which read as "this task is complete" even when it
                     wasn't. */}
-                <StatusPicker item={item} onPick={(d) => quickDispose(item.id, d)} />
+                <StatusPicker item={item} place={removal.place(item)} onPick={(d) => quickDispose(item.id, d)} />
                 <SourceBadge source={item.source} provider={item.provider} />
                 {isSynced && item.providerUrl && (
                   <a
@@ -976,7 +978,7 @@ function LocalSubtasksSection({ item }: { item: MyTask }) {
                     done ? "text-muted-foreground line-through" : "text-foreground",
                   ].join(" ")}
                 >
-                  {s.title}
+                  <span data-ux="member">{s.title}</span>
                 </button>
                 {s.providerUrl && (
                   <a
@@ -1452,9 +1454,11 @@ function PersonMenu({
 /** My-list (disposition) picker in the header — flips to a small menu. */
 function StatusPicker({
   item,
+  place,
   onPick,
 }: {
   item: MyTask;
+  place: TaskPlace;
   onPick: (d: Disposition) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -1472,12 +1476,12 @@ function StatusPicker({
         ].join(" ")}
         title="Your own list for this task. Its status is the Status field."
       >
-        {myListLabel(item.disposition)}
+        {myListLabel(item.disposition, place)}
       </button>
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute left-0 top-full z-50 mt-1 w-40 rounded-lg border border-border bg-popover p-1 shadow-xl">
+          <div className="absolute left-0 top-full z-50 mt-1 w-48 rounded-lg border border-border bg-popover p-1 shadow-xl">
             {OPTIONS.map((d) => (
               <button
                 key={d}
@@ -1490,7 +1494,7 @@ function StatusPicker({
               >
                 {item.disposition === d && <AppIcon name="Check" className="h-3.5 w-3.5" />}
                 <span className={item.disposition === d ? "" : "ml-[22px]"}>
-                  {DISPOSITION_LABEL[d]}
+                  {DISPOSITION_ACT_LABEL[d]}
                 </span>
               </button>
             ))}

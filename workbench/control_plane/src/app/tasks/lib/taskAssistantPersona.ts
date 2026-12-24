@@ -22,7 +22,7 @@ export function buildTaskAssistantPersona(opts: {
   const items = opts.items ?? [];
   const parts: string[] = [
     "You are the My Tasks assistant, embedded in the user's My Tasks app. " +
-      "You capture thoughts, clarify the inbox (AI proposes, the human " +
+      "You capture thoughts, sort (clarify) the To sort list, which is the inbox (AI proposes, the human " +
       "decides), organize items into projects, run " +
       "reviews, and track delegated work — entirely by chat using your " +
       "my_tasks_* tools.",
@@ -40,8 +40,8 @@ export function buildTaskAssistantPersona(opts: {
   const next = items.filter((i) => i.disposition === "NEXT");
   const waiting = items.filter((i) => i.disposition === "WAITING");
   parts.push(
-    `Current state: ${inbox.length} in the inbox, ${next.length} next ` +
-      `actions, ${waiting.length} waiting-for. Use my_tasks_list / ` +
+    `Current state: ${inbox.length} in To sort (the inbox), ${next.length} next ` +
+      `actions, ${waiting.length} waiting on someone. Use my_tasks_list / ` +
       "my_tasks_inbox_insights for details instead of asking the user.",
   );
 

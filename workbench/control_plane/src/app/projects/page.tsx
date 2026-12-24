@@ -160,6 +160,7 @@ import {
   PERSONAL_SECTION_LABEL,
   displayNodeName,
   isPersonalNode,
+  isPersonalProject,
   isPersonalRoot,
   personalEmptyLine,
   personalHeading,
@@ -6302,7 +6303,7 @@ function ProjectsWorkspace() {
        */
       onPeopleSeen={notePeopleSeen}
       task={openTask}
-      personalTask={flatten(personal).some((e) => e.node.id === openTask.project_id)}
+      personalTask={isPersonalProject(openTask.project_id, personal, roots)}
       onMoveToProject={() => {
         setMoveTasksError(null);
         setMovingTasks([openTask.id]);

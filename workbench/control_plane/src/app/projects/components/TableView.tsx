@@ -780,7 +780,7 @@ export function TableView({
                           }}
                           className={task.completed_at ? "line-through opacity-60" : ""}
                         >
-                          {task.title}
+                          <span data-ux="member">{task.title}</span>
                         </ControlLink>
                       </span>
                       {/* D-PM-38 — an orphan, or a Separate subtask, names

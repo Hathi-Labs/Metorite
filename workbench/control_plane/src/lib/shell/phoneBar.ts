@@ -34,6 +34,7 @@
 import { myWorkEnabled } from "@/app/projects/lib/myWorkFlag";
 import { projectsPhoneTabs } from "@/app/projects/lib/phoneTabs";
 import { shellChatOn } from "@/lib/shell/chatFlag";
+import { VIEW_TITLES } from "@/app/tasks/lib/viewTitles";
 
 /**
  * STU-CF-R2: the events of the App and Files tabs of the Studio IDE. Each one is also the id of its tab.
@@ -286,7 +287,7 @@ export const PHONE_BARS: RegisteredBar[] = [
     entry: {
       defaultActive: "tasks-inbox",
       tabs: [
-        { id: "tasks-inbox", event: "tasks-inbox", label: "Inbox", icon: "Inbox", kind: "place" },
+        { id: "tasks-inbox", event: "tasks-inbox", label: VIEW_TITLES.inbox, icon: "Inbox", kind: "place" },
         { id: "tasks-lists", event: "tasks-lists", label: "Lists", icon: "ListChecks", kind: "place" },
         { id: "tasks-capture", event: "tasks-capture", label: "Capture", icon: "Plus", kind: "act", accent: true },
         { id: "tasks-assistant", event: "tasks-assistant", label: "Assistant", icon: "Sparkles", kind: "act", withoutAsk: true },

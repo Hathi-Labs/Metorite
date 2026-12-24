@@ -61,7 +61,7 @@ function UpNext({ task }: { task: MyTask | null }) {
   return (
     <span className="min-w-0 truncate" data-testid="now-up-next">
       <b className="font-semibold text-foreground">Up next {at}</b>
-      <span className="text-muted-foreground"> · {task.title}</span>
+      <span data-ux="member" className="text-muted-foreground"> · {task.title}</span>
     </span>
   );
 }
@@ -107,7 +107,7 @@ export default function NowCard({
         <div className="flex flex-wrap items-center gap-3 px-4 py-3.5">
           <div className="min-w-0 flex-1">
             <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Now</div>
-            <div className="mt-0.5 truncate text-sm font-semibold text-foreground">
+            <div data-ux="member" className="mt-0.5 truncate text-sm font-semibold text-foreground">
               {offer.id === oneThing ? "★ " : ""}
               {offer.title}
             </div>
@@ -154,7 +154,7 @@ export default function NowCard({
             {range ? <Badge tone="neutral">{range}</Badge> : null}
             {item.id === oneThing ? <Badge tone="warning">★ One Thing</Badge> : null}
           </div>
-          <h3 className="mt-1 text-base font-semibold text-foreground" data-testid="now-title">
+          <h3 data-ux="member" className="mt-1 text-base font-semibold text-foreground" data-testid="now-title">
             {item.title}
           </h3>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -163,7 +163,7 @@ export default function NowCard({
             {onBoard ? <Badge tone="info">{item.workflowStage} on the board</Badge> : null}
           </div>
           {subtasks.length > 0 ? (
-            <ul className="mt-2 flex flex-col gap-0.5 text-xs">
+            <ul data-ux="member" className="mt-2 flex flex-col gap-0.5 text-xs">
               {subtasks.slice(0, 4).map((st) => (
                 <li key={st.id} className={st.disposition === "DONE" ? "text-muted-foreground line-through" : "text-foreground"}>
                   {st.disposition === "DONE" ? "✓" : "○"} {st.title}

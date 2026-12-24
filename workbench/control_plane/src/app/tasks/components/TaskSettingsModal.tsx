@@ -15,6 +15,7 @@ import {
   setColumnVisible,
   subscribeColumns,
 } from "../lib/columns";
+import { TASK_WORDS } from "../lib/viewTitles";
 
 // Task Manager settings (mirror of the email app's AI Settings): pick the
 // model tier per AI function + behaviour toggles. The gate pattern is the
@@ -50,7 +51,7 @@ const MODEL_FIELDS: {
     title: "Assistant chat model",
     description:
       "The model the task-manager chat rail runs on. A powerful tier is " +
-      "recommended — it drives tools (capture, clarify, organize, sync).",
+      "recommended — it drives tools (capture, sort, organize, sync).",
     def: "tier-powerful",
   },
   {
@@ -65,17 +66,17 @@ const MODEL_FIELDS: {
     key: "emailCaptureModel",
     title: "Email → task drafting model",
     description:
-      "Turns an email into an actionable capture title + context when you " +
+      "Turns an email into a clear task title + context when you " +
       "use “Add to My work” in the email app.",
     def: "tier-fast",
   },
   {
     key: "clarifyModel",
-    title: "Clarify proposals model",
+    title: "Sort suggestions model",
     description:
-      "The model behind AI-powered Clarify — it reasons over your active " +
+      "The model behind AI-powered sorting — it reasons over your active " +
       "projects, team skills, and project lanes to propose a disposition, " +
-      "next action, and best owner. Applies when “AI-powered clarify” is on.",
+      "next action, and best owner. Applies when “AI-powered sorting” is on.",
     def: "tier-balanced",
   },
 ];
@@ -210,11 +211,11 @@ function SettingsPanel() {
           {/* ── Clarify ── */}
           <section>
             <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              <Icon name="Sparkles" className="h-3.5 w-3.5" /> Clarify
+              <Icon name="Sparkles" className="h-3.5 w-3.5" /> {TASK_WORDS.sort}
             </h3>
             <Toggle
-              title="AI-powered clarify"
-              description="Let the assistant reason over your projects, team (skills, seniority, free hours), and project lanes to propose the disposition, next action, and best owner. Off = the instant deterministic heuristic only (no AI round-trip on each clarify)."
+              title="AI-powered sorting"
+              description="Let the assistant reason over your projects, team (skills, seniority, free hours), and project lanes to propose the disposition, next action, and best owner. Off = the instant deterministic heuristic only (no AI round-trip each time you sort)."
               checked={settings.clarifyUseLlm}
               onChange={(v) => void updateSettings({ clarifyUseLlm: v })}
             />
@@ -227,7 +228,7 @@ function SettingsPanel() {
             </h3>
             <Toggle
               title="Duplicate check on quick capture"
-              description="After a capture lands, the AI compares it against your open items in the background — confident duplicates are skipped (undoable), lookalikes ask you. Mind-sweep review always checks."
+              description="After a capture lands, the AI compares it against your open items in the background — confident duplicates are skipped (undoable), lookalikes ask you. Add many at once always checks."
               checked={settings.captureDedup}
               onChange={(v) => void updateSettings({ captureDedup: v })}
             />

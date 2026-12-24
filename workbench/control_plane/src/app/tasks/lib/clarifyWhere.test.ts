@@ -138,7 +138,7 @@ describe("Clarify opens on an untriaged From Projects row", () => {
   it("the modal renders the panel for a NEXT + untriaged row", () => {
     useTaskStore.getState().openClarify(FROM_BOARD.id);
     const html = renderToStaticMarkup(createElement(ClarifyModal));
-    expect(html).toContain("Processing my task inbox");
+    expect(html).toContain("To sort · ");
     expect(html).toContain(FROM_BOARD.title);
     // D170 (INB-1): the walk is the inbox, so only the capture is counted.
     expect(html).toContain("1 left");

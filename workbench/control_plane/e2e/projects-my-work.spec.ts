@@ -6,11 +6,11 @@ import { expect, test, type Page } from "@playwright/test";
  *
  * ## The rules
  *
- * 1. With the flag on, the My work section holds two rows: "My task inbox"
+ * 1. With the flag on, the My work section holds two rows: "To sort"
  *    and "My tasks", each with the count of `GET /projects/my/summary`.
  * 2. My tasks is a roll-up space with a project's tabs: Overview, Board,
  *    List, Table and Calendar, the Needs attention lens and Reports.
- * 3. The chips (All, Today, Next, Waiting, Someday, Done) filter the rows,
+ * 3. The chips (All, Today, Next, Waiting, Maybe later, Done) filter the rows,
  *    and the address keeps the chip.
  * 4. The board groups by stage. A drop writes the first status of that stage
  *    in the card's OWN project.
@@ -169,17 +169,17 @@ async function mock(page: Page, opts: { shell?: boolean } = {}): Promise<{ patch
 const space = (page: Page) => page.getByTestId("my-tasks-space");
 const chip = (page: Page, id: string) => page.locator(`[data-chip="${id}"]`);
 
-test("the section shows My task inbox and My tasks, with the server counts", async ({ page }) => {
+test("the section shows To sort and My tasks, with the server counts", async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1280, height: 800 });
   await mock(page);
   await page.goto("/projects");
   await expect(page.getByText("My work", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
   // The inbox shows `by_disposition.inbox`, and My tasks the open tasks (6 - 1 done).
-  await expect(page.getByRole("button", { name: /^My task inbox\s*3$/ })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("button", { name: /^To sort\s*3$/ })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("button", { name: /^My tasks\s*5$/ })).toBeVisible();
   // The five old rows are gone from the sidebar.
-  for (const name of ["Today", "Waiting For", "Someday / Maybe"]) {
+  for (const name of ["Today", "Waiting on someone", "Maybe later"]) {
     await expect(page.getByRole("navigation").getByRole("button", { name: new RegExp(`^${name}`) })).toHaveCount(0);
   }
 });

@@ -84,6 +84,17 @@ export function personalRoots(
   );
 }
 
+/** Whether `projectId` is in my own tree. Undefined when neither tree holds it, so the page does not know. */
+export function isPersonalProject(
+  projectId: string,
+  personal: ProjectRow[],
+  team: ProjectRow[],
+): boolean | undefined {
+  const holds = (rows: ProjectRow[]): boolean =>
+    rows.some((r) => r.id === projectId || holds(r.children ?? []));
+  return holds(personal) ? true : holds(team) ? false : undefined;
+}
+
 /** Every live folder and project under a personal root, at any depth. A filed one and its subtree do not count. */
 export function personalPlaceCount(root: Pick<ProjectRow, "children">): number {
   let n = 0;

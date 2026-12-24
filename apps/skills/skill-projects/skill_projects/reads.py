@@ -1091,13 +1091,13 @@ async def my_work(
     view: str = "assigned", include_done: bool = False, page: int = 1, untriaged: bool = False
 ) -> str:
     """The member's own work. view="assigned" lists tasks assigned to them
-    across every project. view="inbox" lists the member's task inbox: only
-    what they captured, as the app's inbox shows it. view="archived" lists the
+    across every project. view="inbox" lists To sort, the member's task inbox: only
+    what they captured, as the app shows it. view="archived" lists the
     tasks they archived, across projects (ARC-1), as the Archive chip of My
     tasks shows them. To bring one back, use unarchive_task. untriaged=true reads the
     work assigned to them that they have not planned, with who
     assigned each one. My tasks shows it as New: "what landed on my plate". A ready agent
-    task (D170 amendment) is not here. It shows under Next or Someday. The first line is the member's own date and
+    task (D170 amendment) is not here. It shows under Next or Maybe later. The first line is the member's own date and
     zone. Use this for "what is mine?" and for triage. Never for another
     person's work — use list_tasks with assignee for that."""
     which = "inbox" if untriaged else (view or "assigned").strip().lower()
@@ -1120,7 +1120,7 @@ async def my_work(
             # of INBOX disposition. The app's list reads the same filter.
             params["disposition"] = "INBOX"
         payload = await get("/projects/my/inbox", params)
-        title = "New in My tasks: assigned to me, not planned yet. A ready agent task (D170 amendment) is not here. It shows under Next or Someday." if untriaged else "My task inbox"
+        title = "New in My tasks: assigned to me, not planned yet. A ready agent task (D170 amendment) is not here. It shows under Next or Maybe later." if untriaged else "To sort"
         # The personal project is where a private task lives (D53). Named
         # here so "add this to my own list" has an id to land on later.
         # 404 until the member captures their first private task. That is

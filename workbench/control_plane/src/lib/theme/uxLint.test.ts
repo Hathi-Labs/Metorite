@@ -13,13 +13,20 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+
+import { ParentCrumb } from "@/components/TaskMeta";
+import { EditableTaskTitle } from "@/components/TaskPanelHeader";
+import type { ParentFact } from "@/lib/taskCard";
 
 import {
   UX_RULES,
   decideAppFirst,
   decideCut,
   findDeveloperWords,
+  findOldTaskWord,
   findRawId,
   lintBlocks,
   lintHtml,
@@ -350,6 +357,61 @@ describe("U15", () => {
     expect(only("U15", '<p class="text-xs">Help</p>')).toEqual([]);
     expect(only("U15", '<p class="text-[12px]">Help</p>')).toEqual([]);
     expect(only("U15", '<div class="text-[10px]"><p class="text-sm">Help</p></div>')).toEqual([]);
+  });
+});
+
+describe("U16", () => {
+  const u16 = UX_RULES.filter((r) => r.id === "U16");
+
+  it("flags each GTD word of the old inbox", () => {
+    const found = only("U16", fixture("plain-words.html")).map((f) => findOldTaskWord(f.evidence)?.toLowerCase());
+    expect(found).toEqual(["tickler", "mind sweep", "someday", "clarify", "re-clarify", "actionable", "waiting for", "next physical"]);
+  });
+
+  it("passes a title that a member wrote, and a chat answer", () => {
+    const title = "Clarify the renewal terms with the landlord";
+    expect(only("U16", `<p>${title}</p>`)).toHaveLength(1);
+    expect(only("U16", `<p data-ux="member">${title}</p>`)).toEqual([]);
+    expect(only("U16", `<button data-ux="member"><span>${title}</span></button>`)).toEqual([]);
+    expect(only("U16", `<div class="cc-prose text-sm"><p>${title}</p></div>`)).toEqual([]);
+  });
+
+  it("marks each member title of the list, the table, the timeline and the task panel", () => {
+    const dir = path.join(CP, "src/app/projects/components");
+    for (const [file, least] of [["TaskList.tsx", 2], ["TableView.tsx", 1], ["TimelineView.tsx", 3], ["RelationsBlock.tsx", 1]] as const) {
+      const src = read(path.join(dir, file));
+      const marked = [...src.matchAll(/data-ux="member"[^>]*>\s*\{(?:row\.)?(?:task|child)\.title\}/g)];
+      expect(marked.length, file).toBeGreaterThanOrEqual(least);
+      // A title that is drawn as text, and not as an attribute, has the mark.
+      const drawn = [...src.matchAll(/(?:>|^)\s*\{(?:row\.)?(?:task|child)\.title\}/gm)];
+      expect(drawn.length, file).toBe(marked.length);
+      // The mark sits on the words only, so a label beside a title is still read.
+      expect(src, file).not.toMatch(/data-ux="member"\s+className="flex /);
+    }
+  });
+
+  it("reads the panel title and the parent line as member text, and the hidden parent as ours", () => {
+    const title = "Clarify the renewal terms";
+    const h = createElement;
+    const panel = renderToStaticMarkup(h(EditableTaskTitle, { value: title, onSave: () => {} }));
+    const crumb = renderToStaticMarkup(h(ParentCrumb, { parent: { id: "p", ref: "#7", title } as ParentFact }));
+    const hidden = renderToStaticMarkup(h(ParentCrumb, { parent: { id: "p", hidden: true } as ParentFact }));
+    for (const html of [panel, crumb]) {
+      expect(html).toContain("Clarify");
+      expect(only("U16", html)).toEqual([]);
+    }
+    expect(hidden).not.toContain("data-ux");
+  });
+
+  it("passes the plain words, and the plain use of waiting", () => {
+    for (const ok of ["To sort", "Sort now", "Maybe later", "Waiting on someone", "Waiting for your approval", "Waiting for a person", "Take action", "Comes back on a date"])
+      expect(findOldTaskWord(ok), ok).toBeNull();
+  });
+
+  it("reads the task pages only, when the snapshot has a path", () => {
+    const root = parseHtml("<p>Clarify next</p>");
+    for (const path of ["/", "/projects", "/tasks", "/calendar", "/chat/abc"]) expect(lintSnapshot({ root, path }, u16), path).toHaveLength(1);
+    for (const path of ["/crm", "/email", "/projectsx"]) expect(lintSnapshot({ root, path }, u16), path).toEqual([]);
   });
 });
 

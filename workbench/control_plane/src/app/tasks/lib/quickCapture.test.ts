@@ -43,6 +43,12 @@ describe("captureLine — the one flow both capture boxes call", () => {
     expect(captureTo).not.toHaveBeenCalled();
   });
 
+  it("a token with no title is a plain capture, so the box says To sort (PF-1)", () => {
+    useTaskStore.getState().captureLine("#Printer v3", { targets: TARGETS });
+    expect(captureTo).not.toHaveBeenCalled();
+    expect(capture).toHaveBeenCalledWith("#Printer v3", undefined, undefined);
+  });
+
   it("the chip's destination wins, and the line is the title as typed", () => {
     useTaskStore.getState().captureLine("Water #plants", { targets: TARGETS, dest: TARGETS[1] });
     expect(captureTo).toHaveBeenCalledWith("Water #plants", TARGETS[1], undefined, undefined);
@@ -58,6 +64,13 @@ describe("captureLine — the one flow both capture boxes call", () => {
 });
 
 describe("the sources", () => {
+  it("the box says where the line goes: the project, else To sort, and nothing for a reminder (PF-1)", () => {
+    const src = read("components/QuickCapture.tsx");
+    expect(src).toContain("Goes to {hit ? hit.name : VIEW_TITLES.inbox}");
+    expect(src).toContain("const hit = parsed.title ? parsed.match : null;");
+    expect(src).toContain('if (dateIso && dateKind === "remind") return null;');
+  });
+
   it("QuickCapture and the Inbox both call captureLine, and neither parses by itself", () => {
     const sheet = read("components/QuickCapture.tsx");
     const inbox = read("components/InboxView.tsx");

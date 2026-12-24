@@ -107,7 +107,7 @@ export default function TodayCard({
                 className="flex min-h-11 min-w-0 flex-1 flex-col justify-center rounded-lg px-2 py-1.5 hover:bg-secondary/60 tech-transition"
               >
                 <span className="text-xs tabular-nums text-muted-foreground">{timeRange(task)}</span>
-                <span className={`truncate text-sm ${over ? "text-muted-foreground" : "text-foreground"}`}>
+                <span data-ux="member" className={`truncate text-sm ${over ? "text-muted-foreground" : "text-foreground"}`}>
                   {task.title}
                 </span>
               </Link>

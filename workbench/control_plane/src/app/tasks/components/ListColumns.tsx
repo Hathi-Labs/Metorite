@@ -11,6 +11,7 @@ import { contextAccent } from "../lib/contextColors";
 import type { ColumnDef } from "../lib/columns";
 import { TaskMeta } from "@/components/TaskMeta";
 import { taskMeta } from "@/lib/taskCard";
+import { VIEW_TITLES } from "../lib/viewTitles";
 
 // The desktop columnar cells for the Next-Actions list. Each renders the SAME
 // visual that signal has as a card pill — just placed in its own aligned grid
@@ -80,7 +81,7 @@ function ModePill({
     do: "Yours to do — put it on the calendar",
     schedule: "Schedule it on the calendar",
     delegate: "Pick who to hand this to",
-    drop: "Let it go — Someday, or delete",
+    drop: `Let it go: ${VIEW_TITLES.someday}, or delete`,
   };
   const act = (e: React.MouseEvent) => {
     e.stopPropagation();

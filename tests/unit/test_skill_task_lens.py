@@ -900,7 +900,7 @@ def test_capture_many_splits_a_long_dump_at_the_routes_batch_cap(gw: Recorder):
     posts = [kw["json"]["items"] for (m, p), kw in zip(gw.calls, gw.kwargs, strict=True)
              if p == "/projects/my/tasks/batch"]
     assert [len(b) for b in posts] == [100, 100, 50]
-    assert out.startswith("Captured 250 item(s) to the inbox")
+    assert out.startswith("Added 250 item(s) to To sort")
 
 
 # ── The step tool calls the My Tasks door (§11.42 gap, D-PM-38) ─────────────
@@ -1079,3 +1079,27 @@ def test_the_word_rule_is_the_gateways(query: str):
     from gateway.routes.projects.filters import query_words
 
     assert core._query_words(query) == [w.lower() for w in query_words(query)]
+
+
+def test_the_list_words_are_the_app_words() -> None:
+    """`_LIST_WORDS` copies the state words of `viewTitles.ts` (PF-1). A copy
+    that nothing holds goes stale. NEXT is out: the lists here say "next"."""
+    from skill_my_tasks import core
+
+    src = (_REPO / "workbench/control_plane/src/app/tasks/lib/viewTitles.ts").read_text(
+        encoding="utf-8")
+
+    def block(name: str) -> dict[str, str]:
+        body = re.search(rf"export const {name} = \{{(.*?)\n\}} as const;", src, re.S)
+        assert body, name
+        return dict(re.findall(r"^  (\w+): (.+),$", body[1].replace("\r", ""), re.M))
+
+    sources = {"VIEW_TITLES": block("VIEW_TITLES"), "TASK_WORDS": block("TASK_WORDS")}
+    words = {}
+    for key, value in block("DISPOSITION_WORDS").items():
+        if not value.startswith('"'):
+            table, name = value.split(".")
+            value = sources[table][name]
+        words[key] = value.strip('"')
+    assert words.pop("NEXT") == "Next action"
+    assert words == core._LIST_WORDS

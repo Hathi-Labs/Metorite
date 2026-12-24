@@ -988,7 +988,7 @@ export function HandledRow({ entry, nowMs }: { entry: HandledEntry; nowMs: numbe
           <Icon name={feedAppIcon(entry.app)} size={14} />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-normal text-foreground">{entry.title}</span>
+          <span data-ux="member" className="block truncate text-sm font-normal text-foreground">{entry.title}</span>
           <span className="block truncate text-xs font-normal text-muted-foreground" data-feed-handled-by="">
             {handledMeta(entry, nowMs)}
           </span>
@@ -1332,7 +1332,7 @@ export function FeedCard({
           <Icon name={feedAppIcon(card.app)} size={15} />
         </span>
         <div className="min-w-0 flex-1">
-          <h2 id={headingId} tabIndex={-1} className="flex min-w-0 items-center gap-1.5 rounded-sm text-sm font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <h2 data-ux="member" id={headingId} tabIndex={-1} className="flex min-w-0 items-center gap-1.5 rounded-sm text-sm font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
             {card.href ? (
               // ⚠️ A block, not the Button's centred inline-flex: a long title
               // centred in its box spilled out of BOTH ends, so its start was
@@ -1345,7 +1345,7 @@ export function FeedCard({
                 {card.title}
               </Button>
             ) : (
-              <span className="max-sm:line-clamp-2 max-sm:break-words sm:truncate">{card.title}</span>
+              <span data-ux="member" className="max-sm:line-clamp-2 max-sm:break-words sm:truncate">{card.title}</span>
             )}
             {card.state === "new" ? (
               <span role="img" aria-label="New" data-feed-new="" className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />

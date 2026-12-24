@@ -52,6 +52,7 @@ import type { TaskAttachment } from "../lib/types";
 import { ClarifyModal } from "./ClarifyModal";
 import { CaptureProjectChip } from "./CaptureProjectChip";
 import { filterWord, shellBarOn } from "@/lib/shell/registry";
+import { TASK_WORDS, VIEW_TITLES } from "../lib/viewTitles";
 
 const AGING_MS = 3 * 24 * 3600 * 1000; // GTD: empty regularly — flag stale items
 
@@ -376,8 +377,8 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
       {/* Mobile heading — the hero is hidden on mobile, so orient the user. */}
       <div className={`flex shrink-0 items-center gap-2 border-b border-border px-4 py-2.5 sm:hidden${embedded ? " hidden" : ""}`}>
         <AppIcon name="Inbox" className="h-4 w-4 shrink-0 text-primary" />
-        <h2 className="text-sm font-medium text-foreground">My task inbox</h2>
-        <span className="text-[11px] text-muted-foreground">Capture now, clarify later</span>
+        <h2 className="text-sm font-medium text-foreground">{VIEW_TITLES.inbox}</h2>
+        <span className="text-[11px] text-muted-foreground">{TASK_WORDS.captureLine}</span>
       </div>
 
       {/* Capture header — desktop only (mobile captures via the bottom-nav
@@ -393,7 +394,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
         <div className="flex flex-wrap items-center gap-2.5 px-4 py-2.5">
           <div className="flex shrink-0 items-center gap-2">
             <AppIcon name="Inbox" className="h-4 w-4 text-primary" />
-            <h2 className="text-sm font-medium text-foreground">My task inbox</h2>
+            <h2 className="text-sm font-medium text-foreground">{VIEW_TITLES.inbox}</h2>
           </div>
           {/* `overflow-hidden`: the chip's list is portalled (AnchoredPanel),
               so nothing inside needs to spill, and at 768 the chip used to. */}
@@ -403,7 +404,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
               value={value}
               onChange={(e) => onCaptureChange(e.target.value)}
               onKeyDown={onKeyDown}
-              placeholder="What's on your mind? Capture now, clarify later. Type # for a project."
+              placeholder="What's on your mind? (# for a project)"
               aria-label="Capture a task"
               className="min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
             />
@@ -440,12 +441,12 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
           <button
             type="button"
             onClick={() => openQuickCapture("sweep")}
-            title="Mind sweep — dump everything on your mind"
+            title={`${TASK_WORDS.addMany}: write one on each line`}
             className="tech-transition inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2 py-1.5 text-xs text-muted-foreground hover:border-primary/40 hover:text-foreground"
             data-capture-btn
           >
             <AppIcon name="Wind" className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Mind sweep</span>
+            <span className="hidden lg:inline">{TASK_WORDS.addMany}</span>
           </button>
         </div>
       </div>
@@ -568,12 +569,12 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
               <span className="text-xs font-medium text-primary">
                 {selectedIds.size} selected
               </span>
-              <div className="ml-auto flex items-center gap-1">
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
                 <BulkBtn icon={themedIcon("Lightbulb")} onClick={() => bulk("SOMEDAY")}>
-                  Someday
+                  {VIEW_TITLES.someday}
                 </BulkBtn>
                 <BulkBtn icon={themedIcon("FileText")} onClick={() => bulk("REFERENCE")}>
-                  Reference
+                  {TASK_WORDS.keepAsNote}
                 </BulkBtn>
                 <BulkBtn icon={themedIcon(selectedMine.length ? "Trash2" : "UserX")} danger onClick={bulkRemove}>
                   {removeLabel}
@@ -587,12 +588,12 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-4 py-2">
               {/* The same number as the sidebar badge (`inboxCount`). */}
               <span className="whitespace-nowrap text-xs font-medium text-muted-foreground">
-                {allRows.length} to process
+                {allRows.length} {TASK_WORDS.toSort}
               </span>
               {processed > 0 && (
                 <span className="hidden items-center gap-1 whitespace-nowrap text-[11px] text-success sm:inline-flex">
                   <AppIcon name="CheckCircle2" className="h-3 w-3" />
-                  {processed} processed
+                  {processed} sorted
                 </span>
               )}
               {isAging && oldest && !showTickler && (
@@ -619,9 +620,9 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
                       <input
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
-                        placeholder={`${filterWord()} my task inbox…`}
-                        aria-label={`${filterWord()} my task inbox`}
-                        data-page-filter={shellBarOn() ? "my task inbox" : undefined}
+                        placeholder={`${filterWord()} ${VIEW_TITLES.inbox}…`}
+                        aria-label={`${filterWord()} ${VIEW_TITLES.inbox}`}
+                        data-page-filter={shellBarOn() ? VIEW_TITLES.inbox : undefined}
                         className="min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-xs"
                       />
                     </div>
@@ -661,6 +662,8 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
                   <button
                     type="button"
                     onClick={() => setShowTickler((v) => !v)}
+                    title={TASK_WORDS.comesBack}
+                    aria-label={`${TASK_WORDS.comesBack} ${tickler.length}`}
                     className={[
                       "tech-transition inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1.5 text-xs font-medium",
                       showTickler
@@ -669,7 +672,8 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
                     ].join(" ")}
                   >
                     <AppIcon name="CalendarClock" className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Tickler&nbsp;</span>
+                    {/* The open list always says its name. Closed, the words need the room. */}
+                    <span className={showTickler ? "" : "hidden min-[1400px]:inline"}>{TASK_WORDS.comesBack}&nbsp;</span>
                     {tickler.length}
                   </button>
                 )}
@@ -678,11 +682,11 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
                     type="button"
                     disabled={!oldest}
                     onClick={() => oldest && startClarify(oldest.id)}
-                    title="Process the oldest item first (first in, first out)"
+                    title="Start with the oldest one and decide where it goes"
                     className="tech-transition inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-primary/10 px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-primary/20 disabled:opacity-40"
                   >
                     <AppIcon name="Sparkles" className="h-3.5 w-3.5" />
-                    Clarify next
+                    {TASK_WORDS.sortNow}
                     <AppIcon name="ArrowRight" className="h-3.5 w-3.5" />
                   </button>
                 )}
@@ -777,14 +781,14 @@ function TicklerList({
   if (!items.length) {
     return (
       <p className="py-16 text-center text-sm text-muted-foreground">
-        Nothing tickled.
+        Nothing comes back on a date.
       </p>
     );
   }
   return (
     <>
       <p className="mb-3 text-[11px] text-muted-foreground">
-        Deferred items — hidden from my task inbox until they resurface.
+        These are hidden from {VIEW_TITLES.inbox} until their date.
       </p>
       <div className="flex flex-col gap-2">
         {items.map((item) => (
@@ -794,9 +798,9 @@ function TicklerList({
           >
             <AppIcon name="CalendarClock" className="h-4 w-4 shrink-0 text-primary/70" />
             <div className="min-w-0 flex-1">
-              <p className="truncate text-sm text-foreground">{item.title}</p>
+              <p data-ux="member" className="truncate text-sm text-foreground">{item.title}</p>
               <p className="text-[11px] text-muted-foreground">
-                resurfaces {relativeTime(resurfacesAt(item))}
+                comes back {relativeTime(resurfacesAt(item))}
               </p>
             </div>
             <button

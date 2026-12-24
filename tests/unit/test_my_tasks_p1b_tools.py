@@ -651,7 +651,7 @@ async def test_a_stored_disposition_that_differs_is_said_with_no_cause(env) -> N
         **_made(), "disposition": "INBOX"}}
     out = await core.my_tasks_capture_from_mail(
         AID, email_id=EID, title="Send the deck", disposition="WAITING")
-    assert "You asked for WAITING. The stored task is INBOX. Tell the member." in out
+    assert "You asked for Waiting on someone. The stored task is in To sort. Tell the member." in out
     assert "board" not in out and "people list" not in out
 
 

@@ -37,6 +37,7 @@ import {
   parseFieldValue,
   personOf,
 } from "@/lib/cardFields";
+import { dispositionWord } from "@/app/tasks/lib/viewTitles";
 
 /** One short name with no mark: a lane's name or a category key. */
 const LANE_WORD = /^[\p{L}\p{N}][\p{L}\p{N} _&/-]{0,39}$/u;
@@ -62,6 +63,7 @@ export function ValueElement({ item, kind }: { item: ValueItem; kind: FieldKind 
   if (!asChip(item, kind)) {
     if (kind === "date") return <>{formatCardDate(formatPlain(text))}</>;
     if (kind === "minutes") return <>{formatMinutes(text)}</>;
+    if (kind === "triage") return <>{dispositionWord(formatPlain(text))}</>;
     if (kind === "flag") return <>{formatPlain(text)}</>;
     const plain = formatPlain(text);
     return plain === "none" ? <span className="text-muted-foreground">none</span> : <FencedText text={text} pills={false} />;

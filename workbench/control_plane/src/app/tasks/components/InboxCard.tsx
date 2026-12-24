@@ -16,6 +16,8 @@ import { ContextMenu, type CtxItem } from "./ContextMenu";
 import { InboxOrigin } from "./InboxOrigin";
 import { InboxDoneButton } from "./InboxDoneButton";
 import { useCardActions } from "../lib/useCardActions";
+import { REMOVE_LABEL } from "../lib/removal";
+import { TASK_WORDS, VIEW_TITLES } from "../lib/viewTitles";
 
 // The assistant's at-a-glance read of a capture — shown on the card so you see
 // the *shape* of your inbox (what's yours, what to delegate, what's a project,
@@ -25,10 +27,10 @@ const DISP_HINT: Record<ClarifyDisposition, { label: string; Icon: ThemedIcon }>
   PROJECT: { label: "Project", Icon: themedIcon("FolderKanban") },
   WAITING: { label: "Delegate", Icon: themedIcon("UserPlus") },
   CALENDAR: { label: "Schedule", Icon: themedIcon("CalendarClock") },
-  DO_NOW: { label: "Do now", Icon: themedIcon("Zap") },
-  SOMEDAY: { label: "Someday", Icon: themedIcon("Lightbulb") },
-  REFERENCE: { label: "Reference", Icon: themedIcon("FileText") },
-  TRASH: { label: "Trash", Icon: themedIcon("Trash2") },
+  DO_NOW: { label: TASK_WORDS.doItNow, Icon: themedIcon("Zap") },
+  SOMEDAY: { label: VIEW_TITLES.someday, Icon: themedIcon("Lightbulb") },
+  REFERENCE: { label: TASK_WORDS.keepAsNote, Icon: themedIcon("FileText") },
+  TRASH: { label: TASK_WORDS.delete, Icon: themedIcon("Trash2") },
 };
 const shortText = (s: string, n = 22) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
@@ -88,8 +90,8 @@ export function InboxCard({
   });
 
   const hint = useMemo(
-    () => buildHint(item, people, projects, providers),
-    [item, people, projects, providers],
+    () => buildHint(item, kind, people, projects, providers),
+    [item, kind, people, projects, providers],
   );
 
   const [snoozeOpen, setSnoozeOpen] = useState(false);
@@ -153,7 +155,7 @@ export function InboxCard({
   const menuItems: CtxItem[] = [
     {
       kind: "item",
-      label: "Clarify…",
+      label: `${TASK_WORDS.sort}…`,
       icon: themedIcon("Sparkles"),
       onSelect: () => openClarify(item.id),
     },
@@ -176,13 +178,13 @@ export function InboxCard({
     { kind: "sep" },
     {
       kind: "item",
-      label: "Move to Someday / Maybe",
+      label: VIEW_TITLES.someday,
       icon: themedIcon("Lightbulb"),
       onSelect: () => quickDispose(item.id, "SOMEDAY"),
     },
     {
       kind: "item",
-      label: "Move to Reference",
+      label: TASK_WORDS.keepAsNote,
       icon: themedIcon("FileText"),
       onSelect: () => quickDispose(item.id, "REFERENCE"),
     },
@@ -255,7 +257,7 @@ export function InboxCard({
       />
 
       <div className="min-w-0 flex-1 cursor-pointer">
-        <p className="break-words text-sm leading-snug text-foreground">{item.title}</p>
+        <p data-ux="member" className="break-words text-sm leading-snug text-foreground">{item.title}</p>
         <HintRow hint={hint} />
         {item.notes && (
           <p className="mt-1 flex items-start gap-1 text-xs leading-snug text-muted-foreground">
@@ -334,17 +336,17 @@ export function InboxCard({
           )}
         </div>
         <CardAction
-          label="Someday"
+          label={VIEW_TITLES.someday}
           icon={themedIcon("Lightbulb")}
           onClick={() => quickDispose(item.id, "SOMEDAY")}
         />
         <CardAction
-          label="Reference"
+          label={TASK_WORDS.keepAsNote}
           icon={themedIcon("FileText")}
           onClick={() => quickDispose(item.id, "REFERENCE")}
         />
         <CardAction
-          label="Clarify"
+          label={TASK_WORDS.sort}
           icon={themedIcon("Sparkles")}
           primary
           onClick={() => openClarify(item.id)}
@@ -396,12 +398,15 @@ export function InboxCard({
 /** Build the compact "what this will become" hint for a capture. */
 function buildHint(
   item: MyTask,
+  kind: InboxKind,
   people: Person[],
   projects: MyTasksProject[],
   providers: ConnectedProvider[],
 ) {
   const p = proposeClarification(item, people, projects);
-  const base = DISP_HINT[p.disposition];
+  const hint = DISP_HINT[p.disposition];
+  // A board task only leaves my lists, so its hint never says "Delete".
+  const base = p.disposition === "TRASH" && kind === "board" ? { ...hint, label: REMOVE_LABEL } : hint;
   const parts: string[] = [];
   if (p.disposition === "WAITING" && p.suggestedAssignee) {
     parts.push(p.suggestedAssignee.name);

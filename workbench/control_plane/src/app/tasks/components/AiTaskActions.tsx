@@ -7,6 +7,7 @@ import { useTaskStore } from "../lib/taskStore";
 import type { MyTask } from "../lib/types";
 import type { EnrichFields } from "../lib/api";
 import { durationLabel } from "../lib/utils";
+import { TASK_WORDS } from "../lib/viewTitles";
 
 // The per-task AI affordances, shown in the task detail header (so every task —
 // local or ClickUp — can be re-clarified or auto-filled):
@@ -75,11 +76,11 @@ export function AiTaskActions({ item }: { item: MyTask }) {
       <button
         type="button"
         onClick={() => openReclarify(item.id)}
-        title="Re-run Clarify on this task — break it down or refine it"
+        title="Sort this task again, or break it into steps"
         className="tech-transition inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-[11px] font-medium text-muted-foreground hover:border-primary/40 hover:text-foreground"
       >
         <Icon name="RefreshCw" className="h-3.5 w-3.5" />
-        Re-clarify
+        {TASK_WORDS.change}
       </button>
       <button
         type="button"

@@ -53,3 +53,18 @@ describe("the Inbox capture row", () => {
     expect(tools).toContain("xl:ml-0");
   });
 });
+
+describe("the control row (PF-1)", () => {
+  it("names the dated list at every width while it is open", () => {
+    expect(src).toContain('<span className={showTickler ? "" : "hidden min-[1400px]:inline"}>{TASK_WORDS.comesBack}');
+  });
+
+  it("wraps the acts of a selection, so a long label stays on a phone screen", () => {
+    const at = src.indexOf('bulk("SOMEDAY")');
+    expect(src.slice(at - 160, at)).toContain("flex flex-wrap items-center justify-end");
+  });
+
+  it("says what Sort now does", () => {
+    expect(src).toContain('title="Start with the oldest one and decide where it goes"');
+  });
+});

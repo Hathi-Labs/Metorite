@@ -7,6 +7,7 @@ import { useTaskStore } from "../lib/taskStore";
 import type { MyTask, Person } from "../lib/types";
 import { initials } from "../lib/utils";
 import { DelegateDialog } from "./DelegateDialog";
+import { VIEW_TITLES } from "../lib/viewTitles";
 
 // The "Delegate" popup — opened from the Delegate nudge pill / Suggestion
 // column (store.openDelegate(id)). One card, scoped to THIS task, listing only
@@ -125,7 +126,7 @@ function DelegateBody({
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
           <p className="mb-2 text-[11px] text-muted-foreground">
             Picking someone makes them the owner and moves this to your
-            Waiting-For list.
+            {VIEW_TITLES.waiting} list.
           </p>
           {eligible.length > 8 && (
             <div className="relative mb-2">

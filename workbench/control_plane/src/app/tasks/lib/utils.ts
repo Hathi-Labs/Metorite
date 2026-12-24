@@ -3,6 +3,7 @@
 import { isOverdue as overdue } from "@/lib/taskCard";
 
 import { Disposition, Energy, MyTask, ProviderKind, Source } from "./types";
+import { DISPOSITION_ACTS, DISPOSITION_WORDS, type TaskPlace, VIEW_TITLES, dispositionWord } from "./viewTitles";
 
 // `relativeTime`, `durationLabel` and `initials` now live in `@/lib/taskCard`,
 // which /projects draws its cards from too (WS-27s) — one definition of "2d
@@ -50,15 +51,22 @@ export function isCalendarItem(item: MyTask): boolean {
   return !!item.isHardDate && !!item.dueAt;
 }
 
+/** The state of a task, for a chip or a label. */
 export const DISPOSITION_LABEL: Record<Disposition, string> = {
-  INBOX: "Inbox",
-  NEXT: "Next action",
-  WAITING: "Waiting for",
-  SOMEDAY: "Someday / Maybe",
+  INBOX: DISPOSITION_WORDS.INBOX,
+  NEXT: DISPOSITION_WORDS.NEXT,
+  WAITING: DISPOSITION_WORDS.WAITING,
+  SOMEDAY: DISPOSITION_WORDS.SOMEDAY,
   PROJECT: "Project",
-  REFERENCE: "Reference",
+  REFERENCE: DISPOSITION_WORDS.REFERENCE,
   DONE: "Done",
-  TRASH: "Trash",
+  TRASH: DISPOSITION_WORDS.TRASH,
+};
+
+/** The same lists as acts, for a menu that the member picks from. */
+export const DISPOSITION_ACT_LABEL: Record<Disposition, string> = {
+  ...DISPOSITION_LABEL,
+  ...DISPOSITION_ACTS,
 };
 
 /**
@@ -67,8 +75,9 @@ export const DISPOSITION_LABEL: Record<Disposition, string> = {
  * shared with the board. "My list: Next action" says which is which, where a
  * bare "NEXT ACTION" beside a Status of "In review" read as a second status.
  */
-export function myListLabel(disposition: Disposition): string {
-  return `My list: ${DISPOSITION_LABEL[disposition]}`;
+export function myListLabel(disposition: Disposition, place: TaskPlace = "unknown"): string {
+  const word = disposition === "TRASH" ? dispositionWord(disposition, place) : DISPOSITION_LABEL[disposition];
+  return `My list: ${word}`;
 }
 
 export const ENERGY_LABEL: Record<Energy, string> = {
@@ -180,18 +189,18 @@ export function resurfacesAt(item: { deferUntil?: string; startDate?: string }):
 /** A short "where it already lives" label for a duplicate/similar match — the
  *  feedback the user needs to decide keep/create/skip. Combines WHAT the match
  *  is (its GTD disposition) with WHERE it lives (local vs a PM tool / ClickUp).
- *  e.g. "a Next action on ClickUp", "in your inbox". */
+ *  e.g. "a Next action on ClickUp", "in To sort". */
 export function matchWhere(disposition?: string, source?: string): string {
   const onClickUp = !!source && source !== "LOCAL";
   const kind =
-    disposition === "INBOX" ? "in your inbox"
+    disposition === "INBOX" ? `in ${VIEW_TITLES.inbox}`
       : disposition === "NEXT" ? "a Next action"
-      : disposition === "WAITING" ? "a Waiting-for item"
-      : disposition === "SOMEDAY" ? "in Someday / Maybe"
+      : disposition === "WAITING" ? `in ${VIEW_TITLES.waiting}`
+      : disposition === "SOMEDAY" ? `in ${VIEW_TITLES.someday}`
       : disposition === "PROJECT" ? "a Project"
-      : disposition === "REFERENCE" ? "in Reference"
+      : disposition === "REFERENCE" ? "kept as a note"
       : "in your list";
-  // "in your inbox" already reads oddly with "on ClickUp"; only append the
+  // "in To sort" already reads oddly with "on ClickUp"; only append the
   // location for the disposition phrases that take it cleanly.
   if (!onClickUp) return kind;
   return kind.startsWith("in ") ? `${kind} (on ClickUp)` : `${kind} on ClickUp`;

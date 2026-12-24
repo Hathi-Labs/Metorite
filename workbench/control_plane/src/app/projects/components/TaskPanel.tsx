@@ -78,6 +78,7 @@ import { MineDispositionStrip } from "./MineDispositionStrip";
 import { MyWorkStrip } from "./MyWorkStrip";
 import { myWorkEnabled, pickMine, showMyWorkStrip, statusDrifted } from "../lib/myWork";
 import { useTaskStore } from "@/app/tasks/lib/taskStore";
+import { shortDispositionWord } from "@/app/tasks/lib/viewTitles";
 import { useAccess } from "@/components/AccessProvider";
 import { taskRefResolverFor } from "@/lib/taskRefs";
 
@@ -212,6 +213,9 @@ export function TaskPanel({
   // Fix round 1 — the flag gates both. The store is a singleton that a
   // `/tasks` visit hydrates, so holding the task proves nothing here.
   const enabled = myWorkEnabled();
+  // A board task that I removed still exists. A host that does not know the
+  // task's home (the My Day peek) passes nothing, and the state reads "Removed".
+  const place = personalTask === undefined ? "unknown" : personalTask ? "mine" : "board";
   const strip = showMyWorkStrip({
     enabled,
     stored: !!stored,
@@ -219,7 +223,7 @@ export function TaskPanel({
     filedByMe: filedByMe(mine),
     serverOverlay,
   }) ? (
-    <MyWorkStrip taskId={task.id} />
+    <MyWorkStrip taskId={task.id} place={place} />
   ) : null;
   // WS-64 OP-11 — opened from My tasks, the store does not hold the task (My
   // tasks runs no hydrate). The same row then writes to the server, and the
@@ -228,6 +232,7 @@ export function TaskPanel({
     !strip && enabled && myWork && mine ? (
       <MineDispositionStrip
         disposition={mine.disposition}
+        place={place}
         onPick={(next) => {
           setMine((m) => (m ? { ...m, disposition: next, isTriaged: true } : m));
           void lensPatchItem(task.id, { disposition: next })
@@ -416,7 +421,7 @@ export function TaskPanel({
               icon="UserRound"
               title="How you filed this task in My work"
             >
-              {shownMine.isTriaged ? shownMine.disposition : "Untriaged"}
+              {shownMine.isTriaged ? shortDispositionWord(shownMine.disposition, place) : "Untriaged"}
               {shownMine.context ? ` · ${shownMine.context}` : ""}
             </Badge>
           ) : null}

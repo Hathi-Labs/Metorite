@@ -16,6 +16,7 @@ import { parseProjectToken } from "../lib/quickAdd";
 import { dueInstantForDay } from "@/app/projects/lib/quickAdd";
 import { PAST_FIELD_WORDS, gridZone, instantIso } from "@/lib/reminderClock";
 import { createReminder, createdWords } from "@/lib/reminderWrite";
+import { TASK_WORDS, VIEW_TITLES } from "../lib/viewTitles";
 
 // Ubiquitous capture (C2) + Mind Sweep (C3/C4). A global palette openable from
 // any Tasks view via a hotkey (C) or a button. Single mode = rapid-fire
@@ -294,13 +295,14 @@ function QuickCapturePanel() {
               Quick
             </ModeTab>
             <ModeTab active={mode === "sweep"} onClick={() => switchMode("sweep")} icon={themedIcon("Wind")}>
-              Mind sweep
+              {TASK_WORDS.addMany}
             </ModeTab>
           </div>
-          <span className="ml-auto text-[11px] text-muted-foreground">
-            Capture only — clarify later
+          {/* Under `sm` the two tabs fill the row, so the line stays off. */}
+          <span className="ml-auto hidden text-[11px] text-muted-foreground sm:inline">
+            {TASK_WORDS.captureLine}
           </span>
-          <Button variant="ghost" size="icon-xs" radius="keep" layout="" type="button" onClick={close} aria-label="Close" className="rounded-md">
+          <Button variant="ghost" size="icon-xs" radius="keep" layout="" type="button" onClick={close} aria-label="Close" className="ml-auto sm:ml-0 rounded-md">
             <AppIcon name="X" className="h-4 w-4" />
           </Button>
         </div>
@@ -327,15 +329,15 @@ function QuickCapturePanel() {
                   }
                 }}
                 autoFocus
-                placeholder="Capture to my task inbox… (# for a project)"
-                aria-label="Capture to my task inbox"
+                placeholder="What's on your mind? (# for a project)"
+                aria-label={`Capture to ${VIEW_TITLES.inbox}`}
                 className="flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none"
               />
               <button
                 type="button"
                 onClick={submitSingle}
                 disabled={!value.trim() || verifying}
-                aria-label="Add to my task inbox"
+                aria-label={`Add to ${VIEW_TITLES.inbox}`}
                 className={[
                   "tech-transition inline-flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium",
                   value.trim() && !verifying
@@ -355,14 +357,19 @@ function QuickCapturePanel() {
               </button>
             </div>
             {(() => {
-              // S6g — say where a `#` token files it, before Enter.
-              const hit = parseProjectToken(value, targets).match;
-              return hit ? (
-                <p className="mt-1.5 flex items-center gap-1 px-1 text-[11px] text-primary">
-                  <AppIcon name={hit.kind === "area" ? "Lock" : "FolderKanban"} className="h-3 w-3" />
-                  Goes to {hit.name}
+              // S6g — say where the line goes, before Enter: the project of a
+              // `#` token, else To sort. A reminder makes no task, so it gets
+              // no line here. Its own chip says "Remind".
+              if (dateIso && dateKind === "remind") return null;
+              // A token with no title is a plain capture (`captureLine`).
+              const parsed = parseProjectToken(value.trim(), targets);
+              const hit = parsed.title ? parsed.match : null;
+              return (
+                <p className={`mt-1.5 flex items-center gap-1 px-1 text-[11px] ${hit ? "text-primary" : "text-muted-foreground"}`}>
+                  <AppIcon name={hit ? (hit.kind === "area" ? "Lock" : "FolderKanban") : "Inbox"} className="h-3 w-3" />
+                  Goes to {hit ? hit.name : VIEW_TITLES.inbox}
                 </p>
-              ) : null;
+              );
             })()}
             <AttachmentComposer attachments={pendingAtts} onChange={setPendingAtts} compact />
             <CaptureWhen
@@ -529,7 +536,7 @@ function QuickCapturePanel() {
                   <button
                     type="button"
                     onClick={() => { doCaptureSingle(value.trim()); close(); }}
-                    title="File the original text as a single inbox item instead"
+                    title="Keep the text as one item"
                     className="tech-transition inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-sm text-muted-foreground hover:text-foreground"
                   >
                     Keep as one
@@ -548,7 +555,7 @@ function QuickCapturePanel() {
                 ].join(" ")}
               >
                 <AppIcon name="ListPlus" className="h-4 w-4" />
-                Add {reviewCount} to my task inbox
+                Add {reviewCount} to {VIEW_TITLES.inbox}
               </button>
             </div>
           </div>

@@ -600,7 +600,7 @@ def _ordered(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 @_annotate_risk(idempotent=False, open_world=False)
 async def my_tasks_capture(title: str, notes: str = "") -> str:
-    """Capture one thought/task into the inbox (capture ≠ clarify).
+    """Capture one thought/task into To sort, the inbox (capture ≠ clarify).
 
     Args:
         title: The thing on the user's mind, verbatim.
@@ -608,7 +608,7 @@ async def my_tasks_capture(title: str, notes: str = "") -> str:
     """
     item = await _request("POST", _MY_CAPTURE,
                           json={"title": title, "notes": notes or None})
-    msg = f"Captured to inbox: {item['title']} (id: {item['id']})"
+    msg = f"Added to To sort: {item['title']} (id: {item['id']})"
     # Best-effort duplicate check — if an open item looks the same, tell the
     # agent so it can ask the user (same or different?) instead of silently
     # stacking duplicates.
@@ -629,7 +629,7 @@ async def my_tasks_capture(title: str, notes: str = "") -> str:
 
 @_annotate_risk(idempotent=False, open_world=False)
 async def my_tasks_capture_many(lines: str) -> str:
-    """Capture a brain-dump into the inbox. Freeform text is fine — a pasted
+    """Capture a brain-dump into To sort, the inbox. Freeform text is fine — a pasted
     paragraph is atomized into individual items by the AI (deterministic
     fallback), and each is checked against existing open items: confident
     duplicates are SKIPPED, "maybe the same" items are captured but flagged
@@ -655,7 +655,7 @@ async def my_tasks_capture_many(lines: str) -> str:
             "POST", _MY_BATCH,
             json={"items": [{"title": c["title"]} for c in chunk]})
         items.extend(_rows(res))
-    out = [f"Captured {len(items)} item(s) to the inbox"
+    out = [f"Added {len(items)} item(s) to To sort"
            + (f" (of {len(to_add)} sent)" if len(items) != len(to_add) else "")
            + ":"]
     out += [f"  - {i['title']}" for i in items]
@@ -691,6 +691,20 @@ _VIEW_QUERY: dict[str, dict[str, str]] = {
 }
 
 
+#: The words the app draws for the STATE of a task, one per stored disposition
+#: (one_projects_app.md §9f.4). A copy of `DISPOSITION_WORDS` in `viewTitles.ts`
+#: with no NEXT, because the lists here say "next". The stored ids stay.
+#: TRASH says "Removed", because a count can hold personal and board tasks.
+#: Fence: ``test_skill_task_lens.py::test_the_list_words_are_the_app_words``.
+_LIST_WORDS: dict[str, str] = {
+    "INBOX": "To sort",
+    "WAITING": "Waiting on someone",
+    "SOMEDAY": "Maybe later",
+    "REFERENCE": "Kept as a note",
+    "TRASH": "Removed",
+}
+
+
 def _query_words(query: str) -> list[str]:
     """The words a text query must each find, lowercased: the gateway's
     ``filters.query_words`` rule, copied because a skill cannot import
@@ -711,6 +725,7 @@ async def my_tasks_list(view: str = "inbox", query: str = "",
 
     Args:
         view: inbox | next | waiting | someday | reference | calendar | done | all.
+            The app calls inbox "To sort" and someday "Maybe later".
         query: Optional search within the view. Each word must be in the
             title or the description, in any order.
         context: Optional @context filter (e.g. "@calls") for the next view.
@@ -740,7 +755,7 @@ async def my_tasks_list(view: str = "inbox", query: str = "",
                         or w in str(i.get("description") or "").lower()
                         for w in words)]
     if not items:
-        return f"No items in {view}."
+        return f"No items in {_LIST_WORDS.get(view.upper(), view)}."
     # Ranked BEFORE the page is cut, or "the first 30" is 30 arbitrary rows.
     page = paged(_ordered(items), offset, limit, default=30)
     if not page.items:
@@ -832,14 +847,15 @@ async def my_tasks_sync(account_id: str = "", full: bool = False) -> str:
 
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
 async def my_tasks_inbox_insights() -> str:
-    """Whole-inbox health: counts per bucket, oldest capture, stale
+    """To sort (whole-inbox) health: counts per bucket, oldest capture, stale
     waiting-fors, projects missing a next action. Use before processing."""
     d = await _request("GET", "/tasks/insights")
-    counts = ", ".join(f"{k}: {v}" for k, v in (d.get("counts") or {}).items())
+    counts = ", ".join(f"{_LIST_WORDS.get(str(k).upper(), k)}: {v}"
+                       for k, v in (d.get("counts") or {}).items())
     return (
         f"Buckets — {counts or 'empty'}\n"
-        f"Oldest inbox capture: {d.get('oldest_inbox_at') or '—'}\n"
-        f"Stale waiting-fors (>5d): {d.get('stale_waiting', 0)}\n"
+        f"Oldest item in To sort: {d.get('oldest_inbox_at') or '—'}\n"
+        f"Waiting on someone for more than 5 days: {d.get('stale_waiting', 0)}\n"
         f"Active projects without a next action: "
         f"{d.get('projects_without_next_action', 0)}"
     )
@@ -894,7 +910,7 @@ async def my_tasks_people(query: str = "", offset: int = 0,
 
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
 async def my_tasks_clarify(item_id: str) -> str:
-    """Get the structured clarify proposal for one inbox item — disposition,
+    """Sort (clarify) one inbox item: get the structured proposal — disposition,
     next action, matched project, destination, default stage, confidence.
     When the result has ``clarified_by`` "heuristic", tell the member it is a
     rule-based guess, and say why from ``fallback_reason``.
@@ -1542,7 +1558,8 @@ def _drift_lines(asked: dict[str, Any] | None, p: dict[str, Any]) -> list[str]:
     want = str(asked.get("disposition") or "INBOX")
     if got == want:
         return []
-    return [f"You asked for {want}. The stored task is {got}. Tell the member."]
+    got, want = (_LIST_WORDS.get(v, v) for v in (got, want))
+    return [f"You asked for {want}. The stored task is in {got}. Tell the member."]
 
 
 async def _made(p: dict[str, Any], asked: dict[str, Any] | None = None) -> str:
@@ -2239,7 +2256,7 @@ async def my_tasks_delegate(
     mine = await _my_project_ids()
     # The delegation is committed. A status miss is reported, not raised.
     tail = await _status_tail(item, status, mine)
-    return (f"Delegated to {assignee_name} — tracked as waiting-for → "
+    return (f"Delegated to {assignee_name} — tracked as Waiting on someone → "
             f"{_fmt_item(item, mine)}{tail}")
 
 

@@ -38,7 +38,9 @@ export type FieldKind =
   | "date"
   | "minutes"
   | "flag"
-  | "words";
+  | "words"
+  /** A stored disposition, drawn as its word in `viewTitles.ts` (§9f.4). */
+  | "triage";
 
 export interface FieldSpec {
   label: string;
@@ -103,17 +105,19 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "created_at": { label: "Created", kind: "date" },
   // CRX 10f-1 (task 6199): the cards of `crm_add_price` and `crm_change_price`.
   "currency": { label: "Currency" },
-  "current triage": { label: "Your triage now" },
+  "current triage": { label: "Your triage now", kind: "triage" },
   "cycle": { label: "Cycle" },
   "deal": { label: "Deal" },
   "decision": { label: "Decision", kind: "words" },
   "deep_work": { label: "Deep work", kind: "flag" },
+  // PF-1: the card of `defer`. Not "Until", because nothing moves the task on it.
+  "defer date": { label: "Defer date", kind: "date" },
   "delegated_at": { label: "Delegated", kind: "date" },
   "dependency warnings": { label: "Order warnings" },
   "description": { label: "Description" },
   // `file_tasks`: one project the batch files into, its count and its drops.
   "destination N": { label: "Destination" },
-  "disposition": { label: "Triage", kind: "words" },
+  "disposition": { label: "Triage", kind: "triage" },
   "dropped links": { label: "Links dropped" },
   "drops (values with no field in the destination)": { label: "Values dropped" },
   "due": { label: "Due", kind: "date" },

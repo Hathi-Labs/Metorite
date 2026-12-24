@@ -18,12 +18,15 @@ import { ChipMenu, MetaEdit, SectionLabel } from "@/app/tasks/components/ItemDet
 import type { Disposition } from "@/app/tasks/lib/types";
 
 import { STRIP_DISPOSITIONS } from "./MyWorkStrip";
+import { type TaskPlace, shortDispositionWord } from "@/app/tasks/lib/viewTitles";
 
 export function MineDispositionStrip({
   disposition,
+  place = "unknown",
   onPick,
 }: {
   disposition: Disposition;
+  place?: TaskPlace;
   onPick: (next: Disposition) => void;
 }) {
   return (
@@ -38,13 +41,13 @@ export function MineDispositionStrip({
         <MetaEdit
           label="Disposition"
           icon={themedIcon("CircleDot")}
-          display={<span className="capitalize">{disposition.toLowerCase()}</span>}
+          display={shortDispositionWord(disposition, place)}
         >
           {(close) => (
             <ChipMenu
               options={[...STRIP_DISPOSITIONS]}
               active={disposition}
-              format={(o) => o.charAt(0) + o.slice(1).toLowerCase()}
+              format={shortDispositionWord}
               onPick={(v) => {
                 if (v) onPick(v as Disposition);
                 close();

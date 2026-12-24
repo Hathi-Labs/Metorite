@@ -237,7 +237,7 @@ class TestEachKindGivesItsCard:
         assert (c["kind"], c["group"], c["why_key"]) == ("stale_next", "fyi", "no_change")
         assert c["why"] == "No change for 20 days."
         assert [(a["id"], a["label"], a["class"], a["way"]) for a in c["acts"]] == [
-            ("move-someday", "Move to Someday", "A", "open")]
+            ("move-someday", "Move to Maybe later", "A", "open")]
         assert c["score"] == 30
 
     def test_unblocked(self, answer):
@@ -778,3 +778,34 @@ class TestTheElapsedTime:
         assert set(cut) == {"stuck_a", "stuck_b", "queued"}
         assert cut["stuck_a"]["started"] == "yes" and int(cut["stuck_a"]["ms"]) > 0
         assert cut["queued"]["started"] == "no" and cut["queued"]["ms"] == "0"
+
+
+def _words_of_the_server(path: Path) -> list[str]:
+    """Each text of a module that can be a sentence: no docstring, and no id,
+    kind or log key, because those hold no space."""
+    import ast
+
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    docs = {id(n.body[0].value) for n in ast.walk(tree)
+            if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and n.body and isinstance(n.body[0], ast.Expr)}
+    return [n.value for n in ast.walk(tree)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str)
+            and " " in n.value.strip() and id(n) not in docs]
+
+
+def test_the_feed_writes_no_gtd_word() -> None:
+    """PF-1: My Day marks every card title `data-ux="member"`, so U16 of the UX
+    lint skips it. The server writes some titles itself, so this test holds them,
+    by the words of U16 (`GTD_WORDS` in `uxRules.ts`)."""
+    rules = (REPO / "workbench/control_plane/e2e/visual/uxRules.ts").read_text(encoding="utf-8")
+    block = re.search(r"export const GTD_WORDS: RegExp\[\] = \[(.*?)\n\];", rules, re.S)
+    assert block
+    words = [re.compile(p, re.I if flag else 0)
+             for p, flag in re.findall(r"^  /(.+)/(i?),\r?$", block[1], re.M)]
+    assert len(words) >= 7 and any(w.search("Clarify next") for w in words)
+    shell_dir = Path(feed.__file__).parent
+    for name in ("feed.py", "needs.py"):
+        texts = _words_of_the_server(shell_dir / name)
+        assert "Today is overbooked" in texts or name != "feed.py"
+        assert [t for t in texts if any(w.search(t) for w in words)] == [], name

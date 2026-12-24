@@ -90,9 +90,9 @@ describe("the old ids open My tasks with a chip", () => {
     expect(asChip(" Next ")).toBe("next");
   });
 
-  it("the chips are All, New, Today, Next, Waiting, Someday, Done and Archive", () => {
+  it("the chips are All, New, Today, Next, Waiting, Maybe later, Done and Archive", () => {
     expect(MY_TASKS_CHIPS.map((c) => c.label)).toEqual([
-      "All", "New", "Today", "Next", "Waiting", "Someday", "Done", "Archive",
+      "All", "New", "Today", "Next", "Waiting", "Maybe later", "Done", "Archive",
     ]);
   });
 });
@@ -391,7 +391,7 @@ describe("the page facts", () => {
     });
     expect(facts.facts[0]).toBe(MY_TASKS_FACT);
     expect(MY_TASKS_FACT).toContain("My tasks roll-up (everything assigned to them), not a project");
-    expect(MY_TASKS_FACT).toContain("goes to their task inbox unless they name a project");
+    expect(MY_TASKS_FACT).toContain("goes to To sort, their task inbox, unless they name a project");
     expect(facts.facts.join(" ")).toContain("board view of My tasks");
     expect(facts.facts.join(" ")).toContain("next chip");
     // The project still held by the page is not "here".
