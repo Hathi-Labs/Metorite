@@ -472,6 +472,12 @@ def _file_line(row: dict[str, Any], media: str) -> str:
     return f"[{', '.join(x for x in facts if x)}{name}]"
 
 
+def _outside(line: str) -> str:
+    """One line of text from outside, with its mark. The page makes a source
+    pill of each «title» before a path, so a text may hold no guillemet."""
+    return f"  | {line.replace('«', '"').replace('»', '"').rstrip()}"
+
+
 def _text_lines(row: dict[str, Any], most: int) -> list[str]:
     """The lines of one message. A line of the text starts with ``|``, so it
     cannot look like the row of another person, or like a note of this tool."""
@@ -485,7 +491,7 @@ def _text_lines(row: dict[str, Any], most: int) -> list[str]:
     elif kind in _KIND_LINES:
         out.append(f"  {_KIND_LINES[kind]}")
     body = "" if kind == "deleted" else strip_hidden(str(row.get("body") or "")).strip()
-    out += [f"  | {line}" for line in body[:most].splitlines()]
+    out += [_outside(line) for line in body[:most].splitlines()]
     if len(body) > most:
         out.append(f"  [cut here: the message goes on for {len(body) - most} more characters. "
                    "Its link shows all of it]")
@@ -1060,20 +1066,24 @@ async def _open(message: str, question: str, offset: int) -> str:
     row, path, reader = await _file_row(ask, group, link.group(2).lower())
     asked = str(question or "").strip()
     picture = row["file"].get("kind") == "image"
+    head = _block(row, group.id, group.title, ask.zone, SEARCH_BODY)
     if asked and picture:
-        gate = readers.image_gate()
+        size, gate = row["file"].get("size"), readers.image_gate()
+        if isinstance(size, int) and size > readers.MAX_IMAGE_BYTES:
+            gate = (f"It is larger than {_size(readers.MAX_IMAGE_BYTES)}, the most that a look "
+                    "takes.")
         if isinstance(gate, str):
-            return _answer("The picture was not looked at.",
-                           [_block(row, group.id, group.title, ask.zone, SEARCH_BODY)],
-                           [gate, "With no question, this tool still reads the words in it."])
+            return _answer("The picture was not looked at.", [head],
+                           [gate, "With no question, this tool can still read the words in it."])
     status, data = await _pin._send_bytes(path, member, MAX_FILE_BYTES)
     if status != 200:
         _checked(status, data)
     if not isinstance(data, bytes):
         raise _Stop("no_answer")
-    head = _block(row, group.id, group.title, ask.zone, SEARCH_BODY)
     if asked and picture:
-        seen = await readers.look_at_image("This picture", data, asked, _LOOK_NOTE)
+        seen = await readers.look_at_image(
+            "This picture", data, asked, _LOOK_NOTE,
+            clean=lambda said: "\n".join(map(_outside, strip_hidden(said).splitlines())))
         return "\n".join([_answer("The message of the picture.", [head], []), seen, _FILE_HOW])
     note = "The question was not used, because the file is not a picture." if asked else ""
     got = await readers.parse_bounded(data, reader)
@@ -1100,7 +1110,8 @@ def _file_answer(head: str, got: Any, offset: int, note: str) -> str:
             break
         lines.append(line)
         used += len(line) + 4
-    body = "\n".join(f"  | {line.rstrip()}" for line in lines) or "  [the file holds no text]"
+    body = "\n".join(map(_outside, lines)) or (
+        "  [there is no more text]" if text else "  [the file holds no text]")
     tail = [f"This is the text of the file, characters {start} to {end} of {len(text)}."]
     if end < len(text):
         tail.append(f"For the rest, open the same message with offset={end}.")
@@ -1154,7 +1165,7 @@ async def search_team_chats(
         since: the first day, as YYYY-MM-DD in the member's time. Or a time.
         until: the last day, as YYYY-MM-DD, with that day in it. Or a time.
         before_id: the id of the last message of the page before, for the next page.
-        files: any, image, video, audio or document, for the messages with such a file. Then words and sender can be empty.
+        files: any, image, video, audio or document, for the messages with such a file. Then words and sender can be empty. A voice note is no file: it is a message, so search with its sender.
     """
     return await _run(
         "search_team_chats", _search(words, sender, chat, since, until, before_id, files))

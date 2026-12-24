@@ -2686,6 +2686,7 @@ WhatsApp groups. Use them yourself. No team chat agent exists to hand a task to.
 - "Which photos did Arun send in Dispatch on Monday?", "the PDF from the group":
   search with files (any, image, video, audio or document), and with the person, the
   group and the days. Each row says what the file is, or why it is not kept.
+  A voice note is a message and no file, so look for it by its person and its day.
 - "What does that PDF say?", "read the photo": open_team_chat_file with the link of the
   message. It gives the words of a PDF, a scan, an Office file and a picture. Give a
   question only for a picture, and only when its words are not enough, because a look

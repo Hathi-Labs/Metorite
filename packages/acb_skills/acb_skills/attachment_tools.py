@@ -910,11 +910,15 @@ async def analyze_image(file_name: str, question: str) -> str:
     return await look_at_image(name, data, question, _IMAGE_NOTE)
 
 
-async def look_at_image(name: str, data: bytes, question: str, note: str) -> str:
+async def look_at_image(
+    name: str, data: bytes, question: str, note: str, *,
+    clean: Callable[[str], str] | None = None,
+) -> str:
     """The answer of the image model about *data*, in a data block after *note*,
     or one sentence. :func:`analyze_image` and the file tool of the team chats
     (``team_chats.md`` §7.15.7) share it. The member of the run pays. *name* can
     stand outside the block, so a caller with a name from outside gives a label.
+    *clean* changes the text of the model before it goes in the block.
     """
     gate = image_gate()
     if isinstance(gate, str):
@@ -966,7 +970,7 @@ async def look_at_image(name: str, data: bytes, question: str, note: str) -> str
     _log.info("attachment.image_analyzed", kind=mime, size=len(data), chars=len(text))
     # The file name goes inside the block, because the member chose it.
     frame = UntrustedFrame.new()
-    body = f"File: {name}\n\n{text}"
+    body = f"File: {name}\n\n{clean(text) if clean else text}"
     return f"{frame.note(note)}\n{frame.wrap(IMAGE_LABEL, body)}"
 
 

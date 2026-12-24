@@ -38,6 +38,7 @@ pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
 
 import structlog
 from acb_common import get_settings, object_store
+from acb_skills import team_chat_tools as tc
 from gateway.jobs import daily_cap
 from gateway.routes.team_chats import file_reads
 from gateway.team_channels import chat_messages, files
@@ -652,4 +653,4 @@ async def test_mira_opens_no_file_that_went(wa, gateway, cause) -> None:  # noqa
     link = _link_of(wa, chat)
     await cause(wa)
     text = await _ask(wa, "asha", "open_team_chat_file", message=link)
-    assert text.startswith("Not read (") and "4200" not in text, text
+    assert text in {tc.refusal(c) for c in ("no_file", "no_message", "no_group")}, text
