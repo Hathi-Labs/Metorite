@@ -25,6 +25,14 @@ export type Access = {
    * failed. Absent from a gateway that predates it. Read it by `isOrgless`.
    */
   no_membership?: boolean;
+  /**
+   * Why no company opens for this person (SGN-2, `signin_and_joining.md`
+   * §3.5). Null for an active member, and while `SIGNIN_LANDING_ENABLED` is
+   * off on the gateway. Absent from a gateway that predates it.
+   */
+  membership_state?: "none" | "invited" | "suspended" | "removed" | null;
+  /** The display name of the company of that state, or null when unknown. */
+  membership_company?: string | null;
   organization: {
     id?: string;
     slug?: string;
@@ -176,6 +184,18 @@ export function hasCapability(access: Access, name: string): boolean {
   return access.capabilities.includes(name);
 }
 
+/** The states with a screen of their own (`MembershipStateScreen`, SGN-2). */
+export type ClosedState = "invited" | "suspended" | "removed";
+
+/**
+ * The state of a person whose company is closed to them, or null. A word this
+ * build does not know is null, so the older screens stay.
+ */
+export function closedState(access: Access): ClosedState | null {
+  const state = access.membership_state;
+  return access.authenticated && (state === "invited" || state === "suspended" || state === "removed") ? state : null;
+}
+
 /**
  * A signed-in person who belongs to NO organization (D51 / WS-35).
  *
@@ -193,9 +213,14 @@ export function hasCapability(access: Access, name: string): boolean {
  * ⚠️ **The gateway's own word wins** (`no_membership`, task 6025). The screen
  * of this state replaces the whole app, so a failed read of the organization
  * must never show it. The slug rule is for a gateway that sends no such word.
+ *
+ * A person in a `closedState` has no open company either (SGN-2). With
+ * `IDENTITY_CUTOVER` off the gateway still names the company of that person,
+ * so `no_membership` is false, and the state decides.
  */
 export function isOrgless(access: Access): boolean {
   if (!access.authenticated) return false;
+  if (closedState(access)) return true;
   return access.no_membership ?? !access.organization?.slug;
 }
 
