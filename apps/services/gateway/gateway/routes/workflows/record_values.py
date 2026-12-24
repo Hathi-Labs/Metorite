@@ -135,17 +135,13 @@ class RecordValues:
         if reached is None:
             raise park.ParkRefused(SOURCE_CLOSED)
         app, installed = reached
-        obj = await objects_store.get_object_by_name(db, source[1], package_id=app.id)
-        if obj is None or (installed and obj.name not in app.object_names):
-            raise park.ParkRefused(SOURCE_OTHER)
+        obj = await self._listing(db, app, installed, source[1])
         if installed and not _reads_declared(app.manifest, obj.name):
             # The app shows this list to no viewer, so a step reads none of it.
             raise park.ParkRefused(SOURCE_CLOSED)
         for place in await objects_store.record_places(db, [run.record_id]):
             if place.object_id != obj.id:
                 raise park.ParkRefused(SOURCE_OTHER)
-        if installed:
-            obj = app.project(obj)
         viewer = row_viewer(self._member, app, self._org)
         await self._refuse_fields(db, app.id, obj, viewer)
         record = await objects_store.get_record(
@@ -153,9 +149,20 @@ class RecordValues:
         if record is None:
             raise park.ParkRefused(SOURCE_GONE)
         if not set(self._refs.values()) <= set(record.data):
-            # An absent value is empty, and not a value that a new rule hides now.
-            await self._refuse_fields(db, app.id, obj, viewer)
+            # An absent value is empty, and not a value that a new level or a new
+            # rule hides since the first check. So both are read again.
+            await self._refuse_fields(
+                db, app.id, await self._listing(db, app, installed, source[1]), viewer)
         return app, obj, record.data
+
+    async def _listing(self, db: Any, app: Any, installed: bool, name: str) -> Any:
+        """The list *name* of the source app, with the fields that the owner has."""
+        from gateway.studio import objects_store
+
+        obj = await objects_store.get_object_by_name(db, name, package_id=app.id)
+        if obj is None or (installed and obj.name not in app.object_names):
+            raise park.ParkRefused(SOURCE_OTHER)
+        return app.project(obj) if installed else obj
 
     async def _refuse_fields(self, db: Any, package_id: str, obj: Any, viewer: Any) -> None:
         """Refuse each source key that the owner, or a card, may not show."""
@@ -173,9 +180,10 @@ class RecordValues:
     async def _fit(
         self, db: Any, target: str, app: Any, obj: Any, values: dict[str, Any],
     ) -> Found:
-        """The data of the write. Each value fits its target field as it is, and an
-        empty value leaves its key out."""
-        from acb_common.studio_fields import FieldError, check_value, is_blank
+        """The data of the write. An empty value leaves its key out. The card then
+        runs the check of the target field on each value (``record_write._said``),
+        as it does for a fixed one."""
+        from acb_common.studio_fields import is_blank
         from gateway.studio import objects_store
 
         into = await objects_store.get_object_by_name(
@@ -200,10 +208,6 @@ class RecordValues:
                 del data[key]
                 empty.add(key)
                 continue
-            try:
-                check_value(field, value)
-            except FieldError:
-                raise park.ParkRefused(FIELD_INVALID, key) from None
             data[key] = value
         await self._refuse_other_currency(db, into, data)
         return Found(

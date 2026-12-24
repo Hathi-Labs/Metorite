@@ -565,6 +565,27 @@ class TestTheValuesOfTheRecordOnARealDatabase:
         got = _go(v, _step(v, {"title": NEED, "extra": _ref(key)}), {"need": "Bolts"})
         _refused(v, got, record_values.SOURCE_FIELD, key)
 
+    def test_a_level_that_comes_between_the_check_and_the_read_is_refused(self, v, monkeypatch):
+        """The field turns sensitive after the first check. The store then leaves
+        its value out, and an absent value must not read as an empty one."""
+        from gateway.studio import objects_store
+
+        spec = ("UPDATE studio_object_fields SET spec = {} WHERE key = 'info' AND "
+                "object_id = CAST(:o AS uuid)")
+        obj = v.intake[v.org_a][1]["request"]
+        real = objects_store.get_record
+
+        async def late(*a: Any, **k: Any) -> Any:
+            _sql(v, spec.format("spec || '{\"sensitivity\": \"personal\"}'"), o=obj)
+            return await real(*a, **k)
+
+        monkeypatch.setattr(objects_store, "get_record", late)
+        try:
+            got = _go(v, _step(v, {"title": NEED, "note": _ref("info")}), {**_NEED, "info": "Ill"})
+        finally:
+            _sql(v, spec.format("spec - 'sensitivity'"), o=obj)
+        _refused(v, got, record_values.SOURCE_FIELD, "info")
+
     def test_the_role_of_the_owner_decides_the_fields_and_the_records(self, v):
         """The app of another member. A clerk reads each record without the wage,
         and a worker reads the own records only."""
