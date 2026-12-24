@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LIST = ROOT / "tests" / "red_fences.txt"
 KEEP_DAYS = 30
 MAX_SECONDS = 15.0
-#: The whole list. Over it, the files with the oldest red day leave first.
+#: The whole list. Over it, a file that does not fit stays out, and the newest red days choose first.
 MAX_TOTAL = 300.0
 #: The nightly unit has 15 minutes, and the durations PR comes after this fetch.
 FETCH_SECONDS = 300

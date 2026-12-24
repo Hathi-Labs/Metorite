@@ -1694,7 +1694,8 @@ def quick_plan(changed: list[str], extra: list[str]) -> tuple[list[str], list[st
             f"A skip is no check (scripts/dev_db.sh): {' '.join(no_db)}"
         )
     if not any(a.startswith(("-n", "--numprocesses")) for a in extra):
-        extra = ["-n", str(QUICK_WORKERS), *extra]
+        # One file on one worker, as in pr-check. -rf names a red test also after a long log.
+        extra = ["-n", str(QUICK_WORKERS), "--dist", "loadfile", "-rf", *extra]
     return picked, extra
 
 

@@ -58,7 +58,7 @@ def test_the_command_runs_the_list_with_workers(monkeypatch: pytest.MonkeyPatch)
     assert sel.main(["--quick", "--run", "--dry-run"]) == 0
     assert str(sel.TESTS) not in seen["target"]
     assert "tests/unit/test_flag_doc_sorted.py" in seen["target"]
-    assert seen["extra"][:2] == ["-n", str(sel.QUICK_WORKERS)]
+    assert seen["extra"][:4] == ["-n", str(sel.QUICK_WORKERS), "--dist", "loadfile"]
 
 
 def test_the_merge_keeps_the_newest_day_and_drops_old_slow_and_deleted_files(tree: Path) -> None:
