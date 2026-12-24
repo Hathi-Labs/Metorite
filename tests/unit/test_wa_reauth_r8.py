@@ -28,6 +28,11 @@ R7 fences named here:
 * ``wa-reauth-dark``: with the flag empty, each path acts as before.
 * ``wa-reauth-logs``: no line, answer or column holds a token, a ciphertext or
   the text of Meta.
+* ``wa-reauth-bell`` (WA-C4b): one row for the owner of a member number, one
+  for each holder of ``integrations:manage`` of a company number, and none for
+  another member, an admin of a member number, another org or an org off the flag.
+* ``wa-reauth-screens`` (WA-C4b): the Numbers list and the Connections row say
+  that the number needs a new sign-in, and a retired number wins.
 * ``wa-reauth-422``: a body that a token route refuses never comes back, over
   HTTP and through the real router.
 
@@ -288,6 +293,10 @@ def world(granted, monkeypatch, meta, keys):
     _reauth(monkeypatch, both)
     _exec(p, "UPDATE wa_media SET fetch_state = 'failed', fetch_error = 'test_settled' "
           "WHERE fetch_state IS NULL AND storage_path IS NULL")
+    # The bell shows a few rows only, so a mark of an earlier case would hide one.
+    _exec(p, "UPDATE wa_accounts SET sync_status = 'live', sync_error = NULL "
+          "WHERE sync_status = 'reauth_needed' "
+          "AND organization_id IN (CAST(:a AS uuid), CAST(:b AS uuid))", a=p.org_a, b=p.org_b)
 
     def number(org: str | None = None, **kwargs: Any) -> Number:
         return Number(p, keys, org or p.org_a, **kwargs)
@@ -679,19 +688,23 @@ async def test_a_member_connects_a_marked_number_again_in_place(
     assert (blob["access_token"], blob["phone_number_id"], blob["waba_id"]) == (
         _NEW, n.pnid, n.waba)
     assert not [x for x in w.meta.paths() if "smb_app_data" in x]
+    # Both answers say it, so the page never says that older chats are gone.
+    assert out.reconnected is True
     if route == "embedded":
-        assert (out.reconnected, out.history_sync) == (True, None)
+        assert out.history_sync is None
     # The number sends again.
     assert (await _member_send(n))["send_regime"] == "session"
 
 
-async def test_a_first_embedded_connect_is_no_reconnect(embedded):
+@pytest.mark.parametrize("route", ["manual", "embedded"])
+async def test_a_first_connect_is_no_reconnect(embedded, route):
     w = embedded
     n = w.number()
     _exec(w.p, "DELETE FROM wa_accounts WHERE id = CAST(:i AS uuid)", i=n.id)
     w.meta.lists[n.waba] = [n.pnid]
-    out = await _connect_member(n, route="embedded")
-    assert out.reconnected is False and out.account_id != n.id
+    out = await _connect_member(n, route=route, waba=n.waba)
+    assert out.reconnected is False
+    assert (getattr(out, "id", None) or out.account_id) != n.id
 
 
 @pytest.mark.parametrize("route", ["manual", "embedded"])
@@ -1358,3 +1371,160 @@ async def test_with_the_flag_off_nothing_is_marked_or_held(
         send = _member_send if marked.row().whole.count(_MEMBER) else _company_send
         await send(marked)
         assert len(meta.requests) == calls + 1 and marked.counts() == (1, 1)
+
+
+# ── wa-reauth-bell and wa-reauth-screens (WA-C4b, task 6693) ────────────────
+
+_MANAGE = "integrations:manage"
+
+
+async def _bell(p: Any, org: str, email: str, *perms: str) -> tuple[dict[str, str], str]:
+    """The bell rows of the source for one person, by the REAL provider run.
+    Each person holds the app, so a gate never hides a wrong read."""
+    from gateway.routes.shell import needs
+
+    user = _user(email, org, "feature:whatsapp", *perms)
+    run = await _bound(p, org, lambda: needs.run_providers(
+        user, [needs.REGISTRY["whatsapp_numbers"]], budget_s=20.0, timeout_s=20.0,
+        event="shell.needs"))
+    answer = needs.needs_answer(run, needs.DEFAULT_LIMIT)
+    return ({i["id"]: i for i in answer["items"]}, answer["sources"]["whatsapp_numbers"])
+
+
+def _bell_id(n: Number) -> str:
+    return f"whatsapp:reauth:{n.id}"
+
+
+async def test_the_owner_of_a_member_number_sees_one_row_and_no_other_person(world):
+    n, healthy = world.number(), world.number()
+    n.mark()
+
+    first, state = await _bell(world.p, world.org, _MEMBER)
+    again, _ = await _bell(world.p, world.org, _MEMBER)
+
+    assert state == "ok" and _bell_id(healthy) not in first
+    assert first[_bell_id(n)] == again[_bell_id(n)], "a second read changed the row"
+    row = first[_bell_id(n)]
+    assert (row["title"], row["href"], row["kind"], row["app"], row["act"]) == (
+        "Reconnect your WhatsApp number", "/whatsapp/numbers",
+        "connection_attention", "integrations", None)
+    assert row["detail"] == "Front desk: WhatsApp no longer accepts the sign-in."
+    assert row["at"] == n.row().updated_at.isoformat()
+    for email, perms in ((_OTHER, ()), ("admin@wac4-r8.test", (_MANAGE,)),
+                         ("owner@wac4-r8.test", ("*",))):
+        seen, state = await _bell(world.p, world.org, email, *perms)
+        assert state == "ok" and _bell_id(n) not in seen, f"{email} sees a member's number"
+
+
+async def test_a_company_number_goes_to_each_holder_of_the_right_and_to_no_other(world):
+    n = world.number(kind="org")
+    n.mark()
+    for email in ("admin@wac4-r8.test", "second@wac4-r8.test"):
+        seen, _ = await _bell(world.p, world.org, email, _MANAGE)
+        row = seen[_bell_id(n)]
+        assert (row["title"], row["href"]) == (
+            "Reconnect the company WhatsApp number", "/integrations?view=connections")
+    seen, state = await _bell(world.p, world.org, _MEMBER)
+    assert state == "ok" and _bell_id(n) not in seen
+
+
+async def test_another_org_never_sees_the_row(world):
+    """The same addresses in org B, with each right there."""
+    member, company = world.number(), world.number(kind="org")
+    member.mark()
+    company.mark()
+    for email in (_MEMBER, "admin@wac4-r8.test"):
+        seen, state = await _bell(world.p, world.p.org_b, email, _MANAGE)
+        assert state == "ok" and not {_bell_id(member), _bell_id(company)} & set(seen)
+
+
+@pytest.mark.parametrize("kind", ["member", "org"])
+async def test_a_new_token_removes_the_row(world, kind):
+    n = world.number(kind=kind)
+    # The real mark, by a real refused send.
+    if kind == "member":
+        await _refused(_member_send(n))
+    else:
+        await _company_send(n)
+    assert n.state() == MARKED
+    who, perms = (_MEMBER, ()) if kind == "member" else ("admin@wac4-r8.test", (_MANAGE,))
+    assert _bell_id(n) in (await _bell(world.p, world.org, who, *perms))[0]
+
+    if kind == "member":
+        from gateway.routes.whatsapp.transport.accounts import (
+            CreateAccountRequest,
+            create_account,
+        )
+
+        await _bound(world.p, world.org, lambda: create_account(
+            CreateAccountRequest(phone_number="+91", phone_number_id=n.pnid, waba_id=n.waba,
+                                 credentials={"access_token": _NEW}),
+            user=_user(_MEMBER, world.org)))
+    else:
+        world.meta.lists[n.waba] = [n.pnid]
+        await _reconnect(n, _NEW)
+    seen, state = await _bell(world.p, world.org, who, *perms)
+    assert state == "ok" and _bell_id(n) not in seen
+
+
+async def test_a_retired_number_that_is_marked_gives_no_row(world):
+    n = world.number()
+    _exec(world.p, "UPDATE wa_accounts SET provider = 'whatsmeow' WHERE id = CAST(:i AS uuid)",
+          i=n.id)
+    n.mark()
+    assert _bell_id(n) not in (await _bell(world.p, world.org, _MEMBER))[0]
+
+
+async def test_with_the_flag_off_the_bell_reads_absent_and_opens_no_session(world, monkeypatch):
+    from gateway.routes.whatsapp import reauth
+
+    n = world.number()
+    n.mark()
+    _reauth(monkeypatch, world.p.org_b)
+    opened: list[str] = []
+    monkeypatch.setattr(reauth, "tenant_session", lambda org: opened.append(org))
+    assert await _bell(world.p, world.org, _MEMBER, _MANAGE) == ({}, "absent")
+    assert opened == []
+
+
+async def _screens(n: Number, email: str) -> tuple[Any, Any]:
+    """The number in ``GET /whatsapp/accounts`` and in the Connections list."""
+    from gateway.db import tenant_session
+    from gateway.routes import integrations_connections as ic
+    from gateway.routes.whatsapp.transport.accounts import list_accounts
+
+    user = _user(email, n.org, "*")
+
+    async def _read() -> tuple[Any, Any]:
+        accounts = {a.id: a for a in await list_accounts(user=user)}
+        async with tenant_session(n.org) as db:
+            rows = {str(r.id): r for r in (await db.execute(text(ic._WHATSAPP_SQL))).fetchall()}
+        return accounts.get(n.id), ic._whatsapp_row(rows[n.id], user)
+
+    return await _bound(n.p, n.org, _read)
+
+
+@pytest.mark.parametrize("flag_on", [True, False])
+async def test_the_screens_say_connect_again_with_the_flag_on_and_off(world, monkeypatch, flag_on):
+    if not flag_on:
+        _reauth(monkeypatch, "")
+    marked, healthy, company = world.number(), world.number(), world.number(kind="org")
+    marked.mark()
+    company.mark()
+    account, row = await _screens(marked, _MEMBER)
+    assert account.needs_reconnect is True
+    assert (row.status, row.last_error) == ("needs_reconnect", "auth_failed")
+    account, row = await _screens(healthy, _MEMBER)
+    assert account.needs_reconnect is False and (row.status, row.last_error) == ("connected", None)
+    account, row = await _screens(company, _MEMBER)
+    assert account is None and (row.status, row.scope) == ("needs_reconnect", "org")
+
+
+async def test_a_retired_number_wins_over_a_mark_on_both_screens(world):
+    n = world.number()
+    _exec(world.p, "UPDATE wa_accounts SET provider = 'whatsmeow' WHERE id = CAST(:i AS uuid)",
+          i=n.id)
+    n.mark()
+    account, row = await _screens(n, _MEMBER)
+    assert (account.needs_reconnect, account.sync_status) == (False, "disconnected")
+    assert (row.status, row.last_error) == ("error", "number_retired")
