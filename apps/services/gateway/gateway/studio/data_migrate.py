@@ -226,7 +226,7 @@ def _check(call: _Call, draft: _Draft, name: str, i: int, rid: str | None,
     ⚠️ No answer depends on a hidden value, because the agent writes the draft and
     could then read the value from the answers (SHARE-2). So the check never
     reads one, and the guard keeps the definition of each sensitive field."""
-    secret = guard.secret.get(name, frozenset())
+    secret, pinned = (g.get(name, frozenset()) for g in (guard.secret, guard.pinned))
     # A record that is new in the table reads a blank text as a create does (task 6674).
     # A sensitive key stays in, so the refusal below also names a blank one.
     values = dict(data)
@@ -239,7 +239,7 @@ def _check(call: _Call, draft: _Draft, name: str, i: int, rid: str | None,
         if values.pop(key) != old.get(key):
             call.refuse(i, rid, key, STORE_FILLS.format(key=key))
             return None
-    for key in sorted(guard.pinned.get(name, frozenset()) - draft.filled):
+    for key in sorted(pinned - draft.filled):
         if key in values and values[key] != old.get(key):
             call.refuse(i, rid, key, PINNED.format(key=key))
             return None
@@ -248,7 +248,8 @@ def _check(call: _Call, draft: _Draft, name: str, i: int, rid: str | None,
     # A record of this table keeps its hidden values, so only the others must fit.
     fields = [f for f in draft.fields if not (stays and f.key in secret)]
     try:
-        started = objects_store.start_states(draft.rules, values, old if stays else None, secret)
+        started = objects_store.start_states(
+            draft.rules, values, old if stays else None, secret | pinned)
         whole = validate_record(fields, started)
         objects_store.check_file_counts(fields, whole, old)
         record_json(whole)

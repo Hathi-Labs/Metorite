@@ -2309,7 +2309,8 @@ def start_states(rules: Sequence[Rule], data: Mapping[str, Any],
     any other, because a migration is no move. It may not lose its state.
 
     *before* is the record in this same table, or None. A key of *hidden* of such a
-    record keeps its value, and nothing here depends on it."""
+    record keeps its value, and nothing here depends on it. The caller puts the
+    sensitive keys and the pinned keys there (:class:`MoveGuard`)."""
     out = dict(data)
     for rule in rules:
         if rule.kind != STATE_MACHINE or (before is not None and rule.field in hidden):
@@ -8333,10 +8334,12 @@ async def _roll_up(db: Any, batch: _Batch, held: _Held, rec: Moved, data: dict[s
 
 async def _compute(db: Any, batch: _Batch, oid: str, rec: Moved, kept: Collection[str],
                    mine: Mapping[tuple[str, str], list[str]],
-                   by_id: Mapping[str, Moved], hidden: Collection[str]) -> dict[str, Any]:
+                   by_id: Mapping[str, Moved], hidden: Collection[str],
+                   pinned: Collection[str]) -> dict[str, Any]:
     """The whole checked record *rec*, with each value that the store fills. *kept*
     holds the lookups that did not change, so their stored value may stay.
-    *hidden* holds the sensitive keys, also the ones that a rule makes so."""
+    *hidden* holds the sensitive keys, also the ones that a rule makes so, and
+    *pinned* is :attr:`MoveGuard.pinned` of the table."""
     held = batch.objects[oid]
     plan = held.plan
     computed = {str(r.target) for r in held.rules if r.kind in (FORMULA, ROLLUP)}
@@ -8353,7 +8356,7 @@ async def _compute(db: Any, batch: _Batch, oid: str, rec: Moved, kept: Collectio
         if fills:
             data = await _fill_notes(db, batch, held, data)
     if rec.staged:
-        data = start_states(held.rules, data, rec.before, hidden)
+        data = start_states(held.rules, data, rec.before, {*hidden, *pinned})
     data = dict(with_rollup_zero(plan, data))
     checked = validate_record(held.fields if plan is None else list(plan.plain), data)
     before = rec.before if kept and rec.before is not None else None
@@ -8509,7 +8512,7 @@ def _sent_children(batch: _Batch, by_table: Mapping[str, Sequence[Moved]]
 async def put_records(db: Any, actor: str, *, package_id: str, viewer: Viewer,
                       records: Sequence[Moved], removed: Mapping[str, Mapping[str, Any]],
                       old_rules: Mapping[str, Collection[str]], deadline: float,
-                      usage: tuple[int, int], secret: Mapping[str, Collection[str]],
+                      usage: tuple[int, int], guard: MoveGuard,
                       via: tuple[str, str] | None = None) -> None:
     """Write *records* into the tables of the package *package_id*, after
     :func:`sync_objects` gave them the new shape.
@@ -8517,7 +8520,7 @@ async def put_records(db: Any, actor: str, *, package_id: str, viewer: Viewer,
     *removed* holds the data of each record that the migration takes out of a
     table, by table and id. *old_rules* holds the stored form of the rules of each
     table before (:func:`rule_forms`), and *usage* is :func:`org_usage` before the
-    records went out. *secret* is :attr:`MoveGuard.secret`, for the size check.
+    records went out. *guard* names the keys that the migration may not touch.
     Raises :class:`MoveRefused` with each record that does not fit, and :class:`OrgCapReached` past a cap of the org.
     The caller then rolls back."""
     who = _actor(actor)
@@ -8537,14 +8540,16 @@ async def put_records(db: Any, actor: str, *, package_id: str, viewer: Viewer,
         kept = {str(r.target) for r in held.rules
                 if r.kind == LOOKUP and _rule_form(r) in forms}
         hidden = {f.key for f in held.fields if f.level != NORMAL} | set(
-            secret.get(held.name, ()))
+            guard.secret.get(held.name, ()))
+        pinned = guard.pinned.get(held.name, frozenset())
         rows = by_table.get(held.name, [])
         for start in range(0, len(rows), MOVE_PAGE):
             page = rows[start:start + MOVE_PAGE]
             batch.lookups = _Lookups(sources=batch.lookups.sources, deadline=deadline)
             for rec in page:
                 try:
-                    rec.data = await _compute(db, batch, oid, rec, kept, mine, by_id, hidden)
+                    rec.data = await _compute(
+                        db, batch, oid, rec, kept, mine, by_id, hidden, pinned)
                 except FieldError as exc:
                     problems.add(rec, exc.field, exc.message)
                 except RuleViolation as exc:
