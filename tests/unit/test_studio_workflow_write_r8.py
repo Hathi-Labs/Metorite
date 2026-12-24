@@ -1848,6 +1848,50 @@ class TestTheWriteOfARecordChangeOnARealDatabase:
         assert _orders(c) == 0 and c.events == []
         assert _scan(c) == 0 and _orders(c) == 0
 
+    @pytest.mark.parametrize(("sql", "undo", "code"), [
+        ("UPDATE app_user SET status = 'suspended' WHERE email = :x",
+         "UPDATE app_user SET status = 'active' WHERE email = :x", record_write.OWNER_GONE),
+        ("UPDATE workflows SET status = 'disabled' WHERE owner_email = :x",
+         "", record_write.WORKFLOW_OFF),
+    ], ids=["owner_left", "off"])
+    def test_a_change_in_the_last_moment_writes_nothing(self, c, monkeypatch, sql, undo, code):
+        """The change comes inside the transaction of the write, after each check
+        of the action door."""
+        run_id, made = _card(c, _flow(c))
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        real = record_write._from_record_change
+
+        async def read(*a: Any) -> bool:
+            _sql(c, sql, x=OWNER_A)
+            return await real(*a)
+
+        monkeypatch.setattr(record_write, "_from_record_change", read)
+        try:
+            assert _scan(c) == 1
+        finally:
+            if undo:
+                _sql(c, undo, x=OWNER_A)
+        _refused_plainly(c, run_id, code)
+        assert _orders(c) == 0 and c.events == []
+
+    def test_a_workflow_with_a_missing_connection_writes_nothing(self, c, monkeypatch):
+        from gateway.routes.workflows import publish
+
+        wid = _flow(c)
+        run_id, made = _card(c, wid)
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        _change(c)
+        asked: list[str] = []
+
+        async def paused(org: str, _facts: Any) -> str:
+            asked.append(org)
+            return "A connection is missing."
+
+        monkeypatch.setattr(publish, "trigger_pause", paused)
+        assert _scan(c) == 1 and asked
+        _refused_plainly(c, run_id, record_write.WORKFLOW_PAUSED)
+        assert _orders(c) == 0
+
     def test_a_new_version_with_the_same_step_keeps_the_yes(self, c):
         wid = _flow(c)
         run_id, made = _card(c, wid)
