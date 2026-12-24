@@ -58,7 +58,6 @@ body finds no number in its own mail or thread. Two steps close this, only while
 the row of the number is in ANOTHER mail (:data:`_HOLDS`). A number with its row
 in this mail follows :func:`_number_takes` alone:
 
-
 * The number came first. The caller passes ``numbers``, the numbered facts that
   the other sources of the mail have WRITTEN. An equal fact with no ``ref``
   gets no row. It counts in ``kept``.
