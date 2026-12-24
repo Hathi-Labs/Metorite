@@ -42,15 +42,18 @@ An owner can name a member on an org or group install (`run_as`). A run of the a
 1. **No new tool.** `studio_list_approvals` adds the `run_as` keys. `studio_install_package` takes `act` `consent` or `withdraw`. A decline is a withdraw before a consent. No route changes.
 2. **The list.** A member with no `studio:publish` reads their own waits, and the refusal of the approvals moves to `approvals_refused`. The list shows 10 apps, the waits first, and counts the rest.
 3. **The flag.** Only `GET /studio/run-as/consent` checks `STUDIO_RUN_AS_CONSENT_ORGS`. So each write reads it first. With the flag off, no card shows and nothing is sent.
-4. **The card.** Code builds it from the reads of the call. It names the app, the scope, who named the member, and the member. It says that runs read with the access of the member. It says that the consent holds for later versions and has no end date. It says how to take the consent back.
-5. **The write.** Only `approved` writes. The tool reads the list again after the yes. A new namer, member, scope, time or state stops the write.
+4. **The card.** Code builds it from the reads of the call. It names the app, the scope, who named the member, and the member. It says that runs read with the access of the member. It says that the consent holds for later versions and has no end date. It says how to take the consent back, while the member still sees the app.
+5. **The write.** Only `approved` writes. The tool reads the list again after the yes. A new namer, member, scope, time or state stops a consent.
+   **A withdraw only takes a right away, so no rule of a consent stops it.** A name with a hidden character gives a plain note on the card, and the card still shows. A failed name read, a cut list, a bad row, a new namer or a new time does not stop it. Only two facts stop it. The list no longer names the member, or the flag is closed.
 6. **The misses.** No app, another member, another organization, another scope and the closed flag get one sentence.
 7. **The words.** The pack loads on "consent" and "as me" only beside an app of the member. The name of a Metorite app does not load it.
 
 **The limits.**
 
 - A race stays between the second read and the write. The route compares the member under its lock, and not the namer. So a person who names the same member again in that moment gets the consent.
-- The list holds the installs that the member sees now. A member who left the group cannot withdraw in the chat. The run already refuses that member.
+- The list holds the installs that the member sees now. A member who left the group cannot take the consent back in the chat. The app reads the same list, so it cannot do it there either. The run refuses that member meanwhile.
+- ⚠️ The stamp stays on the install. When that member joins the group again, the old consent is live again, with no new question.
+- The run does not check `STUDIO_RUN_AS_CONSENT_ORGS`. So with the flag closed, an old consent stays live, and no surface can take it back.
 - An open page of the app shows the new answer after a reload.
 - A WhatsApp chat and a run with no person show no card, so nothing changes.
 

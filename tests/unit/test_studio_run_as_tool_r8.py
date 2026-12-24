@@ -10,7 +10,7 @@ call the REAL router over ``httpx.ASGITransport``. Without the database each tes
 
 * ``store._SET_RUN_AS_CONSENT_SQL``: drop the write of ``run_as_consented_at``.
   ``test_r8_only_the_named_member_moves_the_stamp_and_the_audit_row`` goes red.
-* ``studio_tools._run_as_answer``: no second read.
+* ``studio_tools._run_as_consents``: no second read.
   ``test_r8_a_new_name_behind_the_card_stops_the_consent`` goes red.
 * ``packages.read_run_as_named``: drop the check of ``STUDIO_RUN_AS_CONSENT_ORGS``.
   ``test_r8_with_the_flag_off_nothing_moves`` goes red.
@@ -162,6 +162,26 @@ def test_r8_a_new_name_behind_the_card_stops_the_consent(chat) -> None:
     out = _run(w, lambda: _as(chat, MIA, w.a, st.studio_install_package(w.pid, OPS, "consent")))
     assert out["ok"] is False and out["errors"][0]["message"] == st._RUN_CHANGED, out
     assert _stamp(w, w.ops) is None and not _consent_rows(w, MIA)
+
+
+def test_r8_a_new_time_behind_the_card_does_not_stop_the_withdraw(chat) -> None:
+    """Mia consented. Her other tab consents again while the card is open, so the time moves."""
+    _name(chat)
+    w = chat.w
+
+    async def mia(act: str) -> dict[str, Any]:
+        return await _as(chat, MIA, w.a, st.studio_install_package(w.pid, OPS, act))
+
+    assert _run(w, lambda: mia("consent"))["ok"] is True
+    assert _stamp(w, w.ops) is not None
+
+    async def again() -> None:
+        assert (await st._send("POST", f"/studio/packages/{w.pid}/install/run-as/consent",
+                               {"scope": OPS})).status == 200
+
+    chat.between = again
+    out = _run(w, lambda: mia("withdraw"))
+    assert out["ok"] is True and _stamp(w, w.ops) is None, out
 
 
 def test_r8_with_the_flag_off_nothing_moves(chat, monkeypatch) -> None:

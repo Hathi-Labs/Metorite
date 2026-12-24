@@ -840,6 +840,8 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "POST /api/studio/packages/{}/install": "studio_install_package",
     # BRAIN-4c (task 6719): the consent line of the named member (STU-B6c-3). The list tool sends the
     # GET. The install tool with act consent or withdraw sends the POST or the DELETE after one card.
+    # The reader sees the first verb of `consent ? "POST" : "DELETE"`, so the DELETE has no row.
+    # test_brain4c_the_consent_tool_sends_the_delete_too holds that claim.
     "GET /api/studio/run-as/consent": "studio_list_approvals",
     "POST /api/studio/packages/{}/install/run-as/consent": "studio_install_package",
     # STU-I8b-2 (task 3298): Ask an admin and Withdraw on the connect line of the IDE send the

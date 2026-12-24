@@ -616,6 +616,19 @@ def test_i8b2_the_ask_and_the_withdraw_are_covered_by_their_chat_tool() -> None:
     assert cp.DEBT_CEILING["studio"] == 9  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (5294) adds two. B1b-4 (3374), G16c-2 (5162) and SBX-6d (4802) and LOOK-4c-2 (5183) hold rows. I8b-2 adds no debt.
 
 
+def test_brain4c_the_consent_tool_sends_the_delete_too() -> None:
+    """BRAIN-4c (task 6719). The registry holds one row for each request that the reader sees. The
+    consent line writes ``method: consent ? "POST" : "DELETE"``, and ``_method_in`` gives the first
+    verb only. So a DELETE row of ``COVERED`` would be stale, and this test holds the claim.
+    Mutation: drop the DELETE of ``_run_as_withdraw`` -> red."""
+    acts, _ = _read()
+    path = "/studio/packages/{}/install/run-as/consent"
+    assert f"POST /api{path}" in acts
+    assert f"DELETE /api{path}" not in acts, "The reader sees it now: add the COVERED row."
+    for verb in ("POST", "DELETE"):
+        assert r.reaches("studio_install_package", verb, path), verb
+
+
 #: PAR-8a: each Workflows row whose UI path fits ``/api/workflows/hooks/{}`` by
 #: its shape, and the gateway route that Next.js really reaches (the catch-all).
 _HOOK_SHAPED = {

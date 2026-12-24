@@ -9,19 +9,28 @@ router. The twin on a real database is ``test_studio_run_as_tool_r8.py``.
 
 * M1 (point 1). ``_with_run_as``: give the refusal with no run_as key.
   ``test_a_member_who_may_not_approve_still_sees_the_waits`` goes red.
-* M2 (point 2). ``_run_as_answer``: no first call of ``_run_as_named``.
+* M2 (point 2). ``_run_as_consents`` or ``_run_as_withdraw``: ignore the first read.
   ``test_with_the_flag_off_no_card_shows_and_nothing_is_sent`` goes red.
-* M3 (point 4). ``_run_as_answer``: send the write for any decision.
+* M3 (point 4). ``_run_as_consents`` or ``_run_as_withdraw``: send the write for any decision.
   ``test_only_approved_writes`` goes red.
-* M4 (point 6). ``_run_as_answer``: no second read.
+* M4 (point 6). ``_run_as_consents``: no second read.
   ``test_a_change_behind_the_card_writes_nothing`` goes red.
-* M5 (point 7). ``_run_as_named``: another sentence for an empty list.
+* M5 (point 7). ``_run_as_named`` or ``_run_as_held``: another sentence for an empty list.
   ``test_each_miss_reads_the_same`` goes red.
-* M6 (point 8). ``_run_as_answer``: drop the ``_hidden_in`` check.
+* M6 (point 8). ``_run_as_consents``: drop the ``_hidden_in`` check.
   ``test_a_hidden_character_in_the_name_gives_no_card`` goes red.
+* M7 (review P1). ``_run_as_withdraw``: any new refusal before the DELETE, such as the
+  ``_hidden_in`` check of the consent. ``test_no_rule_stops_a_withdraw`` goes red.
+* M8 (review P1). ``_run_as_withdraw``: draw the name with ``_shown`` in place of ``_run_as_text``.
+  ``test_a_withdraw_card_for_a_name_with_a_hidden_character`` goes red.
+* M9 (review P3). ``_run_as_names``: one read after the other.
+  ``test_the_names_are_read_together_and_in_one_time`` goes red.
 """
 from __future__ import annotations
 
+import ast
+import asyncio
+import inspect
 import json
 import re
 import uuid
@@ -69,6 +78,10 @@ class Gateway:
             "code": "no_right", "message": "You need studio:publish."}})
         self.write: tuple[int, Any] | None = None
         self.fail: str | None = None
+        self.list_fails = 0
+        self.truncated = False
+        self.raw = False  # Give each item, also one of another app.
+        self.name_status = 200
         self.seen: list[tuple[str, str, Any]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -82,8 +95,11 @@ class Gateway:
             if not self.open:
                 return httpx.Response(404, json={"detail": "Not found"})
             only = request.url.params.get("package")
-            items = [i for i in self.items if only in (None, i.get("package_id"))]
-            return httpx.Response(200, json={"items": items, "truncated": False})
+            items = [i for i in self.items
+                     if self.raw or only in (None, i.get("package_id"))]
+            if self.list_fails:
+                return httpx.Response(self.list_fails, json={})
+            return httpx.Response(200, json={"items": items, "truncated": self.truncated})
         if path == "/studio/approvals":
             return httpx.Response(self.approvals[0], json=self.approvals[1])
         if path == CONSENT and method in ("POST", "DELETE"):
@@ -91,7 +107,7 @@ class Gateway:
                                                 "consented": method == "POST"})
             return httpx.Response(status, json=data)
         pid = path.rsplit("/", 1)[1]
-        return httpx.Response(200, json={"package": {"id": pid, "name": self.name}})
+        return httpx.Response(self.name_status, json={"package": {"id": pid, "name": self.name}})
 
     def writes(self) -> list[tuple[str, str, Any]]:
         return [c for c in self.seen if c[0] != "GET"]
@@ -199,6 +215,15 @@ async def test_each_miss_reads_the_same(gw: Gateway, card: Card) -> None:
     assert card.shown == [] and gw.writes() == []
 
 
+async def test_each_miss_of_a_withdraw_reads_the_same(gw: Gateway, card: Card) -> None:
+    seen = [await _act("withdraw", pid=OTHER), await _act("withdraw", scope="org")]
+    for items, is_open in (([_item(run_as="ned@acme.test")], True), ([], True), ([], False)):
+        gw.items, gw.open = items, is_open
+        seen.append(await _act("withdraw"))
+    assert all(out == seen[0] for out in seen) and _msg(seen[0]) == st._RUN_MISS
+    assert card.shown == [] and gw.writes() == []
+
+
 async def test_a_bad_input_sends_nothing(gw: Gateway, card: Card) -> None:
     for out in (await _act("approve"), await _act(pid="x"), await _act(scope="ann@x.test")):
         assert out["ok"] is False
@@ -231,7 +256,7 @@ async def test_the_consent_card_word_for_word(gw: Gateway, card: Card) -> None:
         "What it means: a run of this app with no person in it reads with your access.",
         "Later versions: your consent also holds for later versions of this app.",
         "End date: none.",
-        "To take it back: ask here to withdraw your consent for this app."]
+        "To take it back: ask here to withdraw your consent, while you still see this app."]
     assert gw.writes() == [("POST", CONSENT, {"scope": "group:ops"})]
     assert out["ok"] is True and out["consented"] is True and out["decision"] == "approved"
 
@@ -309,6 +334,149 @@ async def test_a_change_behind_the_card_writes_nothing(
     out = await _act()
     assert out["ok"] is False and out["decision"] == "approved" and gw.writes() == []
     assert _msg(out) in (st._RUN_CHANGED, st._RUN_MISS)
+
+
+# -- 4b. No rule of a consent stops a withdraw (review P1) -----------------------------
+
+
+HIDDEN = "Cla\u200bims\u2067"
+
+
+async def test_a_withdraw_card_for_a_name_with_a_hidden_character(gw: Gateway, card: Card) -> None:
+    gw.items, gw.name = [_item(consented=True, set_by="ow\u200ben@acme.test")], HIDDEN
+    out = await _act("withdraw")
+    [shown] = card.shown
+    assert shown["title"] == "Take back your consent for this app?"
+    assert shown["context"].split("\n") == [
+        "Approve to say no: this app does not run as you. Reject to change nothing.",
+        "App: The name of this app cannot be shown safely.",
+        f"Package: {PID}",
+        "Installed for: the group «ops»",
+        "Who named you: a text that cannot be shown safely",
+        f"The member that it runs as: «{MIA}»",
+        "What it means: a run of this app with no person in it cannot read with your access.",
+        "To change it: ask here to consent, while this app still names you."]
+    assert "\u200b" not in json.dumps(shown, ensure_ascii=False) and "Cla" not in str(shown)
+    assert gw.writes() == [("DELETE", CONSENT, {"scope": "group:ops"})] and out["ok"] is True
+
+
+#: Each fact that stops a consent, or that a withdraw cannot read.
+BLOCKS: dict[str, dict[str, Any]] = {
+    "a hidden character in the name": {"name": HIDDEN},
+    "a name that is no text": {"name": None},
+    "a name longer than a card": {"name": "x" * 9000},
+    "a failed package read": {"name_status": 503},
+    "an app that the member sees no more": {"name_status": 404},
+    "a hidden character in the namer": {"items": [_item(consented=True, set_by=HIDDEN)]},
+    "a namer longer than a card": {"items": [_item(consented=True, set_by="o" * 9000)]},
+    "a namer of another shape": {"items": [_item(consented=True, set_by=3)]},
+    "a state of another shape": {"items": [_item(consented=1, declined="x", set_at=7)]},
+    "a bad row of another app": {"raw": True, "items": [
+        {"package_id": OTHER, "scope": 3}, _item(consented=True)]},
+    "a bad row with no id": {"raw": True, "items": [{}, _item(consented=True)]},
+    "a row with no member": {"items": [_item(consented=True, run_as=None)]},
+    "a list that is cut": {"items": [], "truncated": True},
+    "a list of another shape": {"list_fails": 200},
+    "a list that fails": {"list_fails": 503},
+}
+
+
+@pytest.mark.parametrize("what", [*BLOCKS, "all of them"])
+async def test_no_fact_stops_a_withdraw(gw: Gateway, card: Card, what: str) -> None:
+    gw.items = [_item(consented=True)]
+    many = [{"name": HIDDEN, "name_status": 503, "raw": True, "items": [
+        {}, {"package_id": OTHER}, _item(consented=1, declined=2, set_by=HIDDEN, set_at=7)]}]
+    for facts in many if what == "all of them" else [BLOCKS[what]]:
+        for key, value in facts.items():
+            setattr(gw, key, value)
+    out = await _act("withdraw")
+    assert len(card.shown) == 1 and f"Package: {PID}" in card.shown[0]["context"]
+    assert gw.writes() == [("DELETE", CONSENT, {"scope": "group:ops"})] and out["ok"] is True, out
+
+
+@pytest.mark.parametrize("change", [
+    {"set_by": "ben@acme.test"}, {"set_at": "2026-12-24T09:00:00+00:00"}, {"set_by": HIDDEN},
+    {"consented": False}, "list fails", "no answer"])
+async def test_a_change_behind_the_card_does_not_stop_a_withdraw(
+    gw: Gateway, card: Card, change: Any,
+) -> None:
+    gw.items = [_item(consented=True)]
+
+    def move() -> None:
+        if change == "list fails":
+            gw.list_fails = 503
+        elif change == "no answer":
+            gw.fail = "GET"
+        else:
+            gw.items = [_item(**{"consented": True, **change})]
+
+    card.between = move
+    out = await _act("withdraw")
+    assert out["ok"] is True and [c[0] for c in gw.writes()] == ["DELETE"]
+
+
+@pytest.mark.parametrize("change", [{"run_as": "ned@acme.test"}, {"scope": "org"}, None])
+async def test_a_row_that_names_the_member_no_more_stops_a_withdraw(
+    gw: Gateway, card: Card, change: dict[str, Any] | None,
+) -> None:
+    gw.items = [_item(consented=True)]
+
+    def move() -> None:
+        gw.items = [] if change is None else [_item(consented=True, **change)]
+
+    card.between = move
+    out = await _act("withdraw")
+    assert _msg(out) == st._RUN_MISS and out["decision"] == "approved" and gw.writes() == []
+
+
+def test_no_rule_stops_a_withdraw() -> None:
+    """The general rule. A withdraw has five ways out before the DELETE: the list does not name
+    the member (two times), the answer stands already, the member did not approve, and the
+    gateway gave no answer. A new check in ``_run_as_withdraw`` adds a way out, or a call, and
+    turns this red. Do not raise a count: move the check to ``_run_as_consents``."""
+    tree = ast.parse(inspect.getsource(st._run_as_withdraw))
+    ways = sorted(ast.unparse(n.value.func) for n in ast.walk(tree)
+                  if isinstance(n, ast.Return) and isinstance(n.value, ast.Call))
+    assert ways == ["_pkg_not_done", "_refusal", "_refusal", "_refusal", "_result", "_run_as_done"]
+    assert not [n for n in ast.walk(tree) if isinstance(n, ast.Raise | ast.Assert)]
+    calls = {ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    assert calls == {
+        "_run_as_held", "_run_as_name", "_run_as_text", "_run_as_done", "_card", "_decide", "_send",
+        "_title_name", "_current_user_email", "_refusal", "_result", "_pkg_not_done", "isinstance",
+        "str", "row.get", "app.startswith", "scope.removeprefix", "_RUN_MAYBE.format"}
+
+
+# -- 4c. The reads of the list (review P3) ---------------------------------------------
+
+
+async def test_the_names_are_read_together_and_in_one_time(gw: Gateway, monkeypatch) -> None:
+    now = {"in": 0, "most": 0}
+
+    async def slow(pid: str) -> str:
+        now["in"] += 1
+        now["most"] = max(now["most"], now["in"])
+        try:
+            await asyncio.sleep(0.01 if pid != PID else 60)
+        finally:
+            now["in"] -= 1
+        return "Claims"
+
+    monkeypatch.setattr(st, "_run_as_name", slow)
+    monkeypatch.setattr(st, "RUN_AS_NAMES_SECONDS", 0.5)
+    gw.items = [_item(), *(_item(package_id=str(uuid.uuid4())) for _ in range(9))]
+    out = await asyncio.wait_for(st.studio_list_approvals(), 10)
+    names = [r["name"] for r in _rows(out)]
+    assert names.count("«Claims»") == 9 and names.count(None) == 1
+    assert now["most"] == st.RUN_AS_NAME_READS and now["in"] == 0
+
+
+async def test_a_list_with_no_row_to_read_never_reads_as_none(gw: Gateway) -> None:
+    gw.items = [_item(consented=1), {}]
+    out = await st.studio_list_approvals()
+    assert out["run_as_note"] == st._RUN_LIST_UNREAD and "run_as" not in out
+    gw.items = [_item(consented=1), _item()]
+    out = await st.studio_list_approvals()
+    assert out["run_as_count"] == 1 and "1 more could not be read." in out["run_as_note"]
 
 
 # -- 5. The answer of the write ------------------------------------------------------
