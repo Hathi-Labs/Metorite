@@ -22,6 +22,8 @@
 
 > **Built, not merged, MIQ-9i** (task 6695, 2026-12-24): the text fill stores the row of each file, and the facts job reads a file that came after it read the mail, alone (§5.1a). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on. A text that the drafter fetched with no file rows is task 6724.
 
+> **Built, not merged, MIQ-9m** (task 6731, 2026-12-24): when the sync puts another mail on the row during a model call, the facts job writes nothing on it, and the next batch reads the new mail (§5.1). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on.
+
 > **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
 
 > **Board:** project "My Email". Epic task 5650 holds the ladder table. MIQ-0 is task 5651, and MIQ-0b is task 5729. Demo tasks 5691, 5652 and 5653. Slice tasks 5654 to 5665 and 5690. §9 gives the task of each row.
@@ -212,6 +214,7 @@ The migration takes the next free number at build time (R1). It is expand-only (
 5. An error on try 3 costs its own source only. The other sources stay, and the try goes into the same commit. The mail counts in `gave_up`.
 6. A restart leaves no fact and no try. An opt-out during the writes stores nothing and uses no try.
 7. Two runners can read one mail: the job after a sync and the backfill script. The first complete read wins. A screen that finds no finance is a complete read too. The second one stores nothing and adds no try, because another answer of the model can name one order in two ways. When the first runner gave up a new mail, the second one stores its facts. A batch takes mail with no mark, or with a late file (§5.1a). So a second read of a body by a new version starts after the mark is empty.
+8. The sync can put ANOTHER mail on the row during a model call (MIQ-9m, task 6731). An IMAP server that builds a folder again gives a UID to another mail. The sync then empties the row, with its mark and its tries, and writes the new mail. So each write of the job after a call asks if the row still holds the mail that the batch read: the facts, the mark, the try and the clock of a wait. When it does not, the job writes nothing and uses no try. The next batch reads the new mail.
 
 ⚠️ **This reverses a reviewed choice of MIQ-9f** (task 6481). There, each write had its own session, so an error of one scan kept the facts of the others. But the first write marked the mail as read, and nothing read it again. So a fault or a restart in the middle lost each order after it, and no count said so. The savepoint keeps the good part of the old choice, on the last try.
 
@@ -231,6 +234,18 @@ The migration takes the next free number at build time (R1). It is expand-only (
 8. The batch and the log count a fact only after the commit.
 9. A lost connection on try 3 loses no other mail of the batch.
 10. A write and the delete of its mailbox or of its organization both end, with no deadlock. The sync of the account does not wait for the write.
+
+**What names a mail (MIQ-9m).** The Message-ID names it. The sync and the job use one rule, `persist.OTHER_MAIL_SQL`: the row holds another mail when the two ids both have the form `<...>` and differ. An id that is empty, that comes later, or that has another form proves nothing, so the mail stays the same mail.
+
+- ⚠️ A mail with no usable Message-ID gets no protection. The sync does not empty such a row either (task 6029). When another mail takes its UID during a model call, the facts of the old mail land, and the orders of the new one are lost.
+- A mail that the check stopped costs one more read. The mail comes back only when the id changes during a model call, and a change between two batches costs nothing. The daily limit of the calls holds a server that changes an id all the time.
+- When the server gives the UID to another mail and then back to the first one, both during one model call, the row holds the right mail and the job marks it. Its files have new rows by then, so the job refuses the facts of the old file rows and reads the new rows as late files (§5.1a).
+
+**The acceptance of MIQ-9m:**
+
+1. The real sync puts another mail on the row during a model call. No fact, no mark, no try and no clock of the old mail lands. This holds for a mail with facts, a mail with no finance, a screen with no decision, a bad answer, a wait, an empty mail, a last try and a late file.
+2. The next batch reads the new mail once, and it gives its order with its own quote.
+3. The same mail, written again during the call, keeps its facts with one read. This holds when its id comes later, is left out, or has a form that names no mail.
 
 **The acceptance of MIQ-9f:**
 
@@ -348,7 +363,7 @@ The limits of a late file:
 
 The limits of the form:
 
-- **The files of the organization.** The query looks at each file row of the organization one time, for each mailbox. 40,000 rows took 7 to 9 ms in the plan. So 500,000 rows take about 0.1 s for each mailbox. This is an estimate, and it was not measured. An organization with many mailboxes and many files pays this for each mailbox in each cycle. Task 6707 holds the index.
+- **The files of the organization.** The query looks at each file row of the organization one time, for each mailbox. 40,000 rows took 7 to 9 ms in the plan. So 500,000 rows take about 0.1 s for each mailbox. This is an estimate, and it was not measured. A member with about 16 small mailboxes in such an organization then gets no count: the count has 2 seconds for all the mailboxes (§6.2), and `query_insights` gives the fixed warning. The log line is `email.insights.unread_timeout`. An organization with many mailboxes and many files pays this for each mailbox in each cycle. Task 6707 holds the index.
 - **The size of the hash.** Postgres makes a hash only when it expects the list to fit in `work_mem` × `hash_mem_multiplier`. With 4 MB × 2, that is about 210,000 mails. Above it, the slow compare comes back. A test with a small `work_mem` ran for over 60 s. The lists use DISTINCT and GROUP BY, so Postgres 16 expects a few hundred rows and always makes the hash. The same test then took 195 ms. ⚠️ The hash can use more memory than `work_mem`. Measure this again before a new major version of Postgres, because its estimate can be better.
 
 **A mailbox at its storage limit.** The sync still stores new mail, but the text fill does not run. An HTML mail of Gmail or IMAP is read at once, from its HTML. An Outlook mail waits 14 days, and the answer names it as mail that Insights has not read yet. After that, the answer names it as mail that Insights could not read. When the member makes room, the fill gets the text, and the job reads the mail.
@@ -807,7 +822,7 @@ With no dates, the route gives the answer of before, byte for byte, and it runs 
 | Key | What it counts |
 |---|---|
 | `waiting` | The mail that the job has not finished and that no free filter skips. A mail with a late file is in it too (MIQ-9i, §5.1a). It stops at 1,000, and `more` is then true |
-| `gave_up` | The mail that failed 3 times, and the mail with nothing to read after 14 days (§5.1a). Some or all of its facts can be missing. The job does not read a failed mail again. It reads the other mail when its text comes. The number holds failed mail that is in the trash or from a newsletter now, too |
+| `gave_up` | The mail that failed 3 times, and the mail with nothing to read after 14 days (§5.1a). Some or all of its facts can be missing, or can count twice (§6.2). The job does not read a failed mail again. It reads the other mail when its text comes. The number holds failed mail that is in the trash or from a newsletter now, too |
 | `off` | The mailboxes with Insights off. Their mail is in no other number |
 
 - The rule for "not finished" is one SQL text, `insights_job._NOT_READ`. The batch adds the grace time of the rules and the wait for the text (§5.1a) to it. The count adds none of them to `waiting`, but a mail with nothing to read after 14 days moves to `gave_up`. A mail of the last hour, and a mail with no text yet, can hold a fact too.
@@ -968,6 +983,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-9j | 2 | An order that comes again in a new thread, with its number and its amount in the text, counts once (§6.2, D-EM-77) | HIGH (a money total, the write path) | **Merged 2026-12-24 (PR 4943).** AGENT-SAFE. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_job.py`, `test_email_insights_route.py` | PO-77 in a PDF, and again in a new thread with "PO for INR 5,000", is one fact. Another amount is a second order. Nothing goes without its number. Equal payments and credits of one invoice stay apart. No mark of the member is lost. A second read makes no new row | MIQ-9e | 6631 |
 | MIQ-9k | 2 | A scan that reads another amount than the text of its mail, by one digit, stays outside the total, and the answer names it (§5.1) | HIGH (a money total over private file text) | **Backlog.** AGENT-SAFE dark, after MIQ-9j and task 6717. The flip is the one of MIQ-2, OWNER-GATE | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_insights_store.py`, `test_email_insights_job.py`, `test_email_insights_route.py` | A body of INR 5,000 and a scan of INR 6,000 give a total of 5,000, and the answer names the INR 6,000. Two real orders count two. A file with real words is never in doubt | MIQ-9f, MIQ-9j, 6717 | 6595 |
 | MIQ-9l | 2 | All the facts of one mail in one transaction, with a savepoint for each source (§5.1) | HIGH (a money total, the write path) | **Merged 2026-12-24 (PR 4985).** AGENT-SAFE. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py` | A failed second write leaves the mail unread, and the next batch gives each order once. A scan that fails 3 times keeps the facts of the text, and the mail counts in `gave_up`. A restart between two sources leaves no fact. Two runners on one mail do not stop each other | MIQ-9j | 6717 |
+| MIQ-9m | 2 | No write of the facts job lands on another mail that the sync put on the row (§5.1) | HIGH (private mail and a money total) | **Built 2026-12-24, not merged.** AGENT-SAFE. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py`, `test_email_row_of_another_mail_r8.py` | The real sync puts another mail on the row during a model call. No fact, no mark, no try and no clock of the old mail lands. The next batch gives the order of the new mail. The same holds for a mail with no finance and for a late file. The same mail with an id that comes later keeps its facts | MIQ-9l, MIQ-9i | 6731 |
 | MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |
 | MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
 
