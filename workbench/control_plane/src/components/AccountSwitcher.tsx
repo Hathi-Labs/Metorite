@@ -33,7 +33,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useSession } from "next-auth/react";
 import Icon from "@/components/Icon";
 import PushCopyAddress from "@/components/PushCopyAddress";
@@ -68,8 +68,9 @@ import {
 } from "@/lib/accountPush";
 import { fetchPublicKey, permissionState, pushSupport, thisDeviceEndpoint, type PushSupport } from "@/lib/push";
 import type { NavSection } from "@/lib/nav";
+import { getStartedOffered, getStartedOfferedOnServer, openGetStarted } from "@/lib/shell/getStartedOpen";
 import { TOUR_HREF, useGuideAllowed } from "@/lib/shell/guide";
-import { TAKE_TOUR_ITEM, accountMenu, type AccountLink, type AccountMenuItem } from "@/lib/shell/shellNav";
+import { GET_STARTED_ITEM, TAKE_TOUR_ITEM, accountMenu, type AccountLink, type AccountMenuItem } from "@/lib/shell/shellNav";
 import { CHANGE_LAYOUT } from "@/lib/shell/shellPrefs";
 import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
 import { useMyUsageEnabled } from "@/lib/useMyUsage";
@@ -696,6 +697,8 @@ export function AccountFoot({
   const usage = useMyUsageEnabled();
   // WS-OB GD-5a: "Take the tour", only while GUIDE_ORGS holds the org.
   const tour = useGuideAllowed();
+  // HLP-1: the Help group, only while My Day draws the Get started card.
+  const getStarted = useGetStartedOffered();
   const router = useRouter();
   // With the switcher off, the session names the account. Access answers
   // first in a fresh tab, so it stands in until the session does.
@@ -768,6 +771,7 @@ export function AccountFoot({
       agents={agents}
       usage={usage}
       tour={tour}
+      getStarted={getStarted}
       go={router.push}
       onChanged={() => void reload(true)}
       onCover={setCover}
@@ -840,6 +844,10 @@ export function AccountFoot({
   );
 }
 
+/** Whether Help offers "Get started" (HLP-1). The flag never changes while a page lives. */
+const noSubscribe = () => () => {};
+const useGetStartedOffered = () => useSyncExternalStore(noSubscribe, getStartedOffered, getStartedOfferedOnServer);
+
 /** What each `action` item sends. One line per action id. */
 const ACTIONS: Record<Extract<AccountMenuItem, { kind: "action" }>["id"], (go: (href: string) => void) => void> = {
   "change-layout": () => window.dispatchEvent(new CustomEvent(CHANGE_LAYOUT)),
@@ -847,6 +855,8 @@ const ACTIONS: Record<Extract<AccountMenuItem, { kind: "action" }>["id"], (go: (
   // with the guide link. Stop 4 rings My Day, which lives on `/` only, and
   // the host starts a guide from the address alone (fence F4).
   "take-tour": (go) => go(TOUR_HREF),
+  // HLP-1: the card on My Day clears its own `hidden_at`, so this only asks.
+  "get-started": (go) => openGetStarted(go),
 };
 
 /** One rhythm for every row of the menu, a link or a button. */
@@ -880,6 +890,7 @@ export function AccountFootMenu({
   agents = false,
   usage = false,
   tour = false,
+  getStarted = false,
   go,
   push,
 }: {
@@ -899,6 +910,8 @@ export function AccountFootMenu({
   usage?: boolean;
   /** True adds "Take the tour" to Settings (WS-OB GD-5a). `AccountFoot` reads the guide's switch. */
   tour?: boolean;
+  /** True adds Help with "Get started" (HLP-1). `AccountFoot` reads the card's flag. */
+  getStarted?: boolean;
   /**
    * Moves the page: the app router's `push`, which `AccountFoot` passes. Absent
    * (a test render, which has no router), a full load does the move.
@@ -941,7 +954,7 @@ export function AccountFootMenu({
     }
   };
 
-  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, usage, tour });
+  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, usage, tour, getStarted });
 
   const row = (item: AccountMenuItem) => {
     switch (item.kind) {
@@ -1325,6 +1338,8 @@ export function DrawerAccountFoot({
   const { data: session } = useSession();
   // WS-OB GD-5a: "Take the tour", only while GUIDE_ORGS holds the org.
   const tour = useGuideAllowed();
+  // HLP-1: "Get started", only while My Day draws the card.
+  const getStarted = useGetStartedOffered();
   const router = useRouter();
   if (!session?.user) return <>{children}</>;
   const others = accounts.enabled ? accounts.others.length : 0;
@@ -1353,6 +1368,20 @@ export function DrawerAccountFoot({
         >
           <Icon name="LayoutTemplate" size={16} className="shrink-0" />
           Change my layout
+        </button>
+      )}
+      {/* HLP-1: the drawer closes first, then My Day shows the card. */}
+      {you && getStarted && (
+        <button
+          type="button"
+          onClick={() => {
+            onNavigate?.();
+            openGetStarted(router.push);
+          }}
+          className={row}
+        >
+          <Icon name={GET_STARTED_ITEM.icon} size={16} className="shrink-0" />
+          {GET_STARTED_ITEM.label}
         </button>
       )}
       {/* GD-5a: the drawer closes first, then the tour starts. */}
