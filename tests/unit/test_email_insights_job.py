@@ -32,7 +32,8 @@ R7 fences named here:
   ``EMAIL_ATTACHMENT_TEXT_ORGS`` on, a ``done`` row of
   ``email_attachment_texts`` answers with no fetch. With the flag off, no SQL
   names that table.
-
+* ``email-insights-job-number-again`` (R8, WS-MIQ MIQ-9j, task 6631): a PO
+  that comes again in a new thread, with its text, counts once.
 * ``email-insights-job-text-wait`` (R8, WS-MIQ MIQ-9h, task 6692): a mail
   waits for its text, at most ``TEXT_WAIT_DAYS`` days. The text comes through
   the real fill of the sync.
@@ -51,10 +52,12 @@ from __future__ import annotations
 import base64
 import inspect
 import json
+import random
 import re
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -389,9 +392,9 @@ class TestDefaultOnAndHistory:
         seen: list[tuple[str, str | None]] = []
         real = job.write_facts
 
-        async def _spy(db, aid, mid, att, version, facts):
+        async def _spy(db, aid, mid, att, version, facts, **kw):
             seen.append((mid, att))
-            return await real(db, aid, mid, att, version, facts)
+            return await real(db, aid, mid, att, version, facts, **kw)
         monkeypatch.setattr(job, "write_facts", _spy)
         mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
         try:
@@ -1225,9 +1228,9 @@ class TestTheFiles:
         order: list[str | None] = []
         real = job.write_facts
 
-        async def _spy(db, aid, m, att, version, facts):
+        async def _spy(db, aid, m, att, version, facts, **kw):
             order.append(att)
-            return await real(db, aid, m, att, version, facts)
+            return await real(db, aid, m, att, version, facts, **kw)
         monkeypatch.setattr(job, "write_facts", _spy)
         try:
             async with _as_app(p, p.org_a):
@@ -1242,6 +1245,17 @@ class TestTheFiles:
 
 #: A mail whose fact is in its file only.
 _SEE = "See the file."
+
+
+def _alone(plan: list[tuple[str, list[Any]]]) -> set[tuple[str, int, str]]:
+    """The model of one mail (MIQ-9j): the orders with no number that count
+    apart. *plan* holds the (type, number, amount, currency) of each source."""
+    out = set()
+    for n, (_, facts) in enumerate(plan):
+        others = {(t, amount, cur) for k, (_, fs) in enumerate(plan) if k != n
+                  for t, ref, amount, cur in fs if ref}
+        out |= {(t, amount, cur) for t, ref, amount, cur in facts if ref is None} - others
+    return out
 
 
 @_DB_GATE
@@ -1549,9 +1563,9 @@ class TestTheStoredText:
         order: list[tuple[str | None, int]] = []
         real = job.write_facts
 
-        async def _spy(db, aid, m, att, version, facts):
+        async def _spy(db, aid, m, att, version, facts, **kw):
             order.append((att, len(model.calls)))
-            return await real(db, aid, m, att, version, facts)
+            return await real(db, aid, m, att, version, facts, **kw)
         monkeypatch.setattr(job, "write_facts", _spy)
         await self._run(w)
         assert order == [(words, 4), (live, 4), (None, 4), (scan, 4)]
@@ -1564,10 +1578,10 @@ class TestTheStoredText:
                               text="Invoice INV-300 for INR 700 is due on 3 Feb 2027.")
         real = job.write_facts
 
-        async def _fails(db, aid, m, att, version, facts):
+        async def _fails(db, aid, m, att, version, facts, **kw):
             if att == fid:
                 await db.execute(text("SELECT 1/0"))
-            return await real(db, aid, m, att, version, facts)
+            return await real(db, aid, m, att, version, facts, **kw)
         monkeypatch.setattr(job, "write_facts", _fails)
         stats = await self._run(w)
         assert [f["ref"] for f in _facts(w.p.admin_engine, w.box.aid)] == ["INV-204"]
@@ -1648,7 +1662,7 @@ class TestTheStoredText:
                              text="Invoice INV-400 for INR 800 is due on 4 Feb 2027.")
         real, tried, errors = job.write_facts, [], []
 
-        async def _fails(db, aid, m, att, version, facts):
+        async def _fails(db, aid, m, att, version, facts, **kw):
             tried.append(att)
             if att == one and fault == "error":
                 # The error text holds the bound quote, as an error of the
@@ -1661,7 +1675,7 @@ class TestTheStoredText:
                     raise
             if att == one:
                 return store.WriteResult(refused="not_opted_in")
-            return await real(db, aid, m, att, version, facts)
+            return await real(db, aid, m, att, version, facts, **kw)
         monkeypatch.setattr(job, "write_facts", _fails)
         stats = await self._run(w)
         refs = {f["ref"] for f in _facts(w.p.admin_engine, w.box.aid)}
@@ -1675,6 +1689,163 @@ class TestTheStoredText:
             assert tried == [None, one] and refs == {"INV-204"}
             assert (stats.failed, row.insights_tries, stats.stopped) == (0, 0, "opted_out")
         assert row.insights_at is not None
+
+    # ── a number that comes again (MIQ-9j) ────────────────────────────────────
+
+    @pytest.mark.parametrize("shape", ["words", "scan", "number-in-body", "two-scans"])
+    async def test_an_order_sent_again_counts_once(self, w, monkeypatch, shape):
+        """``email-insights-job-number-again``. INV-204 in one mail, and the
+        same mail again in a new thread. The money counts one time."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        texts = ["Invoice for INR 5,000", "Invoice INV-204 Total INR 5,000"]
+        body, file = texts[::-1] if shape == "number-in-body" else texts
+        mails = []
+        for n in range(3):
+            mid, _fid = self._mail(w, body=_SEE if shape == "two-scans" else body,
+                                   name="po.pdf", text=file, ocr=shape in ("scan", "two-scans"))
+            if shape == "two-scans":
+                self._add_file(w, mid, name="cover.pdf", text=body, ocr=True)
+            mails.append(mid)
+            await self._run(w)
+            (fact,) = _facts(w.p.admin_engine, w.box.aid)
+            assert (fact["ref"], str(fact["message_id"])) == ("INV-204", mails[0]), n
+        # A second read of each mail makes no new row.
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_messages SET insights_at = NULL "
+                           "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box.aid})
+        assert (await self._run(w)).read == 3
+        assert [f["id"] for f in _facts(w.p.admin_engine, w.box.aid)] == [fact["id"]]
+        # Another amount in the text is another order.
+        self._mail(w, body="Invoice for INR 700", name="po.pdf",
+                   text="Invoice INV-204 Total INR 5,000")
+        await self._run(w)
+        assert sorted(int(f["amount"]) for f in _facts(w.p.admin_engine, w.box.aid)) == [700, 5000]
+
+    @pytest.mark.parametrize("at", ["write", "commit"])
+    async def test_a_failed_number_takes_nothing(self, w, monkeypatch, at):
+        """The write of the scan with the number fails, inside ``write_facts``,
+        or after it returned and before the commit. The number has no row, so
+        the text of the body, or the second scan with no number, keeps the
+        order."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        real, good = store.write_facts, job._CLEAR_BUSY_SQL
+        bad = text("SELECT 1/0 WHERE CAST(:aid AS text) <> CAST(:mid AS text)")
+        for body in ("Invoice for INR 5,000", _SEE):
+            box = _box(w.p, w.p.org_a, w.tag)
+            mid, one = self._mail(w, box=box, body=body, name="one.pdf", ocr=True,
+                                  text="Invoice INV-204 Total INR 5,000")
+            self._add_file(w, mid, box=box, name="two.pdf", ocr=True, text="Invoice for INR 5,000")
+
+            async def _fails(db, aid, m, att, version, facts, _one=one, **kw):
+                if att == _one and at == "write":
+                    await db.execute(text("SELECT 1/0"))
+                res = await real(db, aid, m, att, version, facts, **kw)
+                if att == _one:
+                    assert res.numbers
+                # The last statement of the session, after the number has its row.
+                monkeypatch.setattr(job, "_CLEAR_BUSY_SQL", bad if att == _one else good)
+                return res
+            monkeypatch.setattr(job, "write_facts", _fails)
+            assert (await self._run(w, box)).failed == 1
+            assert [(f["ref"], int(f["amount"])) for f in _facts(w.p.admin_engine, box.aid)] \
+                == [(None, 5000)]
+
+    @pytest.mark.parametrize("seed", range(6))
+    @pytest.mark.parametrize("apart", [True, False], ids=["apart", "mixed"])
+    async def test_random_mails_against_a_simple_model(self, w, monkeypatch, seed, apart):
+        """Mails with files, scans and text, with and without numbers. Some of
+        them come again in another thread. The real writes of the job run.
+
+        ``apart``: each mail has its own thread, and 40 days are between two
+        mails. The model then gives each row:
+
+        * A number is one row, whatever mail holds it.
+        * The order with no number of a mail is one row, unless each source that
+          gives it has ANOTHER source with an equal number.
+
+        ``mixed``: shared threads, days that are near, and marks of the member.
+        No number is lost, no amount is lost, and no mark is lost."""
+        rng = random.Random(seed)
+        Model(monkeypatch)
+        given: dict[str, list[store.Fact]] = {}
+
+        async def _file(_aid, att, _stats=None):
+            return att
+
+        async def _facts_of(source, _domains, _stats):
+            return given[re.search(r"#[0-9a-f]+#", source.text)[0]]
+        monkeypatch.setattr(job, "_read_file", _file)
+        monkeypatch.setattr(job, "_extract", _facts_of)
+
+        def order() -> tuple[str, int, str]:
+            return (rng.choice(["purchase_order", "invoice"]), rng.choice([100, 200, 300]),
+                    rng.choice(["INR", "INR", "USD"]))
+
+        def fact(orders: list[tuple[str, int, str]]) -> tuple[str, str | None, int, str]:
+            kind, amount, cur = rng.choice(orders)
+            return kind, rng.choice([None, None, "PO-1", "PO-2", "PO-3"]), amount, cur
+
+        def token(facts: list[Any]) -> str:
+            key = f"#{uuid.uuid4().hex}#"
+            given[key] = [store.Fact(
+                fact_type=t, title="Order", quote=f"{ref} {amount}", confidence=0.9,
+                ref=ref, amount=Decimal(amount), currency=cur) for t, ref, amount, cur in facts]
+            return key
+
+        plans: list[list[tuple[str, list[Any]]]] = []
+        for _ in range(16):
+            if plans and rng.random() < 0.4:
+                plans.append([(kind, list(facts)) for kind, facts in rng.choice(plans)])
+                continue
+            kinds = rng.choices(["words", "scan"], k=rng.randint(0, 3))
+            # Two orders for one mail, so its sources often give equal facts.
+            orders = [order(), order()]
+            plans.append([(kind, [fact(orders) for _ in range(rng.randint(0, 2))])
+                          for kind in (*kinds, "body")])
+
+        day0, mails = datetime(2024, 1, 1, tzinfo=UTC), []
+        for n, plan in enumerate(plans):
+            day = 40 * n if apart else rng.randint(0, 60)
+            thread = f"t-{n}" if apart else rng.choice(["t-a", "t-b", "", None])
+            body = token(plan[-1][1])
+            mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid, body=body)
+            at = day0 + timedelta(days=day)
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_messages SET received_at = :at, thread_id = :t "
+                               "WHERE id = CAST(:m AS uuid)"), {"at": at, "t": thread, "m": mid})
+            files = [job._FileText(self._add_file(w, mid), "po.pdf", token(facts), cut=False,
+                                   ocr=kind == "scan") for kind, facts in plan[:-1]]
+            mails.append((mid, plan, job._Mail(mid, "s", "billing@acme.test", at, body, True), files))
+
+        numbers = {f for plan in plans for _, facts in plan for f in facts if f[1]}
+        plain = {(mid, *order) for mid, plan, *_ in mails for order in _alone(plan)}
+        assert numbers and plain and any(k[0] == "scan" for plan in plans for k in plan)
+
+        marks: dict[Any, str] = {}
+        for _read in (1, 2):
+            rng.shuffle(mails)
+            for _mid, _plan, row, files in mails:
+                async with _as_app(w.p, w.p.org_a):
+                    await job._one_message(w.box.aid, row, files, None, job.BatchStats())
+                rows = _facts(w.p.admin_engine, w.box.aid)
+                if not apart and rows and rng.random() < 0.3:
+                    hit, state = rng.choice(rows)["id"], rng.choice(["done", "dismissed"])
+                    marks[hit] = state
+                    with w.p.admin_engine.begin() as c:
+                        c.execute(text("UPDATE email_insights SET state = :s WHERE id = :i"),
+                                  {"s": state, "i": hit})
+            rows = _facts(w.p.admin_engine, w.box.aid)
+            got = [(f["fact_type"], f["ref"], int(f["amount"]), f["currency"]) for f in rows]
+            assert sorted(g for g in got if g[1]) == sorted(numbers)
+            alone = [(str(f["message_id"]), g[0], g[2], g[3])
+                     for f, g in zip(rows, got, strict=True) if not g[1]]
+            assert len(alone) == len(set(alone))
+            if apart:
+                assert set(alone) == plain
+            wanted = {(t, a, c) for plan in plans for _, fs in plan for t, _r, a, c in fs}
+            assert {(t, a, c) for t, _r, a, c in got} == wanted
+            states = {f["id"]: f["state"] for f in rows}
+            assert {i: states.get(i) for i in marks} == marks
 
 
 #: One HTML mail of an invoice, with a text part or with none.
