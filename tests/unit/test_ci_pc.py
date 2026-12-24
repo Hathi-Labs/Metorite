@@ -506,3 +506,4 @@ def test_each_pr_check_test_service_has_a_container_in_the_local_lane():
     assert re.search(r'^\s*redis "ci-rd-\$i-\$TAG" "ci-cc-\$i-\$TAG"', _RUN_SUITE, re.M)
     assert "redis:7-alpine" in _RUN_SUITE
     assert "--set LINK_R8_REDIS_URL=redis://127.0.0.1:6379/0" in _RUN_SUITE
+    assert "--set R8_REDIS_URL=redis://127.0.0.1:6379/1" in _RUN_SUITE
