@@ -28,6 +28,9 @@ export const BAD_BODY_WAIT_S = 900;
 /** The start of the one answer that a runner token gets from each other tool: `TEXT_BOX_RUNNER_ONLY` in agent_edge/tools.py. Pinned by test/forge-wire.test.mjs. */
 export const RUNNER_TEXT = 'This is a runner token (the scope box:runner).';
 
+/** The start of the refusal of a report on a run that this connection does not hold: `TEXT_REACH_NOT_YOUR_RUN` in agent_edge/tools.py. Pinned by test/forge-wire.test.mjs. */
+export const NOT_YOUR_RUN_TEXT = 'That run belongs to another member or connection.';
+
 /**
  * kind: `signin` (401), `revoked` (401 with the body `{"error":"revoked"}`, on
  * the sync only), `refused` (403), `busy` (429, or a wait that the server
@@ -56,6 +59,10 @@ export class MetoriteError extends Error {
     this.retryAfterS = retryAfterS;
     /** True only when Metorite said that this token is a runner token. */
     this.runner = false;
+    /** True when a tool read the call and refused it. False when Metorite did not answer, is busy or did not know this machine. */
+    this.answered = false;
+    /** True only when the run of a report is not a run of this connection. */
+    this.notYours = false;
   }
 }
 
@@ -240,6 +247,8 @@ export function createReader(token) {
       const error = new MetoriteError(wait ? 'busy' : 'down', wait);
       const said = Array.isArray(r.content) ? r.content[0]?.text : null;
       error.runner = typeof said === 'string' && said.startsWith(RUNNER_TEXT);
+      error.answered = !wait && !(typeof said === 'string' && / is busy\. /.test(said)); // `TEXT_BUSY` of the edge
+      error.notYours = typeof said === 'string' && said.startsWith(NOT_YOUR_RUN_TEXT);
       throw error;
     }
     if (!body) throw new MetoriteError('down');

@@ -29,6 +29,8 @@ import { loadFeedPrefs, saveFeedPref } from "./feed";
 import {
   EMPTY_PREF,
   HIDE_TOAST,
+  HIDE_TOAST_HELP,
+  OPEN_FAILED,
   SETUP_KEY,
   STEP_COPY,
   cardView,
@@ -40,12 +42,17 @@ import {
   parsePref,
   readAndMerge,
   parseSteps,
+  noteCleared,
+  reopen,
+  withoutCleared,
+  type ClearedMarks,
   skip,
   unhide,
   UNDO_LABEL,
   type SetupPref,
   type SetupStep,
 } from "./getStartedModel";
+import { OPEN_GET_STARTED, getStartedRowDrawn, takeGetStartedAsk } from "./getStartedOpen";
 
 const STEPS_URL = "/api/shell/setup";
 
@@ -172,6 +179,8 @@ export default function GetStartedCard({ className = "" }: { className?: string 
   const queue = useRef<ReturnType<typeof createSaveQueue> | null>(null);
   if (queue.current === null) queue.current = createSaveQueue((value) => saveFeedPref(SETUP_KEY, value));
   const setUpWritten = useRef(false);
+  // The marks that Undo and Help cleared here. A failed save leaves them on the server.
+  const cleared = useRef<ClearedMarks>({ hidden_at: null, done_seen_at: null });
 
   useEffect(() => {
     alive.current = true;
@@ -189,12 +198,6 @@ export default function GetStartedCard({ className = "" }: { className?: string 
 
   useEffect(() => {
     let live = true;
-    void loadFeedPrefs().then((prefs) => {
-      if (!live || prefs === null) return;
-      const next = parsePref(prefs[SETUP_KEY]);
-      prefRef.current = next;
-      setPref(next);
-    });
     const readSteps = () =>
       void loadSteps().then((next) => {
         if (live && next !== null) setSteps(next);
@@ -203,7 +206,8 @@ export default function GetStartedCard({ className = "" }: { className?: string 
     // A step ticks when its real row exists, so read again when the member returns.
     // The pref is read again too, and joined with this tab's state, so a tab with
     // a stale pref never wipes what another tab saved. A read that comes while a
-    // save is in flight is not joined: the save is the newer word.
+    // save is in flight is not joined: the save is the newer word. The first read
+    // takes the same path, because Help may open the card before it answers.
     const readPref = () =>
       void readAndMerge(
         queue.current!,
@@ -212,12 +216,14 @@ export default function GetStartedCard({ className = "" }: { className?: string 
           return prefs === null ? null : parsePref(prefs[SETUP_KEY]);
         },
         (remote) => {
-          if (!live || !prefRef.current) return;
-          const merged = mergePref(prefRef.current, remote);
+          if (!live) return;
+          const known = withoutCleared(remote, cleared.current);
+          const merged = prefRef.current ? mergePref(prefRef.current, known) : known;
           prefRef.current = merged;
           setPref(merged);
         },
       );
+    readPref();
     const onFocus = () => {
       readSteps();
       readPref();
@@ -235,6 +241,37 @@ export default function GetStartedCard({ className = "" }: { className?: string 
     setPref(next);
     void queue.current?.push(next);
   }, []);
+
+  // HLP-1: Help → Get started. The menu asks, and the card answers with fresh
+  // reads, in its own save queue. It answers on mount (the member came from
+  // another page) and on the event (My Day was on screen).
+  const { show, dismiss } = toast;
+  useEffect(() => {
+    const answer = async () => {
+      if (!takeGetStartedAsk()) return;
+      const [nextSteps, prefs] = await Promise.all([loadSteps(), loadFeedPrefs()]);
+      if (!alive.current) return;
+      if (nextSteps === null || prefs === null) {
+        show({ key: "get-started-hidden", title: OPEN_FAILED, variant: "error" });
+        return;
+      }
+      const remote = parsePref(prefs[SETUP_KEY]);
+      const from = prefRef.current ? mergePref(prefRef.current, remote) : remote;
+      const { next, said } = reopen(nextSteps, from);
+      cleared.current = noteCleared(cleared.current, from, next);
+      dismiss("get-started-hidden");
+      setSteps(nextSteps);
+      // A slow read never takes focus from a member who types.
+      if (!document.activeElement?.matches("input, textarea, [contenteditable='true']")) focusNext.current = { kind: "heading" };
+      if (!said) setUpWritten.current = false;
+      setSetUp(said);
+      commit(next);
+    };
+    void answer();
+    const onAsk = () => void answer();
+    window.addEventListener(OPEN_GET_STARTED, onAsk);
+    return () => window.removeEventListener(OPEN_GET_STARTED, onAsk);
+  }, [commit, show, dismiss]);
 
   const view = steps !== null && pref !== null ? cardView(steps, pref) : null;
   const sayingSetUp = view?.mode === "set_up";
@@ -289,18 +326,24 @@ export default function GetStartedCard({ className = "" }: { className?: string 
   // A hidden list shows nothing, even with the form open. Hide acts at once.
   if (!pref || pref.hidden_at || (!stepsView && !inviteOpen)) return null;
 
+  const undoHide = () => {
+    const from = prefRef.current ?? EMPTY_PREF;
+    const next = unhide(from);
+    cleared.current = noteCleared(cleared.current, from, next);
+    commit(next);
+  };
   const hideList = () => {
     focusNext.current = { kind: "capture" };
     // The form goes with the card. A send in flight may end after this: its
     // late result changes nothing on screen, and Undo brings the card back with no form.
     setInviteOpen(false);
     commit(hide(prefRef.current ?? EMPTY_PREF, new Date()));
-    // Undo brings the card back through the same queue. The toast says nothing of Help
-    // until the Help entry exists (HLP-1).
+    // Undo brings the card back through the same queue. Help does too (HLP-1).
     toast.show({
       key: "get-started-hidden",
       title: HIDE_TOAST,
-      action: { label: UNDO_LABEL, onClick: () => commit(unhide(prefRef.current ?? EMPTY_PREF)) },
+      description: getStartedRowDrawn() ? HIDE_TOAST_HELP : undefined,
+      action: { label: UNDO_LABEL, onClick: undoHide },
     });
   };
   const toggleInvite = (open: boolean) => {
