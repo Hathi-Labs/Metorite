@@ -121,9 +121,10 @@ export function planDrop<T extends PositionedTask>(
 /**
  * Where a saved view is positioned (WS-27k).
  *
- * Above the two views `tree.py` seeds on every project — "All tasks" at 100 and
- * "Board" at 200 — because the server returns views ordered by position, and
- * `orderBearingView` takes the first board it sees. A view saved below 200
+ * Above the views that the gateway seeds. Each node gets "Board" at 200
+ * (`core.seed_order_board`), and a space also gets "All tasks" at 100. The
+ * server returns views ordered by position, and `orderBearingView` takes the
+ * first board it sees. A view saved below 200
  * would quietly become the one every drag writes its order into.
  */
 export const SAVED_VIEW_POSITION = 300;
@@ -151,6 +152,9 @@ export function orderBearingView<T extends { view_type: string }>(
  * (`boardViewId`). A write into the board of the space does not show in an
  * open child project. With no open project, it is the board of the task's
  * space, and then of the task's own project.
+ *
+ * It reads ONE node. When that node has no board, the answer is null, and no
+ * board of another node takes the order: the page would not read it there.
  *
  * A row with no root id is a task of a space that the member cannot see. For
  * that task the answer is null when the board cannot be read: the drop saved

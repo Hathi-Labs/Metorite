@@ -2704,7 +2704,7 @@ function ProjectsWorkspace() {
    * D-PM-38 — the view that holds this member's Subtasks mode.
    *
    * The applied saved view, or else the project's own board view. Every
-   * project has one (`tree.py` seeds it), so a member who never saves a view
+   * node has one (`core.seed_order_board`, task 6725), so a member who never saves a view
    * still has the mode remembered per project, in their own overlay. `null`
    * only while the views read is in flight, and then `localSubtasks` holds it.
    */

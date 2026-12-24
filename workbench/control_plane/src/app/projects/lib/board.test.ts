@@ -328,6 +328,19 @@ describe("dropBoardView (tasks 6656 and 6725)", () => {
     expect(asked).toEqual(["p"]);
   });
 
+  it("answers null when the open node has no board, and reads no other", async () => {
+    // Mutation: fall through to the space. The page never reads that order.
+    const views = async (id: string) => ({ rows: id === "space" ? [board("b")] : [] });
+    const task = { project_id: "p", root_project_id: "space" };
+    expect(await dropBoardView(task, "child", views)).toBeNull();
+  });
+
+  it("the seeded board of a child wins over a saved board (task 6725)", () => {
+    // The server sends the views in order of position: 200, 300, then none.
+    const rows = [board("seeded"), board("saved"), board("chat")];
+    expect(orderBearingView(rows)?.id).toBe("seeded");
+  });
+
   it("answers null, not an error, when no board can be read", async () => {
     expect(await drop(null, "locked")).toBeNull();
     // A task whose space the member can see keeps its error.
