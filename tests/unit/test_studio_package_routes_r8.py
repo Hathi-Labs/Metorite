@@ -899,9 +899,18 @@ def test_r8_share_2c2_an_open_object_opens_a_field_and_a_left_out_level_stays_kn
         old = await _call("get_version", world.a, ANA, pid, version="1")
         assert (await _save(world.a, ANA, pid, app("personal", closed=False)))[0] == 200
         done = await _publish(world.a, ANA, pid)
-        return [live, old, done, await lines(pid, 2, app("personal", closed=False)), await lines(pid, 2, app(None))]
+        # F2. The levels come after the version of an install, and the live version leaves them out.
+        late = await _live(world.a, ANA, {**app(None), "id": _mid()})
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE studio_object_fields SET spec = spec || '{\"sensitivity\": \"personal\"}' "
+                           "WHERE key = 'price' AND object_id IN (SELECT id FROM studio_objects "
+                           "WHERE package_id = CAST(:p AS uuid))"), {"p": late})
+        return [live, old, done, await lines(pid, 2, app("personal", closed=False)), await lines(pid, 3, app(None, closed=False)),
+                await lines(late, 1, app(None, closed=False))]
 
-    live, old, done, moved, same = _run(world, go)
+    live, old, done, moved, same, later = _run(world, go)
+    assert later[1:] == ["Adds the sensitive field `visit.price`.",
+                         "Shows the field `visit.price` to every member who reaches the app."]
     assert live[1]["levels"] == {"visit": {"price": "restricted"}} and "levels" not in old[1]
     assert done[0] == 200, done
     assert done[1]["sync"]["revealed"] == [["visit", "*", "price"]]

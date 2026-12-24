@@ -33,8 +33,20 @@ from dataclasses import dataclass
 from dataclasses import field as dc_field
 from typing import Any
 
-from acb_common.studio_access import AccessError, Grant, access_reads, parse_access
-from acb_common.studio_fields import NORMAL, PERSONAL, RESTRICTED, SENSITIVITIES, FieldSpec
+from acb_common.studio_access import (
+    SURFACE_APP,
+    AccessError,
+    Grant,
+    Viewer,
+    access_reads,
+    parse_access,
+    rollup_hidden,
+    rollup_withheld,
+    source_scope,
+    with_formulas,
+    withheld_keys,
+)
+from acb_common.studio_fields import NORMAL, RESTRICTED, SENSITIVITIES, FieldSpec
 from acb_common.studio_rules import (
     FORMULA,
     GROUP_SUM_MIN,
@@ -235,27 +247,44 @@ def read_problems(reads: Iterable[FieldRead],
             for r in reads if levels.get(r.object, {}).get(r.field) == RESTRICTED]
 
 
+#: The level of each field, by object name and field key.
+Levels = Mapping[str, Mapping[str, str]]
 #: The role of a right that each member who reaches the app holds. No role takes this name.
 EVERY = "*"
 
 
-def readers(access: Sequence[Grant] | None, levels: Mapping[str, str]) -> set[tuple[str, str]]:
-    """THE one answer to "who, beside the owner, reads a sensitive field": each pair of a role and a
-    field key of one object. A role reads a field that its grant names in ``reveal`` and not in
-    ``hide``. In an open object, :data:`EVERY` reads each ``personal`` field. A field with no level
-    is in no pair. ⚠️ An upper bound: the door can still hide a computed field that reads a hidden one."""
-    if access is None:
-        return {(EVERY, k) for k, level in levels.items() if level == PERSONAL}
-    return {(g.role, k) for g in access for k in g.reveal
-            if k not in g.hide and levels.get(k, NORMAL) != NORMAL}
+def readers(objects: Sequence[LevelObject], levels: Levels) -> dict[str, set[tuple[str, str]]]:
+    """THE one answer to "who, beside the owner, reads a sensitive field": each pair of a role and a field
+    key, by object. *levels* holds the level of each field (:func:`package_levels`, or the stored ones).
+
+    It asks the helpers of the door (``objects_store._build_view``) for a member with each one role, on the
+    surface ``app``. So a computed field shows only to a role that sees each value that fills it. A member
+    with no role is :data:`EVERY`, and a role has no pair for a key that EVERY reads. ⚠️ Not covered: a
+    member with two roles, where only the two together show each input of a computed field."""
+    held = {name: {k: level for k, level in own.items() if level != NORMAL} for name, own in levels.items()}
+    out: dict[str, set[tuple[str, str]]] = {o.name: set() for o in objects}
+    if not any(held.values()):
+        return out
+    for role in (EVERY, *sorted({g.role for o in objects for g in o.access or ()})):
+        who = Viewer("reader@studio.invalid", surface=SURFACE_APP,
+                     roles=frozenset() if role == EVERY else frozenset({role}))
+        scopes = {o.name: source_scope(o.access, who, name=o.name, rules=tuple(o.rules),
+                                       sensitive=held.get(o.name, {})) for o in objects}
+        kept = {o.name: withheld_keys(held.get(o.name, {}), who.surface, owner=False,
+                                      is_open=o.access is None) for o in objects}
+        for o in objects:
+            scope = scopes[o.name]
+            if held.get(o.name) and scope.reads:
+                hidden = with_formulas(scope.maybe_hidden() | kept[o.name] | rollup_hidden(o.rules, scopes)
+                                       | rollup_withheld(o.rules, kept), tuple(o.rules))
+                out[o.name] |= {(role, k) for k in held[o.name]
+                                if k not in hidden and (EVERY, k) not in out[o.name]}
+    return out
 
 
 def opened(before: Collection[tuple[str, str]], after: Collection[tuple[str, str]]) -> list[tuple[str, str]]:
     """The pairs of *after* that no pair of *before* gave, sorted. A role loses nothing to :data:`EVERY`."""
     return sorted((r, k) for r, k in after if (r, k) not in before and (EVERY, k) not in before)
-
-
-Levels = Mapping[str, Mapping[str, str]]
 
 
 def _raw_objects(manifest: Any) -> list[LevelObject]:
@@ -319,17 +348,15 @@ def with_levels(manifest: Any, levels: Levels) -> Any:
 
 def raw_readers(manifest: Any) -> list[tuple[str, str, str]]:
     """Each object, role and field of :func:`readers` in a manifest, sorted."""
-    levels = raw_levels(manifest)
-    return sorted({(o.name, r, k) for o in _raw_objects(manifest)
-                   for r, k in readers(o.access, levels[o.name])})
+    objects = _raw_objects(manifest)
+    return sorted({(name, r, k) for name, pairs in readers(objects, package_levels(objects)).items()
+                   for r, k in pairs})
 
 
 def raw_opened(old: Any, new: Any) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str, str]]]:
     """What *new* opens against *old*: each object, role and field of a new right, and each object and
-    field whose level goes down, with both levels. *old* carries its stored levels (:func:`with_levels`)."""
-    was = raw_levels(old)
-    new = with_levels(new, was)
-    now = raw_levels(new)
+    field whose level goes down, with both levels. Both carry their stored levels (:func:`with_levels`)."""
+    was, now = raw_levels(old), raw_levels(new)
     pairs: tuple[dict[str, set[tuple[str, str]]], ...] = ({}, {})
     for held, doc in zip(pairs, (old, new), strict=True):
         for name, role, key in raw_readers(doc):

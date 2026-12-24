@@ -38,6 +38,7 @@ from gateway.studio import objects_store as store
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = json.loads((ROOT / "tests/fixtures/studio_sensitivity_cases.json").read_text(encoding="utf-8"))["cases"]
+READERS = json.loads((ROOT / "tests/fixtures/studio_readers_cases.json").read_text(encoding="utf-8"))["cases"]
 HEAD = {"studio": 1, "id": "pay_app", "name": "Pay", "purpose": "Pay runs.", "roles": ["hr"]}
 ADD = {"fn": "add", "args": [{"ref": "a"}, {"ref": "b"}]}
 
@@ -184,11 +185,13 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("studio/objects_store.py", "_check_cross_relations"): ["none"],
     ("studio/objects_store.py", "reader_hidden_keys"): ["SURFACE_EXPORT"],
     **{("studio/ops_opening_load.py", f): ["none"] for f in ("_create", "_load", "_opened", "_read", "check_listed")},
+    ("packages/acb_common/acb_common/studio_sensitivity.py", "readers"): ["SURFACE_APP"],
     ("studio/search.py", "search_records"): ["SURFACE_SEARCH"],
     ("studio/timer_bell.py", "bell_rows"): ["none", "none"],
 }
 #: The places that may name the surface `app`.
-APP_PLACES = {("routes/studio/invoke.py", "invoke_action"), ("routes/studio/csv_import.py", "_run_chunk")}
+APP_PLACES = {("packages/acb_common/acb_common/studio_sensitivity.py", "readers"),  # it reads no record
+              ("routes/studio/invoke.py", "invoke_action"), ("routes/studio/csv_import.py", "_run_chunk")}
 #: A call that builds a viewer, and the place of its positional surface.
 _BUILDERS = {"Viewer": 3, "_row_viewer": 3, "row_viewer": None}
 
@@ -479,11 +482,41 @@ def test_a_field_opens_with_no_new_reveal_too() -> None:
     add = [{"name": "t", "kind": "formula", "target": "total", "rounding": "half_up", "scale": 0,
             "expr": {"fn": "add", "args": [{"ref": "a"}, {"ref": "a"}]}}]
     a_level = {"pay": {"a": "personal"}}
-    assert shows(_doc([_hr()], None, add), _doc([_hr("total")], None, add), a_level) == [
-        "Shows the field `pay.total` to the role `hr`."]
+    assert shows(_doc([_hr()], None, add), _doc([_hr("total", "a")], None, add), a_level) == [
+        "Shows the field `pay.a` to the role `hr`.", "Shows the field `pay.total` to the role `hr`."]
+    # The door hides it until each input shows too.
+    assert shows(_doc([_hr()], None, add), _doc([_hr("total")], None, add), a_level) == []
     for odd in (None, 3, {"objects": 3}, {"objects": [3, {"name": "pay", "fields": 3, "access": 3, "rules": 3}]},
                 {"objects": [{"name": "pay", "access": [3, {"role": "hr"}], "fields": [{"key": 3}]}]}):
         assert raw_readers(odd) == [] and type(with_levels(odd, stored)) is type(odd)
+
+
+@pytest.mark.parametrize("case", READERS, ids=[str(i) for i in range(len(READERS))])
+def test_the_readers_of_the_shared_table(case: dict[str, Any]) -> None:
+    """The twin of ``readersOf``. ``test_studio_readers_r8.py`` proves that ``readers`` equals the door."""
+    assert [list(x) for x in raw_readers(case)] == case["readers"]
+
+
+def test_a_computed_field_opens_when_the_hide_of_its_input_goes() -> None:
+    """The door hides ``total`` until each input shows. Mutation: no ``with_formulas`` in ``readers`` -> red."""
+    rule = [{"name": "t", "kind": "formula", "target": "total", "rounding": "half_up", "scale": 0,
+             "expr": {"fn": "add", "args": [{"ref": "a"}, {"ref": "a"}]}}]
+    level = {"pay": {"a": "personal"}}
+    line = "Shows the field `pay.{}` to the role `hr`."
+    both = [line.format("a"), line.format("total")]
+    all_, no_a = _doc([_hr("a", "total")], None, rule), _doc([_hr("a", "total", hide=("a",))], None, rule)
+    assert [x for x in widens(no_a, all_, level) if x.startswith("Shows")] == both
+    assert [x for x in widens(_doc([_hr()], None, rule), no_a, level) if x.startswith("Shows")] == []
+
+
+def test_the_consent_of_an_install_takes_the_stored_levels_of_now() -> None:
+    """F2. The installed version has no level, and a later one declared it. The live manifest leaves it out.
+    Mutation: read no ``now`` in ``widens`` -> red."""
+    now = {"pay": {"iban": "personal"}}
+    old, live = _doc([_hr()], None), _doc(None, None)
+    assert widens(old, live, {}, now)[1:] == [
+        "Adds the sensitive field `pay.iban`.", "Shows the field `pay.iban` to every member who reaches the app."]
+    assert not any("iban" in x for x in widens(old, live, {}, {}))
 
 
 def test_a_level_that_a_version_left_out_goes_down_on_the_card() -> None:
@@ -534,11 +567,36 @@ async def test_the_chat_cards_take_the_stored_levels_of_the_server(monkeypatch: 
     with pytest.raises(Seen) as seen:
         await st._publish_card("p", now, live, None, "")
     assert seen.value.args == (levels,)
-    # The plan reads the app only when it names a level or a ``reveal``.
-    asked.clear()
-    assert await st._app_levels("p", _doc([_hr("iban")], None)) == levels and len(asked) == 1
-    assert await st._app_levels("p", _doc([_hr()], None)) == await st._app_levels(None, _doc(None)) == {}
-    assert len(asked) == 1
+
+
+async def test_the_plan_reads_the_levels_of_the_app_each_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F1. The plan leaves the level out and drops the ``access``, so it names neither. Mutations: ask only for
+    a plan that names a level, look for no app by its manifest id, or take no levels after a fault -> red."""
+    from acb_skills import studio_tools as st
+    pid, rows, fault = "00000000-0000-4000-8000-000000000001", [], 0
+    asked: list[str] = []
+
+    async def read(path: str) -> Any:
+        asked.append(path)
+        if fault:
+            return st._Reply(fault, {})
+        return st._Reply(200, {"packages": rows} if path == st.PACKAGES_PATH else {
+            "objects": [{"name": "pay", "fields": [{"key": "iban", "sensitivity": "personal"}]}]})
+    monkeypatch.setattr(st, "_pkg_get", read)
+    doc = _doc(None, None)
+    levels = await st._app_levels(pid, doc)
+    assert "(1): every member reads pay.iban" in st.outline_text(doc, levels=levels)
+    assert asked == [f"{st.PACKAGES_PATH}/{pid}"]
+    assert await st._app_levels(None, doc) == {}  # a new app
+    rows += [3, {"id": "x", "manifest_id": "other"}, {"id": pid, "manifest_id": doc["id"]}]
+    assert await st._app_levels(None, doc) == levels == {"pay": {"iban": "personal"}}
+    for fault in (404, 503):
+        for at in (pid, None):
+            if fault == 404:
+                assert await st._app_levels(at, doc) == {}
+                continue
+            with pytest.raises(st._Refused):
+                await st._app_levels(at, doc)
 
 
 def test_the_publish_answer_names_what_it_opened_only_when_it_did() -> None:

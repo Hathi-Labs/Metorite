@@ -151,7 +151,7 @@ from acb_common.studio_manifest import (
 )
 from acb_common.studio_patch import PatchError, apply_patch
 from acb_common.studio_runtime import RUNTIME_KINDS, SANDBOX_MODULES
-from acb_common.studio_sensitivity import EVERY, Levels, names_level, rank, raw_readers, with_levels
+from acb_common.studio_sensitivity import EVERY, Levels, rank, raw_readers, with_levels
 
 from acb_skills import studio_publish_card
 from acb_skills.hidden_text import body_hidden_problem, find_hidden, hidden_problem, strip_hidden
@@ -1325,11 +1325,15 @@ async def studio_plan(manifest: dict[str, Any],
     if isinstance(card, dict):
         return card
     doc, added, skipped = card.doc, card.added, card.skipped
+    try:
+        levels = await _app_levels(at or pid, doc)
+    except _Refused as exc:
+        return _refusal(str(exc))
     title = f"Build {_name(doc.get('name', '?'), True)}?"
     detail = f"{parts_count(doc)} parts. {COST_LINE}"
     context = plan_card_text(doc, held=held, added=added, skipped=skipped, pieces=pieces,
                              audience=audience, files=lines, first=first, since=card.since,
-                             levels=await _app_levels(at or pid, doc))
+                             levels=levels)
     if lines and len(context) > CARD_CLIP:
         # G16b decision B: a card that the channel cuts could hide a file.
         return _refusal(_PLAN_FILES_WONT_FIT, package_id=pid)
@@ -4846,17 +4850,28 @@ def _levels_in(reply: _Reply) -> dict[str, dict[str, str]]:
     return out
 
 
+#: SHARE-2c-2. The plan card would hide who can read a sensitive field.
+_PLAN_LEVELS_UNREAD = "Studio could not read the app, so no plan card shows. Call studio_plan once more."
+
+
 async def _app_levels(pid: str | None, doc: dict[str, Any]) -> dict[str, dict[str, str]]:
-    """The stored levels of the app *pid*, for a plan that names a level or a ``reveal``. A plan
-    that names none reads nothing. A read that fails gives none, and the publish answer says it."""
-    objects = doc.get("objects") if isinstance(doc.get("objects"), list) else []
-    grants = [g for o in objects if isinstance(o, dict) for g in o.get("access") or () if isinstance(g, dict)]
-    if not pid or not (names_level(doc) or any(g.get("reveal") for g in grants)):
+    """The stored levels of the app *pid* of a plan, else of the app of the member with the manifest id of
+    *doc*. A plan that leaves out a level and the ``access`` opens a field and names neither, so each plan
+    asks. An app that is not there has none. Raise :class:`_Refused` for another failed read: this card can
+    be the only one that the member approves, so it does not show without the levels."""
+    if not pid:
+        listed = await _pkg_get(PACKAGES_PATH)
+        rows = listed.data.get("packages") if isinstance(listed.data, dict) else None
+        if not listed.ok and listed.status != 404:
+            raise _Refused(_PLAN_LEVELS_UNREAD)
+        pid = next((_skill_path(p.get("id")) for p in (rows if isinstance(rows, list) else [])
+                    if isinstance(p, dict) and p.get("manifest_id") == doc.get("id")), None)
+    if not pid:
         return {}
-    try:
-        return _levels_in(await _pkg_get(f"{PACKAGES_PATH}/{pid}"))
-    except _Refused:
-        return {}
+    reply = await _pkg_get(f"{PACKAGES_PATH}/{pid}")
+    if not reply.ok and reply.status != 404:
+        raise _Refused(_PLAN_LEVELS_UNREAD)
+    return _levels_in(reply)
 
 
 def _detail(reply: _Reply) -> Any:

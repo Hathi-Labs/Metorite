@@ -2359,7 +2359,8 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                 db, user, pid, migration, objects, live_version, version.version)
             result = await objects_store.sync_objects(
                 db, user.email, package_id=pid, objects=objects,
-                reads=field_reads(version.manifest.get("views"), version.manifest.get("actions")))
+                reads=field_reads(version.manifest.get("views"), version.manifest.get("actions")),
+                held=data_publish.held(plan))
             if result is None:
                 raise _not_found()
             await _keep_install(db, user, pid, version, origin)
@@ -3192,10 +3193,12 @@ async def _installed_consent(
     old = await store.get_version(db, user.email, pid, installed.version)
     if old is None or old.manifest is None:
         return installed, None
-    # SHARE-2c-2. A version can leave out a level that an earlier one declared.
+    # SHARE-2c-2. A version can leave out a level. The installed one has the levels that the versions up to
+    # it declared, and the live one has the stored levels, also of a version between the two.
+    stored = _stored_levels(await objects_store.list_objects(db, pid))
     levels = (await store.declared_levels(db, user.email, pid, installed.version)
-              if names_level(live) or _stored_levels(await objects_store.list_objects(db, pid)) else {})
-    return installed, widens(old.manifest, live, levels)
+              if stored or names_level(live) else {})
+    return installed, widens(old.manifest, live, levels, stored)
 
 
 async def _check_consent(db: Any, user: UserContext, pid: str, kind: str, subject: str,

@@ -814,21 +814,27 @@ def test_r8_no_new_spec_tells_which_guess_is_the_stored_value(app) -> None:
 
 
 def test_r8_a_sort_gives_no_level_to_a_member_with_no_right(app) -> None:
-    """Mutation: use ``RESTRICTED_SORT`` for each member -> red. A view that loses only a sort may change."""
+    """Each key that the member cannot read gets one answer, also a normal one that a role hides: the view
+    saves, and each answer drops the sort. Mutation: refuse a hidden sort -> red."""
     org = app.w.a
 
     def call(op: str, *path: str, **body: Any) -> tuple[int, Any]:
         return vr._run(app.w, lambda: _view(app, org, vr.ANA_LOW, op, *path, **body))
     vr._run(app.w, lambda: vr._map(app.w, app.at[org].pid, {"clerk": [vr.ANA_LOW]}))
     sort = {"sort": {"field": "iban", "dir": "asc"}}
-    status, said = call("save", object="pay", name="S", shared=False, spec=sort)
-    assert status == 422 and said["message"] == "Field `iban` is hidden from you, so a view of yours cannot sort on it."
-    _set_level(app, org, "pay", "iban", None)
-    status, got = call("save", object="pay", name="S", shared=False, spec=sort)
+    said = []
+    for level in ("restricted", "personal"):
+        _set_level(app, org, "pay", "iban", level)
+        status, got = call("save", object="pay", name=level, shared=False, spec=sort)
+        assert status == 200, got
+        said.append({k: v for k, v in got["view"].items() if k not in ("id", "name", "created_at", "updated_at")})
     _set_level(app, org, "pay", "iban", "restricted")
-    assert status == 200, got
-    [seen] = call("list", object="pay")[1]["views"]
-    assert seen["dropped"] == 1 and "dropped_filters" not in seen  # the chat tool reads this count
+    assert said[0] == said[1]
+    for seen in call("list", object="pay")[1]["views"]:
+        assert seen["dropped"] == 1 and "dropped_filters" not in seen  # the chat tool reads this count
+        assert seen["spec"]["sort"] is None
+    # The patch gives the same answer, and a view that loses only a sort may change.
+    assert call("patch", got["view"]["id"], spec=sort)[0] == 200
     assert call("patch", got["view"]["id"], spec={"layout": "board"})[0] == 200
 
 

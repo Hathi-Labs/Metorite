@@ -131,13 +131,13 @@ function diffFields(out: Change[], obj: string, before: unknown, after: unknown)
 function diffOpened(before: unknown, after: unknown, stored?: Levels): Change[] {
   const was = packageLevels(before, stored);
   const now = packageLevels(after, was);
-  const olds = byKey(list(before), "name");
+  const could = readersOf(before, was);
+  const can = readersOf(after, now);
   return [...byKey(list(after), "name")].flatMap(([name, o]) => {
     const fields = byKey(list(o.fields), "key");
     const word = (k: string) => shown(fields.get(k) ?? { key: k }, "key");
-    const old = olds.get(name);
-    const had = new Set((old ? readersOf(old, was[name]) : []).map((p) => `${p.role} ${p.key}`));
-    const reveals = readersOf(o, now[name]).filter((p) => !had.has(`${p.role} ${p.key}`) && !had.has(`${EVERY} ${p.key}`))
+    const had = new Set((could.get(name) ?? []).map((p) => `${p.role} ${p.key}`));
+    const reveals = (can.get(name) ?? []).filter((p) => !had.has(`${p.role} ${p.key}`) && !had.has(`${EVERY} ${p.key}`))
       .map((p): Change => ({ kind: "reveal-add", name: word(p.key), in: shown(o, "name"), ...(p.role === EVERY ? {} : { to: cleanName(p.role) }) }));
     const lower = Object.entries(now[name]).filter(([k, level]) => rankOf(level) < rankOf(was[name]?.[k]))
       .map(([k, level]): Change => ({ kind: "level-down", name: word(k), in: shown(o, "name"), from: was[name][k], to: level }));

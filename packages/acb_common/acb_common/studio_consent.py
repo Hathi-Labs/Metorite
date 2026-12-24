@@ -769,7 +769,8 @@ def _shape_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
         out.append("Adds or changes a shell need.")
 
 
-def widens(old: Any, new: Any, levels: Levels | None = None) -> list[str]:
+def widens(old: Any, new: Any, levels: Levels | None = None,
+           now: Levels | None = None) -> list[str]:
     """One sentence for each thing that *new* adds to *old* in what the
     installer agrees to. An empty list means the new version asks for nothing
     more, so it needs no new consent. A narrowing is never listed. A part that
@@ -778,10 +779,11 @@ def widens(old: Any, new: Any, levels: Levels | None = None) -> list[str]:
     The lines name no value of a record.
 
     SHARE-2c-2: *levels* are the stored levels of the fields at *old*. A manifest can leave a
-    level out, and the level stays, so the manifests alone do not say each level."""
+    level out, and the level stays, so the manifests alone do not say each level. *now* are the stored
+    levels at *new*, for an install of an older version. None takes the levels of *old*."""
     old = with_levels(old, levels or {})
+    new = with_levels(new, raw_levels(old) if now is None else now)
     shown, lowered = raw_opened(old, new)
-    new = with_levels(new, raw_levels(old))
     a, b = consent(old), consent(new)
     out: list[str] = []
 

@@ -2441,7 +2441,8 @@ async def _plan_fields(db: Any, item: _Item, row: StudioObject,
 
 
 async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[Any],
-                     keep: Collection[str] = (), reads: Sequence[FieldRead] = ()) -> tuple[list[_Item], list[SyncProblem]]:
+                     keep: Collection[str] = (), reads: Sequence[FieldRead] = (),
+                     held: Collection[str] = ()) -> tuple[list[_Item], list[SyncProblem]]:
     """The whole plan, from reads only. A problem in the list means no write.
     *keep* names stored objects that the plan does not touch."""
     problems: list[SyncProblem] = []
@@ -2465,7 +2466,7 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[An
             _plan_options(item, item.row, problems)
         _plan_rollup_parent(item, problems)
         items.append(item)
-    await _plan_levels(db, items, problems, reads)
+    await _plan_levels(db, items, problems, reads, held)
     kept = {i.name for i in items}
     for row in rows:
         if (row.name not in kept and row.name not in keep
@@ -2478,7 +2479,7 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[An
 
 
 async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProblem],
-                       reads: Sequence[FieldRead] = ()) -> None:
+                       reads: Sequence[FieldRead] = (), held: Collection[str] = ()) -> None:
     """SHARE-2a. The plan of the levels of the package.
 
     A field that declares no level keeps the stored one, also when an older
@@ -2497,12 +2498,16 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
 
     *reads* are the reads of the views (``studio_sensitivity.field_reads``). None may
     filter, sort, group or measure a ``restricted`` field, also when only the
-    stored level says so (SHARE-2c-2)."""
+    stored level says so (SHARE-2c-2).
+
+    *held* names the objects whose records a migration lifted before the sync (STU-MCP
+    S3b). Such an object holds values, although its table is empty now."""
     def refuse(name: str, key: str, message: str) -> None:
         problems.append(SyncProblem(SENSITIVITY_REFUSED, name, field=key, message=message))
 
-    async def holds_values(oid: str) -> bool:
-        return bool((await db.execute(text(_HOLDS_VALUES_SQL), {"oid": oid})).scalar_one())
+    async def holds_values(row: StudioObject) -> bool:
+        return row.name in held or bool(
+            (await db.execute(text(_HOLDS_VALUES_SQL), {"oid": row.id})).scalar_one())
 
     leveled = any(f.level != NORMAL for it in items
                   for f in (*it.fields, *(it.row.fields if it.row is not None else ())))
@@ -2514,14 +2519,14 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
         was = it.row.constraints if it.row is not None else ()
         if (leveled and it.row is not None
                 and any(r.kind in (FORMULA, ROLLUP, LOOKUP) and r not in it.rules for r in was)
-                and not await holds_values(it.row.id)):
+                and not await holds_values(it.row)):
             was = ()
         objects.append(LevelObject(it.name, it.fields, it.rules, it.access, stored, was))
         fresh = [f for f in it.fields
                  if f.sensitivity is not None and f.sensitivity != stored.get(f.key, NORMAL)]
-        held = {(g.role, k) for g in (it.row.access or () if it.row is not None else ())
+        had = {(g.role, k) for g in (it.row.access or () if it.row is not None else ())
                 for k in g.reveal}
-        shown = [k for g in it.access or () for k in g.reveal if (g.role, k) not in held]
+        shown = [k for g in it.access or () for k in g.reveal if (g.role, k) not in had]
         if (fresh or shown) and not field_sensitivity_on(
                 (await db.execute(text(_BOUND_ORG_SQL))).scalar_one()):
             for part, keys in (("sensitivity", [f.key for f in fresh]), ("reveal", shown)):
@@ -2529,7 +2534,7 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
                     refuse(it.name, key, f"Your organization cannot use `{part}` yet. "
                            f"Remove `{part}` of field `{key}` of `{it.name}`.")
         lower = [f for f in fresh if rank(f.level) < rank(stored.get(f.key, NORMAL))]
-        if lower and it.row is not None and await holds_values(it.row.id):
+        if lower and it.row is not None and await holds_values(it.row):
             for f in lower:
                 refuse(it.name, f.key, _LOWERED.format(
                     key=f.key, name=it.name, old=stored[f.key]))
@@ -2538,16 +2543,18 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
     levels = package_levels(objects)
     for read, said in read_problems(reads, levels):
         refuse(read.object, read.field, f"{said} It is at `{read.path}`.")
+    # The rights before and after, not the text of the grants: an object that turns open, or a `hide` that
+    # goes, opens a field too, and a computed field with it.
+    before = readers([LevelObject(it.name, (), it.row.constraints, it.row.access)
+                      for it in items if it.row is not None], {o.name: o.stored for o in objects})
+    after = readers(objects, levels)
     for it, obj in zip(items, objects, strict=True):
         # A new field takes its declared level from `define_object` or `add_field`.
         it.levels = [(f.key, levels[it.name][f.key]) for f in it.fields
                      if levels[it.name][f.key] != obj.stored.get(f.key, f.level)]
         it.lowered = [(k, obj.stored[k], level) for k, level in it.levels
                       if rank(level) < rank(obj.stored.get(k, NORMAL))]
-        # The rights before and after, not the text of the grants: an object that turns open, or a
-        # `hide` that goes, opens a field too.
-        before = readers(it.row.access, obj.stored) if it.row is not None else set()
-        it.revealed = opened(before, readers(it.access, levels[it.name]))
+        it.revealed = opened(before.get(it.name, set()), after[it.name])
 
 
 #: The two kinds of a sync problem that remove a published part (G17 routes).
@@ -2814,8 +2821,8 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
 
 
 async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequence[Any],
-                       keep: Collection[str] = (),
-                       reads: Sequence[FieldRead] = ()) -> SyncResult | None:
+                       keep: Collection[str] = (), reads: Sequence[FieldRead] = (),
+                       held: Collection[str] = ()) -> SyncResult | None:
     """Bring the stored objects of the package *package_id* to the list
     *objects*, the ``objects`` of one manifest (STU-A5, ``ai_studio.md`` §14).
 
@@ -2844,7 +2851,8 @@ async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequenc
     that an org made in a system package (CRX-1a), so a rule of a field that a
     later release makes stricter never refuses a stored one of them.
 
-    *reads* are the reads of the views of the same manifest, for :func:`_plan_levels`.
+    *reads* are the reads of the views of the same manifest, and *held* names the objects
+    whose records the caller lifted in this transaction, both for :func:`_plan_levels`.
 
     Answers None when the bound org holds no Studio package of the id, and the
     :class:`SyncResult` otherwise. It raises :class:`StoreBusy` when the org
@@ -2864,7 +2872,7 @@ async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequenc
     if (await db.execute(text(_PACKAGE_SQL), {"pid": pid})).first() is None:
         return None
     rows = await list_objects(db, pid)
-    items, problems = await _plan_sync(db, rows, objects, keep, reads)
+    items, problems = await _plan_sync(db, rows, objects, keep, reads, held)
     if problems:
         raise ObjectsOutOfSync(problems)
     return await _apply_sync(db, who, pid, items)

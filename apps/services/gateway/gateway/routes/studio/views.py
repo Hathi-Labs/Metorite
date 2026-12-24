@@ -138,7 +138,6 @@ NO_OBJECT = "The app holds no object of this name. Send the name of an object of
 LEVEL_CONDITION = "Field `{key}` is {level}, so no view can filter on it."
 RESTRICTED_SORT = "Field `{key}` is restricted, so no view can sort on it."
 HIDDEN_CONDITION = "Field `{key}` is hidden from you, so a view of yours cannot filter on it."
-HIDDEN_SORT = "Field `{key}` is hidden from you, so a view of yours cannot sort on it."
 HIDES_FILTER = ("This view has a filter on {keys} that you cannot see, and this change could remove it. "
                 "Nothing changed. Save a new view instead.")
 BAD_COLUMNS = (f"columns is a list of at most {MAX_COLUMNS} field keys, each once: "
@@ -363,12 +362,14 @@ async def _check_levels(db: Any, app: _viewer.InstalledApp | None, user: UserCon
     by = str(sort.get("field")) if isinstance(sort, Mapping) else ""
     if not asked and view.levels.get(by) != RESTRICTED:
         return
-    key, hidden, said = ((asked[0], HIDDEN_CONDITION, LEVEL_CONDITION) if asked
-                         else (by, HIDDEN_SORT, RESTRICTED_SORT))
-    # A member who cannot read the field does not learn its level.
+    key = asked[0] if asked else by
+    # A member who cannot read the field does not learn its level. A sort holds no value, so a sort on
+    # ANY key that the member cannot read saves, and each answer drops it (rule 5).
     if app is not None and key not in await _readable(db, app, user, pid, view.object_name):
-        raise _invalid(hidden.format(key=key))
-    raise _invalid(said.format(key=key, level=view.levels[key]))
+        if asked:
+            raise _invalid(HIDDEN_CONDITION.format(key=key))
+        return
+    raise _invalid((LEVEL_CONDITION if asked else RESTRICTED_SORT).format(key=key, level=view.levels[key]))
 
 
 async def _keep_hidden(db: Any, app: _viewer.InstalledApp | None, user: UserContext, pid: str,
