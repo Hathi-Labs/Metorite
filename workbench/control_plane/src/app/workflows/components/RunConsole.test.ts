@@ -1,7 +1,7 @@
 /** WB-46b-2: the idle end of a conversation shows as words, not as a code. */
 import { describe, expect, it } from "vitest";
 
-import { didNotRun, eventsFromDetail, runErrorText, safeTestWords, shownStatus } from "./RunConsole";
+import { didNotRun, runErrorText, safeTestWords, shownStatus, withNoData } from "./RunConsole";
 
 describe("the error of a run", () => {
   it("maps the idle end to words, and keeps each other error", () => {
@@ -22,9 +22,11 @@ describe("a safe test in the console", () => {
   });
 
   it("never shows such a step as done", () => {
-    expect(shownStatus("ok", { test_stub: true })).toBe("skipped");
-    expect(shownStatus("ok", { result: 1 })).toBe("ok");
-    expect(shownStatus("error", undefined)).toBe("error");
+    expect(shownStatus("ok", { test_stub: true }, true)).toBe("skipped");
+    expect(shownStatus("ok", { result: 1 }, true)).toBe("ok");
+    expect(shownStatus("error", undefined, true)).toBe("error");
+    // A real run can hold the same key in its own data.
+    expect(shownStatus("ok", { test_stub: true }, false)).toBe("ok");
   });
 
   it("says that nothing was sent only at the end of the run", () => {
@@ -33,13 +35,18 @@ describe("a safe test in the console", () => {
     expect(safeTestWords("running")).toBe("safe test running");
   });
 
-  it("carries the steps that gave no data from the run detail", () => {
-    const events = eventsFromDetail({
+  it("adds the steps that gave no data, and keeps the order of the events", () => {
+    const live = [
+      { event: "node" as const, node_id: "z", status: "ok" },
+      { event: "node" as const, node_id: "check", status: "ok" },
+      { event: "run" as const, status: "succeeded" },
+    ];
+    const events = withNoData(live, {
       id: "r1", version: 0, trigger_kind: "manual", run_mode: "safe", status: "succeeded",
       error: null, started_by: "a@b.test", started_at: null, finished_at: null,
       workflow_id: "w1", workflow_name: "Booking", trigger_payload: {}, output: null,
       node_results: { check: { status: "ok", no_data_from: ["agent"] } },
     });
-    expect(events[0].no_data_from).toEqual(["agent"]);
+    expect(events).toEqual([live[0], { ...live[1], no_data_from: ["agent"] }, live[2]]);
   });
 });

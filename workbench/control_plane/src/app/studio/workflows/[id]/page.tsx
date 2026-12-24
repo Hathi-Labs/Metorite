@@ -61,7 +61,7 @@ import { hasCapability } from "@/lib/access";
 import CopilotPanel from "@/app/workflows/components/CopilotPanel";
 import NodeInspector from "@/app/workflows/components/NodeInspector";
 import NodePalette, { type PaletteDrop } from "@/app/workflows/components/NodePalette";
-import RunConsole, { eventsFromDetail, shownStatus } from "@/app/workflows/components/RunConsole";
+import RunConsole, { shownStatus, withNoData } from "@/app/workflows/components/RunConsole";
 import TriggerPanel from "@/app/workflows/components/TriggerPanel";
 import { CANVAS_STYLE } from "@/app/workflows/lib/canvasLook";
 import { catalogOffersCrmEvents, catalogOffersWhatsapp, cleanTriggers } from "@/app/workflows/lib/eventTriggers";
@@ -376,6 +376,10 @@ function EditorInner({ id }: { id: string }) {
   const [describe, setDescribe] = useState("");
   const counter = useRef(1);
   const esRef = useRef<EventSource | null>(null);
+  /** One test at a time, from the press to the end of its run (FO-61a). */
+  const testLock = useRef(false);
+  /** The number of the newest test. A late answer of an older one changes nothing. */
+  const testSeq = useRef(0);
 
   // ── Load ────────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -874,18 +878,20 @@ function EditorInner({ id }: { id: string }) {
   // History drill-in (spec F9): paint a recorded run's node_results onto the
   // canvas (null clears). Nodes added since that run simply stay unpainted.
   const paintRunResults = useCallback(
-    (results: Record<string, NodeResult> | null) => {
+    (results: Record<string, NodeResult> | null, safe = false) => {
       setNodes((ns) =>
-        ns.map((n) => ({
-          ...n,
-          data: {
-            ...n.data,
-            runStatus: results
-              ? (shownStatus(results[n.id]?.status, results[n.id]?.output) as CCNodeData["runStatus"])
-              : undefined,
-            durationMs: results ? results[n.id]?.duration_ms : undefined,
-          },
-        })),
+        ns.map((n) => {
+          const r = results?.[n.id];
+          const status = shownStatus(r?.status, r?.output, safe) as CCNodeData["runStatus"];
+          return {
+            ...n,
+            data: {
+              ...n.data,
+              runStatus: status,
+              durationMs: status === "skipped" ? undefined : r?.duration_ms,
+            },
+          };
+        }),
       );
     },
     [],
@@ -894,8 +900,13 @@ function EditorInner({ id }: { id: string }) {
   // `how`: "real" runs each step, "safe" sends nothing (FO-61a), and a run id
   // is a safe test with the stored input of that past run.
   const onTest = useCallback(async (how: "real" | "safe" | { again: string } = "real") => {
+    if (testLock.current) return;
+    testLock.current = true;
+    const seq = ++testSeq.current;
+    let streaming = false;
+    const safe = how !== "real";
     setBusy(how === "real" ? "test" : "safe");
-    setSafeRun(how !== "real");
+    setSafeRun(safe);
     setNotice(null);
     setRefusal(null);
     setRunEvents([]);
@@ -923,37 +934,44 @@ function EditorInner({ id }: { id: string }) {
       setRunning(true);
       const es = new EventSource(`/api/workflows/runs/${res.run_id}/stream`);
       esRef.current = es;
+      streaming = true;
+      const over = () => {
+        setRunning(false);
+        es.close();
+        if (testSeq.current === seq) testLock.current = false;
+      };
       es.onmessage = (ev) => {
         try {
           const event = JSON.parse(ev.data) as RunEvent;
           setRunEvents((prev) => [...prev, event]);
           if (event.event === "node" && event.node_id) {
+            const status = shownStatus(event.status, event.output, safe);
             setNodeRunStatus(
               event.node_id,
-              shownStatus(event.status, event.output) as CCNodeData["runStatus"],
-              event.duration_ms,
+              status as CCNodeData["runStatus"],
+              status === "skipped" ? undefined : event.duration_ms,
             );
           }
           if (event.event === "run" && event.status !== "running") {
-            setRunning(false);
-            es.close();
+            over();
             // The stream does not carry which steps had no data to read.
-            if (how !== "real") {
+            if (safe) {
               void getRun(res.run_id)
-                .then((detail) => {
-                  if (esRef.current === es) setRunEvents(eventsFromDetail(detail));
+                .then((run) => {
+                  if (testSeq.current !== seq) return;
+                  setRunEvents((prev) => withNoData(prev, run));
                 })
-                .catch(() => undefined);
+                .catch(() => {
+                  if (testSeq.current !== seq) return;
+                  setNotice("The page could not read which steps had no data. Open this run from History.");
+                });
             }
           }
         } catch {
           /* ignore malformed frames */
         }
       };
-      es.onerror = () => {
-        setRunning(false);
-        es.close();
-      };
+      es.onerror = over;
     } catch (e) {
       const err = e instanceof ApiError ? e : null;
       if (err && err.issues().length) {
@@ -964,6 +982,7 @@ function EditorInner({ id }: { id: string }) {
       }
       setRunning(false);
     } finally {
+      if (!streaming) testLock.current = false;
       setBusy(null);
     }
   }, [id, save, testPayload, applyIssues, setNodeRunStatus]);
@@ -1270,13 +1289,10 @@ function EditorInner({ id }: { id: string }) {
             )}
             {phone ? null : "Validate"}
           </button>
-          <button
-            onClick={() => {
-              if (phone) setPhoneTab(phoneTabAfter("test"));
-              void onTest("safe");
-            }}
+          {/* A phone has no room for a fifth button, so Safe test is in the menu there. */}
+          {!phone && <button
+            onClick={() => void onTest("safe")}
             disabled={busy !== null || running}
-            aria-label={phone ? "Safe test" : undefined}
             title="Runs only the data steps of the draft. Nothing is sent."
             className="rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-secondary tech-transition flex items-center gap-1 disabled:opacity-50"
           >
@@ -1285,8 +1301,8 @@ function EditorInner({ id }: { id: string }) {
             ) : (
               <Icon name="FlaskConical" className="w-3.5 h-3.5" />
             )}
-            {phone ? null : "Safe test"}
-          </button>
+            Safe test
+          </button>}
           <div className="flex items-center">
             <button
               onClick={() => {
@@ -1328,6 +1344,10 @@ function EditorInner({ id }: { id: string }) {
             {phone ? null : "Publish"}
           </Button>
           <CardMenu name={name || "this workflow"} items={[
+            ...(phone ? [{
+              label: "Safe test: sends nothing", icon: "FlaskConical",
+              onSelect: () => { setPhoneTab(phoneTabAfter("test")); void onTest("safe"); },
+            }] : []),
             { label: "Delete workflow", icon: "Trash2", onSelect: remove.ask, danger: true },
           ]} />
         </div>
@@ -1578,6 +1598,7 @@ function EditorInner({ id }: { id: string }) {
         onToggle={() => setConsoleCollapsed((c) => !runConsoleCollapsed(c, phone))}
         onPaintRun={paintRunResults}
         safe={safeRun}
+        canRunAgain={busy === null && !running}
         onRunAgain={(runId) => void onTest({ again: runId })}
       />
     </div>

@@ -40,9 +40,17 @@ export function didNotRun(output: unknown): boolean {
   return !!output && typeof output === "object" && (output as Record<string, unknown>).test_stub === true;
 }
 
-/** The status to show: a step that did not run is "skipped", never "ok". */
-export function shownStatus(status: string | undefined, output: unknown): string | undefined {
-  return didNotRun(output) ? "skipped" : status;
+/** The status to show: a step that a safe test did not run is "skipped", never "ok". */
+export function shownStatus(status: string | undefined, output: unknown, safe: boolean): string | undefined {
+  return safe && didNotRun(output) ? "skipped" : status;
+}
+
+/** The live events of a safe test, with the "no data" marks that only the run detail holds. */
+export function withNoData(events: RunEvent[], detail: RunDetail): RunEvent[] {
+  return events.map((ev) => {
+    const marks = ev.node_id ? detail.node_results[ev.node_id]?.no_data_from : undefined;
+    return marks ? { ...ev, no_data_from: marks } : ev;
+  });
 }
 
 /** What a safe test says at its end. */
@@ -53,7 +61,7 @@ export function safeTestWords(status: string | undefined): string {
 }
 
 /** A recorded run's node_results, replayed in console-event shape. */
-export function eventsFromDetail(detail: RunDetail): RunEvent[] {
+function eventsFromDetail(detail: RunDetail): RunEvent[] {
   return [
     ...Object.entries(detail.node_results).map(([nodeId, r]) => ({
       event: "node" as const,
@@ -81,17 +89,20 @@ export default function RunConsole({
   onPaintRun,
   safe = false,
   onRunAgain,
+  canRunAgain = true,
 }: {
   workflowId: string;
   events: RunEvent[];
   running: boolean;
   collapsed: boolean;
   onToggle: () => void;
-  onPaintRun?: (results: Record<string, NodeResult> | null) => void;
+  onPaintRun?: (results: Record<string, NodeResult> | null, safe?: boolean) => void;
   /** The live run is a safe test. */
   safe?: boolean;
   /** Runs the draft as a safe test, with the stored input of a past run. */
   onRunAgain?: (runId: string) => void;
+  /** False while a test starts or runs. */
+  canRunAgain?: boolean;
 }) {
   const [tab, setTab] = useState<"console" | "history">("console");
   const [history, setHistory] = useState<RunSummary[]>([]);
@@ -137,7 +148,7 @@ export default function RunConsole({
       .then((detail) => {
         setInspected(detail);
         setTab("console");
-        onPaintRun?.(detail.node_results);
+        onPaintRun?.(detail.node_results, detail.run_mode === "safe");
       })
       .catch(() => {
         /* row stays as-is; the run may have been pruned */
@@ -209,7 +220,7 @@ export default function RunConsole({
               </span>
               {inspected.run_mode === "safe" && <Badge tone="info">Safe test</Badge>}
               {onRunAgain && (
-                <Button variant="ghost" size="none" radius="keep" layout="flex items-center" disabled={running} onClick={() => onRunAgain(inspected.id)} title="Runs the draft as a safe test with the input of this run. Nothing is sent." className="ml-auto gap-1 text-[10px] px-1.5 py-0.5 rounded-md">
+                <Button variant="ghost" size="none" radius="keep" layout="flex items-center" disabled={!canRunAgain} onClick={() => onRunAgain(inspected.id)} title="Runs the draft as a safe test with the input of this run. Nothing is sent." className="ml-auto gap-1 text-[10px] px-1.5 py-0.5 rounded-md">
                   <Icon name="RotateCcw" className="w-3 h-3" />
                   Run again safely
                 </Button>
@@ -232,7 +243,7 @@ export default function RunConsole({
           )}
           {shownEvents.map((ev, i) => (
             <div key={i} className="flex items-start gap-2">
-              <span className="mt-px shrink-0">{STATUS_ICON(shownStatus(ev.status, ev.output))}</span>
+              <span className="mt-px shrink-0">{STATUS_ICON(shownStatus(ev.status, ev.output, shownSafe))}</span>
               {ev.event === "run" ? (
                 <span className="text-foreground font-medium">
                   {shownSafe ? safeTestWords(ev.status) : `run ${ev.status}`}
@@ -242,9 +253,9 @@ export default function RunConsole({
                 <span className="min-w-0">
                   <span className="text-foreground">{ev.node_id}</span>{" "}
                   <span className="text-muted-foreground">
-                    {didNotRun(ev.output) ? "did not run in this safe test" : ev.status}
+                    {shownSafe && didNotRun(ev.output) ? "did not run in this safe test" : ev.status}
                   </span>
-                  {typeof ev.duration_ms === "number" && !didNotRun(ev.output) && (
+                  {typeof ev.duration_ms === "number" && !(shownSafe && didNotRun(ev.output)) && (
                     <span className="text-muted-foreground">
                       {" "}
                       · {ev.duration_ms}ms
@@ -259,7 +270,7 @@ export default function RunConsole({
                       — no data from {ev.no_data_from.join(", ")}, so this result may differ in a real run
                     </span>
                   )}
-                  {ev.output !== undefined && ev.status === "ok" && !didNotRun(ev.output) && (
+                  {ev.output !== undefined && ev.status === "ok" && !(shownSafe && didNotRun(ev.output)) && (
                     <span className="text-muted-foreground break-all">
                       {" "}
                       → {JSON.stringify(ev.output).slice(0, 400)}
