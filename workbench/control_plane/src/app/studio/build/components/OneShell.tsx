@@ -425,7 +425,7 @@ export default function OneShell(p: OneShellProps) {
 
   const title = (
     <>
-      {logoOn ? <LogoMenu pkg={pkg} name={name} stamp={logoStamp} onChanged={p.onLogoChanged} /> : null}
+      {logoOn ? <LogoMenu key={pkg} pkg={pkg} name={name} stamp={logoStamp} onChanged={p.onLogoChanged} /> : null}
       {name}
     </>
   );
