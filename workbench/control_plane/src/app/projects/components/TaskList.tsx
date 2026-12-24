@@ -91,6 +91,7 @@ import { listColumns } from "../lib/table";
 import { ProjectPathChip } from "./ProjectPathChip";
 import { QuickAdd } from "./QuickAdd";
 import { useFlash } from "./useFlash";
+import { useTaskUndo } from "./useTaskUndo";
 
 const NOBODY: ReadonlySet<string> = new Set();
 
@@ -216,6 +217,7 @@ export function TaskList({
   statusesFor,
 }: Props) {
   const [cursor, setCursor] = useState(-1);
+  const taskUndo = useTaskUndo();
   // MOB-2 — the finger resting on a phone row (selection by long press).
   const pressed = useRef<{
     fired: boolean;
@@ -313,7 +315,7 @@ export function TaskList({
       // Best-effort: the task exists; a failed PUT leaves it honestly in
       // Unassigned rather than inviting a duplicate-creating retry.
       try {
-        await projectsApi.setAssignees(created.id, plan.assignees);
+        await taskUndo.assignNew(created, plan.assignees, () => onCreated(created));
       } catch {
         /* the list will show where it actually landed */
       }

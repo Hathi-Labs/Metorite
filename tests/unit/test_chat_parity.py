@@ -525,7 +525,8 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     # B1b-4 (task 3374) added the refresh and the approve of /studio/mcp-tools, paid by P-9 (2 to 4).
     # STU-B6c-3 (task 5025) added the run-as consent read and write, paid by P-9 (8 to 10).
     # STU-G16c-2 (task 5162) added the check PUT (10 to 11), and paid the files read and save (11 to 9). SBX-6d (4802) added one read (9 to 10).
-    assert cp.DEBT_CEILING["studio"] == 11  # BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (task 5294) added two rows. LOOK-4c-2 (task 5183) added the layout report PUT
+    # STU-ART-4 (task 6547) added the delete of a graphic (11 to 12), paid by task 6705.
+    assert cp.DEBT_CEILING["studio"] == 12  # BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (task 5294) added two rows. LOOK-4c-2 (task 5183) added the layout report PUT
 
 
 def test_g16c2_the_files_rows_are_covered_and_the_check_put_is_debt() -> None:
@@ -582,7 +583,8 @@ def test_par9b_the_install_post_is_covered_by_its_chat_tool() -> None:
     assert cp.COVERED[key] == "studio_install_package" and key not in cp.DEBT
     assert r.reaches("studio_install_package", "POST", "/studio/packages/{}/install")
     assert cp.EXEMPT["GET /api/studio/packages/{}/install/consent"][0] == "stream"
-    assert cp.DEBT_CEILING["studio"] == 11 and cp.P0_CEILING["studio"] == 0  # BRAIN-4a (6662) paid two rows. G16c-2 (5162) paid the two G8c rows and added the check PUT, SBX-6d (4802) added one, as did LOOK-4c-2 (5183). STU-ONE-1c (5294) added two
+    # STU-ART-4 (task 6547) added the delete of a graphic (11 to 12), paid by task 6705.
+    assert cp.DEBT_CEILING["studio"] == 12 and cp.P0_CEILING["studio"] == 0  # BRAIN-4a (6662) paid two rows. G16c-2 (5162) paid the two G8c rows and added the check PUT, SBX-6d (4802) added one, as did LOOK-4c-2 (5183). STU-ONE-1c (5294) added two
     assert 4816 in cp.WAVES["P-9"][2]
 
 
@@ -613,7 +615,8 @@ def test_i8b2_the_ask_and_the_withdraw_are_covered_by_their_chat_tool() -> None:
         assert key in acts, key
         assert cp.COVERED[key] == "studio_connection_ask" and key not in cp.DEBT, key
         assert r.reaches("studio_connection_ask", verb, "/studio/packages/{}/connections/ask"), key
-    assert cp.DEBT_CEILING["studio"] == 11  # BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (5294) adds two. B1b-4 (3374), G16c-2 (5162) and SBX-6d (4802) and LOOK-4c-2 (5183) hold rows. I8b-2 adds no debt.
+    # STU-ART-4 (task 6547) added the delete of a graphic (11 to 12), paid by task 6705.
+    assert cp.DEBT_CEILING["studio"] == 12  # BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (5294) adds two. B1b-4 (3374), G16c-2 (5162) and SBX-6d (4802) and LOOK-4c-2 (5183) hold rows. I8b-2 adds no debt.
 
 
 #: PAR-8a: each Workflows row whose UI path fits ``/api/workflows/hooks/{}`` by
@@ -728,6 +731,7 @@ UPLOAD_ROWS = {
     "POST /api/agent/workspace/{}/upload": "chat",
     # STU-LOGO (task 5588): the app logo that the member picks on the device.
     "PUT /api/studio/packages/{}/logo": "studio",
+    "PUT /api/studio/packages/{}/assets/{}": "studio",
     # STORE-2 (task 5573): the zip of an app folder that the member picks on the device.
     "POST /api/studio/folder/check": "studio",
     "POST /api/studio/packages/tree": "studio",
