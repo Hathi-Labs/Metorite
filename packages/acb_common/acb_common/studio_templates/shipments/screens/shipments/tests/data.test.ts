@@ -372,6 +372,22 @@ export default function tests({ test, expect }: TestKit): void {
     expect(dataOf(planOf(reopened, typed, "deliver")).proof).toEqual([{ id: "p1" }, { id: "p2" }]);
   });
 
+  // Mutation: read `rest` with `w.before` alone. The page then says that an empty Deliver form is not kept.
+  test("a stored proof alone under Deliver is no lost text", () => {
+    const s = saved({ stage: "out for delivery" });
+    const sentDraft = draftOf(deliver({ proof: [file("p1")] }), "deliver", s);
+    const sent = { plan: changePlan(s, sentDraft, BY)!, draft: sentDraft };
+    const fresh = landed(s, sent.plan);
+    const say = (receiver: string) => {
+      // The member emptied or changed the receiver, then pressed another tab.
+      const boxes = { ...deliver({ proof: [file("p1")], receiver }), move: { ...noBoxes().move, stage: "customs" as const } };
+      const draft = draftOf(boxes, "move", s);
+      return staleNotice({ plan: changePlan(s, draft, BY)!, draft, boxes, before: s, what: "x" }, "before", settle([sent], fresh, null), fresh, false).notice.text ?? "";
+    };
+    const lost = /What you entered under [^.]*Deliver/;
+    expect([lost.test(say("")), lost.test(say("Gita"))]).toEqual([false, true]);
+  });
+
   test("a stored reference in small letters, and a count of 2.5 packages, still match in a stale check", () => {
     const old = { reference: "so-1", tracking: "bwc1", packages: 2.5 };
     const s = saved(old);

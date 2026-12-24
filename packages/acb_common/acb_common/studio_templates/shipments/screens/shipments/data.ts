@@ -788,7 +788,7 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
   const { reference } = w.before;
   const { draft } = w;
   const now = standsNow(fresh);
-  const rest = settledBoxes(w.boxes ?? noBoxes(), w.before, w.before, ends.clear);
+  const rest = settledBoxes(w.boxes ?? noBoxes(), w.before, { ...w.before, proof: fresh.proof }, ends.clear);
   const gone = goneText(rest, fresh);
   // The place of a stored older move is said only while the shipment still has the place of before it.
   const stored = ends.own === "mine" ? draft : ends.mine[0]?.draft;
