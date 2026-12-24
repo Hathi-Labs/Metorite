@@ -1336,6 +1336,7 @@ async def test_with_the_flag_off_nothing_is_marked_or_held(
 ):
     _reauth(monkeypatch, flag and world.p.org_b)
     monkeypatch.setenv("WHATSAPP_HISTORY_SYNC", "1")
+    from gateway.routes.whatsapp.automation.outbound import WORDS_NOBODY
     from gateway.routes.whatsapp.automation.transcription import transcribe_pending
 
     meta = world.meta
@@ -1343,7 +1344,9 @@ async def test_with_the_flag_off_nothing_is_marked_or_held(
     with pytest.raises(httpx.HTTPStatusError):  # the 500 of today
         await _member_send(n)
     bound_get_db(n.org)
-    assert await _broadcast(n) == {"sent": 0, "failed": 3, "total": 3}
+    out = await _broadcast(n)  # no words of a refused token, and 3 calls
+    assert (out["ok"], out["sent"], out["failed"]) == (False, 0, 3)
+    assert out["error"] == WORDS_NOBODY
     assert len(meta.requests) == 4, "each target calls Meta, as before"
     assert (await _history(n)).history_sync_error == f"{_META_TEXT} (Meta code 190)"
     message, note = n.message(kind="voice", media="audio/ogg")

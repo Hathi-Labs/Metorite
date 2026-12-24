@@ -40,14 +40,20 @@ WA_BROADCAST = "whatsapp.broadcast"
 
 # ── broker handlers (the ONLY place a real WhatsApp send happens) ─────────────
 
-#: Two tries of each row write, and the limit of one try. A write can wait on a
-#: database that died, and the other people of the broadcast wait behind it.
+#: Two tries of each row write, and the time after which a try is cancelled. A write
+#: can wait on a database that died, and the other people wait behind it. ⚠️ On a dead
+#: network link the driver can need up to a minute more to end the cancelled try.
 _WRITE_TRIES = 2
 _WRITE_SECS = 5.0
 
 WORDS_WINDOW_CLOSED = (
     "Nothing was sent. WhatsApp takes a free text only within 24 hours of the last "
     "message of a person, and nobody in this broadcast wrote in that time."
+)
+WORDS_NOBODY = "Nothing was sent. WhatsApp did not take the message for anybody in this broadcast."
+WORDS_UNSURE = (
+    "WhatsApp gave no clear answer, so some people can have this message. "
+    "Check the chats before you send it again."
 )
 
 
@@ -113,12 +119,12 @@ async def _wa_broadcast_handler(proposal: Any) -> dict[str, Any]:
 
     One case stops the rest (WS-20 WA-C4a): Meta refuses the token of the
     number. Each other target would fail the same way, so they count as failed.
-    With nothing sent, the result says ``ok: False``, and the broker marks the
-    row ``failed``. ⚠️ Raise nothing for a refusal: the approver of a raise reads
+    With nobody in ``sent``, the result says ``ok: False`` with words for the
+    approver, and the broker marks the row ``failed``. ⚠️ Raise nothing for a refusal: the approver of a raise reads
     "It may have run".
 
-    Each step has its own session of the bound tenant (WA-C1b). ``broker.execute``
-    runs only with a bound tenant, and row security hides the number of another
+    Each step has its own session of the bound tenant (WA-C1b). ``_tenant_session``
+    raises with no bound tenant, and row security hides the number of another
     company. No session stays open while Meta answers.
     """
     payload = proposal.payload or {}
@@ -166,8 +172,11 @@ async def _wa_broadcast_handler(proposal: Any) -> dict[str, Any]:
                 reauth.WORDS_SEND_STALE if outcome == reauth.STALE
                 else reauth.WORDS_SEND, total)
     more = {"unsure": unsure, "window_closed": closed, "not_recorded": not_recorded}
-    return {"sent": sent, "failed": total - sent - unsure, "total": total,
-            **{k: v for k, v in more.items() if v}}
+    out = {"sent": sent, "failed": total - sent - unsure, "total": total,
+           **{k: v for k, v in more.items() if v}}
+    if total and not sent:
+        return {"ok": False, "error": WORDS_UNSURE if unsure else WORDS_NOBODY, **out}
+    return out
 
 
 def register_whatsapp_handlers() -> None:

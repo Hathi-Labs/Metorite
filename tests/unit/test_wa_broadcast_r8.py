@@ -10,7 +10,8 @@ transport, so no message goes to Meta.
 
 Mutations that these tests catch (R7): ``_get_db`` in place of ``_tenant_session``, one
 session around the loop, a lost row that counts as failed, no second try of the row, no
-limit of a try, an unsure send that counts as failed, and no window check.
+limit of a try, an unsure send that counts as failed, no window check, "nothing was sent"
+while somebody can have the message, and a clean result when nobody got it.
 """
 
 from __future__ import annotations
@@ -95,6 +96,28 @@ async def test_a_database_that_drops_in_the_middle_loses_nobody(world, slow) -> 
     assert [_rows(n, t) for t in targets] == [1, 1, 1]
 
 
+async def test_a_connection_that_dies_during_the_write_stores_the_row_all_the_same(world) -> None:
+    """The write waits on a lock, and its connection dies there. The pool checks a
+    connection before it gives it out, so only the second try stores this row."""
+    n = world.number(token=wa._NEW)
+    target = _chat(n)
+    waits = ("SELECT count(*) FROM pg_stat_activity WHERE usename = :u AND "
+             "datname = current_database() AND wait_event_type = 'Lock'")
+    with world.p.admin_engine.connect() as lock:
+        lock.execute(text("LOCK TABLE wa_messages IN SHARE MODE"))
+        going = asyncio.create_task(_send(n, [target]))
+        async with asyncio.timeout(20):
+            while True:
+                with world.p.admin_engine.connect() as c:
+                    if c.execute(text(waits), {"u": world.p.app_url.username}).scalar_one():
+                        break
+                await asyncio.sleep(0.05)
+        assert _drop(world.p) >= 1
+        lock.rollback()
+    assert await going == {"sent": 1, "failed": 0, "total": 1}
+    assert _rows(n, target) == 1
+
+
 async def test_a_row_that_never_stores_still_counts_as_sent(world, monkeypatch) -> None:
     """The table is locked, so each try waits until its limit ends it."""
     monkeypatch.setattr(outbound, "_WRITE_SECS", 0.3)
@@ -120,6 +143,38 @@ async def test_a_send_that_may_have_gone_out_is_unsure_and_not_failed(world) -> 
 
     world.meta.before = before
     assert await _send(n, targets) == {"sent": 1, "failed": 1, "total": 3, "unsure": 1}
+
+
+@pytest.mark.parametrize("fault, words, more", [
+    (httpx.ConnectError("no route"), outbound.WORDS_NOBODY, {"failed": 2}),
+    (httpx.ReadTimeout("no answer"), outbound.WORDS_UNSURE, {"failed": 0, "unsure": 2}),
+])
+async def test_the_approver_reads_words_when_nobody_surely_got_it(
+    world, fault, words, more,
+) -> None:
+    n = world.number(token=wa._NEW)
+
+    async def before() -> None:
+        raise fault
+
+    world.meta.before = before
+    assert await _send(n, [_chat(n), _chat(n)]) == {
+        "ok": False, "error": words, "sent": 0, "total": 2, **more}
+
+
+async def test_a_refused_token_after_an_unsure_send_never_says_nothing_was_sent(world) -> None:
+    n = world.number(token=wa._NEW)
+
+    async def before() -> None:
+        world.meta.refused.add(wa._NEW)
+        if len(world.meta.requests) == 1:
+            raise httpx.ReadTimeout("no answer")
+
+    world.meta.before = before
+    assert await _send(n, [_chat(n) for _ in range(3)]) == {
+        "ok": False, "error": outbound.WORDS_UNSURE, "sent": 0, "failed": 2, "total": 3,
+        "unsure": 1}
+    assert len(world.meta.requests) == 2
 
 
 async def test_a_closed_window_gets_no_message(world) -> None:
