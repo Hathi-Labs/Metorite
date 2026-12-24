@@ -34,7 +34,7 @@ export interface RestoreDone {
   staleViews: string[];
   /** The append-only tables. They keep the rows of now. */
   keptTables: string[];
-  /** `table.field` of each field that came back with no index. */
+  /** The words of each field that came back with no index, such as "Title of Quote". */
   unindexed: string[];
 }
 export type RestoreEnd =
@@ -97,6 +97,9 @@ function problemsOf(body: unknown): string[] {
   return list.filter(isObject).map((p) => text(p.message)).filter((m): m is string => m !== null).slice(0, 5);
 }
 
+/** The server marks a name with backticks for an agent. A member reads the name alone. */
+const plain = (m: string | null): string | null => m?.replaceAll("`", "") ?? null;
+
 const pause = (ms: number): Promise<void> => new Promise((go) => { setTimeout(go, ms); });
 
 /** Start the restore, or read the job of `key`, until it ends. */
@@ -120,7 +123,7 @@ export async function restoreBackup(
     }
     // A 5xx says nothing about the job, so the key stays.
     if (status >= 500) return { kind: "unknown", message: RESTORE_UNKNOWN };
-    if (status >= 400) return { kind: "refused", message: serverMessage(body) ?? RESTORE_REFUSED, problems: problemsOf(body) };
+    if (status >= 400) return { kind: "refused", message: plain(serverMessage(body)) ?? RESTORE_REFUSED, problems: problemsOf(body) };
     if (isObject(body) && body.state === "done") {
       const version = isObject(body.version) ? body.version.version : null;
       const views = Array.isArray(body.stale_views) ? body.stale_views : [];
@@ -130,9 +133,9 @@ export async function restoreBackup(
           version: typeof version === "number" ? version : null, beforeBackupId: text(body.before_backup_id),
           removedRecords: whole(body.removed_records),
           staleViews: views.filter(isObject).map((v) => text(v.name)).filter((n): n is string => n !== null),
-          keptTables: (Array.isArray(body.kept_objects) ? body.kept_objects : []).map(text).filter((n): n is string => n !== null),
+          keptTables: (Array.isArray(body.kept_labels) ? body.kept_labels : []).map(text).filter((n): n is string => n !== null),
           unindexed: (Array.isArray(body.unindexed) ? body.unindexed : []).filter(isObject)
-            .map((u) => `${text(u.object) ?? ""}.${text(u.field) ?? ""}`),
+            .map((u) => text(u.label)).filter((l): l is string => l !== null),
         },
       };
     }

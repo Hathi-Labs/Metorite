@@ -11270,7 +11270,7 @@ _RESTORE_CODES: Mapping[str, str] = {
     "no_version": "This backup has no published version of the app, so no restore can use it."
                   + _STILL,
     "backup_runs": "A backup or a restore of this app runs now. Try again in a minute.",
-    "key_used": "This idempotency_key named the restore of another backup. Send a new one.",
+    "key_used": "This idempotency_key named another restore. Send a new one.",
     "restore_stopped": "The restore stopped. Send a new idempotency_key to try again." + _STILL,
     "batch_open": "A batch of this app is open. Let it end in Studio, then try again." + _STILL,
     "installs_behind": "The organization or a group installed this app, so the member restores it"

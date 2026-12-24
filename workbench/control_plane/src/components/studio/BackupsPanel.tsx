@@ -81,7 +81,11 @@ export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, l
     }
     setProblem({ message: end.message, lines: end.kind === "refused" ? end.problems : [] });
     // The refused job is over, so the next press starts a new one.
-    if (end.kind === "refused") setAsked({ ...asked, key: crypto.randomUUID() });
+    if (end.kind === "refused") {
+      setAsked({ ...asked, key: crypto.randomUUID() });
+      // A refusal can keep the backup, so its expiry changes.
+      await load();
+    }
   }
 
   const restore = asked?.act === "restore" ? restoreCopy(asked.row, dirty) : null;
@@ -89,7 +93,7 @@ export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, l
   const rows = list?.kind === "rows" ? list : null;
   return (
     <>
-      <Modal open={open} onClose={onClose} title="Backups" icon="DatabaseBackup" size="md" placement={phone ? "sheet" : "end"}
+      <Modal open={open} onClose={() => { if (!busy) onClose(); }} title="Backups" icon="DatabaseBackup" size="md" placement={phone ? "sheet" : "end"}
         closeLabel="Close the backups">
         <div className="max-h-[60vh] overflow-y-auto" data-backups-sheet>
           {said ? <p role="status" className="border-b border-border px-3 py-2 text-xs text-foreground">{said}</p> : null}

@@ -28,6 +28,7 @@ import asyncio
 import re
 import time
 import uuid
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -445,6 +446,13 @@ async def _restore_job(user: UserContext, backup: data_backups.Backup, job_id: s
             keep=failed.status_code == 422 or code in _KEEP_BACKUP)
 
 
+def _field_label(objects: Sequence[Mapping[str, Any]], table: str, key: str) -> str:
+    """The words of the page for one field, such as "Title of Quote"."""
+    entry = next((o for o in objects if o.get("name") == table), {})
+    found = next((f for f in entry.get("fields") or [] if f.get("key") == key), {})
+    return f"{found.get('label') or key} of {entry.get('label') or table}"
+
+
 async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                    tree: str | None, deadline: float) -> None:
     """The whole restore, in one transaction. The lock order is the ``apps`` row, then
@@ -482,6 +490,7 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 await data_restore.put_files_back(db, backup, done, version.version)
                 await objects_store.sync_objects(
                     db, user.email, package_id=pid, objects=fitted.objects)
+                await data_restore.follow_ledgers(db, backup, done, deadline)
             except (store.PackageStoreError, objects_store.ObjectsOutOfSync):
                 if not fitted.ledgers:
                     raise
@@ -492,14 +501,17 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 await _move_installs(db, user, pid, version, moves)
             keys = {str(o["name"]): {str(f["key"]) for f in o.get("fields") or []}
                     for o in fitted.objects}
+            kept = {o["name"] for o in backup.summary["objects"] if o["id"] in done.stay}
             answer = jsonable_encoder({
                 "backup_id": backup.id, "before_backup_id": job_id,
                 "version": _version_out(version), "created": made,
                 "counts": backup.summary.get("counts", {}), "removed_records": done.newer,
                 "removed_objects": list(done.gone),
-                "kept_objects": sorted(o["name"] for o in backup.summary["objects"]
-                                       if o["id"] in done.stay),
-                "unindexed": [{"object": o, "field": k} for o, k in fitted.cold],
+                "kept_objects": sorted(kept),
+                "kept_labels": sorted(str(o.get("label") or o["name"]) for o in fitted.objects
+                                      if o["name"] in kept),
+                "unindexed": [{"object": o, "field": k, "label": _field_label(fitted.objects, o, k)}
+                              for o, k in fitted.cold],
                 "stale_views": await views_store.stale_views(
                     db, user.email, package_id=pid, tables=keys),
                 **await _reach_out(db, user, pid, version.version)})

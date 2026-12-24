@@ -8919,6 +8919,107 @@ async def _back_hot(db: Any, backup_id: str, objects: Sequence[StudioObject]) ->
             await asyncio.sleep(0)
 
 
+_FOLLOW_PAGE_SQL = (
+    "SELECT id::text, data FROM studio_records "
+    f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) "
+    "AND id::text > :after ORDER BY id::text LIMIT :n"
+)
+#: The children of a ledger whose money is in another currency than the roll-up takes.
+_OTHER_MONEY_SQL = (
+    "SELECT id::text FROM studio_records "
+    f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) "
+    "AND data -> CAST(:key AS text) ->> 'currency' <> :currency"
+)
+#: A value that follows the ledger is no edit, so the times of the record stay.
+_FOLLOW_SQL = (
+    "UPDATE studio_records r SET data = x.data "
+    "FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS x(id uuid, data jsonb) "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND r.object_id = CAST(:oid AS uuid) AND r.id = x.id"
+)
+_FOLLOW_HOT_SQL = (
+    f"DELETE FROM studio_record_hot WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid) AND record_id = ANY(CAST(:ids AS uuid[])) "
+    "AND field_key = ANY(CAST(:keys AS text[]))"
+)
+
+
+async def follow_ledgers(db: Any, *, package_id: str, ledgers: Collection[str],
+                         tick: Callable[[], Awaitable[None]]) -> None:
+    """Compute each roll-up of the package *package_id* over a table of *ledgers*
+    again, and each formula of the record. A restore keeps the rows of a ledger, so
+    the total that came back from the backup is not the total of those rows.
+
+    The caller holds the org lock, and :func:`sync_objects` ran. *tick* runs before
+    each page, and it holds the time limit. Raises :class:`AppendOnly` when a roll-up
+    of the old version cannot read the ledger of now."""
+    tables = await list_objects(db, _uuid(package_id, "package_id"))
+    by_name = {o.name: o for o in tables}
+    kept = {o.name for o in tables if o.id in ledgers}
+    for o in tables:
+        rules = [r for r in o.constraints if r.kind == ROLLUP and str(r.source) in kept]
+        if not rules or o.id in ledgers:
+            continue
+        try:
+            check_rollups(rules, o.fields, o.name, {n: RollupSource(
+                n, tuple(by_name[n].fields), by_name[n].constraints)
+                for n in {str(r.source) for r in rules}})
+            await _follow_table(db, o, rules, by_name, tick)
+        except (ConstraintError, RuleViolation, FieldError) as exc:
+            raise AppendOnly(", ".join(sorted({f"`{r.source}`" for r in rules}))) from exc
+
+
+async def _follow_table(db: Any, o: StudioObject, rules: Sequence[Rule],
+                        by_name: Mapping[str, StudioObject],
+                        tick: Callable[[], Awaitable[None]]) -> None:
+    plan = plan_formulas(o.constraints, o.name, list(o.fields))
+    assert plan is not None  # the table holds a roll-up
+    keys = {str(r.target) for r in o.constraints if r.kind in (FORMULA, ROLLUP)}
+    hot = [f for f in o.fields if f.hot and f.key in keys]
+    other = {r.name: [str(x[0]) for x in (await db.execute(text(_OTHER_MONEY_SQL), {
+        "oid": by_name[str(r.source)].id, "key": r.field, "currency": r.currency})).all()]
+        for r in rules if r.currency is not None}
+    targets = {f.key: f for f in o.fields}
+    after: str | None = ""
+    while after is not None:
+        await tick()
+        page = (await db.execute(text(_FOLLOW_PAGE_SQL), {
+            "oid": o.id, "after": after, "n": MOVE_PAGE})).all()
+        moved: list[dict[str, Any]] = []
+        for rid, raw in page:
+            old = dict(_json(raw))
+            data = without_targets(plan, old)
+            for rule in rules:
+                source = by_name[str(rule.source)]
+                sql, params = build_rollup(
+                    rule, source.fields, object_id=source.id, package_id=o.package_id,
+                    parent_id=rid, mine=other.get(rule.name, ()))
+                row = (await db.execute(text(sql), params)).one()
+                if rule.currency is not None and row[1]:
+                    raise RollupError(rule.name, o.name, "currency_mismatch",
+                                      "The ledger holds another currency.")
+                value = rollup_result(rule, o.name, targets[str(rule.target)], row[0])
+                if value is None:
+                    data.pop(str(rule.target), None)
+                else:
+                    data[str(rule.target)] = value
+            clean = run_formulas(plan, o.name, data)
+            if clean != old:
+                moved.append({"id": rid, "data": clean})
+        if moved:
+            await db.execute(text(_FOLLOW_SQL), {
+                "oid": o.id, "rows": json.dumps(moved, ensure_ascii=False, allow_nan=False)})
+        if moved and hot:
+            await db.execute(text(_FOLLOW_HOT_SQL), {
+                "oid": o.id, "ids": [m["id"] for m in moved], "keys": [f.key for f in hot]})
+            rows = [{"r": m["id"], **row} for m in moved for f in hot
+                    if (row := hot_value(f, m["data"].get(f.key))) is not None]
+            if rows:
+                await db.execute(text(_PUT_HOT_SQL), {
+                    "oid": o.id, "rows": json.dumps(rows, ensure_ascii=False, allow_nan=False)})
+        after = str(page[-1][0]) if len(page) == MOVE_PAGE else None
+        await asyncio.sleep(0)
+
+
 async def put_copy_back(db: Any, *, package_id: str, backup_id: str) -> PutBack:
     """Make the tables, the records and the history of the package *package_id*
     equal to the backup *backup_id*. Each row keeps its id and its times.

@@ -1228,7 +1228,7 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
 2. It calls `packages_store.rollback` to the version of the backup. That makes a new version, and the draft of now stays in the revisions. When the version of the backup is still live, it skips this step. A version that the rules of today refuse gives 422 with the problems, and nothing changes.
 3. It puts back each object, field, counter, record, history row and file with its old id and its old times. `define_object` makes new ids, so the writer of S3b gets one insert path that takes them.
 4. All steps are one job and one transaction, with the locks, the hidden-data rule and the install rule of S3b.
-5. An append-only table keeps its rows and its shape of now, because they are a ledger. A formula, a roll-up or a lookup of now stays too. A restore that must remove such a table is 409 `append_only`. So is one whose old version does not fit the ledger of now, such as a relation to a table that goes. The backup then stays.
+5. An append-only table keeps its rows and its shape of now, because they are a ledger. A formula, a roll-up or a lookup of now stays too. A restore that must remove such a table is 409 `append_only`. So is one whose old version does not fit the ledger of now, such as a relation to a table that goes. The backup then stays. A total over a ledger follows the rows of now, so the restore computes it again, with each formula that reads it. The record keeps its times.
 6. A counter takes the larger of its two values, so no auto-number comes twice. The room for an index goes first to the fields that a rule or the `access` reads. With no room for them, the answer is 409 `org_full`. Any other hot field with no room comes back without its index, and the answer names it. A cap on the tables or the records of the org is 409 with the numbers, and nothing changes.
 7. A render file takes the new version only when the backup holds it at its live version. An older render keeps its number.
 8. When the rules of today refuse the old version, the backup stays readable, and it does not expire until the owner deletes it. A newer export never replaces it.
@@ -1236,6 +1236,7 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
    - A level is never lower than the stored one. A table with a restricted field stays closed.
    - A table that must close needs one role. An old version that names 16 roles already has no room for it, so the restore is 422 and the backup stays.
 9. A record that a member made after the migration goes from the app. The answer gives that count, and the backup of step 1 holds the record.
+10. A key starts one restore. It stays used after the owner deletes the backup of step 1, and the answer is then 409 `key_used`.
 
 **The page.** Studio shows the backups of an app in its menu, with the date, the counts, the expiry and Restore. The entry shows only for the owner of the app, while `STUDIO_DATA_HANDOVER_ORGS` holds the org. Restore needs `STUDIO_DATA_MIGRATE_ORGS` too. A person sends no `tree_sha`, because the dialog says that an unsaved edit goes. The owner can also delete a backup. It uses the shared `ConfirmDialog`. This is part of S3c, and it needs the captures of a UI change.
 
