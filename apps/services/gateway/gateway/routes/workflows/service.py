@@ -111,25 +111,29 @@ from typing import Any
 # 420). Fence: `tests/unit/test_workflows_triggers_r8.py`.
 #
 # STU-B2c-2d: the Studio write node (`_studio_writer`). It runs only in a
-# schedule run of an org on all four lists (`WORKFLOW_UNATTENDED_ORGS`,
+# schedule run, or in a run of a record change of an org on
+# `WORKFLOW_STUDIO_WRITE_ORGS` (BRAIN-5b, `record_write.py`). The org is on all
+# four lists (`WORKFLOW_UNATTENDED_ORGS`,
 # `AUTO_PARK_ORGS`, `DECISIONS_ORGS`, `STUDIO_ORGS`), resumed by the decided
 # scan. The org is the run row's, the member is the workflow owner, and the
 # parked decision is re-read in `_tenant_session(org)` before the write.
 # Fence: `tests/unit/test_studio_workflow_write_r8.py`.
 from acb_common.db import TenantUnbound, bind_tenant, release_tenant
 from gateway.routes.workflows import conversation as convo
-from gateway.routes.workflows import human_step, park, stop_flag, unattended
+from gateway.routes.workflows import human_step, park, record_write, stop_flag, unattended
 from gateway.routes.workflows.core import (
     _get_db,
     _log,
     _tenant_session,
     parse_jsonb,
     publish_workflow_activity,
+    studio_write_on,
 )
 from gateway.routes.workflows.engine.graph import RETIRED_AGENT_MESSAGE, is_retired_agent
 from gateway.routes.workflows.engine.handlers import (
     WAIT_INLINE_MAX_SECONDS,
     NodeExecutionError,
+    NodeRefusedError,
     NodeServices,
     resolve_wait_seconds,
 )
@@ -604,6 +608,10 @@ def _studio_refusal(
     approval node directly above this node. So a run with no org (an event,
     a webhook or a manual run, H-328 part (c)), a manual or ``api`` run, the
     broker door and the wait scan each refuse here.
+
+    BRAIN-5b: an event run of an org on ``WORKFLOW_STUDIO_WRITE_ORGS`` goes on
+    to :func:`record_write.before_write`, which reads the stored run. So a
+    timer, a form and a webhook that names the source ``studio`` refuse there.
     """
     from acb_common.no_person import no_person_present
     from gateway.routes.studio import flags as studio_flags
@@ -611,7 +619,7 @@ def _studio_refusal(
 
     if not org:
         return STUDIO_NO_ORG
-    if trigger_kind != "schedule":
+    if trigger_kind != "schedule" and not (trigger_kind == "event" and studio_write_on(org)):
         return STUDIO_NOT_SCHEDULED
     if not no_person_present():
         return STUDIO_UNMARKED
@@ -656,6 +664,11 @@ def _studio_writer(
     before the write, so a second call in this execution refuses. A replay
     never calls the seam, because the runner passes a stored ``ok`` output
     through (``precomputed``).
+
+    BRAIN-5b: a run of a record change passes the same steps. Then
+    ``record_write.before_write`` adds the version that the card named and the
+    checks that run in the transaction of the write. Its refusals use the plain
+    words of ``record_write.words``, and the run ends ``cancelled``.
     """
     spent: set[str] = set()
 
@@ -668,7 +681,14 @@ def _studio_writer(
             refused = STUDIO_SPENT
         if refused is None and parked is not None:
             spent.add(parked.gate)
-            _, owner = await _workflow_owner(workflow_id, org)
+            try:
+                _, owner = await _workflow_owner(workflow_id, org)
+            except NodeExecutionError:
+                if trigger_kind != "event":
+                    raise
+                # BRAIN-5b: the workflow was deleted after the card.
+                raise NodeRefusedError(
+                    record_write.words(record_write.WORKFLOW_GONE)) from None
             async with _tenant_session(org) as db:
                 digest = await park.approved_write_digest(
                     db, organization_id=org, owner=owner, decision_id=parked.decision_id,
@@ -676,8 +696,20 @@ def _studio_writer(
                 )
             if digest is None:
                 refused = STUDIO_NOT_APPROVED
+        # BRAIN-5b: past `_studio_refusal`, an event run has its org on the flag.
+        change = trigger_kind == "event" and refused != STUDIO_NOT_SCHEDULED
+        extra: dict[str, Any] = {}
+        if change and refused is None and parked is not None:
+            refused, extra = await record_write.before_write(
+                org=org, run_id=run_id, workflow_id=workflow_id, node_id=node_id,
+                serialized=serialized or {}, owner=owner, decision_id=parked.decision_id,
+                pause_id=parked.pause_id)
         if refused is not None or parked is None:
             _log.warning("workflows.studio_write_refused", run_id=run_id, reason=refused)
+            if change:
+                if refused == STUDIO_FLAG_OFF:
+                    refused = record_write.flag_refusal(org) or refused
+                raise NodeRefusedError(record_write.words(refused))
             raise NodeExecutionError(f"the Studio write did not run ({refused})")
         pinned = _pinned_config(serialized or {}, node_id)
         token = bind_tenant(org)
@@ -687,10 +719,14 @@ def _studio_writer(
                 package_id=str(pinned.get("package_id") or ""),
                 action=str(pinned.get("action") or ""), data=pinned.get("data"),
                 record_id=pinned.get("record_id"), run_id=run_id, node_id=node_id,
-                expected_digest=digest, decision_id=parked.decision_id,
+                expected_digest=digest, decision_id=parked.decision_id, **extra,
             )
         finally:
             release_tenant(token)
+        if change and not result.get("ok"):
+            code = str(result.get("code") or result.get("outcome") or "")
+            error = NodeRefusedError if record_write.is_refusal(code) else NodeExecutionError
+            raise error(record_write.words(code, result.get("field")))
         if result.get("code") == park.RECORD_GONE:
             # WFC-4a-2b-2: the record went after the park. Plain words.
             raise NodeExecutionError(_RECORD_GONE_ERROR)
@@ -1428,6 +1464,7 @@ async def _execute_run(
                 organization_id=organization_id,
                 test_run=test_run,
                 conversation=conversation,
+                trigger_kind=trigger_kind,
             )
             if held is not None:
                 # A refused hold ended the run `failed` in the row. The hub, the
@@ -1569,6 +1606,11 @@ async def reconcile_orphaned_runs() -> int:
     covers only listed orgs, because a ``failed`` unattended row counts toward
     the auto-disable streak, and ``runs.py`` still patches an orphan lazily on
     each read for every other org.
+
+    BRAIN-5b: for an org on ``WORKFLOW_STUDIO_WRITE_ORGS``, a run that died
+    between the yes of its owner and the write goes back on its card first
+    (``record_write.repark_unwritten``). It is then ``paused``, so the sweep
+    leaves it alone.
     """
     if os.getenv("WORKFLOW_SCHEDULER_ENABLED", "").strip().lower() in {
         "0", "false", "no", "off",
@@ -1586,6 +1628,7 @@ async def reconcile_orphaned_runs() -> int:
             continue
         try:
             async with _run_session(org) as db:
+                await record_write.repark_unwritten(db, org)
                 result = await db.execute(
                     text(
                         """UPDATE workflow_runs SET
@@ -1731,6 +1774,7 @@ async def _hold_at_gate(
     organization_id: str | None = None,
     test_run: bool = False,
     conversation: convo.Conversation | None = None,
+    trigger_kind: str = "schedule",
 ) -> tuple[str, str | None] | None:
     """Persist the pause; for an APPROVAL gate, also file the inbox proposal.
 
@@ -1754,6 +1798,11 @@ async def _hold_at_gate(
     ⚠️ **A gate above a channel post (CH-TEAM-2b decision 1)** always parks
     for the owner (:func:`_park_channel_post`), attended or not. It never
     takes the broker door, and a refusal fails the run with no card.
+
+    ⚠️ **A gate above a Studio write (BRAIN-5b).** With the org on
+    ``WORKFLOW_STUDIO_WRITE_ORGS``, each run but a schedule run goes to
+    ``record_write.hold``. It parks a run of a record change for the owner, and
+    it ends each other run with plain words. It never takes the broker door.
     """
     from gateway.routes.workflows import channel_post
 
@@ -1794,6 +1843,17 @@ async def _hold_at_gate(
             organization_id=organization_id,
         )
     is_wait = resume_at is not None
+    if (not is_wait and trigger_kind != "schedule" and studio_write_on(organization_id)
+            and record_write.gate_is_for_write(serialized, node_id)):
+        ended = await record_write.hold(
+            run_id=run_id, workflow_id=workflow_id, workflow_name=workflow_name,
+            node_id=node_id, node_label=node_label, serialized=serialized,
+            snapshot=snapshot_with(), organization_id=organization_id,
+            owner_of=_workflow_owner, session=_run_session,
+        )
+        if ended is not None:
+            await _fail_paused_run(run_id, organization_id, ended[1], status=ended[0])
+        return ended
     if not is_wait and await _park_with_decision(
         run_id=run_id,
         workflow_id=workflow_id,
@@ -1959,17 +2019,20 @@ async def _end_skipped_run(
         _log.warning("workflows.paused_skip_failed", run_id=run_id, error=str(exc)[:160])
 
 
-async def _fail_paused_run(run_id: str, organization_id: str | None, error: str) -> None:
-    """End a paused run as ``failed`` with a plain *error* (STU-E4). The guard
+async def _fail_paused_run(
+    run_id: str, organization_id: str | None, error: str, *, status: str = "failed",
+) -> None:
+    """End a paused run as ``failed`` with a plain *error* (STU-E4), or as
+    ``cancelled`` when the platform skipped it (*status*, BRAIN-5b). The guard
     on ``paused`` changes no other state."""
     try:
         async with _run_session(organization_id) as db:
             await db.execute(
                 text(
-                    "UPDATE workflow_runs SET status = 'failed', error = :error, "
+                    "UPDATE workflow_runs SET status = :status, error = :error, "
                     "finished_at = now() WHERE id = CAST(:id AS uuid) AND status = 'paused'"
                 ),
-                {"id": run_id, "error": error[:500]},
+                {"id": run_id, "error": error[:500], "status": status},
             )
     except Exception as exc:  # pragma: no cover - best effort persistence
         _log.warning("workflows.paused_fail_failed", run_id=run_id, error=str(exc)[:160])
