@@ -74,6 +74,7 @@ import { useAccess } from "@/components/AccessProvider";
 import { ScreenFactContext } from "@/components/studio/screenFact";
 import { useStudioArtOn, useStudioCodeFirstOn, useStudioFileUploadOn, useStudioMapsOn, useStudioMapsPlaceOn, useStudioMapsRouteOn, useStudioScreenClickWritesOn } from "@/lib/shell/shellPrefs";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
+import type { Rights } from "@/lib/studio/memberCan";
 import { type PickOffer, type PickWords, createFramePicker, openPicker } from "@/lib/studio/filePick";
 import { meOf, type ScreenMe } from "@/lib/studio/screenMe";
 import { frameMarkup, screenIconNames } from "@/lib/studio/frameRuntime";
@@ -114,6 +115,8 @@ export interface CustomScreenProps {
    * `door_refused` and opens no request. Only `CodeScreenCell` passes one.
    */
   onAsk?: ScreenAskHandler;
+  /** SHARE-1f-2. What the member may write. With no `can` (the owner, or the flag off) the frame acts as before. */
+  rights?: Rights;
   /**
    * STU-FILE Q6. The words of the button "Choose a file for <field> in <app>": the name of the app and the
    * label of a field, from the manifest that the page read. Never from the screen.
@@ -242,7 +245,7 @@ export function withoutVet(door: StudioDataDoor): StudioDataDoor {
   return Object.defineProperty(Object.create(door) as StudioDataDoor, "vet", { value: undefined, enumerable: true });
 }
 
-export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onRendered, onAsk, walkViews = false, pickWords }: CustomScreenProps) {
+export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onRendered, onAsk, rights, walkViews = false, pickWords }: CustomScreenProps) {
   const [nonce, setNonce] = useState(newBridgeNonce);
   const [attempt, setAttempt] = useState(0);
   // STU-CF-R4: a preview door gives its sample member. The real door has none, so the member is the session.
@@ -330,10 +333,13 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   const pickInput = useRef<HTMLInputElement | null>(null);
   const [offer, setOffer] = useState<PickOffer | null>(null);
   const wordsRef = useRef(pickWords);
+  // A ref: a focus read of the package gives a new `can`, and a new dispatcher would start the counts of the frame again.
+  const rightsRef = useRef(rights);
   useEffect(() => {
     navRef.current = onNavigate;
     askRef.current = onAsk;
     wordsRef.current = pickWords;
+    rightsRef.current = rights;
   });
   const frameJob = state.phase === "ready" ? job : null;
   // A layout effect: the dispatcher exists before the srcdoc of the frame can run.
@@ -359,7 +365,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
     // STU-MAPS MAPS-1a D4: the map lane and the credit opener, for an org with the `studio_maps` fact only.
     // STU-MAPS MAPS-2 D6: the route lane, with the `studio_maps_route` fact only. The door of the page answers it.
     // STU-MAPS MAPS-3b D3: the place lane, with the `studio_maps_place` fact only.
-    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask, picker, limits, clickWrites, maps: frameJob.maps, mapsRoute: frameJob.mapsRoute, mapsPlace: frameJob.mapsPlace });
+    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask, picker, limits, clickWrites, rights: () => rightsRef.current, maps: frameJob.maps, mapsRoute: frameJob.mapsRoute, mapsPlace: frameJob.mapsPlace });
     slot.set(d);
     return () => {
       d.dispose();

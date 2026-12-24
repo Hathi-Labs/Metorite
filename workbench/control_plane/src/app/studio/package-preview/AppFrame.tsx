@@ -10,6 +10,7 @@
  * which owns the app bar and the left rail of pages (`lib/studio/railModel.ts`). An app with one
  * page has no rail. `StudioPage` draws `bare` there, with no bar of its own. The dialogs of AF-6 are
  * `StudioNewButton` and `StudioFormDialog`. A viewer (J2a) reads only: the door holds the reads, and the form view says so.
+ * SHARE-1f-2: with `can` of the package answer, a viewer also gets each write of its roles (`lib/studio/memberCan.ts`).
  * This is the one file of the route that holds the page model. `page.tsx` imports none.
  *
  * With `?floor=1` the frame draws the floor view (STU-D23a). `lib/studio/floorView.ts` decides
@@ -97,6 +98,7 @@ import { countLabel, countSourceFor, pageObject, sourceWithMe } from "@/lib/stud
 import { hasRail, railFor, visibleRail } from "@/lib/studio/railModel";
 import { useRailCounts } from "@/lib/studio/useRailCounts";
 import { secretsOf } from "@/lib/studio/heldState";
+import { mayRead, writesAny } from "@/lib/studio/memberCan";
 import { READ_ONLY_SENTENCE, type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
 import { type ViewDetail, type ViewMapContext, type ViewLens, mapView, ownListArgs } from "@/lib/studio/viewBlocks";
 import { recordFileUrl } from "@/lib/studio/recordPdfModel";
@@ -368,8 +370,10 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
       return p ? pageObject(p, detail.views, controls.actions) : null;
     };
     const objects = new Map(detail.objects.map((o) => [o.name, detail.objectAccess?.[o.name] ?? null] as const));
-    return visibleRail(railFor(built.pages, detail.nav), { owner: controls.owner, objects, objectOf });
-  }, [built.pages, detail.nav, detail.views, detail.objects, detail.objectAccess, controls.actions, controls.owner]);
+    const reads = controls.can ? (name: string) =>
+      mayRead(controls, name, (detail.objects.find((o) => o.name === name)?.fields ?? []).map((f) => f.key)) : undefined;
+    return visibleRail(railFor(built.pages, detail.nav), { owner: controls.owner, objects, objectOf, ...(reads ? { reads } : {}) });
+  }, [built.pages, detail.nav, detail.views, detail.objects, detail.objectAccess, controls]);
 
   // The period of a dashboard (STU-LY-7b), by the strict rules of `periodModel.ts`: one date field must fit
   // every tile and the worklist, or no control shows and a `period` key in the URL filters nothing.
@@ -378,8 +382,8 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   // The mapper context with no list bar. The source of a stat, a chart and the action of a list do not depend on
   // the bar, so the period and the tile link read it, and the bar can depend on them.
   const baseCtx: ViewMapContext = useMemo(
-    () => ({ actions: controls.actions, objects: detail.objects, owner: controls.owner, lens: null, email }),
-    [controls.actions, controls.owner, detail.objects, email]);
+    () => ({ actions: controls.actions, objects: detail.objects, owner: controls.owner, can: controls.can, lens: null, email }),
+    [controls.actions, controls.owner, controls.can, detail.objects, email]);
   // The object that each view READS: the object of the source that `mapView` builds, the same mapper that draws
   // the view or its problem card. A view that maps to no block, or that declares another object, reads none here.
   const readObjects = useMemo(() => new Map(detail.views.map((v) => {
@@ -549,8 +553,8 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
     return view && built.page.bulk.length > 0 ? { view, ids: built.page.bulk, page: built.page.id } : null;
   }, [built.page.layout, built.page.regions, built.page.bulk, built.page.id]);
   const ctx: ViewMapContext = useMemo(
-    () => ({ actions: controls.actions, objects: detail.objects, owner: controls.owner, lens: bar?.lens ?? null, bulk, recordBase, email }),
-    [controls.actions, controls.owner, detail.objects, bar?.lens, bulk, recordBase, email]);
+    () => ({ actions: controls.actions, objects: detail.objects, owner: controls.owner, can: controls.can, lens: bar?.lens ?? null, bulk, recordBase, email }),
+    [controls.actions, controls.owner, controls.can, detail.objects, bar?.lens, bulk, recordBase, email]);
 
   const opened = openedRecord(state);
   const recordObject = opened ? detail.objects.find((o) => o.name === opened.object) : undefined;
@@ -713,7 +717,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
         return (
           <div className={PANEL} data-code-view={view!.id}>
             <CodeScreenCell pkg={pkg} access={detail.access} from={draft || detail.draft ? "draft" : "live"} screen={model.screen} door={door} version={draft ? filesKey : liveScreenVersion(detail.liveVersion)}
-              stay={inside} pickWords={pickWordsOf(detail.name, detail.objects)} />
+              stay={inside} rights={controls} pickWords={pickWordsOf(detail.name, detail.objects)} />
           </div>
         );
       case "recordPdf":
@@ -776,8 +780,8 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
     cells.flatMap((c) => {
       const v = detail.views.find((x) => x.id === c.view);
       return v && (v.block === "table" || v.block === "board") ? [viewObjectName(v, controls.actions)] : [];
-    }), detail.objects, controls.actions, controls.owner),
-  [cells, detail.views, detail.objects, controls.actions, controls.owner]);
+    }), detail.objects, controls.actions, controls.owner, controls.can),
+  [cells, detail.views, detail.objects, controls.actions, controls.owner, controls.can]);
   const countRows = useMemo(() => sections.flatMap((s) => s.rows).filter((r) => r.count).map((r) => {
     const p = built.pages.find((x) => x.id === r.page);
     const source = p ? countSourceFor(p, detail.views, detail.objects, controls.actions) : null;
@@ -796,7 +800,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>
-  ) : <span role="status" className="text-xs text-muted-foreground">{READ_ONLY_SENTENCE}</span>;
+  ) : writesAny(controls) ? null : <span role="status" className="text-xs text-muted-foreground">{READ_ONLY_SENTENCE}</span>;
   // The floor view has no rail, so its page picker comes first in the toolbar (STU-D23a-2). It
   // offers the rows of the rail and picks through `setPage`, as a row of the rail does.
   const floorPick = floorPages(parts, sections);
@@ -846,7 +850,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
           backLabel: built.page.title || "the page",
           body: (
             <StudioRecord object={recordObject} objects={detail.objects} declared={detail.objectNames} recordId={opened.id} door={door}
-              actions={controls.actions} owner={controls.owner} tab={opened.tab}
+              actions={controls.actions} owner={controls.owner} can={controls.can} tab={opened.tab}
               onTab={(t) => go((s) => withRecordTab(s, t))} recordBase={recordBase} onTitle={onTitle}
               onDeleted={() => go(closeRecord)} />
           ),

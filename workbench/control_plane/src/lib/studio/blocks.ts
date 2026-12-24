@@ -126,6 +126,7 @@ export function parseFields(raw: unknown): FieldSpec[] {
       ...(typeof r.sensitivity === "string" ? { sensitivity: r.sensitivity } : {}),
       ...(typeof r.record === "string" ? { record: r.record } : {}),
       ...(r.reads === true ? { reads: true } : {}),
+      ...(r.closed === true ? { closed: true } : {}),
     });
   }
   return out;

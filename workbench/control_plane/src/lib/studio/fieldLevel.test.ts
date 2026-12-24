@@ -239,7 +239,7 @@ describe("a form that saves twice", () => {
     expect(back.ok && back.value).toEqual({ mail: "a" });
     const src = readFileSync(new URL("../../components/studio/StudioForm.tsx", import.meta.url), "utf8");
     expect(src).toContain("if (out.ok) setBase((prev) => prev && { ...prev, ...check.value });");
-    expect(src.match(/\{ opened: base, create \}/g)).toHaveLength(3);
+    expect(src.match(/\{ opened: base, create, locked \}/g)).toHaveLength(3);
   });
 });
 

@@ -88,6 +88,8 @@ export interface FieldSpec {
   lines?: string;
   /** SHARE-2c-2. This member reads the sensitive value, so no value in the answer means an empty field (`withReads`). */
   reads?: boolean;
+  /** SHARE-1f-2. No write of this member sets the field, so each block leaves it out of a write (`withClosed`). */
+  closed?: boolean;
   /** SHARE-2c-2. The label of the object of a sensitive field. It names a record whose title is withheld (`idName`). */
   record?: string;
   /** C15a. An autonumber: the text before the number, the pad width and `never` or `day`. */

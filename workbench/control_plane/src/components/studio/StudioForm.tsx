@@ -489,6 +489,8 @@ export interface FormViewProps {
   pick?: RelationPick;
   /** SHARE-2c-2. The fields of an edit whose stored value the server kept back. */
   withheld?: ReadonlySet<string>;
+  /** SHARE-1f-2. One muted line over the button, such as the fields that the role of the member does not set. */
+  note?: string;
   onDraft: (key: string, d: Draft) => void;
   onBlur: (key: string) => void;
   onSubmit: () => void;
@@ -624,7 +626,7 @@ function SubmitRow({ submitLabel, submitting, status, onSubmit }: {
 /** The form, drawn from props. No state, so a test can draw each case. */
 export function FormView({
   fields, drafts, errors, formId, title, submitLabel = "Save", submitting = false, status, fieldAction,
-  links, names, pick, withheld, onDraft, onBlur, onSubmit,
+  links, names, pick, withheld, note, onDraft, onBlur, onSubmit,
 }: FormViewProps) {
   return (
     <form noValidate aria-label={title ?? "Record form"} className="space-y-3" {...formEvents(onSubmit)}>
@@ -637,6 +639,7 @@ export function FormView({
             onDraft={(d) => onDraft(f.key, d)} onBlur={() => onBlur(f.key)} />
         ))}
       </FieldsLock>
+      {note ? <p className="text-xs text-muted-foreground" data-form-note="">{note}</p> : null}
       <SubmitRow submitLabel={submitLabel} submitting={submitting} status={status} onSubmit={onSubmit} />
     </form>
   );
@@ -678,12 +681,15 @@ export interface StudioFormProps {
 }
 
 export function StudioForm({
-  fields, door, action, initial, extraArgs, view, title, submitLabel, names, targets, declared, savedMessage = "Saved",
+  fields: all, door, action, initial, extraArgs, view, title, submitLabel, names, targets, declared, savedMessage = "Saved",
   onSaved,
 }: StudioFormProps) {
   const toast = useToast();
   const formId = useId().replace(/:/g, "");
-  const [drafts, setDrafts] = useState<Drafts>(() => initialDrafts(fields, initial));
+  // SHARE-1f-2: a field that no write of the member sets has no control here, and no save holds it.
+  const fields = useMemo(() => all.filter((f) => !f.closed), [all]);
+  const locked = useMemo(() => new Set(all.filter((f) => f.closed).map((f) => f.key)), [all]);
+  const [drafts, setDrafts] = useState<Drafts>(() => initialDrafts(all, initial));
   const [opened] = useState(initial);
   // SHARE-2c-2: what the member last saw or saved. "Touched" compares with it (`leaveOut`), so a second save counts too.
   // An update names its record in `extraArgs.id`. Without one, `initial` holds the prefilled values of a new record.
@@ -716,7 +722,7 @@ export function StudioForm({
     // click in that time sends nothing, and it keeps the errors, the waiting line and the busy
     // button. `sendRecord` would only answer `busy`, after this code had cleared them.
     if (SAVE_WAITS_FOR_APPROVAL && busy.current) return;
-    const check = checkForm(fields, drafts, initial, { opened: base, create });
+    const check = checkForm(all, drafts, initial, { opened: base, create, locked });
     if (!check.ok) {
       setErrors(check.errors);
       setStatus(null);
@@ -743,6 +749,7 @@ export function StudioForm({
 
   return (
     <FormView fields={fields} drafts={drafts} errors={errors} formId={formId} title={title}
+      note={locked.size ? `Your role does not set these fields: ${all.filter((f) => f.closed).map(labelOf).join(", ")}.` : undefined}
       submitLabel={submitLabel} submitting={submitting} status={status}
       links={storedLinks(fields, initial, opened)} names={names} pick={targets ? { door, targets, declared } : undefined}
       withheld={base ? new Set(fields.filter((f) => isWithheld(f, base[f.key])).map((f) => f.key)) : undefined}
@@ -752,9 +759,9 @@ export function StudioForm({
         if (SAVE_WAITS_FOR_APPROVAL && busy.current) return;
         setDrafts((prev) => ({ ...prev, [key]: d }));
         // A field that shows an error checks again as the member fixes it.
-        if (errors[key]) setError(key, blurProblem(fields, { ...drafts, [key]: d }, key, initial, { opened: base, create }));
+        if (errors[key]) setError(key, blurProblem(all, { ...drafts, [key]: d }, key, initial, { opened: base, create, locked }));
       }}
-      onBlur={(key) => setError(key, blurProblem(fields, drafts, key, initial, { opened: base, create }))}
+      onBlur={(key) => setError(key, blurProblem(all, drafts, key, initial, { opened: base, create, locked }))}
       onSubmit={() => { void submit(); }} />
   );
 }

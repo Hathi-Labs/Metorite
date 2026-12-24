@@ -61,6 +61,7 @@ import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeError
 import { cleanMe, type ScreenMe } from "@/lib/studio/screenMe";
 import { DEV_REASON_SOURCE, memberWordsByCode } from "@/lib/studio/screenMemberWords";
 import { ASSET_NAME, type AssetBytes, isClickAction, type PageChanges, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
+import { type Rights, type WriteVerb, mayWrite, readOnlyWords } from "@/lib/studio/memberCan";
 import { BEAT_CHECK_MS, BEAT_EVERY_MS, createFrameWatch, type FrameWatch } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
 import {
@@ -1065,6 +1066,10 @@ export type ScreenAskHandler = (
 
 /** STU-L1c D6a. The reason of a `door.run` in a host with no ask handler. */
 export const NO_ASK_REASON = "This screen cannot ask for a change here.";
+/** SHARE-1f-2. A write of a member who does not own the app, after the click ended. No card can store it. */
+export const PRESS_AGAIN_REASON = "The save did not start in time. Press Save again.";
+/** SHARE-1f-2. A write that needs a card, for a member who does not own the app: a delete, or an org with no click writes. */
+export const NO_CARD_REASON = "This screen cannot make this change for you. Open the record and change it there.";
 /** STU-FILE Q6. The reason of a `door.pickFile` in a host with no picker. */
 export const NO_PICKER_REASON = "This screen cannot pick a file here.";
 /** STU-FILE Q6. The reason of a `door.file` or a `door.download` on a door that reads no file. */
@@ -1332,6 +1337,11 @@ export interface ScreenDispatcherOptions {
    * `clicked`, and the cell stores it at once. Absent or false: each `door.run` is as in L1c.
    */
   clickWrites?: boolean;
+  /**
+   * SHARE-1f-2. What the member may write now. With `can`, no ask goes out, because the gateway refuses each ask of a
+   * viewer, and the count of changes holds no card. No `can` (the owner, or the flag off) changes nothing.
+   */
+  rights?: () => Rights | undefined;
   /** STU-L1e D3. The gate of one write for each activation. Default: {@link pageClickGate}. */
   clickGate?: ClickGate;
   /**
@@ -1373,6 +1383,16 @@ export type ScreenDispatcher = BridgeDispatcher & {
 const ASSET_NAMES_MAX = 40;
 const ASSET_CALLS_PER_SECOND = 40;
 
+const OBJECT_WRITE = /^object:([a-z][a-z0-9_]{0,47})\.(create|update|delete)$/;
+
+/**
+ * SHARE-1f-2. A refusal as a screen shows it to a viewer with a role. The server puts the name of a field in
+ * backticks, and the frame reads a backtick as a note for the author (`DEV_REASON_SOURCE`). So the marks go.
+ */
+function plainRefusal(err: unknown): unknown {
+  return err instanceof BridgeCallError && err.reason ? new BridgeCallError(err.code, err.reason.replace(/`/g, "")) : err;
+}
+
 /**
  * The dispatcher of one screen frame (L1a D4). The methods table holds
  * `door.read`, `door.run` (STU-L1c D2) and `nav.open` only. A `door.run` goes to
@@ -1413,6 +1433,11 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   const gate = clickWrites ? (opts.clickGate ?? pageClickGate()) : null;
   gate?.stamp();
   let clicks = 0;
+  // SHARE-1f-2. The rights of a member who does not own the app, or null for each other member.
+  const viewer = (): Rights | null => {
+    const who = opts.rights?.();
+    return who?.can ? who : null;
+  };
   // STU-FILE Q6. One pick at a time, and at most `uploads_per_mount` for this frame.
   let picking = false;
   let picks = 0;
@@ -1594,11 +1619,17 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       if (unknown) throw new BridgeCallError("door_refused", unknown);
       const ask = opts.ask;
       if (!ask) throw new BridgeCallError("door_refused", NO_ASK_REASON);
+      const who = viewer();
+      const write = who ? OBJECT_WRITE.exec(action) : null;
+      if (who && !(write && mayWrite(who, write[1], write[2] as WriteVerb))) throw new BridgeCallError("door_refused", readOnlyWords(who));
       if (asking) throw new BridgeCallError("runtime_busy");
       // STU-L1e D4. Read at once, before any wait: the gate asks the activation of the parent now.
       const clicked = gate !== null && isClickAction(action) && clicks < lim.click_writes_per_mount && gate.take();
       if (clicked) clicks += 1;
-      else if (asks >= lim.asks_per_mount) throw new BridgeCallError("runtime_busy");
+      else if (who) {
+        if (gate === null || !isClickAction(action)) throw new BridgeCallError("door_refused", NO_CARD_REASON);
+        throw clicks < lim.click_writes_per_mount ? new BridgeCallError("door_refused", PRESS_AGAIN_REASON) : new BridgeCallError("runtime_busy");
+      } else if (asks >= lim.asks_per_mount) throw new BridgeCallError("runtime_busy");
       else {
         asking = true;
         asks += 1;
@@ -1608,6 +1639,8 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
         if (gone.aborted) throw gone.reason;
         if (jsonBytes(out) > lim.output_bytes) throw new BridgeCallError("limit_exceeded");
         return out;
+      } catch (err) {
+        throw who ? plainRefusal(err) : err;
       } finally {
         if (!clicked) {
           asking = false;
@@ -1618,10 +1651,13 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     },
     // Task 6459. The two counts of this frame live here only, so a screen asks for them and never counts for itself.
     // A click write needs a click write left, and each other write needs a card left.
-    "door.changes": async (): Promise<PageChanges> => ({
-      left: Math.max(0, lim.asks_per_mount - asks) + (clickWrites ? Math.max(0, lim.click_writes_per_mount - clicks) : 0),
-      card: asking,
-    }),
+    // SHARE-1f-2: a member who does not own the app has no card, and has a click write only with a role that writes.
+    "door.changes": async (): Promise<PageChanges> => {
+      const who = viewer();
+      const cards = who ? 0 : Math.max(0, lim.asks_per_mount - asks);
+      const saves = clickWrites && (!who || Object.keys(who.can ?? {}).some((o) => mayWrite(who, o, "create") || mayWrite(who, o, "update")));
+      return { left: cards + (saves ? Math.max(0, lim.click_writes_per_mount - clicks) : 0), card: asking };
+    },
     // STU-FILE Q6. The rate passed in `run`. The args come next, then the picker opens with NO wait before
     // it, so the activation of the click in the frame still holds. Then the size, the accept, the thumbnail
     // and the upload. A door with no `upload` (the preview) sends no byte and answers `id: null`.
@@ -1634,6 +1670,11 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       }
       const picker = opts.picker;
       if (!picker) throw new BridgeCallError("door_refused", NO_PICKER_REASON);
+      // SHARE-1f-2: no file window opens for a member whose roles do not write the object.
+      const who = viewer();
+      if (who && !mayWrite(who, req.object, "create") && !mayWrite(who, req.object, "update")) {
+        throw new BridgeCallError("door_refused", readOnlyWords(who));
+      }
       if (picking || picks >= lim.uploads_per_mount) throw new BridgeCallError("runtime_busy");
       picking = true;
       picks += 1;
@@ -1663,7 +1704,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
           try {
             up = await upload.call(opts.door, req.object, req.field, file);
           } catch (err) {
-            throw doorRefusal(err);
+            throw who ? plainRefusal(doorRefusal(err)) : doorRefusal(err);
           }
           if (gone.aborted) throw gone.reason;
           const saved: PickedFile = { id: up.id, name: up.name, mime: up.mime, size: up.size, preview };

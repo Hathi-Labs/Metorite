@@ -18,6 +18,7 @@
  * A field with no level never takes one of these paths. Fence: `fieldLevel.test.ts`.
  */
 import type { FieldSpec } from "./fieldCheck";
+import type { MemberCan } from "./memberCan";
 
 /** What the server sends in the place of a restricted value. The twin of `MARK` in `studio_access.py`. */
 export const MARK = "[restricted]";
@@ -79,10 +80,12 @@ export type Reads = (object: string, key: string) => boolean;
 
 /**
  * THE place that says which sensitive fields a member reads, so that a missing key means "empty" and not
- * "Hidden". The owner reads each one on the app surface (`withheld_keys` of `studio_access.py`). SHARE-1f-2: the list
- * of unreadable keys that `can` gets there answers here. `closed` of `can` cannot: it names keys that a member may not write.
+ * "Hidden". The owner reads each one on the app surface (`withheld_keys` of `studio_access.py`). SHARE-1f-2: a viewer
+ * reads each key that `unread` of `can` does not name. `closed` cannot say it: it names keys that a member may not
+ * write. With no `can`, or no such list, a viewer reads none.
  */
-export const readsFor = (access: "owner" | "viewer"): Reads => () => access === "owner";
+export const readsFor = (access: "owner" | "viewer", can?: MemberCan): Reads => (object, key) =>
+  access === "owner" || (can && Object.hasOwn(can, object) ? can[object].unread?.includes(key) === false : false);
 
 interface LeveledObject { name: string; fields: readonly { key: string; sensitivity?: string | null }[] }
 

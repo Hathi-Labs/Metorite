@@ -12,7 +12,7 @@
  * State column of its row, and a rule of the parent (such as "the lines sum to 100 %") shows as one
  * alert over the sheet. The grid is the shared `DataGrid` with its `GridEdit` seam, and the cells are
  * the shared editors (`StudioCellEditors`), so the sheet is a table beside the Table block, and a
- * phone gets stacked rows. A viewer gets a read-only sheet: no Save, no paste, no new row.
+ * phone gets stacked rows. A member who may not write gets a read-only sheet: no Save, no paste, no new row.
  */
 import { useMemo, useRef, useState } from "react";
 
@@ -25,6 +25,7 @@ import { type Row, type StudioDataDoor, gridData, moreLine, rowsMeta, sourceKey 
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { isWithheld } from "@/lib/studio/fieldLevel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
+import { type MemberCan, maySet, mayWrite, writesAny } from "@/lib/studio/memberCan";
 import { fieldSpecs } from "@/lib/studio/packagePreview";
 import { type LinesField, relatedArgs } from "@/lib/studio/recordPageModel";
 import { type DeclaredAction, type ObjectRow, verbMap } from "@/lib/studio/realDoor";
@@ -46,8 +47,9 @@ export interface StudioSheetProps {
   recordId: string;
   door: StudioDataDoor;
   actions: readonly DeclaredAction[];
-  /** The owner may write. A viewer reads only (J2a). */
+  /** The owner may write. A viewer writes only what `can` opens (J2a, SHARE-1f-2). */
   owner: boolean;
+  can?: MemberCan;
   /** The parent record as it is stored, or undefined while it loads. It holds the roll-ups. */
   record?: Row;
 }
@@ -58,12 +60,14 @@ const NEVER = { current: false };
 
 const STATE_WORDS = { new: "New, not saved", changed: "Changed, not saved", saved: "Saved", "": "" } as const;
 
-export default function StudioSheet({ parent, lines, child, recordId, door, actions, owner, record }: StudioSheetProps) {
+export default function StudioSheet({ parent, lines, child, recordId, door, actions, owner, can, record }: StudioSheetProps) {
   const verbs = verbMap(actions);
   const listAction = `object:${child.name}.list`;
   const canList = verbs[listAction] !== undefined;
   const updateDeclared = verbs[`object:${parent.name}.update`] !== undefined;
-  const canWrite = owner && updateDeclared;
+  // SHARE-1f-2: one save sends the parent and its lines, so the lines field is closed for a member who writes no line.
+  const mayEdit = mayWrite({ owner, can }, parent.name, "update") && maySet({ owner, can }, parent.name, lines.key);
+  const canWrite = mayEdit && updateDeclared;
 
   const source = useMemo(
     () => ({ action: listAction, args: relatedArgs({ field: lines.back }, recordId) }), [listAction, lines.back, recordId]);
@@ -208,8 +212,10 @@ export default function StudioSheet({ parent, lines, child, recordId, door, acti
           </p>
         ) : null}
       </div>
-      {!owner ? (
-        <p role="status" className={NOTE}>You can read these lines. Only the owner of the app can change them.</p>
+      {!mayEdit ? (
+        <p role="status" className={NOTE}>{writesAny({ owner, can })
+          ? "You can read these lines. Your role in this app does not let you change them."
+          : "You can read these lines. Only the owner of the app can change them."}</p>
       ) : !updateDeclared ? (
         <p role="status" className={NOTE}>
           This app does not declare an update of {parent.label ?? parent.name}, so the lines are read only.

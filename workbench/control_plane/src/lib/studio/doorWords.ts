@@ -8,3 +8,9 @@
  * written yet (STU-B2c-2a). It is never a save.
  */
 export const WAITING_SENTENCE = "This change waits for an approval, so it is not saved yet.";
+
+/**
+ * J2a. A viewer reads an app that another member owns, through an install. The door
+ * refuses each write of a viewer with 403 `read_only`.
+ */
+export const READ_ONLY_SENTENCE = "You can read this app. Only its owner can change it.";

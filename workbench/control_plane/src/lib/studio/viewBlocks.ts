@@ -20,6 +20,7 @@ import { galleryBlock } from "./galleryModel";
 import { logicFormSpec, type LogicFormSpec } from "./formModel";
 import { computedKeys } from "./inlineEdit";
 import type { ViewDef } from "./manifest";
+import { type Rights, maySet, mayWrite, readOnlyWords } from "./memberCan";
 import {
   detailFields, fieldSpecs, formFields, noBoardReason, objectBoardBlock, tableFields,
 } from "./packagePreview";
@@ -36,12 +37,10 @@ import {
 /** The most records that a list view reads. The store gives at most 100. */
 export const VIEW_LIMIT = 100;
 
-export interface ViewMapContext {
+export interface ViewMapContext extends Rights {
   /** The actions that the door of the page holds. A viewer holds the reads only. */
   actions: readonly DeclaredAction[];
   objects: readonly Pick<ObjectRow, "name" | "label" | "fields" | "rules">[];
-  /** The owner may write. A viewer reads only (J2a). */
-  owner: boolean;
   /** The list bar's choices for one view. Absent when the bar is off. */
   lens?: ViewLens | null;
   /** The bulk bar of a table workspace (STU-LY-2b): its main table and the action ids of the page. */
@@ -296,7 +295,8 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
   const sourceAction = view.source?.action;
   if (sourceAction && !ctx.actions.some((a) => a.id === sourceAction)) return problem(NOT_DECLARED_SENTENCE);
   if (view.block === "form" && view.submit && !ctx.actions.some((a) => a.id === view.submit)) {
-    return problem(NOT_DECLARED_SENTENCE);
+    // SHARE-1f-2: with `can`, the page dropped each write that the member may not do, so the reason is the role.
+    return problem(ctx.can ? readOnlyWords(ctx) : NOT_DECLARED_SENTENCE);
   }
 
   // STU task 4848: a form whose submit is a logic action reads no object. It draws its own inputs.
@@ -348,7 +348,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       .filter((f) => f !== labelSpec && f.key !== rule.field && f.type !== "longText" && f.type !== "richText")
       .slice(0, 2);
     const update = `object:${name}.update`;
-    const canMove = ctx.owner && verbs[update] !== undefined;
+    const canMove = mayWrite(ctx, name, "update") && maySet(ctx, name, rule.field) && verbs[update] !== undefined;
     return {
       kind: "tree", title: view.title ?? object.label ?? object.name, object: name, field: rule.field, labelField: labelSpec?.key ?? null, ...(first && !labelSpec ? { labelWithheld: first } : {}), metaFields: meta,
       source: { action, args: { limit: MAX_TREE_NODES } }, canMove, update: canMove ? update : null,
@@ -392,8 +392,8 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       if (view.emphasis === "card" && lens?.layout !== "table" && ctx.bulk?.view !== view.id) {
         return { kind: "node", node: cardListBlock(view, specs, shown, list, view.title ?? object.label ?? object.name, ctx.recordBase?.(name) ?? undefined) };
       }
-      const canUpdate = ctx.owner && verbs[`object:${name}.update`] !== undefined;
-      // STU task 4849: a button on each row, for a member who may run it. A viewer sees none.
+      const canUpdate = mayWrite(ctx, name, "update") && verbs[`object:${name}.update`] !== undefined;
+      // STU task 4849: a button on each row, for a member who may run it.
       const rowActions = rowActionsFor(view, ctx, object.fields.map((f) => f.key), specs);
       // STU-LY-2b: the bulk bar, on the main table of a table workspace only.
       const bulk = ctx.bulk?.view === view.id ? bulkActionsFor(ctx.bulk.ids, ctx, name) : [];
@@ -406,7 +406,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       };
     }
     case "board": {
-      const canUpdate = ctx.owner && verbs[`object:${name}.update`] !== undefined;
+      const canUpdate = mayWrite(ctx, name, "update") && verbs[`object:${name}.update`] !== undefined;
       const node = objectBoardBlock(object, specs, computed, list, canUpdate, lens?.group ?? null, ctx.recordBase?.(name) ?? undefined);
       return node ? { kind: "node", node } : problem(noBoardReason(specs));
     }
@@ -437,7 +437,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       };
     }
     case "form": {
-      if (!ctx.owner) return problem(READ_ONLY_SENTENCE);
+      if (!mayWrite(ctx, name, "create")) return problem(readOnlyWords(ctx));
       const uses = view.submit ? ctx.actions.find((a) => a.id === view.submit)?.uses : `object:${name}.create`;
       // A declared submit that is not a create needs a chosen record. It is not built yet, so the
       // member sees the "not built yet" card and no door text.

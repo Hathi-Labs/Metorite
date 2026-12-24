@@ -10,6 +10,7 @@ import { cardSlots, idName, isSensitive, readsFor, titleFieldOf, titleSlot, with
 import { type RelationNames, FIELD_TYPE_LIST, displayValue, extrasOf } from "./blocks";
 import { boardBlock, MAX_CARD_FIELDS } from "./boardModel";
 import type { FieldType } from "./manifest";
+import { type MemberCan, type Rights, mayRun, withClosed } from "./memberCan";
 import { readActions, type DeclaredAction, type ObjectRow, type PackageAccess } from "./realDoor";
 
 /** The most columns that the Table draws. The Form and the Detail show every field. */
@@ -19,18 +20,22 @@ export const MAX_TABLE_COLUMNS = 8;
  * What the page offers to who reads it (J2a). The owner gets every control, as
  * before. A viewer reads an app that another member owns, through an install, and
  * gets only the reads: no cell edit, no drag, no form, no record delete, no IDE and
- * no app delete. The door of a viewer holds the read actions only.
+ * no app delete. The door of a viewer holds the read actions only. SHARE-1f-2: with `can`, it also holds each
+ * create, update and delete that the roles of the viewer run, and the blocks draw them.
  */
-export interface PreviewControls {
-  /** The owner's controls: the Form, Edit in form, Delete record, the IDE and Delete app. */
-  owner: boolean;
+export interface PreviewControls extends Rights {
   /** The actions that the door of the page holds. */
   actions: DeclaredAction[];
 }
 
-export function previewControls(access: PackageAccess, actions: readonly DeclaredAction[] | undefined): PreviewControls {
+export function previewControls(
+  access: PackageAccess, actions: readonly DeclaredAction[] | undefined, can?: MemberCan,
+): PreviewControls {
   if (access === "owner") return { owner: true, actions: [...(actions ?? [])] };
-  return { owner: false, actions: readActions(actions) };
+  const reads = readActions(actions);
+  if (!can) return { owner: false, actions: reads };
+  const who = { owner: false, can };
+  return { ...who, actions: (actions ?? []).filter((a) => reads.includes(a) || (!!a && mayRun(who, a))) };
 }
 
 /** The empty state of a viewer when the installed version has no object. */
@@ -53,6 +58,7 @@ export function fieldSpecs(object: Pick<ObjectRow, "fields"> & Partial<Pick<Obje
       ...(typeof f.lines === "string" ? { lines: f.lines } : {}),
       ...(typeof f.sensitivity === "string" ? { sensitivity: f.sensitivity, record: object.label || object.name } : {}),
       ...((f as { reads?: unknown }).reads === true ? { reads: true } : {}),
+      ...(f.closed === true ? { closed: true } : {}),
     });
   }
   return out;
@@ -142,7 +148,8 @@ export function objectBoardBlock(
   const cardFields = listed.slice(0, cardSlots(MAX_CARD_FIELDS, title, listed)).map((f) => f.key);
   return boardBlock({
     fields, groupBy, ...(titleKey ? { titleField: titleKey } : {}), cardFields,
-    ...(canUpdate ? { update: `object:${object.name}.update` } : {}), title: object.label ?? object.name,
+    // SHARE-1f-2: a drop sets the lane field, so a closed one gives no drag.
+    ...(canUpdate && !fields.some((f) => f.key === groupBy && f.closed) ? { update: `object:${object.name}.update` } : {}), title: object.label ?? object.name,
     ...(openBase ? { openBase } : {}),
   }, source);
 }
@@ -155,9 +162,12 @@ export function missingObjectNote(
   return `No object named ${wanted}. Showing ${objects[0].label ?? objects[0].name}.`;
 }
 
-/** SHARE-2c-2. The app as this member reads it: each sensitive field says if the member reads it (`readsFor`). */
-export function readableDetail<D extends { access: "owner" | "viewer"; objects: ObjectRow[] }>(detail: D): D {
-  const objects = withReads(detail.objects, readsFor(detail.access));
+/**
+ * SHARE-2c-2. The app as this member reads it: each sensitive field says if the member reads it (`readsFor`), and each
+ * field that no write of the member sets says so (`withClosed`, SHARE-1f-2).
+ */
+export function readableDetail<D extends { access: "owner" | "viewer"; objects: ObjectRow[]; can?: MemberCan }>(detail: D): D {
+  const objects = withClosed(withReads(detail.objects, readsFor(detail.access, detail.can)), detail.can);
   return objects === detail.objects ? detail : { ...detail, objects: objects as ObjectRow[] };
 }
 
