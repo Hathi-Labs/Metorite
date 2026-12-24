@@ -350,8 +350,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   useEffect(() => {
     if (planOf && !loadingNow.current && Date.now() - loadedAt.current > STALE_MS) void load();
   }, [planOf, load]);
-  const partial = !planning ? "" : failed ? "The list of visits can be old, so this check can miss a visit."
-    : capped.open ? "The app holds more open visits than one page reads, so this check can miss a visit." : "";
+  const partial = !planning ? "" : failed ? "The page can miss another visit of this engineer at this time, because its list of visits can be old."
+    : capped.open ? "The page can miss another visit of this engineer at this time, because the app holds more open visits than the page reads." : "";
 
   /** Stop the wait for a photo. Its file reaches no visit, also when the upload ends later. */
   const dropPick = () => {
