@@ -3499,8 +3499,10 @@ def _insight_unread(data: dict[str, Any]) -> list[str]:
 
     ⚠️ No count is not a count of 0. An answer with no ``unread``, or None after
     a slow count, gets the fixed warning. And 0 is not "each mail was read": the
-    job can finish a mail whose text or files came later. The numbers are for all mail of the period, because a mail that
-    nobody read has no customer and no type yet. The text says so."""
+    job can finish a mail whose files came later, and before MIQ-9h it finished
+    a mail whose text came later. The numbers are for all mail of the period,
+    because a mail that nobody read has no customer and no type yet. The text
+    says so."""
     unread = data.get("unread")
     unread = unread if isinstance(unread, dict) else {}
     waiting, gave_up, off = (unread.get(k) for k in ("waiting", "gave_up", "off"))
@@ -3527,9 +3529,10 @@ def _insight_unread(data: dict[str, Any]) -> list[str]:
     if not data.get("enabled"):  # No mailbox at all, so nothing was read.
         return [_INSIGHT_COVER[0]]
     return ["No imported inbox or archive mail of this period waits for Insights. A total can "
-            "still miss facts, for example of mail that it skips, of mail whose text or files "
-            "were not loaded when it ran, or of mail that it read only in part. Some files, "
-            "such as a scan or a spreadsheet, give no facts."]
+            "still miss facts, for example of mail that it skips, of mail whose files were not "
+            "loaded when it ran, of older mail that it closed before the text was loaded, or "
+            "of mail that it read only in part. Some files, such as a scan or a spreadsheet, "
+            "give no facts."]
 
 
 def _insight_period(data: dict[str, Any], window: str, typed: bool) -> list[str]:
