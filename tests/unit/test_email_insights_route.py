@@ -1230,6 +1230,31 @@ class TestThePeriod:
             if boxes == 1:
                 await fill(other, ("new", "old", "reminder"))
 
+    async def test_the_fold_counts_no_more_than_before(self, m):
+        """MIQ-9o. Mailbox A read "PO-77" before the release, so it holds the exact key.
+        Mailbox B reads it after. All inboxes reads the key, so a new key for one of
+        them counts the order two times. Then each mailbox reads another form."""
+        other = _mailbox(m.admin, org=m.org, owner=m.owner, label="b")
+
+        async def write(box: str, ref: str) -> None:
+            aid, mid = _mail_at(m.admin, box, org=m.org,
+                                at=datetime(2026, 1, 9, tzinfo=UTC)).split("|")
+            fact = store.Fact("invoice", "Invoice", "Invoice for INR 9", 0.9, ref=ref,
+                              direction="payable", amount=Decimal(9), currency="INR")
+            async with _as_member(m.p, m.org), route._tenant_session() as db:
+                await store.write_facts(db, aid, mid, None, "fin-1", [fact])
+
+        # The exact key of before, from no code of today.
+        m.fact(datetime(2026, 1, 1, tzinfo=UTC), "invoice|inv-77|9.00|inr|acme.test", "9.00")
+        with m.admin.begin() as c:
+            c.execute(text("UPDATE email_insights SET ref = 'INV-77' WHERE account_id = "
+                           "CAST(:a AS uuid)"), {"a": _aid(m.box)})
+        for box, ref in ((other, "INV-77"), (m.box, "INV 77"), (other, "Invoice 077"),
+                         (m.box, "INV-77")):
+            await write(box, ref)
+            every = await m.read()
+            assert (_inr(every), every["total_count"]) == ("9.00", 1), (box == other, ref)
+
     async def test_the_number_moves_the_order_to_its_own_mail(self, m):
         """MIQ-9e. "We order for INR 9" of December, and its PO of January, in
         one thread. The order moves to January. Two pooled mailboxes that read
