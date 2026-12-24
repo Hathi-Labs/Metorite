@@ -4323,8 +4323,6 @@ async def test_the_job_of_a_reopen_never_sends_the_old_label_back(
 async def test_the_repairs_of_one_sync_have_a_time_limit(db, monkeypatch):
     """(6501, 9) After the limit a thread gets no repair in the app. Its label
     still teaches nothing, so the status stands."""
-    import time
-
     import structlog
     from gateway.routes.email.automation import stale_labels
 
@@ -4335,21 +4333,113 @@ async def test_the_repairs_of_one_sync_have_a_time_limit(db, monkeypatch):
         monkeypatch.setattr(stale_labels, "_REPAIR_TOTAL_S", 0)
         with structlog.testing.capture_logs() as caps:
             await w.sync()
-        assert w.state() == ("NEEDS_REPLY", {"FYI"}, {"FYI"})
-        [line] = [c for c in caps if c["event"] == "email.stale_labels"]
-        assert line["not_repaired"] == 1
-        # A thread that waits for a busy row stops at the limit too.
+    assert w.state() == ("NEEDS_REPLY", {"FYI"}, {"FYI"})
+    [line] = [c for c in caps if c["event"] == "email.stale_labels"]
+    assert line["not_repaired"] == 1
+
+
+class _FakeTime:
+    """The clock and the sleep of ``stale_labels``. Only the test moves it."""
+
+    def __init__(self, monkeypatch) -> None:
+        from gateway.routes.email.automation import stale_labels
+
+        self.now = 100.0
+        monkeypatch.setattr(stale_labels, "time", self)
+        monkeypatch.setattr(stale_labels, "asyncio", self)
+
+    def monotonic(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.mark.parametrize("left,tries", [(0.1, 1), (0.3, 2), (10, 4)])
+async def test_a_repair_begins_no_wait_that_ends_after_the_limit(
+    db, monkeypatch, left, tries,
+):
+    """(6501, 9) The rows stay busy. The repair tries at 0 s, 0.2 s, 0.7 s and
+    1.7 s, and it stops before the first wait that ends after the limit."""
+    from gateway.routes.email.automation import mark_done, stale_labels
+
+    took: list[float] = []
+    clock = _FakeTime(monkeypatch)
+
+    async def busy(*_a) -> bool:
+        took.append(clock.now)
+        return False
+
+    monkeypatch.setattr(mark_done, "_take_thread_rows", busy)
+    async with _as_member(db, db.org_b):
+        got = await stale_labels._put_back(
+            str(uuid.uuid4()), "t", NOW, clock.now + left)
+    assert got is False
+    assert len(took) == tries
+
+
+async def test_five_locked_status_rows_share_the_limit_of_one_sync(
+    db, monkeypatch,
+):
+    """(6501, 9) Newsletter came back on five threads, and each status row is
+    locked, so each write waits its 2 s. All of them share the 5 s of the
+    sync: the third one starts at 4 s, and no other one starts."""
+    from gateway.routes.email.automation import stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    threads = [f"five-{n}" for n in range(5)]
+    for t in threads:
+        _status_row(db, w.box, t, "NEEDS_REPLY",
+                    _mail(db, w.box, t, days_ago=1), reason="Fix correction")
+    with db.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE email_thread_status SET labels_before = "
+            "ARRAY['Newsletter'], labels_pushed_at = classified_at "
+            "+ interval '1 second' WHERE account_id = CAST(:a AS uuid) "
+            "AND thread_id = ANY(:t)"), {"a": w.box, "t": threads})
+    clock, began = _FakeTime(monkeypatch), []
+
+    async def waits(_aid, row, _back) -> None:
+        began.append((row.thread_id, clock.now - 100))
+        clock.now += stale_labels._MARK_LOCK_MS / 1000
+
+    monkeypatch.setattr(stale_labels, "_forget", waits)
+    changes = [(SimpleNamespace(thread_id=t, categories=["Newsletter"]), [])
+               for t in threads]
+    async with _as_member(db, db.org_b):
+        got = await stale_labels.settle_stale(w.box, changes, None)
+    assert got == changes  # each one still teaches
+    assert [at for _t, at in began] == [0, 2, 4]
+
+
+async def test_the_list_write_never_waits_long_for_the_status_row(
+    db, monkeypatch,
+):
+    """(6501, F1) Another writer holds the status row. The write that takes a
+    label out of the list gives up, and the list stays."""
+    import structlog
+    from gateway.routes.email.automation import stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    _set_labels(db, w.mail, ["FYI", "Newsletter"])
+    monkeypatch.setattr(stale_labels, "_MARK_LOCK_MS", 300)
+    async with _as_member(db, db.org_b):
+        await w.fix()
         with db.admin_engine.connect() as c:
             tx = c.begin()
-            c.execute(text("SELECT 1 FROM email_messages WHERE id = "
-                           "CAST(:m AS uuid) FOR UPDATE"), {"m": w.mail})
-            began = time.monotonic()
-            await stale_labels._put_back(
-                w.box, w.thread, _row(db, w.box, w.thread).classified_at,
-                began + 0.1)
-            took = time.monotonic() - began
-            tx.rollback()
-    assert took < 0.2 + 0.5
+            row = c.execute(text(
+                "SELECT thread_id, labels_before, labels_pushed_at FROM "
+                "email_thread_status WHERE thread_id = :t FOR UPDATE"),
+                {"t": w.thread}).one()
+            try:
+                with structlog.testing.capture_logs() as caps:
+                    # A hang guard only: with no lock limit this never ends.
+                    await asyncio.wait_for(stale_labels._forget(
+                        w.box, row, {"newsletter"}), 30)
+            finally:
+                tx.rollback()
+    assert [c["event"] for c in caps] == ["email.stale_label_forget_failed"]
+    assert w.opinion() == (["FYI", "Newsletter"], True)
 
 
 @pytest.mark.parametrize("rule_writes", [False, True])
@@ -4533,10 +4623,12 @@ async def test_a_newer_act_keeps_its_list_when_a_label_comes_back(
         await stale_labels._forget(w.box, row, {"newsletter"})
     with db.admin_engine.connect() as c:
         kept = c.execute(text(
-            "SELECT labels_before FROM email_thread_status "
-            "WHERE thread_id = :t"), {"t": w.thread}).scalar_one()
-    assert kept == (
+            "SELECT labels_before, labels_pushed_at FROM email_thread_status "
+            "WHERE thread_id = :t"), {"t": w.thread}).one()
+    assert kept.labels_before == (
         ["Needs Reply", "Newsletter"] if later == "act" else ["FYI"])
+    if later == "rule":  # the end of the push is not its business
+        assert kept.labels_pushed_at == row.labels_pushed_at
 
 
 async def test_a_newsletter_of_a_rule_that_the_member_takes_off_known_limit(
@@ -4650,8 +4742,9 @@ async def test_a_repair_never_waits_long_for_the_mailbox_row(db, monkeypatch):
             c.execute(text("SELECT 1 FROM email_accounts WHERE id = "
                            "CAST(:a AS uuid) FOR UPDATE"), {"a": w.box})
             try:
+                # A hang guard only: with no lock limit this never ends.
                 got = await asyncio.wait_for(
-                    stale_labels._put_back(w.box, w.thread, stamp), 8)
+                    stale_labels._put_back(w.box, w.thread, stamp), 30)
             finally:
                 tx.rollback()
         assert got is False
