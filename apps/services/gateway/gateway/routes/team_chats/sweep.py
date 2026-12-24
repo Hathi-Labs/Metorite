@@ -15,6 +15,9 @@ Rules that must stay true:
   reads the period of the group again, so an admin who makes the period
   longer stops it at once. The SQL is in ``team_channels/chat_admin.py``. The
   package opens no session, so the loop is here.
+* The same pass deletes the objects of the files that went (FILES-1a, §7.15.4).
+  ``group_files.sweep_objects`` holds the rules. A fault of the object store
+  stops no delete of a message.
 * A log line holds counts and ids only.
 
 The gateway lifespan (``main.py``) starts it and stops it.
@@ -30,6 +33,7 @@ from typing import Any
 from acb_common import get_logger
 from acb_common.db import mark_background
 from gateway.db import tenant_session
+from gateway.routes.team_chats import group_files
 from gateway.team_channels import chat_admin
 
 _log = get_logger("gateway.team_chats.sweep")
@@ -67,15 +71,20 @@ async def sweep_once() -> int:
     # Inside the function: the package of the WhatsApp routes is heavy.
     from gateway.routes.whatsapp.org_events import _organization_ids
 
-    deleted = 0
+    deleted = objects = 0
     for org in await _organization_ids():
         try:
             deleted += await sweep_org(org)
         except Exception as exc:
             _log.warning("team_chats.sweep_org_failed", organization_id=org,
                          error_type=type(exc).__name__)
-    if deleted:
-        _log.info("team_chats.swept", rows=deleted)
+        try:
+            objects += await group_files.sweep_objects(org)
+        except Exception as exc:
+            _log.error("team_chats.sweep_files_failed", organization_id=org,
+                       error_type=type(exc).__name__)
+    if deleted or objects:
+        _log.info("team_chats.swept", rows=deleted, objects=objects)
     return deleted
 
 

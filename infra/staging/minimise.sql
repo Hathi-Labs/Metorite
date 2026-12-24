@@ -175,6 +175,10 @@ BEGIN
   DELETE FROM public.team_channel_forgotten_senders;
   DELETE FROM public.team_channel_insight_marks;
   DELETE FROM public.team_channel_insights;
+  -- The photos and the files of a group (FILES-1a). The trigger of the first
+  -- table writes the second one, so the second one goes last.
+  DELETE FROM public.team_channel_files;
+  DELETE FROM public.team_channel_file_drops;
   DELETE FROM public.team_channel_messages;
   DELETE FROM public.team_channel_imports;
   DELETE FROM public.team_channel_readers;

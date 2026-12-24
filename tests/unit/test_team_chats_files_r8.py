@@ -1,0 +1,572 @@
+"""FILES-1a (task 6748): a photo or a file of a linked WhatsApp group is kept.
+
+Spec: ``project-docs/specs/team_chats.md`` §7.15. Code:
+``gateway/team_channels/files.py``, ``gateway/routes/team_chats/group_files.py``
+and ``gateway/routes/team_chats/wa_door.py``. Migration 824.
+
+Each request goes through the REAL gateway app and a REAL Postgres, sealed and
+signed by ``_wa_door_kit.py``. The object store is a fake in memory.
+
+Mutation table (R7).
+
+| # | Mutation | Test that fails |
+|---|---|---|
+| M1 | ``asked`` skips the flag | ``test_off_the_flag_nothing_is_asked_for_and_the_door_is_shut`` |
+| M2 | ``asked`` skips the sender | ``test_a_file_with_the_id_of_another_person_is_not_asked_for`` |
+| M3 | ``_record`` skips the link, the device or the flag | ``test_a_change_during_the_put_leaves_no_row_and_no_object`` |
+| M4 | ``take`` keeps the object with no row | the same test |
+| M5 | ``apply_change`` keeps the file | ``test_each_cause_takes_the_file`` |
+| M6 | ``unlink_group`` or ``set_disconnected`` keeps the files | the same test |
+| M7 | the trigger writes no key | ``test_the_sweep_deletes_the_object_of_each_removed_file`` |
+| M8 | the brake counts the drops | the same test |
+| M9 | the brake goes | ``test_the_sweep_keeps_many_orphans_and_a_young_one`` |
+| M10 | the caps go | ``test_a_file_over_a_cap_has_a_state_and_no_bytes`` |
+| M11 | the policy of the table goes | ``test_an_org_reads_no_file_of_another_org`` |
+
+Run (real Postgres)::
+
+    bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_team_chats_files_r8.py -v -rs
+
+Without the database each R8 test SKIPS, and a skip is not a pass.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import uuid
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
+
+import structlog
+from acb_common import get_settings, object_store
+from gateway.jobs import daily_cap
+from gateway.routes.team_chats import group_files, sweep, wa_door
+from gateway.team_channels import chat_admin, chat_read, files, store, wa_link
+from sqlalchemy.exc import DBAPIError
+
+from tests.unit import _r8_lists as r8_lists
+from tests.unit import _wa_door_kit as kit
+from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+
+FILE = "/internal/team-chats/file"
+TAG = uuid.uuid4().hex[:8]
+PDF = b"%PDF-1.7 " + kit.SECRET_TEXT.encode()
+JPG = b"\xff\xd8\xff\xe0 a photo"
+
+
+def _email(key: str) -> str:
+    return f"{key}.{TAG}@wa-files.test"
+
+
+def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
+    assert "tests/unit/test_team_chats_files_r8.py" in r8_lists.must_run()
+
+
+# ── The world ───────────────────────────────────────────────────────────────
+
+@pytest.fixture(scope="module")
+def world(promoted):  # noqa: F811 - a fixture
+    p = promoted
+    w = SimpleNamespace(p=p, a=p.org_a, b=p.org_b,
+                        dsn=p.app_url.render_as_string(hide_password=False))
+    for key, org in (("admin", w.a), ("asha", w.a), ("bea", w.b)):
+        kit.person(p, org, _email(key))
+    yield w
+    for org in (w.a, w.b):
+        kit.admin(p, org, "DELETE FROM app_user WHERE email LIKE :t", t=f"%.{TAG}@%")
+
+
+class Bucket:
+    """The object store in memory. ``during`` runs in the middle of a put."""
+
+    def __init__(self) -> None:
+        self.on = True
+        self.objects: dict[str, tuple[bytes, datetime]] = {}
+        self.during: Any = None
+        self.put_fault = self.delete_fault = False
+
+    async def put(self, app: str, data: bytes, *, organization_id: str, **_kw: Any) -> Any:
+        assert self.on, "a put with the store off"
+        if self.put_fault:
+            raise object_store.ObjectStoreError(kit.SECRET_TEXT)
+        key = object_store.new_key(app, organization_id=organization_id)
+        self.objects[key] = (data, datetime.now(UTC))
+        if self.during is not None:
+            await self.during()
+        return SimpleNamespace(key=key)
+
+    async def delete(self, key: str, *, organization_id: str) -> None:
+        assert key.startswith(f"{organization_id}/team-chats/")
+        if self.delete_fault:
+            raise object_store.ObjectStoreError(kit.SECRET_TEXT)
+        self.objects.pop(key, None)
+
+    async def list(self, app: str, *, organization_id: str, **_kw: Any) -> list[Any]:
+        return [object_store.ListedKey(k, at) for k, (_, at) in self.objects.items()
+                if k.startswith(f"{organization_id}/{app}/")]
+
+    def orphan(self, org: str, age: timedelta) -> str:
+        key = object_store.new_key("team-chats", organization_id=org)
+        self.objects[key] = (b"x", datetime.now(UTC) - age)
+        return key
+
+
+@pytest.fixture
+def ns(world, monkeypatch):
+    kit.open_door(monkeypatch, world.a, world.b)
+    s = get_settings()
+    monkeypatch.setattr(s, "team_chats_files_orgs", f"{world.a},{world.b}", raising=False)
+    world.bucket, world.used, world.count = Bucket(), [], 0
+    monkeypatch.setattr(object_store, "enabled", lambda: world.bucket.on)
+    monkeypatch.setattr(object_store, "put_bytes", world.bucket.put)
+    monkeypatch.setattr(object_store, "delete", world.bucket.delete)
+    monkeypatch.setattr(object_store, "list_keys", world.bucket.list)
+
+    async def reserve(namespace: str, org: str, day: str, cap: int, **_kw: Any) -> bool:
+        world.used.append((namespace, org, cap))
+        return len(world.used) <= cap
+
+    async def used(_namespace: str, _org: str, _day: str) -> int:
+        return world.count
+
+    monkeypatch.setattr(daily_cap, "reserve", reserve)
+    monkeypatch.setattr(daily_cap, "used", used)
+    for org, device in ((world.a, kit.DEVICE_A), (world.b, kit.DEVICE_B)):
+        kit.admin(world.p, org, "INSERT INTO team_chat_wa_devices (organization_id, state, "
+                                "device_jid) VALUES (CAST(:o AS uuid), 'connected', :d)", d=device)
+    yield world
+    for org in (world.a, world.b):
+        for table in ("team_chat_wa_devices", "team_channels", "team_channel_file_drops"):
+            kit.admin(world.p, org,
+                      f"DELETE FROM {table} WHERE organization_id = CAST(:o AS uuid)")
+
+
+async def _link(w: Any) -> str:
+    async with kit.bound(w.dsn, w.a) as db:
+        linked = await wa_link.link_group(
+            db, _email("admin"), kit.GROUP, "Pune sales", [_email("asha")], notice_confirmed=True)
+    return linked.channel_id
+
+
+async def _say(w: Any, mid: str = "M1", **kw: Any) -> kit.Answer:
+    """The ingest of one message, a document by default."""
+    kw = {"kind": "media", "body": "", "media_name": "Offer.pdf", **kw}
+    return await kit.send(w.dsn, kit.INGEST, w.a,
+                          kit.batch(kit.DEVICE_A, kit.GROUP, kit.message(mid, **kw)))
+
+
+async def _send(w: Any, mid: str = "M1", file: bytes = PDF, *, org: str | None = None,
+                **kw: Any) -> kit.Answer:
+    body = {"device": kit.DEVICE_A, "group_id": kit.GROUP, "id": mid, **kw}
+    if "too_large" not in body:
+        body.setdefault("data", base64.b64encode(file).decode())
+    return await kit.send(w.dsn, FILE, org or w.a, body)
+
+
+def _rows(w: Any) -> list[tuple[Any, ...]]:
+    return [tuple(r) for r in kit.admin(
+        w.p, w.a, "SELECT state, kind, mime, name, size_bytes, sha256, object_key, content "
+                  "FROM team_channel_files WHERE organization_id = CAST(:o AS uuid) "
+                  "ORDER BY created_at")]
+
+
+def _states(w: Any) -> list[str]:
+    return [r[0] for r in _rows(w)]
+
+
+# ── The way in ──────────────────────────────────────────────────────────────
+
+@_DB_GATE
+@pytest.mark.parametrize("in_store", [True, False])
+async def test_a_photo_and_a_pdf_are_kept(ns, in_store) -> None:
+    ns.bucket.on = in_store
+    await _link(ns)
+    assert (await _say(ns)).body == {"stored": ["M1"], "files": ["M1"]}
+    assert (await _say(ns, "M2", media_name="")).body == {"stored": ["M2"], "files": ["M2"]}
+    for mid, data in (("M1", PDF), ("M2", JPG)):
+        got = await _send(ns, mid, data)
+        assert (got.status, got.signed, got.body) == (200, True, {})
+    pdf, jpg = _rows(ns)
+    assert pdf[:6] == ("stored", "document", "application/pdf", "Offer.pdf", len(PDF),
+                       hashlib.sha256(PDF).hexdigest())
+    assert jpg[:5] == ("stored", "image", "image/jpeg", None, len(JPG))
+    for row, data in ((pdf, PDF), (jpg, JPG)):
+        if in_store:
+            assert ns.bucket.objects[row[6]][0] == data and row[7] is None
+        else:
+            assert row[6] is None and bytes(row[7]) == data
+    # A repeat asks for nothing, and a second send changes nothing.
+    assert (await _say(ns)).body == {"stored": ["M1"]}
+    assert (await _send(ns, "M1", JPG)).body == {}
+    assert _rows(ns) == [pdf, jpg] and len(ns.bucket.objects) == (2 if in_store else 0)
+
+
+@_DB_GATE
+async def test_only_a_media_message_is_asked_for(ns) -> None:
+    await _link(ns)
+    assert (await _say(ns, "T1", kind="text", body="hi", media_name="")).body == {"stored": ["T1"]}
+    for mid in ("T1", "NONE"):
+        assert (await _send(ns, mid)).body == {}
+    assert _rows(ns) == [] and ns.bucket.objects == {} and ns.used == []
+
+
+@_DB_GATE
+async def test_a_file_with_the_id_of_another_person_is_not_asked_for(ns) -> None:
+    await _link(ns)
+    lid, phone = "777000111222333@lid", "15551110000"
+    await _say(ns, sender_id=lid, phone=phone)
+    other = {"sender_id": "888000111222333@lid", "phone": "15552220000"}
+    assert (await _say(ns, **other)).body == {"stored": ["M1"]}
+    assert (await _say(ns, **{**other, "phone": ""})).body == {"stored": ["M1"]}
+    for same in ({"sender_id": lid, "phone": ""},
+                 {"sender_id": f"{phone}@s.whatsapp.net", "phone": phone}):
+        assert (await _say(ns, **same)).body == {"stored": ["M1"], "files": ["M1"]}
+
+
+@_DB_GATE
+async def test_off_the_flag_nothing_is_asked_for_and_the_door_is_shut(ns, monkeypatch) -> None:
+    await _link(ns)
+    s = get_settings()
+    for flag in ("team_chats_files_orgs", "team_chats_connect_orgs"):
+        old = getattr(s, flag)
+        monkeypatch.setattr(s, flag, ns.b, raising=False)
+        if flag == "team_chats_files_orgs":
+            assert (await _say(ns)).body == {"stored": ["M1"]}
+        got = await _send(ns)
+        assert (got.status, got.signed, got.body) == (404, True, {})
+        monkeypatch.setattr(s, flag, old, raising=False)
+    assert _rows(ns) == [] and ns.bucket.objects == {}
+
+
+@_DB_GATE
+async def test_a_wrong_device_group_or_org_changes_nothing(ns) -> None:
+    await _link(ns)
+    await _say(ns)
+    await _send(ns, device="15550000009:1@s.whatsapp.net")
+    await _send(ns, group_id=kit.GROUP_2)
+    await _send(ns, org=ns.b)
+    await _send(ns, org=ns.b, device=kit.DEVICE_B)
+    assert _rows(ns) == [] and ns.bucket.objects == {} and ns.used == []
+
+
+@_DB_GATE
+async def test_a_file_over_a_cap_has_a_state_and_no_bytes(ns, monkeypatch) -> None:
+    await _link(ns)
+    for mid in ("M1", "M2", "M3", "M4", "M5"):
+        await _say(ns, mid)
+    await _send(ns, "M1", too_large=True)
+    await _send(ns, "M2", data="not base64!")
+    monkeypatch.setattr(files, "ORG_BYTES_STORE", len(PDF) + 5)
+    await _send(ns, "M3")
+    await _send(ns, "M4")
+    assert _states(ns) == ["too_large", "failed", "stored", "org_full"]
+    # The gateway asks also when the org is full, so the page can say why.
+    assert (await _say(ns, "M5")).body == {"stored": ["M5"], "files": ["M5"]}
+    ns.bucket.on = False
+    monkeypatch.setattr(files, "ORG_BYTES_POSTGRES", len(PDF) + 5)
+    await _send(ns, "M5")
+    assert _states(ns)[-1] == "org_full" and len(ns.bucket.objects) == 1
+    assert all(r[6] is None and r[7] is None for r in _rows(ns) if r[0] != "stored")
+
+
+@_DB_GATE
+async def test_the_cap_of_the_day_asks_for_nothing_and_writes_no_row(ns, monkeypatch) -> None:
+    await _link(ns)
+    await _say(ns)
+    monkeypatch.setattr(group_files, "FILES_A_DAY", 0)
+    assert (await _send(ns)).body == {}
+    assert ns.used == [("team_chats.files", ns.a, 0)] and _rows(ns) == []
+    assert (await _say(ns)).body == {"stored": ["M1"]}
+
+    async def down(*_a: Any, **_kw: Any) -> Any:
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(group_files, "FILES_A_DAY", 300)
+    monkeypatch.setattr(daily_cap, "reserve", down)
+    assert (await _send(ns)).body == {}
+    monkeypatch.setattr(daily_cap, "used", down)
+    assert (await _say(ns)).body == {"stored": ["M1"]}
+    assert _rows(ns) == [] and ns.bucket.objects == {}
+
+
+@_DB_GATE
+async def test_a_put_that_fails_is_failed(ns) -> None:
+    await _link(ns)
+    await _say(ns)
+    ns.bucket.put_fault = True
+    assert (await _send(ns)).status == 200
+    assert _states(ns) == ["failed"]
+
+
+@_DB_GATE
+async def test_the_two_large_paths_share_their_slots(ns, monkeypatch) -> None:
+    await _link(ns)
+    await _say(ns)
+    monkeypatch.setattr(wa_door, "_voice_busy", wa_door.VOICE_SLOTS)
+    got = await _send(ns)
+    assert (got.status, got.has_header) == (503, False)
+    monkeypatch.setattr(wa_door, "_voice_busy", 0)
+    assert (await _send(ns)).status == 200
+    assert wa_door._voice_busy == 0 and _states(ns) == ["stored"]
+    out = await kit.send(ns.dsn, FILE, ns.a, {}, peer="203.0.113.9")
+    assert (out.status, out.has_header) == (404, False)
+    both = await _send(ns, data="AAAA", too_large=True)
+    assert (both.status, both.has_header) == (422, False)
+
+
+@_DB_GATE
+async def test_a_database_fault_is_a_signed_503(ns, monkeypatch) -> None:
+    async def fault(*_a: Any, **_kw: Any) -> Any:
+        raise RuntimeError(kit.SECRET_TEXT)
+
+    await _link(ns)
+    await _say(ns)
+    monkeypatch.setattr(files, "wanted", fault)
+    got = await _send(ns)
+    assert (got.status, got.signed, got.body) == (503, True, {})
+
+
+# ── The way out ─────────────────────────────────────────────────────────────
+
+async def _delete_message(w: Any, mid: str = "M1") -> None:
+    got = await kit.send(w.dsn, kit.INGEST, w.a, kit.batch(
+        kit.DEVICE_A, kit.GROUP, kit.message("D-" + mid, op="delete", target=mid)))
+    assert got.body == {"stored": ["D-" + mid]}
+
+
+async def _unlink(w: Any) -> None:
+    async with kit.bound(w.dsn, w.a) as db:
+        assert await wa_link.unlink_group(db, kit.GROUP)
+
+
+async def _disconnect(w: Any) -> None:
+    async with kit.bound(w.dsn, w.a) as db:
+        assert await wa_link.set_disconnected(db)
+
+
+async def _archive(w: Any) -> None:
+    async with kit.bound(w.dsn, w.a) as db:
+        cid = await wa_link.linked_channel(db, kit.GROUP)
+        assert await store.archive_channel(db, cid) is not None
+
+
+async def _forget(w: Any) -> None:
+    async with kit.bound(w.dsn, w.a) as db:
+        channel = (await chat_read.readable_channels(db, _email("asha")))[0]
+        assert await chat_admin.forget_sender(db, channel, "Asha", None) == 1
+
+
+async def _too_old(w: Any) -> None:
+    kit.admin(w.p, w.a, "UPDATE team_channel_messages SET sent_at = now() - interval '400 days' "
+                        "WHERE organization_id = CAST(:o AS uuid)")
+    kit.admin(w.p, w.a, "UPDATE team_channels SET keep_days = 365 "
+                        "WHERE organization_id = CAST(:o AS uuid)")
+    async with tenant_engine_scope(w.dsn):
+        assert await sweep.sweep_org(w.a) == 1
+
+
+CAUSES = [_delete_message, _unlink, _disconnect, _archive, _forget, _too_old]
+
+
+async def _sweep(w: Any, org: str | None = None) -> int:
+    async with tenant_engine_scope(w.dsn):
+        return await group_files.sweep_objects(org or w.a)
+
+
+@_DB_GATE
+@pytest.mark.parametrize("cause", CAUSES)
+async def test_each_cause_takes_the_file(ns, cause) -> None:
+    """§7.15.4. The row goes with its cause, and the next sweep takes the object."""
+    await _link(ns)
+    await _say(ns)
+    await _send(ns)
+    assert _states(ns) == ["stored"] and len(ns.bucket.objects) == 1
+    await cause(ns)
+    assert _rows(ns) == []
+    assert await _sweep(ns) == 1 and ns.bucket.objects == {}
+    assert kit.count(ns.p, ns.a, "team_channel_file_drops") == 0
+
+
+@_DB_GATE
+async def test_an_edit_keeps_the_file_and_a_new_link_brings_none(ns) -> None:
+    await _link(ns)
+    await _say(ns)
+    await _send(ns)
+    await kit.send(ns.dsn, kit.INGEST, ns.a, kit.batch(kit.DEVICE_A, kit.GROUP, kit.message(
+        "E1", op="edit", target="M1", kind="media", body="new words", media_name="Offer.pdf")))
+    assert _states(ns) == ["stored"]
+    await _unlink(ns)
+    await _link(ns)
+    assert _rows(ns) == []
+
+
+@_DB_GATE
+@pytest.mark.parametrize("cause", [*CAUSES, "flag"])
+async def test_a_change_during_the_put_leaves_no_row_and_no_object(ns, monkeypatch, cause) -> None:
+    await _link(ns)
+    await _say(ns)
+
+    async def during() -> None:
+        if cause == "flag":
+            monkeypatch.setattr(get_settings(), "team_chats_files_orgs", ns.b, raising=False)
+        else:
+            await cause(ns)
+
+    ns.bucket.during = during
+    assert (await _send(ns)).body in ({}, None)
+    assert _rows(ns) == [] and ns.bucket.objects == {}
+
+
+@_DB_GATE
+async def test_an_unlink_waits_for_the_row_and_then_takes_it(ns) -> None:
+    """The lock of the link: an unlink that starts after the last check sees the
+    new row, because its delete is a statement of its own."""
+    cid = await _link(ns)
+    await _say(ns)
+    new = files.facts(PDF, None)
+    async with tenant_engine_scope(ns.dsn):
+        from acb_common.db import tenant_session
+
+        async def unlink() -> None:
+            async with tenant_session(ns.a) as db:
+                assert await wa_link.unlink_group(db, kit.GROUP)
+
+        async with tenant_session(ns.a) as db:
+            await group_files.ingest.lock_open(db, cid)
+            assert await wa_link.open_link(db, kit.GROUP, lock=True) is not None
+            want = (await files.wanted(db, cid, "trial", ["M1"]))["M1"]
+            other = asyncio.create_task(unlink())
+            await asyncio.sleep(0.4)
+            assert not other.done(), "the unlink did not wait"
+            assert await files.put(db, cid, want.message_id, "stored", new=new, content=PDF)
+        await asyncio.wait_for(other, 10)
+    assert _rows(ns) == []
+
+
+# ── The sweep ───────────────────────────────────────────────────────────────
+
+@_DB_GATE
+async def test_the_sweep_deletes_the_object_of_each_removed_file(ns) -> None:
+    """More removed files than the brake allows orphans: they all go at once."""
+    await _link(ns)
+    n = group_files.MAX_ORPHANS + 3
+    for i in range(n):
+        await _say(ns, f"M{i}")
+        await _send(ns, f"M{i}")
+    assert len(ns.bucket.objects) == n
+    assert await _sweep(ns) == 0 and len(ns.bucket.objects) == n
+    await _unlink(ns)
+    ns.bucket.delete_fault = True
+    assert await _sweep(ns) == 0
+    assert kit.count(ns.p, ns.a, "team_channel_file_drops") == n
+    ns.bucket.delete_fault = False
+    ns.bucket.on = False
+    assert await _sweep(ns) == 0, "with the store off the drops wait"
+    ns.bucket.on = True
+    assert await _sweep(ns) == n and ns.bucket.objects == {}
+
+
+@_DB_GATE
+async def test_the_sweep_keeps_many_orphans_and_a_young_one(ns) -> None:
+    await _link(ns)
+    await _say(ns)
+    await _send(ns)
+    (named,) = ns.bucket.objects
+    ns.bucket.objects[named] = (PDF, datetime.now(UTC) - timedelta(days=9))
+    young = ns.bucket.orphan(ns.a, timedelta(minutes=30))
+    old = ns.bucket.orphan(ns.a, timedelta(hours=2))
+    other = ns.bucket.orphan(ns.b, timedelta(hours=2))
+    assert await _sweep(ns) == 1
+    assert set(ns.bucket.objects) == {named, young, other} and old not in ns.bucket.objects
+    many = {ns.bucket.orphan(ns.a, timedelta(hours=2)) for _ in range(group_files.MAX_ORPHANS + 1)}
+    assert await _sweep(ns) == 0 and many <= set(ns.bucket.objects)
+
+
+@_DB_GATE
+async def test_the_loop_sweeps_the_files_also_when_one_org_fails(ns, monkeypatch) -> None:
+    from gateway.routes.whatsapp import org_events
+
+    async def orgs() -> list[str]:
+        return [ns.b, ns.a]
+
+    async def one(org: str) -> int:
+        seen.append(org)
+        if org == ns.b:
+            raise object_store.ObjectStoreError("down")
+        return 1
+
+    seen: list[str] = []
+    monkeypatch.setattr(org_events, "_organization_ids", orgs)
+    monkeypatch.setattr(group_files, "sweep_objects", one)
+    async with tenant_engine_scope(ns.dsn):
+        await sweep.sweep_once()
+    assert seen == [ns.b, ns.a]
+
+
+async def test_the_purge_of_an_org_takes_its_objects(monkeypatch) -> None:
+    """No later sweep visits the org, so the purge door deletes them."""
+    bucket, org, other = Bucket(), str(uuid.uuid4()), str(uuid.uuid4())
+    monkeypatch.setattr(object_store, "enabled", lambda: bucket.on)
+    monkeypatch.setattr(object_store, "delete", bucket.delete)
+    monkeypatch.setattr(object_store, "list_keys", bucket.list)
+    for _ in range(30):
+        bucket.orphan(org, timedelta(0))
+    kept = bucket.orphan(other, timedelta(0))
+    bucket.delete_fault = True
+    assert await group_files.purge_objects(org) == 0
+    bucket.delete_fault = False
+    assert await group_files.purge_objects(org) == 30 and set(bucket.objects) == {kept}
+
+
+# ── The tenant and the log ──────────────────────────────────────────────────
+
+@_DB_GATE
+async def test_an_org_reads_no_file_of_another_org(ns) -> None:
+    cid = await _link(ns)
+    await _say(ns)
+    await _send(ns)
+    from sqlalchemy import text
+
+    async with kit.bound(ns.dsn, ns.b) as db:
+        for table in ("team_channel_files", "team_channel_file_drops"):
+            assert (await db.execute(text(f"SELECT count(*) FROM {table}"))).scalar_one() == 0
+        assert await files.used_bytes(db) == 0
+        assert await files.drop_channel(db, cid) == 0
+    with pytest.raises(DBAPIError):
+        async with kit.bound(ns.dsn, ns.b) as db:
+            await db.execute(text(
+                "INSERT INTO team_channel_file_drops (organization_id, object_key) "
+                "VALUES (CAST(:o AS uuid), 'k')"), {"o": ns.a})
+    assert _states(ns) == ["stored"]
+
+
+@_DB_GATE
+async def test_no_log_line_holds_a_name_a_group_or_a_key(ns, monkeypatch, caplog) -> None:
+    await _link(ns)
+    monkeypatch.setattr(group_files, "_log", structlog.get_logger(f"files-{TAG}"))
+    with kit.captured(monkeypatch, caplog) as shown:
+        await _say(ns, media_name="Quartz plan.pdf")
+        await _send(ns)
+        (key,) = ns.bucket.objects
+        await _unlink(ns)
+        ns.bucket.delete_fault = True
+        await _sweep(ns)
+        ns.bucket.delete_fault = False
+        await _sweep(ns)
+    out = shown()
+    assert "file_stored" in out and "team_chats.files_delete_failed" in out
+    assert kit.leaks(out, "Quartz plan", key, key.rsplit("/", 1)[1]) == []

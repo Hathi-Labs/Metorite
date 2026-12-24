@@ -353,6 +353,12 @@ async def purge_organization(
         ) from exc
     plans: list[TeardownPlan] = receipt.pop("before_delete", None) or []
     org_id = receipt.get("organization_id")
+    if org_id:
+        # FILES-1a (team_chats.md §7.15.4): the rows went with the org, and no
+        # sweep visits it again. So its files in the object store go here.
+        from gateway.routes.team_chats.group_files import purge_objects
+
+        await purge_objects(org_id)
     if not plans or not org_id:
         receipt["mailboxes"] = TeardownCounts().model_dump()
         return receipt
