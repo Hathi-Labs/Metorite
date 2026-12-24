@@ -77,6 +77,7 @@ import { cardOrderFor, cardsFor, dateLine, failedLines, seesApprovals, summaryLi
 import { myDayFeedOn, myDayFeedOnServer } from "./myDayFlag";
 import { BUILT_CARDS } from "./presets";
 import PinSuggestCard from "./PinSuggestCard";
+import FirstAsks from "./FirstAsks";
 import GetStartedCard from "./GetStartedCard";
 import { getStartedCardOn, getStartedCardOnServer } from "./getStartedFlag";
 import { pinSuggestOn, pinSuggestOnServer } from "./pinSuggestFlag";
@@ -300,6 +301,10 @@ export default function MyDay() {
           BELOW the capture box, so the box never moves under the cursor when the
           card appears. It draws nothing until its reads answer, and nothing once hidden. */}
       {getStartedOn && !accessLoading ? <GetStartedCard className="mt-4" /> : null}
+
+      {/* The first asks (OB-10): three clicks for a new member, from the welcome
+          answer. A feed card that needs an act takes their place. */}
+      {getStartedOn && !accessLoading ? <FirstAsks cards={fromFeed ? feedAnswer?.cards : null} className="mt-4" /> : null}
 
       {/* The brief card (BR-2c-2): a component of its own above both
           layouts, outside the feed flag. It draws nothing on a 404. */}
