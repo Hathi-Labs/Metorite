@@ -185,7 +185,7 @@ def apps(world, monkeypatch):  # noqa: F811
     async def setup() -> None:
         w.stock = await _app(w, OWEN, _stock(w.stock_id, w.exports))
         await _roles(w, w.stock, {"clerk": [ANA, BEN]})
-        w.mine = await _item(w, w.stock, title="Bolt", qty=5, margin=40, cost=700, who=ANA_LOW)
+        w.mine = await _item(w, w.stock, title="Bolt", qty=5, margin=40, cost=7000000000013, who=ANA_LOW)
         w.other = await _item(w, w.stock, title="Nut", qty=9, margin=60, cost=800, who=BEN)
         w.report = await _app(w, BEN, _report(w.report_id, w.stock))
 
@@ -241,7 +241,8 @@ def test_r8_with_an_export_b_gets_the_exported_fields_only(apps) -> None:
         ("one", "ran", f"app:{w.stock}.item.get", w.stock, 1, True, 1)]
     assert rows[2]["outcome"] == "not_found" and "reason" not in rows[2]
     text = json.dumps(rows)
-    for secret in ("Bolt", "Nut", "700", w.mine):
+    # 13 digits: a random id of an audit row can hold "700", and it cannot hold this.
+    for secret in ("Bolt", "Nut", "7000000000013", w.mine):
         assert secret not in text
     assert not _audits(w, w.stock, ANA)
 
@@ -568,7 +569,7 @@ async def _staff_app(w: Any, gives: list[str]) -> tuple[str, str]:
     """Version 1 with no level, installed for ``ops``, one record, and B reads it."""
     mid = _mid()
     pid = await _app(w, OWEN, _staff(mid, gives))
-    w.person = await _item(w, pid, title="Kim", qty=1, salary=7100)
+    w.person = await _item(w, pid, title="Kim", qty=1, salary=7100000000013)
     _swap(w, w.report, _report(w.report_id, pid))
     return mid, pid
 
@@ -606,7 +607,7 @@ def test_r8_a_level_that_comes_later_closes_the_field_for_an_older_install(apps,
         return out
 
     got = _run(w, go)
-    data = {"title": "Kim", "salary": 7100, "total": 7101}
+    data = {"title": "Kim", "salary": 7100000000013, "total": 7100000000014}
     assert [r["data"] for r in got["before"][1]["records"]] == [data]
     status, text = got["refused"]
     assert status == 422 and "is personal, so no export gives it" in text, text
@@ -640,7 +641,7 @@ def test_r8_an_export_with_no_field_left_is_the_one_404(apps, levels_on) -> None
                 await _list(w, ANA, {"filter": [{"field": "salary", "op": "gt", "value": 1}]})]
 
     before, listed, after, gone, one, asked = _run(w, go)
-    assert before[1]["records"][0]["data"] == {"salary": 7100} and len(listed) == 2
+    assert before[1]["records"][0]["data"] == {"salary": 7100000000013} and len(listed) == 2
     assert after == one == asked == MISS and gone == []
 
 
@@ -731,7 +732,7 @@ def test_r8_a_reveal_in_a_gives_no_sensitive_field_through_b(apps, levels_on, le
         mid = _mid()
         pid = await _app(w, OWEN, doc(mid, ["title"]))
         await _roles(w, pid, {"hr": [ANA], "plain": [BEN]})
-        rid = await _item(w, pid, title="Kim", qty=1, salary=7100)
+        rid = await _item(w, pid, title="Kim", qty=1, salary=7100000000013)
         out: dict[str, Any] = {"own": await _write_door(w.a, ANA, pid, "find", {})}
         # A version that exports the two fields all the same, with its levels and with none.
         for said in (True, False):
@@ -749,14 +750,14 @@ def test_r8_a_reveal_in_a_gives_no_sensitive_field_through_b(apps, levels_on, le
         return out
 
     got = _run(w, go)
-    assert "7100" in json.dumps(got.pop("own"), default=str)
+    assert "7100000000013" in json.dumps(got.pop("own"), default=str)
     for key, answers in got.items():
         if key.startswith("hint"):
             assert len(set(answers)) == 1, (key, answers)
             continue
         assert [a[0] for a in answers] == [200] * 4, (key, answers)
         body = json.dumps(answers, default=str)
-        assert "Kim" in body and "7100" not in body and "7101" not in body, (key, body)
+        assert "Kim" in body and "7100000000013" not in body and "7100000000014" not in body, (key, body)
 
 
 def test_r8_an_app_reads_nothing_of_a_through_b(apps) -> None:
