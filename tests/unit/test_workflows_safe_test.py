@@ -104,6 +104,37 @@ def test_the_data_steps_run_for_real() -> None:
     assert out.node_results["no"]["status"] == "skipped"
 
 
+def _on_agent(op: str, right: Any) -> dict[str, Any]:
+    graph = _blocks("agent", CONFIG["agent"])
+    graph["blocks"][2] = {"id": "after", "type": "condition",
+                          "config": {"left": "{{step.result}}", "op": op, "right": right}}
+    return graph
+
+
+def test_a_step_that_read_a_stand_in_says_so() -> None:
+    """No data decided the branch, so a green run must not read as a proof."""
+    out = _walk(_on_agent("not_empty", None), _live([]))
+    assert out.status == "succeeded"
+    assert out.node_results["after"]["no_data_from"] == ["step"]
+    assert "no_data_from" not in out.node_results["step"]
+    out = _walk(_on_agent("gt", 5), _live([]))
+    assert (out.status, out.node_results["after"]["no_data_from"]) == ("failed", ["step"])
+
+
+def test_a_step_with_its_data_has_no_mark() -> None:
+    out = _walk(_blocks("agent", CONFIG["agent"]), _live([]))  # it reads the trigger
+    assert "no_data_from" not in out.node_results["after"]
+    graph = _blocks("approval", {})
+    graph["blocks"][2]["config"] = {"value": "{{step.approved}}"}
+    out = _walk(graph, _live([]))
+    assert out.outputs == [True]
+    assert "no_data_from" not in out.node_results["after"]
+    # A real run never gets the mark, also when a reference finds no value.
+    real = _on_agent("not_empty", None)
+    out = _walk(real, dataclasses.replace(_live([]), safe=False))
+    assert "no_data_from" not in out.node_results["after"]
+
+
 def test_a_real_run_still_acts() -> None:
     calls: list[str] = []
     services = dataclasses.replace(_live(calls), safe=False)

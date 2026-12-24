@@ -28,7 +28,7 @@ from gateway.routes.workflows.engine.handlers import (
     node_timeout,
     resolve_wait_seconds,
 )
-from gateway.routes.workflows.engine.safe import stand_in
+from gateway.routes.workflows.engine.safe import mark_no_data, stand_in
 
 #: Overall wall-clock budget for one run.
 RUN_TIMEOUT_SECS = 15 * 60.0
@@ -260,6 +260,7 @@ async def execute_workflow(
     # Nodes that never ran: "pending" while paused (they run on resume),
     # "skipped" on a finished run (untaken branch / after a failure / a stop).
     _mark_unrun(by_id, node_results, emit, "pending" if status == "paused" else "skipped")
+    mark_no_data(services, blocks, state, node_results)
     return RunOutcome(
         status=status,
         state=state,

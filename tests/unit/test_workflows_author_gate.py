@@ -86,6 +86,7 @@ from gateway.routes.workflows import (
     modules,
     publish,
     runs,
+    safe_test,
     search,
 )
 from gateway.routes.workflows import router as workflows_router
@@ -256,7 +257,7 @@ def reached(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             raise HTTPException(status_code=418, detail=f"{name} reached")
         return _fn
 
-    for module in (catalog, copilot, crud, modules, publish, runs, search):
+    for module in (catalog, copilot, crud, modules, publish, runs, safe_test, search):
         monkeypatch.setattr(module, "_tenant_session", _trip(module.__name__))
     return seen
 

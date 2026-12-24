@@ -20,9 +20,9 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from gateway.routes.workflows.core import (
+    AUTHOR_GATE,
     _tenant_session,
     _uid,
-    check_author,
     load_workflow_or_404,
     parse_jsonb,
     router,
@@ -62,14 +62,12 @@ async def _stored_input(db: Any, workflow_id: str, run_id: str) -> dict[str, Any
     return found if isinstance(found, dict) else {}
 
 
-@router.post("/{workflow_id}/safe-test", status_code=202)
+@router.post("/{workflow_id}/safe-test", status_code=202, dependencies=[AUTHOR_GATE])
 async def safe_test_workflow(
     workflow_id: str,
     body: SafeTestRequest,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    # Before the session: a refused caller learns nothing of the workflow.
-    await check_author(user)
     if body.from_run_id is not None and body.payload:
         raise HTTPException(
             status_code=422, detail="Send sample input or a past run, not both."

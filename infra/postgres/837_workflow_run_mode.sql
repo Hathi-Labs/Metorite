@@ -21,6 +21,8 @@
 
 BEGIN;
 
+SET LOCAL lock_timeout = '5s';
+
 ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS run_mode TEXT;
 
 DO $$
