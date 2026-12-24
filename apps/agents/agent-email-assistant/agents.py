@@ -682,10 +682,11 @@ _SEND_UNCONFIRMED = (
 
 
 #: Task 6754: the mail went, and the database lost the change of the Drafts folder.
-_SENT_DRAFT_LEFT = (
-    "Draft sent. It still shows in Drafts, because the database did not answer. "
+_DRAFT_LEFT = (
+    "It still shows in Drafts, because the database did not answer. "
     "Tell the member that it went out. Do not send it again."
 )
+_SENT_DRAFT_LEFT = f"Draft sent. {_DRAFT_LEFT}"
 
 
 async def _post_mail(path: str, body: dict[str, Any]) -> Any:
@@ -10709,7 +10710,10 @@ async def send_draft(account_id: str, draft_id: str) -> str:
         res = await _held_card(
             {"kind": "draft", "account_id": account_id, "draft_id": draft_id},
             "Not sent", "The draft was not sent.")
-        return res if isinstance(res, str) else _held_sent_text(res, "Draft sent")
+        if isinstance(res, str):
+            return res
+        said = _held_sent_text(res, "Draft sent")
+        return f"{said} {_DRAFT_LEFT}" if res.get("recorded") is False else said
     sender = await _mailbox_name(account_id)
     if sender is None:
         return (

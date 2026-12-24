@@ -4,8 +4,11 @@
 // Mutation: drop the `recorded === false` block of `sendDraft` in `api.ts`.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { saveDraft, sendDraft, SENT_DRAFT_STAYS } from "./api";
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => "/chat" }));
+
+import { saveDraft, saveDraftText, sendDraft, SENT_DRAFT_STAYS } from "./api";
 import { useEmailStore } from "./emailStore";
+import { sendDraftReply } from "@/components/email/EmailToolCards";
 
 const answers = (body: unknown) =>
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status: 200 })));
@@ -32,6 +35,38 @@ describe("a sent draft that stays in Drafts", () => {
     answers({ sent: true });
     await expect(sendDraft("acc-1", "d-3")).resolves.toMatchObject({ sent: true });
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("a chat reply stops only the same text on the row id of a stuck draft (task 6779)", async () => {
+    // On IMAP the save of the chat card returns the row id of the stuck draft.
+    let recorded: boolean | undefined = false;
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.endsWith("/drafts/save")) return new Response(JSON.stringify({ created: true, id: "d-4" }));
+      sent.push(url);
+      return new Response(JSON.stringify({ sent: true, recorded }));
+    }));
+    expect(await sendDraftReply("acc-1", "m-1", "First reply")).toBe("stays");
+    expect(await sendDraftReply("acc-1", "m-1", "First reply")).toBe("stays");
+    expect(sent).toHaveLength(1);
+    recorded = undefined;
+    expect(await sendDraftReply("acc-1", "m-2", "Another reply")).toBe("sent");
+    expect(sent).toHaveLength(2);
+  });
+
+  it("a chat reply goes when the Email app sent the stuck draft", async () => {
+    answers({ sent: true, recorded: false });
+    await sendDraft("acc-1", "d-5");
+    answers({ id: "d-5", created: true, sent: true });
+    expect(await sendDraftReply("acc-1", "m-1", "A new reply")).toBe("sent");
+  });
+
+  it("the Email app can send a new chat reply that was only saved on that row id", async () => {
+    answers({ id: "d-6", created: true, sent: true, recorded: false });
+    expect(await sendDraftReply("acc-1", "m-1", "First reply")).toBe("stays");
+    answers({ id: "d-6", created: true, sent: true });
+    await saveDraftText("acc-1", "m-2", "Another reply");
+    await expect(sendDraft("acc-1", "d-6")).resolves.toMatchObject({ sent: true });
   });
 
   it("closes the notice first, and then shows the error behind it", () => {

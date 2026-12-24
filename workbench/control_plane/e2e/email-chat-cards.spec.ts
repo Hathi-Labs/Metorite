@@ -229,6 +229,38 @@ test.describe("the Email chat cards send the same payload", () => {
     ]);
   });
 
+  test("a reply that went out while its draft stays says so on the card", async ({ page }) => {
+    await startTurn(page, DRAFT);
+    await page.evaluate(() => {
+      const before = window.fetch;
+      window.fetch = async (input, init) =>
+        String(input instanceof Request ? input.url : input).includes("/api/email/drafts/send")
+          ? new Response(JSON.stringify({ sent: true, recorded: false }), { status: 200 })
+          : before(input, init);
+    });
+    await cardWith(page, "Draft reply").getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Send", exact: true }).click();
+    const card = page.locator('[data-email-card="draft"]');
+    await expect(card.getByRole("status")).toHaveText(
+      "Your email was sent, but it still shows in Drafts. Do not send it again.",
+    );
+    await expect(card.getByRole("button", { name: "Send", exact: true })).toHaveCount(0);
+    const shots = process.env.CARD_SHOTS;
+    if (!shots) return;
+    for (const dark of [false, true]) {
+      await page.evaluate((d) => {
+        document.documentElement.classList.toggle("dark", d);
+        document.documentElement.classList.toggle("light", !d);
+      }, dark);
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.waitForTimeout(500);
+        await card.scrollIntoViewIfNeeded();
+        await page.screenshot({ path: `${shots}/${width}-${dark ? "dark" : "light"}.png` });
+      }
+    }
+  });
+
   test("Disable reads the rule, then writes it back with enabled off", async ({ page }) => {
     await startTurn(page, RULE_EVENT);
     const card = cardWith(page, "Created rule: Invoices");

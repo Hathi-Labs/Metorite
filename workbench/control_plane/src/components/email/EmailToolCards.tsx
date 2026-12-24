@@ -50,7 +50,7 @@ import { useContext, useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import {
-  saveDraftText, sendDraft, deleteRule, listRules, updateRule,
+  saveDraftText, sendDraft, SENT_DRAFT_STAYS, deleteRule, listRules, updateRule,
   fetchFullBody, updateEmail as patchEmail, updateEmailLabels, getEmail, listThread,
   deleteLearnedPattern, deleteRulePattern,
   type FullBodyResponse,
@@ -620,12 +620,21 @@ function CardHead({
 // `e2e/email-chat-cards.spec.ts`, which ran green on `main` first.
 
 /** Send a draft reply: save the text as the draft, then send that draft.
- *  "saved" when the save named no draft id, so the draft stays in Drafts. */
-export async function sendDraftReply(accountId: string, messageId: string, body: string): Promise<"sent" | "saved"> {
+ *  "saved" when the save named no draft id, so the draft stays in Drafts.
+ *  "stays" when the reply went out and Drafts still shows it (task 6779). */
+export async function sendDraftReply(
+  accountId: string, messageId: string, body: string,
+): Promise<"sent" | "saved" | "stays"> {
   const res = await saveDraftText(accountId, messageId, body);
   if (!res?.id) return "saved";
-  await sendDraft(accountId, res.id);
-  return "sent";
+  try {
+    const out = await sendDraft(accountId, res.id, undefined, body);
+    return out?.recorded === false ? "stays" : "sent";
+  } catch (err) {
+    // The same reply went out before in this visit, so nothing went now.
+    if (err instanceof Error && err.message === SENT_DRAFT_STAYS) return "stays";
+    throw err;
+  }
 }
 
 /** Turn a rule on or off: read the account's rules, and write the whole
@@ -688,7 +697,7 @@ function DraftResultCard({
   const [body, setBody] = useState(initial);
   // A draft that the tool saved after a yes on its card starts saved
   // (EM-G11c1b), so its Save cannot make a second provider draft.
-  const [state, setState] = useState<"idle" | "saving" | "saved" | "sending" | "sent" | "error">(
+  const [state, setState] = useState<"idle" | "saving" | "saved" | "sending" | "sent" | "stays" | "error">(
     () => draftCardStart(raw),
   );
 
@@ -720,7 +729,7 @@ function DraftResultCard({
     }
   };
 
-  const done = state === "saved" || state === "sent";
+  const done = state === "saved" || state === "sent" || state === "stays";
   const acting = state === "saving" || state === "sending";
 
   // The draft waits on the member until it is saved or sent, so it never
@@ -742,6 +751,11 @@ function DraftResultCard({
       <div className="flex flex-wrap items-center gap-2 mt-1.5">
         {state === "sent" ? (
           <Badge tone="success" icon="Send">Sent</Badge>
+        ) : state === "stays" ? (
+          <>
+            <Badge tone="success" icon="Send">Sent</Badge>
+            <span role="status" className="text-[11px] text-muted-foreground">{SENT_DRAFT_STAYS}</span>
+          </>
         ) : state === "saved" ? (
           <Badge tone="success" icon="CheckCircle2">Saved to Drafts</Badge>
         ) : (
