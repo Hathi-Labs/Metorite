@@ -177,6 +177,7 @@ def test_a_test_stage_inside_mains_cap_passes_as_on_main(done):
     _repo, res = done
     assert res.returncode == 0, res.stdout + res.stderr
     assert "PASS" in res.stdout
+    assert "passed no verdict" not in res.stdout, "the tests got less than the cap of main"
 
 
 def _case_a_picker_that_ignores_the_stop_is_killed_and_fails(repo):
