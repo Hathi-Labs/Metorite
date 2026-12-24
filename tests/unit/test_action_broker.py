@@ -62,6 +62,9 @@ class _FakeSession:
         self.select_rows = select_rows if select_rows is not None else []
         #: What an UPDATE reports it changed. 0 models "no such pending row".
         self.update_rowcount = 1
+        #: A test sets this to fail or to refuse one UPDATE, by its parameters.
+        #: It may raise, or return the row count.
+        self.on_update = None
 
     def execute(self, stmt, params=None):
         sql = str(stmt)
@@ -69,6 +72,8 @@ class _FakeSession:
         if sql.lstrip().upper().startswith("SELECT"):
             return _FakeResult(self.select_rows)
         if sql.lstrip().upper().startswith("UPDATE"):
+            if self.on_update is not None:
+                return _FakeResult([], rowcount=self.on_update(params))
             return _FakeResult([], rowcount=self.update_rowcount)
         return _FakeResult([])
 
@@ -456,3 +461,259 @@ def test_the_queue_opens_no_unbound_session() -> None:
     for fn in (broker.enqueue, broker.list_pending, broker.read_pending,
                broker.read_decided, broker.approve, broker.reject):
         assert "organization_id" not in inspect.signature(fn).parameters, fn.__name__
+
+
+# ── AP-BUG-4: a handler that raises, and two approves of one action ──────────
+# ``waiting_on_me.md`` §8 holds F1 to F9. The real-database half is
+# ``test_action_broker_tenancy_r8.py``. Mutations that these tests catch (R7):
+# drop ``except Exception``. Drop ``only_from="pending"``. Ignore the return of
+# the claim. Drop the cancel branch. Do not raise the cancel again. Put
+# ``str(exc)`` in the result. Write ``pending`` in place of ``failed``. Move the
+# try into ``execute``. Drop ``only_from="approved"`` on a final mark.
+
+_STOPPED = (
+    "This action stopped with an error. It may have run. "
+    "Check the result before you do it again."
+)
+_LOST = (
+    "This action is already decided, or it could not be saved. "
+    "This request did nothing. Refresh and look again."
+)
+_PRIVATE = "zoho said 500 for alice@customer.test"
+
+
+class _Log:
+    """The broker's log, recorded. Each entry holds all that the call passed."""
+
+    def __init__(self) -> None:
+        self.lines: list[tuple[str, dict]] = []
+
+    def _add(self, event, *args, **kw):
+        assert not args
+        self.lines.append((event, kw))
+
+    # No ``exception`` method: it adds the traceback, so a call to it fails.
+    debug = info = warning = error = _add
+
+    def of(self, event: str) -> list[dict]:
+        return [kw for name, kw in self.lines if name == event]
+
+
+@pytest.fixture
+def broker_log(monkeypatch) -> _Log:
+    from action_broker import broker
+
+    log = _Log()
+    monkeypatch.setattr(broker, "_log", log)
+    return log
+
+
+def _marks(fake) -> list[tuple[str, str | None, dict | None]]:
+    """Each status write: the new status, the status it needs, the result."""
+    import json
+
+    return [
+        (p["status"], p["only_from"], json.loads(p["result"]) if p["result"] else None)
+        for p in fake.statements("UPDATE")
+    ]
+
+
+def _queue_one(fake, handler) -> str:
+    row = _pending_row()
+    fake.select_rows = [row]
+    register_action_handler(row["action"], handler)
+    return str(row["id"])
+
+
+def _runtime_error() -> Exception:
+    return RuntimeError(_PRIVATE)
+
+
+def _http_exception() -> Exception:
+    from fastapi import HTTPException
+
+    return HTTPException(status_code=409, detail=_PRIVATE)
+
+
+@pytest.mark.parametrize("make, name", [
+    (_runtime_error, "RuntimeError"), (_http_exception, "HTTPException"),
+])
+def test_a_raise_marks_the_row_failed_with_fixed_words(_fake_db, broker_log, make, name):
+    """F1, F2 and F3."""
+    async def _h(p):
+        raise make()
+
+    action_id = _queue_one(_fake_db, _h)
+    res = asyncio.run(approve(action_id, "user:vijay"))
+    assert res == {"ok": False, "status": "failed", "action_id": action_id, "error": _STOPPED}
+    assert _marks(_fake_db) == [
+        ("approved", "pending", None),
+        ("failed", "approved",
+         {"ok": False, "error": _STOPPED, "outcome": "unknown", "cause": "error"}),
+    ]
+    # The line holds the class only, and nothing else holds the text.
+    assert broker_log.lines == [("action_broker.handler_failed", {
+        "action": "clickup.comment", "action_id": action_id, "error_type": name,
+    })]
+    assert _PRIVATE not in repr((res, _fake_db.executed, broker_log.lines))
+
+
+def test_a_refusal_of_the_handler_keeps_its_own_error(_fake_db, broker_log):
+    """F4."""
+    async def _h(p):
+        return {"ok": False, "error": "This run stopped at its gate."}
+
+    res = asyncio.run(approve(_queue_one(_fake_db, _h), "user:vijay"))
+    assert res["status"] == "failed" and res["error"] == "This run stopped at its gate."
+    claim, final = _marks(_fake_db)
+    assert claim == ("approved", "pending", None)
+    assert final[:2] == ("failed", "approved")
+    assert final[2]["error"] == "This run stopped at its gate."
+    assert "outcome" not in final[2]
+    assert broker_log.lines == []
+
+
+def test_a_lost_claim_runs_nothing_and_writes_nothing_more(_fake_db):
+    """F5, the loser: the read said ``pending``, and the claim changed no row."""
+    called: list = []
+
+    async def _h(p):
+        called.append(p)
+
+    action_id = _queue_one(_fake_db, _h)
+    _fake_db.on_update = lambda params: 0
+    res = asyncio.run(approve(action_id, "user:vijay"))
+    assert not called
+    assert res == {"ok": False, "action_id": action_id, "error": _LOST}
+    assert _marks(_fake_db) == [("approved", "pending", None)]
+
+
+def test_a_claim_that_the_database_refuses_runs_nothing(_fake_db):
+    """F6."""
+    called: list = []
+
+    async def _h(p):
+        called.append(p)
+
+    def _down(params):
+        raise RuntimeError("db down")
+
+    action_id = _queue_one(_fake_db, _h)
+    _fake_db.on_update = _down
+    res = asyncio.run(approve(action_id, "user:vijay"))
+    assert not called
+    assert res["ok"] is False and res["error"] == _LOST
+    assert len(_marks(_fake_db)) == 1
+
+
+def test_a_cancel_marks_the_row_failed_and_reaches_the_caller(_fake_db, broker_log):
+    """F7."""
+    async def _run() -> bool:
+        started = asyncio.Event()
+
+        async def _h(p):
+            started.set()
+            await asyncio.Event().wait()
+
+        action_id = _queue_one(_fake_db, _h)
+        task = asyncio.create_task(approve(action_id, "user:vijay"))
+        await asyncio.wait_for(started.wait(), 5)
+        task.cancel()
+        await asyncio.wait({task}, timeout=5)
+        return task.cancelled()
+
+    assert asyncio.run(_run()) is True
+    assert _marks(_fake_db)[1:] == [
+        ("failed", "approved",
+         {"ok": False, "error": _STOPPED, "outcome": "unknown", "cause": "interrupted"}),
+    ]
+    (line,) = broker_log.of("action_broker.handler_failed")
+    assert line["error_type"] == "CancelledError"
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, SystemExit])
+def test_a_stop_of_the_process_is_not_caught(_fake_db, stop):
+    async def _h(p):
+        raise stop
+
+    coro = approve(_queue_one(_fake_db, _h), "user:vijay")
+    with pytest.raises(stop):
+        coro.send(None)
+    assert [m[0] for m in _marks(_fake_db)] == ["approved"]
+
+
+@pytest.mark.parametrize("status", ["failed", "approved"])
+def test_a_decided_row_refuses_a_second_approve(_fake_db, status):
+    """F8."""
+    called: list = []
+
+    async def _h(p):
+        called.append(p)
+
+    action_id = _queue_one(_fake_db, _h)
+    _fake_db.select_rows[0]["status"] = status
+    res = asyncio.run(approve(action_id, "user:vijay"))
+    assert res["ok"] is False and status in res["error"]
+    assert not called and _marks(_fake_db) == []
+
+
+@pytest.mark.parametrize("run", [execute, submit])
+def test_a_raise_still_passes_through_execute_and_submit(run):
+    """F9. ``apps/tools.py`` and ``apps/actions.py`` read the raise."""
+    async def _h(p):
+        raise RuntimeError(_PRIVATE)
+
+    register_action_handler("clickup.comment", _h)
+    p = propose("agent:x", "clickup.comment", "task:1", {}, authority=AuthorityTier.AUTONOMOUS)
+    with pytest.raises(RuntimeError, match="zoho said 500"):
+        asyncio.run(run(p))
+
+
+async def _raises(p):
+    raise RuntimeError(_PRIVATE)
+
+
+async def _refuses(p):
+    return {"ok": False, "error": "no"}
+
+
+async def _works(p):
+    return "written"
+
+
+@pytest.mark.parametrize("handler, ok, status, error", [
+    (_works, True, "applied", None),
+    (_refuses, False, "failed", "no"),
+    (_raises, False, "failed", _STOPPED),
+])
+def test_a_final_mark_that_changes_no_row_is_logged(
+    _fake_db, broker_log, handler, ok, status, error,
+):
+    """The answer to the person does not change, and the log names the action."""
+    action_id = _queue_one(_fake_db, handler)
+    _fake_db.on_update = lambda params: int(params["status"] == "approved")
+    res = asyncio.run(approve(action_id, "user:vijay"))
+    assert (res["ok"], res["status"], res.get("error")) == (ok, status, error)
+    assert {m[1] for m in _marks(_fake_db)[1:]} == {"approved"}
+    assert broker_log.of("action_broker.settle_failed") == [
+        {"action": "clickup.comment", "action_id": action_id, "status": status},
+    ]
+
+
+def test_a_result_that_json_cannot_encode_still_marks_applied(_fake_db, broker_log):
+    """The action ran, so ``applied`` is the truth. Only its result is lost."""
+    value = {"at": object()}
+
+    async def _h(p):
+        return value
+
+    action_id = _queue_one(_fake_db, _h)
+    res = asyncio.run(approve(action_id, "user:vijay"))
+    assert res["ok"] is True and res["status"] == "applied" and res["result"] is value
+    assert _marks(_fake_db) == [
+        ("approved", "pending", None),
+        ("applied", "approved", {"ok": True, "result_not_stored": True}),
+    ]
+    assert broker_log.lines == [("action_broker.result_not_stored", {
+        "action": "clickup.comment", "action_id": action_id, "status": "applied",
+    })]

@@ -49,6 +49,7 @@ registered handlers, and it is dormant until ``CRM_ZOHO_SYNC`` is turned on.
 """
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -423,7 +424,8 @@ def read_pending(limit: int = READ_PENDING_MAX) -> list[dict[str, Any]]:
 
 #: The statuses of an action that a person decided. ``approved`` runs now,
 #: ``applied`` ran and ``rejected`` never runs. ``failed`` is not here: the
-#: write did not happen, so nothing was handled.
+#: handler refused the work, or it stopped with an error and the outcome is
+#: unknown (AP-BUG-4). A person must look, so nothing was handled.
 DECIDED_STATUSES: tuple[str, ...] = ("approved", "applied", "rejected")
 #: The most rows :func:`read_decided` returns.
 READ_DECIDED_MAX = 15
@@ -585,12 +587,76 @@ def reject(action_id: str, reviewed_by: str) -> dict[str, Any]:
     return {"ok": True, "status": "rejected", "action_id": action_id}
 
 
+#: What a person reads after a handler raised or a cancel stopped it. An
+#: outside act can come before the raise, so it never says that nothing ran.
+STOPPED_WITH_ERROR = (
+    "This action stopped with an error. It may have run. "
+    "Check the result before you do it again."
+)
+#: What a person reads when :func:`approve` did not get the row.
+CLAIM_LOST = (
+    "This action is already decided, or it could not be saved. "
+    "This request did nothing. Refresh and look again."
+)
+
+
+def _settle(action_id: str, action: str, status: str, result: dict[str, Any]) -> None:
+    """Write the final status of an action that :func:`approve` claimed.
+
+    It changes the row only while it is ``approved``. The value of a handler
+    can be one that JSON or ``jsonb`` refuses. The action ran all the same, so
+    a second write keeps the status and drops the value. When no write changes
+    the row, one log line names the action, and the row stays ``approved``.
+    """
+    if _mark(action_id, status, result=result, only_from="approved"):
+        return
+    if "result" in result:
+        bare = {k: v for k, v in result.items() if k != "result"}
+        bare["result_not_stored"] = True
+        if _mark(action_id, status, result=bare, only_from="approved"):
+            _log.warning("action_broker.result_not_stored",
+                         action=action, action_id=action_id, status=status)
+            return
+    _log.error("action_broker.settle_failed",
+               action=action, action_id=action_id, status=status)
+
+
+def _settle_stopped(
+    action_id: str, action: str, exc: BaseException, cause: str,
+) -> dict[str, Any]:
+    """Mark a claimed action ``failed`` after its handler stopped. Never awaits.
+
+    The text of ``exc`` can hold a provider answer or a person's data. So it
+    goes nowhere, and the log line holds the class only.
+    """
+    _log.error("action_broker.handler_failed",
+               action=action, action_id=action_id, error_type=type(exc).__name__)
+    _settle(action_id, action, "failed", {
+        "ok": False, "error": STOPPED_WITH_ERROR, "outcome": "unknown", "cause": cause,
+    })
+    return {"ok": False, "status": "failed", "action_id": action_id,
+            "error": STOPPED_WITH_ERROR}
+
+
 async def approve(action_id: str, reviewed_by: str) -> dict[str, Any]:
     """Approve a pending action and execute it via its registered handler.
 
-    Fails CLOSED: a missing/non-pending row is not run; a handler error marks
-    the row ``failed`` (not ``applied``). The handler result is persisted.
-    A run with no person present gets a refusal (:func:`_refuse_no_person`).
+    Fails CLOSED (AP-BUG-4, ``waiting_on_me.md`` §8):
+
+    * a missing or non-pending row is not run;
+    * the row moves from ``pending`` to ``approved`` before the handler runs.
+      When that claim changes no row, another approve has it or the write
+      failed. Then nothing runs;
+    * a handler that answers ``ok: False`` marks the row ``failed`` with its
+      own error;
+    * a handler that raises marks the row ``failed`` with fixed words, because
+      the act may have run. ``execute`` and ``submit`` still let a raise pass;
+    * a cancel does the same, and then the cancel goes on to the caller.
+
+    No path puts a row back to ``pending``. A killed process can still leave a
+    row ``approved``, and nobody can run that row again. The handler result is
+    persisted. A run with no person present gets a refusal
+    (:func:`_refuse_no_person`).
     """
     refused = _refuse_no_person("approve", action_id, reviewed_by)
     if refused is not None:
@@ -601,12 +667,19 @@ async def approve(action_id: str, reviewed_by: str) -> dict[str, Any]:
     if status != "pending":
         return {"ok": False, "error": f"action {action_id!r} is {status}, not pending"}
 
-    _mark(action_id, "approved", reviewed_by=reviewed_by)
-    res = await execute(proposal, member=reviewed_by)
+    if not _mark(action_id, "approved", reviewed_by=reviewed_by, only_from="pending"):
+        return {"ok": False, "action_id": action_id, "error": CLAIM_LOST}
+    try:
+        res = await execute(proposal, member=reviewed_by)
+    except asyncio.CancelledError as exc:
+        _settle_stopped(action_id, proposal.action, exc, "interrupted")
+        raise
+    except Exception as exc:
+        return _settle_stopped(action_id, proposal.action, exc, "error")
     if res.get("ok"):
-        _mark(action_id, "applied", result=res)
+        _settle(action_id, proposal.action, "applied", res)
         return {"ok": True, "status": "applied", "action_id": action_id, "result": res.get("result")}
-    _mark(action_id, "failed", result=res)
+    _settle(action_id, proposal.action, "failed", res)
     return {"ok": False, "status": "failed", "action_id": action_id, "error": res.get("error")}
 
 
