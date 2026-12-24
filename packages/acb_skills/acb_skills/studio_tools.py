@@ -7252,6 +7252,10 @@ async def _record_runs(pid: str, name: str, record_id: str, after: Any,
 #   merges the ``set`` and takes the class from ``uses``. With no ``action``,
 #   the tool takes the first PLAIN action of its verb, as before.
 #
+# * The PDF of a record (BRAIN-3). ``pdf_field`` of the update tool asks for one
+#   PDF in that file field, through ``object:<name>.render``. Dark behind
+#   STUDIO_CHAT_RENDER_ORGS. Fence: ``tests/unit/test_studio_chat_render.py``.
+#
 # ⚠️ Only a 200 of a resend is a saved change. No other answer gives ``ok``
 # or ``saved`` True. No tool here names the route that decides a request, so
 # Mira cannot approve her own change. No tool here asks with a confirmation
@@ -7418,6 +7422,27 @@ WRITE_REFUSALS: dict[str, str] = {
 }
 
 
+#: BRAIN-3. The client limit of the resend of a render, in seconds. The door waits
+#: up to 8 s for a turn of the renderer and 13 s for the PDF, between two sessions.
+RENDER_TIMEOUT = 45.0
+#: The ``uses`` of a render: the object and the verb, in the groups of :data:`_WRITE_USES`.
+_RENDER_USES = r"^object:([a-z][a-z0-9_]{0,47})\.(render)$"
+_PDF_OFF = ("PDFs from chat are not open for this organization yet, so nothing was sent. Tell the "
+            "member to make the PDF in the app.")
+_PDF_ALONE = ("With pdf_field, send no data and no action: the PDF shows the record as it is. "
+              "Nothing was sent.")
+_BAD_PDF_FIELD = ("The pdf_field is the key of one file field of the object. Read the package for "
+                  "the keys. Nothing was sent.")
+_NO_RENDER_ACTION = ("This app declares no action that makes the PDF of {object}. Add an action "
+                     "with the uses object:{object}.render to the manifest in Studio, then try "
+                     "again." + _OR_PUBLISH)
+_PDF_MADE = "The PDF is made and saved in the record. The chat shows its link."
+_PDF_STAYS = ("{message} No PDF was made, and the approval stays. Call this tool again in a moment "
+              "with only the request_id.")
+_PDF_REFUSED = ("{message} No PDF was made. To ask the member again, call this tool with "
+                "pdf_field and no request_id.")
+
+
 def _detail_code(reply: _Reply) -> tuple[str, str]:
     """The ``code`` and the ``message`` of a door refusal, or two empty texts."""
     detail = reply.data.get("detail") if isinstance(reply.data, dict) else None
@@ -7500,6 +7525,79 @@ def _resent(reply: _Reply, verb: str, rid: str) -> dict[str, Any]:
                    note=frame.note(f"{_SAVED_NOTE[verb]} {_RECORDS_NOTE}"))
 
 
+def _chat_render() -> bool:
+    """True when the org of the run is on ``STUDIO_CHAT_RENDER_ORGS`` (BRAIN-3). The org is
+    :func:`_run_org`, never an argument (R5). It fails closed."""
+    try:
+        from acb_common.studio_flags import chat_render_on
+
+        return chat_render_on(_run_org() or None)
+    except Exception:  # fail closed
+        return False
+
+
+def _rendered(reply: _Reply, package_id: str, name: str, rid: str) -> dict[str, Any]:
+    """BRAIN-3. The result of the resend of a render: the ids, the size and the name of
+    the file, and no byte of it. The name holds the title of a record, so it is framed. The
+    note is last, because the stream of the chat cuts a long result at its end."""
+    if not reply.ok:
+        code, message = _detail_code(reply)
+        if not message or code in WRITE_REFUSALS:
+            return _write_fail(reply, resend=True)
+        stays = reply.status in (423, 429) or reply.status >= 500
+        return _not_saved((_PDF_STAYS if stays else _PDF_REFUSED).format(
+            message=_line_of(message, 160)), reply, code)
+    data = reply.data if isinstance(reply.data, dict) else {}
+    made, rec = data.get("file"), data.get("record")
+    fid = _skill_path(made.get("id")) if isinstance(made, dict) else None
+    record = _skill_path(rec.get("id")) if isinstance(rec, dict) else None
+    size = made.get("size_bytes") if isinstance(made, dict) else None
+    if reply.status != 200 or fid is None or record is None or type(size) is not int:
+        return _not_saved(_WRITE_SHAPE, reply)
+    from acb_skills.untrusted import UntrustedFrame
+
+    frame = UntrustedFrame.new()
+    return _result(True, [], [], saved=True, status=200, request_id=rid, package_id=package_id,
+                   object=name, record_id=record, file_id=fid, size_bytes=size,
+                   file_name=frame.wrap("STUDIO FILE", _line_of(made.get("name") or "PDF", 130)),
+                   note=frame.note(_PDF_MADE))
+
+
+async def _record_pdf(package_id: Any, object: Any, record_id: Any, pdf_field: Any,
+                      data: Any, request_id: Any, action: Any) -> dict[str, Any]:
+    """BRAIN-3. The ask of one render. It sends the record id and the field, and the door
+    opens the card. The resend is :func:`_resend_by_request`, with the request_id alone."""
+    if not _chat_render():
+        return _not_saved(_PDF_OFF)
+    if str(request_id or "").strip():
+        return _not_saved(_RESEND_HAS_VALUES)
+    if str(action or "").strip() or _json_arg(data, dict) is not None:
+        return _not_saved(_PDF_ALONE)
+    pid = _skill_path(package_id) if str(package_id or "").strip() else None
+    if pid is None:
+        return _not_saved(_NO_PACKAGE_ID)
+    name, field = _ident(str(object or "").strip()), _ident(str(pdf_field).strip())
+    if name is None:
+        return _not_saved(_NO_OBJECT_NAME)
+    if field is None:
+        return _not_saved(_BAD_PDF_FIELD)
+    rec = _skill_path(record_id) if str(record_id or "").strip() else None
+    if rec is None:
+        return _not_saved(_NO_RECORD_ID)
+    try:
+        package = await _send("GET", _run_path(pid), None, miss=_PKG_UNREACHED)
+        if not package.ok:
+            return {**_record_read_fail(package), "saved": False}
+        declared = _plain_action(package, f"object:{name}.render")
+        if declared is None:
+            return _not_saved(_NO_RENDER_ACTION.format(object=name))
+        key, value = _ASK_MARKER
+        return _asked(await _send("POST", f"/studio/apps/{pid}/actions/{declared}?{key}={value}",
+                                  {"id": rec, "field": field}, miss=_ASK_MAYBE))
+    except _Refused as exc:
+        return _not_saved(str(exc))
+
+
 def _write_body(verb: str, record_id: Any, data: Any,
                 empty_ok: bool = False) -> dict[str, Any] | str:
     """The body of an ask, with exactly the keys of the door (``invoke._WRITE_KEYS``):
@@ -7579,8 +7677,21 @@ _RESEND_PATH = r"^/studio/apps/([0-9a-f-]{36})/actions/([a-z][a-z0-9_]{0,47})$"
 _WRITE_USES = r"^object:([a-z][a-z0-9_]{0,47})\.(create|update|delete)$"
 
 
+def _render_of(reply: _Reply, verb: str) -> str | None:
+    """BRAIN-3. The object of a request that is a render, for the update tool of an
+    org on the flag, else None. Then the resend is a render. With the flag off, a render
+    request is no change of a record, as before."""
+    call = reply.data.get("call") if isinstance(reply.data, dict) else None
+    query = call.get("query") if isinstance(call, dict) else None
+    if verb != "update" or not isinstance(query, list) or not _chat_render():
+        return None
+    uses = [p[1] for p in query if isinstance(p, list) and len(p) == 2 and p[0] == "uses"]
+    found = re.match(_RENDER_USES, uses[0]) if len(uses) == 1 and isinstance(uses[0], str) else None
+    return None if found is None else found.group(1)
+
+
 def _resend_target(reply: _Reply, verb: str, rid: str, pid: str | None,
-                   name: str | None) -> tuple[str, str] | str:
+                   name: str | None, uses_of: str = _WRITE_USES) -> tuple[str, str] | str:
     """The package id and the action id of a resend, from the member's own read of
     the request (fix round 1 of B2c-2c), or the sentence of a refusal.
 
@@ -7588,7 +7699,7 @@ def _resend_target(reply: _Reply, verb: str, rid: str, pid: str | None,
     own package, and whose ``uses`` names the verb of THIS tool. A package id or
     an object name that the call gives must match it. The door still checks the
     binding, the member and the digest of the stored call, so a wrong id fails
-    closed there too."""
+    closed there too. BRAIN-3: *uses_of* is the pattern of the ``uses``."""
     if reply.status == 404:
         return WRITE_REFUSALS["request_not_found"]
     data = reply.data if isinstance(reply.data, dict) else None
@@ -7605,7 +7716,7 @@ def _resend_target(reply: _Reply, verb: str, rid: str, pid: str | None,
         return _NOT_A_RECORD_REQUEST
     query = call.get("query") if isinstance(call.get("query"), list) else []
     uses = [p[1] for p in query if isinstance(p, list) and len(p) == 2 and p[0] == "uses"]
-    found = re.match(_WRITE_USES, uses[0]) if len(uses) == 1 and isinstance(uses[0], str) else None
+    found = re.match(uses_of, uses[0]) if len(uses) == 1 and isinstance(uses[0], str) else None
     if found is None:
         return _NOT_A_RECORD_REQUEST
     if found.group(2) != verb:
@@ -7621,7 +7732,7 @@ async def _resend_by_request(verb: str, rid: str, package_id: Any,
     and the object name. It reads the request as the member, then sends the
     action of the stored call with ``?request_id=`` and no body, as the resend
     with all the arguments does. F10b-2b: an *action* that the call gives must
-    be the action of the stored call."""
+    be the action of the stored call. BRAIN-3: a request of a render gives the file."""
     pid = _skill_path(package_id) if str(package_id or "").strip() else None
     if str(package_id or "").strip() and pid is None:
         return _not_saved(_NO_PACKAGE_ID)
@@ -7630,17 +7741,20 @@ async def _resend_by_request(verb: str, rid: str, package_id: Any,
         return _not_saved(_NO_OBJECT_NAME)
     try:
         reply = await _send("GET", f"/agent-access/requests/{rid}", None, miss=_REQUEST_UNREAD)
-        target = _resend_target(reply, verb, rid, pid, name)
+        pdf = _render_of(reply, verb)
+        target = _resend_target(reply, verb, rid, pid, name) if pdf is None else _resend_target(
+            reply, "render", rid, pid, name, _RENDER_USES)
         if isinstance(target, str):
             return _not_saved(target, reply, "request_not_found" if reply.status == 404 else "")
         subject, stored = target
         if action and action != stored:
             return _not_saved(_RESEND_OTHER_ACTION.format(action=action))
         sent = await _send("POST", f"/studio/apps/{subject}/actions/{stored}?request_id={rid}",
-                           None, miss=_RESEND_MAYBE)
+                           None, miss=_RESEND_MAYBE,
+                           timeout=15.0 if pdf is None else RENDER_TIMEOUT)
     except _Refused as exc:
         return _not_saved(str(exc))
-    return _resent(sent, verb, rid)
+    return _resent(sent, verb, rid) if pdf is None else _rendered(sent, subject, pdf, rid)
 
 
 def _named_problem(named: dict[str, Any] | None, action: str, verb: str,
@@ -7720,8 +7834,10 @@ async def _record_write(verb: str, package_id: Any, object: Any, request_id: Any
         if carried is not None:
             return _not_saved(carried)
         # Fix round 1 of B2c-2c: the next turn may not hold the package id and
-        # the object name, so the request_id alone is enough.
-        if not (str(package_id or "").strip() and str(object or "").strip()):
+        # the object name, so the request_id alone is enough. BRAIN-3: only the stored call
+        # says that the request is a render, so with the flag on an update reads it always.
+        named = str(package_id or "").strip() and str(object or "").strip()
+        if not named or (verb == "update" and _chat_render()):
             return await _resend_by_request(verb, rid, package_id, object, named_id)
     pid = _skill_path(package_id) if str(package_id or "").strip() else None
     if pid is None:
@@ -7784,6 +7900,7 @@ async def studio_record_create(
 async def studio_record_update(
     package_id: str = "", object: str = "", record_id: str = "",
     data: dict[str, Any] | None = None, request_id: str = "", action: str = "",
+    pdf_field: str = "",
 ) -> dict[str, Any]:
     """Change a record of an object of your Studio package, after the member approves it.
 
@@ -7794,8 +7911,11 @@ async def studio_record_update(
     you. After the member says so, call again with only the request_id. That
     call saves the approved change once. Only a result with saved true is saved.
     To run a named action of the app, give its id as action. An action that
-    sets fields may take no data.
+    sets fields may take no data. To make the PDF of the record, give pdf_field,
+    the key of a file field, with no data.
     """
+    if str(pdf_field or "").strip():
+        return await _record_pdf(package_id, object, record_id, pdf_field, data, request_id, action)
     return await _record_write("update", package_id, object, request_id, record_id, data,
                                action=action)
 

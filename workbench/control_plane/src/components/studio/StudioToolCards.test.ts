@@ -153,6 +153,38 @@ describe("a decided or expired request shows no buttons, also after a reload", (
   }
 });
 
+describe("the file card of a render (BRAIN-3)", () => {
+  const REC = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+  const FID = "7d3f5e4c-9f6b-4c8d-8eaf-2a3b4c5d6e7f";
+  const made: ToolEvent = {
+    id: "call-pdf", name: "studio_record_update", args: { request_id: RID }, status: "done",
+    result: JSON.stringify({
+      ok: true, errors: [], diff: [], saved: true, status: 200, request_id: RID, package_id: PKG, object: "claim",
+      record_id: REC, file_id: FID, size_bytes: 20480,
+      file_name: "<<<STUDIO FILE a1>>>\nClaim <b>1</b>.pdf\n<<<END STUDIO FILE a1>>>", note: "The PDF is made.",
+    }),
+  };
+
+  // Mutation: drop the `pdfs` map of StudioToolCards -> red.
+  it("draws one card with the name as text, the size and one link in a new tab", () => {
+    const html = renderToStaticMarkup(createElement(StudioToolCards, { toolEvents: [made, made] }));
+    expect(html.match(/data-studio-file=/g)).toHaveLength(1);
+    expect(html).toContain(`href="/api/studio/packages/${PKG}/objects/claim/records/${REC}/files/${FID}"`);
+    expect(html).toContain('target="_blank"');
+    expect(html).toContain("Claim &lt;b&gt;1&lt;/b&gt;.pdf");
+    expect(html).toContain("20 KB");
+    expect(html).toContain("Open PDF");
+    expect(html).not.toContain("<<<");
+    expect(html).not.toContain("data-studio-request");
+  });
+
+  it("keeps the phone layout: the name takes the first line and breaks", () => {
+    const src = code(read("components/studio/StudioToolCards.tsx"));
+    expect(src).toContain("min-w-0 basis-full items-center gap-2 sm:basis-0 sm:flex-1");
+    expect(src).toContain("min-w-0 break-words text-xs text-foreground");
+  });
+});
+
 describe("the wiring", () => {
   const card = read("components/studio/StudioToolCards.tsx");
   const live = code(card);

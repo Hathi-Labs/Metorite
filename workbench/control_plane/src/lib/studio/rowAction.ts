@@ -14,6 +14,7 @@
  */
 import { type RelationNames, displayValue, parseFields } from "./blocks";
 import type { FieldSpec } from "./fieldCheck";
+import { isSensitive, isWithheld } from "./fieldLevel";
 import { MAX_CONFIRM_TEXT_CHARS, MAX_FIXED_CHARS, MAX_ROW_FIXED, ROW_RESERVED_NAMES, type ViewDef } from "./manifest";
 import type { DeclaredAction } from "./realDoor";
 import type { Row } from "./dataDoor";
@@ -32,6 +33,8 @@ export interface RowAction {
   subject?: FieldSpec;
   /** OPM-1e-4. The question text in place of the default sentence. */
   confirmText?: string;
+  /** SHARE-2c-2. The bound fields that are sensitive. The run leaves out an arg whose value the server kept back. */
+  sensitive?: string[];
 }
 
 type Fixed = string | number | boolean;
@@ -119,9 +122,11 @@ export function rowActionsFor(
     const subject = subjectField(def.subject, keys, specs);
     const text = questionText(def.confirm_text);
     if (!declared || !label || !args || !fixed || subject === null || text === null) continue;
+    const sensitive = Object.values(args).filter((k) => isSensitive(specs?.find((f) => f.key === k)));
     out.push({
       action: declared.id, label, args, fixed, confirm: def.confirm === true || rowActionWrites(declared.uses),
       ...(subject ? { subject } : {}), ...(text ? { confirmText: text } : {}),
+      ...(sensitive.length ? { sensitive } : {}),
     });
   }
   return out;
@@ -147,17 +152,22 @@ export function parseRowActions(raw: unknown): RowAction[] {
     return [{
       action: o.action, label: o.label, args: bound, fixed, confirm: o.confirm !== false,
       ...(subject ? { subject } : {}), ...(text ? { confirmText: text } : {}),
+      ...(Array.isArray(o.sensitive) ? { sensitive: o.sensitive.filter((k): k is string => typeof k === "string") } : {}),
     }];
   });
 }
 
 /**
  * The body of one run: the constants, then each arg with the value of its field in `row`. A
- * missing value is null.
+ * missing value is null. SHARE-2c-2: an arg of a sensitive field whose value the server kept back is
+ * left out, because null would say that the field is empty.
  */
 export function rowArgs(spec: RowAction, row: Row): Record<string, unknown> {
   const out: Record<string, unknown> = { ...(spec.fixed ?? {}) };
-  for (const [arg, field] of Object.entries(spec.args)) out[arg] = row[field] ?? null;
+  for (const [arg, field] of Object.entries(spec.args)) {
+    if (spec.sensitive?.includes(field) && isWithheld({ sensitivity: "restricted" }, row[field])) continue;
+    out[arg] = row[field] ?? null;
+  }
   return out;
 }
 
@@ -166,7 +176,8 @@ export function rowArgs(spec: RowAction, row: Row): Record<string, unknown> {
  * or the value is empty. A relation reads its title from `names`, never its id (`displayValue`).
  */
 export function rowActionSubject(spec: RowAction, row: Row, names?: RelationNames): string | null {
-  if (!spec.subject) return null;
+  // SHARE-2c-2: a sensitive subject names no row, as a sensitive title does not.
+  if (!spec.subject || isSensitive(spec.subject)) return null;
   const text = displayValue(spec.subject, row[spec.subject.key], names).trim();
   return text || null;
 }

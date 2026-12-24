@@ -28,6 +28,9 @@
  * `lib/studio/studioCardState.test.ts`, `StudioToolCards.test.ts` and
  * `lib/chatCardConformance.test.ts`.
  *
+ * BRAIN-3: after the approval cards, this file draws ONE file card for each PDF that
+ * a resend made. Its one control opens the file through the guarded serve route.
+ *
  * STU-F5a: after the approval cards, this file also draws ONE live records
  * card for each read of `studio_record_list` (`StudioRecordsCard.tsx`). Its
  * rules live in `lib/studio/recordsCard.ts`, and its door is read-only for
@@ -39,6 +42,7 @@ import { useCallback, useRef, useState } from "react";
 import { APP_REQUESTS_KEY, decideRequest, readRequest, requestKey } from "@/app/integrations/lib/appRequests";
 import AppRequestCard from "@/components/AppRequestCard";
 import type { ToolEvent } from "@/components/MarkdownMessage";
+import Icon from "@/components/Icon";
 import RollupCard, { RollupBody, RollupHeader } from "@/components/RollupCard";
 import { StudioConnectCard } from "@/components/studio/StudioConnectCard";
 import { StudioRecordsCard } from "@/components/studio/StudioRecordsCard";
@@ -50,10 +54,12 @@ import { invalidate } from "@/lib/dataCache";
 import { openAssistant, useAskOutcome } from "@/lib/shell/assistant";
 import { connectCalls } from "@/lib/studio/connectCard";
 import { recordsCalls } from "@/lib/studio/recordsCard";
+import { OPEN_LABEL } from "@/lib/studio/recordPdfModel";
 import {
   TELL_LABEL,
   askedRequestIds,
   cardNote,
+  madePdfs,
   pressDecision,
   pressTell,
   rememberCard,
@@ -61,6 +67,7 @@ import {
   shownRequest,
   tellShows,
   type CardLocal,
+  type MadePdf,
 } from "@/lib/studio/studioCardState";
 import { useCachedResource } from "@/lib/useCachedResource";
 
@@ -152,23 +159,56 @@ export function StudioRequestCard({ requestId, sessionId }: { requestId: string;
   );
 }
 
+/** The words of the title row of a file card. */
+const PDF_TITLE = "PDF";
+
+/** The card of ONE PDF that Mira made (BRAIN-3): its name, its size and one link. */
+export function StudioFileCard({ pdf }: { pdf: MadePdf }) {
+  return (
+    <div className={SLOT_CLASS} data-studio-file={pdf.fileId}>
+      <RollupCard id={`studio-file:${pdf.fileId}`} title={PDF_TITLE} icon="FileText" header="own">
+        <section aria-label={PDF_TITLE} className={CARD_FRAME_CLASS}>
+          <RollupHeader />
+          <RollupBody className="flex flex-wrap items-center gap-2 pt-1.5">
+            {/* On a phone the name takes the first line, and the link wraps below it, as in StudioRecordPdf. */}
+            <div className="flex min-w-0 basis-full items-center gap-2 sm:basis-0 sm:flex-1">
+              <Icon name="FileText" size={15} className="shrink-0 text-muted-foreground" />
+              <span className="min-w-0 break-words text-xs text-foreground">{pdf.name}</span>
+              {pdf.size ? <span className="shrink-0 text-[11px] text-muted-foreground">{pdf.size}</span> : null}
+            </div>
+            <Button variant="secondary" size="sm" icon="ExternalLink" href={pdf.href} target="_blank" rel="noopener noreferrer"
+              data-studio-file-open="">
+              {OPEN_LABEL}
+            </Button>
+          </RollupBody>
+        </section>
+      </RollupCard>
+    </div>
+  );
+}
+
 /**
  * The Studio cards of one turn: one approval card for each request that a
- * record write tool asked for, then one records card for each read of the
+ * record write tool asked for, one file card for each PDF that a resend made
+ * (BRAIN-3), then one records card for each read of the
  * records (STU-F5a), then one Connect card for each saved package (STU-I8d,
  * `StudioConnectCard.tsx`). Null when the turn has none of them, so it is inert for every
  * other tool.
  */
 export default function StudioToolCards({ toolEvents, sessionId }: { toolEvents?: ToolEvent[]; sessionId?: string }) {
   const ids = askedRequestIds(toolEvents);
+  const pdfs = madePdfs(toolEvents);
   const reads = recordsCalls(toolEvents);
   const connects = connectCalls(toolEvents);
-  if (ids.length === 0 && reads.length === 0 && connects.length === 0) return null;
+  if (ids.length === 0 && pdfs.length === 0 && reads.length === 0 && connects.length === 0) return null;
   // Each card holds its own space, so a request with no card leaves none.
   return (
     <>
       {ids.map((id) => (
         <StudioRequestCard key={id} requestId={id} sessionId={sessionId} />
+      ))}
+      {pdfs.map((pdf) => (
+        <StudioFileCard key={pdf.fileId} pdf={pdf} />
       ))}
       {reads.map((call) => (
         <StudioRecordsCard key={call.key} call={call} />

@@ -8,6 +8,15 @@ Task: 6535
 
 Rung: 1 of the group. After BRAIN-2b. Demo: Mira makes the PDF of one record, and the member opens it.
 
+🔨 **BUILT, dark (2026-12-23, task 6535).** `STUDIO_CHAT_RENDER_ORGS` ships empty, and the flip stays with the owner. The build makes these choices, where the row names no detail:
+
+- A refusal that a second try keeps closes the request, as task 5937 does. So a 409 `app_changed`, a 413 and a 422 close it too. A 423, a 429 and a 5xx leave it approved.
+- Session A tests the approval with the one spend statement, in a SAVEPOINT that always rolls back.
+- When the PDF replaces a file, the card says: "You cannot undo this: the old file is deleted." The class stays B. Each other card keeps its line.
+- The stamp covers the record, and not its lines. The card says: "The PDF shows the record and its lines at the time it is made."
+- A viewer of an install gets `read_only` for a chat render, also with a role that writes the object (SHARE-1a). SHARE-1c decides that later.
+- With the flag on, an update with a `request_id` always reads the stored request first. So the package id and the object name with it are legal, and they must match.
+
 Audit: 2026-12-23, GO-NARROWED. The logic half moved to B4b, which needs a decision first.
 
 ## What

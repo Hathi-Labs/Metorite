@@ -2685,7 +2685,8 @@ def _preview_out(found: store.DeletePreview) -> dict[str, Any]:
                    "records": found.records, "records_capped": found.capped,
                    "versions": found.versions, "installs": found.installs,
                    "other_member_installs": found.other_member_installs,
-                   "own_entries": found.own_entries},
+                   "own_entries": found.own_entries,
+                   "data_backups": found.data_backups},
         "confirm": found.confirm,
     }
 

@@ -48,8 +48,30 @@ due date or the time of the import. Both days count.
   totals. So a dismissed fact, or one with no amount, counts in it.
   ``total_count`` of each period plus ``undated`` is the ``total_count`` with
   no dates.
-* The keys ``period`` and ``undated`` come only with a date. With no date the
-  route runs the statements of before and no other one.
+* The keys ``period``, ``undated`` and ``unread`` come only with a date. With
+  no date the route runs the statements of before and no other one.
+
+**The mail that waits (WS-MIQ MIQ-9d, ``mail_intelligence.md`` §6.2).**
+``unread`` is ``{waiting, more, gave_up, off}``, for the days of the period.
+
+* ⚠️ It covers the mailboxes of the owner scope only, and it reads them through
+  the same fragment as the facts. A count of any other mailbox is a leak.
+* ``waiting`` is the mail that the job has not finished and that can hold a
+  fact (``insights_job.count_unread``). ``more`` is true above 1,000.
+  ``gave_up`` is the mail that failed for good, also when it is in the trash or
+  from a newsletter now. ``off`` is the number of the mailboxes with Insights
+  off, and their mail is in no other number.
+* No filter of the request changes the numbers. A mail that nobody read has no
+  type, no amount and no customer yet.
+* ⚠️ The count runs BEFORE the totals, so a mail that the job finishes between
+  the two still counts. One gap stays: the first write of a mail marks it read
+  (``insights_store.write_facts``), and its other files come after it. So for a
+  moment a mail is in no count while the total lacks a part of its facts.
+* ⚠️ ``waiting: 0`` does not say that each mail was read in full. §6.2 lists
+  the mail that no number holds.
+* The count of all the mailboxes together gets :data:`UNREAD_BUDGET_MS`. Past
+  it, ``unread`` is None, and the facts still come. Each other fault raises. A
+  count that is not known never reads as 0.
 
 **The customer of a fact (WS-MIQ MIQ-9b, ``mail_intelligence.md`` §6.2).** With
 ``EMAIL_THREAD_COUNTERPARTS_ORGS`` on for the org, each row gains ``customer``:
@@ -77,6 +99,7 @@ Fence: ``tests/unit/test_email_insights_route.py`` (R8, as the role
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -89,6 +112,7 @@ from fastapi import Depends, HTTPException, Query
 from gateway.db import current_tenant
 from gateway.kb_entities import visibility
 from gateway.routes.email.account_ref import resolve_account_filter
+from gateway.routes.email.automation.insights_job import UNREAD_CAP, count_unread
 from gateway.routes.email.automation.insights_store import (
     DOMAINS,
     FACT_FIELDS,
@@ -291,10 +315,75 @@ def _of_period(
             f"WHERE {' AND '.join(parts)}")
 
 
+#: The time of the count of the mail that waits, in ms, for all the mailboxes
+#: together. The chat tool waits 30 seconds for the whole answer. With old
+#: statistics, such as right after a large import, the count can be slow.
+UNREAD_BUDGET_MS = 2000
+
+#: LOCAL, so the limit ends with the transaction. ``set_config`` takes a bind.
+_LIMIT_SQL = "SELECT set_config('statement_timeout', :ms, true)"
+
+
 def _undated_sql(folded: str) -> str:
     """The count of the rows of *folded* whose mail has no date."""
     return (f"SELECT count(*) FROM ({folded}) f0 LEFT JOIN {_DATED_SQL} "
             "WHERE dm.received_at IS NULL")
+
+
+async def _unread(db: Any, boxes: str, params: dict[str, Any]) -> dict[str, Any] | None:
+    """:func:`_count_boxes` in a savepoint, inside :data:`UNREAD_BUDGET_MS`.
+    None when the time ran out. The time limit of the session comes back, so
+    the reads of the facts keep their own."""
+    from gateway.retrieval.names import _cancelled
+
+    # The cost that the planner gives the skip filter starts JIT where it is on.
+    # JIT then takes 500 ms of a count of 50 ms (56,000 mails). Production has
+    # it off (``transport/search.py``).
+    saved = str((await db.execute(text(
+        "SELECT current_setting('statement_timeout'), set_config('jit', 'off', true)"),
+        {})).scalar())
+    try:
+        async with db.begin_nested():
+            unread = await _count_boxes(db, boxes, params)
+    except Exception as exc:
+        if not (isinstance(exc, _OutOfTime) or _cancelled(exc)):
+            raise
+        _log.warning("email.insights.unread_timeout", budget_ms=UNREAD_BUDGET_MS)
+        unread = None
+    await db.execute(text(_LIMIT_SQL), {"ms": saved})
+    return unread
+
+
+class _OutOfTime(Exception):
+    """The budget of the count ended between two statements."""
+
+
+async def _count_boxes(db: Any, boxes: str, params: dict[str, Any]) -> dict[str, Any]:
+    """The key ``unread``. *boxes* is the FROM and the owner scope of the
+    mailboxes, as ``enabled`` reads them, and *params* hold the two bounds that
+    :func:`_of_period` made for the facts."""
+    ends = time.monotonic() + UNREAD_BUDGET_MS / 1000
+
+    async def limit() -> None:
+        left = int((ends - time.monotonic()) * 1000)
+        if left < 1:  # A limit of 0 is no limit.
+            raise _OutOfTime
+        await db.execute(text(_LIMIT_SQL), {"ms": str(left)})
+
+    waiting = gave_up = off = 0
+    await limit()
+    for box in (await db.execute(text(
+            f"SELECT em.account_id, {opt_in_sql('s')} AS is_on {boxes}"), params)).fetchall():
+        if not box.is_on:
+            off += 1
+            continue
+        await limit()
+        got = await count_unread(db, str(box.account_id),
+                                 params.get("mail_start"), params.get("mail_end"))
+        waiting += got.waiting
+        gave_up += got.gave_up
+    return {"waiting": min(waiting, UNREAD_CAP), "more": waiting > UNREAD_CAP,
+            "gave_up": gave_up, "off": off}
 
 
 def _like(value: str) -> str:
@@ -357,7 +446,8 @@ async def list_insights(
 
     ``since`` and ``until`` are days as ``YYYY-MM-DD``, and both count. One
     alone leaves the other end open. With one of them the answer also holds
-    ``period: {since, until, zone}`` and ``undated``.
+    ``period: {since, until, zone}``, ``undated`` and
+    ``unread: {waiting, more, gave_up, off}``, or None for a slow count.
     """
     if domain is not None and domain not in DOMAINS:
         raise _bad(f"domain must be one of {', '.join(DOMAINS)}")
@@ -424,14 +514,17 @@ async def list_insights(
         zone = await _member_zone(params["uid"])
         folded = _of_period(folded, first, last, zone, params)
 
+    # Each mailbox of the scope, with or without a settings row.
+    boxes = ("FROM (SELECT ea.id AS account_id FROM email_accounts ea) em "
+             "LEFT JOIN email_assistant_settings s ON s.account_id = em.account_id "
+             f"WHERE {scope}")
     async with _tenant_session() as db:
-        # D-EM-76: each mailbox of the scope, with or without a settings
-        # row, through the ONE opt-in text. A missing row reads ON.
+        # D-EM-76: through the ONE opt-in text. A missing row reads ON.
         enabled = (await db.execute(text(
-            f"SELECT COALESCE(bool_or({opt_in_sql('s')}), false) "
-            "FROM (SELECT ea.id AS account_id FROM email_accounts ea) em "
-            "LEFT JOIN email_assistant_settings s ON s.account_id = em.account_id "
-            f"WHERE {scope}"), params)).scalar()
+            f"SELECT COALESCE(bool_or({opt_in_sql('s')}), false) {boxes}"),
+            params)).scalar()
+        # MIQ-9d: before the totals (module docstring).
+        unread = await _unread(db, boxes, params) if zone else None
         total = (await db.execute(text(
             f"WITH folded AS ({folded}) SELECT count(*) FROM folded"),
             params)).scalar() or 0
@@ -469,6 +562,7 @@ async def list_insights(
         "period": {"since": first.isoformat() if first else None,
                    "until": last.isoformat() if last else None, "zone": zone},
         "undated": int(undated or 0),
+        "unread": unread,
     }
     return {
         "available": True,
