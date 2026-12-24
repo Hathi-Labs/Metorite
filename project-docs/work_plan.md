@@ -224,7 +224,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-SEM | **The semantic model**: one way for the chat to read any large data source, the CRM first, then a connection profiled at connect time (owner ask, 2026-11-17) | 🟢 active (accepted parts) · M2 | `specs/semantic_model.md` · `specs/crm_platform.md` §18.13 to §18.16 · `specs/chat_connected_systems.md` | Metorite: epic 3731 (CRM epic 3689) · CI rung 3 = task 4166 · rung 1 maps to CRM-Q34 (§10.3) · D-SEM answered by the owner (D226) · order (task 4964): first SEM-14 and SEM-15, which give the profiler its reader. SEM-VM runs before any D247 flag. Then the rows of §15.9 and §16.2 |
 | WS-ONT | **The company model (ontology)**: one model of each company, built with its members by role, that finds and forecasts risks and opportunities across functions (owner ask, 2026-12-05) | 🟢 active · not started | `specs/company_model.md` · base `specs/semantic_model.md`, `specs/knowledge_graph.md` §13, `specs/building_blocks.md` §10 | Metorite: project "Company Model (Ontology)", epic 5304, ONT-0 = task 5311, demos 5305 to 5310, slices 5311 to 5346 · D257 (owner confirmed 2026-12-06) · order: after CI rungs 1, 2 and 4, in the place of CI rung 3 · D263 (2026-12-09): money measures, §3.9, FIN-1 to FIN-5 = tasks 5820 to 5824, demo 5825 |
 | WS-CT | **Contacts from mail**: the chat finds the people a member writes to by name, a People view in Email, then a Contacts app (owner ask, 2026-11-17) | 🟢 active · M1 | `specs/contacts.md` | Metorite: epic 3591 (My Email) · in build: CT-1 (3602) · next CT-2 (3607), then CT-3 (3608) and CT-4 (3609, rung 2 demo) · Q1 to Q3 wait for the owner |
-| WS-MIQ | **Mail intelligence**: find anything in a large mailbox, files included, and know each customer from the member's own mail (owner ask, 2026-12-08) | 🟢 active · MIQ-5a (task 5690), MIQ-2 (task 5656), MIQ-9a (task 5663), MIQ-3 (task 5657) and MIQ-9b (task 6456) merged dark · MIQ-9c (task 6479) built dark | `specs/mail_intelligence.md` · base `specs/email_app_master_plan.md` §13, `specs/knowledge_graph.md`, `specs/semantic_model.md` §15 | Metorite: epic 5650 (My Email), MIQ-0 = task 5651, demos 5652 and 5653, slices 5654 to 5665 · rung 1 first: 5643, 5644, 5648 · Q-MIQ-1 to Q-MIQ-4 wait for the owner |
+| WS-MIQ | **Mail intelligence**: find anything in a large mailbox, files included, and know each customer from the member's own mail (owner ask, 2026-12-08) | 🟢 active · MIQ-5a (task 5690), MIQ-2 (task 5656), MIQ-9a (task 5663), MIQ-3 (task 5657) and MIQ-9b (task 6456) merged dark · MIQ-9c (task 6479) built dark · MIQ-9e (task 6500), MIQ-9d (task 6517) and MIQ-9h (task 6692) built, not merged | `specs/mail_intelligence.md` · base `specs/email_app_master_plan.md` §13, `specs/knowledge_graph.md`, `specs/semantic_model.md` §15 | Metorite: epic 5650 (My Email), MIQ-0 = task 5651, demos 5652 and 5653, slices 5654 to 5665 · rung 1 first: 5643, 5644, 5648 · Q-MIQ-1 to Q-MIQ-4 wait for the owner |
 | WS-TKT | **Tickets and queues**: a support queue on the one task store, fed by chat, a shared mailbox, a workflow and a Studio app, with a round-robin rule over a team (owner ask, 2026-11-16) | 🟢 active · M2 | `specs/ticket_queues.md` · `specs/project_management_app.md` §9.1 | Metorite: epic 2202 (Projects/Tasks App), TKT-0 = task 3492, TKT-1 to TKT-14 = tasks 3518 to 3531, demos 3532 to 3535 |
 | WS-PPL | **People intelligence**: goals with measures, evidence of work, scorecards and reviews (D240) | 🟢 active · M3 | `specs/people_intelligence.md` | epic 3872 · PPL-A1 to A7 = tasks 3873 to 3879 |
 | WS-SF | **Software factory**: report to live on one task store (D237) | 🟢 active · M2 | `specs/software_factory.md` | epic 4305 |
@@ -7772,6 +7772,15 @@ and one thing that cannot be written until a second person exists.
 >
 > Else the call gets 403 `fix_needs_pinned_connection`. The flip is an owner act. `specs/metorite_forge.md` §9 rule B4 and §14.3 are
 > the authority. The R8 fence is `tests/unit/test_forge_fix_r8.py`.
+>
+> **Forge — `FORGE_CLI_ORGS`, the CLI versions on the machine row.**
+> *(Registered 2026-12-23 with CLI-3a, task 6676. Gate id `enforcement-flip`.)*
+> With the flag on, each row of `GET /agent-machines`, of `list_agent_machines`
+> and of the Machines panel names each coding CLI that the machine reported,
+> with its version. It adds no reader of a row. Off, the default, the read is as
+> before. The flip changes what each member of the org sees, so it is an owner
+> act under `specs/metorite_forge.md` §20.5, fenced by
+> `tests/unit/test_forge_cli_versions.py`.
 >
 > **Forge — `FORGE_PLACES_ORGS`, the grouped place picker.**
 > *(Registered 2026-12-23 with CLD-1, task 6560. Gate id `enforcement-flip`.)*

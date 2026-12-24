@@ -10,12 +10,14 @@ routes (``packages.py``) on it too. STU-AF-10a adds the saved views
 approver (``tool_gaps.py``) in the same way. STU-D13b adds the serve route
 of a record file (``files.py``) in the same way. STU-LOGO adds the logo
 routes (``logo.py``) in the same way. STU-ART adds the graphic routes (``art.py``)
-in the same way. STU-J7a adds the admin
+in the same way. STU-MCP S3a adds the data backups
+(``backups.py``) in the same way. STU-J7a adds the admin
 routes of the code right (``code_settings.py``) in the same way. Each route is gated on
 ``STUDIO_ORGS`` (default OFF), and on the ``studio`` feature (J1).
 """
 
 from gateway.routes.studio import art as _art  # noqa: F401
+from gateway.routes.studio import backups as _backups  # noqa: F401
 from gateway.routes.studio import code_settings as _code_settings  # noqa: F401
 from gateway.routes.studio import connections as _connections  # noqa: F401
 from gateway.routes.studio import csv_import as _csv_import  # noqa: F401
