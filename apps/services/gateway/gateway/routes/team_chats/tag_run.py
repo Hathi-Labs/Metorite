@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -37,7 +38,7 @@ from gateway.db import tenant_session
 from gateway.routes.team_chats import answer, people_refresh
 from gateway.routes.team_chats.tag_read import KeepDays, TagReader
 from gateway.team_channels import tags
-from gateway.team_channels.flags import team_chats_reply_allowed
+from gateway.team_channels.flags import reply_flag_set, team_chats_reply_allowed
 from gateway.team_channels.run_tools import CHANNEL_RUN_TOOLS, ChannelRun, open_tag_run
 
 _log = get_logger("gateway.team_chats.tag_run")
@@ -50,7 +51,9 @@ RUN_CAP_S = 240.0
 ROUNDS = 8
 #: How often the run asks again while another answer of the org goes out.
 BUSY_WAIT_S = 5.0
-#: The runs of all orgs at one time.
+#: After this time of a run, a busy org ends it. It is below ``tags.RUN_DEAD_S``.
+BUSY_CAP_S = 300.0
+#: The runs of all orgs at one time. The orgs wait in line for a slot.
 SLOTS = 4
 APP, AGENT = "chat", "chat.group_tag"
 
@@ -67,6 +70,7 @@ WhatsApp group. Write the one message that you post there as the answer.
   ask you in the app. Do not say what the record holds.
 - Plain text. No table, no heading, no link that a tool did not give. At most
   1,200 characters, in the language of the question.
+- Never write an id or a code of a tool. Name the record by its title.
 - Do not write your reasoning. Write only the message.
 """
 
@@ -80,7 +84,7 @@ async def run_model(run: ChannelRun, message: str, tools: tuple[Any, ...], run_i
     from acb_skills import subagent_contract as sc
     from acb_skills.egress import NO_EGRESS_KEY
     from acb_skills.write_artifact import artifact_context_scope, derive_artifact_context
-    from gateway.routes.whatsapp_channel.bot_run import final_text
+    from gateway.routes.projects.agent_dispatch import reply_text
     from orchestrator.executor import run_agent
 
     job = sc.Job(number=1, job=message, tools=(), tier=sc.DEFAULT_TIER, pack_tools=tools,
@@ -92,7 +96,15 @@ async def run_model(run: ChannelRun, message: str, tools: tuple[Any, ...], run_i
         result = await run_agent(
             sc.WORKER_NAME, {"message": message, "user_email": run.asker},
             run_id=run_id, organization_id=run.organization_id, solo_room=False)
-    return final_text(result).strip()
+    return last_step(result) or reply_text(result).strip()
+
+
+def last_step(result: Any) -> str:
+    """The text of the last step that wrote one. A line before a tool call, such as
+    "Let me look", is no part of the answer."""
+    steps = result.get("steps") if isinstance(result, dict) else None
+    said = [str(s).strip() for s in steps or () if str(s or "").strip()]
+    return said[-1] if said else ""
 
 
 def _read_tools(window: Any) -> tuple[Any, ...]:
@@ -136,6 +148,7 @@ async def answer_tag(org: str, tag: tags.Claimed, *, runner: Runner | None = Non
     """Answer *tag* for the bound org *org*. Returns a fixed word for the log."""
     from gateway.routes.whatsapp_channel import readback
 
+    began = time.monotonic()
     if await people_refresh.refresh(tag.channel_id) is not True:
         return "people_unknown"
     run = await _open(tag)
@@ -154,16 +167,19 @@ async def answer_tag(org: str, tag: tags.Claimed, *, runner: Runner | None = Non
         window.run.frame.wrap(readback.MESSAGE_LABEL, tag.body)))
     # It bills the asker, as their own chat does.
     with job_member_scope(run.asker, app=APP, agent=AGENT), run.pinned():
-        async with asyncio.timeout(RUN_CAP_S):
+        # No model call for an answer that comes too late.
+        async with asyncio.timeout(min(RUN_CAP_S, tags.FRESH_S - _age(tag))):
             said = await (runner or run_model)(
                 run, message, _read_tools(window), uuid.uuid4().hex)
     if not said:
         return "empty"
-    while True:
+    while _age(tag) < tags.FRESH_S:
         done = await answer.post(run, tag.message_id, said)
-        if done.reason != "busy" or _age(tag) > tags.FRESH_S:
+        # The turn of the group ends by itself after `tags.RUN_DEAD_S`.
+        if done.reason != "busy" or time.monotonic() - began > BUSY_CAP_S:
             return done.reason or done.state
         await asyncio.sleep(BUSY_WAIT_S)
+    return "late"
 
 
 def _age(tag: tags.Claimed) -> float:
@@ -179,20 +195,34 @@ async def work_org(org: str, *, runner: Runner | None = None) -> int:
     token = bind_tenant(org)
     try:
         while True:
-            async with tenant_session() as db:
-                tag = await tags.claim_next(db)
-            if tag is None:
-                return took
-            took += 1
-            try:
-                end = await answer_tag(org, tag, runner=runner)
-            except Exception as exc:  # the type only: a text can hold an id
-                end = type(exc).__name__
-            finally:
-                await asyncio.shield(_end(tag))
+            # One slot for one tag, so an org with many tags waits in line again.
+            async with _slots():
+                async with tenant_session() as db:
+                    tag = await tags.claim_next(db)
+                if tag is None:
+                    return took
+                took += 1
+                try:
+                    end = await answer_tag(org, tag, runner=runner)
+                except Exception as exc:  # the type only: a text can hold an id
+                    end = type(exc).__name__
+                finally:
+                    await asyncio.shield(_end(tag))
             _log.info("team_chats.tag", channel_id=tag.channel_id, tag_id=tag.id, end=end)
     finally:
         release_tenant(token)
+
+
+_line: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
+
+
+def _slots() -> asyncio.Semaphore:
+    """The slots of this process. A semaphore belongs to one event loop."""
+    global _line
+    loop = asyncio.get_running_loop()
+    if _line is None or _line[0] is not loop:
+        _line = (loop, asyncio.Semaphore(SLOTS))
+    return _line[1]
 
 
 async def _end(tag: tags.Claimed) -> None:
@@ -215,13 +245,14 @@ def wake() -> None:
 
 
 async def look_once(*, runner: Runner | None = None) -> list[asyncio.Task[Any]]:
-    """Start the work of each org that has none running, up to :data:`SLOTS`."""
+    """Start the work of each org that has none running. At most :data:`SLOTS`
+    tags run at one time, and no org holds another one back for ever."""
     # Inside the function: the package of the WhatsApp routes is heavy.
     from gateway.routes.whatsapp.org_events import _organization_ids
 
+    if not reply_flag_set():
+        return []
     for org in await _organization_ids():
-        if len(_working) >= SLOTS:
-            break
         if org in _working or not team_chats_reply_allowed(org):
             continue
         task = asyncio.create_task(work_org(org, runner=runner))

@@ -378,12 +378,12 @@ async def test_a_run_with_no_tag_posts_nothing(one) -> None:
 @_DB_GATE
 async def test_a_text_that_is_long_or_empty_claims_nothing(one) -> None:
     mid = _tag(one)
-    assert await _post(one, mid, "x" * (answers.MAX_TEXT + 1)) == ("refused", "too_long")
+    assert await _post(one, mid, "x" * (answer.MAX_BODY + 1)) == ("refused", "too_long")
     assert await _post(one, mid, " \n ") == ("refused", "empty")
     assert _rows(one) == []
     # The service refuses a NUL, so it goes before the claim.
-    assert (await _post(one, mid, "é" * answers.MAX_TEXT + "\x00"))[0] == "sent"
-    assert one.svc.posts[-1][1]["text"] == "é" * answers.MAX_TEXT
+    assert (await _post(one, mid, "é" * answer.MAX_BODY + "\x00"))[0] == "sent"
+    assert one.svc.posts[-1][1]["text"] == "é" * answer.MAX_BODY
 
 
 @_DB_GATE

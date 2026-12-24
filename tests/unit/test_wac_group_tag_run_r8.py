@@ -22,21 +22,29 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | T11 | the send does not read the asker again | ``test_a_person_who_is_no_longer_that_member_gets_no_answer`` |
 | T12 | a removed piece goes with no word | ``test_a_removed_piece_says_that_it_cannot_be_shared_here`` |
 | T13 | the read-back tool has no annotation | ``test_the_real_worker_holds_the_channel_tools_only`` |
+| T14 | the check trusts what the run read | ``test_a_record_that_the_run_may_not_read_now_stops_the_answer`` |
+| T15 | a tag with no words is claimed | ``test_a_voice_note_waits_for_its_words`` |
+| T16 | the claim goes by the time alone | ``test_the_groups_take_turns`` |
+| T17 | a look fills the slots with the first orgs only | ``test_each_org_gets_its_turn`` |
+| T18 | the send does not look at the age | ``test_an_answer_that_comes_after_ten_minutes_stays_out`` |
 | T10 | the door runs the model | ``test_the_door_only_wakes_the_worker`` |
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 import structlog
+from acb_common.db import current_tenant
 from acb_skills.team_channel import CHANNEL_REFUSAL, channel_pin
 from gateway.routes.team_chats import tag_run
-from gateway.team_channels import tags
+from gateway.team_channels import send_check, tags
 from gateway.team_channels.run_tools import CHANNEL_RUN_TOOLS
 
 from tests.unit import _r8_lists as r8_lists
@@ -54,6 +62,7 @@ from tests.unit.test_wa_trial_transport import (  # noqa: F401 - the fixtures to
 )
 
 SAID = "The demo is on Friday."
+_REAL_MAY_RUN = tag_run._may_run
 
 
 @pytest.fixture
@@ -212,7 +221,11 @@ async def test_the_real_worker_holds_the_channel_tools_only(w, monkeypatch, tmp_
     assert len(wire.bodies) == 2
     names = {f["function"]["name"] for f in wire.bodies[0]["tools"]}
     assert names == set(CHANNEL_RUN_TOOLS)
-    assert "You are Mira" in json.dumps(wire.bodies[0]["messages"])
+    prompt = json.dumps(wire.bodies[0]["messages"])
+    assert "You are Mira" in prompt
+    # No mailbox, no profile and no thread of the asker (rule 3b).
+    assert t._email("asha") not in prompt
+    assert [m["role"] for m in wire.bodies[0]["messages"]] == ["system", "user"]
     results = [str(m["content"]) for m in wire.bodies[1]["messages"] if m["role"] == "tool"]
     assert CHANNEL_REFUSAL in results[0]
     assert all(CHANNEL_REFUSAL not in r and "Not run" in r for r in results[1:]), results
@@ -237,13 +250,70 @@ async def test_a_person_who_is_no_longer_that_member_gets_no_answer(w) -> None:
 
 @_DB_GATE
 async def test_a_removed_piece_says_that_it_cannot_be_shared_here(w) -> None:
-    async def run(channel_run: Any, *_a: Any) -> str:
-        channel_run.pin.returned["11111111-1111-4111-8111-111111111111"] = "deal"
+    async def run(*_a: Any) -> str:
         return "Hello.\nThe deal 11111111-1111-4111-8111-111111111111 is won."
     t._tag(w)
     await _work(w, run)
     [(_org, asked)] = w.svc.posts
     assert asked["text"] == "Hello.\n\nI cannot share that here. Ask me in the app."
+
+
+@_DB_GATE
+async def test_a_record_that_the_run_may_not_read_now_stops_the_answer(w) -> None:
+    """The answer tells a record in words, with no id. The policy shares nothing."""
+    async def run(channel_run: Any, *_a: Any) -> str:
+        channel_run.pin.returned["11111111-1111-4111-8111-111111111111"] = "deal"
+        return "Acme is worth 12 lakh."
+    t._tag(w)
+    await _work(w, run)
+    assert w.ends == ["record_changed"] and w.svc.posts == []
+
+
+@pytest.mark.parametrize("said,left", (
+    ("Acme is won (id=11111111-1111-4111-8111-111111111111).", "Acme is won."),
+    ("Acme full_id: 11111111-1111-4111-8111-111111111111", "Acme"),
+    ("See /projects?task=11111111-1111-4111-8111-111111111111",
+     "See /projects?task=11111111-1111-4111-8111-111111111111"),
+    ("See /crm/deals/11111111-1111-4111-8111-111111111111 now",
+     "See /crm/deals/11111111-1111-4111-8111-111111111111 now")))
+def test_no_bare_id_goes_to_the_group(said, left) -> None:
+    assert send_check._BARE_ID.sub("", said) == left
+
+
+def test_only_the_last_step_is_the_answer() -> None:
+    assert tag_run.last_step({"steps": ["Let me look.", "", "It is on Friday."]}) == (
+        "It is on Friday.")
+    assert tag_run.last_step({"steps": ["It is on Friday.", " "]}) == "It is on Friday."
+    assert tag_run.last_step({"answer": "x"}) == ""
+
+
+@_DB_GATE
+async def test_a_voice_note_waits_for_its_words(w) -> None:
+    mid = t._tag(w)
+    say = ("UPDATE team_channel_messages SET kind = 'voice', body = :b "
+           "WHERE organization_id = CAST(:o AS uuid) AND id = CAST(:m AS uuid)")
+    t._admin(w.p, w.a, say, m=mid, b=" ")
+    seen: list[Any] = []
+    assert await _work(w, _runner(seen)) == 0 and seen == []
+    t._admin(w.p, w.a, say, m=mid, b="and what is the price?")
+    assert await _work(w, _runner(seen)) == 1
+    assert "and what is the price?" in seen[0][1]
+
+
+@_DB_GATE
+async def test_the_groups_take_turns(w) -> None:
+    """Three tags of a busy group come before the one tag of the other group."""
+    other = await t._link(w, t.GROUP_B, title="Nashik")
+    for minutes in (4, 3, 2):
+        t._tag(w, minutes=minutes)
+    t._tag(w, cid=other, minutes=1)
+    order = []
+    for _ in range(4):
+        async with t._as(w) as db:
+            got = await tags.claim_next(db)
+            await tags.finish(db, got.id)
+        order.append(got.channel_id == other)
+    assert order.index(True) == 1
 
 
 # ── What the run reads ──────────────────────────────────────────────────────
@@ -313,6 +383,17 @@ async def test_a_new_person_hides_what_came_before(w) -> None:
     assert "SECRET PRICE" in out[0]
 
 
+@_DB_GATE
+async def test_an_answer_that_comes_after_ten_minutes_stays_out(w, monkeypatch) -> None:
+    """The tag is fresh at the claim, and the model is slow."""
+    async def run(*_a: Any) -> str:
+        monkeypatch.setattr(tags, "FRESH_S", 1)
+        return SAID
+    t._tag(w, minutes=1)
+    assert await _work(w, run) == 1
+    assert w.ends == ["late"] and w.svc.posts == []
+
+
 # ── Who gets no run ─────────────────────────────────────────────────────────
 
 
@@ -335,6 +416,26 @@ async def test_who_gets_no_run(w, monkeypatch, why, end) -> None:
     seen: list[Any] = []
     assert await _work(w, _runner(seen)) == 1
     assert w.ends == [end] and seen == [] and w.svc.posts == []
+
+
+@_DB_GATE
+async def test_the_right_to_chat_comes_from_the_database(w) -> None:
+    """The real check, with no fake: the feature, the assistant and the org."""
+    from acb_auth.access import invalidate
+    from acb_common.db import bind_tenant, release_tenant
+
+    async def may(who: str, org: str) -> bool:
+        invalidate()
+        async with tenant_engine_scope(w.dsn):
+            token = bind_tenant(w.a)
+            try:
+                return await _REAL_MAY_RUN(t._email(who), org)
+            finally:
+                release_tenant(token)
+    assert await may("owner", w.a) is True
+    assert await may("owner", w.b) is False
+    assert await may("nochat", w.a) is False
+    assert await may("stranger", w.a) is False
 
 
 @_DB_GATE
@@ -387,6 +488,60 @@ async def test_the_door_only_wakes_the_worker(monkeypatch) -> None:
     assert len(looks) == 2
 
 
+async def test_with_the_flag_empty_a_look_reads_nothing(monkeypatch) -> None:
+    from gateway.routes.whatsapp import org_events
+
+    async def boom() -> list[str]:
+        raise AssertionError("the look read the orgs")
+    monkeypatch.setattr(org_events, "_organization_ids", boom)
+    monkeypatch.setattr(tag_run, "reply_flag_set", lambda: False)
+    assert await tag_run.look_once() == []
+
+
+async def test_each_org_gets_its_turn(monkeypatch) -> None:
+    """Seven orgs on the flag, and four slots."""
+    from gateway.routes.whatsapp import org_events
+
+    names, now, most, served = [f"org-{n}" for n in range(7)], 0, 0, []
+
+    async def orgs() -> list[str]:
+        return names
+
+    @contextlib.asynccontextmanager
+    async def session() -> Any:
+        yield None
+
+    left = dict.fromkeys(names, 1)
+
+    async def claim(_db: Any) -> Any:
+        org = current_tenant()
+        if not left[org]:
+            return None
+        left[org] -= 1
+        return SimpleNamespace(id=org, channel_id=org)
+
+    async def answer(org: str, _tag: Any, **_k: Any) -> str:
+        nonlocal now, most
+        now += 1
+        most = max(most, now)
+        await asyncio.sleep(0.01)
+        now -= 1
+        served.append(org)
+        return "sent"
+
+    async def none(*_a: Any) -> None:
+        return None
+    monkeypatch.setattr(org_events, "_organization_ids", orgs)
+    monkeypatch.setattr(tag_run, "reply_flag_set", lambda: True)
+    monkeypatch.setattr(tag_run, "team_chats_reply_allowed", lambda _org: True)
+    monkeypatch.setattr(tag_run, "tenant_session", session)
+    monkeypatch.setattr(tag_run.tags, "claim_next", claim)
+    monkeypatch.setattr(tag_run.tags, "finish", none)
+    monkeypatch.setattr(tag_run, "answer_tag", answer)
+    await asyncio.gather(*await tag_run.look_once())
+    assert sorted(served) == names and most == tag_run.SLOTS
+
+
 async def test_the_loop_starts_one_worker_for_an_org(monkeypatch) -> None:
     from gateway.routes.whatsapp import org_events
 
@@ -401,6 +556,7 @@ async def test_the_loop_starts_one_worker_for_an_org(monkeypatch) -> None:
         return 0
     monkeypatch.setattr(org_events, "_organization_ids", orgs)
     monkeypatch.setattr(tag_run, "work_org", work)
+    monkeypatch.setattr(tag_run, "reply_flag_set", lambda: True)
     monkeypatch.setattr(tag_run, "team_chats_reply_allowed", lambda org: org != "b")
     await tag_run.look_once()
     await asyncio.sleep(0)

@@ -102,6 +102,16 @@ def team_chats_reply_allowed(organization_id: str | None) -> bool:
         organization_id)
 
 
+def reply_flag_set() -> bool:
+    """True when ``TEAM_CHATS_REPLY_ORGS`` names any org, so the loop has work."""
+    try:
+        from acb_common import get_settings
+
+        return bool(str(getattr(get_settings(), "team_chats_reply_orgs", "") or "").strip())
+    except Exception:  # no setting, no work
+        return False
+
+
 def channel_open(organization_id: str | None, linked: bool) -> bool:
     """True when the org may run and send in this channel. A linked WhatsApp group
     asks ``TEAM_CHATS_REPLY_ORGS``, and each other channel asks

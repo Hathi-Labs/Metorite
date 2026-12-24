@@ -3390,11 +3390,11 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 7. With an empty policy, Mira answers only from what the group said. She reads no record.
 8. Mira shares no private part (rule 3b) in this transport. She says that she cannot share it here, and that the asker can ask her in the app.
 9. Just before the send, the gateway reads the tag again. A tag whose message was deleted gets no answer.
-10. The run bills as the asker's own chat does. With no credits, no run starts, and Mira stays silent in the group.
+10. The run bills as the asker's own chat does. With no credits, the first model call is refused, no tool runs, and Mira stays silent in the group.
 11. A gateway that stops during a run leaves no second answer.
-12. Just before the send, the gateway reads again who the sender is. When the sender is no longer the member of the run, nothing goes out.
+12. Just before the send, the gateway reads again who the sender is. When the sender is no longer the member of the run, nothing goes out. The gateway also reads again each record that the run read. When the channel may not read one of them now, nothing goes out, because a sentence can hold a record with no link to it.
 
-**How Part 4 runs.** `routes/team_chats/tag_run.py` holds one loop in the gateway, and the door wakes it after its commit. A tag is claimed one time and never again (`team_channel_tags.claimed_at`). The model runs as the internal agent `worker`, with the five read tools of `CHANNEL_RUN_TOOLS` and no way out (`no_egress`). It has 8 rounds and 240 seconds. The groups of one org take turns, because the link service sends one answer at a time for one device. A fault, a time-out and a model call that the credits refuse are silence in the group. No failure text goes there. When the send check removes a piece, the answer says "I cannot share that here. Ask me in the app."
+**How Part 4 runs.** `routes/team_chats/tag_run.py` holds one loop in the gateway, and the door wakes it after its commit. A tag is claimed one time and never again (`team_channel_tags.claimed_at`). The model runs as the internal agent `worker`, with the five read tools of `CHANNEL_RUN_TOOLS` and no way out (`no_egress`). It has 8 rounds and 240 seconds. The groups of one org take turns, because the link service sends one answer at a time for one device. The orgs wait in one line for four slots. An answer that is ready more than 10 minutes after the tag stays out. A voice note that tags Mira waits for its words, inside the same 10 minutes. The text of the tag itself always counts, also when a person joined after it, because it is the question. No bare id goes to the group. A fault, a time-out and a model call that the credits refuse are silence in the group. No failure text goes there. When the send check removes a piece, the answer says "I cannot share that here. Ask me in the app."
 
 **Not in Part 4.** The write tool of the asker comes with the card of Part 6.
 

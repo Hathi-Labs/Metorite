@@ -149,13 +149,16 @@ UPDATE team_channel_tags t
            AND w.created_at > now() - make_interval(secs => {FRESH_S})
            AND x.sent_at > now() - make_interval(secs => {FRESH_S})
            AND x.kind IN ('text', 'media', 'voice')
+           AND btrim(x.body) <> ''
            AND NOT EXISTS (
                 SELECT 1 FROM team_channel_tags o
                  WHERE o.organization_id = w.organization_id
                    AND o.channel_id = w.channel_id
                    AND o.claimed_at > now() - make_interval(secs => {RUN_DEAD_S})
                    AND o.finished_at IS NULL)
-         ORDER BY x.sent_at, x.seq
+         ORDER BY (SELECT max(o.claimed_at) FROM team_channel_tags o
+                    WHERE o.organization_id = w.organization_id
+                      AND o.channel_id = w.channel_id) NULLS FIRST, x.sent_at, x.seq
          LIMIT 1)
    AND m.organization_id = t.organization_id
    AND m.channel_id = t.channel_id
@@ -191,7 +194,10 @@ class Claimed:
 
 async def claim_next(db: Any) -> Claimed | None:
     """Take the oldest tag of the bound org that waits, or None. The caller
-    commits before the run. A claimed tag is never given again."""
+    commits before the run. A claimed tag is never given again.
+
+    A tag with no words waits: the transcript of a voice note comes later. The groups
+    take turns, so one busy group does not hold the others."""
     await db.execute(text(_CLAIM_TURN_SQL))
     row = (await db.execute(text(_CLAIM_SQL))).mappings().first()
     return None if row is None else Claimed(**row)
