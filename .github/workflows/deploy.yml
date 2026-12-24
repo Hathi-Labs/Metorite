@@ -493,14 +493,14 @@ jobs:
         working-directory: workbench/control_plane
         run: npm ci --no-audit --no-fund || (sleep 15 && npm ci --no-audit --no-fund)
 
-      # The same heap as the tsc step of pr-check.
+      # The same command and the same heap as the Typecheck step of pr-check.
       - name: Typecheck
         working-directory: workbench/control_plane
         env:
           NODE_OPTIONS: --max-old-space-size=6144
         run: |
           npx next typegen
-          npx tsc --noEmit -p tsconfig.json
+          node scripts/typecheck.mjs
 
   # ── Unit tests on main: a SIGNAL, no longer a gate ─────────────────────
   #
