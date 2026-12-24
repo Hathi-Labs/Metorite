@@ -11,6 +11,7 @@ import pathlib
 import shutil
 import subprocess
 
+import pytest
 import yaml
 
 _ROOT = pathlib.Path(__file__).resolve().parents[2]
