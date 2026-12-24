@@ -2221,8 +2221,10 @@ OWNER-GATE (`enforcement-flip`, EAC-7).
 `PROJECT_MEMBERS_ORGS` turns on the members and the project admins of a
 project (`one_projects_app.md` §9g, D-OP-18). For each listed org, a person
 whom a grant names is a member, and a grant of the role `admin` makes a project
-admin. `*` lists every org, and the default is empty. Empty means that a stored
-role changes nothing. Its one reader is
+admin. A new project then starts members-only. `*` lists every org, and the
+default is empty. Empty means that a stored role changes nothing. Do the dry run
+of `scripts/project_members_switch.py` before a flip, and its `--apply` right
+after it. Its one reader is
 `gateway.routes.projects.flags.project_members_allowed`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
@@ -3118,6 +3120,18 @@ Empty means the key is not in the answer. The read also needs
 The one reader of `WAIT_SHARE_ORGS` is `gateway.wait_share_flag.wait_share_allowed`,
 and only the gateway reads it. A reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`), after the owner preview.
+
+`WHATSAPP_REAUTH_ORGS` stops the calls of a WhatsApp number whose token Meta
+refuses (`whatsapp_message_manager.md` §12.4.2, WA-C4a). For each listed org,
+error 190 marks the number `reauth_needed`. Its sends and its media fetch then
+wait for a new token. `*` lists every org, and the default is empty. Empty
+means that no number is marked. A new token clears a mark with the flag on or
+off. ⚠️ If the flag goes off while a company number is marked, the sweep spends
+its three tries and the open media ends failed. Connect the number again first.
+Its one reader is `gateway.routes.whatsapp.reauth.reauth_enabled`, and only the
+gateway reads it, so the env file of the edge does not need it. A reload applies
+a change. The flip stays OWNER-GATE (`enforcement-flip`), after the owner
+preview of WA-C4b.
 
 `WORKFLOW_STOP_ORGS` lets a disable stop a workflow run that is running
 (`ai_studio_rows/J3c.md`, slice J3c-1). For each listed org, the engine starts

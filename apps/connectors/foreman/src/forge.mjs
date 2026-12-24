@@ -16,9 +16,9 @@
  *   another 401 stops nothing (§4.10).
  * - A result stays in the journal for 7 days, and then it goes (§4.10).
  *
- * The loop is NOT wired into a command yet. The owner has three questions to
- * answer on task 5960 first: the second runner token, `watch` or `sync`, and
- * where the folder label, its project and the machine number come from.
+ * The loop is NOT wired into a command yet. FORGE-7a (task 5960) holds its
+ * inputs: the runner token (connection.mjs), the folder label with its project
+ * (bindings.mjs) and the machine number (machine.mjs). FORGE-7b wires it.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -78,7 +78,8 @@ export const LOCK_STALE_MS = 15 * 60 * 1000;
 const CUT_MS = 120 * 1000;
 const MAX_LOG = 256 * 1024;
 
-const LABEL_OK = (v) => typeof v === 'string' && v.length >= 1 && v.length <= WIRE.FOLDER_LABEL_MAX && !/[/\\]/.test(v) && !/[\p{C}]/u.test(v);
+/** A folder label of the wire: 1 to 80 characters, no control character, and never a path. @param {unknown} v */
+export const LABEL_OK = (v) => typeof v === 'string' && v.length >= 1 && v.length <= WIRE.FOLDER_LABEL_MAX && !/[/\\]/.test(v) && !/[\p{C}]/u.test(v);
 const FOREMAN_VERSION = (() => {
   try {
     const v = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8')).version;
