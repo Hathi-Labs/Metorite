@@ -145,24 +145,27 @@ export function orderBearingView<T extends { view_type: string }>(
 }
 
 /**
- * The board view that a drop writes its order into (task 6656).
+ * The board view that a drop writes its order into (tasks 6656 and 6725).
  *
- * The board of the task's space. When the member cannot see that space, the
- * row has no root id, so the board that is open holds the order, and then the
- * task's own project. That fallback answers null when it cannot be read: the
- * drop saved its patch, and an order that has no home is not an error.
+ * The board that is open, because the page reads the order of that view
+ * (`boardViewId`). A write into the board of the space does not show in an
+ * open child project. With no open project, it is the board of the task's
+ * space, and then of the task's own project.
+ *
+ * A row with no root id is a task of a space that the member cannot see. For
+ * that task the answer is null when the board cannot be read: the drop saved
+ * its patch, and an order that has no home is not an error.
  */
 export async function dropBoardView<T extends { view_type: string }>(
   task: { project_id: string; root_project_id: string | null },
   openProjectId: string | null,
   read: (projectId: string) => Promise<{ rows: readonly T[] }>
 ): Promise<T | null> {
-  if (task.root_project_id) {
-    return orderBearingView((await read(task.root_project_id)).rows);
-  }
+  const home = openProjectId ?? task.root_project_id ?? task.project_id;
   try {
-    return orderBearingView((await read(openProjectId ?? task.project_id)).rows);
-  } catch {
+    return orderBearingView((await read(home)).rows);
+  } catch (err) {
+    if (task.root_project_id) throw err;
     return null;
   }
 }

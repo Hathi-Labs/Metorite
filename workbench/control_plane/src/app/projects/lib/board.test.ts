@@ -301,7 +301,7 @@ describe("orderBearingView", () => {
   });
 });
 
-describe("dropBoardView (task 6656)", () => {
+describe("dropBoardView (tasks 6656 and 6725)", () => {
   const board = (id: string) => ({ id, view_type: "board" });
   const asked: string[] = [];
   const read = async (id: string) => {
@@ -314,21 +314,24 @@ describe("dropBoardView (task 6656)", () => {
     return (await dropBoardView({ project_id: project, root_project_id: root }, open, read))?.id ?? null;
   };
 
-  it("writes into the board of the task's space", async () => {
-    expect(await drop("space", "p")).toBe("board-of-space");
-    expect(asked).toEqual(["space"]);
+  it("writes into the open board, also when the member sees the space", async () => {
+    // Mutation: read `task.root_project_id` first. The page then reads one
+    // board and writes to another, and the card jumps back.
+    expect(await drop("space", "child")).toBe("board-of-child");
+    expect(asked).toEqual(["child"]);
+    expect(await drop(null, "child")).toBe("board-of-child");
   });
 
-  it("uses the open board, then the task's project, when the space is hidden", async () => {
-    expect(await drop(null, "open")).toBe("board-of-open");
+  it("uses the space, then the task's project, with no open board", async () => {
+    expect(await drop("space", null)).toBe("board-of-space");
     expect(await drop(null, null)).toBe("board-of-p");
     expect(asked).toEqual(["p"]);
   });
 
   it("answers null, not an error, when no board can be read", async () => {
     expect(await drop(null, "locked")).toBeNull();
-    // A space that the member can see keeps its error.
-    await expect(drop("locked", "p")).rejects.toThrow("404");
+    // A task whose space the member can see keeps its error.
+    await expect(drop("space", "locked")).rejects.toThrow("404");
   });
 
   it("no path of the page reads a root id with no fallback", async () => {
