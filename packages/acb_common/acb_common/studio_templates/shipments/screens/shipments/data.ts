@@ -90,7 +90,7 @@ export interface ShipForm extends Omit<ShipRow, "id" | "sample"> {
   /** Each proof of each delivery. A file belongs to one field of the store, so a proof never moves to the documents. */
   proof: FileItem[];
   /** The ids of the proof files that the shipment had before its newest delivery. `proofParts` tells the two apart. */
-  earlierProof: string[];
+  earlierProof: readonly string[];
   files: FileItem[];
   addedBy: string;
   addedByEmail: string;
@@ -189,6 +189,12 @@ export function rowOf(form: ShipForm, sample = false): ShipRow {
 export function proofParts(s: Pick<ShipForm, "stage" | "proof" | "earlierProof">): { now: FileItem[]; earlier: FileItem[] } {
   const old = (f: FileItem) => !isDelivered(s) || (!!f.id && s.earlierProof.includes(f.id));
   return { now: s.proof.filter((f) => !old(f)), earlier: s.proof.filter(old) };
+}
+
+/** The name of each proof, in the order of `proof`. The page and the editor both use it, so one file has one number. */
+export function proofNames(s: Pick<ShipForm, "stage" | "proof" | "earlierProof">): string[] {
+  const { now, earlier } = proofParts(s);
+  return s.proof.map((f) => (earlier.includes(f) ? ["Earlier proof", earlier.indexOf(f) + 1] : ["Proof", now.indexOf(f) + 1]).join(" "));
 }
 
 /** True when nothing is left to do: delivered, with no open problem. The store computes the same as `work`. */
@@ -463,13 +469,17 @@ export function draftProblems(s: ShipForm, d: Draft, now: number): Partial<Recor
 const beforeMinute = (at: number, line: number) => at < Math.floor(line / 60_000) * 60_000;
 const newest = (lines: readonly Line[]) => lines.reduce((top, l) => Math.max(top, timeOf(l.happenedAt) ?? 0), 0);
 
-/** True when a move happened before the newest line with a place. Its own line keeps its place, and the last place stays. */
+/** True when a move happened before the newest line with ANOTHER place. Its own line keeps its place, and the last place stays. */
 function placeIsOld(s: ShipForm, d: Draft): boolean {
   const at = d.when === null ? null : typedTime(d.when);
-  return d.action === "move" && at !== null && !!d.place.trim() && !!s.lastPlace.trim() && beforeMinute(at, newest(s.lines.filter((l) => l.place.trim())));
+  const last = s.lastPlace.trim().toLowerCase();
+  return d.action === "move" && at !== null && !!d.place.trim() && !!last && d.place.trim().toLowerCase() !== last && beforeMinute(at, newest(s.lines.filter((l) => l.place.trim())));
 }
 
 const placeStays = (s: ShipForm) => ["The last place stays ", s.lastPlace.trim(), ", because it is newer."].join("");
+
+/** The words after a move that left the last place as it was. Empty for each other change. */
+const placeKept = (s: ShipForm, d: Draft | undefined) => (d && placeIsOld(s, d) ? [placeStays(s), " The history holds ", d.place.trim(), "."].join("") : "");
 
 /** What a time before the newest line does, in words. Empty when the time is not before it. */
 export function olderMove(s: ShipForm, d: Draft): string {
@@ -515,7 +525,7 @@ export function changeDone(s: ShipForm, plan: Plan, d: Draft): Notice {
   const { reference } = s;
   const open = hasProblem(next) && d.action !== "problem" ? "The problem is still open." : "";
   if (d.action === "move") return { tone: "success", title: [reference, "is now:", stageOf(next.stage).label].join(" "),
-    text: words(placeIsOld(s, d) ? [placeStays(s), " The history holds ", d.place.trim(), "."].join("") : "", open) || undefined };
+    text: words(placeKept(s, d), open) || undefined };
   if (d.action === "update") {
     const news = words(d.due ? ["The new delivery day is ", dayText(d.due), "."].join("") : "", d.place.trim() ? ["The last place is ", d.place.trim(), "."].join("") : "");
     return { tone: "success", title: [reference, "is updated"].join(" "), text: words(news, news ? "The text for the customer says it too." : "", open) || undefined };
@@ -772,10 +782,13 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
   const now = standsNow(fresh);
   const rest = settledBoxes(w.boxes ?? noBoxes(), w.before, w.before, ends.clear);
   const gone = goneText(rest, fresh);
+  // The place of a stored older move is said only while the shipment still has the place of before it.
+  const stored = ends.own === "mine" ? draft : ends.mine[0]?.draft;
+  const place = fresh.lastPlace === w.before.lastPlace ? placeKept(w.before, stored) : "";
 
   if (ends.own === "mine") {
     return { held: true, keep: false, notice: {
-      tone: "success", title: ["Your change to", reference, "is stored"].join(" "), text: words("The connection dropped during it.", now, gone),
+      tone: "success", title: ["Your change to", reference, "is stored"].join(" "), text: words("The connection dropped during it.", place, now, gone),
     } };
   }
   if (holdsPlan(fresh, w.plan)) {
@@ -805,7 +818,7 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
     title: ends.own === "absent" ? [w.what, "may not be saved"].join(" ")
       // "Try again" would ask for a second change where one is stored.
       : ends.mine.length ? ["Check", reference].join(" ") : [reference, "changed. Check it, then try again."].join(" "),
-    text: words(why, now, draft && !twice && !hidden ? doneAlready(draft, fresh, w.before) : "", kept, gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
+    text: words(why, place, now, draft && !twice && !hidden ? doneAlready(draft, fresh, w.before) : "", kept, gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
   } };
 }
 

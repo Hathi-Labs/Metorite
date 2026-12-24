@@ -599,7 +599,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       }
       const lostFile = showAfter(next, id, at);
       if (res.edited) {
-        setNotice({ tone: "error", title: ["Check", next?.reference ?? ""].join(" ").trim(), text: FIRST_SAVE_TEXT });
+        setNotice(withLostFile({ tone: "error", title: ["Check", next?.reference ?? ""].join(" ").trim(), text: FIRST_SAVE_TEXT }, lostFile));
         return;
       }
       if (!next) {

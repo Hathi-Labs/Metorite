@@ -5,7 +5,7 @@ import {
 } from "@cc/ui/blocks";
 import type { StudioDataDoor } from "@cc/ui/blocks";
 
-import { MAX_FILES, type EditForm, type FileItem } from "./data";
+import { MAX_FILES, proofNames, type EditForm, type FileItem } from "./data";
 import { dayText, isDay } from "./shipping";
 
 /** One labelled field with its error under it, linked for a screen reader. */
@@ -64,7 +64,9 @@ function FileLine({ file, name, onRemove }: { file: FileItem; name: string; onRe
 /** The files of one field, with the button that adds one. "Skip this file" ends the wait of its own pick. */
 export function FileList(props: Pick & { field: PickField; label: string; one: string; add: string; files: readonly FileItem[]; none: string; onRemove: (key: string) => void;
   /** The other files of the field, which this list does not show. They count for the limit. */
-  others?: number; nameOf?: (file: FileItem) => string | undefined }) {
+  others?: number;
+  /** The name of each file, for a list that does not count them all in one row. */
+  names?: readonly string[] }) {
   const { field, files, picking } = props;
   const mine = picking === field;
   const canPick = typeof props.door.pickFile === "function";
@@ -74,7 +76,7 @@ export function FileList(props: Pick & { field: PickField; label: string; one: s
       <p className="text-sm font-medium text-foreground">{props.label}</p>
       {files.length ? (
         <ul className="flex flex-col gap-2" aria-label={props.label}>
-          {files.map((f, i) => <FileLine key={f.key} file={f} name={[props.nameOf?.(f) ?? props.one, i + 1].join(" ")} onRemove={() => props.onRemove(f.key)} />)}
+          {files.map((f, i) => <FileLine key={f.key} file={f} name={props.names?.[i] ?? [props.one, i + 1].join(" ")} onRemove={() => props.onRemove(f.key)} />)}
         </ul>
       ) : <p className="text-sm text-muted-foreground">{props.none}</p>}
       {canPick ? (
@@ -179,7 +181,7 @@ export function ShipEditor(props: EditorProps) {
           {proof ? (
             <FileList {...props} field="proof" label="Proof of delivery" one="Proof" add="Add a proof" files={proof}
               none="No proof yet. Add a photo or the signed paper." onRemove={drop("proof")}
-              nameOf={(f) => (f.id && props.earlierProof.includes(f.id) ? "Proof of an earlier delivery" : undefined)} />
+              names={proofNames({ stage: "delivered", proof, earlierProof: props.earlierProof })} />
           ) : null}
           <FileList {...props} field="files" label="Documents" one="Document" add="Add a document" files={form.files}
             none="No document yet. Add the bill, the packing list or a photo." onRemove={drop("files")} />

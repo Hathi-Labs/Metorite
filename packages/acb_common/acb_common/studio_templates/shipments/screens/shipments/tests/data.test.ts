@@ -3,7 +3,7 @@
  * stale, and what the page says. They import no test library: vitest's `it` and `expect` fit the `TestKit`.
  */
 import {
-  MAX_FILES, afterPlan, allows, olderMove, proofParts, withLostFile, changeDone, changePlan, changedSince, clearBox, createdId, draftOf, draftProblems, editFormOf, editProblems, fitBoxes, goneText, holdsPlan,
+  MAX_FILES, afterPlan, allows, olderMove, proofNames, proofParts, withLostFile, changeDone, changePlan, changedSince, clearBox, createdId, draftOf, draftProblems, editFormOf, editProblems, fitBoxes, goneText, holdsPlan,
   lineCount, linesOf, movedOn, newShipment, noBoxes, sameDraft, savePlan, scanned, sentBefore, settle, settledBoxes, startTab, lineTitle, lineText, shipFormOf, shipRowOf, slotOf, staleNotice, typedIn,
   whoseChange, withReference,
   type Action, type Boxes, type Draft, type EditForm, type Plan, type ShipForm,
@@ -211,6 +211,9 @@ export default function tests({ test, expect }: TestKit): void {
     expect(ids(proofParts(landed(saved(), planOf(saved(), deliver({ proof: [file("p3")] }), "deliver"))).earlier)).toEqual([]);
     const third = landed({ ...now, stage: "in transit" }, planOf({ ...now, stage: "in transit" }, deliver({ proof: [file("p3")] }), "deliver"));
     expect([ids(proofParts(third).earlier), ids(proofParts(third).now)]).toEqual([["p1", "p2"], ["p3"]]);
+    // The page and the editor give each file one name, and an earlier one is named so.
+    expect(proofNames(third)).toEqual(["Earlier proof 1", "Earlier proof 2", "Proof 1"]);
+    expect([proofNames(s), proofNames({ stage: "delivered", proof: now.proof.slice(1), earlierProof: now.earlierProof })]).toEqual([["Earlier proof 1"], ["Proof 1"]]);
     const full = saved({ proof: Array.from({ length: MAX_FILES }, (_, i) => ({ id: String(i) })) });
     expect(draftProblems(full, draftOf(deliver({ proof: [file("p2")] }), "deliver", full), NOW)).toEqual({
       proof: "A shipment holds at most 20 files of proof, with the ones of earlier deliveries. Deliver it without a new file, then remove an old one with Edit." });
@@ -229,6 +232,15 @@ export default function tests({ test, expect }: TestKit): void {
     expect([go(at("2026-12-23T09:10:00Z")), go(at("2026-12-23T09:00:00Z")), go(null)].map((b) => dataOf(planOf(s, b, "move")).last_place)).toEqual(["Vapi", "Vapi", "Vapi"]);
     const none = saved({ last_place: "" }, [line(1, { place: "" })]);
     expect(dataOf(planOf(none, go(at("2026-12-20T07:00:00Z")), "move")).last_place).toBe("Vapi");
+    // The place that it has already is no older place, so nothing is said twice.
+    const equal = draftOf(go(at("2026-12-23T07:00:00Z"), " nagpur "), "move", s);
+    expect([olderMove(s, equal).includes("last place"), changeDone(s, changePlan(s, equal, BY)!, equal).text]).toEqual([false, undefined]);
+    // After a lost answer the page says it too, at once and when a later try finds the change.
+    const draft = draftOf(go(at("2026-12-23T07:00:00Z")), "move", s);
+    const w = { plan, draft, boxes: go(at("2026-12-23T07:00:00Z")), before: s, what: "x" };
+    const kept = "The last place stays Nagpur, because it is newer. The history holds Vapi.";
+    expect(staleNotice(w, "unsure", settle([{ plan, draft }], landed(s, plan), plan), landed(s, plan), false).notice.text).toBe(["The connection dropped during it.", kept, "The stage is Customs now."].join(" "));
+    expect(staleNotice({ ...w, plan: changePlan(s, draft, { ...BY, now: NOW + 5000 })! }, "before", settle([{ plan, draft }], landed(s, plan), null), landed(s, plan), false).notice.text?.includes(kept)).toBe(true);
     expect([olderMove(s, draftOf(go(null), "move", s)), olderMove(s, draftOf(go(at("2026-12-23T07:00:00Z"), ""), "move", s)).includes("last place")]).toEqual(["", false]);
   });
 

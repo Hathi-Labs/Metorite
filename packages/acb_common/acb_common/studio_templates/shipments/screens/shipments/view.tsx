@@ -6,7 +6,7 @@ import {
 } from "@cc/ui/blocks";
 
 import {
-  ACTIONS, allows, draftOf, draftProblems, dueDay, lineCount, lineTitle, loadText, olderMove, proofParts, type Action, type Boxes, type Draft, type FileItem, type ShipForm,
+  ACTIONS, allows, draftOf, draftProblems, dueDay, lineCount, lineTitle, loadText, olderMove, proofNames, proofParts, type Action, type Boxes, type Draft, type FileItem, type ShipForm,
 } from "./data";
 import { Field, FileList, errorProps, type Pick, type PickField } from "./editor";
 import {
@@ -286,7 +286,7 @@ function ActionForm(props: ViewProps & { action: Action; draft: Draft }) {
   );
 }
 
-/** One or two sentences for the customer, in a box that the member selects and copies. */
+/** One to three sentences for the customer, in a box that the member selects and copies. */
 function CustomerCard({ form, today }: { form: ShipForm; today: string }) {
   return (
     <Card>
@@ -340,6 +340,7 @@ function FilesCard({ form, door, sample }: ViewProps) {
   const [shown, setShown] = useState<string | null>(null);
   const done = isDelivered(form);
   const proof = proofParts(form);
+  const names = proofNames(form);
   if (!done && !form.files.length && !proof.earlier.length) return null;
   const list = (field: PickField, label: string, one: string, files: readonly FileItem[]) => (
     <ul className="flex flex-col gap-2" aria-label={label}>
@@ -347,7 +348,7 @@ function FilesCard({ form, door, sample }: ViewProps) {
         <li key={f.key} className="flex min-w-0 flex-col gap-2 rounded-lg border border-border px-3 py-2">
           <div className="flex min-w-0 items-center gap-3">
             <Icon name="Paperclip" size={16} className="shrink-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1 truncate text-sm text-foreground">{f.name || [one, i + 1].join(" ")}</span>
+            <span className="min-w-0 flex-1 truncate text-sm text-foreground">{f.name || (field === "proof" ? names[form.proof.indexOf(f)] : [one, i + 1].join(" "))}</span>
             <Button variant="ghost" size="sm" aria-expanded={shown === f.key} onClick={() => setShown(shown === f.key ? null : f.key)}>{shown === f.key ? "Hide" : "Open"}</Button>
           </div>
           {shown === f.key && f.id && form.id ? <FileView door={door} object="shipment" record={form.id} field={field} value={{ id: f.id }} /> : null}

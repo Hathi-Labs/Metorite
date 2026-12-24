@@ -295,7 +295,7 @@ export interface ForCustomer extends Pick<Standing, "stage" | "due"> {
   deliveredAt: string;
 }
 
-/** One or two plain sentences on where a shipment is and when it is due. The member copies it. The app sends nothing. */
+/** One to three plain sentences on where a shipment is and when it is due. The member copies it. The app sends nothing. */
 export function customerText(s: ForCustomer, today: string): string {
   const from = s.origin ? [" from", s.origin].join(" ") : "";
   const what = ["Your shipment ", s.reference, s.destination ? [" to", s.destination].join(" ") : ""].join("");
