@@ -72,6 +72,9 @@ export default function tests({ test, expect }: TestKit): void {
     const before = { ...visit("before", at(TODAY, "09:00"), { status: "done" }), closedAt: at("2026-12-22", "16:00") };
     const closed = myDay([early, before], "asha@example.in", TODAY);
     expect([ids(closed.over), ids(closed.tomorrow), ids(myDay([early, before], "asha@example.in", "2026-12-22").over)]).toEqual(["early", "", "before"]);
+    // Mutation: use the planned day of a visit that has started. An engineer who goes a day early then has nothing to do today.
+    const ahead = myDay([visit("site", at("2026-12-24", "09:00"), { status: "on site" }), visit("road", at("2026-12-25", "09:00"), { status: "on the way" }), visit("next", at("2026-12-24", "11:00"))], "asha@example.in", TODAY);
+    expect([ids(ahead.todo), ids(ahead.tomorrow)]).toEqual(["site,road", "next"]);
     // A viewer with no email never gets the visits with no engineer.
     expect(ids(myDay(rows, "", TODAY).todo)).toBe("");
   });

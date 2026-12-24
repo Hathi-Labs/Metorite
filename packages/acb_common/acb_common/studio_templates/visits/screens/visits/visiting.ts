@@ -244,17 +244,19 @@ const place = (v: Standing) => (v.status === "on site" ? 0 : v.status === "on th
 
 /**
  * My day: the visits of one engineer that need work today, the next one first, and the ones that are over. A visit of an
- * earlier day that nobody finished is in it, because it still needs the engineer. A visit that is done counts on the day of
- * its end, because the engineer can do the work of another day today. `tomorrow` holds the visits of the next day.
+ * earlier day that nobody finished is in it, because it still needs the engineer, and so is a visit that started before its
+ * day. A visit that is done counts on the day of its end, because the engineer can do the work of another day today.
+ * `tomorrow` holds the visits of the next day that did not start.
  */
 export function myDay<T extends Standing & { closedAt?: string }>(rows: readonly T[], email: string, today: string): { todo: T[]; over: T[]; tomorrow: T[] } {
   const me = email.trim().toLowerCase();
   const mine = me ? rows.filter((r) => r.engineer.toLowerCase() === me) : [];
   const overOn = (r: T) => (r.status === "done" && timeOf(r.closedAt) !== null ? isoDay(timeOf(r.closedAt)!) : dayOf(r));
+  const now = (r: T) => isLive(r) && (r.status !== "planned" || dayOf(r) <= today);
   return {
-    todo: mine.filter((r) => isLive(r) && dayOf(r) <= today).sort((a, b) => place(a) - place(b) || byStart(a, b)),
+    todo: mine.filter(now).sort((a, b) => place(a) - place(b) || byStart(a, b)),
     over: mine.filter((r) => !isLive(r) && r.status !== "cancelled" && overOn(r) === today).sort(byStart),
-    tomorrow: mine.filter((r) => isLive(r) && dayOf(r) === addDays(today, 1)).sort(byStart),
+    tomorrow: mine.filter((r) => isLive(r) && !now(r) && dayOf(r) === addDays(today, 1)).sort(byStart),
   };
 }
 
