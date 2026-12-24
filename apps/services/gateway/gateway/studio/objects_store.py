@@ -8975,25 +8975,25 @@ async def follow_ledgers(db: Any, actor: str, *, package_id: str, backup_id: str
     The caller holds the org lock, and :func:`sync_objects` ran. *tick* runs before
     each page, and it holds the time limit. Raises :class:`AppendOnly` when a roll-up
     of the old version cannot read the ledger of now, or when a rule refuses a new
-    total."""
+    total. Its text is the labels of the ledgers."""
     pid = _uuid(package_id, "package_id")
     tables = await list_objects(db, pid)
     by_name = {o.name: o for o in tables}
     kept = {o.name for o in tables if o.id in ledgers}
     moved: list[Moved] = []
-    names: dict[str, str] = {}
+    names: dict[str, set[str]] = {}
     for o in tables:
         rules = [r for r in o.constraints if r.kind == ROLLUP and str(r.source) in kept]
         if not rules or o.id in ledgers:
             continue
-        names[o.name] = ", ".join(sorted({f"`{r.source}`" for r in rules}))
+        names[o.name] = {by_name[str(r.source)].label or str(r.source) for r in rules}
         try:
             check_rollups(rules, o.fields, o.name, {n: RollupSource(
                 n, tuple(by_name[n].fields), by_name[n].constraints)
                 for n in {str(r.source) for r in rules}})
             moved += await _follow_table(db, o, rules, by_name, backup_id, tick)
         except (ConstraintError, RuleViolation, FieldError) as exc:
-            raise AppendOnly(names[o.name]) from exc
+            raise AppendOnly(", ".join(sorted(names[o.name]))) from exc
     if not moved:
         return
     batch = await _move_batch(db, _actor(actor), pid, _check_viewer(viewer), None)
@@ -9001,7 +9001,8 @@ async def follow_ledgers(db: Any, actor: str, *, package_id: str, backup_id: str
     await _check_move_rules(db, batch, moved, {}, {o.name: rule_forms(o) for o in tables},
                             problems, deadline)
     if problems.count:
-        raise AppendOnly(names[str(problems.found[0]["object"])])
+        raise AppendOnly(", ".join(sorted(set().union(
+            *(names[str(p["object"])] for p in problems.found)))))
 
 
 async def _follow_table(db: Any, o: StudioObject, rules: Sequence[Rule],

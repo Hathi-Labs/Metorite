@@ -19,7 +19,7 @@ No message and no answer holds a value of a record.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -74,8 +74,8 @@ _AUDIT_SQL = (
 
 NO_VERSION = "This backup has no published version of the app, so no restore can use it."
 LEDGER = ("The append-only tables {names} changed after this backup. They keep their rows and "
-          "their shape of now, and the old version does not fit them, so nothing changed. The backup stays until you "
-          "delete it.")
+          "their shape of now, and the old version does not fit them, so nothing changed. The "
+          "backup stays until you delete it.")
 RUNS = "A backup or a restore of this app runs now. Try again in a minute."
 KEY_USED = "This key named another restore, and that one ran. Send a new key."
 
@@ -168,6 +168,12 @@ async def follow_ledgers(db: Any, member: str, backup: data_backups.Backup, done
             tick=lambda: data_publish.limit_time(db, deadline))
     except objects_store.AppendOnly as exc:
         raise Refused("append_only", LEDGER.format(names=str(exc))) from None
+
+
+def ledger_refused(tables: Sequence[objects_store.StudioObject], names: Collection[str]) -> Refused:
+    """The refusal for the append-only tables *names*, with the words of the page."""
+    return Refused("append_only", LEDGER.format(
+        names=", ".join(sorted(o.label or o.name for o in tables if o.name in names))))
 
 
 async def finish(db: Any, member: str, backup: data_backups.Backup, job_id: str,
