@@ -125,7 +125,7 @@ def test_each_next_app_gets_its_own_vitest_command() -> None:
         ["workbench/control_plane/src/a.ts", "workbench/operator_console/src/app/page.tsx"]
     )
     assert cmds == [
-        "cd workbench/control_plane && npx tsc --noEmit && npx vitest related --run src/a.ts",
+        "cd workbench/control_plane && node scripts/typecheck.mjs && npx vitest related --run src/a.ts",
         "cd workbench/operator_console && npx tsc --noEmit && npx vitest related --run src/app/page.tsx",
     ]
 
