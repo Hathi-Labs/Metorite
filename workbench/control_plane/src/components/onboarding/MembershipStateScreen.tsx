@@ -28,10 +28,9 @@
 import { useState } from "react";
 
 import { OrglessAccounts } from "@/components/AccountSwitcher";
-import Icon from "@/components/Icon";
 import { openAnotherSignIn, SIGN_OUT_FAILED, signInAgain, signOutOf, SWITCH_FAILED } from "@/components/onboarding/accountActs";
 import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
-import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
+import { ClassicCard, OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
 import type { ClosedState } from "@/lib/access";
 import { onboardingFrameOn } from "@/lib/designRefresh";
 
@@ -169,14 +168,9 @@ export function MembershipStateScreen({
   }
   return (
     <div data-membership-state={state} className="flex min-h-full items-center justify-center p-4 sm:p-8">
-      <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 sm:p-8">
-        <div className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-muted">
-          <Icon name={ICON[state]} size={20} className="text-muted-foreground" />
-        </div>
-        <h1 className="break-words text-center text-base font-semibold text-foreground">{title}</h1>
-        <p className="mt-2 text-center text-sm text-muted-foreground">{lead}</p>
-        <div className="mt-6">{acts}</div>
-      </div>
+      <ClassicCard icon={ICON[state]} heading={title} lead={lead}>
+        {acts}
+      </ClassicCard>
     </div>
   );
 }
