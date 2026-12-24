@@ -190,7 +190,7 @@ const cardWith = (page: Page, text: string) =>
 
 /** Captures of a card for a review, in light and dark at two widths. Off by default. */
 async function shoot(page: Page, card: Locator, name: string) {
-  const dir = process.env.CARD_SHOTS;
+  const dir = process.env.CAPTURE_DIR;
   if (!dir) return;
   for (const dark of [false, true]) {
     await page.evaluate((d) => {
