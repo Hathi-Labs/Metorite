@@ -48,6 +48,14 @@
 # `gh pr merge --squash` lands the same tree that step 2 built. So a pass
 # tests what lands, with no second CI run.
 #
+# THE QUEUE (task 6664). A run that has a merge to test starts itself again through
+# scripts/home_server/heavy.sh, so it gets one slot of the box and waits for free memory.
+# The second start does the fetch, the freeze check and the budget again, so the wait costs no
+# test time, and the merge is with the main of that moment. An outer `timeout` still counts
+# the wait: put it inside, `heavy.sh -- timeout 3500 bash scripts/premerge.sh`. heavy.sh
+# sees its own parent, so that form takes one slot, not two. Off: PREMERGE_HEAVY=0. --no-tests
+# takes no slot, and a machine with no flock (Windows, macOS) runs as before.
+#
 # DEFAULT = the fences plus the tests that both sides can affect (CIV-MT). It runs only when
 # the branch is behind main. A branch that contains main exits at once, as
 # pr-check tested exactly what lands. Off: PREMERGE_MERGE_TEST=0 or --no-tests.
@@ -200,6 +208,17 @@ if [ -n "$added_nums" ]; then
   python3 "$LEDGER_CHECK" --main-max "${top_now:-0}" --ledger "$ledger" --ledger-only \
     ${pr_no:+--pr "$pr_no"} $added_nums >&2 \
     || say "WARNING: the ledger lists a number of this branch for another pull request. It does NOT block the merge: a closed predecessor PR of the same task shows up here too. Check the lines above."
+fi
+
+# ── 0d. The queue (task 6664) ──────────────────────────────────────────────
+# After the cheap refusals and before the first step that runs tests. A branch that contains
+# main runs no test below, so it does not wait. `exec`: the exit code is that of the second run.
+heavy="$(dirname "$LEDGER_CHECK")/home_server/heavy.sh"
+if [ "$merge_test" = 1 ] && [ "${PREMERGE_HEAVY:-1}" != 0 ] && [ -f "$heavy" ] \
+   && [ "$(uname -s)" = Linux ] && command -v flock >/dev/null 2>&1 \
+   && [ "$(git rev-list --count "HEAD..$BASE")" != 0 ]; then
+  say "this run takes a slot of heavy.sh. It starts again from the top when it has one."
+  PREMERGE_HEAVY=0 exec bash "$heavy" -- bash "$(dirname "$LEDGER_CHECK")/premerge.sh" "$@"
 fi
 
 # ── 0c. The process fences that the Lint job saw fail (task 5619) ──────────

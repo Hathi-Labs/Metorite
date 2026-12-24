@@ -8,14 +8,23 @@
 # (`lanes/lane-rules.md`) requires this wrapper for each one.
 #
 # What it does:
+#   0. A heavy.sh that runs inside another heavy.sh runs its command at once. Its
+#      parent holds a slot already, and a wait for a second one can wait for itself.
 #   1. It waits for one of HEAVY_SLOTS slots (default 3). A slot is a flock on
 #      a file in HEAVY_DIR, so it is shared by every user of the box (dev, ci).
-#   2. Holding the slot, it waits while MemAvailable is under HEAVY_MEM_FLOOR_MB
+#   2. Holding the slot, it waits while the free memory is under HEAVY_MEM_FLOOR_MB
 #      (default 4096). So a job never starts into swap on the hard drive.
+#      Free memory is the lower of MemAvailable and the room under the cgroup
+#      limit of this user (task 6664). On aroh-dev-1 all lanes of one user share
+#      a limit of 28 GB. The box had 20 GB free while the kernel killed their jobs
+#      at that limit. Room counts the page cache, which the kernel can reclaim.
+#      With such a limit the defaults are 2 slots and a floor of 6144 MB, the
+#      heap that premerge gives to tsc. With no limit nothing changes.
 #   3. It runs the command in the systemd user slice HEAVY_SLICE
 #      (metorite-tests.slice: CPUWeight 1000, MemoryLow 8G) with
 #      `systemd-run --user --scope`. With no user manager it runs the command
 #      as it is, still in its slot.
+#      While it waits, it says so at the start and then every 5 minutes.
 #   4. It appends one line to HEAVY_LOG (~/lanes/heavy.tsv):
 #      <UTC start>\t<user>\t<slot>\t<wait s>\t<run s>\t<rc>\t<cwd>\t<command>
 #
@@ -24,8 +33,6 @@
 # command's. Fence: tests/unit/test_heavy_sh.py.
 set -u
 
-SLOTS="${HEAVY_SLOTS:-3}"
-FLOOR_MB="${HEAVY_MEM_FLOOR_MB:-4096}"
 DIR="${HEAVY_DIR:-/tmp/metorite-heavy}"
 LOG="${HEAVY_LOG:-$HOME/lanes/heavy.tsv}"
 MEMINFO="${HEAVY_MEMINFO:-/proc/meminfo}"
@@ -38,6 +45,73 @@ if [ $# -eq 0 ]; then
   echo "usage: heavy.sh -- <command> [args...]" >&2
   exit 2
 fi
+
+# Is a heavy.sh above this one? Read the command lines of the ancestors and not a
+# variable: a heavy.sh from before task 6664 sets no variable, and a variable
+# stays in the environment after the slot is free. An argument that ENDS in heavy.sh is
+# the script. `bash -c "... heavy.sh -- x"` holds the name inside one longer argument.
+in_a_slot() {
+  local p=$PPID arg
+  while [ "${p:-0}" -gt 1 ] 2>/dev/null; do
+    while IFS= read -r -d '' arg; do
+      [ "$arg" = -- ] && break
+      case "$arg" in heavy.sh|*/heavy.sh) return 0 ;; esac
+    done 2>/dev/null < "/proc/$p/cmdline"
+    p="$(awk '/^PPid:/ { print $2 }' "/proc/$p/status" 2>/dev/null)"
+  done
+  return 1
+}
+# HEAVY_NESTED=0 is for the fence only: its cases run inside a heavy.sh on the box.
+if [ "${HEAVY_NESTED:-1}" != 0 ] && in_a_slot; then
+  exec "$@"
+fi
+
+runner=()
+# A reachable user manager (it may read "degraded"): run in the tests slice.
+if [ "$USE_SYSTEMD" = 1 ] && command -v systemd-run >/dev/null 2>&1 \
+   && systemctl --user show-environment >/dev/null 2>&1; then
+  runner=(systemd-run --user --scope --quiet --collect "--slice=$SLICE" --)
+fi
+
+# The cgroup that the job will run under. With systemd-run it is the user manager
+# and not the cgroup of this shell. HEAVY_CGROUP_ROOT and HEAVY_CGROUP_PATH: a test.
+CG_ROOT="${HEAVY_CGROUP_ROOT:-/sys/fs/cgroup}"
+CG_PATH="${HEAVY_CGROUP_PATH:-}"
+if [ -z "$CG_PATH" ]; then
+  uid="$(id -u)"
+  [ "${#runner[@]}" -gt 0 ] && CG_PATH="/user.slice/user-$uid.slice/user@$uid.service"
+  [ -n "$CG_PATH" ] && [ -d "$CG_ROOT$CG_PATH" ] \
+    || CG_PATH="$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null | head -1)"
+fi
+
+# The room in MB under the tightest memory.max from CG_PATH up to the root.
+# It prints nothing when no level has a limit (or the box has no cgroup v2).
+cgroup_room_mb() {
+  local at="$CG_PATH" max cur cache key val room low=""
+  while [ -n "$at" ] && [ "$at" != / ]; do
+    max="$(cat "$CG_ROOT$at/memory.max" 2>/dev/null)"
+    cur="$(cat "$CG_ROOT$at/memory.current" 2>/dev/null)"
+    case "${max:-x}${cur:-x}" in
+      *[!0-9]*) ;;
+      *)
+        cache=0
+        while read -r key val; do
+          case "$key" in active_file|inactive_file) cache=$((cache + val)) ;; esac
+        done 2>/dev/null < "$CG_ROOT$at/memory.stat"
+        room=$(( (max - cur + cache) / 1048576 ))
+        [ "$room" -lt 0 ] && room=0
+        if [ -z "$low" ] || [ "$room" -lt "$low" ]; then low=$room; fi ;;
+    esac
+    at="${at%/*}"
+  done
+  printf '%s' "$low"
+}
+
+if [ -n "$(cgroup_room_mb)" ]; then
+  SLOTS="${HEAVY_SLOTS:-2}"; FLOOR_MB="${HEAVY_MEM_FLOOR_MB:-6144}"
+else
+  SLOTS="${HEAVY_SLOTS:-3}"; FLOOR_MB="${HEAVY_MEM_FLOOR_MB:-4096}"
+fi
 case "$SLOTS" in ''|*[!0-9]*|0) echo "heavy.sh: HEAVY_SLOTS must be a whole number above 0" >&2; exit 2 ;; esac
 
 # The directory is shared by every user: sticky and world-writable, like /tmp.
@@ -46,6 +120,25 @@ mkdir -p "$(dirname "$LOG")" 2>/dev/null
 
 mem_avail_mb() {
   awk '/^MemAvailable:/ { printf "%d", $2 / 1024; found = 1 } END { if (!found) print 0 }' "$MEMINFO" 2>/dev/null || echo 0
+}
+
+# free_mem: sets FREE_MB, the lower of MemAvailable and the cgroup room, and FREE_SRC.
+free_mem() {
+  local room
+  FREE_MB="$(mem_avail_mb)"; FREE_SRC="MemAvailable"
+  room="$(cgroup_room_mb)"
+  if [ -n "$room" ] && [ "$room" -lt "$FREE_MB" ]; then
+    FREE_MB=$room; FREE_SRC="the room under the memory limit of this user"
+  fi
+}
+
+# tell <words>: print at the first call of a wait, and then every 5 minutes.
+told=""
+tell() {
+  if [ -z "$told" ] || [ $((SECONDS - told)) -ge 300 ]; then
+    echo "heavy.sh: $*" >&2
+    told=$SECONDS
+  fi
 }
 
 # Open a slot file read-only. flock works on a read-only descriptor, and a
@@ -69,36 +162,22 @@ waiter="$DIR/wait.$(id -un).$$"
 trap 'rm -f "$waiter"' EXIT
 SLOT=""
 SLOT_FD=""
-told=0
 while :; do
   for i in $(seq 1 "$SLOTS"); do
     if open_slot "$i"; then SLOT=$i; break; fi
   done
   [ -n "$SLOT" ] && break
-  if [ "$told" = 0 ]; then
-    echo "heavy.sh: all $SLOTS slots are busy. Waiting for one." >&2
-    told=1
-  fi
+  tell "all $SLOTS slots are busy. Waiting for one."
   sleep "$POLL"
 done
-told=0
-while [ "$(mem_avail_mb)" -lt "$FLOOR_MB" ]; do
-  if [ "$told" = 0 ]; then
-    echo "heavy.sh: MemAvailable is $(mem_avail_mb) MB, under the floor of $FLOOR_MB MB. Waiting." >&2
-    told=1
-  fi
+told=""
+while free_mem; [ "$FREE_MB" -lt "$FLOOR_MB" ]; do
+  tell "$FREE_SRC is $FREE_MB MB, under the floor of $FLOOR_MB MB. Waiting."
   sleep "$POLL"
 done
 rm -f "$waiter"
 began=$(date +%s)
 wait_s=$((began - start))
-
-runner=()
-# A reachable user manager (it may read "degraded"): run in the tests slice.
-if [ "$USE_SYSTEMD" = 1 ] && command -v systemd-run >/dev/null 2>&1 \
-   && systemctl --user show-environment >/dev/null 2>&1; then
-  runner=(systemd-run --user --scope --quiet --collect "--slice=$SLICE" --)
-fi
 
 # The child must not hold the slot: close its descriptor for the command.
 "${runner[@]}" "$@" {SLOT_FD}<&-

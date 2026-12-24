@@ -213,6 +213,14 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
       as `bash scripts/home_server/heavy.sh -- <command>`. It waits for one of
       3 slots and for 4 GB of free memory, and then runs the job in the test
       pool. Each run is one line in `~/lanes/heavy.tsv`.
+    - When the user of the lanes has a memory limit (aroh-dev-1), it reads the
+      room under that limit too. The defaults are then 2 slots and 6 GB.
+    - `premerge.sh` takes its slot by itself, in the default mode and with
+      `--with-tests` or `--auto-tests` (task 6664). Do not wrap it. The wait
+      does not use up its test budget.
+    - Put a `timeout` inside the wrapper, or it counts the wait too:
+      `heavy.sh -- timeout 3500 bash scripts/premerge.sh --with-tests`. That
+      form takes one slot. A `heavy.sh` inside a `heavy.sh` never waits.
     - Take your dev stack down (`bash scripts/dev_up.sh --down`) when your
       captures are done. On the box its database lives in RAM, and `--stop`
       leaves it running. At most 2 dev stacks and 3 scratch sets run at once.
