@@ -101,9 +101,9 @@ def world(promoted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: F
                 "UPDATE app_versions SET manifest = CAST(:m AS jsonb) "
                 "WHERE app_id = CAST(:id AS uuid)"), {"m": json.dumps(MANIFEST), "id": app_id})
             c.execute(text(
-                "INSERT INTO app_grants (app_id, subject, role, organization_id) "
-                "VALUES (CAST(:id AS uuid), :s, 'viewer', CAST(:o AS uuid))"),
-                {"id": app_id, "s": f"agent:{AGENT.email}", "o": org})
+                "INSERT INTO app_grants (app_id, subject, role, granted_by, organization_id) "
+                "VALUES (CAST(:id AS uuid), :s, 'use', :by, CAST(:o AS uuid))"),
+                {"id": app_id, "s": f"agent:{AGENT.email}", "by": member, "o": org})
         w.apps[org] = SimpleNamespace(slug=detail.slug, id=app_id, user=user)
     yield w
     with promoted.admin_engine.begin() as c:
@@ -177,7 +177,7 @@ def _pending(world: Any, org: str) -> ActionProposal:
 
 
 def _proposal(app_id: str, version: int) -> ActionProposal:
-    return ActionProposal(
+    return ActionProposal(id=str(uuid.uuid4()),
         actor="app:x", action="app.publish_review", target="app:x",
         payload={"app_id": app_id, "version": version, "visibility": "org"},
         authority=AuthorityTier.SUGGEST, destructive=True)
