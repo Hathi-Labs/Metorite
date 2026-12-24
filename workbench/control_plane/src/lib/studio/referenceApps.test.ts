@@ -50,12 +50,15 @@ interface LostFile {
 }
 const lostFiles = import.meta.glob<LostFile>("../../../../../packages/acb_common/acb_common/studio_templates/*/screens/*/lost.ts", { eager: true });
 
-/** `movedOn` of the spares app and of the shipments app: it knows the refusal of a change that lost the race. */
+/** `movedOn` of the spares app, of the shipments app and of the visits app: it knows the refusal of a change that lost the race. */
 const sparesData = import.meta.glob<{ movedOn: (message: string | undefined) => boolean }>(
   "../../../../../packages/acb_common/acb_common/studio_templates/spare_parts/screens/parts/data.ts", { eager: true },
 );
 const shipmentsData = import.meta.glob<{ movedOn: (message: string | undefined) => boolean }>(
   "../../../../../packages/acb_common/acb_common/studio_templates/shipments/screens/shipments/data.ts", { eager: true },
+);
+const visitsData = import.meta.glob<{ movedOn: (message: string | undefined) => boolean }>(
+  "../../../../../packages/acb_common/acb_common/studio_templates/visits/screens/visits/data.ts", { eager: true },
 );
 
 type TestKit = { test: typeof it; expect: typeof expect };
@@ -88,7 +91,7 @@ const APPS = apps();
 
 describe("the reference apps (task 5554)", () => {
   it("finds the reference apps and a test file in each", () => {
-    expect(APPS.map((a) => a.name)).toEqual(expect.arrayContaining(["expenses", "helpdesk", "leave_planner", "purchasing", "quote_builder", "recruiting", "shipments", "spare_parts"]));
+    expect(APPS.map((a) => a.name)).toEqual(expect.arrayContaining(["expenses", "helpdesk", "leave_planner", "purchasing", "quote_builder", "recruiting", "shipments", "spare_parts", "visits"]));
     for (const app of APPS) {
       expect(Object.keys(app.files).some((p) => /^screens\/[^/]+\/tests\/[^/]+\.test\.ts$/.test(p)), app.name).toBe(true);
     }
@@ -251,7 +254,7 @@ describe("one save makes one record (task 6499)", () => {
     const w = world({ drop: [1], rows: [{ id: "b", ...CLAIM, claimant_email: "b@example.com" }] as unknown as Row[] });
     const mine = create({ ...CLAIM, claimant_email: "a@example.com" });
     expect((await sendOnce(w.door, new Map(), "new-1", mine, [...KEYS, "claimant_email"], [])).unsure).toBe(true);
-    for (const [app, author] of [["expenses", "claimant_email"], ["purchasing", "requester_email"], ["helpdesk", "opened_by_email"], ["recruiting", "added_by_email"], ["spare_parts", "added_by_email"], ["shipments", "added_by_email"]]) {
+    for (const [app, author] of [["expenses", "claimant_email"], ["purchasing", "requester_email"], ["helpdesk", "opened_by_email"], ["recruiting", "added_by_email"], ["spare_parts", "added_by_email"], ["shipments", "added_by_email"], ["visits", "added_by_email"]]) {
       const files = APPS.find((a) => a.name === app)!.files;
       const send = Object.entries(files).find(([p]) => /\/index\.tsx$/.test(p))![1].split("sendOnce(door,")[1].slice(0, 400);
       expect(send, app).toContain(`"${author}"`);
@@ -269,12 +272,13 @@ describe("one save makes one record (task 6499)", () => {
   });
 });
 
-// Tasks 6678 and 6713. The store refuses the second of two changes of one stock, or of one shipment. The app then reads the part again, so it must know
+// Tasks 6678, 6713 and 6730. The store refuses the second of two changes of one stock, of one shipment, or of one visit. The app then reads the part again, so it must know
 // the refusal by the words that reach a screen. Mutations: reword the rule in the manifest; drop `ruleSentence`.
 describe.each([
   { file: "spare_parts.json", lines: "part_move", field: "moves", data: sparesData },
   { file: "shipments.json", lines: "shipment_event", field: "events", data: shipmentsData },
-])("a change that lost the race in $file (tasks 6678 and 6713)", ({ file, lines, field, data }) => {
+  { file: "visits.json", lines: "visit_line", field: "lines", data: visitsData },
+])("a change that lost the race in $file (tasks 6678, 6713 and 6730)", ({ file, lines, field, data }) => {
   const manifest = JSON.parse(readFileSync(path.join(TEMPLATES, file), "utf8")) as { objects: { name: string; rules?: { name: string; message: string }[] }[] };
   const rule = manifest.objects.find((o) => o.name === lines)!.rules!.find((r) => r.name === "one_change_at_a_time")!;
   const movedOn = Object.values(data)[0].movedOn;

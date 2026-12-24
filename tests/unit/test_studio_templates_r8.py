@@ -629,7 +629,7 @@ def test_r8_a_reference_app_is_a_private_draft_of_its_member_in_its_org_only(wor
     assert ben_get[0] == 404 and ben_files[0] == 404 and ben_tree[0] == 404
 
 
-# --- Tasks 6415, 6419, 6422, 6445, 6678 and 6713 (STU-CF-EX-3 to 6, 9 and 11): a reference app replaces a block
+# --- Tasks 6415, 6419, 6422, 6445, 6678, 6713 and 6730 (STU-CF-EX-3 to 6, 9, 11 and 12): a reference app replaces a block
 # M11: serve a replaced block template to a code-first org. The 422 case goes red.
 # M12: ask `_template_listed` in the publish. The republish case goes red.
 
@@ -639,7 +639,8 @@ HEIRS: dict[str, list[str]] = {"purchasing": ["request", "request_item", "vendor
                                "helpdesk": ["ticket", "ticket_reply"],
                                "recruiting": ["candidate", "candidate_note", "opening"],
                                "spare-parts": ["part", "part_move"],
-                               "shipments": ["shipment", "shipment_event"]}
+                               "shipments": ["shipment", "shipment_event"],
+                               "visits": ["visit", "visit_line"]}
 
 
 @pytest.mark.parametrize("heir", sorted(HEIRS))
