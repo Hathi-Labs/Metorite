@@ -4,6 +4,7 @@ style + learned-edit capture, and the draft/save endpoints."""
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import re
 from collections.abc import Awaitable, Callable, Iterator
@@ -104,6 +105,7 @@ from gateway.routes.email.transport.send import (
     load_artifact_attachments,
     reply_row_match,
 )
+from gateway.sent_anyway import keeps_the_send, took
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -4882,7 +4884,21 @@ async def _note_draft_send(user: UserContext, drow: Any) -> None:
     await sent_mark.note_send(org, user.email or "", subject=drow.subject or "", **people)
 
 
+#: The delete of the local row of a draft that went out.
+DROP_DRAFT_SQL = "DELETE FROM email_messages WHERE id = :id"
+
+
+async def _drop_sent_draft(req: DraftSendRequest) -> None:
+    """The same delete in its own session, after the first one was lost. The
+    route proved the owner of the mailbox before the send."""
+    async with _tenant_session() as db:
+        await db.execute(
+            text(DROP_DRAFT_SQL + " AND account_id = :aid"),
+            {"id": req.draft_id, "aid": req.account_id})
+
+
 @router.post("/drafts/send")
+@keeps_the_send
 async def send_draft_endpoint(
     req: DraftSendRequest,
     background: BackgroundTasks,
@@ -5048,11 +5064,11 @@ async def send_draft_endpoint(
                         await provider.send_draft(drow.provider_message_id)
                 except NotImplementedError:
                     await _send_new_and_trash()
+            # Task 6754: from here the mail has gone. The delete of the row can
+            # run again, because a draft that stays invites a second send.
+            took({"sent": True}, functools.partial(_drop_sent_draft, req))
             # The draft has left the mailbox — remove the local row.
-            await db.execute(
-                text("DELETE FROM email_messages WHERE id = :id"),
-                {"id": req.draft_id},
-            )
+            await db.execute(text(DROP_DRAFT_SQL), {"id": req.draft_id})
         # WS-PZ MM-1: the member's own send of a draft, after the provider took
         # it. The composer, the inline reply and a yes on a chat card send here.
         # The send-later sweep sends inside ``member_actions.job_acts``, so it
