@@ -1490,6 +1490,9 @@ class Tool:
     #: STU-MCP S3b. True for ``studio_import_data``. It shows only for an
     #: organization of ``agent_oauth.studio_migrate_allowed``.
     studio_migrate: bool = False
+    #: STU-MCP S3b-2. A sentence that the text gains for an organization of
+    #: ``agent_oauth.studio_migrate_allowed`` only. :data:`MIGRATE_KEYS` show with it.
+    migrate_note: str = ""
 
     def describe(self, organization_id: object = None,
                  scopes: frozenset[str] | None = None) -> dict[str, Any]:
@@ -1507,6 +1510,9 @@ class Tool:
             note += self.publish_note
         if self.replace_note and agent_oauth.studio_publish_allowed(organization_id):
             note += self.replace_note
+        migrate = agent_oauth.studio_migrate_allowed(organization_id)
+        if migrate:
+            note += self.migrate_note
         return {
             "name": self.name,
             "title": self.title,
@@ -1514,26 +1520,31 @@ class Tool:
                 write_limit_line() if self.method != "GET" else "")),
             "inputSchema": shown_inputs(
                 self.input_schema, images=images, replace=not self.studio
-                or agent_oauth.studio_publish_allowed(organization_id)),
-            "outputSchema": shown_outputs(self.output_schema, organization_id),
+                or agent_oauth.studio_publish_allowed(organization_id),
+                migrate=migrate or not self.migrate_note),
+            "outputSchema": shown_outputs(self.output_schema, organization_id,
+                                          migrate=migrate or not self.migrate_note),
             "annotations": {"title": self.title, **self.annotations},
         }
 
 
 def shown_inputs(schema: Mapping[str, Any], *, images: bool = True,
-                 replace: bool = True) -> dict[str, Any]:
+                 replace: bool = True, migrate: bool = True) -> dict[str, Any]:
     """*schema* as ``tools/list`` shows it (SW-23). While the Check flag is
     off, the :data:`CHECK_INPUT` input is left out, at the top and in the
     items of ``updates`` (``update_tasks``). The static schema keeps it, so a
     call that still sends it gets :data:`TEXT_CHECKS_OFF` from the tool.
     CIV-14b fix round 1: with *images* false, :data:`IMAGES_INPUT` is left
     out too, and a call that still sends it gets the refusal of the gateway.
-    STU-MCP S2: *replace* false leaves :data:`REPLACE_INPUT` out."""
+    STU-MCP S2: *replace* false leaves :data:`REPLACE_INPUT` out, and
+    S3b-2: *migrate* false leaves :data:`MIGRATE_KEYS` out."""
     hidden = set() if agent_oauth.task_checks_enabled() else {CHECK_INPUT}
     if not images:
         hidden.add(IMAGES_INPUT)
     if not replace:
         hidden.add(REPLACE_INPUT)
+    if not migrate:
+        hidden |= MIGRATE_KEYS
     properties = schema.get("properties")
     if not hidden or not isinstance(properties, Mapping):
         return dict(schema)
@@ -1548,15 +1559,25 @@ def shown_inputs(schema: Mapping[str, Any], *, images: bool = True,
 #: makes the files the whole folder of an existing app.
 REPLACE_INPUT = "replace"
 
+#: STU-MCP S3b-2 (§6.9). The inputs and the outputs of ``studio_publish`` for a
+#: publish that migrates records. An answer holds the outputs only after such a call.
+MIGRATE_KEYS = frozenset({"backup_id", "remove_objects", "state", "migrated",
+                          "record_problems", "problem_count", "stale_views"})
+
 #: STU-MCP S0. The key of the Studio step in ``whoami`` and ``read_playbook``.
 STUDIO_STEP_KEY = "studio_access"
 
 
-def shown_outputs(schema: Mapping[str, Any], organization_id: object) -> dict[str, Any]:
+def shown_outputs(schema: Mapping[str, Any], organization_id: object, *,
+                  migrate: bool = True) -> dict[str, Any]:
     """*schema* as ``tools/list`` shows it. For an organization off
     ``agent_oauth.studio_folder_allowed``, :data:`STUDIO_STEP_KEY` is left out,
-    so a dark feature is never named (STU-MCP S0)."""
+    so a dark feature is never named (STU-MCP S0). *migrate* false leaves
+    :data:`MIGRATE_KEYS` out (S3b-2)."""
     properties = schema.get("properties")
+    if not migrate and isinstance(properties, Mapping):
+        properties = {k: v for k, v in properties.items() if k not in MIGRATE_KEYS}
+        schema = {**schema, "properties": properties}
     if (not isinstance(properties, Mapping) or STUDIO_STEP_KEY not in properties
             or agent_oauth.studio_folder_allowed(organization_id)):
         return dict(schema)
@@ -10523,6 +10544,35 @@ _PUBLISH_CODES: Mapping[str, str] = {
     "sandbox_tool_publish_refused": TEXT_PUBLISH_TOOL,
 }
 
+TEXT_MIGRATE_OFF = (
+    "The migration of app data by an agent is turned off for this organization. Nothing was"
+    " published.")
+TEXT_MIGRATE_TABLES = "remove_objects needs backup_id. Nothing was published."
+_NOTHING = " Nothing was published."
+#: The codes of a publish with ``backup_id``, each with its fixed text.
+_MIGRATE_CODES: Mapping[str, str] = {
+    "no_backup": "This app has no such backup, or the backup has expired. Call"
+                 " studio_export_data with package_id only, to make a new one." + _NOTHING,
+    "backup_not_ready": "This backup is not ready. Call studio_export_data until state is"
+                        " ready." + _NOTHING,
+    "backup_used": "Another migration used this backup, or it has expired. Make a new one with"
+                   " studio_export_data." + _NOTHING,
+    "data_changed": "The data of the app changed after this backup. Make a new backup with"
+                    " studio_export_data, and import the records again." + _NOTHING,
+    "draft_is_live": "This draft is live already, so it needs no migration." + _NOTHING,
+    "batch_open": "A batch of this app is open. Let it end in Studio, then make a new backup."
+                  + _NOTHING,
+    "installs_behind": "The organization or a group installed this app, and that install keeps the"
+                       " old version. The old version cannot run on the new tables. Ask the member"
+                       " to remove these installs in Studio first." + _NOTHING,
+    "too_large": "This app holds too much data for one migration." + _NOTHING,
+    "too_slow": "The migration took too long, so it stopped. Try once more later. When it"
+                " stops again, the app holds too many records for one migration." + _NOTHING,
+    "migration_runs": "Another migration of this backup runs now. Try again in a minute.",
+    "not_published": "The new version breaks a limit of the organization or a rule of the tables."
+                     " The member can publish in Studio to read the reason." + _NOTHING,
+}
+
 _STUDIO_PUBLISH_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -10537,6 +10587,14 @@ _STUDIO_PUBLISH_INPUT: dict[str, Any] = {
         "notes": {"type": "string", "maxLength": STUDIO_NOTES_MAX,
                   "description": "What changed in this version, for the people who use the"
                                  " app."},
+        "backup_id": {"type": "string", "pattern": _UUID_PATTERN,
+                      "description": "The backup of studio_export_data that this publish migrates"
+                                     " from. Send it when the tables or the records change."},
+        "remove_objects": {
+            "type": "array", "maxItems": 50,
+            "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$"},
+            "description": "Each table that the draft no longer has and that goes with all its"
+                           " records. Send it with backup_id."},
     },
     "required": ["package_id", "tree_sha"],
     "additionalProperties": False,
@@ -10555,7 +10613,8 @@ _STUDIO_PUBLISH_OUTPUT: dict[str, Any] = _object({
     "package_id": {"type": "string"},
     "version": {"type": ["integer", "null"]},
     "studio_url": {"type": "string"},
-    "reason": {"type": ["string", "null"], "enum": ["not_valid", "objects_out_of_sync", None]},
+    "reason": {"type": ["string", "null"], "enum": [
+        "not_valid", "objects_out_of_sync", "tables_removed", "records_do_not_fit", None]},
     "problems": {"type": "array", "items": _PUBLISH_PROBLEM_SCHEMA},
     "unchecked_screens": {"type": "array", "items": _SHAPED_OR_NULL},
     "installs_behind": {"type": "array", "items": _object({
@@ -10565,6 +10624,20 @@ _STUDIO_PUBLISH_OUTPUT: dict[str, Any] = _object({
     "fields_added": {"type": "array", "items": _object({
         "object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL})},
 })
+
+# S3b-2. No one is required: an answer holds them only after a call with backup_id.
+_STUDIO_PUBLISH_OUTPUT["properties"] |= {
+    "state": {"type": "string", "enum": ["running", "done", "refused"]},
+    "migrated": {"type": "array", "items": _object({
+        "object": _SHAPED_OR_NULL,
+        **{k: {"type": "integer"} for k in ("kept", "changed", "added", "removed")}})},
+    "record_problems": {"type": "array", "items": _object({
+        "object": _SHAPED_OR_NULL, "id": {"type": ["string", "null"]},
+        "field": _SHAPED_OR_NULL, "message": _UNTRUSTED_SCHEMA})},
+    "problem_count": {"type": "integer"},
+    "stale_views": {"type": "array", "items": _object({
+        "object": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA})},
+}
 
 #: The name of a table or a field in a manifest.
 _OBJECT_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,99}")
@@ -10602,15 +10675,56 @@ def _sync_problem(problem: Any) -> dict[str, Any] | None:
             "object": name, "field": problem.get("field"), "kind": problem.get("kind")}
 
 
+def _dicts(value: Any) -> list[dict[str, Any]]:
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def _migrate_out(state: str, body: Mapping[str, Any]) -> dict[str, Any]:
+    """The outputs of a publish with ``backup_id`` (:data:`MIGRATE_KEYS`)."""
+    moved = body.get("migrated")
+    rows = _dicts(body.get("problems"))
+    return {
+        "state": state,
+        "migrated": [{"object": shaped(name, _OBJECT_NAME_RE),
+                      **{k: _whole(n.get(k)) or 0 for k in ("kept", "changed", "added", "removed")}}
+                     for name, n in moved.items() if isinstance(n, dict)]
+        if isinstance(moved, dict) else [],
+        "record_problems": [{
+            "object": shaped(p.get("object"), _OBJECT_NAME_RE), "id": _id(p.get("id")),
+            "field": shaped(p.get("field"), _OBJECT_NAME_RE),
+            "message": untrusted(p.get("message")) or untrusted("")} for p in rows],
+        "problem_count": _whole(body.get("problem_count")) or len(rows),
+        "stale_views": [{"object": shaped(v.get("object"), _OBJECT_NAME_RE),
+                         "name": untrusted(v.get("name")) or untrusted("")}
+                        for v in _dicts(body.get("stale_views"))],
+    }
+
+
+def _migrate_sent(ctx: Context, args: Mapping[str, Any]) -> dict[str, Any]:
+    """The ``backup_id`` and the ``remove_objects`` of the body, or neither."""
+    if args.get("backup_id") is None and args.get("remove_objects") is None:
+        return {}
+    if not agent_oauth.studio_migrate_allowed(ctx.caller.lookup.organization_id):
+        raise ToolError(TEXT_MIGRATE_OFF)
+    if args.get("backup_id") is None:
+        raise ToolError(TEXT_MIGRATE_TABLES)
+    return {"backup_id": str(args["backup_id"]),
+            "remove_objects": [str(n) for n in args.get("remove_objects") or []]}
+
+
 async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """``studio_publish``: one POST on the publish route of the Studio page.
 
     It takes no ``idempotency_key``. ``tree_sha`` names one draft, and the
     route answers the live version with ``created`` false when that version
     holds the same draft. So a repeat after a lost answer makes no second
-    version. A 422 and ``objects_out_of_sync`` come back as problems."""
+    version. A 422 and ``objects_out_of_sync`` come back as problems.
+
+    S3b-2: with ``backup_id`` the route runs a job, and the same call again reads
+    it. ``state`` ``running`` says that nothing is live yet."""
     pid = str(args["package_id"])
-    body: dict[str, Any] = {"tree_sha": str(args["tree_sha"])}
+    move = _migrate_sent(ctx, args)
+    body: dict[str, Any] = {"tree_sha": str(args["tree_sha"]), **move}
     if args.get("notes") is not None:
         body["notes"] = str(args["notes"])
         try:
@@ -10631,11 +10745,23 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         found = detail.get("errors")
         rows = found if isinstance(found, list) and found else [
             {"message": detail.get("message")}]
-        return _publish_refused(pid, "not_valid", rows)
+        return {**_publish_refused(pid, "not_valid", rows),
+                **(_migrate_out("refused", {}) if move else {})}
     if answer.status == 409 and isinstance(detail, dict) and code == "objects_out_of_sync":
         found = detail.get("problems")
         return _publish_refused(pid, "objects_out_of_sync", [
-            _sync_problem(p) for p in found] if isinstance(found, list) else [])
+            _sync_problem(p) for p in found] if isinstance(found, list) else []) | (
+            _migrate_out("refused", {}) if move else {})
+    if move and answer.status == 409 and code == "records_do_not_fit":
+        return _publish_refused(pid, code, []) | _migrate_out("refused", detail)
+    if move and answer.status == 409 and code == "tables_removed":
+        return _publish_refused(pid, code, [
+            _sync_problem({"object": t.get("object"), "message":
+                           f"The draft has no such table, and it holds {_whole(t.get('records'))}"
+                           " records. Name it in remove_objects, or move its records."})
+            for t in _dicts(detail.get("tables"))]) | _migrate_out("refused", {})
+    if move and answer.status in (404, 409) and code in _MIGRATE_CODES:
+        raise ToolError(_MIGRATE_CODES[code])
     if answer.status == 409 and isinstance(code, str):
         raise ToolError(_PUBLISH_CODES.get(code, TEXT_PUBLISH_CONFLICT))
     if answer.status == 403 and code == "not_app_owner":
@@ -10644,6 +10770,9 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         raise ToolError(TEXT_PUBLISH_CODE_OFF if code in ("code_off", "code_paused")
                         else TEXT_PUBLISH_RIGHT)
     out = _written(answer, TEXT_STUDIO_NOT_FOUND)[1]
+    if move and isinstance(out, dict) and out.get("state") == "running":
+        return {**_publish_refused(pid, "not_valid", []), "reason": None,
+                **_migrate_out("running", {})}
     version = out.get("version") if isinstance(out, dict) else None
     number = version.get("version") if isinstance(version, dict) else None
     if not isinstance(number, int) or isinstance(number, bool):
@@ -10670,8 +10799,19 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
                           "field": shaped(p[1], _OBJECT_NAME_RE)}
                          for p in added if isinstance(p, list) and len(p) == 2]
         if isinstance(added, list) else [],
+        **(_migrate_out("done", out) if move else {}),
     }
 
+
+#: S3b-2. The text that ``studio_publish`` gains with the migration flag.
+_MIGRATE_NOTE = (
+    " When the reason is objects_out_of_sync, or when you change records, migrate the data: call"
+    " studio_export_data for a backup, studio_import_data for each record that changes, and then"
+    " this tool with the backup_id. The new version and its records go live in one step, or"
+    " nothing changes. With state running, repeat the same call until state is done."
+    " record_problems names each record that does not fit. Name a table in remove_objects only"
+    " when the member agrees that its records go. stale_views lists the saved views that name a"
+    " table or a field that is gone. Tell the member about them.")
 
 STUDIO_PUBLISH = Tool(
     name="studio_publish",
@@ -10698,11 +10838,12 @@ STUDIO_PUBLISH = Tool(
     not_found=TEXT_STUDIO_NOT_FOUND,
     run=_studio_publish,
     # The route reads a raw body and no model, as PUT .../tree does.
-    edge_inputs=frozenset({"tree_sha", "notes"}),
+    edge_inputs=frozenset({"tree_sha", "notes", "backup_id", "remove_objects"}),
     method="POST",
     annotations=dict(WRITE_ANNOTATIONS),
     studio=True,
     studio_publish=True,
+    migrate_note=_MIGRATE_NOTE,
 )
 
 

@@ -766,7 +766,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - ⚠️ `signup.py` refuses a reserved label. `subdomain.ts` owns the set. Fence: `test_subdomain_host_vocabulary.py`.
    - Fences: `test_signin_resolve_route.py`, `test_signup_provision_route.py`, `test_seat_admin_proxy_route.py`, `test_invite_console_mirror.py`.
 18. routes/whatsapp_channel/ -- **Chat on WhatsApp, the assistant channel** (`whatsapp_assistant_channel.md`). `routes/whatsapp/` keeps the inbox app.
-   - 🔴 **The secret of the retired bridge fails closed** (task 4119). `routes/whatsapp/transport/bridge.bridge_refusal` is the one check of the six push routes under `/whatsapp/bridge/`. An unset `WHATSAPP_BRIDGE_SECRET` answers 503, and a wrong header answers 403. ⚠️ `call-event` is not in `PUBLIC_ROUTES`, so the app gate answers 401 to the bridge there first. The call audio token uses the same secret and has no fallback key. Do not add a second check. Fence: `test_whatsapp_bridge_door.py`.
+   - **FO-70d deleted the personal-number bridge and the WhatsApp calls** (task 6492, `front_office_apps.md` §2.7 TR9). Add no route under `/whatsapp/bridge` or `/whatsapp/calls`. An old `wa_accounts` row can still say `whatsmeow`. Call `factory.retired_reason` before you use its provider. Fence: `test_wa_retired_personal_number.py`.
    - `flags.py` is the ONE reader of the `WHATSAPP_ASSISTANT_*` settings. A dark channel answers 404 and opens no session.
    - `inbound.py` does nothing without `WHATSAPP_APP_SECRET`. Its two unbound reads go through SECURITY DEFINER functions. ⚠️ The failed-code limit lives in the process.
    - Only the insert that wrote the `whatsapp_bot_messages` row starts a run. That table holds no message text. A message gets at most one reply. The bot never touches a shared room.
@@ -1348,6 +1348,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
 22k-art. studio/assets_store.py -- **The graphics of a Studio app** (WS-STU STU-ART, `ai_studio.md` §14 Group ART, migration 809). It is the ONE module that runs SQL on `studio_app_assets`. The routes need `STUDIO_ART_ORGS` (`flags.art_allowed`), and each other org gets the one 404. A generate in `routes/studio/art.py` shares the lock and the daily cap of `routes/studio/logo.py`, and it calls the same `acb_llm.routed.image_on_router`.
 22k-backup. studio/data_backups.py -- **The backup of the data of a Studio app** (STU-MCP S3a, `ai_studio.md` §6.9, migration 817). `objects_store.copy_to_backup` and `files_store.copy_files_to_backup` hold the statements that read the live tables. This module holds each other statement of `studio_data_backups`, `studio_backup_rows` and `studio_backup_files`. The routes (`routes/studio/backups.py`) need `STUDIO_DATA_HANDOVER_ORGS`, and only the owner of the app enters. The copy is a job in one REPEATABLE READ transaction, and it takes no org lock. `studio/backups_loop.py` deletes each expired backup each day, and it reads no flag. ⚠️ `files_store.held_keys` counts the keys of a backup, so the file sweep keeps those bytes. Fence: `test_studio_data_backup_r8.py` (R8).
 22k-migrate. studio/data_migrate.py -- **The records that an agent stages for a migration** (STU-MCP S3b-1, `ai_studio.md` §6.9, migration 818). `stage` writes `studio_migration_rows` and no live table. A call stages each of its records, or none of them. The import route sits in `routes/studio/backups.py` and needs `STUDIO_DATA_MIGRATE_ORGS`. ⚠️ A message names the record and the field, and never a value. ⚠️ No import sets, drops or moves a value of a field that `data_backups.sensitive_keys` names. Fence: `test_studio_data_import_r8.py` (R8).
+22k-publish. studio/data_publish.py -- **The publish that migrates the records of a Studio app** (STU-MCP S3b-2, `ai_studio.md` §6.9, migration 819). The publish route owns the job and the transaction. `prepare` locks the org and the backup, compares the data mark, works out each record, and takes the records out. Then the one `sync_objects` runs, and `finish` puts the records and the files back. ⚠️ The writer is the last section of `objects_store.py`, and no other caller may lift a record out. ⚠️ A refusal rolls back all of it, and no message holds a value. Fence: `test_studio_data_migrate_r8.py` (R8).
 
 ## Work Guidance
 
@@ -1393,7 +1394,7 @@ from each inbound request (`deploy/hostinger/caddy/Caddyfile`). A change to
 those lines is an owner action, and `tests/unit/test_caddy_auth_gate.py` fences it.
 
 Every on-box caller reaches the gateway over loopback (`GATEWAY_BASE_URL`,
-`GATEWAY_URL`, `COPILOT_LLM_BASE_URL`, `WHATSAPP_BRIDGE_GATEWAY_URL`). That is
+`GATEWAY_URL`, `COPILOT_LLM_BASE_URL`). That is
 why the strip is safe. Do not point one of them at the public hostname.
 
 **The sandbox door (SBX-2, `agent_sandbox.md` §12.2).** Code in the sandbox

@@ -350,6 +350,7 @@ comes from the session too.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -507,6 +508,7 @@ from acb_common.studio_rules import (
     rule_reads,
     run_formulas,
     source_reads,
+    states_of,
     stored_rules,
     touched_keys,
     tree_moves,
@@ -2280,16 +2282,59 @@ def _read_entry(entry: Any, problems: list[SyncProblem],
 
 
 def manifest_object(entry: Mapping[str, Any], stored: StudioObject | None
-                    ) -> tuple[list[FieldSpec], tuple[str, ...]]:
-    """The fields of one object of a manifest, and the keys that a rule computes
-    (STU-MCP S3b). *stored* is the live object of that name, or None. It reads the
+                    ) -> tuple[list[FieldSpec], tuple[Rule, ...]]:
+    """The fields of one object of a manifest, and its rules (STU-MCP S3b). *stored* is the live object of that name, or None. It reads the
     entry as the sync of a publish does, and it raises :class:`ObjectsOutOfSync`."""
     problems: list[SyncProblem] = []
     item = _read_entry(entry, problems, _held_of(stored))
     if item is None:
         raise ObjectsOutOfSync(problems)
-    return item.fields, tuple(str(r.target) for r in item.rules
-                              if r.kind in (FORMULA, ROLLUP, LOOKUP))
+    return item.fields, tuple(item.rules)
+
+
+def computed_targets(rules: Sequence[Rule]) -> frozenset[str]:
+    """The keys that a rule of *rules* computes."""
+    return frozenset(str(r.target) for r in rules if r.kind in (FORMULA, ROLLUP, LOOKUP))
+
+
+#: The two refusals of :func:`start_states`. Neither names a value.
+STATE_BLANK = "Field `{key}` holds the state of the record, so it cannot be empty."
+STATE_UNKNOWN = "Field `{key}` takes one of the states that rule `{rule}` declares."
+
+
+def start_states(rules: Sequence[Rule], data: Mapping[str, Any],
+                 before: Mapping[str, Any] | None, hidden: Collection[str]) -> dict[str, Any]:
+    """*data* of a record that a migration sends, with the first state of each
+    machine that it leaves blank, as a create gets it. Without a state, no move of
+    the record ever passes :func:`check_move`. A record may go from one state to
+    any other, because a migration is no move. It may not lose its state.
+
+    *before* is the record in this same table, or None. A key of *hidden* of such a
+    record keeps its value, and nothing here depends on it. The caller puts the
+    sensitive keys and the pinned keys there (:class:`MoveGuard`)."""
+    out = dict(data)
+    for rule in rules:
+        if rule.kind != STATE_MACHINE or (before is not None and rule.field in hidden):
+            continue
+        key = str(rule.field)
+        if is_blank(out.get(key)):
+            if before is not None and not is_blank(before.get(key)):
+                raise FieldError(key, STATE_BLANK.format(key=key))
+            out[key] = rule.initial
+        elif (out[key] != (before or {}).get(key)
+              and not (isinstance(out[key], str) and out[key] in states_of(rule))):
+            raise FieldError(key, STATE_UNKNOWN.format(key=key, rule=rule.name))
+    return out
+
+
+def check_file_counts(fields: Sequence[FieldSpec], data: Mapping[str, Any],
+                      before: Mapping[str, Any] | None) -> None:
+    """STU-FILE Q5 for a migration: the cap of a ``many`` file field, as a record
+    write holds it (:func:`_file_moves`). A value that stays may keep its files."""
+    for f in fields:
+        if (f.type == "file" and data.get(f.key) != (before or {}).get(f.key)
+                and len(_file_ids(data.get(f.key))) > MAX_FILES_PER_FIELD):
+            raise FieldError(f.key, _TOO_MANY_FILES.format(key=f.key, n=MAX_FILES_PER_FIELD))
 
 
 def _check_options(entry: Mapping[str, Any]) -> tuple[bool, str | None]:
@@ -8066,3 +8111,501 @@ async def data_mark(db: Any, package_id: str, live_version: int | None) -> str:
     rows = (await db.execute(text(_MARK_SQL), {"pid": pid})).all()
     state = [live_version, [[str(o), int(n), int(h)] for o, n, h in rows]]
     return hashlib.sha256(json.dumps(state, separators=(",", ":")).encode()).hexdigest()
+
+
+# ── STU-MCP S3b: the writer of a migration (ai_studio.md §6.9) ──────────────
+#
+# ``data_migrate.py`` owns the job, its locks and its checks of the backup. This
+# part holds each statement that it runs on a live table of the records:
+#
+#   1. :func:`lift_records` takes the records of the app out. The caller holds
+#      them in memory, and the backup holds them too.
+#   2. :func:`reshape` removes the fields and the tables that go, and it changes a
+#      changed field in place. Then the caller runs :func:`sync_objects`.
+#   3. :func:`put_records` writes each record back with its id, author and times.
+#
+# All of it runs in ONE transaction, so no member sees a step of it.
+
+#: The rows of one bulk statement.
+MOVE_PAGE = 500
+#: The most problems that a refusal names.
+MAX_MOVE_PROBLEMS = 50
+
+_LIFT_SQL = (
+    f"DELETE FROM studio_records WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid)"
+)
+_REMOVE_FIELD_SQL = (
+    f"DELETE FROM studio_object_fields WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid) AND key = :key"
+)
+_REMOVE_COUNTERS_SQL = (
+    f"DELETE FROM studio_object_counters WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid) AND field_key = :key"
+)
+_CHANGE_FIELD_SQL = (
+    "UPDATE studio_object_fields SET type = :type, spec = CAST(:spec AS jsonb), hot = :hot "
+    f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) AND key = :key"
+)
+_ORDER_FIELDS_SQL = (
+    "UPDATE studio_object_fields f SET position = k.n - 1 "
+    "FROM unnest(CAST(:keys AS text[])) WITH ORDINALITY AS k(key, n) "
+    f"WHERE f.organization_id = {_BOUND_ORG} AND f.object_id = CAST(:oid AS uuid) "
+    "AND f.key = k.key AND f.position <> k.n - 1"
+)
+_PUT_RECORDS_SQL = (
+    "INSERT INTO studio_records "
+    "(object_id, id, data, created_by, updated_by, created_at, updated_at) "
+    "SELECT CAST(:oid AS uuid), r.id, r.data, r.created_by, r.updated_by, "
+    "coalesce(r.created_at, now()), coalesce(r.updated_at, now()) "
+    "FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r(id uuid, data jsonb, created_by text, "
+    "updated_by text, created_at timestamptz, updated_at timestamptz)"
+)
+_PUT_HOT_SQL = (
+    "INSERT INTO studio_record_hot (object_id, record_id, field_key, v_text, v_num, v_ts, v_bool) "
+    "SELECT CAST(:oid AS uuid), x.r, x.k, x.t, x.n, x.ts, x.b "
+    "FROM jsonb_to_recordset(CAST(:rows AS jsonb)) "
+    "AS x(r uuid, k text, t text, n numeric, ts timestamptz, b boolean)"
+)
+_PUT_CHANGES_SQL = (
+    "INSERT INTO studio_record_changes "
+    "(object_id, record_id, op, actor, via_kind, via_id, changes) "
+    "SELECT x.oid, x.rid, x.op, :actor, :via_kind, :via_id, x.changes "
+    "FROM ROWS FROM (jsonb_to_recordset(CAST(:rows AS jsonb)) "
+    "AS (oid uuid, rid uuid, op text, changes jsonb)) "
+    "WITH ORDINALITY AS x(oid, rid, op, changes, n) ORDER BY x.n"
+)
+
+
+@dataclass
+class Moved:
+    """One record of a migration. ``before`` is its data in this same table
+    before the migration, or None for a new record and for one that moved here.
+    ``data`` is what it holds now, and :func:`put_records` fills the computed
+    values. The three times and authors are None for a new record. ``staged``
+    is True when the agent sent it. ``fixed`` marks a record of an append-only
+    table: it stays in place, and only the relations are checked."""
+
+    table: str
+    id: str
+    data: dict[str, Any]
+    before: dict[str, Any] | None = None
+    staged: bool = False
+    fixed: bool = False
+    created_by: str | None = None
+    updated_by: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class MoveRefused(ObjectStoreError):
+    """Records that do not fit the new shape. The caller must roll back. Each
+    problem holds ``object``, ``id``, ``field`` and ``message``, and no value."""
+
+    def __init__(self, problems: Sequence[Mapping[str, Any]], count: int) -> None:
+        super().__init__("Some records do not fit the new shape.")
+        self.problems = [dict(p) for p in problems[:MAX_MOVE_PROBLEMS]]
+        self.count = count
+
+
+class _Problems:
+    def __init__(self) -> None:
+        self.found: list[dict[str, Any]] = []
+        self.count = 0
+
+    def add(self, rec: Moved, field: str | None, message: str) -> None:
+        self.count += 1
+        if len(self.found) < MAX_MOVE_PROBLEMS:
+            self.found.append({"object": rec.table, "id": rec.id, "field": field,
+                               "message": message})
+
+    def check(self) -> None:
+        if self.count:
+            raise MoveRefused(self.found, self.count)
+
+
+async def lift_records(db: Any, package_id: str) -> None:
+    """Take each record of the package *package_id* out of the live tables, with
+    its hot rows and its file rows (by cascade). The records of an append-only
+    table stay. ⚠️ The caller holds the ``apps`` row and the org lock, and it
+    holds each record from a backup whose mark equals the data of now."""
+    for o in await list_objects(db, package_id):
+        if not o.append_only:
+            await db.execute(text(_LIFT_SQL), {"oid": o.id})
+
+
+async def reshape(db: Any, package_id: str, objects: Sequence[Any]) -> None:
+    """Remove each field and table that *objects* does not hold, and change each
+    changed field in place, so that the sync that follows finds no difference
+    that it refuses. A changed field keeps its place and its stored level, and a
+    higher declared level is for the sync. The caller lifted the records first.
+    An append-only table is not touched, so the sync refuses its change."""
+    by_name = {e.get("name"): e for e in objects if isinstance(e, Mapping)}
+    for o in await list_objects(db, package_id):
+        if o.append_only:
+            continue
+        entry = by_name.get(o.name)
+        if entry is None:
+            await drop_object(db, o.id)
+            continue
+        wanted = {f.key: f for f in manifest_object(entry, o)[0]}
+        for cur in o.fields:
+            spec = wanted.get(cur.key)
+            binds = {"oid": o.id, "key": cur.key}
+            if spec is None:
+                await db.execute(text(_REMOVE_FIELD_SQL), binds)
+                await db.execute(text(_REMOVE_COUNTERS_SQL), binds)
+            elif _changed_attrs(cur, spec):
+                if cur.type == "autonumber" and spec.type != "autonumber":
+                    await db.execute(text(_REMOVE_COUNTERS_SQL), binds)
+                kept = replace(spec, sensitivity=cur.level if cur.level != NORMAL else None)
+                await db.execute(text(_CHANGE_FIELD_SQL), {
+                    **binds, "type": spec.type, "hot": cur.hot and spec.hot,
+                    "spec": json.dumps(kept.stored_spec(), ensure_ascii=False)})
+
+
+async def order_fields(db: Any, package_id: str, objects: Sequence[Any]) -> None:
+    """Bring the fields of each table to the order of the manifest. The sync adds
+    a new field at the end, so its place would count the fields that went."""
+    ids = {o.name: o.id for o in await list_objects(db, package_id)}
+    for e in objects:
+        await db.execute(text(_ORDER_FIELDS_SQL), {
+            "oid": ids[e["name"]], "keys": [f["key"] for f in e.get("fields") or []]})
+
+
+def _move_order(batch: _Batch) -> list[str]:
+    """The object ids, each after the tables that its roll-ups and lookups read.
+    Two tables that read each other raise :class:`ObjectStoreError`."""
+    out: list[str] = []
+    open_: set[str] = set()
+
+    def visit(oid: str) -> None:
+        if oid in out:
+            return
+        if oid in open_:
+            raise ObjectStoreError(
+                f"`{batch.objects[oid].name}` and another table compute values from each other, "
+                "so a migration cannot fill them.")
+        open_.add(oid)
+        for rule in batch.objects[oid].rules:
+            source = batch.names.get(str(rule.source)) if rule.kind in (ROLLUP, LOOKUP) else None
+            if source is not None and source != oid:
+                visit(source)
+        out.append(oid)
+
+    for oid in sorted(batch.objects):
+        visit(oid)
+    return out
+
+
+async def _move_batch(db: Any, who: str, pid: str, viewer: Viewer,
+                      via: tuple[str, str] | None) -> _Batch:
+    """The state of a batch with each object of the package, as step 2 of a
+    record write builds it. The org lock is held, so no row lock is needed."""
+    batch = _Batch(who, pid, (), viewer, via)
+    batch.owner = True
+    for o in await list_objects(db, pid):
+        levels = {f.key: f.level for f in o.fields if f.level != NORMAL}
+        scope = scope_for(o.access, viewer, owner=True, rules=o.constraints, name=o.name,
+                          sensitive=levels)
+        fields = list(o.fields)
+        batch.names[o.name] = o.id
+        batch.objects[o.id] = _Held(o.name, fields, o.constraints,
+                                    plan_formulas(o.constraints, o.name, fields), scope,
+                                    append_only=o.append_only, writer=o.writer)
+    return batch
+
+
+async def _roll_up(db: Any, batch: _Batch, held: _Held, rec: Moved, data: dict[str, Any],
+                   mine: Mapping[tuple[str, str], list[str]],
+                   by_id: Mapping[str, Moved]) -> None:
+    """Fill each roll-up of one parent record in *data*. Its children are in place."""
+    assert held.plan is not None
+    for rule, target in held.plan.rollups:
+        source = batch.names[str(rule.source)]
+        sql, params = build_rollup(
+            rule, batch.objects[source].fields, object_id=source, package_id=batch.pid,
+            parent_id=rec.id, mine=mine.get((rule.name, rec.id), ()))
+        row = (await db.execute(text(sql), params)).one()
+        if rule.currency is not None:
+            for rid in row[1] or ():
+                check_rollup_currency(rule, held.name, by_id[str(rid)].data)
+        value = rollup_result(rule, held.name, target, row[0])
+        if value is None:
+            data.pop(target.key, None)
+        else:
+            data[target.key] = value
+
+
+async def _compute(db: Any, batch: _Batch, oid: str, rec: Moved, kept: Collection[str],
+                   mine: Mapping[tuple[str, str], list[str]],
+                   by_id: Mapping[str, Moved], hidden: Collection[str],
+                   pinned: Collection[str]) -> dict[str, Any]:
+    """The whole checked record *rec*, with each value that the store fills. *kept*
+    holds the lookups that did not change, so their stored value may stay.
+    *hidden* holds the sensitive keys, also the ones that a rule makes so, and
+    *pinned* is :attr:`MoveGuard.pinned` of the table."""
+    held = batch.objects[oid]
+    plan = held.plan
+    computed = {str(r.target) for r in held.rules if r.kind in (FORMULA, ROLLUP)}
+    looked = {str(r.target) for r in held.rules if r.kind == LOOKUP}
+    data = {k: v for k, v in rec.data.items()
+            if k not in computed and (k not in looked or k in kept)}
+    if rec.before is None:
+        numbers = autonumber_fields(held.fields)
+        if numbers:
+            data = await _fill_autonumbers(
+                db, batch, oid, held,
+                {k: v for k, v in data.items() if k not in {f.key for f in numbers}})
+        fills = filled_fields(held.fields)
+        if fills:
+            data = await _fill_notes(db, batch, held, data)
+    if rec.staged:
+        data = start_states(held.rules, data, rec.before, {*hidden, *pinned})
+    data = dict(with_rollup_zero(plan, data))
+    checked = validate_record(held.fields if plan is None else list(plan.plain), data)
+    before = rec.before if kept and rec.before is not None else None
+    if rec.staged:
+        check_file_counts(held.fields, checked, rec.before)
+    checked = await _fill_lookups(db, batch, held, before, checked)
+    if plan is not None and plan.rollups:
+        await _roll_up(db, batch, held, rec, checked, mine, by_id)
+    clean = run_formulas(plan, held.name, checked)
+    if hidden and rec.before is not None:
+        # The import cannot count the values that the store fills, and a new lookup
+        # can fill a record that no import sent.
+        check_move_size(held.fields, hidden,
+                        {k: v for k, v in clean.items() if k not in hidden}, rec.before)
+    record_json(clean)
+    return clean
+
+
+async def _put_page(db: Any, batch: _Batch, oid: str, page: Sequence[Moved]) -> None:
+    held = batch.objects[oid]
+    rows = [{"id": r.id, "data": r.data, "created_by": r.created_by or batch.who,
+             "updated_by": r.updated_by or batch.who, "created_at": r.created_at,
+             "updated_at": r.updated_at} for r in page]
+    await db.execute(text(_PUT_RECORDS_SQL), {
+        "oid": oid, "rows": json.dumps(rows, ensure_ascii=False, allow_nan=False)})
+    hot = [{"r": r.id, **row} for r in page for f in held.fields
+           if (row := hot_value(f, r.data.get(f.key))) is not None]
+    if hot:
+        await db.execute(text(_PUT_HOT_SQL), {
+            "oid": oid, "rows": json.dumps(hot, ensure_ascii=False, allow_nan=False)})
+
+
+def _check_links(batch: _Batch, records: Sequence[Moved], gone: Mapping[str, Collection[str]],
+                 problems: _Problems) -> None:
+    """Each relation inside the app. No record may name one that this migration
+    takes out of the table, and a staged record names one that is there. An old
+    link to nothing in a record that the agent did not send stays as it is."""
+    here: dict[str, set[str]] = {}
+    for rec in records:
+        here.setdefault(rec.table, set()).add(rec.id)
+    links = {h.name: [f for f in h.fields if f.type == "relation" and f.to in batch.names
+                      and f.lines is None] for h in batch.objects.values()}
+    for rec in records:
+        for f in links.get(rec.table, ()):
+            old = set(_relation_ids(f, (rec.before or {}).get(f.key)))
+            for raw in _relation_ids(f, rec.data.get(f.key)):
+                rid = relation_key(raw)
+                if rid in here.get(str(f.to), ()):
+                    continue
+                if rid in gone.get(str(f.to), ()):
+                    problems.add(rec, f.key, f"Field `{f.key}` names the record {rid} of "
+                                 f"`{f.to}`, and this migration takes that record away.")
+                elif rec.staged and raw not in old:
+                    problems.add(rec, f.key, f"Field `{f.key}` names no record of `{f.to}`.")
+
+
+async def _check_move_rules(db: Any, batch: _Batch, records: Sequence[Moved],
+                            removed: Mapping[str, Mapping[str, Any]],
+                            old_rules: Mapping[str, Collection[str]], problems: _Problems,
+                            deadline: float) -> None:
+    """The constraints. A rule reads each staged record, each one that goes, and each
+    other one where a key that it reads changed. So a field that goes checks no
+    old data. A rule that is new or changed reads each record. A floor of 0 reads
+    only a group whose sum goes down, as a record write does. A ``state_machine``
+    reads none, because a migration is no move of the record."""
+    async with _time_limit(db, deadline, _RULE_TIMEOUT_MESSAGE) as timed:
+        for oid, held in batch.objects.items():
+            mine = [r for r in records if r.table == held.name and not r.fixed]
+            gone = [(Moved(held.name, rid, {}), old, None)
+                    for rid, old in removed.get(held.name, {}).items()]
+            for rule in held.rules:
+                if rule.kind in (TIMER, STATE_MACHINE):
+                    continue
+                fresh = _rule_form(rule) not in old_rules.get(held.name, ())
+                reads = rule_reads(rule)
+                work = [(r, r.before, r.data) for r in mine if fresh or r.staged or any(
+                    (r.before or {}).get(k) != r.data.get(k) for k in reads)]
+                await _check_move_rule(timed, batch, oid, rule, [*work, *gone], fresh, problems)
+
+
+async def _check_move_rule(timed: _Timed, batch: _Batch, oid: str, rule: Rule,
+                           work: Sequence[tuple[Moved, Any, Any]], fresh: bool,
+                           problems: _Problems) -> None:
+    """One rule, over the records of *work*: each with its data before and after."""
+    held = batch.objects[oid]
+    seen: dict[tuple[Any, ...], Moved] = {}
+    nets: dict[tuple[Any, ...], Decimal] = {}
+    lowers = not fresh and floor_holds_at_zero(rule)
+    for n, (rec, before, after) in enumerate(work):
+        if n % MOVE_PAGE == 0:
+            await asyncio.sleep(0)
+        if rule.kind == RANGE and after is not None:
+            try:
+                check_range(rule, held.name, after)
+            except RuleViolation:
+                problems.add(rec, None, _RULE_REFUSES.format(rule=rule.name))
+        for key in touched_keys(rule, before, after):
+            seen.setdefault(key, rec)
+            if lowers:
+                nets[key] = add_change(rule, key, before, after, nets.get(key, Decimal(0)))
+    for key, rec in seen.items():
+        if lowers and nets[key] >= 0:
+            continue
+        try:
+            await _check_key(timed, oid, batch.pid, held, rule, key)
+        except RuleViolation:
+            problems.add(rec, None, _RULE_REFUSES.format(rule=rule.name))
+
+
+#: The text of a rule in a problem. The text of the rule itself may tell a sum.
+_RULE_REFUSES = "Rule `{rule}` refuses this record."
+
+
+async def _check_move_batch(db: Any, batch: _Batch, records: Sequence[Moved],
+                            old_rules: Mapping[str, Collection[str]], problems: _Problems,
+                            deadline: float) -> None:
+    """The checks of a record write that read other records: the relations to a
+    system package, the parent of a note and the hierarchy. They are the same
+    functions, over the marks of the staged records. A hierarchy that is new
+    reads each record of its table."""
+    new_trees = {h.name for h in batch.objects.values() if (rule := _tree_rule(h.rules))
+                 is not None and _rule_form(rule) not in old_rules.get(h.name, ())}
+    staged = [r for r in records if r.staged and not r.fixed]
+    trees = [r for r in records if not r.fixed and (r.staged or r.table in new_trees)]
+    for check, over in ((_check_cross_relations, staged), (_check_note_parents, staged),
+                        (_check_trees, trees)):
+        batch.marks.clear()
+        for i, rec in enumerate(over):
+            oid = batch.names[rec.table]
+            batch.marks[(oid, rec.id)] = _Mark(
+                oid, i, None if over is trees and rec.table in new_trees else rec.before,
+                rec.data)
+        try:
+            await check(db, batch, deadline)
+        except (FieldError, RuleViolation) as exc:
+            problems.add(over[batch.index], getattr(exc, "field", None), exc.message)
+
+
+def _sent_children(batch: _Batch, by_table: Mapping[str, Sequence[Moved]]
+                   ) -> dict[tuple[str, str], list[str]]:
+    """The staged children of each parent of a money roll-up, by rule and parent,
+    for the check of their currency."""
+    mine: dict[tuple[str, str], list[str]] = {}
+    rules = [r for h in batch.objects.values() for r in h.rules
+             if r.kind == ROLLUP and r.currency is not None]
+    for rule in rules:
+        for rec in by_table.get(str(rule.source), ()):
+            for parent in rollup_parents(rule, None, rec.data) if rec.staged else ():
+                mine.setdefault((rule.name, parent), []).append(rec.id)
+    return mine
+
+
+async def put_records(db: Any, actor: str, *, package_id: str, viewer: Viewer,
+                      records: Sequence[Moved], removed: Mapping[str, Mapping[str, Any]],
+                      old_rules: Mapping[str, Collection[str]], deadline: float,
+                      usage: tuple[int, int], guard: MoveGuard,
+                      via: tuple[str, str] | None = None) -> None:
+    """Write *records* into the tables of the package *package_id*, after
+    :func:`sync_objects` gave them the new shape.
+
+    *removed* holds the data of each record that the migration takes out of a
+    table, by table and id. *old_rules* holds the stored form of the rules of each
+    table before (:func:`rule_forms`), and *usage* is :func:`org_usage` before the
+    records went out. *guard* names the keys that the migration may not touch.
+    Raises :class:`MoveRefused` with each record that does not fit, and :class:`OrgCapReached` past a cap of the org.
+    The caller then rolls back."""
+    who = _actor(actor)
+    pid = _uuid(package_id, "package_id")
+    batch = await _move_batch(db, who, pid, _check_viewer(viewer), _via(via))
+    by_id = {r.id: r for r in records}
+    by_table: dict[str, list[Moved]] = {}
+    for rec in records:
+        if not rec.fixed:
+            by_table.setdefault(rec.table, []).append(rec)
+    mine = _sent_children(batch, by_table)
+    problems = _Problems()
+    _check_links(batch, records, {t: set(m) for t, m in removed.items()}, problems)
+    for oid in _move_order(batch):
+        held = batch.objects[oid]
+        forms = old_rules.get(held.name, ())
+        kept = {str(r.target) for r in held.rules
+                if r.kind == LOOKUP and _rule_form(r) in forms}
+        hidden = {f.key for f in held.fields if f.level != NORMAL} | set(
+            guard.secret.get(held.name, ()))
+        pinned = guard.pinned.get(held.name, frozenset())
+        rows = by_table.get(held.name, [])
+        for start in range(0, len(rows), MOVE_PAGE):
+            page = rows[start:start + MOVE_PAGE]
+            batch.lookups = _Lookups(sources=batch.lookups.sources, deadline=deadline)
+            for rec in page:
+                try:
+                    rec.data = await _compute(
+                        db, batch, oid, rec, kept, mine, by_id, hidden, pinned)
+                except FieldError as exc:
+                    problems.add(rec, exc.field, exc.message)
+                except RuleViolation as exc:
+                    problems.add(rec, getattr(exc, "field", None),
+                                 _RULE_REFUSES.format(rule=exc.rule))
+                except RecordError as exc:
+                    problems.add(rec, None, str(exc))
+            if not problems.count:
+                await _put_page(db, batch, oid, page)
+            # The other requests of this process run between two pages.
+            await asyncio.sleep(0)
+    problems.check()
+    await _check_move_rules(db, batch, records, removed, old_rules, problems, deadline)
+    await _check_move_batch(db, batch, records, old_rules, problems, deadline)
+    problems.check()
+    _check_org_caps(batch, usage, await _org_usage(db))
+    await _put_history(db, batch, records, removed)
+
+
+async def _put_history(db: Any, batch: _Batch, records: Sequence[Moved],
+                       removed: Mapping[str, Mapping[str, Any]]) -> None:
+    """One history row for each record that changed, came or went. A record of a
+    table that is gone has none, because the history of a table goes with it."""
+    rows: list[dict[str, Any]] = []
+    for table, found in removed.items():
+        if table in batch.names:
+            rows += [{"oid": batch.names[table], "rid": rid, "op": "delete",
+                      "changes": _changes(data, None)} for rid, data in found.items()]
+    for rec in records:
+        diff = {} if rec.fixed else _changes(rec.before, rec.data)
+        if rec.before is None or diff:
+            rows.append({"oid": batch.names[rec.table], "rid": rec.id,
+                         "op": "create" if rec.before is None else "update", "changes": diff})
+    kind, ident = batch.via if batch.via is not None else (None, None)
+    for start in range(0, len(rows), MOVE_PAGE):
+        await db.execute(text(_PUT_CHANGES_SQL), {
+            "actor": batch.who, "via_kind": kind, "via_id": ident,
+            "rows": json.dumps(rows[start:start + MOVE_PAGE], ensure_ascii=False,
+                               allow_nan=False)})
+
+
+def rule_forms(obj: StudioObject) -> frozenset[str]:
+    """The stored form of each rule of *obj*, to tell a new rule from an old one."""
+    return frozenset(_rule_form(r) for r in obj.constraints)
+
+
+async def org_usage(db: Any) -> tuple[int, int]:
+    """The records and the bytes of the bound org, from the gauge (C10a)."""
+    return await _org_usage(db)
+
+
+def file_ids(value: Any) -> list[str]:
+    """The file ids of one value of a ``file`` field (:func:`_file_ids`)."""
+    return _file_ids(value)
