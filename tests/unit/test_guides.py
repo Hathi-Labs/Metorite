@@ -29,7 +29,7 @@ from urllib.parse import parse_qsl, urlsplit
 import pytest
 from acb_common.app_manifests import guide_manifest
 from acb_common.app_manifests.crm import CRM
-from acb_common.app_manifests.guide_manifest import Guide, GuideStep, load_guides
+from acb_common.app_manifests.guide_manifest import AlsoPart, Guide, GuideStep, load_guides
 from acb_common.app_manifests.knowledge import KNOWLEDGE
 from acb_common.app_manifests.shell_manifest import ShellManifestError, load_anchors
 from acb_skills.chat_parity import COVERED
@@ -76,7 +76,7 @@ def problems(
             out.append(f"{g.id}: feature {g.feature!r} does not match the pane's {feature!r}")
         if g.do_tool is not None and g.do_tool not in tools:
             out.append(f"{g.id}: do_tool {g.do_tool!r} is not COVERED in chat_parity or an app manifest")
-        texts = [g.title, *g.asks, *(s.say for s in g.steps)]
+        texts = [g.title, *g.asks, *(s.say for s in g.steps), *(s.also.say for s in g.steps if s.also)]
         if any(_INTERNAL_NAMES.search(t) for t in texts):
             out.append(f"{g.id}: the copy names an internal agent")
         for n, s in enumerate(g.steps, 1):
@@ -86,6 +86,8 @@ def problems(
                     out.append(f"{where}: path {s.path!r} is not a live in-app path")
             elif s.kind == "point" and s.anchor not in anchors:
                 out.append(f"{where}: anchor {s.anchor!r} is not in the shell manifests")
+            if s.also and s.also.anchor not in anchors:
+                out.append(f"{where}: anchor {s.also.anchor!r} is not in the shell manifests")
     return out
 
 
@@ -123,6 +125,12 @@ def test_the_tour_is_one_guide_of_five_stops():
     ]
     assert all(s.kind == "point" for s in tour.steps)
     assert tour.steps[3].say == "Your day starts here."
+    # GD-5b: the card is not always on the page, so its line is apart.
+    assert [bool(s.also) for s in tour.steps] == [False, False, False, True, False]
+    assert (tour.steps[3].also.anchor, tour.steps[3].also.say) == (
+        "home.get-started",
+        "The card lists the setup steps left.",
+    )
     assert tour.do_tool is None and tour.admin_only is False and 3 <= len(tour.asks) <= 6
 
 
@@ -165,6 +173,11 @@ def test_a_preview_pane_path_fails():
 def test_an_unknown_anchor_fails():
     g = replace(_good(), steps=(GuideStep("point", "Here.", anchor="crm.ghost"),))
     assert any("not in the shell manifests" in p for p in problems((g,)))
+
+
+def test_an_unknown_second_anchor_fails():
+    step = GuideStep("point", "Here.", anchor="home.ask", also=AlsoPart("crm.ghost", "And here."))
+    assert any("'crm.ghost' is not in the shell manifests" in p for p in problems((replace(_good(), steps=(step,)),)))
 
 
 def test_an_uncovered_tool_fails():
@@ -253,6 +266,12 @@ def test_loader_rejects_bad_files(tmp_path):
         lambda r: r.update(steps=[{"kind": "fill", "say": "x", "form": "f", "values": {}}]),
         "values",
     )
+    # GD-5b: `also` belongs to a `point` step, holds two keys, and shares the length limit.
+    point = {"kind": "point", "say": "x" * 100, "anchor": "a.b"}
+    also = {"anchor": "a.c", "say": "y"}
+    _bad(tmp_path, lambda r: r["steps"][0].update(also=also), "must hold exactly")
+    _bad(tmp_path, lambda r: r.update(steps=[point | {"also": {"anchor": "a.c"}}]), "also must hold")
+    _bad(tmp_path, lambda r: r.update(steps=[point | {"also": also | {"say": "y" * 60}}]), "longer than")
 
 
 def test_loader_rejects_a_guide_in_the_wrong_file(tmp_path):
