@@ -388,21 +388,23 @@ _NAME_SIGNS = " .'-\u2019"
 #: The end of a web address: a dot, then two letters or more with no space. Or the
 #: dot of an address in numbers. The text has no marks then, in any script.
 _WEB_ADDRESS = re.compile(r"\.[^\W\d_]{2,}|\d\.\d")
+#: Seven digits or more, with or without signs between them: a phone number.
+_PHONE = re.compile(r"\d(?:[\W_]*\d){6,}")
 #: What stands before the first letter. A dash or "1." there starts a list in WhatsApp.
 _BEFORE_LETTERS = re.compile(r"^[\W\d_]+")
 
 
 def _shown_name(name: str) -> str:
     """*name* as Mira can write it in a group. A new member has the address as
-    the name, and that never goes out. Neither does a web address or a sign that
-    WhatsApp formats, because Mira would say it as her own words."""
+    the name, and that never goes out. Neither does a phone number, a web address or a
+    sign that WhatsApp formats, because Mira would say it as her own words."""
     if "@" in name or "/" in name:
         return ""
     kept = "".join(c for c in " ".join(name.split())
                    if c.isalnum() or c in _NAME_SIGNS or unicodedata.category(c) in ("Mn", "Mc"))
     # After the filter: a sign that it took, or an unseen mark, could split an address.
     bare = "".join(c for c in kept if unicodedata.category(c) not in ("Mn", "Mc"))
-    if _WEB_ADDRESS.search(bare):
+    if _WEB_ADDRESS.search(bare) or _PHONE.search(bare):
         return ""
     return " ".join(_BEFORE_LETTERS.sub("", kept).split())[:NAME_MAX].rstrip()
 
