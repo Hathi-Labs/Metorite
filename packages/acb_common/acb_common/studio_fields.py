@@ -1384,6 +1384,32 @@ def drop_blank_texts(fields: Sequence[FieldSpec], data: Any) -> Any:
             if not (k in optional and isinstance(v, str) and not v.strip())}
 
 
+def drop_unsaveable_blanks(fields: Sequence[FieldSpec], changes: Any) -> Any:
+    """The changes of an UPDATE with each blank text that its field cannot hold left out (task 6685).
+
+    A Mira edit screen resends every field, so a record with no email sends ``email: ""`` on each save, and the
+    type of an email refuses "" (round 5: quote-builder could not save any edit of a quote with no email). Such a
+    blank is NO CHANGE: the key drops, so the stored value stays and no rule reads a write to it. It never clears a
+    stored value (send None to clear), so a screen that did not load a field cannot wipe it. A text field holds ""
+    and keeps today's rule (a blanked note clears it). A required field, a lines field and a sensitive field
+    (SHARE-2b) keep their "" and today's refusal. Data that is not a mapping comes back as it is.
+    """
+    if not isinstance(changes, Mapping):
+        return changes
+    by_key = {f.key: f for f in fields}
+    out: dict[str, Any] = {}
+    for key, value in changes.items():
+        f = by_key.get(key)
+        if (f is not None and isinstance(value, str) and not value.strip() and not f.required and not f.many
+                and f.lines is None and f.level == NORMAL):
+            try:
+                check_value(f, value)
+            except FieldError:
+                continue
+        out[key] = value
+    return out
+
+
 def validate_record(fields: Sequence[FieldSpec], data: Any) -> dict[str, Any]:
     """The whole record *data* as the store keeps it, in the order of *fields*.
 
