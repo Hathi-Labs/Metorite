@@ -1445,6 +1445,7 @@ export async function saveDraft(params: SaveDraftParams): Promise<DraftSaveResul
       ...(params.kind ? { kind: params.kind } : {}),
     }),
   });
+  if (!params.draftId) _sentStays.delete(String(raw?.id));
   // `mapEmail` drops a field that it does not know, so `html` is read here.
   const html = asHtmlState(raw?.html);
   return html ? { ...mapEmail(raw), html } : mapEmail(raw);
@@ -1461,7 +1462,8 @@ export interface DraftSent {
 export const SENT_DRAFT_STAYS =
   "Your email was sent, but it still shows in Drafts. Do not send it again.";
 
-/** The drafts of this visit that went out and that Drafts still shows. */
+/** The drafts of this visit that went out and that Drafts still shows. A new draft
+ *  leaves the set in `saveDraft`: on IMAP it can take the row id of the old one. */
 const _sentStays = new Set<string>();
 
 /**
@@ -1488,9 +1490,9 @@ export async function sendDraft(
   if (out?.recorded === false) {
     // Each composer sends through here and then closes, so the banner says it.
     // The draft can still show with its Send button, so a next press stops.
+    _sentStays.add(draftId);
     const { useEmailStore } = await import("./emailStore");
     useEmailStore.setState({ sentDraftNotice: SENT_DRAFT_STAYS });
-    _sentStays.add(draftId);
   }
   // A chat reply card that wrote this draft must stop its Send now, or the
   // reply goes out twice (owner report, 2026-11-03).

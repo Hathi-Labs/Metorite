@@ -2148,8 +2148,8 @@ deploys and at busy moments. Each one became a 500, and the shell ignores a
    A drop during a call still answers 503 on a write. **The four send routes of a
    member are the exception (task 6754):** new mail, draft, forward and WhatsApp.
    Once the provider has the message, the answer is "sent", also when the
-   database is gone (`gateway/sent_anyway.py`). The lost row runs once more. When
-   that fails too, the answer holds `recorded: false`, and the screen says "do not
+   database is gone (`gateway/sent_anyway.py`). The lost row of a draft
+   and of WhatsApp runs once more. When that fails too, the answer holds `recorded: false`, and the screen says "do not
    send it again". Fence: `tests/unit/test_sent_anyway_r8.py`.
 3. **The words.** The gateway's `/health` says `db: "busy"` for 15 s, from
    memory. The shell shows "Metorite is busy" and then "Metorite has caught

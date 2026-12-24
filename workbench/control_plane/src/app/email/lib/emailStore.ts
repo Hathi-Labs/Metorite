@@ -2683,7 +2683,12 @@ export const useEmailStore = create<EmailState>((set, get) => ({
 
   clearTestResults: () => set({ testResults: {} }),
 
-  clearError: () => set({ error: null, sentDraftNotice: null }),
+  // The banner shows the notice first. Each press closes the words that show, so
+  // an error with other words shows next.
+  clearError: () => set((s) => ({
+    error: s.sentDraftNotice && s.error !== s.sentDraftNotice ? s.error : null,
+    sentDraftNotice: null,
+  })),
 }));
 
 // A list that holds a row drops that row's patch: the row is the server's

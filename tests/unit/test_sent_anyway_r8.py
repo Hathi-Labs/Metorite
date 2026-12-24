@@ -111,6 +111,15 @@ async def test_a_draft_that_went_out_says_sent_and_leaves_drafts(box, monkeypatc
     """The delete of the row runs again. A draft that stays invites a second send."""
     provider = _Drops(box.p)
     provider.slow = how
+    cleaned: list[tuple] = []
+    with box.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE email_messages SET thread_id = 't-6754' WHERE id = "
+                       "CAST(:d AS uuid)"), {"d": box.draft})
+
+    async def _cleanup(*args: Any) -> None:
+        cleaned.append(args)
+
+    monkeypatch.setattr(dr, "_cleanup_thread_drafts", _cleanup)
     monkeypatch.setattr(dr, "provider_session", _session_of(provider))
     async with sf._Session(box) as s:
         r = await s.client.post(
@@ -118,6 +127,8 @@ async def test_a_draft_that_went_out_says_sent_and_leaves_drafts(box, monkeypatc
     assert (r.status_code, r.json()) == (200, {"sent": True})
     assert provider.sent == 1
     assert not sf._draft_left(box)
+    # The cleanup knows the draft that went, so it never trashes the sent mail.
+    assert [(a[0], a[-1]) for a in cleaned] == [(box.aid, box.draft)]
 
 
 @_DB_GATE

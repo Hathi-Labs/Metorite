@@ -4,7 +4,7 @@
 // Mutation: drop the `recorded === false` block of `sendDraft` in `api.ts`.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { sendDraft, SENT_DRAFT_STAYS } from "./api";
+import { saveDraft, sendDraft, SENT_DRAFT_STAYS } from "./api";
 import { useEmailStore } from "./emailStore";
 
 const answers = (body: unknown) =>
@@ -21,6 +21,25 @@ describe("a sent draft that stays in Drafts", () => {
     // A next press of its Send button sends no request.
     await expect(sendDraft("acc-1", "d-1")).rejects.toThrow(SENT_DRAFT_STAYS);
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("never stops a new mail that takes the row id of the old draft", async () => {
+    // An IMAP mailbox gives each new draft the same provider id, so the row id comes back.
+    answers({ sent: true, recorded: false });
+    await sendDraft("acc-1", "d-3");
+    answers({ id: "d-3" });
+    await saveDraft({ accountId: "acc-1", to: ["lena@contoso.test"], subject: "Other", body: "Hi" });
+    answers({ sent: true });
+    await expect(sendDraft("acc-1", "d-3")).resolves.toMatchObject({ sent: true });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the notice first, and then shows the error behind it", () => {
+    useEmailStore.setState({ error: "Snooze failed", sentDraftNotice: SENT_DRAFT_STAYS });
+    useEmailStore.getState().clearError();
+    expect(useEmailStore.getState()).toMatchObject({ error: "Snooze failed", sentDraftNotice: null });
+    useEmailStore.getState().clearError();
+    expect(useEmailStore.getState().error).toBeNull();
   });
 
   it("says nothing for a normal send", async () => {
