@@ -141,7 +141,8 @@ def _database_answer(exc: SQLAlchemyError) -> Exception:
     if state == "57014":  # query_canceled: the LOCAL time limit of the search
         return refuse(503, "search_timeout",
                       "This took too long. Choose one group, or fewer days.")
-    if state == "55P03":  # lock_not_available: the LOCAL `lock_timeout` of a write
+    # lock_not_available, the LOCAL `lock_timeout` of a write, or a deadlock.
+    if state in ("55P03", "40P01"):
         return busy()
     if db_busy.is_db_unavailable(exc):
         db_busy.mark()

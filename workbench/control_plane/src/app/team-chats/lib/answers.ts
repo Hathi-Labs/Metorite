@@ -16,6 +16,8 @@ import { nameOf, type Person } from "./words";
 export const SILENT_LINES = {
   waiting: "Mira is not answering here yet. She does not know everyone in this group.",
   paused: "Mira's answers are paused.",
+  away: "Mira cannot answer now. The number of your company is not connected to WhatsApp.",
+  capped: "Mira gave many answers in a short time, so she is silent now. She starts again by herself within an hour.",
 } as const;
 
 export const NOTHING_SHARED: AnswerShare = { projects: [], records: {} };

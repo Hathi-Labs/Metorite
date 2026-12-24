@@ -97,7 +97,9 @@ export default function AnswersDialog({
   const notice = answersNotice(me);
   const turnsOn = settings !== null && on && !settings.on;
   // Off always works. On needs a team, and a turn-on needs the notice.
-  const maySave = on ? Boolean(team) && !loadingTeam && (!turnsOn || posted) : settings?.on === true;
+  const ready = on ? Boolean(team) && !loadingTeam && (!turnsOn || posted) : settings?.on === true;
+  // A pause that fails must show here, so nothing closes the page before it ends.
+  const maySave = ready && pausing === null;
   const line = on ? peopleLine(group) : null;
 
   async function pickTeam(slug: string) {
@@ -106,7 +108,7 @@ export default function AnswersDialog({
     setError(null);
     try {
       const { choices } = await readAnswers(chat.id, slug);
-      setSettings({ ...settings, choices });
+      setSettings((s) => s && { ...s, choices });
       setTeam(slug);
       setShare((s) => withinChoices(s, choices));
     } catch (err) {
@@ -154,7 +156,7 @@ export default function AnswersDialog({
     <Modal
       open
       onClose={() => {
-        if (!busy) onClose();
+        if (!busy && pausing === null) onClose();
       }}
       title="Mira's answers"
       description={chat.title}
@@ -252,12 +254,12 @@ export default function AnswersDialog({
       </div>
       <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-4 py-3">
         {tab === "people" ? (
-          <Button type="button" variant="secondary" size="sm" onClick={onClose}>
+          <Button type="button" variant="secondary" size="sm" disabled={pausing !== null} onClick={onClose}>
             Close
           </Button>
         ) : (
           <>
-            <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onClose}>
+            <Button type="button" variant="secondary" size="sm" disabled={busy || pausing !== null} onClick={onClose}>
               Cancel
             </Button>
             <Button type="button" size="sm" loading={busy} disabled={!maySave} onClick={() => void save()}>

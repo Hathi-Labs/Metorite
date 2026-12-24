@@ -25,6 +25,7 @@ from typing import Any
 
 from sqlalchemy import text
 
+from gateway.team_channels import answers
 from gateway.team_channels.audience import MEMBER_SQL
 from gateway.team_channels.store import _BOUND_ORG, _channel_uuid
 
@@ -37,6 +38,10 @@ ON = "on"
 WAITING = "waiting"
 #: The answers are on, and an admin paused them, here or in every group.
 PAUSED = "paused"
+#: The answers are on, and the number of the company is not connected.
+AWAY = "away"
+#: The answers are on, and Mira gave as many as she may for now.
+CAPPED = "capped"
 
 _FROM_SQL = f"""
   FROM team_chat_wa_links w
@@ -61,6 +66,9 @@ SELECT c.id::text AS id, {_ON} AS answers_on,
             SELECT 1 FROM team_chat_wa_devices d
              WHERE d.organization_id = c.organization_id
                AND d.answers_paused_at IS NOT NULL) AS paused,
+       EXISTS (SELECT 1 FROM team_chat_wa_devices d
+                WHERE d.organization_id = c.organization_id
+                  AND d.state = 'connected') AS connected,
        CASE WHEN {_ON} THEN w.people_whole AND NOT EXISTS (
             SELECT 1 FROM team_channel_participants p
              WHERE p.organization_id = c.organization_id
@@ -105,15 +113,20 @@ async def pauses(db: Any, channel_id: Any) -> tuple[bool, bool]:
     return row.here, row.everywhere
 
 
-def _state(row: Any) -> str:
+def _state(row: Any, full: bool) -> str:
     if not row.answers_on:
         return OFF
     if row.paused:
         return PAUSED
-    return ON if row.ready else WAITING
+    if not row.connected:
+        return AWAY
+    if not row.ready:
+        return WAITING
+    return CAPPED if full else ON
 
 
 async def states(db: Any) -> dict[str, str]:
-    """:data:`OFF`, :data:`ON`, :data:`WAITING` or :data:`PAUSED` for each
-    linked group."""
-    return {r.id: _state(r) for r in (await db.execute(text(_STATES_SQL))).all()}
+    """:data:`OFF`, :data:`ON`, or why Mira is silent, for each linked group."""
+    rows = (await db.execute(text(_STATES_SQL))).all()
+    org_full, full = await answers.capped(db) if any(r.answers_on for r in rows) else (False, set())
+    return {r.id: _state(r, org_full or r.id in full) for r in rows}
