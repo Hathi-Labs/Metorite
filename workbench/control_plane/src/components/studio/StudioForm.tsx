@@ -686,7 +686,9 @@ export function StudioForm({
   const [drafts, setDrafts] = useState<Drafts>(() => initialDrafts(fields, initial));
   const [opened] = useState(initial);
   // SHARE-2c-2: what the member last saw or saved. "Touched" compares with it (`leaveOut`), so a second save counts too.
-  const [base, setBase] = useState(initial);
+  // An update names its record in `extraArgs.id`. Without one, `initial` holds the prefilled values of a new record.
+  const create = action.endsWith(".create") || extraArgs?.id === undefined;
+  const [base, setBase] = useState(create ? undefined : initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<FormStatus | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -714,7 +716,7 @@ export function StudioForm({
     // click in that time sends nothing, and it keeps the errors, the waiting line and the busy
     // button. `sendRecord` would only answer `busy`, after this code had cleared them.
     if (SAVE_WAITS_FOR_APPROVAL && busy.current) return;
-    const check = checkForm(fields, drafts, initial, { opened: base });
+    const check = checkForm(fields, drafts, initial, { opened: base, create });
     if (!check.ok) {
       setErrors(check.errors);
       setStatus(null);
@@ -750,9 +752,9 @@ export function StudioForm({
         if (SAVE_WAITS_FOR_APPROVAL && busy.current) return;
         setDrafts((prev) => ({ ...prev, [key]: d }));
         // A field that shows an error checks again as the member fixes it.
-        if (errors[key]) setError(key, blurProblem(fields, { ...drafts, [key]: d }, key, initial, { opened: base }));
+        if (errors[key]) setError(key, blurProblem(fields, { ...drafts, [key]: d }, key, initial, { opened: base, create }));
       }}
-      onBlur={(key) => setError(key, blurProblem(fields, drafts, key, initial, { opened: base }))}
+      onBlur={(key) => setError(key, blurProblem(fields, drafts, key, initial, { opened: base, create }))}
       onSubmit={() => { void submit(); }} />
   );
 }

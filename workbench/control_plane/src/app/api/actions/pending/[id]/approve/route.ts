@@ -32,6 +32,9 @@ export async function POST(
     const body = await res.json().catch(() => ({}));
     return NextResponse.json(body, { status: res.status });
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 502 });
+    // No answer: the gateway can still run the action. The page has the words (`outcomeOf`),
+    // so this answer holds no text of the error (task 6736).
+    const timedOut = err instanceof Error && err.name === "TimeoutError";
+    return NextResponse.json({}, { status: timedOut ? 504 : 502 });
   }
 }
