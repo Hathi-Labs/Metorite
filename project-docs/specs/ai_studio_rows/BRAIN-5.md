@@ -61,6 +61,8 @@ Task: 6538
 
 1. **Who may start it.** Only a stored run that a record change started. Its run row names the record, and only the Studio record door sets that link. A webhook that copies the event name has no link. Webhook, API, manual, form, CRM and breach-timer runs end at the gate with a plain reason and no card. A schedule run does not come here, and it does not change.
 2. **The card.** It shows the app, its version and the action. It names the record of an update. It shows each value with the label of its field. Each text of a person stays on one line, and a character that nobody can see shows as its code. So a title cannot make a false line. The write takes fixed values only. A `{{ref}}` gets no card, and 5d adds it.
+   - **Each field type** shows its text of `record_document.value_text`, the one text rule of the types. The card runs the check of the store on each value first. A value that the store does not take gets no card. So no card shows JSON.
+   - **A related record** shows the title that the owner reads. A record that is gone and a record that the owner may not open show the same warning. A file shows its name. No card shows an id.
 3. **A value that a card cannot show gets no card.** A field with a sensitivity level gets none, and so does a field with a secret word in its key. A card over 8000 characters is too long. The run stops and says why.
 4. **The write asks again.** In the transaction of the write, the code checks each of these facts:
    - The flags are on, and the run is a run of a record change.
@@ -102,7 +104,16 @@ The scheduler process must run too (`WORKFLOW_SCHEDULER_ENABLED`), because its s
 - When the owner left before the event, no run starts, and only the log says so. When the owner left after the start, the run stops with a plain reason.
 - Three facts have no lock. The right to use Studio and a missing connection are read directly before the write transaction, and the membership is read in it. A change in that instant comes too late for this write.
 - A schedule run still writes after a disable, unless `WORKFLOW_STOP_ORGS` lists the org. 5b does not change schedule runs.
-- A relation to a system app shows the id of the record and no name.
+- A relation to a record outside the app, as `crm.company`, shows a warning and no name.
+- A dangling relation gets a warning on the card, and a yes writes it. The store takes such an id.
+- The card does not check a required field. The write does, so a yes can end in a plain refusal.
+- The card collapses white space, and a date and time shows no seconds.
+- The card of an update shows the new values and no old value.
+- The card shows no id. So two linked records with one title look the same, and a record with no title has no other mark.
+- The card names at most 200 linked records of one field. It gives the count of the others, as "and 10 more linked records, not named here". The write keeps each one.
+- The title of a linked record can change after the card. The yes binds the record and not its title.
+- A rush of events can also leave a row "rush of events", next to the row of the cap.
+- Runs that reach the gate at the same time each write a row of the cap.
 - A card from before the flip never writes, because it does not name the version of the app.
 
 ## 5c, the editor

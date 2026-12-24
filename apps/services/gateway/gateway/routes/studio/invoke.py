@@ -3770,16 +3770,43 @@ async def _plan_title(db: Any, member: str, package: _App, object_name: str,
 async def workflow_titles(db: Any, *, member: str, package_id: str, target: str,
                           ids: list[str]) -> dict[str, str | None]:
     """BRAIN-5b. The title of each record that a relation value of a write card
-    names, as *member* reads it. No answer for an object that is not there or
-    whose title key holds a secret word, so the card shows the id."""
+    names, as *member* reads it. None for a record that is gone or that *member*
+    may not read. The id itself for a record with no title that a card may show:
+    it is blank, it is sensitive, or its key holds a secret word. No answer for
+    an object that is not in the app."""
     from gateway.routes.workflows.park import secret_key
 
     obj = await objects_store.get_object_by_name(db, target, package_id=package_id)
     key = None if obj is None else title_key_of(obj.fields)
-    if obj is None or (key is not None and secret_key(key)):
+    if obj is None:
         return {}
-    return await objects_store.record_titles(
+    titles = await objects_store.record_titles(
         db, obj.id, ids, package_id=package_id, viewer=_row_viewer(member))
+    if key is not None and secret_key(key):
+        return {i: None if title is None else i for i, title in titles.items()}
+    return titles
+
+
+async def workflow_files(db: Any, *, member: str, package_id: str, obj: Any, data: Any,
+                         record_id: Any) -> tuple[list[dict[str, Any]], str | None, str | None]:
+    """BRAIN-5b. ``(entries, code, field)`` of the files and the lines that a
+    workflow write names, for its card. The entries are those of
+    :func:`_ask_files`: a name and what the write does, and never an id. *code*
+    is set when the write would be refused: the lines have another shape
+    (:func:`_split_lines`), or a file is not one that this write can take."""
+    # An installed app is no package of *member*. The readers below take its id only.
+    package: Any = SimpleNamespace(id=package_id)
+    body = {"data": data, **({"id": record_id} if record_id is not None else {})}
+    split = _split_lines("create" if record_id is None else "update", obj, body)
+    asked = split if isinstance(split, _Fail) else await _ask_files(
+        db, member, package, obj, body, split[1])
+    fail = asked if isinstance(asked, _Fail) else asked.refusal
+    if fail is not None:
+        return [], str(fail.reason), _refused_field(_Outcome(action="", fail=fail))
+    lost = next((e for e in asked.entries if e["change"] == FILE_UNKNOWN), None)
+    if lost is not None:
+        return [], FIELD_INVALID, str(lost["field"])
+    return asked.entries, None, None
 
 
 async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: Any,
