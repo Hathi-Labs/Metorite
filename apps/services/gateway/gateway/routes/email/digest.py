@@ -1271,8 +1271,8 @@ async def _maybe_send_digest(account_id: str) -> None:
     digest_categories (which categories to include) and digest_send_to_email.
 
     EM-T4a-3 item 5 (``email_app_master_plan.md`` §10.4.6): no session is open
-    across the model call, the sign-in or the send. One block reads. Then the
-    claim sets ``last_digest_at`` in a block of its own BEFORE the send, so two
+    across the model call, the sign-in or the send. One block reads. A second
+    block reads the mailbox again after the model call. Then the claim sets ``last_digest_at`` in a block of its own BEFORE the send, so two
     runs send one mail, and a full pool after the send cannot cause a second
     one. A send that raises gives the claim back. Each block is a
     ``_tenant_session()`` with the ambient tenant, which the sync loop binds.
@@ -1317,9 +1317,10 @@ async def _maybe_send_digest(account_id: str) -> None:
 
             # Unscoped loader: this is a scheduler tick, no request user to
             # scope by. Missing account raises 404 → caught by the broad handler
-            # below. It comes before the facts, because a failed commitments
-            # read rolls back and so ends the tenant of the block.
-            provider, store, owner = await _provider_for_account_any(db, account_id)
+            # below, before the run pays for a model call. It comes before the
+            # facts, because a failed commitments read rolls back and so ends
+            # the tenant of the block. The sign-in uses the later read below.
+            await _provider_for_account_any(db, account_id)
             categories = list(getattr(row, "digest_categories", None) or [])
             facts = await _digest_facts(db, account_id, period_days, categories)
             # Empty-digest suppression: a scheduled digest with no new mail and
@@ -1331,6 +1332,10 @@ async def _maybe_send_digest(account_id: str) -> None:
                 return
 
         digest = await _finish_digest(account_id, facts)
+        # Read the mailbox again: another job can rotate the token during the
+        # model call, and the credentials of the first block are then old.
+        async with _tenant_session() as db:
+            provider, store, owner = await _provider_for_account_any(db, account_id)
         mailbox = Mailbox(account_id, provider, store)
         try:
             if not await mailbox.sign_in():

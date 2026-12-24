@@ -565,7 +565,8 @@ async def _ensure_subscription(account_id: str) -> None:
     writes (:func:`_store_subscription`). That write lands only while the row
     still holds the subscription that the first block read. When it does not
     land, another run won or the mailbox is gone, so this deletes the
-    subscription that it created. It never deletes one that it only renewed.
+    subscription that it created. It does the same when the write raises. It
+    never deletes one that it only renewed.
     """
     # At call time: ``automation`` imports this layer too.
     from gateway.routes.email.automation.label_settle import Mailbox, once_more
@@ -622,20 +623,33 @@ async def _ensure_subscription(account_id: str) -> None:
                 )
             except Exception:
                 exp_dt = None
-        if await once_more(lambda: _store_subscription(
+        created = bool(sub_id) and sub_id != was
+
+        async def _drop_created() -> None:
+            if not created:
+                return
+            try:
+                await provider.delete_subscription(sub_id)
+            except Exception as exc:
+                _log.warning("email.subscription_delete_failed",
+                             sub=str(sub_id)[:12], error=type(exc).__name__)
+            finally:
+                await mailbox.keep()
+
+        try:
+            stored = await once_more(lambda: _store_subscription(
                 org, account_id, was=was, sub_id=sub_id,
-                client_state=client_state, expires=exp_dt)):
+                client_state=client_state, expires=exp_dt))
+        except Exception:
+            await _drop_created()  # no row names it, so nobody renews it
+            raise
+        if stored:
             _log.info("email.subscription_ready", account_id=account_id,
                       sub=str(sub_id)[:12], expires=exp_raw)
             return
-        created = bool(sub_id) and sub_id != was
         _log.info("email.subscription_superseded", account_id=account_id,
                   sub=str(sub_id)[:12], created=created)
-        if created:
-            try:
-                await provider.delete_subscription(sub_id)
-            finally:
-                await mailbox.keep()
+        await _drop_created()
     except Exception as exc:
         _log.warning("email.subscription_failed", account_id=account_id,
                      error=str(exc)[:200])

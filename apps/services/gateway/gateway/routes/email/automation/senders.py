@@ -593,6 +593,9 @@ async def _bulk_reconcile_provider(
             try:
                 unsaved |= await provider.bulk_apply(
                     pending, action, failed, **check)
+            except Exception:
+                await _save_last_rekeys(account_id, action, unsaved)
+                raise
             finally:
                 await mailbox.keep()
             unsaved = await _save_rekeys(account_id, unsaved)
@@ -600,11 +603,7 @@ async def _bulk_reconcile_provider(
             if not pending or attempt == _RECONCILE_ATTEMPTS - 1:
                 break
             await asyncio.sleep(_RECONCILE_BACKOFF_S[attempt])
-        if unsaved:
-            unsaved = await _save_rekeys(account_id, unsaved)
-        if unsaved:
-            _log.error("email.bulk_rekeys_lost", account_id=account_id,
-                       action=action, count=len(unsaved))
+        await _save_last_rekeys(account_id, action, unsaved)
         if pending:
             # Permanently un-appliable: make the mirror honest rather than
             # let the next sync spring it on the user.
@@ -656,6 +655,22 @@ async def _save_rekeys(account_id: str, rekeys: dict[str, str]) -> dict[str, str
                      count=len(rekeys), error_type=type(exc).__name__)
         return rekeys
     return {}
+
+
+async def _save_last_rekeys(
+    account_id: str, action: str, unsaved: dict[str, str],
+) -> None:
+    """The last block for the new ids that no earlier block wrote. It never
+    raises, so the caller goes on to its revert, or to the error that it has.
+    Ids that are lost here leave dead ids in the mirror, so the log is an
+    error."""
+    try:
+        left = await _save_rekeys(account_id, unsaved)
+    except Exception:
+        left = unsaved
+    if left:
+        _log.error("email.bulk_rekeys_lost", account_id=account_id,
+                   action=action, count=len(left))
 
 
 async def _revert_unreconciled(

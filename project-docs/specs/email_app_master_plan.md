@@ -2880,10 +2880,11 @@ What a member sees: a scheduled digest arrives once. A bulk archive of many mail
 
 1. One block reads the settings, the mailbox and the facts. An empty digest ends here, with no ask and no claim.
 2. The brief is asked with no session open.
-3. The mailbox signs in with no session open. A refused or unanswered sign-in ends the run, with no claim.
-4. A short block claims the digest. It sets `last_digest_at` to now, only while the column still holds the value of step 1. The frequency must still be the one of step 1, and the email channel must still be on. With no row changed, the run sends nothing.
-5. `send_message` runs with no session open.
-6. When the send raises, a short block puts the old value back, only while the column holds the value of this claim. It gets one more try when it gets no connection.
+3. A short block reads the mailbox again, because another job can rotate its token during the ask. A failed read or a mailbox that is gone ends the run, with no claim.
+4. The mailbox signs in with no session open. A refused or unanswered sign-in ends the run, with no claim.
+5. A short block claims the digest. It sets `last_digest_at` to now, only while the column still holds the value of step 1. The frequency must still be the one of step 1, and the email channel must still be on. With no row changed, the run sends nothing.
+6. `send_message` runs with no session open.
+7. When the send raises, a short block puts the old value back, only while the column holds the value of this claim. It gets one more try when it gets no connection.
 
 The claim comes before the send, as the stamp of PR 1 does. A stamp after the send needs a new connection. When the pool is full, that stamp is lost, and each later cycle sends the digest again.
 
@@ -2892,7 +2893,7 @@ The claim comes before the send, as the stamp of PR 1 does. A stamp after the se
 1. One block loads the mailbox and, for a trash, the stored Message-IDs.
 2. The sign-in, each `bulk_apply` and each sleep run with no session open.
 3. After each try, one block writes the new ids. Each id has its own savepoint, so an id that a sync stored first stops no other id.
-4. When that block gets no connection twice, the next block writes those ids too. One last block runs when ids are left after the last try.
+4. When that block gets no connection twice, the next block writes those ids too. One last block runs when ids are left after the last try, or when a `bulk_apply` raises. Ids that this block cannot write are lost, and the job logs `email.bulk_rekeys_lost`.
 5. The revert has its own block after the last try. It gets one more try when it gets no connection. A refused or unanswered sign-in reverts too, as before.
 
 **Item 7, the Graph subscription.**
@@ -2901,6 +2902,7 @@ The claim comes before the send, as the stamp of PR 1 does. A stamp after the se
 2. The sign-in and `_renew_or_replace` run with no session open.
 3. One block writes the id, the client state and the expiry, only while the row still holds the id of step 1. It gets one more try when it gets no connection.
 4. When no row changed, another run won, or the mailbox is gone. The job then deletes the subscription that it created. It never deletes one that it only renewed.
+5. When the write raises, the job deletes the subscription that it created, and then it logs the error. The row keeps the old id, and the next cycle tries again.
 
 **The token.** All three use `label_settle.Mailbox`. It stores a rotated token right after the sign-in. Call `keep()` again after the send, after each try and after the Graph calls, also when one of them raises.
 
@@ -2911,7 +2913,7 @@ The claim comes before the send, as the stamp of PR 1 does. A stamp after the se
 - "Send now" and the scheduled digest at the same moment send two mails, as before. The member asked for one of them.
 - "Send now" still signs in and sends inside its second block. EM-T4a-4 owns it.
 - The new ids of one try are written when that try ends. A restart during the try loses them, and the next Outlook sync finds the mail by its Message-ID.
-- A failed read of the commitments rolls the read block back (`_digest_commitments`), as before. That digest goes out with no commitments and no brief. The mailbox is read before the facts, so the send still finds it.
+- A failed read of the commitments rolls the read block back (`_digest_commitments`), as before. That digest goes out with no commitments and no brief. The mailbox is read before the facts, and again in a block of its own, so the send still finds it.
 - An old bulk job can revert a mail that a newer bulk job archived. The next sync corrects it. This is as before.
 - A `bulk_apply` that raises ends the job with no revert, as before.
 - A restart between the create and the write leaves one unknown subscription at Graph. The webhook ignores it, and it expires in less than 3 days. This is as before.
@@ -2921,9 +2923,9 @@ The claim comes before the send, as the stamp of PR 1 does. A stamp after the se
 1. The model ask, each sign-in, `send_message`, `bulk_apply`, each sleep and each Graph call see zero open sessions. No two sessions are open at once. The dashboard and "send now" also ask the model with zero open sessions.
 2. A model that raises gives a digest with no brief. The digest is sent once, and the claim stands.
 3. A send that raises leaves `last_digest_at` as it was, and the next run sends once. A refused sign-in, an unanswered one and an empty digest claim nothing.
-4. A claim that gets no connection sends nothing. A release gets one more try.
-5. A re-key is written before the next sleep. A re-key block with no connection is written by the next block. The mails that failed three times go back to the inbox.
-6. A lost guard deletes a created subscription, and it leaves a renewed one. A Graph error writes no subscription.
+4. A claim that gets no connection sends nothing. A release gets one more try. A token that another job rotates during the ask is the one that signs in.
+5. A re-key is written before the next sleep. A re-key block with no connection is written by the next block, also when the next `bulk_apply` raises. The mails that failed three times go back to the inbox.
+6. A lost guard deletes a created subscription, and it leaves a renewed one. A write that raises does the same. A Graph error writes no subscription.
 7. A rotated token is stored when the send, `bulk_apply` or Graph raises after the sign-in.
 8. A planted call inside a block shows that the fence can fail.
 
@@ -2931,6 +2933,7 @@ R8, in the same file, as the role that RLS binds:
 
 9. Two digest runs at once in org B send one mail. Use a barrier after the read block.
 10. A release does not remove a newer stamp of "send now".
+    A digest that the member turned off, moved to another frequency or took off email during the sign-in is not sent.
 11. With the brief on and a model that raises, the digest of org B is sent and stamped.
 12. Two re-keys, one of them to an id that another row holds: the other one lands, and the revert lands.
 13. During the back-off sleep, a second transaction with a short `lock_timeout` updates a re-keyed row.
@@ -2951,7 +2954,7 @@ R8, in the same file, as the role that RLS binds:
 2. One block then writes the mirrors, the new ids and the audit row.
 3. `_reconcile_thread_labels` (`replyzero.py:1350`) writes the mirror in a block. It calls `set_labels` after the block closes. The mirror stays first. ✅ MERGED in PR 3 for `_mark_thread_replied` and `apply_thread_status_correction` (`automation/label_settle.py`). The two jobs keep it for PR 5.
 4. `_maybe_send_follow_up_reminders` (`followups.py:147`) reads in one block (`_read_scan`, `:243`). It labels, fetches and drafts with no session (`_remind`, `:384`). It stamps each thread in its own block (`_stamp`, `:496`). ✅ MERGED in PR 1.
-5. `_maybe_send_digest` reads in one block. It asks for the brief and signs in with no session. It claims `last_digest_at` in a short block, and then it sends with no session. A send that raises gives the claim back. See "PR 2, the design".
+5. `_maybe_send_digest` reads in one block. It asks for the brief with no session, reads the mailbox again in a short block, and signs in with no session. It claims `last_digest_at` in a short block, and then it sends with no session. A send that raises gives the claim back. See "PR 2, the design".
 6. `_bulk_reconcile_provider` calls `bulk_apply` and sleeps with no session. It writes the new ids in a block after each try, and it writes the revert in a block after the last try.
 7. `_ensure_subscription` reads in one block, calls Graph with no session, and writes in a second block. That write is guarded by the subscription id that the first block read.
 8. `_ai_confirms_sender_pattern` (`learning.py`) reads in one block and asks with no session (moved from EM-T4a-2, 2026-10-04). 🔨 BUILT, see "Item 8, the sender pin" above.

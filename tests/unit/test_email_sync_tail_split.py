@@ -43,6 +43,7 @@ from acb_auth import UserContext
 from acb_common import get_settings
 from acb_common.db import BackgroundSlotTimeout
 from email_ingestion.providers.base import ProviderSignInUnchecked
+from gateway.routes.email import core as core_mod
 from gateway.routes.email import digest as digest_mod
 from gateway.routes.email.automation import senders as senders_mod
 from gateway.routes.email.transport import sync as sync_mod
@@ -249,12 +250,15 @@ class _World:
 
 
 def _watch_brief(monkeypatch, state: dict, *,
-                 raises: Exception | None = None) -> list[int]:
+                 raises: Exception | None = None,
+                 on_ask: _Hook | None = None) -> list[int]:
     """The open blocks of each model ask, at the leaf of ``_llm_json``."""
     asks: list[int] = []
 
     async def _completion(model=None, messages=None, **_kw):
         asks.append(state["open"])
+        if on_ask is not None:
+            await on_ask()
         if raises is not None:
             raise raises
         msg = SimpleNamespace(content='{"brief": "Reply to Ada first."}')
@@ -469,7 +473,7 @@ async def test_a_change_during_the_sign_in_stops_the_send(
 async def test_a_claim_with_no_connection_sends_nothing(
         error, world, monkeypatch) -> None:
     _watch_brief(monkeypatch, world.state)
-    world.w.fail = {2: error}
+    world.w.fail = {3: error}  # blocks 1 and 2 read
     await _digest()
     assert world.box.names() == ["authenticate"]
     assert world.settings.last_digest_at is None
@@ -483,13 +487,48 @@ async def test_a_release_gets_one_more_try(
         times, error, world, monkeypatch) -> None:
     _watch_brief(monkeypatch, world.state)
     world.box.on["send_message"] = _raises(RuntimeError("Graph 503"))
-    world.w.fail = {3 + i: error for i in range(times)}
+    world.w.fail = {4 + i: error for i in range(times)}
     with structlog.testing.capture_logs() as caps:
         await _digest()
     events = [c["event"] for c in caps]
     assert (world.settings.last_digest_at is None) is (times == 1)
     assert ("email.digest_claim_kept" in events) is (times == 2)
     assert "email.digest_send_failed" in events, "the error of the send is lost"
+
+
+async def test_the_sign_in_uses_the_token_of_after_the_ask(
+        world, monkeypatch) -> None:
+    """Another job rotates the token while the model thinks. The credentials of
+    the first block are old then."""
+    fresh = _Box(world.state)
+    boxes = {"x": world.box, "rotated": fresh}
+    monkeypatch.setattr(core_mod, "_decrypt_credentials",
+                        lambda raw: ({"raw": raw}, MagicMock()))
+    monkeypatch.setattr(core_mod, "_instantiate_provider",
+                        lambda _name, creds: boxes[creds["raw"]])
+
+    async def _rotate() -> None:
+        world.account.credentials_encrypted = "rotated"
+
+    _watch_brief(monkeypatch, world.state, on_ask=_rotate)
+    await _digest()
+    assert world.box.calls == []
+    assert fresh.calls == [("authenticate", 0), ("send_message", 0)]
+
+
+@pytest.mark.parametrize("why", ["gone", "gate", "pool"])
+async def test_a_mailbox_that_cannot_be_read_again_claims_nothing(
+        why, world, monkeypatch) -> None:
+    async def _purge() -> None:
+        world.w.gone = why == "gone"
+
+    asks = _watch_brief(monkeypatch, world.state, on_ask=_purge)
+    if why != "gone":
+        world.w.fail = {2: BackgroundSlotTimeout(4, 30.0) if why == "gate"
+                        else PoolTimeout("full")}
+    await _digest()
+    assert asks == [0] and world.box.calls == []
+    assert world.settings.last_digest_at is None
 
 
 # ── 5. the bulk apply ───────────────────────────────────────────────────────
@@ -543,6 +582,21 @@ async def test_an_id_that_another_row_holds_stops_no_other_id(world) -> None:
     await _bulk("m1", "m2", "m3")
     assert world.w.mails == {"m1": "archive", "taken": "inbox",
                              "n2": "archive", "m3": "inbox"}
+
+
+@_NO_CONNECTION
+@pytest.mark.parametrize("lost", [False, True])
+async def test_a_bulk_apply_that_raises_still_writes_the_waiting_ids(
+        lost, error, world) -> None:
+    world.w.mails = {"m1": "archive", "m2": "archive"}
+    world.box.tries = [({"m1": "n1"}, ["m2"]), RuntimeError("Graph 503")]
+    world.w.fail = dict.fromkeys((2, 3, 4, 5) if lost else (2, 3), error)
+    with structlog.testing.capture_logs() as caps:
+        await _bulk("m1", "m2")
+    assert set(world.w.mails) == {"m1" if lost else "n1", "m2"}
+    events = {c["event"]: c for c in caps}
+    assert ("email.bulk_rekeys_lost" in events) is lost
+    assert events["email.bulk_reconcile_failed"]["error"] == "Graph 503"
 
 
 @pytest.mark.parametrize("refusal", [
@@ -606,6 +660,25 @@ async def test_the_subscription_write_gets_one_more_try(error, world) -> None:
     await _subscribe()
     assert world.account.webhook_subscription_id == "sub-new-1"
     assert world.box.deleted == []
+
+
+@_NO_CONNECTION
+@pytest.mark.parametrize("delete_fails", [False, True])
+@pytest.mark.parametrize("created", [True, False], ids=["created", "renewed"])
+async def test_a_write_that_raises_deletes_only_what_this_run_created(
+        created, delete_fails, error, world) -> None:
+    """No row names the new subscription, so nobody would renew or delete it."""
+    if not created:
+        world.account.webhook_subscription_id = "sub-old"
+    if delete_fails:
+        world.box.on["delete"] = _raises(RuntimeError("Graph 503"))
+    world.w.fail = {2: error, 3: error}
+    with structlog.testing.capture_logs() as caps:
+        await _subscribe()
+    assert world.box.deleted == (["sub-new-1"] if created else [])
+    assert world.account.webhook_subscription_id == (None if created else "sub-old")
+    [failed] = [c for c in caps if c["event"] == "email.subscription_failed"]
+    assert failed["error"] == str(error)[:200]
 
 
 # ── 7. the token ────────────────────────────────────────────────────────────
@@ -713,6 +786,43 @@ class TestTheSyncTailOnPostgres:
                    f"{_BY_ACCOUNT} AND last_digest_at IS NOT NULL")
         assert _count_as(p.app_url, p.org_b, stamped, {"a": acc}) == 1
         assert _count_as(p.app_url, p.org_a, stamped, {"a": acc}) == 0
+
+    @pytest.mark.parametrize("change", [
+        "digest_frequency = 'OFF'", "digest_frequency = 'WEEKLY'",
+        "digest_send_to_email = false"], ids=["off", "weekly", "no-email"])
+    async def test_a_change_of_the_member_during_the_sign_in_wins(
+        self, change, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        """The real SQL of ``_claim_digest``: each guard of the settings."""
+        p, acc = promoted, self._digest_box(promoted)
+
+        async def _change() -> None:
+            with p.admin_engine.begin() as c:
+                assert c.execute(text(
+                    f"UPDATE email_assistant_settings SET {change} {_BY_ACCOUNT}"),
+                    {"a": acc}).rowcount == 1
+
+        async with self._org_b(p, app_engine, monkeypatch) as box:
+            box.on["authenticate"] = _change
+            await digest_mod._maybe_send_digest(acc)
+        assert box.names() == ["authenticate"]
+        assert self._stamp(p, acc) is None
+
+    async def test_a_failed_read_of_the_brief_switch_keeps_the_block(
+        self, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        """The read fails on a REAL statement. Its savepoint rolls back, and the
+        block still reads in org B. Without it, the block is aborted."""
+        p, acc = promoted, self._digest_box(promoted)
+        async with self._org_b(p, app_engine, monkeypatch), \
+                digest_mod._tenant_session() as db:
+            with monkeypatch.context() as broken:
+                broken.setattr(digest_mod, "text", lambda _sql: text("SELECT 1/0"))
+                assert await digest_mod._morning_brief_on(db, acc) is False
+            seen = (await db.execute(text(
+                "SELECT count(*) FROM email_accounts WHERE id = CAST(:a AS uuid)"),
+                {"a": acc})).scalar()
+        assert seen == 1
 
     async def test_a_failed_send_puts_the_old_stamp_back(
         self, promoted, app_engine, monkeypatch,  # noqa: F811
