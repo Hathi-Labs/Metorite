@@ -1,6 +1,6 @@
 """The photos and the files of a linked WhatsApp group (FILES-1a, task 6748).
 
-Spec: ``project-docs/specs/team_chats.md`` §7.15. Migration 824.
+Spec: ``project-docs/specs/team_chats.md`` §7.15. Migration 825.
 
 This module is the ONE writer and the ONE reader of ``team_channel_files``.
 A trigger writes ``team_channel_file_drops``, and only :func:`forget_drops`
