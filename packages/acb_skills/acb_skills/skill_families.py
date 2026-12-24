@@ -1432,11 +1432,12 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "studio-art": {
         "label": "AI Studio app graphics",
         "summary": (
-            "Make a graphic of a Studio app with the picture service."
+            "Make or remove a graphic of a Studio app."
         ),
         "description": (
-            "A tool pack: the one tool that makes a graphic of an app of the member, such as "
-            "an icon or a banner, with the picture tier of the Console. Each picture is "
+            "A tool pack: one tool makes a graphic of an app of the member, such as an icon "
+            "or a banner, with the picture tier of the Console, and one removes it after "
+            "a card. Each picture is "
             "charged. A run loads a pack only where tool packs are on, so until then this "
             "switch has no effect."
         ),

@@ -153,16 +153,18 @@ async def test_the_run_wires_both_drops_of_a_closed_org(monkeypatch: pytest.Monk
 # ── studio_image_delete (task 6705) ──────────────────────────────────────────
 
 
-def _delete_env(monkeypatch: pytest.MonkeyPatch, decision: str,
-                status: int = 200) -> list[tuple[str, str]]:
+def _delete_env(monkeypatch: pytest.MonkeyPatch, decision: str, status: int = 200,
+                access: str = "owner", second: str = "a" * 64) -> list[tuple[str, str]]:
     calls: list[tuple[str, str]] = []
-    package = {"name": "Stall", "manifest": {"assets": {"hero": {"stamp": "a" * 64, "kind": "banner"}}}}
 
     async def _send(method: str, path: str, body: Any, act: str = "", miss: str = "",
                     timeout: float = 15.0, *, via: str = "") -> Any:
         calls.append((method, path))
         if method == "GET":
-            return st._Reply(200, {"package": package})
+            stamp = second if any(c[0] == "CARD" for c in calls) else "a" * 64
+            manifest = {"assets": {"hero": {"stamp": stamp, "kind": "banner"}}}
+            return st._Reply(200, {"package": {"name": "Stall", "access": access,
+                                              "manifest": manifest}})
         assert via == st.ACTOR_VIA
         return st._Reply(status, {"name": "hero", "deleted": True})
 
@@ -183,7 +185,7 @@ def test_a_delete_shows_one_card_then_sends_one_delete(monkeypatch: pytest.Monke
     calls = _delete_env(monkeypatch, "approved")
     out = asyncio.run(st.studio_image_delete(PID, "hero"))
     assert out["ok"] is True
-    assert [c[0] for c in calls] == ["GET", "CARD", "DELETE"]
+    assert [c[0] for c in calls] == ["GET", "CARD", "GET", "DELETE"]
     assert calls[-1][1] == f"/studio/packages/{PID}/assets/hero"
     assert st.studio_image_delete.__tool_risk__["destructive"] is True
 
@@ -195,6 +197,9 @@ def test_a_delete_without_approval_sends_nothing(
     out = asyncio.run(st.studio_image_delete(PID, "hero"))
     assert out["ok"] is False and out["decision"] == decision
     assert "DELETE" not in [c[0] for c in calls]
+    assert "restore" not in out["note"].lower() and "History" not in out["note"]
+    if decision == "no_card":
+        assert st._ART_NO_CARD in out["note"]
 
 
 def test_an_unknown_name_shows_no_card(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -207,3 +212,15 @@ def test_a_broken_answer_of_the_delete_says_it_may_be_out(monkeypatch: pytest.Mo
     _delete_env(monkeypatch, "approved", status=502)
     out = asyncio.run(st.studio_image_delete(PID, "hero"))
     assert "may or may not be out" in out["errors"][0]["message"]
+
+
+def test_a_member_who_only_uses_the_app_gets_no_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _delete_env(monkeypatch, "approved", access="viewer")
+    out = asyncio.run(st.studio_image_delete(PID, "hero"))
+    assert out["ok"] is False and [c[0] for c in calls] == ["GET"]
+
+
+def test_a_picture_made_while_the_card_waits_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _delete_env(monkeypatch, "approved", second="b" * 64)
+    out = asyncio.run(st.studio_image_delete(PID, "hero"))
+    assert out["ok"] is False and "DELETE" not in [c[0] for c in calls]

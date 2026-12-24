@@ -2043,8 +2043,8 @@ _STUDIO_LOGO_WORDS = (
     "new logo for my studio app", "new logo for the app", "make a logo for the app", "app logo", "regenerate the logo",
 )
 
-#: The rules of the ``studio-art`` pack (WS-STU STU-ART, task 6546). The one tool that it names
-#: is the tool of this pack.
+#: The rules of the ``studio-art`` pack (WS-STU STU-ART, task 6546). The two tools that it names
+#: are the tools of this pack.
 _STUDIO_ART_RULES = """STUDIO GRAPHIC TOOL. You hold studio_image, the tool that makes a graphic of a Studio app, and studio_image_delete. Use them yourself.
 - Call it with the package id and a name such as hero or orders. For a new name also give the
   kind: icon, illustration, banner or cover. Put what it shows in the subject.
@@ -2065,6 +2065,8 @@ _STUDIO_ART_WORDS = (
     "icon for my app", "icons for my app", "icons for my studio app", "graphics for my app",
     "graphics for my studio app", "banner for my app", "illustration for my app",
     "cover image for my app", "picture for my app",
+    "remove the banner from my app", "delete the hero image of my app", "remove the icon from my app",
+    "delete the graphic from my app", "remove the graphics from my app",
 )
 
 #: The rules of the ``studio-history`` pack (WS-STU BRAIN-4a, task 6662). The one tool that it
@@ -3316,11 +3318,11 @@ PACKS: dict[str, Pack] = {
         words=_STUDIO_LOGO_WORDS,
         delegation_refusal=_STUDIO_DELEGATION_REFUSED,
     ),
-    # WS-STU STU-ART (task 6546): the one tool of a graphic of an app. As ``studio-logo``: no
+    # WS-STU STU-ART (task 6546): the two tools of a graphic of an app. As ``studio-logo``: no
     # surface and NOT in FOLLOWS.
     "studio-art": Pack(
         slug="studio-art",
-        when="Load to make an icon, a banner or a picture of a Studio app.",
+        when="Load to make or remove an icon, a banner or a picture of a Studio app.",
         rules=_STUDIO_ART_RULES,
         words=_STUDIO_ART_WORDS,
         delegation_refusal=_STUDIO_DELEGATION_REFUSED,
