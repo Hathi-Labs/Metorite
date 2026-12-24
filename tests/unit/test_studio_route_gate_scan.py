@@ -131,7 +131,11 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
     BRAIN-8a adds one reader of another right: `list_actions` in `actions.py`
     reads the feature of a core app, and it hides the core reads of that app
     from a member without it. It reads no share verb. The test takes out its
-    one entry first."""
+    one entry first.
+
+    STU-MCP S3d adds two readers: `_open_installs` in `packages.py`, the gate of a
+    press or a restore that moves the installs (403 for each other caller), and
+    `read_prepared` in `backups.py`, which tells the page if the press is open."""
     import ast
 
     from gateway.routes.studio import packages
@@ -197,6 +201,13 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
     code_call = ("code_settings.py", "_admin_gate", "user.has_permission(CODE_ADMIN_RIGHT)")
     assert calls.count(code_call) == 1, calls
     calls.remove(code_call)
+
+    # STU-MCP S3d: the press, and the read of the page, read the verb once each.
+    for where in (("packages.py", "_open_installs"), ("backups.py", "read_prepared")):
+        assert names.count((*where, "Load")) == 1, names
+        assert calls.count((*where, "user.has_permission(SHARE_RIGHT)")) == 1, calls
+        names.remove((*where, "Load"))
+        calls.remove((*where, "user.has_permission(SHARE_RIGHT)"))
 
     assert verbs == [("packages.py", "<module>", "constant")], verbs
     assert sorted(names) == [("packages.py", "<module>", "Store"),
@@ -296,19 +307,19 @@ def test_the_admin_right_is_read_by_the_delete_mode_only() -> None:
 
 def test_a_second_read_of_the_admin_right_fails() -> None:
     """M6, run on the real sources: a read of ``ADMIN_RIGHT`` in
-    ``install_package``, and the text of the right in a function of another
+    ``_open_installs``, and the text of the right in a function of another
     module, each give one more read."""
     sources = _studio_sources()
     share = "    if not user.has_permission(SHARE_RIGHT):\n"
     text = sources["packages.py"].replace("\r\n", "\n")
-    assert text.count(share) == 7, (
+    assert text.count(share) == 8, (
         "non-vacuity: the share checks of the install, the consent read (J6b-1), the "
         "uninstall, the run_as (B6a), the share of J2b-2, the unshare of J2b-5 and the "
-        "roles of an install (SHARE-1a)")
+        "roles of an install (SHARE-1a), and the installs of a press (STU-MCP S3d)")
     mutated = {**sources, "packages.py": text.replace(
         share, "    if not (user.has_permission(SHARE_RIGHT) or user.has_permission(ADMIN_RIGHT)):\n", 1)}
     assert admin_right_reads(mutated) == sorted(
-        [*_ADMIN_READS, ("packages.py", "install_package", "Load")])
+        [*_ADMIN_READS, ("packages.py", "_open_installs", "Load")])
     other = {**sources, "skills.py": sources["skills.py"] + (
         "\n\ndef _peek(user):\n    return user.has_permission(f\"admin:members:manage\")\n")}
     assert admin_right_reads(other) == sorted([*_ADMIN_READS, ("skills.py", "_peek", "constant")])
@@ -336,7 +347,9 @@ _FILE_ROUTES = {"get_draft_files": "get_draft_files", "save_draft_files": "save_
                 "create_package_from_folder": "save_draft_tree",
                 "check_draft_tree": "tree_code_refusal",
                 "check_folder": "tree_code_refusal",
-                "_create_template_draft": "save_draft_files"}
+                "_create_template_draft": "save_draft_files",
+                # STU-MCP S3d: the prepared version, and the press on it.
+                "_store_prepared": "publish_version", "_publish_prepared": "make_live"}
 
 
 def _held_names(fn: Any) -> set[str]:
@@ -437,10 +450,11 @@ def test_a_file_route_that_passes_a_constant_fails_the_scan() -> None:
     is wrong."""
     src = _studio_sources()["packages.py"].replace("\r\n", "\n")
     keyword = "studio_held=held)"
-    assert src.count(keyword) == 11, ("the save, the read, the publish, the check read, the "
+    assert src.count(keyword) == 13, ("the save, the read, the publish, the check read, the "
                                       "revert, the tree, the create from a folder, the "
                                       "two folder checks, and the save and the read of the "
-                                      "install of a reference app (task 5554)")
+                                      "install of a reference app (task 5554), the "
+                                      "prepare and the press (STU-MCP S3d)")
     for name in _FILE_ROUTES:
         fn = src.index(f"def {name}(")
         at = src.index(keyword, fn)

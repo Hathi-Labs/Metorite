@@ -2748,7 +2748,8 @@ async def _store_prepared(user: UserContext, pid: str, tree: str, notes: str,
     """Write the version that waits for a person (S3d). It is not live, and no table
     and no record changed. The draft and the live version must be those of the dry
     run."""
-    known, held = await _catalog(user), await _studio_held(user)
+    known = await _catalog(user)
+    held = await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():
             named = await store.name_draft_tree(db, user.email, pid, tree)
@@ -2774,7 +2775,8 @@ async def _publish_prepared(user: UserContext, pid: str, migration: Migration,
                             press: Press) -> None:
     """The press of the owner on a prepared version (S3d): the version, the records
     and each install move in one transaction."""
-    known, held = await _catalog(user), await _studio_held(user)
+    known = await _catalog(user)
+    held = await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():
             await data_publish.limit_time(db, migration.deadline)

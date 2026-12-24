@@ -1168,20 +1168,30 @@ def _calls(node: ast.AST, name: str) -> list[ast.Call]:
 def test_each_publish_or_rollback_is_followed_by_a_sync():
     """A call of ``publish_version`` or ``rollback`` changes the live version.
     The rows must follow it, in the same function and so the same session,
-    and the sync must come AFTER it (the one lock order)."""
+    and the sync must come AFTER it (the one lock order).
+
+    STU-MCP S3d: ``_land`` holds the sync of a publish and of a press, so a call of
+    it counts. ``publish_version(live=False)`` moves no live version. Only
+    ``_store_prepared`` may send it."""
     tree = _tree()
     seen = 0
+    land = next(f for f in ast.walk(tree) if isinstance(f, ast.AsyncFunctionDef) and f.name == "_land")
+    assert len(_calls(land, "sync_objects")) == 1
+    dark: list[str] = []
     for fn in ast.walk(tree):
         if not isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
             continue
-        for name in ("publish_version", "rollback"):
+        for name in ("publish_version", "rollback", "make_live"):
             for call in _calls(fn, name):
+                if any(k.arg == "live" for k in call.keywords):
+                    dark.append(fn.name)
+                    continue
                 seen += 1
-                syncs = _calls(fn, "sync_objects")
+                syncs = _calls(fn, "sync_objects") + _calls(fn, "_land")
                 assert syncs, f"{fn.name}: {name} with no sync_objects"
                 assert any((s.lineno, s.col_offset) > (call.lineno, call.col_offset)
                            for s in syncs), f"{fn.name}: sync_objects before {name}"
-    assert seen >= 1
+    assert seen >= 1 and dark == ["_store_prepared"]
 
 
 def test_define_object_has_one_caller():
