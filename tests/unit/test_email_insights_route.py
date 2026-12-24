@@ -498,7 +498,7 @@ class TestTheTool:
             "apart. A number that comes again from one company with the same type, amount and "
             "currency counts once, in the period of the mail that Insights read first. So "
             "monthly orders with one number, or equal payments or credits on one invoice, can "
-            "show as one, and a resent receipt or credit as two.")
+            "show as one. A resent receipt or credit can show as two.")
 
     async def test_the_tool_with_no_dates_says_all_dates_and_sends_no_day(self, gw):
         for over in ({}, {"rows": [], "totals": [], "total_count": 0}):

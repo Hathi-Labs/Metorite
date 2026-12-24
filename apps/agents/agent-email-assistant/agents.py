@@ -3494,7 +3494,7 @@ _INSIGHT_COVER = (
     "A number that comes again from one company with the same type, amount and currency "
     "counts once, in the period of the mail that Insights read first. "
     "So monthly orders with one number, or equal payments or credits on one invoice, can "
-    "show as one, and a resent receipt or credit as two.",
+    "show as one. A resent receipt or credit can show as two.",
 )
 
 
