@@ -293,3 +293,25 @@ async def test_a_run_that_keeps_the_assistant_holds_no_set_up_pack(
     assert not set(_names(orchestrator)) & TOOLS
     assert applied is not None and applied.record.retired == frozenset()
     assert not set(applied.record.slugs) & set(PACKS)
+
+
+def test_the_flip_condition_names_each_pack_that_a_retired_owner_needs(monkeypatch) -> None:
+    """Spec 10.8 lists the packs that ``TOOL_PACKS`` must name before a flip. With that list
+    and the flag, the only packs of the Email, Projects and CRM owners that stay off are the
+    dark ones with a flag of their own. Mutation: take ``email-setup`` out of the list -> red."""
+    from pathlib import Path
+
+    from acb_common import get_settings
+
+    text = (Path(__file__).parents[2] / "project-docs/specs/one_assistant_context.md").read_text(
+        encoding="utf-8")
+    line = next(row for row in text.splitlines() if row.startswith("- **The flip.** The flip is OWNER"))
+    listed = line.split("RSA-2a landed. `TOOL_PACKS` names ", 1)[1].split(", or is `*`", 1)[0]
+    slugs = [part.strip("` ") for part in listed.replace(" and ", ", ").split(",")]
+    monkeypatch.setattr(get_settings(), "tool_packs", ",".join(slugs), raising=False)
+    monkeypatch.setattr(get_settings(), "tool_packs_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG, raising=False)
+    on = tp.packs_on(ORG)
+    owners = {"email-assistant", "projects-assistant", CRM}
+    off = {slug for slug, pack in tp.PACKS.items() if pack.owner in owners and slug not in on}
+    assert off == {tp.AGENTS_PACK, tp.MODULES_PACK, tp.FUNNEL_PACK, tp.FORM_DRAFTS_PACK, tp.PRICES_PACK}

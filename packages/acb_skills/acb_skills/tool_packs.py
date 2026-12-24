@@ -555,7 +555,7 @@ _CRM_RECORD_ACT = re.compile(
 # The rules are the lines of ``apps/agents/agent-crm/instructions.md`` for the tools
 # of each pack, in their first-hand form. Fence: ``tests/unit/test_crm_setup_packs.py``.
 
-_CRM_SETUP_RULES = """CRM SET-UP TOOLS. You hold them. Use them yourself.
+_CRM_SETUP_RULES = """CRM SET-UP TOOLS. Use them yourself.
 No CRM agent exists to hand a task to.
 - Only a CRM admin can change the stages and the forms. Relay a refusal in its
   own words.
@@ -579,7 +579,7 @@ No CRM agent exists to hand a task to.
   1. Call crm_settings first. Then ask "What does your business sell, and to whom?"
      Read an attached file.
   2. Show the card crmSetupUnderstood with "hitl": true: one fact on each line, with its
-     source ("from your message", "<file name>, page N").
+     source ("from your message", "<file name>, page N"). Never guess.
   3. Show the card crmSetupPath with "hitl": true: each pipeline, its stages in order, a
      win chance for each open stage, then a won and a lost stage.
   4. After Apply, call crm_apply_setup with the pipelines of Apply, unchanged.
