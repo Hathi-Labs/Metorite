@@ -17,6 +17,14 @@ real door.
   ``test_only_the_account_of_this_organization_counts``.
 * R8. ``assignees.py``: no line for the removed people.
   ``test_the_picker_leaves_a_removed_person_out``.
+* R12. ``A`` ``removed_among``: no ``vanished``.
+  ``test_a_new_role_waits_for_a_purge``.
+* R13. ``A`` ``ACCOUNTS_SQL``: ``email`` and not ``lower(email)`` in the ``WHERE``.
+  ``test_an_account_with_capitals_counts``.
+* R14. ``A`` ``removed_people``: ``status <> 'active'``.
+  ``test_the_picker_leaves_a_removed_person_out``.
+* R15. ``bulk.py``: no first check.
+  ``test_a_bulk_assign_refuses_before_it_edits``.
 * R9. ``candidates.py``: no removed people in ``exclude``, or R10. ``T``
   ``read_project_audience``: no read of the removed people.
   ``test_suggested_and_the_chat_card_know_a_removed_person``.
@@ -67,26 +75,39 @@ def back(world):
     _status(world, "active")
 
 
-async def _door(world, door: str, t, by: str = m.PADMIN) -> object:
-    """One new role for ``GONE``."""
+async def _door(world, door: str, t, by: str = m.PADMIN, who: str = GONE) -> object:
+    """One new role for *who*."""
     if door == "share":
         return await m._as(world, by, "POST", f"/nodes/{t.sub}/grants",
-                           {"subject": GONE.title()})
+                           {"subject": who.title()})
     if door == "assign":
-        return await a._put(world, by, m._task(world, t, t.sub), GONE)
+        return await a._put(world, by, m._task(world, t, t.sub), who)
+    if door == "bulk":
+        return await m._as(world, by, "POST", "/tasks/bulk", {
+            "task_ids": [m._task(world, t, t.sub)], "assignees_add": [who]})
     if door == "lead":
-        return await m._as(world, by, "PATCH", f"/nodes/{t.sub}", {"lead": GONE})
+        return await m._as(world, by, "PATCH", f"/nodes/{t.sub}", {"lead": who})
     return await m._as(world, by, "POST", "/nodes", {
-        "name": f"n {uuid.uuid4().hex[:6]}", "parent_project_id": t.sub, "lead": GONE})
+        "name": f"n {uuid.uuid4().hex[:6]}", "parent_project_id": t.sub, "lead": who})
 
 
-def _no_role(world, t) -> None:
+def _no_role(world, t, who: str = GONE) -> None:
     with world.admin.begin() as c:
         assert not c.execute(text(
             "SELECT 1 FROM pm_project_grants WHERE lower(subject) = :e UNION ALL "
             "SELECT 1 FROM pm_projects WHERE lower(lead) = :e AND"
             " (id = CAST(:s AS uuid) OR parent_project_id = CAST(:s AS uuid))"),
-            {"e": GONE, "s": t.sub}).fetchall()
+            {"e": who, "s": t.sub}).fetchall()
+
+
+def _account(world, status: str) -> str:
+    """A new account, stored with capitals."""
+    who = f"P7-{uuid.uuid4().hex[:8]}@Pjm7.Test"
+    with world.admin.begin() as c:
+        c.execute(text("INSERT INTO app_user (email, display_name, organization_id, status)"
+                       " VALUES (:e, :e, CAST(:o AS uuid), :s)"),
+                  {"e": who, "o": world.org, "s": status})
+    return who
 
 
 DOORS = ["share", "assign", "lead", "create"]
@@ -166,6 +187,8 @@ async def test_the_picker_leaves_a_removed_person_out(on, clean, removed) -> Non
                        " VALUES ('Gone', :e, 'active', CAST(:o AS uuid)) ON CONFLICT DO NOTHING"),
                   {"e": GONE, "o": on.org})
     assert not await listed()
+    _status(on, "suspended")
+    assert await listed()
     _status(on, "active")
     assert await listed()
 
@@ -215,3 +238,38 @@ async def test_a_create_waits_for_the_removal_of_its_creator(on) -> None:
         assert not c.execute(text("SELECT 1 FROM pm_projects WHERE name = :n"),
                              {"n": name}).fetchall()
     assert r.status_code in (401, 403, 422), r.text
+
+
+@pytest.mark.parametrize("door", DOORS)
+async def test_a_new_role_waits_for_a_purge(on, door) -> None:
+    """A purge deletes the account. The door that waited must not read that as
+    an address with no account."""
+    t, who = a._closed(on), _account(on, "active")
+    low = who.lower()
+    with on.admin.connect() as held:
+        assert held.execute(text("DELETE FROM app_user WHERE email = :e"), {"e": who}).rowcount == 1
+        act = asyncio.create_task(_door(on, door, t, who=low))
+        await asyncio.sleep(1.5)
+        assert not act.done(), "the new role did not wait for the purge"
+        held.commit()
+        r = await asyncio.wait_for(act, 20)
+    assert r.status_code == 422, r.text
+    _no_role(on, t, low)
+
+
+async def test_an_account_with_capitals_counts(on) -> None:
+    t, who = a._closed(on), _account(on, "removed").lower()
+    for door in DOORS:
+        assert (await _door(on, door, t, who=who)).status_code == 422, door
+    _no_role(on, t, who)
+
+
+async def test_a_bulk_assign_refuses_before_it_edits(on, clean, removed) -> None:
+    t = a._closed(on)
+    ids = [m._task(on, t, t.sub), m._task(on, t, t.sub)]
+    r = await m._as(on, m.PADMIN, "POST", "/tasks/bulk", {
+        "task_ids": ids, "assignees_add": [GONE], "patch": {"importance": 3}})
+    assert r.status_code == 200, r.text
+    assert r.json()["applied"] == 0 and len(r.json()["failed"]) == 2, r.text
+    assert "Removed from the organization" in r.text
+    _no_role(on, t)

@@ -552,16 +552,20 @@ async def removed_among(
     a removal waits for the new role and then ends it, or the new role waits
     for the removal and is refused. A removal locks the account and then the
     projects, so a door calls this BEFORE it locks a project. An address with
-    no account keeps its rule of before.
+    no account keeps its rule of before. A purge deletes the account, so an
+    account that vanished during the wait counts as removed.
     """
     who = sorted({str(p or "").strip().lower() for p in people} - {""})
     if not who:
         return []
-    rows = (await db.execute(
-        text(ACCOUNTS_SQL + (" FOR SHARE" if hold else "")),
-        {"org": str(organization_id), "who": who},
-    )).fetchall()
-    return sorted(str(r.email) for r in rows if r.status == "removed")
+    params = {"org": str(organization_id), "who": who}
+    before = (await db.execute(text(ACCOUNTS_SQL), params)).fetchall()
+    if not before:
+        return []
+    rows = before if not hold else (
+        await db.execute(text(ACCOUNTS_SQL + " FOR SHARE"), params)).fetchall()
+    vanished = {str(r.email) for r in before} - {str(r.email) for r in rows}
+    return sorted(vanished | {str(r.email) for r in rows if r.status == "removed"})
 
 
 async def removed_people(db: Any, organization_id: Any) -> list[str]:
