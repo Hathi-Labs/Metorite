@@ -1,5 +1,5 @@
 -- ============================================================================
--- 824_team_channel_tags.sql: the tags of Mira in a linked WhatsApp group
+-- 834_team_channel_tags.sql: the tags of Mira in a linked WhatsApp group
 -- (FO-71b part 1, Metorite task 6168, whatsapp_assistant_channel.md §19.3).
 --
 -- What: `team_channel_tags`, one row for each message that tags Mira:

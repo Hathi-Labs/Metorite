@@ -1,5 +1,5 @@
 -- ============================================================================
--- 828_team_chat_people.sql — the people of a linked WhatsApp group
+-- 835_team_chat_people.sql — the people of a linked WhatsApp group
 -- Task 5110 (FO-77), FO-71b part 2. Spec: whatsapp_assistant_channel.md §19.3.
 --
 -- What: `team_chat_member_matches`, one row for each PERSON that an admin
