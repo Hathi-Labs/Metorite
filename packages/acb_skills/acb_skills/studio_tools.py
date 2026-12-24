@@ -11710,6 +11710,7 @@ def _run_row(r: dict[str, Any]) -> dict[str, Any]:
         "id": _tag(r.get("id"), 40),
         "version": _version_no(r.get("version")),
         "trigger_kind": _tag(r.get("trigger_kind"), 20),
+        "safe_test": r.get("run_mode") == "safe",
         "status": _tag(r.get("status"), 20),
         "error": _member_text(r.get("error"), MAX_RUN_ERROR_CHARS) or None,
         "started_by": _tag(r.get("started_by"), 254),
@@ -11784,6 +11785,7 @@ async def _run_one(rid: str) -> dict[str, Any]:
     out = _result(True, [], [], run_id=rid, workflow_id=_skill_path(data.get("workflow_id")),
                   version=_version_no(data.get("version")),
                   trigger_kind=_tag(data.get("trigger_kind"), 20),
+                  safe_test=data.get("run_mode") == "safe",
                   status=_tag(data.get("status"), 20), step_states=dict(sorted(states.items())),
                   step_count=len(steps), started_at=_tag(data.get("started_at"), 40),
                   finished_at=_tag(data.get("finished_at"), 40),
@@ -11802,7 +11804,7 @@ async def studio_workflow_runs(
 
     With a workflow id, the answer is one page of at most 25 runs, the newest
     first: id, version, how it started, state, error, who started it and the
-    times. With a run id, the answer is that run: its state, the state of
+    times. A run with safe_test true sent nothing. With a run id, the answer is that run: its state, the state of
     each step, the error of a failed step and the output. It never shows the
     input of a run. Send one of the two ids. This tool only reads, and it acts
     as the member of this chat. Member text comes between marker lines. That

@@ -138,6 +138,7 @@ from gateway.routes.workflows.engine.handlers import (
     resolve_wait_seconds,
 )
 from gateway.routes.workflows.engine.runner import WORKFLOW_STOPPED, execute_workflow
+from gateway.routes.workflows.engine.safe import RUN_MODE_SAFE, safe_services
 from gateway.routes.workflows.tools import (
     NOTIFY_ACTIVITY,
     NOTIFY_WHATSAPP,
@@ -1079,6 +1080,7 @@ async def start_run(
     record_id: str | None = None,
     change_id: int | None = None,
     conversation: convo.Conversation | None = None,
+    run_mode: str | None = None,
 ) -> str:
     """Create the run row + hub entry and launch the supervised task.
 
@@ -1121,6 +1123,9 @@ async def start_run(
     (WB-46b-1). Only ``triggers.dispatch_event`` passes it, for the source
     ``whatsapp``. A second start with a live key writes no row and raises
     :class:`ConversationBusy`.
+
+    *run_mode* is ``RUN_MODE_SAFE`` for a safe test (FO-61a), and only
+    ``safe_test.py`` passes it. Its run gets no seam that acts.
     """
     global _ACTIVE_TOTAL
     link_package, link_record = _record_link(package_id, record_id)
@@ -1130,7 +1135,9 @@ async def start_run(
     # does not open, and for a Test of the draft.
     from gateway.routes.workflows import channel_post
 
-    refused_post = channel_post.run_refusal(serialized, organization_id, test_run=test_run)
+    # A safe test never runs the post, so the gate does not apply (FO-61a).
+    refused_post = None if run_mode == RUN_MODE_SAFE else channel_post.run_refusal(
+        serialized, organization_id, test_run=test_run)
     if refused_post is not None:
         raise ChannelPostRefused(channel_post.refusal_words(refused_post))
     if _ACTIVE_TOTAL >= MAX_CONCURRENT_RUNS:
@@ -1145,11 +1152,11 @@ async def start_run(
                 """INSERT INTO workflow_runs
                    (id, workflow_id, workflow_name, version, trigger_kind,
                     trigger_payload, status, started_by, delivery_key,
-                    package_id, record_id, change_id, conversation_key)
+                    package_id, record_id, change_id, conversation_key, run_mode)
                    VALUES (:id, :wid, :name, :v, :tk,
                            :tp ::jsonb, 'running', :by, :dk,
                            CAST(:pkg AS uuid), CAST(:rec AS uuid),
-                           CAST(:chg AS bigint), :ck)
+                           CAST(:chg AS bigint), :ck, :mode)
                    ON CONFLICT DO NOTHING
                    RETURNING id"""
             ),
@@ -1166,6 +1173,7 @@ async def start_run(
                 "rec": link_record,
                 "chg": link_change,
                 "ck": conversation.key if conversation else None,
+                "mode": run_mode,
             },
         )
         # Only a set key can conflict: the partial unique indexes of the
@@ -1207,6 +1215,7 @@ async def start_run(
             organization_id=organization_id,
             test_run=test_run,
             conversation=conversation,
+            run_mode=run_mode,
         ),
         name=f"workflow-run:{run_id}",
     )
@@ -1343,6 +1352,7 @@ async def _execute_run(
     test_run: bool = False,
     conversation: convo.Conversation | None = None,
     received_messages: dict[str, dict[str, str]] | None = None,
+    run_mode: str | None = None,
 ) -> None:
     global _ACTIVE_TOTAL
     actor = f"workflow:{workflow_name or workflow_id}"
@@ -1410,7 +1420,9 @@ async def _execute_run(
         outcome = await execute_workflow(
             serialized,
             trigger_payload,
-            build_node_services(
+            safe_services(actor, organization_id, _module_code_reader(organization_id))
+            if run_mode == RUN_MODE_SAFE
+            else build_node_services(
                 actor, workflow_id, organization_id, run_id=run_id,
                 trigger_kind=trigger_kind, serialized=serialized, parked=parked,
                 test_run=test_run, levels=levels, conversation=conversation is not None,

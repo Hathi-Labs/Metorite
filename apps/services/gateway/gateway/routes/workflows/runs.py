@@ -77,6 +77,33 @@ class RunRequest(BaseModel):
     draft: bool = False  # compile + run the current draft (Test ▸)
 
 
+async def compile_draft(db: Any, row: Any) -> dict[str, Any]:
+    """The run model of the stored draft of *row*, or a 422 with its issues.
+    A Test and a safe test (``safe_test.py``) both run it."""
+    ready_modules = (
+        await db.execute(
+            text("SELECT id FROM workflow_modules WHERE status = 'ready'"),
+        )
+    ).fetchall()
+    from gateway.routes.workflows.catalog import known_agent_names, retired_agent_names
+
+    try:
+        return compile_graph(
+            parse_jsonb(row.graph, {"nodes": [], "edges": []}),
+            known_modules={str(m.id) for m in ready_modules},
+            known_agents=known_agent_names(),
+            retired_agents=retired_agent_names(),
+        )
+    except GraphValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "graph_invalid",
+                "issues": [i.as_dict() for i in exc.issues],
+            },
+        ) from exc
+
+
 @router.post("/{workflow_id}/run", status_code=202)
 async def run_workflow(
     workflow_id: str,
@@ -92,28 +119,7 @@ async def run_workflow(
     async with _tenant_session() as db:
         row = await load_workflow_or_404(db, workflow_id)
         if body.draft:
-            ready_modules = (
-                await db.execute(
-                    text("SELECT id FROM workflow_modules WHERE status = 'ready'"),
-                )
-            ).fetchall()
-            from gateway.routes.workflows.catalog import known_agent_names, retired_agent_names
-
-            try:
-                serialized = compile_graph(
-                    parse_jsonb(row.graph, {"nodes": [], "edges": []}),
-                    known_modules={str(m.id) for m in ready_modules},
-                    known_agents=known_agent_names(),
-                    retired_agents=retired_agent_names(),
-                )
-            except GraphValidationError as exc:
-                raise HTTPException(
-                    status_code=422,
-                    detail={
-                        "error": "graph_invalid",
-                        "issues": [i.as_dict() for i in exc.issues],
-                    },
-                ) from exc
+            serialized = await compile_draft(db, row)
             version = int(row.latest_version or 0)
         else:
             if row.status != "published" or not row.latest_version:
@@ -207,7 +213,7 @@ async def list_runs(
         rows = (
             await db.execute(
                 text(
-                    """SELECT id, version, trigger_kind, status, error,
+                    """SELECT id, version, trigger_kind, run_mode, status, error,
                           started_by, started_at, finished_at
                      FROM workflow_runs WHERE workflow_id = :wid
                     ORDER BY started_at DESC LIMIT :limit"""
@@ -220,6 +226,7 @@ async def list_runs(
             "id": str(r.id),
             "version": r.version,
             "trigger_kind": r.trigger_kind,
+            "run_mode": r.run_mode,
             "status": r.status,
             "error": r.error,
             "started_by": r.started_by,
@@ -261,6 +268,7 @@ async def get_run(
         "workflow_name": row.workflow_name,
         "version": row.version,
         "trigger_kind": row.trigger_kind,
+        "run_mode": row.run_mode,
         "trigger_payload": parse_jsonb(row.trigger_payload, {}),
         "status": status,
         "error": error,

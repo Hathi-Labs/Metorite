@@ -132,6 +132,8 @@ EXPECTED_ROUTES: dict[tuple[str, str], str] = {
     # A run of the published version is use (owner rule 1). A test run of the
     # draft (`draft: true`) is a write, and the handler checks it.
     ("POST", "/workflows/{workflow_id}/run"): RUN,
+    # A safe test runs the draft with no step that acts (FO-61a). It is authoring.
+    ("POST", "/workflows/{workflow_id}/safe-test"): AUTHOR,
     # The writes of the edit-model, and the Copilot (it spends credits and
     # builds the graph for the editor).
     ("POST", "/workflows"): AUTHOR,
