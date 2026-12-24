@@ -37,6 +37,7 @@ from typing import Any
 
 from gateway.retrieval.sources import CRM_KINDS as _LINK_KINDS
 from gateway.retrieval.sources import crm_href
+from gateway.team_channels.audience import channel_audience
 from gateway.team_channels.policy import CRM_KINDS
 from gateway.team_channels.read_scope import (
     TASK_KIND,
@@ -70,6 +71,13 @@ GUEST_JOINED = "guest_joined"
 
 #: Only this module holds the seal. ``CheckedMessage`` refuses any other.
 _SEAL = object()
+
+
+#: The person who tagged Mira is not the member of the run now (FO-71b).
+ASKER_CHANGED = "asker_changed"
+
+#: An answer in a linked group says this in place of a piece that was removed.
+NOT_HERE = "I cannot share that here. Ask me in the app."
 
 
 class SendRefused(RuntimeError):
@@ -150,6 +158,12 @@ def typed_references(text: str, returned: dict[str, str]) -> list[tuple[int, Typ
     return found
 
 
+async def _same_asker(db: Any, run: Any) -> bool:
+    audience = await channel_audience(db, run.channel_id)
+    return bool(audience is not None and run.asker and run.asked_as
+                and audience.member_of(*run.asked_as) == run.asker)
+
+
 async def send_check(db: Any, run: Any, text: str) -> SendVerdict:
     """Check *text* of the channel run *run* before a send.
 
@@ -168,6 +182,10 @@ async def send_check(db: Any, run: Any, text: str) -> SendVerdict:
         # The run could read records before the guest came, and a sentence of
         # Mira can hold one with no reference. So nothing goes (FO-77).
         return SendVerdict(None, GUEST_JOINED, (), version, changed)
+    if run.answer is not None and not await _same_asker(db, run):
+        # The person is no longer that member: a new match, a new verified phone,
+        # or a person who left. The answer holds what the member may read.
+        return SendVerdict(None, ASKER_CHANGED, (), version, changed)
     refs = typed_references(text, run.pin.returned)
     failed: set[TypedRef] = set()
     seen: dict[TypedRef, bool] = {}
@@ -182,6 +200,8 @@ async def send_check(db: Any, run: Any, text: str) -> SendVerdict:
         line for index, line in enumerate(text.splitlines()) if index not in dropped
     ).strip()
     removed = tuple(sorted(failed, key=lambda r: (r.kind, r.id)))
+    if removed and run.answer is not None:
+        kept = f"{kept}\n\n{NOT_HERE}".strip()
     if not kept:
         return SendVerdict(None, "empty", removed, version, changed)
     message = CheckedMessage(

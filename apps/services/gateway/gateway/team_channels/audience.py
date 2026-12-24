@@ -106,6 +106,11 @@ class ChannelAudience:
 #: group of the org that has an open link. That row counts only when WhatsApp gave
 #: it AFTER the member verified, because a number can move to another person. An empty text means
 #: "verified, and not clear by whom". It maps to no one, and no match replaces it.
+#:
+#: ``l.wa_lid`` is the WhatsApp id that the phone had first after the member verified
+#: it (``people.keep``). With another id the number moved to another person, so the
+#: link names nobody there. A new code of the member is a new row, and it starts
+#: again (task 6769).
 VERIFIED_SQL = """(SELECT CASE
                  WHEN count(DISTINCT lower(l.member_email)) = 0 THEN NULL
                  WHEN count(DISTINCT lower(l.member_email)) = 1
@@ -127,6 +132,10 @@ VERIFIED_SQL = """(SELECT CASE
                 AND sw.unlinked_at IS NULL
          WHERE l.organization_id = c.organization_id
            AND l.status = 'active'
+           AND (l.wa_lid IS NULL OR l.wa_lid = CASE
+                 WHEN p.address_kind = 'wa_user_id' THEN p.address
+                 WHEN p.source = 'list' THEN p.wa_lid
+                 ELSE COALESCE(p.wa_lid, l.wa_lid) END)
            AND ((p.address_kind = 'wa_id' AND l.wa_id = p.address)
                 OR sw.id IS NOT NULL))"""
 

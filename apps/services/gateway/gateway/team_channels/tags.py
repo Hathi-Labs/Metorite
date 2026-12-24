@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from acb_common import get_logger
@@ -120,3 +121,82 @@ async def record(db: Any, channel_id: Any, source: str, heard: Iterable[Heard]) 
         return added
     _log.warning("team_chats.tag_failed", channel_id=cid, error=failed)
     return 0
+
+
+# ── The run of a tag (part 4) ───────────────────────────────────────────────
+
+#: A tag older than this gets no answer. The clock is the send time of the message.
+FRESH_S = 600
+#: A run that did not end by now is dead, so the group can take its next tag.
+RUN_DEAD_S = 360
+
+#: One claim at a time for the org, so two workers never give one group two runs.
+_CLAIM_TURN_SQL = f"SELECT pg_advisory_xact_lock(hashtextextended('team_tag:' || {_BOUND_ORG}::text, 0))"
+
+_CLAIM_SQL = f"""
+UPDATE team_channel_tags t
+   SET claimed_at = clock_timestamp()
+  FROM team_channel_messages m
+ WHERE t.id = (
+        SELECT w.id
+          FROM team_channel_tags w
+          JOIN team_channel_messages x
+            ON x.organization_id = w.organization_id
+           AND x.channel_id = w.channel_id
+           AND x.id = w.message_id
+         WHERE w.organization_id = {_BOUND_ORG}
+           AND w.claimed_at IS NULL
+           AND w.created_at > now() - make_interval(secs => {FRESH_S})
+           AND x.sent_at > now() - make_interval(secs => {FRESH_S})
+           AND x.kind IN ('text', 'media', 'voice')
+           AND NOT EXISTS (
+                SELECT 1 FROM team_channel_tags o
+                 WHERE o.organization_id = w.organization_id
+                   AND o.channel_id = w.channel_id
+                   AND o.claimed_at > now() - make_interval(secs => {RUN_DEAD_S})
+                   AND o.finished_at IS NULL)
+         ORDER BY x.sent_at, x.seq
+         LIMIT 1)
+   AND m.organization_id = t.organization_id
+   AND m.channel_id = t.channel_id
+   AND m.id = t.message_id
+RETURNING t.id::text AS id, t.channel_id::text AS channel_id,
+          t.message_id::text AS message_id, m.source_key, m.reply_to_key,
+          m.sender_id, m.sender_address, m.body, m.sent_at
+"""
+
+_FINISH_SQL = f"""
+UPDATE team_channel_tags
+   SET finished_at = clock_timestamp()
+ WHERE organization_id = {_BOUND_ORG}
+   AND id = CAST(:id AS uuid)
+   AND finished_at IS NULL
+"""
+
+
+@dataclass(frozen=True)
+class Claimed:
+    """One tag that a worker took. ``repr`` shows its ids only."""
+
+    id: str
+    channel_id: str
+    message_id: str
+    source_key: str = field(repr=False)
+    reply_to_key: str | None = field(repr=False)
+    sender_id: str | None = field(repr=False)
+    sender_address: str | None = field(repr=False)
+    body: str = field(repr=False)
+    sent_at: datetime = field(repr=False)
+
+
+async def claim_next(db: Any) -> Claimed | None:
+    """Take the oldest tag of the bound org that waits, or None. The caller
+    commits before the run. A claimed tag is never given again."""
+    await db.execute(text(_CLAIM_TURN_SQL))
+    row = (await db.execute(text(_CLAIM_SQL))).mappings().first()
+    return None if row is None else Claimed(**row)
+
+
+async def finish(db: Any, tag_id: str) -> None:
+    """End the turn of the group."""
+    await db.execute(text(_FINISH_SQL), {"id": tag_id})

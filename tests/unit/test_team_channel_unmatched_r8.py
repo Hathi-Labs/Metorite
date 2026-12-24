@@ -31,6 +31,9 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | P20 | the remove of a group ends no old mark | ``test_no_guest_mark_comes_back_with_the_remove_of_another_group`` |
 | P21 | a list that nobody kept leaves the old one known | ``test_a_list_that_nobody_can_keep_pauses_the_group`` |
 | P22 | an ask takes the clock alone | ``test_a_clock_that_steps_back_loses_no_list`` |
+| P23 | ``VERIFIED_SQL`` reads no ``wa_lid`` | ``test_a_verified_phone_that_moved_names_nobody`` |
+| P24 | the first id is replaced by a later one | ``test_a_verified_phone_that_moved_names_nobody`` |
+| P25 | a list from before the code counts | ``test_a_list_from_before_the_code_keeps_no_account`` |
 | P17 | ``VERIFIED_SQL`` reads a group with no open link | ``test_an_unlinked_group_blocks_nobody_in_another_one`` |
 | P10 | the remove of a group keeps its people | ``test_the_remove_of_a_group_takes_the_people`` |
 
@@ -234,11 +237,11 @@ async def test_a_person_with_no_match_pauses_the_group_until_the_admin_matches(g
 
 @_DB_GATE
 async def test_a_person_who_leaves_no_longer_pauses(grp) -> None:
-    _in_group(grp, {"phone": ASHA}, {"phone": CARL})
+    _in_group(grp, {"phone": ASHA, "lid": ASHA_LID}, {"phone": CARL})
     cid = await _link(grp)
     before = await _audience(grp, cid)
     assert before.paused
-    _in_group(grp, {"phone": ASHA})
+    _in_group(grp, {"phone": ASHA, "lid": ASHA_LID})
     await _post(grp, "refresh", chat_id=cid)
     after = await _audience(grp, cid)
     assert not after.paused and after.participants_version > before.participants_version
@@ -250,7 +253,7 @@ async def test_a_person_who_leaves_no_longer_pauses(grp) -> None:
 @_DB_GATE
 async def test_a_list_that_is_not_whole_pauses_the_group(grp) -> None:
     cid = await _link(grp)
-    _in_group(grp, {"phone": ASHA}, whole=False)
+    _in_group(grp, {"phone": ASHA, "lid": ASHA_LID}, whole=False)
     await _post(grp, "refresh", chat_id=cid)
     assert (await _audience(grp, cid)).reason == "people_unknown"
     seen = await _seen(grp, cid)
@@ -336,6 +339,93 @@ async def test_a_clock_that_steps_back_loses_no_list(grp) -> None:
     assert (await _audience(grp, cid)).reason == "outsider"
 
 
+# ── A number that moved to another person (task 6769) ──
+
+
+@_DB_GATE
+async def test_a_verified_phone_that_moved_names_nobody(grp) -> None:
+    """Asha verified the phone. A stranger has the number now."""
+    cid = await _link(grp)
+    assert await _tag_by(grp, cid, "wa_id", ASHA) == _email("asha")
+    _in_group(grp, {"phone": ASHA, "lid": BINA_LID})
+    await _post(grp, "refresh", chat_id=cid)
+    assert (await _audience(grp, cid)).reason == "outsider"
+    assert await _tag_by(grp, cid, "wa_id", ASHA) is None
+    # An admin can approve the person as a guest now.
+    who = (await _seen(grp, cid))["people"][0]
+    assert (await _post(grp, "guest", person_id=who["id"], guest=True)).status_code == 200
+    assert not (await _audience(grp, cid)).paused
+    # Asha comes back with the old account.
+    _in_group(grp, {"phone": ASHA, "lid": ASHA_LID})
+    await _post(grp, "refresh", chat_id=cid)
+    assert await _tag_by(grp, cid, "wa_id", ASHA) == _email("asha")
+
+
+@_DB_GATE
+async def test_a_known_phone_with_a_hidden_account_names_nobody(grp) -> None:
+    """WhatsApp gave the id before, and now it gives none. It can be anybody."""
+    cid = await _link(grp)
+    _in_group(grp, {"phone": ASHA})
+    await _post(grp, "refresh", chat_id=cid)
+    assert (await _audience(grp, cid)).reason == "outsider"
+
+
+@_DB_GATE
+async def test_the_moved_number_names_nobody_where_whatsapp_hides_it(grp) -> None:
+    """The stranger shows the phone in one group and only the id in the other."""
+    await _link(grp)
+    _in_group(grp, {"phone": ASHA, "lid": BINA_LID})
+    _in_group(grp, {"lid": BINA_LID}, group=GROUP_B)
+    ops = await _link(grp, GROUP_B, "Ops")
+    first = (await _seen(grp, ops))["people"]
+    assert len(first) == 1
+    async with _as(grp) as db:
+        cids = (await db.execute(text("SELECT channel_id::text FROM team_chat_wa_links"))).scalars()
+        for cid in cids.all():
+            await _post(grp, "refresh", chat_id=cid)
+    assert (await _audience(grp, ops)).reason == "outsider"
+    assert await _tag_by(grp, ops, "wa_user_id", BINA_LID) is None
+
+
+@_DB_GATE
+async def test_a_new_code_of_the_member_starts_again(grp) -> None:
+    """The member has a new account on the same number, and verifies it."""
+    cid = await _link(grp)
+    _in_group(grp, {"phone": ASHA, "lid": BINA_LID})
+    await _post(grp, "refresh", chat_id=cid)
+    assert await _tag_by(grp, cid, "wa_id", ASHA) is None
+    _admin(grp.p, grp.a, "UPDATE whatsapp_member_links SET status = 'revoked' "
+                         "WHERE organization_id = CAST(:o AS uuid)")
+    _verify(grp, "asha", ASHA)
+    await _post(grp, "refresh", chat_id=cid)
+    assert await _tag_by(grp, cid, "wa_id", ASHA) == _email("asha")
+    _in_group(grp, {"phone": ASHA, "lid": ASHA_LID})
+    await _post(grp, "refresh", chat_id=cid)
+    assert await _tag_by(grp, cid, "wa_id", ASHA) is None
+
+
+@_DB_GATE
+async def test_a_list_from_before_the_code_keeps_no_account(grp) -> None:
+    """The gateway asked before the member verified, and the answer comes late."""
+    cid = await _link(grp)
+    _admin(grp.p, grp.a, "UPDATE whatsapp_member_links SET wa_lid = NULL, linked_at = now() + "
+                         "interval '1 hour' WHERE organization_id = CAST(:o AS uuid)")
+    await _post(grp, "refresh", chat_id=cid)
+    assert _admin(grp.p, grp.a, "SELECT wa_lid FROM whatsapp_member_links "
+                                "WHERE organization_id = CAST(:o AS uuid)") == (None,)
+
+
+@_DB_GATE
+async def test_each_org_keeps_the_account_of_its_own_list(grp) -> None:
+    """One phone, verified in two orgs. The list of A changes nothing in B."""
+    _admin(grp.p, grp.b, "INSERT INTO whatsapp_member_links (organization_id, member_email, wa_id, "
+                         "status) VALUES (CAST(:o AS uuid), 'x@b.test', :ph, 'active')", ph=ASHA)
+    await _link(grp)
+    said = [_admin(grp.p, org, "SELECT wa_lid FROM whatsapp_member_links WHERE organization_id = "
+                               "CAST(:o AS uuid)") for org in (grp.a, grp.b)]
+    assert said == [(ASHA_LID,), (None,)]
+
+
 # ── The id with no phone ────────────────────────────────────────────────────
 
 @_DB_GATE
@@ -390,7 +480,7 @@ async def test_a_verified_phone_wins_over_a_match(grp) -> None:
     r = await _post(grp, "match", person_id=asha["id"], member=_email("owner"))
     assert (r.status_code, _code(r)) == (409, "verified")
 
-    _in_group(grp, {"phone": ASHA}, {"phone": BINA, "lid": BINA_LID})
+    _in_group(grp, {"phone": ASHA, "lid": ASHA_LID}, {"phone": BINA, "lid": BINA_LID})
     await _post(grp, "refresh", chat_id=cid)
     bina = next(p for p in (await _seen(grp, cid))["people"] if p["phone"] == BINA)
     await _post(grp, "match", person_id=bina["id"], member=_email("owner"))
@@ -443,7 +533,7 @@ async def test_a_guest_is_a_guest_of_one_group(grp) -> None:
     """An invite link can bring the same person to another group, where no admin
     looked. A guest opens no run."""
     for group in (GROUP_A, GROUP_B):
-        _in_group(grp, {"phone": ASHA}, {"phone": BINA}, group=group)
+        _in_group(grp, {"phone": ASHA, "lid": ASHA_LID}, {"phone": BINA}, group=group)
     one, two = await _link(grp), await _link(grp, GROUP_B, "Ops")
     bina = next(p for p in (await _seen(grp, one))["people"] if p["phone"] == BINA)
     assert (await _post(grp, "guest", person_id=bina["id"], guest=True)).status_code == 200
@@ -455,9 +545,9 @@ async def test_a_guest_is_a_guest_of_one_group(grp) -> None:
     assert await _tag_by(grp, one, "wa_id", ASHA) == _email("asha")
 
     # The guest leaves and comes back. An admin looks again.
-    _in_group(grp, {"phone": ASHA})
+    _in_group(grp, {"phone": ASHA, "lid": ASHA_LID})
     await _post(grp, "refresh", chat_id=one)
-    _in_group(grp, {"phone": ASHA}, {"phone": BINA})
+    _in_group(grp, {"phone": ASHA, "lid": ASHA_LID}, {"phone": BINA})
     await _post(grp, "refresh", chat_id=one)
     assert (await _audience(grp, one)).reason == "outsider"
 
@@ -564,7 +654,8 @@ async def test_one_person_in_two_groups_is_one_person(grp) -> None:
 
 @_DB_GATE
 @pytest.mark.parametrize("end", ("suspended", "revoked"))
-@pytest.mark.parametrize("shown", ({"phone": BINA}, {"lid": BINA_LID}), ids=("phone", "lid"))
+@pytest.mark.parametrize("shown", ({"phone": BINA, "lid": BINA_LID}, {"lid": BINA_LID}),
+                         ids=("phone", "lid"))
 async def test_no_guest_mark_comes_back_after_a_verified_member_goes(
         grp, request, end, shown) -> None:
     """The admin approved a stranger. The stranger was a member, who then goes."""

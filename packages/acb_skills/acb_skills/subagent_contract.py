@@ -258,6 +258,9 @@ class Job:
     #: job takes :data:`CHILD_LOOP_BUDGET_S`, and the headless runner binds
     #: its own value.
     loop_budget_s: float = field(default_factory=lambda: CHILD_LOOP_BUDGET_S)
+    #: FO-71b. The instructions of the child, from code of ours and never from
+    #: a model. None gives the worker its own.
+    instructions: str | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
