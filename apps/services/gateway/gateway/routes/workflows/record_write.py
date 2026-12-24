@@ -368,7 +368,7 @@ def _plain(value: Any) -> str:
     if isinstance(value, bool):
         return "Yes" if value else "No"
     if isinstance(value, dict):
-        return ", ".join(f"{shown(k)} {_plain(v)}" for k, v in value.items()) or "(empty)"
+        return ", ".join(f"{_quoted(k)} {_plain(v)}" for k, v in value.items()) or "(empty)"
     if isinstance(value, list):
         return ", ".join(_plain(v) for v in value) or "(empty)"
     return _quoted(value)
@@ -384,8 +384,9 @@ async def _titles(db: Any, member: str, package_id: str, field: Any, value: Any)
     if re.fullmatch(r"[a-z][a-z0-9_]*", str(field.to or "")):
         names = await invoke.workflow_titles(
             db, member=member, package_id=package_id, target=str(field.to), ids=ids)
-    return ", ".join(shown(i) if names.get(i) in (None, i) else f"{_quoted(names[i])} ({shown(i)})"
-                     for i in ids)
+    return ", ".join(
+        _quoted(i) if names.get(i) in (None, i) else f"{_quoted(names[i])} ({_quoted(i)})"
+        for i in ids)
 
 
 async def _value_lines(
@@ -400,7 +401,7 @@ async def _value_lines(
     for key in [k for k in fields if k in data] + [k for k in data if k not in fields]:
         value = data[key]
         field = fields.get(key)
-        name = shown(getattr(field, "label", None) or key)
+        name = _quoted(getattr(field, "label", None) or key)
         if _must_hide(field, str(key)):
             raise park.ParkRefused(CANNOT_SHOW)
         if field is not None and field.lines and isinstance(value, list):
@@ -408,7 +409,7 @@ async def _value_lines(
                 db, str(field.to), package_id=package_id)
             for place, item in enumerate(value, start=1):
                 line = item if isinstance(item, dict) else {}
-                kept = f", the line {shown(line['id'])}" if line.get("id") else ""
+                kept = f", the line {_quoted(line['id'])}" if line.get("id") else ""
                 out.append(f"{indent}- {name}, line {place}{kept}:")
                 inner = line.get("data")
                 out.extend(await _value_lines(
@@ -433,7 +434,7 @@ async def card_detail(
     from gateway.studio import objects_store
 
     obj = await objects_store.get_object_by_name(db, plan.object, package_id=package_id)
-    what = shown(getattr(obj, "label", None) or plan.object)
+    what = _quoted(getattr(obj, "label", None) or plan.object)
     change = plan.op == "update"
     lines = [
         "A record change started this workflow, and the workflow wants to write to an app. "
@@ -446,7 +447,7 @@ async def card_detail(
     ]
     if change:
         title = park.HIDDEN if plan.title_hidden else _quoted(plan.title or "")
-        lines.append(f"Record: {title} ({shown(record_id)})")
+        lines.append(f"Record: {title} ({_quoted(record_id)})")
     data = plan.data if isinstance(plan.data, dict) else {}
     lines.append(f"Values ({len(data)}):")
     lines.extend(await _value_lines(db, member, package_id, obj, data))

@@ -1632,15 +1632,18 @@ def test_a_card_names_related_records_and_shows_each_line(monkeypatch) -> None:
     assert show({"why": "One\nTwo", "sent": False, "tags": ["a", "b"], "company": "c1",
                  "vendor": "v1", "lines": [{"data": {"part": "Nut"}},
                                            {"id": "x9", "data": {"part": None}}]}) == [
-        "- Vendor: `Acme` (v1)",
-        "- Company: c1",
-        "- Lines, line 1:", "  - Part: `Nut`",
-        "- Lines, line 2, the line x9:", "  - Part: (empty)",
-        "- Tags: `a`, `b`", "- Sent: No", "- Reason: `One Two`"]
+        "- `Vendor`: `Acme` (`v1`)",
+        "- `Company`: `c1`",
+        "- `Lines`, line 1:", "  - `Part`: `Nut`",
+        "- `Lines`, line 2, the line `x9`:", "  - `Part`: (empty)",
+        "- `Tags`: `a`, `b`", "- `Sent`: No", "- `Reason`: `One Two`"]
     assert seen == ["vendor", "line"]
     with pytest.raises(park.ParkRefused) as refused:
         show({"lines": [{"data": {"pay": 5}}]})
     assert refused.value.reason == record_write.CANNOT_SHOW
+    # Markdown draws `<!--` with no span as the start of a comment, to the end.
+    order.fields = (FieldSpec("why", "text", label="<!--"),)
+    assert show({"why": "9000"}) == ["- `<!--`: `9000`"]
 
 
 @pytest.mark.parametrize(("value", "said"), [
@@ -1685,12 +1688,12 @@ class TestTheWriteOfARecordChangeOnARealDatabase:
         assert shown.split("\n\n", 1)[1] == (
             "Workflow: `Order it`\n"
             "App: `Shop` (version 1)\n"
-            "Action: add a record in Purchase order\n"
+            "Action: add a record in `Purchase order`\n"
             "Values (4):\n"
-            "- Order title: `Bolts for Plant 4`\n"
-            "- Quantity: `12`\n"
-            "- Urgent: Yes\n"
-            "- Note: `Call first`")
+            "- `Order title`: `Bolts for Plant 4`\n"
+            "- `Quantity`: `12`\n"
+            "- `Urgent`: Yes\n"
+            "- `Note`: `Call first`")
         assert made.payload[park.APP_VERSION] == 1 and made.payload[park.WRITE_DIGEST]
 
     @pytest.mark.parametrize("kind", ["created", "updated", "deleted"])
@@ -1986,8 +1989,8 @@ class TestTheWriteOfARecordChangeOnARealDatabase:
         run_id, made = _card(c, wid)
         shown = _one(c, "SELECT description FROM pm_tasks WHERE id = :t", t=made.subject_id)
         assert shown.description.endswith(
-            "Action: change a record in visit\n"
-            f"Record: `Plant 4` ({rec})\nValues (1):\n- site: `Plant 9`")
+            "Action: change a record in `visit`\n"
+            f"Record: `Plant 4` (`{rec}`)\nValues (1):\n- `site`: `Plant 9`")
         _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
         assert _scan(c) == 1 and _site(c, rec) == "Plant 9", _error_of(c, run_id)
 
@@ -2017,10 +2020,10 @@ class TestTheWriteOfARecordChangeOnARealDatabase:
         assert shown.description.split("\n\n", 1)[1].split("\n") == [
             "Workflow: `Order\\u200bit`",
             "App: `Visits` (version 1)",
-            "Action: change a record in visit",
-            f"Record: `Plant 4 Values (1): - Qty: 1\\u202e` ({rec})",
+            "Action: change a record in `visit`",
+            f"Record: `Plant 4 Values (1): - Qty: 1\\u202e` (`{rec}`)",
             "Values (1):",
-            "- site: `Plant 9 - Qty: 2\\u200f`"]
+            "- `site`: `Plant 9 - Qty: 2\\u200f`"]
         for text_ in (made.question, shown.title):
             assert "\u202e" not in text_ and "\u200b" not in text_ and "\n" not in text_
             assert text_.startswith('Let "Order\\u200bit" change "Plant 4 Values (1)')

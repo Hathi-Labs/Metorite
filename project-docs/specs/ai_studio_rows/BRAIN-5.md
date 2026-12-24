@@ -94,7 +94,8 @@ The scheduler process must run too (`WORKFLOW_SCHEDULER_ENABLED`), because its s
 
 **The limits that stay.**
 
-- A `cancelled` run ends a row of failures, as each skipped run does. So real faults with a refusal between them do not switch the workflow off.
+- A refusal between real faults starts the count of 5 again, as a skipped run does on main.
+- Only a `failed` run sets a channel post back to "Ask each run" (`channel_post.set_back_on_failure`). A refused write in the same workflow ends as `cancelled`, so it does not do that.
 - A refused write uses up its yes. The owner needs a new record change. This includes a write that finds the app busy.
 - An open card of a schedule run counts for the 5 of an event run. The cap never refuses a schedule run.
 - A trigger that a member removes after the card does not stop the write. Only the state of the workflow does.
