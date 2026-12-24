@@ -1393,11 +1393,13 @@ class TestTheMailThatWaits:
         assert (await u.read())["unread"] == NONE
         assert "• INR payable: 5000.00 (1 facts)" in await u.tool(monkeypatch)
 
-    async def test_a_mail_whose_file_came_late_is_no_complete_read(self, u, monkeypatch):
-        """The job reads the text alone, and then the row of the file comes. No
-        mail waits, and the total lacks the file. So the answer must not say
-        that Insights read each mail."""
-        u.mail(body_text="Please see attached.")
+    async def test_the_count_holds_the_late_files(self, u, monkeypatch):
+        """The job reads the text alone. No mail waits then, and the total lacks
+        the file, so the answer must not say that Insights read each mail. When
+        the row of the file comes, the mail waits again, in one number (MIQ-9i)."""
+        from tests.unit.test_email_insights_job import _INVOICE, TestTheFiles, att_mod
+
+        mid = u.mail(body_text="Please see attached.")
         await self._run_job(u, monkeypatch)
         body = await u.read()
         assert body["unread"] == NONE and body["totals"] == []
@@ -1406,6 +1408,18 @@ class TestTheMailThatWaits:
         assert "whose files were not loaded when it ran" in out
         assert "older mail that it closed before the text was loaded" in out
         assert "has read" not in out
+
+        TestTheFiles()._file(u.admin, org=u.org, mid=mid)
+
+        async def _bytes(db, row, **_kw):
+            return SimpleNamespace(row=row, content=_INVOICE.encode(), stopped=None)
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _bytes)
+        assert (await u.read())["unread"] == {**NONE, "waiting": 1}
+        assert "has not read yet: 1." in (await u.tool(monkeypatch))[2]
+        assert (await u.read(since="2024-01-01", until="2024-12-31"))["unread"] == NONE
+        await self._run_job(u, monkeypatch)
+        assert (await u.read())["unread"] == NONE
+        assert "• INR payable: 5000.00 (1 facts)" in await u.tool(monkeypatch)
 
     async def test_a_read_mail_ends_the_warning(self, u, monkeypatch):
         """The real job reads the mail, and the number and the warning go."""
