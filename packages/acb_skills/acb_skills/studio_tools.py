@@ -10159,7 +10159,7 @@ def _run_as_text(value: Any, unsafe: str = _RUN_UNSAFE_TEXT) -> str:
     text = str(value)
     if _hidden_in(text) or _shown_count(text)[1]:
         return unsafe
-    return _shown(text if len(text) <= MAX_RUN_AS_TEXT else text[:MAX_RUN_AS_TEXT - 1] + "…")
+    return _shown(_line_of(text, MAX_RUN_AS_TEXT))
 
 
 async def _run_as_withdraw(pid: str, scope: str) -> dict[str, Any]:
