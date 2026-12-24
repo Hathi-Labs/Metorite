@@ -9,7 +9,10 @@ import { asks, git, ME, MACHINE, newToken, once, PERSON, project, run, world } f
 import { WIN, alive, installFake, sleep, until } from './helpers.mjs';
 import { connect, connectRunner } from '../src/connect.mjs';
 import { forgetRunner, hasRunner, loadToken, saveConnection, saveRunner } from '../src/connection.mjs';
-import { AGENTS_EVERY_MS, agentRows, checkStart, cycle, handleStart, journalDir, journalFile, mcpFirst, newForeman } from '../src/forge.mjs';
+import { ADAPTERS } from '../src/adapters.mjs';
+import { AGENTS_EVERY_MS, agentRows, checkStart, cycle, handleStart, handleStop, journalDir, journalFile, mcpFirst, newForeman } from '../src/forge.mjs';
+import { createReader } from '../src/metorite.mjs';
+import { closeIdle, reportReach } from '../src/reach.mjs';
 
 const ORG = '11111111-2222-4333-8444-555555555555';
 const OTHER = '99999999-2222-4333-8444-555555555555';
@@ -25,7 +28,7 @@ const seat = (name, body, { runner = true, folder = 'work', extraEnv = {} } = {}
   fs.mkdirSync(pids);
   f.env.FAKE_PIDS = pids;
   const kept = { ...process.env };
-  Object.assign(process.env, { PATH: f.env.PATH, ...(WIN ? { Path: f.env.PATH } : {}), FAKE_RECORD: f.env.FAKE_RECORD, FAKE_PIDS: pids, FOREMAN_TEST_FREE_MB: '999999', FOREMAN_STALE_MS: '4000', FOREMAN_POLITE_MS: '1500', CLAUDE_CONFIG_DIR: f.env.CLAUDE_CONFIG_DIR });
+  Object.assign(process.env, extraEnv, { PATH: f.env.PATH, ...(WIN ? { Path: f.env.PATH } : {}), FAKE_RECORD: f.env.FAKE_RECORD, FAKE_PIDS: pids, FOREMAN_TEST_FREE_MB: '999999', FOREMAN_STALE_MS: '4000', FOREMAN_POLITE_MS: '1500', CLAUDE_CONFIG_DIR: f.env.CLAUDE_CONFIG_DIR });
   f.runner = newToken();
   f.set({ runnerToken: f.runner, who: { organization_id: ORG } });
   saveConnection({ token: f.token, email: ME, machine: MACHINE, organizationId: ORG });
@@ -48,6 +51,18 @@ function bind(f, folder, label) {
   assert.equal(r.code, 0, r.out + r.err);
 }
 const inside = (f, over = {}) => newForeman({ machine: 'a'.repeat(32), folders: [{ label: 'Work', projectId: PROJECT, path: f.work }], agents: AGENTS, accounts: null, org: ORG, ...over });
+
+/** FORGE-7c: short waits, and a fake claude with background sessions. */
+const STEER = { extraEnv: { FOREMAN_BG_POLL_MS: '100', FOREMAN_BG_SILENT_MS: '8000' } };
+const steer = (f) => { installFake(f.bin, 'claude', 'fake-claude-mcp.cjs'); f.run(['config', 'remoteControl', 'on']); };
+const behave = (f, o) => fs.writeFileSync(path.join(f.root, 'bg.json'), JSON.stringify(o));
+/** The starts of the fake claude. The fake codex also writes each status call. */
+const starts = (f) => f.records().filter((r) => r.argv && ['--bg', '-p'].includes(r.argv[0]));
+const stops = (f) => f.records().filter((r) => r.stop).map((r) => r.stop);
+const reports = (f) => f.calls().filter((c) => c.tool === 'report_session_reach');
+/** The result of an order, as Metorite got it. */
+const ended = (f, o) => f.syncs().flatMap((c) => c.body.jobs).filter((j) => j.start_id === o.start_id && j.state === 'ended').at(-1)?.result;
+const sessionState = (f, id) => JSON.parse(fs.readFileSync(path.join(f.env.CLAUDE_CONFIG_DIR, 'jobs', id, 'state.json'), 'utf8')).state;
 
 // ---- 1. The sync takes the place of the read ----
 
@@ -293,11 +308,10 @@ seat('--status shows the loop, and says that nothing starts while FORGE_ORGS is 
   assert.doesNotMatch(f.run(['watch', '--status']).out, /A runner token is saved/);
 }, { folder: false });
 
-// ---- 7. What the sync keeps, and what it does not do ----
+// ---- 7. What the sync keeps, and what it starts ----
 
-seat('the sync closes an old session, starts none with Remote Control, says so, and reports no reach', async (f) => {
-  installFake(f.bin, 'claude', 'fake-claude-mcp.cjs');
-  f.run(['config', 'remoteControl', 'on']);
+seat('the sync closes an old session, starts one with Remote Control, and reports its link one time, with no read of the runs', async (f) => {
+  steer(f);
   const dir = path.join(f.home, 'jobs', 'aaaaaaaa');
   fs.mkdirSync(dir, { recursive: true });
   const old = new Date(Date.now() - 20 * 3600000).toISOString();
@@ -305,14 +319,279 @@ seat('the sync closes an old session, starts none with Remote Control, says so, 
   const o = order();
   f.answer({ start: [o] });
   const w = f.start(['watch']);
-  await until(() => f.records().some((r) => r.stop === 'bbbbbbbb'), 20000);
-  await until(() => f.records().some((r) => r.prompt), 20000);
-  const job = f.records().find((r) => r.prompt);
-  assert.ok(job.argv.includes('-p') && !job.argv.includes('--bg') && !job.argv.some((x) => x.startsWith('--remote-control')));
-  assert.match(w.out, /remoteControl is on, but a job of the sync starts with no session/);
-  assert.match(f.run(['watch', '--status']).out, /remoteControl is on, but/);
-  assert.ok(!f.calls().some((c) => c.tool === 'report_session_reach' || c.tool === 'list_agent_runs'));
-});
+  await until(() => stops(f).includes('bbbbbbbb'), 20000);
+  await until(() => reports(f).length === 1, 30000);
+  const n = f.syncs().length;
+  await until(() => f.syncs().length >= n + 2, 30000);
+  assert.equal(reports(f).length, 1);
+  const { args, goodToken } = reports(f)[0];
+  assert.equal(goodToken, true);
+  assert.equal(args.run_id, o.run_id);
+  assert.equal(args.session_id, f.forge()[0].bgId);
+  assert.match(args.url, /^https:\/\/claude\.ai\/code\/session_/);
+  assert.equal(starts(f).length, 1);
+  assert.equal(starts(f)[0].argv[0], '--bg');
+  assert.doesNotMatch(w.out + f.run(['watch', '--status']).out, /remoteControl/);
+  assert.equal(f.reads().length, 0);
+}, STEER);
+
+// ---- 8. FORGE-7c: a person can open the session of a start order ----
+
+for (const commands of [false, true]) {
+  seat(`C1: a start order gets the arguments of the read path (commands: ${commands})`, async (f) => {
+    if (commands) f.run(['allow', f.work, '--commands'], { env: PERSON });
+    behave(f, { mode: commands ? 'auto' : 'acceptEdits' });
+    steer(f);
+    forgetRunner();
+    f.add(run());
+    assert.equal(once(f).code, 0);
+    await until(() => asks(f)[0]?.status === 'done', 30000);
+    saveRunner(f.runner);
+    f.answer({ start: [order()] });
+    assert.equal(once(f).code, 0);
+    await until(() => starts(f).length === 2, 30000);
+    const plain = (argv) => argv.map((x) => (x.endsWith('mcp.json') ? 'MCP' : x));
+    const [read, sync] = starts(f).map((s) => plain(s.argv));
+    assert.deepEqual(sync, read);
+    assert.ok(sync.includes(commands ? 'auto' : 'acceptEdits'));
+    assert.ok(sync.some((x) => x.startsWith('--remote-control=6524 · ')));
+  }, STEER);
+}
+
+seat('C1: with the setting off, with a CLI that has no background start, and in a folder that is not trusted, the job is headless', async (f) => {
+  const a = inside(f);
+  const runOne = async () => {
+    const n = starts(f).length;
+    assert.equal(await handleStart(a, order()), 'started');
+    await until(() => f.forge().every((j) => j.status === 'done'), 30000);
+    return starts(f).slice(n).map((s) => s.argv[0]);
+  };
+  steer(f);
+  f.run(['config', 'remoteControl', 'off']);
+  assert.deepEqual(await runOne(), ['-p']);
+  f.run(['config', 'remoteControl', 'on']);
+  const claude = ADAPTERS.find((x) => x.id === 'claude');
+  const { bg } = claude;
+  try { claude.bg = undefined; assert.deepEqual(await runOne(), ['-p']); } finally { claude.bg = bg; }
+  behave(f, { untrusted: true });
+  assert.deepEqual(await runOne(), ['--bg', '-p']);
+}, STEER);
+
+seat('C2: a title that fails or hangs gives the plain name, and the checks come after the read of it', async (f) => {
+  steer(f);
+  const name = (s) => s.argv.find((x) => x.startsWith('--remote-control='));
+  for (const [i, over] of [{}, { reader: () => { throw new Error('x'); } }, { reader: () => ({ read: () => new Promise(() => {}) }) }].entries()) {
+    f.set({ noTitle: true });
+    const o = order();
+    assert.equal(await handleStart(inside(f, over), o), 'started');
+    await until(() => starts(f).length === i + 1 && f.forge().every((j) => j.status === 'done'), 30000);
+    assert.equal(name(starts(f)[i]), `--remote-control=task ${o.task_id.slice(0, 8)}`);
+  }
+  // Watching goes off, or the last slot goes away, while the title is read.
+  let on = true;
+  const read = (act) => ({ reader: () => ({ read: async () => { act(); return { task: {} }; } }), mayStart: () => on });
+  const [x, y] = [order(), order()];
+  assert.equal(await handleStart(inside(f, read(() => { on = false; })), x), 'held');
+  on = true;
+  assert.equal(await handleStart(inside(f, read(() => { process.env.FOREMAN_TEST_FREE_MB = '0'; })), y), 'held');
+  for (const o of [x, y]) assert.ok(!fs.existsSync(journalFile(o.start_id)));
+  assert.equal(f.forge().length, 3);
+}, STEER);
+
+seat('C3: a refusal before the claim uses no try and never moves the link, and another refusal ends after 6', async (f) => {
+  steer(f);
+  const o = order();
+  f.add(run({ task_id: o.task_id })); // another open run of the same task
+  await handleStart(inside(f), o);
+  await until(() => f.forge()[0].link, 30000);
+  const report = () => reportReach(createReader(loadToken()), ORG);
+  f.set({ reach: { says: 'That run belongs to another member or connection. Report only the session of a run of this connection.' } });
+  for (let i = 0; i < 8; i++) await report();
+  f.set({ reach: { status: 503 } }); // Metorite does not answer: no try
+  for (let i = 0; i < 8; i++) await report();
+  f.set({ reach: {} });
+  await report();
+  await report();
+  assert.equal(reports(f).length, 17, 'after the claim, one report');
+  assert.deepEqual([...new Set(reports(f).map((c) => c.args.run_id))], [o.run_id]);
+  const next = order();
+  await handleStart(inside(f), next);
+  await until(() => f.forge().length === 2 && f.forge()[1].link, 30000);
+  f.set({ reach: { says: 'That run has ended, so it holds no live session.' } });
+  for (let i = 0; i < 9; i++) await report();
+  assert.equal(reports(f).filter((c) => c.args.run_id === next.run_id).length, 6);
+  assert.equal(f.reads().length, 0);
+}, STEER);
+
+seat('C4: a stop order ends a working session, and a claude stop that fails is tried again', async (f) => {
+  steer(f);
+  behave(f, { state: 'working', stopFails: true });
+  const o = order();
+  f.answer({ start: [o] });
+  f.start(['watch']);
+  await until(() => f.forge()[0]?.link, 30000);
+  f.answer({ stop: [{ start_id: o.start_id }] });
+  await until(() => stops(f).length === 1, 30000);
+  f.answer();
+  await until(() => ended(f, o) === 'stopped', 30000);
+  await until(() => stops(f).length >= 2, 30000); // a later sync asks again
+  behave(f, { state: 'working' });
+  await until(() => sessionState(f, f.forge()[0].bgId) === 'stopped', 30000);
+  const n = stops(f).length;
+  assert.ok(n <= 5);
+  const s = f.syncs().length;
+  await until(() => f.syncs().length >= s + 2, 30000);
+  assert.equal(stops(f).length, n, 'a closed session is left alone');
+}, STEER);
+
+seat('C4: Foreman gives up after 5 failures of claude stop', async (f) => {
+  steer(f);
+  behave(f, { state: 'working', stopFails: true });
+  const o = order();
+  const a = inside(f);
+  await handleStart(a, o);
+  await until(() => f.forge()[0].link, 30000);
+  assert.equal(handleStop(a, { start_id: o.start_id }), 'stopping');
+  await until(() => f.forge()[0].status === 'stopped', 30000);
+  for (let i = 0; i < 8; i++) closeIdle(Date.now());
+  assert.equal(stops(f).length, 5);
+}, STEER);
+
+seat('C4: a stop order closes the open session of a job that is done, and two revoked answers close each one', async (f) => {
+  steer(f);
+  const a = inside(f);
+  const [x, y] = [order(), order()];
+  for (const o of [x, y]) {
+    await handleStart(a, o);
+    await until(() => f.forge().every((j) => j.status === 'done'), 30000);
+  }
+  const of = (o) => f.forge().find((j) => j.task === o.task_id).bgId;
+  await cycle(a);
+  assert.deepEqual(stops(f), [], 'the sessions stay open for the person');
+  f.answer({ stop: [{ start_id: x.start_id }] });
+  await cycle(a);
+  assert.deepEqual(stops(f), [of(x)]);
+  f.set({ sync: { status: 401, body: { error: 'revoked' } } });
+  await cycle(a);
+  assert.deepEqual(stops(f), [of(x)], 'one answer closes nothing');
+  await cycle(a);
+  assert.deepEqual(stops(f), [of(x), of(y)]);
+}, STEER);
+
+seat('C5: a slow report delays no sync and no stop, and two reports never overlap', async (f) => {
+  steer(f);
+  behave(f, { state: 'working' });
+  const o = order();
+  f.set({ reach: { delayMs: 15000, status: 500 } });
+  f.answer({ start: [o] });
+  f.start(['watch']);
+  await until(() => reports(f).length === 1, 30000);
+  const { at } = reports(f)[0];
+  f.answer({ stop: [{ start_id: o.start_id }] });
+  await until(() => ended(f, o) === 'stopped', 30000);
+  const last = f.syncs().find((c) => c.body.jobs.some((j) => j.start_id === o.start_id && j.state === 'ended'));
+  assert.ok(last.at - at < 15000, 'the stop arrived and ended the job while the report waited');
+  assert.ok(f.syncs().filter((c) => c.at > at && c.at < at + 15000).length >= 2);
+  assert.equal(Math.max(...f.calls().map((c) => c.reaching || 0)), 1);
+}, STEER);
+
+seat('C5: a first token that Metorite refuses, or that does not open, never ends the loop', async (f) => {
+  steer(f);
+  const o = order();
+  f.set({ reach: { status: 401 } });
+  f.answer({ start: [o] });
+  const w = f.start(['watch']);
+  await until(() => reports(f).length >= 2, 40000); // each later sync tries again
+  assert.equal(w.code, null);
+  await until(() => ended(f, o) === 'done', 20000);
+  w.child.kill();
+  await w.ended;
+  // A file that does not open. The loop knows its organization from it, and the token is bad.
+  const file = path.join(f.home, 'connection.json');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...saved, secret: 'x' }));
+  const n = reports(f).length;
+  const s = f.syncs().length;
+  const v = f.start(['watch']);
+  await until(() => f.syncs().length >= s + 3, 40000);
+  assert.equal(v.code, null);
+  assert.equal(reports(f).length, n);
+}, STEER);
+
+seat('C6: a new Foreman adopts the background job, starts no second one, and reports its link', async (f) => {
+  steer(f);
+  behave(f, { state: 'working' });
+  const o = order();
+  f.set({ reach: { status: 503 } });
+  f.answer({ start: [o] });
+  const w = f.start(['watch']);
+  await until(() => reports(f).length >= 1, 30000);
+  w.child.kill('SIGKILL');
+  await w.ended;
+  f.set({ reach: {} });
+  const n = reports(f).length;
+  const s = f.syncs().length;
+  f.start(['watch']); // the order still comes down
+  await until(() => reports(f).length === n + 1, 30000);
+  await until(() => f.syncs().length >= s + 2, 30000);
+  assert.deepEqual(f.syncs().at(-1).body.jobs, [{ start_id: o.start_id, state: 'running' }]);
+  assert.equal(starts(f).length, 1);
+  assert.equal(reports(f).at(-1).args.run_id, o.run_id);
+  // Its supervisor dies.
+  f.answer();
+  process.kill(f.forge()[0].supervisorPid, 'SIGKILL');
+  await until(() => ended(f, o) === 'lost', 30000);
+  await until(() => stops(f).length === 1, 30000);
+  assert.equal(stops(f)[0], f.forge()[0].bgId);
+}, STEER);
+
+seat('C7: a working session takes a slot, an idle one does not, and 12 hours close it, also after the journal is pruned', async (f) => {
+  steer(f);
+  f.run(['config', 'maxRunning', '1']);
+  const { repo } = project(f);
+  const a = inside(f, { folders: [{ label: 'Work', projectId: PROJECT, path: repo }] });
+  behave(f, { state: 'working' });
+  const o = order();
+  assert.equal(await handleStart(a, o), 'started');
+  await until(() => f.forge()[0].link, 30000);
+  assert.equal(await handleStart(a, order()), 'held');
+  const { id, bgId } = f.forge()[0];
+  const state = path.join(f.env.CLAUDE_CONFIG_DIR, 'jobs', bgId, 'state.json');
+  fs.writeFileSync(state, JSON.stringify({ ...JSON.parse(fs.readFileSync(state, 'utf8')), state: 'done' }));
+  await until(() => f.forge()[0].status === 'done', 30000);
+  behave(f, {});
+  assert.equal(await handleStart(a, order()), 'started');
+  await until(() => f.forge().every((j) => j.status === 'done'), 30000);
+  await cycle(a); // Metorite gets each result
+  closeIdle(Date.now() + 11 * 3600000);
+  assert.deepEqual(stops(f), []);
+  // 8 days with no Foreman: one watcher prunes the journal and closes the session.
+  const old = new Date(Date.now() - 8 * 24 * 3600000);
+  const file = path.join(f.home, 'jobs', id, 'job.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), endedAt: old.toISOString() }));
+  for (const p of [state, journalFile(o.start_id)]) fs.utimesSync(p, old, old);
+  assert.equal(once(f).code, 0);
+  assert.ok(!fs.existsSync(journalFile(o.start_id)));
+  assert.deepEqual(stops(f), [bgId], 'the other one is new, so it stays');
+}, STEER);
+
+seat('C8: no report goes out with the token of another organization, on the sync and on the read', async (f) => {
+  steer(f);
+  const o = order();
+  await handleStart(inside(f), o);
+  await until(() => f.forge()[0].status === 'done', 30000);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.home, 'jobs', f.forge()[0].id, 'run.json'), 'utf8')).org, ORG);
+  const as = (org) => { f.set({ who: { organization_id: org } }); saveConnection({ token: f.token, email: ME, machine: MACHINE, organizationId: org }); };
+  as(OTHER);
+  assert.equal(once(f).code, 0);
+  forgetRunner();
+  assert.equal(once(f).code, 0);
+  assert.equal(reports(f).length, 0);
+  as(ORG);
+  saveRunner(f.runner);
+  assert.equal(once(f).code, 0);
+  assert.equal(reports(f).length, 1, 'and --once sends it before it ends');
+}, STEER);
 
 // ---- From the review of 7a: two tokens of two organizations ----
 

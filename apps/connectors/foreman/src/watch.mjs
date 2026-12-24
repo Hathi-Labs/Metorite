@@ -395,7 +395,7 @@ export async function tick(w) {
   if (!w.me || now - w.meAt > 600000) { w.me = await whoIs(w.reader); w.meAt = now; }
   const me = w.me;
   if (!me.machine) throw new Error('Metorite gave no name for this machine, so no agent starts. Make a new box token with a short name. Run: foreman connect');
-  await reportReach(w.reader);
+  await reportReach(w.reader, me.organizationId ?? null);
   tidy(w, now);
   const runs = await listRuns(w.reader);
   pruneAttempts(now, new Set(runs.map((r) => uuid(r && r.id)).filter(Boolean)));
@@ -464,7 +464,7 @@ export async function placeFor(w, c) {
 }
 
 /** The name of the session of a task: its number and a short title. @param {any} reader @param {string} taskId */
-async function titleOf(reader, taskId) {
+export async function titleOf(reader, taskId) {
   const fallback = `task ${taskId.slice(0, 8)}`;
   try {
     const { task } = await reader.read('get_task', { task_id: taskId });
@@ -491,7 +491,7 @@ async function startOne(w, c, n) {
     const title = background ? await titleOf(w.reader, c.taskId) : null;
     closeSessionsOf(c.taskId); // also after the setting went off
     job = startJob({ agent: w.agent, folder: place.folder, job: promptFor(c, place), name: jobName(c.id, c.wake, n), task: c.taskId, mcp: mcpConfig(), ...(title ? { background, title } : {}) });
-    if (title) rememberRun(job.id, { run: c.id, task: c.taskId, title });
+    if (title) rememberRun(job.id, { run: c.id, task: c.taskId, title, org: w.me?.organizationId ?? null });
   } catch (e) {
     dropAttempt(mine); // the job did not start, so the press is still free
     later(w, c.id, Date.now());
@@ -545,9 +545,6 @@ function boundCount() {
   return bindings().filter((b) => allowed.includes(b.folder) && (!org || b.organizationId === org)).length;
 }
 
-/** The setting that the sync does not use yet, in one sentence. */
-export const NO_REMOTE = 'remoteControl is on, but a job of the sync starts with no session that you can open.';
-
 /** The lines of the sync in `--status`. @param {{on:boolean,watching:boolean,projects?:number}} o */
 function syncLines(o) {
   return [
@@ -556,7 +553,6 @@ function syncLines(o) {
     NEEDS_ORDERS,
     'In "Ask an agent", pick the machine with the name of the runner token.',
     o.projects ? `Folders with a project: ${o.projects}.` : 'No folder has a project, so no order can start. Run: foreman allow <folder> --project <id> --label <name>',
-    ...(settings().remoteControl ? [NO_REMOTE] : []),
   ];
 }
 

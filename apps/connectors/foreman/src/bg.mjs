@@ -11,12 +11,37 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { readJson, writeJson } from './store.mjs';
 
 /** The id of a background session, as `claude --bg` prints it. */
 export const BG_ID = /^[0-9a-f]{8}$/;
 const BRIDGE = /^(?:cse|session)_([A-Za-z0-9]{8,64})$/;
 /** How long an idle session of an ended job stays open for a person. */
 export const IDLE_KEEP_MS = 12 * 3600 * 1000;
+/** After this many failures of `claude stop`, Foreman stops asking. */
+export const MAX_STOPS = 5;
+
+// Two files in the folder of a job say how far the close of its session is:
+// `stops` holds the count of the failed tries, and it means that somebody asked
+// for the close. `closed` means that it is closed, or that Foreman gave up.
+
+/** True when the session of this job folder is closed, or Foreman gave up on it. @param {string} dir */
+export const isClosed = (dir) => fs.existsSync(path.join(dir, 'closed'));
+/** True when somebody asked for the close, and it did not work yet. @param {string} dir */
+export const closeWanted = (dir) => fs.existsSync(path.join(dir, 'stops')) && !isClosed(dir);
+/** Ask for the close of a session. The next tidy does it. @param {string} dir */
+export function wantClose(dir) {
+  try { if (!isClosed(dir) && !closeWanted(dir)) writeJson(path.join(dir, 'stops'), 0); } catch { /* disk */ }
+}
+/** Save the end of one `claude stop`. @param {string} dir @param {boolean} ok */
+export function noteStop(dir, ok) {
+  try {
+    const tries = path.join(dir, 'stops');
+    const n = 1 + (Number(readJson(tries, 0)) || 0);
+    if (ok || n >= MAX_STOPS) fs.writeFileSync(path.join(dir, 'closed'), '', { mode: 0o600 });
+    else writeJson(tries, n);
+  } catch { /* disk */ }
+}
 
 const claudeHome = (env = process.env) => env.CLAUDE_CONFIG_DIR || path.join(env.HOME || env.USERPROFILE || os.homedir(), '.claude');
 

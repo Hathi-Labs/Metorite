@@ -802,7 +802,7 @@ The link is in `~/.claude/sessions/<pid>.json` and in `~/.claude/jobs/<id>/state
 
 **Built (STEER-2, task 6527, pull request 4854).** The "Open session" button and popover on the run row, and the one box that messages the running agent.
 
-**Next.** `foreman watch` starts `claude --bg` with Remote Control behind its own setting, and reports the reach.
+**Built (the Foreman).** `foreman watch` starts `claude --bg` with Remote Control behind its own setting, `remoteControl`, and it reports the reach. The read path does it, and so does a start order of the sync (FORGE-7c, §14.2, built and not merged).
 
 Fence: `tests/unit/test_agent_reach_r8.py`.
 
@@ -933,7 +933,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | FORGE-4 (5957) | The call of the Foreman: the report up, the orders down | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-5 (5958) | The claim with a start order, and one starter for each run | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-6 (5959) | An answer makes a new start order | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-5 | The watcher of task 1731, on a machine with a Foreman |
-| FORGE-7 (5960) | The Foreman talks to Metorite: the loop, the journal, the stop, its own checks | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-1, FORGE-4, FORGE-5 | **Task 1924 (SW-78)** |
+| FORGE-7 (5960, and 7c is task 6745) | The Foreman talks to Metorite: the loop, the journal, the stop, its own checks | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-1, FORGE-4, FORGE-5 | **Task 1924 (SW-78)** |
 | FORGE-8 (5961) | Connect a machine: the dialog, the two tokens, the start at sign-in | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7, FORGE-4 (task 5957): the door `POST /foreman/sync` and the 401 code `revoked` | none |
 | FORGE-9 (5962) | "Ask an agent" starts the agent, and the one line on the task, on a desk and on a phone | 2 | STANDARD | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-10 (5963) | Recover the jobs of a machine after a restart | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | **Task 1925 (SW-79)** |
@@ -1140,7 +1140,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **Fence.** The tests of the Foreman. One of them fails on a second network module, on a shell call and on the read of a login file.
 - **Status (2026-12-11).** The loop is built and tested against a fake Metorite, at `3474c87402`. FORGE-7b wires it into `foreman watch`. `src/forge.mjs` holds the loop, the journal, adoption, the stop, the own checks and the lock file. `src/tree.mjs` holds the process facts of each system. `sync` is in `src/metorite.mjs`. Fences: `test/forge.test.mjs` and `test/forge-wire.test.mjs`.
 - **The answers of the owner (task 5960).** "Approve all four as recommended" answers Q1 to Q3 and one more point. `foreman connect --runner` saves a second token for the sync. The sync takes the place of the MCP read in `foreman watch` when that token exists. `foreman allow <folder> --project <id> --label <name>` gives the label and the project. FORGE-7b changed the text of §13 rows 2 and 13.
-- **Two slices.** FORGE-7a builds the inputs and starts nothing. FORGE-7b wires the loop into `foreman watch`.
+- **Two slices.** FORGE-7a builds the inputs and starts nothing. FORGE-7b wires the loop into `foreman watch`. FORGE-7c came later (task 6745): a person can open the session of a start order.
 - **The other half is on `main`.** `agent_edge/foreman_door.py` is mounted in `agent_edge/app.py`, with the 401 code `revoked`. `FORGE_ORGS` has its row in `work_plan.md` §6. The test of the wire binds.
 - **FORGE-7a, done when.** Each criterion has a test in `test/sync-inputs.test.mjs`.
   - **A1, the runner token.** `foreman connect --runner` saves a second sealed file, `connection-runner.json`, with the rules of `connection.mjs`. One `whoami` proves that the token is live and is a runner token, because the edge refuses a runner token there with a fixed text. It cannot prove the member. A file of one kind does not open as the other. `foreman disconnect` deletes both.
@@ -1150,18 +1150,35 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - **A5, nothing starts.** No command of FORGE-7a reaches the loop, sends a sync or starts a job.
 - **FORGE-7a, status (2026-12-24).** Merged as `206b5b5dff` (pull request 4960).
 - **FORGE-7b, done when.** Each criterion has a test in `test/sync-run.test.mjs`. HIGH: from here, a start order of the server starts a program on a machine.
-  - **B1, the sync takes the place of the read.** With a runner token, `foreman watch` runs the loop, and it makes no `list_agent_runs` read. Without one, nothing changes. A running watcher notices a token that comes or goes. A saved token that does not open gives one sentence, and it never brings the read back. `--once` does one sync. `--agent` and `--folder` only make the report smaller. A second watcher ends at once.
+  - **B1, the sync takes the place of the read.** With a runner token, `foreman watch` runs the loop, and it makes no `list_agent_runs` read. Without one, nothing changes. A running watcher notices a token that comes or goes. A saved token that does not open gives one sentence, and it never brings the read back. `--once` does one sync, and up to two more to tell a refusal. `--agent` and `--folder` only make the report smaller. A second watcher ends at once.
   - **B2, off.** While `foreman watch --off` holds, the sync goes on and a stop still arrives. The report then names no folder, so Metorite keeps each order `waiting`. A start order that comes down all the same starts nothing. It gets no journal file, so its lease ends and it can start later. The Foreman asks again after it made the copy of the project.
   - **B3, one plain folder.** A folder that is no git project holds one job. An order for a busy folder or a full machine is held, with no journal file, so it goes back to `waiting` when its lease ends (§5). The same holds for a second job in one copy, and for a session where a person works on. A final `refused` would lose the press, because the next press joins the `created` run and writes no order.
   - **B4, the CLIs.** The loop reads the list of CLIs again every 5 minutes. When the read fails, the last list stays.
   - **B5, the first CLI.** A CLI that can sign in to Metorite as this machine is first in the report, because `pick_agent` takes the first signed-in one. A gap stays. When Claude Code is signed out and Codex is signed in, `pick_agent` takes Codex, and the Foreman refuses the order with `agent_missing`.
   - **B6, the status.** `foreman watch --status` shows the state of the loop and the count of folders with a project. It says that a runner token starts nothing while `FORGE_ORGS` is off for the organization.
-  - **B7, what is lost.** The sync still closes an old session (`closeIdle`). It does not report the link to a session (`reportReach`), and it starts no job with `remoteControl`. The status and the first line of the watcher say so. A job of the sync has no background session, so "Open session" (STEER-2) cannot reach it. A later task adds it.
+  - **B7, the old sessions.** The sync still closes an old session (`closeIdle`). FORGE-7b reported no link and started no job with `remoteControl`. FORGE-7c does both.
   - **B8, two organizations.** `foreman connect` keeps the runner token only for the same member and the same organization. What is not known is not the same. Before each send, the loop checks that no sign-in changed. An entry of the journal names its organization, and another organization never gets it. The Foreman still cannot prove whose runner token a person pastes.
   - **B9, the right command.** Each refusal of the runner token names `foreman connect --runner`.
   - **B10, a refusal arrives.** Metorite takes a refusal only from the instance that took the order. When it offers a refused order again, the Foreman sends the result again. `--once` sends it before it ends.
 - **FORGE-7b, the switch.** A machine with a runner token no longer starts a press on its first token, also while `FORGE_ORGS` is off. The person picks the machine of the runner token. So the person saves a runner token only after the flip of FORGE-11, or accepts the gap. An answer on a run that the old read started gets no start after the switch, because that run has no start order (FORGE-6a).
-- **FORGE-7b, status (2026-12-24).** Built on branch `forge-run`, and not merged. It ships dark, because only `FORGE_ORGS` lets a start order out. No live machine and no real CLI ran it.
+- **FORGE-7b, status (2026-12-24).** Merged as `46d6e288e8` (pull request 4963). It ships dark, because only `FORGE_ORGS` lets a start order out. No live machine and no real CLI ran it.
+- **FORGE-7c, the session of a start order (task 6745).** The server does not change. The runner token holds `box:runner` alone, so it cannot report. The first token reports through `report_session_reach`. Before the claim, the run holds the connection of the seat, so a report gets 403. `claim_task` with `start_order` moves the run to the first token (`take_seat_run`).
+- **FORGE-7c, done when.** Each criterion has a test in `test/sync-run.test.mjs`.
+  - **C1, the start.** With `remoteControl` on and an adapter with `bg`, a start of the sync passes the `background`, the title and the `rememberRun` of the read path. With the setting off, or with another CLI, the job starts headless. The permission arguments are equal to those of the read path. A folder that Claude Code does not trust falls back to the headless start.
+  - **C2, the title.** The first token reads the title before the last check of `open` and of the room. A failed read, or one of more than 10 seconds, gives the plain name. It never fails the start.
+  - **C3, the report.** The first token reports the run of the order. A refusal before the claim uses no try (`MAX_REPORTS` is 6). The link never moves to another run of the task. After the claim, a later cycle reports one time.
+  - **C4, the stop.** A stop order ends a working session through `claude stop`. When the job is done and its session is open, the stop closes that session. Foreman tries a failed `claude stop` again at later syncs, up to `MAX_STOPS`. Two `revoked` answers also close the open idle sessions of the loop.
+  - **C5, no delay.** A slow or a failed report delays no sync and no stop. Two reports never overlap. An error of the first token never ends the loop.
+  - **C6, a restart.** A new Foreman adopts the live background job, starts no second one, and still reports its link. A dead supervisor gives `lost`, and its session closes.
+  - **C7, the limits.** A job whose session works counts in `maxRunning`. An idle session does not, and `closeIdle` closes it after 12 hours. The prune of the journal after 7 days leaves no session open.
+  - **C8, two organizations.** `run.json` names its organization. The Foreman sends no report with a token of another one.
+- **FORGE-7c, the limits.**
+  - A stop during the launch can take about 50 seconds: 30 for the id of the session, and 20 for `claude stop`.
+  - A run that ends before the next sync shows no link, because Metorite answers 409.
+  - Metorite sends no stop after an order reads `ended`. So the idle session stays open for up to 12 hours.
+  - A person can write to the idle session of a job that ended. That work takes no slot of `maxRunning`, as on the read path.
+  - Claude Code can refuse `claude stop` 5 times. Then Foreman gives up, and the person must close the session.
+- **FORGE-7c, status (2026-12-24).** Built on branch `forge-bg`, and not merged. It ships dark behind three things: `FORGE_ORGS`, `FORGE_STEER_ORGS` for the link, and `remoteControl` on the machine, which is off by default. Only a fake Claude Code ran it.
 - **The rules of the review (2026-12-11).** A start time that cannot be read is not known, and the heartbeat of the job then decides. Only a known start time that differs makes a job `lost`. A wait and the polite stop use a monotonic clock. A result goes after 7 days only when Metorite had it. The journal holds at most 2000 files (`JOURNAL_MAX`). The check for an administrator fails closed.
 - **The lock file.** `forge/loop.lock` holds the pid and the start time of the loop. A hard link puts the whole text in place, so no reader sees an empty lock. A second loop ends at once. The loop touches the lock at each step of its wait.
 - **A takeover of the lock.** A new loop takes the lock only when its process is gone or its known start time differs. A lock with no start time, or one that does not read, goes only after 15 minutes with no touch. The taker first makes `loop.lock.take` with `wx`, so one taker goes on at a time. It removes the lock only when the text is still the text that it judged. So one loop holds the lock at a time.
@@ -1973,6 +1990,7 @@ Verify, after §16 item 1:
 - 2026-12-23. FORGE-CLI (task 6573): §20, what updates Claude Code on a box, the design and the slices CLI-1 to CLI-4.
 - 2026-12-23. FORGE-CLI-2 (task 6653): §20.4, the update command. The daily check moves to CLI-2b (task 6663). The command is built, and its test uses a fake `claude`.
 - 2026-12-23. CLI-3a (task 6676): §20.5, the versions on the machine row, dark behind `FORGE_CLI_ORGS`. "Update now" stays in task 6654.
+- 2026-12-24. FORGE-7c (task 6745): a start order of the sync starts a session that a person can open, and the first token reports its link (§11.9, §14.2 FORGE-7).
 - 2026-12-24. FORGE-7b (task 5960): with a runner token, `foreman watch` runs the sync in place of the read. §13 rows 2 and 13 are done (§14.2 FORGE-7).
 - 2026-12-23. CLI-3 (task 6654): §20.6, the design of "Update now", with the slices CLI-3b, CLI-3c and CLI-3d. A new flag `FORGE_CLI_UPDATE_ORGS` gates the act. No code.
 - 2026-12-23. CLI-3b (task 6654): the server of "Update now" is built, dark. §13 row 19 records the change to D268.3 and §5.2, and it waits for the owner. The audit of the spec changed §20.6 in nine places.
