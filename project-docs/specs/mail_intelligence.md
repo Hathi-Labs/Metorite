@@ -240,7 +240,7 @@ Each row needs an amount, the same type and the same currency. "Agree" means tha
 - Too low: two requests for parts of one invoice, one in the text and one in a scan. They have one number and two amounts. The answer names the scan.
 - A scan is judged one time. When its true document comes later, it stays in doubt. A late file with real words that says INR 6,000 gets its own clear row, and the row in doubt stays beside it. The total is then right for that order, and the answer still names the scan.
 - Not named: two people at one free-mail host each send a scan in doubt with one number and one amount. The two have one key, so the answer names the first one only.
-- Too high: the body gives INR 5,000 with no number, a good scan gives PO-77 for 5,000, and a LATE second copy reads PO-77 for 6,000. The good scan took the row of the body, so no text is stored, and the second copy counts. In one read of the mail, the second copy is in doubt (MIQ-9o).
+- Too high: the body gives INR 5,000 with no number, and a good scan gives PO-77 for 5,000. A LATE second copy reads PO-77 for 6,000. The good scan took the row of the body, so no text is stored, and the second copy counts. In one read of the mail, the second copy is in doubt (MIQ-9o).
 - Too low: the body asks for INR 5,000 with no number. One scan asks for INR 5,000 for INV-9, and another scan asks for a second part of INR 6,000 for INV-9. The second part is in doubt, and the answer names it.
 - With a body such as "see attached", only the wrong figure exists. The total holds it, and the total line says that a fact needs a check.
 - Too high: the scan and the text have two different types, or they are in two mails.
@@ -784,7 +784,7 @@ These cases stay apart:
 1. Write each digit as 0 to 9, and each letter in lower case.
 2. Split the number into runs of digits and runs of letters. Each other character goes, and it stays a border. A letter beside a digit is a border too.
 3. Remove the zeros at the start of each run of digits. ⚠️ Only in one mail or in one real thread. In two mails of two threads the zeros stay. An empty thread id is no thread.
-4. Remove a label at the start, only while a digit is behind it. Each type loses "no", "nr", "num", "number" and "ref". A PO also loses "po", "p.o.", "purchase order" and "order". An invoice, a request and a payment also lose "inv", "invoice", "tax invoice" and "bill". A credit note also loses "cn", "credit note" and "credit memo".
+4. Remove a label at the start, only while a digit is behind it. Each type loses "no", "nr", "num", "number" and "ref". A PO also loses "po", "p.o.", "pono", "purchase order" and "order". An invoice, a request and a payment also lose "inv", "invno", "invoice", "tax invoice" and "bill". A credit note also loses "cn", "credit note" and "credit memo".
 5. Join the runs with one space.
 
 A number with no digit, such as "verbal", has no form. The code compares its text, as before. The code stores no form, and the answer shows the number as the mail wrote it.
@@ -805,7 +805,7 @@ This table is for a PO:
 
 - ⚠️ **A form alone never joins two orders.** The type, the amount, the currency and the mailbox must be equal too. The sender must be of the same company, or the same address at a free-mail host.
 - ⚠️ **Two vendors behind one sender.** A colleague forwards INV-001 of vendor A, and later INV-1 of vendor B, with one amount. The sender has one domain. In two threads the zeros are the only proof of the second order, so the two stay two.
-- **Two forms in one source** are one fact. The one with more of the direction, the counterpart and the due date stays, and else the first. The other one gets no write, because a write of the same source replaces each field of the row.
+- **Two forms in one source** are one fact. The one with a due date stays. Then the one with more of the direction and the counterpart stays, and else the first. It stays as one whole fact with its own quote. The other one gets no write, because a write of the same source replaces each field of the row.
 - ⚠️ **Money that moved.** Another form of the number joins a `payment_confirmation` or a `credit_note` only inside ONE mail. Two mails with "INV-9" and "INV 9" can be two equal parts of one invoice. The same spelling in two mails counts once, as before.
 - **The key does not change.** The write looks for a stored row of the same order, under the lock of the mailbox. A match keeps its row, its key, its quote and its mark. With no match, the new row gets the key of before. So a row of before takes a new form. A row with a number alone never adds to the fold of All inboxes, compared with the exact keys. A chase with no number can ("Wrong counts that stay").
 - **Which row.** First a row of the same company. In these, first the row of this source, so a new read keeps it. A row that the member dismissed goes last. Then the oldest. A row of ANOTHER person at a free-mail host is used only when the spelling is equal, as before.
@@ -928,6 +928,9 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - Too high (MIQ-9o): a receipt that comes again in a new mail with another form of its number.
 - ⚠️ Too low (MIQ-9o): one company has two series, such as INV-7 and BILL-7, or PO-77 and Order 77. With one amount, the two orders count once.
 - Too low (MIQ-9o): two orders in one mail or one thread that differ only in their zeros, such as A00B1 and A0B1.
+- ⚠️ Too low (MIQ-9o): two vendors in ONE mail or ONE thread, with one amount and one form. "INV-001" of one vendor and "1" of the other count once.
+- ⚠️ Too low: two vendors behind one sender, with one exact number and one amount. Task 6793 owns the repair.
+- Dark (MIQ-9o): a mail gives INV-001 for 5,000, and a scan in it gives INV-1 for 6,000. The scan is in doubt. When it is a real second order, it is outside the total, and the answer names it.
 - Too low (MIQ-9o): two orders that differ only in a symbol, such as "PO-77*" and "PO-77", with one company and one amount.
 - Too low (MIQ-9o): a company that starts its numbers again each year. "INV-1" of one year and "INV 1" of the next, with one amount, count once.
 - ⚠️ Too low (MIQ-9o): colleagues who forward the invoices of many vendors. "INV-1" of one vendor and "1" of another, with equal zeros and one amount, count once.
