@@ -240,7 +240,7 @@ These are the rows of the board before D118. Each row keeps its ID, so a spec th
 | WS | Workstream | State | Owning spec | Gates · next |
 |---|---|---|---|---|
 | WS-0 | Documentation remediation (the old §5) | ✅ done | none | now in WS-DOC |
-| WS-1 | Action Broker truth and completion (BO-1) | 🟢 open | none, the BO checklist is in git | now in WS-TO (WS-1e) |
+| WS-1 | Action Broker truth and completion (BO-1) | 🟢 open | `specs/waiting_on_me.md` §8 | now in WS-TO (WS-1e) |
 | WS-2 | Secrets (BO-8): rotate, purge, fail closed | 🟢 open | `docs/secrets_drop.md` §6 (the startup check) | now in WS-TS (WS-2d) · 574: shadow |
 | WS-3 | Isolation ladder (BO-7, HH-6, T0 to T2) | 🟢 open | `specs/permissions_sandbox_b6.md` §P5 | now in WS-TO (WS-3a, WS-3b) |
 | WS-4 | Event-bus consumer and durable queue (BO-20) | 🟢 open | none, the BO checklist is in git | now in WS-BRIEF (BR-1a) |
@@ -8103,7 +8103,12 @@ token) · enforcement flips (`ACTION_BROKER_ENFORCE` — ⚠️ **still UNSAFE a
 2026-08-11 and blocked on BO-1d**, not merely owner-gated: three `/tasks`
 endpoints hard-500 and one write is silently swallowed because their callers
 never read `_broker_gate`'s pending marker. BO-1a + BO-1b landed and did not
-close this; see WS-1 and checklist §BO-1d · `AGENT_PERMISSION_MODE=
+close this. See WS-1 and checklist §BO-1d. ⚠️ **A second blocker (2026-12-24,
+AP-BUG-4): a failed CRM create can make a duplicate in Zoho.** A create that
+raises after the Zoho call leaves the native row dirty. `pending_action_for`
+(`routes/crm/broker_handlers.py`) sees only `pending` rows, so the next sync
+offers a new card. A second approve then creates the record again. Close this
+before the flip · `AGENT_PERMISSION_MODE=
 enforce`, `MEM0_ENABLED`, `GRAPHITI_ENABLED`, `WHATSAPP_ENRICHMENT`,
 `SKILLS_FAIL_CLOSED` — the WS-23 fail-closed default-profile flip; review
 `skills_scope_out.md` §3 dynamic-agent rows first · `SKILLS_INDEX_ONLY` —
