@@ -1000,6 +1000,9 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     # STU-MCP S1 (ai_studio.md §6.9). The publish route reads a raw body too.
     ("studio_publish", "tree_sha"),
     ("studio_publish", "notes"),
+    # STU-MCP S3b-2: the publish that migrates. The route reads a raw body.
+    ("studio_publish", "backup_id"),
+    ("studio_publish", "remove_objects"),
 })
 
 #: The reads of EA-15 (§12.4). Each composes routes that are already in
