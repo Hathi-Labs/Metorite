@@ -8,10 +8,10 @@ import type { PickedFile, Row, StudioDataDoor } from "@cc/ui/blocks";
 import {
   MAX_FILES, MAX_NEW_PHOTOS, NO_VIEWER, afterPlan, askedCode, boxOf, changeDone, changePlan, changedSince, checkOf, clearBox, copyOf, createdId, distinct, draftOf, draftProblems,
   earlyText, editFormOf, editProblems, fitBoxes, goneText, hasRoom, linesOf, movedOn, nameOf, newKey, newSurvey, nextAt, noBoxes, realWork, relocked, savePlan, searched, settle, settledBoxes, staleNotice,
-  surveyFormOf, surveyRowOf, surveyorChoices, takes, typedIn, viewerEmail, withLostFile, workCount, workMoved, workText,
+  surveyFormOf, surveyRowOf, surveyorChoices, takes, typedIn, viewerEmail, withLostFile, workCount, workMoved, workText, words,
   type Action, type Author, type Boxes, type Checked, type Draft, type EditForm, type Notice, type Plan, type Sent, type Settled, type SurveyForm, type SurveyRow, type Work,
 } from "./data";
-import { InView, SurveyEditor } from "./editor";
+import { Hint, InView, SurveyEditor } from "./editor";
 import { FIRST_SAVE_TEXT, READ_FAILED, sendOnce, type LostWrites } from "./lost";
 import { MySurveysPage, NeedsActionPage, RowBadges, SurveyButton, oneLine, progressText, waitingOn, type OpenProblem, type PageProps } from "./pages";
 import { isSampleId, sampleForms, sampleRows } from "./samples";
@@ -103,11 +103,13 @@ type Open =
 const viewOf = (form: SurveyForm): Open => ({ mode: "view", form, panel: null });
 const openId = (o: Open | null): string | undefined => (!o ? undefined : o.mode === "view" ? o.form.id : o.survey?.id);
 
+const bad = (title: string, text?: string): Notice => ({ tone: "error", title, text });
+
 function notSaved(message: string | undefined, what: string): Notice {
   const title = `${what} is not saved`;
-  if (/declined/i.test(message ?? "")) return { tone: "error", title, text: "You declined the change. Do it again when you are ready." };
-  if (/survey number already/i.test(message ?? "")) return { tone: "error", title, text: "Its number was taken, so the page made a new one. Save it again." };
-  return { tone: "error", title, text: `${message ?? "The change did not go through."} Try again.` };
+  if (/declined/i.test(message ?? "")) return bad(title, "You declined the change. Do it again when you are ready.");
+  if (/survey number already/i.test(message ?? "")) return bad(title, "Its number was taken, so the page made a new one. Save it again.");
+  return bad(title, `${message ?? "The change did not go through."} Try again.`);
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -124,6 +126,7 @@ function Message(props: { title: string; text: string; icon?: string; bad?: bool
   );
 }
 
+type Cell = { row: SurveyRow };
 type PageId = "mine" | "lead" | "surveys";
 type Show = "open" | "late" | "review" | "problems" | "accepted" | "cancelled" | "all";
 const BACK: Record<PageId, string> = { mine: "My surveys", lead: "Needs action", surveys: "All surveys" };
@@ -373,18 +376,18 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       setOpening(null);
       patch(row.id, fresh);
       if (!fresh) {
-        setNotice({ tone: "error", title: `${row.label} is not in the app any more`, text: "Another member took it out." });
+        setNotice(bad(`${row.label} is not in the app any more`, "Another member took it out."));
         return null;
       }
       lost.current.delete(row.id);
       const early = earlyText(settleOpen(row.id, fresh.form, null));
       setOpen(viewOf(fresh.form));
-      if (early) setNotice({ tone: "error", title: `Check ${nameOf(fresh.form)}`, text: early });
+      if (early) setNotice(bad(`Check ${nameOf(fresh.form)}`, early));
       return early ? null : fresh.form;
     } catch {
       if (at !== openRun.current) return null;
       setOpening(null);
-      setNotice({ tone: "error", title: `${row.label} did not open`, text: "Its checklist and its history did not load. Check the connection, then try again." });
+      setNotice(bad(`${row.label} did not open`, "Its checklist and its history did not load. Check the connection, then try again."));
       return null;
     }
   };
@@ -395,7 +398,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (!loaded || busy) return;
     turn();
     if (!myEmail) {
-      setNotice({ tone: "error", title: "You cannot plan a survey here", text: NO_VIEWER });
+      setNotice(bad("You cannot plan a survey here", NO_VIEWER));
       return;
     }
     setOpen({ mode: "edit", edit, before: copied ? newSurvey(today) : edit, survey: null, copied });
@@ -417,7 +420,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     } catch {
       if (at !== openRun.current) return;
       setOpening(null);
-      setNotice({ tone: "error", title: `${code} could not be looked up`, text: "Check the connection, then press Enter again." });
+      setNotice(bad(`${code} could not be looked up`, "Check the connection, then press Enter again."));
     }
   };
   const onSearchKey = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -430,7 +433,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const changeWork = (change: (work: Work) => Work, place = "page"): boolean => {
     if (!survey || busy || working.current) return false;
     const next = { ...held.current, work: change(held.current.work) };
-    const room = hasRoom(survey, held.current, next, author(), uploading.current ? 1 : 0);
+    // A letter of Hindi takes three bytes and a space one. So a box that refused a letter takes no space alone, and its message stays.
+    const room = hasRoom(survey, held.current, next, author(), uploading.current ? 1 : 0, full === place ? 16 : 0);
     setFull(room ? "" : place);
     if (room) setBoxes(next);
     return room;
@@ -497,7 +501,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         return { ...o, form: { ...o.form, lines }, end: !added.length || lines.length > MAX_OFFSET };
       });
     } catch {
-      if (at === openRun.current) setNotice({ tone: "error", title: "The older lines did not load", text: "Check the connection, then try again." });
+      if (at === openRun.current) setNotice(bad("The older lines did not load", "Check the connection, then try again."));
     } finally {
       if (at === openRun.current) setLoadingOlder(false);
     }
@@ -540,8 +544,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       read = await readSurvey(door, id);
     } catch {
       setNotice(sent.current.has(id)
-        ? { tone: "error", title: `The change to ${name} may be saved`, text: [READ_FAILED, w.draft ? "What you entered is still on this page." : ""].filter(Boolean).join(" ") }
-        : { tone: "error", title: `${name} could not be checked`, text: "Nothing is saved, and what you entered is still here. Check the connection, then try again." });
+        ? bad(`The change to ${name} may be saved`, words(READ_FAILED, w.draft ? "What you entered is still on this page." : ""))
+        : bad(`${name} could not be checked`, "Nothing is saved, and what you entered is still here. Check the connection, then try again."));
       return false;
     }
     if (!changedSince(before, read?.form ?? null)) return true;
@@ -551,7 +555,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       sent.current.delete(id);
       const typed = typedIn(w.boxes ?? noBoxes(), before).length ? "What you entered is not kept." : "";
       const lostFile = showAfter(null, id, at);
-      setNotice(withLostFile({ tone: "error", title: `${name} is not in the app any more`, text: ["Another member took it out. Nothing is saved.", typed].filter(Boolean).join(" ") }, lostFile));
+      setNotice(withLostFile(bad(`${name} is not in the app any more`, words("Another member took it out. Nothing is saved.", typed)), lostFile));
       return false;
     }
     const fresh = read.form;
@@ -580,7 +584,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       if (w.before) sent.current.set(key, [...(sent.current.get(key) ?? []), { plan: w.plan, draft: w.draft }]);
       const res = await run(w.plan, key);
       if (res.unsure) {
-        if (await checkFresh(w, at, "unsure")) setNotice({ tone: "error", title: `${w.what} may not be saved`, text: res.message });
+        if (await checkFresh(w, at, "unsure")) setNotice(bad(`${w.what} may not be saved`, res.message));
         return;
       }
       // The end of this write is known. An earlier one can still be open.
@@ -609,22 +613,23 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       }
       const lostFile = showAfter(next, id, at, !!draft && (boxOf(draft.action) === "work" || draft.action === "solve"));
       if (res.edited) {
-        setNotice(withLostFile({ tone: "error", title: `Check ${next ? nameOf(next) : ""}`.trim(), text: FIRST_SAVE_TEXT }, lostFile));
+        setNotice(withLostFile(bad(`Check ${next ? nameOf(next) : ""}`.trim(), FIRST_SAVE_TEXT), lostFile));
         return;
       }
       if (!next) {
         const typed = w.before && typedIn(rest, w.before).length ? "What you entered in the other forms is not kept." : "";
-        setNotice(withLostFile({ ...w.done, text: ["It is saved, but the page could not read it again. Open it from the list to check it.", typed].filter(Boolean).join(" ") }, lostFile));
+        setNotice(withLostFile({ ...w.done, text: words("It is saved, but the page could not read it again. Open it from the list to check it.", typed) }, lostFile));
         return;
       }
       // An earlier write that landed late shows in this read. A change of the survey took its place, so there is no news then.
-      const early = w.before ? earlyText(settleOpen(key, next, null)) : "";
-      const gone = w.before ? [goneText(rest, w.before, next), workMoved(w.before, realWork(rest.work, next), next)].filter(Boolean).join(" ") : "";
-      setNotice(withLostFile(early && !draft ? { tone: "error", title: `Check ${nameOf(next)}`, text: `${w.done.title}. ${early}` }
-        : { ...w.done, tone: gone ? "warning" : w.done.tone, text: [w.done.text, gone].filter(Boolean).join(" ") || undefined }, lostFile));
+      const ends = w.before ? settleOpen(key, next, null) : null;
+      const early = ends ? earlyText(ends) : "";
+      const gone = w.before ? words(goneText(rest, w.before, next), workMoved(w.before, realWork(rest.work, next), next, ends?.mine)) : "";
+      setNotice(withLostFile(early && !draft ? bad(`Check ${nameOf(next)}`, `${w.done.title}. ${early}`)
+        : { ...w.done, tone: gone ? "warning" : w.done.tone, text: words(w.done.text, gone) || undefined }, lostFile));
     } catch {
       if (openRun.current === at) setLeaving(null);
-      setNotice({ tone: "error", title: `${w.what} may not be saved`, text: "The connection dropped. Open the survey from the list to check, then try again." });
+      setNotice(bad(`${w.what} may not be saved`, "The connection dropped. Open the survey from the list to check, then try again."));
     } finally {
       working.current = false;
       setResting(true);
@@ -640,7 +645,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const count = Object.keys(wrong).length;
     const plan = savePlan(edit, author(), before);
     if (!myEmail || !plan || count) {
-      setNotice({ tone: "error", title: "The survey is not saved yet", text: !myEmail ? NO_VIEWER : wrong.same ?? `Fix ${count === 1 ? "the field" : "the fields"} marked in red, then try again.` });
+      setNotice(bad("The survey is not saved yet", !myEmail ? NO_VIEWER : wrong.same ?? `Fix ${count === 1 ? "the field" : "the fields"} marked in red, then try again.`));
       return;
     }
     const name = nameOf(edit);
@@ -653,10 +658,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setTried({ action, item });
     const by = author();
     if (!myEmail) {
-      setNotice({ tone: "error", title: "Nothing is saved", text: NO_VIEWER });
+      setNotice(bad("Nothing is saved", NO_VIEWER));
       return;
     }
-    const wrong = draftProblems(form, draft);
+    const wrong = draftProblems(form, draft, by);
     if (Object.keys(wrong).length) {
       // The problem can stand on another tab than the button.
       if (Object.keys(wrong).some((k) => k.startsWith("fix-")) || (wrong.typing && !typed.typing.item.trim())) setTab("measure");
@@ -675,7 +680,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       setFull("");
       setBoxes(fitBoxes(rest, next));
       setResting(true);
-      setNotice({ ...done, text: [done.text, goneText(rest, form, next), "Nothing is saved, because this is a sample."].filter(Boolean).join(" ") });
+      setNotice({ ...done, text: words(done.text, goneText(rest, form, next), "Nothing is saved, because this is a sample.") });
       return;
     }
     if (left <= 0) return;
@@ -687,7 +692,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const form = await openSurvey({ id: row.id, label: nameOf(row) });
     if (!form) return;
     if (form.status !== row.status || form.day !== row.day || form.surveyor !== row.surveyor) {
-      setNotice({ tone: "error", title: `${nameOf(form)} changed. Check it, then try again.`, text: "Somebody else changed this survey. Nothing is saved." });
+      setNotice(bad(`${nameOf(form)} changed. Check it, then try again.`, "Somebody else changed this survey. Nothing is saved."));
       return;
     }
     send(form, "start", "", noBoxes(), true);
@@ -788,7 +793,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         </ul>
         {list.length > phoneRows ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-muted-foreground">{`The first ${phoneRows} of ${list.length} surveys show. Search to find the others.`}</p>
+            <Hint>{`The first ${phoneRows} of ${list.length} surveys show. Search to find the others.`}</Hint>
             <Button variant="secondary" size="sm" onClick={() => setPhoneRows((n) => n + PHONE_ROWS)}>Show more surveys</Button>
           </div>
         ) : null}
@@ -801,7 +806,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           columns={[
             {
               key: "site", header: "Survey", minWidth: "13rem",
-              cell: ({ row }: { row: SurveyRow }) => (
+              cell: ({ row }: Cell) => (
                 <span className="flex min-w-0 flex-col gap-0.5">
                   {/* The site is the keyboard way into the row: the click of a table row reaches no key. */}
                   <button type="button" disabled={busy} onClick={(e) => { e.stopPropagation(); openRow(row); }}
@@ -813,14 +818,14 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
               ),
             },
             {
-              key: "day", header: "Day", cell: ({ row }: { row: SurveyRow }) => (
+              key: "day", header: "Day", cell: ({ row }: Cell) => (
                 <span className="flex min-w-0 flex-col gap-0.5"><span className="text-foreground">{nearDay(row.day, today)}</span><span className="text-xs font-medium text-destructive">{lateText(row, today)}</span></span>
               ),
             },
-            { key: "surveyorName", header: "Surveyor", cell: ({ row }: { row: SurveyRow }) => <span className={row.surveyor ? "text-foreground" : "text-muted-foreground"}>{row.surveyorName || row.surveyor || "Nobody yet"}</span> },
-            { key: "openItems", header: "Checklist", sortable: false, cell: ({ row }: { row: SurveyRow }) => <span className="text-muted-foreground">{progressText(row)}</span> },
-            { key: "address", header: "Address", truncate: true, cell: ({ row }: { row: SurveyRow }) => <span className="text-muted-foreground">{oneLine(row.address)}</span> },
-            { key: "status", header: "Status", sortable: false, cell: ({ row }: { row: SurveyRow }) => <RowBadges row={row} today={today} /> },
+            { key: "surveyorName", header: "Surveyor", cell: ({ row }: Cell) => <span className={row.surveyor ? "text-foreground" : "text-muted-foreground"}>{row.surveyorName || row.surveyor || "Nobody yet"}</span> },
+            { key: "openItems", header: "Checklist", sortable: false, cell: ({ row }: Cell) => <span className="text-muted-foreground">{progressText(row)}</span> },
+            { key: "address", header: "Address", truncate: true, cell: ({ row }: Cell) => <span className="text-muted-foreground">{oneLine(row.address)}</span> },
+            { key: "status", header: "Status", sortable: false, cell: ({ row }: Cell) => <RowBadges row={row} today={today} /> },
           ]}
           data={list as unknown as Row[]}
         />
@@ -828,9 +833,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     </>
   );
 
-  const chips: readonly { id: Show; label: string; count: number }[] = [
-    { id: "open", label: "Open", count: summary.open }, { id: "late", label: "Late", count: summary.late }, { id: "review", label: "In review", count: summary.review }, { id: "problems", label: "With problems", count: summary.problems },
-    { id: "accepted", label: "Accepted", count: summary.accepted }, { id: "cancelled", label: "Cancelled", count: summary.cancelled }, { id: "all", label: "All", count: summary.all },
+  const chips: readonly [Show, string][] = [
+    ["open", "Open"], ["late", "Late"], ["review", "In review"], ["problems", "With problems"],
+    ["accepted", "Accepted"], ["cancelled", "Cancelled"], ["all", "All"],
   ];
   const samplesButton = !real.length && samplesHidden ? <Button variant="ghost" size="sm" onClick={() => setSamplesHidden(false)}>Show the samples</Button> : null;
   const firstSurvey = (
@@ -850,14 +855,14 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           search={q}
           onSearchChange={(text) => { setQ(text); setMissed(null); setPhoneRows(PHONE_ROWS); }}
           searchPlaceholder="Search the surveys"
-          filters={chips.map((c) => ({ id: c.id, label: c.label, count: c.count, active: show === c.id }))}
+          filters={chips.map(([id, label]) => ({ id, label, count: summary[id], active: show === id }))}
           onFilterToggle={(id) => { setShow(id as Show); setPhoneRows(PHONE_ROWS); }}
           sort={{ options: [{ id: "day", label: "Day" }, { id: "site", label: "Site" }], value: sort, onChange: setSort }}
         />
       </div>
       {missed ? note(`No survey has the number ${missed}`, "Check it, then press Enter again.") : null}
       {capped.closed && (show === "accepted" || show === "cancelled" || show === "all" || !!q.trim()) ? (
-        <p className="text-xs text-muted-foreground">This list does not hold each survey that is accepted or cancelled. It holds the newest 500, and older ones with an open problem. To open any other one, enter its whole number and press Enter.</p>
+        <Hint>This list does not hold each survey that is accepted or cancelled. It holds the newest 500, and older ones with an open problem. To open any other one, enter its whole number and press Enter.</Hint>
       ) : null}
       {shown.length ? listOf(shown) : missed ? null : (
         <EmptyState icon="SearchX" title="No survey matches here"
@@ -892,7 +897,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         <SurveyEditor {...pickProps} form={open.edit} saved={open.survey} copied={open.copied} choices={choices} today={today} problems={tried === "edit" ? editProblems(open.edit, open.survey) : {}} busy={busy}
           onChange={(change) => setOpen((o) => (o?.mode === "edit" ? { ...o, edit: change(o.edit) } : o))} />
       ) : (
-        <SurveyView {...pickProps} key={open.form.id} form={open.form} sample={sample} today={today} email={myEmail} choices={sample ? surveyorChoices([], me) : choices}
+        <SurveyView {...pickProps} key={open.form.id} form={open.form} sample={sample} today={today} email={myEmail} author={author()} choices={sample ? surveyorChoices([], me) : choices}
           busy={busy} resting={resting} canWrite={sample || left > 0} block={myEmail ? null : NO_VIEWER} tab={tab} onTab={setTab} full={full}
           panel={open.panel} onPanel={(panel) => { setTried(null); setOpen((o) => (o?.mode === "view" ? { ...o, panel } : o)); }} boxes={boxes} onBoxes={setBoxes} onWork={changeWork}
           tried={tried === "edit" ? null : tried} onSend={(action, item = "") => send(open.form, action, item, held.current)}
@@ -901,7 +906,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     </div>
   ) : null;
 
-  const openTitle = !open ? undefined : open.mode === "edit" ? (open.survey ? open.survey.code : "New survey") : [open.form.code, sample ? "(sample)" : ""].filter(Boolean).join(" ");
+  const openTitle = !open ? undefined : open.mode === "edit" ? (open.survey ? open.survey.code : "New survey") : words(open.form.code, sample ? "(sample)" : "");
   const badge = (n: number) => (n ? String(n) : undefined);
 
   return (

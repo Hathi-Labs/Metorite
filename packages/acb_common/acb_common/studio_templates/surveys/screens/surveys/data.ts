@@ -148,12 +148,15 @@ export interface SurveyForm extends Omit<SurveyRow, "id" | "sample"> {
 export const NOBODY: Person = { email: "", name: "" };
 
 const str = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
-const words = (...parts: string[]): string => parts.filter(Boolean).join(" ");
+/** The parts that are not empty, with a space between them. */
+export const words = (...parts: (string | undefined)[]): string => parts.filter(Boolean).join(" ");
 const whole = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0);
 const linkOf = (v: unknown): string => str(v && typeof v === "object" ? (v as { id?: unknown }).id : v);
 const dayOf = (v: unknown): string => (isDay(str(v).slice(0, 10)) ? str(v).slice(0, 10) : "");
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 type RawRow = Record<string, unknown>;
+/** A record with no entry of one id. */
+export const without = <T,>(all: Record<string, T>, id: string): Record<string, T> => Object.fromEntries(Object.entries(all).filter(([k]) => k !== id));
 
 let seq = 0;
 export function newKey(): string {
@@ -322,7 +325,8 @@ export function editFormOf(v: SurveyForm): EditForm {
 /** A long name, for the size of a save when nobody sends it yet. */
 const ANYONE: Author = { name: "x".repeat(40), email: "x".repeat(40), now: 0 };
 const TOO_LONG = (max: number) => `Keep it under ${max.toLocaleString("en-IN")} characters.`;
-const labelKey = (label = "") => label.trim().toLowerCase();
+/** Two items with the same key are the same question: the case and the spaces of a label do not count. */
+export const labelKey = (label = "") => label.trim().replace(/\s+/g, " ").toLowerCase();
 
 /** A text that is no whole email. The surveyor box holds it as a name with no email. */
 const surveyorProblem = (p: Person): string => (!p.email && p.name ? "Enter a whole email, such as name@company.in, or choose Nobody yet." : "");
@@ -344,7 +348,9 @@ export function editProblems(form: EditForm, saved: SurveyForm | null = null): R
   }
   if (!form.checks.length) out.checks = "Add one item or more, or start from a ready checklist.";
   // An answer whose item left comes back as an item of its own, so a saved list can be longer. It never blocks another edit.
-  if (form.checks.length > Math.max(MAX_ITEMS, saved?.checks.length ?? 0)) out.checks = `A checklist holds at most ${MAX_ITEMS} items. Remove ${form.checks.length - MAX_ITEMS} of them.`;
+  const most = Math.max(MAX_ITEMS, saved?.checks.length ?? 0);
+  const extra = form.checks.length - most;
+  if (extra > 0) out.checks = most > MAX_ITEMS ? `This checklist takes no more items. Remove ${extra} that you added.` : `A checklist holds at most ${MAX_ITEMS} items. Remove ${extra} of them.`;
   if (form.files.length > MAX_FILES) out.files = `A survey holds at most ${MAX_FILES} drawings and papers. Remove one first.`;
   if (saved && !Object.keys(out).length && !changedDetails(form, saved).length) out.same = "Nothing is different yet.";
   const plan = Object.keys(out).length ? null : savePlan(form, ANYONE, saved);
@@ -466,12 +472,16 @@ export interface NewReading {
   unit: string;
   at: string;
 }
-/** The words and the item of a photo. `of` is the item in words, and `from` the row of an item that left. */
+/**
+ * The words and the item of a photo. `of` is the item in words, as for an answer. When that item left the list, `was` keeps its
+ * words and `from` its row, and the photo waits with no item, or a stored one at its stored item.
+ */
 export interface ShotBox {
   label: string;
   item: string;
   of: string;
   from?: string;
+  was?: string;
 }
 export interface NewPhoto extends FileItem, ShotBox {
   at: string;
@@ -495,6 +505,7 @@ export interface Work {
 
 export const noWork = (): Work => ({ answers: {}, items: [], readings: [], fixes: {}, drops: [], photos: [], photoFixes: {}, photoDrops: [] });
 
+/** Each box that a member fills on the page of a survey. A save or a refusal clears only what it stored. */
 export interface Boxes {
   work: Work;
   /** The measurement and the item that the member types and did not add yet. The unit stays for the next one. */
@@ -510,10 +521,14 @@ export function noBoxes(unit = "m"): Boxes {
 }
 
 /**
- * The work over a survey as it is now: without what the survey holds already, and without a row that left it. An answer whose
- * item left or has other words becomes an item of its own, so it never stands under another question.
+ * The work over a survey as it is now: without what the survey holds already, and without a row that left it. Each part of the
+ * page reads the work through this function, so the boxes can be out of date and no save is.
+ *
+ * An answer whose item left or has other words becomes an item of its own, so it never stands under another question. When the
+ * old words come back, the answer and the photos go back to them. `waiting`: keep the move of a stored photo to an item that
+ * left. Only the boxes of the page hold it.
  */
-export function realWork(w: Work, v: SurveyForm): Work {
+export function realWork(w: Work, v: SurveyForm, waiting = false): Work {
   const some = <T,>(all: Record<string, T>, keep: (id: string, box: T) => boolean) => Object.fromEntries(Object.entries(all).filter(([id, box]) => keep(id, box)));
   const byWords = (label: string) => v.checks.find((c) => labelKey(c.label) === labelKey(label));
   const stands = (id: string, of: string) => v.checks.some((c) => c.id === id && labelKey(c.label) === labelKey(of));
@@ -527,10 +542,12 @@ export function realWork(w: Work, v: SurveyForm): Work {
     if (!there) items.push(i);
     else if (given(i)) answers[there.id] = { answer: i.answer, note: i.note, at: i.at, of: there.label };
   }
+  // `old` is the stored item of a photo. A new photo has none.
   const shot = <T extends ShotBox>(p: T, old = ""): T => {
-    if (!p.item || p.item === old || stands(p.item, p.of)) return p;
-    const there = byWords(p.of);
-    return { ...p, item: there?.id ?? old, of: there?.label ?? "", from: p.item };
+    if (!p.was && (!p.item || p.item === old || stands(p.item, p.of))) return p;
+    const was = p.was || p.of;
+    const there = byWords(was);
+    return there ? { ...p, item: there.id, of: there.label, from: undefined, was: undefined } : { ...p, item: old, of: v.checks.find((c) => c.id === old)?.label ?? "", from: p.from ?? p.item, was };
   };
   const drops = w.drops.filter((id) => v.readings.some((r) => r.id === id));
   const photoDrops = w.photoDrops.filter((id) => v.photos.some((p) => p.id === id));
@@ -539,15 +556,16 @@ export function realWork(w: Work, v: SurveyForm): Work {
     answers: some(answers, (id, a) => v.checks.some((c) => c.id === id && (c.answer !== a.answer || c.note.trim() !== a.note.trim()))), items, readings: w.readings,
     fixes: some(w.fixes, (id, f) => !drops.includes(id) && v.readings.some((r) => r.id === id && (r.label !== f.label.trim() || r.unit !== f.unit.trim() || typedValue(f.value) !== r.value))),
     drops, photos: w.photos.filter((p) => !p.id || !v.photos.some((x) => x.file === p.id)).map((p) => shot(p)),
-    photoFixes: some(fixes, (id, f) => !photoDrops.includes(id) && v.photos.some((p) => p.id === id && (p.label !== f.label.trim() || p.item !== f.item))), photoDrops,
+    photoFixes: some(fixes, (id, f) => !photoDrops.includes(id) && v.photos.some((p) => p.id === id && ((waiting && !!f.was) || p.label !== f.label.trim() || p.item !== f.item))), photoDrops,
   };
 }
 
-/** Put the answer of an item that left on the row that stands in its place now. Its photos go with it. */
+/** Put the answer of an item that left on the row that stands in its place now. The photos of the same words go with it. */
 export function putOn(w: Work, key: string, c: Check): Work {
   const i = w.items.find((x) => x.key === key);
+  const shot = <T extends ShotBox>(p: T): T => (i && p.was && p.from === c.id && labelKey(p.was) === labelKey(i.label) ? { ...p, item: c.id, of: c.label, from: undefined, was: undefined } : p);
   return !i ? w : { ...w, items: w.items.filter((x) => x !== i), answers: { ...w.answers, [c.id]: { answer: i.answer, note: i.note, at: i.at, of: c.label } },
-    photos: w.photos.map((p) => (p.from === c.id && !p.item ? { ...p, item: c.id, of: c.label } : p)) };
+    photos: w.photos.map(shot), photoFixes: Object.fromEntries(Object.entries(w.photoFixes).map(([id, p]) => [id, shot(p)])) };
 }
 
 export function workCount(w: Work): number {
@@ -577,6 +595,7 @@ export interface ShownCheck {
   fresh: boolean;
 }
 
+/** The checklist as the page shows it: each stored item with the unsaved answer over it, then the new items. */
 export function shownChecks(v: SurveyForm, w: Work): ShownCheck[] {
   return [
     ...v.checks.map((c) => ({ id: c.id, label: c.label, answer: w.answers[c.id]?.answer ?? c.answer, note: w.answers[c.id]?.note ?? c.note, stored: c, fresh: !!w.answers[c.id] })),
@@ -655,11 +674,14 @@ export function workSize(v: SurveyForm, boxes: Boxes, by: Author): { rows: numbe
   return { rows: workCount(w), photos: w.photos.length, bytes: bytesOf(workData(v, w, by)) + 1_200 };
 }
 
+/** The first characters of a text. It never ends in half of an emoji. */
+const cut = (text: string, max: number): string => text.slice(0, max).replace(/[\uD800-\uDBFF]$/, "");
+
 /** The words of the history, cut to the room that the rows of the save leave. */
 function fitText(text: string, rows: unknown): string {
   const more = "\nThe rest has no room here.";
-  let out = text.slice(0, 15_000);
-  while (out && bytesOf(rows) + bytesOf(out + more) + 1_200 > MAX_BYTES) out = out.slice(0, Math.floor(out.length * 0.9));
+  let out = cut(text, 15_000);
+  while (out && bytesOf(rows) + bytesOf(out + more) + 1_200 > MAX_BYTES) out = cut(out, Math.floor(out.length * 0.9));
   return out === text ? text : out + more;
 }
 
@@ -678,12 +700,12 @@ export function workLines(v: SurveyForm, boxes: Boxes): string[] {
   ].filter(Boolean);
 }
 
-/** True when one save can still hold the work after a change of it. A change that makes the work smaller always goes. */
-export function hasRoom(v: SurveyForm, old: Boxes, next: Boxes, by: Author, uploads = 0): boolean {
+/** True when one save can still hold the work after a change of it. A change that makes the work smaller always goes. `spare`: bytes that must stay free. */
+export function hasRoom(v: SurveyForm, old: Boxes, next: Boxes, by: Author, uploads = 0, spare = 0): boolean {
   const a = workSize(v, old, by);
   const b = workSize(v, next, by);
   // A photo that uploads now has its place already, so it is never without one when it comes.
-  return (b.rows <= MAX_CHANGES - uploads || b.rows <= a.rows) && (b.photos <= MAX_NEW_PHOTOS || b.photos <= a.photos) && (b.bytes <= MAX_BYTES || b.bytes <= a.bytes);
+  return (b.rows <= MAX_CHANGES - uploads || b.rows <= a.rows) && (b.photos <= MAX_NEW_PHOTOS || b.photos <= a.photos) && (b.bytes + spare <= MAX_BYTES || (spare ? b.bytes < a.bytes : b.bytes <= a.bytes));
 }
 
 export const FULL = "This page holds as much as one save can take. Save now, then go on.";
@@ -696,7 +718,7 @@ export type BoxId = "work" | "plan" | "cancel" | "back" | "solve";
 export const boxOf = (action: Action): BoxId | null => (action === "save" || action === "finish" ? "work" : action === "plan" || action === "cancel" || action === "back" || action === "solve" ? action : null);
 const BOX_NAMES: Record<BoxId, string> = { work: "the survey", plan: "the plan", cancel: "Cancel", back: "Send it back", solve: "Mark as solved" };
 
-/** One change that a member sends: the boxes of its action at the click. */
+/** One change that a member sends: the boxes of its action at the click. `lost.ts` keeps it until the store shows how it ended. */
 export interface Draft {
   action: Action;
   day: string;
@@ -735,10 +757,11 @@ export function draftOf(boxes: Boxes, action: Action, v: SurveyForm, item = ""):
 export function clearBox(boxes: Boxes, draft: Pick<Draft, "action" | "item"> | null): Boxes {
   const box = draft && boxOf(draft.action);
   if (!box) return boxes;
-  if (box === "solve") return { ...boxes, solve: Object.fromEntries(Object.entries(boxes.solve).filter(([id]) => id !== draft.item)) };
+  if (box === "solve") return { ...boxes, solve: without(boxes.solve, draft.item) };
   return box === "work" ? { ...boxes, work: noWork(), typing: { ...boxes.typing, label: "", value: "", item: "" } } : { ...boxes, [box]: noBoxes()[box] };
 }
 
+/** The boxes that hold something. The page asks before it leaves them. */
 export function typedIn(boxes: Boxes, v: SurveyForm): BoxId[] {
   const { plan } = boxes;
   return ([
@@ -751,31 +774,38 @@ export function typedIn(boxes: Boxes, v: SurveyForm): BoxId[] {
 
 /** A box that the survey can no longer take loses its text, and `goneText` says it. The work always stays, because it can hold an hour of answers. */
 export function fitBoxes(boxes: Boxes, v: SurveyForm): Boxes {
-  let out: Boxes = { ...boxes, work: realWork(boxes.work, v), solve: Object.fromEntries(Object.entries(boxes.solve).filter(([id]) => v.checks.some((c) => c.id === id && isProblem(c)))) };
+  let out: Boxes = { ...boxes, work: realWork(boxes.work, v, true), solve: Object.fromEntries(Object.entries(boxes.solve).filter(([id]) => v.checks.some((c) => c.id === id && isProblem(c)))) };
   for (const box of ["plan", "cancel", "back"] as const) if (!takes(v, box)) out = { ...out, [box]: noBoxes()[box] };
   return takes(v, "solve") ? out : { ...out, solve: {} };
 }
 
-export function goneText(boxes: Boxes, before: SurveyForm, now: SurveyForm): string {
+/** What a change of somebody else did to the boxes, in words: each value that a member entered is still on the page, or it is named here. `own`: more items of their own. */
+export function goneText(boxes: Boxes, before: SurveyForm, now: SurveyForm, own: readonly NewItem[] = []): string {
   const typed = typedIn(boxes, before).filter((b) => !takes(now, b));
   const gone = typed.filter((b) => b !== "work").map((b) => BOX_NAMES[b]);
   const [work, next] = [realWork(boxes.work, before), realWork(boxes.work, now)];
-  const left = next.items.filter((i) => i.from && !work.items.some((x) => x.key === i.key)).map((i) => `${i.label} (${answerLabel(i.answer)})`);
-  const lostItem = (w: Work) => [...w.photos, ...Object.values(w.photoFixes)].filter((p) => p.from && !p.of).length;
-  const shots = lostItem(next) - lostItem(work);
+  const left = [...own, ...next.items.filter((i) => i.from && !work.items.some((x) => x.key === i.key))].map((i) => `${i.label} (${answerLabel(i.answer)})`);
+  // The photos that wait for an item that left, by their key and with their words.
+  const waits = (v: SurveyForm) => {
+    const w = realWork(boxes.work, v, true);
+    return [...w.photos.map((p) => [p.key, p] as const), ...Object.entries(w.photoFixes)].flatMap(([key, p]) => (p.was ? [{ key, text: labelKey(p.label) === labelKey(p.was) ? p.was : `${p.label.trim() || "a photo"} (${p.was})` }] : []));
+  };
+  const old = waits(before).map((p) => p.key);
+  const shots = waits(now).filter((p) => !old.includes(p.key)).map((p) => p.text);
   const lost = [
     ...Object.entries(work.fixes).filter(([id]) => !now.readings.some((r) => r.id === id)).map(([, f]) => `${f.label.trim()}, ${f.value} ${f.unit}`.trim()),
     ...Object.entries(work.photoFixes).filter(([id]) => !now.photos.some((p) => p.id === id)).map(([id, f]) => `the photo ${f.label.trim() || before.photos.find((p) => p.id === id)!.label}`.trim()),
   ];
   return words(gone.length ? `What you entered under ${gone.join(" and ")} is not kept, because the survey does not take it any more.` : "",
-    left.length ? `The checklist does not have this item any more, or it has other words now: ${names(left)}. Your answer stays on this page as an item of its own, with its note.` : "",
-    shots > 0 ? `${plural(shots, "photo", "photos")} lost its item, because that item left the checklist or has other words.` : "",
-    lost.length ? `Somebody took this out, so your change of it is not kept: ${names(lost)}.` : "",
+    !left.length ? "" : left.length === 1 ? `The checklist does not have this item any more, or it has other words now: ${left[0]}. Your answer stays on this page as an item of its own, with its note.`
+      : `The checklist does not have these items any more, or they have other words now: ${names(left, 10)}. Your answers stay on this page as items of their own, with their notes.`,
+    shots.length ? `${plural(shots.length, "photo", "photos")} lost the item that you chose, because that item left the checklist or has other words: ${names(shots, 10)}.` : "",
+    !lost.length ? "" : `${lost.length === 1 ? "Somebody took this out, so your change of it is not kept" : "Somebody took these out, so your changes of them are not kept"}: ${names(lost, 10)}.`,
     typed.includes("work") ? "Your answers, measurements and photos are not saved. They stay on this page under Not saved, and you can save them when the survey is open again." : "");
 }
 
 /** What stops a change: the words for each box. Empty means that it can go. */
-export function draftProblems(v: SurveyForm, d: Draft): Record<string, string> {
+export function draftProblems(v: SurveyForm, d: Draft, by: Author = ANYONE): Record<string, string> {
   const out: Record<string, string> = {};
   const { work } = d;
   if (boxOf(d.action) === "work") {
@@ -790,7 +820,7 @@ export function draftProblems(v: SurveyForm, d: Draft): Record<string, string> {
     if (work.photos.some((p) => !p.id)) out.photos = "This preview does not save a photo. Remove it first.";
     if (d.action === "save" && !workCount(work) && !d.loose) out.same = "Nothing is new yet.";
     // The page refuses work that is too much. Somebody else's change can still make it larger.
-    if (workCount(work) > MAX_CHANGES || bytesOf(workData(v, work, ANYONE).lists) + 1_600 > MAX_CARD) out.size = "One save cannot take all of this. Undo some of it, save, then add it again.";
+    if (workCount(work) > MAX_CHANGES || bytesOf(workData(v, work, by).lists) + 1_600 > MAX_CARD) out.size = "One save cannot take all of this. Undo some of it, save, then add it again.";
     const open = d.action === "finish" ? stillOpen(v, work) : [];
     if (open.length) out.open = `${plural(open.length, "item is", "items are")} still open.`;
   }
@@ -860,7 +890,7 @@ function changeOf(v: SurveyForm, d: Draft, by: Author): { data: Record<string, u
 
 /** The one write of a change, with one new line of the history. Null when something stops it, or when the session gives no email. */
 export function changePlan(v: SurveyForm, d: Draft, by: Author): Plan | null {
-  if (!v.id || !viewerEmail(by) || !allows(v, d.action) || Object.keys(draftProblems(v, d)).length) return null;
+  if (!v.id || !viewerEmail(by) || !allows(v, d.action) || Object.keys(draftProblems(v, d, by)).length) return null;
   const item = v.checks.find((c) => c.id === d.item);
   if ((d.action === "solve" && !(item && isProblem(item))) || (d.action === "open" && !(item && item.answer === "problem" && item.solvedNote))) return null;
   const position = lineCount(v) + 1;
@@ -894,6 +924,7 @@ export function changeDone(v: SurveyForm, plan: Plan, d: Draft, by: Author): Not
 
 // ── after a write, and the stale check
 
+/** The survey after a write. A sample changes this way, and `workMoved` leaves out the changes of the member with it. */
 export function afterPlan(v: SurveyForm, plan: Plan): SurveyForm {
   const data = plan.args.data as RawRow;
   const text = (key: string, old: string) => (key in data ? str(data[key]) : old);
@@ -1003,6 +1034,7 @@ export interface Settled {
   clear: Draft[];
 }
 
+/** Sort each write with no clear answer by a read. `just`: the write of this click. */
 export function settle(writes: readonly Sent[], fresh: SurveyForm, just: Plan | null): Settled {
   const out: Settled = { mine: [], other: [], absent: [], unknown: [], own: null, left: [], clear: [] };
   for (const one of writes) {
@@ -1015,6 +1047,9 @@ export function settle(writes: readonly Sent[], fresh: SurveyForm, just: Plan | 
   return out;
 }
 
+/** The row of an item that left the list, when nobody can say which one it was. */
+const LEFT = "left";
+
 /** The work after a read that shows a sent one as stored: what went out leaves, and what the member changed after it stays. */
 function settledWork(w: Work, sent: Work, fresh: SurveyForm): Work {
   const gone = <T,>(all: Record<string, T>, old: Record<string, T>, eq: (a: T, b: T) => boolean) => Object.fromEntries(Object.entries(all).filter(([id, box]) => !(old[id] && eq(box, old[id]))));
@@ -1025,16 +1060,20 @@ function settledWork(w: Work, sent: Work, fresh: SurveyForm): Work {
     if (!out) return true;
     // The file is stored, and it never goes out again. New words of the member for it become a change of the stored photo.
     const there = fresh.photos.find((x) => x.file === p.id);
-    if (there && (p.label.trim() !== out.label.trim() || p.item !== out.item)) fixes[there.id] = { label: p.label, item: p.item, of: p.of };
+    if (there && (p.label.trim() !== out.label.trim() || p.item !== out.item)) fixes[there.id] = { label: p.label, item: p.item, of: p.of, from: p.from, was: p.was };
     return false;
   });
   const answers = gone(w.answers, sent.answers, answer);
-  // An item that went out stands in the list now. A later answer of the member goes to the stored one.
-  const items = w.items.filter((i) => {
+  // An item that went out stands in the list now. A later answer of the member goes to the stored one. When somebody gave the
+  // stored one other words since, the later answer stays as an item of its own, because nobody can say which row it is.
+  const items = w.items.flatMap((i) => {
     const out = sent.items.find((s) => s.key === i.key);
-    const there = out && fresh.checks.find((c) => labelKey(c.label) === labelKey(i.label));
-    if (there && !answer(i, out)) answers[there.id] = { answer: i.answer, note: i.note, at: i.at, of: there.label };
-    return !out;
+    if (!out) return [i];
+    if (answer(i, out)) return [];
+    const there = fresh.checks.find((c) => labelKey(c.label) === labelKey(i.label));
+    if (!there) return i.answer ? [{ ...i, from: LEFT }] : [];
+    answers[there.id] = { answer: i.answer, note: i.note, at: i.at, of: there.label };
+    return [];
   });
   return {
     answers, items, readings: w.readings.filter((r) => !sent.readings.some((s) => s.key === r.key)), fixes: gone(w.fixes, sent.fixes, same), drops: w.drops.filter((id) => !sent.drops.includes(id)),
@@ -1042,7 +1081,11 @@ function settledWork(w: Work, sent: Work, fresh: SurveyForm): Work {
   };
 }
 
-/** The boxes after a read: a stored change leaves them, and so does the text that has no place any more. */
+/**
+ * The boxes after a read: a stored change leaves them, and so does the text that has no place any more. Each read of an open
+ * survey goes this way: `settle` finds what is stored, this function takes it out, and `staleNotice` says it. A new kind of
+ * work needs a place in `realWork`, `workData`, `settledWork`, `goneText`, `workMoved` and `workLines`.
+ */
 export function settledBoxes(boxes: Boxes, before: SurveyForm, fresh: SurveyForm, clear: readonly Draft[]): Boxes {
   let out = boxes;
   for (const draft of clear) {
@@ -1094,21 +1137,28 @@ const LOOKS_FIRST = "Try again: the page looks for it first, so it is not stored
 const KEPT = "What you did not save is still here.";
 const EDITS_GONE = "Your typed edits are not kept. Edit it again if it still needs your change.";
 
-/** A save takes the place of the change of another member, so the page names what both changed, with their value. */
-export function workMoved(before: SurveyForm, work: Work, fresh: SurveyForm): string {
-  const both = <T extends { id: string }>(ids: readonly string[], old: readonly T[], now: readonly T[], text: (x: T) => string, none = ""): string[] => ids.flatMap((id) => {
-    const [a, b] = [old.find((x) => x.id === id), now.find((x) => x.id === id)];
-    return b && text(b) !== (a ? text(a) : none) ? [text(b)] : [];
+/**
+ * A save takes the place of the change of another member, so the page names what both changed, with their value. `mine`: the
+ * earlier changes of this member that are stored. They are no news, so the page compares with the survey after them.
+ */
+export function workMoved(read: SurveyForm, work: Work, fresh: SurveyForm, mine: readonly Sent[] = []): string {
+  const before = mine.reduce((v, one) => afterPlan(v, one.plan), read);
+  // A row that `mine` added has no id of the store in `before`, so its words or its file find it.
+  const both = <T extends { id: string }>(ids: readonly string[], old: readonly T[], now: readonly T[], text: (x: T) => string, twin: (a: T, b: T) => boolean = () => false): string[] => ids.flatMap((id) => {
+    const b = now.find((x) => x.id === id);
+    const a = b && (old.find((x) => x.id === id) ?? old.find((x) => twin(x, b)));
+    return b && text(b) !== (a ? text(a) : "") ? [text(b)] : [];
   });
-  const check = (c: Check) => `${c.label}, now ${answerText(c).slice(0, 80)}`;
+  const check = (c: Check) => `${c.label}, now ${cut(answerText(c), 80)}`;
   const answers = Object.keys(work.answers).filter((id) => {
-    const [a, b] = [before.checks.find((c) => c.id === id), fresh.checks.find((c) => c.id === id)];
+    const b = fresh.checks.find((c) => c.id === id);
+    const a = b && (before.checks.find((c) => c.id === id) ?? before.checks.find((c) => labelKey(c.label) === labelKey(b.label)));
     return b && (a?.answer ?? "") + (a?.note ?? "") !== b.answer + b.note;
   });
   const all = [
     ...both(answers, [], fresh.checks, check),
     ...both([...Object.keys(work.fixes), ...work.drops], before.readings, fresh.readings, (r) => `${r.label}, now ${sizeText(r)}`),
-    ...both([...Object.keys(work.photoFixes), ...work.photoDrops], before.photos, fresh.photos, (p) => `a photo, now ${[p.label, fresh.checks.find((c) => c.id === p.item)?.label].filter(Boolean).join(", ") || "with no words"}`),
+    ...both([...Object.keys(work.photoFixes), ...work.photoDrops], before.photos, fresh.photos, (p) => `a photo, now ${[p.label, fresh.checks.find((c) => c.id === p.item)?.label].filter(Boolean).join(", ") || "with no words"}`, (a, b) => a.file === b.file),
   ];
   return all.length ? `Somebody else also changed this: ${names(all, 10)}. Yours takes the place of theirs when you save.${takes(fresh, "work") ? " Press Undo to keep theirs." : ""}` : "";
 }
@@ -1132,7 +1182,8 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
   const all = w.boxes ?? noBoxes();
   // What is left after each stored change left the boxes, still with the parts whose row is gone.
   const rest = settledBoxes(all, w.before, w.before, ends.clear);
-  const gone = goneText(rest, w.before, fresh);
+  const left = settledBoxes(all, w.before, fresh, ends.clear);
+  const gone = goneText(rest, w.before, fresh, left.work.items.filter((i) => i.from === LEFT && !all.work.items.some((x) => x.key === i.key && x.from)));
   const apart = storedApart(w.boxes, fresh, ends.clear);
   if (ends.own === "mine") {
     return { held: true, keep: false, notice: { tone: "success", title: `Your change to ${name} is stored`, text: words("The connection dropped during it.", now, apart, gone) } };
@@ -1141,11 +1192,10 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
   const keep = !draft && !ends.mine.some((one) => !one.draft) && sameStored(w.before, fresh);
   // The place is too old to read. The change can be stored, so its boxes start empty.
   const hidden = [...ends.unknown.map((one) => lineText(one.plan)), ends.own === "unknown" ? lineText(w.plan) : ""].find(Boolean);
-  const left = settledBoxes(all, w.before, fresh, ends.clear);
   const typed = typedIn(left, fresh).some((b) => takes(fresh, b));
   // An item that somebody answered while the editor was open keeps its words, so a typed change of it goes away.
   const fixed = ((w.plan.args.data as { checks?: { id?: string; data: RawRow }[] }).checks ?? []).flatMap((r) => editFormOf(fresh).checks.filter((c) => c.locked && c.id === r.id && (r.data.removed || r.data.label !== c.label))).map((c) => c.label);
-  const keptText = !draft ? (keep ? words("Your edits are still here, and they are not saved yet.", fixed.length ? `This item has an answer now, so its words stay: ${names(fixed)}.` : "", "Save them again.") : EDITS_GONE)
+  const keptText = !draft ? (keep ? words("Your edits are still here, and they are not saved yet.", fixed.length ? `${fixed.length === 1 ? "This item has an answer now, so its words stay" : "These items have an answer now, so their words stay"}: ${names(fixed)}.` : "", "Save them again.") : EDITS_GONE)
     : hidden ? `Look in the history for this change: ${hidden}.` : typed ? KEPT : ends.mine.length ? "It does not go out twice." : "";
   const open = ends.own === "absent" || ends.absent.length > 0;
   const already = draft && AFTER[draft.action] === fresh.status && fresh.status !== w.before.status ? "It has this status already." : "";
@@ -1159,7 +1209,7 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
     title: ends.own === "absent" ? `${w.what} may not be saved`
       // "Try again" would ask for a second change where one is stored.
       : ends.mine.length ? `Check ${name}` : `${name} changed. Check it, then try again.`,
-    text: words(why, already || now, keptText, workMoved(w.before, left.work, fresh), apart, gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
+    text: words(why, already || now, keptText, workMoved(w.before, left.work, fresh, ends.mine), apart, gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
   } };
 }
 

@@ -204,6 +204,10 @@ export default function tests({ test, expect }: TestKit): void {
     const plan = changePlan(fresh, draftOf(left, "save", fresh), { ...ASHA, now: NOW + 9000 })!;
     const before = String((plan.args.data as { lines: { data: Raw }[] }).lines[0].data.before);
     expect([n > 10, workSize(fresh, left, ASHA).bytes > 28_000, draftProblems(fresh, draftOf(left, "save", fresh)), new TextEncoder().encode(JSON.stringify(plan.args)).length < 32_000, before.endsWith("The rest has no room here.")]).toEqual([true, true, {}, true, true]);
+    // A long name of the member stands in each row, so the check counts it.
+    const long = { name: HINDI.repeat(60), email: `${"x".repeat(60)}@example.in`, now: NOW };
+    const sizes = Array.from({ length: 30 }, (_, i) => changePlan(v, draftOf(at(i + 1), "save", v), long)).map((p) => (p ? new TextEncoder().encode(JSON.stringify(p.args)).length : 0));
+    expect([sizes[0] > 0, Math.max(...sizes) < 32_300]).toEqual([true, true]);
     // Work that no save can take has words, and a member can make it smaller.
     const huge = boxed({ ...noWork(), readings: Array.from({ length: 49 }, (_, i) => ({ key: `k${i}`, label: "A", value: i, unit: "", at: EARLY })) });
     expect(Object.keys(draftProblems(v, draftOf(huge, "save", v)))).toEqual(["size"]);
@@ -221,6 +225,108 @@ export default function tests({ test, expect }: TestKit): void {
       const again = fresh.status === "cancelled" ? act(fresh, "plan", { ...noBoxes(), plan: { ...noBoxes().plan, day: "2027-01-04" } }) : back(fresh);
       expect(workCount(realWork(settledBoxes(left, fresh, again, []).work, again))).toBe(7);
     }
+  });
+
+  const meet = (v: SurveyForm, w: Work, fresh: SurveyForm, sent: { plan: Plan; draft: ReturnType<typeof draftOf> }[] = []) => {
+    const boxes = boxed(w);
+    const draft = draftOf(boxes, "save", v);
+    const ends = settle(sent, fresh, null);
+    const { notice } = staleNotice({ plan: changePlan(v, draft, ASHA)!, what: "The change", before: v, draft, boxes }, "before", ends, fresh);
+    return { text: notice.text ?? "", left: settledBoxes(boxes, v, fresh, ends.clear).work };
+  };
+  const rename = (v: SurveyForm, from: string, to: string) => edit(v, (f) => ({ ...f, checks: f.checks.map((c) => (c.label === from ? { ...c, label: to } : c)) }));
+  const moved = (v: SurveyForm): Work => ({ ...say(v, noWork(), "Water", "problem", "Tall tree"), photoFixes: { p1: { label: "Gate", item: named(v, "Water"), of: "Water" } } });
+
+  test("a stored photo that a member only moved is named when its new item leaves, and it goes with the answer", () => {
+    const v = base();
+    const fresh = rename(v, "Water", "Water on the site");
+    const { text, left } = meet(v, moved(v), fresh);
+    expect([text.includes("1 photo lost the item that you chose"), text.includes("Gate (Water)"), workCount(realWork(left, fresh))]).toEqual([true, true, 1]);
+    const next = store(fresh, changePlan(fresh, draftOf(boxed(putOn(left, left.items[0].key, fresh.checks[2])), "save", fresh), ASHA));
+    expect([next.checks[2].note, next.photos[0].item, next.photos[0].label]).toEqual(["Tall tree", named(fresh, "Water on the site"), "Gate"]);
+    // Only the photos of these words go with it.
+    const other = putOn({ ...left, items: [{ ...left.items[0], label: "Tap" }] }, left.items[0].key, fresh.checks[2]);
+    expect(realWork(other, fresh).photoFixes).toEqual({});
+  });
+
+  test("a name that comes back brings the answer and the photos back to their item", () => {
+    const v = base();
+    const fresh = rename(v, "Water", "Water on the site");
+    const w: Work = { ...moved(v), photos: MINE["new photo of an item"].work(v).photos };
+    const again = rename(fresh, "Water on the site", "Water");
+    const { left } = meet(fresh, meet(v, w, fresh).left, again);
+    const id = named(again, "Water");
+    expect([left.items, left.answers[id].note, left.photos[0].item, left.photoFixes.p1.item]).toEqual([[], "Tall tree", id, id]);
+  });
+
+  // Mutation: drop an item that went out when no stored item has its words.
+  test("an answer after a lost save stays, also when the lead renames the new item before the next save", () => {
+    const v = base();
+    const one: Work = { ...noWork(), items: [{ key: "k1", label: "Gutter", answer: "", note: "", at: EARLY }] };
+    const draft = draftOf(boxed(one), "save", v);
+    const plan = changePlan(v, draft, ASHA)!;
+    const stored = store(v, plan);
+    const later: Work = { ...one, items: [{ ...one.items[0], answer: "problem", note: "Loose end" }] };
+    const same = meet(v, later, stored, [{ plan, draft }]);
+    expect([same.left.items.length, same.left.answers[named(stored, "Gutter")].note, /Somebody else also changed/.test(same.text)]).toEqual([0, "Loose end", false]);
+    const { left, text } = meet(v, later, rename(stored, "Gutter", "Gutter on the east"), [{ plan, draft }]);
+    expect([left.items.map((i) => [i.label, i.answer, i.note]), text.includes("Gutter (Problem)")]).toEqual([[["Gutter", "problem", "Loose end"]], true]);
+    // With no later answer, the stored one is all of it.
+    expect(workCount(meet(v, one, rename(stored, "Gutter", "Gutter on the east"), [{ plan, draft }]).left)).toBe(0);
+  });
+
+  test("a stored change of the member is never the change of somebody else", () => {
+    const v = base();
+    const photo = { key: "k3", id: "f9", name: "a.png", label: "South side", item: "", of: "", at: EARLY };
+    const one: Work = { ...say(v, noWork(), "Water", "ok"), fixes: { r1: { label: "Length", value: "43", unit: "m" } }, photos: [photo] };
+    const draft = draftOf(boxed(one), "save", v);
+    const plan = changePlan(v, draft, ASHA)!;
+    const stored = store(v, plan);
+    const later: Work = { ...say(v, one, "Water", "problem", "Tall tree"), fixes: { r1: { label: "Length", value: "44", unit: "m" } }, photos: [{ ...photo, label: "West side" }] };
+    const { text, left } = meet(v, later, stored, [{ plan, draft }]);
+    expect([/Somebody else also changed/.test(text), workCount(left)]).toEqual([false, 3]);
+    // What another member wrote after it is still theirs.
+    const theirs = act(stored, "save", boxed({ ...noWork(), fixes: { r1: { label: "Length", value: "50", unit: "m" } } }));
+    expect(/Somebody else also changed this: Length, now 50 m\./.test(meet(v, later, theirs, [{ plan, draft }]).text)).toBe(true);
+  });
+
+  test("a cut text never ends in half of a character", () => {
+    let bad = 0;
+    for (let k = 0; k < 12; k += 1) {
+      const v = surveyFormOf({ ...RECORD }, { checks: Array.from({ length: 40 }, (_, i) => ({ id: `x${i}`, position: i + 1, label: `Item ${i}`, answer: "problem", note: "x".repeat(k) + "\u{1F6A7}".repeat(230) })), readings: [], photos: [], lines: [] });
+      const answers = Object.fromEntries(v.checks.slice(0, 36).map((c) => [c.id, { answer: "ok" as const, note: "", at: EARLY, of: c.label }]));
+      const plan = changePlan(v, draftOf(boxed({ ...noWork(), answers }), "save", v), ASHA)!;
+      const shown = workMoved(base(), { ...noWork(), answers }, v);
+      for (const t of [String((plan.args.data as { lines: { data: Raw }[] }).lines[0].data.before), shown]) if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(t)) bad += 1;
+    }
+    expect(bad).toBe(0);
+  });
+
+  test("a box that is full takes no space alone, and it takes a text that is shorter", () => {
+    const v = base();
+    const at = (note: string): Boxes => boxed({ ...noWork(), readings: Array.from({ length: 10 }, (_, i) => ({ key: `k${i}`, label: "x", value: i, unit: "", at: EARLY })), answers: { c2: { answer: "problem", note, at: EARLY, of: "Ladder" } } });
+    let n = 0;
+    while (hasRoom(v, noBoxes(), at(HINDI.repeat(n + 1)), ASHA)) n += 1;
+    const full = at(HINDI.repeat(n));
+    const spare = 28_000 - workSize(v, full, ASHA).bytes;
+    const text = HINDI.repeat(n) + "a".repeat(Math.max(0, spare - 1));
+    expect([hasRoom(v, at(text), at(`${text} `), ASHA), hasRoom(v, at(text), at(`${text} `), ASHA, 0, 16), hasRoom(v, at(text), at(HINDI.repeat(n - 1)), ASHA, 0, 16)]).toEqual([true, false, true]);
+  });
+
+  test("the words fit one item and many, and double spaces make no new item", () => {
+    const v = base();
+    const both = say(v, say(v, noWork(), "Water", "problem", "Tall tree"), "Ladder", "ok");
+    const { text } = meet(v, both, rename(rename(v, "Water", "Tap"), "Ladder", "Steps"));
+    expect([text.includes("does not have these items any more, or they have other words now: "), text.includes("Your answers stay on this page as items of their own")]).toEqual([true, true]);
+    const wide = rename(v, "Water", "Water  on   site");
+    const { left } = meet(wide, say(wide, noWork(), "Water  on   site", "ok"), rename(wide, "Water  on   site", "water on site"));
+    expect([left.items.length, Object.keys(left.answers).length]).toEqual([0, 1]);
+    expect(Object.keys(editProblems({ ...editFormOf(v), checks: [...editFormOf(v).checks, ...itemBoxes(["Fire  door", "fire door"])] }, v)).length).toBe(1);
+  });
+
+  test("a list that is longer than 40 asks a member to remove only what they added", () => {
+    const v = surveyFormOf({ ...RECORD }, { checks: Array.from({ length: 80 }, (_, i) => ({ id: `x${i}`, position: i + 1, label: `Item ${i}`, answer: "ok" })), readings: [], photos: [], lines: [] });
+    expect(editProblems({ ...editFormOf(v), checks: [...editFormOf(v).checks, ...itemBoxes(["One more"])] }, v)).toEqual({ checks: "This checklist takes no more items. Remove 1 that you added." });
   });
 
   // ── the lead with an open editor ───────────────────────────────────────────

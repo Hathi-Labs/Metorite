@@ -9,6 +9,12 @@ import type { StudioDataDoor } from "@cc/ui/blocks";
 import { MAX_FILES, MAX_ITEMS, NOBODY, itemBoxes, type EditForm, type FileItem, type ItemBox, type Person, type SurveyForm } from "./data";
 import { CHECKLISTS, emailOf, nearDay } from "./surveying";
 
+/** A small line of help. */
+export const Hint = ({ children }: { children: ReactNode }) => <p className="text-xs text-muted-foreground">{children}</p>;
+
+/** What is wrong, or nothing. With an `id` it belongs to a box, and `errorProps` of that box names it. */
+export const Wrong = ({ id, text }: { id?: string; text?: string | null }) => (text ? <p id={id} role={id ? undefined : "alert"} className="text-xs text-destructive">{text}</p> : null);
+
 /** Brings a result or a question into view: on a phone the button of the press can be far below it. The focus stays where it is. */
 export function InView({ on, children }: { on: unknown; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
@@ -26,7 +32,7 @@ export function Field(props: { id: string; label: string; error?: string; childr
       {props.error ? (
         <p id={`${props.id}-error`} className="text-xs text-destructive">{props.error}</p>
       ) : props.hint ? (
-        <p className="text-xs text-muted-foreground">{props.hint}</p>
+        <Hint>{props.hint}</Hint>
       ) : null}
     </div>
   );
@@ -204,7 +210,7 @@ function ChecklistEditor({ form, problems, onChange }: EditorProps) {
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         <div className="flex flex-col gap-1.5">
-          <p className="text-xs text-muted-foreground">{checks.length ? "Add the lines of a ready checklist" : "Start from a ready checklist"}</p>
+          <Hint>{checks.length ? "Add the lines of a ready checklist" : "Start from a ready checklist"}</Hint>
           <div className="flex flex-wrap gap-2">
             {CHECKLISTS.map((c) => <Button key={c.id} variant="secondary" size="sm" disabled={full} onClick={() => take(c.items)}>{c.label}</Button>)}
           </div>
@@ -235,9 +241,9 @@ function ChecklistEditor({ form, problems, onChange }: EditorProps) {
           <Button variant="secondary" size="sm" icon="Plus" disabled={full} onClick={() => addAfter(checks.length)}>Add a line</Button>
           {checks.some((c) => !c.locked) ? <Button variant="ghost" size="sm" onClick={() => setChecks((list) => list.filter((c) => c.locked))}>Empty the list</Button> : null}
         </div>
-        {checks.some((c) => c.locked) ? <p className="text-xs text-muted-foreground">A line with a lock has an answer or a photo. Its words stay, and it stays on the list.</p> : null}
-        {full ? <p className="text-xs text-muted-foreground">{`A checklist holds at most ${MAX_ITEMS} lines.`}</p> : null}
-        {problems.checks ? <p role="alert" className="text-xs text-destructive">{problems.checks}</p> : null}
+        {checks.some((c) => c.locked) ? <Hint>A line with a lock has an answer or a photo. Its words stay, and it stays on the list.</Hint> : null}
+        {full ? <Hint>{`A checklist holds at most ${MAX_ITEMS} lines.`}</Hint> : null}
+        <Wrong text={problems.checks} />
       </CardContent>
     </Card>
   );
@@ -266,8 +272,8 @@ function Drawings(props: EditorProps) {
           </ul>
         ) : null}
         <PickButton {...props} label="Add a drawing or a paper" full={full} />
-        {full ? <p className="text-xs text-muted-foreground">{`A survey holds at most ${MAX_FILES} drawings and papers.`}</p> : null}
-        {problems.files ? <p role="alert" className="text-xs text-destructive">{problems.files}</p> : null}
+        {full ? <Hint>{`A survey holds at most ${MAX_FILES} drawings and papers.`}</Hint> : null}
+        <Wrong text={problems.files} />
       </CardContent>
     </Card>
   );
@@ -275,7 +281,7 @@ function Drawings(props: EditorProps) {
 
 export function PickButton(props: Pick & { label: string; full: boolean; big?: boolean }) {
   const { picking } = props;
-  if (typeof props.door.pickFile !== "function") return <p className="text-xs text-muted-foreground">This page cannot attach a file here. File uploads are off for this workspace, or this is a test view of the app.</p>;
+  if (typeof props.door.pickFile !== "function") return <Hint>This page cannot attach a file here. File uploads are off for this workspace, or this is a test view of the app.</Hint>;
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
@@ -283,7 +289,7 @@ export function PickButton(props: Pick & { label: string; full: boolean; big?: b
         {picking ? <Button variant="ghost" size="sm" onClick={props.onSkipPick}>Skip this file</Button> : null}
       </div>
       {picking ? <p role="status" className="text-xs text-muted-foreground">Waiting for the file. A save waits for it too.</p> : null}
-      {props.pickError ? <p role="alert" className="text-xs text-destructive">{props.pickError}</p> : null}
+      <Wrong text={props.pickError} />
     </>
   );
 }

@@ -4,6 +4,7 @@ import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitl
 
 import { NO_VIEWER, type Check, type SurveyRow } from "./data";
 import { isLate, lateText, mySurveys, nearDay, needsAction, nextStep } from "./surveying";
+import { Hint } from "./editor";
 import { badgesOf } from "./view";
 
 export interface PageProps {
@@ -74,7 +75,7 @@ export function MySurveysPage(props: PageProps & { email: string; canWrite: bool
             <p className={isLate(first, today) ? "font-medium text-destructive" : "font-medium text-foreground"}>{[nearDay(first.day, today), lateText(first, today)].filter(Boolean).join(", ")}</p>
             {first.address ? <p className="flex min-w-0 items-start gap-2 text-foreground"><Icon name="MapPin" size={16} className="mt-0.5 shrink-0 text-muted-foreground" /><span className="min-w-0 select-text whitespace-pre-line break-words">{first.address}</span></p> : null}
             {first.contact || first.phone ? <p className="flex min-w-0 items-start gap-2 text-foreground"><Icon name="Phone" size={16} className="mt-0.5 shrink-0 text-muted-foreground" /><span className="min-w-0 select-text break-words">{[first.contact, first.phone].filter(Boolean).join(", ")}</span></p> : null}
-            {first.items ? <div className="flex flex-col gap-1.5"><Progress aria-label="Items answered" value={Math.round(((first.items - first.openItems) / first.items) * 100)} /><p className="text-xs text-muted-foreground">{progressText(first)}</p></div> : null}
+            {first.items ? <div className="flex flex-col gap-1.5"><Progress aria-label="Items answered" value={Math.round(((first.items - first.openItems) / first.items) * 100)} /><Hint>{progressText(first)}</Hint></div> : null}
             {first.status === "planned" ? (
               <>
                 <Button variant="primary" icon="MapPin" className="h-12 w-full text-base" loading={busy} disabled={busy || !(props.canWrite || first.sample)} onClick={() => props.onStart(first)}>Start the survey</Button>

@@ -5,9 +5,9 @@ import {
 } from "@cc/ui/blocks";
 
 import {
-  allows, draftOf, draftProblems, isProblem, lineCount, lineDetail, takes, workLines, type Action, type BoxId, type Boxes, type Check, type Person, type SurveyForm,
+  allows, draftOf, draftProblems, isProblem, lineCount, lineDetail, takes, words, workLines, type Action, type Author, type BoxId, type Boxes, type Check, type Person, type SurveyForm,
 } from "./data";
-import { Field, PlanFields, StoredFile, errorProps } from "./editor";
+import { Field, Hint, PlanFields, StoredFile, Wrong, errorProps } from "./editor";
 import { KINDS, isLate, isLive, isOpen, lateText, nearDay, nextStep, plural, statusOf, surveyReport, whenText, type BadgeTone, type Standing } from "./surveying";
 import { AnswerRow, ReadingRow, WorkCard, type WorkProps } from "./work";
 
@@ -28,6 +28,7 @@ interface ViewProps extends Omit<WorkProps, "off" | "problems" | "onSave" | "onF
   today: string;
   choices: readonly Person[];
   email: string;
+  author: Author;
   canWrite: boolean;
   block: string | null;
   panel: Panel | null;
@@ -46,7 +47,7 @@ export function SurveyView(props: ViewProps) {
   const late = lateText(form, today);
   const working = isOpen(form);
   const off = props.busy || !!props.block || !props.canWrite;
-  const problems = tried && (tried.action === "save" || tried.action === "finish") ? draftProblems(form, draftOf(boxes, tried.action, form)) : {};
+  const problems = tried && (tried.action === "save" || tried.action === "finish") ? draftProblems(form, draftOf(boxes, tried.action, form), props.author) : {};
   return (
     <div className="@container flex flex-col gap-4">
       {form.reason && !isLive(form) || form.status === "sent back" ? (
@@ -82,7 +83,7 @@ export function SurveyView(props: ViewProps) {
           {form.status === "planned" ? (
             <Button variant="primary" icon="MapPin" className="h-12 w-full text-base" loading={props.busy} disabled={off || props.resting} onClick={() => onSend("start")}>Start the survey</Button>
           ) : null}
-          {form.status === "planned" ? <p className="text-xs text-muted-foreground">Or answer an item. Your first save starts the survey too.</p> : null}
+          {form.status === "planned" ? <Hint>Or answer an item. Your first save starts the survey too.</Hint> : null}
           {working ? <WorkCard {...props} off={off} problems={problems} onSave={() => onSend("save")} onFinish={() => onSend("finish")} /> : <StoredWork {...props} off={off} />}
         </div>
         <div className="flex min-w-0 flex-col gap-4">
@@ -120,7 +121,7 @@ function Facts({ form, door }: Pick<ViewProps, "form" | "door">) {
   const row = ({ label, icon }: { label: string; icon: string }, text: string, copy = false) => (text ? (
     <div className="flex min-w-0 items-start gap-2.5">
       <Icon name={icon} size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
-      <div className="min-w-0"><p className="text-xs text-muted-foreground">{label}</p>{copy ? <Copyable label={label} text={text} /> : <p className="whitespace-pre-line break-words text-foreground">{text}</p>}</div>
+      <div className="min-w-0"><Hint>{label}</Hint>{copy ? <Copyable label={label} text={text} /> : <p className="whitespace-pre-line break-words text-foreground">{text}</p>}</div>
     </div>
   ) : null);
   return (
@@ -147,7 +148,7 @@ function NoteForm(props: ViewProps & { off: boolean; id: "back" | "cancel"; labe
   return (
     <div className="flex flex-col gap-3">
       <Field id="c-note" label={props.label} error={error} hint={props.hint}>
-        <Textarea id="c-note" rows={3} value={boxes[id].note} placeholder={props.placeholder} onChange={(e) => { const { value } = e.target; props.onBoxes((b) => ({ ...b, [id]: { note: value } })); }} {...errorProps("c-note", error)} />
+        <Textarea id="c-note" rows={3} value={boxes[id].note} placeholder={props.placeholder} onChange={(e) => props.onBoxes((b) => ({ ...b, [id]: { note: e.target.value } }))} {...errorProps("c-note", error)} />
       </Field>
       <div className="flex flex-wrap justify-end gap-2">
         <Button variant="ghost" size="sm" onClick={() => props.onPanel(null)}>Close this form</Button>
@@ -164,7 +165,7 @@ function ReviewCard(props: ViewProps & { off: boolean }) {
   const { form, email, panel, onPanel, onSend, busy, off, resting } = props;
   const own = !!email && email === form.surveyor;
   return (
-    <Region title="Review" text={`${["Finished", whenText(form.finishedAt)].filter(Boolean).join(" ")}. Check the work below, then decide.`}>
+    <Region title="Review" text={`${words("Finished", whenText(form.finishedAt))}. Check the work below, then decide.`}>
       <fieldset disabled={busy || !!props.block} className="m-0 min-w-0 border-0 p-0">
         <CardContent className="flex flex-col gap-3">
           <p className={own ? "text-sm text-warning" : "text-xs text-muted-foreground"}>
@@ -207,9 +208,9 @@ function PlanCard(props: ViewProps & { off: boolean }) {
               <PlanFields id="c" day={draft.day} surveyor={draft.surveyor} choices={props.choices} today={props.today} disabled={busy || !!props.block} dayError={problems.day} surveyorError={problems.surveyor}
                 dayHint={isLive(form) ? undefined : `It was planned for ${nearDay(form.day, props.today)}`} onChange={(c) => props.onBoxes((b) => ({ ...b, plan: { ...b.plan, ...c } }))} />
               <Field id="c-why" label="Note" error={problems.note} hint="Optional. Such as who asked for the change.">
-                <Input id="c-why" value={boxes.plan.note} autoComplete="off" onChange={(e) => { const { value } = e.target; props.onBoxes((b) => ({ ...b, plan: { ...b.plan, note: value } })); }} {...errorProps("c-why", problems.note)} />
+                <Input id="c-why" value={boxes.plan.note} autoComplete="off" onChange={(e) => props.onBoxes((b) => ({ ...b, plan: { ...b.plan, note: e.target.value } }))} {...errorProps("c-why", problems.note)} />
               </Field>
-              {problems.same ? <p role="alert" className="text-xs text-destructive">{problems.same}</p> : null}
+              <Wrong text={problems.same} />
               <div className="flex flex-wrap justify-end gap-2">
                 <Button variant="ghost" size="sm" onClick={() => onPanel(null)}>Close this form</Button>
                 <Button variant="primary" size="sm" icon="Check" loading={busy} disabled={off || props.resting} onClick={() => props.onSend("plan")}>Save the plan</Button>
@@ -218,7 +219,7 @@ function PlanCard(props: ViewProps & { off: boolean }) {
           ) : shown === "back" ? <NoteForm {...props} {...backForm} />
             : shown === "cancel" ? <NoteForm {...props} id="cancel" label="Why it is cancelled" placeholder="The customer chose another site" hint="The survey keeps its work. You can plan it again later." button="Cancel the survey" />
               : <div className="flex flex-wrap gap-2">{others.map((o) => <Button key={o.id} variant="secondary" size="sm" onClick={() => onPanel(o.id)}>{o.label}</Button>)}</div>}
-          {sample ? <p className="text-xs text-muted-foreground">On a sample, a change shows on this page only.</p> : null}
+          {sample ? <Hint>On a sample, a change shows on this page only.</Hint> : null}
         </CardContent>
       </fieldset>
     </Region>
@@ -239,7 +240,7 @@ function StoredWork(props: ViewProps & { off: boolean }) {
   const card = (title: string, count: number, list: ReactNode) => (count ? (
     <Region label={title} title={`${title} (${count})`}><CardContent><ul className="flex flex-col gap-2" aria-label={title}>{list}</ul></CardContent></Region>
   ) : null);
-  const none = [problems.length ? "" : "No problem was found.", form.readings.length ? "" : "Nothing was measured.", form.photos.length ? "" : "There is no photo."].filter(Boolean).join(" ");
+  const none = words(problems.length ? "" : "No problem was found.", form.readings.length ? "" : "Nothing was measured.", form.photos.length ? "" : "There is no photo.");
   const shown = (c: Check) => ({ label: c.label, answer: c.answer, note: c.note, stored: c });
   return (
     <>
@@ -266,10 +267,10 @@ function Solve(props: ViewProps & { off: boolean; check: Check }) {
   return (
     <fieldset disabled={busy || !!props.block} className="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0">
       <div className="flex min-w-0 gap-2">
-        <Input id={id} aria-label={`How was it solved: ${c.label}`} value={boxes.solve[c.id] ?? ""} autoComplete="off" placeholder="How was it solved?" onChange={(e) => { const { value } = e.target; onBoxes((b) => ({ ...b, solve: { ...b.solve, [c.id]: value } })); }} {...errorProps(id, error)} />
+        <Input id={id} aria-label={`How was it solved: ${c.label}`} value={boxes.solve[c.id] ?? ""} autoComplete="off" placeholder="How was it solved?" onChange={(e) => onBoxes((b) => ({ ...b, solve: { ...b.solve, [c.id]: e.target.value } }))} {...errorProps(id, error)} />
         <Button variant="secondary" className="shrink-0" aria-label={`Mark as solved: ${c.label}`} loading={busy} disabled={off || props.resting} onClick={() => onSend("solve", c.id)}>Solved</Button>
       </div>
-      {error ? <p id={`${id}-error`} className="text-xs text-destructive">{error}</p> : null}
+      <Wrong id={`${id}-error`} text={error} />
     </fieldset>
   );
 }
@@ -280,7 +281,7 @@ function ReportCard({ form }: Pick<ViewProps, "form">) {
     <Region title="Text of the report" text="Copy it into your own mail or message. The app sends nothing.">
       <CardContent className="flex flex-col gap-2">
         <Textarea readOnly rows={Math.min(16, Math.max(8, text.split("\n").length + 1))} aria-label="Text of the report" value={text} onFocus={(e) => e.currentTarget.select()} />
-        <p className="text-xs text-muted-foreground">It leaves out the photos, the notes for the team and the email of each member. Read it before you send it.</p>
+        <Hint>It leaves out the photos, the notes for the team and the email of each member. Read it before you send it.</Hint>
       </CardContent>
     </Region>
   );

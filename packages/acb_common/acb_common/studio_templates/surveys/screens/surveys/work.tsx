@@ -3,10 +3,10 @@ import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Badge, Button, Card, CardContent, Icon, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, Textarea } from "@cc/ui/blocks";
 
 import {
-  FULL, MAX_ITEMS, MAX_NEW_PHOTOS, MAX_PHOTOS, MAX_READINGS, MAX_SHORT, answerText, answered, lacks, newKey, nextAt, putOn, readingBox, realWork, shownChecks, stillOpen, workCount, workText,
+  FULL, MAX_ITEMS, MAX_NEW_PHOTOS, MAX_PHOTOS, MAX_READINGS, MAX_SHORT, answerText, answered, labelKey, lacks, newKey, nextAt, putOn, readingBox, realWork, shownChecks, stillOpen, without, words, workCount, workText,
   type Boxes, type NewPhoto, type NewReading, type Photo, type Reading, type ReadingBox, type ShotBox, type ShownCheck, type SurveyForm, type Work,
 } from "./data";
-import { Field, InView, PickButton, StoredFile, errorProps, type Pick } from "./editor";
+import { Field, Hint, InView, PickButton, StoredFile, Wrong, errorProps, type Pick } from "./editor";
 import { ANSWERS, UNITS, answerLabel, plural, sizeText, typedValue, whenText } from "./surveying";
 
 export type Tab = "checklist" | "measure" | "photos" | "finish";
@@ -77,7 +77,7 @@ function SaveBar(props: WorkProps & { work: Work; top?: boolean }) {
         </div>
         {count ? save : null}
       </div>
-      {count && !sample ? <p className="text-xs text-muted-foreground">It stays on this page only. A reload of the page or a closed app loses it, so save before you leave.</p> : null}
+      {count && !sample ? <Hint>It stays on this page only. A reload of the page or a closed app loses it, so save before you leave.</Hint> : null}
       <Full {...props} />
       <SaveErrors problems={problems} />
     </div>
@@ -87,7 +87,7 @@ function SaveBar(props: WorkProps & { work: Work; top?: boolean }) {
 /** The words of a refused change: at the control that refused it, or in a save bar when no `at` is given. */
 function Full({ full, at }: { full: string; at?: string }) {
   if (!full || (at !== undefined && at !== full)) return null;
-  const text = <p role="alert" className="text-xs text-destructive">{at ? `This did not go in. ${FULL}` : FULL}</p>;
+  const text = <Wrong text={at ? `This did not go in. ${FULL}` : FULL} />;
   return at ? <InView on={full}>{text}</InView> : text;
 }
 
@@ -95,7 +95,7 @@ function Full({ full, at }: { full: string; at?: string }) {
 function SaveErrors({ problems }: { problems: Record<string, string> }) {
   const texts = [problems.typing, problems.photos, problems.size, Object.keys(problems).some((k) => k.startsWith("fix-")) ? "A corrected measurement is not right yet. See Measure." : "",
     Object.keys(problems).some((k) => k.startsWith("note-")) ? "A note is too long. See Checks." : ""].filter(Boolean);
-  return texts.length ? <p role="alert" className="text-xs text-destructive">{texts.join(" ")}</p> : null;
+  return <Wrong text={texts.join(" ")} />;
 }
 
 const heading = (text: string) => <h3 className="text-sm font-medium text-foreground">{text}</h3>;
@@ -113,7 +113,7 @@ function ChecklistTab(props: TabProps) {
   const rest = all.filter((c) => c.stored && !lacks(c.stored));
   const left = first.filter((c) => lacks(c)).length;
   const many = all.length >= MAX_ITEMS;
-  const twice = !!boxes.typing.item.trim() && all.some((c) => c.label.trim().toLowerCase() === boxes.typing.item.trim().toLowerCase());
+  const twice = !!boxes.typing.item.trim() && all.some((c) => labelKey(c.label) === labelKey(boxes.typing.item));
   const add = () => {
     const label = boxes.typing.item.trim();
     if (!label) return;
@@ -144,7 +144,7 @@ function ChecklistTab(props: TabProps) {
       ) : null}
       <Field id="w-item" label="Something that is not on the list" error={twice ? "The list has this item already." : undefined} hint={many ? `A checklist holds at most ${MAX_ITEMS} lines.` : "It joins the checklist of this survey."}>
         <div className="flex min-w-0 gap-2">
-          <Input id="w-item" value={boxes.typing.item} maxLength={MAX_SHORT} autoComplete="off" placeholder="Broken gutter on the east side" onChange={(e) => { const { value } = e.target; props.onBoxes((b) => ({ ...b, typing: { ...b.typing, item: value } })); }}
+          <Input id="w-item" value={boxes.typing.item} maxLength={MAX_SHORT} autoComplete="off" placeholder="Broken gutter on the east side" onChange={(e) => props.onBoxes((b) => ({ ...b, typing: { ...b.typing, item: e.target.value } }))}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); }} />
           <Button variant="secondary" icon="Plus" className="shrink-0" disabled={many} onClick={add}>Add</Button>
         </div>
@@ -164,7 +164,7 @@ export function AnswerRow({ item, children, more }: { item: Partly<ShownCheck, "
         <div className="min-w-0">
           <p className="break-words text-sm text-foreground">{item.label}</p>
           {item.note ? <p className="whitespace-pre-line break-words text-sm text-muted-foreground">{item.note}</p> : null}
-          {stored?.answer ? <p className="text-xs text-muted-foreground">{who(stored.by, stored.at)}</p> : null}
+          {stored?.answer ? <Hint>{who(stored.by, stored.at)}</Hint> : null}
           {stored?.answer === "problem" && stored.solvedNote ? <p className="break-words text-sm text-success">{`Solved: ${stored.solvedNote} (${who(stored.solvedBy, stored.solvedAt)})`}</p> : null}
         </div>
         <span className="flex shrink-0 items-center gap-1">
@@ -190,7 +190,7 @@ function ItemCard(props: TabProps & { item: ShownCheck }) {
   // The item left the list, so its answer is an item of its own. The row can carry other words now.
   const from = work.items.find((i) => i.key === item.id)?.from;
   const now = shownChecks(form, work).find((c) => c.id === from);
-  const undo = () => props.onWork((w) => (item.stored ? { ...w, answers: Object.fromEntries(Object.entries(w.answers).filter(([id]) => id !== item.id)) } : { ...w, items: w.items.filter((i) => i.key !== item.id) }));
+  const undo = () => props.onWork((w) => (item.stored ? { ...w, answers: without(w.answers, item.id) } : { ...w, items: w.items.filter((i) => i.key !== item.id) }));
   return (
     <div role="group" aria-label={item.label} className={missing ? "flex min-w-0 flex-col gap-2 rounded-lg border border-warning px-3 py-3" : "flex min-w-0 flex-col gap-2 rounded-lg border border-border px-3 py-3"}>
       <div className="flex min-w-0 items-start justify-between gap-2">
@@ -198,7 +198,7 @@ function ItemCard(props: TabProps & { item: ShownCheck }) {
         {item.fresh ? <Button variant="ghost" size="sm" className="-my-1 shrink-0" aria-label={`${item.stored ? "Undo the answer to" : "Remove"} ${item.label}`} onClick={undo}>{item.stored ? "Undo" : "Remove"}</Button> : null}
       </div>
       {from ? <p className="text-xs text-warning">{now ? `The checklist does not have these words any more. In their place it asks: ${now.label}. A save adds this item again.` : "The checklist does not have this item any more. A save adds it again."}</p> : null}
-      {now?.stored && !now.answer ? <Button variant="secondary" size="sm" className="self-start whitespace-normal text-left" onClick={() => props.onWork((w) => putOn(w, item.id, now.stored!), item.id)}>{`Use this answer for: ${now.label}`}</Button> : null}
+      {now?.stored && !now.answer ? <Button variant="secondary" icon="Check" className="h-11 w-full" aria-label={`Use this answer for the new words: ${now.label}`} onClick={() => props.onWork((w) => putOn(w, item.id, now.stored!), item.id)}>Use this answer for the new words</Button> : null}
       {item.fresh && item.stored?.answer ? <p className="break-words text-xs text-muted-foreground">{`Stored now: ${answerText(item.stored)} (${who(item.stored.by, item.stored.at)}). A save replaces it.`}</p> : null}
       <div className="grid grid-cols-3 gap-2">
         {ANSWERS.map((a) => {
@@ -211,7 +211,7 @@ function ItemCard(props: TabProps & { item: ShownCheck }) {
       {problem || (item.answer && (item.note || noting)) ? (
         <div className="flex flex-col gap-1">
           <Textarea id={noteId} rows={2} aria-label={`Note on ${item.label}`} value={item.note} placeholder={problem ? "What is the problem? The finish needs this note." : "Note"} onChange={(e) => set({ note: e.target.value })} {...errorProps(noteId, problems[noteId])} />
-          {problems[noteId] ? <p id={`${noteId}-error`} className="text-xs text-destructive">{problems[noteId]}</p> : missing ? <p className="text-xs font-medium text-warning">A problem needs a note.</p> : null}
+          {problems[noteId] ? <Wrong id={`${noteId}-error`} text={problems[noteId]} /> : missing ? <p className="text-xs font-medium text-warning">A problem needs a note.</p> : null}
         </div>
       ) : null}
       <div className="flex flex-wrap items-center gap-1">
@@ -273,8 +273,9 @@ function MeasureTab(props: TabProps) {
     focus("w-label");
   };
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { if (e.currentTarget.id === "w-label" && !value.trim()) focus("w-value"); else add(); } };
+  const remove = (r: NewReading) => props.onWork((w) => ({ ...w, readings: w.readings.filter((x) => x.key !== r.key) }));
   const change = (r: NewReading) => {
-    props.onWork((w) => ({ ...w, readings: w.readings.filter((x) => x.key !== r.key) }));
+    remove(r);
     type({ label: r.label, value: String(r.value), unit: r.unit });
     setTurn(turn + 1);
     focus("w-value");
@@ -290,7 +291,7 @@ function MeasureTab(props: TabProps) {
         </div>
         <Button variant="secondary" icon="Plus" className="h-11 w-full" disabled={full} onClick={add}>Add the measurement</Button>
         <Full {...props} at="reading" />
-        {full ? <p className="text-xs text-muted-foreground">{`A survey holds at most ${MAX_READINGS} measurements, with the ones that were taken out.`}</p> : null}
+        {full ? <Hint>{`A survey holds at most ${MAX_READINGS} measurements, with the ones that were taken out.`}</Hint> : null}
       </div>
       {none ? <p className="text-sm text-muted-foreground">No measurement yet. The unit stays for the next one.</p> : (
         <ul className="flex flex-col gap-2" aria-label="Measurements">
@@ -300,7 +301,7 @@ function MeasureTab(props: TabProps) {
               <span className="flex shrink-0 items-center gap-1">
                 <span className="text-sm font-medium tabular-nums text-foreground">{sizeText(r)}</span>
                 <Button variant="ghost" size="sm" aria-label={`Change ${r.label}`} disabled={!!(label.trim() || value.trim())} onClick={() => change(r)}>Change</Button>
-                <Button variant="ghost" size="icon-sm" icon="X" aria-label={`Remove ${r.label}`} onClick={() => props.onWork((w) => ({ ...w, readings: w.readings.filter((x) => x.key !== r.key) }))} />
+                <Button variant="ghost" size="icon-sm" icon="X" aria-label={`Remove ${r.label}`} onClick={() => remove(r)} />
               </span>
             </li>
           ))}
@@ -334,7 +335,7 @@ function SavedReading(props: TabProps & { reading: Reading; error?: string }) {
   const out = props.boxes.work.drops.includes(r.id);
   const id = `fix-${r.id}`;
   const set = (change: Partial<ReadingBox>) => onWork((w) => ({ ...w, fixes: { ...w.fixes, [r.id]: { ...(w.fixes[r.id] ?? readingBox(r)), ...change } } }), id);
-  const undo = () => onWork((w) => ({ ...w, fixes: Object.fromEntries(Object.entries(w.fixes).filter(([k]) => k !== r.id)), drops: w.drops.filter((d) => d !== r.id) }));
+  const undo = () => onWork((w) => ({ ...w, fixes: without(w.fixes, r.id), drops: w.drops.filter((d) => d !== r.id) }));
   return (
     <ReadingRow reading={r}>
       {out ? (
@@ -346,10 +347,10 @@ function SavedReading(props: TabProps & { reading: Reading; error?: string }) {
             <Input aria-label={`New value of ${r.label}`} value={box.value} inputMode="decimal" maxLength={20} autoComplete="off" onChange={(e) => set({ value: e.target.value })} />
             <UnitPicker id={`${id}-unit`} value={box.unit} disabled={props.busy || props.off} onUnit={(unit) => set({ unit })} />
           </div>
-          {error ? <p id={`${id}-error`} className="text-xs text-destructive">{error}</p> : <p className="text-xs text-muted-foreground">Not saved yet. The page keeps the old value beside the new one.</p>}
+          {error ? <Wrong id={`${id}-error`} text={error} /> : <Hint>Not saved yet. The page keeps the old value beside the new one.</Hint>}
           <div className="flex flex-wrap gap-1">
             <Button variant="ghost" size="sm" onClick={undo}>Undo</Button>
-            <Button variant="ghost" size="sm" onClick={() => onWork((w) => ({ ...w, fixes: Object.fromEntries(Object.entries(w.fixes).filter(([k]) => k !== r.id)), drops: [...w.drops, r.id] }))}>Take it out</Button>
+            <Button variant="ghost" size="sm" onClick={() => onWork((w) => ({ ...w, fixes: without(w.fixes, r.id), drops: [...w.drops, r.id] }))}>Take it out</Button>
           </div>
         </div>
       ) : <Button variant="ghost" size="sm" className="self-start" aria-label={`Correct ${r.label}`} onClick={() => set({})}>Correct</Button>}
@@ -366,7 +367,7 @@ function PhotoBoxes(props: TabProps & { id: string; label: string; item: string;
   return (
     <div className="grid min-w-0 gap-2 @[32rem]:grid-cols-2">
       <Input id={props.id} aria-label="What the photo shows" value={props.label} maxLength={MAX_SHORT} autoComplete="off" placeholder="What it shows" onChange={(e) => props.onSet({ label: e.target.value })} />
-      <Select value={props.item || NO_ITEM} disabled={props.busy || props.off} onValueChange={(v) => props.onSet({ item: v === NO_ITEM ? "" : v, of: props.form.checks.find((c) => c.id === v)?.label ?? "", from: undefined })}>
+      <Select value={props.item || NO_ITEM} disabled={props.busy || props.off} onValueChange={(v) => props.onSet({ item: v === NO_ITEM ? "" : v, of: props.form.checks.find((c) => c.id === v)?.label ?? "", from: undefined, was: undefined })}>
         <SelectTrigger aria-label="Item of the checklist"><SelectValue placeholder="No item" /></SelectTrigger>
         <SelectContent>
           <SelectItem value={NO_ITEM}>No item of the checklist</SelectItem>
@@ -381,7 +382,7 @@ function PhotosTab(props: TabProps) {
   const { form, work, sample, onWork, door } = props;
   const setNew = (p: NewPhoto, change: Partial<ShotBox>) => onWork((w) => ({ ...w, photos: w.photos.map((x) => (x.key === p.key ? { ...x, ...change } : x)) }), p.key);
   const shotBox = (p: Photo): ShotBox => ({ label: p.label, item: p.item, of: form.checks.find((c) => c.id === p.item)?.label ?? "" });
-  const undo = (p: Photo) => onWork((w) => ({ ...w, photoFixes: Object.fromEntries(Object.entries(w.photoFixes).filter(([k]) => k !== p.id)), photoDrops: w.photoDrops.filter((d) => d !== p.id) }));
+  const undo = (p: Photo) => onWork((w) => ({ ...w, photoFixes: without(w.photoFixes, p.id), photoDrops: w.photoDrops.filter((d) => d !== p.id) }));
   const many = form.last.photos + work.photos.length >= MAX_PHOTOS;
   const full = many || work.photos.length >= MAX_NEW_PHOTOS;
   if (sample) return <p className="text-sm text-muted-foreground">A sample takes no photo. On your own survey you add photos here, each with its words and its item.</p>;
@@ -389,7 +390,7 @@ function PhotosTab(props: TabProps) {
     <>
       <PickButton {...props} label="Add a photo" full={full} big />
       <Full {...props} at="photo" />
-      {full ? <p className="text-xs text-muted-foreground">{many ? `A survey holds at most ${MAX_PHOTOS} photos, with the ones that were taken out.` : `One save takes ${MAX_NEW_PHOTOS} new photos. Save now, then add more.`}</p> : null}
+      {full ? <Hint>{many ? `A survey holds at most ${MAX_PHOTOS} photos, with the ones that were taken out.` : `One save takes ${MAX_NEW_PHOTOS} new photos. Save now, then add more.`}</Hint> : null}
       {!form.photos.length && !work.photos.length ? <p className="text-sm text-muted-foreground">No photo yet. An item of the checklist has its own photo button too.</p> : (
         <ul className="flex flex-col gap-2" aria-label="Photos">
           {[...work.photos].reverse().map((p) => (
@@ -415,7 +416,7 @@ function PhotosTab(props: TabProps) {
                       <>
                         <PhotoBoxes {...props} id={`photo-${p.id}`} label={box.label} item={box.item} onSet={(c) => onWork((w) => ({ ...w, photoFixes: { ...w.photoFixes, [p.id]: { ...(w.photoFixes[p.id] ?? shotBox(p)), ...c } } }), p.id)} />
                         <div className="flex flex-wrap gap-1"><Button variant="ghost" size="sm" onClick={() => undo(p)}>Undo</Button>
-                          <Button variant="ghost" size="sm" onClick={() => onWork((w) => ({ ...w, photoFixes: Object.fromEntries(Object.entries(w.photoFixes).filter(([k]) => k !== p.id)), photoDrops: [...w.photoDrops, p.id] }))}>Take it out</Button></div>
+                          <Button variant="ghost" size="sm" onClick={() => onWork((w) => ({ ...w, photoFixes: without(w.photoFixes, p.id), photoDrops: [...w.photoDrops, p.id] }))}>Take it out</Button></div>
                       </>
                     ) : <Button variant="ghost" size="sm" className="self-start" aria-label={`Change ${name}`} onClick={() => onWork((w) => ({ ...w, photoFixes: { ...w.photoFixes, [p.id]: shotBox(p) } }), p.id)}>Change</Button>}
                   <Full {...props} at={p.id} />
@@ -457,7 +458,7 @@ function FinishTab(props: TabProps) {
       <SaveErrors problems={problems} />
       {problems.open ? <p role="alert" className="text-sm text-destructive">{problems.open} Answer each item, and write a note for each problem.</p> : null}
       <Button variant="primary" icon="ClipboardCheck" className="h-12 w-full text-base" loading={props.busy} disabled={props.off || props.resting || props.picking} onClick={props.onFinish}>Finish the survey</Button>
-      <p className="text-xs text-muted-foreground">{[count ? `This saves ${workText(work)} too.` : "", "The survey then waits for a review."].filter(Boolean).join(" ")}</p>
+      <Hint>{words(count ? `This saves ${workText(work)} too.` : "", "The survey then waits for a review.")}</Hint>
     </>
   );
 }
