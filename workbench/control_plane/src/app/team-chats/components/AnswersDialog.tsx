@@ -354,14 +354,14 @@ function ShareFields({
           {shareLine(share)}
         </p>
       </div>
-      <fieldset disabled={disabled} className="flex flex-col gap-1.5">
+      <fieldset disabled={disabled} className="flex min-w-0 flex-col gap-1.5">
         <legend className="mb-1.5 text-xs text-muted-foreground">Tasks of these projects</legend>
         {choices.projects.length === 0 ? <p className={HINT}>This team can open no project.</p> : null}
         <div className="flex max-h-44 flex-col gap-1.5 overflow-y-auto">
           {choices.projects.map((p) => (
             <label key={p.id} className="flex items-center gap-2 text-sm text-foreground">
               <Checkbox checked={share.projects.includes(p.id)} onChange={() => onChange({ ...share, projects: toggled(share.projects, p.id) })} />
-              <span className="min-w-0 truncate" title={p.name}>
+              <span className="min-w-0 [overflow-wrap:anywhere]">
                 {p.name}
                 {p.parent ? <span className="text-muted-foreground"> · {p.parent}</span> : null}
               </span>
@@ -370,7 +370,7 @@ function ShareFields({
         </div>
       </fieldset>
       {choices.records ? (
-        <fieldset disabled={disabled} className="flex flex-col gap-1.5">
+        <fieldset disabled={disabled} className="flex min-w-0 flex-col gap-1.5">
           <legend className="mb-1.5 text-xs text-muted-foreground">Customer records</legend>
           {KINDS.map(({ kind, label }) => (
             <div key={kind} className="flex flex-col gap-1.5">
