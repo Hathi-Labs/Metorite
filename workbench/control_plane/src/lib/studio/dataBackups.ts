@@ -1,0 +1,200 @@
+/**
+ * The data backups of one app, for the Studio IDE (`ai_studio.md` §6.9 "The page", STU-MCP S3c, task 6509).
+ *
+ * It reads the backup routes through the Studio proxy. A 404 of the list means that the flag is off for the
+ * org or that the member does not own the app, so the menu shows no entry. A restore is a job: the route
+ * answers `running`, and the same call with the same `key` reads it again. So one key lives for one
+ * press of Restore, and a repeat never starts a second job.
+ * Pure of React. Fence: `dataBackups.test.ts`.
+ */
+import { serverMessage } from "./draftSave";
+
+export interface DataBackup {
+  id: string;
+  state: "running" | "ready" | "failed";
+  /** `before_restore` for the copy that a restore makes first. */
+  reason: string | null;
+  appVersion: number | null;
+  createdAt: string;
+  /** Null when the backup does not expire. */
+  expiresAt: string | null;
+  records: number;
+  files: number;
+  tables: number;
+}
+
+export type BackupList = { kind: "rows"; rows: DataBackup[]; canRestore: boolean } | { kind: "off" } | { kind: "failed" };
+
+export interface RestoreDone {
+  version: number | null;
+  beforeBackupId: string | null;
+  removedRecords: number;
+  staleViews: string[];
+}
+export type RestoreEnd =
+  | { kind: "done"; done: RestoreDone }
+  /** The job may still run. The caller keeps the key, and the next press reads the same job. */
+  | { kind: "unknown"; message: string }
+  /** The server refused, and nothing changed. The next press needs a new key. */
+  | { kind: "refused"; message: string; problems: string[] };
+
+export const LIST_FAILED = "The backups did not load. Check your connection, then press Try again.";
+export const RESTORE_UNKNOWN = "The server did not answer, so the restore may still run. Press Restore again to read its result.";
+export const RESTORE_LONG = "The restore still runs. Press Restore again in a moment to read its result.";
+export const RESTORE_REFUSED = "Studio could not restore the backup. Nothing changed. Try again in a moment.";
+export const DELETE_FAILED = "Studio could not delete the backup. Check your connection, then try again.";
+export const EMPTY_LINE = "No backups yet. An agent makes one before it changes the data of this app.";
+
+/** The wait between two reads of a job, and the most reads of one press. */
+export const POLL_MS = 2_000;
+export const MAX_POLLS = 300;
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const whole = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0);
+const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
+const plural = (n: number, one: string): string => `${n.toLocaleString("en-US")} ${one}${n === 1 ? "" : "s"}`;
+const url = (pkg: string, rest = ""): string => `/api/studio/packages/${encodeURIComponent(pkg)}/backups${rest}`;
+
+export function parseBackup(raw: unknown): DataBackup | null {
+  if (!isObject(raw) || typeof raw.backup_id !== "string") return null;
+  const { state } = raw;
+  if (state !== "running" && state !== "ready" && state !== "failed") return null;
+  const counts = isObject(raw.counts) ? raw.counts : {};
+  return {
+    id: raw.backup_id, state, reason: text(raw.reason),
+    appVersion: typeof raw.app_version === "number" ? raw.app_version : null,
+    createdAt: text(raw.created_at) ?? "", expiresAt: text(raw.expires_at),
+    records: whole(counts.record), files: whole(counts.file),
+    tables: Array.isArray(raw.objects) ? raw.objects.length : 0,
+  };
+}
+
+export async function listBackups(pkg: string, fetchImpl: typeof fetch = fetch): Promise<BackupList> {
+  try {
+    const res = await fetchImpl(url(pkg));
+    if (res.status === 404 || res.status === 403) return { kind: "off" };
+    const body: unknown = res.ok ? await res.json().catch(() => null) : null;
+    if (!isObject(body) || !Array.isArray(body.backups)) return { kind: "failed" };
+    return {
+      kind: "rows", canRestore: body.can_restore === true,
+      rows: body.backups.map(parseBackup).filter((b): b is DataBackup => b !== null),
+    };
+  } catch {
+    return { kind: "failed" };
+  }
+}
+
+function problemsOf(body: unknown): string[] {
+  const detail = isObject(body) && isObject(body.detail) ? body.detail : {};
+  const list = Array.isArray(detail.problems) ? detail.problems : Array.isArray(detail.errors) ? detail.errors : [];
+  return list.filter(isObject).map((p) => text(p.message)).filter((m): m is string => m !== null).slice(0, 5);
+}
+
+const pause = (ms: number): Promise<void> => new Promise((go) => { setTimeout(go, ms); });
+
+/** Start the restore, or read the job of `key`, until it ends. */
+export async function restoreBackup(
+  pkg: string, id: string, key: string,
+  deps: { fetchImpl?: typeof fetch; wait?: (ms: number) => Promise<void>; signal?: AbortSignal } = {},
+): Promise<RestoreEnd> {
+  const { fetchImpl = fetch, wait = pause, signal } = deps;
+  for (let i = 0; i < MAX_POLLS; i++) {
+    if (signal?.aborted) break;
+    let status: number;
+    let body: unknown;
+    try {
+      const res = await fetchImpl(url(pkg, `/${encodeURIComponent(id)}/restore`), {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key }), signal,
+      });
+      status = res.status;
+      body = await res.json().catch(() => null);
+    } catch {
+      return { kind: "unknown", message: RESTORE_UNKNOWN };
+    }
+    // A 5xx says nothing about the job, so the key stays.
+    if (status >= 500) return { kind: "unknown", message: RESTORE_UNKNOWN };
+    if (status >= 400) return { kind: "refused", message: serverMessage(body) ?? RESTORE_REFUSED, problems: problemsOf(body) };
+    if (isObject(body) && body.state === "done") {
+      const version = isObject(body.version) ? body.version.version : null;
+      const views = Array.isArray(body.stale_views) ? body.stale_views : [];
+      return {
+        kind: "done",
+        done: {
+          version: typeof version === "number" ? version : null, beforeBackupId: text(body.before_backup_id),
+          removedRecords: whole(body.removed_records),
+          staleViews: views.filter(isObject).map((v) => text(v.name)).filter((n): n is string => n !== null),
+        },
+      };
+    }
+    if (!isObject(body) || body.state !== "running") return { kind: "unknown", message: RESTORE_UNKNOWN };
+    await wait(POLL_MS);
+  }
+  return { kind: "unknown", message: RESTORE_LONG };
+}
+
+/** Null when the backup is gone. Else the words of the failure. */
+export async function deleteBackup(pkg: string, id: string, fetchImpl: typeof fetch = fetch): Promise<string | null> {
+  try {
+    const res = await fetchImpl(url(pkg, `/${encodeURIComponent(id)}`), { method: "DELETE" });
+    if (res.ok || res.status === 404) return null;
+    return res.status === 409 ? serverMessage(await res.json().catch(() => null)) ?? DELETE_FAILED : DELETE_FAILED;
+  } catch {
+    return DELETE_FAILED;
+  }
+}
+
+const day = (iso: string): string => {
+  const d = new Date(iso);
+  return Number.isFinite(d.getTime()) ? d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
+};
+const moment = (iso: string): string => {
+  const d = new Date(iso);
+  return Number.isFinite(d.getTime())
+    ? d.toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "Unknown date";
+};
+
+export const titleLine = (b: DataBackup): string => moment(b.createdAt);
+
+/** The counts of a backup, and why it exists. */
+export function countsLine(b: DataBackup): string {
+  if (b.state === "running") return "The copy runs now.";
+  if (b.state === "failed") return "The copy did not finish. It holds nothing.";
+  const from = b.appVersion === null ? "before the first publish" : `version ${b.appVersion}`;
+  return `${plural(b.records, "record")}, ${plural(b.files, "file")}, ${from}`;
+}
+
+export function expiryLine(b: DataBackup): string | null {
+  if (b.state !== "ready") return null;
+  const why = b.reason === "before_restore" ? "Made before a restore. " : "";
+  return `${why}${b.expiresAt ? `Goes on ${day(b.expiresAt)}.` : "Stays until you delete it."}`;
+}
+
+/** A backup with no published version cannot come back. */
+export const canRestoreRow = (b: DataBackup): boolean => b.state === "ready" && b.appVersion !== null;
+
+export function restoreCopy(b: DataBackup, dirty: boolean): { title: string; subject: string; body: string; note: string | null } {
+  return {
+    title: "Restore this backup?",
+    subject: `${titleLine(b)}: ${countsLine(b)}`,
+    body: "The app goes back to this backup for everyone who uses it: its version, its records and its files."
+      + " Each record that someone added or changed since then goes from the app.\n"
+      + "Studio first makes a backup of the data of now, so you can undo this.",
+    note: dirty ? "You have an edit that is not saved. Restore drops it." : null,
+  };
+}
+
+export function deleteCopy(b: DataBackup): { title: string; subject: string; body: string } {
+  return {
+    title: "Delete this backup?", subject: `${titleLine(b)}: ${countsLine(b)}`,
+    body: "The copy of the records and the files goes for good. The app and its data of now stay as they are.",
+  };
+}
+
+export function doneLine(d: RestoreDone): string {
+  const parts = [d.version === null ? "The backup is back." : `The backup is back, as version ${d.version}.`];
+  if (d.removedRecords > 0) {
+    parts.push(`${plural(d.removedRecords, "newer record")} went from the app, and the backup of before this restore holds ${d.removedRecords === 1 ? "it" : "them"}.`);
+  }
+  if (d.staleViews.length > 0) parts.push(`Check these saved views: ${d.staleViews.join(", ")}.`);
+  return parts.join(" ");
+}
