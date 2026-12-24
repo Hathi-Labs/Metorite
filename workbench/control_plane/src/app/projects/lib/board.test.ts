@@ -388,7 +388,14 @@ describe("openBoardId (task 6725)", () => {
     // its answer wins. So only the effect, `reloadBoard` and `refreshSurface`
     // may call `loadProject`.
     expect(page.match(/\bloadProject\(/g)).toHaveLength(3);
-    expect(page).toMatch(/reloadRef\.current = async \(\) => \{\s*if \(selected\) await loadProject\(selected\);/);
+    // Each render sets the ref, with no condition before it.
+    expect(page).toMatch(
+      /\n  const reloadRef = [^\n]+\n  reloadRef\.current = async \(\) => \{\s*if \(selected\) await loadProject\(selected\);\s*\};/
+    );
+    expect(page.match(/reloadRef\.current = /g)).toHaveLength(1);
+    // `refreshSurface` from a closure asks the old question too: only its ref.
+    expect(page.match(/\brefreshSurface\b(?=\(|;)/g)).toEqual(["refreshSurface"]);
+    expect(page).toContain("refreshRef.current = refreshSurface;");
     expect(page).toContain("const reloadBoard = useCallback(() => reloadRef.current(), []);");
     const [held, landed] = load.split("await Promise.all([");
     expect(held).toContain("const gen = readGen.current;");
