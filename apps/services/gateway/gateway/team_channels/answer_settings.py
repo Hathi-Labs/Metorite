@@ -26,7 +26,7 @@ from typing import Any
 from sqlalchemy import text
 
 from gateway.team_channels import answers
-from gateway.team_channels.audience import MEMBER_SQL
+from gateway.team_channels.audience import GUEST_SQL, MEMBER_SQL
 from gateway.team_channels.store import _BOUND_ORG, _channel_uuid
 
 #: No admin turned the answers on.
@@ -74,7 +74,7 @@ SELECT c.id::text AS id, {_ON} AS answers_on,
              WHERE p.organization_id = c.organization_id
                AND p.channel_id = c.id
                AND p.left_at IS NULL
-               AND p.guest_at IS NULL
+               AND NOT {GUEST_SQL}
                AND {MEMBER_SQL} IS NULL) END AS ready
 {_FROM_SQL}
 """
