@@ -32,6 +32,7 @@ The frame helpers are those of :mod:`agent_edge.connector_link`. ⚠️ Not its
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from acb_auth import agent_oauth, agent_signing, agent_tokens
@@ -132,8 +133,31 @@ async def _body(request: Request) -> dict[str, Any]:
     return body
 
 
+#: An order id as the gateway writes it: a UUID in lower case.
+_ORDER_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+def _update(value: Any) -> list[dict[str, str]] | None:
+    """CLI-3b (§20.6). The one update order of the answer, or ``None`` for no
+    order and for a bad one. A bad one never stops the answer: the ``start``
+    orders in it left the gateway, and a 503 would lose them. The log line
+    holds no value."""
+    if value is None or value == []:
+        return None
+    order = value[0] if isinstance(value, list) and len(value) == 1 else None
+    if (isinstance(order, dict)
+            and set(order) == set(agent_oauth.UPDATE_ORDER_KEYS)
+            and isinstance(order["order_id"], str)
+            and _ORDER_ID.fullmatch(order["order_id"])
+            and order["agent"] in agent_oauth.UPDATE_CLI_KEYS):
+        return [{key: order[key] for key in agent_oauth.UPDATE_ORDER_KEYS}]
+    _log.warning("agent_edge.foreman_update_shape")
+    return None
+
+
 def _orders(body: Any) -> dict[str, Any] | None:
-    """The three keys of a good answer, or ``None`` for another shape (C8)."""
+    """The three keys of a good answer, or ``None`` for another shape (C8).
+    CLI-3b adds the key ``update`` only when the answer holds a good one."""
     if not isinstance(body, dict):
         return None
     start, stop, wait_s = body.get("start"), body.get("stop"), body.get("wait_s")
@@ -142,7 +166,9 @@ def _orders(body: Any) -> dict[str, Any] | None:
         return None
     if isinstance(wait_s, bool) or not isinstance(wait_s, int) or wait_s < 0:
         return None
-    return {"start": start, "stop": stop, "wait_s": wait_s}
+    out = {"start": start, "stop": stop, "wait_s": wait_s}
+    update = _update(body.get("update"))
+    return out if update is None else {**out, "update": update}
 
 
 def _mapped(answer: Answer) -> Response:

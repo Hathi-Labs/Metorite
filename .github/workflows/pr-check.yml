@@ -1051,6 +1051,8 @@ jobs:
       # is over Node's default heap, so a small PR ran out of memory here.
       # Task 6683: 4,760 MB on 2026-12-23, so PR 4906 died at 4096. The type
       # check of deploy.yml and scripts/premerge.sh use the same value.
+      # Task 6684: scripts/typecheck.mjs checks the files in parts, prints the
+      # memory and warns at 80% of this limit.
       # Fence: test_deploy_next_build_swap.py.
       - name: Typecheck
         env:
@@ -1059,7 +1061,7 @@ jobs:
         # a bad route type passes here and fails the deploy "Workbench type check".
         run: |
           npx next typegen
-          npx tsc --noEmit -p tsconfig.json
+          node scripts/typecheck.mjs
 
       # Two-speed CI (2026-10-19): the process fences (design-system regexes,
       # nav parity, ratchets) are skipped here and run in the advisory step
