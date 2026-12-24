@@ -190,7 +190,7 @@ async def _open(user: UserContext, chat_id: str, file_id: str) -> Response:
         if found is None:
             raise _no_file()
         if found.facts.state != "stored":
-            raise refuse(409, "no_bytes", "Metorite does not have this file.",
+            raise refuse(409, "no_bytes", "This file was not kept. Look for it in WhatsApp.",
                          state=found.facts.state)
         mime = found.facts.mime or files.OCTETS
         answer = _FileResponse(await _bytes(org, found), headers=headers_of(mime, found.name))
